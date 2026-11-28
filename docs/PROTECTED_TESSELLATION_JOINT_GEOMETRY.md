@@ -90,11 +90,17 @@ snapshot/BUILD/prepare/publish/scheduler composition without a DRM ioctl or UAPI
 registration. Under `OPENGPU_NATIVE_MMIO` it uses the extracted production
 geometry profile/async bodies; the non-MMIO CPU fixture retains its stub.
 
-The first geometry batch supports normal held/retired completion only. Geometry
-cancel and read/write-fault capture requests are rejected with `-EOPNOTSUPP`.
-The existing GNZ2 cancel/read-fault formats and behavior are unchanged. This is
-a prerequisite bridge only: no live DUT session, original-shader CU/frame,
-product-FPS or physical-timing result is claimed.
+The geometry batch supports normal held/retired completion, source cancellation
+and physical write-fault capture. Geometry cancel emits an OGCAP009 cancel-read
+capture (no held checks) drained through `native_kernel_cancel_joint` +
+`native_kernel_drain_joint_reset` + `native_kernel_observe_joint_reset_retired`
+with `-ECANCELED`, mixed GNZ2/GNZ3 pending still failing closed; physical
+write-fault emits an OGCAP008 replay capture with an aligned owned writable
+physical line, GNZ3 status 3/stage 6, `-EIO`, and no propagated fault address.
+Uniform-read-fault capture stays `-EOPNOTSUPP` for geometry. The existing GNZ2
+cancel/read-fault formats and behavior are unchanged. No geometry ioctl/DRM UAPI
+is added; this is still a prerequisite bridge only: no live DUT session,
+original-shader CU/frame, product-FPS or physical-timing result is claimed.
 
 ## Validation
 
