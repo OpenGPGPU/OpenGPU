@@ -315,7 +315,6 @@ static void test_joint_geometry_mmio(const char *directory)
     test_path(rejected,sizeof(rejected),directory,"joint-geometry-rejected.capture");
     assert(!native_kernel_export_memory(s,memory));
     assert(!native_mmio_capture(s,0,capture_path,1000000,16,NATIVE_JOINT_RENDER));
-    assert(native_kernel_capture_joint_uniform_read_fault(s,0,rejected,1000000,16)==-EOPNOTSUPP);
     struct native_mmio_state *mmio=native_mmio_state(&s->gpu);
     assert(mmio->native_waiting && s->gpu.hw.unified_opcode==15 &&
         (mmio->regs[GPU_REG_UCMD_PATTERN/4]&~7u)==0x474a0200u &&
@@ -378,6 +377,23 @@ static void test_joint_geometry_write_fault(const char *directory)
     assert(!native_kernel_capture_joint_write_fault(s,0,capture,1000000,16));
     assert(record->joint_write_fault_address);
     assert(record->captured && !record->drained);
+    struct native_mmio_state *mmio=native_mmio_state(&s->gpu);
+    assert(mmio->native_waiting && s->gpu.hw.joint_geometry_pending_completion);
+}
+static void test_joint_geometry_read_fault(const char *directory)
+{
+    struct native_kernel_session *s=test_joint_geometry_session();
+    struct joint_geometry_drm_inputs inputs;
+    struct native_kernel_record *record=test_joint_geometry_submit_record(s,0,0,&inputs);
+    char memory[4096],capture[4096],cleanup[4096];
+    test_path(memory,sizeof(memory),directory,"joint-geometry-read-fault.memory");
+    test_path(capture,sizeof(capture),directory,"joint-geometry-read-fault.capture");
+    test_path(cleanup,sizeof(cleanup),directory,"joint-geometry-read-fault-cleanup");assert(!mkdir(cleanup,0700));
+    assert(!native_kernel_export_memory(s,memory));
+    assert(!native_kernel_capture_joint_uniform_read_fault(s,0,capture,1000000,16));
+    assert(record->joint_uniform_read_fault);
+    assert(record->captured && !record->drained);
+    assert(!record->joint_write_fault_address);
     struct native_mmio_state *mmio=native_mmio_state(&s->gpu);
     assert(mmio->native_waiting && s->gpu.hw.joint_geometry_pending_completion);
 }
@@ -504,6 +520,7 @@ int main(int argc,char **argv)
     test_joint_mmio(argv[1],NATIVE_JOINT_UNIFORM_READ_FAULT);
     test_joint_geometry_mmio(argv[1]);
     test_joint_geometry_write_fault(argv[1]);
+    test_joint_geometry_read_fault(argv[1]);
     test_joint_geometry_cancel(argv[1]);
     puts("native, joint and joint-geometry MMIO production composition CPU checks: PASS");return 0;
 }

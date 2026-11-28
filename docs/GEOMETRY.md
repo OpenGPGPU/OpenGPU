@@ -95,8 +95,9 @@ cancel-read capture (no held checks) drained through `native_kernel_cancel_joint
 `native_kernel_capture_joint_write_fault` produces an OGCAP008 write-fault replay
 capture with an aligned owned writable physical line, GNZ3 status 3/stage 6,
 `native_kernel_expected_error==-EIO` and no propagated fault address on the wire.
-Uniform-read-fault replay stays `-EOPNOTSUPP` for geometry, and legacy GNZ2
-behavior is unchanged.
+`native_kernel_capture_joint_uniform_read_fault` produces an OGCAP010 geometry
+uniform-read-fault replay capture with GNZ3 status 1/stage 5, `-EIO`, and legacy
+GNZ2 behavior is unchanged.
 
 `GpuHostSystemAxi(jointTessellationGeometryNative=true)` is mutually exclusive
 with legacy `jointTessellationNative`. It instantiates
