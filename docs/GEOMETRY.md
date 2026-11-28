@@ -87,9 +87,16 @@ Driver receipts carry `gnz3[46]`; held/retired JSON and retirement validation
 select GNZ3 by report kind instead of reusing the 16-word GNZ2 layout. The MMIO
 fixture maps all 46 words and four padding words, while the test-only
 `native_kernel_submit_joint_geometry` wrapper reuses snapshot create, geometry
-BUILD/prepare, publish and scheduler without registering a DRM ioctl. The first
-geometry batch accepts normal completion only; geometry cancel and read/write
-fault capture modes return `-EOPNOTSUPP`, and legacy GNZ2 behavior is unchanged.
+BUILD/prepare, publish and scheduler without registering a DRM ioctl. The
+geometry batch admits normal completion, source cancellation and physical
+write-fault replay. `native_kernel_capture_joint_cancel` produces an OGCAP009
+cancel-read capture (no held checks) drained through `native_kernel_cancel_joint`
++ `native_kernel_drain_joint_reset` + `native_kernel_observe_joint_reset_retired`;
+`native_kernel_capture_joint_write_fault` produces an OGCAP008 write-fault replay
+capture with an aligned owned writable physical line, GNZ3 status 3/stage 6,
+`native_kernel_expected_error==-EIO` and no propagated fault address on the wire.
+Uniform-read-fault replay stays `-EOPNOTSUPP` for geometry, and legacy GNZ2
+behavior is unchanged.
 
 `GpuHostSystemAxi(jointTessellationGeometryNative=true)` is mutually exclusive
 with legacy `jointTessellationNative`. It instantiates

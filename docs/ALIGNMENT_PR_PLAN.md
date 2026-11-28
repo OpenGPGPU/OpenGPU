@@ -120,12 +120,18 @@
   与独立 GNZ3 receipt：100+5 discovery、GCR1 `0x8b67ff`、exact GJP2、
    `--joint-geometry` full-target elaboration、`OGCAP007`/`OGNP0004`、geometry
    probe/active-series、46 词 held/retired/POP 和 test-only geometry submit wrapper。
-   第一批 geometry capture 仅接受正常 completion，cancel/read/write fault 明确
-   拒绝；旧 GNZ2 路径不变，未注册 DRM ioctl/UAPI，GJP2 不走 `GET_PARAM`。
-   JDK21 编译、exact/geometry-only elaboration、Python selector/oracle、geometry
-   host/protected-joint sanitizer、unified race、native submit/MMIO capture 均通过。
-   尚未运行 live DUT，也未声明原 shader CU/frame、产品 FPS、物理时序或 P39/P40
-   验收完成；不增加 15/40 闭环计数。
+   geometry capture 现支持正常 completion、source cancellation 与 physical
+   write-fault replay：`native_kernel_capture_joint_cancel`→OGCAP009（无 held checks，
+   `native_kernel_cancel_joint`+`native_kernel_drain_joint_reset`+
+   `native_kernel_observe_joint_reset_retired`，`-ECANCELED`，GNZ2/GNZ3 混合 fail closed），
+   `native_kernel_capture_joint_write_fault`→OGCAP008（对齐 owned writable 物理线，
+   GNZ3 status3/stage6、`-EIO`、不在线上传播 fault address）；uniform-read-fault 对
+   geometry 仍 `-EOPNOTSUPP`；旧 GNZ2 路径不变，未注册 DRM ioctl/UAPI，GJP2 不走
+   `GET_PARAM`。geometry host sanitizer、protected-joint sanitizer/negative-controls、
+   unified race、native submit、native MMIO capture + `native_owner_capture` 解析（OGCAP007 回归；OGCAP008/9 解析接入）、
+   ASan/UBSan native-MMIO geometry cancel/write-fault、GNZ3 oracle 均通过；本增量未改
+   Scala RTL。尚未运行 live DUT，也
+   未声明原 shader CU/frame、产品 FPS、物理时序或 P39/P40 验收完成；不增加 15/40 闭环计数。
    [结果、限制与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#private-host-live-front-bridge)。
 - P16 原 draw catalog/invocation range 捕获、内部语言程序 v3、程序快照
   权限边界与 FS8/9 私有程序验证的六个逻辑提交已通过 #825 合入。
