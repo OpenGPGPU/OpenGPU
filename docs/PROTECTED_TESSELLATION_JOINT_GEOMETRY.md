@@ -97,7 +97,8 @@ capture (no held checks) drained through `native_kernel_cancel_joint` +
 with `-ECANCELED`, mixed GNZ2/GNZ3 pending still failing closed; physical
 write-fault emits an OGCAP008 replay capture with an aligned owned writable
 physical line, GNZ3 status 3/stage 6, `-EIO`, and no propagated fault address.
-Uniform-read-fault capture stays `-EOPNOTSUPP` for geometry. The existing GNZ2
+`native_kernel_capture_joint_uniform_read_fault` produces an OGCAP010 uniform-read-
+fault replay capture (GNZ3 status 1/stage 5, `-EIO`). The existing GNZ2
 cancel/read-fault formats and behavior are unchanged. No geometry ioctl/DRM UAPI
 is added; this is still a prerequisite bridge only: no live DUT session,
 original-shader CU/frame, product-FPS or physical-timing result is claimed.

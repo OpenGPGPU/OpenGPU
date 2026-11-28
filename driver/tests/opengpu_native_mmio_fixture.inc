@@ -597,7 +597,6 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
     if(!r || !job || !s->profile || r->freed || !budget || budget>1000000000 || hold<8 || hold>4096)return -EINVAL;
     bool geometry=job->type==OPENGPU_SCHED_PROTECTED_TESSELLATION &&
         job->joint_report_kind==OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3;
-    if(geometry && replay==NATIVE_JOINT_UNIFORM_READ_FAULT)return -EOPNOTSUPP;
     if(r->captured)return -EINVAL;
     bool legacy_joint=job->type==OPENGPU_SCHED_PROTECTED_TESSELLATION && job->joint_report;
     bool joint=geometry||legacy_joint;
@@ -662,6 +661,7 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
         if(geometry) {
             if(fault_address)magic="OGCAP008";
             if(r->joint_source_cancel)magic="OGCAP009";
+            if(r->joint_uniform_read_fault)magic="OGCAP010";
         } else {
             if(fault_address)magic="OGCAP004";
             if(r->joint_source_cancel)magic="OGCAP005";

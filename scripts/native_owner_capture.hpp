@@ -94,8 +94,7 @@ private:
       bool geometry=false) const {
     require(max_cycles>0 && max_cycles<=1000000000 && hold_cycles>=8 && hold_cycles<=4096 && command_id<256,
       "invalid capture execution bounds");
-    require(!geometry || !uniform_read_fault,
-      "geometry capture does not admit legacy uniform read-fault mode");
+
     std::map<uint32_t,uint32_t> found;
     for(const auto &r:discovery) {address(r.address);require(found.emplace(r.address,r.value).second,"duplicate discovery word");}
     for(const auto &r:required_profile) {
@@ -363,7 +362,7 @@ struct JointGeometryCapture : Capture {
   static constexpr uint32_t resource_flags=0x8b67ff;
   static constexpr unsigned auxiliary_words=5;
   std::optional<JointImageWriteFault> write_fault;
-  bool cancel_read=false;
+  bool cancel_read=false,uniform_read_fault=false;
   static std::vector<Command> profile() {
     auto words=Capture::profile();
     words.erase(std::remove_if(words.begin(),words.end(),[](const auto &word) {
@@ -412,15 +411,16 @@ struct JointGeometryCapture : Capture {
   }
   void validate(bool prefix_only=true) const {
     validate_discovery(discovery);
-    validate_contract({},prefix_only,true,write_fault?&*write_fault:nullptr,cancel_read,false,true);
+    validate_contract({},prefix_only,true,write_fault?&*write_fault:nullptr,cancel_read,uniform_read_fault,true);
   }
   static JointGeometryCapture read(std::istream &in,bool prefix_only=true) {
     std::string format(8,'\0');in.read(format.data(),format.size());
-    require(format=="OGCAP007" || format=="OGCAP008" || format=="OGCAP009",
+    require(format=="OGCAP007" || format=="OGCAP008" || format=="OGCAP009" || format=="OGCAP010",
       "unknown protected joint geometry capture format");
     JointGeometryCapture capture;
     if(format=="OGCAP008")capture.write_fault=JointImageWriteFault{read_le(in,8),uint32_t(read_le(in,4))};
     capture.cancel_read=format=="OGCAP009";
+    capture.uniform_read_fault=format=="OGCAP010";
     static_cast<Capture &>(capture)=Capture::payload(in);
     capture.validate(prefix_only);return capture;
   }

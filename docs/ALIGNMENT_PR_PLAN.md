@@ -125,8 +125,8 @@
    `native_kernel_cancel_joint`+`native_kernel_drain_joint_reset`+
    `native_kernel_observe_joint_reset_retired`，`-ECANCELED`，GNZ2/GNZ3 混合 fail closed），
    `native_kernel_capture_joint_write_fault`→OGCAP008（对齐 owned writable 物理线，
-   GNZ3 status3/stage6、`-EIO`、不在线上传播 fault address）；uniform-read-fault 对
-   geometry 仍 `-EOPNOTSUPP`；旧 GNZ2 路径不变，未注册 DRM ioctl/UAPI，GJP2 不走
+   GNZ3 status3/stage6、`-EIO`、不在线上传播 fault address）；`native_kernel_capture_joint_uniform_read_fault`→OGCAP010
+   （GNZ3 status1/stage5、`-EIO`）；旧 GNZ2 路径不变，未注册 DRM ioctl/UAPI，GJP2 不走
    `GET_PARAM`。geometry host sanitizer、protected-joint sanitizer/negative-controls、
    unified race、native submit、native MMIO capture + `native_owner_capture` 解析（OGCAP007 回归；OGCAP008/9 解析接入）、
    ASan/UBSan native-MMIO geometry cancel/write-fault、GNZ3 oracle 均通过；本增量未改
