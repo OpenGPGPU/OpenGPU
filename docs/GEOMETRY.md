@@ -99,6 +99,40 @@ capture with an aligned owned writable physical line, GNZ3 status 3/stage 6,
 uniform-read-fault replay capture with GNZ3 status 1/stage 5, `-EIO`, and legacy
 GNZ2 behavior is unchanged.
 
+### Stage A synthetic private-host caller
+
+The Stage A caller is `userspace/tests/native_joint_geometry_live_flow.c`, built
+by `scripts/build_native_joint_geometry_live_producer.py` directly from the
+fixture/frame units and extracted production MMIO bodies. It submits three
+normal synthetic records on one session: isoline/triangle/quad, distinct code
+and default GEMs per record, literal 19-word GS programs plus the base four-stage
+fixture, one exported `union.memory`, and actual physical image allocations in
+`original-inputs.json`. These are not original Mesa shaders.
+
+`scripts/qualify_native_joint_geometry_live.py` probes `OGNP0004`, launches the
+producer in the pinned compiler image, and drives
+`--active-joint-geometry-owner-series`. It validates each OGCAP007 and all 46
+held/retired GNZ3 words, rejects foreign image writable ranges, checks physical
+RAM before/after every record, and requires actual write-bus traffic plus intact
+read-only and image-allocation guard bytes. Image payload values are deliberately
+opaque because this synthetic fixture has no independent pixel semantics.
+Separate oracle/final authorizations gate acknowledged PTE/context cleanup,
+executor exit 0 and producer exit 0; CPU preflight leaves the fence pending.
+
+Implementation and local CPU checks are complete; the exact-target live DUT is
+pending. This bring-up does not close P16/P17/P39/P40 or change 15/40, and does
+not establish original-shader CU/frame, product FPS or physical timing.
+
+```sh
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+python3 -B scripts/build_native_joint_geometry_live_producer.py --sanitize \
+  --build .artifacts/joint-geometry-producer
+python3 -B scripts/qualify_native_joint_geometry_live.py \
+  --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut --build-only
+python3 -B scripts/qualify_native_joint_geometry_live.py \
+  --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
+```
+
 `GpuHostSystemAxi(jointTessellationGeometryNative=true)` is mutually exclusive
 with legacy `jointTessellationNative`. It instantiates
 `TessellationJointThreeDomainGeometryJobImage` with geometry-specific memory
@@ -132,10 +166,13 @@ ASan/UBSan. ARM64 Linux 7.2/GCC 15.2 Kbuild compiles every module object and lin
 
 The live-front bridge adds passing JDK21 `Test / compile`, exact geometry profile
 4/4, exact-profile elaboration 1/1, geometry-only elaboration 1/1, Python selector
-183 tests plus both selection catalogs, GNZ3 oracle 6/6, geometry-host sanitizer,
+183 tests plus both selection catalogs, and 11/11 GNZ3/Stage A oracle and host
+checks. The new producer compiles and passes pending-fence CPU preflight with
+ASan/UBSan in the pinned Linux compiler image. Geometry-host sanitizer,
 protected-joint sanitizer/negative-controls, unified race, native submit and
-native MMIO capture with the actual `OGCAP007` parser. These are host/elaboration
-and CPU transport checks only; no live DUT qualification was run.
+native MMIO capture with the actual `OGCAP007` parser also pass. These are
+host/elaboration and CPU transport checks only; no exact-target live DUT
+qualification was run.
 
 ```sh
 export JAVA_HOME=/opt/homebrew/opt/openjdk@21
@@ -170,13 +207,14 @@ bash -n scripts/scala_autofix.sh scripts/select_tests.sh scripts/ci_shard_tests.
 git diff --check
 ```
 
-This delivery adds only the kernel-private GNQ7/8/9 enqueue and GNZ3 report
-lifecycle, plus the private-host live front bridge. It does not register a public
-ioctl or change DRM UAPI, userspace Gallium/public submit, Mesa producers, TF or
-ABI10. GJP2/GCR1 bit23 remain internal probes, and legacy `GET_PARAM`,
-driver-feature and public-discovery behavior is unchanged. The new complete top
-is elaboration-qualified; no original-shader CU/frame replay, live private-host
-DUT run, product FPS, physical timing or P39/P40 acceptance is claimed.
+This delivery adds the kernel-private GNQ7/8/9 enqueue and GNZ3 report lifecycle,
+the private-host live front bridge, and the bounded Stage A synthetic caller and
+controller. It does not register a public ioctl or change DRM UAPI, userspace
+Gallium/public submit, Mesa producers, TF or ABI10. GJP2/GCR1 bit23 remain
+internal probes, and legacy `GET_PARAM`, driver-feature and public-discovery
+behavior is unchanged. The new complete top is elaboration-qualified; no
+original-shader CU/frame replay, exact-target live DUT run, product FPS, physical
+timing or P16/P17/P39/P40 acceptance is claimed.
 
 ## Geometry metadata in bin records
 

@@ -6,6 +6,8 @@ from compute_owner_protocol import required_flags, uint
 from native_graphics_uniform_oracle import require
 
 WORDS = 46
+RECORDS = 3
+IMAGE_BYTES = 1024
 PREFIX_BASE = 0x180
 TAIL_BASE = 0x540
 GEOMETRY_BASE = 0x560
@@ -90,6 +92,90 @@ def profile_words(profile):
             (0x47475301, 8, 0x1f, 0x474e4a02, 0x474e4603, 0x474e5902, 0xff840206, 0x04001000),
             'DUT discovery lacks the exact protected geometry profile')
     return GeometryProfile(words, registers)
+
+
+def original_records(value, initial, *, preflight=False):
+    required_flags(value, dict(cpuPreflight=preflight))
+    require(set(value) == {'context', 'cpuPreflight', 'records'}, 'invalid synthetic geometry input fields')
+    context = uint(value.get('context'))
+    rows = value.get('records')
+    require(context and type(rows) is list and len(rows) == RECORDS, 'invalid synthetic geometry record set')
+    allocations = set()
+    available = {(first, end) for first, end, _ in initial.ranges}
+    for index, row in enumerate(rows):
+        require(type(row) is dict and set(row) == {'record', 'domain', 'pass', 'generation', 'allocation',
+                                                  'allocationBytes', 'imageOffset', 'imageBytes'},
+                'invalid synthetic geometry record fields')
+        required_flags(row, {'record': index, 'domain': index, 'pass': 8, 'generation': 9,
+                             'imageOffset': 0, 'imageBytes': IMAGE_BYTES})
+        allocation = uint(row['allocation'], 64)
+        size = uint(row['allocationBytes'], 64)
+        require(allocation and not allocation & 4095 and size and not size & 4095 and
+                allocation + size <= 1 << 32 and (allocation, allocation + size) in available and
+                allocation not in allocations, 'missing or aliased synthetic image allocation')
+        allocations.add(allocation)
+        require(initial.read(allocation, size) == b'\xa5' * size,
+                'synthetic image allocation changed before execution')
+    return context, rows
+
+
+def owned_writable(rows, row, writable):
+    require(type(writable) in (list, tuple), 'invalid synthetic writable ranges')
+    intervals = []
+    previous = 0
+    for item in writable:
+        require(type(item) in (list, tuple) and len(item) == 2, 'invalid synthetic writable range')
+        first, end = (uint(value, 64) for value in item)
+        require(previous <= first < end <= 1 << 32, 'invalid or overlapping synthetic writable range')
+        intervals.append((first, end))
+        previous = end
+    image = row['allocation'] + row['imageOffset']
+    require(any(first <= image and image + row['imageBytes'] <= end for first, end in intervals),
+            'synthetic command does not own its original image')
+    for other in rows:
+        if other is row:
+            continue
+        foreign = other['allocation']
+        require(all(end <= foreign or first >= foreign + other['allocationBytes'] for first, end in intervals),
+                'synthetic command includes a foreign image allocation')
+    return intervals
+
+
+def verify_guards(before, after, rows, row, writable):
+    require(before.ranges == after.ranges, 'synthetic DUT replaced physical allocations')
+    intervals = owned_writable(rows, row, writable)
+    require(all(any(first >= start and end <= limit for start, limit, _ in before.ranges)
+                for first, end in intervals), 'synthetic writable range escapes an actual allocation')
+    for start, limit, _ in before.ranges:
+        for chunk in range(start, limit, 4096):
+            count = min(4096, limit - chunk)
+            old, new = before.read(chunk, count), after.read(chunk, count)
+            if old != new:
+                for offset, (left, right) in enumerate(zip(old, new)):
+                    if left != right:
+                        address = chunk + offset
+                        require(any(first <= address < end for first, end in intervals),
+                                'synthetic DUT changed a read-only byte or guard')
+    allocation, size = row['allocation'], row['allocationBytes']
+    image = allocation + row['imageOffset']
+    image_end = image + row['imageBytes']
+    for chunk in range(allocation, allocation + size, 4096):
+        count = min(4096, allocation + size - chunk)
+        old, new = before.read(chunk, count), after.read(chunk, count)
+        low, high = max(chunk, image), min(chunk + count, image_end)
+        if low < high:
+            require(old[:low - chunk] == new[:low - chunk] and old[high - chunk:] == new[high - chunk:],
+                    'synthetic image allocation guard changed')
+        else:
+            require(old == new, 'synthetic image allocation guard changed')
+
+
+def cleanup_checked(value, records=RECORDS):
+    required_flags(value, dict(phase='cleanup', ownerCleanupObserved=True, contextCleanupObserved=True,
+        records=records, resetCount=1, ramReplaced=False, imagesPreserved=True,
+        externalDrained=True, sourceQualificationRequired=True, clockQualified=False, fpsQualified=False))
+    for key in ('batches', 'pteClears', 'shootdowns'):
+        require(uint(value.get(key)) > 0, 'missing synthetic geometry cleanup ' + key)
 
 
 def receipt_words(value, phase, command, context, row):

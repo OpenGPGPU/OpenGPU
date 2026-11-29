@@ -118,21 +118,40 @@
    [结果、限制与复现](GEOMETRY.md#private-geometry-host-abi-codec)。
 - P39/P40 的 private-host live qualification 前置桥已补齐 exact geometry target
   与独立 GNZ3 receipt：100+5 discovery、GCR1 `0x8b67ff`、exact GJP2、
-   `--joint-geometry` full-target elaboration、`OGCAP007`/`OGNP0004`、geometry
-   probe/active-series、46 词 held/retired/POP 和 test-only geometry submit wrapper。
-   geometry capture 现支持正常 completion、source cancellation 与 physical
-   write-fault replay：`native_kernel_capture_joint_cancel`→OGCAP009（无 held checks，
-   `native_kernel_cancel_joint`+`native_kernel_drain_joint_reset`+
-   `native_kernel_observe_joint_reset_retired`，`-ECANCELED`，GNZ2/GNZ3 混合 fail closed），
-   `native_kernel_capture_joint_write_fault`→OGCAP008（对齐 owned writable 物理线，
-   GNZ3 status3/stage6、`-EIO`、不在线上传播 fault address）；`native_kernel_capture_joint_uniform_read_fault`→OGCAP010
-   （GNZ3 status1/stage5、`-EIO`）；旧 GNZ2 路径不变，未注册 DRM ioctl/UAPI，GJP2 不走
-   `GET_PARAM`。geometry host sanitizer、protected-joint sanitizer/negative-controls、
-   unified race、native submit、native MMIO capture + `native_owner_capture` 解析（OGCAP007 回归；OGCAP008/9 解析接入）、
-   ASan/UBSan native-MMIO geometry cancel/write-fault、GNZ3 oracle 均通过；本增量未改
-   Scala RTL。尚未运行 live DUT，也
-   未声明原 shader CU/frame、产品 FPS、物理时序或 P39/P40 验收完成；不增加 15/40 闭环计数。
-   [结果、限制与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#private-host-live-front-bridge)。
+  `--joint-geometry` full-target elaboration、`OGCAP007`/`OGNP0004`、geometry
+  probe/active-series、46 词 held/retired/POP 和 test-only geometry submit wrapper。
+  geometry capture 现支持正常 completion、source cancellation 与 physical
+  write-fault replay：`native_kernel_capture_joint_cancel`→OGCAP009（无 held checks，
+  `native_kernel_cancel_joint`+`native_kernel_drain_joint_reset`+
+  `native_kernel_observe_joint_reset_retired`，`-ECANCELED`，GNZ2/GNZ3 混合 fail closed），
+  `native_kernel_capture_joint_write_fault`→OGCAP008（对齐 owned writable 物理线，
+  GNZ3 status3/stage6、`-EIO`、不在线上传播 fault address）；`native_kernel_capture_joint_uniform_read_fault`→OGCAP010
+  （GNZ3 status1/stage5、`-EIO`）；旧 GNZ2 路径不变，未注册 DRM ioctl/UAPI，GJP2 不走
+  `GET_PARAM`。geometry host sanitizer、protected-joint sanitizer/negative-controls、
+  unified race、native submit、native MMIO capture + `native_owner_capture` 解析（OGCAP007 回归；OGCAP008/9 解析接入）、
+  ASan/UBSan native-MMIO geometry cancel/write-fault、GNZ3 oracle 均通过；本增量未改
+  Scala RTL。尚未运行 live DUT，也
+  未声明原 shader CU/frame、产品 FPS、物理时序或 P39/P40 验收完成；不增加 15/40 闭环计数。
+  [结果、限制与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#private-host-live-front-bridge)。
+- 同一 bridge 的 **Stage A synthetic live bring-up** 已实现：
+  `userspace/tests/native_joint_geometry_live_flow.c` 在一个 session 提交恰好
+  isoline/triangle/quad 三条 normal record，每条使用独立 code/default GEM、
+  literal 19-word GS 与 base four-stage fixture，并导出一个 `union.memory`；
+  `build_native_joint_geometry_live_producer.py` 直接编译 fixture/frame 与提取的
+  生产 MMIO body，支持 `--sanitize` 且不需要 Mesa；`qualify_native_joint_geometry_live.py`
+  探测 exact profile，逐条验证 OGCAP007、46 词 held/retired GNZ3、foreign writable
+  排除、实际 retirement trace、物理 RAM/read-only/image guard、单独 cleanup/final
+  authorization 与 executor/producer 退出0。synthetic image payload 不预测像素值，
+  只要求实际 `writeBusBytes>0` 和 guard 完整；CPU preflight 明确 `DUT=false` 且保留
+  pending fence。实现与本地 CPU 检查完成，exact-target live DUT pending；这不是
+  原 Mesa shader 证据，不关闭 P16/P17/P39/P40，不改变 15/40，也不声明产品 FPS/物理时序。
+  本地 GNZ3/Stage A oracle 与 host 检查 11/11，pinned Linux ASan/UBSan producer build
+  和 pending-fence preflight 通过。复现：
+  `python3 -B scripts/test_native_joint_geometry_live_oracle.py`、
+  `python3 -B scripts/build_native_joint_geometry_live_producer.py --sanitize --build .artifacts/joint-geometry-producer`、
+  `python3 -B scripts/qualify_native_joint_geometry_live.py --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut --build-only`，
+  实际资格命令去掉 `--build-only`。
+  [结果、限制与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#stage-a-synthetic-live-bring-up)。
 - P16 原 draw catalog/invocation range 捕获、内部语言程序 v3、程序快照
   权限边界与 FS8/9 私有程序验证的六个逻辑提交已通过 #825 合入。
   [交付范围、结果与限制](P16_INVOCATION_SOURCE_DELIVERY.md)：准确交付源完整 host
