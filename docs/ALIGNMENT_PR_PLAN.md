@@ -143,9 +143,12 @@
   排除、实际 retirement trace、物理 RAM/read-only/image guard、单独 cleanup/final
   authorization 与 executor/producer 退出0。synthetic image payload 不预测像素值，
   只要求实际 `writeBusBytes>0` 和 guard 完整；CPU preflight 明确 `DUT=false` 且保留
-  pending fence。实现与本地 CPU 检查完成，exact-target live DUT pending；这不是
-  原 Mesa shader 证据，不关闭 P16/P17/P39/P40，不改变 15/40，也不声明产品 FPS/物理时序。
-  本地 GNZ3/Stage A oracle 与 host 检查 11/11，pinned Linux ASan/UBSan producer build
+  pending fence。exact-target 三域 live DUT 已在同一 RAM/单 reset 上通过，record
+  0/1/2 分别于 11,552 / 10,768 / 10,632 service cycles 退休，46 词 held/retired
+  GNZ3、物理 guard、实际 retirement trace 与 owner/context cleanup 全部通过；
+  执行源 GPU `a6c5501e`、FlashSim `bfe7f2c`。这不是原 Mesa shader 证据，负例
+  fault/cancel、P16/P17/P39/P40 联合验收和产品 FPS/物理时序仍 pending，不改变 15/40。
+  本地 GNZ3/Stage A oracle 与 host 检查 12/12，pinned Linux ASan/UBSan producer build
   和 pending-fence preflight 通过。复现：
   `python3 -B scripts/test_native_joint_geometry_live_oracle.py`、
   `python3 -B scripts/build_native_joint_geometry_live_producer.py --sanitize --build .artifacts/joint-geometry-producer`、

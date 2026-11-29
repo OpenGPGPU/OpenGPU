@@ -138,10 +138,16 @@ only after that final authorization. CPU preflight emits only admission/capture
 artifacts, prints `DUT=false; fence=pending`, and intentionally leaves the fence
 pending without fabricating held or retired completion.
 
-The exact-target live DUT has not been run in this delivery. This is synthetic
-private-host bring-up only, not original Mesa evidence, and does not close
-P16/P17/P39/P40 or change 15/40. Original-shader CU/frame, product-FPS and physical
-timing remain unqualified.
+The exact-target live DUT passed all three synthetic records on one exported RAM
+image and one reset. Isoline/triangle/quad retired in 11,552 / 10,768 / 10,632
+service cycles; every held/retired GNZ3 word, physical guard, retirement trace and
+acknowledged owner/context cleanup check passed. The source-bound run used GPU
+`a6c5501e`, FlashSim `bfe7f2c`, DUT header
+`6431cc058c7e3229bbd244eae00197541d165107b2b0d81cd8ec170843c4f443` and executor
+`c6d2f84bb8ec1ea56df917d7e9c01e6def1c78f1088c0a0f8ab73ceea7c49fb2`.
+This remains synthetic private-host bring-up, not original Mesa evidence, and does
+not close P16/P17/P39/P40 or change 15/40. Original-shader CU/frame, negative
+fault/cancel replay, product-FPS and physical timing remain unqualified.
 
 ## Validation
 
@@ -175,7 +181,9 @@ timing remain unqualified.
   producer build and pending-fence CPU preflight. The synthetic producer also
   compiles with ASan/UBSan and passes CPU preflight in the pinned Linux compiler
   image. Native submit and native MMIO capture with the `OGCAP007` parser pass
-  under ASan/UBSan. No exact-target live DUT was run.
+  under ASan/UBSan. The exact-target three-record live DUT replay and acknowledged
+  cleanup passed; the controller/oracle suite now passes 12/12 after fixing the
+  retired-response magic and full domain-bearing `PATTERN` comparison.
 - A fresh ARM64 Linux 7.2/GCC 15.2 Kbuild compiles every `gpu_drv` module object,
   including `opengpu_protected_tessellation_joint_geometry.o`, then MODPOST and
   `gpu_drv.ko`. `-Werror=frame-larger-than=2048` passes. The module was not loaded.

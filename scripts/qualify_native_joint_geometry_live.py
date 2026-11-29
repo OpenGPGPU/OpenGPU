@@ -117,7 +117,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout):
                 verify_guards(before, after, rows, row, writable)
             previous = result
             check_inputs(identities)
-            atomic(session / (stem + '.retired.response'), b'OGJR0001' + response)
+            atomic(session / (stem + '.retired.response'), response)
             retired_records.append(retired)
             print(f'Synthetic geometry record {index} retired in {retired["serviceCycles"]} service cycles',
                   flush=True)

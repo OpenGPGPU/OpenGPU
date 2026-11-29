@@ -244,11 +244,14 @@ class JointGeometryLiveOracle(unittest.TestCase):
 
     def test_capture_requires_geometry_kind_and_complete_map(self):
         value = profile_words(profile())
-        data = packet(value, self.row)
-        command, regs, writable = capture(data, value.discovery, 7, self.row)
-        self.assertEqual((command, regs[0x100], writable), (5, 0x474a0200, [(0x1000, 0x2000)]))
+        for domain in range(3):
+            row = dict(self.row, domain=domain)
+            data = packet(value, row)
+            command, regs, writable = capture(data, value.discovery, 7, row)
+            self.assertEqual((command, regs[0x100], writable),
+                             (5, 0x474a0200 | (domain << 1), [(0x1000, 0x2000)]))
         with self.assertRaisesRegex(ValueError, 'format'):
-            capture(b'OGCAP003' + data[8:], value.discovery, 7, self.row)
+            capture(b'OGCAP003' + packet(value, self.row)[8:], value.discovery, 7, self.row)
         wrong = bytearray(data)
         wrong[-4:] = struct.pack('<I', 1)
         with self.assertRaisesRegex(ValueError, 'trailing|witnesses|truncated'):
@@ -275,6 +278,18 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertIn('OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_V1', mask.group(1))
         self.assertIn('OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_GEOMETRY_V1', mask.group(1))
         self.assertNotIn('OPENGPU_PARAM_TESS_JOINT_GEOMETRY', (ROOT / 'driver/opengpu_drm.h').read_text())
+
+    def test_controller_sends_retired_receipt_without_duplicate_magic(self):
+        source = (ROOT / 'scripts/qualify_native_joint_geometry_live.py').read_text()
+        self.assertIn("atomic(session / (stem + '.retired.response'), response)", source)
+        self.assertNotIn("b'OGJR0001' + response", source)
+        value = held(self.row)
+        retired = dict(value, phase='retired', ownerReplay=True, retiredStatus=1, retiredIrq=1,
+                       retiredIrqAsserted=False, externalDrained=True, resets=1,
+                       resetsBetweenRecords=False, independentImagesRequired=True,
+                       clockQualified=False, fpsQualified=False, serviceCycles=5000, writeBusBytes=256)
+        payload = receipt_words(value, 'held', 5, 7, self.row)
+        self.assertTrue(retired_receipt(retired, payload, 5, 7, self.row).startswith(b'OGJR0001'))
 
     def test_production_geometry_bodies_are_extracted(self):
         import test_native_mmio_capture as generator
