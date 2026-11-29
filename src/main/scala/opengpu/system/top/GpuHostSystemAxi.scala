@@ -1410,6 +1410,11 @@ class GpuHostSystemAxi(
         }
 
         jointGeometryTessellation.foreach { path =>
+          if (!jointTessellationNative) {
+            host.io.jointTessellationSubmit.get.ready := false.B
+            host.io.jointTessellationCompletion.get.valid := false.B
+            host.io.jointTessellationCompletion.get.bits := 0.U.asTypeOf(host.io.jointTessellationCompletion.get.bits)
+          }
           val next = Wire(Decoupled(new TessellationJointGeometryJobRequest(commandIdWidth)))
           next <> host.io.jointTessellationGeometrySubmit.get
           dispatchTessellation(next, path.io.submit, path.io.completion.valid)
