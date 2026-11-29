@@ -11,6 +11,7 @@ class TessellationImageBankOwner extends Module {
     val offer = Input(Vec(3, Bool()))
     val retired = Input(Bool())
     val drained = Input(Bool())
+    val bankDrained = Input(Bool())
     val active = Output(Bool())
     val domain = Output(UInt(2.W))
     val grant = Output(Vec(3, Bool()))
@@ -28,5 +29,5 @@ class TessellationImageBankOwner extends Module {
     assert(io.drained, "shared tessellation image bank changed owner before drain")
     active := false.B
   }
-  when(!active) { assert(io.drained, "shared tessellation image bank is busy without an owner") }
+  when(!active) { assert(io.bankDrained, "shared tessellation image bank is busy without an owner") }
 }

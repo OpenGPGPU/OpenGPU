@@ -320,6 +320,7 @@ class TessellationJointThreeDomainGeometryJobImage(
   private val resourcesDrained = commonDrained && payloadDrained && invalidationDrained
 
   imageOwner.io.drained := resourcesDrained
+  imageOwner.io.bankDrained := imagesDrained
   imageOwner.io.retired := imageOwner.io.active && retirementPending && resourcesDrained
   when(imageOwner.io.retired) { retirementPending := false.B }
 
