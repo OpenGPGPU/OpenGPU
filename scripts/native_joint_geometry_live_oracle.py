@@ -241,9 +241,10 @@ def capture(data, discovery, context, row):
     require(regs.get(0xc4) == command and regs.get(0xc8) == 15 and regs.get(0xfc) == 512 and
             regs.get(0x108) == context and regs.get(0x10c) == row['pass'] and
             regs.get(0x110) == row['generation'] and
-            regs.get(0x100, 0) & ~7 == 0x474a0200 | (row['domain'] << 1) and
+            regs.get(0x100, 0) == 0x474a0200 | (row['domain'] << 1) and
             trace[-1:] == [(1, 0x11c, 1, 0)],
-            'protected geometry MMIO command changed its original identity or domain')
+            f'protected geometry MMIO command changed its original identity or domain: '
+            f'command={command} context={context} row={row} regs={regs} tail={trace[-1:]}')
     require([item[0] for item in checks] == [0x124] + [address(index) for index in range(WORDS)] and
             [item[1] for item in checks] == [0xffffffff] + [0xffffffff] * 8 + [0] * 38,
             'protected geometry capture lost the GNZ3 address map or report kind')
