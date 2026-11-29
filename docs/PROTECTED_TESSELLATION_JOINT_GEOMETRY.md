@@ -100,8 +100,48 @@ physical line, GNZ3 status 3/stage 6, `-EIO`, and no propagated fault address.
 `native_kernel_capture_joint_uniform_read_fault` produces an OGCAP010 uniform-read-
 fault replay capture (GNZ3 status 1/stage 5, `-EIO`). The existing GNZ2
 cancel/read-fault formats and behavior are unchanged. No geometry ioctl/DRM UAPI
-is added; this is still a prerequisite bridge only: no live DUT session,
-original-shader CU/frame, product-FPS or physical-timing result is claimed.
+is added.
+
+### Stage A synthetic live bring-up
+
+`userspace/tests/native_joint_geometry_live_flow.c` is the missing private-host
+caller. It accepts `PROFILE_BIN SESSION_DIR [--cpu-preflight]` (and the existing
+`--cpu-preflight SESSION_DIR` form), creates one profile/session, and submits
+exactly three normal records for domains 0/1/2. Each record has distinct code and
+default GEMs and uses the shared synthetic 19-word GS plus base four-stage fixture.
+The fixture contains literal programs, not original Mesa shaders. It still runs
+the actual snapshot, geometry BUILD/prepare/publish, scheduler, MMIO drain and
+owner/MMU composition. `original-inputs.json` records the actual physical image
+GEM allocation returned by `native_kernel_original_physical`; one `union.memory`
+is exported for all three records.
+
+`scripts/build_native_joint_geometry_live_producer.py` compiles that caller and
+the fixture/frame units directly with the extracted production MMIO bodies and
+existing stubs. It requires no Mesa build or SDK and supports `--sanitize`.
+`scripts/qualify_native_joint_geometry_live.py` probes the exact geometry profile,
+validates `OGNP0004`, launches the producer in the pinned compiler image, and
+runs `--active-joint-geometry-owner-series`. For every record it checks OGCAP007,
+discovery/domain/context/pass/generation, unique command identity, owned image
+coverage and exclusion of foreign image allocations. Held and retired receipts
+must match all 46 GNZ3 words. The executor validates the actual driver retirement
+trace before publishing retirement; the controller then compares physical RAM,
+requires every changed byte to be writable, and preserves all image-allocation
+bytes outside the declared image view. Synthetic image payload semantics are not
+independently predicted: acceptance requires actual `writeBusBytes>0` plus these
+byte guards.
+
+Cleanup is separately authorized only after all three output/guard checks and
+input hashes pass. The controller requires `cleanup.json` with one reset, no RAM
+replacement, nonzero PTE clears/shootdowns/batches, executor exit 0, final
+authorization and producer exit 0. The producer destroys its session/profile
+only after that final authorization. CPU preflight emits only admission/capture
+artifacts, prints `DUT=false; fence=pending`, and intentionally leaves the fence
+pending without fabricating held or retired completion.
+
+The exact-target live DUT has not been run in this delivery. This is synthetic
+private-host bring-up only, not original Mesa evidence, and does not close
+P16/P17/P39/P40 or change 15/40. Original-shader CU/frame, product-FPS and physical
+timing remain unqualified.
 
 ## Validation
 
@@ -130,9 +170,12 @@ original-shader CU/frame, product-FPS or physical-timing result is claimed.
   under ASan/UBSan.
 - The live-front exact target passes profile 4/4, exact-profile elaboration 1/1
   and geometry-only elaboration 1/1 after JDK21 `Test / compile`. The GNZ3 Python
-  oracle passes 6/6; both Python selector suites, geometry-host sanitizer,
-  protected-joint sanitizer/negative-controls, unified race, native submit and
-  native MMIO capture with the `OGCAP007` parser pass. No live DUT was run.
+  oracle and Stage A host checks pass 11/11, including row/allocation validation,
+  writable/read-only/image guards, cleanup fields, public-ioctl exclusion, a real
+  producer build and pending-fence CPU preflight. The synthetic producer also
+  compiles with ASan/UBSan and passes CPU preflight in the pinned Linux compiler
+  image. Native submit and native MMIO capture with the `OGCAP007` parser pass
+  under ASan/UBSan. No exact-target live DUT was run.
 - A fresh ARM64 Linux 7.2/GCC 15.2 Kbuild compiles every `gpu_drv` module object,
   including `opengpu_protected_tessellation_joint_geometry.o`, then MODPOST and
   `gpu_drv.ko`. `-Werror=frame-larger-than=2048` passes. The module was not loaded.
@@ -148,11 +191,13 @@ private host presence only, and the legacy native-source validator receives a
 mask without bits22/23. Raster discard and all feedback/TF command metadata remain
 rejected on this private route.
 
-It does not close P17, P39 or P40 and does not replace their actual CU/frame,
-range/image ownership or product checks. No original-shader CU/frame,
-product-FPS or physical-timing result is claimed. The later #961/#962 direct
-typed-isoline evidence and the clear-only shared-owner run do not remove the
-protected-host, three-domain, fault/cancel or product limits described above.
+Stage A does not close P16, P17, P39 or P40 and does not replace their actual
+CU/frame, range/image ownership or product checks. Its three literal-program
+records provide no original Mesa shader evidence or independent pixel-value
+oracle. No original-shader CU/frame, product-FPS or physical-timing result is
+claimed. The later #961/#962 direct typed-isoline evidence and the clear-only
+shared-owner run do not remove the protected-host, three-domain, fault/cancel or
+product limits described above.
 
 ## Reproduction
 
@@ -172,6 +217,15 @@ python3 -B scripts/generate_protected_tessellation_joint_geometry_abi.py --check
 python3 -B scripts/test_protected_tessellation_joint_abi.py
 python3 -B scripts/test_protected_tessellation_joint_geometry_host.py
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
+python3 -B scripts/build_native_joint_geometry_live_producer.py --sanitize \
+  --build .artifacts/joint-geometry-producer
+mkdir -p .artifacts/joint-geometry-preflight
+.artifacts/joint-geometry-producer/native-joint-geometry \
+  --cpu-preflight .artifacts/joint-geometry-preflight
+python3 -B scripts/qualify_native_joint_geometry_live.py \
+  --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut --build-only
+python3 -B scripts/qualify_native_joint_geometry_live.py \
+  --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
 python3 -B scripts/test_protected_tessellation_joint.py --sanitize --negative-controls
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_unified_completion_race.py
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_submit.py

@@ -62,7 +62,7 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
     if(cpu_preflight) {
         live_path(path,"record-0.capture");
         live_require(!native_kernel_capture(session,0,path,100000000,32),"joint geometry preflight capture");
-        puts("Original joint geometry DRM and Sv32 preflight PASS. DUT=false");
+        puts("Synthetic private geometry DRM and Sv32 preflight PASS. DUT=false; fence=pending");
         fflush(stdout);
         _Exit(0);
     }

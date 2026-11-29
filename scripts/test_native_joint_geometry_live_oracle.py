@@ -1,16 +1,32 @@
 #!/usr/bin/env python3
 from pathlib import Path
+import json
 import re
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 
+from native_graphics_uniform_oracle import SparseMemory
 from native_joint_geometry_live_oracle import (
-    GEOMETRY_BASE, MAGIC, PROFILE, TAIL_BASE, WORDS, address, capture, decode,
-    profile_words, receipt_words, retired_receipt,
+    GEOMETRY_BASE, MAGIC, PROFILE, TAIL_BASE, WORDS, address, capture, cleanup_checked,
+    decode, original_records, owned_writable, profile_words, receipt_words, retired_receipt,
+    verify_guards,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def sparse(path, pages):
+    data = bytearray(b'OGMEM001' + struct.pack('<II', len(pages), len(pages)))
+    for base, contents in sorted(pages.items()):
+        if len(contents) != 4096:
+            raise ValueError('invalid sparse fixture page')
+        data.extend(struct.pack('<QQII', base, base + 4096, 0xa5, 0))
+    for base, contents in sorted(pages.items()):
+        data.extend(struct.pack('<Q', base) + contents)
+    path.write_bytes(data)
 
 
 def profile():
@@ -32,7 +48,7 @@ def profile():
     words = [dict(address=base + 4 * index, value=value)
              for base, values in blocks for index, value in enumerate(values)]
     registers = [dict(address=item[0], value=item[1]) for item in (
-        (0, 0x47550002), (0x60, 0x06864060), (0x68, 0x160), (0x320, 1048576), (0x158, 0x02020810))]
+        (0, 0x47550002), (0x60, 0x22c08040), (0x68, 0x160), (0x320, 1048576), (0x158, 0x02020810))]
     return dict(schema='opengpu-protected-joint-geometry-owner-profile-v1',
                 resetCount=1, gpuExecution=False, words=words, registers=registers)
 
@@ -65,6 +81,10 @@ def packet(profile_value, row):
 
 class JointGeometryLiveOracle(unittest.TestCase):
     row = {'record': 0, 'domain': 0, 'pass': 11, 'generation': 41}
+
+    @classmethod
+    def setUpClass(cls):
+        (ROOT / '.artifacts').mkdir(exist_ok=True)
 
     def test_exact_profile_and_ognp0004_wire(self):
         value = profile_words(profile())
@@ -114,6 +134,114 @@ class JointGeometryLiveOracle(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed held GNZ3'):
             retired_receipt(changed, payload, 5, 7, self.row)
 
+    def test_synthetic_rows_bind_three_actual_image_allocations(self):
+        rows = [{'record': index, 'domain': index, 'pass': 8, 'generation': 9,
+                 'allocation': 0x1000 + index * 4096, 'allocationBytes': 4096,
+                 'imageOffset': 0, 'imageBytes': 1024} for index in range(3)]
+        value = dict(context=7, cpuPreflight=False, records=rows)
+        with tempfile.TemporaryDirectory(dir=ROOT / '.artifacts') as directory:
+            path = Path(directory) / 'union.memory'
+            sparse(path, {row['allocation']: b'\xa5' * 4096 for row in rows})
+            with SparseMemory(path) as memory:
+                self.assertEqual(original_records(value, memory), (7, rows))
+                wrong = dict(value, records=[dict(row) for row in rows])
+                wrong['records'][1]['domain'] = 0
+                with self.assertRaisesRegex(ValueError, 'domain'):
+                    original_records(wrong, memory)
+                wrong = dict(value, records=[dict(row) for row in rows])
+                wrong['records'][1]['allocation'] = rows[0]['allocation']
+                with self.assertRaisesRegex(ValueError, 'aliased'):
+                    original_records(wrong, memory)
+                wrong = dict(value, records=[dict(row) for row in rows])
+                wrong['records'][2]['allocationBytes'] = 8192
+                with self.assertRaisesRegex(ValueError, 'allocation'):
+                    original_records(wrong, memory)
+
+    def test_writable_image_and_physical_guard_oracle(self):
+        row = {'record': 0, 'domain': 0, 'pass': 8, 'generation': 9, 'allocation': 0x1000,
+               'allocationBytes': 4096, 'imageOffset': 64, 'imageBytes': 1024}
+        rows = [row]
+        with tempfile.TemporaryDirectory(dir=ROOT / '.artifacts') as directory:
+            before, after = (Path(directory) / name for name in ('before.memory', 'after.memory'))
+            initial = bytes([0xa5]) * 4096
+            changed = bytearray(initial)
+            changed[64], changed[1087] = 1, 2
+            sparse(before, {0x1000: initial, 0x2000: initial})
+            sparse(after, {0x1000: bytes(changed), 0x2000: initial})
+            with SparseMemory(before) as old, SparseMemory(after) as new:
+                verify_guards(old, new, rows, row, [(0x1000, 0x2000)])
+                for offset in (0, 63, 1088, 4095, 4096):
+                    image_page, readonly_page = bytearray(changed), bytearray(initial)
+                    (image_page if offset < 4096 else readonly_page)[offset & 4095] ^= 1
+                    sparse(after, {0x1000: bytes(image_page), 0x2000: bytes(readonly_page)})
+                    with SparseMemory(after) as mutated:
+                        with self.assertRaisesRegex(ValueError, 'guard|read-only'):
+                            verify_guards(old, mutated, rows, row, [(0x1000, 0x2000)])
+            foreign = dict(row, record=1, domain=1, allocation=0x2000)
+            with self.assertRaisesRegex(ValueError, 'foreign'):
+                owned_writable([row, foreign], row, [(0x1000, 0x3000)])
+
+    def test_cleanup_requires_one_reset_and_actual_revocations(self):
+        value = dict(phase='cleanup', ownerCleanupObserved=True, contextCleanupObserved=True,
+                     records=3, batches=4, pteClears=20, shootdowns=5, resetCount=1,
+                     ramReplaced=False, imagesPreserved=True, externalDrained=True,
+                     sourceQualificationRequired=True, clockQualified=False, fpsQualified=False)
+        cleanup_checked(value)
+        for key, wrong in (('records', 2), ('resetCount', 2), ('ramReplaced', True),
+                           ('pteClears', 0), ('shootdowns', 0)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                cleanup_checked(dict(value, **{key: wrong}))
+
+    def test_synthetic_producer_cpu_preflight_leaves_the_fence_pending(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='geometry-producer-', dir=parent) as directory:
+            root = Path(directory)
+            build = root / 'build'
+            subprocess.run([sys.executable, '-B', ROOT / 'scripts/build_native_joint_geometry_live_producer.py',
+                            '--build', build], check=True, timeout=180)
+            receipt = json.loads((build / 'producer-build.json').read_text())
+            self.assertIn('driver/opengpu_private_snapshot.c', receipt['sources'])
+            import qualify_native_joint_geometry_live as controller
+            identities = {}
+            controller.check_producer_build(root, identities, sanitize=False)
+            controller.check_inputs(identities)
+            self.assertIn(ROOT / 'driver/opengpu_private_snapshot.c', identities)
+            session = root / 'session'
+            session.mkdir()
+            result = subprocess.run([build / 'native-joint-geometry', '--cpu-preflight', session],
+                                    check=True, capture_output=True, text=True, timeout=30)
+            self.assertIn('DUT=false', result.stdout)
+            self.assertIn('fence=pending', result.stdout)
+            value = json.loads((session / 'original-inputs.json').read_text())
+            with SparseMemory(session / 'union.memory') as memory:
+                context, rows = original_records(value, memory, preflight=True)
+            expected = profile_words(profile())
+            command, _, _ = capture((session / 'record-0.capture').read_bytes(),
+                                    expected.discovery, context, rows[0])
+            self.assertTrue(0 < command < 256)
+            for name in ('record-1.capture', 'record-2.capture', 'record-0.held.json',
+                         'record-0.retire', 'record-0.retired.json', 'cleanup.begin', 'cleanup.json'):
+                self.assertFalse((session / name).exists(), name)
+            optional = root / 'optional-session'
+            optional.mkdir()
+            unused_profile = root / 'unused-profile.bin'
+            unused_profile.write_bytes(b'not a DUT profile')
+            result = subprocess.run([build / 'native-joint-geometry', unused_profile, optional,
+                                     '--cpu-preflight'], check=True, capture_output=True, text=True,
+                                    timeout=30)
+            self.assertIn('DUT=false; fence=pending', result.stdout)
+
+    def test_controller_recipe_is_synthetic_and_has_no_mesa_mounts(self):
+        import qualify_native_joint_geometry_live as controller
+        command = controller.docker_command(Path('/joint-out'), 'geometry-test', 30)
+        self.assertEqual(command[0], 'docker')
+        self.assertEqual(command.count('--name'), 1)
+        self.assertFalse(any('mesa' in argument.lower() for argument in command))
+        self.assertIn('build_native_joint_geometry_live_producer.py --sanitize', command[-1])
+        self.assertIn('exec /joint-out/build/native-joint-geometry /joint-out/profile.bin /joint-out/session',
+                      command[-1])
+
     def test_capture_requires_geometry_kind_and_complete_map(self):
         value = profile_words(profile())
         data = packet(value, self.row)
@@ -150,6 +278,7 @@ class JointGeometryLiveOracle(unittest.TestCase):
 
     def test_production_geometry_bodies_are_extracted(self):
         import test_native_mmio_capture as generator
+        (ROOT / '.artifacts').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / '.artifacts') as directory:
             generator.write_bodies(Path(directory))
             for name in ('joint_geometry_profile', 'joint_geometry_submit'):
