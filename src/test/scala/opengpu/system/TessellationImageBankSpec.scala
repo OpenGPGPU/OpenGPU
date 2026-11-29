@@ -11,6 +11,7 @@ class TessellationImageBankOwnerSpec extends AnyFlatSpec {
   it should "retain a classified owner through delayed drain and retirement without resetting between domains" in {
     simulate(new TessellationImageBankOwner) { d =>
       d.io.offer.foreach(_.poke(false.B)); d.io.retired.poke(false.B); d.io.drained.poke(true.B)
+      d.io.bankDrained.poke(true.B)
       d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
       for (domain <- Seq(0, 2, 1, 2, 0, 1)) {
         d.io.active.expect(false.B); d.io.grant.foreach(_.expect(false.B))
@@ -27,6 +28,8 @@ class TessellationImageBankOwnerSpec extends AnyFlatSpec {
         d.io.retired.poke(true.B); d.clock.step(); d.io.retired.poke(false.B)
         d.io.active.expect(false.B)
       }
+      d.io.drained.poke(false.B); d.io.bankDrained.poke(true.B); d.clock.step(3)
+      d.io.active.expect(false.B)
     }
   }
 }
