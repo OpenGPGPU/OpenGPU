@@ -261,14 +261,42 @@ exits. The executor reused the prepared model and verified the replay driver
 inputs byte for byte against the original three-domain run. The 15-record
 synthetic recovery regression, 19 geometry oracle tests, ASan/UBSan MMIO
 capture/parser and 183 selector tests also passed. The alignment count remains
-15/40. Fault and cancellation coverage for the other stages on the same joint
-host, full configuration coverage and product qualification remain pending.
+15/40.
 
 ```sh
 python3 -B scripts/qualify_native_joint_geometry_live.py --original-uniform-recovery \
   --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py --executor-root .
+```
+
+### Original TCS and TES uniform-data recovery
+
+The same two-CU geometry DUT passed 27 original Mesa records each for TCS
+and TES across isoline, triangle and quad. The controller resolved
+`defaults[255].w` and `block11.data[1023].w` through each stage's relocated
+GNT7/8/9 GUR3 root and the placed read-only Sv32 mappings. The linked UBO
+uses API binding 23 for TCS and 35 for TES.
+
+Each stage ran six exact physical RRESP faults, six delayed-read cancellations
+and fifteen healthy draws in the same DUT and RAM. The faults returned GNZ3
+status 1 at stage 5 with zero retired ranges. The resets drained the selected R
+response and passed the stale-completion, quiet-window and SATP checks. All
+negative commands preserved the four MRT allocations. Every healthy draw
+matched the independent image oracle, and both runs passed guard checks,
+retirement and acknowledged PTE, shootdown and context cleanup.
+
+The runs reused the prepared model after checking the native driver and model
+input hashes. The default GS path passed its 27-record regression and synthetic
+Stage B passed all 15 records. The 20 geometry oracle tests, ASan/UBSan MMIO
+capture and suite selector checks also passed. VS and FS uniform recovery,
+full configuration coverage and the 2-CU VGA60 product gate are pending.
+
+```sh
+for stage in tcs tes; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --original-uniform-recovery \
+    --uniform-stage "$stage" --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut || exit
+done
 ```
 
 ## Validation
