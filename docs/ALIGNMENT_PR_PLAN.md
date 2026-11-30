@@ -168,11 +168,17 @@
   可写 scratch 排除区间的绑定。其余 uniform 故障矩阵、完整资源与配置矩阵、公开接口和
   2-CU VGA60 仍待验收，完成数保持 15/40。
   [结果、限制与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-mesa-three-domain-replay)。
-- 原 Mesa TCS、TES、GS uniform 数据恢复在双 CU 几何 DUT 上各通过三域 27 笔。
+- 原 Mesa VS、TCS、TES、GS、FS uniform 数据恢复在双 CU 几何 DUT 上各通过三域 27 笔，共 135 笔。
   每阶段的 `defaults[255].w` 和 `block11.data[1023].w` 末字均验证精确的物理 RRESP 故障、
-  延迟 R 响应取消排空及后续健康复用。36 笔负例保全四 MRT，45 笔健康帧通过独立图像校验，
-  全部通过 guard 和 PTE/context 清理。VS、FS uniform 恢复、配置矩阵及产品资格仍待验收。
-  [TCS/TES 结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-tcs-and-tes-uniform-data-recovery)。
+  延迟 R 响应取消排空及后续健康复用。60 笔负例保全四 MRT，75 笔健康帧通过独立图像校验，
+  全部通过 guard 和 PTE/context 清理。
+  [TCS/TES](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-tcs-and-tes-uniform-data-recovery)
+  和 [VS/FS](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-vs-and-fs-uniform-data-recovery)。
+- P39 原 VS 变体在同一双 CU 几何 DUT 和 RAM 上通过六笔 4×4 indexed PATCHES。
+  三域各提交原版和变体。每对只改变已放置的 VS 可执行代码，四个 MRT 的有效像素均出现预期 XOR，
+  并通过完整图像与 guard 校验、GNZ3 退役及 PTE/context 清理。完整资源、独立并发 owner 与
+  2-CU VGA60 仍待验收，完成数为 15/40。
+  [结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-vertex-shader-mutation)。
 - P16 原 draw catalog/invocation range 捕获、内部语言程序 v3、程序快照
   权限边界与 FS8/9 私有程序验证的六个逻辑提交已通过 #825 合入。
   [交付范围、结果与限制](P16_INVOCATION_SOURCE_DELIVERY.md)：准确交付源完整 host
