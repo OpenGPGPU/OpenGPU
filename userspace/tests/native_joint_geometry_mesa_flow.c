@@ -118,14 +118,14 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     return source;
 }
 
-static void write_code(const struct opengpu_native_five_description *shader, unsigned domain,
+static void write_code(const struct opengpu_native_five_description *shader, unsigned record,
     const char *directory)
 {
     for (unsigned i = 0; i < 5; i++) {
         const struct drm_opengpu_native_program_view *code = &shader->code[i];
         assert(code->bytes && !code->entry_offset && code->offset + code->bytes <= bos[code->handle].size);
         char name[48], filename[4096];
-        snprintf(name, sizeof(name), "record-%u-stage-%u.words", domain, i);
+        snprintf(name, sizeof(name), "record-%u-stage-%u.words", record, i);
         path(filename, directory, name);
         FILE *file = fopen(filename, "wx");
         assert(file && fwrite(bos[code->handle].data + code->offset, 1, code->bytes, file) == code->bytes &&
@@ -134,14 +134,14 @@ static void write_code(const struct opengpu_native_five_description *shader, uns
 }
 
 static void submit_domain(struct pipe_context *pipe, const struct opengpu_native_binned_host_caps *caps,
-    const char *sources, const char *directory, unsigned domain, FILE *layout)
+    const char *sources, const char *directory, unsigned record, unsigned domain, FILE *layout)
 {
     struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader));
     assert(shader.vertex_layout.attributes == 1 && shader.vertex_layout.varyings == 16);
     assert(shader.fragment.metadata.abi_version == 5 && shader.fragment.metadata.color_slots == 4);
-    write_code(&shader, domain, directory);
+    write_code(&shader, record, directory);
 
     struct pipe_screen *screen = pipe->screen;
     struct opengpu_native_joint_view vertices = view(screen, 256 * 16, 64);
@@ -151,19 +151,19 @@ static void submit_domain(struct pipe_context *pipe, const struct opengpu_native
     struct opengpu_native_joint_view indices = view(screen, 4, 2);
     memcpy(map_view(&indices), (unsigned char[]){4, 255, 3, 0}, 4);
     struct opengpu_native_joint_catalog_draw draw = {
-        .count = 2, .instances = 1, .base_instance = 7, .token = 41 + domain,
+        .count = 2, .instances = 1, .base_instance = 7, .token = 41 + record,
         .indexed = 1, .index_format = 1, .first_index = 1, .base_vertex = -1,
         .indices = indices, .primitive_restart = 1,
         .scratch = view(screen, (7 + 4 + 4 * shader.vertex_layout.varyings) * 512, 64),
     };
     draw.attributes[0] = (struct opengpu_native_draw_attribute){.enabled = 1, .binding = 15, .components = 4};
     draw.bindings[15] = (struct opengpu_native_joint_binding){.view = vertices, .stride = 16};
-    struct opengpu_native_joint_invocation invocation = {(UINT64_C(1) << 32) + domain + 3, 0, 2};
+    struct opengpu_native_joint_invocation invocation = {(UINT64_C(1) << 32) + record + 3, 0, 2};
     struct opengpu_native_joint_range_request range = {
-        .flags = 3, .task_id_base = 60 + domain * 8, .patch_count = 1, .patches_per_instance = 1, .instances = 1,
+        .flags = 3, .task_id_base = 60 + record * 8, .patch_count = 1, .patches_per_instance = 1, .instances = 1,
     };
     struct opengpu_native_joint_build_request request = {
-        .context = pipe, .pass = 11 + domain, .generation = 41 + domain, .state_count = 1,
+        .context = pipe, .pass = 11 + record, .generation = 41 + record, .state_count = 1,
         .draws = &draw, .draw_count = 1, .invocations = &invocation, .invocation_count = 1,
         .ranges = &range, .range_count = 1,
         .frame = {.width = WIDTH, .height = HEIGHT, .samples = 1, .color_mask = 15, .tile_log2 = 3},
@@ -197,7 +197,7 @@ static void submit_domain(struct pipe_context *pipe, const struct opengpu_native
     assert(!status);
 
     fprintf(layout, "%s{\"record\":%u,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
-        domain ? "," : "", domain, domain, request.pass, request.generation);
+        record ? "," : "", record, domain, request.pass, request.generation);
     for (unsigned i = 0; i < 4; i++) {
         struct opengpu_native_joint_view *image = &frame->attachments[i].image.view;
         uint64_t physical, allocation;
@@ -221,8 +221,10 @@ static void submit_domain(struct pipe_context *pipe, const struct opengpu_native
 
 int main(int argc, char **argv)
 {
-    if (argc != 4) {
-        fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight SESSION_DIR\n", stderr);
+    const bool uniform_cancel = argc == 5 && !strcmp(argv[4], "--uniform-cancel");
+    if (argc != 4 && !uniform_cancel) {
+        fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight SESSION_DIR [--uniform-cancel]\n",
+              stderr);
         return 2;
     }
     const bool cpu_preflight = !strcmp(argv[2], "--cpu-preflight");
@@ -254,17 +256,23 @@ int main(int argc, char **argv)
     assert(layout);
     fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"records\":[",
         context, cpu_preflight ? "true" : "false");
-    for (unsigned domain = 0; domain < JOINT_GEOMETRY_LIVE_RECORDS; domain++)
-        submit_domain(pipe, &caps, argv[1], argv[3], domain, layout);
+    const unsigned count = uniform_cancel ? JOINT_GEOMETRY_MESA_CANCEL_RECORDS : JOINT_GEOMETRY_LIVE_RECORDS;
+    for (unsigned record = 0; record < count; record++)
+        submit_domain(pipe, &caps, argv[1], argv[3], record,
+            uniform_cancel ? record / JOINT_GEOMETRY_MESA_CANCEL_PER_DOMAIN : record, layout);
     fputs("]}\n", layout);
     assert(!fclose(layout));
 
     joint_geometry_live_export(session, argv[3]);
-    joint_geometry_live_run(session, JOINT_GEOMETRY_LIVE_RECORDS, cpu_preflight, false);
+    joint_geometry_live_run(session, count, cpu_preflight,
+        uniform_cancel ? JOINT_GEOMETRY_LIVE_MESA_CANCEL : JOINT_GEOMETRY_LIVE_NORMAL);
     assert(!native_kernel_session_destroy(session));
     pipe->destroy(pipe);
     screen->destroy(screen);
     native_kernel_profile_destroy(profile);
-    puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
+    if (uniform_cancel)
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_CANCEL_DUT_CLEANUP records=9 domains=isoline,triangle,quad");
+    else
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     return 0;
 }
