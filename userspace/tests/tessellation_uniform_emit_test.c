@@ -227,8 +227,74 @@ static void language_guards(void){
     }
     puts("Language v3 real Mesa token parser: four stage/semantic forms and40 rejection fixtures PASS; CPU only");
 }
+static void tes_move(struct builder *b,unsigned dst_file,unsigned dst,unsigned mask,
+    unsigned src_file,unsigned src,unsigned channel){
+    struct tgsi_full_instruction i=tgsi_default_full_instruction();
+    i.Instruction.Opcode=TGSI_OPCODE_MOV;
+    i.Instruction.NumDstRegs=i.Instruction.NumSrcRegs=1;
+    i.Dst[0].Register.File=dst_file;
+    i.Dst[0].Register.Index=dst;
+    i.Dst[0].Register.WriteMask=mask;
+    i.Src[0].Register.File=src_file;
+    i.Src[0].Register.Index=src;
+    i.Src[0].Register.SwizzleX=i.Src[0].Register.SwizzleY=i.Src[0].Register.SwizzleZ=i.Src[0].Register.SwizzleW=channel;
+    APPEND(b,tgsi_build_full_instruction,i);
+}
+static void tes_register_pressure(struct builder *b,bool overlap){
+    memset(b,0,sizeof(*b));
+    b->h=(void *)b->t;
+    *b->h=tgsi_build_header();
+    struct tgsi_processor processor=tgsi_build_processor(PIPE_SHADER_TESS_EVAL,b->h);
+    memcpy(b->t+1,&processor,4);
+    property(b,TGSI_PROPERTY_TES_PRIM_MODE,PIPE_PRIM_LINES);
+    property(b,TGSI_PROPERTY_TES_SPACING,PIPE_TESS_SPACING_EQUAL);
+    property(b,TGSI_PROPERTY_TES_VERTEX_ORDER_CW,0);
+    property(b,TGSI_PROPERTY_TES_POINT_MODE,0);
+    property(b,TGSI_PROPERTY_NEXT_SHADER,PIPE_SHADER_FRAGMENT);
+    declaration(b,TGSI_FILE_OUTPUT,0,TGSI_SEMANTIC_POSITION,0);
+    struct tgsi_full_declaration temp=tgsi_default_full_declaration();
+    temp.Declaration.File=TGSI_FILE_TEMPORARY;
+    temp.Range.Last=19;
+    APPEND(b,tgsi_build_full_declaration,temp);
+    struct tgsi_full_immediate v=tgsi_default_full_immediate();
+    v.Immediate.DataType=TGSI_IMM_UINT32;v.Immediate.NrTokens=5;
+    v.u[0].Uint=0x3f800000;v.u[1].Uint=0x40000000;
+    APPEND(b,tgsi_build_full_immediate,v);
+    tes_move(b,TGSI_FILE_TEMPORARY,0,1,TGSI_FILE_IMMEDIATE,0,0);
+    for(unsigned i=1;i<20;i++){
+        tes_move(b,TGSI_FILE_TEMPORARY,i,1,TGSI_FILE_IMMEDIATE,0,1);
+        if(!overlap)tes_move(b,TGSI_FILE_OUTPUT,0,2,TGSI_FILE_TEMPORARY,i,0);
+    }
+    if(overlap)for(unsigned i=1;i<20;i++)
+        tes_move(b,TGSI_FILE_OUTPUT,0,2,TGSI_FILE_TEMPORARY,i,0);
+    tes_move(b,TGSI_FILE_OUTPUT,0,1,TGSI_FILE_TEMPORARY,0,0);
+    tes_move(b,TGSI_FILE_OUTPUT,0,12,TGSI_FILE_IMMEDIATE,0,0);
+    struct tgsi_full_instruction end=tgsi_default_full_instruction();
+    end.Instruction.Opcode=TGSI_OPCODE_END;
+    end.Instruction.NumSrcRegs=end.Instruction.NumDstRegs=0;
+    APPEND(b,tgsi_build_full_instruction,end);
+}
+static void check_tes_temporary_reuse(void){
+    struct builder b;
+    struct opengpu_native_tess_layout layout;
+    struct opengpu_native_tess_program p;
+    tes_register_pressure(&b,false);
+    unsigned words=b.h->HeaderSize+b.h->BodySize;
+    assert(!opengpu_native_tess_uniform_reflect(b.t,words,5,128,2,&layout));
+    assert(!opengpu_native_tess_uniform_emit(b.t,words,&layout,&p));
+    unsigned writes_to_first=0;
+    for(unsigned i=0;i<p.words;i++)
+        if((p.code[i]&0x7f)==0x57&&((p.code[i]>>7)&31)==2)writes_to_first++;
+    assert(writes_to_first==1);
+    tes_register_pressure(&b,true);
+    words=b.h->HeaderSize+b.h->BodySize;
+    assert(!opengpu_native_tess_uniform_reflect(b.t,words,5,128,2,&layout));
+    rejected(&b,words,layout);
+    puts("TES temporary reuse and overlapping pressure PASS (literal tokens, CPU only)");
+}
 int main(void)
 {
+    check_tes_temporary_reuse();
     old_vs_isolation();dynamic_guards();language_guards();(void)first_ucmp();
     struct builder b;struct opengpu_native_tess_program out;
     for(unsigned stage=4;stage<=5;stage++){
