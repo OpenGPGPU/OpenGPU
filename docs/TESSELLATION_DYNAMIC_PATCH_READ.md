@@ -324,8 +324,7 @@ for each layout.
 
 The second recipe folds per-patch components 0 and 119 into separate color
 channels. Both recipes link all five stages and retain 65 uniform views.
-Each CPU preflight leaves its execution fence pending. Both DUT replays,
-their independently checked MRT images and product qualification remain pending.
+Each CPU preflight leaves its execution fence pending.
 
 Use the configured Mesa and DRM environment from
 [compiler reproduction](NATIVE_JOINT_COMPILER_SOURCE.md).
@@ -345,11 +344,42 @@ mkdir .artifacts/p40-mixed-patch-preflight/session
   .artifacts/p40-mixed-patch-preflight/session --mixed-patch
 ```
 
-Use the exact `--joint-geometry` host and its assertion-enabled FlashSim
-executor for the image and retirement checks.
+### Full patch geometry DUT replay
+
+The two recipes passed all six original Mesa 4×4 indexed PATCHES on one
+assertion-enabled GJP2 model with two 16-lane, eight-warp CUs and four rendering
+engines. Each recipe shared one DUT reset and physical RAM across its three
+domains. The controller checked the original five RX programs, 65 uniform
+views, physical GNT patch layout, all four RGBA32UI images and their allocation
+guards, actual GNZ3 retirement and acknowledged PTE/context cleanup.
+The baseline original Mesa replay also passed on the same executor in all
+three domains.
+
+| Domain | 32 × 64 service cycles | 32 × 60 plus 120 per-patch service cycles |
+| --- | ---: | ---: |
+| Isoline | 85,778 | 87,580 |
+| Triangle | 93,938 | 96,454 |
+| Quad | 124,946 | 129,672 |
+
+Independent concurrent-owner coverage, the remaining resource/configuration
+matrix and two-CU 640×480 at 60 FPS remain pending.
+
+Prepare the GJP2 host with `PrepareProtectedJointOwnerHost` and
+`--joint-geometry`, using the FIRRTL lowering, SRAM model list and CIRCT
+library overlay from the documented four-engine build. Use the compatible
+`CIRCT d21a21e51` importer with `--top=GpuHostSystemAxi` and FlashSim
+`bfe7f2c1d8`. The assertion-enabled build used two CIRCT threads, two Python
+module workers, largest-first scheduling, preflattened wires, deferred GC and
+128 initial shards under a 20 GiB process-tree memory budget. Reshard and verify
+with `--max-mib 24`, `--commit-parts 32` and `--outline-invalidation-mib 24`.
+[Model preparation](PROTECTED_TESSELLATION_JOINT_BUILD.md#four-engine-target-replay)
 
 ```sh
-for recipe in --original-full-patch --original-mixed-patch; do
+python3.13 -B scripts/qualify_native_joint_geometry_live.py --build-only \
+  --shared-model --jobs 4 --shard-opt=-O0 --link-flag=-Wl,-ld_classic \
+  --link-flag=-isysroot --link-flag="$(xcrun --show-sdk-path)" \
+  --dut-dir "$OUT/resharded" --executor-build "$OUT/executor"
+for recipe in --original-full-patch --original-mixed-patch --original-mesa; do
   python3.13 -B scripts/qualify_native_joint_geometry_live.py "$recipe" --timeout 900 \
     --dut-dir "$OUT/resharded" --executor-build "$OUT/executor" || exit
 done
