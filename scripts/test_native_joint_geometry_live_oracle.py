@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from native_joint_geometry_mesa_oracle import expected_image, mesa_records, verify_mesa_images
+
 from native_graphics_uniform_oracle import SparseMemory
 from native_joint_geometry_live_oracle import (
     GEOMETRY_BASE, MAGIC, MODES, PROFILE, RECORDS, RECOVERY_RECORDS, TAIL_BASE, WORDS,
@@ -446,7 +448,8 @@ class JointGeometryLiveOracle(unittest.TestCase):
         command = controller.docker_command(Path('/joint-out'), 'geometry-test', 30)
         self.assertEqual(command[0], 'docker')
         self.assertEqual(command.count('--name'), 1)
-        self.assertFalse(any('mesa' in argument.lower() for argument in command))
+        self.assertEqual(command.count('-v'), 2)
+        self.assertFalse(any(key.startswith('OPENGPU_MESA_') for key in command))
         self.assertIn('build_native_joint_geometry_live_producer.py --sanitize', command[-1])
         self.assertIn('exec /joint-out/build/native-joint-geometry /joint-out/profile.bin /joint-out/session',
                       command[-1])
@@ -454,6 +457,42 @@ class JointGeometryLiveOracle(unittest.TestCase):
         recovery = controller.docker_command(Path('/joint-out'), 'geometry-recovery-test', 30, True)
         self.assertTrue(recovery[-1].endswith('--recovery'))
         self.assertEqual(recovery[-1].count('--recovery'), 1)
+
+        original = controller.docker_command(Path('/joint-out'), 'geometry-mesa-test', 30, mesa_root=Path('/gpu'))
+        self.assertEqual(original.count('-v'), 5)
+        self.assertIn('OPENGPU_MESA_DIR=/gpu/depends/mesa', original)
+        self.assertIn('test_native_five.py --joint-geometry-producer --sanitize', original[-1])
+        self.assertFalse(original[-1].endswith('--recovery'))
+
+    def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
+        rows = []
+        for record in range(RECORDS):
+            images = [dict(allocation=(4 * record + i + 1) * 4096, allocationBytes=4096,
+                           imageOffset=64, imageBytes=768) for i in range(4)]
+            rows.append({'record': record, 'domain': record, 'pass': 11 + record,
+                         'generation': 41 + record, 'images': images})
+        scenario = dict(context=7, cpuPreflight=False, records=rows)
+        pages = {image['allocation']: b'\xa5' * 4096 for row in rows for image in row['images']}
+        with tempfile.TemporaryDirectory(dir=ROOT / '.artifacts') as directory:
+            before, after = (Path(directory) / phase for phase in ('before', 'after'))
+            sparse(before, pages)
+            with SparseMemory(before) as original:
+                _, validated = mesa_records(scenario, original)
+                first = validated[0]
+                owned = [(image['allocation'], image['allocation'] + 4096) for image in first['images']]
+                rendered = pages | {start: expected_image(i) for i, (start, _) in enumerate(owned)}
+                sparse(after, rendered)
+                with SparseMemory(after) as output:
+                    verify_mesa_images(original, output, validated, first, owned)
+                    foreign = validated[1]['images'][3]['allocation']
+                    with self.assertRaisesRegex(ValueError, 'foreign MRT'):
+                        verify_mesa_images(original, output, validated, first, [*owned, (foreign, foreign + 4096)])
+                changed = bytearray(rendered[owned[3][0]])
+                changed[64 + 3 * 192 + 64] ^= 1
+                sparse(after, rendered | {owned[3][0]: bytes(changed)})
+                with SparseMemory(after) as output:
+                    with self.assertRaisesRegex(ValueError, 'MRT3 byte'):
+                        verify_mesa_images(original, output, validated, first, owned)
 
     def test_capture_requires_geometry_kind_and_complete_map(self):
         value = profile_words(profile())

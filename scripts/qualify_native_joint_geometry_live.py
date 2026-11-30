@@ -20,10 +20,12 @@ from native_joint_geometry_live_oracle import (
     original_records, owned_writable, physical, profile_words, receipt_words, record_mode,
     reset_receipt, retired_receipt, verify_guards,
 )
+from native_joint_geometry_mesa_oracle import mesa_records, protected_graph, verify_mesa_images
 from native_sample_graphics_controller import wait_cleanup
 from native_sample_owner_controller import atomic, regular, wait_file
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
 from qualify_native_joint_live import build_executor, driver_qualification
+from test_native_joint import source_inputs
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = 'sha256:cc860b33283c55bb906f73dbe48621b6dbb4dcce6d65098f7f29550e49459d72'
@@ -32,8 +34,10 @@ PRODUCER_SUCCESS = ('SYNTHETIC_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=is
 PRODUCER_RECOVERY_SUCCESS = ('SYNTHETIC_PRIVATE_GEOMETRY_RECOVERY_DUT_CLEANUP records=15 '
                              'domains=isoline,triangle,quad originalMesa=false held=retired resetCount=1')
 
+MESA_PRODUCER_SUCCESS = 'ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad'
 
-def docker_command(directory, name, timeout, recovery=False):
+
+def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None):
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
                '--memory-swap=768m', '--cpus=1', '--network=none', '--read-only', '--name', name,
                '-v', f'{ROOT}:/joint-src:ro', '-v', f'{directory}:/joint-out:rw', '-w', '/joint-src']
@@ -41,11 +45,22 @@ def docker_command(directory, name, timeout, recovery=False):
                        OPENGPU_NATIVE_HOST_TIMEOUT=str(timeout),
                        ASAN_OPTIONS='detect_leaks=0:halt_on_error=1',
                        UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
+    if mesa_root is not None:
+        dependencies = mesa_root / 'depends'
+        mesa, build, sdk = (dependencies / path for path in ('mesa', 'mesa-build', 'aarch64-root'))
+        for path in (mesa, build, sdk):
+            command.extend(('-v', f'{path}:{path}:ro'))
+        environment.update(OPENGPU_MESA_DIR=mesa, OPENGPU_MESA_BUILD=build, OPENGPU_DRM_INCLUDE=sdk / 'include',
+                           LD_LIBRARY_PATH=sdk / 'lib', OPENGPU_MESA_LINK_LIBS=f'-l:libz.so.1 {sdk}/lib/libexpat.so.1.6.7')
     for key, value in environment.items():
         command.extend(('-e', f'{key}={value}'))
     recipe = ('python3 -B scripts/build_native_joint_geometry_live_producer.py --sanitize '
               '--build /joint-out/build && exec /joint-out/build/native-joint-geometry '
               '/joint-out/profile.bin /joint-out/session')
+    if mesa_root is not None:
+        recipe = ('python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize '
+                  '--build /joint-out/build && exec /joint-out/build/native-five-geometry '
+                  '/joint-out/build/sources /joint-out/profile.bin /joint-out/session')
     if recovery:
         recipe += ' --recovery'
     return [*command, IMAGE, '/bin/bash', '-ec', recipe]
@@ -53,41 +68,53 @@ def docker_command(directory, name, timeout, recovery=False):
 
 def check_inputs(identities):
     require(all(digest(regular(path)) == value for path, value in identities.items()),
-            'synthetic geometry qualification input changed')
+            'geometry qualification input changed')
 
 
-def check_producer_build(directory, identities, *, sanitize=True):
+def check_producer_build(directory, identities, *, sanitize=True, mesa=False):
     receipt = strict_json(regular(directory / 'build/producer-build.json'))
-    require(receipt.get('schema') == 'opengpu-synthetic-joint-geometry-producer-build-v1' and
-            receipt.get('sanitize') is sanitize, 'wrong synthetic geometry producer build')
-    sources = {path.relative_to(ROOT).as_posix(): digest(path) for path in producer_sources()}
+    producer = 'mesa' if mesa else 'synthetic'
+    require(receipt.get('schema') == f'opengpu-{producer}-joint-geometry-producer-build-v1' and
+            receipt.get('sanitize') is sanitize, 'wrong geometry producer build')
+    inputs = source_inputs() if mesa else producer_sources()
+    sources = {path.relative_to(ROOT).as_posix(): digest(path) for path in inputs}
     recorded = receipt.get('sources')
     require(type(recorded) is dict and all(recorded.get(name) == value for name, value in sources.items()),
-            'synthetic producer build used different sources')
+            'geometry producer build used different sources')
     bound = {}
     for name, value in recorded.items():
         require(type(name) is str and not Path(name).is_absolute() and '..' not in Path(name).parts,
-                'invalid synthetic producer source path')
+                'invalid geometry producer source path')
         path = regular(ROOT / name)
-        require(type(value) is str and digest(path) == value, 'synthetic producer dependency changed')
+        require(type(value) is str and digest(path) == value, 'geometry producer dependency changed')
         bound[path] = value
-    executable = regular(directory / 'build/native-joint-geometry')
-    require(receipt.get('executable_sha256') == digest(executable), 'synthetic producer binary changed')
+    if mesa:
+        es = receipt.get('essl')
+        names = {f'domain-{domain}.{stage}' for domain in range(RECORDS)
+                 for stage in ('vert', 'tesc', 'tese', 'geom', 'frag')}
+        require(type(es) is dict and set(es) == names, 'Mesa producer is missing original ESSL sources')
+        for name, value in es.items():
+            path = regular(directory / 'build/sources' / name)
+            require(digest(path) == value, 'original ESSL source changed')
+            bound[path] = value
+    executable = regular(directory / 'build' / ('native-five-geometry' if mesa else 'native-joint-geometry'))
+    require(receipt.get('executable_sha256') == digest(executable), 'geometry producer binary changed')
     identities.update(bound)
     identities.update({path: digest(path) for path in
                        (directory / 'build/producer-build.json', executable)})
 
 
-def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False):
+def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
     wait_file(directory / 'build/producer-build.json', bridge, None, timeout)
     for path in (layout, memory, first):
         wait_file(path, bridge, None, timeout)
-    check_producer_build(directory, identities)
+    check_producer_build(directory, identities, mesa=mesa)
     with SparseMemory(memory) as initial:
-        context, rows = original_records(strict_json(layout), initial, recovery=recovery)
+        inputs = strict_json(layout)
+        context, rows = mesa_records(inputs, initial) if mesa else original_records(inputs, initial, recovery=recovery)
     identities.update({path: digest(path) for path in (layout, memory, first)})
     running = start(memory, results, session)
     commands, retired_records = set(), []
@@ -102,10 +129,17 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     identities[packet] = digest(packet)
                 data = packet.read_bytes()
                 command, regs, writable, fault = capture(data, discovery, context, row, recovery=recovery)
-                require(command not in commands, 'synthetic geometry command identity was reused')
+                require(command not in commands, 'geometry command identity was reused')
                 owned_writable(rows, row, writable)
                 commands.add(command)
                 mode = record_mode(index, recovery)
+                if mesa:
+                    code = []
+                    for stage in range(5):
+                        path = regular(session / f'{stem}-stage-{stage}.words')
+                        code.append(path.read_bytes())
+                        identities[path] = digest(path)
+                    protected_graph(initial, regs, context, row, code)
                 if fault:
                     image = row['allocation'] + row['imageOffset'] + WRITE_FAULT_OFFSET
                     require(fault[0] == image and
@@ -172,12 +206,16 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     wait_file(result, bridge, running, timeout)
                     identities[result] = digest(result)
                     with SparseMemory(previous) as before, SparseMemory(result) as after:
-                        verify_guards(before, after, rows, row, writable, mode=mode, fault=fault)
+                        if mesa:
+                            verify_mesa_images(before, after, rows, row, writable)
+                        else:
+                            verify_guards(before, after, rows, row, writable, mode=mode, fault=fault)
                     previous = result
                     check_inputs(identities)
                     atomic(session / (stem + '.retired.response'), response)
                 retired_records.append(retired)
-                print(f'Synthetic geometry record {index} retired in {retired["serviceCycles"]} service cycles',
+                producer = 'Original Mesa' if mesa else 'Synthetic'
+                print(f'{producer} geometry record {index} retired in {retired["serviceCycles"]} service cycles',
                       flush=True)
         check_inputs(identities)
         atomic(session / 'oracle-authorized.response', b'OGJBA001' + struct.pack('<I', len(rows)))
@@ -192,7 +230,12 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
         stop_group(running)
 
 
-def run(build, dut, timeout, recovery=False):
+def run(build, dut, timeout, recovery=False, *, mesa=False):
+    mesa_root = None
+    if mesa:
+        git_common = subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                                             cwd=ROOT, text=True).strip()
+        mesa_root = Path(git_common).parent
     artifact = ROOT / '.artifacts'
     artifact.mkdir(exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='joint-geometry-live-', dir=artifact))
@@ -224,7 +267,7 @@ def run(build, dut, timeout, recovery=False):
             identities.update({path: digest(path) for path in (profile, directory / 'profile.bin')})
             with (directory / 'producer.log').open('xb') as log, \
                     (directory / 'executor.log').open('xb') as run_log:
-                bridge = subprocess.Popen(docker_command(directory, name, timeout, recovery), stdout=log,
+                bridge = subprocess.Popen(docker_command(directory, name, timeout, recovery, mesa_root=mesa_root), stdout=log,
                                           stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -236,17 +279,16 @@ def run(build, dut, timeout, recovery=False):
                         start_new_session=True)
                     return running
 
-                records = exchange(directory, start, bridge, discovery.discovery, identities, timeout, recovery)
+                records = exchange(directory, start, bridge, discovery.discovery, identities, timeout, recovery, mesa=mesa)
             lines = (directory / 'producer.log').read_text().splitlines()
-            success = PRODUCER_RECOVERY_SUCCESS if recovery else PRODUCER_SUCCESS
-            require(lines.count(success) == 1,
-                    'synthetic producer did not confirm acknowledged DUT cleanup')
+            success = MESA_PRODUCER_SUCCESS if mesa else PRODUCER_RECOVERY_SUCCESS if recovery else PRODUCER_SUCCESS
+            require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
     except BaseException as error:
         keep = True
         if bridge is not None and bridge.poll() is None:
             try:
-                atomic(directory / 'error', b'synthetic geometry qualification failed; no release authorization\n')
+                atomic(directory / 'error', b'geometry qualification failed; no release authorization\n')
             except (OSError, ValueError):
                 pass
         for path in (directory / 'probe.log', directory / 'producer.log', directory / 'executor.log'):
@@ -274,13 +316,13 @@ def run(build, dut, timeout, recovery=False):
         finally:
             signal.signal(signal.SIGTERM, previous_sigterm)
             if keep:
-                print(f'Retained possibly active synthetic geometry inputs at {directory}', file=sys.stderr)
+                print(f'Retained geometry inputs at {directory}', file=sys.stderr)
             else:
                 shutil.rmtree(directory)
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Qualify synthetic private-host geometry records.')
+    parser = argparse.ArgumentParser(description='Qualify private-host geometry records.')
     parser.add_argument('--executor-build', type=Path, required=True)
     parser.add_argument('--dut-dir', type=Path, required=True)
     parser.add_argument('--timeout', type=int, default=900)
@@ -289,7 +331,10 @@ def main():
     parser.add_argument('--shard-opt', choices=('-O0', '-O1', '-O2', '-O3'), default='-O2')
     parser.add_argument('--link-flag', action='append', default=[])
     parser.add_argument('--shared-model', action='store_true')
-    parser.add_argument('--recovery', action='store_true',
+    fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument('--original-mesa', action='store_true',
+                         help='run original linked Mesa VS/TCS/TES/GS/FS with independent MRT results')
+    fixture.add_argument('--recovery', action='store_true',
                         help='run 15 normal/fault/cancel/healthy records instead of three Stage A records')
     args = parser.parse_args()
     require(0 < args.timeout <= 86400 and args.jobs > 0, 'invalid geometry timeout or C++ job count')
@@ -298,8 +343,11 @@ def main():
         build_executor(args.executor_build.resolve(), dut, args.jobs, args.shard_opt,
                        args.link_flag, args.shared_model)
         return
-    records = run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery)
-    if args.recovery:
+    run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery, mesa=args.original_mesa)
+    if args.original_mesa:
+        print('Original Mesa geometry DUT passed indexed PATCHES, three domains, four MRTs, 65 views per owner, '
+              'physical guards, actual retirement and cleanup; clock/FPS=false')
+    elif args.recovery:
         print('Synthetic Stage B geometry recovery DUT passed 15 records, exact faults/cancel, physical guards, '
               'actual retirement and cleanup; originalMesa=false uniformData=false clock/FPS=false')
     else:

@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 struct opengpu_native_five_program {unsigned refs;struct pipe_context *pipe;struct pipe_opengpu_screen *screen;struct opengpu_native_five_description d;struct pipe_opengpu_resource *code[5];};
-struct opengpu_native_five_source {struct opengpu_native_five_program *program;struct opengpu_native_five_bindings *bindings;struct opengpu_native_five_description d;};
+struct opengpu_native_five_source {unsigned refs;struct opengpu_native_five_program *program;struct opengpu_native_five_bindings *bindings;struct opengpu_native_five_description d;};
 static unsigned bits(unsigned x){unsigned n=0;for(;x;x>>=1)n+=x&1;return n;}
 void opengpu_native_five_program_destroy(struct opengpu_native_five_program *p){
     if(!p||--p->refs)return;
@@ -149,9 +149,17 @@ struct opengpu_native_five_source *opengpu_native_five_source_create(struct open
     memcpy(need[3],p->d.geometry.constant_bytes,sizeof(need[3]));
     memcpy(need[4],p->d.fragment.metadata.constant_bytes,sizeof(need[4]));
     s->bindings=opengpu_native_five_capture(constants,p->pipe,need,s->d.uniforms);
-    if(!s->bindings){free(s);return NULL;}s->program=p;p->refs++;return s;
+    if(!s->bindings){free(s);return NULL;}s->refs=1;s->program=p;p->refs++;return s;
 }
-void opengpu_native_five_source_destroy(struct opengpu_native_five_source *s){if(!s)return;opengpu_native_five_release(s->bindings);opengpu_native_five_program_destroy(s->program);free(s);}
+struct opengpu_native_five_source *opengpu_native_five_source_retain(
+    struct opengpu_native_five_source *s, struct pipe_context *pipe)
+{
+    if (!s || s->program->pipe != pipe) { errno = EINVAL; return NULL; }
+    if (s->refs == UINT_MAX) { errno = EOVERFLOW; return NULL; }
+    s->refs++;
+    return s;
+}
+void opengpu_native_five_source_destroy(struct opengpu_native_five_source *s){if(!s||--s->refs)return;opengpu_native_five_release(s->bindings);opengpu_native_five_program_destroy(s->program);free(s);}
 int opengpu_native_five_source_describe(const struct opengpu_native_five_source *s,struct opengpu_native_five_description *out){if(!s||!out){errno=EINVAL;return -1;}*out=s->d;return 0;}
 
 struct opengpu_native_five_program *opengpu_native_five_program_create(struct pipe_context *pipe,const struct opengpu_native_five_link *link,unsigned vertices){

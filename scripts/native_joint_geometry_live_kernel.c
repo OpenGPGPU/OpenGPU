@@ -31,6 +31,79 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path)
     return profile;
 }
 
+#ifdef OPENGPU_MESA_JOINT_GEOMETRY
+#define opengpu_buffer userspace_buffer_declaration
+#include "opengpu_native_joint_build_source.h"
+#undef opengpu_buffer
+
+int joint_geometry_live_frame_caps(const struct native_kernel_profile *profile,
+    struct opengpu_native_binned_host_caps *caps)
+{
+    if (!profile || !caps ||
+        !opengpu_protected_tessellation_joint_geometry_profile_valid(&profile->joint_geometry))
+        return -EINVAL;
+    *caps = profile->limits.frame;
+    return 0;
+}
+
+/* The qualification submits one original draw, invocation and range per
+ * owner. The internal driver entry owns admission and the use of its profile. */
+int joint_geometry_live_submit_original(struct native_kernel_session *s,
+    const struct opengpu_native_joint_build_description *d)
+{
+    if (!d || !d->geometry || d->draw_count != 1 || d->invocation_count != 1 ||
+        d->range_count != 1 || d->state_count != 1) return -EINVAL;
+    const struct opengpu_native_joint_range *r = d->ranges;
+    struct opengpu_tessellation_vertex_outer_invocation_v2 invocation = {
+        .invocation_id = d->invocations->invocation_id,
+        .original_draw_index = d->invocations->draw_index,
+        .input_patch_vertices = d->invocations->patch_vertices,
+    };
+    struct opengpu_tessellation_vertex_outer_range_v2 range = {
+        .sequence_index = r->sequence_index, .invocation_index = r->invocation_index,
+        .original_draw_index = r->original_draw_index, .range_ordinal = r->range_ordinal,
+        .flags = r->flags, .task_id_base = r->task_id_base, .patch_count = r->patch_count,
+        .slice = {r->slice_version, r->first_ordinal, r->patches_per_instance,
+            r->first_instance, r->instances},
+        .layout = {r->layout.input_vertices, r->layout.input_components,
+            r->layout.output_vertices, r->layout.output_components, r->layout.patch_components},
+    };
+    for (unsigned i = 0; i < 64; i++) {
+        range.components[i].kind = r->components[i].kind;
+        range.components[i].component = r->components[i].component;
+    }
+    struct opengpu_protected_tessellation_joint_geometry_plan plan = {
+        .sequence_index = d->plans->sequence_index, .state_handle = d->plans->state_handle,
+        .control_program = d->plans->control_program, .evaluation_program = d->plans->evaluation_program,
+        .control_uniforms = d->plans->control_uniforms, .evaluation_uniforms = d->plans->evaluation_uniforms,
+    };
+    struct opengpu_protected_tessellation_state_plan state = {
+        .state_handle = d->state_plans->state_handle,
+        .fragment_program = d->state_plans->fragment_program,
+        .fragment_uniforms = d->state_plans->fragment_uniforms,
+    };
+    struct opengpu_joint_geometry_plan geometry = {
+        .sequence_index = plan.sequence_index, .state_handle = plan.state_handle,
+        .command_id = 3, .gs_task_id_base = 100,
+        .program = d->geometry->program, .uniforms = d->geometry->uniforms,
+    };
+    memcpy(geometry.gng, d->geometry->gng, sizeof(geometry.gng));
+    memcpy(geometry.evaluation_components, d->geometry->evaluation_components,
+        sizeof(geometry.evaluation_components));
+    const struct opengpu_protected_tessellation_joint_geometry_source source = {
+        .job = d->job, .frame = &d->frame->frame, .sequences = d->sequences, .sequences_bytes = 2048,
+        .states = d->states, .states_bytes = 512, .draws = d->draws, .draws_bytes = 2048,
+        .draw_plans = d->draw_plans, .draw_count = 1, .draw_plan_count = 1,
+        .invocations = &invocation, .invocation_count = 1, .ranges = &range, .range_count = 1,
+        .plans = &plan, .plan_count = 1, .state_plans = &state, .state_plan_count = 1,
+        .resources = d->frame->resources, .resource_count = d->frame->resource_count,
+        .context = d->context, .pass = d->pass, .generation = d->generation,
+        .geometry_plans = &geometry, .geometry_plan_count = 1,
+    };
+    return native_kernel_submit_joint_geometry(s, &source, NULL, NULL);
+}
+#endif
+
 static struct native_kernel_held_receipt joint_geometry_held(FILE *f)
 {
     struct native_kernel_held_receipt receipt={0};
@@ -96,7 +169,11 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
     if(cpu_preflight) {
         live_path(path,"record-0.capture");
         live_require(!native_kernel_capture(session,0,path,100000000,32),"joint geometry preflight capture");
+#ifdef OPENGPU_MESA_JOINT_GEOMETRY
+        puts("Original Mesa private geometry DRM and Sv32 preflight PASS. DUT=false; fence=pending");
+#else
         puts("Synthetic private geometry DRM and Sv32 preflight PASS. DUT=false; fence=pending");
+#endif
         fflush(stdout);
         _Exit(0);
     }

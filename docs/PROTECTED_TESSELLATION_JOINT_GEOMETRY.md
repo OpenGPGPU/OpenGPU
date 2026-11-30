@@ -146,8 +146,7 @@ acknowledged owner/context cleanup check passed. The source-bound run used GPU
 `6431cc058c7e3229bbd244eae00197541d165107b2b0d81cd8ec170843c4f443` and executor
 `c6d2f84bb8ec1ea56df917d7e9c01e6def1c78f1088c0a0f8ab73ceea7c49fb2`.
 This remains synthetic private-host bring-up, not original Mesa evidence, and does
-not close P16/P17/P39/P40 or change 15/40. Original-shader CU/frame, negative
-fault/cancel replay, product-FPS and physical timing remain unqualified.
+not close P16/P17/P39/P40 or change 15/40. The original-shader replay and negative cases below have separate results. Product FPS and physical timing remain unqualified.
 
 ### Stage B opt-in recovery
 
@@ -189,6 +188,55 @@ cleanup receipt. The executor and producer both exited successfully after
 acknowledged PTE and context cleanup. The default three-record replay with the
 updated fixture also passed, with 12,572 / 11,890 / 12,842 service cycles and
 acknowledged cleanup.
+
+
+### Original Mesa three-domain replay
+
+The private geometry host executes three original linked Mesa 22.3.6
+VS/TCS/TES/GS/FS owners on one two-CU FlashSim DUT, one RAM image and one reset.
+Each owner renders a 4×4 indexed PATCHES draw into four RGBA32UI attachments.
+The original UINT8 index 255 remains a vertex reference with fixed-index
+restart enabled and base vertex −1. The producer links each domain and retains
+the five code GEMs, 60 UBO views and five default blocks through BUILD. The
+protected route independently checks all five RX executables and the exact
+read-only GUR1/GUR3/GUR2 views, including API binding 71 and all original UBO
+and default bytes.
+
+A GNT uniform scope's private bounds describe writable shader scratch. The
+geometry BUILD now relocates only the GUR3 root for each tessellation stage.
+Both scratch bounds stay zero, which lets the checked load service read the
+read-only root. The original replay identified the wrong bounds when the TCS
+fetched its first code line and retired with a stage-5 fault before requesting
+its uniform root. The protected BUILD fixture checks both stage roots and all
+six scratch-bound words for every domain.
+
+The fixed isoline, triangle and quad records retired in 80,508, 86,152 and
+112,332 service cycles. The independent point raster oracle matched the
+PointCoord-dependent payload and the clear values for every pixel on all four
+attachments. Row padding, allocation guards and foreign owners' memory
+matched byte for byte. The run passed held/retired GNZ3, acknowledged PTE
+clears, shootdowns and context cleanup, input rechecks and successful executor
+and producer exits. The Mesa producer compiled 38 translation units with
+392 bound dependencies under ASan/UBSan. The earlier four-stage BUILD suite
+passed its eight linked cases, all three domains and three negative controls.
+
+This result covers the private ABI5 path at 4×4. Original in-flight
+uniform-data fault and cancellation, the remaining resource/configuration
+matrix, public submission, ABI10, transform feedback and the 2-CU VGA60 product
+gate remain pending. The alignment count remains 15/40.
+
+Use the pinned Mesa SDK described in [compiler reproduction](NATIVE_JOINT_COMPILER_SOURCE.md)
+and the prepared exact geometry DUT from the Stage A reproduction. Rebuild the
+executor for the current checkout and run the original Mesa recipe.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --build-only --shared-model \
+  --shard-opt=-O1 --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
+python3 -B scripts/qualify_native_joint_geometry_live.py --original-mesa \
+  --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+python3 -B scripts/test_protected_tessellation_joint.py --sanitize --negative-controls
+```
 
 ## Validation
 
@@ -243,13 +291,11 @@ private host presence only, and the legacy native-source validator receives a
 mask without bits22/23. Raster discard and all feedback/TF command metadata remain
 rejected on this private route.
 
-Stage A/B do not close P16, P17, P39 or P40 and do not replace their actual CU/frame,
-range/image ownership or product checks. The literal-program records provide no
-original Mesa shader evidence or independent pixel-value oracle, and Stage B read
-faults do not qualify uniform data. No original-shader CU/frame, product-FPS or
-physical-timing result is claimed. The later #961/#962 direct typed-isoline evidence
-and clear-only shared-owner run do not remove the protected-host, three-domain,
-original-shader or product limits described above.
+Stage A/B exercise literal shader programs and GS-code faults. The original Mesa
+three-domain replay above exercises the private ABI5 path, indexed vertex input,
+all five shader stages and four MRTs together. The remaining P16/P17/P39/P40
+requirements include original uniform-data faults, the full resource and
+configuration matrix, and product FPS and physical timing.
 
 ## Reproduction
 

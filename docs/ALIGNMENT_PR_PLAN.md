@@ -161,6 +161,13 @@
   该结果覆盖私有合成恢复路径。原 Mesa shader、uniform-data 故障、完整资源/配置组合、
   产品帧率和物理时序仍待验收，完成数保持 15/40。
   [结果、限制与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#stage-b-opt-in-recovery)。
+- P16/P17/P39/P40 原 Mesa 五阶段已通过同一双 CU DUT 的三域 protected 回放。
+  三笔 4×4 indexed PATCHES 各核对五个原始 RX 程序、60 个 UBO 与五组默认 uniform，
+  覆盖 API binding 71、固定索引 255、base-vertex −1、四个 RGBA32UI MRT、PointCoord 和全部物理 guard。
+  实际 GNZ3 退役、PTE/shootdown/context 清理和退出均通过。几何 BUILD 已修正 GUR3 根与
+  可写 scratch 排除区间的绑定。原 uniform-data 故障/取消、完整资源与配置矩阵、公开接口和
+  2-CU VGA60 仍待验收，完成数保持 15/40。
+  [结果、限制与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-mesa-three-domain-replay)。
 - P16 原 draw catalog/invocation range 捕获、内部语言程序 v3、程序快照
   权限边界与 FS8/9 私有程序验证的六个逻辑提交已通过 #825 合入。
   [交付范围、结果与限制](P16_INVOCATION_SOURCE_DELIVERY.md)：准确交付源完整 host

@@ -1,0 +1,270 @@
+/* SPDX-License-Identifier: MIT */
+/* Original linked Mesa shader and Gallium GEM inputs for the private GNQ7–9
+ * qualification. The kernel bridge owns actual BUILD, enqueue and retirement. */
+#define main unused_cs_callback_main
+#define OPENGPU_CS_NATIVE_LAYOUT
+#define OPENGPU_CS_REAL_TGSI_DUMP
+#define OPENGPU_CS_REAL_MESA_SURFACES
+#include "cs_callback_flow.c"
+#undef main
+#include "opengpu_native_sample_graphics.h"
+#include "opengpu_native_sample_program.h"
+#include "native_graphics_v2_profile.inc"
+#include "opengpu_native_five.h"
+#include "opengpu_native_joint_build_source.h"
+#include "../../scripts/native_joint_geometry_live_bridge.h"
+
+enum { WIDTH = 4, HEIGHT = 4, IMAGE_PITCH = 192, IMAGE_BYTES = IMAGE_PITCH * HEIGHT,
+    IMAGE_OFFSET = 64, UBO_STRIDE = 16448, UBO_BYTES = 16384, DEFAULT_WORDS = 1024 };
+/* The retained compiler API uses native stage IDs in linked order. */
+static const unsigned stages[] = {0, 4, 5, 3, 1};
+static struct native_kernel_session *session;
+static struct native_kernel_profile *profile;
+
+static int parameter(unsigned param, uint64_t *value)
+{
+    return native_kernel_profile_query(profile, param, value);
+}
+
+static void *allocate(unsigned handle, uint64_t bytes)
+{
+    return native_kernel_original_allocate(session, handle, bytes);
+}
+
+static int close_original(unsigned handle)
+{
+    return native_kernel_original_close(session, handle);
+}
+
+static int references(unsigned handle)
+{
+    return native_kernel_original_refcount(session, handle);
+}
+
+static unsigned handle_of(struct pipe_resource *resource)
+{
+    return pipe_opengpu_resource_handle(opengpu_resource(resource)->gpu);
+}
+
+static struct opengpu_native_joint_view view(struct pipe_screen *screen, unsigned bytes, unsigned offset)
+{
+    struct pipe_resource *resource = buffer(screen, bytes + offset);
+    assert(resource);
+    unsigned handle = handle_of(resource);
+    memset(bos[handle].data, 0xa5, bos[handle].size);
+    return (struct opengpu_native_joint_view){resource, offset, bytes};
+}
+
+static void *map_view(const struct opengpu_native_joint_view *v)
+{
+    return bos[handle_of(v->resource)].data + v->offset;
+}
+
+static void path(char filename[4096], const char *directory, const char *name)
+{
+    int length = snprintf(filename, 4096, "%s/%s", directory, name);
+    assert(length > 0 && length < 4096);
+}
+
+static struct opengpu_native_five_source *compile_sources(struct pipe_context *pipe, const char *directory,
+    unsigned domain)
+{
+    static const char *const suffixes[] = {"vert", "tesc", "tese", "geom", "frag"};
+    char filenames[5][4096];
+    const char *files[5];
+    for (unsigned i = 0; i < 5; i++) {
+        char name[24];
+        snprintf(name, sizeof(name), "domain-%u.%s", domain, suffixes[i]);
+        path(filenames[i], directory, name);
+        files[i] = filenames[i];
+    }
+    struct opengpu_native_five_link *link = opengpu_native_five_link_create(files);
+    assert(link);
+    struct opengpu_native_five_program *program = opengpu_native_five_program_create(pipe, link, 2);
+    assert(program);
+    struct opengpu_native_five_constants *constants = opengpu_native_five_constants_create(pipe);
+    assert(constants);
+    struct pipe_context *sink = opengpu_native_five_constants_pipe(constants);
+    struct opengpu_native_joint_view ubo = view(pipe->screen, 72 * UBO_STRIDE + 256, 0);
+    uint32_t *values = map_view(&ubo);
+    for (unsigned i = 0; i < ubo.bytes / 4; i++)
+        values[i] = 0x13579bdfu + i * 33u;
+    struct pipe_resource *buffers[72] = {0};
+    unsigned offsets[72] = {0}, sizes[72] = {0};
+    for (unsigned s = 0; s < 5; s++) {
+        assert(opengpu_native_five_blocks(link, stages[s]) == 12);
+        assert(opengpu_native_five_defaults(link, stages[s]) == DEFAULT_WORDS);
+        uint32_t defaults[DEFAULT_WORDS];
+        for (unsigned i = 0; i < DEFAULT_WORDS; i++)
+            defaults[i] = 0x76543210u - i - s * 4096;
+        assert(!opengpu_native_five_bind_defaults(link, sink, stages[s], defaults, DEFAULT_WORDS));
+        for (unsigned slot = 0; slot < 12; slot++) {
+            unsigned binding = opengpu_native_five_binding(link, stages[s], slot);
+            assert(binding < 72 && !buffers[binding]);
+            buffers[binding] = ubo.resource;
+            offsets[binding] = 4 + binding * UBO_STRIDE;
+            sizes[binding] = UBO_BYTES;
+        }
+    }
+    assert(buffers[71] && !opengpu_native_five_bind_ubos(link, sink, buffers, offsets, sizes));
+    struct opengpu_native_five_source *source = opengpu_native_five_source_create(program, constants);
+    assert(source);
+    /* The caller's original program, binding cache and resource references can
+     * disappear before BUILD. The retained source owns the exact old windows. */
+    opengpu_native_five_constants_destroy(constants);
+    opengpu_native_five_program_destroy(program);
+    opengpu_native_five_link_destroy(link);
+    pipe_resource_reference(&ubo.resource, NULL);
+    return source;
+}
+
+static void write_code(const struct opengpu_native_five_description *shader, unsigned domain,
+    const char *directory)
+{
+    for (unsigned i = 0; i < 5; i++) {
+        const struct drm_opengpu_native_program_view *code = &shader->code[i];
+        assert(code->bytes && !code->entry_offset && code->offset + code->bytes <= bos[code->handle].size);
+        char name[48], filename[4096];
+        snprintf(name, sizeof(name), "record-%u-stage-%u.words", domain, i);
+        path(filename, directory, name);
+        FILE *file = fopen(filename, "wx");
+        assert(file && fwrite(bos[code->handle].data + code->offset, 1, code->bytes, file) == code->bytes &&
+               !fclose(file));
+    }
+}
+
+static void submit_domain(struct pipe_context *pipe, const struct opengpu_native_binned_host_caps *caps,
+    const char *sources, const char *directory, unsigned domain, FILE *layout)
+{
+    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain);
+    struct opengpu_native_five_description shader;
+    assert(!opengpu_native_five_source_describe(source, &shader));
+    assert(shader.vertex_layout.attributes == 1 && shader.vertex_layout.varyings == 16);
+    assert(shader.fragment.metadata.abi_version == 5 && shader.fragment.metadata.color_slots == 4);
+    write_code(&shader, domain, directory);
+
+    struct pipe_screen *screen = pipe->screen;
+    struct opengpu_native_joint_view vertices = view(screen, 256 * 16, 64);
+    float first[4] = {-0.375f, -0.375f, 0, 1}, second[4] = {-0.75f, -0.75f, 0, 1};
+    memcpy((char *)map_view(&vertices) + 254 * 16, first, sizeof(first));
+    memcpy((char *)map_view(&vertices) + 2 * 16, second, sizeof(second));
+    struct opengpu_native_joint_view indices = view(screen, 4, 2);
+    memcpy(map_view(&indices), (unsigned char[]){4, 255, 3, 0}, 4);
+    struct opengpu_native_joint_catalog_draw draw = {
+        .count = 2, .instances = 1, .base_instance = 7, .token = 41 + domain,
+        .indexed = 1, .index_format = 1, .first_index = 1, .base_vertex = -1,
+        .indices = indices, .primitive_restart = 1,
+        .scratch = view(screen, (7 + 4 + 4 * shader.vertex_layout.varyings) * 512, 64),
+    };
+    draw.attributes[0] = (struct opengpu_native_draw_attribute){.enabled = 1, .binding = 15, .components = 4};
+    draw.bindings[15] = (struct opengpu_native_joint_binding){.view = vertices, .stride = 16};
+    struct opengpu_native_joint_invocation invocation = {(UINT64_C(1) << 32) + domain + 3, 0, 2};
+    struct opengpu_native_joint_range_request range = {
+        .flags = 3, .task_id_base = 60 + domain * 8, .patch_count = 1, .patches_per_instance = 1, .instances = 1,
+    };
+    struct opengpu_native_joint_build_request request = {
+        .context = pipe, .pass = 11 + domain, .generation = 41 + domain, .state_count = 1,
+        .draws = &draw, .draw_count = 1, .invocations = &invocation, .invocation_count = 1,
+        .ranges = &range, .range_count = 1,
+        .frame = {.width = WIDTH, .height = HEIGHT, .samples = 1, .color_mask = 15, .tile_log2 = 3},
+    };
+    struct opengpu_native_joint_frame *frame = &request.frame;
+    frame->primitives = view(screen, 65536, 64);
+    frame->directory = view(screen, 4096, 64);
+    frame->pool[0] = view(screen, 65536, 0);
+    for (unsigned i = 0; i < 4; i++) {
+        frame->scratch[i] = view(screen, shader.fragment.metadata.prefix_bytes, 64);
+        struct opengpu_native_joint_attachment *attachment = &frame->attachments[i];
+        *attachment = (struct opengpu_native_joint_attachment){.format = 26, .load_op = 1, .channel_mask = 15,
+            .image = {.view = view(screen, IMAGE_BYTES, IMAGE_OFFSET), .row_pitch = IMAGE_PITCH, .store = 1}};
+        for (unsigned c = 0; c < 4; c++)
+            attachment->clear[c] = 0x10203040u + 16 * i + c;
+    }
+    struct opengpu_native_joint_build_source *owner =
+        opengpu_native_joint_geometry_build_source_create(&request, source, caps);
+    assert(owner);
+
+    struct opengpu_native_joint_build_description original;
+    assert(!opengpu_native_joint_build_source_describe(owner, &original));
+    assert(original.domain == domain && original.geometry->program.handle == shader.code[3].handle);
+    uint64_t fence = 0xfeed;
+    assert(opengpu_native_joint_build_source_submit(owner, 0, 0, &fence) == -1 && errno == ENOTSUP && fence == 0xfeed);
+    opengpu_native_five_source_destroy(source);
+    /* The linked bundle alone holds all five original program objects. */
+    for (unsigned i = 0; i < 5; i++) assert(bos[shader.code[i].handle].handle);
+    int status = joint_geometry_live_submit_original(session, &original);
+    if (status) fprintf(stderr, "Original Mesa geometry domain %u BUILD/submit: %d\n", domain, status);
+    assert(!status);
+
+    fprintf(layout, "%s{\"record\":%u,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
+        domain ? "," : "", domain, domain, request.pass, request.generation);
+    for (unsigned i = 0; i < 4; i++) {
+        struct opengpu_native_joint_view *image = &frame->attachments[i].image.view;
+        uint64_t physical, allocation;
+        assert(!native_kernel_original_physical(session, handle_of(image->resource), &physical, &allocation));
+        fprintf(layout, "%s{\"allocation\":%llu,\"allocationBytes\":%llu,\"imageOffset\":%llu,\"imageBytes\":%llu}",
+            i ? "," : "", (unsigned long long)physical, (unsigned long long)allocation,
+            (unsigned long long)image->offset, (unsigned long long)image->bytes);
+        pipe_resource_reference(&image->resource, NULL);
+        pipe_resource_reference(&frame->scratch[i].resource, NULL);
+    }
+    fputs("]}", layout);
+    pipe_resource_reference(&frame->primitives.resource, NULL);
+    pipe_resource_reference(&frame->directory.resource, NULL);
+    pipe_resource_reference(&frame->pool[0].resource, NULL);
+    pipe_resource_reference(&draw.scratch.resource, NULL);
+    pipe_resource_reference(&vertices.resource, NULL);
+    pipe_resource_reference(&indices.resource, NULL);
+    opengpu_native_joint_build_source_destroy(owner);
+    for (unsigned i = 0; i < 5; i++) assert(references(shader.code[i].handle) > 0);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 4) {
+        fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight SESSION_DIR\n", stderr);
+        return 2;
+    }
+    const bool cpu_preflight = !strcmp(argv[2], "--cpu-preflight");
+    profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2]);
+    assert(profile);
+    native_parameter_query = parameter;
+    struct opengpu_native_binned_host_caps caps;
+    assert(!joint_geometry_live_frame_caps(profile, &caps));
+    struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
+    assert(screen);
+    struct pipe_context *pipe = screen->context_create(screen, NULL, 0);
+    assert(pipe);
+    /* Set the private compiler's 128-thread limit; the verified geometry
+     * profile separately controls frame encoding and kernel admission. */
+    struct opengpu_native_sample_runtime compiler;
+    assert(!opengpu_native_sample_runtime_decode(cpu_profile, 117, &compiler));
+    assert(!opengpu_native_sample_context_bootstrap(pipe, &compiler));
+    unsigned context;
+    assert(!opengpu_native_sample_context_runtime(pipe, &compiler, &context));
+    session = native_kernel_session_create_profile(context, profile);
+    assert(session);
+    native_original_allocate = allocate;
+    native_original_close = close_original;
+    native_original_refcount = references;
+
+    char filename[4096];
+    path(filename, argv[3], "original-inputs.json");
+    FILE *layout = fopen(filename, "wx");
+    assert(layout);
+    fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"records\":[",
+        context, cpu_preflight ? "true" : "false");
+    for (unsigned domain = 0; domain < JOINT_GEOMETRY_LIVE_RECORDS; domain++)
+        submit_domain(pipe, &caps, argv[1], argv[3], domain, layout);
+    fputs("]}\n", layout);
+    assert(!fclose(layout));
+
+    joint_geometry_live_export(session, argv[3]);
+    joint_geometry_live_run(session, JOINT_GEOMETRY_LIVE_RECORDS, cpu_preflight, false);
+    assert(!native_kernel_session_destroy(session));
+    pipe->destroy(pipe);
+    screen->destroy(screen);
+    native_kernel_profile_destroy(profile);
+    puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
+    return 0;
+}
