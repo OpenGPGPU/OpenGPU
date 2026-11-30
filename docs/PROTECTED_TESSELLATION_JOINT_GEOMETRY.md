@@ -289,14 +289,65 @@ retirement and acknowledged PTE, shootdown and context cleanup.
 The runs reused the prepared model after checking the native driver and model
 input hashes. The default GS path passed its 27-record regression and synthetic
 Stage B passed all 15 records. The 20 geometry oracle tests, ASan/UBSan MMIO
-capture and suite selector checks also passed. VS and FS uniform recovery,
-full configuration coverage and the 2-CU VGA60 product gate are pending.
+capture and suite selector checks also passed.
 
 ```sh
 for stage in tcs tes; do
   python3 -B scripts/qualify_native_joint_geometry_live.py --original-uniform-recovery \
     --uniform-stage "$stage" --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut || exit
 done
+```
+
+### Original VS and FS uniform-data recovery
+
+The two-CU geometry DUT passed 27 original Mesa commands each for VS and FS.
+Each stage ran the default block and final UBO read faults and delayed-response
+cancellations for isoline, triangle and quad. The UBO is at API binding 11 for
+VS and 71 for FS. The controller walked the original GUR1, GUB1 and Sv32 mappings
+to the 64-byte lines containing `defaults[255].w` and `block11.data[1023].w`.
+
+Each negative command selected its own physical read line. The six VS RRESP
+errors reported GNZ3 status 2 at stage 5 with zero retired ranges and no patch
+or image output. The six FS RRESP errors reported status 3 at stage 6 after
+one range and one patch had retired. FS reported zero image-store and resolve
+bytes. All twelve cancellations drained the held response across reset with
+no stale completion. The 24 negative commands preserved all four MRT
+allocations. The 30 healthy commands matched the independent image and guard
+checks. The owner and context cleanup receipts passed for both runs.
+
+The recompiled executor verified the prepared DUT, model library and current
+driver inputs. The 27-record default GS and 15-record synthetic regressions
+passed with that executor. The C MMIO drain passed ASan/UBSan. The C++ capture
+parser checked the range, VS and FS read-fault cases.
+
+```sh
+for stage in vs fs; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --original-uniform-recovery \
+    --uniform-stage "$stage" --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut || exit
+done
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py --executor-root .
+```
+
+### Original vertex shader mutation
+
+A baseline and a VS source variant ran back to back for each domain in a
+single DUT and RAM. The variant XORs `0x5aa55aa5` into the original vertex
+payload. The controller verified that each pair changed the placed RX
+instructions for VS and preserved the four other compiled programs exactly.
+The original driver retired all six indexed PATCHES draws. The single
+covered pixel on every MRT changed by the expected XOR in each channel.
+Clear colors, padding, allocation guards and foreign owner bytes also
+matched the independent oracle. Both the paired replay and the three-record
+original baseline passed the PTE, shootdown and context cleanup checks.
+
+The Mesa geometry oracle suite passed 23 tests and the suite selector passed.
+These 4×4 results cover private ABI5. Full resource and configuration
+coverage, independent concurrent owners and 2-CU VGA60 remain pending.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --original-vertex-mutation \
+  --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
 ```
 
 ## Validation
