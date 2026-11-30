@@ -165,9 +165,13 @@
   三笔 4×4 indexed PATCHES 各核对五个原始 RX 程序、60 个 UBO 与五组默认 uniform，
   覆盖 API binding 71、固定索引 255、base-vertex −1、四个 RGBA32UI MRT、PointCoord 和全部物理 guard。
   实际 GNZ3 退役、PTE/shootdown/context 清理和退出均通过。几何 BUILD 已修正 GUR3 根与
-  可写 scratch 排除区间的绑定。原 uniform-data 故障/取消、完整资源与配置矩阵、公开接口和
+  可写 scratch 排除区间的绑定。原 uniform-data 故障、完整资源与配置矩阵、公开接口和
   2-CU VGA60 仍待验收，完成数保持 15/40。
   [结果、限制与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-mesa-three-domain-replay)。
+- 原 Mesa GS 的默认 uniform 数据读取消已在同一双 CU DUT 和 RAM 上通过三域共九笔。
+  每域在 `defaults[255].w` 的实际物理 R 响应挂起后触发 unified reset，核对排空、SATP、
+  GNZ3 保留字清零、四 MRT 完整保全及健康复用。GS 原数据 RRESP 故障和其余 uniform 取消矩阵仍待验收。
+  [结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-gs-uniform-data-cancellation)。
 - P16 原 draw catalog/invocation range 捕获、内部语言程序 v3、程序快照
   权限边界与 FS8/9 私有程序验证的六个逻辑提交已通过 #825 合入。
   [交付范围、结果与限制](P16_INVOCATION_SOURCE_DELIVERY.md)：准确交付源完整 host

@@ -333,8 +333,10 @@ def geometry_read_line(memory, regs, row):
     return physical(memory, satp, line, 64, 11)
 
 
-def capture(data, discovery, context, row, *, recovery=False):
-    mode = record_mode(row['record'], recovery)
+def capture(data, discovery, context, row, *, recovery=False, mode=None):
+    if mode is None:
+        mode = record_mode(row['record'], recovery)
+    require(mode in MODES, 'invalid protected geometry capture mode')
     magic = {'normal': b'OGCAP007', 'write-fault': b'OGCAP008',
              'read-fault': b'OGCAP010', 'cancel': b'OGCAP009', 'normal-healthy': b'OGCAP007'}[mode]
     require(data[:8] == magic, 'wrong protected joint geometry capture format')

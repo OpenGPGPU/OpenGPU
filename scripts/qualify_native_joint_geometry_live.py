@@ -20,7 +20,9 @@ from native_joint_geometry_live_oracle import (
     original_records, owned_writable, physical, profile_words, receipt_words, record_mode,
     reset_receipt, retired_receipt, verify_guards,
 )
-from native_joint_geometry_mesa_oracle import mesa_records, protected_graph, verify_mesa_images
+from native_joint_geometry_mesa_oracle import (
+    CANCEL_RECORDS, mesa_mode, mesa_records, protected_graph, verify_mesa_images,
+)
 from native_sample_graphics_controller import wait_cleanup
 from native_sample_owner_controller import atomic, regular, wait_file
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
@@ -35,9 +37,11 @@ PRODUCER_RECOVERY_SUCCESS = ('SYNTHETIC_PRIVATE_GEOMETRY_RECOVERY_DUT_CLEANUP re
                              'domains=isoline,triangle,quad originalMesa=false held=retired resetCount=1')
 
 MESA_PRODUCER_SUCCESS = 'ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad'
+MESA_CANCEL_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_CANCEL_DUT_CLEANUP '
+                       'records=9 domains=isoline,triangle,quad')
 
 
-def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None):
+def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, uniform_cancel=False):
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
                '--memory-swap=768m', '--cpus=1', '--network=none', '--read-only', '--name', name,
                '-v', f'{ROOT}:/joint-src:ro', '-v', f'{directory}:/joint-out:rw', '-w', '/joint-src']
@@ -63,6 +67,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None):
                   '/joint-out/build/sources /joint-out/profile.bin /joint-out/session')
     if recovery:
         recipe += ' --recovery'
+    if uniform_cancel:
+        recipe += ' --uniform-cancel'
     return [*command, IMAGE, '/bin/bash', '-ec', recipe]
 
 
@@ -104,7 +110,8 @@ def check_producer_build(directory, identities, *, sanitize=True, mesa=False):
                        (directory / 'build/producer-build.json', executable)})
 
 
-def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False):
+def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False,
+             uniform_cancel=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -114,7 +121,10 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
     check_producer_build(directory, identities, mesa=mesa)
     with SparseMemory(memory) as initial:
         inputs = strict_json(layout)
-        context, rows = mesa_records(inputs, initial) if mesa else original_records(inputs, initial, recovery=recovery)
+        if mesa:
+            context, rows = mesa_records(inputs, initial, uniform_cancel=uniform_cancel)
+        else:
+            context, rows = original_records(inputs, initial, recovery=recovery)
     identities.update({path: digest(path) for path in (layout, memory, first)})
     running = start(memory, results, session)
     commands, retired_records = set(), []
@@ -128,24 +138,26 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     wait_file(packet, bridge, running, timeout)
                     identities[packet] = digest(packet)
                 data = packet.read_bytes()
-                command, regs, writable, fault = capture(data, discovery, context, row, recovery=recovery)
+                mode = mesa_mode(index, uniform_cancel) if mesa else record_mode(index, recovery)
+                command, regs, writable, fault = capture(data, discovery, context, row, mode=mode)
                 require(command not in commands, 'geometry command identity was reused')
                 owned_writable(rows, row, writable)
                 commands.add(command)
-                mode = record_mode(index, recovery)
                 if mesa:
                     code = []
                     for stage in range(5):
                         path = regular(session / f'{stem}-stage-{stage}.words')
                         code.append(path.read_bytes())
                         identities[path] = digest(path)
-                    protected_graph(initial, regs, context, row, code)
+                    default_line = protected_graph(initial, regs, context, row, code)
                 if fault:
                     image = row['allocation'] + row['imageOffset'] + WRITE_FAULT_OFFSET
                     require(fault[0] == image and
                             physical(initial, regs[0x14c], fault[1], 64, 7) == fault[0],
                             'geometry write fault physical/VA mapping is not the row image line')
-                read_line = geometry_read_line(initial, regs, row) if mode in ('read-fault', 'cancel') else 0
+                read_line = 0
+                if mode in ('read-fault', 'cancel'):
+                    read_line = default_line if mesa else geometry_read_line(initial, regs, row)
                 result = results / (stem + '.memory')
                 if mode == 'cancel':
                     reset_stem = stem + '.reset.'
@@ -169,7 +181,10 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     wait_file(result, bridge, running, timeout)
                     identities[result] = digest(result)
                     with SparseMemory(previous) as before, SparseMemory(result) as after:
-                        verify_guards(before, after, rows, row, writable, mode=mode)
+                        if mesa:
+                            verify_mesa_images(before, after, rows, row, writable, cancelled=True)
+                        else:
+                            verify_guards(before, after, rows, row, writable, mode=mode)
                     previous = result
                     check_inputs(identities)
                     atomic(session / (reset_stem + 'ack.response'),
@@ -230,7 +245,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
         stop_group(running)
 
 
-def run(build, dut, timeout, recovery=False, *, mesa=False):
+def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_cancel=False):
     mesa_root = None
     if mesa:
         git_common = subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
@@ -267,21 +282,27 @@ def run(build, dut, timeout, recovery=False, *, mesa=False):
             identities.update({path: digest(path) for path in (profile, directory / 'profile.bin')})
             with (directory / 'producer.log').open('xb') as log, \
                     (directory / 'executor.log').open('xb') as run_log:
-                bridge = subprocess.Popen(docker_command(directory, name, timeout, recovery, mesa_root=mesa_root), stdout=log,
-                                          stderr=subprocess.STDOUT, start_new_session=True)
+                command = docker_command(directory, name, timeout, recovery, mesa_root=mesa_root,
+                                         uniform_cancel=uniform_cancel)
+                bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                count = CANCEL_RECORDS if uniform_cancel else RECOVERY_RECORDS if recovery else RECORDS
 
                 def start(memory, results, session):
                     nonlocal running
                     running = subprocess.Popen(
                          [executable, '--active-joint-geometry-owner-series', memory, results, session,
-                          str(RECOVERY_RECORDS if recovery else RECORDS)], stdout=run_log,
+                          str(count)], stdout=run_log,
                          stderr=subprocess.STDOUT, env=env,
                         start_new_session=True)
                     return running
 
-                records = exchange(directory, start, bridge, discovery.discovery, identities, timeout, recovery, mesa=mesa)
+                records = exchange(directory, start, bridge, discovery.discovery, identities, timeout, recovery,
+                                   mesa=mesa, uniform_cancel=uniform_cancel)
             lines = (directory / 'producer.log').read_text().splitlines()
-            success = MESA_PRODUCER_SUCCESS if mesa else PRODUCER_RECOVERY_SUCCESS if recovery else PRODUCER_SUCCESS
+            if mesa:
+                success = MESA_CANCEL_SUCCESS if uniform_cancel else MESA_PRODUCER_SUCCESS
+            else:
+                success = PRODUCER_RECOVERY_SUCCESS if recovery else PRODUCER_SUCCESS
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
     except BaseException as error:
@@ -334,6 +355,8 @@ def main():
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument('--original-mesa', action='store_true',
                          help='run original linked Mesa VS/TCS/TES/GS/FS with independent MRT results')
+    fixture.add_argument('--original-uniform-cancel', action='store_true',
+                         help='hold original GS uniform data through reset and verify healthy reuse in every domain')
     fixture.add_argument('--recovery', action='store_true',
                         help='run 15 normal/fault/cancel/healthy records instead of three Stage A records')
     args = parser.parse_args()
@@ -343,8 +366,12 @@ def main():
         build_executor(args.executor_build.resolve(), dut, args.jobs, args.shard_opt,
                        args.link_flag, args.shared_model)
         return
-    run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery, mesa=args.original_mesa)
-    if args.original_mesa:
+    run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery,
+        mesa=args.original_mesa or args.original_uniform_cancel, uniform_cancel=args.original_uniform_cancel)
+    if args.original_uniform_cancel:
+        print('Original Mesa geometry DUT passed 9 records with GS uniform-data reset drain, MRT4 guards, '
+              'healthy reuse and acknowledged cleanup')
+    elif args.original_mesa:
         print('Original Mesa geometry DUT passed indexed PATCHES, three domains, four MRTs, 65 views per owner, '
               'physical guards, actual retirement and cleanup; clock/FPS=false')
     elif args.recovery:

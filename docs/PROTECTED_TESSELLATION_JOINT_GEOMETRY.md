@@ -220,10 +220,10 @@ and producer exits. The Mesa producer compiled 38 translation units with
 392 bound dependencies under ASan/UBSan. The earlier four-stage BUILD suite
 passed its eight linked cases, all three domains and three negative controls.
 
-This result covers the private ABI5 path at 4×4. Original in-flight
-uniform-data fault and cancellation, the remaining resource/configuration
-matrix, public submission, ABI10, transform feedback and the 2-CU VGA60 product
-gate remain pending. The alignment count remains 15/40.
+This result covers the private ABI5 path at 4×4. Original uniform-data faults,
+the remaining resource/configuration matrix, public submission, ABI10,
+transform feedback and the 2-CU VGA60 product gate remain pending. The
+alignment count remains 15/40.
 
 Use the pinned Mesa SDK described in [compiler reproduction](NATIVE_JOINT_COMPILER_SOURCE.md)
 and the prepared exact geometry DUT from the Stage A reproduction. Rebuild the
@@ -236,6 +236,37 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --original-mesa \
   --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 python3 -B scripts/test_protected_tessellation_joint.py --sanitize --negative-controls
+```
+
+### Original GS uniform-data cancellation
+
+The same two-CU geometry DUT passed nine original Mesa records in one RAM
+image. Each domain ran a normal command, an original GS uniform-data
+cancellation, and a healthy follow-up. The controller walked the placed GNG1
+and GUR2 default view through Sv32 and held the physical read response for
+the line containing `defaults[255].w`. This is the final word of the original
+4,096-byte GS default block. All three held responses transferred after
+unified reset. The original abort and IRQ path observed idle external drain,
+unchanged SATP roots, zero stale GNZ3/reserved words and 32 quiet cycles.
+
+The cancelled isoline, triangle and quad records retired in 60,413, 66,920
+and 73,546 service cycles. Every cancelled MRT allocation retained its bytes.
+All six healthy draws matched the independent PointCoord and clear-value
+oracle on four MRTs. The run verified all five programs, 65 exact uniform views
+per command, foreign allocation guards, owner/context cleanup and both process
+exits. The executor reused the byte-identical driver inputs and model from the
+original three-domain replay. The 15-record synthetic recovery recipe also
+passed. The alignment count remains 15/40.
+
+The result covers GS default data at the final cache line. Physical RRESP
+fault handling, the rest of the uniform cancellation matrix and product
+qualification remain pending.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --original-uniform-cancel \
+  --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py --executor-root .
 ```
 
 ## Validation
@@ -294,8 +325,8 @@ rejected on this private route.
 Stage A/B exercise literal shader programs and GS-code faults. The original Mesa
 three-domain replay above exercises the private ABI5 path, indexed vertex input,
 all five shader stages and four MRTs together. The remaining P16/P17/P39/P40
-requirements include original uniform-data faults, the full resource and
-configuration matrix, and product FPS and physical timing.
+requirements include original uniform-data faults, the remaining cancellation,
+resource and configuration matrix, and product FPS and physical timing.
 
 ## Reproduction
 

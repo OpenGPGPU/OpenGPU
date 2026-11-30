@@ -8,6 +8,13 @@ enum {
     JOINT_GEOMETRY_LIVE_RECORDS = 3,
     JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN = 5,
     JOINT_GEOMETRY_LIVE_RECOVERY_RECORDS = 3 * JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN,
+    JOINT_GEOMETRY_MESA_CANCEL_PER_DOMAIN = 3,
+    JOINT_GEOMETRY_MESA_CANCEL_RECORDS = 3 * JOINT_GEOMETRY_MESA_CANCEL_PER_DOMAIN,
+};
+enum joint_geometry_live_recipe {
+    JOINT_GEOMETRY_LIVE_NORMAL,
+    JOINT_GEOMETRY_LIVE_RECOVERY,
+    JOINT_GEOMETRY_LIVE_MESA_CANCEL,
 };
 struct opengpu_native_joint_build_description;
 struct opengpu_native_binned_host_caps;
@@ -16,5 +23,6 @@ int joint_geometry_live_submit_original(struct native_kernel_session *,
     const struct opengpu_native_joint_build_description *);
 struct native_kernel_profile *joint_geometry_live_profile(const char *path);
 void joint_geometry_live_export(struct native_kernel_session *,const char *directory);
-void joint_geometry_live_run(struct native_kernel_session *,unsigned count,bool cpu_preflight,bool recovery);
+void joint_geometry_live_run(struct native_kernel_session *,unsigned count,bool cpu_preflight,
+    enum joint_geometry_live_recipe);
 #endif

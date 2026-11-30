@@ -16,20 +16,30 @@ IMAGE_HEIGHT = 4
 IMAGE_BYTES = IMAGE_HEIGHT * FRAME_PITCH
 POINT_X = 1
 POINT_Y = 1
+CANCEL_PER_DOMAIN = 3
+CANCEL_RECORDS = RECORDS * CANCEL_PER_DOMAIN
 
 
-def mesa_records(value, memory, *, preflight=False):
+def mesa_mode(index, uniform_cancel):
+    if not uniform_cancel:
+        return 'normal'
+    return ('normal', 'cancel', 'normal-healthy')[index % CANCEL_PER_DOMAIN]
+
+
+def mesa_records(value, memory, *, preflight=False, uniform_cancel=False):
     required_flags(value, dict(cpuPreflight=preflight))
     require(set(value) == {'context', 'cpuPreflight', 'records'}, 'invalid Mesa geometry recipe')
     context = uint(value['context'])
     records = value['records']
-    require(context and type(records) is list and len(records) == RECORDS, 'invalid Mesa geometry record set')
+    count = CANCEL_RECORDS if uniform_cancel else RECORDS
+    require(context and type(records) is list and len(records) == count, 'invalid Mesa geometry record set')
     rows, allocations = [], set()
     backing = {(start, end) for start, end, _ in memory.ranges}
     for index, row in enumerate(records):
         require(type(row) is dict and set(row) == {'record', 'domain', 'pass', 'generation', 'images'},
                 'invalid Mesa geometry record fields')
-        required_flags(row, {'record': index, 'domain': index, 'pass': 11 + index, 'generation': 41 + index})
+        domain = index // CANCEL_PER_DOMAIN if uniform_cancel else index
+        required_flags(row, {'record': index, 'domain': domain, 'pass': 11 + index, 'generation': 41 + index})
         images = row['images']
         require(type(images) is list and len(images) == 4, 'the original recipe requires four images')
         for image in images:
@@ -49,6 +59,7 @@ def mesa_records(value, memory, *, preflight=False):
 def uniform_graph(read, roots, identity):
     layout_versions = (1, 3, 3, 2, 1)
     spans = []
+    default_addresses = []
     for index, (root_address, version, stage, reflected) in enumerate(zip(roots, layout_versions, STAGES, BINDINGS)):
         root = struct.unpack('<16I', read(root_address, 64))
         require(root[:8] == (0x47555200 + version, 64, version, *identity, stage, 0xfff) and
@@ -73,9 +84,12 @@ def uniform_graph(read, roots, identity):
             require(read(base, end - base) == struct.pack(f'<{len(expected)}I', *expected),
                     f'{NAMES[index]} original API uniform window changed')
             spans.append((base, end))
+            if slot == 31:
+                default_addresses.append(base)
     spans.sort()
     require(all(left_end <= right for (_, left_end), (right, _) in zip(spans, spans[1:])),
             'different original uniform views overlap in the placed graph')
+    return default_addresses
 
 
 def protected_graph(memory, regs, context, row, code):
@@ -95,7 +109,7 @@ def protected_graph(memory, regs, context, row, code):
             (context, row['generation'], row['pass']) and all(job[i] == 1 for i in (17, 31, 34, 35, 36, 40)),
             'published GNQ lost its original Mesa identity or domain')
     entry = words(job[28] + 64, 16)
-    require(entry[:5] == (0, 0, domain + 3, 1, 3) and entry[6:10] == (0, 1, 0, 1) and entry[11] == 1,
+    require(entry[:5] == (0, 0, row['record'] + 3, 1, 3) and entry[6:10] == (0, 1, 0, 1) and entry[11] == 1,
             'published GVM lost the original instance/patch ordinal')
     sequence = words(job[16], 512)
     require(sequence[:3] == (0x474e5407 + domain, 2048, 7 + domain) and sequence[16] == 1 and
@@ -134,13 +148,16 @@ def protected_graph(memory, regs, context, row, code):
         require(pc and not pc & 3 and len(expected) % 4 == 0 and 4 <= len(expected) <= 2048,
                 f'invalid {name} code extent')
         require(read(pc, len(expected), 11) == expected, f'private RX code differs from original {name} GEM')
-    uniform_graph(read, roots, identity)
+    default_addresses = uniform_graph(read, roots, identity)
     for i, image in enumerate(row['images']):
         offset = 210 + 12 * i
         address = frame[offset]
         require(frame[offset + 1:offset + 3] == (4, 4) and frame[offset + 6:offset + 9] == (FRAME_PITCH, 1, 1) and
                 physical(memory, satp, address, IMAGE_BYTES, 7) == image['allocation'] + IMAGE_OFFSET,
                 'actual frame store is outside its original Mesa image view')
+    # Stage 3 reads defaults[255].w in the original shader. The whole final
+    # line is read-only and belongs to the placed GUR2 default data view.
+    return physical(memory, satp, default_addresses[3] + 4096 - 64, 64, 3)
 
 
 def expected_image(attachment):
@@ -157,8 +174,8 @@ def expected_image(attachment):
     return bytes(expected)
 
 
-def verify_mesa_images(before, after, rows, row, writable):
-    verify_guards(before, after, rows, row, writable)
+def verify_mesa_images(before, after, rows, row, writable, *, cancelled=False):
+    verify_guards(before, after, rows, row, writable, mode='cancel' if cancelled else 'normal')
     for record in rows:
         for index, image in enumerate(record['images']):
             start = image['allocation']
@@ -166,7 +183,7 @@ def verify_mesa_images(before, after, rows, row, writable):
             if record is row:
                 require(any(first <= start + IMAGE_OFFSET and start + IMAGE_OFFSET + IMAGE_BYTES <= last
                             for first, last in writable), 'command does not own every original MRT image')
-                expected = expected_image(index)
+                expected = before.read(start, end - start) if cancelled else expected_image(index)
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

@@ -163,7 +163,8 @@ void joint_geometry_live_export(struct native_kernel_session *session,const char
     live_require(!native_kernel_export_memory(session,path),"joint geometry union export");
 }
 
-void joint_geometry_live_run(struct native_kernel_session *session,unsigned count,bool cpu_preflight,bool recovery)
+void joint_geometry_live_run(struct native_kernel_session *session,unsigned count,bool cpu_preflight,
+    enum joint_geometry_live_recipe recipe)
 {
     char name[96],path[4096];
     if(cpu_preflight) {
@@ -177,9 +178,12 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
         fflush(stdout);
         _Exit(0);
     }
+    const bool recovery=recipe==JOINT_GEOMETRY_LIVE_RECOVERY;
+    const bool mesa_cancel=recipe==JOINT_GEOMETRY_LIVE_MESA_CANCEL;
     for(unsigned i=0;i<count;++i) {
         const unsigned position=i%JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN;
-        const bool cancel=recovery && position==3;
+        const bool cancel=(recovery && position==3) ||
+            (mesa_cancel && i%JOINT_GEOMETRY_MESA_CANCEL_PER_DOMAIN==1);
         const bool read_fault=recovery && position==2;
         const bool write_fault=recovery && position==1;
         snprintf(name,sizeof(name),"record-%u.capture",i);
