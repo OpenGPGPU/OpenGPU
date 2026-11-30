@@ -21,7 +21,7 @@ from native_joint_geometry_live_oracle import (
     reset_receipt, retired_receipt, verify_guards,
 )
 from native_joint_geometry_mesa_oracle import (
-    UNIFORM_RECOVERY_RECORDS, mesa_case, mesa_records, protected_graph, verify_mesa_images,
+    UNIFORM_RECOVERY_RECORDS, UNIFORM_TARGETS, mesa_case, mesa_records, protected_graph, verify_mesa_images,
 )
 from native_sample_graphics_controller import wait_cleanup
 from native_sample_owner_controller import atomic, regular, wait_file
@@ -111,7 +111,7 @@ def check_producer_build(directory, identities, *, sanitize=True, mesa=False):
 
 
 def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False,
-             uniform_recovery=False):
+             uniform_recovery=False, uniform_stage='gs'):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -157,7 +157,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                             'geometry write fault physical/VA mapping is not the row image line')
                 read_line = 0
                 if mode in ('read-fault', 'cancel'):
-                    read_line = uniform_lines[uniform] if mesa else geometry_read_line(initial, regs, row)
+                    read_line = uniform_lines[uniform_stage][uniform] if mesa else geometry_read_line(initial, regs, row)
                 result = results / (stem + '.memory')
                 if mode == 'cancel':
                     reset_stem = stem + '.reset.'
@@ -245,7 +245,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
         stop_group(running)
 
 
-def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=False):
+def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=False, uniform_stage='gs'):
+    require(uniform_stage in UNIFORM_TARGETS, 'unsupported original uniform recovery stage')
     mesa_root = None
     if mesa:
         git_common = subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
@@ -270,6 +271,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             identities.update({ROOT / name: digest(ROOT / name) for name in
                                ('scripts/qualify_native_joint_geometry_live.py',
                                 'scripts/native_joint_geometry_live_oracle.py')})
+            if mesa:
+                oracle = ROOT / 'scripts/native_joint_geometry_mesa_oracle.py'
+                identities[oracle] = digest(oracle)
             env = dict(os.environ, OPENGPU_NATIVE_HOST_TIMEOUT=str(timeout))
             profile = directory / 'profile.json'
             with (directory / 'probe.log').open('xb') as log:
@@ -297,7 +301,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     return running
 
                 records = exchange(directory, start, bridge, discovery.discovery, identities, timeout, recovery,
-                                   mesa=mesa, uniform_recovery=uniform_recovery)
+                                   mesa=mesa, uniform_recovery=uniform_recovery, uniform_stage=uniform_stage)
             lines = (directory / 'producer.log').read_text().splitlines()
             if mesa:
                 success = MESA_RECOVERY_SUCCESS if uniform_recovery else MESA_PRODUCER_SUCCESS
@@ -356,10 +360,14 @@ def main():
     fixture.add_argument('--original-mesa', action='store_true',
                          help='run original linked Mesa VS/TCS/TES/GS/FS with independent MRT results')
     fixture.add_argument('--original-uniform-recovery', action='store_true',
-                         help='inject and hold original GS default/UBO data in every domain and verify healthy reuse')
+                         help='inject and hold original default/UBO data in every domain and verify healthy reuse')
+    parser.add_argument('--uniform-stage', choices=tuple(UNIFORM_TARGETS),
+                        help='select the uniform recovery stage (default gs)')
     fixture.add_argument('--recovery', action='store_true',
                         help='run 15 normal/fault/cancel/healthy records instead of three Stage A records')
     args = parser.parse_args()
+    if args.uniform_stage and not args.original_uniform_recovery:
+        parser.error('--uniform-stage requires --original-uniform-recovery')
     require(0 < args.timeout <= 86400 and args.jobs > 0, 'invalid geometry timeout or C++ job count')
     dut = args.dut_dir.resolve(strict=True)
     if args.build_only:
@@ -367,10 +375,12 @@ def main():
                        args.link_flag, args.shared_model)
         return
     run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery,
-        mesa=args.original_mesa or args.original_uniform_recovery, uniform_recovery=args.original_uniform_recovery)
+        mesa=args.original_mesa or args.original_uniform_recovery, uniform_recovery=args.original_uniform_recovery,
+        uniform_stage=args.uniform_stage or 'gs')
     if args.original_uniform_recovery:
-        print('Original Mesa geometry DUT passed 27 records with GS uniform-data faults, reset drain, MRT4 guards, '
-              'healthy reuse and acknowledged cleanup')
+        stage = (args.uniform_stage or 'gs').upper()
+        print(f'Original Mesa geometry DUT passed 27 records with {stage} uniform-data faults, '
+              'reset drain, MRT4 guards, healthy reuse and acknowledged cleanup')
     elif args.original_mesa:
         print('Original Mesa geometry DUT passed indexed PATCHES, three domains, four MRTs, 65 views per owner, '
               'physical guards, actual retirement and cleanup; clock/FPS=false')

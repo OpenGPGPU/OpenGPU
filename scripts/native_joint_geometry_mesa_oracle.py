@@ -24,7 +24,8 @@ UNIFORM_RECOVERY_CASES = (
     ('cancel', 'ubo'), ('normal-healthy', None),
 )
 UNIFORM_RECOVERY_RECORDS = RECORDS * len(UNIFORM_RECOVERY_CASES)
-GS_LAST_UBO_BINDING = 47
+# Native stage ID and API binding for block11 in the linked ESSL recipe.
+UNIFORM_TARGETS = {'tcs': (4, 23), 'tes': (5, 35), 'gs': (3, 47)}
 
 
 def mesa_case(index, uniform_recovery):
@@ -66,7 +67,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False):
 def uniform_graph(read, roots, identity):
     layout_versions = (1, 3, 3, 2, 1)
     spans = []
-    gs_lines = {}
+    lines = {stage: {} for stage, _ in UNIFORM_TARGETS.values()}
+    final_bindings = dict(UNIFORM_TARGETS.values())
     for index, (root_address, version, stage, reflected) in enumerate(zip(roots, layout_versions, STAGES, BINDINGS)):
         root = struct.unpack('<16I', read(root_address, 64))
         require(root[:8] == (0x47555200 + version, 64, version, *identity, stage, 0xfff) and
@@ -91,15 +93,16 @@ def uniform_graph(read, roots, identity):
             require(read(base, end - base) == struct.pack(f'<{len(expected)}I', *expected),
                     f'{NAMES[index]} original API uniform window changed')
             spans.append((base, end))
-            if stage == 3 and slot == 31:
-                gs_lines['default'] = end - 64
-            if stage == 3 and api_binding == GS_LAST_UBO_BINDING:
-                gs_lines['ubo'] = end - 64
+            if stage in lines and slot == 31:
+                lines[stage]['default'] = end - 64
+            if stage in lines and api_binding == final_bindings[stage]:
+                lines[stage]['ubo'] = end - 64
     spans.sort()
     require(all(left_end <= right for (_, left_end), (right, _) in zip(spans, spans[1:])),
             'different original uniform views overlap in the placed graph')
-    require(set(gs_lines) == {'default', 'ubo'}, 'missing original GS default or final UBO view')
-    return gs_lines
+    require(all(set(target) == {'default', 'ubo'} for target in lines.values()),
+            'missing original tessellation or GS default or final UBO view')
+    return lines
 
 
 def protected_graph(memory, regs, context, row, code):
@@ -158,16 +161,17 @@ def protected_graph(memory, regs, context, row, code):
         require(pc and not pc & 3 and len(expected) % 4 == 0 and 4 <= len(expected) <= 2048,
                 f'invalid {name} code extent')
         require(read(pc, len(expected), 11) == expected, f'private RX code differs from original {name} GEM')
-    gs_lines = uniform_graph(read, roots, identity)
+    uniform_lines = uniform_graph(read, roots, identity)
     for i, image in enumerate(row['images']):
         offset = 210 + 12 * i
         address = frame[offset]
         require(frame[offset + 1:offset + 3] == (4, 4) and frame[offset + 6:offset + 9] == (FRAME_PITCH, 1, 1) and
                 physical(memory, satp, address, IMAGE_BYTES, 7) == image['allocation'] + IMAGE_OFFSET,
                 'actual frame store is outside its original Mesa image view')
-    # The original GS reads defaults[255].w and block11.data[1023].w.
-    # Resolve their final data lines through the placed read-only GUR2 views.
-    return {name: physical(memory, satp, address, 64, 3) for name, address in gs_lines.items()}
+    # The three stages read defaults[255].w and block11.data[1023].w.
+    return {name: {kind: physical(memory, satp, address, 64, 3)
+                   for kind, address in uniform_lines[stage].items()}
+            for name, (stage, _) in UNIFORM_TARGETS.items()}
 
 
 def expected_image(attachment):
