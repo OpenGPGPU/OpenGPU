@@ -40,53 +40,67 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
 )
 
 
-def write_full_patch_sources(control, evaluation):
+def write_full_patch_sources(control, evaluation, *, mixed=False):
     control_header = control.read_text().split('layout(vertices=', 1)[0]
     evaluation_header = evaluation.read_text().split('layout(location=7)', 1)[0]
     signature = '    uint signature = defaults[0].x ^ defaults[255].w;\n'
     signature += ''.join(f'    signature ^= block{index}.data[0].x;\n' for index in range(12))
-    control.write_text(control_header + '''layout(vertices=32) out;
+    a_columns = 2 if mixed else 3
+    patch_out = 'patch out uvec4 patchWords[30];\n' if mixed else ''
+    patch_in = 'patch in uvec4 patchWords[30];\n' if mixed else ''
+    patch_writes = ('        patchWords[0].x = 100u;\n'
+                    '        patchWords[29].w = 903u;\n') if mixed else ''
+    control.write_text(control_header + f'''layout(vertices=32) out;
 layout(location=15) in uvec4 payload[];
-out mat3x4 a[];
+out mat{a_columns}x4 a[];
 out mat4 b[];
 out mat4 c[];
 out mat4 d[];
-void main() {
-''' + signature + '''    uint id = uint(gl_InvocationID);
+{patch_out}void main() {{
+''' + signature + f'''    uint id = uint(gl_InvocationID);
     gl_out[gl_InvocationID].gl_Position = gl_in[0].gl_Position;
     a[gl_InvocationID][0] = uintBitsToFloat(uvec4(0x3f800020u + id));
-    a[gl_InvocationID][2] = uintBitsToFloat(uvec4(0x3f800080u + id));
+    a[gl_InvocationID][{a_columns - 1}] = uintBitsToFloat(uvec4(0x3f800080u + id));
     b[gl_InvocationID][3] = uintBitsToFloat(uvec4(0x3f810040u + id));
     c[gl_InvocationID][3] = uintBitsToFloat(uvec4(0x3f820040u + id));
     d[gl_InvocationID][3] = uintBitsToFloat(uvec4(0x3f840000u,
         0x3f840001u, 0x3f840002u, 0x3f840003u) + uvec4((signature ^ payload[0].x) & 0xffu) + uvec4(id));
-    if (gl_InvocationID == 0) {
-        gl_TessLevelOuter[0]=1.0; gl_TessLevelOuter[1]=1.0;
+    if (gl_InvocationID == 0) {{
+{patch_writes}        gl_TessLevelOuter[0]=1.0; gl_TessLevelOuter[1]=1.0;
         gl_TessLevelOuter[2]=1.0; gl_TessLevelOuter[3]=1.0;
         gl_TessLevelInner[0]=1.0; gl_TessLevelInner[1]=1.0;
-    }
+    }}
     barrier();
-}
+}}
 ''')
-    evaluation.write_text(evaluation_header + '''in mat3x4 a[];
+    if mixed:
+        # Share the scalar reads across channels to leave room for both
+        # per-patch endpoints in the same 512-word TES program.
+        values = '''    uint commonWord = floatBitsToUint(a[vertex][a_col].w) ^ floatBitsToUint(b[vertex][col].w) ^
+        floatBitsToUint(c[vertex][col].w) ^ floatBitsToUint(a[0][0].w) ^ signature;
+    values = uvec4(commonWord) ^ floatBitsToUint(d[vertex][col]) ^
+             uvec4(patchWords[0].x, 0u, 0u, patchWords[29u * (select ^ 1u)].w);
+'''
+    else:
+        values = '''    values = floatBitsToUint(a[vertex][a_col]) ^ floatBitsToUint(b[vertex][col]) ^
+             floatBitsToUint(c[vertex][col]) ^ floatBitsToUint(d[vertex][col]) ^
+             floatBitsToUint(a[0][0]) ^ uvec4(signature);
+'''
+    evaluation.write_text(evaluation_header + f'''in mat{a_columns}x4 a[];
 in mat4 b[];
 in mat4 c[];
 in mat4 d[];
-layout(location=13) flat out uvec4 values;
-void main() {
-''' + signature + '''    uint select = defaults[0].x & 1u;
+{patch_in}layout(location=13) flat out uvec4 values;
+void main() {{
+''' + signature + f'''    uint select = defaults[0].x & 1u;
     uint vertex = 31u ^ select;
-    uint a_col = 2u ^ select;
+    uint a_col = {a_columns - 1}u ^ select;
     uint col = 3u ^ select;
     gl_Position = gl_in[vertex].gl_Position;
-    values = floatBitsToUint(a[vertex][a_col]) ^ floatBitsToUint(b[vertex][col]) ^
-             floatBitsToUint(c[vertex][col]) ^ floatBitsToUint(d[vertex][col]) ^
-             floatBitsToUint(a[0][0]) ^ uvec4(signature);
-}
-''')
+''' + values + '}\n')
 
 
-def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False):
+def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False):
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
         name = f'domain-{index}'
         write_sources(directory, name, False)
@@ -114,8 +128,8 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 'layout(isolines,equal_spacing)', f'layout({domain},equal_spacing,ccw)').replace(
                 'gl_in[0].gl_Position+vec4(gl_TessCoord.x,0.,0.,0.)', 'gl_in[0].gl_Position'))
         geometry.write_text(text)
-        if full_patch:
-            write_full_patch_sources(directory / f'{name}.tesc', directory / f'{name}.tese')
+        if full_patch or mixed_patch:
+            write_full_patch_sources(directory / f'{name}.tesc', directory / f'{name}.tese', mixed=mixed_patch)
 
 def check_geometry_handoff(prefix):
     """Strict test artifact reader; exported compiler data grants no permission."""
@@ -182,6 +196,8 @@ def main():
                     help='also generate the three original geometry vertex shader variants')
     geometry_cases.add_argument('--geometry-full-patch',action='store_true',
                     help='generate original 32-by-64 TES programs for private geometry CPU preflight')
+    geometry_cases.add_argument('--geometry-mixed-patch', action='store_true',
+                    help='generate original 32-by-60 plus 120 per-patch component programs')
     ap.add_argument('--five-chain-handoff',action='store_true',help='export and bind the original five-stage description, geometry handoff and all 65 uniform views')
 
     ap.add_argument('--reuse-objects',action='store_true',help='reuse only private objects with exact argv/object/MMD-input SHA receipts from an earlier active build');ap.add_argument('--sanitize',action='store_true');ap.add_argument('--negative-controls',action='store_true');a=ap.parse_args()
@@ -191,6 +207,8 @@ def main():
         ap.error('--geometry-vertex-mutation requires --joint-geometry-producer')
     if a.geometry_full_patch and not a.joint_geometry_producer:
         ap.error('--geometry-full-patch requires --joint-geometry-producer')
+    if a.geometry_mixed_patch and not a.joint_geometry_producer:
+        ap.error('--geometry-mixed-patch requires --joint-geometry-producer')
     if a.five_chain_handoff:a.five_chain_only=True
     out=a.build.resolve();out.mkdir(parents=True,exist_ok=a.reuse_objects)
     mesa=Path(os.environ['OPENGPU_MESA_DIR']).resolve();mb=Path(os.environ['OPENGPU_MESA_BUILD']).resolve()
@@ -305,7 +323,8 @@ def main():
     assert snapshot(mesa,mb,libraries,drm,gpu)==external;unchanged()
     sources=out/'sources';sources.mkdir(exist_ok=a.reuse_objects)
     if a.joint_geometry_producer:
-        write_geometry_sources(sources, vertex_mutation=a.geometry_vertex_mutation, full_patch=a.geometry_full_patch)
+        write_geometry_sources(sources, vertex_mutation=a.geometry_vertex_mutation,
+                               full_patch=a.geometry_full_patch, mixed_patch=a.geometry_mixed_patch)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,
