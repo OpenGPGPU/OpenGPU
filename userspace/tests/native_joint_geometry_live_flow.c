@@ -1,14 +1,15 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../../scripts/native_joint_geometry_live_kernel.c"
 
-static void geometry_record(struct native_kernel_session *session, unsigned index, FILE *layout)
+static void geometry_record(struct native_kernel_session *session, unsigned index, FILE *layout, bool recovery)
 {
     struct joint_geometry_drm_inputs inputs;
     const u32 code = test_gem(session, 4096).handle;
     const u32 defaults = test_gem(session, 4096).handle;
     word(original_handle(session, code)->gem.vaddr, 0, 0x30500073);
     word(original_handle(session, defaults)->gem.vaddr, 4, 0x11223344u + index * 0x10001u);
-    joint_geometry_drm_inputs_init(session, &inputs, index, code, defaults);
+    joint_geometry_drm_inputs_init(session, &inputs, recovery ? index / JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN : index,
+                                   code, defaults);
     live_require(!native_kernel_submit_joint_geometry(session, &inputs.source, NULL, NULL),
                  "synthetic geometry submit");
     const struct opengpu_native_frame_resource *image = NULL;
@@ -24,18 +25,22 @@ static void geometry_record(struct native_kernel_session *session, unsigned inde
                  "synthetic image physical allocation");
     fprintf(layout, "%s{\"record\":%u,\"domain\":%u,\"pass\":8,\"generation\":9,"
         "\"allocation\":%llu,\"allocationBytes\":%llu,\"imageOffset\":%llu,\"imageBytes\":%llu}",
-        index ? "," : "", index, index, (unsigned long long)physical,
+        index ? "," : "", index,
+        recovery ? index / JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN : index, (unsigned long long)physical,
         (unsigned long long)allocation, (unsigned long long)image->offset,
         (unsigned long long)image->bytes);
 }
 
 int main(int argc, char **argv)
 {
+    const bool recovery = argc == 4 && !strcmp(argv[3], "--recovery");
     const bool optional_preflight = argc == 4 && !strcmp(argv[3], "--cpu-preflight");
+    const bool recovery_preflight = argc == 5 && !strcmp(argv[3], "--cpu-preflight") &&
+                                    !strcmp(argv[4], "--recovery");
     const bool profile_preflight = argc == 3 && !strcmp(argv[1], "--cpu-preflight");
-    const bool cpu_preflight = optional_preflight || profile_preflight;
-    live_require(argc == 3 || optional_preflight,
-                 "usage: native-joint-geometry PROFILE_BIN SESSION_DIR [--cpu-preflight]");
+    const bool cpu_preflight = optional_preflight || profile_preflight || recovery_preflight;
+    live_require(argc == 3 || optional_preflight || recovery || recovery_preflight,
+                 "usage: native-joint-geometry PROFILE_BIN SESSION_DIR [--cpu-preflight|--recovery]");
     live_set_directory(argv[2]);
     struct native_kernel_profile *profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[1]);
     live_require(profile != NULL, "synthetic geometry profile");
@@ -48,16 +53,22 @@ int main(int argc, char **argv)
     live_require(layout != NULL, "synthetic inputs open");
     fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"records\":[", session->context.id,
             cpu_preflight ? "true" : "false");
-    for (unsigned i = 0; i < JOINT_GEOMETRY_LIVE_RECORDS; ++i)
-        geometry_record(session, i, layout);
+    const unsigned count = recovery || recovery_preflight ? JOINT_GEOMETRY_LIVE_RECOVERY_RECORDS :
+                                                           JOINT_GEOMETRY_LIVE_RECORDS;
+    for (unsigned i = 0; i < count; ++i)
+        geometry_record(session, i, layout, recovery || recovery_preflight);
     fputs("]}\n", layout);
     live_require(!native_mmio_close(layout, path, temporary), "synthetic inputs publication");
     joint_geometry_live_export(session, argv[2]);
-    joint_geometry_live_run(session, JOINT_GEOMETRY_LIVE_RECORDS, cpu_preflight);
+    joint_geometry_live_run(session, count, cpu_preflight, recovery || recovery_preflight);
     live_require(!native_kernel_session_destroy(session) && !live_allocations && !fixture_buffers,
                  "synthetic geometry acknowledged session cleanup");
     native_kernel_profile_destroy(profile);
-    puts("SYNTHETIC_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad "
-         "originalMesa=false held=retired resetCount=1");
+    if (recovery)
+        puts("SYNTHETIC_PRIVATE_GEOMETRY_RECOVERY_DUT_CLEANUP records=15 domains=isoline,triangle,quad "
+             "originalMesa=false held=retired resetCount=1");
+    else
+        puts("SYNTHETIC_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad "
+             "originalMesa=false held=retired resetCount=1");
     return 0;
 }

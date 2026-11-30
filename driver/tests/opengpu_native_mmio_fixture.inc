@@ -538,13 +538,13 @@ static void native_mmio_capture_joint_geometry_detail(FILE *file,const struct na
         OPENGPU_JOINT_GEOMETRY_COMPLETION_MAGIC,
         0x80u|(native_mmio_joint_status(record)&0x7fu),0,
         s->gpu.hw.joint_geometry_context,s->gpu.hw.joint_geometry_pass,s->gpu.hw.joint_geometry_generation,
-        record->joint_sequence_count,record->joint_directory_count,
+        record->joint_sequence_count,record->joint_uniform_read_fault?0:record->joint_directory_count,
     };
     for(unsigned i=0;i<OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS;++i)
         native_mmio_capture_expect(file,native_mmio_joint_geometry_detail_address(i),
             i<8?UINT32_MAX:0,i<8?expected[i]:0);
 }
-static int native_mmio_joint_image_line(const struct opengpu_sched_job *job,u32 *address,u64 *physical)
+static int native_mmio_joint_image_line(const struct opengpu_sched_job *job,u32 line_offset,u32 *address,u64 *physical)
 {
     const struct opengpu_private_snapshot *owner=job->native_owner;
     u32 frame_va,base,store,writable;
@@ -558,32 +558,17 @@ static int native_mmio_joint_image_line(const struct opengpu_sched_job *job,u32 
             4u*OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_VIEWS0_STORE_WORD,&store) ||
         opengpu_private_snapshot_read32(owner,frame->id,
             4u*OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_VIEWS0_WRITABLE_WORD,&writable) ||
-        !base || (base&63u) || store!=1 || writable!=1)return -EINVAL;
+        !base || (base&63u) || (line_offset&63u) ||
+        (u64)base+line_offset+64>(1ull<<32) || store!=1 || writable!=1)return -EINVAL;
+    u32 line=base+line_offset;
     for(const struct snapshot_resource *r=owner->resources;r;r=r->next)
         for(const struct snapshot_resource_map *m=r->maps;m;m=m->next) {
             if(!r->reservation.active || !m->mapped || !m->writable)continue;
             u64 first=r->reservation.va+m->offset;
-            if(first>base || (u64)base+64>first+m->bytes)continue;
-            u64 target=m->physical+(base-first);
+            if(first>line || (u64)line+64>first+m->bytes)continue;
+            u64 target=m->physical+(line-first);
             if(!target || (target&63u) || target>(1ull<<32)-64)return -ERANGE;
-            *address=base;*physical=target;
-            return 0;
-        }
-    return -EINVAL;
-}
-static int native_mmio_joint_geometry_image_line(const struct opengpu_sched_job *job,u32 *address,u64 *physical)
-{
-    const struct opengpu_private_snapshot *owner=job->native_owner;
-    for(const struct snapshot_resource *r=owner->resources;r;r=r->next)
-        for(const struct snapshot_resource_map *m=r->maps;m;m=m->next) {
-            if(!r->reservation.active || !m->mapped || !m->writable || m->bytes<64)continue;
-            u64 first=r->reservation.va+m->offset;
-            u64 target=m->physical+(first&63u ? 64-(first&63u):0);
-            u64 aligned=first+(first&63u ? 64-(first&63u):0);
-            if(!aligned || (aligned&63u) || !target || (target&63u) || target>(1ull<<32)-64)continue;
-            if(aligned+64>first+m->bytes)continue;
-            if(target+64>m->physical+m->bytes)continue;
-            *address=(u32)aligned;*physical=target;
+            *address=line;*physical=target;
             return 0;
         }
     return -EINVAL;
@@ -623,8 +608,7 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
     u32 fault_address=0;
     u64 fault_physical=0;
     if(replay==NATIVE_JOINT_WRITE_FAULT) {
-        int error=geometry ? native_mmio_joint_geometry_image_line(job,&fault_address,&fault_physical)
-                           : native_mmio_joint_image_line(job,&fault_address,&fault_physical);
+        int error=native_mmio_joint_image_line(job,geometry?64u:0u,&fault_address,&fault_physical);
         if(error)return error;
     }
     struct native_mmio_range *ranges=NULL;size_t count=0;
@@ -731,7 +715,8 @@ int native_kernel_drain_held(struct native_kernel_session *s,unsigned index,
         held->held_irq_asserted!=1 || !r->hardware || dma_fence_is_signaled(r->hardware))return -EINVAL;
     if(geometry) {
         if(s->gpu.hw.joint_geometry_pending_completion!=r->job->joint_geometry_report ||
-            (held->append_read_bytes&63u) ||
+            held->gnz3[1]!=(0x80u|(native_mmio_joint_status(r)&0x7fu)) || held->gnz3[2]!=0 ||
+            (r->joint_uniform_read_fault && held->gnz3[7]!=0) || (held->append_read_bytes&63u) ||
             !opengpu_decode_tessellation_joint_geometry_completion(held->gnz3,
                 OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS,native_mmio_joint_status(r)&7u,
                 s->gpu.hw.joint_geometry_context,s->gpu.hw.joint_geometry_pass,s->gpu.hw.joint_geometry_generation,

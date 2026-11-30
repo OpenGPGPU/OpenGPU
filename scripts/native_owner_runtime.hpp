@@ -284,8 +284,8 @@ HeldRecord hold_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   replay_enqueue_prefix(sim,agent,bus,capture);
   const auto initial_injected_reads=agent.injected_read_faults();
   const auto initial_injected_writes=agent.injected_write_faults();
-  if constexpr(CaptureType::joint_completion && !CaptureType::geometry_completion) {
-    require(bool(read_fault_line)==capture.uniform_read_fault,"joint uniform fault is missing its exact read line");
+  if constexpr(CaptureType::joint_completion) {
+    require(bool(read_fault_line)==capture.uniform_read_fault,"joint read fault is missing its exact read line");
     if(read_fault_line)agent.arm_read_faults(read_fault_line,read_fault_line+64);
     if(capture.write_fault) {
       const auto address=capture.write_fault->physical;
@@ -311,14 +311,22 @@ HeldRecord hold_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   auto &result=held_record.result;result.completion=completion;
   result.joint_completion=CaptureType::joint_completion;
   result.geometry_completion=CaptureType::geometry_completion;
-  if constexpr(CaptureType::joint_completion && !CaptureType::geometry_completion) {
+  if constexpr(CaptureType::joint_completion) {
     const unsigned expected_reads=bool(read_fault_line);
     const unsigned expected_writes=bool(capture.write_fault);
-    require(completed.read_faults==held_record.start_traffic.read_faults+expected_reads &&
-      completed.write_faults==held_record.start_traffic.write_faults+expected_writes &&
-      agent.injected_read_faults()==initial_injected_reads+expected_reads &&
-      agent.injected_write_faults()==initial_injected_writes+expected_writes,
-      "protected joint completion has unexpected physical fault traffic");
+    if(completed.read_faults!=held_record.start_traffic.read_faults+expected_reads ||
+        completed.write_faults!=held_record.start_traffic.write_faults+expected_writes ||
+        agent.injected_read_faults()!=initial_injected_reads+expected_reads ||
+        agent.injected_write_faults()!=initial_injected_writes+expected_writes) {
+      std::ostringstream message;
+      message<<"protected joint completion has unexpected physical fault traffic: expected read="<<expected_reads
+        <<" write="<<expected_writes<<" observed read="<<completed.read_faults-held_record.start_traffic.read_faults
+        <<" write="<<completed.write_faults-held_record.start_traffic.write_faults
+        <<" injected read="<<agent.injected_read_faults()-initial_injected_reads
+        <<" write="<<agent.injected_write_faults()-initial_injected_writes;
+      if(capture.write_fault)message<<" target="<<capture.write_fault->physical;
+      throw std::runtime_error(message.str());
+    }
     if(read_fault_line)agent.disarm_read_faults();
     if(capture.write_fault) {
       require(agent.first_write_attempts()==1,"protected joint store retried a failed physical line");
@@ -497,7 +505,7 @@ inline void match_profile(const Capture &capture,const ProfileObservation &profi
     require(at!=words.end() && at->second==word.value,"active capture differs from actual probe identity/quota");
   }
 }
-inline uint64_t joint_read_line(std::istream &plan,const JointCapture &capture) {
+inline uint64_t joint_read_line(std::istream &plan,const Capture &capture) {
   const auto physical=read_le(plan,8);
   require(physical && physical<Memory::limit && !(physical&63) && plan.peek()==EOF &&
     std::none_of(capture.writable.begin(),capture.writable.end(),[physical](const auto &r) {
@@ -505,9 +513,9 @@ inline uint64_t joint_read_line(std::istream &plan,const JointCapture &capture) 
     }),"joint read plan requires one aligned read-only physical line");
   return physical;
 }
-template<class Sim>
+template<class Sim,class CaptureType>
 void cancel_joint_read(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
-    const JointCapture &capture,const std::filesystem::path &output,const std::filesystem::path &session,
+    const CaptureType &capture,const std::filesystem::path &output,const std::filesystem::path &session,
     uint64_t index,std::chrono::milliseconds timeout) {
   const auto stem="record-"+std::to_string(index);
   const auto reset_stem=stem+".reset.";
@@ -594,8 +602,16 @@ void cancel_joint_read(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
   verify_vm();
   // The raw completion registers retain the last result after its valid bit clears.
   require(last_completion()==previous_completion,"cancelled joint job replaced the last completion");
-  for(unsigned word=0;word<OPENGPU_TESS_JOINT_HOST_COMPLETION_WORDS;++word)
-    require(!bus.read(joint_detail_address(word)),"cancelled joint job exposed stale GNZ2");
+  if constexpr(CaptureType::geometry_completion) {
+    for(unsigned word=0;word<OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS;++word)
+      require(!bus.read(joint_geometry_detail_address(word)),"cancelled geometry job exposed stale GNZ3");
+    for(uint32_t address=OPENGPU_JOINT_GEOMETRY_COMPLETION_RESERVED_BASE;
+        address<OPENGPU_JOINT_GEOMETRY_COMPLETION_END;address+=4)
+      require(!bus.read(address),"cancelled geometry job exposed stale reserved completion data");
+  }else {
+    for(unsigned word=0;word<OPENGPU_TESS_JOINT_HOST_COMPLETION_WORDS;++word)
+      require(!bus.read(joint_detail_address(word)),"cancelled joint job exposed stale GNZ2");
+  }
   require(agent.traffic.read_faults==traffic.read_faults && agent.traffic.write_faults==traffic.write_faults,
     "joint cancellation encountered an unexpected AXI fault");
   const auto completed=agent.traffic;
@@ -639,7 +655,7 @@ std::pair<uint64_t,uint64_t> active_records(Sim &sim,Agent &agent,ReplayBus<Sim>
     verify_readonly(memory,memory,capture.writable);
     if(pte)pte->observe(memory,capture);
     uint64_t read_fault_line=0;
-    if constexpr(CaptureType::joint_completion && !CaptureType::geometry_completion) {
+    if constexpr(CaptureType::joint_completion) {
       if(capture.cancel_read) {
         cancel_joint_read(sim,agent,bus,memory,capture,output,session,n,response_timeout);
         continue;

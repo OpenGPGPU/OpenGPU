@@ -108,7 +108,7 @@ is added.
 caller. It accepts `PROFILE_BIN SESSION_DIR [--cpu-preflight]` (and the existing
 `--cpu-preflight SESSION_DIR` form), creates one profile/session, and submits
 exactly three normal records for domains 0/1/2. Each record has distinct code and
-default GEMs and uses the shared synthetic 19-word GS plus base four-stage fixture.
+default GEMs. The original Stage A run used a synthetic 19-word GS and the base four-stage fixture.
 The fixture contains literal programs, not original Mesa shaders. It still runs
 the actual snapshot, geometry BUILD/prepare/publish, scheduler, MMIO drain and
 owner/MMU composition. `original-inputs.json` records the actual physical image
@@ -149,6 +149,47 @@ This remains synthetic private-host bring-up, not original Mesa evidence, and do
 not close P16/P17/P39/P40 or change 15/40. Original-shader CU/frame, negative
 fault/cancel replay, product-FPS and physical timing remain unqualified.
 
+### Stage B opt-in recovery
+
+Stage B adds `--recovery`. The default remains three normal records. Both recipes
+use a non-empty synthetic patch and a point-producing geometry program. The producer and executor submit 15 records, grouped as five records per
+isoline/triangle/quad domain: normal, physical write fault, GS-code physical read
+fault, held-read cancellation/reset, then normal healthy reuse. The controller
+requires distinct command identities and the `records=15` recovery success marker.
+It derives the exact GNZ3 completion (`0x18700`, `0x11f00` or `0x10f00`) and flags
+(`0x80`/`0xc0`, `0xb3` or `0xa9`), zero GNZ3 fault address, zero retired ranges for
+the read fault, and exactly one injected physical fault for each negative bus
+record. The write fault targets the stored frame image line at offset 64 within
+the owned view.
+
+Read-fault and cancel plans select the physical line containing the GS PC through
+the exact root word37 → GGA1 base → 64-byte entry → entry word12 GNG1 base → GNG1
+word16 PC walk. The controller requires an RX Sv32 leaf and backed physical line.
+Cancellation retains one reset request, the held AXI read response through reset,
+external drain, unchanged SATPs, idle/IRQ retirement, zero stale GNZ3 words and
+zero reserved completion words `0x5d8..0x5e4`. Read/cancel records and the failed
+frame image write must preserve the complete image; normal records permit
+only declared writable changes. Cleanup and final release remain gated on all 15
+records, RAM/image checks and input hashes.
+
+This changes runtime/capture headers, the synthetic producer/controller and tests
+only. It requires an executor rebuild against the existing model, not RTL/model
+regeneration. The synthetic fixture has no controlled uniform-data load: its
+negative read case qualifies a GS-code physical read fault and reset drain, not
+uniform-data behavior.
+
+The exact geometry host completed all 15 recovery records on one DUT and one
+exported RAM image. Each domain passed the normal, write fault, GS-code read
+fault, held-read reset and healthy follow-up sequence. In order, service cycles
+were 15,788 / 11,788 / 9,442 / 9,349 / 11,788 for isoline,
+11,890 / 11,890 / 9,544 / 9,458 / 11,890 for triangle, and
+12,842 / 12,876 / 9,442 / 9,337 / 12,808 for quad. The independent controller
+accepted every fault count, reset observation, physical guard, retirement and
+cleanup receipt. The executor and producer both exited successfully after
+acknowledged PTE and context cleanup. The default three-record replay with the
+updated fixture also passed, with 12,572 / 11,890 / 12,842 service cycles and
+acknowledged cleanup.
+
 ## Validation
 
 - The generated ABI/schema suite passes all 10 tests, including exact header
@@ -184,6 +225,9 @@ fault/cancel replay, product-FPS and physical timing remain unqualified.
   under ASan/UBSan. The exact-target three-record live DUT replay and acknowledged
   cleanup passed; the controller/oracle suite now passes 12/12 after fixing the
   retired-response magic and full domain-bearing `PATTERN` comparison.
+- Stage B validation passes the geometry oracle 18/18, changed-suite selector
+  183/183 and ASan/UBSan native submit and MMIO capture/parser. The sanitized synthetic
+  producer builds and executes the 15-record series in the pinned Linux image.
 - A fresh ARM64 Linux 7.2/GCC 15.2 Kbuild compiles every `gpu_drv` module object,
   including `opengpu_protected_tessellation_joint_geometry.o`, then MODPOST and
   `gpu_drv.ko`. `-Werror=frame-larger-than=2048` passes. The module was not loaded.
@@ -199,13 +243,13 @@ private host presence only, and the legacy native-source validator receives a
 mask without bits22/23. Raster discard and all feedback/TF command metadata remain
 rejected on this private route.
 
-Stage A does not close P16, P17, P39 or P40 and does not replace their actual
-CU/frame, range/image ownership or product checks. Its three literal-program
-records provide no original Mesa shader evidence or independent pixel-value
-oracle. No original-shader CU/frame, product-FPS or physical-timing result is
-claimed. The later #961/#962 direct typed-isoline evidence and the clear-only
-shared-owner run do not remove the protected-host, three-domain, fault/cancel or
-product limits described above.
+Stage A/B do not close P16, P17, P39 or P40 and do not replace their actual CU/frame,
+range/image ownership or product checks. The literal-program records provide no
+original Mesa shader evidence or independent pixel-value oracle, and Stage B read
+faults do not qualify uniform data. No original-shader CU/frame, product-FPS or
+physical-timing result is claimed. The later #961/#962 direct typed-isoline evidence
+and clear-only shared-owner run do not remove the protected-host, three-domain,
+original-shader or product limits described above.
 
 ## Reproduction
 
@@ -233,6 +277,8 @@ mkdir -p .artifacts/joint-geometry-preflight
 python3 -B scripts/qualify_native_joint_geometry_live.py \
   --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut --build-only
 python3 -B scripts/qualify_native_joint_geometry_live.py \
+  --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
+python3 -B scripts/qualify_native_joint_geometry_live.py --recovery \
   --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
 python3 -B scripts/test_protected_tessellation_joint.py --sanitize --negative-controls
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_unified_completion_race.py

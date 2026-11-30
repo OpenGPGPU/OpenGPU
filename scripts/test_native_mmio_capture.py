@@ -197,6 +197,37 @@ static void joint_geometry_capture(const std::filesystem::path &base) {
   auto foreign=capture;
   for(auto &check:foreign.checks)if(check.address==joint_geometry_detail_address(45))++check.expected;
   rejects([&]{foreign.validate();});
+  auto write_fault=JointGeometryCapture::read((base/"joint-geometry-fault.capture").string());
+  Retirement::read((base/"joint-geometry-fault.retire").string(),true,true);
+  require(write_fault.write_fault && !write_fault.uniform_read_fault && !write_fault.cancel_read,
+    "geometry write fault lost its distinct capture format");
+  uint32_t write_satp=0;
+  for(const auto &a:write_fault.trace)
+    if(a.kind==Kind::write && a.address==GPU_REG_UCMD_VECTOR_SATP)write_satp=a.value;
+  auto fault_memory=Memory::read((base/"joint-geometry-fault.memory").string());
+  require(write_fault.write_fault->physical==translate(fault_memory,write_satp,
+    write_fault.write_fault->address,7),"geometry fault target lost its actual frame image mapping");
+  auto wrong_fault=write_fault;
+  for(auto &check:wrong_fault.checks)if(check.address==joint_geometry_detail_address(2))check.expected=1;
+  rejects([&]{wrong_fault.validate();});
+  auto read_fault=JointGeometryCapture::read((base/"joint-geometry-read-fault.capture").string());
+  Retirement::read((base/"joint-geometry-read-fault.retire").string(),true,true);
+  require(read_fault.uniform_read_fault && !read_fault.write_fault && !read_fault.cancel_read,
+    "geometry read fault lost its distinct capture format");
+  for(const auto &check:read_fault.checks)if(check.address==joint_geometry_detail_address(7))
+    require(check.expected==0 && check.mask==0xffffffffu,"geometry read fault retired a range");
+  wrong_fault=read_fault;
+  for(auto &check:wrong_fault.checks)if(check.address==joint_geometry_detail_address(7))check.expected=1;
+  rejects([&]{wrong_fault.validate();});
+  auto cancel=JointGeometryCapture::read((base/"joint-geometry-cancel.capture").string());
+  require(cancel.cancel_read && cancel.checks.empty() && !cancel.write_fault && !cancel.uniform_read_fault,
+    "geometry cancel contains a predicted completion or fault");
+  const auto request=OwnerResetTrace::read(base/"joint-geometry-cancel.request",ResetPhase::request_with_irq,cancel.command_id);
+  const auto reset_retire=OwnerResetTrace::read(base/"joint-geometry-cancel.retire",ResetPhase::retire,cancel.command_id);
+  auto premature=request;std::swap(premature.actions[2],premature.actions[3]);
+  rejects([&]{premature.validate(ResetPhase::request_with_irq,cancel.command_id);});
+  auto pop=reset_retire;pop.actions[2].address=GPU_REG_UCMD_COMPLETION_POP;
+  rejects([&]{pop.validate(ResetPhase::retire,cancel.command_id);});
 }
 #endif
 int main(int argc,char **argv) {

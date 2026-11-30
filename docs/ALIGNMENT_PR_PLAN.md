@@ -155,6 +155,12 @@
   `python3 -B scripts/qualify_native_joint_geometry_live.py --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut --build-only`，
   实际资格命令去掉 `--build-only`。
   [结果、限制与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#stage-a-synthetic-live-bring-up)。
+- P39/P40 **Stage B** 在同一几何 DUT 与 RAM 上通过三域共 15 条合成记录。
+  每域均通过正常执行、帧图像物理写故障、GS 指令物理读故障、延迟读响应取消排空和健康复用。
+  独立校验确认精确故障次数、GNZ3 退役、物理字节保护和 PTE/context 清理。
+  该结果覆盖私有合成恢复路径。原 Mesa shader、uniform-data 故障、完整资源/配置组合、
+  产品帧率和物理时序仍待验收，完成数保持 15/40。
+  [结果、限制与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#stage-b-opt-in-recovery)。
 - P16 原 draw catalog/invocation range 捕获、内部语言程序 v3、程序快照
   权限边界与 FS8/9 私有程序验证的六个逻辑提交已通过 #825 合入。
   [交付范围、结果与限制](P16_INVOCATION_SOURCE_DELIVERY.md)：准确交付源完整 host
