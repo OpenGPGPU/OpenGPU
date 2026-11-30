@@ -168,11 +168,11 @@
   可写 scratch 排除区间的绑定。其余 uniform 故障矩阵、完整资源与配置矩阵、公开接口和
   2-CU VGA60 仍待验收，完成数保持 15/40。
   [结果、限制与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-mesa-three-domain-replay)。
-- 原 Mesa GS 数据恢复在同一双 CU DUT 和 RAM 上通过三域共 27 笔。每域在
-  `defaults[255].w` 和 API binding 47 的 `block11.data[1023].w` 两个末字分别验证精确的物理 RRESP
-  故障、延迟 R 响应取消排空及后续健康复用。12 笔负例保全四 MRT，15 笔健康帧通过独立图像校验，
-  全部通过 guard 和 PTE/context 清理。其余阶段的联合故障恢复、配置矩阵及产品资格仍待验收。
-  [结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-gs-uniform-data-recovery)。
+- 原 Mesa TCS、TES、GS uniform 数据恢复在双 CU 几何 DUT 上各通过三域 27 笔。
+  每阶段的 `defaults[255].w` 和 `block11.data[1023].w` 末字均验证精确的物理 RRESP 故障、
+  延迟 R 响应取消排空及后续健康复用。36 笔负例保全四 MRT，45 笔健康帧通过独立图像校验，
+  全部通过 guard 和 PTE/context 清理。VS、FS uniform 恢复、配置矩阵及产品资格仍待验收。
+  [TCS/TES 结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-tcs-and-tes-uniform-data-recovery)。
 - P16 原 draw catalog/invocation range 捕获、内部语言程序 v3、程序快照
   权限边界与 FS8/9 私有程序验证的六个逻辑提交已通过 #825 合入。
   [交付范围、结果与限制](P16_INVOCATION_SOURCE_DELIVERY.md)：准确交付源完整 host
