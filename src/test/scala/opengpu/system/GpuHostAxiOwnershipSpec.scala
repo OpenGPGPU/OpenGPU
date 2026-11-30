@@ -2,8 +2,9 @@ package opengpu.system
 
 import chisel3._
 import chisel3.reflect.DataMirror
+import opengpu.command.GpuCommandOpcode
 import opengpu.config.GpuConfig
-import opengpu.graphics.{GpuCommandMmioRegs, RenderHostRegs}
+import opengpu.graphics.{GpuCommandMmioRegs, GraphicsConfig, RenderHostRegs, TessellationJointGeometryHostProtocol}
 import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -27,7 +28,7 @@ class GpuHostAxiOwnershipSpec extends AnyFlatSpec {
     while (!condition && cycles < 64) { d.clock.step(); cycles += 1 }
     assert(condition, "AXI transaction did not make bounded progress")
   }
-  private def write(d: GpuHostAxi, address: Int, value: Int): Unit = {
+  private def write(d: GpuHostAxi, address: Int, value: BigInt): Unit = {
     d.io.s_axi_awaddr.poke(address.U); d.io.s_axi_awvalid.poke(true.B)
     until(d)(d.io.s_axi_awready.peek().litToBoolean); d.clock.step(); d.io.s_axi_awvalid.poke(false.B)
     d.io.s_axi_wdata.poke(value.U); d.io.s_axi_wstrb.poke(15.U)
@@ -60,6 +61,141 @@ class GpuHostAxiOwnershipSpec extends AnyFlatSpec {
       d.io.vmContextIdle.get.poke(true.B)
       offerRead(d, GpuCommandMmioRegs.STATUS)
       assert((consumeRead(d) & 0x20) == 0)
+    }
+  }
+
+  it should "keep the next joint geometry or compute completion interrupt visible across POP and acknowledgement" in {
+    simulate(
+      new GpuHostAxi(
+        config = GraphicsConfig(screenWidth = 4, screenHeight = 4),
+        gpuConfig = GpuConfig(lanes = 4, warps = 2),
+        unifiedCommandMmio = true,
+        protectVmState = true,
+        externalBinnedRender = true,
+        nativeCompletionInfo = true,
+        jointTessellationGeometryHost = true
+      )
+    ) { d =>
+      init(d)
+      val regs = GpuCommandMmioRegs
+      val protocol = TessellationJointGeometryHostProtocol
+      val geometry = d.io.jointTessellationGeometrySubmit.get
+      val kernel = d.io.gpuCommand.get
+      val geometryResult = d.io.jointTessellationGeometryCompletion.get
+      val kernelResult = d.io.gpuCompletion.get
+      val root = BigInt("80000123", 16)
+      d.io.binDrained.get.poke(true.B)
+      d.io.tessellationDrained.get.poke(true.B)
+      d.io.graphicsDependencyIdle.get.poke(true.B)
+      d.io.vmContextIdle.get.poke(true.B)
+      write(d, regs.VECTOR_SATP, root)
+      write(d, regs.INSTRUCTION_SATP, root)
+      write(d, RenderHostRegs.IRQ, 1)
+
+      def read(address: Int): BigInt = {
+        offerRead(d, address)
+        consumeRead(d)
+      }
+      for ((geometryFirst, round) <- Seq(true, false).zipWithIndex) {
+        val geometryId = 0x31 + round
+        val kernelId = 0x71 + round
+        val context = 7
+        val pass = 16 + round
+        val readBytes = BigInt("100000040", 16)
+        val opcode = GpuCommandOpcode.kernel.litValue
+        for (
+          (address, value) <- Seq[(Int, BigInt)](
+            regs.COMMAND_ID -> geometryId,
+            regs.OPCODE -> protocol.commandOpcode,
+            regs.SOURCE -> 0x1000,
+            regs.DESTINATION -> 0x2000,
+            regs.BYTES -> 512,
+            regs.WIDTH -> 0x4000,
+            regs.PATTERN -> (protocol.commandTag | (round << 1)),
+            regs.HEIGHT -> context,
+            regs.SOURCE_STRIDE -> pass,
+            regs.DESTINATION_STRIDE -> 9,
+            regs.SUBMIT -> 1
+          )
+        ) write(d, address, value)
+        until(d)(geometry.valid.peek().litToBoolean)
+        geometry.bits.commandId.expect(geometryId.U)
+        geometry.bits.domain.expect(round.U)
+        geometry.ready.poke(true.B)
+        d.clock.step()
+        geometry.ready.poke(false.B)
+        d.io.tessellationDrained.get.poke(false.B)
+
+        write(d, regs.COMMAND_ID, kernelId)
+        write(d, regs.OPCODE, opcode)
+        write(d, regs.KERNEL_PC, 0x5000)
+        write(d, regs.SUBMIT, 1)
+        until(d)(kernel.valid.peek().litToBoolean)
+        kernel.bits.commandId.expect(kernelId.U)
+        kernel.bits.opcode.expect(GpuCommandOpcode.kernel)
+        kernel.ready.poke(true.B)
+        d.clock.step()
+        kernel.ready.poke(false.B)
+        d.io.vmContextIdle.get.poke(false.B)
+
+        def finish(isGeometry: Boolean): Unit = {
+          if (isGeometry) {
+            val report = geometryResult.bits
+            report.base.commandId.poke(geometryId.U)
+            report.base.identity.context.poke(context.U)
+            report.base.identity.pass.poke(pass.U)
+            report.base.identity.generation.poke(9.U)
+            report.base.readBytes.poke(readBytes.U)
+            report.geometryReportValid.poke(true.B)
+            report.nextGsSequenceExclusive.poke((BigInt(1) << 64).U)
+            geometryResult.valid.poke(true.B)
+            until(d)(geometryResult.ready.peek().litToBoolean)
+            d.clock.step()
+            geometryResult.valid.poke(false.B)
+            d.io.tessellationDrained.get.poke(true.B)
+          } else {
+            kernelResult.bits.commandId.poke(kernelId.U)
+            kernelResult.bits.opcode.poke(GpuCommandOpcode.kernel)
+            kernelResult.bits.success.poke(true.B)
+            kernelResult.valid.poke(true.B)
+            until(d)(kernelResult.ready.peek().litToBoolean)
+            d.clock.step()
+            kernelResult.valid.poke(false.B)
+          }
+        }
+
+        def expectResult(isGeometry: Boolean): Unit = {
+          val raw = read(regs.COMPLETION)
+          val id = if (isGeometry) geometryId else kernelId
+          val kind = if (isGeometry) protocol.commandOpcode else opcode
+          assert((raw & 0xff) == id && (((raw >> 8) & 7) | ((raw >> 13) & 8)) == kind)
+          assert(((raw >> 11) & 31) == 16)
+          val expectedBytes = if (isGeometry) readBytes else BigInt(0)
+          assert(read(regs.COMPLETION_BYTES_LO) + (read(regs.COMPLETION_BYTES_HI) << 32) == expectedBytes)
+          val details = Vector.tabulate(46)(i => read(protocol.completionAddress(i)))
+          val expectedDetails =
+            if (isGeometry) Vector[BigInt](0x474e5a03, 128, 0, context, pass, 9).padTo(46, BigInt(0)).updated(41, 1)
+            else Vector.fill(46)(BigInt(0))
+          assert(details == expectedDetails)
+          assert((read(regs.STATUS) & 0x22) == 0x22)
+          assert(read(regs.VECTOR_SATP) == root && read(regs.INSTRUCTION_SATP) == root)
+        }
+
+        finish(geometryFirst)
+        until(d)(d.io.m_irq.peek().litToBoolean)
+        finish(!geometryFirst)
+        d.io.vmContextIdle.get.poke(true.B)
+        expectResult(geometryFirst)
+        write(d, regs.COMPLETION_POP, 1)
+        write(d, RenderHostRegs.IRQ, 3)
+        assert((read(regs.STATUS) & 2) != 0, "expected the second result to occupy the MMIO slot")
+        assert(d.io.m_irq.peek().litToBoolean, "acknowledging the popped result hid the next live completion")
+        assert((read(RenderHostRegs.IRQ) & 3) == 3)
+        expectResult(!geometryFirst)
+        write(d, regs.COMPLETION_POP, 1)
+        d.io.m_irq.expect(false.B)
+        assert((read(regs.STATUS) & 0x22) == 0)
+      }
     }
   }
 

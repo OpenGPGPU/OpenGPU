@@ -57,6 +57,7 @@ class RenderHost(
 
     /** Completion event from an integrated compute/command subsystem. */
     val externalCompletion = Input(Bool())
+    val unifiedCompletionPending = Option.when(unifiedCommands)(Input(Bool()))
     val instructionSatp = Input(UInt(32.W))
     val instructionTlbFlush = Flipped(Valid(new opengpu.core.memory.VectorTlbFlush(gpuConfig)))
     val vectorSatp = Input(UInt(32.W))
@@ -426,7 +427,8 @@ class RenderHost(
 
   private val statusBits =
     Cat(0.U(26.W), strided.io.busy, blit.io.busy, fill.io.busy, error, done, busy)
-  private val irqBits = Cat(0.U(29.W), vblankPending, irqPending, irqEnable)
+  private val completionIrqPending = irqPending || io.unifiedCompletionPending.getOrElse(false.B)
+  private val irqBits = Cat(0.U(29.W), vblankPending, completionIrqPending, irqEnable)
   private val scanoutActive = scanoutControlReg(0) &&
     scanoutBaseReg.orR && scanoutStrideReg.orR &&
     scanoutWidthReg.orR && scanoutHeightReg.orR
@@ -813,8 +815,8 @@ class RenderHost(
     // while the failed draw was still draining.
     when(busy && sawBusy && coreIO.done && memoryFaulted) { error := true.B }
   }
-  // Integrated compute/DMA completions share the same sticky, AXI-visible
-  // pending bit and W1C acknowledgement as graphics completions.
+  // Keep the event latched until W1C. A live unified slot also drives the
+  // completion interrupt so a previous result's W1C leaves its successor visible.
   when(io.externalCompletion) { irqPending := true.B }
 
   // Scanout-gated vblank timer: reload PERIOD while ACTIVE && CONTROL.bit1.
@@ -837,7 +839,7 @@ class RenderHost(
     vblankPending := true.B
   }
 
-  io.irq := irqEnable && (irqPending || vblankPending)
+  io.irq := irqEnable && (completionIrqPending || vblankPending)
 
   // The host completion arbiter publishes render results through the shared
   // unified MMIO result slot.

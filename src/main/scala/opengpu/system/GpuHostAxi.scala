@@ -560,6 +560,7 @@ class GpuHostAxi(
     host.io.vectorTlbFlush := io.tlbFlush
     host.io.externalCompletion := io.externalCompletion.getOrElse(false.B) ||
       unified.map(_.io.completionEvent).getOrElse(false.B)
+    host.io.unifiedCompletionPending.foreach(_ := unified.get.io.completionPending)
     io.m_irq := host.io.irq
     host.io.cbMem.req <> io.cbMem.req
     io.cbMem.resp <> host.io.cbMem.resp

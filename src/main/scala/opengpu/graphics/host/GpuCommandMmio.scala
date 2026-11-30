@@ -212,6 +212,7 @@ class GpuCommandMmio(
     val completion = Flipped(Decoupled(new GpuCommandResult(commandIdWidth)))
     val completionDetails = if (nativeCompletionInfo) Some(Input(Vec(detailWords, UInt(32.W)))) else None
     val completionEvent = Output(Bool())
+    val completionPending = Output(Bool())
 
     /** Held from a RESET request until the system's command path reports a completed drain and state reset via
       * `resetDone`. While active this bridge drops staged commands, rejects submissions and discards late completions.
@@ -535,6 +536,7 @@ class GpuCommandMmio(
   // discard them so the post-reset slot starts empty.
   io.completion.ready := resetActive || !completionValid || popCompletion
   io.completionEvent := (io.completion.fire && !resetActive && !resetRequest) || io.resetDone
+  io.completionPending := completionValid && !resetActive
   when(io.completion.fire && !resetActive && !resetRequest) {
     completion := io.completion.bits
     completionDetails.foreach(_ := io.completionDetails.get)
