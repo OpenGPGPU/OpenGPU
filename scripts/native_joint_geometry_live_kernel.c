@@ -179,12 +179,12 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
         _Exit(0);
     }
     const bool recovery=recipe==JOINT_GEOMETRY_LIVE_RECOVERY;
-    const bool mesa_cancel=recipe==JOINT_GEOMETRY_LIVE_MESA_CANCEL;
+    const bool mesa_recovery=recipe==JOINT_GEOMETRY_LIVE_MESA_RECOVERY;
     for(unsigned i=0;i<count;++i) {
         const unsigned position=i%JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN;
-        const bool cancel=(recovery && position==3) ||
-            (mesa_cancel && i%JOINT_GEOMETRY_MESA_CANCEL_PER_DOMAIN==1);
-        const bool read_fault=recovery && position==2;
+        const unsigned mesa_position=i%JOINT_GEOMETRY_MESA_RECOVERY_PER_DOMAIN;
+        const bool cancel=(recovery && position==3) || (mesa_recovery && (mesa_position==3 || mesa_position==7));
+        const bool read_fault=(recovery && position==2) || (mesa_recovery && (mesa_position==1 || mesa_position==5));
         const bool write_fault=recovery && position==1;
         snprintf(name,sizeof(name),"record-%u.capture",i);
         live_path(path,name);
