@@ -12,6 +12,7 @@ struct builder {
     const struct opengpu_native_tess_packing *packing[2];
     struct semantic input[2][SEMANTICS],output[2][SEMANTICS],sys[REGS];
     unsigned temp[REGS],reg[REGS][4],defined[REGS],next,addr_decl,addr_defined;
+    unsigned last_temp_use[REGS][4],instruction_index;
     unsigned constants[13],first[13],last[13];
     uint32_t imm[64][4];
      unsigned nimm,failed,ended,depth,properties;
@@ -469,6 +470,20 @@ static int source(struct builder *b,const struct tgsi_full_src_register *r,unsig
     default:return -1;
     }
 }
+static unsigned reserve_temp_register(struct builder *b){
+    if(b->next<20)return b->next++;
+    if(b->p.layout.stage!=5)return 0;
+    /* TES instructions are straight line. Keep every component referenced
+     * by the current or any later instruction in its assigned register. */
+    for(unsigned i=0;i<REGS;i++)for(unsigned c=0;c<4;c++)
+        if(b->reg[i][c]&&b->last_temp_use[i][c]<b->instruction_index){
+            unsigned reg=b->reg[i][c];
+            b->reg[i][c]=0;
+            b->defined[i]&=~(1u<<c);
+            return reg;
+        }
+    return 0;
+}
 static int instruction(struct builder *b,const struct tgsi_full_instruction *in){
     /* Only reuse v28 inside one TGSI instruction. ADDR writes and subsequent
      * instructions always invalidate it; no runtime bounds check is removed. */
@@ -560,8 +575,9 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
             }
     }
     for(unsigned c=0;c<4;c++)if(mask&(1u<<c)){
-        if(d->File==TGSI_FILE_TEMPORARY){if(!b->reg[i][c]){if(b->next>=20)return -1;
-        b->reg[i][c]=b->next++;
+        if(d->File==TGSI_FILE_TEMPORARY){if(!b->reg[i][c]){
+        b->reg[i][c]=reserve_temp_register(b);
+        if(!b->reg[i][c])return -1;
         }
             copy(b,b->reg[i][c],22+c);
             b->defined[i]|=1u<<c;
@@ -591,8 +607,24 @@ static uint32_t branch(unsigned f,unsigned a,unsigned z,unsigned bytes){return (
 struct node {struct tgsi_full_instruction in;
 unsigned alt,end;
 };
+static void find_last_temp_uses(struct builder *b,const struct node *nodes,unsigned count){
+    for(unsigned index=0;index<count;index++){
+        const struct tgsi_full_instruction *in=&nodes[index].in;
+        for(unsigned src=0;src<in->Instruction.NumSrcRegs;src++){
+            const struct tgsi_src_register *r=&in->Src[src].Register;
+            if(r->File==TGSI_FILE_TEMPORARY&&(unsigned)r->Index<REGS)
+                for(unsigned c=0;c<4;c++)b->last_temp_use[r->Index][swizzle(r,c)]=index;
+        }
+        if(in->Instruction.NumDstRegs){
+            const struct tgsi_dst_register *r=&in->Dst[0].Register;
+            if(r->File==TGSI_FILE_TEMPORARY&&(unsigned)r->Index<REGS)
+                for(unsigned c=0;c<4;c++)if(r->WriteMask&(1u<<c))b->last_temp_use[r->Index][c]=index;
+        }
+    }
+}
 static int span(struct builder *b,const struct node *nodes,unsigned start,unsigned end){
     for(unsigned i=start;i<end;i++){
+        b->instruction_index=i;
         if(nodes[i].in.Instruction.Opcode!=TGSI_OPCODE_UIF){if(instruction(b,&nodes[i].in))return -1;
         continue;
         }
@@ -716,7 +748,9 @@ static int emit_mode(const void *tokens,unsigned n,const struct opengpu_native_t
         }
     }tgsi_parse_free(&parse);
     if(map&&interface_map_valid(&b,layout->stage==4))return -1;
-    if(b.failed||b.properties!=(layout->stage==4?1u:62u)||!b.ended||depth||span(&b,nodes,0,count))return -1;
+    if(b.failed||b.properties!=(layout->stage==4?1u:62u)||!b.ended||depth)return -1;
+    if(layout->stage==5)find_last_temp_uses(&b,nodes,count);
+    if(span(&b,nodes,0,count))return -1;
     if(layout->stage==5){if((b.p.output_mask&15)!=15)return -1;
     word(&b,geo(35,0,0,0));
     word(&b,geo(36,0,0,0));

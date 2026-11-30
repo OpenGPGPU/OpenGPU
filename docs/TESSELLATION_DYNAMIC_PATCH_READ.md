@@ -271,6 +271,29 @@ and the P16 validator/RX commits `7f07da63a`, `56a0d9451`, `e031887c1` and
 into this compiler-only dependency tree; the original P16 topic retains them.
 This does not register the complete P16 Linux/native submission path.
 
+### TES temporary register pressure
+
+The straight-line TES emitter records the last source or destination reference
+to each TGSI temporary component. When the eighteen vector slots are occupied,
+it can reuse a slot whose component has no remaining references. The Mesa
+token regression uses twenty components over the course of a program while
+keeping the first one live to the end. It verifies that the first register is
+written once and rejects the same twenty components when their lifetimes
+overlap.
+
+The source check passed with ASan/UBSan, including the existing language
+negative controls. The original five-stage baseline and the six VS mutation
+draws passed on the prepared two-CU geometry DUT with the updated emitter.
+The packed 32×64 five-stage stress case still reaches the 512-instruction-word
+limit. Its protected DUT execution remains pending.
+
+```sh
+OPENGPU_MESA_DIR=/path/to/mesa OPENGPU_TEST_SANITIZERS=1 \
+  python3 -B scripts/test_tessellation_uniform_emit.py --language-negative-controls
+```
+
+[Original Mesa baseline and VS mutation replay commands](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-mesa-three-domain-replay).
+
 ## Protected Mesa patch endpoints
 
 The compact 4×4 protected host executed eight original Mesa 22.3.6 submissions
