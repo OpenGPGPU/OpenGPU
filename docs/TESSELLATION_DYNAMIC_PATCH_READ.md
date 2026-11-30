@@ -107,16 +107,15 @@ indices, stage/version/coupled bounds, held requests/commits, cancellation,
 inspection ownership and no-reset reuse. The launch guard still raises actual
 RTL assertion failures for missing geometry and multiple invocations.
 
-The actual-CU test also passed in 235.986 seconds, including model generation
+The initial actual-CU test passed in 235.986 seconds, including model generation
 and native build. `TessellationDynamicPatchSystemSpec` contains two physical
 CUs with 16 lanes/eight warps and compact caches. Literal TCS instructions
 produce the tested patch values; TES obtains its runtime vertex from generated
 TessCoord and reads CUSTOM-1 fn33 through the actual context/provider/CU path.
 Both expected primitive vertex words (`0x1003`/`0x1103`), held-result
 cancellation/drain, held completion and healthy reuse pass without reset.
-Neither a patch result nor a CU completion is injected. The model contains two
-CUs; this fixture does not establish that both were used, full cache capacity,
-all-warp activity or complete 32-vertex/full-component CU accesses.
+The initial run covers a single graphics owner at compact capacity. The
+concurrent test below exercises both physical CUs.
 
 The launch assertion uses a port-only contract module. The former direct
 internal signal reference prevented Verilator hierarchical builds; the contract
@@ -184,6 +183,43 @@ Release Clang/LLVM 24 build passed all 14 focused MC/TableGen/Clang tests. The
 GPU ISA smoke and full shader/fatbin corpus also passed with that compiler.
 This integrates fn33/fn37 assembly and inline assembly only; automatic lowering,
 task-resource dependencies and complete P39/P40 acceptance remain pending.
+
+## Concurrent owners on compact RTL
+
+Both Verilator cases use two 16-lane, eight-warp CUs, reduced cache geometry
+and small instruction fixtures. Each holds a physical read from an unrelated
+compute command on CU0 while CU1 executes graphics.
+
+- `TessellationVertexPatchSourceSpec` holds the final VS staging clear
+  acknowledgement while starting CU0. The clear traverses every L2 bank. An
+  outstanding cache miss can block writes in its bank, and the remaining shader
+  stores go to a different bank from the held read. CU1 executes the second
+  sliced draw, publishes all eight words per vertex to patch SRAM and seals
+  through the harness. The test reads back every word and releases the patch
+  while the compute read is still outstanding.
+- `TessellationDynamicPatchSystemSpec` holds a real TES patch result on CU1
+  during cancellation. The graphics owner waits for that result to drain and
+  retires with status 4 and zero additional primitives. A new TCS program then
+  reuses the same tags without reset and produces TES vertex words
+  `0x2003` and `0x2103` while CU0 still waits.
+
+In both cases, releasing CU0's read completes its compute command. The test
+verifies one four-byte store of `0x12345679` and unchanged surrounding bytes.
+Concurrent original Mesa GNQ7/8/9 replay, the remaining resource and
+configuration matrix and two-CU 640×480 at 60 FPS remain pending.
+
+All seven cases across the three suites below passed.
+
+```sh
+python3 -B scripts/run_owner_bounded.py --memory-mib 8192 --timeout-seconds 1200 -- \
+  sbt -batch -J-Xms128m -J-Xmx1536m -J-Xss4m -J-XX:ActiveProcessorCount=2 \
+  -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator -Dopengpu.simJobs=1 \
+  -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=0 -Dopengpu.simHierarchy=GpuComputeUnit \
+  -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+  -Dopengpu.simWorkspace=.artifacts/concurrent-owner-sim \
+  'set Test / parallelExecution := false' \
+  'testOnly opengpu.system.TessellationDynamicPatchSystemSpec opengpu.graphics.TessellationVertexPatchSourceSpec opengpu.graphics.WindowPrimitiveRecordsSpec'
+```
 
 ## Real Mesa dynamic TES compiler
 
@@ -361,8 +397,8 @@ three domains.
 | Triangle | 93,938 | 96,454 |
 | Quad | 124,946 | 129,672 |
 
-Independent concurrent-owner coverage, the remaining resource/configuration
-matrix and two-CU 640×480 at 60 FPS remain pending.
+Concurrent protected replay, the remaining resource/configuration matrix and
+two-CU 640×480 at 60 FPS remain pending.
 
 Prepare the GJP2 host with `PrepareProtectedJointOwnerHost` and
 `--joint-geometry`, using the FIRRTL lowering, SRAM model list and CIRCT

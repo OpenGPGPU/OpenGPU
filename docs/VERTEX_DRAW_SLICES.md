@@ -162,22 +162,20 @@ reply is held. Cancellation at actual seal acceptance and healthy no-reset
 reuse also pass. The VS stream and control invocations remain peers: this
 composition result executes no shader CU, original ESSL or protected whole-owner
 retirement. The original-VS-to-context production integration remains pending.
-`TessellationVertexPatchSourceSpec` instead connects the actual source to two
-physical CUs (16 lanes/eight warps), global staging and an actual patch SRAM.
-Its native instruction fixture copies fetched attributes and original IDs;
-the test independently reads every patch word after completion, holds replies
-and retains the patch until explicit release before healthy reuse. These new
-actual-source Scala cases compiled incrementally but remain unexecuted.
-The full 32×64 case is a publisher peer; the actual-CU test source uses one
-varying slot and patches of two or three vertices. Its seal acceptor is the
-harness, not `TessellationPatchContext`. Actual context seal/cancel/drain and
-full-capacity VS-to-patch execution remain separate pending validation.
+`TessellationVertexPatchSourceSpec` passed with two physical CUs
+(16 lanes/eight warps), global staging and a patch SRAM. Its instruction
+fixture copies fetched attributes and original IDs. The test reads every
+patch word after completion and holds the replies under backpressure. The
+second draw seals and releases its patch while an unrelated CU0 compute read
+waits. The fixture uses one varying slot, two or three vertices per patch and
+a harness seal acceptor. Actual context seal/cancel/drain and full-capacity
+concurrent VS-to-patch execution remain pending.
+[Result and reproduction](TESSELLATION_DYNAMIC_PATCH_READ.md#concurrent-owners-on-compact-rtl)
 
-The existing protected PR test selector maps all three slice/fetch/stage source
-files to the fetcher and focused actual-CU cases. Publisher source edits select
-the protocol-peer and actual-source cases. The full vertex and texture
-matrix qualifiers retain their existing local scope. CPU suite-selection checks
-passed; they prove routing of tests only. Keep `Scala regression` disabled.
+The protected PR selector includes the fetcher and publisher cases.
+`TessellationVertexPatchSourceSpec` is in the local-only suite catalog, along
+with the full vertex and texture matrix qualifiers. CPU suite-selection checks
+passed. Keep `Scala regression` disabled.
 
 ## GPU patch/instance range sequencing
 

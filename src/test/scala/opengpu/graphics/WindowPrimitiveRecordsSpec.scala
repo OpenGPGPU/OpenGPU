@@ -2,6 +2,7 @@ package opengpu.graphics
 
 import chisel3._
 import chisel3.reflect.DataMirror
+import opengpu.dispatch.KernelCommand
 import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
@@ -48,6 +49,7 @@ private[opengpu] object WindowRecordTest {
     val bytes = mutable.Map.empty[BigInt, Int]; val pending = mutable.ArrayBuffer.empty[Pending]
     val seen = mutable.ArrayBuffer.empty[Pending]
     var cycle = 0; var holdRequests = false; var holdResponses = false; var faultAt = Set.empty[BigInt]
+    var holdResponseAt = Set.empty[BigInt]
     var delay = 4; var held = Option.empty[BigInt]; var reply = Option.empty[Pending]
     var beforeRequest: Pending => Unit = _ => ()
     def line(address: BigInt): BigInt =
@@ -58,8 +60,10 @@ private[opengpu] object WindowRecordTest {
     def drive(): Unit = {
       requestReady.poke((!holdRequests && cycle % 4 != 0).B)
       if (reply.isEmpty && !holdResponses) {
-        val candidates = pending.indices.filter(i => pending(i).due <= cycle)
-        if (candidates.nonEmpty) reply = Some(pending.remove(candidates.last))
+        val candidate = pending.lastIndexWhere { request =>
+          request.due <= cycle && !holdResponseAt.contains(request.address)
+        }
+        if (candidate >= 0) reply = Some(pending.remove(candidate))
       }
       responseValid.poke(reply.nonEmpty.B)
       reply.foreach { r =>
@@ -91,6 +95,65 @@ private[opengpu] object WindowRecordTest {
         reply = None
       }
       cycle += 1
+    }
+  }
+
+  /** A compute kernel whose load can stay outstanding while graphics uses the other CU. */
+  class HeldComputeRead(val memory: Memory) {
+    private val pc = 0x710000
+    private val readAddress = BigInt(0x3040)
+    val outputAddress = BigInt(0x3080)
+    private val value = BigInt(0x12345678)
+    private val program = Seq(
+      BigInt("00003337", 16), // lui x6, 0x3
+      BigInt("04032383", 16), // lw x7, 64(x6)
+      BigInt("00138393", 16), // addi x7, x7, 1
+      BigInt("08732023", 16), // sw x7, 128(x6)
+      BigInt("30500073", 16) // mret
+    )
+    for ((word, i) <- program.zipWithIndex) memory.putWord(pc + 4 * i, word)
+    for (address <- Seq(readAddress, outputAddress); offset <- 0 until 64) memory.bytes(address + offset) = 0xa5
+    memory.putWord(readAddress, value)
+    private val inputLine = memory.line(readAddress)
+    private val outputLine = memory.line(outputAddress)
+    private var heldRequest = Option.empty[memory.Pending]
+
+    def prepare(command: KernelCommand, id: Int): Unit = {
+      assert(!isHolding && !memory.holdResponseAt.contains(readAddress))
+      memory.holdResponseAt += readAddress
+      zero(command)
+      command.commandId.poke(id.U)
+      command.launch.kernelPc.poke(pc.U)
+      for (i <- 0 until 3) {
+        command.launch.gridSize(i).poke(1.U)
+        command.launch.localSize(i).poke(1.U)
+      }
+    }
+
+    def readPending: Boolean = memory.pending.exists(r => r.address == readAddress && !r.write)
+    def isHolding: Boolean = heldRequest.nonEmpty
+    def captureRead(): Unit = {
+      heldRequest = memory.pending.find(r => r.address == readAddress && !r.write)
+      expectHeld()
+    }
+    def expectHeld(): Unit = {
+      assert(heldRequest.exists(memory.pending.contains), "compute load retired before release")
+      assert(memory.line(readAddress) == inputLine, "compute input changed")
+      assert(memory.line(outputAddress) == outputLine, "compute output changed before release")
+    }
+    def expectOnlyHeldRead(): Unit =
+      assert(memory.pending.toSeq == heldRequest.toSeq && memory.reply.isEmpty, "unexpected pending memory traffic")
+
+    def release(): Unit = {
+      expectHeld()
+      heldRequest = None
+      memory.holdResponseAt -= readAddress
+    }
+    def expectStore(): Unit = {
+      assert(memory.line(readAddress) == inputLine)
+      val expected = (outputLine >> 32) << 32 | (value + 1)
+      assert(memory.line(outputAddress) == expected)
+      assert(memory.seen.filter(r => r.write && r.address == outputAddress).map(_.mask).toSeq == Seq(BigInt(15)))
     }
   }
 }

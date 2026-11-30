@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import chisel3.reflect.DataMirror
 import opengpu.config.GpuConfig
+import opengpu.dispatch.KernelCommandStatus
 import opengpu.graphics._
 import opengpu.graphics.tessellation._
 import opengpu.testutil.GpuSim._
@@ -37,6 +38,7 @@ private class DynamicPatchSystemHarness extends Module {
     val out = Decoupled(new EvaluatedIsolinePrimitive); val completion = Decoupled(new TessellationCuIsolineCompletion)
     val cancel = Input(Bool()); val holdReadResult = Input(Bool()); val heldRead = Output(Bool())
     val busy = Output(Bool()); val trap = Decoupled(new TaggedGraphicsTrap(config, 8, 2))
+    val graphicsOwned = Output(UInt(2.W))
   })
   private def tie(d: Data): Unit = d match {
     case r: Record => r.elements.values.foreach(tie); case v: Vec[_] => v.foreach(tie)
@@ -49,6 +51,7 @@ private class DynamicPatchSystemHarness extends Module {
   io.task <> client.io.task; io.opened <> client.io.opened; client.io.seal <> io.seal
   io.out <> client.io.out; io.completion <> client.io.completion; client.io.cancel := io.cancel
   io.busy := client.io.busy; io.trap <> client.io.trap
+  io.graphicsOwned := gpu.io.graphicsKernels.get.owned
   val ports = client.io.shared.evaluationPatch.get; val peers = gpu.io.graphicsKernels.get.evaluationPatch.get
   io.heldRead := ports.map(_.result.valid).reduce(_ || _) && io.holdReadResult
   for (i <- 0 until 2) {
@@ -70,9 +73,9 @@ class TessellationDynamicPatchSystemSpec extends AnyFlatSpec {
   private def geo(f: Int, d: Int = 0, a: Int = 0, b: Int = 0): BigInt =
     (BigInt(f) << 25) | (BigInt(b) << 20) | (BigInt(a) << 15) | (BigInt(d) << 7) | 0x0b
   private def splat(d: Int, n: Int): Seq[BigInt] = Seq(addi(10, 0, n), vec(23, 4, d, 10, 0))
-  private val control = {
+  private def control(base: BigInt): Vector[BigInt] = {
     val p = mutable
-      .ArrayBuffer[BigInt](BigInt("0104f057", 16), vec(37, 3, 3, 8, 1), BigInt("00001537", 16), vec(0, 4, 3, 10, 3))
+      .ArrayBuffer[BigInt](BigInt("0104f057", 16), vec(37, 3, 3, 8, 1), base | 0x537, vec(0, 4, 3, 10, 3))
     for (c <- 0 until 4) {
       p += custom(20, 0, 3, 0); p ++= splat(4, (c << 3) | 1); p += custom(22, 0, 1, 4); p += vec(0, 3, 3, 1, 3)
     }
@@ -104,7 +107,7 @@ class TessellationDynamicPatchSystemSpec extends AnyFlatSpec {
     geo(36),
     BigInt("30500073", 16)
   )
-  it should "read real TCS outputs dynamically through the actual CU and PatchContext, drain held results and reuse without reset" in {
+  it should "read and reuse a real TCS patch on CU1 while an unrelated CU0 command awaits memory" in {
     simulate(new DynamicPatchSystemHarness) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(2); d.reset.poke(false.B)
       d.io.system.graphicsDrained.poke(true.B); d.io.system.graphicsShaderL1Invalidate.ready.poke(true.B);
@@ -117,26 +120,46 @@ class TessellationDynamicPatchSystemSpec extends AnyFlatSpec {
         d.io.system.memoryResponse.valid,
         d.io.system.memoryResponse.ready
       )
-      for ((pc, code) <- Seq(0x1000 -> control, 0x2000 -> evaluation); (word, i) <- code.zipWithIndex)
+      val originalControlPc = 0x1000
+      val evaluationPc = 0x2000
+      val reusedControlPc = 0x5000
+      val programs = Seq(
+        originalControlPc -> control(0x1000),
+        evaluationPc -> evaluation,
+        reusedControlPc -> control(0x2000)
+      )
+      for ((pc, code) <- programs; (word, i) <- code.zipWithIndex)
         memory.putWord(pc + 4 * i, word)
-      var cancel = false; var outputs = 0
+      val compute = new HeldComputeRead(memory)
+      val sys = d.io.system
+      var cancel = false
+      var outputs = 0
+      var expectedVertexBase = 0x1000
       def tick(): Unit = {
         memory.drive(); memory.capture()
+        sys.trap.foreach(_.valid.expect(false.B))
+        if (compute.isHolding) {
+          assert(!d.io.graphicsOwned.peek().litValue.testBit(0), "graphics acquired the held compute CU")
+          sys.commandCompletion.valid.expect(false.B)
+        }
         if (d.io.trap.valid.peek().litToBoolean) assert(cancel, "unexpected actual CU trap")
         if (d.io.out.valid.peek().litToBoolean && d.io.out.ready.peek().litToBoolean) {
-          d.io.out.bits.vertices(0)(0).expect(0x1003.U); d.io.out.bits.vertices(1)(0).expect(0x1103.U); outputs += 1
+          d.io.out.bits.vertices(0)(0).expect((expectedVertexBase + 3).U)
+          d.io.out.bits.vertices(1)(0).expect((expectedVertexBase + 0x103).U)
+          outputs += 1
         }
         d.clock.step()
       }
       def until(p: => Boolean): Unit = {
         var n = 0; while (!p && n < 80000) { tick(); n += 1 }; assert(p, s"dynamic patch stalled $n")
       }
-      def start(): Unit = {
+      def start(controlPc: Int): Unit = {
         zero(d.io.task.bits); val t = d.io.task.bits.patch
         t.commandId.poke(7.U); val c = t.control
         c.patch.context.taskId.poke(19.U); c.patch.context.layout.inputVertices.poke(2.U)
         c.patch.context.layout.outputVertices.poke(2.U); c.patch.context.layout.outputComponents.poke(4.U)
-        c.kernel.kernelPc.poke(0x1000.U); t.evaluationKernel.kernelPc.poke(0x2000.U); t.outputComponents.poke(4.U)
+        c.kernel.kernelPc.poke(controlPc.U); t.evaluationKernel.kernelPc.poke(evaluationPc.U);
+        t.outputComponents.poke(4.U)
         for (i <- 0 until 3) {
           c.kernel.gridSize(i).poke(1.U); c.kernel.localSize(i).poke((if (i == 0) 2 else 1).U)
           t.evaluationKernel.gridSize(i).poke(1.U); t.evaluationKernel.localSize(i).poke(1.U)
@@ -150,19 +173,75 @@ class TessellationDynamicPatchSystemSpec extends AnyFlatSpec {
       }
       def done(status: Int): Unit = {
         until(d.io.completion.valid.peek().litToBoolean); d.io.completion.bits.status.expect(status.U)
+        d.io.completion.bits.taskId.expect(19.U)
         val held = d.io.completion.bits.peek().litValue
         for (_ <- 0 until 3) {
           tick(); assert(d.io.completion.bits.peek().litValue == held); d.io.task.ready.expect(false.B)
         }
         d.io.completion.ready.poke(true.B); tick(); d.io.completion.ready.poke(false.B); d.io.busy.expect(false.B)
-        assert(memory.pending.isEmpty && memory.reply.isEmpty)
+        compute.expectOnlyHeldRead()
       }
-      d.io.out.ready.poke(true.B); start(); done(0); assert(outputs == 1)
-      d.io.holdReadResult.poke(true.B); start(); until(d.io.heldRead.peek().litToBoolean)
-      cancel = true; d.io.cancel.poke(true.B)
-      for (_ <- 0 until 6) { tick(); d.io.completion.valid.expect(false.B); d.io.busy.expect(true.B) }
-      d.io.holdReadResult.poke(false.B); done(4); d.io.cancel.poke(false.B); cancel = false; assert(outputs == 1)
-      start(); done(0); assert(outputs == 2)
+      def expectHeldCompute(): Unit = {
+        compute.expectHeld()
+        assert(sys.activeWarps(0).peek().litValue != 0)
+        sys.commandCompletion.valid.expect(false.B)
+      }
+      d.io.out.ready.poke(true.B)
+      start(originalControlPc)
+      done(0)
+      assert(outputs == 1)
+
+      compute.prepare(sys.command.bits, 7) // Same numeric tag as the patch, on the compute command interface.
+      sys.command.valid.poke(true.B)
+      until(sys.command.ready.peek().litToBoolean)
+      tick()
+      sys.command.valid.poke(false.B)
+      until(compute.readPending)
+      compute.captureRead()
+      sys.busyComputeUnits.expect(1.U)
+      expectHeldCompute()
+
+      d.io.holdReadResult.poke(true.B)
+      start(originalControlPc)
+      until(d.io.heldRead.peek().litToBoolean)
+      sys.busyComputeUnits.expect(3.U)
+      d.io.graphicsOwned.expect(2.U)
+      assert(sys.activeWarps(1).peek().litValue != 0)
+      expectHeldCompute()
+      cancel = true
+      d.io.cancel.poke(true.B)
+      for (_ <- 0 until 6) {
+        tick()
+        d.io.heldRead.expect(true.B)
+        d.io.completion.valid.expect(false.B)
+        d.io.busy.expect(true.B)
+        expectHeldCompute()
+      }
+      d.io.holdReadResult.poke(false.B)
+      done(4)
+      d.io.cancel.poke(false.B)
+      cancel = false
+      assert(outputs == 1)
+      expectHeldCompute()
+
+      expectedVertexBase = 0x2000
+      start(reusedControlPc)
+      done(0)
+      assert(outputs == 2)
+      expectHeldCompute()
+
+      compute.release()
+      until(sys.commandCompletion.valid.peek().litToBoolean)
+      sys.commandCompletion.bits.commandId.expect(7.U)
+      sys.commandCompletion.bits.status.expect(KernelCommandStatus.success)
+      sys.commandCompletion.bits.success.expect(true.B)
+      sys.commandCompletion.ready.poke(true.B)
+      tick()
+      sys.commandCompletion.valid.expect(false.B)
+      sys.busyComputeUnits.expect(0.U)
+      compute.expectOnlyHeldRead()
+      compute.expectStore()
+      assert(memory.seen.filter(_.write).forall(_.address == compute.outputAddress))
     }
   }
 }
