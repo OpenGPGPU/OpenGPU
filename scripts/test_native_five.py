@@ -40,10 +40,15 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
 )
 
 
-def write_geometry_sources(directory):
+def write_geometry_sources(directory, *, vertex_mutation=False):
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
         name = f'domain-{index}'
         write_sources(directory, name, False)
+        if vertex_mutation:
+            anchor = 'payload=uvec4(sum);'
+            vertex = (directory / f'{name}.vert').read_text()
+            assert vertex.count(anchor) == 1
+            (directory / f'{name}-mutated.vert').write_text(vertex.replace(anchor, 'payload=uvec4(sum^0x5aa55aa5u);'))
         fragment = directory / f'{name}.frag'
         fragment.write_text(fragment.read_text().replace(
             'color1=color0;',
@@ -124,11 +129,15 @@ def main():
     ap.add_argument('--five-chain-only',action='store_true',help='run only original full5 and pointcoord; skip ABI7/ABI10/pixel-mask/centroid/depth')
     ap.add_argument('--joint-geometry-producer', action='store_true',
                     help='build original five-stage sources for the private geometry DUT replay')
+    ap.add_argument('--geometry-vertex-mutation',action='store_true',
+                    help='also generate the three original geometry vertex shader variants')
     ap.add_argument('--five-chain-handoff',action='store_true',help='export and bind the original five-stage description, geometry handoff and all 65 uniform views')
 
     ap.add_argument('--reuse-objects',action='store_true',help='reuse only private objects with exact argv/object/MMD-input SHA receipts from an earlier active build');ap.add_argument('--sanitize',action='store_true');ap.add_argument('--negative-controls',action='store_true');a=ap.parse_args()
     if a.joint_geometry_producer and (a.geometry_handoff or a.five_chain_only or a.five_chain_handoff or a.negative_controls):
         ap.error('--joint-geometry-producer is a separate build')
+    if a.geometry_vertex_mutation and not a.joint_geometry_producer:
+        ap.error('--geometry-vertex-mutation requires --joint-geometry-producer')
     if a.five_chain_handoff:a.five_chain_only=True
     out=a.build.resolve();out.mkdir(parents=True,exist_ok=a.reuse_objects)
     mesa=Path(os.environ['OPENGPU_MESA_DIR']).resolve();mb=Path(os.environ['OPENGPU_MESA_BUILD']).resolve()
@@ -243,7 +252,7 @@ def main():
     assert snapshot(mesa,mb,libraries,drm,gpu)==external;unchanged()
     sources=out/'sources';sources.mkdir(exist_ok=a.reuse_objects)
     if a.joint_geometry_producer:
-        write_geometry_sources(sources)
+        write_geometry_sources(sources, vertex_mutation=a.geometry_vertex_mutation)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,
