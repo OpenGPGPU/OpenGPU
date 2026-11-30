@@ -676,7 +676,7 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
     irq==(GPU_IRQ_ENABLE|GPU_IRQ_PENDING) && sim.model->io_m_irq && !legacy && !lo && !hi &&
     completion==(0x8000u|(GPU_UCMD_OP_KERNEL<<8)|companion.command_id) &&
     !agent.drained() && agent.held_write_cycles()>holds+capture.hold_cycles &&
-    agent.traffic.read_bytes>before.read_bytes && agent.traffic.read_faults==before.read_faults &&
+    agent.traffic.read_bus_bytes>before.read_bus_bytes && agent.traffic.read_faults==before.read_faults &&
     agent.traffic.write_faults==before.write_faults,
     "compute completion did not arrive with geometry's physical write response still held");
   verify_vm();
@@ -685,7 +685,7 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
       <<",\"status\":"<<status<<",\"irq\":"<<irq<<",\"irqAsserted\":true,\"legacyStatus\":"<<legacy
       <<",\"bytes\":0,\"geometryWriteFirst\":"<<first<<",\"geometryWriteEnd\":"<<end<<",\"satp\":"<<satp
       <<",\"heldWriteCycles\":"<<agent.held_write_cycles()-holds
-      <<",\"readBusBytes\":"<<agent.traffic.read_bytes-before.read_bytes<<"}\n";
+      <<",\"readBusBytes\":"<<agent.traffic.read_bus_bytes-before.read_bus_bytes<<"}\n";
   });
   const auto trace=session/(stem+".companion.retire");
   wait_input(trace,session,timeout);
