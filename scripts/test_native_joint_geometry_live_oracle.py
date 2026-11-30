@@ -8,7 +8,10 @@ import sys
 import tempfile
 import unittest
 
-from native_joint_geometry_mesa_oracle import UNIFORM_RECOVERY_RECORDS, expected_image, mesa_case, mesa_records, verify_mesa_images
+from five_stage_inputs import BINDINGS, STAGES
+from native_joint_geometry_mesa_oracle import (
+    UNIFORM_RECOVERY_RECORDS, expected_image, mesa_case, mesa_records, uniform_graph, verify_mesa_images,
+)
 
 from native_graphics_uniform_oracle import SparseMemory
 from native_joint_geometry_live_oracle import (
@@ -472,6 +475,42 @@ class JointGeometryLiveOracle(unittest.TestCase):
                              [('normal', None)] + [('normal-healthy', None)] * 4)
             self.assertEqual(recipe[offset + 1:offset + 9:2],
                              [('read-fault', 'default'), ('cancel', 'default'), ('read-fault', 'ubo'), ('cancel', 'ubo')])
+
+    def test_original_uniform_recovery_selects_stage_private_endpoints(self):
+        identity = (7, 11, 41)
+        roots, values = [], {}
+        block_base = 0x200000
+        default_base = 0x400000
+        slots = range(23, 11, -1)
+        mapping = [sum(slot << (5 * index) for index, slot in enumerate(group))
+                   for group in (slots[:6], slots[6:])]
+        for index, (version, stage, bindings) in enumerate(zip((1, 3, 3, 2, 1), STAGES, BINDINGS)):
+            root = 0x10000 + index * 0x1000
+            table, default = root + 64, root + 25 * 64
+            roots.append(root)
+            values[root] = (0x47555200 + version, 64, version, *identity, stage, 0xfff,
+                            *mapping, table, default, 0, default, 1, 0)
+
+            def put(address, slot, base, words):
+                end = base + len(words) * 4
+                values[address] = (0x47554200 + version, 64, version, *identity, slot, 1 << stage,
+                                   base, end, 0, base, end, 0, 1, 0)
+                values[base] = words
+
+            put(default, 31, default_base + stage * 4096,
+                tuple(0x76543210 - word - index * 4096 for word in range(1024)))
+            for slot, binding in zip(slots, bindings):
+                put(table + slot * 64, slot, block_base + binding * 16384,
+                    tuple(0x13579bdf + (1 + binding * 4112 + word) * 33 for word in range(4096)))
+
+        def read(address, count):
+            return struct.pack(f'<{count // 4}I', *values[address])
+
+        self.assertEqual(uniform_graph(read, roots, identity), {
+            stage: {'default': default_base + (stage + 1) * 4096 - 64,
+                    'ubo': block_base + (binding + 1) * 16384 - 64}
+            for stage, binding in ((4, 23), (5, 35), (3, 47))
+        })
 
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []
