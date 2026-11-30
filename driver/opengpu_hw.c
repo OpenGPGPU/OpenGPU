@@ -149,9 +149,12 @@ void opengpu_hw_get_fault(struct opengpu_device *gpu,
  */
 static void opengpu_hw_unified_reset_request(struct opengpu_device *gpu)
 {
+    unsigned long flags;
+
     if (!(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET))
         return;
 
+    spin_lock_irqsave(&gpu->hw.fence_lock, flags);
     WRITE_ONCE(gpu->hw.reset_pending, true);
     opengpu_reg_write(gpu, GPU_REG_UCMD_RESET, GPU_UCMD_RESET_REQUEST);
     /* Abort disables the IRQ; re-enable it so the drain acknowledgement is
@@ -162,21 +165,30 @@ static void opengpu_hw_unified_reset_request(struct opengpu_device *gpu)
                      msecs_to_jiffies(OPENGPU_RESET_WAIT_MS));
     mod_delayed_work(system_dfl_wq, &gpu->hw.poll_work,
                      msecs_to_jiffies(OPENGPU_HW_POLL_INTERVAL_MS));
+    spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
 }
 
 /* True while a requested reset is still draining; clears the request once the
  * hardware drops RESET_BUSY.  Safe from IRQ context. */
 static bool opengpu_hw_unified_reset_pending(struct opengpu_device *gpu)
 {
-    if (!READ_ONCE(gpu->hw.reset_pending))
-        return false;
-    if (opengpu_reg_read(gpu, GPU_REG_UCMD_STATUS) &
-        GPU_UCMD_STATUS_RESET_BUSY)
-        return true;
-    WRITE_ONCE(gpu->hw.reset_pending, false);
-    cancel_delayed_work(&gpu->hw.reset_work);
-    dev_info(gpu->dev, "unified command reset drained\n");
-    return false;
+    unsigned long flags;
+    bool busy = false, drained = false;
+
+    /* Acknowledge only after the reset doorbell has been written. */
+    spin_lock_irqsave(&gpu->hw.fence_lock, flags);
+    if (gpu->hw.reset_pending) {
+        busy = opengpu_reg_read(gpu, GPU_REG_UCMD_STATUS) & GPU_UCMD_STATUS_RESET_BUSY;
+        if (!busy) {
+            WRITE_ONCE(gpu->hw.reset_pending, false);
+            cancel_delayed_work(&gpu->hw.reset_work);
+            drained = true;
+        }
+    }
+    spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
+    if (drained)
+        dev_info(gpu->dev, "unified command reset drained\n");
+    return busy;
 }
 
 static void opengpu_reset_work(struct work_struct *work)
@@ -188,24 +200,27 @@ static void opengpu_reset_work(struct work_struct *work)
 
     hw = container_of(to_delayed_work(work), struct opengpu_hw, reset_work);
     gpu = container_of(hw, struct opengpu_device, hw);
-    if (!READ_ONCE(gpu->hw.reset_pending))
+    spin_lock_irqsave(&gpu->hw.fence_lock, flags);
+    if (!gpu->hw.reset_pending) {
+        spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
         return;
+    }
 
     status = opengpu_reg_read(gpu, GPU_REG_UCMD_STATUS);
     if (status & GPU_UCMD_STATUS_RESET_BUSY) {
-        spin_lock_irqsave(&gpu->hw.fence_lock, flags);
         opengpu_hw_record_fault_locked(
             gpu, -EIO,
             OPENGPU_FAULT_RESET_ISSUED | OPENGPU_FAULT_RESET_TIMEOUT,
             gpu->hw.unified_command_id, gpu->hw.unified_opcode,
             gpu->hw.unified_command_id, gpu->hw.unified_opcode,
             status, 0, 0);
-        spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
         WRITE_ONCE(gpu->hw.wedged, true);
-        dev_err(gpu->dev,
-                "unified command reset did not drain; device wedged\n");
     }
     WRITE_ONCE(gpu->hw.reset_pending, false);
+    spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
+    if (status & GPU_UCMD_STATUS_RESET_BUSY)
+        dev_err(gpu->dev,
+                "unified command reset did not drain; device wedged\n");
 }
 
 void opengpu_hw_progress_tick(struct opengpu_device *gpu)
@@ -353,7 +368,7 @@ static void opengpu_job_fill(struct gpu_job_record *rec, u32 id,
 
 void opengpu_hw_abort(struct opengpu_device *gpu, int error)
 {
-    struct dma_fence *unified = NULL;
+    struct dma_fence *unified, *companion;
     unsigned long unified_flags;
 
     /* Exclude a completion from arming new delayed work after cancellation. */
@@ -367,12 +382,17 @@ void opengpu_hw_abort(struct opengpu_device *gpu, int error)
 
     spin_lock_irqsave(&gpu->hw.fence_lock, unified_flags);
     unified = gpu->hw.unified_fence;
+    companion = gpu->hw.companion_fence;
     gpu->hw.unified_fence = NULL;
+    gpu->hw.companion_fence = NULL;
+    gpu->hw.unified_pair = false;
     gpu->hw.native_pending_owner = NULL;
     gpu->hw.joint_pending_completion = NULL;
     gpu->hw.joint_geometry_pending_completion = NULL;
-    if (unified) {
+    if (unified || companion) {
         u32 fault_flags = OPENGPU_FAULT_ABORTED;
+        u32 id = unified ? gpu->hw.unified_command_id : gpu->hw.companion_command_id;
+        u32 opcode = unified ? gpu->hw.unified_opcode : GPU_UCMD_OP_KERNEL;
 
         if (error == -ETIMEDOUT)
             fault_flags |= OPENGPU_FAULT_TIMEOUT;
@@ -380,23 +400,28 @@ void opengpu_hw_abort(struct opengpu_device *gpu, int error)
             fault_flags |= OPENGPU_FAULT_RESET_ISSUED;
         opengpu_hw_record_fault_locked(
             gpu, error ?: -ECANCELED, fault_flags,
-            gpu->hw.unified_command_id, gpu->hw.unified_opcode,
-            gpu->hw.unified_command_id, gpu->hw.unified_opcode, 0, 0,
-            gpu->hw.unified_expected_bytes);
+            id, opcode, id, opcode, 0, 0,
+            unified ? gpu->hw.unified_expected_bytes : 0);
+    }
+    if (unified) {
         dma_fence_set_error(unified, error ?: -ECANCELED);
         dma_fence_signal_locked(unified);
     }
+    if (companion) {
+        dma_fence_set_error(companion, error ?: -ECANCELED);
+        dma_fence_signal_locked(companion);
+    }
     /* Serialize completion-slot ownership with IRQ and poll drains. */
-    if (unified && (opengpu_reg_read(gpu, GPU_REG_UCMD_STATUS) &
+    if ((unified || companion) && (opengpu_reg_read(gpu, GPU_REG_UCMD_STATUS) &
                     GPU_UCMD_STATUS_COMPLETION))
         opengpu_reg_write(gpu, GPU_REG_UCMD_COMPLETION_POP, 1);
     spin_unlock_irqrestore(&gpu->hw.fence_lock, unified_flags);
     if (unified)
         dma_fence_put(unified);
+    if (companion)
+        dma_fence_put(companion);
 
     opengpu_hw_unified_reset_request(gpu);
-
-
     opengpu_hw_complete(gpu, error ?: -ECANCELED);
     spin_lock_irqsave(&gpu->hw.fence_lock, unified_flags);
     gpu->hw.aborting--;
@@ -408,7 +433,7 @@ static void opengpu_timeout_work(struct work_struct *work)
     struct opengpu_hw *hw;
     struct opengpu_device *gpu;
     unsigned long flags;
-    struct dma_fence *fence = NULL;
+    struct dma_fence *fence, *companion;
 
     hw = container_of(to_delayed_work(work), struct opengpu_hw,
                       timeout_work);
@@ -416,10 +441,17 @@ static void opengpu_timeout_work(struct work_struct *work)
 
     spin_lock_irqsave(&gpu->hw.fence_lock, flags);
     fence = gpu->hw.unified_fence;
-    if (fence) {
+    companion = gpu->hw.companion_fence;
+    if (fence || companion) {
         u32 fault_flags = OPENGPU_FAULT_TIMEOUT | OPENGPU_FAULT_ABORTED;
+        u32 id = fence ? gpu->hw.unified_command_id : gpu->hw.companion_command_id;
+        u32 opcode = fence ? gpu->hw.unified_opcode : GPU_UCMD_OP_KERNEL;
 
+        /* Fence callbacks can start VM retirement before the reset write. */
+        gpu->hw.aborting++;
         gpu->hw.unified_fence = NULL;
+        gpu->hw.companion_fence = NULL;
+        gpu->hw.unified_pair = false;
         gpu->hw.native_pending_owner = NULL;
         gpu->hw.joint_pending_completion = NULL;
         gpu->hw.joint_geometry_pending_completion = NULL;
@@ -427,18 +459,29 @@ static void opengpu_timeout_work(struct work_struct *work)
             fault_flags |= OPENGPU_FAULT_RESET_ISSUED;
         opengpu_hw_record_fault_locked(
             gpu, -ETIMEDOUT, fault_flags,
-            gpu->hw.unified_command_id, gpu->hw.unified_opcode,
-            gpu->hw.unified_command_id, gpu->hw.unified_opcode, 0, 0,
-            gpu->hw.unified_expected_bytes);
-        dma_fence_set_error(fence, -ETIMEDOUT);
-        dma_fence_signal_locked(fence);
+            id, opcode, id, opcode, 0, 0,
+            fence ? gpu->hw.unified_expected_bytes : 0);
+        if (fence) {
+            dma_fence_set_error(fence, -ETIMEDOUT);
+            dma_fence_signal_locked(fence);
+        }
+        if (companion) {
+            dma_fence_set_error(companion, -ETIMEDOUT);
+            dma_fence_signal_locked(companion);
+        }
     }
     spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
-    if (fence) {
+    if (fence || companion) {
         /* The timed-out command may still be executing, so recover the
          * command path before the next submission. */
         opengpu_hw_unified_reset_request(gpu);
-        dma_fence_put(fence);
+        if (fence)
+            dma_fence_put(fence);
+        if (companion)
+            dma_fence_put(companion);
+        spin_lock_irqsave(&gpu->hw.fence_lock, flags);
+        gpu->hw.aborting--;
+        spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
         return;
     }
     /* Unified commands and their delayed fences are handled above or by
@@ -475,13 +518,13 @@ static void opengpu_poll_work(struct work_struct *work)
 {
     struct opengpu_hw *hw;
     struct opengpu_device *gpu;
+    bool completed;
 
     hw = container_of(to_delayed_work(work), struct opengpu_hw, poll_work);
     gpu = container_of(hw, struct opengpu_device, hw);
 
-    if (opengpu_hw_unified_drain(gpu))
-        return;
-    if (READ_ONCE(gpu->hw.unified_fence)) {
+    completed = opengpu_hw_unified_drain(gpu);
+    if (READ_ONCE(gpu->hw.unified_fence) || READ_ONCE(gpu->hw.companion_fence)) {
         opengpu_hw_progress_tick(gpu);
         mod_delayed_work(system_dfl_wq, &gpu->hw.poll_work,
                          msecs_to_jiffies(OPENGPU_HW_POLL_INTERVAL_MS));
@@ -490,7 +533,7 @@ static void opengpu_poll_work(struct work_struct *work)
 
     /* A requested safe reset is observed here and in the IRQ handler; keep
      * the poll ticking so the drain makes progress on emulated hardware. */
-    if (opengpu_hw_unified_reset_pending(gpu)) {
+    if (!completed && opengpu_hw_unified_reset_pending(gpu)) {
         opengpu_hw_progress_tick(gpu);
         mod_delayed_work(system_dfl_wq, &gpu->hw.poll_work,
                          msecs_to_jiffies(OPENGPU_HW_POLL_INTERVAL_MS));
@@ -504,6 +547,7 @@ static irqreturn_t opengpu_irq_handler(int irq, void *data)
     u32 status;
     u32 irq_bits;
     u32 ack = GPU_IRQ_ENABLE;
+    bool paired;
 
     status = opengpu_reg_read(gpu, GPU_REG_STATUS);
     irq_bits = opengpu_reg_read(gpu, GPU_REG_IRQ);
@@ -524,7 +568,10 @@ static irqreturn_t opengpu_irq_handler(int irq, void *data)
 
     dev_info(gpu->dev, "OPENGPU irq: status=%08x\n", status);
     opengpu_hw_unified_reset_pending(gpu);
+    paired = READ_ONCE(gpu->hw.unified_pair);
     opengpu_hw_unified_drain(gpu);
+    if (paired)
+        opengpu_hw_unified_drain(gpu);
 
     /* Unified completion owns its fence and any delayed signaling. */
     if (gpu->hw.capabilities & GPU_CAP_UNIFIED_COMMANDS)
@@ -896,8 +943,7 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
     unsigned long flags;
     u64 processed;
     u32 completion;
-    u32 command_id;
-    u32 opcode;
+    u32 command_id, opcode, actual_id, actual_opcode, delay;
     u64 expected_bytes;
     struct opengpu_tessellation_completion tessellation;
     struct opengpu_tessellation_joint_geometry_completion joint_geometry = {0};
@@ -905,6 +951,7 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
     bool tessellation_valid = false, native_valid = false, native_expected = false;
     bool joint_report_pending, joint_report_invalid;
     bool joint_expected, joint_valid = false, geometry_expected, geometry_valid = false;
+    bool companion;
     int ret;
 
     if (!(gpu->hw.capabilities & GPU_CAP_UNIFIED_COMMANDS))
@@ -920,11 +967,23 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
     }
 
     completion = opengpu_reg_read(gpu, GPU_REG_UCMD_COMPLETION);
+    actual_id = GPU_UCMD_COMPLETION_ID(completion);
+    actual_opcode = GPU_UCMD_COMPLETION_OPCODE(completion);
+    companion = gpu->hw.companion_fence && actual_id == gpu->hw.companion_command_id &&
+        actual_opcode == GPU_UCMD_OP_KERNEL;
+    if (gpu->hw.unified_pair && !companion &&
+        (!gpu->hw.unified_fence || actual_id != gpu->hw.unified_command_id ||
+         actual_opcode != gpu->hw.unified_opcode)) {
+        /* A foreign or duplicate result cannot retire either protected owner. */
+        opengpu_reg_write(gpu, GPU_REG_UCMD_COMPLETION_POP, 1);
+        spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
+        return true;
+    }
     processed = opengpu_reg_read(gpu,
         GPU_REG_UCMD_COMPLETION_BYTES_LO);
     processed |= (u64)opengpu_reg_read(gpu,
         GPU_REG_UCMD_COMPLETION_BYTES_HI) << 32;
-    joint_report_pending = gpu->hw.unified_fence &&
+    joint_report_pending = !companion && gpu->hw.unified_fence &&
         (gpu->hw.joint_pending_completion || gpu->hw.joint_geometry_pending_completion);
     joint_report_invalid = joint_report_pending &&
         (gpu->hw.unified_opcode != GPU_UCMD_OP_TESSELLATION ||
@@ -963,7 +1022,7 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
     }
     /* Opcode seven is also used by older GTJ/GBJ profiles. Only a pending
      * protected owner on the verified source profile permits GNX probing. */
-    native_expected = gpu->hw.native_pending_owner && gpu->hw.native_sources.available &&
+    native_expected = !companion && gpu->hw.native_pending_owner && gpu->hw.native_sources.available &&
         gpu->hw.unified_fence && gpu->hw.unified_opcode == GPU_UCMD_OP_NATIVE_BINNED_RENDER;
     if (native_expected && GPU_UCMD_COMPLETION_ID(completion) == gpu->hw.unified_command_id &&
         GPU_UCMD_COMPLETION_OPCODE(completion) == GPU_UCMD_OP_NATIVE_BINNED_RENDER)
@@ -973,18 +1032,32 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
             gpu, opengpu_mmio_read_callback, &native);
     opengpu_reg_write(gpu, GPU_REG_UCMD_COMPLETION_POP, 1);
 
-    fence = gpu->hw.unified_fence;
-    command_id = gpu->hw.unified_command_id;
-    opcode = gpu->hw.unified_opcode;
-    expected_bytes = gpu->hw.unified_expected_bytes;
-    gpu->hw.unified_fence = NULL;
-    gpu->hw.native_pending_owner = NULL;
-    gpu->hw.joint_pending_completion = NULL;
-    gpu->hw.joint_geometry_pending_completion = NULL;
+    if (companion) {
+        fence = gpu->hw.companion_fence;
+        command_id = gpu->hw.companion_command_id;
+        opcode = GPU_UCMD_OP_KERNEL;
+        expected_bytes = 0;
+        delay = 0;
+        gpu->hw.companion_fence = NULL;
+    } else {
+        fence = gpu->hw.unified_fence;
+        command_id = gpu->hw.unified_command_id;
+        opcode = gpu->hw.unified_opcode;
+        expected_bytes = gpu->hw.unified_expected_bytes;
+        delay = gpu->hw.unified_completion_delay_ms;
+        gpu->hw.unified_fence = NULL;
+        gpu->hw.unified_completion_delay_ms = 0;
+        gpu->hw.native_pending_owner = NULL;
+        gpu->hw.joint_pending_completion = NULL;
+        gpu->hw.joint_geometry_pending_completion = NULL;
+    }
+    if (!gpu->hw.unified_fence && !gpu->hw.companion_fence) {
+        gpu->hw.unified_pair = false;
+        if (fence)
+            cancel_delayed_work(&gpu->hw.timeout_work);
+    }
     if (fence) {
         u32 fault_flags = 0;
-        u32 actual_id = GPU_UCMD_COMPLETION_ID(completion);
-        u32 actual_opcode = GPU_UCMD_COMPLETION_OPCODE(completion);
         u32 actual_status = GPU_UCMD_COMPLETION_STATUS(completion);
         bool actual_success = GPU_UCMD_COMPLETION_SUCCESS(completion);
 
@@ -1028,11 +1101,9 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
                     command_id, opcode, completion, processed, ret);
             dma_fence_set_error(fence, ret);
         }
-        cancel_delayed_work(&gpu->hw.timeout_work);
-        if (gpu->hw.unified_completion_delay_ms && !gpu->hw.aborting) {
+        if (delay && !gpu->hw.aborting) {
             gpu->hw.active_fence = fence;
-            gpu->hw.active_completion_delay_ms =
-                gpu->hw.unified_completion_delay_ms;
+            gpu->hw.active_completion_delay_ms = delay;
             mod_delayed_work(system_dfl_wq, &gpu->hw.completion_work,
                              msecs_to_jiffies(gpu->hw.active_completion_delay_ms));
             fence = NULL; /* delayed work owns the reference */
@@ -1040,7 +1111,6 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
             dma_fence_signal_locked(fence);
         }
     }
-    gpu->hw.unified_completion_delay_ms = 0;
     spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
     if (fence)
         dma_fence_put(fence);
@@ -1054,7 +1124,8 @@ static int opengpu_hw_unified_quiesce_timeout(struct opengpu_device *gpu)
     bool busy;
 
     spin_lock_irqsave(&gpu->hw.fence_lock, flags);
-    busy = gpu->hw.unified_fence || gpu->hw.active_fence || gpu->hw.aborting;
+    busy = gpu->hw.unified_fence || gpu->hw.companion_fence ||
+        gpu->hw.active_fence || gpu->hw.aborting;
     spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
     if (busy)
         return -EBUSY;
@@ -1086,7 +1157,83 @@ struct opengpu_hw_joint_submission {
     struct opengpu_tessellation_joint_completion *completion;
     struct opengpu_tessellation_joint_geometry_completion *geometry_completion;
     u32 feedback_program, feedback_cookie;
+    u32 companion_pc, companion_kernarg;
+    struct dma_fence **companion_out_fence;
 };
+
+static void opengpu_hw_unified_stage(struct opengpu_device *gpu, u32 id, u32 opcode,
+    const struct opengpu_kernel_launch *launch, const struct opengpu_command_events *events,
+    u32 source, u32 destination, u32 bytes, u32 pattern, u32 sample_mode,
+    u32 width, u32 height, u32 source_stride, u32 destination_stride,
+    const struct opengpu_hw_joint_submission *joint)
+{
+    opengpu_reg_write(gpu, GPU_REG_UCMD_ID, id);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_OPCODE, opcode);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_KERNEL_PC,
+                      launch ? lower_32_bits(launch->kernel_pc) : 0);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_KERNARG,
+                      launch ? lower_32_bits(launch->kernarg) : 0);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_GRID_X,
+                      joint ? joint->feedback_program : launch ? launch->grid[0] : 1);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_GRID_Y,
+                      joint ? joint->feedback_cookie : launch ? launch->grid[1] : 1);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_GRID_Z, launch ? launch->grid[2] : 1);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_LOCAL_X, launch ? launch->local[0] : 1);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_LOCAL_Y, launch ? launch->local[1] : 1);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_LOCAL_Z, launch ? launch->local[2] : 1);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_FLAGS, events ? events->flags : 0);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_WAIT_EVENT, events ? events->wait_event : 0);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_SIGNAL_EVENT, events ? events->signal_event : 0);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_SOURCE, source);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_DESTINATION, destination);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_BYTES, bytes);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_PATTERN, pattern);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_WIDTH, width);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_HEIGHT, height);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_SOURCE_STRIDE, source_stride);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_DEST_STRIDE, destination_stride);
+    opengpu_reg_write(gpu, GPU_REG_UCMD_SAMPLE_MODE, sample_mode & 0x3u);
+}
+
+/* The first command has cleared the optional compute resource registers.
+ * Both snapshots are already published in the selected VM, so the second
+ * doorbell needs no cache maintenance, SATP update or shootdown. */
+static void opengpu_hw_unified_kick_pair(struct opengpu_device *gpu, struct dma_fence *geometry,
+    struct dma_fence *compute, const struct opengpu_hw_joint_submission *joint)
+{
+    const struct opengpu_kernel_launch launch = {
+        .kernel_pc = joint->companion_pc, .kernarg = joint->companion_kernarg,
+        .grid = { 1, 1, 1 }, .local = { 1, 1, 1 },
+    };
+    struct dma_fence *rejected = NULL;
+    unsigned long flags;
+    u32 status;
+
+    spin_lock_irqsave(&gpu->hw.fence_lock, flags);
+    if (gpu->hw.unified_fence == geometry && gpu->hw.companion_fence == compute &&
+        !gpu->hw.aborting) {
+        mod_delayed_work(system_dfl_wq, &gpu->hw.timeout_work,
+                         msecs_to_jiffies(OPENGPU_DRAW_WAIT_MS));
+        mod_delayed_work(system_dfl_wq, &gpu->hw.poll_work,
+                         msecs_to_jiffies(OPENGPU_HW_POLL_INTERVAL_MS));
+        opengpu_reg_write(gpu, GPU_REG_UCMD_SUBMIT, 1);
+        status = opengpu_reg_read(gpu, GPU_REG_UCMD_STATUS);
+        if ((status & (GPU_UCMD_STATUS_READY | GPU_UCMD_STATUS_RESET_BUSY)) == GPU_UCMD_STATUS_READY) {
+            opengpu_hw_unified_stage(gpu, gpu->hw.companion_command_id, GPU_UCMD_OP_KERNEL,
+                &launch, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+            opengpu_reg_write(gpu, GPU_REG_UCMD_SUBMIT, 1);
+        } else {
+            /* The geometry doorbell already owns its fence and mappings. */
+            rejected = gpu->hw.companion_fence;
+            gpu->hw.companion_fence = NULL;
+            dma_fence_set_error(rejected, -EBUSY);
+            dma_fence_signal_locked(rejected);
+        }
+    }
+    spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
+    if (rejected)
+        dma_fence_put(rejected);
+}
 
 static int opengpu_hw_unified_submit_locked(
     struct opengpu_device *gpu,
@@ -1099,7 +1246,7 @@ static int opengpu_hw_unified_submit_locked(
     const struct opengpu_hw_joint_submission *joint,
     struct dma_fence **out_fence)
 {
-    struct opengpu_fence *fence;
+    struct opengpu_fence *fence, *companion = NULL;
     unsigned long flags;
     u32 command_id;
     u32 status;
@@ -1118,6 +1265,12 @@ static int opengpu_hw_unified_submit_locked(
     if (!out_fence)
         return -EINVAL;
     *out_fence = NULL;
+    if (joint && joint->companion_out_fence &&
+        (joint->kind != OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3 ||
+         !joint->companion_pc || !joint->companion_kernarg || completion_delay_ms ||
+         !vm || !vm->enabled ||
+         !(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET)))
+        return -EINVAL;
     if (joint && (opcode != GPU_UCMD_OP_TESSELLATION || launch ||
         (joint->kind != OPENGPU_TESSELLATION_JOINT_REPORT_GNZ2 &&
          joint->kind != OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3) ||
@@ -1209,9 +1362,22 @@ static int opengpu_hw_unified_submit_locked(
     dma_fence_init(&fence->base, &opengpu_fence_ops,
                    &gpu->hw.fence_lock, gpu->hw.fence_context,
                    ++gpu->hw.fence_seqno);
+    if (joint && joint->companion_out_fence) {
+        companion = kzalloc(sizeof(*companion), GFP_KERNEL);
+        if (!companion) {
+            dma_fence_put(&fence->base);
+            return -ENOMEM;
+        }
+        /* Either result may arrive first. Fence seqnos order only one timeline. */
+        dma_fence_init(&companion->base, &opengpu_fence_ops,
+                       &gpu->hw.fence_lock, dma_fence_context_alloc(1), 1);
+    }
 
     spin_lock_irqsave(&gpu->hw.fence_lock, flags);
-    if (gpu->hw.unified_fence || gpu->hw.active_fence || gpu->hw.aborting) {
+    if (READ_ONCE(gpu->hw.wedged)) {
+        ret = -EIO;
+    } else if (gpu->hw.unified_fence || gpu->hw.companion_fence || gpu->hw.active_fence ||
+        gpu->hw.aborting || READ_ONCE(gpu->hw.reset_pending)) {
         ret = -EBUSY;
     } else {
         command_id = opengpu_next_job_id(gpu) & 0xffu;
@@ -1220,6 +1386,12 @@ static int opengpu_hw_unified_submit_locked(
         gpu->hw.unified_opcode = opcode;
         gpu->hw.unified_expected_bytes = expected_bytes;
         gpu->hw.unified_completion_delay_ms = completion_delay_ms;
+        if (companion) {
+            gpu->hw.companion_fence = &companion->base;
+            gpu->hw.companion_command_id = opengpu_next_job_id(gpu) & 0xffu;
+            gpu->hw.unified_pair = true;
+            *joint->companion_out_fence = dma_fence_get(&companion->base);
+        }
         gpu->hw.joint_pending_completion = NULL;
         gpu->hw.joint_geometry_pending_completion = NULL;
         if (joint) {
@@ -1243,6 +1415,8 @@ static int opengpu_hw_unified_submit_locked(
     spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
     if (ret) {
         dma_fence_put(&fence->base);
+        if (companion)
+            dma_fence_put(&companion->base);
         return ret;
     }
 
@@ -1261,41 +1435,12 @@ static int opengpu_hw_unified_submit_locked(
     if (gpu->hw.compute_uniform_transport)
         opengpu_write_compute_uniform_command(gpu, opengpu_mmio_write_callback,
                                     uniform_enabled ? uniform_words : NULL);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_ID, command_id);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_OPCODE, opcode);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_KERNEL_PC,
-                      launch ? lower_32_bits(launch->kernel_pc) : 0);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_KERNARG,
-                      launch ? lower_32_bits(launch->kernarg) : 0);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_GRID_X,
-                      joint ? joint->feedback_program : launch ? launch->grid[0] : 1);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_GRID_Y,
-                      joint ? joint->feedback_cookie : launch ? launch->grid[1] : 1);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_GRID_Z,
-                      launch ? launch->grid[2] : 1);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_LOCAL_X,
-                      launch ? launch->local[0] : 1);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_LOCAL_Y,
-                      launch ? launch->local[1] : 1);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_LOCAL_Z,
-                      launch ? launch->local[2] : 1);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_FLAGS,
-                      events ? events->flags : 0);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_WAIT_EVENT,
-                      events ? events->wait_event : 0);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_SIGNAL_EVENT,
-                      events ? events->signal_event : 0);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_SOURCE, source);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_DESTINATION, destination);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_BYTES, bytes);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_PATTERN, pattern);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_WIDTH, width);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_HEIGHT, height);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_SOURCE_STRIDE, source_stride);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_DEST_STRIDE,
-                      destination_stride);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_SAMPLE_MODE, sample_mode & 0x3u);
-    opengpu_hw_unified_kick(gpu, &fence->base);
+    opengpu_hw_unified_stage(gpu, command_id, opcode, launch, events, source, destination,
+        bytes, pattern, sample_mode, width, height, source_stride, destination_stride, joint);
+    if (companion)
+        opengpu_hw_unified_kick_pair(gpu, &fence->base, &companion->base, joint);
+    else
+        opengpu_hw_unified_kick(gpu, &fence->base);
     return 0;
 }
 
@@ -1565,7 +1710,7 @@ static bool opengpu_hw_execution_busy(struct opengpu_device *gpu)
     /* A pending safe reset owns the command path, so it reports busy just
      * like an in-flight command. */
     busy = READ_ONCE(gpu->hw.reset_pending) || gpu->hw.aborting ||
-        gpu->hw.unified_fence ||
+        gpu->hw.unified_fence || gpu->hw.companion_fence ||
         gpu->hw.active_fence != NULL;
     spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
     return busy;
@@ -2537,10 +2682,11 @@ int opengpu_hw_protected_tessellation_joint_geometry_profile(const struct opengp
     return 0;
 }
 
-int opengpu_hw_protected_tessellation_joint_geometry_async(struct opengpu_device *gpu,
+static int opengpu_hw_protected_tessellation_joint_geometry_submit(struct opengpu_device *gpu,
     struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
     u32 job_segment, struct opengpu_tessellation_joint_geometry_completion *completion,
-    struct dma_fence **out_fence)
+    const struct opengpu_private_compute *compute,
+    struct dma_fence **out_fence, struct dma_fence **compute_fence)
 {
     struct opengpu_protected_tessellation_joint_geometry_host_command command;
     struct opengpu_protected_tessellation_joint_geometry_profile profile;
@@ -2569,8 +2715,17 @@ int opengpu_hw_protected_tessellation_joint_geometry_async(struct opengpu_device
         goto unlock;
     ret = opengpu_protected_tessellation_joint_geometry_command_locked(owner, gpu, context,
         job_segment, &command);
+    if (!ret && compute) {
+        ret = opengpu_private_snapshot_compute_views_locked(owner, compute, gpu, context,
+            &joint.companion_pc, &joint.companion_kernarg);
+        if (ret)
+            goto unlock;
+        joint.companion_out_fence = compute_fence;
+    }
     if (!ret)
         ret = opengpu_private_snapshot_invalidate_locked(owner, gpu, context);
+    if (!ret && compute)
+        ret = opengpu_private_snapshot_invalidate_locked(compute->owner, gpu, context);
     if (!ret)
         ret = opengpu_hw_unified_submit_locked(gpu, NULL, &events, command.opcode,
             command.source, command.destination, command.bytes, command.pattern, 0,
@@ -2579,4 +2734,32 @@ int opengpu_hw_protected_tessellation_joint_geometry_async(struct opengpu_device
 unlock:
     mutex_unlock(&gpu->hw.submit_lock);
     return ret;
+}
+
+int opengpu_hw_protected_tessellation_joint_geometry_async(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
+    u32 job_segment, struct opengpu_tessellation_joint_geometry_completion *completion,
+    struct dma_fence **out_fence)
+{
+    return opengpu_hw_protected_tessellation_joint_geometry_submit(gpu, owner, context,
+        job_segment, completion, NULL, out_fence, NULL);
+}
+
+int opengpu_hw_protected_tessellation_joint_geometry_pair_async(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
+    u32 job_segment, struct opengpu_tessellation_joint_geometry_completion *completion,
+    const struct opengpu_private_compute *compute,
+    struct dma_fence **geometry_fence, struct dma_fence **compute_fence)
+{
+    if (geometry_fence)
+        *geometry_fence = NULL;
+    if (compute_fence)
+        *compute_fence = NULL;
+    if (!gpu || !context || !compute || !geometry_fence || !compute_fence ||
+        geometry_fence == compute_fence)
+        return -EINVAL;
+    if (!(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET) || !context->vm.enabled)
+        return -EOPNOTSUPP;
+    return opengpu_hw_protected_tessellation_joint_geometry_submit(gpu, owner, context,
+        job_segment, completion, compute, geometry_fence, compute_fence);
 }

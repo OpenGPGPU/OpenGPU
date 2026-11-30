@@ -113,7 +113,7 @@ def hw_bodies():
     snapshot = source.index('int opengpu_hw_snapshot_submission_lock(')
     snapshot_end = source.index('\n}\n', snapshot) + 2
     submission = source.index('struct opengpu_hw_joint_submission {')
-    submission_end = source.index('\nstatic int opengpu_hw_unified_submit_locked(', submission)
+    submission_end = source.index('\n};', submission) + 3
     profile = source.index('int opengpu_hw_protected_tessellation_joint_profile(')
     submit = source.index('int opengpu_hw_protected_tessellation_joint_async(', profile)
     submit_end = source.index('\n}\n', submit) + 2
@@ -283,7 +283,7 @@ def main():
             geometry_expected = {
                 'geometry-unverified-availability': f'geometry negative owner-version expected-{errno.EOPNOTSUPP} got0',
                 'geometry-skip-physical-alias': 'geometry negative GS-source-frame-writer-alias expected-22 got0',
-                'geometry-admit-abi10': 'Assertion failed: (graph_copies==copies)',
+                'geometry-admit-abi10': 'graph_copies==copies',
                 'geometry-understate-abi5-prefix': 'Assertion failed: (graph_copies==copies)',
                 'geometry-unbound-evaluation-export': 'geometry negative export-bound expected-22 got0',
                 'geometry-unbounded-command-id': 'geometry negative command-id expected-22 got0',

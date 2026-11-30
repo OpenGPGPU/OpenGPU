@@ -123,8 +123,9 @@ struct opengpu_device { struct {
     u32 capabilities,compute_resource_flags,unified_command_id,unified_opcode,aborting;
     u32 unified_completion_delay_ms,active_completion_delay_ms;
     u64 regs_size,unified_expected_bytes,fence_context,fence_seqno;
-    int submit_lock,fence_lock,timeout_work,completion_work;
-    struct dma_fence *unified_fence,*active_fence;
+    int submit_lock,fence_lock,timeout_work,completion_work,poll_work;
+    struct dma_fence *unified_fence,*companion_fence,*active_fence;
+    u32 companion_command_id;bool unified_pair;
     struct { struct opengpu_native_completion native; bool native_valid; struct opengpu_tessellation_completion tessellation; bool tessellation_valid; bool joint_geometry_valid; struct opengpu_tessellation_joint_geometry_completion joint_geometry; int error; u32 flags,status; } last_fault;
     struct opengpu_compute_local_limits compute_local_limits;
     struct opengpu_compute_shared_limits compute_shared_limits;
@@ -335,6 +336,9 @@ static __attribute__((noinline)) void opengpu_mmio_write_callback(void *g,u32 a,
 static u32 opengpu_next_job_id(struct opengpu_device *g) { return g->kicks+1; }
 static void opengpu_hw_unified_kick(struct opengpu_device *g,struct dma_fence *f)
 { assert(g->hw.submit_lock&&f==g->hw.unified_fence);for(unsigned i=0;i<8;i++)g->captured[i]=g->regs[0x440/4+i];g->kicks++; }
+static u64 dma_fence_context_alloc(unsigned n) { assert(n==1);return 2; }
+static void mod_delayed_work(void *q,int *w,u32 d);
+#define OPENGPU_HW_POLL_INTERVAL_MS 5
 #include "uniform_submit.inc"
 static bool opengpu_hw_execution_busy(struct opengpu_device *g) { return g->hw.unified_fence!=NULL; }
 static int opengpu_hw_invalidate_buffer_locked(struct opengpu_device *g,const struct opengpu_buffer *b)

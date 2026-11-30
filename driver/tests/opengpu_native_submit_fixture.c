@@ -16,7 +16,7 @@ typedef unsigned char u8;
 typedef unsigned spinlock_t;
 struct dma_fence;
 struct dma_fence_ops {const char *(*get_driver_name)(struct dma_fence *);const char *(*get_timeline_name)(struct dma_fence *);void (*release)(struct dma_fence *);};
-struct dma_fence {u64 seqno;unsigned refs;int error;bool signaled;const struct dma_fence_ops *ops;};
+struct dma_fence {u64 context,seqno;unsigned refs;int error;bool signaled;const struct dma_fence_ops *ops;};
 struct fixture_dependency {struct fixture_dependency *next;struct dma_fence *fence;};
 struct drm_sched_entity {int unused;};
 struct drm_sched_fence {struct dma_fence finished;};
@@ -227,7 +227,7 @@ static int drm_sched_job_add_dependency(struct drm_sched_job *j,struct dma_fence
 {struct fixture_dependency *d=calloc(1,sizeof(*d));if(!d){dma_fence_put(f);return -ENOMEM;}d->fence=f;d->next=j->dependencies;j->dependencies=d;return 0;}
 static u64 dma_fence_context_alloc(unsigned n){static u64 context=1;u64 result=context;context+=n;return result;}
 static void dma_fence_init(struct dma_fence *f,const struct dma_fence_ops *ops,spinlock_t *lock,u64 context,u64 seq)
-{(void)lock;assert(context);*f=(struct dma_fence){.refs=1,.seqno=seq,.ops=ops};}
+{(void)lock;assert(context);*f=(struct dma_fence){.refs=1,.context=context,.seqno=seq,.ops=ops};}
 static void dma_fence_signal(struct dma_fence *f){assert(f && !f->signaled);f->signaled=true;}
 struct dma_fence_chain {struct dma_fence base;struct dma_fence *prev,*fence;};
 static void fixture_chain_release(struct dma_fence *base)

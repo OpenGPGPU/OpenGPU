@@ -80,6 +80,18 @@ int opengpu_private_snapshot_publish(struct opengpu_private_snapshot *owner);
  * command. It accepts only this published owner/context and exact live leaves. */
 int opengpu_private_snapshot_verify_locked(const struct opengpu_private_snapshot *owner,
     struct opengpu_device *gpu, const struct opengpu_render_context *context);
+
+/* Trusted kernel-produced code and arguments in a separate published owner.
+ * The producer must constrain its program to its own declared views. */
+struct opengpu_private_compute {
+    const struct opengpu_private_snapshot *owner;
+    u32 code_segment;
+    u32 kernarg_segment;
+};
+
+int opengpu_private_snapshot_compute_views_locked(
+    const struct opengpu_private_snapshot *geometry, const struct opengpu_private_compute *compute,
+    struct opengpu_device *gpu, const struct opengpu_render_context *context, u32 *pc, u32 *kernarg);
 /* Internal verified publisher only. All owner mappings/leases are checked
  * before the first cache operation; no backing pointer or DMA address escapes
  * to the caller. Invalidations use the real synchronous hardware path. */

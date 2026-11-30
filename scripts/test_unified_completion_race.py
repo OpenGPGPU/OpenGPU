@@ -20,7 +20,7 @@ abort_end = source.index("static void opengpu_timeout_work(", abort_start)
 timeout_end = source.index("static void opengpu_completion_work(", abort_end)
 start = source.index("static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)\n{")
 kick = source.index("static void opengpu_hw_unified_kick(", start)
-end = source.index("static int opengpu_hw_unified_submit_locked(", kick)
+end = source.index("struct opengpu_hw_joint_submission {", kick)
 temporary_root = ROOT / ".artifacts"
 temporary_root.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(prefix="completion-race-", dir=temporary_root) as tmp:

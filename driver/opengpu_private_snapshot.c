@@ -445,6 +445,50 @@ int opengpu_private_snapshot_verify_locked(const struct opengpu_private_snapshot
     return snapshot_verify_phase_locked(owner,gpu,context,SNAPSHOT_PUBLISHED);
 }
 
+int opengpu_private_snapshot_compute_views_locked(
+    const struct opengpu_private_snapshot *geometry, const struct opengpu_private_compute *compute,
+    struct opengpu_device *gpu, const struct opengpu_render_context *context, u32 *pc, u32 *kernarg)
+{
+    const struct snapshot_segment *code, *args;
+    const struct snapshot_resource *geometry_resource, *compute_resource;
+    int ret;
+
+    if (compute->owner == geometry)
+        return -EINVAL;
+    ret = opengpu_private_snapshot_verify_locked(compute->owner, gpu, context);
+    if (ret)
+        return ret;
+    code = snapshot_segment_find(compute->owner, compute->code_segment);
+    args = snapshot_segment_find(compute->owner, compute->kernarg_segment);
+    if (!code || !code->executable || !code->va ||
+        !args || args->executable || !args->va || args->bytes < sizeof(u32))
+        return -EINVAL;
+
+    /* Private page leases already exclude physical aliases. Borrowed GEM
+     * pages may be present in both owners, but only for concurrent reads. */
+    for (geometry_resource = geometry->resources; geometry_resource;
+         geometry_resource = geometry_resource->next) {
+        const struct snapshot_resource_map *geometry_map;
+
+        for (geometry_map = geometry_resource->maps; geometry_map; geometry_map = geometry_map->next) {
+            for (compute_resource = compute->owner->resources; compute_resource;
+                 compute_resource = compute_resource->next) {
+                const struct snapshot_resource_map *compute_map;
+
+                for (compute_map = compute_resource->maps; compute_map; compute_map = compute_map->next) {
+                    if ((geometry_map->writable || compute_map->writable) &&
+                        (u64)geometry_map->physical < (u64)compute_map->physical + compute_map->bytes &&
+                        (u64)compute_map->physical < (u64)geometry_map->physical + geometry_map->bytes)
+                        return -EINVAL;
+                }
+            }
+        }
+    }
+    *pc = (u32)code->va;
+    *kernarg = (u32)args->va;
+    return 0;
+}
+
 static const struct snapshot_segment *snapshot_joint_target(const struct opengpu_private_snapshot *owner,u32 base)
 {
     const struct snapshot_segment *target;

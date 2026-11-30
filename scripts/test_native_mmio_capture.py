@@ -38,7 +38,7 @@ def write_bodies(out):
         'joint_profile':'int opengpu_hw_protected_tessellation_joint_profile(',
         'joint_submit':'int opengpu_hw_protected_tessellation_joint_async(',
         'joint_geometry_profile':'int opengpu_hw_protected_tessellation_joint_geometry_profile(',
-        'joint_geometry_submit':'int opengpu_hw_protected_tessellation_joint_geometry_async(',
+        'joint_geometry_submit':'static int opengpu_hw_protected_tessellation_joint_geometry_submit(',
     }
     for name,start in functions.items():
         first=hw.index(start)
@@ -48,6 +48,8 @@ def write_bodies(out):
         last=hw.index('\n}\n',first)+2
         if name == 'submit':
             first = hw.index('struct opengpu_hw_joint_submission {')
+        if name == 'joint_geometry_submit':
+            last = hw.index('\n}\n',hw.index('int opengpu_hw_protected_tessellation_joint_geometry_pair_async('))+2
         prefix=reset_config[0]+'\n' if name=='reset_request' else ''
         (out/('native_mmio_'+name+'_under_test.inc')).write_text(prefix+hw[first:last])
     first=hw.index('struct opengpu_fence {');last=hw.index('static u32 opengpu_reg_read(',first)
