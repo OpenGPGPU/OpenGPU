@@ -59,6 +59,12 @@ struct opengpu_native_joint_state_plan {
     struct drm_opengpu_native_program_view fragment_program;
     struct drm_opengpu_native_uniform_stage fragment_uniforms;
 };
+struct opengpu_native_joint_geometry_shader {
+    struct drm_opengpu_native_program_view program;
+    struct drm_opengpu_native_uniform_stage uniforms;
+    uint32_t gng[256];
+    uint32_t evaluation_components[64];
+};
 struct opengpu_native_joint_build_description {
     unsigned version,context,pass,generation,domain;
     unsigned draw_count,invocation_count,range_count,state_count;
@@ -69,8 +75,10 @@ struct opengpu_native_joint_build_description {
     const struct opengpu_native_joint_build_plan *plans;
     const struct opengpu_native_joint_state_plan *state_plans;
     const struct opengpu_native_frame_encoding *frame;
+    const struct opengpu_native_joint_geometry_shader *geometry;
 };
 struct opengpu_native_joint_build_source;
+struct opengpu_native_five_source;
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -82,6 +90,12 @@ extern "C" {
  * require protected original-owner capture and producer exclusion. */
 struct opengpu_native_joint_build_source *opengpu_native_joint_build_source_create(
     const struct opengpu_native_joint_build_request *);
+/* Private GNQ7–9 source. Request.source must be NULL. The five-stage lease
+ * supplies the original code and uniform windows. The consumer must verify and
+ * authorize its own profile before BUILD. This source cannot use the old ioctl. */
+struct opengpu_native_joint_build_source *opengpu_native_joint_geometry_build_source_create(
+    const struct opengpu_native_joint_build_request *, struct opengpu_native_five_source *,
+    const struct opengpu_native_binned_host_caps *);
 void opengpu_native_joint_build_source_destroy(struct opengpu_native_joint_build_source *);
 /* Borrowed const arrays remain valid only while the opaque bundle is retained.
  * Changing a returned value copy cannot alter a bundle or compiler metadata. */

@@ -9,6 +9,11 @@ enum {
     JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN = 5,
     JOINT_GEOMETRY_LIVE_RECOVERY_RECORDS = 3 * JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN,
 };
+struct opengpu_native_joint_build_description;
+struct opengpu_native_binned_host_caps;
+int joint_geometry_live_frame_caps(const struct native_kernel_profile *, struct opengpu_native_binned_host_caps *);
+int joint_geometry_live_submit_original(struct native_kernel_session *,
+    const struct opengpu_native_joint_build_description *);
 struct native_kernel_profile *joint_geometry_live_profile(const char *path);
 void joint_geometry_live_export(struct native_kernel_session *,const char *directory);
 void joint_geometry_live_run(struct native_kernel_session *,unsigned count,bool cpu_preflight,bool recovery);

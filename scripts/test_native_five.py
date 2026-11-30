@@ -13,6 +13,7 @@ import subprocess
 import time
 import resource
 import re
+import runpy
 import shutil
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
 from native_sample_graphics_inputs import snapshot
@@ -26,6 +27,42 @@ GPU_UNITS=tuple(p for p in FOUR_GPU_UNITS if p not in (
  'userspace/gallium/opengpu_native_geometry_emit.c','userspace/gallium/opengpu_native_fragment_v3.c',
  'userspace/gallium/opengpu_native_five_program.c','userspace/gallium/opengpu_native_five_constants.c',
  'userspace/tests/native_five_resources.c','userspace/tests/native_five_frontend.cpp')
+
+GEOMETRY_KERNEL = 'scripts/native_joint_geometry_live_kernel.c'
+GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
+    'userspace/tests/native_five_resources.c', 'userspace/tests/native_five_frontend.cpp',
+)) + (
+    'userspace/gallium/opengpu_native_joint_build_source.c',
+    'userspace/gallium/opengpu_native_joint_geometry_build_source.c',
+    'userspace/gallium/opengpu_native_joint_program.c',
+    'userspace/gallium/opengpu_native_joint_constants.c',
+    'userspace/tests/native_joint_geometry_mesa_flow.c', GEOMETRY_KERNEL,
+)
+
+
+def write_geometry_sources(directory):
+    for index, domain in enumerate(('isolines', 'triangles', 'quads')):
+        name = f'domain-{index}'
+        write_sources(directory, name, False)
+        fragment = directory / f'{name}.frag'
+        fragment.write_text(fragment.read_text().replace(
+            'color1=color0;',
+            'color0^=uvec4(floatBitsToUint(gl_PointCoord.x)^floatBitsToUint(gl_PointCoord.y));color1=color0;'))
+        geometry = directory / f'{name}.geom'
+        text = geometry.read_text().replace('layout(line_strip,max_vertices=2)', 'layout(points,max_vertices=2)')
+        if index:
+            text = text.replace('layout(lines) in;', 'layout(triangles) in;')
+            text = text.replace('EmitVertex();EndPrimitive();', 'if(gl_PrimitiveIDIn==0){EmitVertex();EndPrimitive();}')
+            control = directory / f'{name}.tesc'
+            control.write_text(control.read_text().replace(
+                'gl_TessLevelOuter[gl_InvocationID]=1.;',
+                'if(gl_InvocationID==0){gl_TessLevelOuter[0]=1.;gl_TessLevelOuter[1]=1.;'
+                'gl_TessLevelOuter[2]=1.;gl_TessLevelOuter[3]=1.;gl_TessLevelInner[0]=1.;gl_TessLevelInner[1]=1.;}'))
+            evaluation = directory / f'{name}.tese'
+            evaluation.write_text(evaluation.read_text().replace(
+                'layout(isolines,equal_spacing)', f'layout({domain},equal_spacing,ccw)').replace(
+                'gl_in[0].gl_Position+vec4(gl_TessCoord.x,0.,0.,0.)', 'gl_in[0].gl_Position'))
+        geometry.write_text(text)
 
 def check_geometry_handoff(prefix):
     """Strict test artifact reader; exported compiler data grants no permission."""
@@ -85,9 +122,13 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--build',type=Path,required=True)
     ap.add_argument('--geometry-handoff',action='store_true',help='export original GS layout/maps and 13 retained byte views for explicit offline ISA qualification; no provider permission')
     ap.add_argument('--five-chain-only',action='store_true',help='run only original full5 and pointcoord; skip ABI7/ABI10/pixel-mask/centroid/depth')
+    ap.add_argument('--joint-geometry-producer', action='store_true',
+                    help='build original five-stage sources for the private geometry DUT replay')
     ap.add_argument('--five-chain-handoff',action='store_true',help='export and bind the original five-stage description, geometry handoff and all 65 uniform views')
 
     ap.add_argument('--reuse-objects',action='store_true',help='reuse only private objects with exact argv/object/MMD-input SHA receipts from an earlier active build');ap.add_argument('--sanitize',action='store_true');ap.add_argument('--negative-controls',action='store_true');a=ap.parse_args()
+    if a.joint_geometry_producer and (a.geometry_handoff or a.five_chain_only or a.five_chain_handoff or a.negative_controls):
+        ap.error('--joint-geometry-producer is a separate build')
     if a.five_chain_handoff:a.five_chain_only=True
     out=a.build.resolve();out.mkdir(parents=True,exist_ok=a.reuse_objects)
     mesa=Path(os.environ['OPENGPU_MESA_DIR']).resolve();mb=Path(os.environ['OPENGPU_MESA_BUILD']).resolve()
@@ -160,6 +201,10 @@ def main():
     base=(mesa/'src/compiler/glsl/standalone.cpp').read_text();anchor='   if (options->lower_precision) {';assert base.count(anchor)==1
     base=base.replace(anchor,'   opengpu_tess_frontend_limits(ctx);\n\n'+anchor)
     generated(out/'standalone.cpp','#include "main/mtypes.h"\nextern "C" void opengpu_tess_frontend_limits(gl_context *);\n'+base)
+    if a.joint_geometry_producer:
+        runpy.run_path(str(ROOT / 'scripts/test_native_mmio_capture.py'))['write_bodies'](out)
+        for path in out.glob('*_under_test.inc'):
+            private[str(path)] = sha256(path)
     inc=['-I'+str(p) for p in (out,ROOT/'userspace/gallium',ROOT/'userspace/tests',ROOT/'userspace',ROOT/'driver',drm,
          mesa/'src/gallium/include',mesa/'src/gallium/auxiliary',mesa/'src',mesa/'include',mesa/'src/compiler/nir',mb/'src/compiler/nir')]
     from owner_resource_contract import SAMPLE_WORDS
@@ -175,14 +220,18 @@ def main():
     common=['-std=c11','-O1','-UNDEBUG','-DHAVE_ENDIAN_H','-D_POSIX_C_SOURCE=200809L','-Wall','-Wextra','-Werror',
             '-Wno-unused-parameter','-Wno-unused-function','-Wno-sign-compare','-ffunction-sections','-fdata-sections']
     links={}
-    for unit in GPU_UNITS:
+    for unit in GEOMETRY_UNITS if a.joint_geometry_producer else GPU_UNITS:
         obj=out/(Path(unit).stem+'.o');cpp=unit.endswith('.cpp')
         extra=['-D'+n+'=cs_fixture_'+n for n in ('ioctl','mmap','munmap','dup','close')] if unit in primitive_units else []
+        if unit == GEOMETRY_KERNEL:
+            extra += ['-DOPENGPU_MESA_JOINT_GEOMETRY=1', '-I' + str(ROOT / 'driver/tests')]
+            extra += ['-I' + str(ROOT / 'driver/tests' / directory)
+                      for directory in ('private_snapshot_stubs', 'mmu_stubs', 'compute_submit_stubs')]
         if (a.geometry_handoff or a.five_chain_handoff) and unit=='userspace/tests/native_five_resources.c':extra+=['-DOPENGPU_TEST_GEOMETRY_HANDOFF=1']
         if a.five_chain_handoff and unit=='userspace/tests/native_five_resources.c':extra+=['-DOPENGPU_TEST_FIVE_CHAIN_HANDOFF=1']
         run((cxx if cpp else cc)+(flags(MESA_UNITS[0])+['-UNDEBUG','-Wall','-Wextra','-Werror','-Wno-unused-parameter'] if cpp else common)+extra+inc+san+
             ['-MMD','-MF',obj.with_suffix('.d'),'-c',ROOT/unit,'-o',obj],obj.stem);objects.append(obj)
-    binary=out/'native-five'
+    binary=out/('native-five-geometry' if a.joint_geometry_producer else 'native-five')
     link=cxx+san+['-rdynamic','-Wl,--gc-sections']+objects+[mb/'src/mesa/libmesa.a.p/state_tracker_st_atom_constbuf.c.o',
          '-Wl,--start-group']+[mb/p for p in MESA_LIBRARIES]+['-Wl,--end-group']+shlex.split(os.environ['OPENGPU_MESA_LINK_LIBS'])+['-ldl','-lm','-pthread','-o',binary]
     run(link,'link')
@@ -193,6 +242,18 @@ def main():
             assert str(path) in bound or str(path) in private or str(path) in external,'unbound MMD '+str(path)
     assert snapshot(mesa,mb,libraries,drm,gpu)==external;unchanged()
     sources=out/'sources';sources.mkdir(exist_ok=a.reuse_objects)
+    if a.joint_geometry_producer:
+        write_geometry_sources(sources)
+        inputs = {Path(name).relative_to(ROOT).as_posix(): digest
+                  for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
+        receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,
+                       executable_sha256=sha256(binary), sources=inputs,
+                       essl={path.name: sha256(path) for path in sorted(sources.iterdir())})
+        (out / 'producer-build.json').write_text(json.dumps(receipt) + '\n')
+        print(f'Original Mesa geometry producer compiled with {len(objects)} objects and '
+              f'{len(dependencies)} bound dependencies.', flush=True)
+        return
+
     for sample in ((False,) if a.five_chain_only else (False,True)):
         name='full7' if sample else 'full5';write_sources(sources,name,sample)
         for path in sources.iterdir():private[str(path)]=sha256(path)

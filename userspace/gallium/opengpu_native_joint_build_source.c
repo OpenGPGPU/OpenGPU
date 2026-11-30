@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_joint_build_source.h"
 #include "opengpu_native_joint_internal.h"
+#include "opengpu_native_joint_build_internal.h"
+#include "opengpu_native_geometry_abi.h"
 #include "opengpu_internal.h"
 #include "pipe/p_context.h"
 #include "util/u_inlines.h"
@@ -16,9 +18,11 @@
 static const unsigned binding_stride[16]={I(BINDINGS0_STRIDE),I(BINDINGS1_STRIDE),I(BINDINGS2_STRIDE),I(BINDINGS3_STRIDE),I(BINDINGS4_STRIDE),I(BINDINGS5_STRIDE),I(BINDINGS6_STRIDE),I(BINDINGS7_STRIDE),I(BINDINGS8_STRIDE),I(BINDINGS9_STRIDE),I(BINDINGS10_STRIDE),I(BINDINGS11_STRIDE),I(BINDINGS12_STRIDE),I(BINDINGS13_STRIDE),I(BINDINGS14_STRIDE),I(BINDINGS15_STRIDE)};
 static const unsigned binding_divisor[16]={I(BINDINGS0_DIVISOR),I(BINDINGS1_DIVISOR),I(BINDINGS2_DIVISOR),I(BINDINGS3_DIVISOR),I(BINDINGS4_DIVISOR),I(BINDINGS5_DIVISOR),I(BINDINGS6_DIVISOR),I(BINDINGS7_DIVISOR),I(BINDINGS8_DIVISOR),I(BINDINGS9_DIVISOR),I(BINDINGS10_DIVISOR),I(BINDINGS11_DIVISOR),I(BINDINGS12_DIVISOR),I(BINDINGS13_DIVISOR),I(BINDINGS14_DIVISOR),I(BINDINGS15_DIVISOR)};
 struct opengpu_native_joint_build_source {
-    struct opengpu_native_joint_source *source;
+    void *source;
+    void (*release_source)(void *);
     struct opengpu_native_joint_build_description d;
     struct opengpu_native_joint_description program;
+    struct opengpu_native_joint_geometry_shader geometry;
     uint32_t job[128];struct opengpu_native_frame_encoding frame;
     uint32_t *draws,*sequences,*states;
     struct drm_opengpu_native_draw_plan *draw_plans;
@@ -60,7 +64,7 @@ void opengpu_native_joint_build_source_destroy(struct opengpu_native_joint_build
 {
     if(!s)return;
     for(size_t i=0;i<s->held;i++)pipe_resource_reference(&s->holds[i],NULL);
-    opengpu_native_joint_source_destroy(s->source);
+    if (s->release_source) s->release_source(s->source);
     free(s->holds);free(s->draws);free(s->sequences);free(s->states);free(s->draw_plans);
     free(s->invocations);free(s->ranges);free(s->plans);free(s->state_plans);free(s);
 }
@@ -291,20 +295,24 @@ static int coverage(struct opengpu_native_joint_build_source *s,const struct ope
     }
     return cursor==s->d.range_count?0:-1;
 }
-struct opengpu_native_joint_build_source *opengpu_native_joint_build_source_create(
-    const struct opengpu_native_joint_build_request *request)
+struct opengpu_native_joint_build_source *opengpu_native_joint_encode_source(
+    const struct opengpu_native_joint_build_request *request,
+    const struct opengpu_native_joint_description *program,
+    const struct opengpu_native_joint_runtime *runtime,
+    const struct opengpu_native_joint_geometry_shader *geometry,
+    struct opengpu_native_joint_source_lease lease, bool driver_profile)
 {
-    if(!request){errno=EINVAL;return NULL;}
     const struct opengpu_native_joint_build_request r=*request;
     struct opengpu_native_joint_catalog_draw *draws=NULL;
     struct opengpu_native_joint_range_request *ranges=NULL;
     struct opengpu_native_joint_build_source *s=NULL;
-    if(!r.context||!r.source || (r.draw_count&&!r.draws) || (r.invocation_count&&!r.invocations) ||
+    if(!r.context || (r.draw_count&&!r.draws) || (r.invocation_count&&!r.invocations) ||
         (r.range_count&&!r.ranges) || r.invocation_count>r.range_count || (uint64_t)r.draw_count*2048>UINT32_MAX ||
         (uint64_t)r.range_count*2048>UINT32_MAX || 64ULL+64ULL*r.range_count>UINT32_MAX || (uint64_t)r.state_count*512>UINT32_MAX ||
         (r.range_count?(!r.draw_count||!r.invocation_count||!r.state_count):(r.draw_count||r.invocation_count||r.state_count)) ||
         (uint64_t)r.draw_count*18+27>SIZE_MAX/sizeof(struct pipe_resource *))goto fail;
     s=calloc(1,sizeof(*s));if(!s)goto fail;s->context=r.context;
+    s->program=*program;
     s->hold_capacity=(size_t)r.draw_count*18+27;
     s->holds=calloc(s->hold_capacity,sizeof(*s->holds));
 #define ALLOC(P,N) do{size_t count_=(N);(P)=calloc(count_?count_:1,sizeof(*(P)));if(!(P))goto fail;}while(0)
@@ -318,16 +326,10 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_build_source_crea
     if(r.draw_count)memcpy(draws,r.draws,r.draw_count*sizeof(*draws));
     if(r.range_count)memcpy(ranges,r.ranges,r.range_count*sizeof(*ranges));
     if(r.invocation_count)memcpy(s->invocations,r.invocations,r.invocation_count*sizeof(*s->invocations));
-    if(opengpu_native_joint_source_matches(r.source,r.context))goto fail;
-    s->source=opengpu_native_joint_source_retain(r.source);if(!s->source)goto fail;
-    if(opengpu_native_joint_source_describe(s->source,&s->program))goto fail;
-    struct opengpu_native_joint_runtime runtime;unsigned context;
-    if(opengpu_native_joint_source_runtime(r.context,&runtime,&context,&s->driver_profile) ||
-        context!=s->program.context_id)goto fail;
+    unsigned context=program->context_id;
     const struct opengpu_native_tess_layout *tc=&s->program.tess[0].layout,*te=&s->program.tess[1].layout;
     if(tc->version!=3||te->version!=3||tc->stage!=4||te->stage!=5||tc->capacity!=128||te->capacity!=128||
-        !te->owned_patch_reads||!te->owned_tessellation_info||s->program.tess[1].selection_count||
-        !opengpu_native_fragment_metadata_valid_v2(&s->program.fragment.metadata))goto fail;
+        !te->owned_patch_reads||!te->owned_tessellation_info||s->program.tess[1].selection_count)goto fail;
     unsigned domain;
     switch(te->domain){case PIPE_PRIM_LINES:domain=0;break;case PIPE_PRIM_TRIANGLES:domain=1;break;
         case PIPE_PRIM_QUADS:domain=2;break;default:goto fail;}
@@ -336,24 +338,70 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_build_source_crea
         .state_count=r.state_count,.job=s->job,.draws=r.draw_count?s->draws:NULL,.sequences=r.range_count?s->sequences:NULL,.states=r.state_count?s->states:NULL,
         .draw_plans=r.draw_count?s->draw_plans:NULL,.invocations=r.invocation_count?s->invocations:NULL,.ranges=r.range_count?s->ranges:NULL,.plans=r.range_count?s->plans:NULL,
         .state_plans=r.state_count?s->state_plans:NULL,.frame=&s->frame};
-    if(frame(s,&r.frame,&runtime))goto fail;
-    for(unsigned i=0;i<r.state_count;i++)state(s,i,runtime.engines);
+    if (geometry) {
+        s->geometry = *geometry;
+        s->d.geometry = &s->geometry;
+    }
+    if(frame(s,&r.frame,runtime))goto fail;
+    for(unsigned i=0;i<r.state_count;i++)state(s,i,runtime->engines);
     for(unsigned i=0;i<r.draw_count;i++)if(draw(s,draws+i,i))goto fail;
     for(unsigned i=0;i<r.range_count;i++)if(sequence(s,ranges+i,draws))goto fail;
     if(coverage(s,draws))goto fail;
-    envelope(s->job,0x474e5104u+domain,512);s->job[2]=2;s->job[17]=r.range_count;s->job[20]=r.range_count?2048:0;
+    envelope(s->job,(geometry ? 0x474e5107u : 0x474e5104u)+domain,512);s->job[2]=geometry ? 3 : 2;s->job[17]=r.range_count;s->job[20]=r.range_count?2048:0;
     s->job[24]=context;s->job[25]=r.generation;s->job[26]=r.pass;s->job[27]=r.range_count?2:0;
     s->job[31]=r.range_count;s->job[32]=r.range_count?64+64*r.range_count:0;s->job[33]=r.range_count?64:0;s->job[34]=r.draw_count;s->job[35]=r.invocation_count;
+    if (geometry && r.range_count) {
+        s->job[36] = 1;
+        s->job[40] = r.range_count;
+        s->job[41] = OPENGPU_NATIVE_GEOMETRY_PROGRAM_BYTES;
+        s->job[42] = 64 + r.range_count * OPENGPU_NATIVE_GEOMETRY_PROGRAM_BYTES;
+    }
+    s->source = lease.source;
+    s->release_source = lease.release;
+    s->driver_profile = driver_profile;
     free(draws);free(ranges);return s;
 fail:
     free(draws);free(ranges);opengpu_native_joint_build_source_destroy(s);if(!errno)errno=EINVAL;return NULL;
 }
 
+static void release_joint_source(void *source)
+{
+    opengpu_native_joint_source_destroy(source);
+}
+
+struct opengpu_native_joint_build_source *opengpu_native_joint_build_source_create(
+    const struct opengpu_native_joint_build_request *request)
+{
+    if (!request || !request->context || !request->source) { errno = EINVAL; return NULL; }
+    const struct opengpu_native_joint_build_request captured = *request;
+    struct opengpu_native_joint_source *source = captured.source;
+    if (opengpu_native_joint_source_matches(source, captured.context) ||
+        !opengpu_native_joint_source_retain(source)) return NULL;
+    struct opengpu_native_joint_description program;
+    struct opengpu_native_joint_runtime runtime;
+    unsigned context;
+    bool driver_profile;
+    struct opengpu_native_joint_build_source *result = NULL;
+    if (!opengpu_native_joint_source_describe(source, &program) &&
+        !opengpu_native_joint_source_runtime(captured.context, &runtime, &context, &driver_profile) &&
+        context == program.context_id && opengpu_native_fragment_metadata_valid_v2(&program.fragment.metadata))
+        result = opengpu_native_joint_encode_source(&captured, &program, &runtime, NULL,
+            (struct opengpu_native_joint_source_lease){source, release_joint_source}, driver_profile);
+    if (!result) {
+        int error = errno ? errno : EINVAL;
+        opengpu_native_joint_source_destroy(source);
+        errno = error;
+        return NULL;
+    }
+    return result;
+}
+
+
 int opengpu_native_joint_build_source_submit(const struct opengpu_native_joint_build_source *s,
     unsigned in_syncobj,unsigned out_syncobj,uint64_t *fence_sequence)
 {
     if(!s || !fence_sequence){errno=EINVAL;return -1;}
-    if(!s->driver_profile){errno=ENOTSUP;return -1;}
+    if(!s->driver_profile || s->d.geometry){errno=ENOTSUP;return -1;}
     const struct opengpu_native_joint_build_description *d=&s->d;
     struct opengpu_protected_tessellation_joint_plan *plans=NULL;
     struct opengpu_protected_tessellation_state_plan *states=NULL;

@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Independent original indexed PATCHES, RX/GUR graph and MRT4 result checks."""
+
+import functools
+import operator
+import struct
+
+from compute_owner_protocol import required_flags, uint
+from five_stage_frame_oracle import bits
+from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, NAMES, STAGES, STAGE_SUMS, require
+from native_joint_geometry_live_oracle import RECORDS, physical, verify_guards
+
+IMAGE_OFFSET = 64
+IMAGE_WIDTH = 4
+IMAGE_HEIGHT = 4
+IMAGE_BYTES = IMAGE_HEIGHT * FRAME_PITCH
+POINT_X = 1
+POINT_Y = 1
+
+
+def mesa_records(value, memory, *, preflight=False):
+    required_flags(value, dict(cpuPreflight=preflight))
+    require(set(value) == {'context', 'cpuPreflight', 'records'}, 'invalid Mesa geometry recipe')
+    context = uint(value['context'])
+    records = value['records']
+    require(context and type(records) is list and len(records) == RECORDS, 'invalid Mesa geometry record set')
+    rows, allocations = [], set()
+    backing = {(start, end) for start, end, _ in memory.ranges}
+    for index, row in enumerate(records):
+        require(type(row) is dict and set(row) == {'record', 'domain', 'pass', 'generation', 'images'},
+                'invalid Mesa geometry record fields')
+        required_flags(row, {'record': index, 'domain': index, 'pass': 11 + index, 'generation': 41 + index})
+        images = row['images']
+        require(type(images) is list and len(images) == 4, 'the original recipe requires four images')
+        for image in images:
+            require(type(image) is dict and set(image) == {'allocation', 'allocationBytes', 'imageOffset', 'imageBytes'},
+                    'invalid original Mesa image view')
+            start, size = uint(image['allocation'], 64), uint(image['allocationBytes'], 64)
+            required_flags(image, dict(imageOffset=IMAGE_OFFSET, imageBytes=IMAGE_BYTES))
+            require(start and not start & 4095 and size == 4096 and start + size <= 1 << 32 and
+                    (start, start + size) in backing and start not in allocations,
+                    'missing or aliased original Mesa image backing')
+            allocations.add(start)
+            require(memory.read(start, size) == b'\xa5' * size, 'original Mesa image changed before execution')
+        rows.append({**row, **images[0]})
+    return context, rows
+
+
+def uniform_graph(read, roots, identity):
+    layout_versions = (1, 3, 3, 2, 1)
+    spans = []
+    for index, (root_address, version, stage, reflected) in enumerate(zip(roots, layout_versions, STAGES, BINDINGS)):
+        root = struct.unpack('<16I', read(root_address, 64))
+        require(root[:8] == (0x47555200 + version, 64, version, *identity, stage, 0xfff) and
+                max(root[8:10]) < 1 << 30 and root[10] + 24 * 64 == root[11] and
+                not root[12] and root[13] and root[14:] == (1, 0),
+                f'{NAMES[index]} changed its GUR version, stage or original layout')
+        slots = [word >> shift & 31 for word in root[8:10] for shift in range(0, 30, 5)]
+        require(len(set(slots)) == 12 and max(slots) < 24, 'original Mesa UBO slots are not distinct')
+        default = tuple(0x76543210 - word - index * 4096 for word in range(1024))
+        bindings = [(root[13], 31, default)]
+        for slot, api_binding in zip(slots, reflected):
+            start = 1 + api_binding * (16448 // 4)
+            expected = tuple(0x13579bdf + (start + word) * 33 for word in range(4096))
+            bindings.append((root[10] + slot * 64, slot, expected))
+        for record, slot, expected in bindings:
+            binding = struct.unpack('<16I', read(record, 64))
+            base = binding[8]
+            end = base + len(expected) * 4
+            require(base and not base & 255 and binding ==
+                    (0x47554200 + version, 64, version, *identity, slot, 1 << stage,
+                     base, end, 0, base, end, 0, 1, 0), f'{NAMES[index]} changed its GUB bounds or owner')
+            require(read(base, end - base) == struct.pack(f'<{len(expected)}I', *expected),
+                    f'{NAMES[index]} original API uniform window changed')
+            spans.append((base, end))
+    spans.sort()
+    require(all(left_end <= right for (_, left_end), (right, _) in zip(spans, spans[1:])),
+            'different original uniform views overlap in the placed graph')
+
+
+def protected_graph(memory, regs, context, row, code):
+    """Walk the actual command, owner relocations and Sv32 permissions."""
+    satp = regs[0x14c]
+    domain = row['domain']
+    identity = (context, row['pass'], row['generation'])
+
+    def read(address, count, permission=3):
+        return memory.read(physical(memory, satp, address, count, permission), count)
+
+    def words(address, count):
+        return struct.unpack(f'<{count}I', read(address, count * 4))
+
+    job = words(regs[0xf4], 128)
+    require(job[:3] == (0x474e5107 + domain, 512, 3) and job[24:27] ==
+            (context, row['generation'], row['pass']) and all(job[i] == 1 for i in (17, 31, 34, 35, 36, 40)),
+            'published GNQ lost its original Mesa identity or domain')
+    entry = words(job[28] + 64, 16)
+    require(entry[:5] == (0, 0, domain + 3, 1, 3) and entry[6:10] == (0, 1, 0, 1) and entry[11] == 1,
+            'published GVM lost the original instance/patch ordinal')
+    sequence = words(job[16], 512)
+    require(sequence[:3] == (0x474e5407 + domain, 2048, 7 + domain) and sequence[16] == 1 and
+            sequence[509] == entry[12] and sequence[499] == sequence[504] == 3,
+            'published GNT lost its original patch range or TCS/TES roots')
+    require(sequence[501:504] == sequence[506:509] == (0, 0, 0),
+            'published GNT treats read-only uniforms as writable scratch')
+    source = words(entry[12], 32)
+    require(source[0] == 0x47565301, 'missing protected vertex source')
+    draw = words(source[24], 512)
+    require(draw[0] == 0x474e4401 and draw[180:182] == (7, 0xffffffff) and
+            draw[310:313] == (16, 2, 1) and draw[317] == 1 and
+            draw[325:328] == (1, 0, 2), 'published GND lost its original indexed PATCHES draw')
+    require(read(draw[322], 4) == bytes((4, 255, 3, 0)) and
+            read(draw[306] + 254 * 16, 16) == struct.pack('<4f', -0.375, -0.375, 0, 1) and
+            read(draw[306] + 2 * 16, 16) == struct.pack('<4f', -0.75, -0.75, 0, 1),
+            'published GND changed the original UINT8 indices or vertex attribute data')
+    directory = words(job[37], 16)
+    require(directory[:8] == (0x47474101, 1088, 1, 1024, 1, *identity), 'published GGA directory changed')
+    geometry = words(job[37] + 64, 256)
+    require(geometry[:8] == (0, 0, domain, 0, *identity, 3), 'wrong geometry attachment for original invocation')
+    gng = words(geometry[12], 256)
+    require(gng[:6] == (0x474e4701, 1024, 1, *identity) and
+            gng[6:10] == (3 if domain else 2, 1, 0, 2) and
+            gng[14:16] == (16, 1) and gng[23] == 2, 'published GS program changed topology or uniform ABI')
+    frame = words(job[21], 512)
+    require(frame[0] == 0x474e4601 and frame[64:67] == (4, 4, 3) and frame[299] == 2,
+            'published frame changed the original viewport or layout')
+    state = words(frame[292], 128)
+    require(state[0] == 0x47465301 and state[56] == 5 and state[118] == 1, 'published GFS lost GS-linked ABI5')
+    roots = (draw[507], sequence[500], sequence[505], gng[24], state[119])
+    pcs = (draw[342], sequence[210], sequence[233 if domain else 232], gng[16], state[54])
+    require(all(roots) and len(set(roots)) == len(set(pcs)) == 5 and len(code) == 5,
+            'missing distinct private code and uniform roots')
+    for name, pc, expected in zip(NAMES, pcs, code):
+        require(pc and not pc & 3 and len(expected) % 4 == 0 and 4 <= len(expected) <= 2048,
+                f'invalid {name} code extent')
+        require(read(pc, len(expected), 11) == expected, f'private RX code differs from original {name} GEM')
+    uniform_graph(read, roots, identity)
+    for i, image in enumerate(row['images']):
+        offset = 210 + 12 * i
+        address = frame[offset]
+        require(frame[offset + 1:offset + 3] == (4, 4) and frame[offset + 6:offset + 9] == (FRAME_PITCH, 1, 1) and
+                physical(memory, satp, address, IMAGE_BYTES, 7) == image['allocation'] + IMAGE_OFFSET,
+                'actual frame store is outside its original Mesa image view')
+
+
+def expected_image(attachment):
+    expected = bytearray([0xa5] * 4096)
+    for y in range(IMAGE_HEIGHT):
+        for x in range(IMAGE_WIDTH):
+            channels = FRAME_CLEAR[attachment]
+            # A one-pixel GS point at (-3/8,-3/8) covers the (1.5,1.5)
+            # sample center. Top-origin PointCoord is (3/4,1/4).
+            if (x, y) == (POINT_X, POINT_Y):
+                color = functools.reduce(operator.xor, (*STAGE_SUMS, bits(0.75), bits(0.25)))
+                channels = (color,) * 4
+            struct.pack_into('<4I', expected, IMAGE_OFFSET + y * FRAME_PITCH + x * 16, *channels)
+    return bytes(expected)
+
+
+def verify_mesa_images(before, after, rows, row, writable):
+    verify_guards(before, after, rows, row, writable)
+    for record in rows:
+        for index, image in enumerate(record['images']):
+            start = image['allocation']
+            end = start + image['allocationBytes']
+            if record is row:
+                require(any(first <= start + IMAGE_OFFSET and start + IMAGE_OFFSET + IMAGE_BYTES <= last
+                            for first, last in writable), 'command does not own every original MRT image')
+                expected = expected_image(index)
+            else:
+                require(all(last <= start or first >= end for first, last in writable),
+                        'command claims a foreign MRT image')
+                expected = before.read(start, end - start)
+            actual = after.read(start, end - start)
+            if actual != expected:
+                differing = next(i for i, (got, want) in enumerate(zip(actual, expected)) if got != want)
+                raise ValueError(f'record {row["record"]} MRT{index} byte {differing}: '
+                                 f'expected {expected[differing]:02x}, observed {actual[differing]:02x}')
