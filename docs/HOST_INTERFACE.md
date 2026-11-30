@@ -14,8 +14,14 @@ command, colour/depth and texture addresses resolve under the selected VM.
 `UCMD_BYTES` is completion accounting, not a variable descriptor length.
 
 `GpuHostAxi` dispatches render locally and other commands to `GpuSystem`.
-Their results share an arbitrated completion slot and IRQ. Driver scheduler
-jobs retain GEM references and reservation/syncobj fences until completion.
+Their results share an arbitrated completion slot and IRQ.
+`IRQ.PENDING` reflects the latched completion event and a live unified
+completion slot. W1C acknowledges the latched event. A live result keeps the
+completion cause asserted until POP or safe reset, including when it replaces
+the previous result at POP. `IRQ.ENABLE` masks the output pin.
+
+Driver scheduler jobs retain GEM references and reservation/syncobj fences
+until completion.
 Render dependency ordering is provided by the driver scheduler; hardware
 wait/signal events are implemented by the system router for compute/DMA.
 The render demultiplexer does not implement those event fields.

@@ -350,6 +350,28 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --original-vertex-mutat
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 ```
 
+### Concurrent completion interrupts
+
+The compact AXI test submits a kernel while a GNQ geometry request is live
+under the same Sv32 root. It puts both completion orders through the production
+host routing and holds the first result while the second queues. Before the
+IRQ fix, POP followed by W1C lowered the IRQ while the successor occupied the
+slot. The live unified slot now keeps the IRQ asserted until its own POP.
+Both completion orders passed with the expected tags, processed bytes, all
+46 GNZ3 words, the retained SATP and an idle state after retirement.
+
+The test drives the geometry and compute completion ports of `GpuHostAxi`.
+The DRM submission path still serializes active fences. Protected concurrent
+Mesa-to-CU execution, owner-local recovery and the product gate remain pending.
+
+```sh
+sbt -batch -J-Xmx4G -J-Xss4m -J-XX:ActiveProcessorCount=3 \
+  -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator -Dopengpu.simJobs=1 \
+  -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=0 -Dopengpu.simSeparateBuild=1 \
+  -Dopengpu.simReleaseHeap=1 -Dopengpu.simWorkspace=.artifacts/joint-owner-irq-sim \
+  'testOnly opengpu.system.GpuHostAxiOwnershipSpec -- -z "keep the next joint geometry"'
+```
+
 ## Validation
 
 - The generated ABI/schema suite passes all 10 tests, including exact header
