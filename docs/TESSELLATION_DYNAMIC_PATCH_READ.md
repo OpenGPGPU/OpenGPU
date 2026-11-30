@@ -300,12 +300,20 @@ The 512-word limit applies to both passes. The literal regression checks 130
 arithmetic operations encoded with their assigned registers and rejects its
 immediate-operand variant, which still exceeds the limit.
 
-The original linked Mesa five-stage recipe verified a packed 32×64 patch and
-zero per-patch components for each domain. Its isoline, triangle and quad TES
-programs each emitted 455 instruction words. The original private DRM/Sv32
-build and capture preflight passed for the full-patch and baseline recipes.
-The resulting fence stays pending in CPU preflight. Full-patch DUT execution,
-independently checked output pixels and product qualification remain pending.
+Both original linked Mesa five-stage layouts passed private DRM/Sv32 CPU
+preflight. The packed GNT records agreed with the original TCS and TES layouts
+for isoline, triangle and quad. The three domains used the same word counts
+for each layout.
+
+| Per-vertex output | Per-patch components | TCS words | TES words |
+| --- | ---: | ---: | ---: |
+| 32 × 64 | 0 | 483 | 455 |
+| 32 × 60 | 120 | 501 | 498 |
+
+The second recipe folds per-patch components 0 and 119 into separate color
+channels. Both recipes link all five stages and retain 65 uniform views.
+Each CPU preflight leaves its execution fence pending. Both DUT replays,
+their independently checked MRT images and product qualification remain pending.
 
 Use the configured Mesa and DRM environment from
 [compiler reproduction](NATIVE_JOINT_COMPILER_SOURCE.md).
@@ -317,6 +325,22 @@ mkdir .artifacts/p40-geometry-preflight/session
 .artifacts/p40-geometry-preflight/build/native-five-geometry \
   .artifacts/p40-geometry-preflight/build/sources --full-patch-preflight \
   .artifacts/p40-geometry-preflight/session
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-mixed-patch \
+  --sanitize --build .artifacts/p40-mixed-patch-preflight/build
+mkdir .artifacts/p40-mixed-patch-preflight/session
+.artifacts/p40-mixed-patch-preflight/build/native-five-geometry \
+  .artifacts/p40-mixed-patch-preflight/build/sources --cpu-preflight \
+  .artifacts/p40-mixed-patch-preflight/session --mixed-patch
+```
+
+Use the exact `--joint-geometry` host and its assertion-enabled FlashSim
+executor for the image and retirement checks.
+
+```sh
+for recipe in --original-full-patch --original-mixed-patch; do
+  python3.13 -B scripts/qualify_native_joint_geometry_live.py "$recipe" --timeout 900 \
+    --dut-dir "$OUT/resharded" --executor-build "$OUT/executor" || exit
+done
 ```
 
 ## Protected Mesa patch endpoints

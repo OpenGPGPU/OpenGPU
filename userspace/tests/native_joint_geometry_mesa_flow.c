@@ -135,24 +135,30 @@ static void write_code(const struct opengpu_native_five_description *shader, uns
     }
 }
 
+enum patch_recipe { PATCH_DEFAULT, PATCH_FULL, PATCH_MIXED };
+
 static void submit_domain(struct pipe_context *pipe, const struct opengpu_native_binned_host_caps *caps,
     const char *sources, const char *directory, unsigned record, unsigned domain, bool vertex_mutation,
-    bool full_patch, FILE *layout)
+    enum patch_recipe patch, FILE *layout)
 {
     struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader));
     assert(shader.vertex_layout.attributes == 1 && shader.vertex_layout.varyings == 16);
     assert(shader.fragment.metadata.abi_version == 5 && shader.fragment.metadata.color_slots == 4);
-    if (full_patch) {
+    if (patch != PATCH_DEFAULT) {
         const struct opengpu_native_tess_layout *tcs = &shader.tess[0].layout, *tes = &shader.tess[1].layout;
-        assert(tcs->output_vertices == 32 && tcs->output_components == 64 && !tcs->patch_components);
-        assert(tes->owned_patch_reads == 1 && tes->input_components == 64 &&
-            tes->tes_patch_layout.output_vertices == 32 && tes->tes_patch_layout.output_components == 64 &&
-            !tes->tes_patch_layout.patch_components);
+        const unsigned vertex_components = patch == PATCH_MIXED ? 60 : 64;
+        const unsigned patch_components = patch == PATCH_MIXED ? 120 : 0;
+        assert(tcs->output_vertices == 32 && tcs->output_components == vertex_components &&
+            tcs->patch_components == patch_components);
+        assert(tes->owned_patch_reads == 1 && tes->input_components == vertex_components &&
+            tes->tes_patch_layout.output_vertices == 32 &&
+            tes->tes_patch_layout.output_components == vertex_components &&
+            tes->tes_patch_layout.patch_components == patch_components);
         assert(shader.tess[1].words && shader.tess[1].words <= 512);
-        printf("Original Mesa full patch domain=%u vertices=32 components=64 TES words=%u\n",
-            domain, shader.tess[1].words);
+        printf("Original Mesa %s patch domain=%u vertices=32 components=%u TES words=%u\n",
+            patch == PATCH_MIXED ? "mixed" : "full", domain, vertex_components, shader.tess[1].words);
     }
     write_code(&shader, record, directory);
 
@@ -242,15 +248,22 @@ int main(int argc, char **argv)
     const bool uniform_recovery = recipe != JOINT_GEOMETRY_LIVE_NORMAL;
     const bool vertex_mutation = !strcmp(option, "--vertex-mutation");
     const bool full_patch_run = !strcmp(option, "--full-patch");
-    if (argc != 4 && !uniform_recovery && !vertex_mutation && !full_patch_run) {
+    const bool mixed_patch_run = !strcmp(option, "--mixed-patch");
+    if (argc != 4 && !uniform_recovery && !vertex_mutation && !full_patch_run && !mixed_patch_run) {
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
-              "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation|--full-patch]\n",
+              "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation|"
+              "--full-patch|--mixed-patch]\n",
               stderr);
         return 2;
     }
     const bool full_patch_preflight = !strcmp(argv[2], "--full-patch-preflight");
     if (full_patch_preflight && argc != 4) return 2;
     const bool cpu_preflight = full_patch_preflight || !strcmp(argv[2], "--cpu-preflight");
+    enum patch_recipe patch = PATCH_DEFAULT;
+    if (full_patch_preflight || full_patch_run)
+        patch = PATCH_FULL;
+    else if (mixed_patch_run)
+        patch = PATCH_MIXED;
     profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2]);
     assert(profile);
     native_parameter_query = parameter;
@@ -284,7 +297,7 @@ int main(int argc, char **argv)
     const unsigned per_domain = count / JOINT_GEOMETRY_LIVE_RECORDS;
     for (unsigned record = 0; record < count; record++)
         submit_domain(pipe, &caps, argv[1], argv[3], record, record / per_domain,
-            vertex_mutation && record % per_domain != 0, full_patch_preflight || full_patch_run, layout);
+            vertex_mutation && record % per_domain != 0, patch, layout);
     fputs("]}\n", layout);
     assert(!fclose(layout));
 
@@ -300,6 +313,8 @@ int main(int argc, char **argv)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_VERTEX_MUTATION_DUT_CLEANUP records=6 domains=isoline,triangle,quad");
     else if (full_patch_run)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_FULL_PATCH_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
+    else if (mixed_patch_run)
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_MIXED_PATCH_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     return 0;
