@@ -137,14 +137,14 @@ static void write_code(const struct opengpu_native_five_description *shader, uns
 
 static void submit_domain(struct pipe_context *pipe, const struct opengpu_native_binned_host_caps *caps,
     const char *sources, const char *directory, unsigned record, unsigned domain, bool vertex_mutation,
-    bool full_patch_preflight, FILE *layout)
+    bool full_patch, FILE *layout)
 {
     struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader));
     assert(shader.vertex_layout.attributes == 1 && shader.vertex_layout.varyings == 16);
     assert(shader.fragment.metadata.abi_version == 5 && shader.fragment.metadata.color_slots == 4);
-    if (full_patch_preflight) {
+    if (full_patch) {
         const struct opengpu_native_tess_layout *tcs = &shader.tess[0].layout, *tes = &shader.tess[1].layout;
         assert(tcs->output_vertices == 32 && tcs->output_components == 64 && !tcs->patch_components);
         assert(tes->owned_patch_reads == 1 && tes->input_components == 64 &&
@@ -241,9 +241,10 @@ int main(int argc, char **argv)
     if (!strcmp(option, "--fragment-uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_FRAGMENT_RECOVERY;
     const bool uniform_recovery = recipe != JOINT_GEOMETRY_LIVE_NORMAL;
     const bool vertex_mutation = !strcmp(option, "--vertex-mutation");
-    if (argc != 4 && !uniform_recovery && !vertex_mutation) {
+    const bool full_patch_run = !strcmp(option, "--full-patch");
+    if (argc != 4 && !uniform_recovery && !vertex_mutation && !full_patch_run) {
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
-              "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation]\n",
+              "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation|--full-patch]\n",
               stderr);
         return 2;
     }
@@ -283,7 +284,7 @@ int main(int argc, char **argv)
     const unsigned per_domain = count / JOINT_GEOMETRY_LIVE_RECORDS;
     for (unsigned record = 0; record < count; record++)
         submit_domain(pipe, &caps, argv[1], argv[3], record, record / per_domain,
-            vertex_mutation && record % per_domain != 0, full_patch_preflight, layout);
+            vertex_mutation && record % per_domain != 0, full_patch_preflight || full_patch_run, layout);
     fputs("]}\n", layout);
     assert(!fclose(layout));
 
@@ -297,6 +298,8 @@ int main(int argc, char **argv)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_RECOVERY_DUT_CLEANUP records=27 domains=isoline,triangle,quad");
     else if (vertex_mutation)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_VERTEX_MUTATION_DUT_CLEANUP records=6 domains=isoline,triangle,quad");
+    else if (full_patch_run)
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_FULL_PATCH_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     return 0;
