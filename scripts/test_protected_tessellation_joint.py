@@ -284,12 +284,12 @@ def main():
                 'geometry-unverified-availability': f'geometry negative owner-version expected-{errno.EOPNOTSUPP} got0',
                 'geometry-skip-physical-alias': 'geometry negative GS-source-frame-writer-alias expected-22 got0',
                 'geometry-admit-abi10': 'graph_copies==copies',
-                'geometry-understate-abi5-prefix': 'Assertion failed: (graph_copies==copies)',
+                'geometry-understate-abi5-prefix': 'graph_copies==copies',
                 'geometry-unbound-evaluation-export': 'geometry negative export-bound expected-22 got0',
                 'geometry-unbounded-command-id': 'geometry negative command-id expected-22 got0',
-                'geometry-inconsistent-draw-source': 'Assertion failed',
-                'geometry-inconsistent-invocation-seeds': 'Assertion failed',
-                'geometry-omit-table-relocation': 'Assertion failed',
+                'geometry-inconsistent-draw-source': '!jg_geometry_same_source(&gs[0],&gs[1])',
+                'geometry-inconsistent-invocation-seeds': '!jg_geometry_same_seeds(&gs[0],&gs[1])',
+                'geometry-omit-table-relocation': 'Assertion',
             }
             for name, (old, new) in geometry_mutations.items():
                 assert geometry_production.count(old) == 1, name
