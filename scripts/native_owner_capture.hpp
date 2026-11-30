@@ -208,8 +208,13 @@ private:
             "incomplete or inexact GNZ3 held-completion checks");
           if(word<detail.size())detail[word]=at->second.expected;
         }
-        require(detail[0]==OPENGPU_JOINT_GEOMETRY_COMPLETION_MAGIC &&
-          (detail[1]&0x80u) && !(detail[1]&~0xffu) && detail[2]==0 &&
+        const uint32_t geometry_completion=0x10700u|command_id|
+          (write_fault?(JointImageWriteFault::status<<11):uniform_read_fault?(joint_uniform_read_fault_status<<11):(1u<<15));
+        const uint32_t geometry_flags=write_fault?0xb3u:uniform_read_fault?0xa9u:
+          (detail[1]==0xc0u?0xc0u:0x80u);
+        require(final->second.expected==geometry_completion &&
+          detail[0]==OPENGPU_JOINT_GEOMETRY_COMPLETION_MAGIC && detail[1]==geometry_flags && detail[2]==0 &&
+          (!uniform_read_fault || detail[7]==0) &&
           detail[3]==field(GPU_REG_UCMD_HEIGHT) &&
           detail[4]==field(GPU_REG_UCMD_SOURCE_STRIDE) && detail[5]==field(GPU_REG_UCMD_DEST_STRIDE),
           "GNZ3 status or identity disagrees with the captured geometry owner");

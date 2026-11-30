@@ -16,8 +16,9 @@ from build_native_joint_geometry_live_producer import producer_sources
 from compute_owner_protocol import strict_json
 from native_graphics_uniform_oracle import SparseMemory, require
 from native_joint_geometry_live_oracle import (
-    RECORDS, capture, cleanup_checked, original_records, owned_writable, profile_words,
-    receipt_words, retired_receipt, verify_guards,
+    RECORDS, RECOVERY_RECORDS, WRITE_FAULT_OFFSET, capture, cleanup_checked, geometry_read_line,
+    original_records, owned_writable, physical, profile_words, receipt_words, record_mode,
+    reset_receipt, retired_receipt, verify_guards,
 )
 from native_sample_graphics_controller import wait_cleanup
 from native_sample_owner_controller import atomic, regular, wait_file
@@ -28,9 +29,11 @@ ROOT = Path(__file__).resolve().parents[1]
 IMAGE = 'sha256:cc860b33283c55bb906f73dbe48621b6dbb4dcce6d65098f7f29550e49459d72'
 PRODUCER_SUCCESS = ('SYNTHETIC_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad '
                     'originalMesa=false held=retired resetCount=1')
+PRODUCER_RECOVERY_SUCCESS = ('SYNTHETIC_PRIVATE_GEOMETRY_RECOVERY_DUT_CLEANUP records=15 '
+                             'domains=isoline,triangle,quad originalMesa=false held=retired resetCount=1')
 
 
-def docker_command(directory, name, timeout):
+def docker_command(directory, name, timeout, recovery=False):
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
                '--memory-swap=768m', '--cpus=1', '--network=none', '--read-only', '--name', name,
                '-v', f'{ROOT}:/joint-src:ro', '-v', f'{directory}:/joint-out:rw', '-w', '/joint-src']
@@ -43,6 +46,8 @@ def docker_command(directory, name, timeout):
     recipe = ('python3 -B scripts/build_native_joint_geometry_live_producer.py --sanitize '
               '--build /joint-out/build && exec /joint-out/build/native-joint-geometry '
               '/joint-out/profile.bin /joint-out/session')
+    if recovery:
+        recipe += ' --recovery'
     return [*command, IMAGE, '/bin/bash', '-ec', recipe]
 
 
@@ -73,7 +78,7 @@ def check_producer_build(directory, identities, *, sanitize=True):
                        (directory / 'build/producer-build.json', executable)})
 
 
-def exchange(directory, start, bridge, discovery, identities, timeout):
+def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -82,45 +87,98 @@ def exchange(directory, start, bridge, discovery, identities, timeout):
         wait_file(path, bridge, None, timeout)
     check_producer_build(directory, identities)
     with SparseMemory(memory) as initial:
-        context, rows = original_records(strict_json(layout), initial)
+        context, rows = original_records(strict_json(layout), initial, recovery=recovery)
     identities.update({path: digest(path) for path in (layout, memory, first)})
     running = start(memory, results, session)
     commands, retired_records = set(), []
     previous = memory
     try:
-        for index, row in enumerate(rows):
-            stem = f'record-{index}'
-            packet = session / (stem + '.capture')
-            if index:
-                wait_file(packet, bridge, running, timeout)
-                identities[packet] = digest(packet)
-            data = packet.read_bytes()
-            command, _, writable = capture(data, discovery, context, row)
-            require(command not in commands, 'synthetic geometry command identity was reused')
-            owned_writable(rows, row, writable)
-            commands.add(command)
-            held_path = session / (stem + '.held.json')
-            wait_file(held_path, bridge, running, timeout)
-            held = receipt_words(strict_json(held_path), 'held', command, context, row)
-            check_inputs(identities)
-            atomic(session / (stem + '.held.response'), b'OGJH0001' + held)
-            retired_path = session / (stem + '.retired.json')
-            wait_file(retired_path, bridge, running, timeout)
-            retired = strict_json(retired_path)
-            response = retired_receipt(retired, held, command, context, row)
-            trace = regular(session / (stem + '.retire'))
-            identities[trace] = digest(trace)
-            result = results / (stem + '.memory')
-            wait_file(result, bridge, running, timeout)
-            identities[result] = digest(result)
-            with SparseMemory(previous) as before, SparseMemory(result) as after:
-                verify_guards(before, after, rows, row, writable)
-            previous = result
-            check_inputs(identities)
-            atomic(session / (stem + '.retired.response'), response)
-            retired_records.append(retired)
-            print(f'Synthetic geometry record {index} retired in {retired["serviceCycles"]} service cycles',
-                  flush=True)
+        with SparseMemory(memory) as initial:
+            for index, row in enumerate(rows):
+                stem = f'record-{index}'
+                packet = session / (stem + '.capture')
+                if index:
+                    wait_file(packet, bridge, running, timeout)
+                    identities[packet] = digest(packet)
+                data = packet.read_bytes()
+                command, regs, writable, fault = capture(data, discovery, context, row, recovery=recovery)
+                require(command not in commands, 'synthetic geometry command identity was reused')
+                owned_writable(rows, row, writable)
+                commands.add(command)
+                mode = record_mode(index, recovery)
+                if fault:
+                    image = row['allocation'] + row['imageOffset'] + WRITE_FAULT_OFFSET
+                    require(fault[0] == image and
+                            physical(initial, regs[0x14c], fault[1], 64, 7) == fault[0],
+                            'geometry write fault physical/VA mapping is not the row image line')
+                read_line = geometry_read_line(initial, regs, row) if mode in ('read-fault', 'cancel') else 0
+                result = results / (stem + '.memory')
+                if mode == 'cancel':
+                    reset_stem = stem + '.reset.'
+                    plan = session / (reset_stem + 'plan')
+                    target = b'OGJCP002' + struct.pack('<Q', read_line)
+                    atomic(plan, target)
+                    identities[plan] = digest(plan)
+                    held_path = session / (reset_stem + 'held.json')
+                    wait_file(held_path, bridge, running, timeout)
+                    reset_held = strict_json(held_path)
+                    atomic(session / (reset_stem + 'held.response'),
+                           reset_receipt(reset_held, 'held', command, index, read_line, regs[0x14c]))
+                    request = session / (reset_stem + 'request')
+                    wait_file(request, bridge, running, timeout)
+                    request = regular(request)
+                    identities[request] = digest(request)
+                    ack_path = session / (reset_stem + 'ack.json')
+                    wait_file(ack_path, bridge, running, timeout)
+                    ack = strict_json(ack_path)
+                    reset_receipt(ack, 'ack', command, index, read_line, regs[0x14c], reset_held)
+                    wait_file(result, bridge, running, timeout)
+                    identities[result] = digest(result)
+                    with SparseMemory(previous) as before, SparseMemory(result) as after:
+                        verify_guards(before, after, rows, row, writable, mode=mode)
+                    previous = result
+                    check_inputs(identities)
+                    atomic(session / (reset_stem + 'ack.response'),
+                           reset_receipt(ack, 'ack', command, index, read_line, regs[0x14c], reset_held))
+                    irq = session / (reset_stem + 'irq')
+                    wait_file(irq, bridge, running, timeout)
+                    irq = regular(irq)
+                    identities[irq] = digest(irq)
+                    retired_path = session / (reset_stem + 'retired.json')
+                    wait_file(retired_path, bridge, running, timeout)
+                    retired = strict_json(retired_path)
+                    atomic(session / (reset_stem + 'retired.response'),
+                           reset_receipt(retired, 'retired', command, index, read_line, regs[0x14c], ack))
+                else:
+                    read_fault_line = read_line if mode == 'read-fault' else 0
+                    if read_fault_line:
+                        plan = session / (stem + '.uniform-fault.plan')
+                        target = b'OGJFP001' + struct.pack('<Q', read_line)
+                        atomic(plan, target)
+                        identities[plan] = digest(plan)
+                    held_path = session / (stem + '.held.json')
+                    wait_file(held_path, bridge, running, timeout)
+                    held = receipt_words(strict_json(held_path), 'held', command, context, row,
+                                         mode=mode, read_fault_line=read_fault_line)
+                    check_inputs(identities)
+                    atomic(session / (stem + '.held.response'), b'OGJH0001' + held)
+                    retired_path = session / (stem + '.retired.json')
+                    wait_file(retired_path, bridge, running, timeout)
+                    retired = strict_json(retired_path)
+                    response = retired_receipt(retired, held, command, context, row, mode=mode,
+                                               read_fault_line=read_fault_line)
+                    trace = regular(session / (stem + '.retire'))
+                    identities[trace] = digest(trace)
+                    wait_file(result, bridge, running, timeout)
+                    identities[result] = digest(result)
+                    with SparseMemory(previous) as before, SparseMemory(result) as after:
+                        verify_guards(before, after, rows, row, writable, mode=mode, fault=fault)
+                    previous = result
+                    check_inputs(identities)
+                    atomic(session / (stem + '.retired.response'), response)
+                retired_records.append(retired)
+                print(f'Synthetic geometry record {index} retired in {retired["serviceCycles"]} service cycles',
+                      flush=True)
         check_inputs(identities)
         atomic(session / 'oracle-authorized.response', b'OGJBA001' + struct.pack('<I', len(rows)))
         wait_cleanup(session / 'cleanup.json', bridge, running, timeout)
@@ -134,7 +192,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout):
         stop_group(running)
 
 
-def run(build, dut, timeout):
+def run(build, dut, timeout, recovery=False):
     artifact = ROOT / '.artifacts'
     artifact.mkdir(exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='joint-geometry-live-', dir=artifact))
@@ -166,24 +224,26 @@ def run(build, dut, timeout):
             identities.update({path: digest(path) for path in (profile, directory / 'profile.bin')})
             with (directory / 'producer.log').open('xb') as log, \
                     (directory / 'executor.log').open('xb') as run_log:
-                bridge = subprocess.Popen(docker_command(directory, name, timeout), stdout=log,
+                bridge = subprocess.Popen(docker_command(directory, name, timeout, recovery), stdout=log,
                                           stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
                     nonlocal running
                     running = subprocess.Popen(
-                        [executable, '--active-joint-geometry-owner-series', memory, results, session,
-                         str(RECORDS)], stdout=run_log, stderr=subprocess.STDOUT, env=env,
+                         [executable, '--active-joint-geometry-owner-series', memory, results, session,
+                          str(RECOVERY_RECORDS if recovery else RECORDS)], stdout=run_log,
+                         stderr=subprocess.STDOUT, env=env,
                         start_new_session=True)
                     return running
 
-                records = exchange(directory, start, bridge, discovery.discovery, identities, timeout)
+                records = exchange(directory, start, bridge, discovery.discovery, identities, timeout, recovery)
             lines = (directory / 'producer.log').read_text().splitlines()
-            require(lines.count(PRODUCER_SUCCESS) == 1,
+            success = PRODUCER_RECOVERY_SUCCESS if recovery else PRODUCER_SUCCESS
+            require(lines.count(success) == 1,
                     'synthetic producer did not confirm acknowledged DUT cleanup')
             return records
     except BaseException as error:
-        keep = isinstance(error, CleanupIncomplete)
+        keep = True
         if bridge is not None and bridge.poll() is None:
             try:
                 atomic(directory / 'error', b'synthetic geometry qualification failed; no release authorization\n')
@@ -220,7 +280,7 @@ def run(build, dut, timeout):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Qualify three synthetic private-host geometry records.')
+    parser = argparse.ArgumentParser(description='Qualify synthetic private-host geometry records.')
     parser.add_argument('--executor-build', type=Path, required=True)
     parser.add_argument('--dut-dir', type=Path, required=True)
     parser.add_argument('--timeout', type=int, default=900)
@@ -229,6 +289,8 @@ def main():
     parser.add_argument('--shard-opt', choices=('-O0', '-O1', '-O2', '-O3'), default='-O2')
     parser.add_argument('--link-flag', action='append', default=[])
     parser.add_argument('--shared-model', action='store_true')
+    parser.add_argument('--recovery', action='store_true',
+                        help='run 15 normal/fault/cancel/healthy records instead of three Stage A records')
     args = parser.parse_args()
     require(0 < args.timeout <= 86400 and args.jobs > 0, 'invalid geometry timeout or C++ job count')
     dut = args.dut_dir.resolve(strict=True)
@@ -236,9 +298,13 @@ def main():
         build_executor(args.executor_build.resolve(), dut, args.jobs, args.shard_opt,
                        args.link_flag, args.shared_model)
         return
-    records = run(args.executor_build.resolve(strict=True), dut, args.timeout)
-    print('Synthetic Stage A geometry DUT passed three records, physical guards, actual retirement and cleanup; '
-          'originalMesa=false clock/FPS=false')
+    records = run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery)
+    if args.recovery:
+        print('Synthetic Stage B geometry recovery DUT passed 15 records, exact faults/cancel, physical guards, '
+              'actual retirement and cleanup; originalMesa=false uniformData=false clock/FPS=false')
+    else:
+        print('Synthetic Stage A geometry DUT passed three records, physical guards, actual retirement and cleanup; '
+              'originalMesa=false clock/FPS=false')
 
 
 if __name__ == '__main__':

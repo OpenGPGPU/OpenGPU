@@ -10,9 +10,10 @@ import unittest
 
 from native_graphics_uniform_oracle import SparseMemory
 from native_joint_geometry_live_oracle import (
-    GEOMETRY_BASE, MAGIC, PROFILE, TAIL_BASE, WORDS, address, capture, cleanup_checked,
-    decode, original_records, owned_writable, profile_words, receipt_words, retired_receipt,
-    verify_guards,
+    GEOMETRY_BASE, MAGIC, MODES, PROFILE, RECORDS, RECOVERY_RECORDS, TAIL_BASE, WORDS,
+    address, capture, cleanup_checked, decode, detail_prefix, geometry_read_line, original_records,
+    WRITE_FAULT_OFFSET, owned_writable, physical, profile_words, receipt_words, record_mode, reset_receipt,
+    retired_receipt, verify_guards,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,30 +54,52 @@ def profile():
                 resetCount=1, gpuExecution=False, words=words, registers=registers)
 
 
-def held(row):
-    detail = [MAGIC, 0x80, 0, 7, row['pass'], row['generation'], 1, 1] + [0] * 38
-    return dict(phase='held', record=row['record'], commandId=5, completion=0x18705,
-                gnz3=detail, physicalWriteFaults=0, physicalReadFaults=0,
+def held(row, mode='normal', read_fault_line=0):
+    detail = list(detail_prefix(mode, 7, row)) + [0] * 38
+    completion = 0x11f05 if mode == 'write-fault' else 0x10f05 if mode == 'read-fault' else 0x18705
+    return dict(phase='held', record=row['record'], commandId=5, completion=completion,
+                gnz3=detail, physicalWriteFaults=int(mode == 'write-fault'),
+                physicalReadFaults=int(mode == 'read-fault'), physicalReadFaultLine=read_fault_line,
                 heldIrq=3, heldIrqAsserted=True, heldLegacyStatus=0, heldStatus=0x22,
                 metadataReadBytes=64, heldCompletionDrained=True,
                 readOnlyGuards=True, sourceQualificationRequired=True)
 
 
-def packet(profile_value, row):
-    detail = held(row)['gnz3']
+def packet(profile_value, row, *, recovery=False):
+    mode = record_mode(row['record'], recovery)
+    detail = held(row, mode)['gnz3'] if mode != 'cancel' else [0] * WORDS
     trace = [(1, 0xc4, 5, 0), (1, 0xc8, 15, 0), (1, 0xfc, 512, 0),
              (1, 0x108, 7, 0), (1, 0x10c, row['pass'], 0), (1, 0x110, row['generation'], 0),
-             (1, 0x100, 0x474a0200 | (row['domain'] << 1), 0), (1, 0x11c, 1, 0)]
-    checks = [(0x124, 0xffffffff, 0x18705)]
-    checks += [(address(index), 0xffffffff if index < 8 else 0,
-                detail[index] if index < 8 else 0) for index in range(WORDS)]
-    data = bytearray(b'OGCAP007' + struct.pack('<QII', 1000000, 16, 5))
+             (1, 0x100, 0x474a0200 | (row['domain'] << 1), 0),
+             (1, 0x14c, 0x80400011, 0), (1, 0x150, 0x80400011, 0), (1, 0xf4, 0x4000, 0),
+             (1, 0x11c, 1, 0)]
+    checks = [] if mode == 'cancel' else [(0x124, 0xffffffff,
+        0x11f05 if mode == 'write-fault' else 0x10f05 if mode == 'read-fault' else 0x18705)]
+    if checks:
+        checks += [(address(index), 0xffffffff if index < 8 else 0,
+                    detail[index] if index < 8 else 0) for index in range(WORDS)]
+    magic = b'OGCAP008' if mode == 'write-fault' else b'OGCAP010' if mode == 'read-fault' else \
+            b'OGCAP009' if mode == 'cancel' else b'OGCAP007'
+    data = bytearray(magic)
+    if mode == 'write-fault':
+        data.extend(struct.pack('<QI', row['allocation'] + row['imageOffset'] + WRITE_FAULT_OFFSET, 0x8000))
+    data.extend(struct.pack('<QII', 1000000, 16, 5))
     for fmt, rows in (('II', profile_value.discovery), ('QQ', [(0x1000, 0x2000)]),
                       ('IIII', trace), ('III', checks), ('II', [])):
         data.extend(struct.pack('<I', len(rows)))
         for item in rows:
             data.extend(struct.pack('<' + fmt, *item))
     return bytes(data)
+
+
+def synthetic_rows(count=RECOVERY_RECORDS):
+    rows = [dict(record=index, domain=index // 5 if count == RECOVERY_RECORDS else index,
+                 generation=9, allocation=0x1000 + index * 4096,
+                 allocationBytes=4096, imageOffset=0, imageBytes=1024)
+            for index in range(count)]
+    for row in rows:
+        row['pass'] = 8
+    return rows
 
 
 class JointGeometryLiveOracle(unittest.TestCase):
@@ -134,6 +157,133 @@ class JointGeometryLiveOracle(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed held GNZ3'):
             retired_receipt(changed, payload, 5, 7, self.row)
 
+    def test_recovery_schedule_and_exact_mode_receipts(self):
+        rows = synthetic_rows()
+        self.assertEqual([record_mode(index, True) for index in range(15)], list(MODES) * 3)
+        self.assertEqual([row['domain'] for row in rows], [domain for domain in range(3) for _ in range(5)])
+        for index, row in enumerate(rows):
+            mode = record_mode(index, True)
+            if mode == 'cancel':
+                continue
+            line = 0x9000 if mode == 'read-fault' else 0
+            value = held(row, mode, line)
+            payload = receipt_words(value, 'held', 5, 7, row, mode=mode, read_fault_line=line)
+            retired = dict(value, phase='retired', ownerReplay=True, retiredStatus=1, retiredIrq=1,
+                           retiredIrqAsserted=False, externalDrained=True, resets=1,
+                           resetsBetweenRecords=False, independentImagesRequired=True,
+                           clockQualified=False, fpsQualified=False, serviceCycles=5000,
+                           writeBusBytes=0 if mode in ('write-fault', 'read-fault') else 256)
+            response = retired_receipt(retired, payload, 5, 7, row, mode=mode,
+                                       read_fault_line=line)
+            self.assertTrue(response.startswith(b'OGJR0001'))
+            if mode in ('write-fault', 'read-fault'):
+                for key in ('physicalWriteFaults', 'physicalReadFaults', 'physicalReadFaultLine'):
+                    wrong = dict(value)
+                    wrong[key] ^= 1
+                    with self.subTest(record=index, key=key), self.assertRaises(ValueError):
+                        receipt_words(wrong, 'held', 5, 7, row, mode=mode, read_fault_line=line)
+                wrong_detail = value['gnz3'].copy()
+                wrong_detail[2] = 1
+                with self.subTest(record=index, word=2), self.assertRaises(ValueError):
+                    receipt_words(dict(value, gnz3=wrong_detail), 'held', 5, 7, row,
+                                  mode=mode, read_fault_line=line)
+            if mode == 'read-fault':
+                wrong_detail = value['gnz3'].copy()
+                wrong_detail[7] = 1
+                with self.assertRaises(ValueError):
+                    receipt_words(dict(value, gnz3=wrong_detail), 'held', 5, 7, row,
+                                  mode=mode, read_fault_line=line)
+            if mode in ('normal', 'normal-healthy'):
+                with self.assertRaises(ValueError):
+                    retired_receipt(dict(retired, writeBusBytes=0), payload, 5, 7, row, mode=mode)
+
+    def test_cancel_reset_receipts_are_complete_packets(self):
+        held_value = dict(phase='held', record=3, commandId=5, legacyStatus=0, status=0x21,
+                          irq=1, irqAsserted=False, externalDrained=False, physicalReadLine=0x9000,
+                          satp=0x80400011, heldReadCycles=7, resetHeldReadCycles=0, serviceCycles=100)
+        ack_value = dict(held_value, phase='ack', status=1, irq=3, irqAsserted=True,
+                         externalDrained=True, heldReadCycles=39, resetHeldReadCycles=32,
+                         serviceCycles=200)
+        retired_value = dict(ack_value, phase='retired', irq=1, irqAsserted=False,
+                             serviceCycles=300)
+        held_packet = reset_receipt(held_value, 'held', 5, 3, 0x9000, 0x80400011)
+        ack_packet = reset_receipt(ack_value, 'ack', 5, 3, 0x9000, 0x80400011, held_value)
+        retired_packet = reset_receipt(retired_value, 'retired', 5, 3, 0x9000, 0x80400011, ack_value)
+        self.assertEqual([len(packet) for packet in (held_packet, ack_packet, retired_packet)], [36] * 3)
+        self.assertEqual([packet[:8] for packet in (held_packet, ack_packet, retired_packet)],
+                         [b'OGJCH001', b'OGJCA001', b'OGJCV001'])
+        with self.assertRaises(ValueError):
+            reset_receipt(dict(ack_value, resetHeldReadCycles=31), 'ack', 5, 3, 0x9000,
+                          0x80400011, held_value)
+        with self.assertRaises(ValueError):
+            reset_receipt(dict(retired_value, status=0x21), 'retired', 5, 3, 0x9000,
+                          0x80400011, ack_value)
+
+    def test_geometry_read_line_uses_exact_gga_gng_rx_layout(self):
+        row = dict(self.row, domain=1)
+        pages = {base: bytearray(b'\xa5' * 4096) for base in
+                 (0x10000, 0x11000, 0x12000, 0x13000, 0x14000, 0x15000, 0x16000,
+                  0x17000, 0x18000, 0x19000)}
+
+        def put(base, word, value):
+            struct.pack_into('<I', pages[base], 4 * word, value)
+
+        for vpn, ppn, table in ((1, 0x10, 0x17000), (2, 0x13, 0x18000), (3, 0x14, 0x19000)):
+            put(0x11000, vpn, (table >> 12) << 10 | 1)
+            put(table, 0, ppn << 10 | 3)
+        put(0x11000, 4, 0x16 << 10 | 1)
+        put(0x16000, 0, 0x15 << 10 | 11)
+        put(0x10000, 0, 0x474e5108)
+        put(0x10000, 36, 1)
+        put(0x10000, 37, 0x800000)
+        put(0x10000, 40, 1)
+        put(0x10000, 41, 1024)
+        put(0x10000, 42, 1088)
+        for index, value in enumerate((0x47474101, 1088, 1, 1024, 1, 7, row['pass'], row['generation'])):
+            put(0x13000, index, value)
+        for index, value in enumerate((0, 0, 1, 0, 7, row['pass'], row['generation'], 3)):
+            put(0x13000, 16 + index, value)
+        put(0x13000, 16 + 12, 0xc00000)
+        for index, value in enumerate((0x474e4701, 1024, 1, 7, row['pass'], row['generation'])):
+            put(0x14000, index, value)
+        put(0x14000, 16, 0x1000040)
+        regs = {0x14c: 0x80400011, 0x150: 0x80400011, 0xf4: 0x400000, 0x108: 7}
+        with tempfile.TemporaryDirectory(dir=ROOT / '.artifacts') as directory:
+            path = Path(directory) / 'memory'
+            sparse(path, pages)
+            with SparseMemory(path) as memory:
+                self.assertEqual(memory.read(0x11004, 4), struct.pack('<I', 0x5c01))
+                self.assertEqual(memory.read(0x11008, 4), struct.pack('<I', 0x6001))
+                self.assertEqual(memory.read(0x18000, 4), struct.pack('<I', 0x4c03))
+                self.assertEqual(physical(memory, regs[0x14c], 0x800000, 64, 3), 0x13000)
+                self.assertEqual(geometry_read_line(memory, regs, row), 0x15040)
+                self.assertEqual(physical(memory, regs[0x14c], 0x1000040, 64, 11), 0x15040)
+                put(0x16000, 0, 0x15 << 10 | 3)
+                sparse(path, pages)
+            with SparseMemory(path) as memory:
+                with self.assertRaisesRegex(ValueError, 'permissions'):
+                    geometry_read_line(memory, regs, row)
+                put(0x16000, 0, 0x15 << 10 | 11)
+                put(0x13000, 16 + 12, 0x800000)
+                sparse(path, pages)
+            with SparseMemory(path) as memory:
+                with self.assertRaisesRegex(ValueError, 'GNG1|outside'):
+                    geometry_read_line(memory, regs, row)
+
+    def test_recovery_capture_magics_and_strict_schedule(self):
+        value = profile_words(profile())
+        for row in synthetic_rows():
+            mode = record_mode(row['record'], True)
+            command, regs, writable, fault = capture(packet(value, row, recovery=True),
+                                                     value.discovery, 7, row, recovery=True)
+            self.assertEqual((command, regs[0x100], writable[0]),
+                             (5, 0x474a0200 | (row['domain'] << 1), (0x1000, 0x2000)))
+            self.assertEqual(fault, (row['allocation'] + WRITE_FAULT_OFFSET, 0x8000)
+                             if mode == 'write-fault' else None)
+        with self.assertRaisesRegex(ValueError, 'format'):
+            capture(packet(value, synthetic_rows()[1], recovery=True), value.discovery, 7,
+                    synthetic_rows()[1])
+
     def test_synthetic_rows_bind_three_actual_image_allocations(self):
         rows = [{'record': index, 'domain': index, 'pass': 8, 'generation': 9,
                  'allocation': 0x1000 + index * 4096, 'allocationBytes': 4096,
@@ -156,6 +306,24 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 wrong['records'][2]['allocationBytes'] = 8192
                 with self.assertRaisesRegex(ValueError, 'allocation'):
                     original_records(wrong, memory)
+
+    def test_recovery_rows_require_fifteen_domain_grouped_allocations(self):
+        rows = synthetic_rows()
+        value = dict(context=7, cpuPreflight=False, records=rows)
+        with tempfile.TemporaryDirectory(dir=ROOT / '.artifacts') as directory:
+            path = Path(directory) / 'union.memory'
+            sparse(path, {row['allocation']: b'\xa5' * 4096 for row in rows})
+            with SparseMemory(path) as memory:
+                self.assertEqual(original_records(value, memory, recovery=True), (7, rows))
+                with self.assertRaises(ValueError):
+                    original_records(value, memory)
+                wrong = dict(value, records=[dict(row) for row in rows])
+                wrong['records'][5]['domain'] = 0
+                with self.assertRaisesRegex(ValueError, 'domain'):
+                    original_records(wrong, memory, recovery=True)
+                wrong = dict(value, records=[dict(row) for row in rows[:-1]])
+                with self.assertRaisesRegex(ValueError, 'record set'):
+                    original_records(wrong, memory, recovery=True)
 
     def test_writable_image_and_physical_guard_oracle(self):
         row = {'record': 0, 'domain': 0, 'pass': 8, 'generation': 9, 'allocation': 0x1000,
@@ -181,12 +349,35 @@ class JointGeometryLiveOracle(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'foreign'):
                 owned_writable([row, foreign], row, [(0x1000, 0x3000)])
 
+    def test_recovery_image_preservation_is_mode_aware(self):
+        row = dict(self.row, allocation=0x1000, allocationBytes=4096, imageOffset=64, imageBytes=1024)
+        initial = bytearray(b'\xa5' * 4096)
+        changed = initial.copy()
+        changed[64] ^= 1
+        with tempfile.TemporaryDirectory(dir=ROOT / '.artifacts') as directory:
+            before, after = (Path(directory) / name for name in ('before.memory', 'after.memory'))
+            sparse(before, {0x1000: bytes(initial)})
+            sparse(after, {0x1000: bytes(changed)})
+            with SparseMemory(before) as old, SparseMemory(after) as new:
+                for mode in ('normal', 'normal-healthy'):
+                    verify_guards(old, new, [row], row, [(0x1000, 0x2000)], mode=mode)
+                for mode in ('write-fault', 'read-fault', 'cancel'):
+                    fault = (0x1080, 0x8000) if mode == 'write-fault' else None
+                    with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, 'image'):
+                        verify_guards(old, new, [row], row, [(0x1000, 0x2000)], mode=mode, fault=fault)
+                with self.assertRaisesRegex(ValueError, 'first actual frame image line'):
+                    verify_guards(old, new, [row], row, [(0x1000, 0x2000)], mode='write-fault',
+                                   fault=(0x10c0, 0x8000))
+
     def test_cleanup_requires_one_reset_and_actual_revocations(self):
         value = dict(phase='cleanup', ownerCleanupObserved=True, contextCleanupObserved=True,
                      records=3, batches=4, pteClears=20, shootdowns=5, resetCount=1,
                      ramReplaced=False, imagesPreserved=True, externalDrained=True,
                      sourceQualificationRequired=True, clockQualified=False, fpsQualified=False)
         cleanup_checked(value)
+        cleanup_checked(dict(value, records=15), 15)
+        with self.assertRaises(ValueError):
+            cleanup_checked(dict(value, records=15))
         for key, wrong in (('records', 2), ('resetCount', 2), ('ramReplaced', True),
                            ('pteClears', 0), ('shootdowns', 0)):
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -216,10 +407,12 @@ class JointGeometryLiveOracle(unittest.TestCase):
             value = json.loads((session / 'original-inputs.json').read_text())
             with SparseMemory(session / 'union.memory') as memory:
                 context, rows = original_records(value, memory, preflight=True)
-            expected = profile_words(profile())
-            command, _, _ = capture((session / 'record-0.capture').read_bytes(),
-                                    expected.discovery, context, rows[0])
-            self.assertTrue(0 < command < 256)
+                expected = profile_words(profile())
+                command, regs, _, _ = capture((session / 'record-0.capture').read_bytes(),
+                                              expected.discovery, context, rows[0])
+                self.assertTrue(0 < command < 256)
+                read_line = geometry_read_line(memory, regs, rows[0])
+                self.assertTrue(read_line and not read_line & 63)
             for name in ('record-1.capture', 'record-2.capture', 'record-0.held.json',
                          'record-0.retire', 'record-0.retired.json', 'cleanup.begin', 'cleanup.json'):
                 self.assertFalse((session / name).exists(), name)
@@ -231,6 +424,22 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                      '--cpu-preflight'], check=True, capture_output=True, text=True,
                                     timeout=30)
             self.assertIn('DUT=false; fence=pending', result.stdout)
+            recovery_session = root / 'recovery-session'
+            recovery_session.mkdir()
+            result = subprocess.run([build / 'native-joint-geometry', unused_profile, recovery_session,
+                                     '--cpu-preflight', '--recovery'], check=True, capture_output=True,
+                                    text=True, timeout=30)
+            value = json.loads((recovery_session / 'original-inputs.json').read_text())
+            with SparseMemory(recovery_session / 'union.memory') as memory:
+                context, rows = original_records(value, memory, preflight=True, recovery=True)
+                self.assertEqual(len(rows), 15)
+                self.assertEqual([row['domain'] for row in rows], [0] * 5 + [1] * 5 + [2] * 5)
+                command, _, _, _ = capture((recovery_session / 'record-0.capture').read_bytes(),
+                                           expected.discovery, context, rows[0], recovery=True)
+                self.assertTrue(0 < command < 256)
+            for name in ('record-1.capture', 'record-3.capture', 'record-0.held.json',
+                         'record-0.reset.plan', 'cleanup.begin', 'cleanup.json'):
+                self.assertFalse((recovery_session / name).exists(), name)
 
     def test_controller_recipe_is_synthetic_and_has_no_mesa_mounts(self):
         import qualify_native_joint_geometry_live as controller
@@ -241,15 +450,19 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertIn('build_native_joint_geometry_live_producer.py --sanitize', command[-1])
         self.assertIn('exec /joint-out/build/native-joint-geometry /joint-out/profile.bin /joint-out/session',
                       command[-1])
+        self.assertFalse(command[-1].endswith('--recovery'))
+        recovery = controller.docker_command(Path('/joint-out'), 'geometry-recovery-test', 30, True)
+        self.assertTrue(recovery[-1].endswith('--recovery'))
+        self.assertEqual(recovery[-1].count('--recovery'), 1)
 
     def test_capture_requires_geometry_kind_and_complete_map(self):
         value = profile_words(profile())
         for domain in range(3):
             row = dict(self.row, domain=domain)
             data = packet(value, row)
-            command, regs, writable = capture(data, value.discovery, 7, row)
-            self.assertEqual((command, regs[0x100], writable),
-                             (5, 0x474a0200 | (domain << 1), [(0x1000, 0x2000)]))
+            command, regs, writable, fault = capture(data, value.discovery, 7, row)
+            self.assertEqual((command, regs[0x100], writable, fault),
+                             (5, 0x474a0200 | (domain << 1), [(0x1000, 0x2000)], None))
         with self.assertRaisesRegex(ValueError, 'format'):
             capture(b'OGCAP003' + packet(value, self.row)[8:], value.discovery, 7, self.row)
         wrong = bytearray(data)
@@ -269,6 +482,14 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertIn('OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3', fixture)
         self.assertIn('joint_geometry_pending_completion', mmio)
         self.assertIn('receipt.gnz3[i]', kernel)
+        self.assertIn('native_kernel_capture_joint_write_fault', kernel)
+        self.assertIn('native_kernel_capture_joint_uniform_read_fault', kernel)
+        self.assertIn('native_kernel_capture_joint_cancel', kernel)
+        bridge = (ROOT / 'scripts/native_joint_geometry_live_bridge.h').read_text()
+        caller = (ROOT / 'userspace/tests/native_joint_geometry_live_flow.c').read_text()
+        self.assertIn('JOINT_GEOMETRY_LIVE_RECOVERY_RECORDS = 3 *', bridge)
+        self.assertIn('index / JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN', caller)
+        self.assertIn('SYNTHETIC_PRIVATE_GEOMETRY_RECOVERY_DUT_CLEANUP records=15', caller)
         self.assertNotIn('OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY', drm)
         self.assertNotIn('OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY', uapi)
         self.assertNotIn('opengpu_protected_tessellation_joint_geometry_ioctl', submit)

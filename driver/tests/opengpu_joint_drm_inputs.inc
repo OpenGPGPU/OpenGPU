@@ -156,42 +156,70 @@ struct joint_geometry_drm_inputs {
 static void joint_geometry_drm_inputs_init(struct native_kernel_session *s,
     struct joint_geometry_drm_inputs *inputs,u32 domain,u32 code,u32 defaults)
 {
-    u32 program[19];
-    program[0]=2u<<7|0x13u;
-    for(u32 component=0;component<4;++component) {
-        program[1+2*component]=(u32)component<<20|(10+component)<<7|0x13u;
-        program[2+2*component]=32u<<25|(10+component)<<20|2u<<15|(14+component)<<7|0x0bu;
-        program[10+component]=33u<<25|(14+component)<<20|(10+component)<<15|0x0bu;
-    }
-    program[9]=1u<<20|20u<<7|0x13u;
-    program[14]=35u<<25|0x0bu;
-    program[15]=(4095u<<20)|20u<<15|20u<<7|0x13u;
-    const u32 branch_bits=(u32)-24 &8191u;
-    const u32 negative_branch=(branch_bits>>12)<<31|((branch_bits>>11)&1u)<<7|
-        ((branch_bits>>5)&63u)<<25|((branch_bits>>1)&15u)<<8|20u<<15|1u<<12|0x63u;
-    program[16]=negative_branch;program[17]=36u<<25|0x0bu;program[18]=OPENGPU_SHADER_CEASE;
+    static const u32 control_program[26]={
+        0x0104f057,0x3f800537,0x5e0541d7,0x5e003157,0x00700293,
+        0x5e02c257,0x5201802b,0x5a41002b,0x00f00293,0x5e02c257,0x5a41002b,0x01700293,
+        0x5e02c257,0x5a41002b,0x01f00293,0x5e02c257,0x5a41002b,0x02700293,
+        0x5e02c257,0x5a41002b,0x02f00293,0x5e02c257,0x5a41002b,0x0000000b,OPENGPU_SHADER_CEASE,
+    };
+    static const u32 point_program[6]={
+        0x00300193,0x3f800337,0x4261800b,0x4600000b,0x4800000b,OPENGPU_SHADER_CEASE,
+    };
+    static const u32 fragment_program[15]={
+        0x00241293,0x005082b3,0xc1027057,0x00500613,
+        0x5e0640d7,0x5e064157,0x7fc28313,0x7fc30313,
+        0x7fc30313,0x40c30313,0x020360a7,0x7fc30313,
+        0x20430313,0x02036127,OPENGPU_SHADER_CEASE,
+    };
     memset(inputs,0,sizeof(*inputs));
     joint_drm_inputs_init(s,&inputs->base,domain,code,defaults);
     u32 *job=inputs->base.job,*sequence=inputs->base.sequence;
+    const struct jt_layout *layout=&jt_layouts[domain];
     job[0]=0x474e5107u+domain;job[2]=3;job[36]=1;job[40]=1;job[41]=1024;job[42]=1088;
     inputs->base.state[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD]=5;
     inputs->base.state[OPENGPU_TYPED_FRAGMENT_STATE_HEADER_HANDLE_WORD]=0;
     inputs->base.draw[343]=inputs->base.draw[344]=0;
-    sequence[37]=sequence[38]=0;sequence[192]=sequence[193]=0;
+    sequence[16]=1;sequence[37]=sequence[38]=4;sequence[26]=sequence[27]=0x3f800000;
+    inputs->base.range.patch_count=1;
+    inputs->base.range.slice.patches_per_instance=1;
+    inputs->base.range.slice.instances=1;
+    inputs->base.draw[311]=2;
+    inputs->base.draw[325]=1;
+    sequence[220+(domain!=0)]=0;sequence[192]=sequence[193]=0;
+    sequence[layout->output_vertices]=2;sequence[layout->patch_components]=0;
+    sequence[layout->control_local]=2;sequence[layout->control_local+1]=1;sequence[layout->control_local+2]=1;
+    for(unsigned i=0;i<8;++i)sequence[layout->bases+i]=0;
+    sequence[layout->selections]=0;
+    void *code_bytes=original_handle(s,code)->gem.vaddr;
+    for(unsigned i=0;i<26;++i)word((u8 *)code_bytes+64,4*i,control_program[i]);
+    const u32 tes=inputs->base.plan.evaluation_program.handle;
+    void *tes_bytes=original_handle(s,tes)->gem.vaddr;
+    for(unsigned i=0;i<6;++i)word((u8 *)tes_bytes+64,4*i,point_program[i]);
     inputs->geometry_code=test_gem(s,4096).handle;
     void *bytes=original_handle(s,inputs->geometry_code)->gem.vaddr;
-    for(unsigned i=0;i<19;++i)word((u8 *)bytes+64,4*i,program[i]);
+    for(unsigned i=0;i<6;++i)word((u8 *)bytes+64,4*i,point_program[i]);
+    for(unsigned i=0;i<15;++i)word((u8 *)bytes+128,4*i,fragment_program[i]);
+    const struct drm_opengpu_native_program_view control_view={.handle=code,.offset=64,
+        .bytes=sizeof(control_program),.entry_offset=0};
+    const struct drm_opengpu_native_program_view evaluation_view={.handle=tes,.offset=64,
+        .bytes=sizeof(point_program),.entry_offset=0};
+    const struct drm_opengpu_native_program_view fragment_view={.handle=inputs->geometry_code,.offset=128,
+        .bytes=sizeof(fragment_program),.entry_offset=0};
+    inputs->base.plan.control_program=control_view;
+    inputs->base.plan.evaluation_program=evaluation_view;
+    inputs->base.draw_plan.fragment_program=fragment_view;
+    inputs->base.state_plan.fragment_program=fragment_view;
     struct opengpu_joint_geometry_plan *g=&inputs->geometry;
     g->sequence_index=0;g->state_handle=0;g->command_id=3;g->gs_task_id_base=100;
     g->program=(struct drm_opengpu_native_program_view){.handle=inputs->geometry_code,.offset=64,
-        .bytes=sizeof(program),.entry_offset=0};
+        .bytes=sizeof(point_program),.entry_offset=0};
     u32 *n=g->gng;
     n[0]=0x474e4701u;n[1]=1024;n[2]=1;n[3]=s->context.id;n[4]=8;n[5]=9;
-    n[6]=domain?3:2;n[7]=1;n[8]=1;n[9]=1;n[10]=1;n[11]=1;n[13]=1;n[14]=1;n[15]=1;
-    n[96]=1;g->evaluation_components[0]=128;
+    n[6]=domain?3:2;n[7]=1;n[8]=0;n[9]=1;n[10]=0;n[11]=4;n[12]=0;n[13]=1;n[14]=1;n[15]=1;
+    n[96]=1;n[97]=0;n[98]=1;n[99]=1;n[100]=1;n[101]=2;n[102]=1;n[103]=3;
     inputs->plan=(struct opengpu_protected_tessellation_joint_geometry_plan){
         .sequence_index=inputs->base.plan.sequence_index,.state_handle=inputs->base.plan.state_handle,
-        .control_program=inputs->base.plan.control_program,.evaluation_program=inputs->base.plan.evaluation_program,
+        .control_program=control_view,.evaluation_program=evaluation_view,
         .control_uniforms=inputs->base.plan.control_uniforms,.evaluation_uniforms=inputs->base.plan.evaluation_uniforms,
     };
     inputs->source=(struct opengpu_protected_tessellation_joint_geometry_source){

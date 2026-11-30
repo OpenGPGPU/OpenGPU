@@ -7,7 +7,11 @@ from native_graphics_uniform_oracle import require
 
 WORDS = 46
 RECORDS = 3
+RECOVERY_PER_DOMAIN = 5
+RECOVERY_RECORDS = 3 * RECOVERY_PER_DOMAIN
+MODES = ('normal', 'write-fault', 'read-fault', 'cancel', 'normal-healthy')
 IMAGE_BYTES = 1024
+WRITE_FAULT_OFFSET = 64
 PREFIX_BASE = 0x180
 TAIL_BASE = 0x540
 GEOMETRY_BASE = 0x560
@@ -28,6 +32,26 @@ def address(word):
 
 def wide(words, first, count):
     return sum(words[first + index] << (32 * index) for index in range(count))
+
+
+def record_mode(index, recovery=False):
+    require(type(index) is int and 0 <= index < (RECOVERY_RECORDS if recovery else RECORDS),
+            'invalid geometry record index')
+    return MODES[index % RECOVERY_PER_DOMAIN] if recovery else 'normal'
+
+
+def completion_status(mode, command):
+    require(mode in MODES and mode != 'cancel', 'invalid geometry completion mode')
+    base = 0x11f00 if mode == 'write-fault' else 0x10f00 if mode == 'read-fault' else 0x18700
+    return base | command
+
+
+def detail_prefix(mode, context, row):
+    require(mode in MODES and mode != 'cancel', 'invalid geometry report mode')
+    flags = 0xb3 if mode == 'write-fault' else 0xa9 if mode == 'read-fault' else 0x80 | (0x40 if row.get('clearOnly', False) else 0)
+    retired = 0 if mode == 'read-fault' else row.get('retiredRanges', 1)
+    return (MAGIC, flags, 0, context, row['pass'], row['generation'],
+            row.get('capturedEntries', 1), retired)
 
 
 def decode(words):
@@ -94,20 +118,21 @@ def profile_words(profile):
     return GeometryProfile(words, registers)
 
 
-def original_records(value, initial, *, preflight=False):
+def original_records(value, initial, *, preflight=False, recovery=False):
     required_flags(value, dict(cpuPreflight=preflight))
     require(set(value) == {'context', 'cpuPreflight', 'records'}, 'invalid synthetic geometry input fields')
     context = uint(value.get('context'))
     rows = value.get('records')
-    require(context and type(rows) is list and len(rows) == RECORDS, 'invalid synthetic geometry record set')
+    count = RECOVERY_RECORDS if recovery else RECORDS
+    require(context and type(rows) is list and len(rows) == count, 'invalid synthetic geometry record set')
     allocations = set()
     available = {(first, end) for first, end, _ in initial.ranges}
     for index, row in enumerate(rows):
         require(type(row) is dict and set(row) == {'record', 'domain', 'pass', 'generation', 'allocation',
                                                   'allocationBytes', 'imageOffset', 'imageBytes'},
                 'invalid synthetic geometry record fields')
-        required_flags(row, {'record': index, 'domain': index, 'pass': 8, 'generation': 9,
-                             'imageOffset': 0, 'imageBytes': IMAGE_BYTES})
+        required_flags(row, {'record': index, 'domain': index // RECOVERY_PER_DOMAIN if recovery else index,
+                             'pass': 8, 'generation': 9, 'imageOffset': 0, 'imageBytes': IMAGE_BYTES})
         allocation = uint(row['allocation'], 64)
         size = uint(row['allocationBytes'], 64)
         require(allocation and not allocation & 4095 and size and not size & 4095 and
@@ -141,9 +166,24 @@ def owned_writable(rows, row, writable):
     return intervals
 
 
-def verify_guards(before, after, rows, row, writable):
+def verify_guards(before, after, rows, row, writable, *, mode='normal', fault=None):
     require(before.ranges == after.ranges, 'synthetic DUT replaced physical allocations')
+    require(mode in MODES, 'invalid synthetic geometry preservation mode')
     intervals = owned_writable(rows, row, writable)
+    image = row['allocation'] + row['imageOffset']
+    image_end = image + row['imageBytes']
+    preserved = mode in ('write-fault', 'read-fault', 'cancel')
+    if mode == 'write-fault':
+        require(type(fault) is tuple and len(fault) == 2 and
+                fault[0] == image + WRITE_FAULT_OFFSET and fault[1] and not fault[1] & 63,
+                'geometry write fault is not the first actual frame image line')
+    else:
+        require(fault is None, 'unexpected geometry write fault')
+    if preserved:
+        old_image, new_image = before.read(image, row['imageBytes']), after.read(image, row['imageBytes'])
+        if old_image != new_image:
+            offset = next(i for i, (left, right) in enumerate(zip(old_image, new_image)) if left != right)
+            raise ValueError(f'failed or cancelled geometry record changed its image at {image + offset:#x}')
     require(all(any(first >= start and end <= limit for start, limit, _ in before.ranges)
                 for first, end in intervals), 'synthetic writable range escapes an actual allocation')
     for start, limit, _ in before.ranges:
@@ -178,36 +218,126 @@ def cleanup_checked(value, records=RECORDS):
         require(uint(value.get(key)) > 0, 'missing synthetic geometry cleanup ' + key)
 
 
-def receipt_words(value, phase, command, context, row):
+def receipt_words(value, phase, command, context, row, *, mode='normal', read_fault_line=0):
+    write_fault = mode == 'write-fault'
+    read_fault = mode == 'read-fault'
+    require(mode in MODES and mode != 'cancel', 'invalid geometry receipt mode')
+    require(not read_fault or read_fault_line, 'geometry read fault lacks its exact GS code line')
+    require(read_fault or not read_fault_line, 'unexpected geometry read fault line')
     required_flags(value, dict(phase=phase, record=row['record'], commandId=command,
-        completion=0x18700 | command, physicalWriteFaults=0, physicalReadFaults=0,
+        completion=completion_status(mode, command), physicalWriteFaults=int(write_fault),
+        physicalReadFaults=int(read_fault), physicalReadFaultLine=read_fault_line,
         heldIrq=3, heldIrqAsserted=True, heldCompletionDrained=True,
         readOnlyGuards=True, sourceQualificationRequired=True))
     detail = decode(value.get('gnz3'))
     read = uint(value.get('metadataReadBytes'), 64)
     legacy, status = uint(value.get('heldLegacyStatus')), uint(value.get('heldStatus'))
-    flags = 0x80 | (0x40 if row.get('clearOnly', False) else 0)
-    require(detail[:8] == (MAGIC, flags, 0, context, row['pass'], row['generation'],
-                           row.get('capturedEntries', 1), row.get('retiredRanges', 1)) and
+    require(detail[:8] == detail_prefix(mode, context, row) and
             read and not read & 63 and status & 2 and not status & ~0x23,
             'GNZ3 does not describe the expected joint geometry retirement')
     return struct.pack('<3I46IQ4I', row['record'], command, value['completion'], *detail,
                        read, legacy, status, 3, 1)
 
 
-def retired_receipt(value, held, command, context, row):
+def retired_receipt(value, held, command, context, row, *, mode='normal', read_fault_line=0):
     required_flags(value, dict(ownerReplay=True, retiredStatus=1, retiredIrq=1,
         retiredIrqAsserted=False, externalDrained=True, resets=1, resetsBetweenRecords=False,
         independentImagesRequired=True, clockQualified=False, fpsQualified=False))
-    payload = receipt_words(value, 'retired', command, context, row)
+    payload = receipt_words(value, 'retired', command, context, row, mode=mode,
+                            read_fault_line=read_fault_line)
     require(payload == held, 'retired DUT receipt changed held GNZ3 ownership or counters')
-    require(uint(value.get('serviceCycles'), 64) > 0 and uint(value.get('writeBusBytes'), 64) > 0,
+    require(uint(value.get('serviceCycles'), 64) > 0 and
+            (mode in ('write-fault', 'read-fault') or uint(value.get('writeBusBytes'), 64) > 0),
             'no observed service or required writes for the geometry record')
     return b'OGJR0001' + payload + struct.pack('<4I', 1, 1, 0, 1)
 
 
-def capture(data, discovery, context, row):
-    require(data[:8] == b'OGCAP007', 'wrong protected joint geometry capture format')
+def reset_receipt(value, phase, command, record, read_line, satp, previous=None):
+    require((phase == 'held') == (previous is None), 'geometry reset phase lacks its preceding receipt')
+    required_flags(value, dict(phase=phase, record=record, commandId=command, legacyStatus=0,
+                               satp=satp, externalDrained=phase != 'held', physicalReadLine=read_line))
+    status, irq = uint(value.get('status')), uint(value.get('irq'))
+    pin = value.get('irqAsserted')
+    holds = uint(value.get('heldReadCycles'), 64)
+    reset_holds = uint(value.get('resetHeldReadCycles'), 64)
+    cycles = uint(value.get('serviceCycles'), 64)
+    require(type(pin) is bool and pin == bool(irq & 2) and holds and cycles,
+            'missing original held AXI response')
+    if phase == 'held':
+        require(status in (0x20, 0x21) and irq in (1, 3) and reset_holds == 0,
+                'selected GS read is outside an active geometry command')
+        magic = b'OGJCH001'
+    elif phase == 'ack':
+        require(status == 1 and irq == 3 and reset_holds >= 32 and
+                holds >= previous['heldReadCycles'] + reset_holds,
+                'geometry reset released the held response before the reset drain')
+        magic = b'OGJCA001'
+    else:
+        require(phase == 'retired' and status == irq == 1 and
+                holds == previous['heldReadCycles'] and
+                reset_holds == previous['resetHeldReadCycles'],
+                'geometry reset IRQ retirement changed the drain')
+        magic = b'OGJCV001'
+    if previous:
+        require(cycles > previous['serviceCycles'], 'geometry reset receipt did not advance')
+    return magic + struct.pack('<7I', record, command, 0, status, irq, int(pin),
+                               int(value['externalDrained']))
+
+
+def physical(memory, satp, va, count, permission):
+    uint(va)
+    uint(count, 64)
+    require(count and va + count <= 1 << 32 and satp >> 31 == 1 and satp >> 22 & 0x1ff,
+            'invalid protected Sv32 interval')
+    root = (satp & 0x3fffff) << 12
+    start = va & ~4095
+    first = None
+    for address in range(start, va + count, 4096):
+        table, = struct.unpack('<I', memory.read(root + 4 * (address >> 22), 4))
+        require(table & 15 == 1, f'missing protected Sv32 upper PTE: {table:#x}')
+        leaf, = struct.unpack('<I', memory.read(((table >> 10) << 12) +
+                                                4 * (address >> 12 & 1023), 4))
+        require(leaf & 15 == permission, f'protected Sv32 leaf has the wrong permissions: {leaf:#x}')
+        page = (leaf >> 10) << 12
+        if first is None:
+            first = page + (va & 4095)
+        require(page == (first & ~4095) + address - start,
+                'noncontiguous original view')
+    memory.read(first, count)
+    return first
+
+
+def geometry_read_line(memory, regs, row):
+    satp, root = regs[0x14c], regs[0xf4]
+    require(satp == regs[0x150] and not root & 4095,
+            'geometry read selection lost its shared Sv32 context or root')
+
+    def words(va, count):
+        data = memory.read(physical(memory, satp, va, count * 4, 3), count * 4)
+        return struct.unpack('<' + 'I' * count, data)
+
+    owner = words(root, 128)
+    require(owner[0] == 0x474e5107 + row['domain'] and owner[36] == 1 and owner[37] and
+            not owner[37] & 63 and owner[40:43] == (1, 1024, 1088),
+            'geometry root lacks its exact GGA1 layout')
+    table = words(owner[37], 16)
+    require(table[:8] == (0x47474101, 1088, 1, 1024, 1, regs[0x108], row['pass'], row['generation']),
+            f'geometry root points to the wrong GGA1 header: {table[:8]}')
+    entry = words(owner[37] + 64, 256)
+    require(entry[:8] == (0, 0, row['domain'], 0, regs[0x108], row['pass'], row['generation'], 3),
+            'geometry GGA1 entry changed its identity or GS command')
+    gng = words(entry[12], 32)
+    require(gng[:6] == (0x474e4701, 1024, 1, regs[0x108], row['pass'], row['generation']) and
+            gng[16] and not gng[16] & 3, 'geometry entry points to the wrong GNG1 program')
+    line = gng[16] & ~63
+    return physical(memory, satp, line, 64, 11)
+
+
+def capture(data, discovery, context, row, *, recovery=False):
+    mode = record_mode(row['record'], recovery)
+    magic = {'normal': b'OGCAP007', 'write-fault': b'OGCAP008',
+             'read-fault': b'OGCAP010', 'cancel': b'OGCAP009', 'normal-healthy': b'OGCAP007'}[mode]
+    require(data[:8] == magic, 'wrong protected joint geometry capture format')
     cursor = 8
 
     def take(fmt):
@@ -223,6 +353,7 @@ def capture(data, discovery, context, row):
         require(count <= maximum, 'oversize protected joint geometry capture section')
         return [take(fmt) for _ in range(count)]
 
+    fault = take('QI') if mode == 'write-fault' else None
     budget, hold, command = take('QII')
     require(0 < budget <= 1000000000 and 8 <= hold <= 4096 and command < 256,
             'invalid protected geometry execution bounds')
@@ -231,21 +362,32 @@ def capture(data, discovery, context, row):
     writable = section('QQ', 4096)
     trace = section('IIII', 65536)
     checks = section('III', 256)
-    require(not section('II', 256) and cursor == len(data) and len(checks) == 47,
+    require(not section('II', 256) and cursor == len(data) and
+            len(checks) == (0 if mode == 'cancel' else 47),
             'invalid protected geometry completion witnesses')
     end = 0
     for first, last in writable:
         require(end <= first < last <= 1 << 32, 'invalid protected geometry writable interval')
         end = last
+    if fault:
+        image = row['allocation'] + row['imageOffset'] + WRITE_FAULT_OFFSET
+        require(fault[0] == image and fault[1] and not fault[1] & 63,
+                'geometry write fault is outside the first original frame image line')
     regs = {item[1]: item[2] for item in trace if item[0] == 1}
     require(regs.get(0xc4) == command and regs.get(0xc8) == 15 and regs.get(0xfc) == 512 and
             regs.get(0x108) == context and regs.get(0x10c) == row['pass'] and
             regs.get(0x110) == row['generation'] and
             regs.get(0x100, 0) == 0x474a0200 | (row['domain'] << 1) and
-            trace[-1:] == [(1, 0x11c, 1, 0)],
-            f'protected geometry MMIO command changed its original identity or domain: '
+            regs.get(0x14c, 0) >> 31 == 1 and regs.get(0x14c, 0) >> 22 & 0x1ff and
+            regs.get(0x14c) == regs.get(0x150) and regs.get(0xf4, 0) and
+            not regs.get(0xf4, 0) & 4095 and trace[-1:] == [(1, 0x11c, 1, 0)],
+            f'protected geometry MMIO command changed its original identity, domain or Sv32 context: '
             f'command={command} context={context} row={row} regs={regs} tail={trace[-1:]}')
-    require([item[0] for item in checks] == [0x124] + [address(index) for index in range(WORDS)] and
-            [item[1] for item in checks] == [0xffffffff] + [0xffffffff] * 8 + [0] * 38,
-            'protected geometry capture lost the GNZ3 address map or report kind')
-    return command, regs, writable
+    if mode != 'cancel':
+        prefix = detail_prefix(mode, context, row)
+        expected = [(0x124, 0xffffffff, completion_status(mode, command))]
+        expected += [(address(index), 0xffffffff if index < 8 else 0,
+                      prefix[index] if index < 8 else 0) for index in range(WORDS)]
+        require(checks == expected,
+                'protected geometry capture lost the exact GNZ3 address map, completion or report kind')
+    return command, regs, writable, fault
