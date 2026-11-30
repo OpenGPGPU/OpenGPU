@@ -179,9 +179,11 @@
   并通过完整图像与 guard 校验、GNZ3 退役及 PTE/context 清理。完整资源、独立并发 owner 与
   2-CU VGA60 仍待验收，完成数为 15/40。
   [结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-vertex-shader-mutation)。
-- P40 原 Mesa 五阶段 32×64 动态 patch 的三域 TES 程序各为 455 个指令字，
-  均通过私有 DRM/Sv32 构建与 CPU 捕获预检。完整 patch 的实际 DUT 执行和图像校验仍待验收。
-  [结果与复现](TESSELLATION_DYNAMIC_PATCH_READ.md#full-patch-geometry-cpu-preflight)。
+- P40 原 Mesa 五阶段已在同一断言版双 CU 几何 DUT 上通过两种布局的三域回放，共六笔 4×4
+  indexed PATCHES。32×64 与 32×60 加 120 个 per-patch 分量的 TES 程序分别为 455 和
+  498 个指令字。每笔通过四 MRT 的独立像素校验、保护区检查、GNZ3 退役和 PTE/context 清理。
+  独立并发 owner、其余资源/配置矩阵与 2-CU VGA60 仍待验收，完成数为 15/40。
+  [结果与复现](TESSELLATION_DYNAMIC_PATCH_READ.md#full-patch-geometry-dut-replay)。
 - P16 原 draw catalog/invocation range 捕获、内部语言程序 v3、程序快照
   权限边界与 FS8/9 私有程序验证的六个逻辑提交已通过 #825 合入。
   [交付范围、结果与限制](P16_INVOCATION_SOURCE_DELIVERY.md)：准确交付源完整 host
