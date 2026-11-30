@@ -184,6 +184,11 @@
   498 个指令字。每笔通过四 MRT 的独立像素校验、保护区检查、GNZ3 退役和 PTE/context 清理。
   独立并发 owner、其余资源/配置矩阵与 2-CU VGA60 仍待验收，完成数为 15/40。
   [结果与复现](TESSELLATION_DYNAMIC_PATCH_READ.md#full-patch-geometry-dut-replay)。
+- P39/P40 双 CU 小电路并发检查通过。暂存区清零后，CU1 执行 VS、写入并封口 patch，
+  随后逐字读回均正确。独立的 isoline 用例验证实际 TES 结果在取消时排空，并用原标签读取新
+  TCS patch。两项检查中 CU0 均在图形侧结束后等到自己的读响应才退役。
+  原 Mesa 三域 protected 并发、其余资源和配置及 2-CU VGA60 仍待验收，完成数为 15/40。
+  [结果与复现](TESSELLATION_DYNAMIC_PATCH_READ.md#concurrent-owners-on-compact-rtl)。
 - P16 原 draw catalog/invocation range 捕获、内部语言程序 v3、程序快照
   权限边界与 FS8/9 私有程序验证的六个逻辑提交已通过 #825 合入。
   [交付范围、结果与限制](P16_INVOCATION_SOURCE_DELIVERY.md)：准确交付源完整 host
