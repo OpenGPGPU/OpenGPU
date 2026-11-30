@@ -240,7 +240,7 @@ static void tes_move(struct builder *b,unsigned dst_file,unsigned dst,unsigned m
     i.Src[0].Register.SwizzleX=i.Src[0].Register.SwizzleY=i.Src[0].Register.SwizzleZ=i.Src[0].Register.SwizzleW=channel;
     APPEND(b,tgsi_build_full_instruction,i);
 }
-static void tes_register_pressure(struct builder *b,bool overlap){
+static void tes_program_start(struct builder *b){
     memset(b,0,sizeof(*b));
     b->h=(void *)b->t;
     *b->h=tgsi_build_header();
@@ -260,6 +260,15 @@ static void tes_register_pressure(struct builder *b,bool overlap){
     v.Immediate.DataType=TGSI_IMM_UINT32;v.Immediate.NrTokens=5;
     v.u[0].Uint=0x3f800000;v.u[1].Uint=0x40000000;
     APPEND(b,tgsi_build_full_immediate,v);
+}
+static void tes_program_end(struct builder *b){
+    struct tgsi_full_instruction end=tgsi_default_full_instruction();
+    end.Instruction.Opcode=TGSI_OPCODE_END;
+    end.Instruction.NumSrcRegs=end.Instruction.NumDstRegs=0;
+    APPEND(b,tgsi_build_full_instruction,end);
+}
+static void tes_register_pressure(struct builder *b,bool overlap){
+    tes_program_start(b);
     tes_move(b,TGSI_FILE_TEMPORARY,0,1,TGSI_FILE_IMMEDIATE,0,0);
     for(unsigned i=1;i<20;i++){
         tes_move(b,TGSI_FILE_TEMPORARY,i,1,TGSI_FILE_IMMEDIATE,0,1);
@@ -269,10 +278,7 @@ static void tes_register_pressure(struct builder *b,bool overlap){
         tes_move(b,TGSI_FILE_OUTPUT,0,2,TGSI_FILE_TEMPORARY,i,0);
     tes_move(b,TGSI_FILE_OUTPUT,0,1,TGSI_FILE_TEMPORARY,0,0);
     tes_move(b,TGSI_FILE_OUTPUT,0,12,TGSI_FILE_IMMEDIATE,0,0);
-    struct tgsi_full_instruction end=tgsi_default_full_instruction();
-    end.Instruction.Opcode=TGSI_OPCODE_END;
-    end.Instruction.NumSrcRegs=end.Instruction.NumDstRegs=0;
-    APPEND(b,tgsi_build_full_instruction,end);
+    tes_program_end(b);
 }
 static void check_tes_temporary_reuse(void){
     struct builder b;
@@ -292,9 +298,46 @@ static void check_tes_temporary_reuse(void){
     rejected(&b,words,layout);
     puts("TES temporary reuse and overlapping pressure PASS (literal tokens, CPU only)");
 }
+static void tes_word_pressure(struct builder *b,bool immediate){
+    tes_program_start(b);
+    tes_move(b,TGSI_FILE_TEMPORARY,0,1,TGSI_FILE_IMMEDIATE,0,0);
+    tes_move(b,TGSI_FILE_TEMPORARY,1,1,TGSI_FILE_IMMEDIATE,0,1);
+    struct tgsi_full_instruction add=tgsi_default_full_instruction();
+    add.Instruction.Opcode=TGSI_OPCODE_UADD;
+    add.Instruction.NumSrcRegs=2;
+    add.Instruction.NumDstRegs=1;
+    add.Dst[0].Register.File=TGSI_FILE_TEMPORARY;
+    add.Dst[0].Register.WriteMask=1;
+    add.Src[0].Register.File=TGSI_FILE_TEMPORARY;
+    add.Src[1].Register.File=immediate?TGSI_FILE_IMMEDIATE:TGSI_FILE_TEMPORARY;
+    add.Src[1].Register.Index=immediate?0:1;
+    for(unsigned i=0;i<130;i++)APPEND(b,tgsi_build_full_instruction,add);
+    tes_move(b,TGSI_FILE_OUTPUT,0,1,TGSI_FILE_TEMPORARY,0,0);
+    tes_move(b,TGSI_FILE_OUTPUT,0,14,TGSI_FILE_IMMEDIATE,0,0);
+    tes_program_end(b);
+}
+static void check_tes_compact_operands(void){
+    struct builder b;
+    struct opengpu_native_tess_layout layout;
+    struct opengpu_native_tess_program p;
+    tes_word_pressure(&b,false);
+    unsigned words=b.h->HeaderSize+b.h->BodySize;
+    assert(!opengpu_native_tess_uniform_reflect(b.t,words,5,128,2,&layout));
+    assert(!opengpu_native_tess_uniform_emit(b.t,words,&layout,&p));
+    const uint32_t add_from_temporaries=(1u<<25)|(2u<<20)|(3u<<15)|(22u<<7)|0x57;
+    unsigned count=0;
+    for(unsigned i=0;i<p.words;i++)if(p.code[i]==add_from_temporaries)count++;
+    assert(count==130);
+    tes_word_pressure(&b,true);
+    words=b.h->HeaderSize+b.h->BodySize;
+    assert(!opengpu_native_tess_uniform_reflect(b.t,words,5,128,2,&layout));
+    rejected(&b,words,layout);
+    puts("TES direct temporary operands and the instruction-word limit PASS (literal tokens, CPU only)");
+}
 int main(void)
 {
     check_tes_temporary_reuse();
+    check_tes_compact_operands();
     old_vs_isolation();dynamic_guards();language_guards();(void)first_ucmp();
     struct builder b;struct opengpu_native_tess_program out;
     for(unsigned stage=4;stage<=5;stage++){
