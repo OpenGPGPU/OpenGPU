@@ -3,6 +3,7 @@
  * qualification. The kernel bridge owns actual BUILD, enqueue and retirement. */
 #define main unused_cs_callback_main
 #define OPENGPU_CS_NATIVE_LAYOUT
+#define OPENGPU_CS_CALLBACK_BO_SLOTS 1024u
 #define OPENGPU_CS_REAL_TGSI_DUMP
 #define OPENGPU_CS_REAL_MESA_SURFACES
 #include "cs_callback_flow.c"
@@ -221,9 +222,9 @@ static void submit_domain(struct pipe_context *pipe, const struct opengpu_native
 
 int main(int argc, char **argv)
 {
-    const bool uniform_cancel = argc == 5 && !strcmp(argv[4], "--uniform-cancel");
-    if (argc != 4 && !uniform_cancel) {
-        fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight SESSION_DIR [--uniform-cancel]\n",
+    const bool uniform_recovery = argc == 5 && !strcmp(argv[4], "--uniform-recovery");
+    if (argc != 4 && !uniform_recovery) {
+        fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight SESSION_DIR [--uniform-recovery]\n",
               stderr);
         return 2;
     }
@@ -256,22 +257,22 @@ int main(int argc, char **argv)
     assert(layout);
     fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"records\":[",
         context, cpu_preflight ? "true" : "false");
-    const unsigned count = uniform_cancel ? JOINT_GEOMETRY_MESA_CANCEL_RECORDS : JOINT_GEOMETRY_LIVE_RECORDS;
+    const unsigned count = uniform_recovery ? JOINT_GEOMETRY_MESA_RECOVERY_RECORDS : JOINT_GEOMETRY_LIVE_RECORDS;
     for (unsigned record = 0; record < count; record++)
         submit_domain(pipe, &caps, argv[1], argv[3], record,
-            uniform_cancel ? record / JOINT_GEOMETRY_MESA_CANCEL_PER_DOMAIN : record, layout);
+            uniform_recovery ? record / JOINT_GEOMETRY_MESA_RECOVERY_PER_DOMAIN : record, layout);
     fputs("]}\n", layout);
     assert(!fclose(layout));
 
     joint_geometry_live_export(session, argv[3]);
     joint_geometry_live_run(session, count, cpu_preflight,
-        uniform_cancel ? JOINT_GEOMETRY_LIVE_MESA_CANCEL : JOINT_GEOMETRY_LIVE_NORMAL);
+        uniform_recovery ? JOINT_GEOMETRY_LIVE_MESA_RECOVERY : JOINT_GEOMETRY_LIVE_NORMAL);
     assert(!native_kernel_session_destroy(session));
     pipe->destroy(pipe);
     screen->destroy(screen);
     native_kernel_profile_destroy(profile);
-    if (uniform_cancel)
-        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_CANCEL_DUT_CLEANUP records=9 domains=isoline,triangle,quad");
+    if (uniform_recovery)
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_RECOVERY_DUT_CLEANUP records=27 domains=isoline,triangle,quad");
     else
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     return 0;

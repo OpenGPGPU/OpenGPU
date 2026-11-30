@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from native_joint_geometry_mesa_oracle import CANCEL_RECORDS, expected_image, mesa_mode, mesa_records, verify_mesa_images
+from native_joint_geometry_mesa_oracle import UNIFORM_RECOVERY_RECORDS, expected_image, mesa_case, mesa_records, verify_mesa_images
 
 from native_graphics_uniform_oracle import SparseMemory
 from native_joint_geometry_live_oracle import (
@@ -464,10 +464,14 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertIn('test_native_five.py --joint-geometry-producer --sanitize', original[-1])
         self.assertFalse(original[-1].endswith('--recovery'))
         cancelling = controller.docker_command(Path('/joint-out'), 'geometry-mesa-reset', 30,
-                                               mesa_root=Path('/gpu'), uniform_cancel=True)
-        self.assertTrue(cancelling[-1].endswith('--uniform-cancel'))
-        self.assertEqual([mesa_mode(n, True) for n in range(CANCEL_RECORDS)],
-                         ['normal', 'cancel', 'normal-healthy'] * 3)
+                                               mesa_root=Path('/gpu'), uniform_recovery=True)
+        self.assertTrue(cancelling[-1].endswith('--uniform-recovery'))
+        recipe = [mesa_case(n, True) for n in range(UNIFORM_RECOVERY_RECORDS)]
+        for offset in range(0, UNIFORM_RECOVERY_RECORDS, 9):
+            self.assertEqual(recipe[offset:offset + 9:2],
+                             [('normal', None)] + [('normal-healthy', None)] * 4)
+            self.assertEqual(recipe[offset + 1:offset + 9:2],
+                             [('read-fault', 'default'), ('cancel', 'default'), ('read-fault', 'ubo'), ('cancel', 'ubo')])
 
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []
@@ -485,13 +489,15 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 _, validated = mesa_records(scenario, original)
                 first = validated[0]
                 owned = [(image['allocation'], image['allocation'] + 4096) for image in first['images']]
-                verify_mesa_images(original, original, validated, first, owned, cancelled=True)
+                verify_mesa_images(original, original, validated, first, owned, mode='cancel')
                 rendered = pages | {start: expected_image(i) for i, (start, _) in enumerate(owned)}
                 sparse(after, rendered)
                 with SparseMemory(after) as output:
                     verify_mesa_images(original, output, validated, first, owned)
                     with self.assertRaisesRegex(ValueError, 'cancelled geometry record changed'):
-                        verify_mesa_images(original, output, validated, first, owned, cancelled=True)
+                        verify_mesa_images(original, output, validated, first, owned, mode='cancel')
+                    with self.assertRaisesRegex(ValueError, 'failed or cancelled geometry record changed'):
+                        verify_mesa_images(original, output, validated, first, owned, mode='read-fault')
                     foreign = validated[1]['images'][3]['allocation']
                     with self.assertRaisesRegex(ValueError, 'foreign MRT'):
                         verify_mesa_images(original, output, validated, first, [*owned, (foreign, foreign + 4096)])
