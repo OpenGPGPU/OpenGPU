@@ -289,7 +289,7 @@ static struct native_kernel_held_receipt test_joint_geometry_held(struct native_
     if(fragment_fault)held.gnz3[8]=1;
     return held;
 }
-static void test_joint_geometry_mmio(const char *directory)
+static void test_joint_geometry_mmio(const char *directory,bool paired)
 {
     struct native_kernel_profile_word words[100],registers[5];
     native_test_joint_geometry_profile_words(words,registers);
@@ -297,6 +297,7 @@ static void test_joint_geometry_mmio(const char *directory)
     assert(!native_kernel_joint_geometry_profile_create(words,100,registers,5));
     words[2].value=saved;saved=words[98].value;words[98].value^=1u;
     assert(!native_kernel_joint_geometry_profile_create(words,100,registers,5));words[98].value=saved;
+    if(paired)registers[1].value|=GPU_CAP_UNIFIED_RESET;
     struct native_kernel_profile *profile=native_kernel_joint_geometry_profile_create(words,100,registers,5);
     assert(profile && profile->joint_geometry.available && !profile->joint.available);
     u64 value=0;
@@ -318,16 +319,18 @@ static void test_joint_geometry_mmio(const char *directory)
     assert(record && record->job && record->job->joint_geometry_report && !record->job->joint_report &&
         record->job->joint_report_kind==OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3);
     char memory[4096],capture_path[4096],retire[4096],cleanup[4096],rejected[4096];
-    test_path(memory,sizeof(memory),directory,"joint-geometry.memory");
-    test_path(capture_path,sizeof(capture_path),directory,"joint-geometry.capture");
-    test_path(retire,sizeof(retire),directory,"joint-geometry.retire");
-    snprintf(cleanup,sizeof(cleanup),"%s/joint-geometry-cleanup",directory);assert(!mkdir(cleanup,0700));
+    test_path(memory,sizeof(memory),directory,paired?"joint-geometry-paired.memory":"joint-geometry.memory");
+    test_path(capture_path,sizeof(capture_path),directory,paired?"joint-geometry-paired.capture":"joint-geometry.capture");
+    test_path(retire,sizeof(retire),directory,paired?"joint-geometry-paired.retire":"joint-geometry.retire");
+    snprintf(cleanup,sizeof(cleanup),"%s/joint-geometry%s-cleanup",directory,paired?"-paired":"");assert(!mkdir(cleanup,0700));
     test_path(rejected,sizeof(rejected),directory,"joint-geometry-rejected.capture");
+    if(paired)assert(!native_kernel_prepare_geometry_pair(s,0));
     assert(!native_kernel_export_memory(s,memory));
     assert(!native_mmio_capture(s,0,capture_path,1000000,16,NATIVE_JOINT_RENDER));
     struct native_mmio_state *mmio=native_mmio_state(&s->gpu);
-    assert(mmio->native_waiting && s->gpu.hw.unified_opcode==15 &&
-        (mmio->regs[GPU_REG_UCMD_PATTERN/4]&~7u)==0x474a0200u &&
+    assert(mmio->native_waiting && s->gpu.hw.unified_opcode==15);
+    if(paired)assert(mmio->compute_waiting);
+    else assert((mmio->regs[GPU_REG_UCMD_PATTERN/4]&~7u)==0x474a0200u &&
         ((mmio->regs[GPU_REG_UCMD_PATTERN/4]>>1)&3u)==1u);
     struct native_kernel_held_receipt held=test_joint_geometry_held(s,0,NATIVE_JOINT_RENDER),wrong=held;
     wrong.gnz3[20]|=0x40000000u;
@@ -336,6 +339,19 @@ static void test_joint_geometry_mmio(const char *directory)
     assert(native_kernel_drain_held(s,0,&wrong,retire)==-EINVAL);
     wrong=held;wrong.completion=0x8700u|s->gpu.hw.unified_command_id;
     assert(native_kernel_drain_held(s,0,&wrong,retire)==-EINVAL);
+    if(paired) {
+        char companion[4096];
+        test_path(companion,sizeof(companion),directory,"joint-geometry-paired.companion");
+        const struct native_kernel_companion_receipt result={
+            .record_index=0,.completion=0x8000u|s->gpu.hw.companion_command_id,
+            .status=GPU_UCMD_STATUS_READY|GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY,
+            .irq=GPU_IRQ_ENABLE|GPU_IRQ_PENDING,.irq_asserted=1,
+        };
+        assert(native_kernel_drain_held(s,0,&held,retire)==-EBUSY);
+        assert(!native_kernel_drain_companion(s,0,&result,companion));
+        assert(native_kernel_drain_companion(s,0,&result,companion)==-EBUSY);
+        assert(dma_fence_is_signaled(record->companion_hardware) && !dma_fence_is_signaled(record->hardware));
+    }
     assert(!native_kernel_drain_held(s,0,&held,retire));
     assert(record->job->joint_geometry_report->valid && !s->gpu.hw.joint_geometry_pending_completion);
     struct native_kernel_observed_receipt observed=test_observed(held);
@@ -738,7 +754,8 @@ int main(int argc,char **argv)
     test_joint_mmio(argv[1],NATIVE_JOINT_WRITE_FAULT);
     test_joint_mmio(argv[1],NATIVE_JOINT_CANCEL);
     test_joint_mmio(argv[1],NATIVE_JOINT_UNIFORM_READ_FAULT);
-    test_joint_geometry_mmio(argv[1]);
+    test_joint_geometry_mmio(argv[1],false);
+    test_joint_geometry_mmio(argv[1],true);
     test_joint_geometry_write_fault(argv[1]);
     test_joint_geometry_read_fault(argv[1],"joint-geometry-read-fault",NATIVE_JOINT_UNIFORM_READ_FAULT);
     test_joint_geometry_read_fault(argv[1],"joint-geometry-vertex-fault",NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT);

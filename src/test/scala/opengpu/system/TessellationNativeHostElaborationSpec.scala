@@ -40,14 +40,16 @@ object PrepareProtectedJointOwnerHost {
   def main(args: Array[String]): Unit = {
     val fullFactory = args.length == 2 && args(1) == "--full-factory"
     val jointGeometry = args.length == 2 && args(1) == "--joint-geometry"
+    val compactGeometry = args.length == 2 && args(1) == "--compact-joint-geometry"
     require(
-      args.length == 1 || fullFactory || jointGeometry,
-      "pass a new protected joint FIRRTL path and optional --full-factory or --joint-geometry"
+      args.length == 1 || fullFactory || jointGeometry || compactGeometry,
+      "pass a new protected joint FIRRTL path and optional --full-factory, --joint-geometry or --compact-joint-geometry"
     )
     val output = Paths.get(args(0))
     require(!Files.exists(output), "protected joint FIRRTL output already exists")
     val config =
-      if (jointGeometry) NativeAlignmentHostProfile.protectedJointGeometryTarget
+      if (compactGeometry) geometryProfile
+      else if (jointGeometry) NativeAlignmentHostProfile.protectedJointGeometryTarget
       else if (fullFactory) NativeAlignmentHostProfile.protectedTessellationTarget
       else profile
     PrepareOwnerResourceImageFloatHost.writeFirrtl(

@@ -58,6 +58,14 @@ struct native_kernel_reset_receipt {
     uint32_t record_index,command_id,legacy_status,status,irq,irq_asserted,external_drained;
 };
 int native_kernel_export_memory(struct native_kernel_session *,const char *path);
+/* Private same-VM compute companion for a prepared geometry record. */
+int native_kernel_prepare_geometry_pair(struct native_kernel_session *,unsigned record);
+struct native_kernel_companion_receipt {
+    uint32_t record_index, completion, legacy_status, status, irq, irq_asserted;
+    uint64_t bytes;
+};
+int native_kernel_drain_companion(struct native_kernel_session *,unsigned record,
+    const struct native_kernel_companion_receipt *,const char *path);
 int native_kernel_capture(struct native_kernel_session *,unsigned record,const char *path,
     uint64_t cycle_budget,uint32_t hold_cycles);
 int native_kernel_capture_joint_write_fault(struct native_kernel_session *,unsigned record,

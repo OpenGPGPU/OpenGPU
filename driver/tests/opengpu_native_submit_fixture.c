@@ -127,6 +127,11 @@ enum native_joint_uniform_source {
 struct native_kernel_record {
     struct native_kernel_record *next;unsigned index;
     struct opengpu_sched_job *job;struct dma_fence *hardware;
+#ifdef OPENGPU_NATIVE_MMIO
+    struct opengpu_private_snapshot *companion_owner;
+    struct dma_fence *companion_hardware;
+    u32 companion_code, companion_args;
+#endif
     struct native_kernel_held_receipt held;
     struct native_kernel_observed_receipt observed;
     u32 joint_sequence_count,joint_directory_count,joint_write_fault_address;
@@ -842,10 +847,21 @@ int native_kernel_finish_observed(struct native_kernel_session *s,unsigned index
         if(!other->verified)return -EBUSY;
 #ifdef OPENGPU_NATIVE_MMIO
     if(!native_mmio_state(&s->gpu)->cleanup_active)return -EBUSY;
+    if(r->companion_owner && (!r->companion_hardware ||
+        !dma_fence_is_signaled(r->companion_hardware) || r->companion_hardware->error))return -EBUSY;
 #endif
     link=&s->head;while(*link && *link!=&r->job->base)link=&(*link)->next;
     if(!*link)return -ENOENT;
     running=s;copy_gpu=&s->gpu;
+#ifdef OPENGPU_NATIVE_MMIO
+    if(r->companion_owner) {
+        int error=opengpu_private_snapshot_retire(r->companion_owner);
+        if(error)return error;
+        r->companion_owner=NULL;
+        dma_fence_put(r->companion_hardware);
+        r->companion_hardware=NULL;
+    }
+#endif
     struct drm_sched_job *base=*link,*next=base->next;
     /* The MMIO transport blocks at each actual shootdown before this real
      * free_job path can release the corresponding backing. */

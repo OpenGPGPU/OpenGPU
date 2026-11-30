@@ -372,12 +372,59 @@ struct JointCapture : Capture {
   }
 };
 
+struct JointGeometryCompanion {
+  uint32_t command_id;
+  std::vector<Action> trace;
+
+  static JointGeometryCompanion read(std::istream &in) {
+    JointGeometryCompanion companion;
+    companion.command_id=read_le(in,4);
+    require(read_le(in,4)==24,"companion enqueue has the wrong action count");
+    for(unsigned i=0;i<24;++i) {
+      const auto kind=read_le(in,4),address=read_le(in,4),value=read_le(in,4),mask=read_le(in,4);
+      companion.trace.push_back({Kind(kind),uint32_t(address),uint32_t(value),uint32_t(mask)});
+    }
+    return companion;
+  }
+
+  void validate(uint32_t geometry_id) const {
+    require(command_id<256 && command_id!=geometry_id && trace.size()==24,
+      "companion requires a separate command tag and a complete enqueue");
+    constexpr uint32_t ready=GPU_UCMD_STATUS_READY|GPU_UCMD_STATUS_VM_BUSY;
+    constexpr uint32_t mask=ready|GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_OVERFLOW|
+      GPU_UCMD_STATUS_RESET_BUSY|GPU_UCMD_STATUS_RESET_REJECTED;
+    const auto &queue=trace.front();
+    require(queue.kind==Kind::poll && queue.address==GPU_REG_UCMD_STATUS &&
+      queue.value==ready && queue.mask==mask,"companion enqueue must observe its live same-VM queue");
+    const auto pc=trace[3].value,args=trace[4].value;
+    require(pc && args && pc!=args && !((pc|args)&4095),"companion lacks separate private code and argument pages");
+    const std::array<Command,23> expected{{
+      {GPU_REG_UCMD_ID,command_id},{GPU_REG_UCMD_OPCODE,GPU_UCMD_OP_KERNEL},
+      {GPU_REG_UCMD_KERNEL_PC,pc},{GPU_REG_UCMD_KERNARG,args},
+      {GPU_REG_UCMD_GRID_X,1},{GPU_REG_UCMD_GRID_Y,1},{GPU_REG_UCMD_GRID_Z,1},
+      {GPU_REG_UCMD_LOCAL_X,1},{GPU_REG_UCMD_LOCAL_Y,1},{GPU_REG_UCMD_LOCAL_Z,1},
+      {GPU_REG_UCMD_FLAGS,0},{GPU_REG_UCMD_WAIT_EVENT,0},{GPU_REG_UCMD_SIGNAL_EVENT,0},
+      {GPU_REG_UCMD_SOURCE,0},{GPU_REG_UCMD_DESTINATION,0},{GPU_REG_UCMD_BYTES,0},
+      {GPU_REG_UCMD_PATTERN,0},{GPU_REG_UCMD_WIDTH,0},{GPU_REG_UCMD_HEIGHT,0},
+      {GPU_REG_UCMD_SOURCE_STRIDE,0},{GPU_REG_UCMD_DEST_STRIDE,0},
+      {GPU_REG_UCMD_SAMPLE_MODE,0},{GPU_REG_UCMD_SUBMIT,1},
+    }};
+    for(size_t i=0;i<expected.size();++i) {
+      const auto &action=trace[i+1];
+      require(action.kind==Kind::write && action.address==expected[i].address &&
+        action.value==expected[i].value && !action.mask,
+        "companion must only stage and submit its one-work-item kernel");
+    }
+  }
+};
+
 struct JointGeometryCapture : Capture {
   static constexpr bool joint_completion=true;
   static constexpr bool geometry_completion=true;
   static constexpr uint32_t resource_flags=0x8b67ff;
   static constexpr unsigned auxiliary_words=5;
   std::optional<JointImageWriteFault> write_fault;
+  std::optional<JointGeometryCompanion> companion;
   bool cancel_read=false;
   JointUniformReadFault uniform_read_fault=JointUniformReadFault::none;
   static std::vector<Command> profile() {
@@ -429,11 +476,16 @@ struct JointGeometryCapture : Capture {
   void validate(bool prefix_only=true) const {
     validate_discovery(discovery);
     validate_contract({},prefix_only,true,write_fault?&*write_fault:nullptr,cancel_read,uniform_read_fault,true);
+    if(companion) {
+      require(!write_fault && !cancel_read && uniform_read_fault==JointUniformReadFault::none,
+        "paired replay requires a normal geometry command");
+      companion->validate(command_id);
+    }
   }
   static JointGeometryCapture read(std::istream &in,bool prefix_only=true) {
     std::string format(8,'\0');in.read(format.data(),format.size());
     require(format=="OGCAP007" || format=="OGCAP008" || format=="OGCAP009" || format=="OGCAP010" ||
-      format=="OGCAP011" || format=="OGCAP012",
+      format=="OGCAP011" || format=="OGCAP012" || format=="OGCAP013",
       "unknown protected joint geometry capture format");
     JointGeometryCapture capture;
     if(format=="OGCAP008")capture.write_fault=JointImageWriteFault{read_le(in,8),uint32_t(read_le(in,4))};
@@ -441,6 +493,7 @@ struct JointGeometryCapture : Capture {
     if(format=="OGCAP010")capture.uniform_read_fault=JointUniformReadFault::range;
     if(format=="OGCAP011")capture.uniform_read_fault=JointUniformReadFault::fragment;
     if(format=="OGCAP012")capture.uniform_read_fault=JointUniformReadFault::vertex;
+    if(format=="OGCAP013")capture.companion=JointGeometryCompanion::read(in);
     static_cast<Capture &>(capture)=Capture::payload(in);
     capture.validate(prefix_only);return capture;
   }
@@ -455,8 +508,9 @@ struct JointGeometryCapture : Capture {
 // Expected retirement actions cannot be supplied before that execution point.
 struct Retirement {
   std::vector<Action> actions;
-  void validate(bool joint=false,bool geometry=false) const {
+  void validate(bool joint=false,bool geometry=false,bool companion=false) const {
     require(!geometry || joint,"geometry retirement requires the joint report kind");
+    require(!companion || !joint,"kernel retirement has a separate report kind");
     require(!actions.empty() && actions.size()<=1024,"invalid native retirement action count");
     unsigned pops=0;bool witnessed=false;std::set<uint32_t> read_before_pop;
     for(const auto &a:actions) {
@@ -467,7 +521,7 @@ struct Retirement {
           require(!pops && a.value==1 && witnessed,"retirement POP lacks an observed held completion");
           for(uint32_t address:{GPU_REG_UCMD_COMPLETION,GPU_REG_UCMD_COMPLETION_BYTES_LO,GPU_REG_UCMD_COMPLETION_BYTES_HI})
             require(read_before_pop.count(address),"retirement lost command/telemetry before POP");
-          const auto count=geometry?OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS:
+          const auto count=companion?0u:geometry?OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS:
             joint?OPENGPU_TESS_JOINT_HOST_COMPLETION_WORDS:OPENGPU_TESS_JOINT_HOST_COMPLETION_HEAD_WORDS;
           for(unsigned n=0;n<count;n++)
             require(read_before_pop.count(geometry?joint_geometry_detail_address(n):joint_detail_address(n)),
@@ -479,7 +533,7 @@ struct Retirement {
         Capture::predicate(a.mask,a.value);
         const bool window=a.address==GPU_REG_UCMD_COMPLETION ||
           a.address==GPU_REG_UCMD_COMPLETION_BYTES_LO || a.address==GPU_REG_UCMD_COMPLETION_BYTES_HI ||
-          (a.address>=0x180 && a.address<0x1b0) || (joint && a.address>=0x540 && a.address<0x550) ||
+          (!companion && a.address>=0x180 && a.address<0x1b0) || (joint && a.address>=0x540 && a.address<0x550) ||
           (joint && geometry && a.address>=0x540 && a.address<0x5e8);
         require(window || a.address==GPU_REG_STATUS || a.address==GPU_REG_UCMD_STATUS || a.address==GPU_REG_IRQ,
           "retirement read is outside the completion interface");
@@ -491,17 +545,18 @@ struct Retirement {
     }
     require(pops==1,"retirement must POP exactly one command");
   }
-  static Retirement read(std::istream &in,bool joint=false,bool geometry=false) {
-    magic(in,joint?"OGRTR002":"OGRTR001");const auto count=read_le(in,4);
+  static Retirement read(std::istream &in,bool joint=false,bool geometry=false,bool companion=false) {
+    magic(in,companion?"OGRTR003":joint?"OGRTR002":"OGRTR001");const auto count=read_le(in,4);
     require(count<=1024,"oversized retirement trace");Retirement retirement;
     for(uint64_t n=0;n<count;n++) {
       const auto kind=read_le(in,4),address=read_le(in,4),value=read_le(in,4),mask=read_le(in,4);
       retirement.actions.push_back({Kind(kind),uint32_t(address),uint32_t(value),uint32_t(mask)});
     }
-    require(in.peek()==EOF,"trailing retirement bytes");retirement.validate(joint,geometry);return retirement;
+    require(in.peek()==EOF,"trailing retirement bytes");retirement.validate(joint,geometry,companion);return retirement;
   }
-  static Retirement read(const std::string &path,bool joint=false,bool geometry=false) {
-    std::ifstream in(path,std::ios::binary);require(bool(in),"cannot open driver retirement trace");return read(in,joint,geometry);
+  static Retirement read(const std::string &path,bool joint=false,bool geometry=false,bool companion=false) {
+    std::ifstream in(path,std::ios::binary);require(bool(in),"cannot open driver retirement trace");
+    return read(in,joint,geometry,companion);
   }
 };
 

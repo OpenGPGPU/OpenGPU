@@ -408,3 +408,63 @@ def capture(data, discovery, context, row, *, recovery=False, mode=None):
         require(checks == expected,
                 'protected geometry capture lost the exact GNZ3 address map, completion or report kind')
     return command, regs, writable, fault
+
+
+@dataclass(frozen=True)
+class GeometryPair:
+    record: int
+    command: int
+    satp: int
+    write_first: int
+    write_end: int
+    hold_cycles: int
+
+    def plan(self):
+        return b'OGJPP001' + struct.pack('<2Q', self.write_first, self.write_end)
+
+    def held_response(self, held):
+        required_flags(held, dict(record=self.record, commandId=self.command,
+            completion=0x8000 | self.command, legacyStatus=0, irq=3, irqAsserted=True, bytes=0,
+            geometryWriteFirst=self.write_first, geometryWriteEnd=self.write_end, satp=self.satp))
+        status = uint(held.get('status'))
+        require(status in (0x22, 0x23) and uint(held.get('heldWriteCycles'), 64) > self.hold_cycles and
+                uint(held.get('readBusBytes'), 64) > 0,
+                'companion did not finish with a live geometry write response and actual read traffic')
+        return b'OGJPH001' + struct.pack('<6IQ', self.record, held['completion'], 0, status, 3, 1, 0)
+
+    def check_retired(self, retired):
+        required_flags(retired, dict(record=self.record, commandId=self.command, satp=self.satp,
+                                    status=0x21, irq=1, geometryPending=True))
+
+
+def paired_capture(data, discovery, context, row, memory):
+    require(data.startswith(b'OGCAP013') and len(data) >= 16,
+            'original paired replay requires the paired capture wire')
+    companion, count = struct.unpack_from('<2I', data, 8)
+    end = 16 + count * 16
+    require(count == 24 and companion < 256 and end + 16 <= len(data),
+            'paired kernel enqueue is incomplete')
+    actions = list(struct.iter_unpack('<4I', data[16:end]))
+    pc, args = actions[3][2], actions[4][2]
+    writes = [(0xc4, companion), (0xc8, 0), (0xcc, pc), (0xd0, args)]
+    writes.extend((address, 1) for address in range(0xd4, 0xec, 4))
+    writes.extend((address, 0) for address in (0xec, 0x114, 0x118, *range(0xf4, 0x114, 4), 0x148))
+    writes.append((0x11c, 1))
+    require(actions == [(2, 0x120, 0x21, 0x3f)] + [(1, address, value, 0) for address, value in writes],
+            'paired kernel cannot change the geometry VM or its one-work-item launch')
+    geometry = capture(b'OGCAP007' + data[end:], discovery, context, row, mode='normal')
+    command, regs, writable, _ = geometry
+    require(companion != command, 'paired kernel reused the geometry command tag')
+    require(pc and args and not (pc | args) & 4095 and pc != args,
+            'paired kernel must have separate code and argument pages')
+    code_pa = physical(memory, regs[0x14c], pc, 8, 11)
+    args_pa = physical(memory, regs[0x14c], args, 4, 3)
+    require(code_pa != args_pa and memory.read(code_pa, 8) == struct.pack('<2I', 0x0000a103, 0x30500073) and
+            memory.read(args_pa, 4) == struct.pack('<I', 0x47504301),
+            'paired kernel differs from the published read-only companion')
+    first = row['allocation'] + row['imageOffset']
+    last = first + row['imageBytes']
+    require(not (first | last) & 63 and any(lo <= first < last <= hi for lo, hi in writable),
+            'paired test must hold the original first MRT write response')
+    hold_cycles, = struct.unpack_from('<I', data, end + 8)
+    return geometry, GeometryPair(row['record'], companion, regs[0x14c], first, last, hold_cycles)
