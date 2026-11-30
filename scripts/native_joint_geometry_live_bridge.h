@@ -15,6 +15,8 @@ enum joint_geometry_live_recipe {
     JOINT_GEOMETRY_LIVE_NORMAL,
     JOINT_GEOMETRY_LIVE_RECOVERY,
     JOINT_GEOMETRY_LIVE_MESA_RECOVERY,
+    JOINT_GEOMETRY_LIVE_MESA_VERTEX_RECOVERY,
+    JOINT_GEOMETRY_LIVE_MESA_FRAGMENT_RECOVERY,
 };
 struct opengpu_native_joint_build_description;
 struct opengpu_native_binned_host_caps;
