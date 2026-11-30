@@ -474,6 +474,10 @@ class JointGeometryLiveOracle(unittest.TestCase):
             command = controller.docker_command(Path('/joint-out'), 'geometry-mesa-recovery', 30,
                                                 mesa_root=Path('/gpu'), uniform_recovery=True, uniform_stage=stage)
             self.assertTrue(command[-1].endswith(option))
+        mutation = controller.docker_command(Path('/joint-out'), 'geometry-mesa-mutation', 30,
+                                             mesa_root=Path('/gpu'), vertex_mutation=True)
+        self.assertIn('--geometry-vertex-mutation', mutation[-1])
+        self.assertTrue(mutation[-1].endswith('--vertex-mutation'))
         recipe = [mesa_case(n, True) for n in range(UNIFORM_RECOVERY_RECORDS)]
         for offset in range(0, UNIFORM_RECOVERY_RECORDS, 9):
             self.assertEqual(recipe[offset:offset + 9:2],
@@ -550,6 +554,16 @@ class JointGeometryLiveOracle(unittest.TestCase):
             with self.assertRaises(ValueError):
                 receipt_words(dict(value, gnz3=wrong), 'held', 5, 7, row,
                               mode=FRAGMENT_READ_FAULT, read_fault_line=line)
+
+    def test_original_vertex_mutation_changes_the_point_on_each_attachment(self):
+        offset = 64 + 192 + 16
+        for attachment in range(4):
+            original = expected_image(attachment)
+            mutated = expected_image(attachment, vertex_xor=0x5aa55aa5)
+            pixel = struct.unpack_from('<4I', original, offset)
+            self.assertEqual(struct.unpack_from('<4I', mutated, offset), tuple(word ^ 0x5aa55aa5 for word in pixel))
+            self.assertEqual(original[:offset], mutated[:offset])
+            self.assertEqual(original[offset + 16:], mutated[offset + 16:])
 
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []

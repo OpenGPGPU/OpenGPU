@@ -24,6 +24,8 @@ UNIFORM_RECOVERY_CASES = (
     ('cancel', 'ubo'), ('normal-healthy', None),
 )
 UNIFORM_RECOVERY_RECORDS = RECORDS * len(UNIFORM_RECOVERY_CASES)
+VERTEX_MUTATION_RECORDS = 2 * RECORDS
+VERTEX_MUTATION_XOR = 0x5aa55aa5
 # Native stage ID and API binding for block11 in the linked ESSL recipe.
 UNIFORM_TARGETS = {'vs': (0, 11), 'tcs': (4, 23), 'tes': (5, 35), 'gs': (3, 47), 'fs': (1, 71)}
 
@@ -34,19 +36,20 @@ def mesa_case(index, uniform_recovery):
     return UNIFORM_RECOVERY_CASES[index % len(UNIFORM_RECOVERY_CASES)]
 
 
-def mesa_records(value, memory, *, preflight=False, uniform_recovery=False):
+def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False):
     required_flags(value, dict(cpuPreflight=preflight))
     require(set(value) == {'context', 'cpuPreflight', 'records'}, 'invalid Mesa geometry recipe')
     context = uint(value['context'])
     records = value['records']
-    count = UNIFORM_RECOVERY_RECORDS if uniform_recovery else RECORDS
+    per_domain = len(UNIFORM_RECOVERY_CASES) if uniform_recovery else 2 if vertex_mutation else 1
+    count = RECORDS * per_domain
     require(context and type(records) is list and len(records) == count, 'invalid Mesa geometry record set')
     rows, allocations = [], set()
     backing = {(start, end) for start, end, _ in memory.ranges}
     for index, row in enumerate(records):
         require(type(row) is dict and set(row) == {'record', 'domain', 'pass', 'generation', 'images'},
                 'invalid Mesa geometry record fields')
-        domain = index // len(UNIFORM_RECOVERY_CASES) if uniform_recovery else index
+        domain = index // per_domain
         required_flags(row, {'record': index, 'domain': domain, 'pass': 11 + index, 'generation': 41 + index})
         images = row['images']
         require(type(images) is list and len(images) == 4, 'the original recipe requires four images')
@@ -61,6 +64,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False):
             allocations.add(start)
             require(memory.read(start, size) == b'\xa5' * size, 'original Mesa image changed before execution')
         rows.append({**row, **images[0]})
+        if vertex_mutation and index % per_domain:
+            rows[-1]['vertexXor'] = VERTEX_MUTATION_XOR
     return context, rows
 
 
@@ -174,7 +179,7 @@ def protected_graph(memory, regs, context, row, code):
             for name, (stage, _) in UNIFORM_TARGETS.items()}
 
 
-def expected_image(attachment):
+def expected_image(attachment, *, vertex_xor=0):
     expected = bytearray([0xa5] * 4096)
     for y in range(IMAGE_HEIGHT):
         for x in range(IMAGE_WIDTH):
@@ -182,7 +187,7 @@ def expected_image(attachment):
             # A one-pixel GS point at (-3/8,-3/8) covers the (1.5,1.5)
             # sample center. Top-origin PointCoord is (3/4,1/4).
             if (x, y) == (POINT_X, POINT_Y):
-                color = functools.reduce(operator.xor, (*STAGE_SUMS, bits(0.75), bits(0.25)))
+                color = functools.reduce(operator.xor, (*STAGE_SUMS, bits(0.75), bits(0.25)), vertex_xor)
                 channels = (color,) * 4
             struct.pack_into('<4I', expected, IMAGE_OFFSET + y * FRAME_PITCH + x * 16, *channels)
     return bytes(expected)
@@ -198,7 +203,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
             if record is row:
                 require(any(first <= start + IMAGE_OFFSET and start + IMAGE_OFFSET + IMAGE_BYTES <= last
                             for first, last in writable), 'command does not own every original MRT image')
-                expected = before.read(start, end - start) if preserve else expected_image(index)
+                expected = (before.read(start, end - start) if preserve else
+                            expected_image(index, vertex_xor=row.get('vertexXor', 0)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

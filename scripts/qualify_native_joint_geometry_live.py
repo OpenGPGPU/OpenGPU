@@ -22,7 +22,8 @@ from native_joint_geometry_live_oracle import (
     reset_receipt, retired_receipt, verify_guards,
 )
 from native_joint_geometry_mesa_oracle import (
-    UNIFORM_RECOVERY_RECORDS, UNIFORM_TARGETS, mesa_case, mesa_records, protected_graph, verify_mesa_images,
+    UNIFORM_RECOVERY_RECORDS, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS,
+    mesa_case, mesa_records, protected_graph, verify_mesa_images,
 )
 from native_sample_graphics_controller import wait_cleanup
 from native_sample_owner_controller import atomic, regular, wait_file
@@ -40,12 +41,14 @@ PRODUCER_RECOVERY_SUCCESS = ('SYNTHETIC_PRIVATE_GEOMETRY_RECOVERY_DUT_CLEANUP re
 MESA_PRODUCER_SUCCESS = 'ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad'
 MESA_RECOVERY_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_RECOVERY_DUT_CLEANUP '
                          'records=27 domains=isoline,triangle,quad')
+MESA_MUTATION_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_VERTEX_MUTATION_DUT_CLEANUP '
+                         'records=6 domains=isoline,triangle,quad')
 MESA_READ_FAULT_MODES = {'vs': VERTEX_READ_FAULT, 'fs': FRAGMENT_READ_FAULT}
 MESA_RECOVERY_OPTIONS = {'vs': '--vertex-uniform-recovery', 'fs': '--fragment-uniform-recovery'}
 
 
 def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, uniform_recovery=False,
-                   uniform_stage='gs'):
+                   uniform_stage='gs', vertex_mutation=False):
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
                '--memory-swap=768m', '--cpus=1', '--network=none', '--read-only', '--name', name,
                '-v', f'{ROOT}:/joint-src:ro', '-v', f'{directory}:/joint-out:rw', '-w', '/joint-src']
@@ -66,13 +69,17 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
               '--build /joint-out/build && exec /joint-out/build/native-joint-geometry '
               '/joint-out/profile.bin /joint-out/session')
     if mesa_root is not None:
-        recipe = ('python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize '
-                  '--build /joint-out/build && exec /joint-out/build/native-five-geometry '
+        build_recipe = 'python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build /joint-out/build'
+        if vertex_mutation:
+            build_recipe += ' --geometry-vertex-mutation'
+        recipe = (build_recipe + ' && exec /joint-out/build/native-five-geometry '
                   '/joint-out/build/sources /joint-out/profile.bin /joint-out/session')
     if recovery:
         recipe += ' --recovery'
     if uniform_recovery:
         recipe += ' ' + MESA_RECOVERY_OPTIONS.get(uniform_stage, '--uniform-recovery')
+    if vertex_mutation:
+        recipe += ' --vertex-mutation'
     return [*command, IMAGE, '/bin/bash', '-ec', recipe]
 
 
@@ -81,7 +88,7 @@ def check_inputs(identities):
             'geometry qualification input changed')
 
 
-def check_producer_build(directory, identities, *, sanitize=True, mesa=False):
+def check_producer_build(directory, identities, *, sanitize=True, mesa=False, vertex_mutation=False):
     receipt = strict_json(regular(directory / 'build/producer-build.json'))
     producer = 'mesa' if mesa else 'synthetic'
     require(receipt.get('schema') == f'opengpu-{producer}-joint-geometry-producer-build-v1' and
@@ -102,6 +109,8 @@ def check_producer_build(directory, identities, *, sanitize=True, mesa=False):
         es = receipt.get('essl')
         names = {f'domain-{domain}.{stage}' for domain in range(RECORDS)
                  for stage in ('vert', 'tesc', 'tese', 'geom', 'frag')}
+        if vertex_mutation:
+            names.update(f'domain-{domain}-mutated.vert' for domain in range(RECORDS))
         require(type(es) is dict and set(es) == names, 'Mesa producer is missing original ESSL sources')
         for name, value in es.items():
             path = regular(directory / 'build/sources' / name)
@@ -115,23 +124,25 @@ def check_producer_build(directory, identities, *, sanitize=True, mesa=False):
 
 
 def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False,
-             uniform_recovery=False, uniform_stage='gs'):
+             uniform_recovery=False, uniform_stage='gs', vertex_mutation=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
     wait_file(directory / 'build/producer-build.json', bridge, None, timeout)
     for path in (layout, memory, first):
         wait_file(path, bridge, None, timeout)
-    check_producer_build(directory, identities, mesa=mesa)
+    check_producer_build(directory, identities, mesa=mesa, vertex_mutation=vertex_mutation)
     with SparseMemory(memory) as initial:
         inputs = strict_json(layout)
         if mesa:
-            context, rows = mesa_records(inputs, initial, uniform_recovery=uniform_recovery)
+            context, rows = mesa_records(inputs, initial, uniform_recovery=uniform_recovery,
+                                         vertex_mutation=vertex_mutation)
         else:
             context, rows = original_records(inputs, initial, recovery=recovery)
     identities.update({path: digest(path) for path in (layout, memory, first)})
     running = start(memory, results, session)
     commands, retired_records = set(), []
+    base_programs = None
     previous = memory
     try:
         with SparseMemory(memory) as initial:
@@ -156,6 +167,12 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         code.append(path.read_bytes())
                         identities[path] = digest(path)
                     uniform_lines = protected_graph(initial, regs, context, row, code)
+                    if vertex_mutation:
+                        if index % 2:
+                            require(code[0] != base_programs[0] and code[1:] == base_programs[1:],
+                                    'original vertex mutation did not change only the VS executable')
+                        else:
+                            base_programs = code
                 if fault:
                     image = row['allocation'] + row['imageOffset'] + WRITE_FAULT_OFFSET
                     require(fault[0] == image and
@@ -251,9 +268,23 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
         stop_group(running)
 
 
-def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=False, uniform_stage='gs'):
-    require(uniform_stage in UNIFORM_TARGETS and (mesa and uniform_recovery or uniform_stage == 'gs'),
+def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=False, uniform_stage='gs',
+        vertex_mutation=False):
+    require(not vertex_mutation or (mesa and not uniform_recovery and not recovery),
+            'vertex mutation requires original Mesa draw pairs')
+    require(not uniform_recovery or (mesa and not recovery), 'uniform recovery requires original Mesa draws')
+    require(uniform_stage in UNIFORM_TARGETS and (uniform_recovery or uniform_stage == 'gs'),
             'unsupported original uniform recovery stage')
+    if uniform_recovery:
+        count, success = UNIFORM_RECOVERY_RECORDS, MESA_RECOVERY_SUCCESS
+    elif vertex_mutation:
+        count, success = VERTEX_MUTATION_RECORDS, MESA_MUTATION_SUCCESS
+    elif mesa:
+        count, success = RECORDS, MESA_PRODUCER_SUCCESS
+    elif recovery:
+        count, success = RECOVERY_RECORDS, PRODUCER_RECOVERY_SUCCESS
+    else:
+        count, success = RECORDS, PRODUCER_SUCCESS
     mesa_root = None
     if mesa:
         git_common = subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
@@ -294,9 +325,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             with (directory / 'producer.log').open('xb') as log, \
                     (directory / 'executor.log').open('xb') as run_log:
                 command = docker_command(directory, name, timeout, recovery, mesa_root=mesa_root,
-                                         uniform_recovery=uniform_recovery, uniform_stage=uniform_stage)
+                                         uniform_recovery=uniform_recovery, uniform_stage=uniform_stage, vertex_mutation=vertex_mutation)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-                count = UNIFORM_RECOVERY_RECORDS if uniform_recovery else RECOVERY_RECORDS if recovery else RECORDS
 
                 def start(memory, results, session):
                     nonlocal running
@@ -308,12 +338,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     return running
 
                 records = exchange(directory, start, bridge, discovery.discovery, identities, timeout, recovery,
-                                   mesa=mesa, uniform_recovery=uniform_recovery, uniform_stage=uniform_stage)
+                                   mesa=mesa, uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
+                                   vertex_mutation=vertex_mutation)
             lines = (directory / 'producer.log').read_text().splitlines()
-            if mesa:
-                success = MESA_RECOVERY_SUCCESS if uniform_recovery else MESA_PRODUCER_SUCCESS
-            else:
-                success = PRODUCER_RECOVERY_SUCCESS if recovery else PRODUCER_SUCCESS
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
     except BaseException as error:
@@ -366,6 +393,8 @@ def main():
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument('--original-mesa', action='store_true',
                          help='run original linked Mesa VS/TCS/TES/GS/FS with independent MRT results')
+    fixture.add_argument('--original-vertex-mutation', action='store_true',
+                         help='compare original VS and payload mutation draw pairs across all three domains')
     fixture.add_argument('--original-uniform-recovery', action='store_true',
                          help='inject and hold original default/UBO data in every domain and verify healthy reuse')
     parser.add_argument('--uniform-stage', choices=tuple(UNIFORM_TARGETS),
@@ -382,12 +411,16 @@ def main():
                        args.link_flag, args.shared_model)
         return
     run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery,
-        mesa=args.original_mesa or args.original_uniform_recovery, uniform_recovery=args.original_uniform_recovery,
-        uniform_stage=args.uniform_stage or 'gs')
+        mesa=args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation,
+        uniform_recovery=args.original_uniform_recovery, uniform_stage=args.uniform_stage or 'gs',
+        vertex_mutation=args.original_vertex_mutation)
     if args.original_uniform_recovery:
         stage = (args.uniform_stage or 'gs').upper()
         print(f'Original Mesa geometry DUT passed 27 records with {stage} uniform-data faults, '
               'reset drain, MRT4 guards, healthy reuse and acknowledged cleanup')
+    elif args.original_vertex_mutation:
+        print('Original Mesa geometry DUT passed six VS mutation records with independently checked MRT4 changes, '
+              'physical guards, actual GNZ3 retirement and acknowledged cleanup')
     elif args.original_mesa:
         print('Original Mesa geometry DUT passed indexed PATCHES, three domains, four MRTs, 65 views per owner, '
               'physical guards, actual retirement and cleanup; clock/FPS=false')

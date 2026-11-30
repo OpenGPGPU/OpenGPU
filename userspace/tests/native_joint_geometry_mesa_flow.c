@@ -68,14 +68,15 @@ static void path(char filename[4096], const char *directory, const char *name)
 }
 
 static struct opengpu_native_five_source *compile_sources(struct pipe_context *pipe, const char *directory,
-    unsigned domain)
+    unsigned domain, bool vertex_mutation)
 {
     static const char *const suffixes[] = {"vert", "tesc", "tese", "geom", "frag"};
     char filenames[5][4096];
     const char *files[5];
     for (unsigned i = 0; i < 5; i++) {
-        char name[24];
-        snprintf(name, sizeof(name), "domain-%u.%s", domain, suffixes[i]);
+        char name[32];
+        snprintf(name, sizeof(name), "domain-%u%s.%s", domain, vertex_mutation && i == 0 ? "-mutated" : "",
+            suffixes[i]);
         path(filenames[i], directory, name);
         files[i] = filenames[i];
     }
@@ -135,9 +136,9 @@ static void write_code(const struct opengpu_native_five_description *shader, uns
 }
 
 static void submit_domain(struct pipe_context *pipe, const struct opengpu_native_binned_host_caps *caps,
-    const char *sources, const char *directory, unsigned record, unsigned domain, FILE *layout)
+    const char *sources, const char *directory, unsigned record, unsigned domain, bool vertex_mutation, FILE *layout)
 {
-    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain);
+    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader));
     assert(shader.vertex_layout.attributes == 1 && shader.vertex_layout.varyings == 16);
@@ -228,9 +229,10 @@ int main(int argc, char **argv)
     if (!strcmp(option, "--vertex-uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_VERTEX_RECOVERY;
     if (!strcmp(option, "--fragment-uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_FRAGMENT_RECOVERY;
     const bool uniform_recovery = recipe != JOINT_GEOMETRY_LIVE_NORMAL;
-    if (argc != 4 && !uniform_recovery) {
+    const bool vertex_mutation = !strcmp(option, "--vertex-mutation");
+    if (argc != 4 && !uniform_recovery && !vertex_mutation) {
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight SESSION_DIR "
-              "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery]\n",
+              "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation]\n",
               stderr);
         return 2;
     }
@@ -263,10 +265,12 @@ int main(int argc, char **argv)
     assert(layout);
     fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"records\":[",
         context, cpu_preflight ? "true" : "false");
-    const unsigned count = uniform_recovery ? JOINT_GEOMETRY_MESA_RECOVERY_RECORDS : JOINT_GEOMETRY_LIVE_RECORDS;
+    const unsigned count = uniform_recovery ? JOINT_GEOMETRY_MESA_RECOVERY_RECORDS :
+        (vertex_mutation ? 2 : 1) * JOINT_GEOMETRY_LIVE_RECORDS;
+    const unsigned per_domain = count / JOINT_GEOMETRY_LIVE_RECORDS;
     for (unsigned record = 0; record < count; record++)
-        submit_domain(pipe, &caps, argv[1], argv[3], record,
-            uniform_recovery ? record / JOINT_GEOMETRY_MESA_RECOVERY_PER_DOMAIN : record, layout);
+        submit_domain(pipe, &caps, argv[1], argv[3], record, record / per_domain,
+            vertex_mutation && record % per_domain != 0, layout);
     fputs("]}\n", layout);
     assert(!fclose(layout));
 
@@ -278,6 +282,8 @@ int main(int argc, char **argv)
     native_kernel_profile_destroy(profile);
     if (uniform_recovery)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_RECOVERY_DUT_CLEANUP records=27 domains=isoline,triangle,quad");
+    else if (vertex_mutation)
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_VERTEX_MUTATION_DUT_CLEANUP records=6 domains=isoline,triangle,quad");
     else
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     return 0;
