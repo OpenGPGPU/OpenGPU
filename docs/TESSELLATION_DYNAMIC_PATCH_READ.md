@@ -147,7 +147,19 @@ original Mesa execution, the complete three-domain CU chain, full-capacity
 dynamic accesses, native protected admission, the final host profile or the
 two-CU VGA60 product. P39/P40 and the whole alignment target remain open.
 
-Reproduce with the repository toolchain; do not dispatch Scala regression:
+For routine patch storage development, the two standalone PatchStore suites
+passed on the full 2048-word bank. They cover the last vertex/component,
+tessellation levels, reply backpressure and initialization across owners.
+
+```sh
+sbt -batch -J-Xms256m -J-Xmx3G -J-Xss4m -J-XX:ActiveProcessorCount=2 \
+  -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator -Dopengpu.simJobs=1 \
+  'set Test / parallelExecution := false' \
+  'testOnly opengpu.graphics.tessellation.TessellationPatchStoreSpec opengpu.graphics.tessellation.TessellationOwnedPatchStoreSpec'
+```
+
+Use the focused component and actual-CU suites for changes to the provider,
+launch contract or instruction execution.
 
 ```sh
 sbt -J-Xmx4G -J-XX:ActiveProcessorCount=1 compile 'Test / compile'
