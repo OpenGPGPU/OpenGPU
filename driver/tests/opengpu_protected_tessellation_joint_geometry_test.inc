@@ -54,7 +54,16 @@ static void geometry_graph_oracle(struct opengpu_private_snapshot *o,struct open
     assert(graph_read(vm,va,3)==0x474e5107u+domain && graph_read(vm,va+8,3)==3);
     u32 table=graph_read(vm,va+37*4,3);assert(graph_read(vm,table,3)==0x47474101u);
     assert(graph_read(vm,table+4,3)==64+3072 && graph_read(vm,table+16,3)==3);
+    u32 sequences=graph_read(vm,va+16*4,3);
     for(u32 i=0;i<3;i++) {
+        u32 sequence=sequences+i*2048;
+        for(u32 uniform=499;uniform<=504;uniform+=5) {
+            u32 base=sequence+uniform*4;
+            u32 gur=graph_read(vm,base+4,3);
+            assert(graph_read(vm,base,3)==3 && graph_read(vm,gur,3)==0x47555203u);
+            assert(graph_read(vm,gur+24,3)==(uniform==499?4u:5u));
+            assert(!graph_read(vm,base+8,3) && !graph_read(vm,base+12,3) && !graph_read(vm,base+16,3));
+        }
         u32 e=table+64+i*1024,gng=graph_read(vm,e+12*4,3);
         assert(graph_read(vm,e,3)==i && graph_read(vm,e+2*4,3)==domain);
         assert(graph_read(vm,e+10*4,3)==0xfedcba98u && graph_read(vm,e+11*4,3)==0x76543210u);
