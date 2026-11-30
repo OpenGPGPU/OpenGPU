@@ -284,8 +284,6 @@ overlap.
 The source check passed with ASan/UBSan, including the existing language
 negative controls. The original five-stage baseline and the six VS mutation
 draws passed on the prepared two-CU geometry DUT with the updated emitter.
-The packed 32×64 five-stage stress case still reaches the 512-instruction-word
-limit. Its protected DUT execution remains pending.
 
 ```sh
 OPENGPU_MESA_DIR=/path/to/mesa OPENGPU_TEST_SANITIZERS=1 \
@@ -293,6 +291,33 @@ OPENGPU_MESA_DIR=/path/to/mesa OPENGPU_TEST_SANITIZERS=1 \
 ```
 
 [Original Mesa baseline and VS mutation replay commands](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-mesa-three-domain-replay).
+
+### Full patch geometry CPU preflight
+
+When straight-line TES emission reaches its word limit, the emitter retries
+using assigned vector registers directly for defined TGSI temporary operands.
+The 512-word limit applies to both passes. The literal regression checks 130
+arithmetic operations encoded with their assigned registers and rejects its
+immediate-operand variant, which still exceeds the limit.
+
+The original linked Mesa five-stage recipe verified a packed 32×64 patch and
+zero per-patch components for each domain. Its isoline, triangle and quad TES
+programs each emitted 455 instruction words. The original private DRM/Sv32
+build and capture preflight passed for the full-patch and baseline recipes.
+The resulting fence stays pending in CPU preflight. Full-patch DUT execution,
+independently checked output pixels and product qualification remain pending.
+
+Use the configured Mesa and DRM environment from
+[compiler reproduction](NATIVE_JOINT_COMPILER_SOURCE.md).
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-full-patch \
+  --sanitize --build .artifacts/p40-geometry-preflight/build
+mkdir .artifacts/p40-geometry-preflight/session
+.artifacts/p40-geometry-preflight/build/native-five-geometry \
+  .artifacts/p40-geometry-preflight/build/sources --full-patch-preflight \
+  .artifacts/p40-geometry-preflight/session
+```
 
 ## Protected Mesa patch endpoints
 

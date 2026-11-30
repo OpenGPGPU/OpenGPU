@@ -5,6 +5,7 @@
 #include <string.h>
 #define REGS 32u
 #define SEMANTICS 64u
+enum { EMIT_LENGTH_OVERFLOW=-2 };
 struct semantic {unsigned mask,name,index;
 };
 struct builder {
@@ -13,6 +14,7 @@ struct builder {
     struct semantic input[2][SEMANTICS],output[2][SEMANTICS],sys[REGS];
     unsigned temp[REGS],reg[REGS][4],defined[REGS],next,addr_decl,addr_defined;
     unsigned last_temp_use[REGS][4],instruction_index;
+    unsigned compact_sources;
     unsigned constants[13],first[13],last[13];
     uint32_t imm[64][4];
      unsigned nimm,failed,ended,depth,properties;
@@ -470,6 +472,13 @@ static int source(struct builder *b,const struct tgsi_full_src_register *r,unsig
     default:return -1;
     }
 }
+static int operand(struct builder *b,const struct tgsi_full_src_register *r,unsigned c,unsigned *reg){
+    if(!b->compact_sources||r->Register.File!=TGSI_FILE_TEMPORARY)return source(b,r,c,*reg);
+    unsigned index=r->Register.Index,ch=swizzle(&r->Register,c);
+    if(index>=REGS||!(b->defined[index]&(1u<<ch)))return -1;
+    *reg=b->reg[index][ch];
+    return 0;
+}
 static unsigned reserve_temp_register(struct builder *b){
     if(b->next<20)return b->next++;
     if(b->p.layout.stage!=5)return 0;
@@ -556,22 +565,23 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
     unsigned declared=d->File==TGSI_FILE_TEMPORARY?b->temp[i]:b->output[d->Dimension][i].mask;
     if(mask&~declared)return -1;
     for(unsigned c=0;c<4;c++)if(mask&(1u<<c)){
-        if(source(b,&in->Src[0],c,26))return -1;
-        if(op==TGSI_OPCODE_MOV)copy(b,22+c,26);
-        else if(convert!=99)word(b,vec(0x12,1,22+c,convert,26));
-        else {if(source(b,&in->Src[1],c,27))return -1;
+        unsigned lhs=26,rhs=27;
+        if(operand(b,&in->Src[0],c,&lhs))return -1;
+        if(op==TGSI_OPCODE_MOV)copy(b,22+c,lhs);
+        else if(convert!=99)word(b,vec(0x12,1,22+c,convert,lhs));
+        else {if(operand(b,&in->Src[1],c,&rhs))return -1;
             if(op==TGSI_OPCODE_UCMP){
                 if(source(b,&in->Src[2],c,28))return -1;
                 b->vertex_cached=0; /* v28 now holds the false operand. */
                 copy(b,22+c,28); /* Define old vd independently of prior ops. */
-                word(b,vec(0x19,3,0,0,26)); /* vmsne.vi condition,0 */
-                word(b,vec(23,0,22+c,27,28)&~(1u<<25));
+                word(b,vec(0x19,3,0,0,lhs)); /* vmsne.vi condition,0 */
+                word(b,vec(23,0,22+c,rhs,28)&~(1u<<25));
             }
-            else if(compare){word(b,vec(fn,0,0,27,26));
+            else if(compare){word(b,vec(fn,0,0,rhs,lhs));
             splat(b,22+c,0);
             word(b,vec(23,3,22+c,31,22+c)&~(1u<<25));
             }
-            else word(b,vec(fn,f3,22+c,27,26));
+            else word(b,vec(fn,f3,22+c,rhs,lhs));
             }
     }
     for(unsigned c=0;c<4;c++)if(mask&(1u<<c)){
@@ -657,9 +667,10 @@ static int span(struct builder *b,const struct node *nodes,unsigned start,unsign
         i=e;
     }return 0;
 }
-static int emit_mode(const void *tokens,unsigned n,const struct opengpu_native_tess_layout *layout,
+static int emit_attempt(const void *tokens,unsigned n,const struct opengpu_native_tess_layout *layout,
     const struct opengpu_native_tess_input_map *map,const struct opengpu_native_tess_packing *pin,
-    const struct opengpu_native_tess_packing *pout,struct opengpu_native_tess_program *out,unsigned next_stage){
+    const struct opengpu_native_tess_packing *pout,struct opengpu_native_tess_program *out,unsigned next_stage,
+    unsigned compact_sources){
     if(!layout||!out||(layout->version!=1&&layout->version!=2&&layout->version!=3)||(layout->stage!=4&&layout->stage!=5)||!layout->capacity||layout->capacity>128||
         !layout->input_vertices||layout->input_vertices>32||!layout->output_vertices||layout->output_vertices>32||
         layout->output_vertices>layout->capacity||layout->input_components>64||layout->output_components>64||
@@ -667,6 +678,7 @@ static int emit_mode(const void *tokens,unsigned n,const struct opengpu_native_t
         packets(tokens,n,layout->stage,layout->stage==5&&(layout->version==2||layout->version==3),layout->stage==4&&layout->version==3&&pin&&pout&&map))return -1;
     struct builder b={0};
     b.p.layout=*layout;b.packing[0]=pin;b.packing[1]=pout;
+    b.compact_sources=compact_sources;
     if(map){if(layout->stage==5)b.p.input_map=*map;else b.p.output_map=*map;}
     b.next=2;
     struct tgsi_parse_context parse;
@@ -756,9 +768,17 @@ static int emit_mode(const void *tokens,unsigned n,const struct opengpu_native_t
     word(&b,geo(36,0,0,0));
     }
     word(&b,0x30500073);
-    if(b.failed)return -1;
+    if(b.failed)return EMIT_LENGTH_OVERFLOW;
     *out=b.p;
     return 0;
+}
+static int emit_mode(const void *tokens,unsigned n,const struct opengpu_native_tess_layout *layout,
+    const struct opengpu_native_tess_input_map *map,const struct opengpu_native_tess_packing *pin,
+    const struct opengpu_native_tess_packing *pout,struct opengpu_native_tess_program *out,unsigned next_stage){
+    int result=emit_attempt(tokens,n,layout,map,pin,pout,out,next_stage,0);
+    if(result==EMIT_LENGTH_OVERFLOW&&layout->stage==5)
+        result=emit_attempt(tokens,n,layout,map,pin,pout,out,next_stage,1);
+    return result? -1 : 0;
 }
 
 static int emit(const void *tokens,unsigned n,const struct opengpu_native_tess_layout *layout,
