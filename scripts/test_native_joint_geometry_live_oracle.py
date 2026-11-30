@@ -18,7 +18,7 @@ from native_joint_geometry_live_oracle import (
     FRAGMENT_READ_FAULT, GEOMETRY_BASE, MAGIC, MODES, PROFILE, RECORDS, RECOVERY_RECORDS, TAIL_BASE,
     VERTEX_READ_FAULT, WORDS,
     address, capture, cleanup_checked, decode, detail_prefix, geometry_read_line, original_records,
-    WRITE_FAULT_OFFSET, owned_writable, physical, profile_words, receipt_words, record_mode, reset_receipt,
+    WRITE_FAULT_OFFSET, owned_writable, paired_capture, physical, profile_words, receipt_words, record_mode, reset_receipt,
     retired_receipt, verify_guards,
 )
 
@@ -374,6 +374,45 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'first actual frame image line'):
                     verify_guards(old, new, [row], row, [(0x1000, 0x2000)], mode='write-fault',
                                    fault=(0x10c0, 0x8000))
+
+    def test_paired_replay_requires_an_independent_kernel_and_live_geometry(self):
+        row = synthetic_rows(RECORDS)[0]
+        discovery = profile_words(profile())
+        geometry = packet(discovery, row)
+        actions = [(2, 0x120, 0x21, 0x3f), (1, 0xc4, 6, 0), (1, 0xc8, 0, 0),
+                   (1, 0xcc, 0x800000, 0), (1, 0xd0, 0x801000, 0)]
+        actions.extend((1, address, 1, 0) for address in range(0xd4, 0xec, 4))
+        actions.extend((1, address, 0, 0) for address in (0xec, 0x114, 0x118, *range(0xf4, 0x114, 4)))
+        actions.extend(((1, 0x148, 0, 0), (1, 0x11c, 1, 0)))
+        wire = b'OGCAP013' + struct.pack('<2I', 6, len(actions))
+        wire += b''.join(struct.pack('<4I', *action) for action in actions) + geometry[8:]
+        pages = {address: bytearray(4096) for address in (0x11000, 0x12000, 0x13000, 0x14000)}
+        struct.pack_into('<I', pages[0x11000], 8, 0x12 << 10 | 1)
+        struct.pack_into('<2I', pages[0x12000], 0, 0x13 << 10 | 11, 0x14 << 10 | 3)
+        struct.pack_into('<2I', pages[0x13000], 0, 0x0000a103, 0x30500073)
+        struct.pack_into('<I', pages[0x14000], 0, 0x47504301)
+        with tempfile.TemporaryDirectory(dir=ROOT / '.artifacts') as directory:
+            path = Path(directory) / 'pair.memory'
+            sparse(path, pages)
+            with SparseMemory(path) as memory:
+                result, pair = paired_capture(wire, discovery.discovery, 7, row, memory)
+                self.assertEqual(result[0], 5)
+                self.assertEqual(pair.command, 6)
+                struct.pack_into('<I', pages[0x12000], 4, 0x14 << 10 | 7)
+            sparse(path, pages)
+            with SparseMemory(path) as memory, self.assertRaisesRegex(ValueError, 'permissions'):
+                paired_capture(wire, discovery.discovery, 7, row, memory)
+        held = dict(record=0, commandId=6, completion=0x8006, legacyStatus=0, irq=3, irqAsserted=True,
+                    bytes=0, geometryWriteFirst=0x1000, geometryWriteEnd=0x1400, satp=0x80400011,
+                    status=0x23, heldWriteCycles=17, readBusBytes=64)
+        self.assertTrue(pair.held_response(held).startswith(b'OGJPH001'))
+        for changes in (dict(status=3), dict(heldWriteCycles=16), dict(readBusBytes=0), dict(commandId=5)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                pair.held_response(dict(held, **changes))
+        retired = dict(record=0, commandId=6, satp=0x80400011, status=0x21, irq=1, geometryPending=True)
+        pair.check_retired(retired)
+        with self.assertRaises(ValueError):
+            pair.check_retired(dict(retired, geometryPending=False))
 
     def test_cleanup_requires_one_reset_and_actual_revocations(self):
         value = dict(phase='cleanup', ownerCleanupObserved=True, contextCleanupObserved=True,

@@ -404,6 +404,37 @@ and per-owner unmapping during peer execution remain pending. Concurrent
 original Mesa execution across all three domains and the two-CU VGA60 product
 gate require separate DUT validation.
 
+### Paired original Mesa replay
+
+The paired fixture submits the original indexed Mesa draw and a read-only
+one-work-item kernel under the same Sv32 root. It holds the first MRT's AXI
+write response, submits the captured kernel doorbell, and requires the
+kernel's IRQ and fence to retire while geometry still owns the write.
+It then releases the write and checks the full GNZ3 report, four MRT images,
+padding, physical guards and acknowledged mapping cleanup for each domain.
+
+The original Mesa producer compiled with Linux ASan/UBSan across 38 objects
+and 392 bound dependencies. The Linux ASan/UBSan MMIO fixture covers the paired enqueue, separate kernel
+POP, rejection of premature geometry retirement, duplicate kernel drain and
+final owner cleanup. The C++ parser rejects a companion that writes SATP.
+The Python oracle checks the paired wire, exact read-only companion mapping
+and held and retired witnesses.
+
+Generate the two-CU 4×4 GJP2 host with the compact profile. Lower the FIRRTL
+and prepare an assertion-enabled FlashSim DUT using the
+[geometry replay instructions](TESSELLATION_DYNAMIC_PATCH_READ.md#full-patch-geometry-dut-replay).
+The compact profile uses inferred memories, so its RTL file list is sufficient.
+
+```sh
+sbt -batch 'Test / runMain opengpu.system.PrepareProtectedJointOwnerHost /path/to/host.fir --compact-joint-geometry'
+python3 -B scripts/qualify_native_joint_geometry_live.py --build-only --shared-model \
+  --shard-opt=-O1 --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
+python3 -B scripts/qualify_native_joint_geometry_live.py --original-paired \
+  --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py --executor-root .
+```
+
 ## Validation
 
 - The generated ABI/schema suite passes all 10 tests, including exact header

@@ -18,7 +18,7 @@ from native_graphics_uniform_oracle import SparseMemory, require
 from native_joint_geometry_live_oracle import (
     FRAGMENT_READ_FAULT, READ_FAULT_MODES, RECORDS, RECOVERY_RECORDS, VERTEX_READ_FAULT, WRITE_FAULT_OFFSET,
     capture, cleanup_checked, geometry_read_line,
-    original_records, owned_writable, physical, profile_words, receipt_words, record_mode,
+    original_records, owned_writable, paired_capture, physical, profile_words, receipt_words, record_mode,
     reset_receipt, retired_receipt, verify_guards,
 )
 from native_joint_geometry_mesa_oracle import (
@@ -43,6 +43,8 @@ MESA_RECOVERY_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_RECOVERY_DUT_CL
                          'records=27 domains=isoline,triangle,quad')
 MESA_MUTATION_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_VERTEX_MUTATION_DUT_CLEANUP '
                          'records=6 domains=isoline,triangle,quad')
+MESA_PAIR_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_PAIRED_DUT_CLEANUP '
+                     'records=3 domains=isoline,triangle,quad')
 MESA_PATCH_SUCCESS = {recipe: f'ORIGINAL_MESA_PRIVATE_GEOMETRY_{recipe.upper()}_PATCH_DUT_CLEANUP '
                       'records=3 domains=isoline,triangle,quad' for recipe in PATCH_LAYOUTS}
 MESA_READ_FAULT_MODES = {'vs': VERTEX_READ_FAULT, 'fs': FRAGMENT_READ_FAULT}
@@ -50,7 +52,7 @@ MESA_RECOVERY_OPTIONS = {'vs': '--vertex-uniform-recovery', 'fs': '--fragment-un
 
 
 def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, uniform_recovery=False,
-                   uniform_stage='gs', vertex_mutation=False, patch_recipe=None):
+                   uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
@@ -88,6 +90,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         recipe += ' --vertex-mutation'
     if patch_recipe:
         recipe += f' --{patch_recipe}-patch'
+    if paired:
+        recipe += ' --paired'
     return [*command, IMAGE, '/bin/bash', '-ec', recipe]
 
 
@@ -132,7 +136,7 @@ def check_producer_build(directory, identities, *, sanitize=True, mesa=False, ve
 
 
 def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False,
-             uniform_recovery=False, uniform_stage='gs', vertex_mutation=False, patch_recipe=None):
+             uniform_recovery=False, uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -164,10 +168,16 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 mode, uniform = mesa_case(index, uniform_recovery) if mesa else (record_mode(index, recovery), None)
                 if mode == 'read-fault':
                     mode = MESA_READ_FAULT_MODES.get(uniform_stage, mode)
-                command, regs, writable, fault = capture(data, discovery, context, row, mode=mode)
-                require(command not in commands, 'geometry command identity was reused')
+                pair = None
+                if paired:
+                    geometry, pair = paired_capture(data, discovery, context, row, initial)
+                    command, regs, writable, fault = geometry
+                else:
+                    command, regs, writable, fault = capture(data, discovery, context, row, mode=mode)
+                tags = {command, pair.command} if pair else {command}
+                require(not tags & commands, 'geometry or compute command identity was reused')
                 owned_writable(rows, row, writable)
-                commands.add(command)
+                commands.update(tags)
                 if mesa:
                     code = []
                     for stage in range(5):
@@ -190,6 +200,24 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 if mode in (*READ_FAULT_MODES, 'cancel'):
                     read_line = uniform_lines[uniform_stage][uniform] if mesa else geometry_read_line(initial, regs, row)
                 result = results / (stem + '.memory')
+                if pair:
+                    plan = session / (stem + '.pair.plan')
+                    atomic(plan, pair.plan())
+                    identities[plan] = digest(plan)
+                    companion = session / (stem + '.companion.held.json')
+                    wait_file(companion, bridge, running, timeout)
+                    held_companion = strict_json(regular(companion))
+                    response = pair.held_response(held_companion)
+                    identities[companion] = digest(companion)
+                    check_inputs(identities)
+                    atomic(session / (stem + '.companion.held.response'), response)
+                    companion_retired = session / (stem + '.companion.retired.json')
+                    wait_file(companion_retired, bridge, running, timeout)
+                    pair.check_retired(strict_json(regular(companion_retired)))
+                    trace = regular(session / (stem + '.companion.retire'))
+                    identities.update({path: digest(path) for path in (companion_retired, trace)})
+                    print(f'Original Mesa geometry record {index}: compute {pair.command} retired '
+                          f'after {held_companion["heldWriteCycles"]} held geometry write cycles', flush=True)
                 if mode == 'cancel':
                     reset_stem = stem + '.reset.'
                     plan = session / (reset_stem + 'plan')
@@ -277,7 +305,9 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
 
 
 def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=False, uniform_stage='gs',
-        vertex_mutation=False, patch_recipe=None):
+        vertex_mutation=False, patch_recipe=None, paired=False):
+    require(not paired or (mesa and not (recovery or uniform_recovery or vertex_mutation or patch_recipe)),
+            'paired replay requires normal original Mesa draws')
     require(patch_recipe is None or (patch_recipe in PATCH_LAYOUTS and mesa and
             not uniform_recovery and not recovery and not vertex_mutation),
             'patch capacity requires the original Mesa recipe')
@@ -292,6 +322,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         count, success = VERTEX_MUTATION_RECORDS, MESA_MUTATION_SUCCESS
     elif patch_recipe:
         count, success = RECORDS, MESA_PATCH_SUCCESS[patch_recipe]
+    elif paired:
+        count, success = RECORDS, MESA_PAIR_SUCCESS
     elif mesa:
         count, success = RECORDS, MESA_PRODUCER_SUCCESS
     elif recovery:
@@ -339,7 +371,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     (directory / 'executor.log').open('xb') as run_log:
                 command = docker_command(directory, name, timeout, recovery, mesa_root=mesa_root,
                     uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
-                    vertex_mutation=vertex_mutation, patch_recipe=patch_recipe)
+                    vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -353,7 +385,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
 
                 records = exchange(directory, start, bridge, discovery.discovery, identities, timeout, recovery,
                                    mesa=mesa, uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
-                                   vertex_mutation=vertex_mutation, patch_recipe=patch_recipe)
+                                   vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -407,6 +439,8 @@ def main():
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument('--original-mesa', action='store_true',
                          help='run original linked Mesa VS/TCS/TES/GS/FS with independent MRT results')
+    fixture.add_argument('--original-paired', action='store_true',
+                         help='retire a compute kernel while each original Mesa domain still owns an image write')
     fixture.add_argument('--original-vertex-mutation', action='store_true',
                          help='compare original VS and payload mutation draw pairs across all three domains')
     fixture.add_argument('--original-full-patch', dest='patch_recipe', action='store_const', const='full',
@@ -429,9 +463,10 @@ def main():
                        args.link_flag, args.shared_model)
         return
     run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery,
-        mesa=bool(args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation or args.patch_recipe),
+        mesa=bool(args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation or
+                  args.patch_recipe or args.original_paired),
         uniform_recovery=args.original_uniform_recovery, uniform_stage=args.uniform_stage or 'gs',
-        vertex_mutation=args.original_vertex_mutation, patch_recipe=args.patch_recipe)
+        vertex_mutation=args.original_vertex_mutation, patch_recipe=args.patch_recipe, paired=args.original_paired)
     if args.original_uniform_recovery:
         stage = (args.uniform_stage or 'gs').upper()
         print(f'Original Mesa geometry DUT passed 27 records with {stage} uniform-data faults, '
@@ -447,6 +482,9 @@ def main():
     elif args.original_mesa:
         print('Original Mesa geometry DUT passed indexed PATCHES, three domains, four MRTs, 65 views per owner, '
               'physical guards, actual retirement and cleanup; clock/FPS=false')
+    elif args.original_paired:
+        print('Original Mesa geometry DUT passed all three paired domains, independent compute and GNZ3 '
+              'retirement under one Sv32 root, four MRTs, physical guards and acknowledged cleanup')
     elif args.recovery:
         print('Synthetic Stage B geometry recovery DUT passed 15 records, exact faults/cancel, physical guards, '
               'actual retirement and cleanup; originalMesa=false uniformData=false clock/FPS=false')

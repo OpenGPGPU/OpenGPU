@@ -163,10 +163,32 @@ void joint_geometry_live_export(struct native_kernel_session *session,const char
     live_require(!native_kernel_export_memory(session,path),"joint geometry union export");
 }
 
+static void joint_geometry_live_drain_companion(struct native_kernel_session *session,unsigned index)
+{
+    char name[96],path[4096];
+    snprintf(name,sizeof(name),"record-%u.companion.held.response",index);
+    FILE *f=live_wait(name);
+    live_magic(f,"OGJPH001");
+    struct native_kernel_companion_receipt receipt={0};
+    receipt.record_index=live_u32(f);
+    receipt.completion=live_u32(f);
+    receipt.legacy_status=live_u32(f);
+    receipt.status=live_u32(f);
+    receipt.irq=live_u32(f);
+    receipt.irq_asserted=live_u32(f);
+    receipt.bytes=live_u32(f);
+    receipt.bytes|=(u64)live_u32(f)<<32;
+    live_end(f);
+    snprintf(name,sizeof(name),"record-%u.companion.retire",index);
+    live_path(path,name);
+    live_require(!native_kernel_drain_companion(session,index,&receipt,path),"joint geometry companion IRQ drain");
+}
+
 void joint_geometry_live_run(struct native_kernel_session *session,unsigned count,bool cpu_preflight,
     enum joint_geometry_live_recipe recipe)
 {
     char name[96],path[4096];
+    const bool paired=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED;
     if(cpu_preflight) {
         live_path(path,"record-0.capture");
         live_require(!native_kernel_capture(session,0,path,100000000,32),"joint geometry preflight capture");
@@ -198,12 +220,13 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
         if(cancel)error=native_kernel_capture_joint_cancel(session,i,path,100000000,32);
         else if(read_fault)error=capture_read_fault(session,i,path,100000000,32);
         else if(write_fault)error=native_kernel_capture_joint_write_fault(session,i,path,100000000,32);
-        else error=native_kernel_capture(session,i,path,100000000,32);
+        else error=native_kernel_capture(session,i,path,paired?1000000:100000000,32);
         live_require(!error,"joint geometry capture enqueue");
         if(cancel) {
             joint_geometry_live_cancel(session,i);
             continue;
         }
+        if(paired)joint_geometry_live_drain_companion(session,i);
         snprintf(name,sizeof(name),"record-%u.held.response",i);
         FILE *f=live_wait(name);
         live_magic(f,"OGJH0001");

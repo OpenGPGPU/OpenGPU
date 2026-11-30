@@ -249,10 +249,13 @@ int main(int argc, char **argv)
     const bool vertex_mutation = !strcmp(option, "--vertex-mutation");
     const bool full_patch_run = !strcmp(option, "--full-patch");
     const bool mixed_patch_run = !strcmp(option, "--mixed-patch");
-    if (argc != 4 && !uniform_recovery && !vertex_mutation && !full_patch_run && !mixed_patch_run) {
+    const bool paired = !strcmp(option, "--paired");
+    if (paired) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED;
+    if (argc != 4 && (argc != 5 ||
+        (!uniform_recovery && !vertex_mutation && !full_patch_run && !mixed_patch_run && !paired))) {
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
               "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation|"
-              "--full-patch|--mixed-patch]\n",
+              "--full-patch|--mixed-patch|--paired]\n",
               stderr);
         return 2;
     }
@@ -301,6 +304,9 @@ int main(int argc, char **argv)
     fputs("]}\n", layout);
     assert(!fclose(layout));
 
+    if (paired)
+        for (unsigned record = 0; record < count; ++record)
+            assert(!native_kernel_prepare_geometry_pair(session, record));
     joint_geometry_live_export(session, argv[3]);
     joint_geometry_live_run(session, count, cpu_preflight, recipe);
     assert(!native_kernel_session_destroy(session));
@@ -315,6 +321,8 @@ int main(int argc, char **argv)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_FULL_PATCH_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else if (mixed_patch_run)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_MIXED_PATCH_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
+    else if (paired)
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_PAIRED_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     return 0;

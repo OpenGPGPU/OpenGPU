@@ -168,6 +168,13 @@ static void joint_geometry_capture(const std::filesystem::path &base) {
     try {run();}catch(const std::runtime_error &) {return;}
     throw std::runtime_error("invalid joint geometry capture or retirement was accepted");
   };
+  const auto pair=JointGeometryCapture::read((base/"joint-geometry-paired.capture").string());
+  require(pair.companion.has_value(),"paired driver did not preserve the companion enqueue");
+  Retirement::read((base/"joint-geometry-paired.companion").string(),false,false,true);
+  Retirement::read((base/"joint-geometry-paired.retire").string(),true,true);
+  auto invalid_pair=pair;
+  invalid_pair.companion->trace[4].address=GPU_REG_UCMD_VECTOR_SATP;
+  rejects([&]{invalid_pair.validate();});
   rejects([&]{JointCapture::read((base/"joint-geometry.capture").string());});
   rejects([&]{Retirement::read((base/"joint-geometry.retire").string(),true);});
   PtePages pte;pte.observe(memory,capture);
@@ -276,6 +283,7 @@ int main(int argc,char **argv) {
 #endif
 #ifdef OPENGPU_TEST_JOINT_GEOMETRY_CAPTURE
   joint_geometry_capture(base);
+
 #endif
   std::cout<<"actual C capture parser/physical owner checks: PASS\n";
 }
