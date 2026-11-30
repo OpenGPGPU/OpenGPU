@@ -15,7 +15,8 @@ from native_joint_geometry_mesa_oracle import (
 
 from native_graphics_uniform_oracle import SparseMemory
 from native_joint_geometry_live_oracle import (
-    GEOMETRY_BASE, MAGIC, MODES, PROFILE, RECORDS, RECOVERY_RECORDS, TAIL_BASE, WORDS,
+    FRAGMENT_READ_FAULT, GEOMETRY_BASE, MAGIC, MODES, PROFILE, RECORDS, RECOVERY_RECORDS, TAIL_BASE,
+    VERTEX_READ_FAULT, WORDS,
     address, capture, cleanup_checked, decode, detail_prefix, geometry_read_line, original_records,
     WRITE_FAULT_OFFSET, owned_writable, physical, profile_words, receipt_words, record_mode, reset_receipt,
     retired_receipt, verify_guards,
@@ -469,6 +470,10 @@ class JointGeometryLiveOracle(unittest.TestCase):
         cancelling = controller.docker_command(Path('/joint-out'), 'geometry-mesa-reset', 30,
                                                mesa_root=Path('/gpu'), uniform_recovery=True)
         self.assertTrue(cancelling[-1].endswith('--uniform-recovery'))
+        for stage, option in (('vs', '--vertex-uniform-recovery'), ('fs', '--fragment-uniform-recovery')):
+            command = controller.docker_command(Path('/joint-out'), 'geometry-mesa-recovery', 30,
+                                                mesa_root=Path('/gpu'), uniform_recovery=True, uniform_stage=stage)
+            self.assertTrue(command[-1].endswith(option))
         recipe = [mesa_case(n, True) for n in range(UNIFORM_RECOVERY_RECORDS)]
         for offset in range(0, UNIFORM_RECOVERY_RECORDS, 9):
             self.assertEqual(recipe[offset:offset + 9:2],
@@ -509,8 +514,42 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertEqual(uniform_graph(read, roots, identity), {
             stage: {'default': default_base + (stage + 1) * 4096 - 64,
                     'ubo': block_base + (binding + 1) * 16384 - 64}
-            for stage, binding in ((4, 23), (5, 35), (3, 47))
+            for stage, binding in ((0, 11), (4, 23), (5, 35), (3, 47), (1, 71))
         })
+
+    def test_original_vertex_fault_retires_without_patch_or_frame_output(self):
+        row = self.row
+        line = 0x7000
+        value = held(row, 'read-fault', line)
+        value['completion'] = 0x11705
+        value['gnz3'][1] = 0xaa
+        self.assertTrue(receipt_words(value, 'held', 5, 7, row, mode=VERTEX_READ_FAULT, read_fault_line=line))
+        for word in (7, 8, 10, 12, 14):
+            wrong = list(value['gnz3'])
+            wrong[word] = 1
+            with self.assertRaises(ValueError):
+                receipt_words(dict(value, gnz3=wrong), 'held', 5, 7, row,
+                              mode=VERTEX_READ_FAULT, read_fault_line=line)
+
+    def test_original_fragment_fault_retires_the_range_and_preserves_the_frame(self):
+        row = self.row
+        line = 0x7000
+        value = held(row)
+        value.update(completion=0x11f05, physicalReadFaults=1, physicalReadFaultLine=line)
+        value['gnz3'][1] = 0xb3
+        value['gnz3'][8] = 1
+        expected = receipt_words(value, 'held', 5, 7, row, mode=FRAGMENT_READ_FAULT, read_fault_line=line)
+        self.assertTrue(expected)
+        for replacement in ({'physicalWriteFaults': 1}, {'physicalReadFaultLine': line + 64}):
+            with self.assertRaises(ValueError):
+                receipt_words(dict(value, **replacement), 'held', 5, 7, row,
+                              mode=FRAGMENT_READ_FAULT, read_fault_line=line)
+        for word, bad in ((7, 0), (8, 0), (12, 64), (14, 64)):
+            wrong = list(value['gnz3'])
+            wrong[word] = bad
+            with self.assertRaises(ValueError):
+                receipt_words(dict(value, gnz3=wrong), 'held', 5, 7, row,
+                              mode=FRAGMENT_READ_FAULT, read_fault_line=line)
 
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []

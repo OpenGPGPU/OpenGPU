@@ -16,7 +16,8 @@ from build_native_joint_geometry_live_producer import producer_sources
 from compute_owner_protocol import strict_json
 from native_graphics_uniform_oracle import SparseMemory, require
 from native_joint_geometry_live_oracle import (
-    RECORDS, RECOVERY_RECORDS, WRITE_FAULT_OFFSET, capture, cleanup_checked, geometry_read_line,
+    FRAGMENT_READ_FAULT, READ_FAULT_MODES, RECORDS, RECOVERY_RECORDS, VERTEX_READ_FAULT, WRITE_FAULT_OFFSET,
+    capture, cleanup_checked, geometry_read_line,
     original_records, owned_writable, physical, profile_words, receipt_words, record_mode,
     reset_receipt, retired_receipt, verify_guards,
 )
@@ -39,9 +40,12 @@ PRODUCER_RECOVERY_SUCCESS = ('SYNTHETIC_PRIVATE_GEOMETRY_RECOVERY_DUT_CLEANUP re
 MESA_PRODUCER_SUCCESS = 'ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad'
 MESA_RECOVERY_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_RECOVERY_DUT_CLEANUP '
                          'records=27 domains=isoline,triangle,quad')
+MESA_READ_FAULT_MODES = {'vs': VERTEX_READ_FAULT, 'fs': FRAGMENT_READ_FAULT}
+MESA_RECOVERY_OPTIONS = {'vs': '--vertex-uniform-recovery', 'fs': '--fragment-uniform-recovery'}
 
 
-def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, uniform_recovery=False):
+def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, uniform_recovery=False,
+                   uniform_stage='gs'):
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
                '--memory-swap=768m', '--cpus=1', '--network=none', '--read-only', '--name', name,
                '-v', f'{ROOT}:/joint-src:ro', '-v', f'{directory}:/joint-out:rw', '-w', '/joint-src']
@@ -68,7 +72,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
     if recovery:
         recipe += ' --recovery'
     if uniform_recovery:
-        recipe += ' --uniform-recovery'
+        recipe += ' ' + MESA_RECOVERY_OPTIONS.get(uniform_stage, '--uniform-recovery')
     return [*command, IMAGE, '/bin/bash', '-ec', recipe]
 
 
@@ -139,6 +143,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     identities[packet] = digest(packet)
                 data = packet.read_bytes()
                 mode, uniform = mesa_case(index, uniform_recovery) if mesa else (record_mode(index, recovery), None)
+                if mode == 'read-fault':
+                    mode = MESA_READ_FAULT_MODES.get(uniform_stage, mode)
                 command, regs, writable, fault = capture(data, discovery, context, row, mode=mode)
                 require(command not in commands, 'geometry command identity was reused')
                 owned_writable(rows, row, writable)
@@ -156,7 +162,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                             physical(initial, regs[0x14c], fault[1], 64, 7) == fault[0],
                             'geometry write fault physical/VA mapping is not the row image line')
                 read_line = 0
-                if mode in ('read-fault', 'cancel'):
+                if mode in (*READ_FAULT_MODES, 'cancel'):
                     read_line = uniform_lines[uniform_stage][uniform] if mesa else geometry_read_line(initial, regs, row)
                 result = results / (stem + '.memory')
                 if mode == 'cancel':
@@ -199,7 +205,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     atomic(session / (reset_stem + 'retired.response'),
                            reset_receipt(retired, 'retired', command, index, read_line, regs[0x14c], ack))
                 else:
-                    read_fault_line = read_line if mode == 'read-fault' else 0
+                    read_fault_line = read_line if mode in READ_FAULT_MODES else 0
                     if read_fault_line:
                         plan = session / (stem + '.uniform-fault.plan')
                         target = b'OGJFP001' + struct.pack('<Q', read_line)
@@ -246,7 +252,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
 
 
 def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=False, uniform_stage='gs'):
-    require(uniform_stage in UNIFORM_TARGETS, 'unsupported original uniform recovery stage')
+    require(uniform_stage in UNIFORM_TARGETS and (mesa and uniform_recovery or uniform_stage == 'gs'),
+            'unsupported original uniform recovery stage')
     mesa_root = None
     if mesa:
         git_common = subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
@@ -287,7 +294,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             with (directory / 'producer.log').open('xb') as log, \
                     (directory / 'executor.log').open('xb') as run_log:
                 command = docker_command(directory, name, timeout, recovery, mesa_root=mesa_root,
-                                         uniform_recovery=uniform_recovery)
+                                         uniform_recovery=uniform_recovery, uniform_stage=uniform_stage)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 count = UNIFORM_RECOVERY_RECORDS if uniform_recovery else RECOVERY_RECORDS if recovery else RECORDS
 

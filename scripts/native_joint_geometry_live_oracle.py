@@ -10,6 +10,13 @@ RECORDS = 3
 RECOVERY_PER_DOMAIN = 5
 RECOVERY_RECORDS = 3 * RECOVERY_PER_DOMAIN
 MODES = ('normal', 'write-fault', 'read-fault', 'cancel', 'normal-healthy')
+VERTEX_READ_FAULT = 'vertex-read-fault'
+FRAGMENT_READ_FAULT = 'fragment-read-fault'
+READ_FAULT_MODES = ('read-fault', VERTEX_READ_FAULT, FRAGMENT_READ_FAULT)
+GEOMETRY_MODES = (*MODES, VERTEX_READ_FAULT, FRAGMENT_READ_FAULT)
+FAULT_STATUS = {
+    'write-fault': (3, 6), 'read-fault': (1, 5), VERTEX_READ_FAULT: (2, 5), FRAGMENT_READ_FAULT: (3, 6),
+}
 IMAGE_BYTES = 1024
 WRITE_FAULT_OFFSET = 64
 PREFIX_BASE = 0x180
@@ -41,15 +48,17 @@ def record_mode(index, recovery=False):
 
 
 def completion_status(mode, command):
-    require(mode in MODES and mode != 'cancel', 'invalid geometry completion mode')
-    base = 0x11f00 if mode == 'write-fault' else 0x10f00 if mode == 'read-fault' else 0x18700
-    return base | command
+    require(mode in GEOMETRY_MODES and mode != 'cancel', 'invalid geometry completion mode')
+    status, _ = FAULT_STATUS.get(mode, (0, 0))
+    return (0x10700 | (status << 11 if status else 1 << 15)) | command
 
 
 def detail_prefix(mode, context, row):
-    require(mode in MODES and mode != 'cancel', 'invalid geometry report mode')
-    flags = 0xb3 if mode == 'write-fault' else 0xa9 if mode == 'read-fault' else 0x80 | (0x40 if row.get('clearOnly', False) else 0)
-    retired = 0 if mode == 'read-fault' else row.get('retiredRanges', 1)
+    require(mode in GEOMETRY_MODES and mode != 'cancel', 'invalid geometry report mode')
+    status, stage = FAULT_STATUS.get(mode, (0, 0))
+    clear_only = 0x40 if not status and row.get('clearOnly', False) else 0
+    flags = 0x80 | clear_only | stage << 3 | status
+    retired = 0 if mode in ('read-fault', VERTEX_READ_FAULT) else row.get('retiredRanges', 1)
     return (MAGIC, flags, 0, context, row['pass'], row['generation'],
             row.get('capturedEntries', 1), retired)
 
@@ -168,11 +177,11 @@ def owned_writable(rows, row, writable):
 
 def verify_guards(before, after, rows, row, writable, *, mode='normal', fault=None):
     require(before.ranges == after.ranges, 'synthetic DUT replaced physical allocations')
-    require(mode in MODES, 'invalid synthetic geometry preservation mode')
+    require(mode in GEOMETRY_MODES, 'invalid geometry preservation mode')
     intervals = owned_writable(rows, row, writable)
     image = row['allocation'] + row['imageOffset']
     image_end = image + row['imageBytes']
-    preserved = mode in ('write-fault', 'read-fault', 'cancel')
+    preserved = mode in (*READ_FAULT_MODES, 'write-fault', 'cancel')
     if mode == 'write-fault':
         require(type(fault) is tuple and len(fault) == 2 and
                 fault[0] == image + WRITE_FAULT_OFFSET and fault[1] and not fault[1] & 63,
@@ -220,9 +229,9 @@ def cleanup_checked(value, records=RECORDS):
 
 def receipt_words(value, phase, command, context, row, *, mode='normal', read_fault_line=0):
     write_fault = mode == 'write-fault'
-    read_fault = mode == 'read-fault'
-    require(mode in MODES and mode != 'cancel', 'invalid geometry receipt mode')
-    require(not read_fault or read_fault_line, 'geometry read fault lacks its exact GS code line')
+    read_fault = mode in READ_FAULT_MODES
+    require(mode in GEOMETRY_MODES and mode != 'cancel', 'invalid geometry receipt mode')
+    require(not read_fault or read_fault_line, 'geometry read fault lacks its exact physical line')
     require(read_fault or not read_fault_line, 'unexpected geometry read fault line')
     required_flags(value, dict(phase=phase, record=row['record'], commandId=command,
         completion=completion_status(mode, command), physicalWriteFaults=int(write_fault),
@@ -235,6 +244,11 @@ def receipt_words(value, phase, command, context, row, *, mode='normal', read_fa
     require(detail[:8] == detail_prefix(mode, context, row) and
             read and not read & 63 and status & 2 and not status & ~0x23,
             'GNZ3 does not describe the expected joint geometry retirement')
+    if mode == VERTEX_READ_FAULT:
+        require(not any(detail[8:16]), 'vertex read fault published patch or frame output')
+    if mode == FRAGMENT_READ_FAULT:
+        require(detail[8:10] == (1, 0) and not any(detail[12:16]),
+                'fragment read fault must retire one patch without image stores or resolves')
     return struct.pack('<3I46IQ4I', row['record'], command, value['completion'], *detail,
                        read, legacy, status, 3, 1)
 
@@ -247,7 +261,7 @@ def retired_receipt(value, held, command, context, row, *, mode='normal', read_f
                             read_fault_line=read_fault_line)
     require(payload == held, 'retired DUT receipt changed held GNZ3 ownership or counters')
     require(uint(value.get('serviceCycles'), 64) > 0 and
-            (mode in ('write-fault', 'read-fault') or uint(value.get('writeBusBytes'), 64) > 0),
+            (mode in (*READ_FAULT_MODES, 'write-fault') or uint(value.get('writeBusBytes'), 64) > 0),
             'no observed service or required writes for the geometry record')
     return b'OGJR0001' + payload + struct.pack('<4I', 1, 1, 0, 1)
 
@@ -336,9 +350,10 @@ def geometry_read_line(memory, regs, row):
 def capture(data, discovery, context, row, *, recovery=False, mode=None):
     if mode is None:
         mode = record_mode(row['record'], recovery)
-    require(mode in MODES, 'invalid protected geometry capture mode')
-    magic = {'normal': b'OGCAP007', 'write-fault': b'OGCAP008',
-             'read-fault': b'OGCAP010', 'cancel': b'OGCAP009', 'normal-healthy': b'OGCAP007'}[mode]
+    require(mode in GEOMETRY_MODES, 'invalid protected geometry capture mode')
+    magic = {'normal': b'OGCAP007', 'write-fault': b'OGCAP008', 'cancel': b'OGCAP009',
+             'normal-healthy': b'OGCAP007', 'read-fault': b'OGCAP010',
+             VERTEX_READ_FAULT: b'OGCAP012', FRAGMENT_READ_FAULT: b'OGCAP011'}[mode]
     require(data[:8] == magic, 'wrong protected joint geometry capture format')
     cursor = 8
 

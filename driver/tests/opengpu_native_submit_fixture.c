@@ -120,13 +120,19 @@ struct native_kernel_profile {struct native_kernel_profile_word words[OPENGPU_NA
     struct opengpu_protected_tessellation_joint_profile joint;
     struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry;
 };
+enum native_joint_uniform_source {
+    NATIVE_JOINT_UNIFORM_NONE, NATIVE_JOINT_UNIFORM_RANGE,
+    NATIVE_JOINT_UNIFORM_VERTEX, NATIVE_JOINT_UNIFORM_FRAGMENT,
+};
 struct native_kernel_record {
     struct native_kernel_record *next;unsigned index;
     struct opengpu_sched_job *job;struct dma_fence *hardware;
     struct native_kernel_held_receipt held;
     struct native_kernel_observed_receipt observed;
     u32 joint_sequence_count,joint_directory_count,joint_write_fault_address;
-    bool captured,drained,verified,freed,joint_source_cancel,joint_uniform_read_fault;void *mmio_state;
+    bool captured,drained,verified,freed,joint_source_cancel;
+    enum native_joint_uniform_source joint_uniform_read_fault;
+    void *mmio_state;
 };
 static int native_kernel_expected_error(const struct native_kernel_record *r)
 {

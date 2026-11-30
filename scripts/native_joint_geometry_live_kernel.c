@@ -179,7 +179,13 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
         _Exit(0);
     }
     const bool recovery=recipe==JOINT_GEOMETRY_LIVE_RECOVERY;
-    const bool mesa_recovery=recipe==JOINT_GEOMETRY_LIVE_MESA_RECOVERY;
+    const bool vertex_recovery=recipe==JOINT_GEOMETRY_LIVE_MESA_VERTEX_RECOVERY;
+    const bool fragment_recovery=recipe==JOINT_GEOMETRY_LIVE_MESA_FRAGMENT_RECOVERY;
+    const bool mesa_recovery=recipe==JOINT_GEOMETRY_LIVE_MESA_RECOVERY || vertex_recovery || fragment_recovery;
+    int (*capture_read_fault)(struct native_kernel_session *,unsigned,const char *,uint64_t,uint32_t)=
+        native_kernel_capture_joint_uniform_read_fault;
+    if(vertex_recovery)capture_read_fault=native_kernel_capture_joint_vertex_uniform_read_fault;
+    if(fragment_recovery)capture_read_fault=native_kernel_capture_joint_fragment_uniform_read_fault;
     for(unsigned i=0;i<count;++i) {
         const unsigned position=i%JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN;
         const unsigned mesa_position=i%JOINT_GEOMETRY_MESA_RECOVERY_PER_DOMAIN;
@@ -190,7 +196,7 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
         live_path(path,name);
         int error;
         if(cancel)error=native_kernel_capture_joint_cancel(session,i,path,100000000,32);
-        else if(read_fault)error=native_kernel_capture_joint_uniform_read_fault(session,i,path,100000000,32);
+        else if(read_fault)error=capture_read_fault(session,i,path,100000000,32);
         else if(write_fault)error=native_kernel_capture_joint_write_fault(session,i,path,100000000,32);
         else error=native_kernel_capture(session,i,path,100000000,32);
         live_require(!error,"joint geometry capture enqueue");

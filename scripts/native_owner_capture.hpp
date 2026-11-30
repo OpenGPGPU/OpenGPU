@@ -27,7 +27,8 @@ struct JointImageWriteFault {
   uint64_t physical;
   uint32_t address;
 };
-constexpr uint32_t joint_uniform_read_fault_status=1, joint_range_fault_stage=5;
+constexpr uint32_t joint_uniform_read_fault_status=1, joint_vertex_read_fault_status=2, joint_range_fault_stage=5;
+enum class JointUniformReadFault { none, range, vertex, fragment };
 inline uint32_t joint_detail_address(unsigned word) {
   constexpr auto head=OPENGPU_TESS_JOINT_HOST_COMPLETION_HEAD_WORDS;
   return word<head?OPENGPU_TESS_JOINT_HOST_COMPLETION_HEAD_BASE+4*word:
@@ -90,8 +91,8 @@ private:
   friend struct JointCapture;
   friend struct JointGeometryCapture;
   void validate_contract(const std::vector<Command> &required_profile,bool prefix_only,bool joint=false,
-      const JointImageWriteFault *write_fault=nullptr,bool cancel_read=false,bool uniform_read_fault=false,
-      bool geometry=false) const {
+      const JointImageWriteFault *write_fault=nullptr,bool cancel_read=false,
+      JointUniformReadFault read_fault=JointUniformReadFault::none,bool geometry=false) const {
     require(max_cycles>0 && max_cycles<=1000000000 && hold_cycles>=8 && hold_cycles<=4096 && command_id<256,
       "invalid capture execution bounds");
 
@@ -114,8 +115,11 @@ private:
           return r.first<=physical && physical+64<=r.end;
         }),"joint write fault requires one aligned, owned physical line and an exact device address");
     }
+    const bool uniform_read_fault=read_fault!=JointUniformReadFault::none;
     require(!uniform_read_fault || (joint && !write_fault && !cancel_read),
       "joint uniform read fault requires a separate protected command");
+    require(geometry || !uniform_read_fault || read_fault==JointUniformReadFault::range,
+      "vertex and fragment uniform read faults require a protected geometry command");
     require(!trace.empty(),"empty captured enqueue trace");
     std::map<uint32_t,uint32_t> staged;
     const auto final_opcode=joint?OPENGPU_TESS_JOINT_HOST_OPCODE:GPU_UCMD_OP_NATIVE_BINNED_RENDER;
@@ -208,13 +212,19 @@ private:
             "incomplete or inexact GNZ3 held-completion checks");
           if(word<detail.size())detail[word]=at->second.expected;
         }
-        const uint32_t geometry_completion=0x10700u|command_id|
-          (write_fault?(JointImageWriteFault::status<<11):uniform_read_fault?(joint_uniform_read_fault_status<<11):(1u<<15));
-        const uint32_t geometry_flags=write_fault?0xb3u:uniform_read_fault?0xa9u:
-          (detail[1]==0xc0u?0xc0u:0x80u);
+        const bool fragment_read_fault=read_fault==JointUniformReadFault::fragment;
+        const bool frame_fault=write_fault || fragment_read_fault;
+        const uint32_t range_status=read_fault==JointUniformReadFault::vertex?
+          joint_vertex_read_fault_status:joint_uniform_read_fault_status;
+        const uint32_t status=frame_fault?JointImageWriteFault::status:uniform_read_fault?range_status:0;
+        const uint32_t stage=frame_fault?JointImageWriteFault::stage:joint_range_fault_stage;
+        const uint32_t geometry_completion=0x10700u|command_id|(status?(status<<11):(1u<<15));
+        const uint32_t geometry_flags=status?0x80u|(stage<<3)|status:(detail[1]==0xc0u?0xc0u:0x80u);
+        const bool read_retirement=!uniform_read_fault ||
+          (fragment_read_fault?detail[6] && detail[7]==detail[6]:detail[7]==0);
         require(final->second.expected==geometry_completion &&
           detail[0]==OPENGPU_JOINT_GEOMETRY_COMPLETION_MAGIC && detail[1]==geometry_flags && detail[2]==0 &&
-          (!uniform_read_fault || detail[7]==0) &&
+          read_retirement &&
           detail[3]==field(GPU_REG_UCMD_HEIGHT) &&
           detail[4]==field(GPU_REG_UCMD_SOURCE_STRIDE) && detail[5]==field(GPU_REG_UCMD_DEST_STRIDE),
           "GNZ3 status or identity disagrees with the captured geometry owner");
@@ -339,7 +349,8 @@ struct JointCapture : Capture {
   }
   void validate(bool prefix_only=true) const {
     validate_discovery(discovery);
-    validate_contract({},prefix_only,true,write_fault?&*write_fault:nullptr,cancel_read,uniform_read_fault);
+    validate_contract({},prefix_only,true,write_fault?&*write_fault:nullptr,cancel_read,
+      uniform_read_fault?JointUniformReadFault::range:JointUniformReadFault::none);
   }
   static JointCapture read(std::istream &in,bool prefix_only=true) {
     std::string format(8,'\0');
@@ -367,7 +378,8 @@ struct JointGeometryCapture : Capture {
   static constexpr uint32_t resource_flags=0x8b67ff;
   static constexpr unsigned auxiliary_words=5;
   std::optional<JointImageWriteFault> write_fault;
-  bool cancel_read=false,uniform_read_fault=false;
+  bool cancel_read=false;
+  JointUniformReadFault uniform_read_fault=JointUniformReadFault::none;
   static std::vector<Command> profile() {
     auto words=Capture::profile();
     words.erase(std::remove_if(words.begin(),words.end(),[](const auto &word) {
@@ -420,12 +432,15 @@ struct JointGeometryCapture : Capture {
   }
   static JointGeometryCapture read(std::istream &in,bool prefix_only=true) {
     std::string format(8,'\0');in.read(format.data(),format.size());
-    require(format=="OGCAP007" || format=="OGCAP008" || format=="OGCAP009" || format=="OGCAP010",
+    require(format=="OGCAP007" || format=="OGCAP008" || format=="OGCAP009" || format=="OGCAP010" ||
+      format=="OGCAP011" || format=="OGCAP012",
       "unknown protected joint geometry capture format");
     JointGeometryCapture capture;
     if(format=="OGCAP008")capture.write_fault=JointImageWriteFault{read_le(in,8),uint32_t(read_le(in,4))};
     capture.cancel_read=format=="OGCAP009";
-    capture.uniform_read_fault=format=="OGCAP010";
+    if(format=="OGCAP010")capture.uniform_read_fault=JointUniformReadFault::range;
+    if(format=="OGCAP011")capture.uniform_read_fault=JointUniformReadFault::fragment;
+    if(format=="OGCAP012")capture.uniform_read_fault=JointUniformReadFault::vertex;
     static_cast<Capture &>(capture)=Capture::payload(in);
     capture.validate(prefix_only);return capture;
   }

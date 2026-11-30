@@ -491,16 +491,24 @@ int opengpu_hw_native_binned_async(struct opengpu_device *,struct opengpu_privat
 _Static_assert(OPENGPU_NATIVE_CAPTURE_DISCOVERY_WORDS<=OPENGPU_NATIVE_PROFILE_STORAGE_WORDS,
     "capture exceeds private profile storage");
 enum {
-    NATIVE_JOINT_READ_FAULT_STATUS=1, NATIVE_JOINT_READ_FAULT_STAGE=5,
-    NATIVE_JOINT_WRITE_FAULT_STATUS=3, NATIVE_JOINT_WRITE_FAULT_STAGE=6,
+    NATIVE_JOINT_RANGE_FAULT_STATUS=1, NATIVE_JOINT_VERTEX_FAULT_STATUS=2,
+    NATIVE_JOINT_RANGE_FAULT_STAGE=5,
+    NATIVE_JOINT_FRAME_FAULT_STATUS=3, NATIVE_JOINT_FRAME_FAULT_STAGE=6,
 };
 static u32 native_mmio_joint_status(const struct native_kernel_record *record)
 {
-    if(record->joint_write_fault_address)
-        return (NATIVE_JOINT_WRITE_FAULT_STAGE<<3)|NATIVE_JOINT_WRITE_FAULT_STATUS;
+    if(record->joint_write_fault_address || record->joint_uniform_read_fault==NATIVE_JOINT_UNIFORM_FRAGMENT)
+        return (NATIVE_JOINT_FRAME_FAULT_STAGE<<3)|NATIVE_JOINT_FRAME_FAULT_STATUS;
     if(record->joint_uniform_read_fault)
-        return (NATIVE_JOINT_READ_FAULT_STAGE<<3)|NATIVE_JOINT_READ_FAULT_STATUS;
+        return (NATIVE_JOINT_RANGE_FAULT_STAGE<<3)|(record->joint_uniform_read_fault==NATIVE_JOINT_UNIFORM_VERTEX?
+            NATIVE_JOINT_VERTEX_FAULT_STATUS:NATIVE_JOINT_RANGE_FAULT_STATUS);
     return record->joint_sequence_count?0u:0x40u;
+}
+static u32 native_mmio_joint_retired_ranges(const struct native_kernel_record *record)
+{
+    if(record->joint_uniform_read_fault && record->joint_uniform_read_fault!=NATIVE_JOINT_UNIFORM_FRAGMENT)
+        return 0;
+    return record->joint_directory_count;
 }
 static u32 native_mmio_completion(u32 command_id,bool joint,const struct native_kernel_record *record)
 {
@@ -522,7 +530,7 @@ static void native_mmio_capture_joint_detail(FILE *file,const struct native_kern
         OPENGPU_TESS_JOINT_HOST_COMPLETION_MAGIC,
         native_mmio_joint_status(record),record->joint_write_fault_address,
         s->gpu.hw.native_context,s->gpu.hw.native_pass,s->gpu.hw.native_generation,
-        record->joint_directory_count,record->joint_uniform_read_fault?0:record->joint_directory_count,
+        record->joint_directory_count,native_mmio_joint_retired_ranges(record),
     };
     const unsigned known=sizeof(expected)/sizeof(expected[0]);
     /* The device supplies the patch, primitive and physical byte counters.
@@ -538,7 +546,7 @@ static void native_mmio_capture_joint_geometry_detail(FILE *file,const struct na
         OPENGPU_JOINT_GEOMETRY_COMPLETION_MAGIC,
         0x80u|(native_mmio_joint_status(record)&0x7fu),0,
         s->gpu.hw.joint_geometry_context,s->gpu.hw.joint_geometry_pass,s->gpu.hw.joint_geometry_generation,
-        record->joint_sequence_count,record->joint_uniform_read_fault?0:record->joint_directory_count,
+        record->joint_sequence_count,native_mmio_joint_retired_ranges(record),
     };
     for(unsigned i=0;i<OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS;++i)
         native_mmio_capture_expect(file,native_mmio_joint_geometry_detail_address(i),
@@ -573,7 +581,10 @@ static int native_mmio_joint_image_line(const struct opengpu_sched_job *job,u32 
         }
     return -EINVAL;
 }
-enum native_joint_replay {NATIVE_JOINT_RENDER,NATIVE_JOINT_WRITE_FAULT,NATIVE_JOINT_CANCEL,NATIVE_JOINT_UNIFORM_READ_FAULT};
+enum native_joint_replay {
+    NATIVE_JOINT_RENDER,NATIVE_JOINT_WRITE_FAULT,NATIVE_JOINT_CANCEL,
+    NATIVE_JOINT_UNIFORM_READ_FAULT,NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT,NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT,
+};
 static int native_mmio_capture(struct native_kernel_session *s,unsigned index,const char *path,
     u64 budget,u32 hold,enum native_joint_replay replay)
 {
@@ -583,6 +594,15 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
     bool geometry=job->type==OPENGPU_SCHED_PROTECTED_TESSELLATION &&
         job->joint_report_kind==OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3;
     if(r->captured)return -EINVAL;
+    enum native_joint_uniform_source uniform_source=NATIVE_JOINT_UNIFORM_NONE;
+    switch(replay) {
+    case NATIVE_JOINT_UNIFORM_READ_FAULT: uniform_source=NATIVE_JOINT_UNIFORM_RANGE; break;
+    case NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT: uniform_source=NATIVE_JOINT_UNIFORM_VERTEX; break;
+    case NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT: uniform_source=NATIVE_JOINT_UNIFORM_FRAGMENT; break;
+    default: break;
+    }
+    if(!geometry && (uniform_source==NATIVE_JOINT_UNIFORM_VERTEX ||
+        uniform_source==NATIVE_JOINT_UNIFORM_FRAGMENT))return -EINVAL;
     bool legacy_joint=job->type==OPENGPU_SCHED_PROTECTED_TESSELLATION && job->joint_report;
     bool joint=geometry||legacy_joint;
     if((geometry && (job->joint_report || !job->joint_geometry_report || !s->profile->joint_geometry.available)) ||
@@ -603,7 +623,7 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
          4u*OPENGPU_TESS_JOINT_DIRECTORY_COUNT_WORD,&r->joint_directory_count)))return -EINVAL;
     if(replay==NATIVE_JOINT_CANCEL &&
         (!r->joint_sequence_count || !(s->gpu.hw.capabilities&GPU_CAP_UNIFIED_RESET)))return -EINVAL;
-    if((replay==NATIVE_JOINT_WRITE_FAULT || replay==NATIVE_JOINT_UNIFORM_READ_FAULT) &&
+    if((replay==NATIVE_JOINT_WRITE_FAULT || uniform_source) &&
         (!r->joint_sequence_count || !r->joint_directory_count))return -EINVAL;
     u32 fault_address=0;
     u64 fault_physical=0;
@@ -638,14 +658,16 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
     if(m->allocation_signature!=native_mmio_allocation_signature()){fclose(f);remove(temporary);free(temporary);free(ranges);return -EIO;}
     r->joint_write_fault_address=fault_address;
     r->joint_source_cancel=replay==NATIVE_JOINT_CANCEL;
-    r->joint_uniform_read_fault=replay==NATIVE_JOINT_UNIFORM_READ_FAULT;
+    r->joint_uniform_read_fault=uniform_source;
     const char *magic=OPENGPU_NATIVE_CAPTURE_MAGIC;
     if(joint) {
         magic=geometry?"OGCAP007":"OGCAP003";
         if(geometry) {
             if(fault_address)magic="OGCAP008";
             if(r->joint_source_cancel)magic="OGCAP009";
-            if(r->joint_uniform_read_fault)magic="OGCAP010";
+            if(uniform_source==NATIVE_JOINT_UNIFORM_RANGE)magic="OGCAP010";
+            if(uniform_source==NATIVE_JOINT_UNIFORM_FRAGMENT)magic="OGCAP011";
+            if(uniform_source==NATIVE_JOINT_UNIFORM_VERTEX)magic="OGCAP012";
         } else {
             if(fault_address)magic="OGCAP004";
             if(r->joint_source_cancel)magic="OGCAP005";
@@ -695,6 +717,16 @@ int native_kernel_capture_joint_uniform_read_fault(struct native_kernel_session 
 {
     return native_mmio_capture(s,index,path,budget,hold,NATIVE_JOINT_UNIFORM_READ_FAULT);
 }
+int native_kernel_capture_joint_vertex_uniform_read_fault(struct native_kernel_session *s,unsigned index,
+    const char *path,u64 budget,u32 hold)
+{
+    return native_mmio_capture(s,index,path,budget,hold,NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT);
+}
+int native_kernel_capture_joint_fragment_uniform_read_fault(struct native_kernel_session *s,unsigned index,
+    const char *path,u64 budget,u32 hold)
+{
+    return native_mmio_capture(s,index,path,budget,hold,NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT);
+}
 int native_kernel_capture_joint_cancel(struct native_kernel_session *s,unsigned index,
     const char *path,u64 budget,u32 hold)
 {
@@ -716,7 +748,8 @@ int native_kernel_drain_held(struct native_kernel_session *s,unsigned index,
     if(geometry) {
         if(s->gpu.hw.joint_geometry_pending_completion!=r->job->joint_geometry_report ||
             held->gnz3[1]!=(0x80u|(native_mmio_joint_status(r)&0x7fu)) || held->gnz3[2]!=0 ||
-            (r->joint_uniform_read_fault && held->gnz3[7]!=0) || (held->append_read_bytes&63u) ||
+            (r->joint_uniform_read_fault && held->gnz3[7]!=native_mmio_joint_retired_ranges(r)) ||
+            (held->append_read_bytes&63u) ||
             !opengpu_decode_tessellation_joint_geometry_completion(held->gnz3,
                 OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS,native_mmio_joint_status(r)&7u,
                 s->gpu.hw.joint_geometry_context,s->gpu.hw.joint_geometry_pass,s->gpu.hw.joint_geometry_generation,
@@ -728,7 +761,7 @@ int native_kernel_drain_held(struct native_kernel_session *s,unsigned index,
             words[1]!=native_mmio_joint_status(r) || words[2]!=r->joint_write_fault_address ||
             words[3]!=s->gpu.hw.native_context || words[4]!=s->gpu.hw.native_pass ||
             words[5]!=s->gpu.hw.native_generation || words[6]!=r->joint_directory_count ||
-            words[7]!=(r->joint_uniform_read_fault?0:r->joint_directory_count))return -EINVAL;
+            words[7]!=native_mmio_joint_retired_ranges(r))return -EINVAL;
     }else if(s->gpu.hw.native_pending_owner!=r->job->native_owner ||
         !opengpu_native_completion_decode(held->gnx,12,0,held->append_read_bytes,
             s->gpu.hw.native_context,s->gpu.hw.native_pass,s->gpu.hw.native_generation,&decoded))return -EINVAL;

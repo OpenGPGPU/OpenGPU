@@ -8,7 +8,7 @@ import struct
 from compute_owner_protocol import required_flags, uint
 from five_stage_frame_oracle import bits
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, NAMES, STAGES, STAGE_SUMS, require
-from native_joint_geometry_live_oracle import RECORDS, physical, verify_guards
+from native_joint_geometry_live_oracle import READ_FAULT_MODES, RECORDS, physical, verify_guards
 
 IMAGE_OFFSET = 64
 IMAGE_WIDTH = 4
@@ -25,7 +25,7 @@ UNIFORM_RECOVERY_CASES = (
 )
 UNIFORM_RECOVERY_RECORDS = RECORDS * len(UNIFORM_RECOVERY_CASES)
 # Native stage ID and API binding for block11 in the linked ESSL recipe.
-UNIFORM_TARGETS = {'tcs': (4, 23), 'tes': (5, 35), 'gs': (3, 47)}
+UNIFORM_TARGETS = {'vs': (0, 11), 'tcs': (4, 23), 'tes': (5, 35), 'gs': (3, 47), 'fs': (1, 71)}
 
 
 def mesa_case(index, uniform_recovery):
@@ -101,7 +101,7 @@ def uniform_graph(read, roots, identity):
     require(all(left_end <= right for (_, left_end), (right, _) in zip(spans, spans[1:])),
             'different original uniform views overlap in the placed graph')
     require(all(set(target) == {'default', 'ubo'} for target in lines.values()),
-            'missing original tessellation or GS default or final UBO view')
+            'missing original stage default or final UBO view')
     return lines
 
 
@@ -168,7 +168,7 @@ def protected_graph(memory, regs, context, row, code):
         require(frame[offset + 1:offset + 3] == (4, 4) and frame[offset + 6:offset + 9] == (FRAME_PITCH, 1, 1) and
                 physical(memory, satp, address, IMAGE_BYTES, 7) == image['allocation'] + IMAGE_OFFSET,
                 'actual frame store is outside its original Mesa image view')
-    # The three stages read defaults[255].w and block11.data[1023].w.
+    # Each stage reads defaults[255].w and block11.data[1023].w.
     return {name: {kind: physical(memory, satp, address, 64, 3)
                    for kind, address in uniform_lines[stage].items()}
             for name, (stage, _) in UNIFORM_TARGETS.items()}
@@ -190,7 +190,7 @@ def expected_image(attachment):
 
 def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
     verify_guards(before, after, rows, row, writable, mode=mode)
-    preserve = mode in ('read-fault', 'cancel')
+    preserve = mode in (*READ_FAULT_MODES, 'cancel')
     for record in rows:
         for index, image in enumerate(record['images']):
             start = image['allocation']

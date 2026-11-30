@@ -222,9 +222,15 @@ static void submit_domain(struct pipe_context *pipe, const struct opengpu_native
 
 int main(int argc, char **argv)
 {
-    const bool uniform_recovery = argc == 5 && !strcmp(argv[4], "--uniform-recovery");
+    const char *option = argc == 5 ? argv[4] : "";
+    enum joint_geometry_live_recipe recipe = JOINT_GEOMETRY_LIVE_NORMAL;
+    if (!strcmp(option, "--uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_RECOVERY;
+    if (!strcmp(option, "--vertex-uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_VERTEX_RECOVERY;
+    if (!strcmp(option, "--fragment-uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_FRAGMENT_RECOVERY;
+    const bool uniform_recovery = recipe != JOINT_GEOMETRY_LIVE_NORMAL;
     if (argc != 4 && !uniform_recovery) {
-        fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight SESSION_DIR [--uniform-recovery]\n",
+        fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight SESSION_DIR "
+              "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery]\n",
               stderr);
         return 2;
     }
@@ -265,8 +271,7 @@ int main(int argc, char **argv)
     assert(!fclose(layout));
 
     joint_geometry_live_export(session, argv[3]);
-    joint_geometry_live_run(session, count, cpu_preflight,
-        uniform_recovery ? JOINT_GEOMETRY_LIVE_MESA_RECOVERY : JOINT_GEOMETRY_LIVE_NORMAL);
+    joint_geometry_live_run(session, count, cpu_preflight, recipe);
     assert(!native_kernel_session_destroy(session));
     pipe->destroy(pipe);
     screen->destroy(screen);

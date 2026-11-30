@@ -285,7 +285,7 @@ HeldRecord hold_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   const auto initial_injected_reads=agent.injected_read_faults();
   const auto initial_injected_writes=agent.injected_write_faults();
   if constexpr(CaptureType::joint_completion) {
-    require(bool(read_fault_line)==capture.uniform_read_fault,"joint read fault is missing its exact read line");
+    require(bool(read_fault_line)==bool(capture.uniform_read_fault),"joint read fault is missing its exact read line");
     if(read_fault_line)agent.arm_read_faults(read_fault_line,read_fault_line+64);
     if(capture.write_fault) {
       const auto address=capture.write_fault->physical;
@@ -660,7 +660,7 @@ std::pair<uint64_t,uint64_t> active_records(Sim &sim,Agent &agent,ReplayBus<Sim>
         cancel_joint_read(sim,agent,bus,memory,capture,output,session,n,response_timeout);
         continue;
       }
-      if(capture.uniform_read_fault) {
+      if(bool(capture.uniform_read_fault)) {
         const auto path=session/(stem+".uniform-fault.plan");
         wait_input(path,session,response_timeout);
         std::ifstream plan(path,std::ios::binary);
