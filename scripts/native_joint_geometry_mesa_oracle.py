@@ -36,7 +36,7 @@ def mesa_case(index, uniform_recovery):
     return UNIFORM_RECOVERY_CASES[index % len(UNIFORM_RECOVERY_CASES)]
 
 
-def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False):
+def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False, full_patch=False):
     required_flags(value, dict(cpuPreflight=preflight))
     require(set(value) == {'context', 'cpuPreflight', 'records'}, 'invalid Mesa geometry recipe')
     context = uint(value['context'])
@@ -66,6 +66,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         rows.append({**row, **images[0]})
         if vertex_mutation and index % per_domain:
             rows[-1]['vertexXor'] = VERTEX_MUTATION_XOR
+        if full_patch:
+            rows[-1]['fullPatch'] = True
     return context, rows
 
 
@@ -135,6 +137,10 @@ def protected_graph(memory, regs, context, row, code):
             'published GNT lost its original patch range or TCS/TES roots')
     require(sequence[501:504] == sequence[506:509] == (0, 0, 0),
             'published GNT treats read-only uniforms as writable scratch')
+    if row.get('fullPatch'):
+        patch_layout = 217 if domain else 216
+        require(sequence[patch_layout:patch_layout + 3] == (64, 32, 0),
+                'published GNT lost the original 32-by-64 patch capacity')
     source = words(entry[12], 32)
     require(source[0] == 0x47565301, 'missing protected vertex source')
     draw = words(source[24], 512)
@@ -179,16 +185,34 @@ def protected_graph(memory, regs, context, row, code):
             for name, (stage, _) in UNIFORM_TARGETS.items()}
 
 
-def expected_image(attachment, *, vertex_xor=0):
+def full_patch_channels():
+    def uniform_signature(stage):
+        first_default = 0x76543210 - stage * 4096
+        first_ubo_words = (0x13579bdf + (1 + binding * (16448 // 4)) * 33 for binding in BINDINGS[stage])
+        return functools.reduce(operator.xor, first_ubo_words, first_default ^ (first_default - 1023))
+
+    # The TES selector reads vertex 31 and the last columns, plus vertex 0,
+    # column 0 from a. Each channel of d carries a distinct observed word.
+    vertex = 31
+    last_d = 0x3f840000 + vertex + ((uniform_signature(1) ^ STAGE_SUMS[0]) & 0xff)
+    common = functools.reduce(operator.xor, (
+        0x3f800080 + vertex, 0x3f810040 + vertex, 0x3f820040 + vertex, 0x3f800020,
+        uniform_signature(2), STAGE_SUMS[3], STAGE_SUMS[4], bits(0.75), bits(0.25),
+    ))
+    return tuple(common ^ (last_d + channel) for channel in range(4))
+
+
+def expected_image(attachment, *, vertex_xor=0, full_patch=False):
     expected = bytearray([0xa5] * 4096)
+    color = functools.reduce(operator.xor, (*STAGE_SUMS, bits(0.75), bits(0.25)), vertex_xor)
+    point = full_patch_channels() if full_patch else (color,) * 4
     for y in range(IMAGE_HEIGHT):
         for x in range(IMAGE_WIDTH):
             channels = FRAME_CLEAR[attachment]
             # A one-pixel GS point at (-3/8,-3/8) covers the (1.5,1.5)
             # sample center. Top-origin PointCoord is (3/4,1/4).
             if (x, y) == (POINT_X, POINT_Y):
-                color = functools.reduce(operator.xor, (*STAGE_SUMS, bits(0.75), bits(0.25)), vertex_xor)
-                channels = (color,) * 4
+                channels = point
             struct.pack_into('<4I', expected, IMAGE_OFFSET + y * FRAME_PITCH + x * 16, *channels)
     return bytes(expected)
 
@@ -204,7 +228,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                 require(any(first <= start + IMAGE_OFFSET and start + IMAGE_OFFSET + IMAGE_BYTES <= last
                             for first, last in writable), 'command does not own every original MRT image')
                 expected = (before.read(start, end - start) if preserve else
-                            expected_image(index, vertex_xor=row.get('vertexXor', 0)))
+                            expected_image(index, vertex_xor=row.get('vertexXor', 0),
+                                           full_patch=row.get('fullPatch', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')
