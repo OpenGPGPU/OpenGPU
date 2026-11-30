@@ -191,8 +191,11 @@
   [结果与复现](TESSELLATION_DYNAMIC_PATCH_READ.md#concurrent-owners-on-compact-rtl)。
 - P39/P40 的主机完成 IRQ 已覆盖同一 Sv32 根下 GNQ 和 compute 两种完成顺序。
   首笔 POP 后的 W1C 确认期间，第二笔仍可触发 IRQ。小电路核对独立命令标签、完成字节数、
-  全部 46 个 GNZ3 字和 SATP。DRM 并发 fence 路由和原 Mesa 实际并发验收仍待完成。
-  [结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#concurrent-completion-interrupts)。
+  全部 46 个 GNZ3 字和 SATP。[结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#concurrent-completion-interrupts)。
+- 私有驱动接口可在同一 VM 下提交 GNQ 与一个计算 work-item。CPU MMIO 测试验证两条 fence
+  独立退役、第二次提交队列满和复位期间的映射保留。通用 DRM 并发调度、原 Mesa 三域并发、
+  以及 2-CU VGA60 仍待验收，完成数为 15/40。
+  [结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#same-vm-driver-fences)。
 - P16 原 draw catalog/invocation range 捕获、内部语言程序 v3、程序快照
   权限边界与 FS8/9 私有程序验证的六个逻辑提交已通过 #825 合入。
   [交付范围、结果与限制](P16_INVOCATION_SOURCE_DELIVERY.md)：准确交付源完整 host

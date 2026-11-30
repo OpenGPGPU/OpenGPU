@@ -374,6 +374,169 @@ static struct native_kernel_record *test_joint_geometry_submit_record(struct nat
     assert(record && record->job && record->job->joint_geometry_report);
     return record;
 }
+
+static void test_pair_completion(struct opengpu_device *gpu, u32 completion,
+    const struct native_kernel_held_receipt *geometry)
+{
+    struct native_mmio_state *m=native_mmio_state(gpu);
+    m->regs[GPU_REG_UCMD_STATUS/4]=GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY;
+    m->regs[GPU_REG_UCMD_COMPLETION/4]=completion;
+    if(geometry) {
+        m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO/4]=(u32)geometry->append_read_bytes;
+        for(unsigned i=0;i<OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS;++i)
+            m->regs[native_mmio_joint_geometry_detail_address(i)/4]=geometry->gnz3[i];
+    }
+    m->receipt_loaded=true;
+    m->regs[GPU_REG_IRQ/4]=GPU_IRQ_ENABLE|GPU_IRQ_PENDING;
+    unsigned pops=m->pops;
+    opengpu_irq_handler(0,gpu);
+    assert(m->pops==pops+1 && !m->receipt_loaded);
+}
+
+enum test_pair_case { PAIR_COMPUTE_FIRST, PAIR_GEOMETRY_FIRST, PAIR_QUEUE_FULL, PAIR_CANCEL_COMPUTE };
+
+static struct opengpu_private_snapshot *test_pair_owner(struct opengpu_sched_job *job,
+    struct opengpu_private_compute *compute, const struct snapshot_resource_map *alias)
+{
+    struct opengpu_private_snapshot *owner=opengpu_private_snapshot_create(job->gpu,job->context);
+    const u32 code=0x30500073,args=0;
+
+    assert(!IS_ERR(owner));
+    compute->owner=owner;
+    assert(!opengpu_private_snapshot_append_code(owner,&code,sizeof(code),&compute->code_segment));
+    assert(!opengpu_private_snapshot_append(owner,&args,sizeof(args),&compute->kernarg_segment));
+    if(alias) {
+        u32 resource;
+        assert(!opengpu_private_snapshot_resource(owner,OPENGPU_MMU_PAGE_SIZE,&resource));
+        assert(!opengpu_private_snapshot_resource_map(owner,resource,0,alias->physical,OPENGPU_MMU_PAGE_SIZE,false));
+    }
+    assert(!opengpu_private_snapshot_prepare(owner));
+    assert(!opengpu_private_snapshot_publish(owner));
+    return owner;
+}
+
+static void test_joint_geometry_pair(enum test_pair_case mode)
+{
+    bool compute_first=mode==PAIR_COMPUTE_FIRST, queue_full=mode==PAIR_QUEUE_FULL;
+    struct native_kernel_session *s=test_joint_geometry_session();
+    struct joint_geometry_drm_inputs inputs;
+    struct native_kernel_record *record=test_joint_geometry_submit_record(s,0,0,&inputs);
+    struct opengpu_sched_job *job=record->job;
+    struct opengpu_device *gpu=&s->gpu;
+    struct native_mmio_state *m=native_mmio_state(gpu);
+    struct opengpu_private_compute compute;
+    struct opengpu_private_snapshot *owner=test_pair_owner(job,&compute,NULL);
+    struct dma_fence *geometry=NULL,*kernel=NULL;
+    struct opengpu_private_compute invalid=compute;
+    invalid.code_segment=compute.kernarg_segment;
+    size_t start=m->count;
+    unsigned invalidates=m->invalidates;
+    assert(opengpu_hw_protected_tessellation_joint_geometry_pair_async(gpu,job->native_owner,
+        job->context,job->native_job_segment,job->joint_geometry_report,&invalid,&geometry,&kernel)==-EINVAL);
+    assert(!geometry && !kernel && m->invalidates==invalidates && !m->native_submissions);
+    if(compute_first) {
+        const struct snapshot_resource_map *alias=NULL;
+        for(const struct snapshot_resource *resource=job->native_owner->resources;resource && !alias;
+            resource=resource->next)
+            for(const struct snapshot_resource_map *map=resource->maps;map;map=map->next)
+                if(map->writable) {
+                    alias=map;
+                    break;
+                }
+        assert(alias);
+        struct opengpu_private_snapshot *aliased_owner=test_pair_owner(job,&invalid,alias);
+        assert(opengpu_hw_protected_tessellation_joint_geometry_pair_async(gpu,job->native_owner,
+            job->context,job->native_job_segment,job->joint_geometry_report,&invalid,&geometry,&kernel)==-EINVAL);
+        assert(!geometry && !kernel && m->invalidates==invalidates && !m->native_submissions);
+        assert(!opengpu_private_snapshot_retire(aliased_owner));
+    }
+    invalid.owner=job->native_owner;
+    assert(opengpu_hw_protected_tessellation_joint_geometry_pair_async(gpu,job->native_owner,
+        job->context,job->native_job_segment,job->joint_geometry_report,&invalid,&geometry,&kernel)==-EINVAL);
+    assert(!geometry && !kernel && m->invalidates==invalidates && !m->native_submissions);
+
+    m->pair_queue_full=queue_full;
+    assert(!opengpu_hw_protected_tessellation_joint_geometry_pair_async(gpu,job->native_owner,
+        job->context,job->native_job_segment,job->joint_geometry_report,&compute,&geometry,&kernel));
+    assert(geometry && kernel && geometry->context!=kernel->context);
+    assert(gpu->hw.unified_command_id!=gpu->hw.companion_command_id);
+    assert(!geometry->signaled && kernel->signaled==queue_full);
+    assert(gpu->hw.unified_fence==geometry && opengpu_hw_execution_busy(gpu));
+    assert(m->native_submissions==1 && m->compute_submissions==!queue_full);
+    u32 satp=GPU_SATP_ENABLE|(s->context.vm.asid<<GPU_SATP_ASID_SHIFT)|(u32)(s->context.vm.root.dma>>12);
+    assert(satp==m->regs[GPU_REG_UCMD_VECTOR_SATP/4] && satp==m->regs[GPU_REG_UCMD_INSTRUCTION_SATP/4]);
+    if(!queue_full) {
+        u32 pc,kernarg;
+        assert(!opengpu_private_snapshot_address(owner,compute.code_segment,&pc));
+        assert(!opengpu_private_snapshot_address(owner,compute.kernarg_segment,&kernarg));
+        assert(pc==m->regs[GPU_REG_UCMD_KERNEL_PC/4] && kernarg==m->regs[GPU_REG_UCMD_KERNARG/4]);
+        /* Only the final, non-maintenance submissions share a root. */
+        bool geometry_submitted=false;
+        u32 opcode=0;
+        for(size_t i=start;i<m->count;++i) {
+            const struct native_mmio_action *action=&m->actions[i];
+            if(action->kind!=1)continue;
+            if(action->address==GPU_REG_UCMD_OPCODE)opcode=action->value;
+            if(geometry_submitted)
+                assert(action->address!=GPU_REG_UCMD_VECTOR_SATP &&
+                    action->address!=GPU_REG_UCMD_INSTRUCTION_SATP && action->address!=GPU_REG_UCMD_TLB_FLUSH);
+            if(action->address==GPU_REG_UCMD_SUBMIT && opcode==GPU_UCMD_OP_TESSELLATION)
+                geometry_submitted=true;
+        }
+        assert(geometry_submitted);
+    }
+    struct native_kernel_held_receipt held=test_joint_geometry_held(s,0,NATIVE_JOINT_RENDER);
+    u32 kernel_result=(GPU_UCMD_OP_KERNEL<<8)|gpu->hw.companion_command_id;
+    u32 kernel_success=kernel_result|(1u<<15);
+    u32 kernel_fault=kernel_result|(GPU_UCMD_KERNEL_EXECUTION_FAILED<<11);
+    /* The live geometry ID paired with the kernel opcode cannot retire a fence. */
+    test_pair_completion(gpu,(held.completion&0xffu)|(GPU_UCMD_OP_KERNEL<<8)|(1u<<15),NULL);
+    assert(!geometry->signaled && kernel->signaled==queue_full && !job->joint_geometry_report->valid);
+    if(compute_first) {
+        test_pair_completion(gpu,kernel_fault,NULL);
+        assert(kernel->signaled && kernel->error==-EIO && !geometry->signaled);
+        test_pair_completion(gpu,kernel_success,NULL);
+        assert(kernel->error==-EIO && !geometry->signaled && opengpu_hw_execution_busy(gpu));
+    }
+    test_pair_completion(gpu,held.completion,&held);
+    assert(geometry->signaled && !geometry->error && job->joint_geometry_report->valid);
+    if(!compute_first && !queue_full) {
+        assert(!kernel->signaled && opengpu_hw_execution_busy(gpu));
+        test_pair_completion(gpu,held.completion,&held);
+        assert(!kernel->signaled && opengpu_hw_execution_busy(gpu));
+        if(mode==PAIR_CANCEL_COMPUTE) {
+            m->recording_reset=true;
+            native_mmio_abort_actual(gpu,-ECANCELED);
+            m->recording_reset=false;
+            assert(m->issued_reset && !geometry->error && kernel->signaled && kernel->error==-ECANCELED);
+            assert(gpu->hw.last_fault.expected_command_id==gpu->hw.companion_command_id);
+            assert(gpu->hw.last_fault.expected_opcode==GPU_UCMD_OP_KERNEL);
+            m->regs[GPU_REG_UCMD_STATUS/4]=GPU_UCMD_STATUS_RESET_BUSY|GPU_UCMD_STATUS_VM_BUSY;
+            assert(opengpu_hw_unified_reset_pending(gpu) && opengpu_hw_execution_busy(gpu));
+            assert(!opengpu_private_snapshot_address(owner,compute.kernarg_segment,&satp));
+            m->compute_waiting=false;
+            m->regs[GPU_REG_UCMD_STATUS/4]=GPU_UCMD_STATUS_READY;
+            m->regs[GPU_REG_IRQ/4]=GPU_IRQ_ENABLE|GPU_IRQ_PENDING;
+            opengpu_irq_handler(0,gpu);
+            assert(!gpu->hw.reset_pending);
+        } else {
+            test_pair_completion(gpu,kernel_success,NULL);
+            assert(kernel->signaled && !kernel->error);
+        }
+    }
+    assert(!opengpu_hw_execution_busy(gpu) && !m->native_waiting && !m->compute_waiting);
+    assert(kernel->error==(queue_full?-EBUSY:compute_first?-EIO:mode==PAIR_CANCEL_COMPUTE?-ECANCELED:0));
+    assert(geometry->refs==1 && kernel->refs==1);
+    dma_fence_put(geometry);
+    dma_fence_put(kernel);
+    assert(!opengpu_private_snapshot_retire(owner));
+    dma_fence_signal(&job->base.s_fence->finished);
+    opengpu_sched_free_job(&job->base);
+    record->job=NULL;
+    s->head=s->tail=NULL;
+    s->count=0;
+    assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
+}
 static void test_joint_geometry_negative_completion(struct native_kernel_session *s,
     struct native_kernel_record *record,const char *retire,enum native_joint_replay mode)
 {
@@ -581,5 +744,9 @@ int main(int argc,char **argv)
     test_joint_geometry_read_fault(argv[1],"joint-geometry-vertex-fault",NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT);
     test_joint_geometry_read_fault(argv[1],"joint-geometry-fragment-fault",NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT);
     test_joint_geometry_cancel(argv[1]);
+    test_joint_geometry_pair(PAIR_COMPUTE_FIRST);
+    test_joint_geometry_pair(PAIR_GEOMETRY_FIRST);
+    test_joint_geometry_pair(PAIR_QUEUE_FULL);
+    test_joint_geometry_pair(PAIR_CANCEL_COMPUTE);
     puts("native, joint and joint-geometry MMIO production composition CPU checks: PASS");return 0;
 }

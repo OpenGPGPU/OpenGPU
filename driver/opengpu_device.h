@@ -35,6 +35,7 @@ struct drm_device;
 struct drm_file;
 struct opengpu_drm;
 struct opengpu_private_snapshot;
+struct opengpu_private_compute;
 struct opengpu_render_context;
 
 #define OPENGPU_NAME            "riscv-simt-opengpu"
@@ -118,6 +119,10 @@ struct opengpu_hw {
     u32 unified_opcode;
     u64 unified_expected_bytes;
     u32 unified_completion_delay_ms;
+    struct dma_fence *companion_fence;
+    u32 companion_command_id;
+    /* Retain exact tag routing until both commands in a protected pair retire. */
+    bool unified_pair;
     unsigned int aborting;
     struct opengpu_fault_snapshot last_fault;
     struct delayed_work timeout_work;
@@ -442,6 +447,14 @@ int opengpu_hw_protected_tessellation_joint_geometry_async(struct opengpu_device
     struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
     u32 job_segment, struct opengpu_tessellation_joint_geometry_completion *completion,
     struct dma_fence **fence);
+/* Queue a trusted one-work-item kernel beside protected geometry, under the
+ * same VM. Keep both owners through retirement. If only the first doorbell
+ * is accepted, the compute fence completes with -EBUSY. */
+int opengpu_hw_protected_tessellation_joint_geometry_pair_async(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
+    u32 job_segment, struct opengpu_tessellation_joint_geometry_completion *completion,
+    const struct opengpu_private_compute *compute,
+    struct dma_fence **geometry_fence, struct dma_fence **compute_fence);
 void opengpu_hw_abort(struct opengpu_device *gpu, int error);
 void opengpu_hw_progress_tick(struct opengpu_device *gpu);
 int opengpu_hw_fence_wait(struct opengpu_device *gpu, struct dma_fence *fence,

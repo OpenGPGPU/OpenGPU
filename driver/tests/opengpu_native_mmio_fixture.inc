@@ -30,7 +30,8 @@ static void native_mmio_dma_wmb(void);
     bool compute_texture_transport,compute_storage_transport,compute_image_transport; \
     bool compute_counter_transport,compute_uniform_transport,compute_indirect_transport; \
     bool reset_pending;unsigned int aborting; \
-    struct dma_fence *unified_fence,*active_fence; \
+    struct dma_fence *unified_fence,*companion_fence,*active_fence; \
+    u32 companion_command_id;bool unified_pair; \
     struct opengpu_tessellation_joint_completion *joint_pending_completion; \
     struct opengpu_tessellation_joint_geometry_completion *joint_geometry_pending_completion; \
     u32 joint_geometry_context,joint_geometry_pass,joint_geometry_generation; \
@@ -74,6 +75,8 @@ struct native_mmio_pte_shadow {
 struct native_mmio_state {
     u32 regs[1024];struct native_mmio_action *actions;size_t count,capacity,start;
     bool native_waiting,receipt_loaded,exported;
+    bool compute_waiting,pair_queue_full;
+    unsigned compute_submissions;
     bool recording_reset,issued_reset;
     unsigned native_submissions,invalidates,pops;u64 allocation_signature;
     struct native_mmio_pte_shadow *pte;
@@ -124,7 +127,8 @@ static void opengpu_reg_write(struct opengpu_device *gpu,u32 address,u32 value)
 {
     struct native_mmio_state *m=native_mmio_state(gpu);native_mmio_action(m,1,address,value,0);
     if(address==GPU_REG_UCMD_RESET){
-        assert(m->recording_reset && m->native_waiting && !m->issued_reset && value==GPU_UCMD_RESET_REQUEST);
+        assert(m->recording_reset && (m->native_waiting || m->compute_waiting) &&
+            !m->issued_reset && value==GPU_UCMD_RESET_REQUEST);
         m->issued_reset=true;
     }else if(address==GPU_REG_UCMD_SUBMIT){
         assert(value==1 && !(m->regs[GPU_REG_UCMD_STATUS/4]&GPU_UCMD_STATUS_COMPLETION));
@@ -136,6 +140,11 @@ static void opengpu_reg_write(struct opengpu_device *gpu,u32 address,u32 value)
             m->regs[GPU_REG_UCMD_COMPLETION/4]=0x8000u|(opcode<<8)|m->regs[GPU_REG_UCMD_ID/4];
             m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO/4]=m->regs[GPU_REG_UCMD_BYTES/4];
             m->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI/4]=0;
+        }else if(opcode==GPU_UCMD_OP_KERNEL && gpu->hw.unified_pair){
+            assert(m->native_waiting && !m->compute_waiting && !m->pair_queue_full &&
+                (m->regs[GPU_REG_UCMD_STATUS/4]&GPU_UCMD_STATUS_READY));
+            m->compute_waiting=true;
+            ++m->compute_submissions;
         }else{
             assert(!m->native_waiting);
             if(opcode==OPENGPU_TESS_JOINT_HOST_OPCODE){
@@ -145,11 +154,27 @@ static void opengpu_reg_write(struct opengpu_device *gpu,u32 address,u32 value)
                     (m->regs[GPU_REG_UCMD_PATTERN/4]&~7u)==OPENGPU_JOINT_GEOMETRY_HOST_COMMAND_TAG));
             }else assert(opcode==GPU_UCMD_OP_NATIVE_BINNED_RENDER && !gpu->hw.joint_pending_completion &&
                 !gpu->hw.joint_geometry_pending_completion);
-            m->native_waiting=true;++m->native_submissions;m->regs[GPU_REG_UCMD_STATUS/4]=GPU_UCMD_STATUS_VM_BUSY;}
+            m->native_waiting=true;++m->native_submissions;
+            m->regs[GPU_REG_UCMD_STATUS/4]=GPU_UCMD_STATUS_VM_BUSY;
+            if(gpu->hw.unified_pair && !m->pair_queue_full)
+                m->regs[GPU_REG_UCMD_STATUS/4]|=GPU_UCMD_STATUS_READY;
+        }
     }else if(address==GPU_REG_UCMD_COMPLETION_POP){
         assert(value==1 && (m->regs[GPU_REG_UCMD_STATUS/4]&GPU_UCMD_STATUS_COMPLETION));
         assert(!m->native_waiting || m->receipt_loaded);++m->pops;
+        const u32 completion=m->regs[GPU_REG_UCMD_COMPLETION/4];
+        if(gpu->hw.unified_pair) {
+            const u32 id=GPU_UCMD_COMPLETION_ID(completion),opcode=GPU_UCMD_COMPLETION_OPCODE(completion);
+            if(id==gpu->hw.unified_command_id && opcode==GPU_UCMD_OP_TESSELLATION)
+                m->native_waiting=false;
+            if(id==gpu->hw.companion_command_id && opcode==GPU_UCMD_OP_KERNEL)
+                m->compute_waiting=false;
+        }else{
+            m->native_waiting=false;
+        }
         m->regs[GPU_REG_UCMD_STATUS/4]=GPU_UCMD_STATUS_READY;
+        if(m->native_waiting || m->compute_waiting)
+            m->regs[GPU_REG_UCMD_STATUS/4]|=GPU_UCMD_STATUS_VM_BUSY;
         m->regs[GPU_REG_UCMD_COMPLETION/4]=0;
         m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO/4]=m->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI/4]=0;
         for(unsigned n=0;n<OPENGPU_TESS_JOINT_HOST_COMPLETION_WORDS;n++)
@@ -158,7 +183,7 @@ static void opengpu_reg_write(struct opengpu_device *gpu,u32 address,u32 value)
             m->regs[native_mmio_joint_geometry_detail_address(n)/4]=0;
         for(unsigned n=0;n<OPENGPU_JOINT_GEOMETRY_COMPLETION_RESERVED_WORDS;n++)
             m->regs[(OPENGPU_JOINT_GEOMETRY_COMPLETION_RESERVED_BASE+4*n)/4]=0;
-        m->native_waiting=false;m->receipt_loaded=false;
+        m->receipt_loaded=false;
     }else if(address==GPU_REG_IRQ){
         m->regs[address/4]=(m->regs[address/4]&~(value&6u)&~1u)|(value&1u);
     }else m->regs[address/4]=value;
@@ -911,7 +936,7 @@ int native_kernel_observe_joint_reset_retired(struct native_kernel_session *s,
 static void native_mmio_release(struct native_kernel_session *s)
 {
     struct native_mmio_state *m=s->gpu.hw.native_mmio;
-    if(m){assert(!s->gpu.hw.unified_fence && !s->gpu.hw.active_fence);
+    if(m){assert(!s->gpu.hw.unified_fence && !s->gpu.hw.companion_fence && !s->gpu.hw.active_fence);
         while(m->pte){struct native_mmio_pte_shadow *p=m->pte;m->pte=p->next;free(p->words);free(p);}
         free(m->cleanup_directory);free(m->actions);free(m);s->gpu.hw.native_mmio=NULL;}
     for(struct native_kernel_record *r=s->records;r;r=r->next){free(r->mmio_state);r->mmio_state=NULL;}

@@ -37,7 +37,9 @@ struct opengpu_hw {
     u32 capabilities;
     pthread_mutex_t fence_lock;
     unsigned long long regs_size;
-    struct dma_fence *unified_fence, *active_fence;
+    struct dma_fence *unified_fence, *companion_fence, *active_fence;
+    u32 companion_command_id;
+    bool unified_pair;
     u32 unified_command_id, unified_opcode;
     u32 unified_completion_delay_ms, active_completion_delay_ms;
     unsigned int aborting;
@@ -193,7 +195,11 @@ static void mod_delayed_work(void *queue, int *work, u32 delay)
     (void)queue;
     __atomic_store_n(work, (int)delay, __ATOMIC_SEQ_CST);
 }
-static void opengpu_hw_unified_reset_request(struct opengpu_device *g) { atomic_fetch_add(&g->resets, 1); }
+static void opengpu_hw_unified_reset_request(struct opengpu_device *g)
+{
+    assert(g->hw.aborting);
+    atomic_fetch_add(&g->resets, 1);
+}
 #include "drain_under_test.inc"
 
 static void test_joint_profile(void)
@@ -299,6 +305,48 @@ static void geometry_words(u32 words[46], u32 status)
     words[3] = 42;
     words[4] = 8;
     words[5] = 9;
+}
+
+static void test_pair_reset(void)
+{
+    for (unsigned mode = 0; mode < 6; ++mode) {
+        struct dma_fence geometry = {0}, compute = {0};
+        struct opengpu_tessellation_joint_geometry_completion report = {0};
+        struct opengpu_device g = {
+            .hw.capabilities = GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_UNIFIED_RESET,
+            .hw.regs_size = 0x5e8, .hw.unified_pair = true,
+            .hw.unified_fence = &geometry, .hw.unified_command_id = 17,
+            .hw.unified_opcode = GPU_UCMD_OP_TESSELLATION,
+            .hw.companion_fence = &compute, .hw.companion_command_id = 18,
+            .hw.joint_geometry_pending_completion = &report,
+            .hw.joint_geometry_context = 42, .hw.joint_geometry_pass = 8,
+            .hw.joint_geometry_generation = 9, .hw.timeout_work = 100,
+        };
+        bool geometry_done = mode % 3 == 1, compute_done = mode % 3 == 2;
+        int error = mode < 3 ? -ECANCELED : -ETIMEDOUT;
+
+        assert(!pthread_mutex_init(&g.hw.fence_lock, NULL));
+        atomic_store(&g.status_observers, 2);
+        if (geometry_done || compute_done) {
+            geometry_words(g.geometry_words, 0);
+            g.completion_override = geometry_done ?
+                17u | (7u << 8) | (1u << 15) | (1u << 16) :
+                18u | (GPU_UCMD_OP_KERNEL << 8) | (1u << 15);
+            atomic_store(&g.slot, 1);
+            assert(opengpu_hw_unified_drain(&g) && g.hw.timeout_work == 100);
+            assert(geometry.signals == geometry_done && compute.signals == compute_done);
+        }
+        if (error == -ETIMEDOUT)
+            opengpu_timeout_work((struct work_struct *)&g.hw.timeout_work);
+        else
+            opengpu_hw_abort(&g, error);
+        assert(!g.hw.unified_fence && !g.hw.companion_fence && !g.hw.unified_pair);
+        assert(!g.hw.joint_geometry_pending_completion && report.valid == geometry_done);
+        assert(geometry.signals == 1 && geometry.puts == 1 && geometry.error == (geometry_done ? 0 : error));
+        assert(compute.signals == 1 && compute.puts == 1 && compute.error == (compute_done ? 0 : error));
+        assert(atomic_load(&g.resets) == 1 && !g.hw.aborting);
+        assert(!pthread_mutex_destroy(&g.hw.fence_lock));
+    }
 }
 
 static void test_geometry_completion(void)
@@ -686,6 +734,7 @@ int main(void)
     test_joint_completion();
     test_geometry_completion();
     test_geometry_cleanup();
+    test_pair_reset();
     puts("completion race: PASS");
     return 0;
 }

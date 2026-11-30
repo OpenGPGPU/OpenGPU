@@ -17,7 +17,7 @@ typedef uint64_t u64;
 #define spin_unlock_irqrestore(lock, flags) do { (void)(lock); (void)(flags); } while (0)
 struct dma_fence { int unused; };
 struct opengpu_fence { struct dma_fence base; };
-struct opengpu_vm { int unused; };
+struct opengpu_vm { bool enabled; };
 struct opengpu_kernel_launch { u32 indirect_base,indirect_bytes,indirect_offset;
     u64 kernel_pc, kernarg; u32 grid[3], local[3]; bool texture_enabled, indirect_enabled;
     struct opengpu_compute_texture_command_context texture;
@@ -33,7 +33,9 @@ struct opengpu_device {
         u32 capabilities;
         bool tessellation_transport, tessellation_feedback_transport;
         u32 tessellation_engines;
-        struct dma_fence *unified_fence, *active_fence;
+        struct dma_fence *unified_fence, *companion_fence, *active_fence;
+        u32 companion_command_id;
+        bool unified_pair;
         struct opengpu_tessellation_joint_completion *joint_pending_completion;
         struct opengpu_tessellation_joint_geometry_completion *joint_geometry_pending_completion;
         u32 joint_geometry_context,joint_geometry_pass,joint_geometry_generation;
@@ -51,6 +53,14 @@ static void dma_fence_init(struct dma_fence *f, const int *o, int *l, u64 c, u64
 { (void)f; (void)o; (void)l; (void)c; (void)s; }
 static struct dma_fence *dma_fence_get(struct dma_fence *f) { return f; }
 static void dma_fence_put(struct dma_fence *f) { free(f); }
+static u64 dma_fence_context_alloc(unsigned count) { assert(count == 1); return 2; }
+static void dma_fence_set_error(struct dma_fence *f, int error) { (void)f; (void)error; assert(0); }
+static void dma_fence_signal_locked(struct dma_fence *f) { (void)f; assert(0); }
+#define OPENGPU_DRAW_WAIT_MS 30000u
+#define OPENGPU_HW_POLL_INTERVAL_MS 5u
+#define system_dfl_wq NULL
+#define msecs_to_jiffies(ms) (ms)
+#define mod_delayed_work(q, w, t) do { assert(0); } while (0)
 static int opengpu_hw_unified_quiesce_timeout(struct opengpu_device *g) { (void)g; return 0; }
 static int opengpu_hw_wait_idle_locked(struct opengpu_device *g)
 { g->idle_calls++; return g->idle_error; }

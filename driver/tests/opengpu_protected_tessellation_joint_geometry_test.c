@@ -101,12 +101,7 @@ static void joint_init(struct joint_fixture *f,struct opengpu_device *gpu,u32 do
 #include OPENGPU_JOINT_GEOMETRY_SOURCE
 struct opengpu_kernel_launch;
 struct opengpu_command_events {u32 flags,wait_event,signal_event;};
-struct opengpu_hw_joint_submission {
-    enum opengpu_tessellation_joint_report_kind kind;
-    struct opengpu_tessellation_joint_completion *completion;
-    struct opengpu_tessellation_joint_geometry_completion *geometry_completion;
-    u32 feedback_program,feedback_cookie;
-};
+#include "joint_hw_submission_under_test.inc"
 static bool geometry_busy,geometry_kick_fail;
 static unsigned geometry_kicks;
 static int geometry_fence_token;

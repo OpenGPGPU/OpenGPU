@@ -361,8 +361,6 @@ Both completion orders passed with the expected tags, processed bytes, all
 46 GNZ3 words, the retained SATP and an idle state after retirement.
 
 The test drives the geometry and compute completion ports of `GpuHostAxi`.
-The DRM submission path still serializes active fences. Protected concurrent
-Mesa-to-CU execution, owner-local recovery and the product gate remain pending.
 
 ```sh
 sbt -batch -J-Xmx4G -J-Xss4m -J-XX:ActiveProcessorCount=3 \
@@ -371,6 +369,40 @@ sbt -batch -J-Xmx4G -J-Xss4m -J-XX:ActiveProcessorCount=3 \
   -Dopengpu.simReleaseHeap=1 -Dopengpu.simWorkspace=.artifacts/joint-owner-irq-sim \
   'testOnly opengpu.system.GpuHostAxiOwnershipSpec -- -z "keep the next joint geometry"'
 ```
+
+### Same-VM driver fences
+
+The private GJP2 transport can submit a protected geometry command and a
+one-work-item kernel back to back under one Sv32 root. The kernel producer
+supplies its own published RX code and read-only arguments. Both owners must
+belong to the same context. A shared physical resource is eligible only for
+concurrent reads. Cache maintenance finishes before either doorbell.
+
+The two fences use distinct timelines and match both command ID and opcode.
+The held GNZ3 report is captured before POP. Either command can finish first,
+and a foreign or duplicate record leaves the live fences intact. If the queue
+refuses the second doorbell, the kernel fence returns `-EBUSY` and geometry
+continues. Timeout and cancellation retire unfinished fences. The driver blocks
+mapping retirement until the command path and any safe reset have drained.
+
+The CPU MMIO composition checks both completion orders, isolated kernel
+failure, queue refusal, writable aliases, duplicate records and cancellation
+with the kernel still live. The completion-race fixture covers abort and
+timeout with both commands live and with either already retired. ARM64 Linux
+7.2 Kbuild compiles both edited driver objects with a 2,048-byte stack-frame
+limit.
+
+```sh
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py --executor-root .
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_unified_completion_race.py
+make -C /path/to/configured/linux-build ARCH=arm64 M=/path/to/staged-driver \
+  KCFLAGS=-Werror=frame-larger-than=2048 opengpu_hw.o opengpu_private_snapshot.o
+```
+
+This entry point is limited to kernel-produced pairs. General DRM scheduling
+and per-owner unmapping during peer execution remain pending. Concurrent
+original Mesa execution across all three domains and the two-CU VGA60 product
+gate require separate DUT validation.
 
 ## Validation
 
