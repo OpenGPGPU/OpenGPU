@@ -33,6 +33,7 @@
 #include "opengpu_tessellation_transport.h"
 #include "opengpu_unified_completion.h"
 #include "opengpu_private_snapshot.h"
+#include "opengpu_protected_feedback.h"
 #include "opengpu_protected_tessellation_joint.h"
 #include "opengpu_protected_tessellation_joint_geometry.h"
 #include "opengpu_scheduler.h"
@@ -908,8 +909,9 @@ static int opengpu_hw_unified_result_error(u32 opcode, u32 status)
     if (opcode == GPU_UCMD_OP_RENDER || opcode == GPU_UCMD_OP_TESSELLATION ||
         opcode == GPU_UCMD_OP_NATIVE_BINNED_RENDER)
         return status == GPU_UCMD_RESULT_SUCCESS ? 0 : -EIO;
-    if (opcode >= GPU_UCMD_OP_QUERY_BEGIN && opcode <= GPU_UCMD_OP_QUERY_RESULT) {
-        /* GQV1 has its own status namespace, distinct from DMA errors. */
+    if ((opcode >= GPU_UCMD_OP_QUERY_BEGIN && opcode <= GPU_UCMD_OP_QUERY_RESULT) ||
+        opcode == GPU_UCMD_OP_TRANSFORM_FEEDBACK) {
+        /* GQV1 and GTF1 controls share status meanings. */
         switch (status) {
         case 0: return 0;
         case 1: return -ERANGE;    /* bounds or encoding */
@@ -1442,6 +1444,80 @@ static int opengpu_hw_unified_submit_locked(
     else
         opengpu_hw_unified_kick(gpu, &fence->base);
     return 0;
+}
+
+static bool opengpu_hw_feedback_supported(struct opengpu_device *gpu)
+{
+    static const u32 expected[] = {
+        OPENGPU_TF_CAPABILITY_MAGIC,
+        OPENGPU_TF_CAPABILITY_WORDS,
+        OPENGPU_TF_OPCODE | (OPENGPU_TF_RECORD_VERSION << 8) | (3u << 16) |
+            (OPENGPU_TF_OPCODE_HIGH_BIT << 24),
+        OPENGPU_TF_RECORD_MAGIC,
+        OPENGPU_TF_RECORD_BYTES,
+        OPENGPU_TF_ACTIVE_OBJECTS | (OPENGPU_TF_BINDINGS << 8) |
+            (OPENGPU_TF_INTERLEAVED_COMPONENTS << 16) | (OPENGPU_TF_SEPARATE_COMPONENTS << 24),
+        OPENGPU_FEEDBACK_SOURCE_WORDS,
+        OPENGPU_TF_FEATURE_SCOPED_OBJECTS | OPENGPU_TF_FEATURE_PAUSED_CHECKPOINTS |
+            OPENGPU_TF_FEATURE_RAW_PRE_FLAT | OPENGPU_TF_FEATURE_ACKNOWLEDGED_COUNTS |
+            OPENGPU_TF_FEATURE_RASTER_DISCARD | OPENGPU_TF_FEATURE_SCOPED_PUBLICATION_RECOVERY |
+            OPENGPU_TF_FEATURE_COMMIT_LINE_LAST | OPENGPU_TF_FEATURE_REQUIRED_CAPTURE_LEASE,
+    };
+    const u32 required = GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_UNIFIED_RESET | GPU_CAP_PROTECTED_VM_STATE;
+    unsigned i;
+
+    if ((gpu->hw.capabilities & required) != required ||
+        gpu->hw.regs_size < OPENGPU_TF_CAPABILITIES + sizeof(expected))
+        return false;
+    for (i = 0; i < ARRAY_SIZE(expected); i++)
+        if (opengpu_reg_read(gpu, OPENGPU_TF_CAPABILITIES + i * sizeof(u32)) != expected[i])
+            return false;
+    return true;
+}
+
+int opengpu_hw_feedback_submit_locked(struct opengpu_device *gpu, const struct opengpu_vm *vm,
+    const struct opengpu_feedback_command *command, bool *accepted)
+{
+    struct dma_fence *fence;
+    int ret;
+
+    lockdep_assert_held(&gpu->hw.submit_lock);
+    *accepted = false;
+    if (!gpu->mmu.enabled || !vm || !vm->enabled || !vm->asid)
+        return -EINVAL;
+    if (!opengpu_hw_feedback_supported(gpu))
+        return -EOPNOTSUPP;
+    ret = opengpu_hw_unified_submit_locked(gpu, NULL, NULL,
+        GPU_UCMD_OP_TRANSFORM_FEEDBACK, command->address, command->limit_lo, command->bytes,
+        command->limit_hi, 0, command->context, command->cookie, command->program, 0,
+        command->expected_flags, vm, 0, NULL, &fence);
+    if (ret)
+        return ret;
+    *accepted = true;
+    ret = opengpu_hw_fence_wait(gpu, fence, OPENGPU_DRAW_WAIT_MS + 100, false);
+    dma_fence_put(fence);
+    return ret;
+}
+
+int opengpu_hw_feedback_recover_locked(struct opengpu_device *gpu)
+{
+    int ret;
+
+    lockdep_assert_held(&gpu->hw.submit_lock);
+    if (!(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET) || READ_ONCE(gpu->hw.wedged))
+        return -EIO;
+    if (READ_ONCE(gpu->hw.reset_pending)) {
+        ret = opengpu_hw_wait_idle_locked(gpu);
+        if (ret)
+            return ret;
+    }
+    opengpu_reg_write(gpu, GPU_REG_UCMD_STATUS, GPU_UCMD_STATUS_RESET_REJECTED);
+    opengpu_hw_abort(gpu, -ECANCELED);
+    ret = opengpu_hw_wait_idle_locked(gpu);
+    if (!ret && (opengpu_reg_read(gpu, GPU_REG_UCMD_STATUS) &
+        (GPU_UCMD_STATUS_RESET_REJECTED | GPU_UCMD_STATUS_RESET_BUSY | GPU_UCMD_STATUS_VM_BUSY)))
+        ret = -EIO;
+    return ret;
 }
 
 static int opengpu_hw_unified_dma_submit_locked(

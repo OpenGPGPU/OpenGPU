@@ -61,7 +61,7 @@ struct opengpu_snapshot_lease {
     const struct opengpu_vm *owner;
     dma_addr_t base, va;
     size_t size;
-    bool active, mapped, executable;
+    bool active, mapped, executable, feedback;
 };
 struct opengpu_vm {
     struct opengpu_vm *next;

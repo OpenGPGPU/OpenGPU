@@ -18,11 +18,9 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 typedef uint64_t dma_addr_t;
 #include "../opengpu_asid.h"
+#include "../gpu_abi.h"
 #include "../opengpu_kernarg_va.h"
 #include "../opengpu_native_binned_host_abi.h"
-#ifndef GPU_CAP_UNIFIED_COMMANDS
-#define GPU_CAP_UNIFIED_COMMANDS 1u
-#endif
 #define OPENGPU_MMU_MAX_TABLES 16u
 #define OPENGPU_VM_MAX_TABLES 384u
 #define OPENGPU_MMU_POLICY_CACHED 0u
@@ -41,7 +39,7 @@ struct opengpu_snapshot_lease {
     const struct opengpu_vm *owner;
     dma_addr_t base, va;
     size_t size;
-    bool active, mapped, executable;
+    bool active, mapped, executable, feedback;
 };
 struct opengpu_mmu {
     struct mutex lock;
@@ -79,6 +77,7 @@ struct opengpu_device {
         bool native_sample_transport;
         u32 native_context, native_pass, native_generation;
         void *native_pending_owner;
+        struct opengpu_private_snapshot *feedback_owner;
         unsigned fence_lock;
 #ifdef OPENGPU_MMU_TEST_HW_EXTRA
         OPENGPU_MMU_TEST_HW_EXTRA

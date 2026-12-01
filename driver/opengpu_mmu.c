@@ -404,12 +404,21 @@ enum mmu_private_leaf {
     MMU_RESOURCE_RO,
     MMU_SNAPSHOT_RO,
     MMU_CODE_RX,
+    MMU_FEEDBACK_RW,
 };
+
+static enum mmu_private_leaf mmu_snapshot_kind(const struct opengpu_snapshot_lease *lease)
+{
+    if (lease->feedback)
+        return MMU_FEEDBACK_RW;
+    return lease->executable ? MMU_CODE_RX : MMU_SNAPSHOT_RO;
+}
 
 /* Context roots contain only private 4 KiB leaves. Fail closed if a live root
  * cannot be resolved through the driver's table registry. ASID-0 identity
  * traffic is separately deferred by submission while leases are active. */
-static int mmu_snapshot_mapped(struct opengpu_mmu *mmu, u64 start, u64 end)
+static int mmu_snapshot_mapped(struct opengpu_mmu *mmu, u64 start, u64 end,
+                               const struct opengpu_snapshot_lease *except)
 {
     const struct opengpu_vm *vm;
     u32 region, i;
@@ -429,8 +438,13 @@ static int mmu_snapshot_mapped(struct opengpu_mmu *mmu, u64 start, u64 end)
             for (i = 0; i < MMU_L1_ENTRIES; ++i) {
                 u32 leaf = ((u32 *)table->cpu)[i];
                 u64 pa = (u64)(leaf >> 10) << 12;
-                if ((leaf & MMU_PTE_V) && pa >= start && pa < end)
-                    return 1;
+
+                if (!(leaf & MMU_PTE_V) || pa < start || pa >= end)
+                    continue;
+                if (except && vm == except->owner &&
+                    (u64)region * MMU_SUPERPAGE_SIZE + i * MMU_PAGE_SIZE == except->va)
+                    continue;
+                return 1;
             }
         }
     }
@@ -439,7 +453,7 @@ static int mmu_snapshot_mapped(struct opengpu_mmu *mmu, u64 start, u64 end)
 
 static int mmu_snapshot_acquire_locked(struct opengpu_device *gpu,
     struct opengpu_snapshot_lease *lease, const struct opengpu_vm *owner,
-    dma_addr_t base, size_t size, bool executable)
+    dma_addr_t base, size_t size, enum mmu_private_leaf kind)
 {
     struct opengpu_mmu *mmu = &gpu->mmu;
     struct opengpu_snapshot_lease *other;
@@ -472,7 +486,7 @@ static int mmu_snapshot_acquire_locked(struct opengpu_device *gpu,
             goto out;
         }
     }
-    ret = mmu_snapshot_mapped(mmu, base, end);
+    ret = mmu_snapshot_mapped(mmu, base, end, NULL);
     if (ret) {
         if (ret > 0)
             ret = -EACCES;
@@ -483,7 +497,8 @@ static int mmu_snapshot_acquire_locked(struct opengpu_device *gpu,
     lease->size = size;
     lease->va = 0;
     lease->mapped = false;
-    lease->executable = executable;
+    lease->executable = kind == MMU_CODE_RX;
+    lease->feedback = kind == MMU_FEEDBACK_RW;
     lease->next = mmu->snapshot_leases;
     lease->active = true;
     mmu->snapshot_leases = lease;
@@ -496,14 +511,20 @@ int opengpu_mmu_snapshot_acquire_locked(struct opengpu_device *gpu,
     struct opengpu_snapshot_lease *lease, const struct opengpu_vm *owner,
     dma_addr_t base, size_t size)
 {
-    return mmu_snapshot_acquire_locked(gpu, lease, owner, base, size, false);
+    return mmu_snapshot_acquire_locked(gpu, lease, owner, base, size, MMU_SNAPSHOT_RO);
 }
 
 int opengpu_mmu_code_snapshot_acquire_locked(struct opengpu_device *gpu,
     struct opengpu_snapshot_lease *lease, const struct opengpu_vm *owner,
     dma_addr_t base, size_t size)
 {
-    return mmu_snapshot_acquire_locked(gpu, lease, owner, base, size, true);
+    return mmu_snapshot_acquire_locked(gpu, lease, owner, base, size, MMU_CODE_RX);
+}
+
+int opengpu_mmu_feedback_acquire_locked(struct opengpu_device *gpu,
+    struct opengpu_snapshot_lease *lease, const struct opengpu_vm *owner, dma_addr_t base)
+{
+    return mmu_snapshot_acquire_locked(gpu, lease, owner, base, MMU_PAGE_SIZE, MMU_FEEDBACK_RW);
 }
 
 int opengpu_mmu_snapshot_release_locked(struct opengpu_device *gpu,
@@ -529,7 +550,7 @@ int opengpu_mmu_snapshot_release_locked(struct opengpu_device *gpu,
         ret = -EINVAL;
         goto out;
     }
-    ret = mmu_snapshot_mapped(mmu, lease->base, (u64)lease->base + lease->size);
+    ret = mmu_snapshot_mapped(mmu, lease->base, (u64)lease->base + lease->size, NULL);
     if (ret) {
         if (ret > 0)
             ret = -EBUSY;
@@ -611,7 +632,8 @@ static int mmu_vm_replace(struct opengpu_device *gpu, struct opengpu_vm *vm,
     if (policy > OPENGPU_MMU_POLICY_UNCACHED || (!size && !old_size) ||
         (va & (MMU_PAGE_SIZE - 1)) || (pa & (MMU_PAGE_SIZE - 1)) ||
         (size & (MMU_PAGE_SIZE - 1))) return -EINVAL;
-    if (snapshot_va && ((kind != MMU_SNAPSHOT_RO && kind != MMU_CODE_RX) || old_size || !size))
+    if (snapshot_va && ((kind != MMU_SNAPSHOT_RO && kind != MMU_CODE_RX &&
+        kind != MMU_FEEDBACK_RW) || old_size || !size))
         return -EINVAL;
     if (size && ((!snapshot_va &&
         (check_add_overflow((u64)va, (u64)size, &new_end) || new_end > (1ULL << 32))) ||
@@ -670,7 +692,7 @@ static int mmu_vm_replace(struct opengpu_device *gpu, struct opengpu_vm *vm,
             }
             if (size && (u64)pa < (u64)lease->base + lease->size &&
                 (u64)lease->base < pa_end &&
-                (lease->owner != vm || kind != (lease->executable ? MMU_CODE_RX : MMU_SNAPSHOT_RO) || lease->mapped ||
+                (lease->owner != vm || kind != mmu_snapshot_kind(lease) || lease->mapped ||
                  pa != lease->base || size != lease->size)) {
                     ret = -EACCES;
                     goto out_mmu;
@@ -678,6 +700,10 @@ static int mmu_vm_replace(struct opengpu_device *gpu, struct opengpu_vm *vm,
             if (size && pa == lease->base && size == lease->size)
                 mapping_lease = lease;
         }
+    }
+    if (kind == MMU_FEEDBACK_RW && !mapping_lease) {
+        ret = -EACCES;
+        goto out_mmu;
     }
     for (p = old_start; p < old_end;) {
         u32 region = (u32)(p / MMU_SUPERPAGE_SIZE);
@@ -719,7 +745,7 @@ static int mmu_vm_replace(struct opengpu_device *gpu, struct opengpu_vm *vm,
         struct opengpu_buffer *l1 = vm_l1_find(vm, (u32)(p / MMU_SUPERPAGE_SIZE));
         ((u32 *)l1->cpu)[(p % MMU_SUPERPAGE_SIZE) / MMU_PAGE_SIZE] =
             kind == MMU_PRIVATE_RW ? mmu_leaf_pte_private(q, policy) :
-            kind == MMU_RESOURCE_RW ? (mmu_leaf_pte_private(q,policy)&~MMU_PTE_X) :
+            (kind == MMU_RESOURCE_RW || kind == MMU_FEEDBACK_RW) ? mmu_leaf_pte(q, policy) :
                 mmu_leaf_pte_snapshot(q, policy) | (kind == MMU_CODE_RX ? MMU_PTE_X : 0);
     }
     dma_wmb();
@@ -923,6 +949,15 @@ int opengpu_mmu_vm_map_code_snapshot_anywhere(struct opengpu_device *gpu,
     return mmu_vm_replace(gpu, vm, 0, pa, size, policy, 0, 0, MMU_CODE_RX, va, NULL, NULL);
 }
 
+int opengpu_mmu_vm_map_feedback_anywhere(struct opengpu_device *gpu,
+    struct opengpu_vm *vm, dma_addr_t pa, dma_addr_t *va)
+{
+    if (!va || !vm || !vm->asid)
+        return -EINVAL;
+    return mmu_vm_replace(gpu, vm, 0, pa, MMU_PAGE_SIZE, OPENGPU_MMU_POLICY_UNCACHED,
+                          0, 0, MMU_FEEDBACK_RW, va, NULL, NULL);
+}
+
 int opengpu_mmu_snapshot_unmap(struct opengpu_device *gpu,
     struct opengpu_snapshot_lease *lease)
 {
@@ -936,18 +971,19 @@ int opengpu_mmu_snapshot_unmap(struct opengpu_device *gpu,
  * are checked. Bare/ASID-0 mode can prove identity only; its caller must
  * independently guarantee immutability and reject physical aliases. */
 static int mmu_verify_snapshot_locked(struct opengpu_device *gpu,
-    const struct opengpu_vm *vm, dma_addr_t va, dma_addr_t pa, size_t size, bool executable)
+    const struct opengpu_vm *vm, dma_addr_t va, dma_addr_t pa, size_t size, enum mmu_private_leaf kind)
 {
     struct opengpu_mmu *mmu = &gpu->mmu;
     u64 va_end, pa_end, va_page, pa_page, pa_limit, v, p;
-    const u32 required = MMU_PTE_V | MMU_PTE_R | MMU_PTE_A | (executable ? MMU_PTE_X : 0);
+    const u32 required = MMU_PTE_V | MMU_PTE_R | MMU_PTE_A |
+        (kind == MMU_CODE_RX ? MMU_PTE_X : 0);
     const u32 permissions = MMU_PTE_V | MMU_PTE_R | MMU_PTE_W | MMU_PTE_X |
                             MMU_PTE_U | MMU_PTE_G | MMU_PTE_A;
     u32 region, j;
     int ret = 0;
 
     lockdep_assert_held(&gpu->hw.submit_lock);
-    if (!size || (executable && !vm) || ((va ^ pa) & (MMU_PAGE_SIZE - 1)))
+    if (!size || (kind != MMU_SNAPSHOT_RO && !vm) || ((va ^ pa) & (MMU_PAGE_SIZE - 1)))
         return -EINVAL;
     if (check_add_overflow((u64)va, (u64)size, &va_end) ||
         check_add_overflow((u64)pa, (u64)size, &pa_end) ||
@@ -968,6 +1004,30 @@ static int mmu_verify_snapshot_locked(struct opengpu_device *gpu,
         (u64)vm->root.dma > (1ULL << 32) - MMU_PAGE_SIZE ||
         vm->l1_count > OPENGPU_VM_MAX_TABLES) {
         ret = -EINVAL;
+        goto out;
+    }
+    if (kind == MMU_FEEDBACK_RW) {
+        const struct opengpu_snapshot_lease *lease;
+        const struct opengpu_buffer *l1;
+        u32 pte;
+
+        for (lease = mmu->snapshot_leases; lease; lease = lease->next)
+            if (lease->active && lease->mapped && lease->feedback && lease->owner == vm &&
+                lease->va == va && lease->base == pa && lease->size == size)
+                break;
+        l1 = vm_live_l1(vm, (u32)(va_page / MMU_SUPERPAGE_SIZE));
+        if (!lease || !l1) {
+            ret = -EACCES;
+            goto out;
+        }
+        pte = ((u32 *)l1->cpu)[(va_page % MMU_SUPERPAGE_SIZE) / MMU_PAGE_SIZE];
+        if (pte != mmu_leaf_pte(pa_page, OPENGPU_MMU_POLICY_UNCACHED)) {
+            ret = -EACCES;
+            goto out;
+        }
+        ret = mmu_snapshot_mapped(mmu, pa_page, pa_limit, lease);
+        if (ret > 0)
+            ret = -EACCES;
         goto out;
     }
     for (v = va_page, p = pa_page; v < va_end; v += MMU_PAGE_SIZE, p += MMU_PAGE_SIZE) {
@@ -1016,14 +1076,22 @@ int opengpu_mmu_verify_snapshot_locked(struct opengpu_device *gpu,
                                        const struct opengpu_vm *vm,
                                        dma_addr_t va, dma_addr_t pa, size_t size)
 {
-    return mmu_verify_snapshot_locked(gpu, vm, va, pa, size, false);
+    return mmu_verify_snapshot_locked(gpu, vm, va, pa, size, MMU_SNAPSHOT_RO);
 }
 
 int opengpu_mmu_verify_code_snapshot_locked(struct opengpu_device *gpu,
                                             const struct opengpu_vm *vm,
                                             dma_addr_t va, dma_addr_t pa, size_t size)
 {
-    return mmu_verify_snapshot_locked(gpu, vm, va, pa, size, true);
+    return mmu_verify_snapshot_locked(gpu, vm, va, pa, size, MMU_CODE_RX);
+}
+
+int opengpu_mmu_verify_feedback_locked(struct opengpu_device *gpu,
+    const struct opengpu_vm *vm, dma_addr_t va, dma_addr_t pa)
+{
+    if ((va | pa) & (MMU_PAGE_SIZE - 1))
+        return -EINVAL;
+    return mmu_verify_snapshot_locked(gpu, vm, va, pa, MMU_PAGE_SIZE, MMU_FEEDBACK_RW);
 }
 
 int opengpu_mmu_vm_unmap(struct opengpu_device *gpu, struct opengpu_vm *vm,

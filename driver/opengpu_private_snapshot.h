@@ -7,6 +7,8 @@
 struct opengpu_device;
 struct opengpu_render_context;
 struct opengpu_private_snapshot;
+struct opengpu_private_feedback_capture;
+struct opengpu_feedback_checkpoint;
 
 /* Borrowed original-GEM pages; the enclosing job retains their references and
  * reservation fences. Register complete page-aligned envelopes and disjoint
@@ -34,6 +36,15 @@ int opengpu_private_snapshot_append(struct opengpu_private_snapshot *owner,
  * and uniform segments keep the default R-only, non-executable permission. */
 int opengpu_private_snapshot_append_code(struct opengpu_private_snapshot *owner,
     const void *stable_kernel_bytes, size_t bytes, u32 *segment);
+/* Reserve a single private GTF1 page during BUILD. Target resource IDs refer
+ * to this owner, whose job retains the original GEMs and producer fences. */
+int opengpu_private_snapshot_enable_feedback(struct opengpu_private_snapshot *owner,
+    const struct opengpu_private_feedback_capture *capture);
+/* A published owner keeps its live hardware state until END or EVICT. Only
+ * RESTORE accepts a saved checkpoint as input. Every successful command
+ * returns the acknowledged checkpoint. A failed command leaves it intact. */
+int opengpu_private_snapshot_feedback_control_locked(struct opengpu_private_snapshot *owner,
+    u32 action, struct opengpu_feedback_checkpoint *checkpoint);
 
 enum opengpu_private_snapshot_relocation {
     OPENGPU_PRIVATE_SNAPSHOT_VA32,
@@ -56,8 +67,9 @@ int opengpu_private_snapshot_read32(const struct opengpu_private_snapshot *owner
     u32 segment, size_t byte_offset, u32 *value);
 
 /* Called after producer dependencies have completed. Allocate free private VA
- * ranges, seal physical leases, install owner-only RO/NX mappings, then copy staged bytes and apply
- * checked relocations. The submitted packet cannot run before this succeeds.
+ * ranges, seal physical leases and install owner-only mappings with the
+ * permissions each segment requires. The packet cannot run before its
+ * staged bytes and checked relocations have been written.
  * Append/relocation registration is then permanently closed. */
 int opengpu_private_snapshot_prepare(struct opengpu_private_snapshot *owner);
 /* New GNQ4..6 only: exact prepared root/owner scope, bound private envelopes,
@@ -74,7 +86,7 @@ int opengpu_private_snapshot_address(const struct opengpu_private_snapshot *owne
 
 /* Device publication freezes the owner; only the native verified enqueue path
  * may consume it. Retirement waits for all hardware ownership to drain, revokes
- * every RO mapping and releases every lease before freeing anything. A failed
+ * every private mapping and releases every lease before freeing anything. A failed
  * idle wait/unmap/shootdown retains the entire owner for quarantine; the caller
  * must retain its job too. The same retirement handles pre-enqueue failures. */
 int opengpu_private_snapshot_publish(struct opengpu_private_snapshot *owner);

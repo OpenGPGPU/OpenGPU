@@ -1,8 +1,11 @@
 /* Production MMIO composition test. The control peer executes no GPU code. */
 #define OPENGPU_NATIVE_MMIO 1
 struct opengpu_device;
+struct native_mmio_state;
 static void test_cleanup_peer(struct opengpu_device *,const char *,unsigned);
+static void test_feedback_peer(struct native_mmio_state *);
 #define OPENGPU_NATIVE_MMIO_CLEANUP_TEST_PEER(g,d,s) test_cleanup_peer(g,d,s)
+#define OPENGPU_NATIVE_MMIO_FEEDBACK_TEST_PEER(m) test_feedback_peer(m)
 #define OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN native_submit_component_regression
 #include "opengpu_native_submit_fixture.c"
 #include "opengpu_joint_drm_inputs.inc"
@@ -670,9 +673,80 @@ static void test_joint_geometry_cancel(const char *directory)
     assert(!native_kernel_end_cleanup(s));
     assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
 }
+#define opengpu_hw_feedback_submit_locked test_feedback_submit_locked
+#define opengpu_hw_fence_wait native_mmio_fence_wait
+#define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
+#include "native_mmio_feedback_submit_under_test.inc"
+#undef ARRAY_SIZE
+#undef opengpu_hw_fence_wait
+#undef opengpu_hw_feedback_submit_locked
+
+static u32 feedback_status, feedback_data_high, feedback_id_delta;
+static unsigned feedback_kicks;
+
+static void test_feedback_peer(struct native_mmio_state *m)
+{
+    u32 id = m->regs[GPU_REG_UCMD_ID / 4];
+
+    assert(m->regs[GPU_REG_UCMD_OPCODE / 4] == 12 && !m->regs[GPU_REG_UCMD_FLAGS / 4]);
+    assert(m->regs[GPU_REG_UCMD_SOURCE / 4] == 0xfffffe00u &&
+           !m->regs[GPU_REG_UCMD_DESTINATION / 4] && m->regs[GPU_REG_UCMD_PATTERN / 4] == 1);
+    assert(m->regs[GPU_REG_UCMD_BYTES / 4] == 512 &&
+           m->regs[GPU_REG_UCMD_WIDTH / 4] == 7 && m->regs[GPU_REG_UCMD_HEIGHT / 4] == 11 &&
+           m->regs[GPU_REG_UCMD_SOURCE_STRIDE / 4] == 19);
+    assert(m->regs[GPU_REG_UCMD_VECTOR_SATP / 4] == 0x80c71000u);
+    m->regs[GPU_REG_UCMD_STATUS / 4] = GPU_UCMD_STATUS_COMPLETION | GPU_UCMD_STATUS_VM_BUSY;
+    m->regs[GPU_REG_UCMD_COMPLETION / 4] = (id ^ feedback_id_delta) | 0x10400u |
+        (feedback_status << 11) | (feedback_status ? 0u : 0x8000u);
+    m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO / 4] = 7;
+    m->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI / 4] = feedback_data_high;
+    ++feedback_kicks;
+}
+
+static void test_feedback_completion(void)
+{
+    const u32 caps[] = {0x47464301, 8, 0x1003010c, 0x47544601, 512, 0x04400408, 69, 255};
+    struct opengpu_device gpu = {.hw.capabilities = GPU_CAP_UNIFIED_COMMANDS |
+        GPU_CAP_PROTECTED_VM_STATE | GPU_CAP_UNIFIED_RESET};
+    const struct opengpu_vm vm = {.enabled = true, .asid = 3, .root.dma = 0x71000000};
+    const struct opengpu_feedback_command command = {
+        .address = 0xfffffe00u, .limit_hi = 1, .bytes = 512,
+        .context = 7, .cookie = 11, .program = 19, .expected_flags = 7,
+    };
+    struct native_mmio_state *m = native_mmio_state(&gpu);
+    bool accepted;
+
+    gpu.mmu.enabled = true;
+    mutex_lock(&gpu.hw.submit_lock);
+    assert(test_feedback_submit_locked(&gpu, &vm, &command, &accepted) == -EOPNOTSUPP);
+    assert(!accepted && !feedback_kicks);
+    memcpy(&m->regs[0x260 / 4], caps, sizeof(caps));
+    assert(!test_feedback_submit_locked(&gpu, &vm, &command, &accepted));
+    assert(accepted && feedback_kicks == 1 && m->pops == 1 && !gpu.hw.unified_fence);
+    feedback_data_high = 1;
+    assert(test_feedback_submit_locked(&gpu, &vm, &command, &accepted) == -EIO);
+    assert(accepted && m->pops == 2 &&
+        gpu.hw.last_fault.flags == (OPENGPU_FAULT_VALID | OPENGPU_FAULT_BYTES_MISMATCH));
+    feedback_data_high = 0;
+    feedback_id_delta = 2;
+    assert(test_feedback_submit_locked(&gpu, &vm, &command, &accepted) == -EIO);
+    assert(accepted && m->pops == 3 &&
+        gpu.hw.last_fault.flags == (OPENGPU_FAULT_VALID | OPENGPU_FAULT_COMMAND_ID_MISMATCH));
+    feedback_id_delta = 0;
+    feedback_status = 6;
+    assert(test_feedback_submit_locked(&gpu, &vm, &command, &accepted) == -ENOSPC);
+    assert(accepted && m->pops == 4 &&
+        gpu.hw.last_fault.flags == (OPENGPU_FAULT_VALID | OPENGPU_FAULT_COMPLETION_ERROR));
+    mutex_unlock(&gpu.hw.submit_lock);
+    free(m->actions);
+    free(m);
+    puts("GTF1 production MMIO: exact staged scope, capability rejection, 64-bit ACK, stale command and control error PASS");
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2);char memory[4096],capture[2][4096],retire[2][4096];
+    test_feedback_completion();
     unsigned timeout;assert(!unsetenv("OPENGPU_NATIVE_HOST_TIMEOUT"));
     assert(!native_mmio_timeout_seconds(&timeout) && timeout==300);
     const char *valid[]={"1","3600","86400"};const unsigned expected[]={1,3600,86400};

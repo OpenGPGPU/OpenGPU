@@ -34,6 +34,7 @@ def write_bodies(out):
         'disable':'int opengpu_hw_disable_mmu_locked(',
         'flush_asid':'int opengpu_hw_flush_tlb_asid(',
         'submit':'static int opengpu_hw_unified_submit_locked(',
+        'feedback_submit':'int opengpu_hw_feedback_submit_locked(',
         'invalidate':'int opengpu_hw_invalidate_buffer_locked(',
         'joint_profile':'int opengpu_hw_protected_tessellation_joint_profile(',
         'joint_submit':'int opengpu_hw_protected_tessellation_joint_async(',
@@ -48,6 +49,8 @@ def write_bodies(out):
         last=hw.index('\n}\n',first)+2
         if name == 'submit':
             first = hw.index('struct opengpu_hw_joint_submission {')
+        if name == 'feedback_submit':
+            first = hw.index('static bool opengpu_hw_feedback_supported(')
         if name == 'joint_geometry_submit':
             last = hw.index('\n}\n',hw.index('int opengpu_hw_protected_tessellation_joint_geometry_pair_async('))+2
         prefix=reset_config[0]+'\n' if name=='reset_request' else ''

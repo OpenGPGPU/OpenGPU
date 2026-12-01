@@ -704,10 +704,22 @@ through the first retirement, and observes a delayed physical frame-store
 fault during cancellation on the second domain. The third domain retires
 successfully and ends the same feedback object.
 
-The protected joint geometry discovery still uses the verified render
-profiles. The development-only feedback configuration requires its own
-verified profile, DRM-backed object and buffer lifetime, Gallium
-stream-output integration and an original five-stage DUT replay.
+The kernel GTF1 control uses an unexported, uncached RW/NX page. Its Sv32
+lease excludes aliases in every registered context. Capture targets resolve
+to writable byte views of the owner's original resource pages. Disjoint
+views may share backing. The driver checks the exact GFC1 capability words,
+unified completion identity and flags, and the committed record before
+accepting a checkpoint. Pause and eviction preserve acknowledged primitive
+counts and per-target offsets across owners. An ambiguous completion
+requires safe reset and drain before the driver can revoke the mappings.
+
+The ARM64 kernel module built against Linux 7.2. The Linux ASan/UBSan CPU
+fixtures passed the owner handoff, wrong-permission and cross-context alias
+rejection, same-backing bounds, forged completion and reset quarantine checks.
+The fixtures use the production MMU, command staging and completion paths
+with a CPU control peer. Public feedback discovery, DRM object and GEM
+reference management, Gallium stream output, and the original five-stage
+DUT replay remain pending.
 
 Run the focused feedback and GS ownership checks with JDK 21 and Verilator.
 
@@ -719,6 +731,9 @@ sbt -batch -Dopengpu.simJobs=2 -Dopengpu.simLowMem=1 \
   'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "elaborate joint geometry feedback"'
 sbt -batch -Dopengpu.simJobs=2 -Dopengpu.simLowMem=1 -Dopengpu.simReleaseHeap=1 \
   'testOnly opengpu.system.TessellationJointEmptyFrameSpec -- -z "retain one feedback object"'
+sbt -batch 'runMain opengpu.elaboration.EmitNativeTransformFeedbackAbi --check'
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_private_snapshot.py
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py --executor-root .
 ```
 
 ## Validation
