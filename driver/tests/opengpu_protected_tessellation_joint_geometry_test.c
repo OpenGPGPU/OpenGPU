@@ -109,6 +109,23 @@ static struct opengpu_protected_tessellation_joint_geometry_host_command geometr
 static struct opengpu_tessellation_joint_geometry_completion *geometry_expected_report;
 static bool opengpu_hw_execution_busy(struct opengpu_device *gpu)
 {assert(gpu->hw.submit_lock.held);return geometry_busy;}
+static int opengpu_hw_fence_wait(struct opengpu_device *gpu, struct dma_fence *fence,
+    unsigned int timeout_ms, bool interruptible)
+{
+    (void)gpu;
+    (void)fence;
+    (void)timeout_ms;
+    (void)interruptible;
+    assert(false && "ordinary async geometry submission waited on a fence");
+    return -EIO;
+}
+
+static void dma_fence_put(struct dma_fence *fence)
+{
+    (void)fence;
+    assert(!fence);
+}
+
 static int opengpu_hw_unified_submit_locked(struct opengpu_device *gpu,
     const struct opengpu_kernel_launch *launch,const struct opengpu_command_events *events,
     u32 opcode,u32 source,u32 destination,u32 bytes,u32 pattern,u32 sample_mode,
