@@ -763,9 +763,9 @@ physical guards, actual GNZ3 retirement and acknowledged mapping cleanup.
 The shader-read overlap recipes use a separate response hold and remain
 pending.
 
-The full-capacity executor also passed 27 uniform recovery records each for
-VS, TCS, TES and GS. Each stage covered six physical read faults, six
-delayed-response cancellations and fifteen healthy draws across isoline,
+The full-capacity executor passed 135 uniform recovery records across VS,
+TCS, TES, GS and FS, with 27 records per stage. Each stage covered six
+physical read faults, six delayed-response cancellations and fifteen healthy draws across isoline,
 triangle and quad. The controller checked reset drain, four MRTs and physical
 guards, reuse in the same DUT and RAM, and acknowledged mapping and context
 cleanup.
@@ -785,7 +785,7 @@ for layout in full mixed; do
     "--original-$layout-patch" --with-companion --executor-build "$GJP4_FULL_OUT/executor" \
     --dut-dir "$GJP4_FULL_OUT/resharded" || exit
 done
-for stage in vs tcs tes gs; do
+for stage in vs tcs tes gs fs; do
   python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
     --original-uniform-recovery --uniform-stage "$stage" --executor-build "$GJP4_FULL_OUT/executor" \
     --dut-dir "$GJP4_FULL_OUT/resharded" || exit
