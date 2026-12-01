@@ -645,20 +645,16 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   std::ifstream plan(plan_path,std::ios::binary);
   std::string format(8, '\0');
   plan.read(format.data(),format.size());
-  const bool hold_read=format=="OGJPR003";
+  const bool hold_read=format=="OGJPR002";
   require(bool(plan) && (hold_read || format=="OGJPP001"),"unknown geometry pair plan");
   const auto first=read_le(plan,8),end=read_le(plan,8);
   const auto companion_line=hold_read ? read_le(plan,8) : 0;
-  const auto start_line=hold_read ? read_le(plan,8) : 0;
-  const auto valid_line=[](uint64_t address) {
-    return address && address<=Memory::limit-64 && !(address&63);
-  };
   require(plan.peek()==EOF && first && first<end && end<=Memory::limit && !((first|end)&63) &&
-    (!hold_read || (valid_line(companion_line) && valid_line(start_line))),
+    (!hold_read || (companion_line && companion_line<=Memory::limit-64 && !(companion_line&63))),
     "invalid geometry pair hold interval");
   const auto in_writable=std::any_of(capture.writable.begin(),capture.writable.end(),[&](const auto &r) {
-    if(hold_read)return (r.first<end && first<r.end) || (r.first<companion_line+64 && companion_line<r.end) ||
-      (r.first<start_line+64 && start_line<r.end);
+    if(hold_read)return (r.first<end && first<r.end) ||
+      (r.first<companion_line+64 && companion_line<r.end);
     return r.first<=first && end<=r.end;
   });
   require(hold_read ? end-first==64 && !in_writable : in_writable,
@@ -672,30 +668,21 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   auto held_cycles=[&] { return hold_read ? agent.held_read_cycles() : agent.held_write_cycles(); };
   const auto holds=held_cycles();
   agent.arm_response_hold(hold_read ? ResponseChannel::read : ResponseChannel::write,first,end,hold_read,
-    companion_line,start_line);
+    companion_line);
   bus.action(capture.trace.back());
   constexpr uint32_t live=GPU_UCMD_STATUS_READY|GPU_UCMD_STATUS_VM_BUSY;
-  if(hold_read) {
-    // The original index read happens after range admission and before VS.
-    // Holding compute earlier can stall shared geometry admission itself.
-    while(!agent.companion_start_observed()) {
-      require(!sim.model->io_m_irq,"geometry completed before the original index read");
-      bus.step();
-    }
-  } else {
-    while(held_cycles()==holds) {
-      require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
-        "geometry completed before its image write response was held");
-      bus.wait_before_status_poll(32);
-    }
-    require(bus.read(GPU_REG_UCMD_STATUS)==live && !agent.drained(),
-      "paired kernel requires a live geometry command and a held write response");
+  while(held_cycles()==holds) {
+    require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
+      "geometry completed before its original physical response was held");
+    bus.wait_before_status_poll(32);
   }
+  require(bus.read(GPU_REG_UCMD_STATUS)==live && !agent.drained(),
+    "paired kernel requires a live geometry command and a held response");
   const auto before=agent.traffic;
   for(const auto &action:companion.trace)bus.action(action);
   if(hold_read) {
-    // The argument read retains the compute owner until geometry reaches its
-    // selected VS or TES uniform line.
+    // Keep both responses pending until the original compute argument read
+    // has reached memory while the selected geometry read is still held.
     try {
       while(held_cycles()-holds<=capture.hold_cycles || !agent.held_companion_cycles()) {
         require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
@@ -731,8 +718,7 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
       <<",\"held"<<channel<<"Cycles\":"<<held_cycles()-holds
       <<",\"readBusBytes\":"<<agent.traffic.read_bus_bytes-before.read_bus_bytes;
     if(hold_read)out<<",\"companionReadLine\":"<<companion_line
-      <<",\"companionHeldReadCycles\":"<<agent.held_companion_cycles()
-      <<",\"startReadLine\":"<<start_line;
+      <<",\"companionHeldReadCycles\":"<<agent.held_companion_cycles();
     out<<"}\n";
   });
   const auto trace=session/(stem+".companion.retire");

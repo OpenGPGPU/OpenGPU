@@ -215,8 +215,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         path = regular(session / f'{stem}-stage-{stage}.words')
                         code.append(path.read_bytes())
                         identities[path] = digest(path)
-                    uniform_lines, index_line = protected_graph(
-                        initial, regs, context, row, code, abi10_profile=abi10_profile)
+                    uniform_lines = protected_graph(initial, regs, context, row, code, abi10_profile=abi10_profile)
                     if vertex_mutation:
                         if index % 2:
                             require(code[0] != base_programs[0] and code[1:] == base_programs[1:],
@@ -234,8 +233,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 result = results / (stem + '.memory')
                 if pair:
                     if companion_read_stage:
-                        pair = pair.with_read_hold(uniform_lines[companion_read_stage]['default'],
-                                                   index_line, writable)
+                        pair = pair.with_read_hold(uniform_lines[companion_read_stage]['default'], writable)
                     plan = session / (stem + '.pair.plan')
                     atomic(plan, pair.plan())
                     identities[plan] = digest(plan)

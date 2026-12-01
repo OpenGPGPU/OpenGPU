@@ -324,14 +324,11 @@ int main(int argc, char **argv) {
     {
       auto memory = backing(); Agent agent(memory);
       rejects([&] { agent.arm_response_hold(ResponseChannel::read, 0x1000, 0x1040, true, 0x1000); });
-      rejects([&] { agent.arm_response_hold(ResponseChannel::read, 0x1000, 0x1040, true, 0x2000, 0x2000); });
-      agent.arm_response_hold(ResponseChannel::read, 0x1000, 0x1040, true, 0x2000, 0x3000);
+      agent.arm_response_hold(ResponseChannel::read, 0x1000, 0x1040, true, 0x2000);
       rejects([&] { agent.release_companion_response_hold(); });
       Requests r; r.arvalid = true; r.araddr = 0x1000; r.arid = 7; tick(agent, 0, r);
       r.araddr = 0x2000; r.arid = 9; tick(agent, 1, r);
-      require(!agent.companion_start_observed(), "an unrelated address triggered the companion");
       r.araddr = 0x3000; r.arid = 11; tick(agent, 2, r);
-      require(agent.companion_start_observed(), "the original accepted start read was missed");
       r = {}; r.rready = true;
       require(!tick(agent, 4, r).rvalid && tick(agent, 5, r).rid == 11 &&
         agent.held_read_cycles() == 2 && agent.held_companion_cycles() == 2,
