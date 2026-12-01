@@ -863,8 +863,10 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
 
     const bool control=step.opcode==GPU_UCMD_OP_TRANSFORM_FEEDBACK;
     if(step.opcode) {
-      require(staged.at(GPU_REG_UCMD_OPCODE)==step.opcode && staged.at(GPU_REG_UCMD_ID)==step.command &&
-        agent.drained() && !sim.model->io_m_irq,"feedback command staging or prior drain changed");
+      require(staged.at(GPU_REG_UCMD_OPCODE)==step.opcode && staged.at(GPU_REG_UCMD_ID)==step.command,
+        "feedback command staging does not match the request");
+      require(agent.drained() && !sim.model->io_m_irq &&
+        bus.read(GPU_REG_UCMD_STATUS)==GPU_UCMD_STATUS_READY,"feedback started before the previous command drained");
       if(control) {
         if(!phase) {
           control_page=step.physical;

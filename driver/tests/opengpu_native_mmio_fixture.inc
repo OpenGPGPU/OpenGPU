@@ -309,6 +309,9 @@ static int native_mmio_fence_wait(struct opengpu_device *gpu,struct dma_fence *f
         (m->regs[GPU_REG_UCMD_FLAGS / 4] & GPU_UCMD_FLAG_FEEDBACK_CAPTURE))
         OPENGPU_NATIVE_MMIO_FEEDBACK_DRAW_TEST_PEER(gpu);
 #endif
+#ifdef OPENGPU_NATIVE_MMIO_CONTROL_IRQ_TEST_PEER
+    OPENGPU_NATIVE_MMIO_CONTROL_IRQ_TEST_PEER(gpu);
+#endif
     native_mmio_progress(gpu);return dma_fence_is_signaled(f)?f->error:-ETIMEDOUT;
 }
 static int native_mmio_le(FILE *f,u64 value,unsigned bytes)
