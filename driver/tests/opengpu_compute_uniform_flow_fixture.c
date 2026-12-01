@@ -115,6 +115,8 @@ struct opengpu_kernel_launch { u32 indirect_base,indirect_bytes,indirect_offset;
 struct opengpu_device { struct {
     void *native_pending_owner;
     struct opengpu_tessellation_joint_completion *joint_pending_completion;
+    struct opengpu_private_snapshot *feedback_owner;
+    struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry;
     struct opengpu_tessellation_joint_geometry_completion *joint_geometry_pending_completion;
     u32 joint_geometry_context,joint_geometry_pass,joint_geometry_generation;
     struct { bool available; } native_sources;

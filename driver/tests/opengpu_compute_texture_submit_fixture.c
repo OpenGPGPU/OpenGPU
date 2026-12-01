@@ -37,6 +37,8 @@ struct opengpu_device {
         u32 companion_command_id;
         bool unified_pair;
         struct opengpu_tessellation_joint_completion *joint_pending_completion;
+        struct opengpu_private_snapshot *feedback_owner;
+        struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry;
         struct opengpu_tessellation_joint_geometry_completion *joint_geometry_pending_completion;
         u32 joint_geometry_context,joint_geometry_pass,joint_geometry_generation;
         u32 native_context,native_pass,native_generation;
