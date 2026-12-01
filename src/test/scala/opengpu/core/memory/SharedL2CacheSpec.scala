@@ -1141,6 +1141,37 @@ class SharedL2CacheSpec extends AnyFlatSpec {
     }
   }
 
+  it should "retire an independent uncached read behind a held uncached response" in {
+    simulate(new SharedL2Cache(GpuConfig(lanes = 4), sets = 8, ways = 2, banks = 1, maxOutstanding = 16)) { dut =>
+      initialize(dut)
+
+      requestLine(dut, 0x4000, 0, cacheClient = false, cachePolicy = 2)
+      waitMemoryRequest(dut)
+      val first = dut.io.memoryRequest.bits.transactionId.peek().litValue
+      dut.clock.step()
+
+      requestLine(dut, 0x8000, 4, cacheClient = false, cachePolicy = 2)
+      waitMemoryRequest(dut)
+      val second = dut.io.memoryRequest.bits.transactionId.peek().litValue
+      assert(first != second)
+      dut.clock.step()
+      dut.io.response.valid.expect(false.B)
+
+      for ((lowerId, ownerId, data) <- Seq((second, 4, 0x22), (first, 0, 0x11))) {
+        dut.io.memoryResponse.valid.poke(true.B)
+        dut.io.memoryResponse.bits.transactionId.poke(lowerId.U)
+        dut.io.memoryResponse.bits.readData.poke(data.U)
+        dut.io.memoryResponse.ready.expect(true.B)
+        dut.clock.step()
+        dut.io.memoryResponse.valid.poke(false.B)
+        waitResponse(dut)
+        dut.io.response.bits.transactionId.expect(ownerId.U)
+        dut.io.response.bits.readData.expect(data.U)
+        dut.clock.step()
+      }
+    }
+  }
+
   it should "overlap a different-line store with an unreturned uncached read in one bank" in {
     simulate(new SharedL2Cache(GpuConfig(lanes = 4), sets = 8, ways = 2, banks = 1)) { dut =>
       initialize(dut)
