@@ -715,6 +715,29 @@ The replay verifier selects the exact GJP4 profile with `--gjp4-profile`
 for original Mesa recipes, including single-sample ABI10 draws. Discovery
 tests reject a changed transport word or a missing safe-reset capability.
 
+The assertion-enabled compact GJP4 DUT passed an ordinary Gallium triangle
+draw with four multisample attachments. It also passed six original
+single-sample draws across the three domains using the `32×64` and
+`32×60 + 120` patch layouts. For each patch draw, the independent compute
+fence retired while the first image write response was held. The oracle then
+checked all four attachments and the physical guards, and the driver
+acknowledged GNZ3 retirement and mapping cleanup. Six additional records
+checked the image changes from replacing the original VS in each domain.
+The rendering fixtures use 4×4 frames. Full-capacity replay and VGA60 product
+qualification remain pending.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile \
+  --ordinary-draw triangle --executor-build "$GJP4_OUT/executor" --dut-dir "$GJP4_OUT/resharded"
+for layout in full mixed; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile \
+    "--original-$layout-patch" --with-companion \
+    --executor-build "$GJP4_OUT/executor" --dut-dir "$GJP4_OUT/resharded" || exit
+done
+python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile \
+  --original-vertex-mutation --executor-build "$GJP4_OUT/executor" --dut-dir "$GJP4_OUT/resharded"
+```
+
 The kernel GTF1 control uses an unexported, uncached RW/NX page. Its Sv32
 lease excludes aliases in every registered context. Capture targets resolve
 to writable byte views of the owner's original resource pages. Disjoint
@@ -763,15 +786,19 @@ The Linux ASan/UBSan Gallium preflight passed four triangle-domain draws with
 three disjoint targets on one GEM. It checked pause and append across an FS
 rebind, raster discard, retention of the previous checkpoint after a draw
 fault, explicit restart on the same output GEM, and target release. The
-preflight uses a CPU completion peer. Original feedback bytes and live
-retirement on the GJP4 DUT remain pending.
+preflight uses a CPU completion peer. Live restore, resume and append across
+draws remain pending.
 
-The GJP4 replay submits the actual kernel's BEGIN, PATCHES draw, PAUSE and
-EVICT commands to one DUT per domain. The runner holds the checkpoint commit
-acknowledgement before it verifies the pending write fence and final drain.
-The independent oracle checks the original GS output words, target padding,
-four multisample images, and acknowledged checkpoint. The quad recipe enables
-raster discard and checks that all image bytes are preserved.
+The compact GJP4 DUT passed the kernel's BEGIN, PATCHES draw, PAUSE and EVICT
+sequence independently for isoline, triangle and quad. The runner held the
+checkpoint commit response until the other seven writes were acknowledged
+and verified that completion and the application write fence stayed pending
+while the commit response was held. Final POP cleared validity, IRQ and GNZ3
+detail while retaining the last raw completion. The independent oracle
+checked the original GS output words, target padding, the four multisample
+attachments and the acknowledged checkpoint. Quad enabled raster discard
+and preserved every image byte. Each domain passed acknowledged driver and
+context cleanup.
 
 ```sh
 for domain in isoline triangle quad; do
