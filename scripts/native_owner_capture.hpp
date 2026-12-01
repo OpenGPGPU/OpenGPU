@@ -774,19 +774,17 @@ struct PtePages {
       [&](const auto &r){return base>=r.start && base+4096<=r.end;}),"PTE page escapes original physical allocation");
     pages.insert(base);page_asids[base].insert(asid);
   }
-  void observe_tables(const Memory &memory,const std::vector<Action> &trace) {
-    for(const auto &a:trace)if(a.kind==Kind::write &&
-        (a.address==GPU_REG_UCMD_VECTOR_SATP || a.address==GPU_REG_UCMD_INSTRUCTION_SATP) && (a.value&GPU_SATP_ENABLE)) {
-      satps.insert(a.value);const uint32_t asid=(a.value>>GPU_SATP_ASID_SHIFT)&GPU_SATP_ASID_MASK;
+  void observe_satp(const Memory &memory,uint32_t satp) {
+      require(satp&GPU_SATP_ENABLE,"owner page observation requires an enabled SATP");
+      satps.insert(satp);const uint32_t asid=(satp>>GPU_SATP_ASID_SHIFT)&GPU_SATP_ASID_MASK;
       require(!empty_roots.count(asid),"active owner reuses an inactive empty context ASID");
-      const uint64_t root=uint64_t(a.value&0x3fffffu)<<12;page(memory,root,asid);
+      const uint64_t root=uint64_t(satp&0x3fffffu)<<12;page(memory,root,asid);
       for(unsigned n=0;n<1024;n++) {
         const auto link=word(memory,root+4*n);
         if(!(link&1))continue;
         require(!(link&0x20),"captured owner root cannot grant global translations");
         if((link&15)!=1) {
-          require(!((a.value>>GPU_SATP_ASID_SHIFT)&GPU_SATP_ASID_MASK) &&
-            (link&15)==7 && (link>>10)==n*1024,"owner root contains an unexpected leaf");
+          require(!asid && (link&15)==7 && (link>>10)==n*1024,"owner root contains an unexpected leaf");
           continue; // Actual ASID-0 identity superpage, never a child table.
         }
         const uint64_t child=uint64_t(link>>10)<<12;page(memory,child,asid);
@@ -800,7 +798,11 @@ struct PtePages {
           if(asid)required_revocations.insert(address);
         }
       }
-    }
+  }
+  void observe_tables(const Memory &memory,const std::vector<Action> &trace) {
+    for(const auto &a:trace)if(a.kind==Kind::write &&
+        (a.address==GPU_REG_UCMD_VECTOR_SATP || a.address==GPU_REG_UCMD_INSTRUCTION_SATP) && (a.value&GPU_SATP_ENABLE))
+      observe_satp(memory,a.value);
   }
   void observe_empty(const Memory &memory,uint32_t satp) {
     const auto asid=(satp>>GPU_SATP_ASID_SHIFT)&GPU_SATP_ASID_MASK;

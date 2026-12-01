@@ -161,7 +161,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             (context, row['generation'], row['pass']) and all(job[i] == 1 for i in (17, 31, 34, 35, 36, 40)),
             'published GNQ lost its original Mesa identity or domain')
     entry = words(job[28] + 64, 16)
-    invocation = (1, 0) if ordinary else (row['record'] + 3, 1)
+    invocation = (row['pass'], 0) if ordinary else (row['record'] + 3, 1)
     require(entry[:5] == (0, 0, *invocation, 3) and entry[6:10] == (0, instances, 0, 1) and
             entry[11] == instances,
             'published GVM lost the original instance/patch ordinal')
@@ -338,7 +338,8 @@ def feedback_writable(memory, satp):
     return [(page, page + 4096) for page in sorted(pages)]
 
 
-def verify_feedback_capture(before, after, context, row, metadata, begin, draw, code):
+def verify_feedback_capture(before, after, context, row, metadata, begin, draw, code, *,
+                            append=False, restored=False):
     require(set(metadata) == {'domain', 'rasterDiscard', 'allocation', 'allocationBytes'},
             'invalid original feedback allocation metadata')
     domain = row['domain']
@@ -349,8 +350,9 @@ def verify_feedback_capture(before, after, context, row, metadata, begin, draw, 
     require(start and not start & 4095 and start not in {image['allocation'] for image in row['images']},
             'feedback allocation aliases the frame')
 
-    begin_regs, control_page, control = feedback_step(begin, 0, 12)
-    draw_regs, _, _ = feedback_step(draw, 1, 15)
+    phase = 5 if restored else 0
+    begin_regs, control_page, control = feedback_step(begin, phase, 12)
+    draw_regs, _, _ = feedback_step(draw, 7 if restored else 1, 15)
     registers = begin_regs | draw_regs
     satp = registers[0x14c]
     require(satp == registers[0x150] == control[41] and
@@ -364,22 +366,27 @@ def verify_feedback_capture(before, after, context, row, metadata, begin, draw, 
     count = 3 if separate else 1
     order = ((64, 0, 8), (8, 64, 0), (0, 8, 64))[domain]
     selectors = tuple(base + component for base in order for component in range(4))
-    require(control[:5] == (0x47544601, 512, 1, 0, context) and
-            control[7:14] == (0, int(not separate), count, *components) and
+    flags = int(not separate)
+    prior = int(restored)
+    require(control[:5] == (0x47544601, 512, 1, 4 if restored else 0, context) and
+            control[7:14] == (0, flags | (2 if restored else 0), count, *components) and
             control[48:112] == selectors + (0,) * 52,
             'GTF1 lost the original Mesa varying order or stride')
+    target_bytes = 128 if append and not separate else 64
     for i in range(count):
         va, end, high = control[16 + i * 3:19 + i * 3]
-        require((end | high << 32) == va + 64 and
-                physical(before, satp, va, 64, 7) == start + 64 + 64 * i,
+        require((end | high << 32) == va + target_bytes and
+                physical(before, satp, va, target_bytes, 7) == start + 64 + 64 * i,
                 'GTF1 target escaped its original byte window')
 
+    require(control[28:36] == tuple(word for stride in components for word in (4 * prior * stride, 0)),
+            'GTF1 restore lost the prior target offsets')
     checkpoint = struct.unpack('<128I', after.read(control_page, 512))
     require(checkpoint[:3] == control[:3] and checkpoint[3] == 5 and
             checkpoint[4:8] == control[4:8] and checkpoint[8] == control[8] | 2 and
             checkpoint[9:28] == control[9:28] and
-            checkpoint[28:36] == tuple(word for stride in components for word in (4 * stride, 0)) and
-            checkpoint[36:44] == (1, 0, 1, 0, 0, satp, 0, 6) and checkpoint[44:] == control[44:],
+            checkpoint[28:36] == tuple(word for stride in components for word in (4 * (prior + 1) * stride, 0)) and
+            checkpoint[36:44] == (prior + 1, 0, prior + 1, 0, 0, satp, 0, 6) and checkpoint[44:] == control[44:],
             'GJP4 eviction lost its acknowledged checkpoint')
 
     tes = functools.reduce(operator.xor, STAGE_SUMS[:3])
@@ -388,11 +395,12 @@ def verify_feedback_capture(before, after, context, row, metadata, begin, draw, 
               64: tuple(tes ^ constant for constant in (1, 3, 5, 7))}
     words = tuple(word for base in order for word in values[base])
     expected = bytearray(b'\xa5' * 4096)
-    require(before.read(start, 4096) == expected, 'feedback target changed before dispatch')
-    if separate:
+    for draw_index in range(prior + 1):
+        if draw_index == prior:
+            require(before.read(start, 4096) == expected, 'feedback target changed before dispatch')
         for i in range(count):
-            struct.pack_into('<4I', expected, 64 + i * 64, *words[4 * i:4 * i + 4])
-    else:
-        struct.pack_into('<12I', expected, 64, *words)
+            stride = components[i]
+            offset = 64 + i * 64 + draw_index * 4 * stride
+            struct.pack_into(f'<{stride}I', expected, offset, *words[i * stride:(i + 1) * stride])
     require(after.read(start, 4096) == expected, 'original GS feedback bytes or target guards changed')
     verify_mesa_images(before, after, (row,), row, feedback_writable(before, satp))

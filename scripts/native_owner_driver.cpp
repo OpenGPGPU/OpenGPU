@@ -42,8 +42,9 @@ int main(int argc,char **argv) {
       output<<observed.str();output.close();require(bool(output),"cannot write profile output");
       sim.model->final();return 0;
     }
-    if(mode=="--active-joint-feedback") {
-      require(argc==5,"usage: native_owner_driver --active-joint-feedback UNION.memory NEW_OUTPUT_DIR SESSION_DIR");
+    const bool feedback_append=mode=="--active-joint-feedback-append";
+    if(mode=="--active-joint-feedback" || feedback_append) {
+      require(argc==5,"usage: native_owner_driver --active-joint-feedback[-append] UNION.memory NEW_OUTPUT_DIR SESSION_DIR");
       const std::filesystem::path output=argv[3],session=argv[4];
       require(std::filesystem::is_directory(session) && !std::filesystem::is_symlink(session),
         "invalid joint feedback session directory");
@@ -53,7 +54,7 @@ int main(int argc,char **argv) {
       sim.reset(Simulation::SramPresence::functional);
       Agent agent(memory);
       ReplayBus<Simulation> bus(sim,agent,100000);
-      active_joint_feedback(sim,agent,bus,memory,output,session,response_timeout);
+      active_joint_feedback(sim,agent,bus,memory,output,session,response_timeout,feedback_append);
       sim.model->final();
       return 0;
     }
