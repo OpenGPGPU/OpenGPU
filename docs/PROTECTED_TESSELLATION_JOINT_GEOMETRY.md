@@ -723,8 +723,7 @@ fence retired while the first image write response was held. The oracle then
 checked all four attachments and the physical guards, and the driver
 acknowledged GNZ3 retirement and mapping cleanup. Six additional records
 checked the image changes from replacing the original VS in each domain.
-The rendering fixtures use 4×4 frames. Full-capacity replay and VGA60 product
-qualification remain pending.
+The rendering fixtures use 4×4 frames.
 
 ```sh
 python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile \
@@ -755,6 +754,15 @@ checkpoint counters and offsets, four MSAA attachments, both application
 fences and final PTE and context cleanup. Quad preserved all framebuffer
 bytes during raster discard. These recipes used 4×4 attachments. The
 matched dual-CU VGA60 product result remains pending.
+
+The same full-capacity executor passed the original Mesa 32×64 and
+32×60 + 120 patch recipes across all three domains. The independent compute
+fence retired while the draw's first external image write response remained
+held for 263–294 cycles. Both recipes passed the four-MRT byte oracle,
+physical guards, actual GNZ3 retirement and acknowledged mapping cleanup.
+The shader-read overlap recipes use a separate response hold and remain
+pending.
+
 [Four-engine preparation](PROTECTED_TESSELLATION_JOINT_BUILD.md#four-engine-target-replay)
 
 ```sh
@@ -763,6 +771,11 @@ python3 -B scripts/test_native_joint_geometry_live_oracle.py
 for domain in isoline triangle quad; do
   python3 -B scripts/qualify_native_joint_geometry_live.py --full-capacity \
     --original-feedback-append "$domain" --executor-build "$GJP4_FULL_OUT/executor" \
+    --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+done
+for layout in full mixed; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+    "--original-$layout-patch" --with-companion --executor-build "$GJP4_FULL_OUT/executor" \
     --dut-dir "$GJP4_FULL_OUT/resharded" || exit
 done
 ```
