@@ -546,6 +546,13 @@ shader colors. Samples 1 and 3, row padding and allocation guards retained
 their expected values. All three records completed with GNZ3 retirement
 and acknowledged owner cleanup.
 
+On the same compact GJP3 model, the original `32×64` and `32×60 + 120`
+dynamic TES layouts passed the production DRM replay in isoline, triangle
+and quad. These six draws used single-sample ABI10 without shader-written
+sample masks. All four MRT images, original program and uniform views,
+physical guards, GNZ3 retirement and acknowledged owner cleanup passed.
+The full joint multi-owner and failure matrix remains pending.
+
 Framebuffer binding retains all four original color surfaces. The callback
 fixture releases the caller's references, reorders an attachment whose last
 reference belongs to the context, and checks that replaced GEMs are released.
@@ -579,6 +586,21 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer \
   --geometry-pixel-mask --sanitize --build "$out/mask"
 "$out/mask/native-five-geometry" "$out/mask/sources" \
   --cpu-preflight "$out/mask-session" --pixel-mask
+```
+
+Use the assertion-enabled GJP3 executor from the
+[fragment mask qualification](FRAGMENT_GEOMETRY_PIXEL_MASK.md). The prepared
+model and executor must match the RTL and native executor sources being
+qualified.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --original-pixel-mask \
+  --executor-build "$GJP3_OUT/executor" --dut-dir "$GJP3_OUT/resharded"
+for layout in full mixed; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --gjp3-profile \
+    "--original-${layout}-patch" --executor-build "$GJP3_OUT/executor" \
+    --dut-dir "$GJP3_OUT/resharded"
+done
 ```
 
 For the Gallium archive, stage an isolated Mesa 22.3.6 checkout with
