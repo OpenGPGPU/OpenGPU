@@ -685,10 +685,18 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   if(hold_read) {
     // Submit both commands before waiting for shader traffic. The argument
     // read retains the compute owner until geometry reaches its own line.
-    while(held_cycles()-holds<=capture.hold_cycles || !agent.held_companion_cycles()) {
-      require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
-        "a paired owner completed before both original read responses were held");
-      bus.wait_before_status_poll(32);
+    try {
+      while(held_cycles()-holds<=capture.hold_cycles || !agent.held_companion_cycles()) {
+        require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
+          "a paired owner completed before both original read responses were held");
+        bus.wait_before_status_poll(32);
+      }
+    } catch(const std::runtime_error &error) {
+      std::ostringstream detail;
+      detail<<error.what()<<" while waiting for both original reads"
+        <<" (geometry held cycles="<<held_cycles()-holds<<", compute held cycles="<<agent.held_companion_cycles()
+        <<", AXI reads="<<agent.traffic.reads-before.reads<<")";
+      throw std::runtime_error(detail.str());
     }
     agent.release_companion_response_hold();
   }
