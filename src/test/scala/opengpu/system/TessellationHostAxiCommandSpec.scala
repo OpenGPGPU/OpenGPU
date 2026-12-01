@@ -456,4 +456,59 @@ class TessellationHostAxiCommandSpec extends AnyFlatSpec {
       write(d, r.COMPLETION_POP, 1)
     }
   }
+
+  it should "retain a joint geometry feedback scope from the accepted MMIO command" in {
+    val gpu = GpuConfig(lanes = 4, warps = 2)
+    simulate(
+      new GpuHostAxi(
+        gpuConfig = gpu,
+        version = 2,
+        unifiedCommandMmio = true,
+        protectVmState = true,
+        externalBinnedRender = true,
+        nativeCompletionInfo = true,
+        nativeVertexInput = true,
+        nativeUniformResources = true,
+        shaderExecutionLimits = true,
+        nativeDescriptorPreflight = true,
+        nativeProtectedSources = true,
+        jointTessellationGeometryHost = true,
+        transformFeedback = true,
+        jointGeometryFeedback = true,
+        computeResources = Some(ComputeResourceProfile(gpu, 1, 8))
+      )
+    ) { d =>
+      zero(d.io)
+      d.io.s_axi_aresetn.poke(false.B); d.clock.step(3)
+      d.io.s_axi_aresetn.poke(true.B); d.clock.step()
+      d.io.s_axi_awsize.poke(2.U); d.io.s_axi_awburst.poke(1.U)
+      d.io.s_axi_arsize.poke(2.U); d.io.s_axi_arburst.poke(1.U)
+      d.io.vmContextIdle.get.poke(true.B); d.io.graphicsDependencyIdle.get.poke(true.B)
+      d.io.binDrained.get.poke(true.B); d.io.tessellationDrained.get.poke(true.B)
+      d.io.gpuCommand.get.ready.poke(true.B)
+      assert(read(d, TessellationJointGeometryHostProtocol.profileBase, response = 2) == 0)
+      val r = GpuCommandMmioRegs
+      val root = BigInt("80000030", 16)
+      write(d, r.VECTOR_SATP, root.toInt)
+      write(d, r.COMMAND_ID, 61); write(d, r.OPCODE, 15)
+      write(d, r.SOURCE, 0x4000); write(d, r.DESTINATION, 0x1000)
+      write(d, r.PATTERN, 0x474a0204); write(d, r.BYTES, 512)
+      write(d, r.WIDTH, 0x10000); write(d, r.HEIGHT, 7)
+      write(d, r.SOURCE_STRIDE, 8); write(d, r.DESTINATION_STRIDE, 9)
+      write(d, r.GRID_X, 23); write(d, r.GRID_Y, 17); write(d, r.FLAGS, 24)
+      write(d, r.SUBMIT, 1)
+      val submit = d.io.jointTessellationGeometrySubmit.get
+      until(d)(submit.valid.peek().litToBoolean)
+      submit.bits.domain.expect(2.U); submit.bits.identity.context.expect(7.U)
+      submit.bits.commandId.expect(61.U); submit.bits.view.limit.expect(0x4200.U)
+      write(d, r.GRID_X, 42); write(d, r.GRID_Y, 43); write(d, r.FLAGS, 0)
+      d.io.binSubmit.get.valid.expect(false.B)
+      submit.ready.poke(true.B); d.clock.step(); submit.ready.poke(false.B)
+      val scope = d.io.renderFeedbackScope.get
+      scope.context.expect(7.U); scope.root.expect(root.U); scope.program.expect(23.U); scope.cookie.expect(17.U)
+      scope.mode.expect(1.U); scope.rasterDiscard.expect(true.B)
+      write(d, r.VECTOR_SATP, 0, response = 2)
+      scope.root.expect(root.U); scope.program.expect(23.U); scope.cookie.expect(17.U)
+    }
+  }
 }

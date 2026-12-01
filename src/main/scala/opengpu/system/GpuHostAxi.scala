@@ -99,8 +99,11 @@ class GpuHostAxi(
     jointTessellationHost: Boolean = false,
     jointTessellationProfile: Option[TessellationJointHostProtocol.Profile] = None,
     jointTessellationGeometryHost: Boolean = false,
-    jointTessellationGeometryProfile: Option[TessellationJointGeometryHostProtocol.Profile] = None
+    jointTessellationGeometryProfile: Option[TessellationJointGeometryHostProtocol.Profile] = None,
+    jointGeometryFeedback: Boolean = false
 ) extends Module {
+  require(!jointGeometryFeedback || (jointTessellationGeometryHost && transformFeedback))
+  require(!jointGeometryFeedback || jointTessellationGeometryProfile.isEmpty)
   require(
     jointTessellationProfile.isEmpty || (jointTessellationHost && nativeProtectedSources &&
       !tessellationDiscovery && computeResources.exists(p =>
@@ -445,7 +448,8 @@ class GpuHostAxi(
             atomicCounterAvailable,
             tessellationAvailable = tessellationHost,
             jointTessellationAvailable = jointTessellationHost,
-            jointTessellationGeometryAvailable = jointTessellationGeometryHost
+            jointTessellationGeometryAvailable = jointTessellationGeometryHost,
+            jointGeometryFeedback = jointGeometryFeedback
           )
         )
         port.io.command <> bridge.io.command
