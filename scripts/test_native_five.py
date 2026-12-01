@@ -103,10 +103,21 @@ void main() {{
 
 
 def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False,
-                           pixel_mask=False, feedback=False):
+                           pixel_mask=False, feedback=False, attribute_capacity=False):
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
         name = f'domain-{index}'
         write_sources(directory, name, False)
+        if attribute_capacity:
+            vertex = directory / f'{name}.vert'
+            declarations = []
+            signature = []
+            for slot in range(1, 16):
+                attr = f'input{slot}'
+                declarations.append(f'layout(location={slot}) in uvec4 {attr};\n')
+                component = 'xyzw'[(slot - 1) % 4]
+                signature.append(f'sum=(sum*33u)^{attr}.{component};\n')
+            text = vertex.read_text().replace('void main()', ''.join(declarations) + 'void main()', 1)
+            vertex.write_text(text.replace('gl_Position=position;', ''.join(signature) + 'gl_Position=position;', 1))
         if vertex_mutation:
             anchor = 'payload=uvec4(sum);'
             vertex = (directory / f'{name}.vert').read_text()
@@ -211,6 +222,8 @@ def main():
                     help='generate original 32-by-60 plus 120 per-patch component programs')
     geometry_cases.add_argument('--geometry-pixel-mask', action='store_true',
                     help='generate GS-linked ESSL sample mask outputs for ABI10')
+    geometry_cases.add_argument('--geometry-attribute-capacity', action='store_true',
+                    help='generate an original VS using all 16 vertex attribute slots')
     ap.add_argument('--geometry-feedback', action='store_true',
                     help='add a linked GS varying that only transform feedback consumes')
     ap.add_argument('--five-chain-handoff',action='store_true',help='export and bind the original five-stage description, geometry handoff and all 65 uniform views')
@@ -226,6 +239,8 @@ def main():
         ap.error('--geometry-mixed-patch requires --joint-geometry-producer')
     if a.geometry_pixel_mask and not a.joint_geometry_producer:
         ap.error('--geometry-pixel-mask requires --joint-geometry-producer')
+    if a.geometry_attribute_capacity and not a.joint_geometry_producer:
+        ap.error('--geometry-attribute-capacity requires --joint-geometry-producer')
     if a.geometry_feedback and not a.joint_geometry_producer:
         ap.error('--geometry-feedback requires --joint-geometry-producer')
     if a.five_chain_handoff:a.five_chain_only=True
@@ -364,7 +379,8 @@ def main():
     if a.joint_geometry_producer:
         write_geometry_sources(sources, vertex_mutation=a.geometry_vertex_mutation,
                                full_patch=a.geometry_full_patch, mixed_patch=a.geometry_mixed_patch,
-                               pixel_mask=a.geometry_pixel_mask, feedback=a.geometry_feedback)
+                               pixel_mask=a.geometry_pixel_mask, feedback=a.geometry_feedback,
+                               attribute_capacity=a.geometry_attribute_capacity)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,

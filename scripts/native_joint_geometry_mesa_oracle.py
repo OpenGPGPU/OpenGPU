@@ -14,6 +14,8 @@ IMAGE_OFFSET = 64
 IMAGE_WIDTH = 4
 IMAGE_HEIGHT = 4
 IMAGE_BYTES = IMAGE_HEIGHT * FRAME_PITCH
+WIDE_ATTRIBUTES = 16
+ATTRIBUTE_ROW_BYTES = (WIDE_ATTRIBUTES - 1) * 16
 PIXEL_MASK_PITCH = 320
 ORDINARY_MASK_PITCH = IMAGE_WIDTH * 4 * 16
 POINT_X = 1
@@ -40,7 +42,8 @@ def mesa_case(index, uniform_recovery):
 
 
 def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False,
-                 patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None):
+                 patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
+                 attribute_capacity=False):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     if ordinary:
@@ -93,6 +96,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             rows[-1]['patchRecipe'] = patch_recipe
         if instance_divisor:
             rows[-1]['instanceDivisor'] = True
+        if attribute_capacity:
+            rows[-1]['attributeCapacity'] = True
         if pixel_mask:
             rows[-1]['pixelMask'] = True
     return context, rows
@@ -137,6 +142,11 @@ def uniform_graph(read, roots, identity):
     require(all(set(target) == {'default', 'ubo'} for target in lines.values()),
             'missing original stage default or final UBO view')
     return lines
+
+
+def vertex_attribute_row(vertex):
+    return tuple(tuple((0x11111111 * component) ^ (vertex * (1 << 20)) ^ (slot * 0x10203)
+                       for component in range(1, 5)) for slot in range(1, WIDE_ATTRIBUTES))
 
 
 def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
@@ -187,6 +197,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     require(source[0] == 0x47565301 and source[22] == instances and source[32:37] == (1, 0, 1, 0, instances),
             'published GVS lost the original patch slice')
     draw = words(source[24], 512)
+    attribute_capacity = row.get('attributeCapacity', False)
     gallium_inputs = row.get('galliumInputs', False)
     first_index, index_bytes, index_offset = (
         (0, bytes((255, 3)), 3) if gallium_inputs else (1, bytes((4, 255, 3, 0)), 2))
@@ -202,6 +213,20 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         positions = (-0.375, -0.375, 0, 1, 0.125, -0.375, 0, 1, 0.625, -0.375, 0, 1)
         require(read(draw[306] + 7 * 16, 48) == struct.pack('<12f', *positions),
                 'published GND changed the original base-instance attribute rows')
+    if attribute_capacity:
+        base = draw[298]
+        require(draw[35] == WIDE_ATTRIBUTES and base and not draw[299] and draw[302] == ATTRIBUTE_ROW_BYTES,
+                'published GND changed the interleaved attribute binding')
+        require(draw[36:45] == (15, 4, 0, 0, 0, 0, 1, 0, 0),
+                'published GND changed the original position attribute')
+        for slot in range(1, WIDE_ATTRIBUTES):
+            descriptor = 36 + slot * 9
+            require(draw[descriptor:descriptor + 9] == (14, 4, 0, 0, 0, 0, 1, 1, (slot - 1) * 16),
+                    f'published GND changed original attribute slot {slot}')
+        for vertex in (2, 254):
+            values = tuple(word for attribute in vertex_attribute_row(vertex) for word in attribute)
+            require(words(base + vertex * ATTRIBUTE_ROW_BYTES, len(values)) == values,
+                    f'published GND changed the original attributes for vertex {vertex}')
     directory = words(job[37], 16)
     require(directory[:8] == (0x47474101, 1088, 1, 1024, 1, *identity), 'published GGA directory changed')
     geometry = words(job[37] + 64, 256)
@@ -261,9 +286,13 @@ def patch_channels(recipe):
 
 
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
-                   pixel_mask=False, ordinary=False, rendered=True):
+                   pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False):
     expected = bytearray([0xa5] * 4096)
-    color = functools.reduce(operator.xor, STAGE_SUMS, vertex_xor)
+    signature = STAGE_SUMS[0]
+    if attribute_capacity:
+        for index, words in enumerate(vertex_attribute_row(254)):
+            signature = ((signature * 33) ^ words[index % 4]) & 0xffffffff
+    color = functools.reduce(operator.xor, STAGE_SUMS[1:], signature ^ vertex_xor)
     if not pixel_mask:
         color ^= bits(0.75) ^ bits(0.25)
     point = patch_channels(patch_recipe) if patch_recipe else (color,) * 4
@@ -297,7 +326,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            patch_recipe=row.get('patchRecipe'),
                                            instance_divisor=row.get('instanceDivisor', False),
                                            pixel_mask=row.get('pixelMask', False),
-                                           ordinary=row.get('ordinaryDraw', False)))
+                                           ordinary=row.get('ordinaryDraw', False),
+                                           attribute_capacity=row.get('attributeCapacity', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

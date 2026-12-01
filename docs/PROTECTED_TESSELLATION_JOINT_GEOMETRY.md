@@ -549,6 +549,41 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --original-instance-div
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 ```
 
+### Original 16-slot vertex input
+
+The GJP4 fixture links all 16 vertex input locations in the original Mesa VS.
+Location 0 supplies the position. Locations 1–15 use an interleaved unsigned
+four-component view in a second GEM. The shader folds one component from
+each extra location into the color payload in location order. A separate
+oracle checks the original attribute descriptors, both indexed vertex rows,
+and the expected color on each of the four attachments.
+
+Linux ASan/UBSan CPU preflight compiled the 488-word VS and prepared the
+protected draw in isoline, triangle and quad. A separate walk of the first
+Sv32 graph checked all 16 descriptors and both original attribute rows.
+This preflight ends with a pending fence. Live execution remains pending.
+
+With the pinned Mesa compiler inputs, build the original producer and run the
+same preflight.
+
+```sh
+out="$PWD/.artifacts/gjp4-attribute-capacity"
+mkdir -p "$out/session"
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-attribute-capacity \
+  --sanitize --build "$out/build"
+"$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight "$out/session" \
+  --attribute-capacity --gjp4-profile
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+```
+
+Use the prepared full-capacity model to run the image and retirement checks.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+  --original-attribute-capacity --executor-build "$GJP4_FULL_OUT/executor" \
+  --dut-dir "$GJP4_FULL_OUT/resharded"
+```
+
 ### Typed DRM submission and discovery
 
 The render-node ioctl `DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY`
