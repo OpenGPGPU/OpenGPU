@@ -139,7 +139,7 @@ enum patch_recipe { PATCH_DEFAULT, PATCH_FULL, PATCH_MIXED };
 
 static void submit_domain(struct pipe_context *pipe, const struct opengpu_native_binned_host_caps *caps,
     const char *sources, const char *directory, unsigned record, unsigned domain, bool vertex_mutation,
-    enum patch_recipe patch, FILE *layout)
+    enum patch_recipe patch, bool instance_divisor, FILE *layout)
 {
     struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation);
     struct opengpu_native_five_description shader;
@@ -167,19 +167,27 @@ static void submit_domain(struct pipe_context *pipe, const struct opengpu_native
     float first[4] = {-0.375f, -0.375f, 0, 1}, second[4] = {-0.75f, -0.75f, 0, 1};
     memcpy((char *)map_view(&vertices) + 254 * 16, first, sizeof(first));
     memcpy((char *)map_view(&vertices) + 2 * 16, second, sizeof(second));
+    const unsigned instances = instance_divisor ? 5 : 1;
+    if (instance_divisor) {
+        const float positions[][4] = {
+            {-0.375f, -0.375f, 0, 1}, {0.125f, -0.375f, 0, 1}, {0.625f, -0.375f, 0, 1},
+        };
+        memcpy((char *)map_view(&vertices) + 7 * 16, positions, sizeof(positions));
+    }
     struct opengpu_native_joint_view indices = view(screen, 4, 2);
     memcpy(map_view(&indices), (unsigned char[]){4, 255, 3, 0}, 4);
     struct opengpu_native_joint_catalog_draw draw = {
-        .count = 2, .instances = 1, .base_instance = 7, .token = 41 + record,
+        .count = 2, .instances = instances, .base_instance = 7, .token = 41 + record,
         .indexed = 1, .index_format = 1, .first_index = 1, .base_vertex = -1,
         .indices = indices, .primitive_restart = 1,
         .scratch = view(screen, (7 + 4 + 4 * shader.vertex_layout.varyings) * 512, 64),
     };
     draw.attributes[0] = (struct opengpu_native_draw_attribute){.enabled = 1, .binding = 15, .components = 4};
-    draw.bindings[15] = (struct opengpu_native_joint_binding){.view = vertices, .stride = 16};
+    draw.bindings[15] = (struct opengpu_native_joint_binding){.view = vertices, .stride = 16,
+        .divisor = instance_divisor ? 2 : 0};
     struct opengpu_native_joint_invocation invocation = {(UINT64_C(1) << 32) + record + 3, 0, 2};
     struct opengpu_native_joint_range_request range = {
-        .flags = 3, .task_id_base = 60 + record * 8, .patch_count = 1, .patches_per_instance = 1, .instances = 1,
+        .flags = 3, .task_id_base = 60 + record * 8, .patch_count = instances, .patches_per_instance = 1, .instances = instances,
     };
     struct opengpu_native_joint_build_request request = {
         .context = pipe, .pass = 11 + record, .generation = 41 + record, .state_count = 1,
@@ -250,12 +258,14 @@ int main(int argc, char **argv)
     const bool full_patch_run = !strcmp(option, "--full-patch");
     const bool mixed_patch_run = !strcmp(option, "--mixed-patch");
     const bool paired = !strcmp(option, "--paired");
+    const bool instance_divisor = !strcmp(option, "--instance-divisor");
     if (paired) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED;
     if (argc != 4 && (argc != 5 ||
-        (!uniform_recovery && !vertex_mutation && !full_patch_run && !mixed_patch_run && !paired))) {
+        (!uniform_recovery && !vertex_mutation && !full_patch_run && !mixed_patch_run &&
+         !paired && !instance_divisor))) {
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
               "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation|"
-              "--full-patch|--mixed-patch|--paired]\n",
+              "--full-patch|--mixed-patch|--paired|--instance-divisor]\n",
               stderr);
         return 2;
     }
@@ -300,7 +310,7 @@ int main(int argc, char **argv)
     const unsigned per_domain = count / JOINT_GEOMETRY_LIVE_RECORDS;
     for (unsigned record = 0; record < count; record++)
         submit_domain(pipe, &caps, argv[1], argv[3], record, record / per_domain,
-            vertex_mutation && record % per_domain != 0, patch, layout);
+            vertex_mutation && record % per_domain != 0, patch, instance_divisor, layout);
     fputs("]}\n", layout);
     assert(!fclose(layout));
 
@@ -323,6 +333,8 @@ int main(int argc, char **argv)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_MIXED_PATCH_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else if (paired)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_PAIRED_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
+    else if (instance_divisor)
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_INSTANCE_DIVISOR_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     return 0;

@@ -37,7 +37,8 @@ def mesa_case(index, uniform_recovery):
     return UNIFORM_RECOVERY_CASES[index % len(UNIFORM_RECOVERY_CASES)]
 
 
-def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False, patch_recipe=None):
+def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False, patch_recipe=None,
+                 instance_divisor=False):
     required_flags(value, dict(cpuPreflight=preflight))
     require(set(value) == {'context', 'cpuPreflight', 'records'}, 'invalid Mesa geometry recipe')
     context = uint(value['context'])
@@ -69,6 +70,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             rows[-1]['vertexXor'] = VERTEX_MUTATION_XOR
         if patch_recipe:
             rows[-1]['patchRecipe'] = patch_recipe
+        if instance_divisor:
+            rows[-1]['instanceDivisor'] = True
     return context, rows
 
 
@@ -206,16 +209,16 @@ def patch_channels(recipe):
     return tuple(common ^ (last_d + channel) ^ extra for channel, extra in enumerate(per_patch))
 
 
-def expected_image(attachment, *, vertex_xor=0, patch_recipe=None):
+def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False):
     expected = bytearray([0xa5] * 4096)
     color = functools.reduce(operator.xor, (*STAGE_SUMS, bits(0.75), bits(0.25)), vertex_xor)
     point = patch_channels(patch_recipe) if patch_recipe else (color,) * 4
+    point_x = (1, 2, 3) if instance_divisor else (POINT_X,)
     for y in range(IMAGE_HEIGHT):
         for x in range(IMAGE_WIDTH):
             channels = FRAME_CLEAR[attachment]
-            # A one-pixel GS point at (-3/8,-3/8) covers the (1.5,1.5)
-            # sample center. Top-origin PointCoord is (3/4,1/4).
-            if (x, y) == (POINT_X, POINT_Y):
+            # The instanced points shift by whole pixels, preserving PointCoord (3/4,1/4).
+            if x in point_x and y == POINT_Y:
                 channels = point
             struct.pack_into('<4I', expected, IMAGE_OFFSET + y * FRAME_PITCH + x * 16, *channels)
     return bytes(expected)
@@ -233,7 +236,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                             for first, last in writable), 'command does not own every original MRT image')
                 expected = (before.read(start, end - start) if preserve else
                             expected_image(index, vertex_xor=row.get('vertexXor', 0),
-                                           patch_recipe=row.get('patchRecipe')))
+                                           patch_recipe=row.get('patchRecipe'),
+                                           instance_divisor=row.get('instanceDivisor', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')
