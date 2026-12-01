@@ -557,6 +557,10 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                               mesa_root=Path('/gpu'), patch_recipe=recipe)
             self.assertIn(f'--geometry-{recipe}-patch', patch[-1])
             self.assertTrue(patch[-1].endswith(f'--{recipe}-patch'))
+            gjp3 = controller.docker_command(Path('/joint-out'), 'geometry-mesa-gjp3', 30,
+                                             mesa_root=Path('/gpu'), patch_recipe=recipe, gjp3_profile=True)
+            self.assertIn(f'--geometry-{recipe}-patch', gjp3[-1])
+            self.assertTrue(gjp3[-1].endswith(f'--{recipe}-patch --gjp3-profile'))
         recipe = [mesa_case(n, True) for n in range(UNIFORM_RECOVERY_RECORDS)]
         for offset in range(0, UNIFORM_RECOVERY_RECORDS, 9):
             self.assertEqual(recipe[offset:offset + 9:2],

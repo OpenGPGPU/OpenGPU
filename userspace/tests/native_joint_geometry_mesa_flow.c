@@ -268,13 +268,13 @@ static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context
 
 static void submit_domain(struct pipe_context *pipe,
     const char *sources, const char *directory, unsigned record, unsigned domain, bool vertex_mutation,
-    enum patch_recipe patch, bool instance_divisor, bool pixel_mask, FILE *layout)
+    enum patch_recipe patch, bool instance_divisor, bool pixel_mask, unsigned fragment_abi, FILE *layout)
 {
     struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader));
     assert(shader.vertex_layout.attributes == 1 && shader.vertex_layout.varyings == 16);
-    assert(shader.fragment.metadata.abi_version == (pixel_mask ? 10u : 5u) &&
+    assert(shader.fragment.metadata.abi_version == fragment_abi &&
         shader.fragment.metadata.writes_sample_mask == pixel_mask &&
         shader.fragment.metadata.color_slots == 4);
     if (patch != PATCH_DEFAULT) {
@@ -376,6 +376,9 @@ static void submit_domain(struct pipe_context *pipe,
 
 int main(int argc, char **argv)
 {
+    const bool gjp3_profile = argc > 4 && !strcmp(argv[argc - 1], "--gjp3-profile");
+    if (gjp3_profile)
+        --argc;
     const char *option = argc == 5 ? argv[4] : "";
     enum joint_geometry_live_recipe recipe = JOINT_GEOMETRY_LIVE_NORMAL;
     if (!strcmp(option, "--uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_RECOVERY;
@@ -394,7 +397,7 @@ int main(int argc, char **argv)
          !paired && !instance_divisor && !pixel_mask))) {
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
               "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation|"
-              "--full-patch|--mixed-patch|--paired|--instance-divisor|--pixel-mask]\n",
+              "--full-patch|--mixed-patch|--paired|--instance-divisor|--pixel-mask] [--gjp3-profile]\n",
               stderr);
         return 2;
     }
@@ -406,7 +409,7 @@ int main(int argc, char **argv)
         patch = PATCH_FULL;
     else if (mixed_patch_run)
         patch = PATCH_MIXED;
-    profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2], pixel_mask);
+    profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2], pixel_mask || gjp3_profile);
     assert(profile);
     native_parameter_query = parameter;
     struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
@@ -431,9 +434,10 @@ int main(int argc, char **argv)
     const unsigned count = uniform_recovery ? JOINT_GEOMETRY_MESA_RECOVERY_RECORDS :
         (vertex_mutation ? 2 : 1) * JOINT_GEOMETRY_LIVE_RECORDS;
     const unsigned per_domain = count / JOINT_GEOMETRY_LIVE_RECORDS;
+    const unsigned fragment_abi = pixel_mask || gjp3_profile ? 10 : 5;
     for (unsigned record = 0; record < count; record++)
         submit_domain(pipe, argv[1], argv[3], record, record / per_domain,
-            vertex_mutation && record % per_domain != 0, patch, instance_divisor, pixel_mask, layout);
+            vertex_mutation && record % per_domain != 0, patch, instance_divisor, pixel_mask, fragment_abi, layout);
     fputs("]}\n", layout);
     assert(!fclose(layout));
 
