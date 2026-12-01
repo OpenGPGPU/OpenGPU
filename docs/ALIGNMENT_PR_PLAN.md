@@ -331,8 +331,10 @@
    应用 fence 和清理的三域回放。紧凑 GJP4 已通过同一普通 triangle 路径和
    isoline、triangle、quad 各一笔原 Mesa GTF1 捕获。每笔核对原 GS 字节、目标
    保护区、checkpoint 写确认、应用 fence 和清理，quad 同时验证 raster discard。
-   此轮使用双 CU 4×4 配置。跨 draw 的反馈恢复与 append、完整工厂回放和联合
-   产品验收仍待完成。[普通绘制结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#ordinary-gallium-patches)、
+   双 CU 4×4 GJP4 还在三域各执行了两笔连续原 Gallium draw。第二笔恢复首笔
+   GTF1 检查点，并在同一反馈 GEM 上追加。校验覆盖两笔输出与保护区、检查点
+   偏移与计数、四个 MSAA 附件、两次应用 fence 和最终 PTE/context 清理。
+   完整工厂回放和联合产品验收仍待完成。[普通绘制结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#ordinary-gallium-patches)、
    [GJP4 反馈结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#joint-gs-transform-feedback)。
 2. **P39/P40 剩余联合验收**：五阶段 owner 可用后，完成三域原 shader、完整
    资源/配置、双 owner/无关 owner、fault/cancel/drain/retirement 和健康复用。
