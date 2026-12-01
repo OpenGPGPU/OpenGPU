@@ -112,5 +112,9 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_geometry_build_so
     if (!request || !request->context || request->source) { errno = EINVAL; return NULL; }
     int fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(request->context->screen));
     if (opengpu_native_joint_geometry_runtime_query(fd, &runtime)) return NULL;
+    if (request->feedback_id && !runtime.transform_feedback) {
+        errno = ENOTSUP;
+        return NULL;
+    }
     return geometry_build_source_create(request, source, &runtime.frame, true, runtime.geometry_pixel_mask);
 }

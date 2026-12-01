@@ -668,6 +668,11 @@ uint32_t pipe_opengpu_resource_handle(const struct pipe_opengpu_resource *res)
     return res ? res->buffer.handle : 0;
 }
 
+void pipe_opengpu_resource_retain(struct pipe_opengpu_resource *res)
+{
+    __atomic_add_fetch(&res->references, 1, __ATOMIC_RELAXED);
+}
+
 void pipe_opengpu_resource_destroy(struct pipe_opengpu_screen *screen,
                                    struct pipe_opengpu_resource *res)
 {
@@ -1220,7 +1225,7 @@ static int remember_compute_write(struct pipe_opengpu_context *ctx,
     if (ctx->cs_pending_count == sizeof(ctx->cs_pending_writes) / sizeof(ctx->cs_pending_writes[0])) {
         errno = EOVERFLOW; return -1;
     }
-    __atomic_add_fetch(&resource->references, 1, __ATOMIC_RELAXED);
+    pipe_opengpu_resource_retain(resource);
     ctx->cs_pending_writes[ctx->cs_pending_count].resource = resource;
     ctx->cs_pending_writes[ctx->cs_pending_count++].bytes = bytes;
     return 0;

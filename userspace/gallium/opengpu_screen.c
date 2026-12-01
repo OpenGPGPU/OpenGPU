@@ -25,6 +25,7 @@ struct opengpu_screen {
     struct pipe_opengpu_screen *gpu;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     struct opengpu_native_frame_limits joint_frame;
+    bool joint_feedback;
 #endif
 };
 
@@ -48,6 +49,12 @@ const struct opengpu_native_frame_limits *opengpu_screen_joint_frame_limits(stru
 {
     const struct opengpu_native_frame_limits *limits = &oscreen(screen)->joint_frame;
     return limits->width ? limits : NULL;
+}
+
+bool opengpu_screen_joint_feedback(struct pipe_screen *screen)
+{
+    const struct opengpu_screen *gpu = oscreen(screen);
+    return gpu->joint_frame.width && gpu->joint_feedback;
 }
 #endif
 
@@ -723,8 +730,10 @@ struct pipe_screen *opengpu_drm_screen_create(
     if (pipe_opengpu_screen_joint_geometry(screen->gpu)) {
         int saved = errno;
         struct opengpu_native_joint_geometry_runtime runtime;
-        if (!opengpu_native_joint_geometry_runtime_query(pipe_opengpu_screen_fd(screen->gpu), &runtime))
+        if (!opengpu_native_joint_geometry_runtime_query(pipe_opengpu_screen_fd(screen->gpu), &runtime)) {
             opengpu_native_frame_limits_gnc5(&runtime.frame, &screen->joint_frame);
+            screen->joint_feedback = runtime.transform_feedback;
+        }
         errno = saved;
     }
 #endif

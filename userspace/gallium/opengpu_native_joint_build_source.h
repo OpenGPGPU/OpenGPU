@@ -56,6 +56,8 @@ struct opengpu_native_joint_build_request {
     const struct opengpu_native_joint_invocation *invocations;unsigned invocation_count;
     const struct opengpu_native_joint_range_request *ranges;unsigned range_count;
     struct opengpu_native_joint_frame frame;
+    unsigned feedback_id;
+    bool feedback_discard;
 };
 struct opengpu_native_joint_build_plan {
     unsigned sequence_index,state_handle;

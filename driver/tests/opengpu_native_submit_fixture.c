@@ -146,11 +146,14 @@ static int native_kernel_expected_error(const struct native_kernel_record *r)
     if(r->joint_source_cancel)return -ECANCELED;
     return r->joint_write_fault_address || r->joint_uniform_read_fault ? -EIO : 0;
 }
+#ifndef OPENGPU_NATIVE_FIXTURE_SYNC_SLOTS
+#define OPENGPU_NATIVE_FIXTURE_SYNC_SLOTS 3
+#endif
 struct native_kernel_session {bool context_destroyed;struct native_kernel_profile *profile;
     struct native_kernel_record *records,*pending_record;unsigned record_count;struct opengpu_device gpu;struct opengpu_render_context context;
     struct opengpu_file render;struct drm_file file;struct drm_device drm;
     struct native_original *originals;struct drm_sched_job *head,*tail;
-    struct drm_syncobj sync[3], registered_sync;u32 registered_sync_handle;
+    struct drm_syncobj sync[OPENGPU_NATIVE_FIXTURE_SYNC_SLOTS], registered_sync;u32 registered_sync_handle;
     u64 next_seq;unsigned count;
     native_kernel_source_observer observer;void *record;struct dma_fence *hardware;
     struct opengpu_sched_job *submission_allocation;
