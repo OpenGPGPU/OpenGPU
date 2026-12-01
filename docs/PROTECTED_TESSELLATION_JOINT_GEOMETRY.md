@@ -743,6 +743,8 @@ render engines, and 128 KiB of L2. Use `--joint-geometry-feedback` in the
 four-engine preparation command to enable the SRAM black boxes and
 performance ports. The Scala discovery test checks the compact 1 KiB
 and full 128 KiB L2 declarations and matches the remaining discovery words.
+Add `--full-capacity` to the GJP4 replay commands to require a 128 KiB L2
+discovery result before starting the Mesa producer.
 The full factory passed FIRRTL elaboration and firtool 1.158 RTL lowering
 with the pinned SRAM models. Its live replay and matched product results
 remain pending.

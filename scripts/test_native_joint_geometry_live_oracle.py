@@ -158,6 +158,11 @@ class JointGeometryLiveOracle(unittest.TestCase):
         words[0x600]['value'], words[0x604]['value'], *_ = FEEDBACK_PROFILE
         regs[0x60]['value'] |= 1 << 18
         self.assertEqual(dict(profile_words(source, feedback=True).words)[0x600], FEEDBACK_PROFILE[0])
+        words[0x398]['value'] = 1024
+        with self.assertRaisesRegex(ValueError, '128 KiB L2'):
+            profile_words(source, feedback=True, full_capacity=True)
+        words[0x398]['value'] = 128 * 1024
+        self.assertEqual(dict(profile_words(source, feedback=True, full_capacity=True).words)[0x398], 128 * 1024)
         with self.assertRaises(ValueError):
             profile_words(source, pixel_mask=True)
         regs[0x60]['value'] ^= 1 << 18
