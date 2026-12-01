@@ -42,8 +42,14 @@ class TessellationQueryAdmissionFence extends Module {
   * transfer produces an ordered completion; no renderer sees the job. The enclosing renderer's ready must be
   * independent of valid; an offer is presented only when it can be accepted.
   */
-class TessellationFeedbackAdmission(idWidth: Int, jointTessellation: Boolean = false) extends Module {
+class TessellationFeedbackAdmission(
+    idWidth: Int,
+    jointTessellation: Boolean = false,
+    jointGeometry: Boolean = false
+) extends Module {
   require(idWidth > 0 && idWidth <= 12)
+  require(!(jointTessellation && jointGeometry))
+  private val joint = jointTessellation || jointGeometry
   val io = IO(new Bundle {
     val submit = Flipped(Vec(2, Decoupled(new TileJobDescriptorRequest(idWidth))))
     val render = Vec(2, Decoupled(new TileJobDescriptorRequest(idWidth)))
@@ -52,6 +58,10 @@ class TessellationFeedbackAdmission(idWidth: Int, jointTessellation: Boolean = f
     val jointSubmit = Option.when(jointTessellation)(Flipped(Decoupled(new TessellationJointJobRequest(idWidth))))
     val jointRender = Option.when(jointTessellation)(Decoupled(new TessellationJointJobRequest(idWidth)))
     val jointFailure = Option.when(jointTessellation)(Decoupled(new TessellationJointNativeCompletion(idWidth)))
+    val geometrySubmit =
+      Option.when(jointGeometry)(Flipped(Decoupled(new TessellationJointGeometryJobRequest(idWidth))))
+    val geometryRender = Option.when(jointGeometry)(Decoupled(new TessellationJointGeometryJobRequest(idWidth)))
+    val geometryFailure = Option.when(jointGeometry)(Decoupled(new TessellationJointGeometryNativeCompletion(idWidth)))
     val switch = Decoupled(Bool())
     val switchReply = Flipped(Decoupled(UInt(3.W)))
     val selected = Input(Bool())
@@ -63,18 +73,19 @@ class TessellationFeedbackAdmission(idWidth: Int, jointTessellation: Boolean = f
   private val phase = RegInit(Phase.idle)
   private val target = Reg(Bool())
   private val request = Reg(new TileJobDescriptorRequest(idWidth))
-  private val jointRequest = Option.when(jointTessellation)(Reg(new TessellationJointJobRequest(idWidth)))
   private val cancelled = RegInit(false.B)
   private val code = Reg(UInt(4.W))
   private val canAccept = phase === Phase.idle && !io.cancel
   private val canOffer = phase === Phase.offer && !cancelled && !io.cancel && !io.poisoned
-  private val tessellationValid = io.jointSubmit.map(_.valid).getOrElse(io.submit(1).valid)
-  private val tessellationAccepted = io.jointSubmit.map(_.fire).getOrElse(io.submit(1).fire)
+  private val tessellationValid =
+    io.jointSubmit.map(_.valid).orElse(io.geometrySubmit.map(_.valid)).getOrElse(io.submit(1).valid)
+  private val tessellationAccepted =
+    io.jointSubmit.map(_.fire).orElse(io.geometrySubmit.map(_.fire)).getOrElse(io.submit(1).fire)
   io.busy := phase =/= Phase.idle
   io.submit(0).ready := canAccept && !tessellationValid
-  io.submit(1).ready := canAccept && !jointTessellation.B
+  io.submit(1).ready := canAccept && !joint.B
   for (index <- 0 until 2) {
-    val supported = (index == 0 || !jointTessellation).B
+    val supported = (index == 0 || !joint).B
     io.render(index).valid := supported && canOffer && target === index.U && io.render(index).ready
     io.render(index).bits := request
     io.failure(index).valid := supported && phase === Phase.failed && target === index.U
@@ -88,20 +99,33 @@ class TessellationFeedbackAdmission(idWidth: Int, jointTessellation: Boolean = f
         Seq.fill(NativeBinnedCompletionInfo.wordCount - 2)(0.U(32.W))
     )
   }
-  io.jointSubmit.foreach { submit =>
+  private def retain[Q <: TessellationJointJobRequest](submit: DecoupledIO[Q], render: DecoupledIO[Q]): Q = {
+    val saved = RegEnable(submit.bits, submit.fire)
     submit.ready := canAccept
-    when(submit.fire) { jointRequest.get := submit.bits }
-    val render = io.jointRender.get
     render.valid := canOffer && target && render.ready
-    render.bits := jointRequest.get
+    render.bits := saved
+    saved
+  }
+  private def report(failure: TessellationJointNativeCompletion, saved: TessellationJointJobRequest): Unit = {
+    failure.commandId := saved.commandId
+    failure.identity := saved.identity
+    failure.status := code(2, 0)
+    failure.faultStage := Mux(code === 1.U, 1.U, Mux(code === 4.U, 0.U, 7.U))
+    failure.faultAddress := Mux(code === 1.U, saved.view.base, 0.U)
+  }
+  io.jointSubmit.foreach { submit =>
+    val saved = retain(submit, io.jointRender.get)
     val failure = io.jointFailure.get
     failure.valid := phase === Phase.failed && target
     failure.bits := 0.U.asTypeOf(failure.bits)
-    failure.bits.commandId := jointRequest.get.commandId
-    failure.bits.identity := jointRequest.get.identity
-    failure.bits.status := code(2, 0)
-    failure.bits.faultStage := Mux(code === 1.U, 1.U, Mux(code === 4.U, 0.U, 7.U))
-    failure.bits.faultAddress := Mux(code === 1.U, jointRequest.get.view.base, 0.U)
+    report(failure.bits, saved)
+  }
+  io.geometrySubmit.foreach { submit =>
+    val saved = retain(submit, io.geometryRender.get)
+    val failure = io.geometryFailure.get
+    failure.valid := phase === Phase.failed && target
+    failure.bits := 0.U.asTypeOf(failure.bits)
+    report(failure.bits.base, saved)
   }
 
   when(io.submit(0).fire || tessellationAccepted) {
@@ -113,6 +137,7 @@ class TessellationFeedbackAdmission(idWidth: Int, jointTessellation: Boolean = f
     cancelled := false.B
     val malformedJoint = io.jointSubmit
       .map(submit => submit.fire && !TessellationJointJobLayout.requestLegal(submit.bits))
+      .orElse(io.geometrySubmit.map(submit => submit.fire && !TessellationJointJobLayout.requestLegal(submit.bits)))
       .getOrElse(false.B)
     when(malformedJoint) {
       code := 1.U
@@ -140,9 +165,17 @@ class TessellationFeedbackAdmission(idWidth: Int, jointTessellation: Boolean = f
   when(phase === Phase.offer) {
     when(cancelled || io.cancel) { code := 4.U; phase := Phase.failed }
       .elsewhen(io.poisoned) { code := 7.U; phase := Phase.failed }
-      .elsewhen(io.render(0).fire || io.jointRender.map(_.fire).getOrElse(io.render(1).fire)) { phase := Phase.idle }
+      .elsewhen(
+        io.render(0)
+          .fire || io.jointRender.map(_.fire).orElse(io.geometryRender.map(_.fire)).getOrElse(io.render(1).fire)
+      ) {
+        phase := Phase.idle
+      }
   }
-  when(io.failure(0).fire || io.jointFailure.map(_.fire).getOrElse(io.failure(1).fire)) {
+  when(
+    io.failure(0)
+      .fire || io.jointFailure.map(_.fire).orElse(io.geometryFailure.map(_.fire)).getOrElse(io.failure(1).fire)
+  ) {
     phase := Phase.idle
   }
 }

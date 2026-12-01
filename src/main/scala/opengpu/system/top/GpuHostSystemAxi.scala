@@ -145,7 +145,8 @@ class GpuHostSystemAxi(
     tessellationUniforms: Boolean = false,
     jointTessellationNative: Boolean = false,
     jointTessellationGeometryNative: Boolean = false,
-    jointGeometryMaskControl: Boolean = false
+    jointGeometryMaskControl: Boolean = false,
+    jointGeometryFeedback: Boolean = false
 ) extends RawModule {
   require(
     !(jointTessellationNative && jointTessellationGeometryNative),
@@ -215,6 +216,7 @@ class GpuHostSystemAxi(
   )
   private val nativeFeedback =
     typedGraphics.exists(_.transformFeedback) || nativeBinnedGraphics.exists(_.transformFeedback)
+  require(!jointGeometryFeedback || (jointTessellationGeometryNative && nativeFeedback))
   private val jointTessellationProfile = nativeBinnedGraphics.filter(_ => jointTessellationNative).flatMap { n =>
     TessellationJointHostProtocol.profileFor(
       graphicsConfig,
@@ -575,7 +577,8 @@ class GpuHostSystemAxi(
         jointTessellationHost = jointTessellationNative || jointTessellationGeometryNative,
         jointTessellationProfile = jointTessellationProfile,
         jointTessellationGeometryHost = jointTessellationGeometryNative,
-        jointTessellationGeometryProfile = jointTessellationGeometryProfile,
+        jointTessellationGeometryProfile = jointTessellationGeometryProfile.filter(_ => !jointGeometryFeedback),
+        jointGeometryFeedback = jointGeometryFeedback,
         nativeDescriptorPreflight = nativeBinnedGraphics.exists(_.descriptorPreflight),
         nativeProtectedSources = nativeProtectedSources,
         nativeGeometryTransport = nativeGeometryTransport,
@@ -754,7 +757,8 @@ class GpuHostSystemAxi(
           tessellationUniforms = tessellationUniforms,
           primitiveIdInput = true,
           enabled = true,
-          geometryMaskControl = jointGeometryMaskControl
+          geometryMaskControl = jointGeometryMaskControl,
+          transformFeedback = jointGeometryFeedback
         )
       )
     }
@@ -822,14 +826,12 @@ class GpuHostSystemAxi(
     }
     val feedbackControl =
       if (nativeFeedback) Some(Module(new opengpu.graphics.NativeTransformFeedbackControl(gpuConfig))) else None
-    val feedbackTransfer =
-      if (tessellationNative && nativeFeedback && !jointTessellationGeometryNative)
-        Some(Module(new opengpu.graphics.TransformFeedbackOwnerTransfer()))
-      else None
-    val feedbackAdmission =
-      if (tessellationNative && nativeFeedback && !jointTessellationGeometryNative)
-        Some(Module(new TessellationFeedbackAdmission(commandIdWidth, jointTessellationNative)))
-      else None
+    val sharedFeedback =
+      tessellationNative && nativeFeedback && (!jointTessellationGeometryNative || jointGeometryFeedback)
+    val feedbackTransfer = Option.when(sharedFeedback)(Module(new opengpu.graphics.TransformFeedbackOwnerTransfer()))
+    val feedbackAdmission = Option.when(sharedFeedback)(
+      Module(new TessellationFeedbackAdmission(commandIdWidth, jointTessellationNative, jointGeometryFeedback))
+    )
     feedbackControl.foreach { f =>
       f.io.command <> host.io.feedbackCommand.get; host.io.feedbackReply.get <> f.io.reply
       f.io.satp := host.io.vectorSatp; f.io.cancel := host.io.binCancel.get
@@ -1424,17 +1426,31 @@ class GpuHostSystemAxi(
             host.io.jointTessellationCompletion.get.bits := 0.U.asTypeOf(host.io.jointTessellationCompletion.get.bits)
           }
           val next = Wire(Decoupled(new TessellationJointGeometryJobRequest(commandIdWidth)))
-          next <> host.io.jointTessellationGeometrySubmit.get
+          feedbackAdmission match {
+            case Some(admission) =>
+              admission.io.submit(1).valid := false.B
+              admission.io.submit(1).bits := 0.U.asTypeOf(admission.io.submit(1).bits)
+              admission.io.render(1).ready := false.B
+              admission.io.failure(1).ready := false.B
+              admission.io.geometrySubmit.get <> host.io.jointTessellationGeometrySubmit.get
+              next <> admission.io.geometryRender.get
+            case None => next <> host.io.jointTessellationGeometrySubmit.get
+          }
           dispatchTessellation(next, path.io.submit, path.io.completion.valid)
           val completion = host.io.jointTessellationGeometryCompletion.get
-          completion.valid := path.io.completion.valid && routeReady && payloadRetired
+          val failure = feedbackAdmission.flatMap(_.io.geometryFailure)
+          val failed = failure.map(_.valid).getOrElse(false.B)
+          completion.valid := failed || (path.io.completion.valid && routeReady && payloadRetired)
           completion.bits := path.io.completion.bits
-          path.io.completion.ready := completion.ready && routeReady && payloadRetired
+          failure.foreach { reply =>
+            when(failed) { completion.bits := reply.bits }
+            reply.ready := completion.ready
+          }
+          path.io.completion.ready := !failed && completion.ready && routeReady && payloadRetired
         }
       } else renderer.io.submit <> host.io.binSubmit.get
       renderer.io.cancel := host.io.binCancel.get
-      if (nativeFeedback && (!tessellationNative || jointTessellationGeometryNative))
-        attachFeedback(renderer.io.feedback.get)
+      if (nativeFeedback && !sharedFeedback) attachFeedback(renderer.io.feedback.get)
       for (e <- 0 until n.engines) {
         renderer.io.out(e).ready := true.B; renderer.io.primitiveDone(e).ready := true.B;
         renderer.io.tileDone(e).ready := true.B

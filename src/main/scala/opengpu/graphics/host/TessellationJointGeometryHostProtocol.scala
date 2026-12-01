@@ -263,7 +263,7 @@ object TessellationJointGeometryHostProtocol {
   def tagged(command: GpuCommand): Bool =
     command.pattern(31, commandPatternTagShift) === (commandTag >> commandPatternTagShift).U
 
-  def commandValid(command: GpuCommand): Bool = {
+  def commandValid(command: GpuCommand, transformFeedback: Boolean = false): Bool = {
     val ownerLimit = Cat(command.pattern(commandPatternOwnerLimitHighShift), command.widthBytes)
     command.opcode === GpuCommandOpcode.tessellationJob && tagged(command) &&
     command.pattern(2, 1) =/= domainCount.U && command.bytes === rootBytes.U &&
@@ -271,11 +271,16 @@ object TessellationJointGeometryHostProtocol {
     command.sourceAddress.pad(33) <= (ownerLimitMaximum - rootAllocationBytes).U(33.W) &&
     ownerLimit > command.destinationAddress.pad(33) &&
     ownerLimit <= ownerLimitMaximum.U(33.W) && !command.waitForDma && !command.waitForEvent &&
-    !command.signalEvent && !command.rasterDiscard && !command.feedbackCapture
+    !command.signalEvent &&
+    (if (transformFeedback) true.B else !command.rasterDiscard && !command.feedbackCapture)
   }
 
-  def decode(command: GpuCommand, request: TessellationJointGeometryJobRequest): Unit = {
-    val valid = commandValid(command)
+  def decode(
+      command: GpuCommand,
+      request: TessellationJointGeometryJobRequest,
+      transformFeedback: Boolean = false
+  ): Unit = {
+    val valid = commandValid(command, transformFeedback)
     request.commandId := command.commandId
     request.domain := command.pattern(2, 1)
     request.view.base := command.sourceAddress

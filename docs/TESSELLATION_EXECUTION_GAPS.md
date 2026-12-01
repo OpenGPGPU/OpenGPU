@@ -1,12 +1,13 @@
 # Tessellation execution work packages
 
-P39 and P40 remain incomplete in the alignment PR plan. The legacy raw-input
-image path is still useful for diagnostics, but main now also contains an owned
-original-VS typed parent, input-patch language identity, dynamic TES read service
-and bounded GNQ4/5/6 protected replay. The remaining gap is the GNQ7/8/9 geometry
-joint controller/parent/protected-host chain and its full-resource, multi-owner,
-fault/cancel and product acceptance. Preserve the existing work-package IDs and
-acceptance conditions.
+P39 and P40 remain incomplete in the alignment PR plan. The protected
+GNQ7/8/9 geometry path has run the original indexed five-stage Mesa programs
+and both full-capacity dynamic TES layouts on all three domains. The
+remaining joint acceptance covers the complete resource and configuration
+matrix, unrelated owners, physical faults and cancellation, acknowledged
+retirement and healthy reuse through the final protected path. The
+[geometry qualification](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md)
+records the individual results.
 
 ## P39: execute the original vertex shader before patch publication
 

@@ -40,11 +40,13 @@ class TileBinHostCommandPort(
     atomicCounterAvailable: Boolean = false,
     tessellationAvailable: Boolean = false,
     jointTessellationAvailable: Boolean = false,
-    jointTessellationGeometryAvailable: Boolean = false
+    jointTessellationGeometryAvailable: Boolean = false,
+    jointGeometryFeedback: Boolean = false
 ) extends Module {
   require(!primitiveQueries || transformFeedback)
   require(!jointTessellationAvailable || (config.xLen == 32 && nativeCompletionInfo))
   require(!jointTessellationGeometryAvailable || (config.xLen == 32 && nativeCompletionInfo))
+  require(!jointGeometryFeedback || (jointTessellationGeometryAvailable && transformFeedback))
   private val tessellationEnabled =
     tessellationAvailable || jointTessellationAvailable || jointTessellationGeometryAvailable
   private val detailWords =
@@ -176,7 +178,7 @@ class TileBinHostCommandPort(
   io.jointTessellationGeometrySubmit.foreach { submit =>
     submit.valid := io.command.valid && isJointGeometry && io.dependencyIdle && io.renderIdle &&
       !pendingTessellation && !io.resetActive && !pendingControl
-    TessellationJointGeometryHostProtocol.decode(c, submit.bits)
+    TessellationJointGeometryHostProtocol.decode(c, submit.bits, jointGeometryFeedback)
   }
   private val tessellationReady = Mux(
     isJointGeometry,
@@ -387,8 +389,9 @@ class TileBinHostCommandPort(
     val scope = RegInit(0.U.asTypeOf(new TransformFeedbackScope))
     val next = Wire(new TransformFeedbackScope)
     next.context := renderContextValue; next.root := io.feedbackSatp.get
-    next.program := Mux(isJointTessellation, c.launch.gridSize(0), c.height)
-    next.cookie := Mux(isJointTessellation, c.launch.gridSize(1), c.sourceStride)
+    val jointScope = isJointTessellation || (jointGeometryFeedback.B && isJointGeometry)
+    next.program := Mux(jointScope, c.launch.gridSize(0), c.height)
+    next.cookie := Mux(jointScope, c.launch.gridSize(1), c.sourceStride)
     next.mode := Mux(c.feedbackCapture, 1.U, 2.U); next.rasterDiscard := c.rasterDiscard
     io.renderFeedbackScope.get := Mux(renderFire, next, scope)
     when(renderFire) { scope := next }

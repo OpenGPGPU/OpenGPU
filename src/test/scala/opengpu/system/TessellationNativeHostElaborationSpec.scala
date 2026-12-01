@@ -623,4 +623,55 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
       )(2) & ComputeResourceCapabilities.jointTessellationGeometry) != 0
     )
   }
+
+  it should "elaborate joint geometry feedback with shared control and three raw GS exporters" in {
+    val gpu = GpuConfig(lanes = 16, warps = 8, l2Sets = 8, l2Ways = 2)
+    val graphics = GraphicsConfig(
+      screenWidth = math.min(4, GraphicsTestResolution.width),
+      screenHeight = math.min(4, GraphicsTestResolution.height)
+    )
+    val native = NativeBinnedGraphicsConfig(
+      engines = 1,
+      pageBytes = 128,
+      writeCredits = 2,
+      tileSlots = 1,
+      pagedCapacity = 8,
+      preflightDescriptors = true,
+      transformFeedback = true,
+      payload = Some(ShaderPayloadConfig(capacityBytes = 4096, maxPayloadBytes = 1024, owners = 2, ports = 4))
+    )
+    val circuit = circt.stage.ChiselStage.elaborate(
+      new GpuHostSystemAxi(
+        graphics,
+        gpu,
+        numComputeUnits = 2,
+        fragCore = true,
+        sharedGraphics = true,
+        parallelGraphics = true,
+        memoryAxiDataBytes = 32,
+        instructionCacheSets = 4,
+        instructionCacheWays = 1,
+        vectorCacheSets = 4,
+        vectorCacheWays = 1,
+        nativeBinnedGraphics = Some(native),
+        primitiveQueries = true,
+        tessellationNative = true,
+        tessellationUniforms = true,
+        nativeProtectedSources = true,
+        jointTessellationGeometryNative = true,
+        jointGeometryFeedback = true
+      )
+    )
+    val modules = circuit.lazilySerialize.iterator
+      .flatMap(_.linesIterator)
+      .map(_.trim)
+      .filter(_.startsWith("inst "))
+      .map(_.split("\\s+")(3).replaceFirst("_[0-9]+$", ""))
+      .toVector
+    assert(modules.count(_ == "TessellationFeedbackAdmission") == 1)
+    assert(modules.count(_ == "TransformFeedbackOwnerTransfer") == 1)
+    assert(modules.count(_ == "TessellationThreeDomainFeedbackBridge") == 1)
+    assert(modules.count(_ == "GeometryTransformFeedbackStage") == 3)
+    assert(modules.count(_ == "NativeTransformFeedbackControl") == 1)
+  }
 }

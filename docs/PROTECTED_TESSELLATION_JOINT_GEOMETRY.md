@@ -678,6 +678,41 @@ from `scripts/build_mesa_opengpu.sh`. Build
 `src/gallium/drivers/opengpu/libopengpu_gallium.a` and
 `src/gallium/targets/dri/libgallium_dri.so` with Ninja.
 
+### Joint GS transform feedback
+
+The optional joint geometry pipeline sends original GS output through the
+existing feedback exporter before flat interpolation and clipping. It retains
+the accepted feedback scope, GS provenance and each in-flight write through
+the acknowledgement. Raster discard retires the captured primitive without
+emitting a viewport result. The three-domain owner transfers live feedback
+objects between isoline, triangle and quad at drained boundaries.
+
+A Verilator fixture supplies a typed isoline TES result and runs the
+original GNG mapping and GS program on the physical CU pool. Its separate
+memory peer holds the feedback write acknowledgement. The test checks the
+raw per-vertex words, the flat viewport values, raster discard, the write
+fault that arrives after cancellation, overflow before the first store,
+and healthy reuse. The feedback-enabled host elaborates with shared legacy
+and geometry feedback control. Its AXI test checks preservation of the
+accepted program, cookie, context and Sv32 root across subsequent MMIO
+writes. Admission tests exercise malformed roots, cancellation during the
+feedback owner switch and healthy reuse.
+
+The protected joint geometry discovery still uses the verified render
+profiles. The development-only feedback configuration requires its own
+verified profile, DRM-backed object and buffer lifetime, Gallium
+stream-output integration and an original five-stage DUT replay.
+
+Run the focused feedback and GS ownership checks with JDK 21 and Verilator.
+
+```sh
+sbt -batch -Dopengpu.simJobs=2 -Dopengpu.simLowMem=1 \
+  'testOnly opengpu.system.TessellationGeometryViewportFeedbackSpec opengpu.system.TessellationGeometryPatchDispatchSpec opengpu.graphics.GeometryTransformFeedbackStageSpec'
+sbt -batch -Dopengpu.simJobs=2 -Dopengpu.simLowMem=1 \
+  'testOnly opengpu.system.TessellationFeedbackAdmissionSpec opengpu.system.TessellationHostAxiCommandSpec' \
+  'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "elaborate joint geometry feedback"'
+```
+
 ## Validation
 
 - The generated ABI/schema suite passes all 10 tests, including exact header
@@ -727,8 +762,9 @@ plan requires zero raster discard and reserved fields. Transform feedback and
 raster discard need their own joint admission and execution coverage.
 
 The P16/P17/P39/P40 gates require DUT qualification of the ordinary Gallium
-draw and its fence, the full joint resource and configuration matrix, and
-the two-CU VGA60 product qualification at a measured host frequency.
+draw and its fence, plus the full joint resource and configuration matrix.
+P36–P38 require two-CU VGA60 product qualification at a measured host
+frequency.
 
 ## Reproduction
 
