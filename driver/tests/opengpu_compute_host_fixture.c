@@ -246,6 +246,13 @@ struct compute_host_session {
 static struct compute_host_session *compute_running;
 #include "opengpu_compute_host_os.inc"
 #include "opengpu_compute_host_mmio.inc"
+static int opengpu_hw_protected_tessellation_joint_geometry_profile(const struct opengpu_device *gpu,
+    struct opengpu_protected_tessellation_joint_geometry_profile *profile)
+{
+    (void)gpu;
+    (void)profile;
+    return -EOPNOTSUPP;
+}
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "compute_host_query_under_test.inc"
