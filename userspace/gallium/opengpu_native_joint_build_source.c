@@ -40,12 +40,15 @@ static void envelope(uint32_t *w,uint32_t magic,unsigned bytes)
 static bool empty(const struct opengpu_native_joint_view *v)
 {return !v->resource&&!v->offset&&!v->bytes;}
 static int hold(struct opengpu_native_joint_build_source *s,const struct opengpu_native_joint_view *v,
-    struct drm_opengpu_compute_uniform_view *out)
+    struct drm_opengpu_compute_uniform_view *out, bool image)
 {
     struct drm_opengpu_compute_uniform_view result={0};
     if(empty(v)){*out=result;return 0;}
     if(!v->resource || v->resource->screen!=s->context->screen || !v->bytes ||
         v->offset>UINT64_MAX-v->bytes || s->held==s->hold_capacity)return -1;
+    if (v->resource->target != PIPE_BUFFER &&
+        (!image || v->resource->target != PIPE_TEXTURE_2D || !opengpu_resource(v->resource)->joint_color))
+        return -1;
     /* Hold the actual original before deriving its handle/window. No file or
      * caller-supplied integer handle is an original-object authority. */
     pipe_resource_reference(&s->holds[s->held],v->resource);s->held++;
@@ -57,8 +60,32 @@ static int gem(struct opengpu_native_joint_build_source *s,const struct opengpu_
     struct opengpu_native_frame_gem *out)
 {
     struct drm_opengpu_compute_uniform_view p;
-    if(hold(s,v,&p))return -1;
+    if(hold(s,v,&p,false))return -1;
     *out=(struct opengpu_native_frame_gem){p.handle,p.offset,p.bytes};return 0;
+}
+
+static int image_gem(struct opengpu_native_joint_build_source *s,
+    const struct opengpu_native_joint_image *image, unsigned format,
+    unsigned width, unsigned height, unsigned samples, struct opengpu_native_frame_gem *out)
+{
+    const struct opengpu_native_joint_view *view = &image->view;
+    if (view->resource && view->resource->target != PIPE_BUFFER) {
+        if (view->resource->screen != s->context->screen ||
+            view->resource->target != PIPE_TEXTURE_2D)
+            return -1;
+        const struct opengpu_resource *resource = opengpu_resource(view->resource);
+        const struct opengpu_image_level *level = &resource->image.level[0];
+        unsigned storage_samples = resource->base.nr_storage_samples ? resource->base.nr_storage_samples : 1;
+        if (!resource->joint_color || format != resource->image.format || samples != storage_samples ||
+            width > level->width || height > level->height || image->row_pitch != level->row_pitch ||
+            view->offset != level->offset || view->bytes != level->plane_pitch)
+            return -1;
+    }
+    struct drm_opengpu_compute_uniform_view resolved;
+    if (hold(s, view, &resolved, true))
+        return -1;
+    *out = (struct opengpu_native_frame_gem){resolved.handle, resolved.offset, resolved.bytes};
+    return 0;
 }
 void opengpu_native_joint_build_source_destroy(struct opengpu_native_joint_build_source *s)
 {
@@ -129,7 +156,7 @@ static int draw(struct opengpu_native_joint_build_source *s,const struct opengpu
     }
     for(unsigned b=0;b<16;b++){
         if(!(used&(1u<<b))){if(!empty(&r->bindings[b].view)||r->bindings[b].stride||r->bindings[b].divisor)return -1;continue;}
-        if(hold(s,&r->bindings[b].view,p->bindings+b))return -1;
+        if(hold(s,&r->bindings[b].view,p->bindings+b,false))return -1;
         d[binding_stride[b]]=r->bindings[b].stride;
         d[binding_divisor[b]]=r->bindings[b].divisor;
     }
@@ -137,11 +164,11 @@ static int draw(struct opengpu_native_joint_build_source *s,const struct opengpu
         if(!r->index_format)return -1;
         unsigned bytes=1u<<(r->index_format-1);
         if( ((r->indices.offset)&(bytes-1)) || ((uint64_t)r->first_index+r->count)*bytes>r->indices.bytes ||
-            hold(s,&r->indices,&p->indices))return -1;
+            hold(s,&r->indices,&p->indices,false))return -1;
         d[I(INDEXFORMAT)]=r->index_format;d[I(FIRSTINDEX)]=r->first_index;
     }
     uint64_t needed=(7u+4u*vs->attributes+4u*vs->varyings)*512ULL;
-    if(r->scratch.bytes<needed || (r->scratch.offset&63) || (r->scratch.bytes&63) || hold(s,&r->scratch,&p->vertex_scratch))return -1;
+    if(r->scratch.bytes<needed || (r->scratch.offset&63) || (r->scratch.bytes&63) || hold(s,&r->scratch,&p->vertex_scratch,false))return -1;
     p->draw_index=index;p->state_handle=r->state_handle;p->vertex_program=s->program.code[0];p->fragment_program=s->program.code[3];
     p->vertex_uniforms=s->program.uniforms[0];p->fragment_uniforms=s->program.uniforms[3];return 0;
 }
@@ -156,7 +183,9 @@ static int frame(struct opengpu_native_joint_build_source *s,const struct opengp
         const struct opengpu_native_joint_attachment *a=r->attachments+i;
         struct opengpu_native_frame_attachment *b=q.attachments+i;
         b->format=a->format;b->load_op=a->load_op;b->channel_mask=a->channel_mask;memcpy(b->clear,a->clear,16);
-        if(gem(s,&a->image.view,&b->image.gem)||gem(s,&a->resolve.view,&b->resolve.gem))return -1;
+        if (image_gem(s, &a->image, a->format, r->width, r->height, r->samples, &b->image.gem) ||
+            image_gem(s, &a->resolve, a->format, r->width, r->height, 1, &b->resolve.gem))
+            return -1;
         b->image.row_pitch=a->image.row_pitch;b->image.store=a->image.store;
         b->resolve.row_pitch=a->resolve.row_pitch;b->resolve.store=a->resolve.store;
     }
@@ -170,8 +199,9 @@ static int frame(struct opengpu_native_joint_build_source *s,const struct opengp
         return opengpu_native_frame_encode(&q,&s->frame);
     }
     /* GNC5 advertises the wide layout. The joint command uses its GNF1 envelope. */
-    struct opengpu_native_frame_limits limits={C(c,FRAME_WIDTH),C(c,FRAME_HEIGHT),C(c,SAMPLES),
-        C(c,COLORS),C(c,ENGINES),C(c,STORAGE_BYTES),C(c,TILE8),C(c,TILE16),2};
+    struct opengpu_native_frame_limits limits;
+    if (opengpu_native_frame_limits_gnc5(c, &limits))
+        return -1;
     return opengpu_native_frame_encode_joint(&q,&limits,&s->frame);
 }
 static void state(struct opengpu_native_joint_build_source *s,unsigned index,unsigned engines)
@@ -256,6 +286,24 @@ static int sequence(struct opengpu_native_joint_build_source *s,const struct ope
     w[l->point]=te->point_mode;w[l->spacing]=te->spacing;if(l->clockwise)w[l->clockwise]=te->clockwise;
     w[l->exports]=te->output_components;w[l->varyings]=s->program.fragment.metadata.varying_slots;
     w[l->viewport]=w[38];w[l->viewport+1]=w[37];w[l->viewport+2]=fp32(1);w[l->viewport+4]=1;
+    const struct opengpu_native_joint_raster *raster = &source->raster;
+    if (raster->valid) {
+        w[24] = raster->cull;
+        w[25] = raster->front_ccw;
+        w[26] = fp32(raster->line_width);
+        w[27] = fp32(raster->point_size);
+        w[32] = raster->scissor;
+        w[33] = raster->max_x;
+        w[34] = raster->max_y;
+        w[35] = raster->min_x;
+        w[36] = raster->min_y;
+        w[l->viewport] = raster->width;
+        w[l->viewport + 1] = raster->height;
+        w[l->viewport + 2] = fp32(raster->far_depth);
+        w[l->viewport + 3] = fp32(raster->near_depth);
+        w[l->viewport + 5] = (uint32_t)raster->x;
+        w[l->viewport + 6] = (uint32_t)raster->y;
+    }
     s->plans[n]=(struct opengpu_native_joint_build_plan){.sequence_index=n,.state_handle=source->state_handle,
         .control_program=s->program.code[1],.evaluation_program=s->program.code[2],
         .control_uniforms=s->program.uniforms[1],.evaluation_uniforms=s->program.uniforms[2]};

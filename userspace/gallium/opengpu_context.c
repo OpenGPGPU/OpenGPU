@@ -24,6 +24,7 @@
  * vertex_mvp: the draw stages that vec4 in place of an attribute. */
 #include "opengpu_internal.h"
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+#include "opengpu.h"
 #include "opengpu_native_five_stage.h"
 #include "opengpu_native_joint_build_source.h"
 #endif
@@ -177,6 +178,10 @@ struct opengpu_context {
     const struct opengpu_native_five_stage *joint_stages[5];
     struct opengpu_native_five_program *joint_program;
     unsigned joint_patch_vertices;
+    unsigned joint_pass;
+    unsigned joint_sample_mask;
+    struct pipe_fence_handle *joint_fence;
+    bool joint_fence_complete;
 #endif
     unsigned cs_access[4];
     int cs_binding_error;
@@ -282,6 +287,25 @@ static void reject(const char *why)
 static void gpu_failed(const char *why)
 {
     fprintf(stderr, "opengpu: %s (%s)\n", why, strerror(errno));
+}
+
+static int wait_joint_draw(struct opengpu_context *ctx)
+{
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (!ctx->joint_fence || ctx->joint_fence_complete)
+        return 0;
+    const struct pipe_fence_handle *fence = ctx->joint_fence;
+    int status;
+    do {
+        status = opengpu_sync_wait(fence->fd, fence->syncobj, ctx->fence_timeout_ms);
+    } while (status && errno == EINTR);
+    if (!status)
+        ctx->joint_fence_complete = true;
+    return status;
+#else
+    (void)ctx;
+    return 0;
+#endif
 }
 
 static int identity_swizzle(const struct tgsi_src_register *src)
@@ -2084,13 +2108,14 @@ static void *create_ve(struct pipe_context *pipe, unsigned num,
 {
     struct opengpu_ve *box;
 
-    if (num > vertex_input_slots(octx(pipe)))
+    if (num > vertex_input_slots(octx(pipe)) || (num && !elems))
         return NULL;
     box = CALLOC_STRUCT(opengpu_ve);
     if (!box)
         return NULL;
     box->nr = num;
-    memcpy(box->ve, elems, sizeof(*elems) * num);
+    if (num)
+        memcpy(box->ve, elems, sizeof(*elems) * num);
     return box;
 }
 
@@ -2306,6 +2331,7 @@ static struct pipe_surface *create_surface(struct pipe_context *ctx,
                             const struct pipe_surface *templ)
 {
     struct pipe_surface *surf;
+    bool joint_color = false;
 
     /* This renderer carries the backing resource's format and addresses
      * only its single 2D level and layer. A different view cannot be
@@ -2317,15 +2343,23 @@ static struct pipe_surface *create_surface(struct pipe_context *ctx,
         !resource->width0 || resource->width0 > UINT16_MAX ||
         !resource->height0 ||
         resource->depth0 != 1 || resource->array_size != 1 ||
-        resource->last_level || resource->nr_samples > 1 ||
-        resource->nr_storage_samples > 1 ||
-        templ->format != resource->format ||
-        (opengpu_format(templ->format) < 0 &&
-         templ->format != PIPE_FORMAT_Z24_UNORM_S8_UINT &&
-         templ->format != PIPE_FORMAT_Z24X8_UNORM) ||
+        resource->last_level || templ->format != resource->format ||
         templ->u.tex.level || templ->u.tex.first_layer ||
-        templ->u.tex.last_layer || templ->nr_samples > 1)
+        templ->u.tex.last_layer)
         return NULL;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    joint_color = opengpu_resource(resource)->joint_color;
+#endif
+    if (joint_color) {
+        if (templ->nr_samples && templ->nr_samples != resource->nr_samples)
+            return NULL;
+    } else if (resource->nr_samples > 1 || resource->nr_storage_samples > 1 ||
+               templ->nr_samples > 1 ||
+               (opengpu_format(templ->format) < 0 &&
+                templ->format != PIPE_FORMAT_Z24_UNORM_S8_UINT &&
+                templ->format != PIPE_FORMAT_Z24X8_UNORM)) {
+        return NULL;
+    }
 
     surf = CALLOC_STRUCT(pipe_surface);
 
@@ -2371,8 +2405,11 @@ static void set_framebuffer(struct pipe_context *pipe,
     for (i = 0; i < ARRAY_SIZE(colors); ++i) {
         pipe_surface_reference(&ctx->cbufs[i], NULL);
         ctx->cbufs[i] = colors[i];
-        if (colors[i] && colors[i]->texture)
-            gcres[i] = opengpu_resource(colors[i]->texture)->gpu;
+        if (colors[i] && colors[i]->texture) {
+            struct opengpu_resource *resource = opengpu_resource(colors[i]->texture);
+            if (!resource->joint_color)
+                gcres[i] = resource->gpu;
+        }
     }
     pipe_surface_reference(&ctx->zsbuf, NULL);
     ctx->zsbuf = depth;
@@ -2388,8 +2425,8 @@ static void set_framebuffer(struct pipe_context *pipe,
     /* An API attachment retains its contents across draws; the private
      * scratch depth plane is still cleared by the kernel when none is bound. */
     pipe_opengpu_set_depth(ctx->gpu, dres ? dres->gpu : NULL, dres != NULL);
-    /* Resource creation currently accepts single-sample storage only. The
-     * rasterizer's multisample enable cannot change the attachment layout. */
+    /* The legacy route uses single-sample storage. Each joint draw captures
+     * the native attachments and their sample layout independently. */
     pipe_opengpu_set_sample_mode(ctx->gpu, 0);
 }
 
@@ -2453,6 +2490,33 @@ static int sync_mapped_resource(struct opengpu_context *ctx,
     errno = saved;
     return status;
 }
+
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+static int clear_joint_color(struct opengpu_context *ctx, struct opengpu_resource *resource,
+    const union pipe_color_union *color, unsigned x, unsigned y, unsigned width, unsigned height)
+{
+    const struct opengpu_image_level *level = &resource->image.level[0];
+    const unsigned pixel_bytes = resource->image.texel_bytes;
+    const unsigned sample_bytes = sizeof(color->ui);
+    if (!width || !height)
+        return 0;
+    if (!color || x > level->width || width > level->width - x ||
+        y > level->height || height > level->height - y) {
+        errno = EINVAL;
+        return -1;
+    }
+    uint8_t *map = pipe_opengpu_resource_map(resource->gpu);
+    if (!map)
+        return -1;
+    for (unsigned row = y; row < y + height; ++row) {
+        uint8_t *destination = map + level->offset + (size_t)row * level->row_pitch +
+            (size_t)x * pixel_bytes;
+        for (size_t byte = 0; byte < (size_t)width * pixel_bytes; byte += sample_bytes)
+            memcpy(destination + byte, color->ui, sample_bytes);
+    }
+    return sync_mapped_resource(ctx, resource->gpu);
+}
+#endif
 
 static unsigned color_mask_batch_capacity(const struct pipe_blend_state *blend,
                                           unsigned capacity)
@@ -2835,6 +2899,10 @@ static void clear_depth_stencil(struct pipe_context *pipe,
     (void)render_condition_enabled;
     if (!dst || !dst->texture || !width || !height)
         return;
+    if (wait_joint_draw(ctx)) {
+        gpu_failed("pending joint draw before depth or stencil clear");
+        return;
+    }
     format = dst->texture->format;
     flags &= PIPE_CLEAR_DEPTHSTENCIL;
     /* A Z24X8 view has no stencil, even if it aliases Z24S8 storage. */
@@ -2902,6 +2970,24 @@ static void clear(struct pipe_context *pipe, unsigned buffers,
     }
     if (x >= maxx || y >= maxy)
         return;
+    if (wait_joint_draw(ctx)) {
+        gpu_failed("pending joint draw before clear");
+        return;
+    }
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    for (unsigned i = 0; i < ARRAY_SIZE(ctx->cbufs); ++i) {
+        struct pipe_surface *surface = ctx->cbufs[i];
+        const unsigned bit = PIPE_CLEAR_COLOR0 << i;
+        if (!(buffers & bit) || !surface || !surface->texture)
+            continue;
+        struct opengpu_resource *resource = opengpu_resource(surface->texture);
+        if (!resource->joint_color)
+            continue;
+        if (clear_joint_color(ctx, resource, color, x, y, maxx - x, maxy - y))
+            gpu_failed("joint color clear failed");
+        buffers &= ~bit;
+    }
+#endif
     if ((buffers & PIPE_CLEAR_COLOR0) && color && ctx->cbufs[0] &&
         ctx->cbufs[0]->texture && !x && !y &&
         ctx->cbufs[0]->format == ctx->cbufs[0]->texture->format &&
@@ -3672,6 +3758,15 @@ static void draw_vbo_impl(struct pipe_context *pipe,
     unsigned batch_capacity = opengpu_shader_resource_batch(
         pipe_opengpu_screen_shader_config(opengpu_screen_gpu(pipe->screen)));
 
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    for (unsigned i = 0; i < ARRAY_SIZE(ctx->cbufs); ++i) {
+        struct pipe_surface *surface = ctx->cbufs[i];
+        if (surface && surface->texture && opengpu_resource(surface->texture)->joint_color) {
+            reject("joint color attachments require a native draw");
+            return;
+        }
+    }
+#endif
     /* Match the vertex stage's whole-triangle staging capacity. The
      * descriptor follows the runtime lane/warp configuration, including
      * the historical zero-descriptor ABI. */
@@ -4309,7 +4404,7 @@ static void draw_with_index_ownership(struct pipe_context *pipe,
 {
     /* Direct draws with no instances are empty. Indirect draws get their
      * instance count from the indirect command, not this field. */
-    if (indirect || info->instance_count)
+    if (body && (indirect || info->instance_count))
         body(pipe, info, drawid_offset, indirect, draws, num_draws);
     /* Gallium transfers this reference for the entire call, including any
      * rejection or early return from the implementation. */
@@ -4320,6 +4415,268 @@ static void draw_with_index_ownership(struct pipe_context *pipe,
     }
 }
 
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+static int capture_joint_raster(const struct opengpu_context *ctx,
+    struct opengpu_native_joint_raster *raster)
+{
+    const struct pipe_rasterizer_state *state = &ctx->rast;
+    struct opengpu_viewport viewport = {.width = ctx->width, .height = ctx->height};
+    bool viewport_enabled;
+    int result = prepare_viewport(ctx, true, &viewport, &viewport_enabled);
+    if (result)
+        return result;
+    if (viewport.flip_y || state->rasterizer_discard || state->cull_face > PIPE_FACE_BACK ||
+        state->fill_front != PIPE_POLYGON_MODE_FILL || state->fill_back != PIPE_POLYGON_MODE_FILL ||
+        state->clip_halfz || state->depth_clamp || state->clip_plane_enable ||
+        state->flatshade_first || state->conservative_raster_mode ||
+        state->offset_point || state->offset_line || state->offset_tri ||
+        state->point_size_per_vertex || state->point_smooth || state->line_smooth ||
+        state->line_stipple_enable || state->poly_stipple_enable || state->poly_smooth ||
+        state->force_persample_interp || state->no_ms_sample_mask_out || state->sprite_coord_enable ||
+        (state->scissor && !ctx->scissor_set)) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    float near_depth = 0.0f, far_depth = 1.0f;
+    if (ctx->viewport_set) {
+        near_depth = ctx->viewport.translate[2] - ctx->viewport.scale[2];
+        far_depth = ctx->viewport.translate[2] + ctx->viewport.scale[2];
+    }
+    if (!isfinite(near_depth) || near_depth < 0 || near_depth > 1 ||
+        !isfinite(far_depth) || far_depth < 0 || far_depth > 1 ||
+        !isfinite(state->point_size) || state->point_size < 0 ||
+        !isfinite(state->line_width) || state->line_width < 0) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    *raster = (struct opengpu_native_joint_raster){
+        .valid = true, .front_ccw = state->front_ccw, .cull = state->cull_face,
+        .width = viewport.width, .height = viewport.height, .x = viewport.x, .y = viewport.y,
+        .near_depth = near_depth, .far_depth = far_depth,
+        .line_width = state->line_width ? state->line_width : 1,
+        .point_size = state->point_size ? state->point_size : 1,
+    };
+    if (state->scissor) {
+        raster->scissor = true;
+        raster->min_x = MIN2(ctx->scissor.minx, ctx->width);
+        raster->min_y = MIN2(ctx->scissor.miny, ctx->height);
+        raster->max_x = MIN2(ctx->scissor.maxx, ctx->width);
+        raster->max_y = MIN2(ctx->scissor.maxy, ctx->height);
+        if (raster->min_x >= raster->max_x || raster->min_y >= raster->max_y)
+            return 1;
+    }
+    return 0;
+}
+
+static int capture_joint_frame(const struct opengpu_context *ctx,
+    const struct opengpu_native_fragment_metadata_v2 *fragment,
+    const struct opengpu_native_frame_limits *limits, struct opengpu_native_joint_frame *frame,
+    struct opengpu_native_tile_layout *tile)
+{
+    if (!ctx->width || !ctx->height || ctx->zsbuf || ctx->dsa.depth_enabled ||
+        ctx->dsa.stencil[0].enabled || ctx->dsa.stencil[1].enabled ||
+        ctx->dsa.alpha_enabled || ctx->dsa.depth_bounds_test || ctx->blend.logicop_enable ||
+        ctx->blend.alpha_to_coverage || ctx->blend.alpha_to_one || ctx->blend.advanced_blend_func) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    struct opengpu_native_tile_request request = {.width = ctx->width, .height = ctx->height};
+    frame->width = ctx->width;
+    frame->height = ctx->height;
+    for (unsigned i = 0; i < ARRAY_SIZE(ctx->cbufs); ++i) {
+        struct pipe_surface *surface = ctx->cbufs[i];
+        if (!surface)
+            continue;
+        struct opengpu_resource *resource = surface->texture ? opengpu_resource(surface->texture) : NULL;
+        const struct pipe_rt_blend_state *blend = &ctx->blend.rt[ctx->blend.independent_blend_enable ? i : 0];
+        unsigned samples = resource && resource->base.nr_samples ? resource->base.nr_samples : 1;
+        if (!resource || !resource->joint_color || resource->base.screen != ctx->base.screen ||
+            ctx->width > surface->width || ctx->height > surface->height ||
+            (request.samples && request.samples != samples) || blend->blend_enable ||
+            ((fragment->output_color_mask & (1u << i)) && fragment->color_types[i] != 1)) {
+            errno = ENOTSUP;
+            return -1;
+        }
+        const struct opengpu_image_level *level = &resource->image.level[0];
+        request.samples = samples;
+        request.color_mask |= 1u << i;
+        request.color_format[i] = resource->image.format;
+        frame->attachments[i] = (struct opengpu_native_joint_attachment){
+            .format = resource->image.format, .channel_mask = blend->colormask,
+            .image = {
+                .view = {surface->texture, level->offset, level->plane_pitch},
+                .row_pitch = level->row_pitch, .store = 1,
+            },
+        };
+    }
+    if (!request.color_mask || (ctx->joint_sample_mask & BITFIELD_MASK(request.samples)) !=
+        BITFIELD_MASK(request.samples)) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    int error = opengpu_native_tile_plan_joint(&request, limits, tile);
+    if (error) {
+        errno = -error;
+        return -1;
+    }
+    frame->samples = request.samples;
+    frame->color_mask = request.color_mask;
+    frame->tile_log2 = tile->tile_log2;
+    return 0;
+}
+
+static int allocate_joint_view(struct pipe_screen *screen, uint64_t bytes,
+    struct opengpu_native_joint_view *view)
+{
+    if (!bytes || bytes > INT32_MAX) {
+        errno = E2BIG;
+        return -1;
+    }
+    const struct pipe_resource templ = {
+        .target = PIPE_BUFFER, .format = PIPE_FORMAT_R8_UNORM,
+        .width0 = bytes, .height0 = 1, .depth0 = 1, .array_size = 1,
+    };
+    struct pipe_resource *resource = screen->resource_create(screen, &templ);
+    if (!resource)
+        return -1;
+    *view = (struct opengpu_native_joint_view){resource, 0, bytes};
+    return 0;
+}
+
+static int submit_joint_draw(struct opengpu_context *ctx, const struct pipe_draw_info *info,
+    const struct pipe_draw_start_count_bias *draw, unsigned token,
+    struct opengpu_native_five_source *source, const struct opengpu_native_five_description *shader)
+{
+    struct pipe_screen *screen = ctx->base.screen;
+    const struct opengpu_native_frame_limits *limits = opengpu_screen_joint_frame_limits(screen);
+    const unsigned patch_vertices = shader->tess[0].layout.input_vertices;
+    const unsigned patches = draw->count / patch_vertices;
+    const uint64_t total = (uint64_t)patches * info->instance_count;
+    struct opengpu_native_joint_catalog_draw catalog;
+    struct opengpu_native_joint_build_source *owner = NULL;
+    struct pipe_fence_handle *fence = NULL;
+    if (!total)
+        return 0;
+    if (total > UINT32_MAX) {
+        errno = E2BIG;
+        return -1;
+    }
+    if (opengpu_native_joint_capture_draw(&ctx->base, info, draw, shader->vertex_layout.attributes, &catalog))
+        return -1;
+    int status = capture_joint_raster(ctx, &catalog.raster);
+    if (status)
+        return status < 0 ? status : 0;
+    if (++ctx->joint_pass == 0)
+        ++ctx->joint_pass;
+    const unsigned pass = ctx->joint_pass;
+    catalog.token = token;
+    const struct opengpu_native_joint_invocation invocation = {pass, 0, patch_vertices};
+    const struct opengpu_native_joint_range_request range = {
+        .flags = 3, .patch_count = total, .patches_per_instance = patches,
+        .instances = info->instance_count,
+    };
+    struct opengpu_native_joint_build_request request = {
+        .context = &ctx->base, .pass = pass, .generation = pass, .state_count = 1,
+        .draws = &catalog, .draw_count = 1, .invocations = &invocation, .invocation_count = 1,
+        .ranges = &range, .range_count = 1,
+    };
+    struct opengpu_native_joint_frame *frame = &request.frame;
+    struct opengpu_native_tile_layout tile;
+    if (capture_joint_frame(ctx, &shader->fragment.metadata, limits, frame, &tile))
+        return -1;
+
+    const uint64_t vertex_bytes = (7 + 4 * shader->vertex_layout.attributes +
+        4 * shader->vertex_layout.varyings) * 512u;
+    /* Reserve independent writable space for the primitive arena and tile
+     * pages. Exhaustion remains a hardware completion failure. */
+    const uint64_t primitives = MAX2(UINT64_C(65536), total * 16384);
+    const uint64_t pool = MAX2(UINT64_C(16), (uint64_t)tile.tile_count + total) * 4096;
+    struct opengpu_native_joint_view *work[] = {
+        &catalog.scratch, &frame->primitives, &frame->directory, &frame->pool[0],
+        &frame->scratch[0], &frame->scratch[1], &frame->scratch[2], &frame->scratch[3],
+    };
+    const uint64_t bytes[] = {
+        vertex_bytes, primitives, (uint64_t)tile.tile_count * 64, pool,
+        shader->fragment.metadata.prefix_bytes, shader->fragment.metadata.prefix_bytes,
+        shader->fragment.metadata.prefix_bytes, shader->fragment.metadata.prefix_bytes,
+    };
+    status = -1;
+    for (unsigned i = 0; i < ARRAY_SIZE(work); ++i)
+        if (allocate_joint_view(screen, bytes[i], work[i]))
+            goto done;
+    owner = opengpu_native_joint_geometry_build_source_create_driver(&request, source);
+    if (!owner)
+        goto done;
+    fence = CALLOC_STRUCT(pipe_fence_handle);
+    if (!fence)
+        goto done;
+    fence->fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(screen));
+    if (opengpu_sync_create(fence->fd, &fence->syncobj))
+        goto done;
+    uint64_t sequence;
+    if (opengpu_native_joint_build_source_submit(owner, 0, fence->syncobj, &sequence))
+        goto done;
+
+    /* The accepted DRM owner holds its own GEMs and fence before userspace
+     * releases the source bundle. Keep an unresolved fence for later waits. */
+    fence->reference.count = 1;
+    screen->fence_reference(screen, &ctx->joint_fence, NULL);
+    ctx->joint_fence = fence;
+    ctx->joint_fence_complete = false;
+    fence = NULL;
+    status = 0;
+done:
+    {
+        int saved = errno;
+        if (fence) {
+            if (fence->syncobj)
+                opengpu_sync_destroy(fence->fd, fence->syncobj);
+            FREE(fence);
+        }
+        opengpu_native_joint_build_source_destroy(owner);
+        for (unsigned i = 0; i < ARRAY_SIZE(work); ++i)
+            pipe_resource_reference(&work[i]->resource, NULL);
+        errno = saved;
+    }
+    if (!status) {
+        const struct pipe_fence_handle *accepted = ctx->joint_fence;
+        if (wait_joint_draw(ctx) || opengpu_sync_wait_success(accepted->fd, accepted->syncobj, 0))
+            status = -1;
+    }
+    return status;
+}
+
+static void draw_joint_patches(struct pipe_context *pipe, const struct pipe_draw_info *info,
+    unsigned drawid_offset, const struct pipe_draw_indirect_info *indirect,
+    const struct pipe_draw_start_count_bias *draws, unsigned num_draws)
+{
+    if (!num_draws)
+        return;
+    if (!opengpu_screen_joint_frame_limits(pipe->screen) || !draws || indirect) {
+        reject("joint PATCHES require a verified profile and direct draws");
+        return;
+    }
+    struct opengpu_native_five_source *source = opengpu_native_five_context_source(pipe);
+    if (!source) {
+        gpu_failed("joint PATCHES shader or uniform state");
+        return;
+    }
+    struct opengpu_native_five_description shader;
+    if (opengpu_native_five_source_describe(source, &shader)) {
+        gpu_failed("joint PATCHES shader description");
+    } else {
+        for (unsigned i = 0; i < num_draws; ++i) {
+            unsigned token = drawid_offset + (info->increment_draw_id ? i : 0);
+            if (submit_joint_draw(octx(pipe), info, draws + i, token, source, &shader)) {
+                gpu_failed("joint PATCHES submission or retirement failed");
+                break;
+            }
+        }
+    }
+    opengpu_native_five_source_destroy(source);
+}
+#endif
+
 static void draw_vbo(struct pipe_context *pipe,
                      const struct pipe_draw_info *info,
                      unsigned drawid_offset,
@@ -4327,8 +4684,17 @@ static void draw_vbo(struct pipe_context *pipe,
                      const struct pipe_draw_start_count_bias *draws,
                      unsigned num_draws)
 {
-    draw_with_index_ownership(pipe, info, drawid_offset, indirect, draws,
-                              num_draws, draw_restart_impl);
+    opengpu_draw_body body = draw_restart_impl;
+    if (wait_joint_draw(octx(pipe))) {
+        gpu_failed("pending joint draw before draw");
+        body = NULL;
+    }
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    else if (info->mode == PIPE_PRIM_PATCHES) {
+        body = draw_joint_patches;
+    }
+#endif
+    draw_with_index_ownership(pipe, info, drawid_offset, indirect, draws, num_draws, body);
 }
 
 static void *buffer_map(struct pipe_context *pipe, struct pipe_resource *resource,
@@ -4341,7 +4707,6 @@ static void *buffer_map(struct pipe_context *pipe, struct pipe_resource *resourc
     uint64_t bytes, offset, end;
     uint32_t stride = 0;
 
-    (void)pipe;
     if (out)
         *out = NULL;
     if (!resource || !box || !out || box->x < 0 ||
@@ -4349,8 +4714,14 @@ static void *buffer_map(struct pipe_context *pipe, struct pipe_resource *resourc
         errno = EINVAL;
         return NULL;
     }
+    if (wait_joint_draw(octx(pipe)))
+        return NULL;
     res = opengpu_resource(resource);
     bytes = pipe_opengpu_resource_size(res->gpu);
+    if (res->joint_color && resource->nr_samples > 1) {
+        errno = ENOTSUP;
+        return NULL;
+    }
     if (res->image.levels) {
         if (level >= res->image.levels) { errno = EINVAL; return NULL; }
         const struct opengpu_image_level *m = &res->image.level[level];
@@ -4709,6 +5080,10 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
 
 static void blit(struct pipe_context *pipe, const struct pipe_blit_info *info)
 {
+    if (wait_joint_draw(octx(pipe))) {
+        gpu_failed("pending joint draw before blit");
+        return;
+    }
     if (blit_image(pipe,info))
         gpu_failed("unsupported or invalid image blit");
 }
@@ -4717,6 +5092,15 @@ static void resource_copy_region(struct pipe_context *pipe,
     struct pipe_resource *dst,unsigned dst_level,unsigned dstx,unsigned dsty,unsigned dstz,
     struct pipe_resource *src,unsigned src_level,const struct pipe_box *box)
 {
+    if (wait_joint_draw(octx(pipe))) {
+        gpu_failed("pending joint draw before resource copy");
+        return;
+    }
+    if ((src && src->nr_samples > 1 && opengpu_resource(src)->joint_color) ||
+        (dst && dst->nr_samples > 1 && opengpu_resource(dst)->joint_color)) {
+        reject("joint multisample attachments require a typed image copy");
+        return;
+    }
     /* Copy-region transfers storage bytes without format conversion. In
      * particular RGBX X and D24X8 padding must copy too, unlike a semantic
      * color/depth blit. The existing byte-view shader can copy each raw word
@@ -4801,8 +5185,12 @@ static void set_stencil_ref(struct pipe_context *pipe,
 
 static void set_sample_mask(struct pipe_context *pipe, unsigned mask)
 {
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    octx(pipe)->joint_sample_mask = mask;
+#else
     (void)pipe;
     (void)mask;
+#endif
 }
 
 /* Query command submission and result ownership are not connected to this
@@ -5363,19 +5751,27 @@ invalid:
 static void flush(struct pipe_context *pipe, struct pipe_fence_handle **fence,
                   unsigned flags)
 {
-    (void)pipe;
     (void)flags;
-    if (fence)
+#ifndef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    (void)pipe;
+#endif
+    if (fence) {
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        pipe->screen->fence_reference(pipe->screen, fence, octx(pipe)->joint_fence);
+#else
         *fence = NULL;
+#endif
+    }
 }
 
-/* Draws, clears and copies wait on their fence inside the winsys, so the
- * GEM already holds the GPU pixels when Mesa hands it to scanout. */
+/* A timed-out draw still owns its original resources. Recheck its fence
+ * before exposing resource contents to Mesa or the winsys. */
 static void flush_resource(struct pipe_context *pipe,
                            struct pipe_resource *resource)
 {
-    (void)pipe;
     (void)resource;
+    if (wait_joint_draw(octx(pipe)))
+        gpu_failed("pending joint draw before resource flush");
 }
 
 /* These CPU mappings handle the sub-cache-line and pitched regions the DMA
@@ -5390,6 +5786,19 @@ static void clear_render_target(struct pipe_context *pipe,
                                 bool render_condition_enabled)
 {
     (void)render_condition_enabled;
+    struct opengpu_context *ctx = octx(pipe);
+    if (wait_joint_draw(ctx)) {
+        gpu_failed("pending joint draw before target clear");
+        return;
+    }
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (dst && dst->texture && opengpu_resource(dst->texture)->joint_color) {
+        if (clear_joint_color(ctx, opengpu_resource(dst->texture), color,
+                              dstx, dsty, width, height))
+            gpu_failed("joint target clear failed");
+        return;
+    }
+#endif
     util_clear_render_target(pipe, dst, color, dstx, dsty, width, height);
 }
 
@@ -5398,6 +5807,10 @@ static void compute_reset(struct opengpu_context *ctx);
 static void memory_barrier(struct pipe_context *pipe, unsigned flags)
 {
     struct opengpu_context *ctx = octx(pipe);
+    if (wait_joint_draw(ctx)) {
+        gpu_failed("pending joint draw before memory barrier");
+        return;
+    }
     if (flags && pipe_opengpu_compute_barrier(ctx->cs_gpu ? ctx->cs_gpu : ctx->gpu,
                                              ctx->fence_timeout_ms)) {
         compute_reset(ctx);
@@ -5569,6 +5982,8 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
     uint32_t items, axis;
     uint64_t product = 1;
     unsigned i, used_constants = 0, buffer_views = 0;
+    if (wait_joint_draw(ctx))
+        goto fail;
     if (!info || !ctx->cs || ctx->cs_binding_error || ctx->cs_sampler_error ||
         ctx->cs_image_error || info->pc || info->input ||
         info->work_dim > 3) goto invalid;
@@ -5715,6 +6130,7 @@ static void context_destroy(struct pipe_context *pipe)
 {
     struct opengpu_context *ctx = octx(pipe);
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    pipe->screen->fence_reference(pipe->screen, &ctx->joint_fence, NULL);
     opengpu_native_five_program_destroy(ctx->joint_program);
 #endif
     FREE(ctx->native_sample_cache);
@@ -5778,7 +6194,11 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
         struct pipe_opengpu_screen *gpu = opengpu_screen_gpu(screen);
         int saved = errno;
         ctx->native_layout_valid = !pipe_opengpu_screen_native_layout(gpu, &ctx->native_layout);
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        ctx->native_joint_geometry = opengpu_screen_joint_frame_limits(screen) != NULL;
+#else
         ctx->native_joint_geometry = pipe_opengpu_screen_joint_geometry(gpu);
+#endif
         errno = saved;
     }
     ctx->base.priv = priv;
@@ -5812,6 +6232,7 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     if (ctx->native_joint_geometry) {
         ctx->joint_patch_vertices = 3;
+        ctx->joint_sample_mask = ~0u;
         ctx->base.create_tcs_state = create_joint_tcs;
         ctx->base.bind_tcs_state = bind_joint_tcs;
         ctx->base.delete_tcs_state = delete_joint_shader;

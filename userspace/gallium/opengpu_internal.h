@@ -22,7 +22,18 @@ struct opengpu_resource {
     struct pipe_resource base;
     struct pipe_opengpu_resource *gpu;
     struct opengpu_image_layout image;
+    bool joint_color;
 };
+
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+struct opengpu_native_frame_limits;
+const struct opengpu_native_frame_limits *opengpu_screen_joint_frame_limits(struct pipe_screen *);
+struct pipe_fence_handle {
+    struct pipe_reference reference;
+    int fd;
+    uint32_t syncobj;
+};
+#endif
 
 struct opengpu_resource *opengpu_resource(struct pipe_resource *resource);
 struct pipe_opengpu_screen *opengpu_screen_gpu(struct pipe_screen *screen);

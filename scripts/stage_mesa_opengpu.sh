@@ -28,6 +28,11 @@ cp "$GPU_DIR/userspace/pipe_opengpu.c" "$GPU_DIR/userspace/pipe_opengpu.h" "$GPU
     "$GPU_DIR/driver/opengpu_native_sample_transport_features.h" "$GPU_DIR/driver/opengpu_native_sample_transport_abi.h" \
     "$GPU_DIR/driver/opengpu_native_geometry_transport_features.h" "$GPU_DIR/driver/opengpu_native_geometry_transport_abi.h" \
     "$GPU_DIR/driver/opengpu_tessellation_joint_host.h" \
+    "$GPU_DIR/driver/opengpu_native_geometry_abi.h" \
+    "$GPU_DIR/driver/opengpu_tessellation_job_validate.h" "$GPU_DIR/driver/opengpu_tessellation_canonical_layout.h" \
+    "$GPU_DIR/driver/opengpu_native_tessellation_job_abi.h" "$GPU_DIR/driver/opengpu_native_tessellation_sequence_abi.h" \
+    "$GPU_DIR/driver/opengpu_native_tessellation_triangle_job_abi.h" "$GPU_DIR/driver/opengpu_native_tessellation_triangle_sequence_abi.h" \
+    "$GPU_DIR/driver/opengpu_native_tessellation_quad_job_abi.h" "$GPU_DIR/driver/opengpu_native_tessellation_quad_sequence_abi.h" \
     "$GPU_DIR/driver/opengpu_protected_tessellation_joint_abi.h" \
     "$GPU_DIR/driver/opengpu_protected_tessellation_joint_geometry_abi.h" \
     "$GPU_DIR/driver/opengpu_native_sources_features.h" "$GPU_DIR/driver/opengpu_native_preflight_features.h" \
@@ -290,6 +295,10 @@ libopengpu_gallium = static_library(
     'opengpu_native_five_stage.c',
     'opengpu_native_five_program.c',
     'opengpu_native_five_constants.c',
+    'opengpu_native_joint_build_source.c',
+    'opengpu_native_joint_geometry_build_source.c',
+    'opengpu_native_joint_program.c',
+    'opengpu_native_joint_constants.c',
     'opengpu_native_graphics.c',
     'opengpu_native_graphics_v2.c',
     'opengpu_native_draw_v2.c',
