@@ -12,6 +12,7 @@ struct opengpu_native_five_stage {
     bool linked;
     struct opengpu_native_tess_input_map input, output;
     struct opengpu_native_fragment_reflection_v3 fragment;
+    struct opengpu_native_five_feedback feedback;
 };
 
 /* Takes ownership of the NIR payload on every path. The token stream may

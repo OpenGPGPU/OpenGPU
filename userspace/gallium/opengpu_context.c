@@ -1594,6 +1594,7 @@ struct opengpu_native_five_source *opengpu_native_five_context_source(struct pip
     if (!ctx->joint_program) {
         struct opengpu_native_five_input input = {
             .fragment = stages[PIPE_SHADER_FRAGMENT]->fragment,
+            .feedback = stages[PIPE_SHADER_GEOMETRY]->feedback,
             .maps = {
                 stages[PIPE_SHADER_VERTEX]->output,
                 stages[PIPE_SHADER_TESS_CTRL]->input, stages[PIPE_SHADER_TESS_CTRL]->output,

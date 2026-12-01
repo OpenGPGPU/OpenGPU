@@ -8,6 +8,7 @@ struct opengpu_native_five_input {
     const void *tokens[5];unsigned words[5];
     struct opengpu_native_fragment_reflection_v3 fragment;
     struct opengpu_native_tess_input_map maps[8];
+    struct opengpu_native_five_feedback feedback;
 };
 #ifdef __cplusplus
 extern "C" {
@@ -15,6 +16,10 @@ extern "C" {
 int opengpu_native_five_link_capture(const struct opengpu_native_five_link *,struct opengpu_native_five_input *);
 /* Standalone Mesa fixture handoff before nir_to_tgsi consumes the linked stage. */
 struct opengpu_native_five_link *opengpu_native_five_link_create_nir(const char *const files[5]);
+struct pipe_stream_output_info;
+struct opengpu_native_five_link *opengpu_native_five_link_create_nir_feedback(
+    const char *const files[5], const char *const varyings[], unsigned count,
+    bool interleaved, struct pipe_stream_output_info *);
 void *opengpu_native_five_link_take_nir(struct opengpu_native_five_link *, unsigned stage);
 struct opengpu_native_five_program *opengpu_native_five_compile_options(struct pipe_context *,
     const struct opengpu_native_five_input *,unsigned,const struct opengpu_native_five_compile_options *);

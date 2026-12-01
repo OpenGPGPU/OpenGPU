@@ -102,7 +102,8 @@ void main() {{
 ''' + values + '}\n')
 
 
-def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False, pixel_mask=False):
+def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False,
+                           pixel_mask=False, feedback=False):
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
         name = f'domain-{index}'
         write_sources(directory, name, False)
@@ -117,6 +118,14 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
         fragment.write_text(fragment.read_text().replace('color1=color0;', output + 'color1=color0;'))
         geometry = directory / f'{name}.geom'
         text = geometry.read_text().replace('layout(line_strip,max_vertices=2)', 'layout(points,max_vertices=2)')
+        if feedback:
+            fragment.write_text(fragment.read_text().replace('layout(location=15) flat in uvec4 forwarded',
+                                                             'layout(location=1) flat in uvec4 forwarded'))
+            text = text.replace('layout(location=15) flat out uvec4 forwarded;',
+                                'layout(location=1) flat out uvec4 forwarded;\n'
+                                'layout(location=15) flat out uvec4 capture_only;')
+            text = text.replace('gl_PrimitiveID=gl_PrimitiveIDIn;',
+                                'capture_only=values[0]^uvec4(1u,3u,5u,7u);gl_PrimitiveID=gl_PrimitiveIDIn;')
         if index:
             text = text.replace('layout(lines) in;', 'layout(triangles) in;')
             text = text.replace('EmitVertex();EndPrimitive();', 'if(gl_PrimitiveIDIn==0){EmitVertex();EndPrimitive();}')
@@ -202,6 +211,8 @@ def main():
                     help='generate original 32-by-60 plus 120 per-patch component programs')
     geometry_cases.add_argument('--geometry-pixel-mask', action='store_true',
                     help='generate GS-linked ESSL sample mask outputs for ABI10')
+    ap.add_argument('--geometry-feedback', action='store_true',
+                    help='add a linked GS varying that only transform feedback consumes')
     ap.add_argument('--five-chain-handoff',action='store_true',help='export and bind the original five-stage description, geometry handoff and all 65 uniform views')
 
     ap.add_argument('--reuse-objects',action='store_true',help='reuse only private objects with exact argv/object/MMD-input SHA receipts from an earlier active build');ap.add_argument('--sanitize',action='store_true');ap.add_argument('--negative-controls',action='store_true');a=ap.parse_args()
@@ -215,6 +226,8 @@ def main():
         ap.error('--geometry-mixed-patch requires --joint-geometry-producer')
     if a.geometry_pixel_mask and not a.joint_geometry_producer:
         ap.error('--geometry-pixel-mask requires --joint-geometry-producer')
+    if a.geometry_feedback and not a.joint_geometry_producer:
+        ap.error('--geometry-feedback requires --joint-geometry-producer')
     if a.five_chain_handoff:a.five_chain_only=True
     out=a.build.resolve();out.mkdir(parents=True,exist_ok=a.reuse_objects)
     mesa=Path(os.environ['OPENGPU_MESA_DIR']).resolve();mb=Path(os.environ['OPENGPU_MESA_BUILD']).resolve()
@@ -297,8 +310,21 @@ def main():
     aux=[(0,0x47550002),(0x60,sum(1<<b for b in (6,22,23,25,29))|128<<8),(0x68,0x160),(0x320,1048576),(0x158,0x02020810)]
     profile=[(w['address'],w['value']) for w in SAMPLE_WORDS]+aux
     generated(out/'native_graphics_v2_profile.inc','/* Explicit synthetic CPU observations, NOT device discovery. */\nstatic const struct opengpu_native_sample_word cpu_profile[117]={\n'+''.join('{%du,%du},\n'%p for p in profile)+'};\n')
-    for unit in (*MESA_UNITS,'compiler/nir/nir_lower_io.c'):
+    mesa_units = (*MESA_UNITS, 'compiler/nir/nir_lower_io.c')
+    stream_output_unit = 'mesa/state_tracker/st_program.c'
+    if a.joint_geometry_producer:
+        mesa_units += (stream_output_unit,)
+    for unit in mesa_units:
         src=out/'standalone.cpp' if unit==MESA_UNITS[0] else mesa/'src'/unit
+        if unit == stream_output_unit:
+            # Use Mesa's linked stream-output translator without linking the
+            # unrelated state tracker entry points and the live upload manager.
+            body = src.read_text()
+            begin = body.index('void\nst_translate_stream_output_info(')
+            end = body.index('\n}\n', begin) + 3
+            src = out / 'st_stream_output.c'
+            generated(src, '#include <string.h>\n#include "main/mtypes.h"\n'
+                           '#include "state_tracker/st_program.h"\n' + body[begin:end])
         obj=out/(unit.replace('/','_')+'.o')
         run((cxx if src.suffix=='.cpp' else cc)+flags(unit)+['-UNDEBUG','-ffunction-sections','-fdata-sections']+san+
             ['-MMD','-MF',obj.with_suffix('.d'),'-c',src,'-o',obj],obj.stem);objects.append(obj)
@@ -338,7 +364,7 @@ def main():
     if a.joint_geometry_producer:
         write_geometry_sources(sources, vertex_mutation=a.geometry_vertex_mutation,
                                full_patch=a.geometry_full_patch, mixed_patch=a.geometry_mixed_patch,
-                               pixel_mask=a.geometry_pixel_mask)
+                               pixel_mask=a.geometry_pixel_mask, feedback=a.geometry_feedback)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,

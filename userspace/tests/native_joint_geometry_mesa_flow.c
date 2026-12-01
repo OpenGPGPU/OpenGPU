@@ -103,8 +103,13 @@ static void path(char filename[4096], const char *directory, const char *name)
     assert(length > 0 && length < 4096);
 }
 
+struct feedback_link_case {
+    const char *varyings[3];
+    bool interleaved;
+};
+
 static struct opengpu_native_five_source *compile_sources(struct pipe_context *pipe, const char *directory,
-    unsigned domain, bool vertex_mutation, void *bound_shaders[5])
+    unsigned domain, bool vertex_mutation, void *bound_shaders[5], const struct feedback_link_case *feedback)
 {
     static const char *const suffixes[] = {"vert", "tesc", "tese", "geom", "frag"};
     char filenames[5][4096];
@@ -116,7 +121,11 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
         path(filenames[i], directory, name);
         files[i] = filenames[i];
     }
-    struct opengpu_native_five_link *link = opengpu_native_five_link_create_nir(files);
+    struct pipe_stream_output_info stream_output = {0};
+    struct opengpu_native_five_link *link = feedback ?
+        opengpu_native_five_link_create_nir_feedback(files, feedback->varyings, 3, feedback->interleaved,
+            &stream_output) :
+        opengpu_native_five_link_create_nir(files);
     assert(link);
     const struct {
         void *(*create)(struct pipe_context *, const struct pipe_shader_state *);
@@ -135,6 +144,8 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     for (unsigned s = 0; s < 5; s++) {
         assert(callbacks[s].create && callbacks[s].bind && callbacks[s].destroy);
         struct pipe_shader_state state = {.type = PIPE_SHADER_IR_NIR};
+        if (pipe_stages[s] == PIPE_SHADER_GEOMETRY)
+            state.stream_output = stream_output;
         state.ir.nir = opengpu_native_five_link_take_nir(link, s);
         assert(state.ir.nir);
         assert(pipe->screen->get_shader_param(pipe->screen, pipe_stages[s], PIPE_SHADER_CAP_PREFERRED_IR) ==
@@ -212,6 +223,40 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     return source;
 }
 
+static void check_feedback_link(struct pipe_context *pipe, const char *sources)
+{
+    const struct feedback_link_case cases[] = {
+        {{"capture_only", "gl_Position", "forwarded"}, true},
+        {{"forwarded", "capture_only", "gl_Position"}, false},
+        {{"gl_Position", "forwarded", "capture_only"}, true},
+    };
+    const unsigned raw[][3] = {{64, 0, 8}, {8, 64, 0}, {0, 8, 64}};
+    for (unsigned domain = 0; domain < 3; domain++) {
+        struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, false, NULL,
+            &cases[domain]);
+        struct opengpu_native_five_description shader;
+        assert(!opengpu_native_five_source_describe(source, &shader));
+        assert(shader.fragment.metadata.abi_version == 10);
+        assert(shader.fragment.metadata.varying_slots == 16);
+        assert(shader.fragment.metadata.varying_mask == (UINT64_C(15) << 4));
+        assert(shader.feedback.buffers == (cases[domain].interleaved ? 1 : 3));
+        assert(shader.feedback.components[0] == (cases[domain].interleaved ? 12 : 4));
+        assert(shader.feedback.components[1] == (cases[domain].interleaved ? 0 : 4));
+        assert(shader.feedback.components[2] == (cases[domain].interleaved ? 0 : 4));
+        for (unsigned v = 0; v < 3; v++)
+            for (unsigned c = 0; c < 4; c++) {
+                const unsigned selector = raw[domain][v] + c;
+                assert(shader.feedback.selectors[4 * v + c] == selector);
+                assert(shader.fragment_components[selector].valid);
+                assert(shader.geometry.layout.output_sources[selector].valid);
+                assert(shader.fragment_components[selector].component ==
+                    shader.geometry.layout.output_sources[selector].source);
+            }
+        opengpu_native_five_source_destroy(source);
+    }
+    puts("ORIGINAL_MESA_JOINT_FEEDBACK_LINK domains=isoline,triangle,quad layouts=interleaved,separate");
+}
+
 static void write_code(const struct opengpu_native_five_description *shader, unsigned record,
     const char *directory)
 {
@@ -243,7 +288,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                                  unsigned context, unsigned domain, bool cpu_preflight)
 {
     void *shaders[5];
-    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, false, shaders);
+    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, false, shaders, NULL);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
     assert(shader.fragment.metadata.writes_sample_mask && shader.vertex_layout.attributes == 1);
@@ -439,7 +484,7 @@ static void submit_domain(struct pipe_context *pipe,
     const char *sources, const char *directory, unsigned record, unsigned domain, bool vertex_mutation,
     enum patch_recipe patch, bool instance_divisor, bool pixel_mask, unsigned fragment_abi, FILE *layout)
 {
-    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation, NULL);
+    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation, NULL, NULL);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader));
     assert(shader.vertex_layout.attributes == 1 && shader.vertex_layout.varyings == 16);
@@ -557,7 +602,8 @@ int main(int argc, char **argv)
     if (!strcmp(option, "--ordinary-draw-0")) ordinary_domain = 0;
     if (!strcmp(option, "--ordinary-draw-1")) ordinary_domain = 1;
     if (!strcmp(option, "--ordinary-draw-2")) ordinary_domain = 2;
-    const bool pixel_mask = !strcmp(option, "--pixel-mask") || ordinary_domain >= 0;
+    const bool feedback_link = !strcmp(option, "--feedback-link");
+    const bool pixel_mask = !strcmp(option, "--pixel-mask") || ordinary_domain >= 0 || feedback_link;
     const bool paired = !strcmp(option, "--paired");
     const bool instance_divisor = !strcmp(option, "--instance-divisor");
     if (paired) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED;
@@ -567,7 +613,7 @@ int main(int argc, char **argv)
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
               "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation|"
               "--full-patch|--mixed-patch|--paired|--instance-divisor|--pixel-mask|"
-              "--ordinary-draw-0|--ordinary-draw-1|--ordinary-draw-2] [--gjp3-profile]\n",
+              "--ordinary-draw-0|--ordinary-draw-1|--ordinary-draw-2|--feedback-link] [--gjp3-profile]\n",
               stderr);
         return 2;
     }
@@ -594,8 +640,11 @@ int main(int argc, char **argv)
     native_original_close = close_original;
     native_original_refcount = references;
     resource_ioctl = submit_geometry;
-    if (ordinary_domain >= 0) {
-        submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight);
+    if (ordinary_domain >= 0 || feedback_link) {
+        if (feedback_link)
+            check_feedback_link(pipe, argv[1]);
+        else
+            submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight);
         pipe->destroy(pipe);
         screen->destroy(screen);
         assert(!native_kernel_session_destroy(session));
