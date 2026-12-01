@@ -419,10 +419,11 @@ static void test_pair_completion(struct opengpu_device *gpu, u32 completion,
 
 enum test_pair_case { PAIR_COMPUTE_FIRST, PAIR_GEOMETRY_FIRST, PAIR_QUEUE_FULL, PAIR_CANCEL_COMPUTE };
 
-static struct opengpu_private_snapshot *test_pair_owner(struct opengpu_sched_job *job,
+static struct opengpu_private_snapshot *test_pair_owner(struct opengpu_device *gpu,
+    struct opengpu_render_context *context,
     struct opengpu_private_compute *compute, const struct snapshot_resource_map *alias)
 {
-    struct opengpu_private_snapshot *owner=opengpu_private_snapshot_create(job->gpu,job->context);
+    struct opengpu_private_snapshot *owner=opengpu_private_snapshot_create(gpu,context);
     const u32 code=0x30500073,args=0;
 
     assert(!IS_ERR(owner));
@@ -439,6 +440,34 @@ static struct opengpu_private_snapshot *test_pair_owner(struct opengpu_sched_job
     return owner;
 }
 
+static void test_pair_foreign_context(struct opengpu_sched_job *job, struct native_mmio_state *mmio)
+{
+    struct opengpu_device *gpu = job->gpu;
+    /* Context IDs can repeat across clients. Use a distinct VM on the same device. */
+    struct opengpu_render_context foreign = {.gpu = gpu, .id = job->context->id, .references = 1};
+    struct opengpu_private_compute compute;
+    struct dma_fence *geometry = NULL, *kernel = NULL;
+
+    assert(!opengpu_mmu_vm_create(gpu, &foreign.vm));
+    foreign.vm.reserve_joint_lds = job->context->vm.reserve_joint_lds;
+    assert(foreign.vm.asid != job->context->vm.asid && foreign.vm.root.dma != job->context->vm.root.dma);
+    struct opengpu_private_snapshot *owner = test_pair_owner(gpu, &foreign, &compute, NULL);
+    mutex_lock(&gpu->hw.submit_lock);
+    assert(!opengpu_private_snapshot_verify_locked(owner, gpu, &foreign));
+    mutex_unlock(&gpu->hw.submit_lock);
+
+    const size_t start = mmio->count;
+    assert(opengpu_hw_protected_tessellation_joint_geometry_pair_async(gpu, job->native_owner,
+        job->context, job->native_job_segment, job->joint_geometry_report, &compute, &geometry, &kernel) == -EINVAL);
+    assert(!geometry && !kernel && !opengpu_hw_execution_busy(gpu));
+    assert(!mmio->native_submissions && !mmio->compute_submissions);
+    for (size_t i = start; i < mmio->count; ++i)
+        assert(mmio->actions[i].kind != 1);
+
+    assert(!opengpu_private_snapshot_retire(owner) && foreign.references == 1);
+    assert(!opengpu_mmu_vm_destroy(gpu, &foreign.vm));
+}
+
 static void test_joint_geometry_pair(enum test_pair_case mode)
 {
     bool compute_first=mode==PAIR_COMPUTE_FIRST, queue_full=mode==PAIR_QUEUE_FULL;
@@ -449,7 +478,7 @@ static void test_joint_geometry_pair(enum test_pair_case mode)
     struct opengpu_device *gpu=&s->gpu;
     struct native_mmio_state *m=native_mmio_state(gpu);
     struct opengpu_private_compute compute;
-    struct opengpu_private_snapshot *owner=test_pair_owner(job,&compute,NULL);
+    struct opengpu_private_snapshot *owner=test_pair_owner(gpu,job->context,&compute,NULL);
     struct dma_fence *geometry=NULL,*kernel=NULL;
     struct opengpu_private_compute invalid=compute;
     invalid.code_segment=compute.kernarg_segment;
@@ -468,7 +497,7 @@ static void test_joint_geometry_pair(enum test_pair_case mode)
                     break;
                 }
         assert(alias);
-        struct opengpu_private_snapshot *aliased_owner=test_pair_owner(job,&invalid,alias);
+        struct opengpu_private_snapshot *aliased_owner=test_pair_owner(gpu,job->context,&invalid,alias);
         assert(opengpu_hw_protected_tessellation_joint_geometry_pair_async(gpu,job->native_owner,
             job->context,job->native_job_segment,job->joint_geometry_report,&invalid,&geometry,&kernel)==-EINVAL);
         assert(!geometry && !kernel && m->invalidates==invalidates && !m->native_submissions);
@@ -479,6 +508,8 @@ static void test_joint_geometry_pair(enum test_pair_case mode)
         job->context,job->native_job_segment,job->joint_geometry_report,&invalid,&geometry,&kernel)==-EINVAL);
     assert(!geometry && !kernel && m->invalidates==invalidates && !m->native_submissions);
 
+    if(compute_first)
+        test_pair_foreign_context(job,m);
     m->pair_queue_full=queue_full;
     assert(!opengpu_hw_protected_tessellation_joint_geometry_pair_async(gpu,job->native_owner,
         job->context,job->native_job_segment,job->joint_geometry_report,&compute,&geometry,&kernel));

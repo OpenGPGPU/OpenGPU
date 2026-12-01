@@ -392,10 +392,13 @@ mapping retirement until the command path and any safe reset have drained.
 
 The CPU MMIO composition checks both completion orders, isolated kernel
 failure, queue refusal, writable aliases, duplicate records and cancellation
-with the kernel still live. The completion-race fixture covers abort and
-timeout with both commands live and with either already retired. ARM64 Linux
-7.2 Kbuild compiles both edited driver objects with a 2,048-byte stack-frame
-limit.
+with the kernel still live. It also publishes a valid compute owner in a
+second Sv32 VM with the same numeric context ID. The driver rejects the pair
+before any MMIO write, returns no fence, and accepts the valid same-VM pair
+after releasing the foreign snapshot and VM. Linux ASan/UBSan passed this
+admission check. The completion-race fixture covers abort and timeout with
+both commands live and with either already retired. ARM64 Linux 7.2 Kbuild
+compiles both edited driver objects with a 2,048-byte stack-frame limit.
 
 ```sh
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py --executor-root .
