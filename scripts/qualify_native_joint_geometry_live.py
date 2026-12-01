@@ -47,6 +47,8 @@ MESA_PAIR_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_PAIRED_DUT_CLEANUP '
                      'records=3 domains=isoline,triangle,quad')
 MESA_INSTANCE_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_INSTANCE_DIVISOR_DUT_CLEANUP '
                          'records=3 domains=isoline,triangle,quad')
+MESA_ATTRIBUTE_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_ATTRIBUTE_CAPACITY_DUT_CLEANUP '
+                          'records=3 domains=isoline,triangle,quad')
 MESA_MASK_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_PIXEL_MASK_DUT_CLEANUP '
                      'records=3 domains=isoline,triangle,quad')
 MESA_ORDINARY_SUCCESS = 'ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=1'
@@ -60,7 +62,7 @@ MESA_RECOVERY_OPTIONS = {'vs': '--vertex-uniform-recovery', 'fs': '--fragment-un
 def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, uniform_recovery=False,
                    uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
                    instance_divisor=False, pixel_mask=False, gjp3_profile=False, gjp4_profile=False,
-                   ordinary_domain=None, feedback_capture=False, feedback_append=False):
+                   ordinary_domain=None, feedback_capture=False, feedback_append=False, attribute_capacity=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
@@ -90,6 +92,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             build_recipe += f' --geometry-{patch_recipe}-patch'
         if pixel_mask:
             build_recipe += ' --geometry-pixel-mask'
+        if attribute_capacity:
+            build_recipe += ' --geometry-attribute-capacity'
         if feedback_capture:
             build_recipe += ' --geometry-feedback'
         recipe = (build_recipe + ' && exec /joint-out/build/native-five-geometry '
@@ -106,6 +110,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         recipe += ' --paired'
     if instance_divisor:
         recipe += ' --instance-divisor'
+    if attribute_capacity:
+        recipe += ' --attribute-capacity'
     if ordinary_domain is not None:
         if feedback_capture:
             operation = 'feedback-append' if feedback_append else 'feedback-live'
@@ -164,7 +170,7 @@ def check_producer_build(directory, identities, *, sanitize=True, mesa=False, ve
 def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False,
              uniform_recovery=False, uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
              instance_divisor=False, pixel_mask=False, abi10_profile=False, ordinary_domain=None,
-             companion_read_stage=None):
+             companion_read_stage=None, attribute_capacity=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -178,7 +184,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
             context, rows = mesa_records(inputs, initial, uniform_recovery=uniform_recovery,
                                          vertex_mutation=vertex_mutation, patch_recipe=patch_recipe,
                                          instance_divisor=instance_divisor, pixel_mask=pixel_mask,
-                                         ordinary_domain=ordinary_domain)
+                                         ordinary_domain=ordinary_domain, attribute_capacity=attribute_capacity)
         else:
             context, rows = original_records(inputs, initial, recovery=recovery)
     identities.update({path: digest(path) for path in (layout, memory, first)})
@@ -377,7 +383,7 @@ def exchange_feedback(directory, start, bridge, identities, timeout, domain, app
 def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=False, uniform_stage='gs',
         vertex_mutation=False, patch_recipe=None, paired=False, instance_divisor=False, pixel_mask=False,
         gjp3_profile=False, gjp4_profile=False, ordinary_domain=None, feedback_capture=False, feedback_append=False,
-        full_capacity=False, companion_read_stage=None):
+        full_capacity=False, companion_read_stage=None, attribute_capacity=False):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(not gjp4_profile or (not gjp3_profile and mesa),
             'GJP4 profile selection requires an original Mesa recipe')
@@ -388,6 +394,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             'an original shader read hold requires a paired replay and a supported stage')
     require(not instance_divisor or (original_draw and not (paired or pixel_mask or patch_recipe)),
             'instance divisor replay requires the original Mesa draw recipe')
+    require(not attribute_capacity or (original_draw and not (paired or pixel_mask or patch_recipe or instance_divisor)),
+            'attribute capacity replay requires its original single-sample Mesa draw recipe')
     require(patch_recipe is None or (patch_recipe in PATCH_LAYOUTS and mesa and
             not uniform_recovery and not recovery and not vertex_mutation),
             'patch capacity requires the original Mesa recipe')
@@ -413,6 +421,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         count, success = RECORDS, MESA_PAIR_SUCCESS
     elif instance_divisor:
         count, success = RECORDS, MESA_INSTANCE_SUCCESS
+    elif attribute_capacity:
+        count, success = RECORDS, MESA_ATTRIBUTE_SUCCESS
     elif ordinary_domain is not None:
         count = 2 if feedback_append else 1
         success = (f'ORIGINAL_MESA_JOINT_FEEDBACK_DUT_CLEANUP records={count}'
@@ -469,7 +479,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
                     vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired,
                     instance_divisor=instance_divisor, pixel_mask=pixel_mask, gjp3_profile=gjp3_profile,
-                    gjp4_profile=gjp4_profile, ordinary_domain=ordinary_domain, feedback_capture=feedback_capture, feedback_append=feedback_append)
+                    gjp4_profile=gjp4_profile, ordinary_domain=ordinary_domain, feedback_capture=feedback_capture,
+                    feedback_append=feedback_append, attribute_capacity=attribute_capacity)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -491,7 +502,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired,
                                        instance_divisor=instance_divisor, pixel_mask=pixel_mask,
                                        abi10_profile=gjp3_profile or gjp4_profile, ordinary_domain=ordinary_domain,
-                                       companion_read_stage=companion_read_stage)
+                                       companion_read_stage=companion_read_stage, attribute_capacity=attribute_capacity)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -552,6 +563,8 @@ def main():
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument('--original-instance-divisor', action='store_true',
                          help='replay original Mesa geometry with five instances and a divisor of two')
+    fixture.add_argument('--original-attribute-capacity', action='store_true',
+                         help='replay the original Mesa VS using all 16 vertex attribute slots')
     fixture.add_argument('--original-mesa', action='store_true',
                          help='run original linked Mesa VS/TCS/TES/GS/FS with independent MRT results')
     fixture.add_argument('--original-pixel-mask', action='store_true',
@@ -594,7 +607,8 @@ def main():
     ordinary_domain = MESA_DOMAINS.index(selected_domain) if selected_domain else None
     pixel_mask = args.original_pixel_mask or ordinary_domain is not None
     mesa = bool(args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation or
-                args.patch_recipe or args.original_paired or args.original_instance_divisor or pixel_mask)
+                args.patch_recipe or args.original_paired or args.original_instance_divisor or pixel_mask or
+                args.original_attribute_capacity)
     if args.gjp3_profile and (not mesa or args.build_only or pixel_mask):
         parser.error('--gjp3-profile requires a single-sample original Mesa replay recipe')
     if args.gjp4_profile and (args.build_only or not mesa):
@@ -615,7 +629,7 @@ def main():
         instance_divisor=args.original_instance_divisor, pixel_mask=pixel_mask,
         gjp3_profile=args.gjp3_profile, gjp4_profile=args.gjp4_profile or feedback_capture,
         ordinary_domain=ordinary_domain, feedback_capture=feedback_capture, feedback_append=feedback_append,
-        full_capacity=args.full_capacity)
+        full_capacity=args.full_capacity, attribute_capacity=args.original_attribute_capacity)
     if args.original_uniform_recovery:
         stage = (args.uniform_stage or 'gs').upper()
         print(f'Original Mesa geometry DUT passed 27 records with {stage} uniform-data faults, '
@@ -632,6 +646,9 @@ def main():
               'actual GNZ3 retirement and acknowledged cleanup')
     elif args.original_instance_divisor:
         print('Original Mesa geometry DUT passed instance divisor replay in all three domains, four MRTs, '
+              'physical guards, actual retirement and cleanup')
+    elif args.original_attribute_capacity:
+        print('Original Mesa geometry DUT passed all 16 vertex attribute slots in all three domains, four MRTs, '
               'physical guards, actual retirement and cleanup')
     elif args.original_mesa:
         print('Original Mesa geometry DUT passed indexed PATCHES, three domains, four MRTs, 65 views per owner, '

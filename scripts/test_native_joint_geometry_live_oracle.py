@@ -612,6 +612,10 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                              mesa_root=Path('/gpu'), vertex_mutation=True)
         self.assertIn('--geometry-vertex-mutation', mutation[-1])
         self.assertTrue(mutation[-1].endswith('--vertex-mutation'))
+        wide = controller.docker_command(Path('/joint-out'), 'geometry-attributes', 30,
+                                         mesa_root=Path('/gpu'), gjp4_profile=True, attribute_capacity=True)
+        self.assertIn('--geometry-attribute-capacity', wide[-1])
+        self.assertTrue(wide[-1].endswith('--attribute-capacity --gjp4-profile'))
         for recipe in ('full', 'mixed'):
             patch = controller.docker_command(Path('/joint-out'), f'geometry-mesa-{recipe}-patch', 30,
                                               mesa_root=Path('/gpu'), patch_recipe=recipe)
@@ -748,6 +752,15 @@ class JointGeometryLiveOracle(unittest.TestCase):
             self.assertEqual(instanced[:row + 32], original[:row + 32])
             self.assertEqual(instanced[row + 32:row + 64], original[row + 16:row + 32] * 2)
             self.assertEqual(instanced[row + 64:], original[row + 64:])
+
+    def test_original_attribute_capacity_changes_only_the_point_on_each_attachment(self):
+        offset = IMAGE_OFFSET + POINT_Y * FRAME_PITCH + 16
+        for attachment in range(4):
+            original = expected_image(attachment)
+            wide = expected_image(attachment, attribute_capacity=True)
+            self.assertNotEqual(wide[offset:offset + 16], original[offset:offset + 16])
+            self.assertEqual(wide[:offset], original[:offset])
+            self.assertEqual(wide[offset + 16:], original[offset + 16:])
 
     def test_original_patch_capacities_use_the_expected_endpoint_values(self):
         offset = 64 + 192 + 16
