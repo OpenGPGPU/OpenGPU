@@ -23,6 +23,9 @@ static const enum pipe_shader_type pipe_stages[] = {PIPE_SHADER_VERTEX, PIPE_SHA
     PIPE_SHADER_TESS_EVAL, PIPE_SHADER_GEOMETRY, PIPE_SHADER_FRAGMENT};
 static struct native_kernel_session *session;
 static struct native_kernel_profile *profile;
+static const char *ordinary_session;
+static bool ordinary_preflight;
+static unsigned ordinary_syncobj, ordinary_waits;
 
 static int parameter(unsigned param, uint64_t *value)
 {
@@ -32,8 +35,31 @@ static int parameter(unsigned param, uint64_t *value)
 static int submit_geometry(unsigned long request, void *argument)
 {
     assert(request == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY);
+    const struct drm_opengpu_submit_tessellation_joint_geometry *draw = argument;
+    if (ordinary_session) {
+        assert(!ordinary_syncobj && live_sync[draw->joint.out_syncobj]);
+        assert(!native_kernel_syncobj_register(session, draw->joint.out_syncobj));
+    }
     int ret = native_kernel_submit_joint_geometry(session, argument, NULL, NULL);
     if (ret) { errno = -ret; return -1; }
+    if (ordinary_session) {
+        ordinary_syncobj = draw->joint.out_syncobj;
+        assert(draw->joint.fence_seqno && native_kernel_syncobj_status(session, ordinary_syncobj) == 0);
+    }
+    return 0;
+}
+
+static int ordinary_wait(unsigned handle, int *status)
+{
+    assert(handle == ordinary_syncobj);
+    assert(native_kernel_syncobj_status(session, handle) == 0);
+    ++ordinary_waits;
+    if (ordinary_preflight)
+        return -ETIME;
+    joint_geometry_live_export(session, ordinary_session);
+    joint_geometry_live_run(session, 1, false, JOINT_GEOMETRY_LIVE_NORMAL);
+    *status = native_kernel_syncobj_status(session, handle);
+    assert(*status == 1);
     return 0;
 }
 
@@ -78,7 +104,7 @@ static void path(char filename[4096], const char *directory, const char *name)
 }
 
 static struct opengpu_native_five_source *compile_sources(struct pipe_context *pipe, const char *directory,
-    unsigned domain, bool vertex_mutation)
+    unsigned domain, bool vertex_mutation, void *bound_shaders[5])
 {
     static const char *const suffixes[] = {"vert", "tesc", "tese", "geom", "frag"};
     char filenames[5][4096];
@@ -147,6 +173,12 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     assert(buffers[71] && rebound_slot && !opengpu_native_five_bind_ubos(link, pipe, buffers, offsets, sizes));
     struct opengpu_native_five_source *source = opengpu_native_five_context_source(pipe);
     assert(source);
+    if (bound_shaders) {
+        memcpy(bound_shaders, shaders, sizeof(shaders));
+        opengpu_native_five_link_destroy(link);
+        pipe_resource_reference(&ubo.resource, NULL);
+        return source;
+    }
     pipe->set_constant_buffer(pipe, rebound_stage, rebound_slot, false, NULL);
     assert(!opengpu_native_five_context_source(pipe) && errno == EINVAL);
     struct opengpu_native_joint_view rebound = view(pipe->screen, UBO_BYTES, 64);
@@ -196,6 +228,143 @@ static void write_code(const struct opengpu_native_five_description *shader, uns
 }
 
 enum patch_recipe { PATCH_DEFAULT, PATCH_FULL, PATCH_MIXED };
+
+static void write_image(FILE *layout, unsigned index, struct pipe_resource *resource,
+                        uint64_t offset, uint64_t bytes)
+{
+    uint64_t physical, allocation;
+    assert(!native_kernel_original_physical(session, handle_of(resource), &physical, &allocation));
+    fprintf(layout, "%s{\"allocation\":%llu,\"allocationBytes\":%llu,\"imageOffset\":%llu,\"imageBytes\":%llu}",
+        index ? "," : "", (unsigned long long)physical, (unsigned long long)allocation,
+        (unsigned long long)offset, (unsigned long long)bytes);
+}
+
+static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources, const char *directory,
+                                 unsigned context, unsigned domain, bool cpu_preflight)
+{
+    void *shaders[5];
+    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, false, shaders);
+    struct opengpu_native_five_description shader;
+    assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
+    assert(shader.fragment.metadata.writes_sample_mask && shader.vertex_layout.attributes == 1);
+    write_code(&shader, 0, directory);
+    opengpu_native_five_source_destroy(source);
+
+    struct pipe_screen *screen = pipe->screen;
+    const struct pipe_resource image_templ = {.target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_R32G32B32A32_UINT,
+        .width0 = WIDTH, .height0 = HEIGHT, .depth0 = 1, .array_size = 1, .nr_samples = 4,
+        .nr_storage_samples = 4, .bind = PIPE_BIND_RENDER_TARGET};
+    assert(screen->is_format_supported(screen, image_templ.format, image_templ.target, 4, 4, image_templ.bind));
+    assert(!screen->is_format_supported(screen, image_templ.format, image_templ.target, 4, 2, image_templ.bind));
+    assert(!screen->is_format_supported(screen, image_templ.format, image_templ.target, 4, 4,
+        image_templ.bind | PIPE_BIND_SAMPLER_VIEW));
+    struct pipe_resource mipmapped = image_templ;
+    mipmapped.last_level = 1;
+    assert(!screen->resource_create(screen, &mipmapped));
+    const struct pipe_surface surface_templ = {.format = image_templ.format};
+    struct pipe_framebuffer_state framebuffer = {.width = WIDTH, .height = HEIGHT, .samples = 4, .nr_cbufs = 4};
+    char filename[4096];
+    path(filename, directory, "original-inputs.json");
+    FILE *layout = fopen(filename, "wx");
+    assert(layout);
+    fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"galliumInputs\":true,\"ordinaryDraw\":true,"
+        "\"records\":[{\"record\":0,\"domain\":%u,\"pass\":1,\"generation\":1,\"images\":[",
+        context, cpu_preflight ? "true" : "false", domain);
+    for (unsigned i = 0; i < 4; ++i) {
+        struct pipe_resource *texture = screen->resource_create(screen, &image_templ);
+        assert(texture);
+        unsigned handle = handle_of(texture);
+        memset(bos[handle].data, 0xa5, bos[handle].size);
+        framebuffer.cbufs[i] = pipe->create_surface(pipe, texture, &surface_templ);
+        assert(framebuffer.cbufs[i]);
+        union pipe_color_union color;
+        for (unsigned c = 0; c < 4; ++c)
+            color.ui[c] = 0x10203040u + 16 * i + c;
+        pipe->clear_render_target(pipe, framebuffer.cbufs[i], &color, 0, 0, WIDTH, HEIGHT, false);
+        assert(!memcmp(bos[handle].data, color.ui, sizeof(color.ui)));
+        write_image(layout, i, texture, 0, WIDTH * HEIGHT * 4 * sizeof(color.ui));
+        pipe_resource_reference(&texture, NULL);
+    }
+    fputs("]}]}\n", layout);
+    assert(!fclose(layout));
+    pipe->set_framebuffer_state(pipe, &framebuffer);
+
+    struct pipe_blend_state blend = {.rt = {{.colormask = PIPE_MASK_RGBA}}};
+    void *blend_state = pipe->create_blend_state(pipe, &blend);
+    assert(blend_state);
+    pipe->bind_blend_state(pipe, blend_state);
+    const struct pipe_rasterizer_state rast = {.front_ccw = 1, .half_pixel_center = 1, .scissor = 1,
+        .multisample = 1, .depth_clip_near = 1, .depth_clip_far = 1, .line_width = 1, .point_size = 1};
+    void *rast_state = pipe->create_rasterizer_state(pipe, &rast);
+    assert(rast_state);
+    pipe->bind_rasterizer_state(pipe, rast_state);
+    const struct pipe_viewport_state viewport = {
+        .scale = {WIDTH / 2.0f, HEIGHT / 2.0f, 0.25f},
+        .translate = {WIDTH / 2.0f, HEIGHT / 2.0f, 0.5f},
+    };
+    pipe->set_viewport_states(pipe, 0, 1, &viewport);
+    const struct pipe_scissor_state scissor = {.minx = 1, .miny = 1, .maxx = 3, .maxy = 3};
+    pipe->set_scissor_states(pipe, 0, 1, &scissor);
+
+    struct opengpu_native_joint_view vertices = view(screen, 256 * 16, 64);
+    float first[4] = {-0.25f, -0.25f, 0, 1}, second[4] = {-0.75f, -0.75f, 0, 1};
+    memcpy((char *)map_view(&vertices) + 254 * 16, first, sizeof(first));
+    memcpy((char *)map_view(&vertices) + 2 * 16, second, sizeof(second));
+    struct opengpu_native_joint_view indices = view(screen, 4, 2);
+    memcpy(map_view(&indices), (unsigned char[]){4, 255, 3, 0}, 4);
+    const struct pipe_vertex_buffer vb = {.stride = 16, .buffer_offset = vertices.offset,
+                                          .buffer.resource = vertices.resource};
+    const struct pipe_vertex_element element = {.vertex_buffer_index = 15,
+                                                 .src_format = PIPE_FORMAT_R32G32B32A32_FLOAT};
+    pipe->set_vertex_buffers(pipe, 15, 1, 0, false, &vb);
+    void *elements = pipe->create_vertex_elements_state(pipe, 1, &element);
+    assert(elements);
+    pipe->bind_vertex_elements_state(pipe, elements);
+    struct pipe_resource *transferred_index = NULL;
+    pipe_resource_reference(&transferred_index, indices.resource);
+    const struct pipe_draw_info info = {.mode = PIPE_PRIM_PATCHES, .index_size = 1,
+        .primitive_restart = true, .restart_index = 255, .index.resource = transferred_index,
+        .start_instance = 7, .instance_count = 1, .take_index_buffer_ownership = true};
+    const struct pipe_draw_start_count_bias draw = {.start = 3, .count = 2, .index_bias = -1};
+    ordinary_session = directory;
+    ordinary_preflight = cpu_preflight;
+    native_sync_wait = ordinary_wait;
+    pipe->draw_vbo(pipe, &info, 0, NULL, &draw, 1);
+    assert(ordinary_syncobj && ordinary_waits == 1 && indices.resource->reference.count == 1);
+    struct pipe_fence_handle *fence = NULL;
+    pipe->flush(pipe, &fence, 0);
+    assert(fence);
+    if (cpu_preflight) {
+        assert(!screen->fence_finish(screen, pipe, fence, 0) && errno == ETIME);
+        struct pipe_transfer *transfer = NULL;
+        const struct pipe_box box = {.width = 1, .height = 1, .depth = 1};
+        assert(!pipe->buffer_map(pipe, indices.resource, 0, PIPE_MAP_READ, &box, &transfer));
+        assert(!transfer && errno == ETIME && ordinary_waits == 3 &&
+            native_kernel_syncobj_status(session, ordinary_syncobj) == 0);
+        screen->fence_reference(screen, &fence, NULL);
+        joint_geometry_live_export(session, directory);
+        joint_geometry_live_run(session, 1, true, JOINT_GEOMETRY_LIVE_NORMAL);
+    }
+    assert(screen->fence_finish(screen, pipe, fence, 0));
+    screen->fence_reference(screen, &fence, NULL);
+
+    pipe->bind_vertex_elements_state(pipe, NULL);
+    pipe->delete_vertex_elements_state(pipe, elements);
+    pipe->bind_blend_state(pipe, NULL);
+    pipe->delete_blend_state(pipe, blend_state);
+    pipe->delete_rasterizer_state(pipe, rast_state);
+    void (*destroy[])(struct pipe_context *, void *) = {
+        pipe->delete_vs_state, pipe->delete_tcs_state, pipe->delete_tes_state,
+        pipe->delete_gs_state, pipe->delete_fs_state,
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(destroy); ++i)
+        destroy[i](pipe, shaders[i]);
+    for (unsigned i = 0; i < 4; ++i)
+        pipe_surface_reference(&framebuffer.cbufs[i], NULL);
+    pipe_resource_reference(&vertices.resource, NULL);
+    pipe_resource_reference(&indices.resource, NULL);
+    puts("ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=1");
+}
 
 static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context *pipe,
     const struct opengpu_native_joint_view *vertices, const struct opengpu_native_joint_view *indices,
@@ -270,7 +439,7 @@ static void submit_domain(struct pipe_context *pipe,
     const char *sources, const char *directory, unsigned record, unsigned domain, bool vertex_mutation,
     enum patch_recipe patch, bool instance_divisor, bool pixel_mask, unsigned fragment_abi, FILE *layout)
 {
-    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation);
+    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation, NULL);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader));
     assert(shader.vertex_layout.attributes == 1 && shader.vertex_layout.varyings == 16);
@@ -355,11 +524,7 @@ static void submit_domain(struct pipe_context *pipe,
         record ? "," : "", record, domain, request.pass, request.generation);
     for (unsigned i = 0; i < 4; i++) {
         struct opengpu_native_joint_view *image = &frame->attachments[i].image.view;
-        uint64_t physical, allocation;
-        assert(!native_kernel_original_physical(session, handle_of(image->resource), &physical, &allocation));
-        fprintf(layout, "%s{\"allocation\":%llu,\"allocationBytes\":%llu,\"imageOffset\":%llu,\"imageBytes\":%llu}",
-            i ? "," : "", (unsigned long long)physical, (unsigned long long)allocation,
-            (unsigned long long)image->offset, (unsigned long long)image->bytes);
+        write_image(layout, i, image->resource, image->offset, image->bytes);
         pipe_resource_reference(&image->resource, NULL);
         pipe_resource_reference(&frame->scratch[i].resource, NULL);
     }
@@ -388,7 +553,11 @@ int main(int argc, char **argv)
     const bool vertex_mutation = !strcmp(option, "--vertex-mutation");
     const bool full_patch_run = !strcmp(option, "--full-patch");
     const bool mixed_patch_run = !strcmp(option, "--mixed-patch");
-    const bool pixel_mask = !strcmp(option, "--pixel-mask");
+    int ordinary_domain = -1;
+    if (!strcmp(option, "--ordinary-draw-0")) ordinary_domain = 0;
+    if (!strcmp(option, "--ordinary-draw-1")) ordinary_domain = 1;
+    if (!strcmp(option, "--ordinary-draw-2")) ordinary_domain = 2;
+    const bool pixel_mask = !strcmp(option, "--pixel-mask") || ordinary_domain >= 0;
     const bool paired = !strcmp(option, "--paired");
     const bool instance_divisor = !strcmp(option, "--instance-divisor");
     if (paired) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED;
@@ -397,7 +566,8 @@ int main(int argc, char **argv)
          !paired && !instance_divisor && !pixel_mask))) {
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
               "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation|"
-              "--full-patch|--mixed-patch|--paired|--instance-divisor|--pixel-mask] [--gjp3-profile]\n",
+              "--full-patch|--mixed-patch|--paired|--instance-divisor|--pixel-mask|"
+              "--ordinary-draw-0|--ordinary-draw-1|--ordinary-draw-2] [--gjp3-profile]\n",
               stderr);
         return 2;
     }
@@ -424,6 +594,14 @@ int main(int argc, char **argv)
     native_original_close = close_original;
     native_original_refcount = references;
     resource_ioctl = submit_geometry;
+    if (ordinary_domain >= 0) {
+        submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight);
+        pipe->destroy(pipe);
+        screen->destroy(screen);
+        assert(!native_kernel_session_destroy(session));
+        native_kernel_profile_destroy(profile);
+        return 0;
+    }
 
     char filename[4096];
     path(filename, argv[3], "original-inputs.json");
