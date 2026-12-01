@@ -643,29 +643,36 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   const auto plan_path=session/(stem+".pair.plan");
   wait_input(plan_path,session,timeout);
   std::ifstream plan(plan_path,std::ios::binary);
-  magic(plan,"OGJPP001");
+  std::string format(8, '\0');
+  plan.read(format.data(),format.size());
+  const bool hold_read=format=="OGJPR001";
+  require(bool(plan) && (hold_read || format=="OGJPP001"),"unknown geometry pair plan");
   const auto first=read_le(plan,8),end=read_le(plan,8);
-  require(plan.peek()==EOF && first && first<end && end<=Memory::limit && !((first|end)&63) &&
-    std::any_of(capture.writable.begin(),capture.writable.end(),[first,end](const auto &r) {
-      return r.first<=first && end<=r.end;
-    }),"paired replay requires an owned geometry image write range");
+  require(plan.peek()==EOF && first && first<end && end<=Memory::limit && !((first|end)&63),
+    "invalid geometry pair hold interval");
+  const auto in_writable=std::any_of(capture.writable.begin(),capture.writable.end(),[&](const auto &r) {
+    return hold_read ? r.first<end && first<r.end : r.first<=first && end<=r.end;
+  });
+  require(hold_read ? end-first==64 && !in_writable : in_writable,
+    "geometry pair plan requires a read-only line or an owned image write range");
   const auto satp=bus.read(GPU_REG_UCMD_VECTOR_SATP);
   auto verify_vm=[&] {
     require((satp&GPU_SATP_ENABLE) && bus.read(GPU_REG_UCMD_VECTOR_SATP)==satp &&
       bus.read(GPU_REG_UCMD_INSTRUCTION_SATP)==satp,"paired replay changed the original Sv32 root");
   };
   verify_vm();
-  const auto holds=agent.held_write_cycles();
-  agent.arm_response_hold(ResponseChannel::write,first,end);
+  auto held_cycles=[&] { return hold_read ? agent.held_read_cycles() : agent.held_write_cycles(); };
+  const auto holds=held_cycles();
+  agent.arm_response_hold(hold_read ? ResponseChannel::read : ResponseChannel::write,first,end,hold_read);
   bus.action(capture.trace.back());
-  while(agent.held_write_cycles()==holds) {
+  while(held_cycles()==holds) {
     require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
-      "geometry completed before its chosen image write response was held");
+      "geometry completed before its chosen response was held");
     bus.wait_before_status_poll(32);
   }
   constexpr uint32_t live=GPU_UCMD_STATUS_READY|GPU_UCMD_STATUS_VM_BUSY;
   require(bus.read(GPU_REG_UCMD_STATUS)==live && !agent.drained(),
-    "paired kernel requires a live geometry command and a held write response");
+    "paired kernel requires a live geometry command and a held response");
   const auto before=agent.traffic;
   for(const auto &action:companion.trace)bus.action(action);
   while(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION))bus.wait_before_status_poll(32);
@@ -675,16 +682,17 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   require((status&~GPU_UCMD_STATUS_READY)==(GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY) &&
     irq==(GPU_IRQ_ENABLE|GPU_IRQ_PENDING) && sim.model->io_m_irq && !legacy && !lo && !hi &&
     completion==(0x8000u|(GPU_UCMD_OP_KERNEL<<8)|companion.command_id) &&
-    !agent.drained() && agent.held_write_cycles()>holds+capture.hold_cycles &&
+    !agent.drained() && held_cycles()>holds+capture.hold_cycles &&
     agent.traffic.read_bus_bytes>before.read_bus_bytes && agent.traffic.read_faults==before.read_faults &&
     agent.traffic.write_faults==before.write_faults,
-    "compute completion did not arrive with geometry's physical write response still held");
+    "compute completion did not arrive with geometry's physical response still held");
   verify_vm();
   atomic_json(session/(stem+".companion.held.json"),[&](auto &out) {
+    const char *channel=hold_read ? "Read" : "Write";
     out<<"{\"record\":"<<index<<",\"commandId\":"<<companion.command_id<<",\"completion\":"<<completion
       <<",\"status\":"<<status<<",\"irq\":"<<irq<<",\"irqAsserted\":true,\"legacyStatus\":"<<legacy
-      <<",\"bytes\":0,\"geometryWriteFirst\":"<<first<<",\"geometryWriteEnd\":"<<end<<",\"satp\":"<<satp
-      <<",\"heldWriteCycles\":"<<agent.held_write_cycles()-holds
+      <<",\"bytes\":0,\"geometry"<<channel<<"First\":"<<first<<",\"geometry"<<channel<<"End\":"<<end<<",\"satp\":"<<satp
+      <<",\"held"<<channel<<"Cycles\":"<<held_cycles()-holds
       <<",\"readBusBytes\":"<<agent.traffic.read_bus_bytes-before.read_bus_bytes<<"}\n";
   });
   const auto trace=session/(stem+".companion.retire");

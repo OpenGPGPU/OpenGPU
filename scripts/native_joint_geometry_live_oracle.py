@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import struct
 
 from compute_owner_protocol import required_flags, uint
@@ -430,21 +430,30 @@ class GeometryPair:
     record: int
     command: int
     satp: int
-    write_first: int
-    write_end: int
+    hold_first: int
+    hold_end: int
     hold_cycles: int
+    hold_channel: str = 'write'
+
+    def with_read_hold(self, line, writable):
+        require(0 < line <= (1 << 32) - 64 and not line & 63 and
+                all(line + 64 <= first or end <= line for first, end in writable),
+                'paired geometry read must be an aligned read-only line')
+        return replace(self, hold_first=line, hold_end=line + 64, hold_channel='read')
 
     def plan(self):
-        return b'OGJPP001' + struct.pack('<2Q', self.write_first, self.write_end)
+        magic = b'OGJPR001' if self.hold_channel == 'read' else b'OGJPP001'
+        return magic + struct.pack('<2Q', self.hold_first, self.hold_end)
 
     def held_response(self, held):
+        channel = self.hold_channel.capitalize()
         required_flags(held, dict(record=self.record, commandId=self.command,
-            completion=0x8000 | self.command, legacyStatus=0, irq=3, irqAsserted=True, bytes=0,
-            geometryWriteFirst=self.write_first, geometryWriteEnd=self.write_end, satp=self.satp))
+            completion=0x8000 | self.command, legacyStatus=0, irq=3, irqAsserted=True, bytes=0, satp=self.satp))
+        required_flags(held, {f'geometry{channel}First': self.hold_first, f'geometry{channel}End': self.hold_end})
         status = uint(held.get('status'))
-        require(status in (0x22, 0x23) and uint(held.get('heldWriteCycles'), 64) > self.hold_cycles and
+        require(status in (0x22, 0x23) and uint(held.get(f'held{channel}Cycles'), 64) > self.hold_cycles and
                 uint(held.get('readBusBytes'), 64) > 0,
-                'companion did not finish with a live geometry write response and actual read traffic')
+                f'companion did not finish with a live geometry {self.hold_channel} response and actual read traffic')
         return b'OGJPH001' + struct.pack('<6IQ', self.record, held['completion'], 0, status, 3, 1, 0)
 
     def check_retired(self, retired):

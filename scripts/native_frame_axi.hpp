@@ -195,10 +195,12 @@ class Agent {
   struct Hold {
     ResponseChannel channel;
     uint64_t begin, end, cycles_at_arm;
+    bool read_bypass;
     bool released = false;
   };
   Memory &memory;
   std::deque<Read> reads;
+  std::optional<size_t> presented_read;
   std::deque<Ack> acks;
   bool have_aw = false, have_last = false;
   uint64_t write_address = 0;
@@ -218,6 +220,21 @@ class Agent {
   bool gated(ResponseChannel channel, uint64_t base) const {
     return response_hold && !response_hold->released && response_hold->channel == channel &&
       response_hold->begin <= base && base < response_hold->end;
+  }
+  size_t read_position(uint64_t cycle) const {
+    if (presented_read) return *presented_read;
+    if (reads.empty() || reads.front().due > cycle) return reads.size();
+    if (!gated(ResponseChannel::read, reads.front().base)) return 0;
+    if (!response_hold->read_bypass) return reads.size();
+    // Requests with older responses under the same AXI ID cannot bypass.
+    for (size_t index = 1; index < reads.size() && reads[index].due <= cycle; ++index) {
+      const auto &next = reads[index];
+      if (!gated(ResponseChannel::read, next.base) &&
+          std::none_of(reads.begin(), reads.begin() + index,
+                       [&](const auto &older) { return older.id == next.id; }))
+        return index;
+    }
+    return reads.size();
   }
 public:
   Traffic traffic;
@@ -269,16 +286,17 @@ public:
 
   // Arm only before traffic: a VALID already exposed to the master must never
   // be withdrawn. Release only opens the gate; plan changes require full drain.
-  void arm_response_hold(ResponseChannel channel, uint64_t begin, uint64_t end) {
+  void arm_response_hold(ResponseChannel channel, uint64_t begin, uint64_t end, bool read_bypass = false) {
     require(channel == ResponseChannel::read || channel == ResponseChannel::write,
       "unknown AXI response hold channel");
+    require(!read_bypass || channel == ResponseChannel::read, "AXI read bypass requires a read hold");
     require(drained() && !response_hold, "response hold plan is already active or busy");
     require(begin < end && !(begin & 63) && !(end & 63) && end <= Memory::limit &&
       std::any_of(memory.ranges.begin(), memory.ranges.end(), [&](const auto &r) {
         return r.start <= begin && end <= r.end;
       }), "response hold interval is not aligned and fully backed");
     response_hold = Hold{channel, begin, end,
-      channel == ResponseChannel::read ? read_hold_cycles : write_hold_cycles, false};
+      channel == ResponseChannel::read ? read_hold_cycles : write_hold_cycles, read_bypass};
   }
   void release_response_hold() {
     require(response_hold && !response_hold->released && !drained(), "response hold is absent, released or idle");
@@ -298,9 +316,10 @@ public:
     out.arready = reads.size() < 16;
     out.awready = !have_aw;
     out.wready = !have_last;
-    if (!reads.empty() && reads.front().due <= cycle) {
-      const auto &r = reads.front();
-      out.rvalid = !gated(ResponseChannel::read, r.base); out.rlast = r.beat + 1 == r.beats;
+    const size_t selected = read_position(cycle);
+    if (selected < reads.size()) {
+      const auto &r = reads[selected];
+      out.rvalid = true; out.rlast = r.beat + 1 == r.beats;
       out.rid = r.id; out.rresp = r.response;
       std::copy_n(r.data.begin() + r.offset + r.beat * 32, 32, out.rdata.begin());
     }
@@ -312,8 +331,9 @@ public:
   }
 
   void observe(uint64_t cycle, const Requests &in, const Responses &out) {
+    const size_t selected = read_position(cycle);
     if (!reads.empty() && reads.front().due <= cycle && gated(ResponseChannel::read, reads.front().base)) {
-      require(!out.rvalid, "held read response escaped its gate");
+      require(!out.rvalid || selected != 0, "held read response escaped its gate");
       ++read_hold_cycles;
     }
     if (!acks.empty() && acks.front().due <= cycle && gated(ResponseChannel::write, acks.front().base)) {
@@ -373,10 +393,19 @@ public:
       traffic.write_faults += fault;
       have_aw = false; have_last = false; write_beats = 0; write_mask = 0;
     }
-    if (out.rvalid && in.rready) {
-      auto &r = reads.front();
-      ++traffic.read_beats; traffic.read_bus_bytes += 32;
-      if (++r.beat == r.beats) reads.pop_front();
+    if (out.rvalid) {
+      auto &r = reads[selected];
+      // Keep the selected response stable through backpressure and between
+      // beats, including when the previously held request is released.
+      presented_read = selected;
+      if (in.rready) {
+        ++traffic.read_beats; traffic.read_bus_bytes += 32;
+        if (++r.beat == r.beats) {
+          if (!selected) reads.pop_front();
+          else reads.erase(reads.begin() + selected);
+          presented_read.reset();
+        }
+      }
     }
     if (out.bvalid && in.bready) {
       acks.pop_front(); ++traffic.acknowledgements;

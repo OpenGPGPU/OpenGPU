@@ -296,6 +296,33 @@ int main(int argc, char **argv) {
     }
     {
       auto memory = backing(); Agent agent(memory);
+      memory.byte(0x2000, 0x45); memory.byte(0x2020, 0x67);
+      rejects([&] { agent.arm_response_hold(ResponseChannel::write, 0x1000, 0x1040, true); });
+      agent.arm_response_hold(ResponseChannel::read, 0x1000, 0x1040, true);
+      Requests r; r.arvalid = true; r.araddr = 0x1000; r.arid = 7; r.arlen = 1;
+      tick(agent, 0, r);
+      r.araddr = 0x1100; r.arlen = 0; tick(agent, 1, r);
+      r.araddr = 0x2000; r.arid = 9; r.arlen = 1; tick(agent, 2, r);
+      require(!tick(agent, 4).rvalid, "a later read bypassed an older response under the same AXI ID");
+      const auto bypass = tick(agent, 5);
+      require(bypass.rvalid && bypass.rid == 9 && !bypass.rlast && bypass.rdata[0] == 0x45 &&
+        agent.held_read_cycles() == 2 && !agent.drained(), "independent read did not bypass the held response");
+      agent.release_response_hold();
+      const auto stalled = tick(agent, 6);
+      require(stalled.rvalid && stalled.rid == 9 && stalled.rdata == bypass.rdata,
+        "releasing the held read changed an already valid response");
+      r = {}; r.rready = true;
+      require(tick(agent, 7, r).rid == 9, "the first bypass beat lost its owner");
+      const auto last = tick(agent, 8, r);
+      require(last.rid == 9 && last.rlast && last.rdata[0] == 0x67, "the bypass burst changed or split");
+      const auto held = tick(agent, 9, r), held_last = tick(agent, 10, r);
+      require(held.rid == 7 && !held.rlast && held_last.rid == 7 && held_last.rlast &&
+        tick(agent, 11, r).rid == 7 && agent.drained() && agent.traffic.read_beats == 5,
+        "bypass changed the drain order of the original AXI ID");
+      agent.disarm_response_hold(); ++cases;
+    }
+    {
+      auto memory = backing(); Agent agent(memory);
       agent.arm_response_hold(ResponseChannel::write, 0x1000, 0x1080);
       tick(agent, 0, write_request(0x2000, 1, 0x33));
       auto w = write_request(0x1000, 9, 0x55); w.awvalid = false; tick(agent, 1, w);

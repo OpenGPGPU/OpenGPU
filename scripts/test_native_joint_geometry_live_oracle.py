@@ -484,10 +484,21 @@ class JointGeometryLiveOracle(unittest.TestCase):
         held = dict(record=0, commandId=6, completion=0x8006, legacyStatus=0, irq=3, irqAsserted=True,
                     bytes=0, geometryWriteFirst=0x1000, geometryWriteEnd=0x1400, satp=0x80400011,
                     status=0x23, heldWriteCycles=17, readBusBytes=64)
+        self.assertEqual(pair.plan(), struct.pack('<8s2Q', b'OGJPP001', 0x1000, 0x1400))
         self.assertTrue(pair.held_response(held).startswith(b'OGJPH001'))
         for changes in (dict(status=3), dict(heldWriteCycles=16), dict(readBusBytes=0), dict(commandId=5)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 pair.held_response(dict(held, **changes))
+        read_pair = pair.with_read_hold(0x13040, result[2])
+        self.assertEqual(read_pair.plan(), struct.pack('<8s2Q', b'OGJPR001', 0x13040, 0x13080))
+        with self.assertRaises(ValueError):
+            read_pair.held_response(held)
+        read_held = {key: value for key, value in held.items() if 'Write' not in key}
+        read_held.update(geometryReadFirst=0x13040, geometryReadEnd=0x13080, heldReadCycles=17)
+        self.assertEqual(read_pair.held_response(read_held), pair.held_response(held))
+        for line in (0, 0x103f, 0x1080, 1 << 32):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, 'read-only line'):
+                pair.with_read_hold(line, result[2])
         retired = dict(record=0, commandId=6, satp=0x80400011, status=0x21, irq=1, geometryPending=True)
         pair.check_retired(retired)
         with self.assertRaises(ValueError):

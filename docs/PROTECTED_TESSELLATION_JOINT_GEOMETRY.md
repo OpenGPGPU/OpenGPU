@@ -461,6 +461,29 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --bu
 "$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight "$out/session" --paired --gjp3-profile
 ```
 
+#### Paired replay during an original shader read
+
+The read-hold recipe selects the last default-uniform line from the original
+VS or TES mapping. The independent compute owner shares the draw's Sv32
+root. The controller requires its IRQ and fence to retire while the selected
+geometry read is still held, then checks GNZ3, four MRTs, image guards and
+mapping cleanup.
+
+The AXI memory agent can return responses for other IDs while holding the
+selected line. Its Linux ASan/UBSan tests check same-ID ordering, burst data
+and stable VALID under backpressure. The Python checks bind the held receipt
+to the selected channel and address. Actual DUT results for this recipe
+remain pending.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile \
+  --original-full-patch --with-companion --companion-read-stage vs \
+  --executor-build "$GJP4_OUT/executor" --dut-dir "$GJP4_OUT/resharded"
+python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile \
+  --original-mixed-patch --with-companion --companion-read-stage tes \
+  --executor-build "$GJP4_OUT/executor" --dut-dir "$GJP4_OUT/resharded"
+```
+
 ### Original base-instance and divisor replay
 
 The original Mesa VS, TCS, TES, GS and FS ran five indexed PATCHES instances
