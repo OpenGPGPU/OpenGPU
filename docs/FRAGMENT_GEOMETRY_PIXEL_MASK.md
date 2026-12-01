@@ -89,9 +89,9 @@ isoline, triangle and quad replays. The independent oracle checked all four
 4×4 RGBA32UI targets at 4× MSAA. The fragment shader wrote samples 0 and 2
 and preserved the clear values of samples 1 and 3. Row padding, physical
 allocation guards, GNZ3 retirement and acknowledged owner cleanup passed
-for all three records. This qualification uses the private DRM bridge and
-the compact host. The ordinary Gallium draw entry, joint transform feedback
-and the two-CU VGA60 product gate remain separate work.
+for all three records. The compact host also passed the
+[ordinary Gallium draw entry](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#ordinary-gallium-patches)
+in each domain. Joint transform feedback and the two-CU VGA60 gate remain pending.
 
 Run the private admission and independent oracle checks with the repository
 Linux sanitizer toolchain.
