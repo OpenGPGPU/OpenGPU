@@ -80,9 +80,10 @@ struct opengpu_mmu {
     struct opengpu_snapshot_lease *snapshot_leases;
     bool enabled;
 };
+struct drm_gpu_scheduler { int unused; };
 struct opengpu_device {
     void *dev;
-    struct { int scheduler; struct mutex admission_lock; } compute;
+    struct { struct drm_gpu_scheduler scheduler; struct mutex admission_lock; } compute;
     struct { struct mutex submit_lock; u32 capabilities, tessellation_engines;
         bool wedged, tessellation_transport, tessellation_feedback_transport,
              tessellation_virtual_images, native_advanced_blend_transport; } hw;
@@ -121,6 +122,7 @@ struct opengpu_tessellation_descriptors {
 };
 struct opengpu_command_events { u32 flags, wait_event, signal_event; };
 struct opengpu_kernel_launch;
+struct opengpu_joint_feedback_draw;
 enum { OPENGPU_SCHED_RENDER, OPENGPU_SCHED_TESSELLATION = 7 };
 #define OPENGPU_MAX_TEMP_MAPPINGS 8
 struct opengpu_job_temporary_mapping { dma_addr_t va; size_t size; };
@@ -129,6 +131,7 @@ struct opengpu_sched_job {
     struct opengpu_device *gpu;
     int type;
     void *native_owner;
+    struct opengpu_joint_feedback_draw *joint_feedback;
     const struct opengpu_vm *vm;
     struct opengpu_render_context *context;
     struct opengpu_buffer tess_job, tess_frame, tess_draws, tess_states, tess_fragment_code;
@@ -330,8 +333,21 @@ static void drm_syncobj_replace_fence(struct drm_syncobj *s, struct dma_fence *f
 { (void)f; ++s->replaced; }
 static void drm_sched_entity_push_job(struct drm_sched_job *base)
 { last_job = container_of(base, struct opengpu_sched_job, base); ++pushed; }
-static int drm_sched_init(int *s, const struct drm_sched_init_args *a) { (void)s; (void)a; return 0; }
-static void drm_sched_fini(int *s) { (void)s; }
+static int drm_sched_init(struct drm_gpu_scheduler *s, const struct drm_sched_init_args *a)
+{ (void)s; (void)a; return 0; }
+static void drm_sched_fini(struct drm_gpu_scheduler *s) { (void)s; }
+static unsigned long drm_sched_suspend_timeout(struct drm_gpu_scheduler *s)
+{
+    (void)s;
+    assert(false && "legacy tessellation suspended the scheduler timeout");
+    return 0;
+}
+static void drm_sched_resume_timeout(struct drm_gpu_scheduler *s, unsigned long remaining)
+{
+    (void)s;
+    (void)remaining;
+    assert(false && "legacy tessellation resumed the scheduler timeout");
+}
 /* This tessellation component keeps its original scope. The actual native
  * admission chains and opaque owner retirement are covered by native_submit. */
 int opengpu_private_snapshot_retire(void *owner){(void)owner;assert(0);return -EINVAL;}
