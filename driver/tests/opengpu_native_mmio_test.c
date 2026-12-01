@@ -301,7 +301,8 @@ static void test_joint_geometry_mmio(const char *directory,bool paired)
     struct native_kernel_profile *profile=native_kernel_joint_geometry_profile_create(words,100,registers,5);
     assert(profile && profile->joint_geometry.available && !profile->joint.available);
     u64 value=0;
-    assert(!native_kernel_profile_query(profile,OPENGPU_PARAM_DRIVER_FEATURES,&value) && !value);
+    assert(!native_kernel_profile_query(profile,OPENGPU_PARAM_DRIVER_FEATURES,&value) &&
+        value==OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY);
     for(unsigned i=0;i<OPENGPU_PARAM_TESS_JOINT_PROFILE_WORDS;++i) {
         assert(!native_kernel_profile_query(profile,OPENGPU_PARAM_TESS_JOINT_PROFILE_BASE+i,&value) && !value);
     }
