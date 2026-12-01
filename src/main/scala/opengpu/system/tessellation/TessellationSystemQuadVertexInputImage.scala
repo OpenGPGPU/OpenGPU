@@ -232,7 +232,6 @@ class TessellationSystemQuadVertexInputImage(
       false
     )
 
-  require(!nativeGeometryAvailable || !transformFeedback, "native GS and transform feedback are mutually exclusive")
   private val idWidth = shared.taskIdWidth; private val cus = shared.numComputeUnits
   private val payloadConfig = payload; private val sharedConfig = shared
   private val slots = TessellationSystemQuadImagePipeline.memoryTransactions(

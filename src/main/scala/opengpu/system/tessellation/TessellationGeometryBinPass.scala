@@ -232,7 +232,8 @@ class TessellationSystemIsolineGeometryBinPass(
     rendererCredits: Boolean = false,
     tessellationUniforms: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    transformFeedback: Boolean = false
 ) extends Module {
   require(g.subPixelBits == viewport.subPixelBits)
   private val transactions = VertexBinPipeline.binTransactions(engines, writeCredits, pagedCapacity)
@@ -270,6 +271,7 @@ class TessellationSystemIsolineGeometryBinPass(
     val geometryMemoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
     val geometryInvalidate = Flipped(Decoupled(new CacheLineInvalidate(config)));
     val geometryInvalidateDone = Decoupled(new CacheLineInvalidate(config))
+    val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
     val sourceTransportDrained = Input(Bool()); val geometryTransportDrained = Input(Bool())
     val rendererPermit = if (rendererCredits) Some(Input(Vec(engines, Bool()))) else None
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, transactions))
@@ -287,7 +289,8 @@ class TessellationSystemIsolineGeometryBinPass(
       tessellationUniforms,
       evaluationPatchAvailable,
       tessellationInfoAvailable,
-      exclusiveGsSequence = true
+      exclusiveGsSequence = true,
+      transformFeedback = transformFeedback
     )
   )
   private val owner = Module(
@@ -307,8 +310,15 @@ class TessellationSystemIsolineGeometryBinPass(
     )
   )
   val recordBytes = owner.recordBytes
-  owner.io.begin <> io.begin
+  private val feedbackCommand = io.feedback.map(_.command.valid).getOrElse(false.B)
+  owner.io.begin.valid := io.begin.valid && !feedbackCommand
+  owner.io.begin.bits := io.begin.bits
+  io.begin.ready := owner.io.begin.ready && !feedbackCommand
   owner.io.task <> io.task; io.taskCompletion <> owner.io.taskCompletion
+  io.feedback.foreach { port =>
+    val scope = RegEnable(port.scope, io.task.fire)
+    TransformFeedbackPipelineIO.forward(port, source.io.feedback.get, scope, !owner.io.busy)
+  }
   owner.io.taskIdentity := io.task.bits.viewport.identity; owner.io.raster := io.task.bits.raster
   owner.io.state := io.task.bits.state; owner.io.token := io.task.bits.token
   private val v = io.task.bits.viewport; private val link = io.task.bits.geometryLink
@@ -338,7 +348,8 @@ class TessellationSystemIsolineGeometryBinPass(
   owner.io.end <> io.end; io.out <> owner.io.out; io.tileDone <> owner.io.tileDone; io.completion <> owner.io.completion
   io.memoryRequest <> owner.io.memoryRequest; owner.io.memoryResponse <> io.memoryResponse
   if (rendererCredits) owner.io.rendererPermit.get := io.rendererPermit.get
-  io.busy := owner.io.busy; io.taskDrained := owner.io.taskDrained
+  io.busy := owner.io.busy || io.feedback.map(_.busy).getOrElse(false.B)
+  io.taskDrained := owner.io.taskDrained
   io.opened <> source.io.opened; source.io.load <> io.load; source.io.seal <> io.seal; source.io.inspect <> io.inspect;
   io.reply <> source.io.reply
   io.shared <> source.io.sourceShared; io.texture <> source.io.sourceTexture; io.trap <> source.io.sourceTrap
@@ -385,7 +396,8 @@ class TessellationSystemTriangleGeometryBinPass(
     rendererCredits: Boolean = false,
     tessellationUniforms: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    transformFeedback: Boolean = false
 ) extends Module {
   require(g.subPixelBits == viewport.subPixelBits)
   private val transactions = VertexBinPipeline.binTransactions(engines, writeCredits, pagedCapacity)
@@ -423,6 +435,7 @@ class TessellationSystemTriangleGeometryBinPass(
     val geometryMemoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
     val geometryInvalidate = Flipped(Decoupled(new CacheLineInvalidate(config)));
     val geometryInvalidateDone = Decoupled(new CacheLineInvalidate(config))
+    val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
     val sourceTransportDrained = Input(Bool()); val geometryTransportDrained = Input(Bool())
     val rendererPermit = if (rendererCredits) Some(Input(Vec(engines, Bool()))) else None
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, transactions))
@@ -440,7 +453,8 @@ class TessellationSystemTriangleGeometryBinPass(
       tessellationUniforms,
       evaluationPatchAvailable,
       tessellationInfoAvailable,
-      exclusiveGsSequence = true
+      exclusiveGsSequence = true,
+      transformFeedback = transformFeedback
     )
   )
   private val owner = Module(
@@ -460,8 +474,15 @@ class TessellationSystemTriangleGeometryBinPass(
     )
   )
   val recordBytes = owner.recordBytes
-  owner.io.begin <> io.begin
+  private val feedbackCommand = io.feedback.map(_.command.valid).getOrElse(false.B)
+  owner.io.begin.valid := io.begin.valid && !feedbackCommand
+  owner.io.begin.bits := io.begin.bits
+  io.begin.ready := owner.io.begin.ready && !feedbackCommand
   owner.io.task <> io.task; io.taskCompletion <> owner.io.taskCompletion
+  io.feedback.foreach { port =>
+    val scope = RegEnable(port.scope, io.task.fire)
+    TransformFeedbackPipelineIO.forward(port, source.io.feedback.get, scope, !owner.io.busy)
+  }
   owner.io.taskIdentity := io.task.bits.viewport.identity; owner.io.raster := io.task.bits.raster
   owner.io.state := io.task.bits.state; owner.io.token := io.task.bits.token
   private val v = io.task.bits.viewport; private val link = io.task.bits.geometryLink
@@ -491,7 +512,8 @@ class TessellationSystemTriangleGeometryBinPass(
   owner.io.end <> io.end; io.out <> owner.io.out; io.tileDone <> owner.io.tileDone; io.completion <> owner.io.completion
   io.memoryRequest <> owner.io.memoryRequest; owner.io.memoryResponse <> io.memoryResponse
   if (rendererCredits) owner.io.rendererPermit.get := io.rendererPermit.get
-  io.busy := owner.io.busy; io.taskDrained := owner.io.taskDrained
+  io.busy := owner.io.busy || io.feedback.map(_.busy).getOrElse(false.B)
+  io.taskDrained := owner.io.taskDrained
   io.opened <> source.io.opened; source.io.load <> io.load; source.io.seal <> io.seal; source.io.inspect <> io.inspect;
   io.reply <> source.io.reply
   io.shared <> source.io.sourceShared; io.texture <> source.io.sourceTexture; io.trap <> source.io.sourceTrap
@@ -538,7 +560,8 @@ class TessellationSystemQuadGeometryBinPass(
     rendererCredits: Boolean = false,
     tessellationUniforms: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    transformFeedback: Boolean = false
 ) extends Module {
   require(g.subPixelBits == viewport.subPixelBits)
   private val transactions = VertexBinPipeline.binTransactions(engines, writeCredits, pagedCapacity)
@@ -576,6 +599,7 @@ class TessellationSystemQuadGeometryBinPass(
     val geometryMemoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
     val geometryInvalidate = Flipped(Decoupled(new CacheLineInvalidate(config)));
     val geometryInvalidateDone = Decoupled(new CacheLineInvalidate(config))
+    val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
     val sourceTransportDrained = Input(Bool()); val geometryTransportDrained = Input(Bool())
     val rendererPermit = if (rendererCredits) Some(Input(Vec(engines, Bool()))) else None
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, transactions))
@@ -593,7 +617,8 @@ class TessellationSystemQuadGeometryBinPass(
       tessellationUniforms,
       evaluationPatchAvailable,
       tessellationInfoAvailable,
-      exclusiveGsSequence = true
+      exclusiveGsSequence = true,
+      transformFeedback = transformFeedback
     )
   )
   private val owner = Module(
@@ -613,8 +638,15 @@ class TessellationSystemQuadGeometryBinPass(
     )
   )
   val recordBytes = owner.recordBytes
-  owner.io.begin <> io.begin
+  private val feedbackCommand = io.feedback.map(_.command.valid).getOrElse(false.B)
+  owner.io.begin.valid := io.begin.valid && !feedbackCommand
+  owner.io.begin.bits := io.begin.bits
+  io.begin.ready := owner.io.begin.ready && !feedbackCommand
   owner.io.task <> io.task; io.taskCompletion <> owner.io.taskCompletion
+  io.feedback.foreach { port =>
+    val scope = RegEnable(port.scope, io.task.fire)
+    TransformFeedbackPipelineIO.forward(port, source.io.feedback.get, scope, !owner.io.busy)
+  }
   owner.io.taskIdentity := io.task.bits.viewport.identity; owner.io.raster := io.task.bits.raster
   owner.io.state := io.task.bits.state; owner.io.token := io.task.bits.token
   private val v = io.task.bits.viewport; private val link = io.task.bits.geometryLink
@@ -644,7 +676,8 @@ class TessellationSystemQuadGeometryBinPass(
   owner.io.end <> io.end; io.out <> owner.io.out; io.tileDone <> owner.io.tileDone; io.completion <> owner.io.completion
   io.memoryRequest <> owner.io.memoryRequest; owner.io.memoryResponse <> io.memoryResponse
   if (rendererCredits) owner.io.rendererPermit.get := io.rendererPermit.get
-  io.busy := owner.io.busy; io.taskDrained := owner.io.taskDrained
+  io.busy := owner.io.busy || io.feedback.map(_.busy).getOrElse(false.B)
+  io.taskDrained := owner.io.taskDrained
   io.opened <> source.io.opened; source.io.load <> io.load; source.io.seal <> io.seal; source.io.inspect <> io.inspect;
   io.reply <> source.io.reply
   io.shared <> source.io.sourceShared; io.texture <> source.io.sourceTexture; io.trap <> source.io.sourceTrap

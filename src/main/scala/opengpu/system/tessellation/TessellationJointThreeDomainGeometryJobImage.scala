@@ -108,7 +108,8 @@ class TessellationJointThreeDomainGeometryJobImage(
     tessellationUniforms: Boolean = false,
     primitiveIdInput: Boolean = false,
     enabled: Boolean = false,
-    geometryMaskControl: Boolean = false
+    geometryMaskControl: Boolean = false,
+    transformFeedback: Boolean = false
 ) extends Module {
   import TessellationJointThreeDomainGeometryJobImage._
 
@@ -147,7 +148,7 @@ class TessellationJointThreeDomainGeometryJobImage(
     )
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, slots))
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, slots)))
-    val feedback: Option[TransformFeedbackPipelineIO] = None
+    val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
     val geometryInvalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val geometryInvalidateDone = Decoupled(new CacheLineInvalidate(config))
     val satp = Input(UInt(32.W))
@@ -180,7 +181,8 @@ class TessellationJointThreeDomainGeometryJobImage(
       sampleShading = sampleShading,
       tessellationUniforms = tessellationUniforms,
       primitiveIdInput = primitiveIdInput,
-      enabled = enabled
+      enabled = enabled,
+      transformFeedback = transformFeedback
     )
   )
   private val triangle = Module(
@@ -205,7 +207,8 @@ class TessellationJointThreeDomainGeometryJobImage(
       sampleShading = sampleShading,
       tessellationUniforms = tessellationUniforms,
       primitiveIdInput = primitiveIdInput,
-      enabled = enabled
+      enabled = enabled,
+      transformFeedback = transformFeedback
     )
   )
   private val quad = Module(
@@ -230,7 +233,8 @@ class TessellationJointThreeDomainGeometryJobImage(
       sampleShading = sampleShading,
       tessellationUniforms = tessellationUniforms,
       primitiveIdInput = primitiveIdInput,
-      enabled = enabled
+      enabled = enabled,
+      transformFeedback = transformFeedback
     )
   )
   require(Seq(isoline.memoryTransactions, triangle.memoryTransactions, quad.memoryTransactions).forall(_ == ids))
@@ -297,7 +301,7 @@ class TessellationJointThreeDomainGeometryJobImage(
   io.shared <> shaders.io.pool
 
   private object Phase extends ChiselEnum {
-    val idle, select, prepare, offer, running, finish, report = Value
+    val idle, select, prepare, offer, running, finish, report, switching = Value
   }
   private val phase = RegInit(Phase.idle)
   private val request = Reg(new TessellationJointGeometryJobRequest(idWidth))
@@ -307,7 +311,8 @@ class TessellationJointThreeDomainGeometryJobImage(
   private val cancelled = RegInit(false.B)
   private val retirementPending = RegInit(false.B)
   private val invalidatePending = RegInit(false.B)
-  private val cancelNow = io.cancel || io.payload.map(_.map(_.cancel).reduce(_ || _)).getOrElse(false.B)
+  private val cancelNow = io.cancel || io.feedback.map(_.cancel).getOrElse(false.B) ||
+    io.payload.map(_.map(_.cancel).reduce(_ || _)).getOrElse(false.B)
   private val stop = cancelled || cancelNow
   when(phase =/= Phase.idle && phase =/= Phase.report && cancelNow) { cancelled := true.B }
 
@@ -320,7 +325,9 @@ class TessellationJointThreeDomainGeometryJobImage(
   private val payloadDrained = WireDefault(true.B)
   private val invalidateReady = WireDefault(false.B)
   private val invalidationDrained = WireDefault(true.B)
-  private val resourcesDrained = commonDrained && payloadDrained && invalidationDrained
+  private val feedbackDrained = WireDefault(true.B)
+  private val feedbackCommand = WireDefault(false.B)
+  private val resourcesDrained = commonDrained && payloadDrained && invalidationDrained && feedbackDrained
 
   imageOwner.io.drained := resourcesDrained
   imageOwner.io.bankDrained := imagesDrained
@@ -335,7 +342,7 @@ class TessellationJointThreeDomainGeometryJobImage(
 
   io.busy := phase =/= Phase.idle || imageOwner.io.active || retirementPending || !resourcesDrained
   io.drained := !io.busy
-  io.submit.ready := io.drained && !cancelNow
+  io.submit.ready := io.drained && !cancelNow && !feedbackCommand
   when(io.submit.fire) {
     request := io.submit.bits
     ownerRoot := io.satp
@@ -357,8 +364,45 @@ class TessellationJointThreeDomainGeometryJobImage(
     }
   }
 
-  when(phase === Phase.select) {
-    when(stop) { reject(4, 0) }.otherwise { phase := Phase.prepare }
+  io.feedback match {
+    case Some(port) =>
+      val bridge = Module(new TessellationThreeDomainFeedbackBridge(config))
+      val acceptedScope = RegEnable(port.scope, io.submit.fire)
+      val scope = Mux(phase === Phase.idle, port.scope, acceptedScope)
+      val released = !imageOwner.io.active && !retirementPending
+      TransformFeedbackPipelineIO.forward(port, bridge.io.feedback, scope, phase === Phase.idle && released)
+      for ((domain, index) <- domains.zipWithIndex) bridge.io.owners(index) <> domain.feedback.get
+      bridge.io.ownerIdle := VecInit(Seq.fill(3)(commonDrained && payloadDrained && invalidationDrained && released))
+      bridge.io.memoryIdle := true.B
+      feedbackDrained := bridge.io.drained
+      feedbackCommand := bridge.io.feedback.command.fire
+
+      // A reset must not prevent an already offered domain job from accepting.
+      val pendingReset = RegInit(false.B)
+      bridge.io.feedback.cancel := phase =/= Phase.offer && (port.cancel || pendingReset)
+      when(phase === Phase.offer && port.cancel) { pendingReset := true.B }
+      when(bridge.io.feedback.cancel) { pendingReset := false.B }
+
+      bridge.io.switch.bits := selected
+      bridge.io.switch.valid := phase === Phase.select && !stop && !bridge.io.poisoned &&
+        bridge.io.selected =/= selected && bridge.io.switch.ready
+      bridge.io.switchReply.ready := phase === Phase.switching
+      when(phase === Phase.select) {
+        when(stop) { reject(4, 0) }
+          .elsewhen(bridge.io.poisoned) { reject(7, 0) }
+          .elsewhen(bridge.io.selected === selected && bridge.io.drained) { phase := Phase.prepare }
+          .elsewhen(bridge.io.switch.fire) { phase := Phase.switching }
+      }
+      when(bridge.io.switchReply.fire) {
+        val status = bridge.io.switchReply.bits
+        when(status =/= 0.U && status =/= 4.U) { reject(7, 0) }
+          .elsewhen(stop || status === 4.U) { reject(4, 0) }
+          .otherwise { phase := Phase.prepare }
+      }
+    case None =>
+      when(phase === Phase.select) {
+        when(stop) { reject(4, 0) }.otherwise { phase := Phase.prepare }
+      }
   }
 
   io.geometryInvalidateDone.valid := false.B

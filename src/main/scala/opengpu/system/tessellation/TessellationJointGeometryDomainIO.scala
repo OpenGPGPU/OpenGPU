@@ -22,7 +22,8 @@ class TessellationJointGeometryDomainIO(
     payloadConfig: Option[ShaderPayloadConfig],
     payloadPinCount: Int,
     externalImages: Boolean,
-    fragmentImageAvailable: Boolean
+    fragmentImageAvailable: Boolean,
+    transformFeedback: Boolean = false
 ) extends Bundle {
   val submit = Flipped(Decoupled(new TessellationJointGeometryJobRequest(sharedConfig.taskIdWidth)))
   val completion = Decoupled(new TessellationJointGeometryNativeCompletion(sharedConfig.taskIdWidth))
@@ -64,6 +65,7 @@ class TessellationJointGeometryDomainIO(
   val geometryInvalidateDone = Decoupled(new CacheLineInvalidate(config))
   val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, memoryTransactions))
   val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, memoryTransactions)))
+  val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
   val satp = Input(UInt(32.W))
   val flush = Flipped(Valid(new VectorTlbFlush(config)))
   val translationStall = Output(Vec(4, UInt(3.W)))

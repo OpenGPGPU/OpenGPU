@@ -301,7 +301,6 @@ class TessellationSystemTriangleImagePipeline(
       false
     )
 
-  require(!nativeGeometryAvailable || !transformFeedback, "native GS and transform feedback are mutually exclusive")
   require(!nativeGeometryAvailable || ownedVertexSource, "native GS requires the original-VS router")
   require(engines >= 1 && engines <= 4 && p.varyings == f.varyings && f.colors == 4)
   payload.foreach(q => require(payloadOwner >= 0 && payloadOwner + engines < q.owners))
@@ -585,12 +584,12 @@ class TessellationSystemTriangleImagePipeline(
   if (nativeGeometryAvailable) { geometryAccepting := active; io.geometryCancel.get := active && stop }
   private val feedbackReady = io.feedback.map(f => !f.busy && !f.command.valid && !f.cancel).getOrElse(true.B)
   if (transformFeedback) {
-    val scope = Reg(new TransformFeedbackScope)
-    when(io.task.fire) { scope := io.feedback.get.scope }
+    val taskFire = if (nativeGeometryAvailable) io.geometryTask.get.fire else io.task.fire
+    val scope = RegEnable(io.feedback.get.scope, taskFire)
     TransformFeedbackPipelineIO.forward(
       io.feedback.get,
       source.io.feedback.get,
-      Mux(io.task.fire, io.feedback.get.scope, scope),
+      Mux(taskFire, io.feedback.get.scope, scope),
       phase === State.idle && !externalCancel
     )
   }

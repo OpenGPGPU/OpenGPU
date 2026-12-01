@@ -93,7 +93,8 @@ private class JointGeometrySharedOwner
       useSramBlackBoxes = false,
       tessellationUniforms = true,
       primitiveIdInput = true,
-      enabled = true
+      enabled = true,
+      transformFeedback = true
     ) {
   require(
     !GraphicsTestResolution.productQualification,
@@ -456,7 +457,7 @@ class TessellationJointEmptyFrameSpec extends AnyFlatSpec {
     }
   }
 
-  it should "retire GNQ7 GNQ8 GNQ9 through one shared geometry owner with delayed cancellation and held invalidation" in {
+  it should "retire three GNQ geometry domains and retain one feedback object across their physical owner switches" in {
     val recipes = (0 until 3).map(domain =>
       recipe(
         4,
@@ -470,6 +471,10 @@ class TessellationJointEmptyFrameSpec extends AnyFlatSpec {
       zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
       d.io.out.foreach(_.ready.poke(true.B))
       d.io.geometryInvalidateDone.ready.poke(false.B); d.io.shared.invalidate.ready.poke(true.B)
+      val feedback = d.io.feedback.get
+      val root = BigInt("80000030", 16)
+      feedback.scope.root.poke(root.U); feedback.scope.context.poke(7.U); feedback.scope.program.poke(19.U)
+      feedback.scope.mode.poke(1.U); feedback.scope.cookie.poke(17.U)
       var poolInvalidate = Option.empty[BigInt]
       for ((r, domain) <- recipes.zipWithIndex) {
         val mem = new Memory(
@@ -505,6 +510,7 @@ class TessellationJointEmptyFrameSpec extends AnyFlatSpec {
           d.io.shared.invalidateDone.valid.poke(acknowledge.nonEmpty.B)
           acknowledge.foreach(a => d.io.shared.invalidateDone.bits.lineAddress.poke(a.U))
           mem.drive(); d.io.shared.launch.valid.expect(false.B)
+          feedback.memoryRequest.valid.expect(false.B); feedback.recorded.valid.expect(false.B)
           d.io.shared.geometryEvent.foreach(_.foreach(_.valid.expect(false.B)))
           val invalidateDoneFire = d.io.shared.invalidateDone.valid.peek().litToBoolean &&
             d.io.shared.invalidateDone.ready.peek().litToBoolean
@@ -530,6 +536,28 @@ class TessellationJointEmptyFrameSpec extends AnyFlatSpec {
           while (!condition && n < 100000) { tick(); n += 1 }
           assert(condition, s"GNQ${7 + domain} geometry $label timed out after $n cycles")
         }
+        def feedbackCommand(action: Int, paused: Boolean, active: Boolean): Unit = {
+          val command = feedback.command
+          command.bits.action.poke(action.U)
+          command.bits.state.root.poke(root.U)
+          val descriptor = command.bits.state.descriptor
+          descriptor.context.poke(7.U); descriptor.program.poke(19.U); descriptor.cookie.poke(17.U)
+          descriptor.interleaved.poke(true.B); descriptor.buffers.poke(1.U)
+          descriptor.components(0).poke(1.U); descriptor.views(0).base.poke(0x810000.U)
+          descriptor.views(0).limit.poke(0x811000.U)
+          command.valid.poke(true.B)
+          until("feedback command")(command.ready.peek().litToBoolean)
+          tick(); command.valid.poke(false.B)
+          val reply = feedback.commandReply
+          until("feedback object reply")(reply.valid.peek().litToBoolean)
+          reply.bits.status.expect(0.U); reply.bits.applied.expect(true.B); reply.bits.active.expect(active.B)
+          reply.bits.state.descriptor.cookie.expect(17.U); reply.bits.state.root.expect(root.U)
+          reply.bits.state.paused.expect(paused.B); reply.bits.state.primitives.expect(0.U)
+          for (_ <- 0 until 3) { tick(); reply.valid.expect(true.B); d.io.submit.ready.expect(false.B) }
+          reply.ready.poke(true.B); tick(); reply.ready.poke(false.B)
+          until("feedback command drain")(d.io.submit.ready.peek().litToBoolean)
+        }
+        if (domain == 0) feedbackCommand(TransformFeedbackAction.begin, paused = false, active = true)
         TessellationJointReaderTestSupport.request(d.io.submit.bits, domain)
         d.io.submit.bits.owner.limit.poke(0x8000000.U)
         d.io.submit.valid.poke(true.B); until("admission")(d.io.submit.ready.peek().litToBoolean)
@@ -615,6 +643,9 @@ class TessellationJointEmptyFrameSpec extends AnyFlatSpec {
         }
         d.io.cancel.poke(false.B); d.io.busy.expect(false.B); d.io.drained.expect(true.B)
         assert(poolInvalidate.isEmpty)
+        feedbackCommand(TransformFeedbackAction.pause, paused = true, active = true)
+        feedbackCommand(TransformFeedbackAction.resume, paused = false, active = true)
+        if (domain == 2) feedbackCommand(TransformFeedbackAction.end, paused = false, active = false)
       }
     }
   }

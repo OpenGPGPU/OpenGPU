@@ -84,7 +84,6 @@ class TessellationSystemIsolineImageBinSource(
     tessellationInfoAvailable: Boolean,
     nativeGeometryAvailable: Boolean
 ) extends Module {
-  require(!nativeGeometryAvailable || !transformFeedback)
   private val slots = VertexBinPipeline.binTransactions(engines, writeCredits, pagedCapacity)
   val io = IO(new Bundle {
     val begin = Flipped(Decoupled(new WindowPrimitiveBinReplayDescriptor))
@@ -137,8 +136,7 @@ class TessellationSystemIsolineImageBinSource(
     val rendererPermit = if (rendererCredits) Some(Input(Vec(engines, Bool()))) else None
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, slots));
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, slots)))
-    val feedback =
-      if (transformFeedback && !nativeGeometryAvailable) Some(new TransformFeedbackPipelineIO(config)) else None
+    val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
     val cancel = Input(Bool()); val busy = Output(Bool()); val taskDrained = Output(Bool())
   })
   val recordBytes = if (nativeGeometryAvailable) {
@@ -159,10 +157,12 @@ class TessellationSystemIsolineImageBinSource(
         rendererCredits,
         tessellationUniforms,
         evaluationPatchAvailable,
-        tessellationInfoAvailable
+        tessellationInfoAvailable,
+        transformFeedback
       )
     )
     source.io.task <> io.geometryTask.get; io.geometryTaskCompletion.get <> source.io.taskCompletion
+    if (transformFeedback) io.feedback.get <> source.io.feedback.get
     io.task.ready := false.B; io.taskCompletion.valid := false.B;
     io.taskCompletion.bits := 0.U.asTypeOf(io.taskCompletion.bits)
     io.completion.valid := source.io.completion.valid; source.io.completion.ready := io.completion.ready
@@ -272,7 +272,6 @@ class TessellationSystemTriangleImageBinSource(
     tessellationInfoAvailable: Boolean,
     nativeGeometryAvailable: Boolean
 ) extends Module {
-  require(!nativeGeometryAvailable || !transformFeedback)
   private val slots = VertexBinPipeline.binTransactions(engines, writeCredits, pagedCapacity)
   val io = IO(new Bundle {
     val begin = Flipped(Decoupled(new WindowPrimitiveBinReplayDescriptor))
@@ -326,8 +325,7 @@ class TessellationSystemTriangleImageBinSource(
     val rendererPermit = if (rendererCredits) Some(Input(Vec(engines, Bool()))) else None
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, slots));
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, slots)))
-    val feedback =
-      if (transformFeedback && !nativeGeometryAvailable) Some(new TransformFeedbackPipelineIO(config)) else None
+    val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
     val cancel = Input(Bool()); val busy = Output(Bool()); val taskDrained = Output(Bool())
   })
   val recordBytes = if (nativeGeometryAvailable) {
@@ -348,10 +346,12 @@ class TessellationSystemTriangleImageBinSource(
         rendererCredits,
         tessellationUniforms,
         evaluationPatchAvailable,
-        tessellationInfoAvailable
+        tessellationInfoAvailable,
+        transformFeedback
       )
     )
     source.io.task <> io.geometryTask.get; io.geometryTaskCompletion.get <> source.io.taskCompletion
+    if (transformFeedback) io.feedback.get <> source.io.feedback.get
     io.task.ready := false.B; io.taskCompletion.valid := false.B;
     io.taskCompletion.bits := 0.U.asTypeOf(io.taskCompletion.bits)
     io.completion.valid := source.io.completion.valid; source.io.completion.ready := io.completion.ready
@@ -461,7 +461,6 @@ class TessellationSystemQuadImageBinSource(
     tessellationInfoAvailable: Boolean,
     nativeGeometryAvailable: Boolean
 ) extends Module {
-  require(!nativeGeometryAvailable || !transformFeedback)
   private val slots = VertexBinPipeline.binTransactions(engines, writeCredits, pagedCapacity)
   val io = IO(new Bundle {
     val begin = Flipped(Decoupled(new WindowPrimitiveBinReplayDescriptor))
@@ -514,8 +513,7 @@ class TessellationSystemQuadImageBinSource(
     val rendererPermit = if (rendererCredits) Some(Input(Vec(engines, Bool()))) else None
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, slots));
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, slots)))
-    val feedback =
-      if (transformFeedback && !nativeGeometryAvailable) Some(new TransformFeedbackPipelineIO(config)) else None
+    val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
     val cancel = Input(Bool()); val busy = Output(Bool()); val taskDrained = Output(Bool())
   })
   val recordBytes = if (nativeGeometryAvailable) {
@@ -536,10 +534,12 @@ class TessellationSystemQuadImageBinSource(
         rendererCredits,
         tessellationUniforms,
         evaluationPatchAvailable,
-        tessellationInfoAvailable
+        tessellationInfoAvailable,
+        transformFeedback
       )
     )
     source.io.task <> io.geometryTask.get; io.geometryTaskCompletion.get <> source.io.taskCompletion
+    if (transformFeedback) io.feedback.get <> source.io.feedback.get
     io.task.ready := false.B; io.taskCompletion.valid := false.B;
     io.taskCompletion.bits := 0.U.asTypeOf(io.taskCompletion.bits)
     io.completion.valid := source.io.completion.valid; source.io.completion.ready := io.completion.ready
