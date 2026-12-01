@@ -179,7 +179,7 @@ void joint_geometry_feedback_live_run(struct native_kernel_session *s, unsigned 
         !m->native_waiting && live_feedback.phase == 4, "feedback draw and checkpoint retirement");
     live_feedback_exchange(m, 0, NULL);
     live_require(m->regs[GPU_REG_UCMD_STATUS / 4] == GPU_UCMD_STATUS_READY &&
-        m->regs[GPU_REG_IRQ / 4] == GPU_IRQ_ENABLE && !m->regs[GPU_REG_UCMD_COMPLETION / 4],
+        m->regs[GPU_REG_IRQ / 4] == GPU_IRQ_ENABLE,
         "feedback final completion POP did not drain");
     live_feedback.record = NULL;
     record->hardware = hardware;

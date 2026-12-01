@@ -846,6 +846,7 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
   PtePages ptes;
   uint32_t root=0,context=0,program=0,cookie=0;
   uint64_t control_page=0,checkpoint_hold=0;
+  std::array<uint32_t,3> checkpoint_result{};
   for(uint32_t phase=0;phase<opcodes.size();++phase) {
     const std::string stem="feedback-"+std::to_string(phase);
     const auto command_path=session/(stem+".request");
@@ -933,11 +934,17 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
         GPU_UCMD_COMPLETION_OPCODE(completion)==step.opcode && GPU_UCMD_COMPLETION_SUCCESS(completion) &&
         !GPU_UCMD_COMPLETION_STATUS(completion) && irq==(GPU_IRQ_ENABLE|GPU_IRQ_PENDING),
         "GJP4 completion did not match the active command");
+      if(control && actions[phase]==OPENGPU_TF_ACTION_EVICT)checkpoint_result={completion,low,high};
       if(!control)for(unsigned n=0;n<result.size();++n)result[n]=bus.read(joint_geometry_detail_address(n));
     } else {
-      require(status==GPU_UCMD_STATUS_READY && !completion && !low && !high && irq==GPU_IRQ_ENABLE &&
+      // POP clears validity and the detail words. The raw completion retains
+      // the last result until another command overwrites it.
+      require(status==GPU_UCMD_STATUS_READY && irq==GPU_IRQ_ENABLE &&
         !sim.model->io_m_irq && agent.drained() && !agent.traffic.read_faults && !agent.traffic.write_faults &&
-        checkpoint_hold>=32,"GJP4 final retirement did not drain");
+        std::array{completion,low,high}==checkpoint_result && checkpoint_hold>=32,
+        "GJP4 final retirement did not drain or lost the evicted completion");
+      for(unsigned n=0;n<result.size();++n)
+        require(!bus.read(joint_geometry_detail_address(n)),"GJP4 final POP retained stale GNZ3 detail");
       memory.write((output/"record-0.memory").string());
     }
     atomic_json(session/(stem+".response"),[&](auto &out) {
