@@ -250,6 +250,9 @@ def receipt_words(value, phase, command, context, row, *, mode='normal', read_fa
     if mode == FRAGMENT_READ_FAULT:
         require(detail[8:10] == (1, 0) and not any(detail[12:16]),
                 'fragment read fault must retire one patch without image stores or resolves')
+    if row.get('instanceDivisor'):
+        require(wide(detail, 8, 2) == wide(detail, 16, 5) == wide(detail, 33, 4) == 5,
+                'instanced geometry must retire five patches and admit five GS outputs')
     return struct.pack('<3I46IQ4I', row['record'], command, value['completion'], *detail,
                        read, legacy, status, 3, 1)
 
