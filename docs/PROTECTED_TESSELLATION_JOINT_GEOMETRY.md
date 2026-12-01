@@ -297,6 +297,12 @@ for stage in tcs tes; do
 done
 ```
 
+The compact two-CU GJP4 DUT passed the same 54 original Mesa records with
+4×4 frames. Both stages passed the physical faults, delayed-read cancellation,
+healthy reuse, image and guard checks, and acknowledged cleanup. Reproduce the
+GJP4 run by adding `--gjp4-profile` and selecting the GJP4 executor and model.
+The full 128 KiB L2 GJP4 replay remains pending.
+
 ### Original VS and FS uniform-data recovery
 
 The two-CU geometry DUT passed 27 original Mesa commands each for VS and FS.
