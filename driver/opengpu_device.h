@@ -38,6 +38,7 @@ struct opengpu_private_snapshot;
 struct opengpu_private_compute;
 struct opengpu_render_context;
 struct opengpu_feedback_command;
+struct opengpu_joint_feedback_draw;
 
 #define OPENGPU_NAME            "riscv-simt-opengpu"
 #define OPENGPU_COMPUTE_NAME    "opengpu0"
@@ -449,6 +450,12 @@ int opengpu_hw_protected_tessellation_joint_geometry_async(struct opengpu_device
     struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
     u32 job_segment, struct opengpu_tessellation_joint_geometry_completion *completion,
     struct dma_fence **fence);
+/* Return the real geometry fence after GTF1 has acknowledged the new
+ * checkpoint and evicted its owner. Errors preserve the supplied checkpoint. */
+int opengpu_hw_protected_tessellation_joint_geometry_feedback(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
+    u32 job_segment, struct opengpu_tessellation_joint_geometry_completion *completion,
+    struct opengpu_joint_feedback_draw *feedback, struct dma_fence **fence);
 /* Queue a trusted one-work-item kernel beside protected geometry, under the
  * same VM. Keep both owners through retirement. If only the first doorbell
  * is accepted, the compute fence completes with -EBUSY. */
@@ -661,6 +668,7 @@ int opengpu_protected_tessellation_joint_ioctl(struct drm_device *drm, void *dat
                                               struct drm_file *file);
 int opengpu_protected_tessellation_joint_geometry_ioctl(struct drm_device *drm, void *data,
                                                        struct drm_file *file);
+int opengpu_joint_feedback_ioctl(struct drm_device *drm, void *data, struct drm_file *file);
 int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
                                     struct drm_file *file);
 int opengpu_compute_get_fault_ioctl(struct drm_device *drm, void *data,

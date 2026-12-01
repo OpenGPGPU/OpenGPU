@@ -567,6 +567,49 @@ static bool snapshot_feedback_action_valid(enum snapshot_feedback_phase phase, u
     }
 }
 
+bool opengpu_private_snapshot_has_feedback(const struct opengpu_private_snapshot *owner)
+{
+    return owner && owner->feedback;
+}
+
+int opengpu_private_snapshot_feedback_scope_locked(const struct opengpu_private_snapshot *owner,
+    bool raster_discard, struct opengpu_tessellation_scope *scope)
+{
+    const struct snapshot_feedback *feedback = owner->feedback;
+
+    lockdep_assert_held(&owner->gpu->hw.submit_lock);
+    if (!feedback || owner->phase != SNAPSHOT_PUBLISHED ||
+        owner->gpu->hw.feedback_owner != owner || feedback->phase != SNAPSHOT_FEEDBACK_RUNNING)
+        return -EINVAL;
+    if (feedback->checkpoint.status)
+        return -EIO;
+    *scope = (struct opengpu_tessellation_scope) {
+        .flags = GPU_UCMD_FLAG_FEEDBACK_CAPTURE |
+            (raster_discard ? GPU_UCMD_FLAG_RASTER_DISCARD : 0),
+        .program = feedback->capture.program, .cookie = feedback->capture.cookie,
+    };
+    return 0;
+}
+
+int opengpu_private_snapshot_feedback_recover_locked(struct opengpu_private_snapshot *owner)
+{
+    struct opengpu_device *gpu = owner->gpu;
+    struct snapshot_feedback *feedback = owner->feedback;
+    int ret;
+
+    lockdep_assert_held(&gpu->hw.submit_lock);
+    if (!feedback || feedback->phase == SNAPSHOT_FEEDBACK_ABSENT)
+        return 0;
+    if (gpu->hw.feedback_owner != owner)
+        return -EIO;
+    ret = opengpu_hw_feedback_recover_locked(gpu);
+    if (!ret) {
+        feedback->phase = SNAPSHOT_FEEDBACK_ABSENT;
+        gpu->hw.feedback_owner = NULL;
+    }
+    return ret;
+}
+
 int opengpu_private_snapshot_feedback_control_locked(struct opengpu_private_snapshot *owner,
     u32 action, struct opengpu_feedback_checkpoint *checkpoint)
 {
@@ -620,12 +663,8 @@ int opengpu_private_snapshot_feedback_control_locked(struct opengpu_private_snap
     }
     if (ret) {
         feedback->phase = SNAPSHOT_FEEDBACK_UNCERTAIN;
-        if (!opengpu_hw_feedback_recover_locked(gpu)) {
-            feedback->phase = SNAPSHOT_FEEDBACK_ABSENT;
-            gpu->hw.feedback_owner = NULL;
-        } else {
+        if (opengpu_private_snapshot_feedback_recover_locked(owner))
             WRITE_ONCE(gpu->hw.wedged, true);
-        }
         return ret;
     }
     feedback->checkpoint = result;
@@ -1023,14 +1062,7 @@ int opengpu_private_snapshot_retire(struct opengpu_private_snapshot *owner)
     if (owner->feedback) {
         mutex_lock(&gpu->hw.submit_lock);
         owner->phase = SNAPSHOT_FAILED;
-        ret = 0;
-        if (owner->feedback->phase != SNAPSHOT_FEEDBACK_ABSENT) {
-            ret = gpu->hw.feedback_owner == owner ? opengpu_hw_feedback_recover_locked(gpu) : -EIO;
-            if (!ret) {
-                owner->feedback->phase = SNAPSHOT_FEEDBACK_ABSENT;
-                gpu->hw.feedback_owner = NULL;
-            }
-        }
+        ret = opengpu_private_snapshot_feedback_recover_locked(owner);
         mutex_unlock(&gpu->hw.submit_lock);
         if (ret)
             goto quarantine;

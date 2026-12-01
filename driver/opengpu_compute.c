@@ -314,6 +314,7 @@ static void opengpu_context_release(struct kref *ref)
 
     if (opengpu_mmu_vm_destroy(context->gpu, &context->vm))
         return; /* Quarantine the container and bindings with its live VM. */
+    opengpu_joint_feedback_context_release(context);
     for (i = 0; i < ARRAY_SIZE(context->bindings); i++) {
         if (!context->bindings[i])
             continue;
@@ -642,7 +643,8 @@ int opengpu_compute_context_create_ioctl(struct drm_device *drm, void *data,
     ret = opengpu_mmu_vm_create(gpu, &context->vm);
     if (ret && ret != -EOPNOTSUPP)
         goto err_entity;
-    context->vm.reserve_joint_lds = context->vm.enabled && gpu->hw.joint_tessellation.available;
+    context->vm.reserve_joint_lds = context->vm.enabled &&
+        (gpu->hw.joint_tessellation.available || gpu->hw.joint_geometry.available);
 
     mutex_lock(&render_file->lock);
     ret = idr_alloc(&render_file->contexts, context, 1, 0, GFP_KERNEL);

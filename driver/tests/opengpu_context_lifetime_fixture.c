@@ -51,6 +51,8 @@ static void drm_sched_entity_destroy(struct drm_sched_entity *e)
 { assert(e==&test_context->entity); entity_destroys++; }
 static int opengpu_wait_fence(struct opengpu_device *g, struct dma_fence **f, bool i)
 { (void)g; assert(!i); *f=NULL; return -ETIMEDOUT; }
+static void opengpu_joint_feedback_context_release(struct opengpu_render_context *context)
+{ assert(context==test_context); }
 #include "context_lifetime_under_test.inc"
 #include "context_destroy_under_test.inc"
 

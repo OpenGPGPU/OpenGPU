@@ -24,7 +24,8 @@ struct drm_sched_job {struct drm_sched_fence *s_fence;struct drm_sched_job *next
 struct opengpu_device;
 static void native_fixture_progress(struct opengpu_device *);
 #define OPENGPU_PRIVATE_SNAPSHOT_PROGRESS(gpu) native_fixture_progress(gpu)
-#define OPENGPU_PRIVATE_SNAPSHOT_CONTEXT_EXTRA struct drm_sched_entity entity;struct dma_fence *last_fence;
+#define OPENGPU_PRIVATE_SNAPSHOT_CONTEXT_EXTRA struct drm_sched_entity entity;struct dma_fence *last_fence; \
+    struct opengpu_joint_feedback_object *feedback_objects;
 #define OPENGPU_PRIVATE_SNAPSHOT_TEST_MAIN native_owner_component_regression
 #ifdef OPENGPU_NATIVE_MMIO
 #define OPENGPU_NATIVE_MMIO_DECLARE
@@ -97,6 +98,7 @@ struct dma_resv_iter {struct dma_resv *resv;unsigned index;int usage;};
 struct opengpu_sched_dep {struct drm_gem_object *object;int wait_usage,signal_usage;};
 enum {OPENGPU_SCHED_NATIVE_BINNED=8,OPENGPU_SCHED_TESSELLATION=7,OPENGPU_SCHED_PROTECTED_TESSELLATION=9};
 struct opengpu_sched_job {struct drm_sched_job base;struct opengpu_device *gpu;
+    struct opengpu_joint_feedback_draw *joint_feedback;
     struct opengpu_render_context *context;const struct opengpu_vm *vm;unsigned type;
     struct opengpu_private_snapshot *native_owner;u32 native_job_segment;void *native_quarantine_refs;u32 native_quarantine_refcount;
     struct opengpu_tessellation_joint_completion *joint_report;
@@ -321,6 +323,10 @@ int opengpu_hw_protected_tessellation_joint_geometry_profile(const struct opengp
 int opengpu_hw_protected_tessellation_joint_geometry_async(struct opengpu_device *,
     struct opengpu_private_snapshot *,const struct opengpu_render_context *,u32,
     struct opengpu_tessellation_joint_geometry_completion *,struct dma_fence **);
+int opengpu_hw_protected_tessellation_joint_geometry_feedback(struct opengpu_device *,
+    struct opengpu_private_snapshot *,const struct opengpu_render_context *,u32,
+    struct opengpu_tessellation_joint_geometry_completion *,struct opengpu_joint_feedback_draw *,
+    struct dma_fence **);
 #else
 static int opengpu_hw_protected_tessellation_joint_profile(const struct opengpu_device *gpu,
     struct opengpu_protected_tessellation_joint_profile *profile)
@@ -384,6 +390,14 @@ static int opengpu_hw_protected_tessellation_joint_geometry_async(struct opengpu
     if(!*fence)return -ENOMEM;
     (*fence)->refs=1;(*fence)->seqno=++running->next_seq;running->hardware=*fence;
     return 0;
+}
+static int opengpu_hw_protected_tessellation_joint_geometry_feedback(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
+    u32 segment, struct opengpu_tessellation_joint_geometry_completion *report,
+    struct opengpu_joint_feedback_draw *feedback, struct dma_fence **fence)
+{
+    (void)gpu; (void)owner; (void)context; (void)segment; (void)report; (void)feedback; (void)fence;
+    return -EOPNOTSUPP;
 }
 #endif
 #define kzalloc native_submission_alloc
@@ -807,6 +821,7 @@ int native_kernel_session_destroy(struct native_kernel_session *s)
         (!native_mmio_state(&s->gpu)->cleanup_done || !s->context_destroyed))return -EBUSY;
 #endif
     running=s;copy_gpu=&s->gpu;
+    opengpu_joint_feedback_context_release(&s->context);
     for(struct native_original *o=s->originals;o;o=o->next)
         if(o->refs!=(o->visible?1:0))return -EBUSY;
     if(!s->context_destroyed){
@@ -1015,11 +1030,15 @@ static void test_geometry_async_dispatch(struct native_kernel_session *s)
 #include "opengpu_joint_drm_inputs.inc"
 static void test_joint_geometry_submit(void)
 {
-    _Static_assert(sizeof(struct drm_opengpu_submit_tessellation_joint_geometry) == 160, "geometry ioctl size");
+    _Static_assert(sizeof(struct drm_opengpu_submit_tessellation_joint_geometry) == 168, "geometry ioctl size");
+    _Static_assert(offsetof(struct drm_opengpu_submit_tessellation_joint_geometry, feedback_id) == 160,
+        "geometry v1 prefix size");
     _Static_assert(offsetof(struct drm_opengpu_submit_tessellation_joint_geometry, geometry_plans) == 152,
         "geometry plans pointer offset");
     _Static_assert(sizeof(struct opengpu_joint_geometry_plan) == 1568, "geometry plan size");
     _Static_assert(offsetof(struct opengpu_joint_geometry_plan, gng) == 280, "unbound GNG offset");
+    _Static_assert(sizeof(struct drm_opengpu_joint_feedback) == 80, "feedback ioctl size");
+    _Static_assert(sizeof(struct drm_opengpu_joint_feedback_layout) == 376, "feedback layout size");
     for(u32 domain=0;domain<3;++domain) {
         struct native_kernel_session *s=native_kernel_session_create(7);assert(s);
         test_next_handle=0;

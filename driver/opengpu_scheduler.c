@@ -13,7 +13,20 @@ opengpu_sched_job_from_base(struct drm_sched_job *base)
 
 static struct dma_fence *opengpu_sched_run_job(struct drm_sched_job *base)
 {
-    return opengpu_job_run(opengpu_sched_job_from_base(base));
+    struct opengpu_sched_job *job = opengpu_sched_job_from_base(base);
+    struct drm_gpu_scheduler *sched = &job->gpu->compute.scheduler;
+    struct dma_fence *fence;
+    unsigned long remaining;
+
+    if (!job->joint_feedback)
+        return opengpu_job_run(job);
+    /* A feedback draw contains several bounded hardware commands. Their
+     * individual watchdogs and fence waits stay active while this scheduler
+     * credit covers the draw and both checkpoint acknowledgements. */
+    remaining = drm_sched_suspend_timeout(sched);
+    fence = opengpu_job_run(job);
+    drm_sched_resume_timeout(sched, remaining);
+    return fence;
 }
 
 static enum drm_gpu_sched_stat

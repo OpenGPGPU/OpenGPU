@@ -16,10 +16,19 @@ struct opengpu_feedback_layout {
     } views[OPENGPU_TF_BINDINGS];
 };
 
+bool opengpu_feedback_layout_valid(const struct opengpu_feedback_layout *layout);
+
 struct opengpu_feedback_checkpoint {
     u64 offsets[OPENGPU_TF_BINDINGS], primitives, vertices;
     u32 status;
     bool paused;
+};
+
+/* A saved, evicted checkpoint may be restored for one protected draw.
+ * On success checkpoint is replaced after the updated state is evicted. */
+struct opengpu_joint_feedback_draw {
+    struct opengpu_feedback_checkpoint checkpoint;
+    bool restore, raster_discard;
 };
 
 struct opengpu_feedback_control {
