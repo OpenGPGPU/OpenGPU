@@ -18,6 +18,8 @@ enum { WIDTH = 4, HEIGHT = 4, IMAGE_PITCH = 192,
     IMAGE_OFFSET = 64, UBO_STRIDE = 16448, UBO_BYTES = 16384, DEFAULT_WORDS = 1024 };
 /* The retained compiler API uses native stage IDs in linked order. */
 static const unsigned stages[] = {0, 4, 5, 3, 1};
+static const enum pipe_shader_type pipe_stages[] = {PIPE_SHADER_VERTEX, PIPE_SHADER_TESS_CTRL,
+    PIPE_SHADER_TESS_EVAL, PIPE_SHADER_GEOMETRY, PIPE_SHADER_FRAGMENT};
 static struct native_kernel_session *session;
 static struct native_kernel_profile *profile;
 
@@ -91,43 +93,58 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     assert(link);
     struct opengpu_native_five_program *program = opengpu_native_five_program_create_driver(pipe, link, 2);
     assert(program);
-    struct opengpu_native_five_constants *constants = opengpu_native_five_constants_create(pipe);
-    assert(constants);
-    struct pipe_context *sink = opengpu_native_five_constants_pipe(constants);
     struct opengpu_native_joint_view ubo = view(pipe->screen, 72 * UBO_STRIDE + 256, 0);
     uint32_t *values = map_view(&ubo);
     for (unsigned i = 0; i < ubo.bytes / 4; i++)
         values[i] = 0x13579bdfu + i * 33u;
     struct pipe_resource *buffers[72] = {0};
     unsigned offsets[72] = {0}, sizes[72] = {0};
+    enum pipe_shader_type rebound_stage = PIPE_SHADER_TYPES;
+    unsigned rebound_slot = 0;
     for (unsigned s = 0; s < 5; s++) {
         assert(opengpu_native_five_blocks(link, stages[s]) == 12);
         assert(opengpu_native_five_defaults(link, stages[s]) == DEFAULT_WORDS);
         uint32_t defaults[DEFAULT_WORDS];
         for (unsigned i = 0; i < DEFAULT_WORDS; i++)
             defaults[i] = 0x76543210u - i - s * 4096;
-        assert(!opengpu_native_five_bind_defaults(link, sink, stages[s], defaults, DEFAULT_WORDS));
+        assert(!opengpu_native_five_bind_defaults(link, pipe, stages[s], defaults, DEFAULT_WORDS));
         for (unsigned slot = 0; slot < 12; slot++) {
             unsigned binding = opengpu_native_five_binding(link, stages[s], slot);
             assert(binding < 72 && !buffers[binding]);
             buffers[binding] = ubo.resource;
             offsets[binding] = 4 + binding * UBO_STRIDE;
             sizes[binding] = UBO_BYTES;
+            if (binding == 71) {
+                rebound_stage = pipe_stages[s];
+                rebound_slot = slot + 1;
+            }
         }
     }
-    assert(buffers[71] && !opengpu_native_five_bind_ubos(link, sink, buffers, offsets, sizes));
-    struct opengpu_native_five_source *source = opengpu_native_five_source_create(program, constants);
+    assert(buffers[71] && rebound_slot && !opengpu_native_five_bind_ubos(link, pipe, buffers, offsets, sizes));
+    struct opengpu_native_five_source *source = opengpu_native_five_source_create_bound(program);
     assert(source);
+    pipe->set_constant_buffer(pipe, rebound_stage, rebound_slot, false, NULL);
+    assert(!opengpu_native_five_source_create_bound(program) && errno == EINVAL);
     struct opengpu_native_joint_view rebound = view(pipe->screen, UBO_BYTES, 64);
     memset(map_view(&rebound), 0x5a, UBO_BYTES);
     buffers[71] = rebound.resource;
     offsets[71] = rebound.offset;
-    assert(!opengpu_native_five_bind_ubos(link, sink, buffers, offsets, sizes));
+    assert(!opengpu_native_five_bind_ubos(link, pipe, buffers, offsets, sizes));
     uint32_t replacement_defaults[DEFAULT_WORDS] = {0};
-    assert(!opengpu_native_five_bind_defaults(link, sink, 1, replacement_defaults, DEFAULT_WORDS));
+    assert(!opengpu_native_five_bind_defaults(link, pipe, 1, replacement_defaults, DEFAULT_WORDS));
+    struct pipe_constant_buffer current;
+    assert(!opengpu_native_joint_geometry_uniform_binding(pipe, rebound_stage, rebound_slot, &current));
+    assert(current.buffer == rebound.resource && current.buffer_offset == rebound.offset &&
+        current.buffer_size == UBO_BYTES);
+    assert(!opengpu_native_joint_geometry_uniform_binding(pipe, PIPE_SHADER_FRAGMENT, 0, &current));
+    assert(current.buffer_offset == 0 && current.buffer_size == sizeof(replacement_defaults));
+    const void *current_defaults = pipe_opengpu_resource_map(opengpu_resource(current.buffer)->gpu);
+    assert(current_defaults && !memcmp(current_defaults, replacement_defaults, sizeof(replacement_defaults)));
     /* The submitter receives the old binding 71 and FS default window
      * after both have been rebound and the caller releases its references. */
-    opengpu_native_five_constants_destroy(constants);
+    for (unsigned i = 0; i < 5; i++)
+        for (unsigned slot = 0; slot < 13; slot++)
+            pipe->set_constant_buffer(pipe, pipe_stages[i], slot, false, NULL);
     opengpu_native_five_program_destroy(program);
     opengpu_native_five_link_destroy(link);
     pipe_resource_reference(&rebound.resource, NULL);

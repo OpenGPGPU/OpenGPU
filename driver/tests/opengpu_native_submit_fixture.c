@@ -536,7 +536,12 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
 {
     u64 value=0;
     if(!p || !output || !p->limits.available || p->missing)return -EINVAL;
-    if(param==OPENGPU_PARAM_DRIVER_FEATURES)value=(p->joint.available||p->joint_geometry.available)?0:OPENGPU_DRIVER_FEATURE_NATIVE_BINNED;
+    if(param==OPENGPU_PARAM_DRIVER_FEATURES) {
+        if (p->joint_geometry.available)
+            value = OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY;
+        else if (!p->joint.available)
+            value = OPENGPU_DRIVER_FEATURE_NATIVE_BINNED;
+    }
     else if(param==OPENGPU_PARAM_CAPABILITIES)value=p->capabilities;
     else if(param==OPENGPU_PARAM_SHADER_CONFIG){
         for(unsigned i=0;i<p->word_count;i++)if(p->words[i].address==GPU_REG_SHADER_CONFIG)value=p->words[i].value;

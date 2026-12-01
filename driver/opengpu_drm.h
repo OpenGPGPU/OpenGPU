@@ -290,6 +290,8 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGE_FLOAT_EXCHANGE (1ull << 43)
 /* Version-2 indirect snapshots: optional counter and shared count kernarg. */
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_INDIRECT_RESOURCES_V2 (1ull << 44)
+/* Verified joint GJP2/GJP3 render-node submission and discovery. */
+#define OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY (1ull << 45)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u

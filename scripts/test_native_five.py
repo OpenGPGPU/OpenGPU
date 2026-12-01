@@ -391,7 +391,8 @@ def main():
     if a.negative_controls:
         controls=(
           ('gs-default-retention','userspace/gallium/opengpu_native_five_constants.c',
-           'v->refs++;b->slots[s][k]=v;', 'if(s!=3||k){v->refs++;}b->slots[s][k]=v;',r'GS_DEFAULT_LEASE_LOST'),
+           'v->refs++;\n                    b->slots[s][k] = v;',
+           'if (s != 3 || k) v->refs++;\n                    b->slots[s][k] = v;',r'GS_DEFAULT_LEASE_LOST'),
           ('evaluation-component-map','userspace/gallium/opengpu_native_five_program.c',
            'component=c.vertex[slot].base+bits(c.vertex[slot].mask&((1u<<ch)-1));','component=0;',r'd\.evaluation_components\[4\]\.component\s*==\s*4'),
           ('geometry-layer-load','userspace/gallium/opengpu_native_uniform_emit.c',
