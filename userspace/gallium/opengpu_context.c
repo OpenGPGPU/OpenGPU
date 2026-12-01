@@ -155,6 +155,25 @@ struct opengpu_compute_state {
     struct opengpu_compute_state *next;
 };
 
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+struct opengpu_joint_feedback_target {
+    struct pipe_stream_output_target base;
+    unsigned offset;
+    struct opengpu_joint_capture *checkpoint;
+};
+
+struct opengpu_joint_capture {
+    struct opengpu_joint_capture *next;
+    /* The stage and target destructors remove their capture entries. The
+     * active binding holds the target references and the DRM object holds GEMs. */
+    const struct opengpu_native_five_stage *gs;
+    struct pipe_stream_output_target *targets[PIPE_MAX_SO_BUFFERS];
+    unsigned starts[PIPE_MAX_SO_BUFFERS];
+    unsigned id, buffers, state;
+    bool failed;
+};
+#endif
+
 struct opengpu_context {
     struct pipe_context base;
     struct pipe_opengpu_context *gpu;
@@ -175,13 +194,17 @@ struct opengpu_context {
     struct opengpu_native_joint_runtime native_joint_runtime;
     bool native_joint_geometry;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-    const struct opengpu_native_five_stage *joint_stages[5];
+    struct opengpu_native_five_stage *joint_stages[5];
     struct opengpu_native_five_program *joint_program;
     unsigned joint_patch_vertices;
     unsigned joint_pass;
     unsigned joint_sample_mask;
     struct pipe_fence_handle *joint_fence;
     bool joint_fence_complete;
+    struct pipe_stream_output_target *joint_targets[PIPE_MAX_SO_BUFFERS];
+    unsigned joint_target_count;
+    int joint_feedback_error;
+    struct opengpu_joint_capture *joint_capture, *joint_captures;
 #endif
     unsigned cs_access[4];
     int cs_binding_error;
@@ -1516,8 +1539,285 @@ int opengpu_vertex_lower_kind(const void *tokens, uint32_t *code,
 }
 
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+static struct opengpu_joint_feedback_target *joint_feedback_target(struct pipe_stream_output_target *target)
+{
+    return (struct opengpu_joint_feedback_target *)target;
+}
+
+static int joint_feedback_control(struct opengpu_context *ctx, struct drm_opengpu_joint_feedback *request)
+{
+    request->version = OPENGPU_JOINT_FEEDBACK_VERSION;
+    request->context_id = opengpu_gallium_context_id(&ctx->base);
+    const int fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(ctx->base.screen));
+    return opengpu_joint_feedback_control(fd, request);
+}
+
+static int joint_feedback_transition(struct opengpu_context *ctx, struct opengpu_joint_capture *capture,
+    unsigned operation, unsigned state)
+{
+    struct drm_opengpu_joint_feedback request = {.operation = operation, .feedback_id = capture->id};
+    if (joint_feedback_control(ctx, &request))
+        return -1;
+    capture->state = state;
+    return 0;
+}
+
+static void joint_feedback_remove(struct opengpu_context *ctx, struct opengpu_joint_capture **link)
+{
+    struct opengpu_joint_capture *capture = *link;
+    *link = capture->next;
+    if (ctx->joint_capture == capture)
+        ctx->joint_capture = NULL;
+    for (unsigned i = 0; i < capture->buffers; i++) {
+        struct opengpu_joint_feedback_target *target = joint_feedback_target(capture->targets[i]);
+        if (target->checkpoint == capture)
+            target->checkpoint = NULL;
+    }
+    int saved = errno;
+    if (joint_feedback_transition(ctx, capture, OPENGPU_JOINT_FEEDBACK_DESTROY, OPENGPU_JOINT_FEEDBACK_IDLE))
+        gpu_failed("joint feedback object destruction");
+    errno = saved;
+    FREE(capture);
+}
+
+static int joint_feedback_checkpoint(struct opengpu_context *ctx, struct opengpu_joint_capture *capture)
+{
+    struct drm_opengpu_joint_feedback query = {
+        .operation = OPENGPU_JOINT_FEEDBACK_QUERY, .feedback_id = capture->id,
+    };
+    if (joint_feedback_control(ctx, &query))
+        return -1;
+    for (unsigned i = 0; i < capture->buffers; i++) {
+        const struct pipe_stream_output_target *target = capture->targets[i];
+        if (query.offsets[i] > target->buffer_size - capture->starts[i]) {
+            errno = EIO;
+            return -1;
+        }
+    }
+    for (unsigned i = 0; i < capture->buffers; i++)
+        joint_feedback_target(capture->targets[i])->offset = capture->starts[i] + query.offsets[i];
+    return 0;
+}
+
+static int pause_joint_feedback_capture(struct opengpu_context *ctx)
+{
+    struct opengpu_joint_capture *capture = ctx->joint_capture;
+    if (!capture)
+        return 0;
+    if (capture->state == OPENGPU_JOINT_FEEDBACK_ACTIVE &&
+        joint_feedback_transition(ctx, capture, OPENGPU_JOINT_FEEDBACK_PAUSE, OPENGPU_JOINT_FEEDBACK_PAUSED)) {
+        /* END can retire a drained failed draw and preserve the old cursor. */
+        if (errno == ETIME || errno == ETIMEDOUT || errno == EINTR ||
+            joint_feedback_transition(ctx, capture, OPENGPU_JOINT_FEEDBACK_END, OPENGPU_JOINT_FEEDBACK_IDLE))
+            return -1;
+        capture->failed = true;
+    } else if (joint_feedback_checkpoint(ctx, capture)) {
+        return -1;
+    }
+    ctx->joint_capture = NULL;
+    return 0;
+}
+
+static struct pipe_stream_output_target *create_joint_feedback_target(struct pipe_context *pipe,
+    struct pipe_resource *buffer, unsigned offset, unsigned bytes)
+{
+    if (!buffer || buffer->screen != pipe->screen || buffer->target != PIPE_BUFFER ||
+        (offset & 3) || (bytes & 3) || !bytes || offset > buffer->width0 || bytes > buffer->width0 - offset) {
+        errno = EINVAL;
+        return NULL;
+    }
+    struct opengpu_joint_feedback_target *target = CALLOC_STRUCT(opengpu_joint_feedback_target);
+    if (!target)
+        return NULL;
+    target->base.context = pipe;
+    target->base.reference.count = 1;
+    target->base.buffer_offset = offset;
+    target->base.buffer_size = bytes;
+    pipe_resource_reference(&target->base.buffer, buffer);
+    return &target->base;
+}
+
+static void destroy_joint_feedback_target(struct pipe_context *pipe, struct pipe_stream_output_target *target)
+{
+    struct opengpu_context *ctx = octx(pipe);
+    struct opengpu_joint_capture **link = &ctx->joint_captures;
+    while (*link) {
+        struct opengpu_joint_capture *capture = *link;
+        bool found = false;
+        for (unsigned i = 0; i < capture->buffers; i++)
+            found |= capture->targets[i] == target;
+        if (found)
+            joint_feedback_remove(ctx, link);
+        else
+            link = &capture->next;
+    }
+    pipe_resource_reference(&target->buffer, NULL);
+    FREE(joint_feedback_target(target));
+}
+
+static uint32_t joint_feedback_target_offset(struct pipe_stream_output_target *target)
+{
+    return joint_feedback_target(target)->offset;
+}
+
+static void set_joint_feedback_targets(struct pipe_context *pipe, unsigned count,
+    struct pipe_stream_output_target **targets, const unsigned *offsets)
+{
+    struct opengpu_context *ctx = octx(pipe);
+    if (count > ARRAY_SIZE(ctx->joint_targets) || (count && (!targets || !offsets)))
+        goto invalid;
+    for (unsigned i = 0; i < count; i++)
+        if (targets[i] && (targets[i]->context != pipe ||
+            (offsets[i] != UINT_MAX && ((offsets[i] & 3) || offsets[i] >= targets[i]->buffer_size))))
+            goto invalid;
+    if (pause_joint_feedback_capture(ctx))
+        goto fail;
+    /* Retain the new binding before dropping any of the previous slots. */
+    struct pipe_stream_output_target *next[PIPE_MAX_SO_BUFFERS] = {0};
+    for (unsigned i = 0; i < count; i++) {
+        pipe_so_target_reference(&next[i], targets[i]);
+        if (next[i] && offsets[i] != UINT_MAX) {
+            struct opengpu_joint_feedback_target *target = joint_feedback_target(next[i]);
+            target->offset = offsets[i];
+            target->checkpoint = NULL;
+        }
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(next); i++) {
+        pipe_so_target_reference(&ctx->joint_targets[i], NULL);
+        ctx->joint_targets[i] = next[i];
+    }
+    ctx->joint_target_count = count;
+    ctx->joint_feedback_error = 0;
+    return;
+invalid:
+    errno = EINVAL;
+fail:
+    ctx->joint_feedback_error = errno;
+    gpu_failed("joint feedback target binding");
+}
+
+static struct opengpu_joint_capture **joint_feedback_slot(struct opengpu_context *ctx, unsigned buffers)
+{
+    const struct opengpu_native_five_stage *gs = ctx->joint_stages[PIPE_SHADER_GEOMETRY];
+    struct opengpu_joint_capture **link = &ctx->joint_captures;
+    while (*link) {
+        struct opengpu_joint_capture *capture = *link;
+        if (capture->gs == gs && capture->buffers == buffers &&
+            !memcmp(capture->targets, ctx->joint_targets, buffers * sizeof(capture->targets[0])))
+            break;
+        link = &capture->next;
+    }
+    return link;
+}
+
+static struct opengpu_joint_capture *create_joint_feedback_capture(struct opengpu_context *ctx,
+    const struct opengpu_native_five_description *shader)
+{
+    const struct opengpu_native_five_feedback *feedback = &shader->feedback;
+    struct pipe_opengpu_screen *screen = opengpu_screen_gpu(ctx->base.screen);
+    struct drm_opengpu_joint_feedback_layout layout = {
+        .program = shader->code[PIPE_SHADER_GEOMETRY], .kind = shader->geometry.layout.output_topology,
+        .buffers = feedback->buffers,
+        .flags = feedback->buffers == 1 ? OPENGPU_JOINT_FEEDBACK_INTERLEAVED : 0,
+    };
+    memcpy(layout.components, feedback->components, sizeof(layout.components));
+    memcpy(layout.selectors, feedback->selectors, sizeof(layout.selectors));
+    struct opengpu_joint_capture *capture = CALLOC_STRUCT(opengpu_joint_capture);
+    if (!capture)
+        return NULL;
+    capture->gs = ctx->joint_stages[PIPE_SHADER_GEOMETRY];
+    capture->buffers = feedback->buffers;
+    for (unsigned i = 0; i < capture->buffers; i++) {
+        struct pipe_stream_output_target *target = ctx->joint_targets[i];
+        unsigned start = joint_feedback_target(target)->offset;
+        const struct pipe_opengpu_uniform_view view = {
+            opengpu_resource(target->buffer)->gpu, (uint64_t)target->buffer_offset + start,
+            target->buffer_size - start,
+        };
+        if (pipe_opengpu_native_source_view(screen, &view, &layout.targets[i]))
+            goto fail;
+        capture->targets[i] = target;
+        capture->starts[i] = start;
+    }
+    struct drm_opengpu_joint_feedback request = {
+        .operation = OPENGPU_JOINT_FEEDBACK_CREATE, .layout = (uintptr_t)&layout,
+    };
+    if (joint_feedback_control(ctx, &request))
+        goto fail;
+    if (!request.feedback_id) {
+        errno = EIO;
+        goto fail;
+    }
+    capture->id = request.feedback_id;
+    return capture;
+fail:
+    FREE(capture);
+    return NULL;
+}
+
+static int prepare_joint_feedback_capture(struct opengpu_context *ctx,
+    const struct opengpu_native_five_description *shader)
+{
+    const unsigned buffers = shader->feedback.buffers;
+    if (!buffers || buffers > ctx->joint_target_count) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    for (unsigned i = 0; i < buffers; i++)
+        if (!ctx->joint_targets[i]) {
+            errno = EINVAL;
+            return -1;
+        }
+    struct opengpu_joint_capture **slot = joint_feedback_slot(ctx, buffers);
+    struct opengpu_joint_capture *capture = *slot;
+    if (ctx->joint_capture != capture && pause_joint_feedback_capture(ctx))
+        return -1;
+    if (capture) {
+        bool append = true, same_starts = true;
+        for (unsigned i = 0; i < buffers; i++) {
+            const struct opengpu_joint_feedback_target *target = joint_feedback_target(capture->targets[i]);
+            append &= target->checkpoint == capture;
+            same_starts &= capture->starts[i] == target->offset;
+        }
+        if (append && capture->state == OPENGPU_JOINT_FEEDBACK_PAUSED) {
+            if (joint_feedback_transition(ctx, capture, OPENGPU_JOINT_FEEDBACK_RESUME, OPENGPU_JOINT_FEEDBACK_ACTIVE))
+                return -1;
+            ctx->joint_capture = capture;
+            return 0;
+        }
+        if (append && capture->state == OPENGPU_JOINT_FEEDBACK_ACTIVE && ctx->joint_capture == capture)
+            return 0;
+        if (append && capture->failed) {
+            errno = EIO;
+            return -1;
+        }
+        if (same_starts) {
+            if (capture->state != OPENGPU_JOINT_FEEDBACK_IDLE &&
+                joint_feedback_transition(ctx, capture, OPENGPU_JOINT_FEEDBACK_END, OPENGPU_JOINT_FEEDBACK_IDLE))
+                return -1;
+        } else {
+            joint_feedback_remove(ctx, slot);
+            capture = NULL;
+        }
+    }
+    if (!capture) {
+        capture = create_joint_feedback_capture(ctx, shader);
+        if (!capture)
+            return -1;
+        capture->next = *slot;
+        *slot = capture;
+    }
+    if (joint_feedback_transition(ctx, capture, OPENGPU_JOINT_FEEDBACK_BEGIN, OPENGPU_JOINT_FEEDBACK_ACTIVE))
+        return -1;
+    capture->failed = false;
+    for (unsigned i = 0; i < buffers; i++)
+        joint_feedback_target(capture->targets[i])->checkpoint = capture;
+    ctx->joint_capture = capture;
+    return 0;
+}
+
 static void bind_joint_stage(struct opengpu_context *ctx, enum pipe_shader_type stage,
-    const struct opengpu_native_five_stage *shader)
+    struct opengpu_native_five_stage *shader)
 {
     if (ctx->joint_stages[stage] == shader)
         return;
@@ -1540,9 +1840,17 @@ static void delete_joint_stage(struct opengpu_context *ctx, struct opengpu_nativ
 {
     if (!shader)
         return;
+    struct opengpu_joint_capture **link = &ctx->joint_captures;
+    while (*link) {
+        if ((*link)->gs == shader)
+            joint_feedback_remove(ctx, link);
+        else
+            link = &(*link)->next;
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(ctx->joint_stages); i++)
         if (ctx->joint_stages[i] == shader)
             bind_joint_stage(ctx, i, NULL);
+    pipe_opengpu_resource_destroy(opengpu_screen_gpu(ctx->base.screen), shader->geometry_code.resource);
     opengpu_native_five_stage_destroy(shader);
 }
 
@@ -1585,7 +1893,7 @@ struct opengpu_native_five_source *opengpu_native_five_context_source(struct pip
 {
     if (!pipe) { errno = EINVAL; return NULL; }
     struct opengpu_context *ctx = octx(pipe);
-    const struct opengpu_native_five_stage *const *stages = ctx->joint_stages;
+    struct opengpu_native_five_stage *const *stages = ctx->joint_stages;
     if (!ctx->native_joint_geometry) { errno = ENOTSUP; return NULL; }
     for (unsigned i = 0; i < ARRAY_SIZE(ctx->joint_stages); i++)
         if (!stages[i] || !stages[i]->linked) { errno = EINVAL; return NULL; }
@@ -1607,7 +1915,8 @@ struct opengpu_native_five_source *opengpu_native_five_context_source(struct pip
             input.tokens[i] = stages[i]->tokens;
             input.words[i] = stages[i]->words;
         }
-        ctx->joint_program = opengpu_native_five_compile_driver(pipe, &input, ctx->joint_patch_vertices);
+        ctx->joint_program = opengpu_native_five_compile_driver(pipe, &input, ctx->joint_patch_vertices,
+            &stages[PIPE_SHADER_GEOMETRY]->geometry_code);
         if (!ctx->joint_program)
             return NULL;
     }
@@ -4418,12 +4727,16 @@ static void draw_with_index_ownership(struct pipe_context *pipe,
 
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 static int capture_joint_raster(const struct opengpu_context *ctx,
-    struct opengpu_native_joint_raster *raster)
+    struct opengpu_native_joint_raster *raster, bool feedback, bool *discard)
 {
     const struct pipe_rasterizer_state *state = &ctx->rast;
     struct opengpu_viewport viewport = {.width = ctx->width, .height = ctx->height};
     bool viewport_enabled;
+    if (feedback && state->rasterizer_discard)
+        goto discard_raster;
     int result = prepare_viewport(ctx, true, &viewport, &viewport_enabled);
+    if (feedback && result > 0)
+        goto discard_raster;
     if (result)
         return result;
     if (viewport.flip_y || state->rasterizer_discard || state->cull_face > PIPE_FACE_BACK ||
@@ -4463,9 +4776,20 @@ static int capture_joint_raster(const struct opengpu_context *ctx,
         raster->min_y = MIN2(ctx->scissor.miny, ctx->height);
         raster->max_x = MIN2(ctx->scissor.maxx, ctx->width);
         raster->max_y = MIN2(ctx->scissor.maxy, ctx->height);
-        if (raster->min_x >= raster->max_x || raster->min_y >= raster->max_y)
+        if (raster->min_x >= raster->max_x || raster->min_y >= raster->max_y) {
+            if (feedback)
+                goto discard_raster;
             return 1;
+        }
     }
+    return 0;
+discard_raster:
+    *discard = true;
+    *raster = (struct opengpu_native_joint_raster){
+        .valid = true, .front_ccw = true,
+        .width = ctx->width, .height = ctx->height, .far_depth = 1,
+        .line_width = 1, .point_size = 1,
+    };
     return 0;
 }
 
@@ -4556,6 +4880,8 @@ static int submit_joint_draw(struct opengpu_context *ctx, const struct pipe_draw
     struct opengpu_native_joint_catalog_draw catalog;
     struct opengpu_native_joint_build_source *owner = NULL;
     struct pipe_fence_handle *fence = NULL;
+    const bool feedback = ctx->joint_target_count != 0;
+    bool discard = false;
     if (!total)
         return 0;
     if (total > UINT32_MAX) {
@@ -4564,7 +4890,7 @@ static int submit_joint_draw(struct opengpu_context *ctx, const struct pipe_draw
     }
     if (opengpu_native_joint_capture_draw(&ctx->base, info, draw, shader->vertex_layout.attributes, &catalog))
         return -1;
-    int status = capture_joint_raster(ctx, &catalog.raster);
+    int status = capture_joint_raster(ctx, &catalog.raster, feedback, &discard);
     if (status)
         return status < 0 ? status : 0;
     if (++ctx->joint_pass == 0)
@@ -4605,6 +4931,12 @@ static int submit_joint_draw(struct opengpu_context *ctx, const struct pipe_draw
     for (unsigned i = 0; i < ARRAY_SIZE(work); ++i)
         if (allocate_joint_view(screen, bytes[i], work[i]))
             goto done;
+    if (feedback) {
+        if (prepare_joint_feedback_capture(ctx, shader))
+            goto done;
+        request.feedback_id = ctx->joint_capture->id;
+        request.feedback_discard = discard;
+    }
     owner = opengpu_native_joint_geometry_build_source_create_driver(&request, source);
     if (!owner)
         goto done;
@@ -4643,6 +4975,8 @@ done:
         const struct pipe_fence_handle *accepted = ctx->joint_fence;
         if (wait_joint_draw(ctx) || opengpu_sync_wait_success(accepted->fd, accepted->syncobj, 0))
             status = -1;
+        else if (feedback)
+            status = joint_feedback_checkpoint(ctx, ctx->joint_capture);
     }
     return status;
 }
@@ -4653,6 +4987,11 @@ static void draw_joint_patches(struct pipe_context *pipe, const struct pipe_draw
 {
     if (!num_draws)
         return;
+    if (octx(pipe)->joint_feedback_error) {
+        errno = octx(pipe)->joint_feedback_error;
+        gpu_failed("joint feedback state");
+        return;
+    }
     if (!opengpu_screen_joint_frame_limits(pipe->screen) || !draws || indirect) {
         reject("joint PATCHES require a verified profile and direct draws");
         return;
@@ -4693,6 +5032,9 @@ static void draw_vbo(struct pipe_context *pipe,
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     else if (info->mode == PIPE_PRIM_PATCHES) {
         body = draw_joint_patches;
+    } else if (octx(pipe)->joint_target_count || octx(pipe)->joint_feedback_error) {
+        reject("joint stream output requires PATCHES");
+        body = NULL;
     }
 #endif
     draw_with_index_ownership(pipe, info, drawid_offset, indirect, draws, num_draws, body);
@@ -6133,6 +6475,10 @@ static void context_destroy(struct pipe_context *pipe)
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     pipe->screen->fence_reference(pipe->screen, &ctx->joint_fence, NULL);
     opengpu_native_five_program_destroy(ctx->joint_program);
+    while (ctx->joint_captures)
+        joint_feedback_remove(ctx, &ctx->joint_captures);
+    for (unsigned i = 0; i < ARRAY_SIZE(ctx->joint_targets); i++)
+        pipe_so_target_reference(&ctx->joint_targets[i], NULL);
 #endif
     FREE(ctx->native_sample_cache);
     unsigned i;
@@ -6244,6 +6590,12 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
         ctx->base.bind_gs_state = bind_joint_gs;
         ctx->base.delete_gs_state = delete_joint_shader;
         ctx->base.set_patch_vertices = set_joint_patch_vertices;
+        if (opengpu_screen_joint_feedback(screen)) {
+            ctx->base.create_stream_output_target = create_joint_feedback_target;
+            ctx->base.stream_output_target_destroy = destroy_joint_feedback_target;
+            ctx->base.set_stream_output_targets = set_joint_feedback_targets;
+            ctx->base.stream_output_target_offset = joint_feedback_target_offset;
+        }
     }
 #endif
     ctx->base.create_vertex_elements_state = create_ve;

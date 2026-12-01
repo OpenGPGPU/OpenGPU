@@ -33,6 +33,8 @@ struct opengpu_native_joint_build_source {
     struct pipe_resource **holds;size_t held,hold_capacity;
     struct pipe_context *context;
     bool driver_profile;
+    unsigned feedback_id;
+    bool feedback_discard;
 };
 static uint32_t fp32(float f){uint32_t u;memcpy(&u,&f,4);return u;}
 static void envelope(uint32_t *w,uint32_t magic,unsigned bytes)
@@ -354,6 +356,11 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_encode_source(
     struct opengpu_native_joint_catalog_draw *draws=NULL;
     struct opengpu_native_joint_range_request *ranges=NULL;
     struct opengpu_native_joint_build_source *s=NULL;
+    if ((!r.feedback_id && r.feedback_discard) ||
+        (r.feedback_id && (!driver_profile || !geometry || !r.range_count))) {
+        errno = EINVAL;
+        return NULL;
+    }
     if(!r.context || (r.draw_count&&!r.draws) || (r.invocation_count&&!r.invocations) ||
         (r.range_count&&!r.ranges) || r.invocation_count>r.range_count || (uint64_t)r.draw_count*2048>UINT32_MAX ||
         (uint64_t)r.range_count*2048>UINT32_MAX || 64ULL+64ULL*r.range_count>UINT32_MAX || (uint64_t)r.state_count*512>UINT32_MAX ||
@@ -407,6 +414,8 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_encode_source(
     s->source = lease.source;
     s->release_source = lease.release;
     s->driver_profile = driver_profile;
+    s->feedback_id = r.feedback_id;
+    s->feedback_discard = r.feedback_discard;
     free(draws);free(ranges);return s;
 fail:
     free(draws);free(ranges);opengpu_native_joint_build_source_destroy(s);if(!errno)errno=EINVAL;return NULL;
@@ -520,9 +529,13 @@ int opengpu_native_joint_build_source_submit(const struct opengpu_native_joint_b
     };
     int fd=pipe_opengpu_screen_fd(opengpu_screen_gpu(s->context->screen));
     if(d->geometry){
-        const struct drm_opengpu_submit_tessellation_joint_geometry geometry={
+        struct drm_opengpu_submit_tessellation_joint_geometry geometry={
             .joint=submit,.geometry_plans=(uintptr_t)geometry_plans,
+            .feedback_id=s->feedback_id,
+            .feedback_flags=s->feedback_discard ? OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_DISCARD : 0,
         };
+        if (s->feedback_id)
+            geometry.joint.version = OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_VERSION;
         ret=opengpu_tessellation_joint_geometry_submit(fd,&geometry,fence_sequence);
     }else{
         ret=opengpu_tessellation_joint_submit(fd,&submit,fence_sequence);

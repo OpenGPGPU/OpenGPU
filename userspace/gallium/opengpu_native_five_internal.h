@@ -10,6 +10,10 @@ struct opengpu_native_five_input {
     struct opengpu_native_tess_input_map maps[8];
     struct opengpu_native_five_feedback feedback;
 };
+struct opengpu_native_five_geometry_code {
+    struct pipe_opengpu_resource *resource;
+    unsigned bytes;
+};
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -25,7 +29,7 @@ struct opengpu_native_five_program *opengpu_native_five_compile_options(struct p
     const struct opengpu_native_five_input *,unsigned,const struct opengpu_native_five_compile_options *);
 struct opengpu_native_five_program *opengpu_native_five_compile(struct pipe_context *,const struct opengpu_native_five_input *,unsigned);
 struct opengpu_native_five_program *opengpu_native_five_compile_driver(struct pipe_context *,
-    const struct opengpu_native_five_input *, unsigned);
+    const struct opengpu_native_five_input *, unsigned, struct opengpu_native_five_geometry_code *);
 /* Retain a same-context original source for the private joint encoder. */
 struct opengpu_native_five_source *opengpu_native_five_source_retain(
     struct opengpu_native_five_source *, struct pipe_context *);

@@ -66,7 +66,7 @@ static int link_feedback_outputs(struct opengpu_native_five_description *program
 
 static struct opengpu_native_five_program *native_five_compile(struct pipe_context *pipe,
     const struct opengpu_native_five_input *input, unsigned vertices, unsigned context,
-    bool sample_inputs, bool geometry_pixel_mask)
+    bool sample_inputs, bool geometry_pixel_mask, struct opengpu_native_five_geometry_code *geometry_code)
 {
     if(!pipe||!input||!context||!vertices||vertices>32){errno=EINVAL;return NULL;}
     /* Freeze all original words and compiler metadata BEFORE any GEM callback.
@@ -158,9 +158,31 @@ static struct opengpu_native_five_program *native_five_compile(struct pipe_conte
     for(unsigned s=0;s<5;s++){
         const uint32_t *code=s==0?p->d.vertex.code:s==4?p->d.fragment.code:s==3?p->d.geometry.code:p->d.tess[s-1].code;
         unsigned words=s==0?p->d.vertex.words:s==4?p->d.fragment.words:s==3?p->d.geometry.words:p->d.tess[s-1].words;
-        p->code[s]=pipe_opengpu_resource_create(p->screen,words*4);if(!p->code[s])goto fail;
-        void *map=pipe_opengpu_resource_map(p->code[s]);if(!map)goto fail;memcpy(map,code,words*4);
-        p->d.code[s].handle=pipe_opengpu_resource_handle(p->code[s]);p->d.code[s].bytes=words*4;
+        const unsigned bytes = words * sizeof(*code);
+        struct pipe_opengpu_resource *retained = s == 3 && geometry_code ? geometry_code->resource : NULL;
+        if (retained) {
+            void *map = pipe_opengpu_resource_map(retained);
+            if (!map || geometry_code->bytes != bytes || memcmp(map, code, bytes)) {
+                errno = EINVAL;
+                goto fail;
+            }
+            pipe_opengpu_resource_retain(retained);
+            p->code[s] = retained;
+        } else {
+            p->code[s] = pipe_opengpu_resource_create(p->screen, bytes);
+            if (!p->code[s])
+                goto fail;
+            void *map = pipe_opengpu_resource_map(p->code[s]);
+            if (!map)
+                goto fail;
+            memcpy(map, code, bytes);
+        }
+        p->d.code[s].handle = pipe_opengpu_resource_handle(p->code[s]);
+        p->d.code[s].bytes = bytes;
+    }
+    if (geometry_code && !geometry_code->resource) {
+        pipe_opengpu_resource_retain(p->code[3]);
+        *geometry_code = (struct opengpu_native_five_geometry_code){p->code[3], p->d.code[3].bytes};
     }
     for(unsigned s=0;s<5;s++)free(tokens[s]);
     return p;
@@ -181,7 +203,7 @@ struct opengpu_native_five_program *opengpu_native_five_compile_options(struct p
     if(opengpu_native_sample_context_runtime(pipe,&runtime,&context))return NULL;
     if(runtime.limits.capacity!=128){errno=ENOTSUP;return NULL;}
     return native_five_compile(pipe,input,vertices,context,!selected.geometry_pixel_mask_transport,
-        selected.geometry_pixel_mask_transport);
+        selected.geometry_pixel_mask_transport,NULL);
 }
 
 struct opengpu_native_five_program *opengpu_native_five_compile(struct pipe_context *pipe,const struct opengpu_native_five_input *input,unsigned vertices){
@@ -225,7 +247,8 @@ void opengpu_native_five_source_destroy(struct opengpu_native_five_source *s){if
 int opengpu_native_five_source_describe(const struct opengpu_native_five_source *s,struct opengpu_native_five_description *out){if(!s||!out){errno=EINVAL;return -1;}*out=s->d;return 0;}
 
 struct opengpu_native_five_program *opengpu_native_five_compile_driver(struct pipe_context *pipe,
-    const struct opengpu_native_five_input *input, unsigned vertices)
+    const struct opengpu_native_five_input *input, unsigned vertices,
+    struct opengpu_native_five_geometry_code *geometry_code)
 {
     struct opengpu_native_joint_geometry_runtime runtime;
     unsigned context = opengpu_gallium_context_id(pipe);
@@ -234,5 +257,6 @@ struct opengpu_native_five_program *opengpu_native_five_compile_driver(struct pi
     int fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen));
     if (opengpu_native_joint_geometry_runtime_query(fd, &runtime))
         return NULL;
-    return native_five_compile(pipe, input, vertices, context, false, runtime.geometry_pixel_mask);
+    return native_five_compile(pipe, input, vertices, context, false, runtime.geometry_pixel_mask,
+        runtime.transform_feedback && input->feedback.buffers ? geometry_code : NULL);
 }

@@ -742,24 +742,39 @@ after a draw fault.
 
 The Gallium five-stage compiler now preserves the original Mesa stream-output
 order and resolves linked GS position and generic components to GNG slots.
-It keeps capture-only GS outputs in the raw transport without adding FS
-reads. The current layout supports dense stream-zero buffers with up to 64
+The raw transport keeps capture-only GS outputs and the FS reads its original
+inputs. The current layout supports dense stream-zero buffers with up to 64
 interleaved components or four separate components per buffer. Linux
 ASan/UBSan checks passed for original ESSL in all three tessellation domains,
 including separate and interleaved declarations and an output unused by the
-FS. Binding Gallium targets to the DRM object and replaying an original
-five-stage capture on the GJP4 DUT remain pending.
+FS.
 
-With the pinned Mesa compiler inputs configured, reproduce the original
-link checks in Linux.
+On the verified GJP4 profile, Gallium binds stream-output targets through
+the version-2 protected PATCHES ioctl. A paused capture retains its original
+GS GEM across a pipeline recompile. Target offsets advance from the driver's
+committed checkpoint after the draw fence completes. Raster discard and an
+empty viewport or scissor still allow feedback capture. This route requires
+the admitted bound framebuffer and a five-stage program.
+
+The Linux ASan/UBSan Gallium preflight passed four triangle-domain draws with
+three disjoint targets on one GEM. It checked pause and append across an FS
+rebind, raster discard, retention of the previous checkpoint after a draw
+fault, explicit restart on the same output GEM, and target release. The
+preflight uses a CPU completion peer. Original feedback bytes and live
+retirement on the GJP4 DUT remain pending.
+
+With the pinned Mesa compiler inputs configured, reproduce the link and
+Gallium preflight checks in Linux.
 
 ```sh
 out="$PWD/.artifacts/joint-feedback-link"
-mkdir -p "$out/session"
+mkdir -p "$out/link-session" "$out/draw-session"
 python3 -B scripts/test_native_five.py --joint-geometry-producer \
   --geometry-feedback --geometry-pixel-mask --sanitize --build "$out/build"
 "$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight \
-  "$out/session" --feedback-link
+  "$out/link-session" --feedback-link
+"$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight \
+  "$out/draw-session" --feedback-draw
 ```
 
 Run the focused feedback and GS ownership checks with JDK 21 and Verilator.

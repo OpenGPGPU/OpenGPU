@@ -92,6 +92,8 @@ int pipe_opengpu_resource_set_format(struct pipe_opengpu_screen *screen,
                                       struct pipe_opengpu_resource *res, uint32_t format);
 void *pipe_opengpu_resource_map(struct pipe_opengpu_resource *res);
 uint64_t pipe_opengpu_resource_size(const struct pipe_opengpu_resource *res);
+/* The caller must already hold a live resource reference. */
+void pipe_opengpu_resource_retain(struct pipe_opengpu_resource *res);
 uint32_t pipe_opengpu_resource_width(const struct pipe_opengpu_resource *res);
 uint32_t pipe_opengpu_resource_height(const struct pipe_opengpu_resource *res);
 uint32_t pipe_opengpu_resource_pitch(const struct pipe_opengpu_resource *res);

@@ -1,4 +1,5 @@
 #define OPENGPU_NATIVE_MMIO 1
+#define OPENGPU_NATIVE_FIXTURE_SYNC_SLOTS 512
 #define OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN unused_joint_geometry_submit_corpus
 #include "../driver/tests/opengpu_native_submit_fixture.c"
 #undef OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN
@@ -36,6 +37,53 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, bool
         "joint geometry production profile rejected");
     if(paired)live_require(profile->capabilities&GPU_CAP_UNIFIED_RESET,"joint geometry pair requires unified reset");
     return profile;
+}
+
+struct native_kernel_profile *joint_geometry_feedback_cpu_profile(void)
+{
+    struct native_kernel_profile_word words[100], registers[5];
+    native_test_joint_geometry_profile_words(words, registers);
+    words[96].value = OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC;
+    words[97].value = OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_FLAGS;
+    registers[1].value |= GPU_CAP_UNIFIED_RESET;
+    return native_kernel_joint_geometry_profile_create(words, 100, registers, 5);
+}
+
+int joint_geometry_feedback_control(struct native_kernel_session *s, struct drm_opengpu_joint_feedback *command)
+{
+    running = s;
+    return opengpu_joint_feedback_ioctl(&s->drm, command, &s->file);
+}
+
+int joint_geometry_feedback_cpu_complete(struct native_kernel_session *s, unsigned syncobj,
+    bool restore, bool discard, int error)
+{
+    struct opengpu_sched_job *job = native_record(s, 0);
+    assert(job && job->joint_feedback && job->joint_feedback->restore == restore &&
+        job->joint_feedback->raster_discard == discard);
+    assert(native_kernel_syncobj_status(s, syncobj) == 0);
+    struct native_joint_job *joint = container_of(job, struct native_joint_job, job);
+    const struct opengpu_feedback_layout *layout = &joint->feedback->source.layout;
+    const struct snapshot_feedback *binding = job->native_owner->feedback;
+    assert(binding && binding->capture.buffers == layout->buffers);
+    for (unsigned i = 0; i < layout->buffers; i++) {
+        const struct drm_gem_object *target = joint->feedback->targets[i];
+        assert(target->resv->write == &job->base.s_fence->finished);
+        const struct snapshot_resource *view = snapshot_resource_find(job->native_owner, binding->capture.targets[i].resource);
+        assert(view && view->maps->writable && view->maps->physical == (layout->views[i].base & ~4095ULL));
+    }
+    if (!error) {
+        /* The CPU peer models one point and the acknowledged checkpoint.
+         * The driver fixture still owns the actual BUILD, GEMs and fences. */
+        struct opengpu_feedback_checkpoint checkpoint = job->joint_feedback->checkpoint;
+        checkpoint.paused = true;
+        checkpoint.primitives++;
+        checkpoint.vertices++;
+        for (unsigned i = 0; i < layout->buffers; i++)
+            checkpoint.offsets[i] += layout->components[i] * sizeof(uint32_t);
+        joint->feedback->checkpoint = checkpoint;
+    }
+    return native_kernel_retire(s, 0, error);
 }
 
 static struct native_kernel_held_receipt joint_geometry_held(FILE *f)
