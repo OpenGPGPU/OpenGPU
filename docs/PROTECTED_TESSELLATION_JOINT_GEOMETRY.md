@@ -442,6 +442,38 @@ python3 -B scripts/test_native_joint_geometry_live_oracle.py
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py --executor-root .
 ```
 
+### Original base-instance and divisor replay
+
+The original Mesa VS, TCS, TES, GS and FS ran five indexed PATCHES instances
+per domain on the assertion-enabled compact GJP2 host. It has two 16-lane,
+eight-warp CUs, four rendering engines and a 1 KiB L2. The three submissions
+shared one reset, one Sv32 context and physical RAM.
+
+With base instance 7 and divisor 2, the retained attribute rows selected
+three positions. The protected GVM, GNT, GVS and GND records kept the five
+patches, the original index view, base instance and divisor. Each domain
+retired all five patches and admitted five GS outputs. The independent
+4×4 oracle checked three distinct point positions on each of four MRTs,
+row padding, physical guards and acknowledged mapping and context cleanup.
+
+| Domain | Service cycles |
+| --- | ---: |
+| Isoline | 283,896 |
+| Triangle | 316,060 |
+| Quad | 448,456 |
+
+The full resource and configuration matrix, public Gallium/DRM submission,
+and the two-CU VGA60 product gate remain pending.
+
+Use the compact assertion-enabled model and executor from the preceding
+replay instructions.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --original-instance-divisor --timeout 900 \
+  --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+```
+
 ## Validation
 
 - The generated ABI/schema suite passes all 10 tests, including exact header
