@@ -24,6 +24,8 @@ struct native_kernel_profile *joint_geometry_feedback_cpu_profile(void);
 int joint_geometry_feedback_control(struct native_kernel_session *, struct drm_opengpu_joint_feedback *);
 int joint_geometry_feedback_cpu_complete(struct native_kernel_session *, unsigned syncobj,
     bool restore, bool discard, int error);
+void joint_geometry_feedback_live_run(struct native_kernel_session *, unsigned syncobj, const char *directory);
+void joint_geometry_feedback_live_cleanup(struct native_kernel_session *);
 void joint_geometry_live_export(struct native_kernel_session *,const char *directory);
 void joint_geometry_live_run(struct native_kernel_session *,unsigned count,bool cpu_preflight,
     enum joint_geometry_live_recipe);

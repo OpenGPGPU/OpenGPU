@@ -23,7 +23,7 @@ from native_joint_geometry_live_oracle import (
 )
 from native_joint_geometry_mesa_oracle import (
     PATCH_LAYOUTS, UNIFORM_RECOVERY_RECORDS, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS,
-    mesa_case, mesa_records, protected_graph, verify_mesa_images,
+    mesa_case, mesa_records, protected_graph, verify_feedback_capture, verify_mesa_images,
 )
 from native_sample_graphics_controller import wait_cleanup
 from native_sample_owner_controller import atomic, regular, wait_file
@@ -50,6 +50,7 @@ MESA_INSTANCE_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_INSTANCE_DIVISOR_DUT_CL
 MESA_MASK_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_PIXEL_MASK_DUT_CLEANUP '
                      'records=3 domains=isoline,triangle,quad')
 MESA_ORDINARY_SUCCESS = 'ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=1'
+MESA_FEEDBACK_SUCCESS = 'ORIGINAL_MESA_JOINT_FEEDBACK_DUT_CLEANUP records=1'
 MESA_DOMAINS = ('isoline', 'triangle', 'quad')
 MESA_PATCH_SUCCESS = {recipe: f'ORIGINAL_MESA_PRIVATE_GEOMETRY_{recipe.upper()}_PATCH_DUT_CLEANUP '
                       'records=3 domains=isoline,triangle,quad' for recipe in PATCH_LAYOUTS}
@@ -59,7 +60,8 @@ MESA_RECOVERY_OPTIONS = {'vs': '--vertex-uniform-recovery', 'fs': '--fragment-un
 
 def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, uniform_recovery=False,
                    uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
-                   instance_divisor=False, pixel_mask=False, gjp3_profile=False, ordinary_domain=None):
+                   instance_divisor=False, pixel_mask=False, gjp3_profile=False, ordinary_domain=None,
+                   feedback_capture=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
@@ -89,6 +91,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             build_recipe += f' --geometry-{patch_recipe}-patch'
         if pixel_mask:
             build_recipe += ' --geometry-pixel-mask'
+        if feedback_capture:
+            build_recipe += ' --geometry-feedback'
         recipe = (build_recipe + ' && exec /joint-out/build/native-five-geometry '
                   '/joint-out/build/sources /joint-out/profile.bin /joint-out/session')
     if recovery:
@@ -104,7 +108,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
     if instance_divisor:
         recipe += ' --instance-divisor'
     if ordinary_domain is not None:
-        recipe += f' --ordinary-draw-{ordinary_domain}'
+        recipe += (f' --feedback-live-{ordinary_domain}' if feedback_capture else
+                   f' --ordinary-draw-{ordinary_domain}')
     elif pixel_mask:
         recipe += ' --pixel-mask'
     if gjp3_profile:
@@ -324,9 +329,40 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
         stop_group(running)
 
 
+def exchange_feedback(directory, start, bridge, identities, timeout, domain):
+    session, results = directory / 'session', directory / 'results'
+    memory, layout = session / 'union.memory', session / 'original-inputs.json'
+    target = session / 'feedback-inputs.json'
+    for path in (directory / 'build/producer-build.json', layout, target, memory):
+        wait_file(path, bridge, None, timeout)
+    check_producer_build(directory, identities, mesa=True)
+    identities.update({path: digest(path) for path in (layout, target, memory)})
+    running = start(memory, results, session)
+    try:
+        wait_file(session / 'feedback-4.response', bridge, running, timeout)
+        commands = [regular(session / f'feedback-{phase}.request') for phase in range(5)]
+        code = [regular(session / f'record-0-stage-{stage}.words') for stage in range(5)]
+        identities.update({path: digest(path) for path in (*commands, *code)})
+        with SparseMemory(memory) as before, SparseMemory(regular(results / 'record-0.memory')) as after:
+            context, rows = mesa_records(strict_json(layout), before, pixel_mask=True, ordinary_domain=domain)
+            verify_feedback_capture(before, after, context, rows[0], strict_json(target),
+                                    commands[0].read_bytes(), commands[1].read_bytes(),
+                                    [path.read_bytes() for path in code])
+        check_inputs(identities)
+        atomic(session / 'oracle-authorized.response', b'OGJBA001' + struct.pack('<I', 1))
+        wait_cleanup(session / 'cleanup.json', bridge, running, timeout)
+        cleanup_checked(strict_json(session / 'cleanup.json'), 1)
+        require(running.wait(timeout=timeout) == 0, 'DUT rejected original feedback cleanup')
+        check_inputs(identities)
+        atomic(session / 'final-authorized.response', b'OGJOK001' + struct.pack('<I', 1))
+        require(bridge.wait(timeout=timeout) == 0, 'feedback producer rejected final release')
+    finally:
+        stop_group(running)
+
+
 def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=False, uniform_stage='gs',
         vertex_mutation=False, patch_recipe=None, paired=False, instance_divisor=False, pixel_mask=False,
-        gjp3_profile=False, gjp4_profile=False, ordinary_domain=None):
+        gjp3_profile=False, gjp4_profile=False, ordinary_domain=None, feedback_capture=False):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(not gjp4_profile or (not gjp3_profile and pixel_mask),
             'GJP4 profile selection requires a four-sample original Mesa recipe')
@@ -345,6 +381,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             'GS pixel-mask replay requires the original four-sample Mesa recipe')
     require(ordinary_domain is None or (pixel_mask and ordinary_domain in range(RECORDS)),
             'ordinary Gallium draw requires a four-sample Mesa domain')
+    require(not feedback_capture or (gjp4_profile and ordinary_domain is not None),
+            'feedback capture requires one original GJP4 domain')
     require(uniform_stage in UNIFORM_TARGETS and (uniform_recovery or uniform_stage == 'gs'),
             'unsupported original uniform recovery stage')
     if uniform_recovery:
@@ -358,7 +396,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     elif instance_divisor:
         count, success = RECORDS, MESA_INSTANCE_SUCCESS
     elif ordinary_domain is not None:
-        count, success = 1, MESA_ORDINARY_SUCCESS
+        count, success = 1, MESA_FEEDBACK_SUCCESS if feedback_capture else MESA_ORDINARY_SUCCESS
     elif pixel_mask:
         count, success = RECORDS, MESA_MASK_SUCCESS
     elif mesa:
@@ -411,23 +449,27 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
                     vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired,
                     instance_divisor=instance_divisor, pixel_mask=pixel_mask, gjp3_profile=gjp3_profile,
-                    ordinary_domain=ordinary_domain)
+                    ordinary_domain=ordinary_domain, feedback_capture=feedback_capture)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
                     nonlocal running
-                    running = subprocess.Popen(
-                         [executable, '--active-joint-geometry-owner-series', memory, results, session,
-                          str(count)], stdout=run_log,
+                    args = ([executable, '--active-joint-feedback', memory, results, session] if feedback_capture else
+                            [executable, '--active-joint-geometry-owner-series', memory, results, session, str(count)])
+                    running = subprocess.Popen(args, stdout=run_log,
                          stderr=subprocess.STDOUT, env=env,
                         start_new_session=True)
                     return running
 
-                records = exchange(directory, start, bridge, discovery.discovery, identities, timeout, recovery,
-                                   mesa=mesa, uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
-                                   vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired,
-                                   instance_divisor=instance_divisor, pixel_mask=pixel_mask, gjp3_profile=gjp3_profile,
-                                   ordinary_domain=ordinary_domain)
+                if feedback_capture:
+                    exchange_feedback(directory, start, bridge, identities, timeout, ordinary_domain)
+                    records = []
+                else:
+                    records = exchange(directory, start, bridge, discovery.discovery, identities, timeout, recovery,
+                                       mesa=mesa, uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
+                                       vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired,
+                                       instance_divisor=instance_divisor, pixel_mask=pixel_mask, gjp3_profile=gjp3_profile,
+                                       ordinary_domain=ordinary_domain)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -492,6 +534,8 @@ def main():
                          help='prove original GS-linked ABI10 and independent raw 4x sample images on GJP3')
     fixture.add_argument('--ordinary-draw', choices=MESA_DOMAINS,
                          help='use Gallium draw_vbo and wait on its real DRM fence on GJP3')
+    fixture.add_argument('--original-feedback', choices=MESA_DOMAINS,
+                         help='check actual GTF1 control, original raw GS output and cleanup on GJP4')
     fixture.add_argument('--original-paired', action='store_true',
                          help='retire a compute kernel while each original Mesa domain still owns an image write')
     fixture.add_argument('--original-vertex-mutation', action='store_true',
@@ -509,7 +553,9 @@ def main():
     args = parser.parse_args()
     if args.uniform_stage and not args.original_uniform_recovery:
         parser.error('--uniform-stage requires --original-uniform-recovery')
-    ordinary_domain = MESA_DOMAINS.index(args.ordinary_draw) if args.ordinary_draw else None
+    feedback_capture = args.original_feedback is not None
+    selected_domain = args.ordinary_draw or args.original_feedback
+    ordinary_domain = MESA_DOMAINS.index(selected_domain) if selected_domain else None
     pixel_mask = args.original_pixel_mask or ordinary_domain is not None
     mesa = bool(args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation or
                 args.patch_recipe or args.original_paired or args.original_instance_divisor or pixel_mask)
@@ -528,7 +574,8 @@ def main():
         uniform_recovery=args.original_uniform_recovery, uniform_stage=args.uniform_stage or 'gs',
         vertex_mutation=args.original_vertex_mutation, patch_recipe=args.patch_recipe, paired=args.original_paired,
         instance_divisor=args.original_instance_divisor, pixel_mask=pixel_mask,
-        gjp3_profile=args.gjp3_profile, gjp4_profile=args.gjp4_profile, ordinary_domain=ordinary_domain)
+        gjp3_profile=args.gjp3_profile, gjp4_profile=args.gjp4_profile or feedback_capture,
+        ordinary_domain=ordinary_domain, feedback_capture=feedback_capture)
     if args.original_uniform_recovery:
         stage = (args.uniform_stage or 'gs').upper()
         print(f'Original Mesa geometry DUT passed 27 records with {stage} uniform-data faults, '
@@ -553,6 +600,9 @@ def main():
     elif args.ordinary_draw:
         print(f'Ordinary Gallium {args.ordinary_draw} draw passed four multisample attachments, '
               'GNZ3 retirement, the application fence wait and acknowledged cleanup')
+    elif args.original_feedback:
+        print(f'Original Mesa {args.original_feedback} feedback passed GTF1 on GJP4, raw GS bytes, '
+              'four multisample attachments, application fence and acknowledged cleanup')
     elif args.original_pixel_mask:
         print('Original Mesa GS pixel masks passed all three domains, independent 4x sample images on four MRTs, '
               'physical guards, GNZ3 retirement and acknowledged cleanup')

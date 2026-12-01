@@ -173,8 +173,11 @@ def protected_graph(memory, regs, context, row, code, *, gjp3_profile=False):
             'published GNT treats read-only uniforms as writable scratch')
     if ordinary:
         viewport = 484 if domain == 0 else 485
-        require(sequence[32:37] == (1, 3, 3, 1, 1) and
-                sequence[viewport:viewport + 7] == (4, 4, bits(0.75), bits(0.25), 1, 0, 0),
+        discard = row.get('rasterDiscard', False)
+        scissor = (0, 0, 0, 0, 0) if discard else (1, 3, 3, 1, 1)
+        depth = (bits(1.0), 0) if discard else (bits(0.75), bits(0.25))
+        require(sequence[32:37] == scissor and
+                sequence[viewport:viewport + 7] == (4, 4, *depth, 1, 0, 0),
                 'published GNT lost Gallium scissor or viewport state')
     if patch_recipe := row.get('patchRecipe'):
         patch_layout = 217 if domain else 216
@@ -280,7 +283,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
 
 def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
     verify_guards(before, after, rows, row, writable, mode=mode)
-    preserve = mode in (*READ_FAULT_MODES, 'cancel')
+    preserve = mode in (*READ_FAULT_MODES, 'cancel') or row.get('rasterDiscard', False)
     for record in rows:
         for index, image in enumerate(record['images']):
             start = image['allocation']
@@ -304,3 +307,92 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                 differing = next(i for i, (got, want) in enumerate(zip(actual, expected)) if got != want)
                 raise ValueError(f'record {row["record"]} MRT{index} byte {differing}: '
                                  f'expected {expected[differing]:02x}, observed {actual[differing]:02x}')
+
+
+def feedback_step(data, phase, opcode):
+    require(len(data) >= 32 and data[:8] == b'OGGFT001', 'invalid original feedback command')
+    observed, actual_opcode, command, record, count = struct.unpack_from('<IIIQI', data, 8)
+    control = opcode == 12
+    end = 32 + 16 * count
+    require(observed == phase and actual_opcode == opcode and 0 <= command < 256 and 0 < count <= 4096 and
+            bool(record) == control and len(data) == end + (512 if control else 0),
+            'invalid original feedback command extent or identity')
+    trace = tuple(struct.iter_unpack('<4I', data[32:end]))
+    require(trace[-1] == (1, 0x11c, 1, 0), 'original feedback command is missing its doorbell')
+    registers = {address: value for kind, address, value, _ in trace if kind == 1}
+    require(registers.get(0xc8) == opcode and registers.get(0xc4) == command,
+            'original feedback command differs from staged registers')
+    return registers, record, struct.unpack_from('<128I', data, end) if control else None
+
+
+def feedback_writable(memory, satp):
+    root = (satp & 0x3fffff) << 12
+    pages = set()
+    for link, in struct.iter_unpack('<I', memory.read(root, 4096)):
+        if not link & 1:
+            continue
+        require(link & 15 == 1, 'protected feedback root has an unexpected leaf')
+        for leaf, in struct.iter_unpack('<I', memory.read((link >> 10) << 12, 4096)):
+            if leaf & 15 == 7:
+                pages.add((leaf >> 10) << 12)
+    return [(page, page + 4096) for page in sorted(pages)]
+
+
+def verify_feedback_capture(before, after, context, row, metadata, begin, draw, code):
+    require(set(metadata) == {'domain', 'rasterDiscard', 'allocation', 'allocationBytes'},
+            'invalid original feedback allocation metadata')
+    domain = row['domain']
+    discard = domain == 2
+    required_flags(metadata, {'domain': domain, 'rasterDiscard': discard, 'allocationBytes': 4096})
+    row['rasterDiscard'] = discard
+    start = uint(metadata['allocation'], 64)
+    require(start and not start & 4095 and start not in {image['allocation'] for image in row['images']},
+            'feedback allocation aliases the frame')
+
+    begin_regs, control_page, control = feedback_step(begin, 0, 12)
+    draw_regs, _, _ = feedback_step(draw, 1, 15)
+    registers = begin_regs | draw_regs
+    satp = registers[0x14c]
+    require(satp == registers[0x150] == control[41] and
+            physical(before, satp, begin_regs[0xf4], 512, 7) == control_page,
+            'feedback checkpoint is outside its original private address space')
+    require(registers[0xec] == (24 if discard else 16), 'geometry lost its feedback or discard flag')
+    protected_graph(before, registers, context, row, code)
+
+    separate = domain == 1
+    components = (4, 4, 4, 0) if separate else (12, 0, 0, 0)
+    count = 3 if separate else 1
+    order = ((64, 0, 8), (8, 64, 0), (0, 8, 64))[domain]
+    selectors = tuple(base + component for base in order for component in range(4))
+    require(control[:5] == (0x47544601, 512, 1, 0, context) and
+            control[7:14] == (0, int(not separate), count, *components) and
+            control[48:112] == selectors + (0,) * 52,
+            'GTF1 lost the original Mesa varying order or stride')
+    for i in range(count):
+        va, end, high = control[16 + i * 3:19 + i * 3]
+        require((end | high << 32) == va + 64 and
+                physical(before, satp, va, 64, 7) == start + 64 + 64 * i,
+                'GTF1 target escaped its original byte window')
+
+    checkpoint = struct.unpack('<128I', after.read(control_page, 512))
+    require(checkpoint[:3] == control[:3] and checkpoint[3] == 5 and
+            checkpoint[4:8] == control[4:8] and checkpoint[8] == control[8] | 2 and
+            checkpoint[9:28] == control[9:28] and
+            checkpoint[28:36] == tuple(word for stride in components for word in (4 * stride, 0)) and
+            checkpoint[36:44] == (1, 0, 1, 0, 0, satp, 0, 6) and checkpoint[44:] == control[44:],
+            'GJP4 eviction lost its acknowledged checkpoint')
+
+    tes = functools.reduce(operator.xor, STAGE_SUMS[:3])
+    values = {0: (bits(-0.25), bits(-0.25), 0, bits(1.0)),
+              8: (tes ^ STAGE_SUMS[3],) * 4,
+              64: tuple(tes ^ constant for constant in (1, 3, 5, 7))}
+    words = tuple(word for base in order for word in values[base])
+    expected = bytearray(b'\xa5' * 4096)
+    require(before.read(start, 4096) == expected, 'feedback target changed before dispatch')
+    if separate:
+        for i in range(count):
+            struct.pack_into('<4I', expected, 64 + i * 64, *words[4 * i:4 * i + 4])
+    else:
+        struct.pack_into('<12I', expected, 64, *words)
+    require(after.read(start, 4096) == expected, 'original GS feedback bytes or target guards changed')
+    verify_mesa_images(before, after, (row,), row, feedback_writable(before, satp))
