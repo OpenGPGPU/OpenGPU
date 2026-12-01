@@ -424,6 +424,10 @@ final owner cleanup. The C++ parser rejects a companion that writes SATP.
 The Python oracle checks the paired wire, exact read-only companion mapping
 and held and retired witnesses.
 
+The single-sample GJP3 paired recipe also passed Linux ASan/UBSan CPU
+preflight. It admitted the original ABI10 draw in each domain and prepared
+the separate read-only compute owner under the same Sv32 root.
+
 Generate the two-CU 4×4 GJP2 host with the compact profile. Lower the FIRRTL
 and prepare an assertion-enabled FlashSim DUT using the
 [geometry replay instructions](TESSELLATION_DYNAMIC_PATCH_READ.md#full-patch-geometry-dut-replay).
@@ -439,6 +443,16 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --original-paired \
   --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py --executor-root .
+```
+
+With the pinned Mesa compiler inputs available, reproduce the GJP3 preflight
+in Linux.
+
+```sh
+out="$PWD/.artifacts/paired-gjp3"
+mkdir -p "$out/session"
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$out/build"
+"$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight "$out/session" --paired --gjp3-profile
 ```
 
 ### Original base-instance and divisor replay

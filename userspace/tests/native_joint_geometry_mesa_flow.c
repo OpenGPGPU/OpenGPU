@@ -579,7 +579,7 @@ int main(int argc, char **argv)
         patch = PATCH_FULL;
     else if (mixed_patch_run)
         patch = PATCH_MIXED;
-    profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2], pixel_mask || gjp3_profile);
+    profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2], pixel_mask || gjp3_profile, paired);
     assert(profile);
     native_parameter_query = parameter;
     struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);

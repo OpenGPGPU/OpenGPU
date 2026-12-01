@@ -19,7 +19,7 @@ enum joint_geometry_live_recipe {
     JOINT_GEOMETRY_LIVE_MESA_FRAGMENT_RECOVERY,
     JOINT_GEOMETRY_LIVE_MESA_PAIRED,
 };
-struct native_kernel_profile *joint_geometry_live_profile(const char *path, bool pixel_mask);
+struct native_kernel_profile *joint_geometry_live_profile(const char *path, bool pixel_mask, bool paired);
 void joint_geometry_live_export(struct native_kernel_session *,const char *directory);
 void joint_geometry_live_run(struct native_kernel_session *,unsigned count,bool cpu_preflight,
     enum joint_geometry_live_recipe);
