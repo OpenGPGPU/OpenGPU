@@ -645,13 +645,17 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   std::ifstream plan(plan_path,std::ios::binary);
   std::string format(8, '\0');
   plan.read(format.data(),format.size());
-  const bool hold_read=format=="OGJPR001";
+  const bool hold_read=format=="OGJPR002";
   require(bool(plan) && (hold_read || format=="OGJPP001"),"unknown geometry pair plan");
   const auto first=read_le(plan,8),end=read_le(plan,8);
-  require(plan.peek()==EOF && first && first<end && end<=Memory::limit && !((first|end)&63),
+  const auto companion_line=hold_read ? read_le(plan,8) : 0;
+  require(plan.peek()==EOF && first && first<end && end<=Memory::limit && !((first|end)&63) &&
+    (!hold_read || (companion_line && companion_line<=Memory::limit-64 && !(companion_line&63))),
     "invalid geometry pair hold interval");
   const auto in_writable=std::any_of(capture.writable.begin(),capture.writable.end(),[&](const auto &r) {
-    return hold_read ? r.first<end && first<r.end : r.first<=first && end<=r.end;
+    if(hold_read)return (r.first<end && first<r.end) ||
+      (r.first<companion_line+64 && companion_line<r.end);
+    return r.first<=first && end<=r.end;
   });
   require(hold_read ? end-first==64 && !in_writable : in_writable,
     "geometry pair plan requires a read-only line or an owned image write range");
@@ -663,18 +667,31 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   verify_vm();
   auto held_cycles=[&] { return hold_read ? agent.held_read_cycles() : agent.held_write_cycles(); };
   const auto holds=held_cycles();
-  agent.arm_response_hold(hold_read ? ResponseChannel::read : ResponseChannel::write,first,end,hold_read);
+  agent.arm_response_hold(hold_read ? ResponseChannel::read : ResponseChannel::write,first,end,hold_read,
+    companion_line);
   bus.action(capture.trace.back());
-  while(held_cycles()==holds) {
-    require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
-      "geometry completed before its chosen response was held");
-    bus.wait_before_status_poll(32);
-  }
   constexpr uint32_t live=GPU_UCMD_STATUS_READY|GPU_UCMD_STATUS_VM_BUSY;
-  require(bus.read(GPU_REG_UCMD_STATUS)==live && !agent.drained(),
-    "paired kernel requires a live geometry command and a held response");
+  if(!hold_read) {
+    while(held_cycles()==holds) {
+      require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
+        "geometry completed before its image write response was held");
+      bus.wait_before_status_poll(32);
+    }
+    require(bus.read(GPU_REG_UCMD_STATUS)==live && !agent.drained(),
+      "paired kernel requires a live geometry command and a held write response");
+  }
   const auto before=agent.traffic;
   for(const auto &action:companion.trace)bus.action(action);
+  if(hold_read) {
+    // Submit both commands before waiting for shader traffic. The argument
+    // read retains the compute owner until geometry reaches its own line.
+    while(held_cycles()-holds<=capture.hold_cycles || !agent.held_companion_cycles()) {
+      require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
+        "a paired owner completed before both original read responses were held");
+      bus.wait_before_status_poll(32);
+    }
+    agent.release_companion_response_hold();
+  }
   while(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION))bus.wait_before_status_poll(32);
   const auto status=bus.read(GPU_REG_UCMD_STATUS),irq=bus.read(GPU_REG_IRQ);
   const auto legacy=bus.read(GPU_REG_STATUS),completion=bus.read(GPU_REG_UCMD_COMPLETION);
@@ -693,7 +710,10 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
       <<",\"status\":"<<status<<",\"irq\":"<<irq<<",\"irqAsserted\":true,\"legacyStatus\":"<<legacy
       <<",\"bytes\":0,\"geometry"<<channel<<"First\":"<<first<<",\"geometry"<<channel<<"End\":"<<end<<",\"satp\":"<<satp
       <<",\"held"<<channel<<"Cycles\":"<<held_cycles()-holds
-      <<",\"readBusBytes\":"<<agent.traffic.read_bus_bytes-before.read_bus_bytes<<"}\n";
+      <<",\"readBusBytes\":"<<agent.traffic.read_bus_bytes-before.read_bus_bytes;
+    if(hold_read)out<<",\"companionReadLine\":"<<companion_line
+      <<",\"companionHeldReadCycles\":"<<agent.held_companion_cycles();
+    out<<"}\n";
   });
   const auto trace=session/(stem+".companion.retire");
   wait_input(trace,session,timeout);

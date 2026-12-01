@@ -433,23 +433,32 @@ class GeometryPair:
     hold_first: int
     hold_end: int
     hold_cycles: int
+    companion_line: int
     hold_channel: str = 'write'
 
     def with_read_hold(self, line, writable):
         require(0 < line <= (1 << 32) - 64 and not line & 63 and
-                all(line + 64 <= first or end <= line for first, end in writable),
-                'paired geometry read must be an aligned read-only line')
+                line != self.companion_line and
+                all((line + 64 <= first or end <= line) and
+                    (self.companion_line + 64 <= first or end <= self.companion_line)
+                    for first, end in writable),
+                'paired geometry read must be an aligned read-only line separate from the companion')
         return replace(self, hold_first=line, hold_end=line + 64, hold_channel='read')
 
     def plan(self):
-        magic = b'OGJPR001' if self.hold_channel == 'read' else b'OGJPP001'
-        return magic + struct.pack('<2Q', self.hold_first, self.hold_end)
+        if self.hold_channel == 'read':
+            return struct.pack('<8s3Q', b'OGJPR002', self.hold_first, self.hold_end, self.companion_line)
+        return struct.pack('<8s2Q', b'OGJPP001', self.hold_first, self.hold_end)
 
     def held_response(self, held):
         channel = self.hold_channel.capitalize()
         required_flags(held, dict(record=self.record, commandId=self.command,
             completion=0x8000 | self.command, legacyStatus=0, irq=3, irqAsserted=True, bytes=0, satp=self.satp))
         required_flags(held, {f'geometry{channel}First': self.hold_first, f'geometry{channel}End': self.hold_end})
+        if self.hold_channel == 'read':
+            required_flags(held, {'companionReadLine': self.companion_line})
+            require(uint(held.get('companionHeldReadCycles'), 64) > 0,
+                    'companion argument response was never held')
         status = uint(held.get('status'))
         require(status in (0x22, 0x23) and uint(held.get(f'held{channel}Cycles'), 64) > self.hold_cycles and
                 uint(held.get('readBusBytes'), 64) > 0,
@@ -491,4 +500,4 @@ def paired_capture(data, discovery, context, row, memory):
     require(not (first | last) & 63 and any(lo <= first < last <= hi for lo, hi in writable),
             'paired test must hold the original first MRT write response')
     hold_cycles, = struct.unpack_from('<I', data, end + 8)
-    return geometry, GeometryPair(row['record'], companion, regs[0x14c], first, last, hold_cycles)
+    return geometry, GeometryPair(row['record'], companion, regs[0x14c], first, last, hold_cycles, args_pa)
