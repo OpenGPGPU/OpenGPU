@@ -170,6 +170,19 @@ class JointGeometryLiveOracle(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed held GNZ3'):
             retired_receipt(changed, payload, 5, 7, self.row)
 
+    def test_original_instance_divisor_requires_all_five_patch_and_gs_retirements(self):
+        row = dict(self.row, instanceDivisor=True)
+        value = held(row)
+        for word in (8, 16, 21, 33):
+            value['gnz3'][word] = 5
+        self.assertEqual(len(receipt_words(value, 'held', 5, 7, row)), 220)
+        for words in ((8,), (16,), (21, 33)):
+            wrong = value['gnz3'].copy()
+            for index in words:
+                wrong[index] = 4
+            with self.assertRaisesRegex(ValueError, 'retire five patches'):
+                receipt_words(dict(value, gnz3=wrong), 'held', 5, 7, row)
+
     def test_recovery_schedule_and_exact_mode_receipts(self):
         rows = synthetic_rows()
         self.assertEqual([record_mode(index, True) for index in range(15)], list(MODES) * 3)

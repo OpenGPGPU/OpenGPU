@@ -121,6 +121,8 @@ def protected_graph(memory, regs, context, row, code):
     satp = regs[0x14c]
     domain = row['domain']
     identity = (context, row['pass'], row['generation'])
+    instance_divisor = row.get('instanceDivisor', False)
+    instances, divisor = (5, 2) if instance_divisor else (1, 0)
 
     def read(address, count, permission=3):
         return memory.read(physical(memory, satp, address, count, permission), count)
@@ -133,10 +135,11 @@ def protected_graph(memory, regs, context, row, code):
             (context, row['generation'], row['pass']) and all(job[i] == 1 for i in (17, 31, 34, 35, 36, 40)),
             'published GNQ lost its original Mesa identity or domain')
     entry = words(job[28] + 64, 16)
-    require(entry[:5] == (0, 0, row['record'] + 3, 1, 3) and entry[6:10] == (0, 1, 0, 1) and entry[11] == 1,
+    require(entry[:5] == (0, 0, row['record'] + 3, 1, 3) and entry[6:10] == (0, instances, 0, 1) and
+            entry[11] == instances,
             'published GVM lost the original instance/patch ordinal')
     sequence = words(job[16], 512)
-    require(sequence[:3] == (0x474e5407 + domain, 2048, 7 + domain) and sequence[16] == 1 and
+    require(sequence[:3] == (0x474e5407 + domain, 2048, 7 + domain) and sequence[16] == instances and
             sequence[509] == entry[12] and sequence[499] == sequence[504] == 3,
             'published GNT lost its original patch range or TCS/TES roots')
     require(sequence[501:504] == sequence[506:509] == (0, 0, 0),
@@ -145,16 +148,21 @@ def protected_graph(memory, regs, context, row, code):
         patch_layout = 217 if domain else 216
         require(sequence[patch_layout:patch_layout + 3] == PATCH_LAYOUTS[patch_recipe],
                 f'published GNT lost the original {patch_recipe} patch layout')
-    source = words(entry[12], 32)
-    require(source[0] == 0x47565301, 'missing protected vertex source')
+    source = words(entry[12], 64)
+    require(source[0] == 0x47565301 and source[22] == instances and source[32:37] == (1, 0, 1, 0, instances),
+            'published GVS lost the original patch slice')
     draw = words(source[24], 512)
     require(draw[0] == 0x474e4401 and draw[180:182] == (7, 0xffffffff) and
-            draw[310:313] == (16, 2, 1) and draw[317] == 1 and
-            draw[325:328] == (1, 0, 2), 'published GND lost its original indexed PATCHES draw')
+            draw[307] == divisor and draw[310:313] == (16, 2, 1) and draw[317] == 1 and
+            draw[325:328] == (instances, 0, 2), 'published GND lost its original indexed PATCHES draw')
     require(read(draw[322], 4) == bytes((4, 255, 3, 0)) and
             read(draw[306] + 254 * 16, 16) == struct.pack('<4f', -0.375, -0.375, 0, 1) and
             read(draw[306] + 2 * 16, 16) == struct.pack('<4f', -0.75, -0.75, 0, 1),
             'published GND changed the original UINT8 indices or vertex attribute data')
+    if instance_divisor:
+        positions = (-0.375, -0.375, 0, 1, 0.125, -0.375, 0, 1, 0.625, -0.375, 0, 1)
+        require(read(draw[306] + 7 * 16, 48) == struct.pack('<12f', *positions),
+                'published GND changed the original base-instance attribute rows')
     directory = words(job[37], 16)
     require(directory[:8] == (0x47474101, 1088, 1, 1024, 1, *identity), 'published GGA directory changed')
     geometry = words(job[37] + 64, 256)
