@@ -20,7 +20,7 @@ struct snapshot_geometry_scratch {
     u32 attachment[256], program[256], sequence[512];
 };
 static bool snapshot_geometry_attachments(const struct opengpu_private_snapshot *o,const u32 root[128],
-    struct snapshot_geometry_scratch *scratch)
+    struct snapshot_geometry_scratch *scratch,bool mask_authorized,u32 *requires_geometry_pixel_mask)
 {
     if(!root[17]) {
         for(u32 i=36;i<128;i++)if(root[i])return false;
@@ -54,7 +54,8 @@ static bool snapshot_geometry_attachments(const struct opengpu_private_snapshot 
         u32 fs_varyings,fs_abi;
         if(!snapshot_geometry_words(o,states,(size_t)e[1]*512+4u*OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VARYINGSLOTS_WORD,&fs_varyings,1) ||
             !snapshot_geometry_words(o,states,(size_t)e[1]*512+4u*OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD,&fs_abi,1) ||
-            fs_varyings!=n[14] || (fs_abi!=5 && fs_abi!=7))return false;
+            fs_varyings!=n[14] || !(fs_abi==5 || fs_abi==7 || (fs_abi==10 && mask_authorized)))return false;
+        if(fs_abi==10)*requires_geometry_pixel_mask=1;
         const struct snapshot_segment *code=snapshot_joint_target(o,n[17]);
         u64 code_limit=n[18]|(u64)n[19]<<32,allocation_limit=n[21]|(u64)n[22]<<32;
         if(!code || !code->mapped || !code->executable || code_limit<=code->va || code_limit>code->va+code->bytes ||
@@ -82,6 +83,16 @@ static bool snapshot_geometry_attachments(const struct opengpu_private_snapshot 
     }
     return true;
 }
+int opengpu_private_snapshot_bind_joint_geometry_mask(struct opengpu_private_snapshot *owner,u32 id)
+{
+    const struct snapshot_segment *root;
+
+    if(!owner || owner->phase!=SNAPSHOT_BUILD || owner->joint_geometry_mask_root)return -EINVAL;
+    root=snapshot_segment_find(owner,id);
+    if(!root || root->executable || root->bytes!=OPENGPU_JOINT_GEOMETRY_ROOT_BYTES)return -EINVAL;
+    owner->joint_geometry_mask_root=root;
+    return 0;
+}
 int opengpu_private_snapshot_check_prepared_joint_geometry(struct opengpu_private_snapshot *owner,u32 id)
 {
     struct snapshot_geometry_scratch *scratch=NULL;
@@ -94,7 +105,10 @@ int opengpu_private_snapshot_check_prepared_joint_geometry(struct opengpu_privat
         scratch=kvzalloc(sizeof(*scratch),GFP_KERNEL);
         if(!scratch){ret=-ENOMEM;goto fail;}
     }
-    if(!snapshot_geometry_attachments(owner,words,scratch)){ret=-EINVAL;goto fail;}
+    if(!snapshot_geometry_attachments(owner,words,scratch,owner->joint_geometry_mask_root==root,
+        &request.requires_geometry_pixel_mask)){
+        ret=-EINVAL;goto fail;
+    }
     ret=snapshot_joint_seal(owner,root,&request,SNAPSHOT_JOINT_GNQ7);
     if(ret)goto fail;
     kvfree(scratch);

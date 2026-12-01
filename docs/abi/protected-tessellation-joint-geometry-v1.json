@@ -300,6 +300,11 @@
     "gcr1PresenceBit": 23,
     "requiredOwnerMask": "0x7f",
     "targetFlags": "0x38ff",
+    "pixelMaskVariant": {
+      "magic": "0x474a5003",
+      "flagBit": 14,
+      "version": 2
+    },
     "flags": [
       {
         "name": "OWNED_VERTEX_SOURCE",
@@ -448,6 +453,6 @@
     "GS program permissions are independent verified kernel profile inputs",
     "full physical cache-line alias exclusion across five stages, VS scratch and frame resources",
     "GNT7/8/9 and GVM2 bytes remain unchanged; geometry table is separate",
-    "linked fragment shaders use GS-aware ABI5 or ABI7 only"
+    "linked fragment shaders use GS-aware ABI5, ABI7 with sample permission, or ABI10 with GJP3 pixel-mask permission"
   ]
 }

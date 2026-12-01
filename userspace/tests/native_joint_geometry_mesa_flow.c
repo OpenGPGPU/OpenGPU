@@ -15,7 +15,7 @@
 #include "opengpu_native_joint_build_source.h"
 #include "../../scripts/native_joint_geometry_live_bridge.h"
 
-enum { WIDTH = 4, HEIGHT = 4, IMAGE_PITCH = 192, IMAGE_BYTES = IMAGE_PITCH * HEIGHT,
+enum { WIDTH = 4, HEIGHT = 4, IMAGE_PITCH = 192,
     IMAGE_OFFSET = 64, UBO_STRIDE = 16448, UBO_BYTES = 16384, DEFAULT_WORDS = 1024 };
 /* The retained compiler API uses native stage IDs in linked order. */
 static const unsigned stages[] = {0, 4, 5, 3, 1};
@@ -68,7 +68,7 @@ static void path(char filename[4096], const char *directory, const char *name)
 }
 
 static struct opengpu_native_five_source *compile_sources(struct pipe_context *pipe, const char *directory,
-    unsigned domain, bool vertex_mutation)
+    unsigned domain, bool vertex_mutation, bool pixel_mask)
 {
     static const char *const suffixes[] = {"vert", "tesc", "tese", "geom", "frag"};
     char filenames[5][4096];
@@ -82,7 +82,13 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     }
     struct opengpu_native_five_link *link = opengpu_native_five_link_create(files);
     assert(link);
-    struct opengpu_native_five_program *program = opengpu_native_five_program_create(pipe, link, 2);
+    const struct opengpu_native_five_compile_options options = {
+        .version = 1, .geometry_pixel_mask_transport = 1,
+    };
+    if (pixel_mask) assert(!opengpu_native_five_program_create(pipe, link, 2));
+    struct opengpu_native_five_program *program = pixel_mask ?
+        opengpu_native_five_program_create_options(pipe, link, 2, &options) :
+        opengpu_native_five_program_create(pipe, link, 2);
     assert(program);
     struct opengpu_native_five_constants *constants = opengpu_native_five_constants_create(pipe);
     assert(constants);
@@ -139,13 +145,15 @@ enum patch_recipe { PATCH_DEFAULT, PATCH_FULL, PATCH_MIXED };
 
 static void submit_domain(struct pipe_context *pipe, const struct opengpu_native_binned_host_caps *caps,
     const char *sources, const char *directory, unsigned record, unsigned domain, bool vertex_mutation,
-    enum patch_recipe patch, bool instance_divisor, FILE *layout)
+    enum patch_recipe patch, bool instance_divisor, bool pixel_mask, FILE *layout)
 {
-    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation);
+    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation, pixel_mask);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader));
     assert(shader.vertex_layout.attributes == 1 && shader.vertex_layout.varyings == 16);
-    assert(shader.fragment.metadata.abi_version == 5 && shader.fragment.metadata.color_slots == 4);
+    assert(shader.fragment.metadata.abi_version == (pixel_mask ? 10u : 5u) &&
+        shader.fragment.metadata.writes_sample_mask == pixel_mask &&
+        shader.fragment.metadata.color_slots == 4);
     if (patch != PATCH_DEFAULT) {
         const struct opengpu_native_tess_layout *tcs = &shader.tess[0].layout, *tes = &shader.tess[1].layout;
         const unsigned vertex_components = patch == PATCH_MIXED ? 60 : 64;
@@ -164,7 +172,8 @@ static void submit_domain(struct pipe_context *pipe, const struct opengpu_native
 
     struct pipe_screen *screen = pipe->screen;
     struct opengpu_native_joint_view vertices = view(screen, 256 * 16, 64);
-    float first[4] = {-0.375f, -0.375f, 0, 1}, second[4] = {-0.75f, -0.75f, 0, 1};
+    float center = pixel_mask ? -0.25f : -0.375f;
+    float first[4] = {center, center, 0, 1}, second[4] = {-0.75f, -0.75f, 0, 1};
     memcpy((char *)map_view(&vertices) + 254 * 16, first, sizeof(first));
     memcpy((char *)map_view(&vertices) + 2 * 16, second, sizeof(second));
     const unsigned instances = instance_divisor ? 5 : 1;
@@ -193,17 +202,19 @@ static void submit_domain(struct pipe_context *pipe, const struct opengpu_native
         .context = pipe, .pass = 11 + record, .generation = 41 + record, .state_count = 1,
         .draws = &draw, .draw_count = 1, .invocations = &invocation, .invocation_count = 1,
         .ranges = &range, .range_count = 1,
-        .frame = {.width = WIDTH, .height = HEIGHT, .samples = 1, .color_mask = 15, .tile_log2 = 3},
+        .frame = {.width = WIDTH, .height = HEIGHT, .samples = pixel_mask ? 4 : 1,
+            .color_mask = 15, .tile_log2 = 3},
     };
     struct opengpu_native_joint_frame *frame = &request.frame;
     frame->primitives = view(screen, 65536, 64);
     frame->directory = view(screen, 4096, 64);
     frame->pool[0] = view(screen, 65536, 0);
+    unsigned image_pitch = pixel_mask ? 320 : IMAGE_PITCH;
     for (unsigned i = 0; i < 4; i++) {
         frame->scratch[i] = view(screen, shader.fragment.metadata.prefix_bytes, 64);
         struct opengpu_native_joint_attachment *attachment = &frame->attachments[i];
         *attachment = (struct opengpu_native_joint_attachment){.format = 26, .load_op = 1, .channel_mask = 15,
-            .image = {.view = view(screen, IMAGE_BYTES, IMAGE_OFFSET), .row_pitch = IMAGE_PITCH, .store = 1}};
+            .image = {.view = view(screen, image_pitch * HEIGHT, IMAGE_OFFSET), .row_pitch = image_pitch, .store = 1}};
         for (unsigned c = 0; c < 4; c++)
             attachment->clear[c] = 0x10203040u + 16 * i + c;
     }
@@ -257,15 +268,16 @@ int main(int argc, char **argv)
     const bool vertex_mutation = !strcmp(option, "--vertex-mutation");
     const bool full_patch_run = !strcmp(option, "--full-patch");
     const bool mixed_patch_run = !strcmp(option, "--mixed-patch");
+    const bool pixel_mask = !strcmp(option, "--pixel-mask");
     const bool paired = !strcmp(option, "--paired");
     const bool instance_divisor = !strcmp(option, "--instance-divisor");
     if (paired) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED;
     if (argc != 4 && (argc != 5 ||
         (!uniform_recovery && !vertex_mutation && !full_patch_run && !mixed_patch_run &&
-         !paired && !instance_divisor))) {
+         !paired && !instance_divisor && !pixel_mask))) {
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
               "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation|"
-              "--full-patch|--mixed-patch|--paired|--instance-divisor]\n",
+              "--full-patch|--mixed-patch|--paired|--instance-divisor|--pixel-mask]\n",
               stderr);
         return 2;
     }
@@ -277,7 +289,7 @@ int main(int argc, char **argv)
         patch = PATCH_FULL;
     else if (mixed_patch_run)
         patch = PATCH_MIXED;
-    profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2]);
+    profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2], pixel_mask);
     assert(profile);
     native_parameter_query = parameter;
     struct opengpu_native_binned_host_caps caps;
@@ -310,7 +322,7 @@ int main(int argc, char **argv)
     const unsigned per_domain = count / JOINT_GEOMETRY_LIVE_RECORDS;
     for (unsigned record = 0; record < count; record++)
         submit_domain(pipe, &caps, argv[1], argv[3], record, record / per_domain,
-            vertex_mutation && record % per_domain != 0, patch, instance_divisor, layout);
+            vertex_mutation && record % per_domain != 0, patch, instance_divisor, pixel_mask, layout);
     fputs("]}\n", layout);
     assert(!fclose(layout));
 
@@ -335,6 +347,8 @@ int main(int argc, char **argv)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_PAIRED_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else if (instance_divisor)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_INSTANCE_DIVISOR_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
+    else if (pixel_mask)
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_PIXEL_MASK_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     return 0;

@@ -84,7 +84,8 @@ static void geometry_reject(struct opengpu_device *gpu,struct opengpu_render_con
 {
     struct opengpu_private_snapshot *o=opengpu_private_snapshot_create(gpu,ctx);u32 out=0xcafef00d;assert(!IS_ERR(o));
     unsigned copies=graph_copies;int ret=opengpu_protected_tessellation_joint_geometry_build(o,s,&joint_callbacks,&out);
-    if(ret!=expected)fprintf(stderr,"geometry negative %s expected%d got%d\n",geometry_case,expected,ret);
+    if(ret!=expected || (no_copy && graph_copies!=copies))
+        fprintf(stderr,"geometry negative %s expected%d got%d\n",geometry_case,expected,ret);
     assert(ret==expected && out==0xcafef00d);if(no_copy)assert(graph_copies==copies);
     assert(!opengpu_private_snapshot_retire(o));
 }
@@ -266,6 +267,14 @@ static void geometry_enqueue_oracle(struct opengpu_private_snapshot *o,
     assert(opengpu_hw_protected_tessellation_joint_geometry_async(gpu,o,ctx,id,&completion,&fence)==-EOPNOTSUPP);
     assert(!fence && invalidations==cached && geometry_kicks==kicks);
     gpu->hw.joint_geometry=*profile;
+    if(profile->geometry_pixel_mask) {
+        assert(geometry_expected_command.requires_geometry_pixel_mask);
+        gpu->hw.joint_geometry.version=1;
+        gpu->hw.joint_geometry.geometry_pixel_mask=false;
+        assert(opengpu_hw_protected_tessellation_joint_geometry_async(gpu,o,ctx,id,&completion,&fence)==-EOPNOTSUPP);
+        assert(!fence && invalidations==cached && geometry_kicks==kicks);
+        gpu->hw.joint_geometry=*profile;
+    }
     geometry_busy=true;
     assert(opengpu_hw_protected_tessellation_joint_geometry_async(gpu,o,ctx,id,&completion,&fence)==-EBUSY);
     assert(!fence && invalidations==cached && geometry_kicks==kicks);
@@ -283,6 +292,39 @@ static void geometry_enqueue_oracle(struct opengpu_private_snapshot *o,
     assert(!opengpu_hw_protected_tessellation_joint_geometry_async(gpu,o,ctx,id,&completion,&fence));
     assert(fence==(struct dma_fence *)&geometry_fence_token && geometry_kicks==kicks+2);
     assert(!completion.valid && !completion.status && !gpu->hw.submit_lock.held);
+}
+
+static void geometry_mask_owner(struct opengpu_device *gpu,struct opengpu_render_context *ctx,
+    struct opengpu_protected_tessellation_joint_geometry_source source)
+{
+    u32 *states=(u32 *)source.states,*frame=(u32 *)source.frame;
+    u32 stride_word=OPENGPU_NATIVE_BINNED_FRAME_FRAME_SCRATCHSTRIDE_WORD;
+    u32 old_stride=frame[stride_word],id;
+
+    assert(old_stride==47104u && source.state_plan_count==2);
+    for(u32 i=0;i<source.state_plan_count;i++)states[i*128+56]=10;
+    geometry_case="pixel-mask-bit-with-legacy-version";
+    source.profile.geometry_pixel_mask=true;
+    geometry_reject(gpu,ctx,&source,-EOPNOTSUPP,true);
+    geometry_case="pixel-mask-version-without-permission";
+    source.profile.version=2;
+    source.profile.geometry_pixel_mask=false;
+    geometry_reject(gpu,ctx,&source,-EOPNOTSUPP,true);
+    source.profile.geometry_pixel_mask=true;
+    geometry_case="abi10-prefix-understated";
+    frame[stride_word]=old_stride-64;
+    geometry_reject(gpu,ctx,&source,-EINVAL,true);
+    frame[stride_word]=old_stride;
+
+    struct opengpu_private_snapshot *owner=opengpu_private_snapshot_create(gpu,ctx);
+    assert(!IS_ERR(owner));
+    assert(!opengpu_protected_tessellation_joint_geometry_build(owner,&source,&joint_callbacks,&id));
+    assert(!opengpu_protected_tessellation_joint_geometry_prepare(owner,id));
+    assert(!opengpu_private_snapshot_publish(owner));
+    geometry_enqueue_oracle(owner,gpu,ctx,id,&source.profile);
+    assert(!opengpu_private_snapshot_retire(owner));
+    for(u32 i=0;i<source.state_plan_count;i++)states[i*128+56]=5;
+    geometry_case="default";
 }
 
 static struct opengpu_joint_geometry_plan *geometry_mutate_plans;
@@ -324,7 +366,9 @@ int main(void)
         assert(!opengpu_private_snapshot_publish(o));geometry_command_oracle(o,&gpu,&ctx,out,domain);
         geometry_enqueue_oracle(o,&gpu,&ctx,out,&profile);
         geometry_graph_oracle(o,&ctx,out,domain);
-        assert(!opengpu_private_snapshot_retire(o));pt_free_originals(&gpu);free(f);
+        assert(!opengpu_private_snapshot_retire(o));
+        if(!domain)geometry_mask_owner(&gpu,&ctx,s);
+        pt_free_originals(&gpu);free(f);
         opengpu_mmu_vm_destroy(&gpu,&ctx.vm);opengpu_mmu_fini(&gpu);assert(!fixture_buffers && !live_allocations);
     }
     puts("new GNQ7/8/9 geometry BUILD/prepare/private MMU graph PASS; CPU only");return 0;

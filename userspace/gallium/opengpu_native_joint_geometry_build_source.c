@@ -64,7 +64,7 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_geometry_build_so
     struct opengpu_native_joint_build_source *result = NULL;
     if (!opengpu_native_five_source_describe(source, &five) &&
         opengpu_native_fragment_metadata_valid_v3(&five.fragment.metadata) &&
-        five.fragment.metadata.abi_version == 5) {
+        (five.fragment.metadata.abi_version == 5 || five.fragment.metadata.abi_version == 10)) {
         struct opengpu_native_joint_description program = {
             .context_id = five.context_id,
             .vertex_layout = five.vertex_layout,

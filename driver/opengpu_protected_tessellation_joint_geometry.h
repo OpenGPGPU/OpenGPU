@@ -65,6 +65,7 @@ int opengpu_protected_tessellation_joint_geometry_prepare(struct opengpu_private
 struct opengpu_protected_tessellation_joint_geometry_host_command {
     u32 opcode, source, destination, bytes, pattern;
     u32 width, height, source_stride, destination_stride;
+    u32 requires_geometry_pixel_mask;
 };
 int opengpu_protected_tessellation_joint_geometry_command_locked(
     const struct opengpu_private_snapshot *owner, struct opengpu_device *gpu,

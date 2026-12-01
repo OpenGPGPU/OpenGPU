@@ -137,7 +137,9 @@ bool opengpu_protected_tessellation_joint_geometry_profile_valid(
     const struct opengpu_protected_tessellation_joint_geometry_profile *p)
 {
     static const char provider[48]="two-cu-vga60-owner-v3-five-stage";
-    return p && p->available && p->version==1 && !memcmp(p->provider,provider,sizeof(provider)) &&
+    return p && p->available &&
+        p->version==(p->geometry_pixel_mask?OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION:1) &&
+        !memcmp(p->provider,provider,sizeof(provider)) &&
         p->owner_resource_version==3 && p->payload_bytes==524288 && p->max_payload_bytes==69632 &&
         p->payload_owners==5 && p->payload_ports==12 && p->image_producer_pins==34 && p->single_domain_total_pins==37 && p->domains==7 && p->compute_units==2 &&
         p->lanes==16 && p->warps==8 && p->engines==4 &&
@@ -188,6 +190,7 @@ struct jg_capture {
     void *owned[12];
     u32 *geometry_index,*geometry_draw_first,*geometry_invocation_first;
     u32 *plan_index,*state_index,*draw_index,*range_index;
+    bool requires_geometry_pixel_mask;
 };
 static void jg_free(struct jg_capture *c)
 {
@@ -296,7 +299,7 @@ static int jg_sequence(struct jg_capture *c,u32 index,u32 domain)
     return 0;
 }
 /* Source-side equivalents of TypedFragmentStateLayout.errors and
- * FragmentShaderDescriptor.errors for the exact 16x8, GS-linked ABI5/7
+ * FragmentShaderDescriptor.errors for the exact 16x8, GS-linked fragment
  * route. Address-dependent checks are made on the later bound graph; source
  * scratch/PC/GUR fields must remain zero until their real relocations. */
 static bool jg_fragment_semantics(const void *f,
@@ -323,7 +326,7 @@ static bool jg_fragment_semantics(const void *f,
             (format>=36 || type!=opengpu_compute_texture_formats[format].kind));
         if(bad_type)return false;
     }
-    u64 prefix=((abi==5?12u:15u)+4u*varyings+4u*colors)*128u*4u;
+    u64 prefix=((abi==7?15u:12u)+4u*varyings+4u*colors)*128u*4u;
     if(prefix>jg_get(s->frame,JW(SCRATCHSTRIDE)))return false;
     const u32 shared[]={JF(BLEND_ENABLE),JF(BLEND_SRCRGB),JF(BLEND_DSTRGB),
         JF(BLEND_SRCALPHA),JF(BLEND_DSTALPHA),JF(BLEND_EQUATIONRGB),JF(BLEND_EQUATIONALPHA)};
@@ -396,12 +399,14 @@ static int jg_preflight(struct jg_capture *c,u32 *domain)
             jg_get(f,JF(HEADER_PASS))!=s->pass || jg_get(f,JF(HEADER_GENERATION))!=s->generation ||
             jg_get(f,JF(FRAGMENT_IDENTITY_CONTEXT))!=s->context || jg_get(f,JF(FRAGMENT_IDENTITY_PASS))!=s->pass ||
             jg_get(f,JF(FRAGMENT_IDENTITY_GENERATION))!=s->generation ||
-            (abi!=5 && abi!=7) || (abi==7 && !s->profile.sample_inputs) ||
+            !(abi==5 || (abi==7 && s->profile.sample_inputs) ||
+                (abi==10 && s->profile.geometry_pixel_mask)) ||
             jg_get(f,JF(FRAGMENT_SHADERPC)) || !jg_zero(f+40*4,8*4) || !jg_zero(f+120*4,4*4) ||
             jg_get(f,JF(FRAGMENT_UNIFORMS_VERSION)) || jg_get(f,JF(FRAGMENT_UNIFORMS_ADDRESS)) ||
             jg_get(f,JF(FRAGMENT_RESOURCES_VERSION)) || jg_get(f,JF(FRAGMENT_RESOURCES_ADDRESS)) ||
             jg_get(f,JF(IMAGE_VERSION)) || jg_get(f,JF(IMAGE_ADDRESS)) ||
             !jg_fragment_semantics(f,s))return -EINVAL;
+        c->requires_geometry_pixel_mask |= abi==10;
     }
     for(u32 i=0;i<s->draw_count;i++) {
         const struct drm_opengpu_native_draw_plan *p=&s->draw_plans[i];
@@ -715,7 +720,8 @@ int opengpu_protected_tessellation_joint_geometry_build(struct opengpu_private_s
             .capacity=128,.stage=1,.version=jg_get(f,JF(FRAGMENT_VERSION)),
             .varyings=jg_get(f,JF(FRAGMENT_VARYINGSLOTS)),.colors=jg_get(f,JF(FRAGMENT_COLORSLOTS)),
             .scalar_fpu=s->profile.scalar_fpu,.owned_uniforms=ur.present[1],
-            .geometry_inputs=true,.sample_inputs=jg_get(f,JF(FRAGMENT_VERSION))==7};
+            .geometry_inputs=true,.sample_inputs=jg_get(f,JF(FRAGMENT_VERSION))==7,
+            .geometry_pixel_mask=jg_get(f,JF(FRAGMENT_VERSION))==10 && s->profile.geometry_pixel_mask};
         ret=opengpu_native_program_snapshot_append(owner,&p->fragment_program,&profile,copy.copy,copy.context,&program);
         if(!ret)ret=jg_reloc(owner,states,(u64)p->state_handle*512,JF(FRAGMENT_SHADERPC),program.segment,program.entry_offset,false);
         if(!ret && ur.present[1]) {
@@ -767,6 +773,8 @@ int opengpu_protected_tessellation_joint_geometry_build(struct opengpu_private_s
     if(!ret && s->range_count)ret=jg_reloc(owner,job,0,29,roots.map_segment,64+(u64)s->range_count*64,true);
     if(!ret && s->range_count)ret=jg_reloc(owner,job,0,37,geometry,0,false);
     if(!ret && s->range_count)ret=jg_reloc(owner,job,0,38,geometry,64+(u64)s->range_count*1024,true);
+    if(!ret && captured.requires_geometry_pixel_mask)
+        ret=opengpu_private_snapshot_bind_joint_geometry_mask(owner,job);
     if(!ret)*output=job;
 done:
     opengpu_tessellation_vertex_outer_roots_release(&roots);
@@ -816,6 +824,7 @@ int opengpu_protected_tessellation_joint_geometry_command_locked(
         .height = request.context,
         .source_stride = request.pass,
         .destination_stride = request.generation,
+        .requires_geometry_pixel_mask = request.requires_geometry_pixel_mask,
     };
     return 0;
 }

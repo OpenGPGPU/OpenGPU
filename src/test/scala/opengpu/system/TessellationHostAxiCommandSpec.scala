@@ -302,8 +302,15 @@ class TessellationHostAxiCommandSpec extends AnyFlatSpec {
     }
   }
   it should "expose read-only GJP2 and hold the complete GNZ3 window through POP and reset" in {
+    checkJointGeometryCompletion(TessellationJointGeometryHostProtocol.targetProfile)
+  }
+
+  it should "expose read-only GJP3 and hold the complete GNZ3 window through POP and reset" in {
+    checkJointGeometryCompletion(TessellationJointGeometryHostProtocol.pixelMaskTargetProfile)
+  }
+
+  private def checkJointGeometryCompletion(profile: TessellationJointGeometryHostProtocol.Profile): Unit = {
     val gpu = GpuConfig(lanes = 16, warps = 8)
-    val profile = TessellationJointGeometryHostProtocol.targetProfile
     simulate(
       new GpuHostAxi(
         gpuConfig = gpu,
@@ -339,11 +346,11 @@ class TessellationHostAxiCommandSpec extends AnyFlatSpec {
       assert(
         (flags & (ComputeResourceCapabilities.tessellationCommands | ComputeResourceCapabilities.tessellationFeedback)) == 0
       )
-      for ((word, index) <- TessellationJointGeometryHostProtocol.profileWords.zipWithIndex)
+      for ((word, index) <- profile.words.zipWithIndex)
         assert(read(d, TessellationJointGeometryHostProtocol.profileBase + 4 * index) == word)
       write(d, TessellationJointGeometryHostProtocol.profileBase, 0, response = 2)
       assert(
-        read(d, TessellationJointGeometryHostProtocol.profileBase) == TessellationJointGeometryHostProtocol.profileMagic
+        read(d, TessellationJointGeometryHostProtocol.profileBase) == profile.words.head
       )
       assert(read(d, TessellationJointGeometryHostProtocol.profileEnd, response = 2) == 0)
       write(d, RenderHostRegs.IRQ, 1)

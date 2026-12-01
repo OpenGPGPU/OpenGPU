@@ -26,6 +26,7 @@ RESERVED_BASE = 0x5d8
 END = 0x5e8
 MAGIC = 0x474e5a03
 PROFILE = (0x474a5002, 0x8038ff, 0x08100207, 0x8ce58b2c)
+PIXEL_MASK_PROFILE = (0x474a5003, 0x8078ff, 0x08100207, 0x8ce58b2c)
 
 
 def address(word):
@@ -104,7 +105,7 @@ class GeometryProfile:
         return bytes(wire)
 
 
-def profile_words(profile):
+def profile_words(profile, *, pixel_mask=False):
     required_flags(profile, dict(schema='opengpu-protected-joint-geometry-owner-profile-v1',
                                  resetCount=1, gpuExecution=False))
     sections = []
@@ -118,7 +119,8 @@ def profile_words(profile):
     values = dict(words + registers)
     require(len(values) == 105 and [item[0] for item in registers] == [0, 0x60, 0x68, 0x320, 0x158],
             'joint geometry discovery aliases or reorders auxiliary words')
-    require(tuple(values.get(0x600 + 4 * index) for index in range(4)) == PROFILE and
+    expected = PIXEL_MASK_PROFILE if pixel_mask else PROFILE
+    require(tuple(values.get(0x600 + 4 * index) for index in range(4)) == expected and
             values.get(0x368) == 0x8b67ff and values.get(0x398) in (1024, 131072) and
             values.get(0x160) == 0x474e4305 and
             values.get(0x168) == 0x474e4a02 and values.get(0x17c) == 0x8813db02 and
