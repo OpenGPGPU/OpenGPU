@@ -88,6 +88,8 @@ static int drm_sched_entity_init(struct drm_sched_entity *entity,int priority,
 static void drm_sched_entity_destroy(struct drm_sched_entity *entity){(void)entity;}
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
+static void opengpu_joint_feedback_context_release(struct opengpu_render_context *context)
+{ (void)context; }
 #include "compute_host_context_lifetime_under_test.inc"
 #pragma GCC diagnostic pop
 #include "../opengpu_admission.h"

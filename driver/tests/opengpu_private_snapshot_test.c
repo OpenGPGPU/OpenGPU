@@ -58,6 +58,10 @@ static unsigned sealed_dma_copies;
 #define dma_rmb() ((void)0)
 #include "../opengpu_protected_feedback.c"
 
+#ifndef OPENGPU_NATIVE_MMIO
+struct opengpu_tessellation_scope { u32 flags, program, cookie; };
+#endif
+
 static unsigned feedback_submissions, feedback_resets, feedback_primitives;
 static bool feedback_live, feedback_bad_commit;
 static int feedback_recovery_error;
@@ -111,6 +115,9 @@ static int opengpu_hw_feedback_submit_locked(struct opengpu_device *gpu, const s
     assert(command->expected_flags == flags);
     if (!feedback_bad_commit)
         record->operation_flags = cpu_to_le32(flags);
+#ifdef OPENGPU_NATIVE_MMIO_FEEDBACK_CONTROL_TEST_PEER
+    OPENGPU_NATIVE_MMIO_FEEDBACK_CONTROL_TEST_PEER(gpu, action);
+#endif
     ++feedback_submissions;
     *accepted = true;
     return 0;

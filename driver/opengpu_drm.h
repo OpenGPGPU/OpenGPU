@@ -842,12 +842,53 @@ struct opengpu_joint_geometry_plan {
     __u32 raster_discard, reserved1;
 };
 
+#define OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_VERSION 2u
+#define OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_DISCARD (1u << 0)
 /* Version 1 uses the common submission arrays with a GNQ7/8/9 root and
  * an additional immutable GS plan array of joint.range_count records.
- * An empty clear has no GS plans. Success returns joint.fence_seqno. */
+ * An empty clear has no GS plans. The version-2 tail is zero in version 1.
+ * Version 2 captures through an active object in joint.context_id. Success
+ * returns joint.fence_seqno for both the draw and its checkpoint commit. */
 struct drm_opengpu_submit_tessellation_joint_geometry {
     struct drm_opengpu_submit_tessellation_joint joint;
     __aligned_u64 geometry_plans;
+    __u32 feedback_id, feedback_flags;
+};
+
+#define OPENGPU_JOINT_FEEDBACK_VERSION 1u
+#define OPENGPU_JOINT_FEEDBACK_CREATE 0u
+#define OPENGPU_JOINT_FEEDBACK_BEGIN 1u
+#define OPENGPU_JOINT_FEEDBACK_PAUSE 2u
+#define OPENGPU_JOINT_FEEDBACK_RESUME 3u
+#define OPENGPU_JOINT_FEEDBACK_END 4u
+#define OPENGPU_JOINT_FEEDBACK_QUERY 5u
+#define OPENGPU_JOINT_FEEDBACK_DESTROY 6u
+#define OPENGPU_JOINT_FEEDBACK_IDLE 0u
+#define OPENGPU_JOINT_FEEDBACK_ACTIVE 1u
+#define OPENGPU_JOINT_FEEDBACK_PAUSED 2u
+#define OPENGPU_JOINT_FEEDBACK_INTERLEAVED (1u << 0)
+#define OPENGPU_JOINT_FEEDBACK_BINDINGS 4u
+#define OPENGPU_JOINT_FEEDBACK_COMPONENTS 64u
+/* One immutable layout for the original GS program and target views.
+ * Primitive kind is points (0), lines (1), or triangles (2). Selectors name
+ * position words 0..3, varying words 4..67 and point size 68. Separate
+ * capture uses four selector slots per binding. Unused fields are zero. */
+struct drm_opengpu_joint_feedback_layout {
+    struct drm_opengpu_native_program_view program;
+    struct drm_opengpu_compute_uniform_view targets[OPENGPU_JOINT_FEEDBACK_BINDINGS];
+    __u32 kind, buffers, flags, reserved;
+    __u32 components[OPENGPU_JOINT_FEEDBACK_BINDINGS];
+    __u32 selectors[OPENGPU_JOINT_FEEDBACK_COMPONENTS];
+};
+/* CREATE consumes layout once and returns an idle object ID. All later
+ * operations use that ID and leave layout zero. BEGIN resets the counters.
+ * QUERY waits for the object's latest capture fence and returns committed
+ * counters and its logical state. DESTROY releases the retained GEMs. */
+struct drm_opengpu_joint_feedback {
+    __u32 version, context_id, operation, feedback_id;
+    __aligned_u64 layout;
+    __aligned_u64 offsets[OPENGPU_JOINT_FEEDBACK_BINDINGS], primitives, vertices;
+    __u32 state, reserved;
 };
 
 /* Version 1 keeps the original counter GEM mutable until job retirement. The
@@ -959,6 +1000,7 @@ struct drm_opengpu_compute_indirect_resources {
 #define DRM_OPENGPU_SUBMIT_NATIVE_BINNED 0x19
 #define DRM_OPENGPU_SUBMIT_TESSELLATION_JOINT 0x1a
 #define DRM_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY 0x1b
+#define DRM_OPENGPU_JOINT_FEEDBACK 0x1c
 #define DRM_IOCTL_OPENGPU_SUBMIT \
     DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_SUBMIT, \
              struct drm_opengpu_submit)
@@ -1045,6 +1087,8 @@ struct drm_opengpu_compute_indirect_resources {
 #define DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY \
     DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY, \
              struct drm_opengpu_submit_tessellation_joint_geometry)
+#define DRM_IOCTL_OPENGPU_JOINT_FEEDBACK \
+    DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_JOINT_FEEDBACK, struct drm_opengpu_joint_feedback)
 #define DRM_IOCTL_OPENGPU_QUERY \
     DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_QUERY, \
              struct drm_opengpu_query)

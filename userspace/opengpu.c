@@ -141,6 +141,12 @@ int opengpu_tessellation_joint_geometry_submit(int fd,
     return 0;
 }
 
+int opengpu_joint_feedback_control(int fd, struct drm_opengpu_joint_feedback *request)
+{
+    if (!request) { errno = EINVAL; return -1; }
+    return ioctl(fd, DRM_IOCTL_OPENGPU_JOINT_FEEDBACK, request);
+}
+
 int opengpu_compute_local_limits(int fd, uint32_t *items, uint32_t *axis)
 {
     struct drm_opengpu_param count = { .param = OPENGPU_PARAM_COMPUTE_LOCAL_ITEMS };

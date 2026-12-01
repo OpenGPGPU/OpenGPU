@@ -39,7 +39,7 @@ def write_bodies(out):
         'joint_profile':'int opengpu_hw_protected_tessellation_joint_profile(',
         'joint_submit':'int opengpu_hw_protected_tessellation_joint_async(',
         'joint_geometry_profile':'int opengpu_hw_protected_tessellation_joint_geometry_profile(',
-        'joint_geometry_submit':'static int opengpu_hw_protected_tessellation_joint_geometry_submit(',
+        'joint_geometry_submit':'static int opengpu_hw_joint_feedback_begin_locked(',
     }
     for name,start in functions.items():
         first=hw.index(start)

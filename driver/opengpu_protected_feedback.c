@@ -8,7 +8,7 @@
 
 #define OPENGPU_FEEDBACK_LIMIT (1ULL << 32)
 
-static bool feedback_layout_valid(const struct opengpu_feedback_layout *layout)
+bool opengpu_feedback_layout_valid(const struct opengpu_feedback_layout *layout)
 {
     unsigned i, max_components, active;
 
@@ -73,7 +73,7 @@ static bool feedback_control_valid(const struct opengpu_feedback_control *contro
 {
     return control && control->action <= OPENGPU_TF_ACTION_EVICT &&
         control->context && control->cookie && control->program && (control->root & GPU_SATP_ENABLE) &&
-        feedback_layout_valid(&control->layout) &&
+        opengpu_feedback_layout_valid(&control->layout) &&
         feedback_checkpoint_valid(&control->layout, &control->checkpoint) &&
         (control->action != OPENGPU_TF_ACTION_BEGIN ||
          (!control->checkpoint.vertices && !control->checkpoint.status && !control->checkpoint.paused));

@@ -10,12 +10,15 @@
 #include "opengpu_device.h"
 #include "opengpu_drm.h"
 
+struct opengpu_joint_feedback_object;
+
 struct opengpu_render_context {
     struct kref refcount;
     struct opengpu_device *gpu;
     u32 id;
     struct drm_sched_entity entity;
     struct dma_fence *last_fence;
+    struct opengpu_joint_feedback_object *feedback_objects;
     struct opengpu_resource_binding *bindings[OPENGPU_MAX_RESOURCE_BINDINGS];
     /* Address space every job from this context runs in.  Disabled on
      * builds without the MMU control path (Bare), which then use ASID 0. */
@@ -86,6 +89,7 @@ struct opengpu_sched_job {
     struct opengpu_tessellation_joint_completion *joint_report;
     enum opengpu_tessellation_joint_report_kind joint_report_kind;
     struct opengpu_tessellation_joint_geometry_completion *joint_geometry_report;
+    struct opengpu_joint_feedback_draw *joint_feedback;
     /* Only populated on failed pre-enqueue revocation; the entire job and
      * original reference container are quarantined with the owner. */
     void *native_quarantine_refs;
@@ -188,6 +192,7 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
 
 void opengpu_context_get(struct opengpu_render_context *context);
 void opengpu_context_put(struct opengpu_render_context *context);
+void opengpu_joint_feedback_context_release(struct opengpu_render_context *context);
 int opengpu_sched_init(struct opengpu_device *gpu);
 void opengpu_sched_fini(struct opengpu_device *gpu);
 struct dma_fence *opengpu_job_run(struct opengpu_sched_job *job);

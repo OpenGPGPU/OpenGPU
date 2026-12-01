@@ -9,6 +9,7 @@ struct opengpu_render_context;
 struct opengpu_private_snapshot;
 struct opengpu_private_feedback_capture;
 struct opengpu_feedback_checkpoint;
+struct opengpu_tessellation_scope;
 
 /* Borrowed original-GEM pages; the enclosing job retains their references and
  * reservation fences. Register complete page-aligned envelopes and disjoint
@@ -45,6 +46,10 @@ int opengpu_private_snapshot_enable_feedback(struct opengpu_private_snapshot *ow
  * returns the acknowledged checkpoint. A failed command leaves it intact. */
 int opengpu_private_snapshot_feedback_control_locked(struct opengpu_private_snapshot *owner,
     u32 action, struct opengpu_feedback_checkpoint *checkpoint);
+bool opengpu_private_snapshot_has_feedback(const struct opengpu_private_snapshot *owner);
+int opengpu_private_snapshot_feedback_scope_locked(const struct opengpu_private_snapshot *owner,
+    bool raster_discard, struct opengpu_tessellation_scope *scope);
+int opengpu_private_snapshot_feedback_recover_locked(struct opengpu_private_snapshot *owner);
 
 enum opengpu_private_snapshot_relocation {
     OPENGPU_PRIVATE_SNAPSHOT_VA32,

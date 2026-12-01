@@ -1277,12 +1277,22 @@ static int opengpu_hw_unified_submit_locked(
         (joint->kind != OPENGPU_TESSELLATION_JOINT_REPORT_GNZ2 &&
          joint->kind != OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3) ||
         (joint->kind == OPENGPU_TESSELLATION_JOINT_REPORT_GNZ2 && !joint->completion) ||
-        (joint->kind == OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3 &&
-         (!joint->geometry_completion || joint->feedback_program || joint->feedback_cookie))))
+        (joint->kind == OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3 && !joint->geometry_completion)))
         return -EINVAL;
-    if (joint && joint->kind == OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3 && events &&
-        (events->flags || events->wait_event || events->signal_event))
-        return -EINVAL;
+    if (joint && joint->kind == OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3) {
+        const u32 draw_flags = events ? events->flags : 0;
+
+        if (events && (events->wait_event || events->signal_event ||
+            (draw_flags & ~(GPU_UCMD_FLAG_FEEDBACK_CAPTURE | GPU_UCMD_FLAG_RASTER_DISCARD))))
+            return -EINVAL;
+        if (draw_flags & GPU_UCMD_FLAG_FEEDBACK_CAPTURE) {
+            if (!joint->feedback_program || !joint->feedback_cookie ||
+                !gpu->hw.joint_geometry.transform_feedback || !gpu->hw.feedback_owner)
+                return -EINVAL;
+        } else if (draw_flags || joint->feedback_program || joint->feedback_cookie) {
+            return -EINVAL;
+        }
+    }
     if ((opcode == GPU_UCMD_OP_KERNEL_INDIRECT) !=
             !!(launch && launch->indirect_enabled) ||
         (opcode == GPU_UCMD_OP_KERNEL_INDIRECT && !gpu->hw.compute_indirect_transport))
@@ -1478,13 +1488,13 @@ int opengpu_hw_feedback_recover_locked(struct opengpu_device *gpu)
     lockdep_assert_held(&gpu->hw.submit_lock);
     if (!(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET) || READ_ONCE(gpu->hw.wedged))
         return -EIO;
-    if (READ_ONCE(gpu->hw.reset_pending)) {
-        ret = opengpu_hw_wait_idle_locked(gpu);
-        if (ret)
-            return ret;
+    /* The per-command watchdog can be requesting the same drain after it
+     * signalled a failed fence. Wait for that request to become visible. */
+    cancel_delayed_work_sync(&gpu->hw.timeout_work);
+    if (!READ_ONCE(gpu->hw.reset_pending)) {
+        opengpu_reg_write(gpu, GPU_REG_UCMD_STATUS, GPU_UCMD_STATUS_RESET_REJECTED);
+        opengpu_hw_abort(gpu, -ECANCELED);
     }
-    opengpu_reg_write(gpu, GPU_REG_UCMD_STATUS, GPU_UCMD_STATUS_RESET_REJECTED);
-    opengpu_hw_abort(gpu, -ECANCELED);
     ret = opengpu_hw_wait_idle_locked(gpu);
     if (!ret && (opengpu_reg_read(gpu, GPU_REG_UCMD_STATUS) &
         (GPU_UCMD_STATUS_RESET_REJECTED | GPU_UCMD_STATUS_RESET_BUSY | GPU_UCMD_STATUS_VM_BUSY)))
@@ -2730,10 +2740,56 @@ int opengpu_hw_protected_tessellation_joint_geometry_profile(const struct opengp
     return 0;
 }
 
+static int opengpu_hw_joint_feedback_begin_locked(struct opengpu_private_snapshot *owner,
+    const struct opengpu_joint_feedback_draw *feedback, struct opengpu_command_events *events,
+    struct opengpu_hw_joint_submission *joint)
+{
+    struct opengpu_feedback_checkpoint checkpoint = feedback->checkpoint;
+    struct opengpu_tessellation_scope scope;
+    int ret;
+
+    if (feedback->restore && (!checkpoint.paused || checkpoint.status))
+        return -EINVAL;
+    ret = opengpu_private_snapshot_feedback_control_locked(owner,
+        feedback->restore ? OPENGPU_TF_ACTION_RESTORE : OPENGPU_TF_ACTION_BEGIN, &checkpoint);
+    if (!ret && feedback->restore)
+        ret = opengpu_private_snapshot_feedback_control_locked(owner, OPENGPU_TF_ACTION_RESUME,
+            &checkpoint);
+    if (!ret)
+        ret = opengpu_private_snapshot_feedback_scope_locked(owner, feedback->raster_discard, &scope);
+    if (ret)
+        return ret;
+    events->flags = scope.flags;
+    joint->feedback_program = scope.program;
+    joint->feedback_cookie = scope.cookie;
+    return 0;
+}
+
+static int opengpu_hw_joint_feedback_finish_locked(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner, struct opengpu_joint_feedback_draw *feedback,
+    struct dma_fence *fence)
+{
+    struct opengpu_feedback_checkpoint checkpoint;
+    int ret = opengpu_hw_fence_wait(gpu, fence, OPENGPU_DRAW_WAIT_MS + 100, false);
+
+    if (!ret)
+        ret = opengpu_private_snapshot_feedback_control_locked(owner, OPENGPU_TF_ACTION_PAUSE,
+            &checkpoint);
+    if (!ret)
+        ret = opengpu_private_snapshot_feedback_control_locked(owner, OPENGPU_TF_ACTION_EVICT,
+            &checkpoint);
+    if (ret)
+        return ret;
+    if (checkpoint.status)
+        return -EIO;
+    feedback->checkpoint = checkpoint;
+    return 0;
+}
+
 static int opengpu_hw_protected_tessellation_joint_geometry_submit(struct opengpu_device *gpu,
     struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
     u32 job_segment, struct opengpu_tessellation_joint_geometry_completion *completion,
-    const struct opengpu_private_compute *compute,
+    const struct opengpu_private_compute *compute, struct opengpu_joint_feedback_draw *feedback,
     struct dma_fence **out_fence, struct dma_fence **compute_fence)
 {
     struct opengpu_protected_tessellation_joint_geometry_host_command command;
@@ -2752,12 +2808,17 @@ static int opengpu_hw_protected_tessellation_joint_geometry_submit(struct opengp
     ret = opengpu_hw_protected_tessellation_joint_geometry_profile(gpu, &profile);
     if (ret)
         return ret;
+    if (!!feedback != opengpu_private_snapshot_has_feedback(owner))
+        return -EINVAL;
+    if (feedback && !profile.transform_feedback)
+        return -EOPNOTSUPP;
     mutex_lock(&gpu->hw.submit_lock);
     if (READ_ONCE(gpu->hw.wedged)) {
         ret = -EIO;
         goto unlock;
     }
-    ret = opengpu_hw_execution_busy(gpu) ? -EBUSY : opengpu_hw_wait_idle_locked(gpu);
+    ret = (gpu->hw.feedback_owner || opengpu_hw_execution_busy(gpu)) ?
+        -EBUSY : opengpu_hw_wait_idle_locked(gpu);
     if (ret)
         goto unlock;
     ret = opengpu_protected_tessellation_joint_geometry_command_locked(owner, gpu, context,
@@ -2775,11 +2836,21 @@ static int opengpu_hw_protected_tessellation_joint_geometry_submit(struct opengp
         ret = opengpu_private_snapshot_invalidate_locked(owner, gpu, context);
     if (!ret && compute)
         ret = opengpu_private_snapshot_invalidate_locked(compute->owner, gpu, context);
+    if (!ret && feedback)
+        ret = opengpu_hw_joint_feedback_begin_locked(owner, feedback, &events, &joint);
     if (!ret)
         ret = opengpu_hw_unified_submit_locked(gpu, NULL, &events, command.opcode,
             command.source, command.destination, command.bytes, command.pattern, 0,
             command.width, command.height, command.source_stride, command.destination_stride,
             0, &context->vm, 0, &joint, out_fence);
+    if (!ret && feedback)
+        ret = opengpu_hw_joint_feedback_finish_locked(gpu, owner, feedback, *out_fence);
+    if (ret && feedback) {
+        if (opengpu_private_snapshot_feedback_recover_locked(owner))
+            WRITE_ONCE(gpu->hw.wedged, true);
+        dma_fence_put(*out_fence);
+        *out_fence = NULL;
+    }
 unlock:
     mutex_unlock(&gpu->hw.submit_lock);
     return ret;
@@ -2791,7 +2862,16 @@ int opengpu_hw_protected_tessellation_joint_geometry_async(struct opengpu_device
     struct dma_fence **out_fence)
 {
     return opengpu_hw_protected_tessellation_joint_geometry_submit(gpu, owner, context,
-        job_segment, completion, NULL, out_fence, NULL);
+        job_segment, completion, NULL, NULL, out_fence, NULL);
+}
+
+int opengpu_hw_protected_tessellation_joint_geometry_feedback(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
+    u32 job_segment, struct opengpu_tessellation_joint_geometry_completion *completion,
+    struct opengpu_joint_feedback_draw *feedback, struct dma_fence **out_fence)
+{
+    return opengpu_hw_protected_tessellation_joint_geometry_submit(gpu, owner, context,
+        job_segment, completion, NULL, feedback, out_fence, NULL);
 }
 
 int opengpu_hw_protected_tessellation_joint_geometry_pair_async(struct opengpu_device *gpu,
@@ -2810,5 +2890,5 @@ int opengpu_hw_protected_tessellation_joint_geometry_pair_async(struct opengpu_d
     if (!(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET) || !context->vm.enabled)
         return -EOPNOTSUPP;
     return opengpu_hw_protected_tessellation_joint_geometry_submit(gpu, owner, context,
-        job_segment, completion, compute, geometry_fence, compute_fence);
+        job_segment, completion, compute, NULL, geometry_fence, compute_fence);
 }

@@ -4,8 +4,12 @@ struct opengpu_device;
 struct native_mmio_state;
 static void test_cleanup_peer(struct opengpu_device *,const char *,unsigned);
 static void test_feedback_peer(struct native_mmio_state *);
+static void test_feedback_control_step(struct opengpu_device *, unsigned);
+static void test_feedback_draw_peer(struct opengpu_device *);
 #define OPENGPU_NATIVE_MMIO_CLEANUP_TEST_PEER(g,d,s) test_cleanup_peer(g,d,s)
 #define OPENGPU_NATIVE_MMIO_FEEDBACK_TEST_PEER(m) test_feedback_peer(m)
+#define OPENGPU_NATIVE_MMIO_FEEDBACK_CONTROL_TEST_PEER(g,a) test_feedback_control_step(g,a)
+#define OPENGPU_NATIVE_MMIO_FEEDBACK_DRAW_TEST_PEER(g) test_feedback_draw_peer(g)
 #define OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN native_submit_component_regression
 #include "opengpu_native_submit_fixture.c"
 #include "opengpu_joint_drm_inputs.inc"
@@ -741,10 +745,213 @@ static void test_feedback_completion(void)
     puts("GTF1 production MMIO: exact staged scope, capability rejection, 64-bit ACK, stale command and control error PASS");
 }
 
+static struct native_kernel_record *feedback_capture_record;
+static struct drm_gem_object *feedback_capture_target;
+static unsigned feedback_draw_steps[5], feedback_draw_step;
+static bool feedback_draw_discard, feedback_draw_fault;
+
+static void test_feedback_control_step(struct opengpu_device *gpu, unsigned action)
+{
+    if (!feedback_capture_record)
+        return;
+    struct opengpu_sched_job *job = feedback_capture_record->job;
+
+    assert(gpu == job->gpu && feedback_draw_step < 5);
+    assert(feedback_capture_target->resv->write == &job->base.s_fence->finished &&
+        !dma_fence_is_signaled(feedback_capture_target->resv->write));
+    if (action == OPENGPU_TF_ACTION_PAUSE || action == OPENGPU_TF_ACTION_EVICT)
+        assert(job->joint_geometry_report->valid && !gpu->hw.unified_fence);
+    feedback_draw_steps[feedback_draw_step++] = action;
+}
+
+static void test_feedback_draw_peer(struct opengpu_device *gpu)
+{
+    struct native_mmio_state *m = native_mmio_state(gpu);
+    const struct native_joint_job *joint =
+        container_of(feedback_capture_record->job, struct native_joint_job, job);
+    const struct opengpu_joint_geometry_feedback_source *source = &joint->feedback->source;
+    const struct native_kernel_held_receipt held = test_joint_geometry_held(running,
+        feedback_capture_record->index, feedback_draw_fault ? NATIVE_JOINT_WRITE_FAULT : NATIVE_JOINT_RENDER);
+
+    assert(feedback_live && gpu->hw.feedback_owner == joint->job.native_owner);
+    assert(m->regs[GPU_REG_UCMD_GRID_X / 4] == source->program &&
+        m->regs[GPU_REG_UCMD_GRID_Y / 4] == source->cookie);
+    assert(m->regs[GPU_REG_UCMD_FLAGS / 4] == (GPU_UCMD_FLAG_FEEDBACK_CAPTURE |
+        (feedback_draw_discard ? GPU_UCMD_FLAG_RASTER_DISCARD : 0)));
+    assert(m->regs[GPU_REG_UCMD_HEIGHT / 4] == joint->job.context->id);
+    test_feedback_control_step(gpu, GPU_UCMD_OP_TESSELLATION);
+    test_pair_completion(gpu, held.completion, &held);
+}
+
+static int test_feedback_control(struct native_kernel_session *s, u32 operation, u32 id,
+    struct drm_opengpu_joint_feedback *command)
+{
+    command->version = OPENGPU_JOINT_FEEDBACK_VERSION;
+    command->context_id = s->context.id;
+    command->operation = operation;
+    command->feedback_id = id;
+    return opengpu_joint_feedback_ioctl(&s->drm, command, &s->file);
+}
+
+static void test_feedback_draw(struct native_kernel_session *s, struct joint_geometry_drm_inputs *inputs,
+    struct native_original *target, unsigned primitives, bool discard, bool restore, bool fault)
+{
+    const unsigned first[] = {OPENGPU_TF_ACTION_BEGIN, GPU_UCMD_OP_TESSELLATION,
+        OPENGPU_TF_ACTION_PAUSE, OPENGPU_TF_ACTION_EVICT};
+    const unsigned append[] = {OPENGPU_TF_ACTION_RESTORE, OPENGPU_TF_ACTION_RESUME,
+        GPU_UCMD_OP_TESSELLATION, OPENGPU_TF_ACTION_PAUSE, OPENGPU_TF_ACTION_EVICT};
+    const unsigned *expected = restore ? append : first;
+    unsigned count = fault ? 3 : restore ? 5 : 4;
+    struct drm_opengpu_joint_feedback query = {0};
+    struct drm_opengpu_submit_tessellation_joint_geometry *request = &inputs->request;
+
+    request->feedback_flags = discard ? OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_DISCARD : 0;
+    int ret = native_kernel_submit_joint_geometry(s, request, NULL, NULL);
+    if (ret)
+        fprintf(stderr, "GJP4 capture submit failed (%d, restore=%u, fault=%u)\n", ret, restore, fault);
+    assert(!ret);
+    struct native_kernel_record *record = native_session_record(s, s->record_count - 1);
+    assert(record && record->job && record->job->joint_feedback);
+    assert(!s->sync[2].fence->signaled && s->sync[2].fence == target->resv.write && target->refs == 3);
+    assert(test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_QUERY, request->feedback_id, &query) == -ETIMEDOUT);
+    const struct snapshot_feedback *binding = record->job->native_owner->feedback;
+    assert(binding && binding->capture.buffers == 2);
+    for (unsigned i = 0; i < 2; i++) {
+        const struct snapshot_resource *view = snapshot_resource_find(record->job->native_owner,
+            binding->capture.targets[i].resource);
+        assert(view && view->maps->mapped && view->maps->writable && view->maps->physical == target->gem.dma_addr);
+        assert(binding->capture.targets[i].offset == 64 + 16 * i && binding->capture.targets[i].bytes == 16);
+    }
+    feedback_capture_record = record;
+    feedback_capture_target = &target->gem.base;
+    feedback_draw_step = 0;
+    feedback_draw_discard = discard;
+    feedback_draw_fault = fault;
+    feedback_primitives = primitives;
+    unsigned resets = feedback_resets;
+    struct dma_fence *hardware = opengpu_protected_tessellation_job_run(record->job);
+    feedback_capture_record = NULL;
+    feedback_capture_target = NULL;
+    assert(feedback_draw_step == count && !memcmp(feedback_draw_steps, expected, count * sizeof(*expected)));
+    assert(!feedback_live && !s->gpu.hw.feedback_owner && feedback_resets == resets + fault);
+    assert(!s->sync[2].fence->signaled);
+    if (fault)
+        assert(IS_ERR(hardware) && PTR_ERR(hardware) == -EIO);
+    else {
+        assert(!IS_ERR(hardware) && hardware->signaled && !hardware->error);
+        dma_fence_put(hardware);
+    }
+    assert(!native_kernel_retire(s, 0, fault ? -EIO : 0));
+    assert(target->refs == 2 && !s->gpu.mmu.snapshot_leases);
+    assert(test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_QUERY, request->feedback_id, &query) ==
+        (fault ? -EIO : 0));
+    if (!fault)
+        assert(query.primitives == primitives && query.vertices == primitives &&
+            query.offsets[0] == 4 * primitives && query.offsets[1] == 4 * primitives &&
+            query.state == OPENGPU_JOINT_FEEDBACK_ACTIVE);
+}
+
+static void test_feedback_drm_capture(void)
+{
+    struct native_kernel_profile_word words[100], registers[5];
+    native_test_joint_geometry_profile_words(words, registers);
+    registers[1].value |= GPU_CAP_UNIFIED_RESET;
+    struct native_kernel_profile *profile = native_kernel_joint_geometry_profile_create(words, 100, registers, 5);
+    assert(profile);
+    struct native_kernel_session *s = native_kernel_session_create_profile(17, profile);
+    assert(s);
+    native_kernel_profile_destroy(profile);
+    struct drm_opengpu_joint_feedback command = {0};
+    assert(test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_CREATE, 0, &command) == -EOPNOTSUPP);
+    assert(!native_kernel_session_destroy(s));
+    for (unsigned i = 0; i < 100; i++) {
+        if (words[i].address == 0x600)
+            words[i].value = 0x474a5004;
+        if (words[i].address == 0x604)
+            words[i].value = 0x807cff;
+    }
+    profile = native_kernel_joint_geometry_profile_create(words, 100, registers, 5);
+    assert(profile && profile->joint_geometry.transform_feedback);
+    s = native_kernel_session_create_profile(17, profile);
+    assert(s);
+    native_kernel_profile_destroy(profile);
+    test_next_handle = 0;
+    u32 code = test_gem(s, 4096).handle, defaults = test_gem(s, 4096).handle;
+    u32 output = test_gem(s, 4096).handle;
+    struct native_original *target = original_handle(s, output);
+    word(original_handle(s, code)->gem.vaddr, 0, 0x30500073);
+    word(original_handle(s, defaults)->gem.vaddr, 4, 0x11223344);
+    struct joint_geometry_drm_inputs inputs;
+    joint_geometry_drm_inputs_init(s, &inputs, 1, code, defaults);
+    struct drm_opengpu_joint_feedback_layout layout = {
+        .program = inputs.geometry.program, .kind = 0, .buffers = 2,
+        .targets = {{64, defaults, 16}, {80, output, 16}},
+        .components = {1, 1}, .selectors = {0, 0, 0, 0, 3},
+    };
+    struct drm_opengpu_submit_tessellation_joint_geometry *request = &inputs.request;
+    request->joint.version = OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_VERSION;
+    /* A writer rounded to the original default-uniform cache line is illegal. */
+    layout.targets[0].offset = 60;
+    command.layout = (uintptr_t)&layout;
+    assert(!test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_CREATE, 0, &command));
+    request->feedback_id = command.feedback_id;
+    command.layout = 0;
+    assert(!test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_BEGIN, request->feedback_id, &command));
+    assert(native_kernel_submit_joint_geometry(s, request, NULL, NULL) == -EINVAL &&
+        !s->sync[2].fence && request->joint.fence_seqno == 0xfeed);
+    assert(!test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_DESTROY, request->feedback_id, &command));
+
+    layout.targets[0].handle = output;
+    layout.targets[0].offset = 64;
+    command.layout = (uintptr_t)&layout;
+    assert(!test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_CREATE, 0, &command));
+    request->feedback_id = command.feedback_id;
+    command.layout = 0;
+    assert(!native_kernel_original_close(s, output) && target->refs == 2);
+    assert(native_kernel_submit_joint_geometry(s, request, NULL, NULL) == -EINVAL);
+    assert(!test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_BEGIN, request->feedback_id, &command));
+    target->resv.read = calloc(1, sizeof(*target->resv.read));
+    assert(target->resv.read);
+    target->resv.read->refs = 1;
+    assert(native_kernel_submit_joint_geometry(s, request, NULL, NULL) == -ETIMEDOUT &&
+        !s->sync[2].fence && target->refs == 2);
+    target->resv.read->signaled = true;
+    test_feedback_draw(s, &inputs, target, 2, true, false, false);
+    assert(!test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_PAUSE, request->feedback_id, &command));
+    assert(native_kernel_submit_joint_geometry(s, request, NULL, NULL) == -EINVAL);
+    assert(!test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_RESUME, request->feedback_id, &command));
+    test_feedback_draw(s, &inputs, target, 4, false, true, false);
+    test_feedback_draw(s, &inputs, target, 4, false, true, true);
+    assert(s->context.feedback_objects->checkpoint.primitives == 4);
+    assert(!test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_END, request->feedback_id, &command));
+    assert(!test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_BEGIN, request->feedback_id, &command));
+    /* The failed frame is still a failed producer. Keep the same feedback
+     * GEM and GS program, with a fresh set of frame and scratch bindings. */
+    assert(native_kernel_submit_joint_geometry(s, request, NULL, NULL) == -EIO);
+    struct drm_opengpu_native_program_view program = inputs.geometry.program;
+    u32 feedback_id = request->feedback_id;
+    joint_geometry_drm_inputs_init(s, &inputs, 1, code, defaults);
+    inputs.geometry.program = program;
+    request->joint.version = OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_VERSION;
+    request->feedback_id = feedback_id;
+    test_feedback_draw(s, &inputs, target, 1, false, false, false);
+    unsigned submissions = feedback_submissions;
+    assert(!native_kernel_submit_joint_geometry(s, request, NULL, NULL));
+    assert(!native_kernel_retire(s, 0, -ECANCELED));
+    assert(test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_QUERY, request->feedback_id, &command) ==
+        -ECANCELED);
+    assert(feedback_submissions == submissions && s->context.feedback_objects->checkpoint.primitives == 1);
+    assert(!test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_DESTROY, request->feedback_id, &command));
+    assert(!target->refs && !s->context.feedback_objects);
+    assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
+    puts("GJP4 feedback DRM: original GEM lifetime, ordering, append, discard, cancellation and fault reuse PASS (CPU peer)");
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2);char memory[4096],capture[2][4096],retire[2][4096];
     test_feedback_completion();
+    test_feedback_drm_capture();
     unsigned timeout;assert(!unsetenv("OPENGPU_NATIVE_HOST_TIMEOUT"));
     assert(!native_mmio_timeout_seconds(&timeout) && timeout==300);
     const char *valid[]={"1","3600","86400"};const unsigned expected[]={1,3600,86400};

@@ -725,9 +725,22 @@ The ARM64 kernel module built against Linux 7.2. The Linux ASan/UBSan CPU
 fixtures passed the owner handoff, wrong-permission and cross-context alias
 rejection, same-backing bounds, forged completion and reset quarantine checks.
 The fixtures use the production MMU, command staging and completion paths
-with a CPU control peer. DRM feedback objects and GEM reference management,
-Gallium stream-output capability and submission, and the original five-stage
-GJP4 DUT replay remain pending.
+with a CPU control peer.
+
+The render-node feedback ioctl holds the original GS and target GEMs in its
+context. Version-2 joint geometry submission binds that object and preserves
+the version-1 request prefix. BUILD checks the exact GS program and output
+topology, then rejects cache-line conflicts with the rest of the graph.
+The output fence stays pending through geometry completion, GTF1 pause,
+verified checkpoint commit and eviction. A new capture can reuse its drained
+output GEMs after a fault. Other failed producers still block submission.
+
+The Linux ASan/UBSan composition test passed target handle close before
+enqueue, writable GEM reservation waits, disjoint targets on one GEM,
+append after pause/resume, raster discard, queued cancellation and reuse
+after a draw fault. The ARM64 kernel module built against Linux 7.2.
+Gallium stream-output integration and original five-stage GJP4 DUT replay
+remain pending.
 
 Run the focused feedback and GS ownership checks with JDK 21 and Verilator.
 

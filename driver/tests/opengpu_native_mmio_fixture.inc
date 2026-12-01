@@ -286,8 +286,10 @@ static int native_mmio_flush_asid(struct opengpu_device *gpu,u32 asid)
 #include "native_mmio_joint_profile_under_test.inc"
 #include "native_mmio_joint_geometry_profile_under_test.inc"
 #define opengpu_hw_wait_idle_locked native_mmio_wait_idle
+#define opengpu_hw_fence_wait native_mmio_fence_wait
 #include "native_mmio_joint_submit_under_test.inc"
 #include "native_mmio_joint_geometry_submit_under_test.inc"
+#undef opengpu_hw_fence_wait
 #undef opengpu_hw_wait_idle_locked
 #pragma GCC diagnostic pop
 static void native_mmio_progress(struct opengpu_device *gpu)
@@ -298,6 +300,12 @@ static int native_mmio_fence_wait(struct opengpu_device *gpu,struct dma_fence *f
     assert(f && ms==OPENGPU_DRAW_WAIT_MS+100 && !gpu->hw.fence_lock);
     if(interruptible){if(running->wait_error)return running->wait_error;return dma_fence_is_signaled(f)?f->error:-ETIMEDOUT;}
     assert(gpu->hw.submit_lock.held);
+#ifdef OPENGPU_NATIVE_MMIO_FEEDBACK_DRAW_TEST_PEER
+    struct native_mmio_state *m = native_mmio_state(gpu);
+    if (m->native_waiting && gpu->hw.unified_opcode == GPU_UCMD_OP_TESSELLATION &&
+        (m->regs[GPU_REG_UCMD_FLAGS / 4] & GPU_UCMD_FLAG_FEEDBACK_CAPTURE))
+        OPENGPU_NATIVE_MMIO_FEEDBACK_DRAW_TEST_PEER(gpu);
+#endif
     native_mmio_progress(gpu);return dma_fence_is_signaled(f)?f->error:-ETIMEDOUT;
 }
 static int native_mmio_le(FILE *f,u64 value,unsigned bytes)
