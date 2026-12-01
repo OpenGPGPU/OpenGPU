@@ -188,11 +188,12 @@ class SharedL2Slice(
       lowerIdBase = 4
     )
   )
-  private val uncachedRead =
-    if (maxOutstanding > uncachedLowerId)
-      Some(Module(new L2UncachedRead(config, maxOutstanding, lowerId = uncachedLowerId)))
-    else None
-  private val uncachedIdle = uncachedRead.map(r => !r.io.active).getOrElse(true.B)
+  // Separate lower IDs let an independent uncached reader proceed behind a
+  // stalled one. Small configurations retain the existing capacity and fallback.
+  private val uncachedReads = Seq.tabulate(math.max(0, math.min(2, maxOutstanding - uncachedLowerId))) { i =>
+    Module(new L2UncachedRead(config, maxOutstanding, lowerId = uncachedLowerId + i))
+  }
+  private val uncachedIdle = !uncachedReads.map(_.io.active).foldLeft(false.B)(_ || _)
   private val loadHitCounter = Module(new CarrySaveEventCounter())
   private val loadMissCounter = Module(new CarrySaveEventCounter())
   private val mshrMergeCounter = Module(new CarrySaveEventCounter())
@@ -400,13 +401,12 @@ class SharedL2Slice(
   storeTable.io.queryAddress := io.request.bits.address
   private val incomingUncachedRead = !io.request.bits.isWrite &&
     (!incomingFullLine || !CachePolicy.isCacheable(io.request.bits.cachePolicy))
-  private val uncachedAdmission = uncachedRead
-    .map { slot =>
-      slot.io.queryAddress := io.request.bits.address
-      (!incomingUncachedRead || slot.io.allocate.ready) &&
-      (!io.request.bits.isWrite || !slot.io.queryConflict)
-    }
-    .getOrElse(true.B)
+  uncachedReads.foreach(_.io.queryAddress := io.request.bits.address)
+  private val uncachedAvailable = uncachedReads.map(_.io.allocate.ready).foldLeft(false.B)(_ || _)
+  private val uncachedConflict = uncachedReads.map(_.io.queryConflict).foldLeft(false.B)(_ || _)
+  private val uncachedAdmission = if (uncachedReads.nonEmpty) {
+    (!incomingUncachedRead || uncachedAvailable) && (!io.request.bits.isWrite || !uncachedConflict)
+  } else true.B
   io.request.ready := (state === State.idle && !atomicArbiter.io.out.valid &&
     uncachedAdmission && !missResponsePresented &&
     (!io.request.bits.isWrite || !loadMissesActive) &&
@@ -417,7 +417,7 @@ class SharedL2Slice(
   regularResponse.bits := response
   regularResponse.bits.transactionId := L2PriorityEncoder(responseWaiters)
   private val responseArbiter = Module(
-    new RRArbiter(new ComputeMemoryResponse(lineBytes, maxOutstanding), if (uncachedRead.isDefined) 4 else 3)
+    new RRArbiter(new ComputeMemoryResponse(lineBytes, maxOutstanding), 3 + uncachedReads.size)
   )
   responseArbiter.io.in(0) <> regularResponse
   responseArbiter.io.in(1).valid := missEngine.io.response.valid
@@ -427,7 +427,7 @@ class SharedL2Slice(
   responseArbiter.io.in(1).bits.fault := missEngine.io.response.bits.fault
   missEngine.io.response.ready := responseArbiter.io.in(1).ready
   responseArbiter.io.in(2) <> storeTable.io.response
-  uncachedRead.foreach { slot => responseArbiter.io.in(3) <> slot.io.response }
+  uncachedReads.zipWithIndex.foreach { case (slot, i) => responseArbiter.io.in(3 + i) <> slot.io.response }
   io.response <> responseArbiter.io.out
 
   // Fully drained for completion purposes: the FSM is idle, no miss fill is
@@ -465,12 +465,12 @@ class SharedL2Slice(
     blockingMemoryRequest.bits.cacheResident := false.B
   }
   private val memoryRequestArbiter = Module(
-    new RRArbiter(new ComputeMemoryRequest(config, lineBytes, maxOutstanding), if (uncachedRead.isDefined) 4 else 3)
+    new RRArbiter(new ComputeMemoryRequest(config, lineBytes, maxOutstanding), 3 + uncachedReads.size)
   )
   memoryRequestArbiter.io.in(0) <> blockingMemoryRequest
   memoryRequestArbiter.io.in(1) <> storeTable.io.lowerRequest
   memoryRequestArbiter.io.in(2) <> missEngine.io.lowerRequest
-  uncachedRead.foreach { slot => memoryRequestArbiter.io.in(3) <> slot.io.lowerRequest }
+  uncachedReads.zipWithIndex.foreach { case (slot, i) => memoryRequestArbiter.io.in(3 + i) <> slot.io.lowerRequest }
   io.memoryRequest <> memoryRequestArbiter.io.out
   when(blockingMemoryRequest.fire) { lowerIssued := true.B }
 
@@ -482,15 +482,19 @@ class SharedL2Slice(
   storeTable.io.lowerResponse.valid :=
     io.memoryResponse.valid && responseIsStore
   storeTable.io.lowerResponse.bits := io.memoryResponse.bits
-  private val responseIsUncached =
-    uncachedRead.map(_ => io.memoryResponse.bits.transactionId === uncachedLowerId.U).getOrElse(false.B)
-  uncachedRead.foreach { slot =>
-    slot.io.lowerResponse.valid := io.memoryResponse.valid && responseIsUncached
+  private val uncachedResponseMatches =
+    uncachedReads.indices.map(i => io.memoryResponse.bits.transactionId === (uncachedLowerId + i).U)
+  private val responseIsUncached = uncachedResponseMatches.foldLeft(false.B)(_ || _)
+  uncachedReads.zipWithIndex.foreach { case (slot, i) =>
+    slot.io.lowerResponse.valid := io.memoryResponse.valid && uncachedResponseMatches(i)
     slot.io.lowerResponse.bits := io.memoryResponse.bits
-    slot.io.allocate.valid := io.request.fire && state === State.idle && incomingUncachedRead
+    val earlierAvailable = uncachedReads.take(i).map(_.io.allocate.ready).foldLeft(false.B)(_ || _)
+    slot.io.allocate.valid := io.request.fire && state === State.idle && incomingUncachedRead && !earlierAvailable
     slot.io.allocate.bits := io.request.bits
   }
-  private val uncachedResponseReady = uncachedRead.map(_.io.lowerResponse.ready).getOrElse(false.B)
+  private val uncachedResponseReady = uncachedReads.zip(uncachedResponseMatches)
+    .map { case (slot, matches) => matches && slot.io.lowerResponse.ready }
+    .foldLeft(false.B)(_ || _)
   private val blockingMemoryResponseReady = state === State.lower ||
     state === State.atomicRead || state === State.atomicWrite
   io.memoryResponse.ready := Mux(
@@ -572,7 +576,7 @@ class SharedL2Slice(
         state := Mux(
           io.request.bits.isWrite,
           State.storeAllocate,
-          if (uncachedRead.isDefined) State.idle else State.lower
+          if (uncachedReads.nonEmpty) State.idle else State.lower
         )
       }.otherwise {
         state := State.lookup
