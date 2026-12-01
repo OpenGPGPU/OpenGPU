@@ -1,6 +1,6 @@
 {
   "name": "Protected five-stage geometry joint BUILD",
-  "status": "Versioned native BUILD/prepare and private host codec contract for GNQ7/8/9 v3 and GGA1/GNG1; driver execution, discovery and transform feedback remain unavailable.",
+  "status": "Versioned GNQ7/8/9 v3 and GGA1/GNG1 BUILD, host transport, typed DRM submission and hardware profile discovery.",
   "root": {
     "bytes": 512,
     "version": 3,

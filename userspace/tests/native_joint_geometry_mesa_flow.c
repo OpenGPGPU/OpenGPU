@@ -10,7 +10,6 @@
 #undef main
 #include "opengpu_native_sample_graphics.h"
 #include "opengpu_native_sample_program.h"
-#include "native_graphics_v2_profile.inc"
 #include "opengpu_native_five.h"
 #include "opengpu_native_joint_build_source.h"
 #include "../../scripts/native_joint_geometry_live_bridge.h"
@@ -25,6 +24,14 @@ static struct native_kernel_profile *profile;
 static int parameter(unsigned param, uint64_t *value)
 {
     return native_kernel_profile_query(profile, param, value);
+}
+
+static int submit_geometry(unsigned long request, void *argument)
+{
+    assert(request == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY);
+    int ret = native_kernel_submit_joint_geometry(session, argument, NULL, NULL);
+    if (ret) { errno = -ret; return -1; }
+    return 0;
 }
 
 static void *allocate(unsigned handle, uint64_t bytes)
@@ -68,7 +75,7 @@ static void path(char filename[4096], const char *directory, const char *name)
 }
 
 static struct opengpu_native_five_source *compile_sources(struct pipe_context *pipe, const char *directory,
-    unsigned domain, bool vertex_mutation, bool pixel_mask)
+    unsigned domain, bool vertex_mutation)
 {
     static const char *const suffixes[] = {"vert", "tesc", "tese", "geom", "frag"};
     char filenames[5][4096];
@@ -82,13 +89,7 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     }
     struct opengpu_native_five_link *link = opengpu_native_five_link_create(files);
     assert(link);
-    const struct opengpu_native_five_compile_options options = {
-        .version = 1, .geometry_pixel_mask_transport = 1,
-    };
-    if (pixel_mask) assert(!opengpu_native_five_program_create(pipe, link, 2));
-    struct opengpu_native_five_program *program = pixel_mask ?
-        opengpu_native_five_program_create_options(pipe, link, 2, &options) :
-        opengpu_native_five_program_create(pipe, link, 2);
+    struct opengpu_native_five_program *program = opengpu_native_five_program_create_driver(pipe, link, 2);
     assert(program);
     struct opengpu_native_five_constants *constants = opengpu_native_five_constants_create(pipe);
     assert(constants);
@@ -117,11 +118,19 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     assert(buffers[71] && !opengpu_native_five_bind_ubos(link, sink, buffers, offsets, sizes));
     struct opengpu_native_five_source *source = opengpu_native_five_source_create(program, constants);
     assert(source);
-    /* The caller's original program, binding cache and resource references can
-     * disappear before BUILD. The retained source owns the exact old windows. */
+    struct opengpu_native_joint_view rebound = view(pipe->screen, UBO_BYTES, 64);
+    memset(map_view(&rebound), 0x5a, UBO_BYTES);
+    buffers[71] = rebound.resource;
+    offsets[71] = rebound.offset;
+    assert(!opengpu_native_five_bind_ubos(link, sink, buffers, offsets, sizes));
+    uint32_t replacement_defaults[DEFAULT_WORDS] = {0};
+    assert(!opengpu_native_five_bind_defaults(link, sink, 1, replacement_defaults, DEFAULT_WORDS));
+    /* The submitter receives the old binding 71 and FS default window
+     * after both have been rebound and the caller releases its references. */
     opengpu_native_five_constants_destroy(constants);
     opengpu_native_five_program_destroy(program);
     opengpu_native_five_link_destroy(link);
+    pipe_resource_reference(&rebound.resource, NULL);
     pipe_resource_reference(&ubo.resource, NULL);
     return source;
 }
@@ -143,11 +152,11 @@ static void write_code(const struct opengpu_native_five_description *shader, uns
 
 enum patch_recipe { PATCH_DEFAULT, PATCH_FULL, PATCH_MIXED };
 
-static void submit_domain(struct pipe_context *pipe, const struct opengpu_native_binned_host_caps *caps,
+static void submit_domain(struct pipe_context *pipe,
     const char *sources, const char *directory, unsigned record, unsigned domain, bool vertex_mutation,
     enum patch_recipe patch, bool instance_divisor, bool pixel_mask, FILE *layout)
 {
-    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation, pixel_mask);
+    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader));
     assert(shader.vertex_layout.attributes == 1 && shader.vertex_layout.varyings == 16);
@@ -219,20 +228,19 @@ static void submit_domain(struct pipe_context *pipe, const struct opengpu_native
             attachment->clear[c] = 0x10203040u + 16 * i + c;
     }
     struct opengpu_native_joint_build_source *owner =
-        opengpu_native_joint_geometry_build_source_create(&request, source, caps);
+        opengpu_native_joint_geometry_build_source_create_driver(&request, source);
     assert(owner);
 
     struct opengpu_native_joint_build_description original;
     assert(!opengpu_native_joint_build_source_describe(owner, &original));
     assert(original.domain == domain && original.geometry->program.handle == shader.code[3].handle);
-    uint64_t fence = 0xfeed;
-    assert(opengpu_native_joint_build_source_submit(owner, 0, 0, &fence) == -1 && errno == ENOTSUP && fence == 0xfeed);
     opengpu_native_five_source_destroy(source);
     /* The linked bundle alone holds all five original program objects. */
     for (unsigned i = 0; i < 5; i++) assert(bos[shader.code[i].handle].handle);
-    int status = joint_geometry_live_submit_original(session, &original);
-    if (status) fprintf(stderr, "Original Mesa geometry domain %u BUILD/submit: %d\n", domain, status);
-    assert(!status);
+    uint64_t fence = 0;
+    int status = opengpu_native_joint_build_source_submit(owner, 0, 1, &fence);
+    if (status) fprintf(stderr, "Original Mesa geometry domain %u DRM submission: %d\n", domain, errno);
+    assert(!status && fence);
 
     fprintf(layout, "%s{\"record\":%u,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
         record ? "," : "", record, domain, request.pass, request.generation);
@@ -292,24 +300,18 @@ int main(int argc, char **argv)
     profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2], pixel_mask);
     assert(profile);
     native_parameter_query = parameter;
-    struct opengpu_native_binned_host_caps caps;
-    assert(!joint_geometry_live_frame_caps(profile, &caps));
     struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
     assert(screen);
     struct pipe_context *pipe = screen->context_create(screen, NULL, 0);
     assert(pipe);
-    /* Set the private compiler's 128-thread limit; the verified geometry
-     * profile separately controls frame encoding and kernel admission. */
-    struct opengpu_native_sample_runtime compiler;
-    assert(!opengpu_native_sample_runtime_decode(cpu_profile, 117, &compiler));
-    assert(!opengpu_native_sample_context_bootstrap(pipe, &compiler));
-    unsigned context;
-    assert(!opengpu_native_sample_context_runtime(pipe, &compiler, &context));
+    unsigned context = opengpu_gallium_context_id(pipe);
+    assert(context);
     session = native_kernel_session_create_profile(context, profile);
     assert(session);
     native_original_allocate = allocate;
     native_original_close = close_original;
     native_original_refcount = references;
+    resource_ioctl = submit_geometry;
 
     char filename[4096];
     path(filename, argv[3], "original-inputs.json");
@@ -321,7 +323,7 @@ int main(int argc, char **argv)
         (vertex_mutation ? 2 : 1) * JOINT_GEOMETRY_LIVE_RECORDS;
     const unsigned per_domain = count / JOINT_GEOMETRY_LIVE_RECORDS;
     for (unsigned record = 0; record < count; record++)
-        submit_domain(pipe, &caps, argv[1], argv[3], record, record / per_domain,
+        submit_domain(pipe, argv[1], argv[3], record, record / per_domain,
             vertex_mutation && record % per_domain != 0, patch, instance_divisor, pixel_mask, layout);
     fputs("]}\n", layout);
     assert(!fclose(layout));

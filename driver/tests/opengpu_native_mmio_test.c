@@ -314,7 +314,7 @@ static void test_joint_geometry_mmio(const char *directory,bool paired)
     word(original_handle(s,defaults)->gem.vaddr,4,0x11223344);
     struct joint_geometry_drm_inputs inputs;
     joint_geometry_drm_inputs_init(s,&inputs,1,code,defaults);
-    assert(!native_kernel_submit_joint_geometry(s,&inputs.source,NULL,NULL));
+    assert(!native_kernel_submit_joint_geometry(s,&inputs.request,NULL,NULL));
     struct native_kernel_record *record=native_session_record(s,0);
     assert(record && record->job && record->job->joint_geometry_report && !record->job->joint_report &&
         record->job->joint_report_kind==OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3);
@@ -385,7 +385,7 @@ static struct native_kernel_record *test_joint_geometry_submit_record(struct nat
     word(original_handle(s,code)->gem.vaddr,0,0x30500073);
     word(original_handle(s,defaults)->gem.vaddr,4,0x11223344);
     joint_geometry_drm_inputs_init(s,inputs,1,code,defaults);
-    assert(!native_kernel_submit_joint_geometry(s,&inputs->source,NULL,NULL));
+    assert(!native_kernel_submit_joint_geometry(s,&inputs->request,NULL,NULL));
     struct native_kernel_record *record=native_session_record(s,0);
     assert(record && record->job && record->job->joint_geometry_report);
     return record;

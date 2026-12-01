@@ -4677,7 +4677,11 @@ int opengpu_native_joint_cache_read(struct pipe_context *pipe,struct opengpu_nat
 uint32_t opengpu_native_graphics_context_id(struct pipe_context *pipe)
 {
     if (!pipe || !octx(pipe)->native_layout_valid) return 0;
-    return pipe_opengpu_context_id(octx(pipe)->gpu);
+    return opengpu_gallium_context_id(pipe);
+}
+uint32_t opengpu_gallium_context_id(struct pipe_context *pipe)
+{
+    return pipe ? pipe_opengpu_context_id(octx(pipe)->gpu) : 0;
 }
 
 static int graphics_uniform_sources(struct pipe_context *pipe,

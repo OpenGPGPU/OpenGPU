@@ -90,12 +90,14 @@ extern "C" {
  * require protected original-owner capture and producer exclusion. */
 struct opengpu_native_joint_build_source *opengpu_native_joint_build_source_create(
     const struct opengpu_native_joint_build_request *);
-/* Private GNQ7–9 source. Request.source must be NULL. The five-stage lease
- * supplies the original code and uniform windows. The consumer must verify and
- * authorize its own profile before BUILD. This source cannot use the old ioctl. */
+/* Pure GNQ7–9 preparation from an explicit frame layout. Request.source
+ * must be NULL. The five-stage lease supplies the original code and windows. */
 struct opengpu_native_joint_build_source *opengpu_native_joint_geometry_build_source_create(
     const struct opengpu_native_joint_build_request *, struct opengpu_native_five_source *,
     const struct opengpu_native_binned_host_caps *);
+/* Use the originating DRM device's verified geometry profile for submission. */
+struct opengpu_native_joint_build_source *opengpu_native_joint_geometry_build_source_create_driver(
+    const struct opengpu_native_joint_build_request *, struct opengpu_native_five_source *);
 void opengpu_native_joint_build_source_destroy(struct opengpu_native_joint_build_source *);
 /* Borrowed const arrays remain valid only while the opaque bundle is retained.
  * Changing a returned value copy cannot alter a bundle or compiler metadata. */

@@ -69,3 +69,23 @@ int opengpu_native_joint_runtime_query(int fd, struct opengpu_native_joint_runti
     *output = result;
     return 0;
 }
+
+int opengpu_native_joint_geometry_runtime_query(int fd, struct opengpu_native_joint_geometry_runtime *output)
+{
+    struct opengpu_native_joint_geometry_runtime result = {0};
+    uint32_t profile[OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_WORDS];
+
+    if (!output) { errno = EINVAL; return -1; }
+    if (opengpu_tessellation_joint_geometry_caps(fd, profile, result.frame.words)) return -1;
+    if (!profile[0] && !profile[1] && !profile[2] && !profile[3]) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    if (!opengpu_decode_tessellation_joint_geometry_profile(profile, &result.geometry_pixel_mask) ||
+        !opengpu_tessellation_joint_geometry_frame_valid(&result.frame)) {
+        errno = EPROTO;
+        return -1;
+    }
+    *output = result;
+    return 0;
+}

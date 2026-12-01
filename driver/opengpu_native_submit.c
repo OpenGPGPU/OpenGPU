@@ -22,6 +22,7 @@
 #include "opengpu_admission.h"
 #include "opengpu_protected_tessellation_submit.h"
 #include "opengpu_protected_tessellation_joint.h"
+#include "opengpu_protected_tessellation_joint_geometry.h"
 
 struct native_reference {
     struct drm_gem_object *object;
@@ -479,17 +480,17 @@ int opengpu_protected_tessellation_ioctl(struct drm_device *drm,void *data,struc
 enum joint_record {
     JOINT_JOB, JOINT_FRAME, JOINT_SEQUENCES, JOINT_STATES, JOINT_DRAWS,
     JOINT_DRAW_PLANS, JOINT_INVOCATIONS, JOINT_RANGES, JOINT_PLANS, JOINT_STATE_PLANS,
-    JOINT_RESOURCES, JOINT_RECORD_COUNT,
+    JOINT_RESOURCES, JOINT_GEOMETRY_PLANS, JOINT_RECORD_COUNT,
 };
 
 static int joint_capture_request(const struct drm_opengpu_submit_tessellation_joint *args,
-    const struct opengpu_protected_tessellation_joint_profile *profile,
+    bool geometry, u64 geometry_plans,
     void **records, struct opengpu_protected_tessellation_joint_source *source)
 {
     const u64 pointers[JOINT_RECORD_COUNT] = {
         args->job, args->frame, args->sequences, args->states, args->draws,
         args->draw_plans, args->invocations, args->ranges, args->plans, args->state_plans,
-        args->resources,
+        args->resources, geometry_plans,
     };
     const u64 sizes[JOINT_RECORD_COUNT] = {
         OPENGPU_TESS_JOINT_BYTES, OPENGPU_NATIVE_BINNED_FRAME_BYTES,
@@ -501,6 +502,7 @@ static int joint_capture_request(const struct drm_opengpu_submit_tessellation_jo
         (u64)args->range_count * sizeof(*source->plans),
         (u64)args->state_count * sizeof(*source->state_plans),
         (u64)args->resource_count * sizeof(*source->resources),
+        geometry ? (u64)args->range_count * sizeof(struct opengpu_joint_geometry_plan) : 0,
     };
     u32 i, stride;
 
@@ -526,8 +528,10 @@ static int joint_capture_request(const struct drm_opengpu_submit_tessellation_jo
         records[JOINT_JOB] = NULL;
         return ret;
     }
-    if (!opengpu_protected_tessellation_joint_job_canonical(records[JOINT_JOB],
-            OPENGPU_TESS_JOINT_BYTES, false))
+    if (!(geometry ? opengpu_protected_tessellation_joint_geometry_job_canonical(records[JOINT_JOB],
+                       OPENGPU_TESS_JOINT_BYTES, false) :
+                   opengpu_protected_tessellation_joint_job_canonical(records[JOINT_JOB],
+                       OPENGPU_TESS_JOINT_BYTES, false)))
         return -EINVAL;
 #define JOINT_WORD(field) opengpu_native_advanced_blend_word(records[JOINT_JOB], OPENGPU_TESS_JOINT_##field##_WORD)
     stride = JOINT_WORD(SEQUENCE_STRIDE);
@@ -563,7 +567,6 @@ static int joint_capture_request(const struct drm_opengpu_submit_tessellation_jo
         .plan_count = args->range_count, .state_plan_count = args->state_count,
         .resource_count = args->resource_count, .context = args->context_id,
         .pass = JOINT_WORD(IDENTITY_PASS), .generation = JOINT_WORD(IDENTITY_GENERATION),
-        .profile = *profile,
     };
 #undef JOINT_WORD
     return 0;
@@ -585,7 +588,8 @@ static int joint_retain_stage(struct native_sources *sources,
 }
 
 static int joint_collect_sources(struct native_sources *sources,
-    const struct opengpu_protected_tessellation_joint_source *s)
+    const struct opengpu_protected_tessellation_joint_source *s,
+    const struct opengpu_joint_geometry_plan *geometry)
 {
     const struct opengpu_native_job_source draws_and_frame = {
         .plans = s->draw_plans, .plan_count = s->draw_plan_count,
@@ -600,6 +604,8 @@ static int joint_collect_sources(struct native_sources *sources,
         ret = joint_retain_stage(sources, &p->control_program, &p->control_uniforms);
         if (!ret)
             ret = joint_retain_stage(sources, &p->evaluation_program, &p->evaluation_uniforms);
+        if (!ret && geometry)
+            ret = joint_retain_stage(sources, &geometry[i].program, &geometry[i].uniforms);
     }
     for (i = 0; !ret && i < s->state_plan_count; i++) {
         const struct opengpu_protected_tessellation_state_plan *p = &s->state_plans[i];
@@ -611,13 +617,39 @@ static int joint_collect_sources(struct native_sources *sources,
 
 struct native_joint_job {
     struct opengpu_sched_job job;
-    struct opengpu_tessellation_joint_completion report;
+    union {
+        struct opengpu_tessellation_joint_completion tessellation;
+        struct opengpu_tessellation_joint_geometry_completion geometry;
+    } report;
 };
 
-int opengpu_protected_tessellation_joint_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
+static int joint_build_geometry(struct opengpu_private_snapshot *owner,
+    const struct opengpu_protected_tessellation_joint_source *s,
+    const struct opengpu_joint_geometry_plan *geometry_plans,
+    const struct opengpu_protected_tessellation_joint_geometry_profile *profile,
+    const struct opengpu_native_job_copy *copy, u32 *segment)
 {
-    struct drm_opengpu_submit_tessellation_joint *args = data, captured;
+    const struct opengpu_protected_tessellation_joint_geometry_source source = {
+        .job = s->job, .frame = s->frame, .sequences = s->sequences, .states = s->states, .draws = s->draws,
+        .sequences_bytes = s->sequences_bytes, .states_bytes = s->states_bytes, .draws_bytes = s->draws_bytes,
+        .draw_plans = s->draw_plans, .invocations = s->invocations, .ranges = s->ranges,
+        .plans = s->plans, .state_plans = s->state_plans, .resources = s->resources,
+        .draw_count = s->draw_count, .draw_plan_count = s->draw_plan_count,
+        .invocation_count = s->invocation_count, .range_count = s->range_count,
+        .plan_count = s->plan_count, .state_plan_count = s->state_plan_count,
+        .resource_count = s->resource_count, .context = s->context, .pass = s->pass, .generation = s->generation,
+        .geometry_plans = geometry_plans, .geometry_plan_count = s->range_count, .profile = *profile,
+    };
+
+    return opengpu_protected_tessellation_joint_geometry_build(owner, &source, copy, segment);
+}
+
+static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_file *file, bool geometry)
+{
+    struct drm_opengpu_submit_tessellation_joint_geometry *geometry_args = data;
+    struct drm_opengpu_submit_tessellation_joint *args, captured;
     struct opengpu_protected_tessellation_joint_profile profile = {0};
+    struct opengpu_protected_tessellation_joint_geometry_profile geometry_profile;
     struct opengpu_protected_tessellation_joint_source source;
     struct native_sources sources = {.file = file};
     const struct opengpu_native_job_copy copy = {native_copy, native_resolve, &sources};
@@ -638,22 +670,25 @@ int opengpu_protected_tessellation_joint_ioctl(struct drm_device *drm, void *dat
     if (!drm || !file || !data)
         return -EINVAL;
     gpu = dev_get_drvdata(drm->dev);
-    ret = opengpu_hw_protected_tessellation_joint_profile(gpu, &profile);
+    ret = geometry ? opengpu_hw_protected_tessellation_joint_geometry_profile(gpu, &geometry_profile) :
+        opengpu_hw_protected_tessellation_joint_profile(gpu, &profile);
     if (ret)
         return ret;
     render_file = file->driver_priv;
     if (!render_file)
         return -EINVAL;
+    args = geometry ? &geometry_args->joint : data;
     captured = *args;
     max_refs = (u64)captured.draw_count * (2 * stage_refs + OPENGPU_NATIVE_VERTEX_BINDINGS + 3) +
-        (u64)captured.range_count * 2 * stage_refs + (u64)captured.state_count * stage_refs +
+        (u64)captured.range_count * (geometry ? 3 : 2) * stage_refs + (u64)captured.state_count * stage_refs +
         captured.resource_count;
     if (max_refs > (u32)-1 || max_refs > (size_t)-1 / sizeof(*sources.refs) ||
         max_refs > (size_t)-1 / sizeof(*deps))
         return -ERANGE;
-    ret = joint_capture_request(&captured, &profile, records, &source);
+    ret = joint_capture_request(&captured, geometry, geometry ? geometry_args->geometry_plans : 0, records, &source);
     if (ret)
         goto out;
+    source.profile = profile;
     sources.capacity = (u32)max_refs;
     sources.refs = kvzalloc((size_t)max_refs * sizeof(*sources.refs), GFP_KERNEL);
     deps = kvzalloc((size_t)max_refs * sizeof(*deps), GFP_KERNEL);
@@ -679,7 +714,7 @@ int opengpu_protected_tessellation_joint_ioctl(struct drm_device *drm, void *dat
         ret = -EINVAL;
         goto out_file;
     }
-    ret = joint_collect_sources(&sources, &source);
+    ret = joint_collect_sources(&sources, &source, records[JOINT_GEOMETRY_PLANS]);
     if (ret)
         goto out_file;
     if (captured.out_syncobj) {
@@ -720,8 +755,13 @@ int opengpu_protected_tessellation_joint_ioctl(struct drm_device *drm, void *dat
         goto out_exec;
     }
     job = &joint->job;
-    job->joint_report = &joint->report;
-    job->joint_report_kind = OPENGPU_TESSELLATION_JOINT_REPORT_GNZ2;
+    if (geometry) {
+        job->joint_geometry_report = &joint->report.geometry;
+        job->joint_report_kind = OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3;
+    } else {
+        job->joint_report = &joint->report.tessellation;
+        job->joint_report_kind = OPENGPU_TESSELLATION_JOINT_REPORT_GNZ2;
+    }
     job->gpu = gpu;
     job->context = context;
     job->vm = &context->vm;
@@ -732,12 +772,15 @@ int opengpu_protected_tessellation_joint_ioctl(struct drm_device *drm, void *dat
         job->native_owner = NULL;
         goto out_exec;
     }
-    ret = opengpu_protected_tessellation_joint_build(job->native_owner, &source, &copy,
-        &job->native_job_segment);
+    ret = geometry ? joint_build_geometry(job->native_owner, &source, records[JOINT_GEOMETRY_PLANS],
+                       &geometry_profile, &copy, &job->native_job_segment) :
+        opengpu_protected_tessellation_joint_build(job->native_owner, &source, &copy, &job->native_job_segment);
     if (!ret)
         ret = opengpu_admission_native_lock(gpu);
     if (!ret) {
-        ret = opengpu_protected_tessellation_joint_prepare(job->native_owner, job->native_job_segment);
+        ret = geometry ? opengpu_protected_tessellation_joint_geometry_prepare(job->native_owner,
+                           job->native_job_segment) :
+            opengpu_protected_tessellation_joint_prepare(job->native_owner, job->native_job_segment);
         if (!ret)
             ret = opengpu_private_snapshot_publish(job->native_owner);
         if (!ret)
@@ -778,4 +821,14 @@ out:
     for (i = 0; i < JOINT_RECORD_COUNT; i++)
         kvfree(records[i]);
     return ret;
+}
+
+int opengpu_protected_tessellation_joint_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
+{
+    return native_joint_ioctl(drm, data, file, false);
+}
+
+int opengpu_protected_tessellation_joint_geometry_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
+{
+    return native_joint_ioctl(drm, data, file, true);
 }

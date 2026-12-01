@@ -262,7 +262,7 @@ static int jg_sequence(struct jg_capture *c,u32 index,u32 domain)
     const struct opengpu_protected_tessellation_joint_geometry_source *s=&c->s;
     const struct jg_layout *l=&jg_layouts[domain];
     const u8 *d=(const u8 *)s->sequences+(size_t)index*jg_get(s->job,20);
-    const struct opengpu_protected_tessellation_joint_geometry_plan *p=&s->plans[c->plan_index[index]-1];
+    const struct opengpu_protected_tessellation_joint_plan *p=&s->plans[c->plan_index[index]-1];
     const struct opengpu_tessellation_vertex_outer_range_v2 *r=&s->ranges[c->range_index[index]-1];
     const struct drm_opengpu_native_draw_plan *dp=&s->draw_plans[c->draw_index[r->original_draw_index]-1];
     struct opengpu_tessellation_program_profile tc,te;
@@ -542,7 +542,7 @@ static int jg_alias(struct jg_alias *a)
         if(ret)return ret;
     }
     for(u32 i=0;i<s->plan_count;i++) {
-        const struct opengpu_protected_tessellation_joint_geometry_plan *p=&s->plans[i];
+        const struct opengpu_protected_tessellation_joint_plan *p=&s->plans[i];
         ret=jg_program_spans(a,&p->control_program,&p->control_uniforms);
         if(!ret)ret=jg_program_spans(a,&p->evaluation_program,&p->evaluation_uniforms);
         if(ret)return ret;
@@ -596,12 +596,12 @@ static int jg_geometry_validate(const struct jg_capture *c,u32 index,u32 domain)
 {
     const struct opengpu_protected_tessellation_joint_geometry_source *s=&c->s;
     const struct opengpu_joint_geometry_plan *g=&s->geometry_plans[c->geometry_index[index]-1];
-    const struct opengpu_protected_tessellation_joint_geometry_plan *p=&s->plans[c->plan_index[index]-1];
+    const struct opengpu_protected_tessellation_joint_plan *p=&s->plans[c->plan_index[index]-1];
     const u8 *d=(const u8 *)s->sequences+(size_t)index*jg_get(s->job,20);
     const void *f=(const u8 *)s->states+(size_t)p->state_handle*512;
     u32 n[256];for(u32 i=0;i<256;i++)n[i]=jg_get(g->gng,i);
     u32 exports=jg_get(d,jg_layouts[domain].tes_outputs);
-    if(g->state_handle!=p->state_handle || g->command_id>=32 || g->raster_discard ||
+    if(g->state_handle!=p->state_handle || g->command_id>=32 || g->raster_discard || g->reserved0 || g->reserved1 ||
         !opengpu_native_geometry_program_encoding_valid(g->gng) || n[3]!=s->context || n[4]!=s->pass || n[5]!=s->generation ||
         n[6]!=(jg_get(d,220+(domain!=0))?1u:domain?3u:2u) || !n[7] || n[7]>32 || n[8]>2 || !n[9] || n[9]>256 || n[10]>64 || n[11]>64 ||
         n[11]+(n[12]&1u)+((n[12]>>1)&1u)>64 || n[9]*(n[11]+(n[12]&1u)+((n[12]>>1)&1u))>1024 ||
@@ -692,7 +692,7 @@ int opengpu_protected_tessellation_joint_geometry_build(struct opengpu_private_s
             jg_put((u8 *)s->states+(size_t)p->state_handle*512,JF(FRAGMENT_UNIFORMS_VERSION),1);
     }
     for(u32 n=0;n<s->range_count;n++) {
-        const struct opengpu_protected_tessellation_joint_geometry_plan *p=&s->plans[captured.plan_index[n]-1];
+        const struct opengpu_protected_tessellation_joint_plan *p=&s->plans[captured.plan_index[n]-1];
         u8 *d=(u8 *)s->sequences+(size_t)n*jg_get(s->job,20);
         bool control=p->control_uniforms.active_mask || p->control_uniforms.defaults.handle;
         bool evaluation=p->evaluation_uniforms.active_mask || p->evaluation_uniforms.defaults.handle;
@@ -730,7 +730,7 @@ int opengpu_protected_tessellation_joint_geometry_build(struct opengpu_private_s
         if(ret)goto done;
     }
     for(u32 n=0;n<s->range_count;n++) {
-        const struct opengpu_protected_tessellation_joint_geometry_plan *p=&s->plans[captured.plan_index[n]-1];
+        const struct opengpu_protected_tessellation_joint_plan *p=&s->plans[captured.plan_index[n]-1];
         const struct jg_layout *l=&jg_layouts[domain];
         u64 offset=(u64)n*jg_get(s->job,20);
         const void *d=(const u8 *)s->sequences+(size_t)offset;

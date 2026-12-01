@@ -474,6 +474,70 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --original-instance-div
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 ```
 
+### Typed DRM submission and discovery
+
+The render-node ioctl `DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY`
+uses command `0x1b`. Its 160-byte version-1 request uses the common joint
+arrays and points to one 1,568-byte GS plan per range. Each plan names the
+original GS executable and uniform views, an unbound GNG1 record and its exact
+TES export map. Empty clears carry no GS plans. The driver exposes the four
+verified GJP2 or GJP3 words at GET_PARAM `0x120–0x123` and the eight matching
+GNC5 words at `0x124–0x12b`. Devices without a verified joint geometry
+provider return zero for both blocks. GJP3 adds ABI10 pixel-mask admission as
+described in [the fragment mask contract](FRAGMENT_GEOMETRY_PIXEL_MASK.md).
+
+The driver checks the provider and GNQ7/8/9 root before copying the variable
+arrays. It retains the original GEMs, takes their reservations and waits for
+producer fences before BUILD. After prepare and private MMU publication,
+the existing scheduler attaches the output fence and returns its sequence.
+GNZ3 feeds the whole-owner retirement path. Validation or enqueue failure
+revokes the private graph, and revocation failure retains the original GEMs
+in quarantine.
+
+The linked Mesa producer uses the probed profile to select its compiler
+transport and calls the typed Gallium submission helper. Isoline, triangle and
+quad passed Linux ASan/UBSan preflight for the GJP2 instance-divisor and GJP3
+pixel-mask recipes. Both recipes rebind application binding 71 and the FS
+default block and release the caller's program and uniform references before
+submitting. The Sv32 oracle checked the five original executables, all 65
+original uniform views and the placed GS attachment in the first capture of
+each recipe. The preflight ended
+with pending fences. The Linux sanitizer fixtures also passed producer waits,
+GS reference retention across handle close, GJP2 rejection of ABI10 and
+enqueue-failure cleanup. ARM64 Linux 7.2 Kbuild passed MODPOST and linked
+`gpu_drv.ko` with `-Werror=frame-larger-than=2048`. The staged Gallium archive
+also cross-built from clean Mesa 22.3.6 with the geometry discovery and
+submission symbols.
+
+Run the driver checks with a Linux sanitizer toolchain. Set up the pinned
+Mesa inputs from the [compiler reproduction](NATIVE_JOINT_COMPILER_SOURCE.md)
+for the two producer invocations.
+
+```sh
+export OPENGPU_TEST_SANITIZERS=1
+python3 -B scripts/test_compute_feature_query.py
+python3 -B scripts/test_native_submit.py
+python3 -B scripts/test_protected_tessellation_submit.py --negative-controls
+python3 -B scripts/test_protected_tessellation_joint_geometry_host.py
+python3 -B scripts/test_native_mmio_capture.py --executor-root .
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+out="$PWD/.artifacts/joint-geometry-drm"
+mkdir -p "$out/instance-session" "$out/mask-session"
+python3 -B scripts/test_native_five.py --joint-geometry-producer \
+  --sanitize --build "$out/instance"
+"$out/instance/native-five-geometry" "$out/instance/sources" \
+  --cpu-preflight "$out/instance-session" --instance-divisor
+python3 -B scripts/test_native_five.py --joint-geometry-producer \
+  --geometry-pixel-mask --sanitize --build "$out/mask"
+"$out/mask/native-five-geometry" "$out/mask/sources" \
+  --cpu-preflight "$out/mask-session" --pixel-mask
+```
+
+For the Gallium archive, stage an isolated Mesa 22.3.6 checkout with
+`scripts/stage_mesa_opengpu.sh` and configure it with the cross-build options
+from `scripts/build_mesa_opengpu.sh`. Build
+`src/gallium/drivers/opengpu/libopengpu_gallium.a` with Ninja.
+
 ## Validation
 
 - The generated ABI/schema suite passes all 10 tests, including exact header
@@ -492,7 +556,7 @@ python3 -B scripts/test_native_joint_geometry_live_oracle.py
   the optional LLVM ISA smoke. That smoke already passed on the unchanged pinned
   LLVM `2ba9912b981d8819ffecda059cc41872f986bcf3` in GPU PR #957; its ended build
   tree was not retained, so this delivery does not claim a fresh LLVM rebuild.
-- The GJP2/GNZ3 codec and public-ioctl exclusion pass. The three-domain actual
+- The initial GJP2/GNZ3 private host codec passed. The three-domain actual
   owner/MMU BUILD/prepare/command/enqueue fixture and all 16 existing plus nine
   geometry semantic negative controls pass under ASan/UBSan. The unified
   completion race passes 256 iterations with 46-word GNZ3 reads, IRQ/poll/abort,
@@ -502,7 +566,7 @@ python3 -B scripts/test_native_joint_geometry_live_oracle.py
 - The live-front exact target passes profile 4/4, exact-profile elaboration 1/1
   and geometry-only elaboration 1/1 after JDK21 `Test / compile`. The GNZ3 Python
   oracle and Stage A host checks pass 11/11, including row/allocation validation,
-  writable/read-only/image guards, cleanup fields, public-ioctl exclusion, a real
+  writable/read-only/image guards, cleanup fields, a real
   producer build and pending-fence CPU preflight. The synthetic producer also
   compiles with ASan/UBSan and passes CPU preflight in the pinned Linux compiler
   image. Native submit and native MMIO capture with the `OGCAP007` parser pass
@@ -518,20 +582,14 @@ python3 -B scripts/test_native_joint_geometry_live_oracle.py
 
 ## Limits
 
-This delivery connects the private codec to kernel C command sealing, scheduler
-dispatch, IRQ/poll drain, abort/timeout cleanup and fault snapshots. It does not
-register a driver ioctl, public queue, discovery feature, transform-feedback route
-or ABI10, and it does not change DRM UAPI, userspace Gallium/public submit or
-Mesa/Gallium producers. GJP2 is an internal read-only probe; GCR1 bit23 reports
-private host presence only, and the legacy native-source validator receives a
-mask without bits22/23. Raster discard and all feedback/TF command metadata remain
-rejected on this private route.
+Joint geometry submission uses the dedicated GJP2/GJP3 blocks. The version-1
+plan requires zero raster discard and reserved fields. Transform feedback and
+raster discard need their own joint admission and execution coverage.
 
-Stage A/B exercise literal shader programs and GS-code faults. The original Mesa
-three-domain replay above exercises the private ABI5 path, indexed vertex input,
-all five shader stages and four MRTs together. The remaining P16/P17/P39/P40
-requirements include the remaining uniform fault and cancellation cases,
-resource and configuration coverage, and product FPS and physical timing.
+The P16/P17/P39/P40 gates still require DUT retirement from the typed DRM
+entry, ordinary Gallium draw integration, the full joint resource and
+configuration matrix, and the two-CU VGA60 product qualification at a
+measured host frequency.
 
 ## Reproduction
 

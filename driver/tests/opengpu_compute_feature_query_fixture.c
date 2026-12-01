@@ -10,11 +10,20 @@
 #include "opengpu_tessellation_joint_host.h"
 struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sampler_axis_wrap,sampler_biased_clamp,sampler_mirrored_repeat,viewport,depth_range,constant_blend,compute_texture_transport,compute_storage_transport,compute_image_transport,compute_counter_transport,compute_uniform_transport,compute_indirect_transport; u32 capabilities,shader_config,compute_resource_flags; struct opengpu_compute_local_limits compute_local_limits; struct opengpu_compute_shared_limits compute_shared_limits;
     struct opengpu_protected_tessellation_joint_profile joint_tessellation;
+    struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry;
     struct opengpu_native_source_limits native_sources;
 } hw; };
 struct drm_device { struct opengpu_device *dev; };
 struct drm_file { int unused; };
 static struct opengpu_device *dev_get_drvdata(struct opengpu_device *d) { return d; }
+static int opengpu_hw_protected_tessellation_joint_geometry_profile(const struct opengpu_device *gpu,
+    struct opengpu_protected_tessellation_joint_geometry_profile *profile)
+{
+    if (!gpu->hw.joint_geometry.available)
+        return -EOPNOTSUPP;
+    *profile = gpu->hw.joint_geometry;
+    return 0;
+}
 #include "feature_query_under_test.inc"
 int main(void)
 {
@@ -56,6 +65,40 @@ int main(void)
                     request.value==(available?frame[i]:0));
             }
         }
+    }
+    {
+        const u32 profile[2][4] = {
+            {0x474a5002u, 0x8038ffu, 0x08100207u, 0x8ce58b2cu},
+            {0x474a5003u, 0x8078ffu, 0x08100207u, 0x8ce58b2cu},
+        };
+        const u32 frame[8] = {
+            0x474e4305u, 8, 0x474e4a02u, 0x08000200u,
+            0xc2100800u, 0x08000800u, 0xe4908000u, 0x8813db02u,
+        };
+        for (unsigned mode = 0; mode < 3; ++mode) {
+            gpu.hw.joint_geometry.available = mode != 0;
+            gpu.hw.joint_geometry.geometry_pixel_mask = mode == 2;
+            for (unsigned i = 0; i < 4; ++i) {
+                struct drm_opengpu_param request = {
+                    .param = OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE + i, .value = ~0ull,
+                };
+                assert(!opengpu_compute_get_param_ioctl(&drm, &request, &file) &&
+                    request.value == (mode ? profile[mode - 1][i] : 0));
+            }
+            for (unsigned i = 0; i < 8; ++i) {
+                struct drm_opengpu_param request = {
+                    .param = OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE + i, .value = ~0ull,
+                };
+                gpu.hw.native_sources.frame.words[i] = frame[i];
+                assert(!opengpu_compute_get_param_ioctl(&drm, &request, &file) &&
+                    request.value == (mode ? frame[i] : 0));
+            }
+        }
+        struct drm_opengpu_param end = {
+            .param = OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE + OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_WORDS,
+        };
+        assert(opengpu_compute_get_param_ioctl(&drm, &end, &file) == -EINVAL);
+        gpu.hw.joint_geometry.available = false;
     }
     for (unsigned clip=0; clip<2; ++clip) {
         gpu.hw.clip_depth=clip;

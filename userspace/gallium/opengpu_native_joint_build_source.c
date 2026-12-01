@@ -401,9 +401,10 @@ int opengpu_native_joint_build_source_submit(const struct opengpu_native_joint_b
     unsigned in_syncobj,unsigned out_syncobj,uint64_t *fence_sequence)
 {
     if(!s || !fence_sequence){errno=EINVAL;return -1;}
-    if(!s->driver_profile || s->d.geometry){errno=ENOTSUP;return -1;}
+    if(!s->driver_profile){errno=ENOTSUP;return -1;}
     const struct opengpu_native_joint_build_description *d=&s->d;
     struct opengpu_protected_tessellation_joint_plan *plans=NULL;
+    struct opengpu_joint_geometry_plan *geometry_plans=NULL;
     struct opengpu_protected_tessellation_state_plan *states=NULL;
     struct opengpu_tessellation_vertex_outer_invocation_v2 *invocations=NULL;
     struct opengpu_tessellation_vertex_outer_range_v2 *ranges=NULL;
@@ -413,7 +414,8 @@ int opengpu_native_joint_build_source_submit(const struct opengpu_native_joint_b
         ranges=calloc(d->range_count,sizeof(*ranges));
         states=calloc(d->state_count,sizeof(*states));
         invocations=calloc(d->invocation_count,sizeof(*invocations));
-        if(!plans || !ranges || !states || !invocations){errno=ENOMEM;goto done;}
+        if(d->geometry)geometry_plans=calloc(d->range_count,sizeof(*geometry_plans));
+        if(!plans || !ranges || !states || !invocations || (d->geometry && !geometry_plans)){errno=ENOMEM;goto done;}
     }
     for(unsigned i=0;i<d->range_count;i++){
         const struct opengpu_native_joint_build_plan *p=&d->plans[i];
@@ -423,6 +425,15 @@ int opengpu_native_joint_build_source_submit(const struct opengpu_native_joint_b
             .control_program=p->control_program,.evaluation_program=p->evaluation_program,
             .control_uniforms=p->control_uniforms,.evaluation_uniforms=p->evaluation_uniforms,
         };
+        if(geometry_plans){
+            struct opengpu_joint_geometry_plan *g=&geometry_plans[i];
+            g->sequence_index=p->sequence_index;
+            g->state_handle=p->state_handle;
+            g->program=d->geometry->program;
+            g->uniforms=d->geometry->uniforms;
+            memcpy(g->gng,d->geometry->gng,sizeof(g->gng));
+            memcpy(g->evaluation_components,d->geometry->evaluation_components,sizeof(g->evaluation_components));
+        }
         ranges[i]=(struct opengpu_tessellation_vertex_outer_range_v2){
             .sequence_index=r->sequence_index,.invocation_index=r->invocation_index,
             .original_draw_index=r->original_draw_index,.range_ordinal=r->range_ordinal,
@@ -460,8 +471,15 @@ int opengpu_native_joint_build_source_submit(const struct opengpu_native_joint_b
         .plans=(uintptr_t)plans,.state_plans=(uintptr_t)states,.resources=(uintptr_t)d->frame->resources,
     };
     int fd=pipe_opengpu_screen_fd(opengpu_screen_gpu(s->context->screen));
-    ret=opengpu_tessellation_joint_submit(fd,&submit,fence_sequence);
+    if(d->geometry){
+        const struct drm_opengpu_submit_tessellation_joint_geometry geometry={
+            .joint=submit,.geometry_plans=(uintptr_t)geometry_plans,
+        };
+        ret=opengpu_tessellation_joint_geometry_submit(fd,&geometry,fence_sequence);
+    }else{
+        ret=opengpu_tessellation_joint_submit(fd,&submit,fence_sequence);
+    }
 done:
-    free(plans);free(ranges);free(states);free(invocations);
+    free(geometry_plans);free(plans);free(ranges);free(states);free(invocations);
     return ret;
 }

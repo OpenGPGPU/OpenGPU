@@ -14,9 +14,9 @@ def main():
     submit = (ROOT / 'driver/opengpu_native_submit.c').read_text()
     uapi = (ROOT / 'driver/opengpu_drm.h').read_text()
     hw = (ROOT / 'driver/opengpu_hw.c').read_text()
-    assert 'OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY' not in drm
-    assert 'OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY' not in uapi
-    assert 'opengpu_protected_tessellation_joint_geometry_ioctl' not in submit
+    assert 'DRM_IOCTL_DEF_DRV(OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY,' in drm
+    assert 'DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY' in uapi
+    assert 'opengpu_hw_protected_tessellation_joint_geometry_profile(gpu, &geometry_profile)' in submit
     source_mask = re.search(
         r'source_flags\s*=\s*gpu->hw\.compute_resource_flags\s*&\s*~\((.*?)\);',
         hw, re.S)
@@ -35,7 +35,7 @@ def main():
                         str(ROOT / 'driver/tests/opengpu_tessellation_joint_geometry_host_test.c'),
                         '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
-    print('private geometry host public-ioctl exclusion: PASS')
+    print('joint geometry DRM dispatch and dedicated source profile: PASS')
 
 
 if __name__ == '__main__':

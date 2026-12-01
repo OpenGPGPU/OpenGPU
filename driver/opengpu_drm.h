@@ -211,6 +211,12 @@ struct drm_opengpu_param {
 #define OPENGPU_PARAM_TESS_JOINT_PROFILE_WORDS 4u
 #define OPENGPU_PARAM_TESS_JOINT_FRAME_BASE 0x114u
 #define OPENGPU_PARAM_TESS_JOINT_FRAME_WORDS 8u
+/* The four verified GJP2/GJP3 words and their eight GNC5 frame words.
+ * Both blocks read as zero without the joint geometry submission route. */
+#define OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE 0x120u
+#define OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_WORDS 4u
+#define OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE 0x124u
+#define OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_WORDS 8u
 #define OPENGPU_DRIVER_FEATURE_DISCARD_PRIVATE_DEPTH (1u << 0)
 #define OPENGPU_DRIVER_FEATURE_TRANSIENT_FRAGMENT_STAGING (1u << 1)
 /* Relaxed 32-bit AMOs/CAS within a compute submission's bound kernarg. */
@@ -820,6 +826,28 @@ struct drm_opengpu_submit_tessellation_joint {
     __aligned_u64 fence_seqno;
 };
 
+/* One GS plan per range. GNG is an unbound program record whose code and
+ * uniform fields are relocated by BUILD. The map entries carry bit 7
+ * for validity and bits 6:0 for the TES export. Reserved fields and
+ * raster_discard must be zero in version 1. */
+struct opengpu_joint_geometry_plan {
+    __u32 sequence_index, state_handle, command_id, gs_task_id_base;
+    __u32 first_input_primitive_id, reserved0;
+    __aligned_u64 first_output_sequence, input_sequence;
+    struct drm_opengpu_native_program_view program;
+    struct drm_opengpu_native_uniform_stage uniforms;
+    __u32 gng[256], evaluation_components[64];
+    __u32 raster_discard, reserved1;
+};
+
+/* Version 1 uses the common submission arrays with a GNQ7/8/9 root and
+ * an additional immutable GS plan array of joint.range_count records.
+ * An empty clear has no GS plans. Success returns joint.fence_seqno. */
+struct drm_opengpu_submit_tessellation_joint_geometry {
+    struct drm_opengpu_submit_tessellation_joint joint;
+    __aligned_u64 geometry_plans;
+};
+
 /* Version 1 keeps the original counter GEM mutable until job retirement. The
  * nested legacy counter binding and COUNTERS flag must be zero. Uniform views
  * may all be zero; otherwise every nested version-1 uniform rule applies. */
@@ -928,6 +956,7 @@ struct drm_opengpu_compute_indirect_resources {
 #define DRM_OPENGPU_QUERY 0x18
 #define DRM_OPENGPU_SUBMIT_NATIVE_BINNED 0x19
 #define DRM_OPENGPU_SUBMIT_TESSELLATION_JOINT 0x1a
+#define DRM_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY 0x1b
 #define DRM_IOCTL_OPENGPU_SUBMIT \
     DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_SUBMIT, \
              struct drm_opengpu_submit)
@@ -1011,6 +1040,9 @@ struct drm_opengpu_compute_indirect_resources {
 #define DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT \
     DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_SUBMIT_TESSELLATION_JOINT, \
              struct drm_opengpu_submit_tessellation_joint)
+#define DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY \
+    DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY, \
+             struct drm_opengpu_submit_tessellation_joint_geometry)
 #define DRM_IOCTL_OPENGPU_QUERY \
     DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_QUERY, \
              struct drm_opengpu_query)
