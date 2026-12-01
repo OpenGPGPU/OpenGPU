@@ -435,19 +435,23 @@ class GeometryPair:
     hold_cycles: int
     companion_line: int
     hold_channel: str = 'write'
+    start_line: int = 0
 
-    def with_read_hold(self, line, writable):
+    def with_read_hold(self, line, start_line, writable):
         require(0 < line <= (1 << 32) - 64 and not line & 63 and
-                line != self.companion_line and
+                0 < start_line <= (1 << 32) - 64 and not start_line & 63 and
+                len({line, self.companion_line, start_line}) == 3 and
                 all((line + 64 <= first or end <= line) and
-                    (self.companion_line + 64 <= first or end <= self.companion_line)
+                    (self.companion_line + 64 <= first or end <= self.companion_line) and
+                    (start_line + 64 <= first or end <= start_line)
                     for first, end in writable),
-                'paired geometry read must be an aligned read-only line separate from the companion')
-        return replace(self, hold_first=line, hold_end=line + 64, hold_channel='read')
+                'paired geometry read and start must be aligned read-only lines separate from the companion')
+        return replace(self, hold_first=line, hold_end=line + 64, hold_channel='read', start_line=start_line)
 
     def plan(self):
         if self.hold_channel == 'read':
-            return struct.pack('<8s3Q', b'OGJPR002', self.hold_first, self.hold_end, self.companion_line)
+            return struct.pack('<8s4Q', b'OGJPR003', self.hold_first, self.hold_end, self.companion_line,
+                               self.start_line)
         return struct.pack('<8s2Q', b'OGJPP001', self.hold_first, self.hold_end)
 
     def held_response(self, held):
@@ -456,7 +460,7 @@ class GeometryPair:
             completion=0x8000 | self.command, legacyStatus=0, irq=3, irqAsserted=True, bytes=0, satp=self.satp))
         required_flags(held, {f'geometry{channel}First': self.hold_first, f'geometry{channel}End': self.hold_end})
         if self.hold_channel == 'read':
-            required_flags(held, {'companionReadLine': self.companion_line})
+            required_flags(held, {'companionReadLine': self.companion_line, 'startReadLine': self.start_line})
             require(uint(held.get('companionHeldReadCycles'), 64) > 0,
                     'companion argument response was never held')
         status = uint(held.get('status'))

@@ -193,8 +193,9 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     require(draw[0] == 0x474e4401 and draw[180:182] == (7, 0xffffffff) and
             draw[307] == divisor and draw[310:313] == (16, 2, first_index) and draw[317] == 1 and
             draw[325:328] == (instances, 0, 2), 'published GND lost its original indexed PATCHES draw')
-    require(read(draw[322], len(index_bytes)) == index_bytes and
-            physical(memory, satp, draw[322], len(index_bytes), 3) % 4096 == index_offset and
+    index_physical = physical(memory, satp, draw[322], len(index_bytes), 3)
+    require(memory.read(index_physical, len(index_bytes)) == index_bytes and
+            index_physical % 4096 == index_offset and
             read(draw[306] + 254 * 16, 16) == struct.pack('<4f', center, center, 0, 1) and
             read(draw[306] + 2 * 16, 16) == struct.pack('<4f', -0.75, -0.75, 0, 1),
             'published GND changed the original UINT8 indices or vertex attribute data')
@@ -235,9 +236,9 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
                 physical(memory, satp, address, pitch * IMAGE_HEIGHT, 7) == image['allocation'] + image['imageOffset'],
                 'actual frame store is outside its original Mesa image view')
     # Each stage reads defaults[255].w and block11.data[1023].w.
-    return {name: {kind: physical(memory, satp, address, 64, 3)
-                   for kind, address in uniform_lines[stage].items()}
-            for name, (stage, _) in UNIFORM_TARGETS.items()}
+    return ({name: {kind: physical(memory, satp, address, 64, 3)
+                    for kind, address in uniform_lines[stage].items()}
+             for name, (stage, _) in UNIFORM_TARGETS.items()}, index_physical & ~63)
 
 
 def patch_channels(recipe):
