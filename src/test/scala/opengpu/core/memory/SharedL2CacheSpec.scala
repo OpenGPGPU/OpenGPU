@@ -1157,18 +1157,45 @@ class SharedL2CacheSpec extends AnyFlatSpec {
       dut.clock.step()
       dut.io.response.valid.expect(false.B)
 
-      for ((lowerId, ownerId, data) <- Seq((second, 4, 0x22), (first, 0, 0x11))) {
+      // The second slot owns its line until the upper response is consumed.
+      requestLine(dut, 0x8000, 5, isWrite = true, data = 0x33, mask = 1)
+      dut.clock.step(3)
+      dut.io.memoryRequest.valid.expect(false.B)
+
+      def returnRead(lowerId: BigInt, ownerId: Int, data: Int, fault: Boolean): Unit = {
         dut.io.memoryResponse.valid.poke(true.B)
         dut.io.memoryResponse.bits.transactionId.poke(lowerId.U)
         dut.io.memoryResponse.bits.readData.poke(data.U)
+        dut.io.memoryResponse.bits.fault.poke(fault.B)
         dut.io.memoryResponse.ready.expect(true.B)
         dut.clock.step()
         dut.io.memoryResponse.valid.poke(false.B)
+        dut.io.memoryResponse.bits.fault.poke(false.B)
         waitResponse(dut)
         dut.io.response.bits.transactionId.expect(ownerId.U)
         dut.io.response.bits.readData.expect(data.U)
-        dut.clock.step()
+        dut.io.response.bits.fault.expect(fault.B)
       }
+
+      dut.io.response.ready.poke(false.B)
+      returnRead(second, 4, 0x22, fault = true)
+      dut.clock.step(3)
+      dut.io.response.bits.transactionId.expect(4.U)
+      dut.io.response.bits.fault.expect(true.B)
+      dut.io.memoryRequest.valid.expect(false.B)
+      dut.io.response.ready.poke(true.B)
+      dut.clock.step()
+
+      waitMemoryRequest(dut)
+      dut.io.memoryRequest.bits.isWrite.expect(true.B)
+      dut.io.memoryRequest.bits.address.expect(0x8000.U)
+      completeLower(dut, 0, 5)
+      dut.clock.step()
+      dut.io.drained.expect(false.B)
+
+      returnRead(first, 0, 0x11, fault = false)
+      dut.clock.step()
+      dut.io.drained.expect(true.B)
     }
   }
 
