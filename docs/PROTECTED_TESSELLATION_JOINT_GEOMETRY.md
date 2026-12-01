@@ -750,6 +750,11 @@ with the pinned SRAM models. Its live replay and matched product results
 remain pending.
 [Four-engine preparation](PROTECTED_TESSELLATION_JOINT_BUILD.md#four-engine-target-replay)
 
+```sh
+sbt -batch 'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "describe the protected joint geometry feedback factory"'
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+```
+
 The kernel GTF1 control uses an unexported, uncached RW/NX page. Its Sv32
 lease excludes aliases in every registered context. Capture targets resolve
 to writable byte views of the owner's original resource pages. Disjoint
