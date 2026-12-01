@@ -82,8 +82,16 @@ The original Mesa preflight passed for isoline, triangle and quad with
 four 4×4 RGBA32UI attachments and all 65 uniform views per owner. It used
 ASan/UBSan and the private DRM/Sv32 fixture. The first submitted graph
 matched all five exact original executable views and the published ABI10
-state. Fences remained pending in this CPU preflight. Protected full-host
-image output and retirement are separate qualification results.
+state. Fences remained pending in this CPU preflight.
+
+The assertion-enabled compact GJP3 FlashSim host passed the original Mesa
+isoline, triangle and quad replays. The independent oracle checked all four
+4×4 RGBA32UI targets at 4× MSAA. The fragment shader wrote samples 0 and 2
+and preserved the clear values of samples 1 and 3. Row padding, physical
+allocation guards, GNZ3 retirement and acknowledged owner cleanup passed
+for all three records. This qualification uses the private DRM bridge and
+the compact host. The ordinary Gallium draw entry, joint transform feedback
+and the two-CU VGA60 product gate remain separate work.
 
 Run the private admission and independent oracle checks with the repository
 Linux sanitizer toolchain.
