@@ -34,7 +34,8 @@ SHARED = ('scripts/native_owner_runtime.hpp', 'scripts/native_owner_capture.hpp'
           'scripts/owner_factory.hpp',
           'driver/gpu_abi.h', 'driver/opengpu_formats.h', 'driver/opengpu_shader_resources.h',
           'driver/opengpu_native_binned_host_abi.h', 'driver/opengpu_protected_tessellation_joint_abi.h',
-          'driver/opengpu_protected_tessellation_joint_geometry_abi.h')
+          'driver/opengpu_protected_tessellation_joint_geometry_abi.h',
+          'driver/opengpu_transform_feedback_abi.h')
 DEFAULT_DEPENDENCIES = ('scripts/flashsim_native/VGpuHostSystemAxi.h',
     'scripts/flashsim_native/verilated.h', 'scripts/native_host_simulation.hpp',
     'scripts/native_execution_progress.hpp', 'scripts/native_frame_axi.hpp',
@@ -268,8 +269,7 @@ def driver_files(kind, profile=owner.PROFILE):
                 'scripts/native_sample_owner_runtime.hpp', 'scripts/native_sample_owner_capture.hpp', *SHARED]
     if kind == 'native-sample':
         float_probe = profile in (IMAGE_FLOAT_PROFILE, TESSELLATION_UNIFORM_PROFILE)
-        geometry = ['scripts/image_float_native_sample_owner_driver.cpp',
-            'scripts/native_geometry_feedback_runtime.hpp', 'driver/opengpu_transform_feedback_abi.h']
+        geometry = ['scripts/image_float_native_sample_owner_driver.cpp', 'scripts/native_geometry_feedback_runtime.hpp']
         return (geometry if float_probe else []) + [
             'scripts/native_sample_owner_driver.cpp', 'scripts/native_sample_owner_runtime.hpp',
             'scripts/native_sample_owner_capture.hpp', *SHARED]

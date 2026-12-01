@@ -766,6 +766,21 @@ fault, explicit restart on the same output GEM, and target release. The
 preflight uses a CPU completion peer. Original feedback bytes and live
 retirement on the GJP4 DUT remain pending.
 
+The GJP4 replay submits the actual kernel's BEGIN, PATCHES draw, PAUSE and
+EVICT commands to one DUT per domain. The runner holds the checkpoint commit
+acknowledgement before it verifies the pending write fence and final drain.
+The independent oracle checks the original GS output words, target padding,
+four multisample images, and acknowledged checkpoint. The quad recipe enables
+raster discard and checks that all image bytes are preserved.
+
+```sh
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py \
+    --original-feedback "$domain" --executor-build "$GJP4_OUT/executor" \
+    --dut-dir "$GJP4_OUT/resharded" || exit
+done
+```
+
 With the pinned Mesa compiler inputs configured, reproduce the link and
 Gallium preflight checks in Linux.
 

@@ -66,6 +66,10 @@ static unsigned feedback_submissions, feedback_resets, feedback_primitives;
 static bool feedback_live, feedback_bad_commit;
 static int feedback_recovery_error;
 
+#ifdef OPENGPU_NATIVE_MMIO_REAL_FEEDBACK
+int opengpu_hw_feedback_submit_locked(struct opengpu_device *, const struct opengpu_vm *,
+    const struct opengpu_feedback_command *, bool *);
+#else
 static int opengpu_hw_feedback_submit_locked(struct opengpu_device *gpu, const struct opengpu_vm *vm,
     const struct opengpu_feedback_command *command, bool *accepted)
 {
@@ -122,6 +126,7 @@ static int opengpu_hw_feedback_submit_locked(struct opengpu_device *gpu, const s
     *accepted = true;
     return 0;
 }
+#endif
 
 static int opengpu_hw_feedback_recover_locked(struct opengpu_device *gpu)
 {

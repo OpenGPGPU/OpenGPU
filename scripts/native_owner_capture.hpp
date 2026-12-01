@@ -5,6 +5,7 @@
 #include "../driver/opengpu_protected_tessellation_joint_abi.h"
 #include "../driver/opengpu_protected_tessellation_joint_geometry_abi.h"
 #include "../driver/opengpu_shader_resources.h"
+#include "../driver/opengpu_transform_feedback_abi.h"
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -706,6 +707,54 @@ struct Cleanup {
     std::ifstream in(path,std::ios::binary);require(bool(in),"cannot open owner cleanup batch");return read(in);
   }
 };
+struct JointFeedbackStep {
+  uint32_t phase, opcode, command;
+  uint64_t physical;
+  std::vector<Action> actions;
+  std::array<uint8_t,OPENGPU_TF_RECORD_BYTES> control{};
+
+  uint32_t control_word(unsigned index) const {
+    uint32_t word=0;
+    for(unsigned byte=0;byte<4;++byte)word|=uint32_t(control.at(4*index+byte))<<(8*byte);
+    return word;
+  }
+  static JointFeedbackStep read(const std::filesystem::path &path) {
+    std::ifstream in(path,std::ios::binary);
+    magic(in,"OGGFT001");
+    JointFeedbackStep step{};
+    step.phase=read_le(in,4);step.opcode=read_le(in,4);step.command=read_le(in,4);
+    step.physical=read_le(in,8);
+    const auto count=read_le(in,4);
+    require(count && count<=4096 && step.command<256 &&
+      (step.opcode==GPU_UCMD_OP_TESSELLATION || step.opcode==GPU_UCMD_OP_TRANSFORM_FEEDBACK ||
+        (!step.opcode && !step.command)),"invalid joint feedback trace header");
+    for(uint64_t n=0;n<count;++n) {
+      Action action{static_cast<Kind>(read_le(in,4)),static_cast<uint32_t>(read_le(in,4)),
+        static_cast<uint32_t>(read_le(in,4)),static_cast<uint32_t>(read_le(in,4))};
+      Capture::address(action.address);
+      if(action.kind==Kind::write)require(!action.mask,"joint feedback write has a mask");
+      else {
+        require(action.kind==Kind::poll || action.kind==Kind::check,"invalid joint feedback action");
+        Capture::predicate(action.mask,action.value);
+      }
+      step.actions.push_back(action);
+    }
+    const auto &last=step.actions.back();
+    if(step.opcode)
+      require(last.kind==Kind::write && last.address==GPU_REG_UCMD_SUBMIT && last.value==1,
+        "joint feedback command trace lacks its doorbell");
+    if(step.opcode==GPU_UCMD_OP_TRANSFORM_FEEDBACK) {
+      require(step.physical && !(step.physical&4095) && step.physical<=Memory::limit-4096,
+        "joint feedback control requires a private record page");
+      in.read(reinterpret_cast<char *>(step.control.data()),step.control.size());
+      require(bool(in) && step.control_word(OPENGPU_TF_MAGIC_WORD)==OPENGPU_TF_RECORD_MAGIC &&
+        step.control_word(OPENGPU_TF_BYTES_WORD)==OPENGPU_TF_RECORD_BYTES,"invalid joint feedback control record");
+    }else require(!step.physical,"unexpected joint feedback control record");
+    require(in.peek()==EOF,"trailing joint feedback trace bytes");
+    return step;
+  }
+};
+
 struct PtePages {
   std::set<uint64_t> pages;
   std::set<uint64_t> required_revocations;

@@ -42,6 +42,21 @@ int main(int argc,char **argv) {
       output<<observed.str();output.close();require(bool(output),"cannot write profile output");
       sim.model->final();return 0;
     }
+    if(mode=="--active-joint-feedback") {
+      require(argc==5,"usage: native_owner_driver --active-joint-feedback UNION.memory NEW_OUTPUT_DIR SESSION_DIR");
+      const std::filesystem::path output=argv[3],session=argv[4];
+      require(std::filesystem::is_directory(session) && !std::filesystem::is_symlink(session),
+        "invalid joint feedback session directory");
+      require(std::filesystem::create_directory(output),"cannot create joint feedback output directory");
+      Memory memory=Memory::read(argv[2]);
+      Simulation sim(argc,argv);
+      sim.reset(Simulation::SramPresence::functional);
+      Agent agent(memory);
+      ReplayBus<Simulation> bus(sim,agent,100000);
+      active_joint_feedback(sim,agent,bus,memory,output,session,response_timeout);
+      sim.model->final();
+      return 0;
+    }
     const bool joint=mode=="--active-joint-owner-series";
     const bool joint_geometry=mode=="--active-joint-geometry-owner-series";
     if(mode=="--active-series" || mode=="--active-owner-series" || joint || joint_geometry) {

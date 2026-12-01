@@ -10,7 +10,8 @@ import unittest
 
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
-    IMAGE_OFFSET, POINT_Y, UNIFORM_RECOVERY_RECORDS, expected_image, mesa_case, mesa_records, uniform_graph, verify_mesa_images,
+    IMAGE_OFFSET, POINT_Y, UNIFORM_RECOVERY_RECORDS, expected_image, feedback_step, mesa_case, mesa_records,
+    uniform_graph, verify_mesa_images,
 )
 
 from native_graphics_uniform_oracle import SparseMemory
@@ -166,6 +167,26 @@ class JointGeometryLiveOracle(unittest.TestCase):
         words[0x274]['value'] -= 4
         with self.assertRaisesRegex(ValueError, 'GTF1 transport or safe reset'):
             profile_words(source, feedback=True)
+
+    def test_feedback_trace_binds_command_and_control_extent(self):
+        def packet(opcode, record):
+            trace = ((1, 0xc4, 9, 0), (1, 0xc8, opcode, 0), (1, 0x11c, 1, 0))
+            wire = b'OGGFT001' + struct.pack('<IIIQI', 0, opcode, 9, record, len(trace))
+            wire += b''.join(struct.pack('<4I', *action) for action in trace)
+            return wire + (bytes(512) if record else b'')
+
+        control = packet(12, 0x2000)
+        regs, record, body = feedback_step(control, 0, 12)
+        self.assertEqual((regs[0xc4], regs[0xc8], record, len(body)), (9, 12, 0x2000, 128))
+        self.assertEqual(feedback_step(packet(15, 0), 0, 15)[1:], (0, None))
+        with self.assertRaises(ValueError):
+            feedback_step(control, 1, 12)
+        with self.assertRaises(ValueError):
+            feedback_step(control[:-1], 0, 12)
+        changed = bytearray(control)
+        struct.pack_into('<I', changed, 40, 10)
+        with self.assertRaises(ValueError):
+            feedback_step(changed, 0, 12)
 
     def test_gnz3_address_map_and_padding(self):
         self.assertEqual([address(index) for index in range(16)],

@@ -1,10 +1,22 @@
 #define OPENGPU_NATIVE_MMIO 1
 #define OPENGPU_NATIVE_FIXTURE_SYNC_SLOTS 512
+#define OPENGPU_NATIVE_MMIO_REAL_FEEDBACK 1
+struct native_mmio_state;
+struct opengpu_device;
+static void live_feedback_control_ack(struct native_mmio_state *);
+static void live_feedback_geometry_ack(struct opengpu_device *);
+#define OPENGPU_NATIVE_MMIO_FEEDBACK_TEST_PEER(m) live_feedback_control_ack(m)
+#define OPENGPU_NATIVE_MMIO_FEEDBACK_DRAW_TEST_PEER(gpu) live_feedback_geometry_ack(gpu)
 #define OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN unused_joint_geometry_submit_corpus
 #include "../driver/tests/opengpu_native_submit_fixture.c"
 #undef OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN
 #include "native_sample_live_transport.h"
 #include "native_joint_geometry_live_bridge.h"
+
+static struct {
+    struct native_kernel_record *record;
+    unsigned phase;
+} live_feedback;
 
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, bool pixel_mask, bool paired)
 {
@@ -84,6 +96,122 @@ int joint_geometry_feedback_cpu_complete(struct native_kernel_session *s, unsign
         joint->feedback->checkpoint = checkpoint;
     }
     return native_kernel_retire(s, 0, error);
+}
+
+static void live_feedback_exchange(struct native_mmio_state *m, unsigned opcode,
+    struct snapshot_segment *control)
+{
+    struct opengpu_sched_job *job = live_feedback.record->job;
+    struct native_joint_job *joint = container_of(job, struct native_joint_job, job);
+    struct dma_fence *finished = &job->base.s_fence->finished;
+    live_require(!dma_fence_is_signaled(finished), "feedback fence retired before the checkpoint");
+    for (unsigned i = 0; i < joint->feedback->source.layout.buffers; i++)
+        live_require(joint->feedback->targets[i]->resv->write == finished, "feedback target lost its write fence");
+    const unsigned phase = live_feedback.phase++;
+    unsigned command = opcode ? m->regs[GPU_REG_UCMD_ID / 4] : 0;
+    char name[64], path[4096], *temporary = NULL;
+    snprintf(name, sizeof(name), "feedback-%u.request", phase);
+    live_path(path, name);
+    FILE *wire = native_mmio_file(path, &temporary);
+    live_require(wire && m->count > m->start && m->count - m->start <= 4096, "feedback request extent");
+    fwrite("OGGFT001", 1, 8, wire);
+    native_mmio_le(wire, phase, 4);
+    native_mmio_le(wire, opcode, 4);
+    native_mmio_le(wire, command, 4);
+    native_mmio_le(wire, control ? control->backing.dma : 0, 8);
+    native_mmio_le(wire, m->count - m->start, 4);
+    native_mmio_actions(wire, m, m->start);
+    if (control)
+        fwrite(control->backing.cpu, 1, OPENGPU_TF_RECORD_BYTES, wire);
+    live_require(!native_mmio_close(wire, path, temporary), "feedback request publish");
+    m->start = m->count;
+
+    snprintf(name, sizeof(name), "feedback-%u.response", phase);
+    wire = live_wait(name);
+    live_magic(wire, "OGGFACK1");
+    live_require(live_u32(wire) == phase && live_u32(wire) == opcode &&
+        live_u32(wire) == command, "feedback response identity");
+    m->regs[GPU_REG_UCMD_STATUS / 4] = live_u32(wire);
+    m->regs[GPU_REG_UCMD_COMPLETION / 4] = live_u32(wire);
+    m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO / 4] = live_u32(wire);
+    m->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI / 4] = live_u32(wire);
+    m->regs[GPU_REG_IRQ / 4] = live_u32(wire);
+    if (control) {
+        live_require(fread(control->backing.cpu, 1, OPENGPU_TF_RECORD_BYTES, wire) ==
+            OPENGPU_TF_RECORD_BYTES, "feedback record returned by the DUT");
+    } else if (opcode == GPU_UCMD_OP_TESSELLATION) {
+        for (unsigned n = 0; n < OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS; n++)
+            m->regs[native_mmio_joint_geometry_detail_address(n) / 4] = live_u32(wire);
+        m->receipt_loaded = true;
+    }
+    live_end(wire);
+}
+
+static void live_feedback_control_ack(struct native_mmio_state *m)
+{
+    const struct native_kernel_record *record = live_feedback.record;
+    live_require(record && record->job && record->job->native_owner->feedback, "feedback control without an owner");
+    struct snapshot_segment *control = record->job->native_owner->feedback->segment;
+    live_require(control && control->va == m->regs[GPU_REG_UCMD_SOURCE / 4] &&
+        control->bytes == OPENGPU_TF_RECORD_BYTES, "feedback control DMA record");
+    live_feedback_exchange(m, GPU_UCMD_OP_TRANSFORM_FEEDBACK, control);
+}
+
+static void live_feedback_geometry_ack(struct opengpu_device *gpu)
+{
+    live_require(live_feedback.record && live_feedback.record->job->gpu == gpu, "geometry feedback draw owner");
+    live_feedback_exchange(native_mmio_state(gpu), GPU_UCMD_OP_TESSELLATION, NULL);
+    live_require(opengpu_irq_handler(0, gpu) == IRQ_HANDLED, "feedback draw IRQ");
+}
+
+void joint_geometry_feedback_live_run(struct native_kernel_session *s, unsigned syncobj, const char *directory)
+{
+    struct native_kernel_record *record = native_session_record(s, 0);
+    live_require(record && record->job && record->job->joint_feedback &&
+        !record->job->joint_feedback->restore && !record->verified && !live_feedback.record,
+        "expected one original GJP4 draw");
+    live_require(native_kernel_syncobj_status(s, syncobj) == 0, "feedback fence was not pending");
+    for (struct fixture_dependency *d = record->job->base.dependencies; d; d = d->next)
+        live_require(dma_fence_is_signaled(d->fence) && !d->fence->error, "feedback draw dependency");
+    running = s;
+    copy_gpu = &s->gpu;
+    struct native_mmio_state *m = native_mmio_state(&s->gpu);
+    for (unsigned i = 0; i < s->profile->word_count; i++) {
+        const struct native_kernel_profile_word *word = &s->profile->words[i];
+        m->regs[word->address / 4] = word->value;
+    }
+    joint_geometry_live_export(s, directory);
+    live_feedback.record = record;
+    live_feedback.phase = 0;
+    opengpu_hw_enable_irqs(&s->gpu);
+    struct dma_fence *hardware = opengpu_protected_tessellation_job_run(record->job);
+    live_require(!IS_ERR(hardware) && hardware && dma_fence_is_signaled(hardware) && !hardware->error &&
+        record->job->joint_geometry_report->valid && !s->gpu.hw.feedback_owner &&
+        !m->native_waiting && live_feedback.phase == 4, "feedback draw and checkpoint retirement");
+    live_feedback_exchange(m, 0, NULL);
+    live_require(m->regs[GPU_REG_UCMD_STATUS / 4] == GPU_UCMD_STATUS_READY &&
+        m->regs[GPU_REG_IRQ / 4] == GPU_IRQ_ENABLE && !m->regs[GPU_REG_UCMD_COMPLETION / 4],
+        "feedback final completion POP did not drain");
+    live_feedback.record = NULL;
+    record->hardware = hardware;
+    record->verified = true;
+    dma_fence_signal(&record->job->base.s_fence->finished);
+    live_require(native_kernel_syncobj_status(s, syncobj) == 1, "feedback application fence retirement");
+}
+
+void joint_geometry_feedback_live_cleanup(struct native_kernel_session *s)
+{
+    FILE *wire = live_wait("oracle-authorized.response");
+    live_magic(wire, "OGJBA001");
+    live_require(live_u32(wire) == 1, "feedback oracle authorized a different draw");
+    live_end(wire);
+    live_require(!native_kernel_begin_cleanup(s, live_directory), "feedback cleanup begin");
+    live_require(!native_kernel_finish_observed(s, 0), "feedback owner retirement");
+    live_require(!native_kernel_end_cleanup(s), "feedback context retirement");
+    wire = live_wait("final-authorized.response");
+    live_magic(wire, "OGJOK001");
+    live_require(live_u32(wire) == 1, "feedback cleanup authorized a different draw");
+    live_end(wire);
 }
 
 static struct native_kernel_held_receipt joint_geometry_held(FILE *f)

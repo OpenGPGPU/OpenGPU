@@ -829,4 +829,124 @@ void cleanup_records(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
         "\"sourceQualificationRequired\":true,\"clockQualified\":false,\"fpsQualified\":false}\n";
   });
 }
+template<class Sim>
+void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
+    const std::filesystem::path &output,const std::filesystem::path &session,std::chrono::milliseconds timeout) {
+  const auto profile=probe_joint_geometry_profile(sim,agent,bus);
+  require(std::any_of(profile.begin(),profile.end(),[](const auto &word) {
+    return word.address==OPENGPU_JOINT_GEOMETRY_PROFILE_BASE &&
+      word.value==OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC;
+  }),"feedback replay requires the exact GJP4 DUT");
+
+  constexpr std::array<uint32_t,5> opcodes{GPU_UCMD_OP_TRANSFORM_FEEDBACK,GPU_UCMD_OP_TESSELLATION,
+    GPU_UCMD_OP_TRANSFORM_FEEDBACK,GPU_UCMD_OP_TRANSFORM_FEEDBACK,0};
+  constexpr std::array<uint32_t,5> actions{OPENGPU_TF_ACTION_BEGIN,0,OPENGPU_TF_ACTION_PAUSE,
+    OPENGPU_TF_ACTION_EVICT,0};
+  std::map<uint32_t,uint32_t> staged;
+  PtePages ptes;
+  uint32_t root=0,context=0,program=0,cookie=0;
+  uint64_t control_page=0,checkpoint_hold=0;
+  for(uint32_t phase=0;phase<opcodes.size();++phase) {
+    const std::string stem="feedback-"+std::to_string(phase);
+    const auto command_path=session/(stem+".request");
+    wait_input(command_path,session,timeout);
+    const auto step=JointFeedbackStep::read(command_path);
+    require(step.phase==phase && step.opcode==opcodes[phase],"joint feedback phase order changed");
+    ptes.observe_tables(memory,step.actions);
+    bus.begin_record(10000000);
+    for(size_t i=0;i<step.actions.size()-bool(step.opcode);++i) {
+      const auto &action=step.actions[i];
+      bus.action(action);
+      if(action.kind==Kind::write)staged[action.address]=action.value;
+    }
+
+    const bool control=step.opcode==GPU_UCMD_OP_TRANSFORM_FEEDBACK;
+    if(step.opcode) {
+      require(staged.at(GPU_REG_UCMD_OPCODE)==step.opcode && staged.at(GPU_REG_UCMD_ID)==step.command &&
+        agent.drained() && !sim.model->io_m_irq,"feedback command staging or prior drain changed");
+      if(control) {
+        if(!phase) {
+          control_page=step.physical;
+          context=step.control_word(OPENGPU_TF_CONTEXT_WORD);
+          cookie=step.control_word(OPENGPU_TF_COOKIE_WORD);
+          program=step.control_word(OPENGPU_TF_PROGRAM_WORD);
+          root=step.control_word(OPENGPU_TF_ROOT_WORD);
+        }
+        const uint32_t source=staged.at(GPU_REG_UCMD_SOURCE);
+        const uint64_t root_page=uint64_t(root&0x3fffffu)<<12;
+        const auto next=PtePages::word(memory,root_page+4*uint64_t(source>>22));
+        require((root&GPU_SATP_ENABLE) && (next&15)==1,"feedback record has no Sv32 table");
+        const auto leaf=PtePages::word(memory,(uint64_t(next>>10)<<12)+4*((source>>12)&1023));
+        require(!(source&4095) && (leaf&15)==7 && (uint64_t(leaf>>10)<<12)==step.physical,
+          "feedback record is outside the driver's RW/NX mapping");
+        require(step.physical==control_page && memory.contains_line(step.physical) &&
+          step.control_word(OPENGPU_TF_ACTION_WORD)==actions[phase] &&
+          step.control_word(OPENGPU_TF_ROOT_WORD)==root &&
+          step.control_word(OPENGPU_TF_CONTEXT_WORD)==context &&
+          step.control_word(OPENGPU_TF_COOKIE_WORD)==cookie &&
+          step.control_word(OPENGPU_TF_PROGRAM_WORD)==program &&
+          staged.at(GPU_REG_UCMD_WIDTH)==context && staged.at(GPU_REG_UCMD_HEIGHT)==cookie &&
+          staged.at(GPU_REG_UCMD_SOURCE_STRIDE)==program &&
+          staged.at(GPU_REG_UCMD_BYTES)==OPENGPU_TF_RECORD_BYTES && !staged.at(GPU_REG_UCMD_FLAGS),
+          "feedback control lost the accepted scope");
+        for(size_t i=0;i<step.control.size();++i)memory.byte(step.physical+i,step.control[i]);
+      } else {
+        const auto flags=staged.at(GPU_REG_UCMD_FLAGS);
+        require((flags&GPU_UCMD_FLAG_FEEDBACK_CAPTURE) &&
+          !(flags&~(GPU_UCMD_FLAG_FEEDBACK_CAPTURE|GPU_UCMD_FLAG_RASTER_DISCARD)) &&
+          staged.at(GPU_REG_UCMD_GRID_X)==program && staged.at(GPU_REG_UCMD_GRID_Y)==cookie &&
+          staged.at(GPU_REG_UCMD_HEIGHT)==context,"geometry draw lost the feedback scope");
+      }
+      require(bus.read(GPU_REG_UCMD_VECTOR_SATP)==root && bus.read(GPU_REG_UCMD_INSTRUCTION_SATP)==root,
+        "feedback and geometry use different address spaces");
+      const bool hold=control && actions[phase]==OPENGPU_TF_ACTION_EVICT;
+      const auto before_ack=agent.held_write_cycles();
+      const auto checkpoint_traffic=agent.traffic;
+      if(hold)agent.arm_response_hold(ResponseChannel::write,step.physical+128,step.physical+192);
+      bus.action(step.actions.back());
+      if(hold) {
+        while(agent.held_write_cycles()==before_ack) {
+          require(!sim.model->io_m_irq,"feedback eviction did not wait for its checkpoint store");
+          bus.step();
+        }
+        require(agent.traffic.writes-checkpoint_traffic.writes==8 &&
+          agent.traffic.acknowledgements-checkpoint_traffic.acknowledgements==7,
+          "feedback eviction commit line preceded acknowledgement of the other lines");
+        for(unsigned n=0;n<32;++n) {
+          require(!sim.model->io_m_irq && !(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
+            "feedback eviction completed before the held checkpoint acknowledgement");
+          bus.step();
+        }
+        checkpoint_hold=agent.held_write_cycles()-before_ack;
+        agent.release_response_hold();
+      }
+      while(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION))bus.wait_before_status_poll(32);
+      require(agent.drained() && sim.model->io_m_irq,"feedback completed before AXI drain or IRQ");
+      if(hold)agent.disarm_response_hold();
+    }
+    const auto status=bus.read(GPU_REG_UCMD_STATUS),completion=bus.read(GPU_REG_UCMD_COMPLETION);
+    const auto low=bus.read(GPU_REG_UCMD_COMPLETION_BYTES_LO),high=bus.read(GPU_REG_UCMD_COMPLETION_BYTES_HI);
+    const auto irq=bus.read(GPU_REG_IRQ);
+    std::array<uint32_t,OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS> result{};
+    if(step.opcode) {
+      require(GPU_UCMD_COMPLETION_ID(completion)==step.command &&
+        GPU_UCMD_COMPLETION_OPCODE(completion)==step.opcode && GPU_UCMD_COMPLETION_SUCCESS(completion) &&
+        !GPU_UCMD_COMPLETION_STATUS(completion) && irq==(GPU_IRQ_ENABLE|GPU_IRQ_PENDING),
+        "GJP4 completion did not match the active command");
+      if(!control)for(unsigned n=0;n<result.size();++n)result[n]=bus.read(joint_geometry_detail_address(n));
+    } else {
+      require(status==GPU_UCMD_STATUS_READY && !completion && !low && !high && irq==GPU_IRQ_ENABLE &&
+        !sim.model->io_m_irq && agent.drained() && !agent.traffic.read_faults && !agent.traffic.write_faults &&
+        checkpoint_hold>=32,"GJP4 final retirement did not drain");
+      memory.write((output/"record-0.memory").string());
+    }
+    atomic_json(session/(stem+".response"),[&](auto &out) {
+      out.write("OGGFACK1",8);
+      for(uint32_t word:{phase,step.opcode,step.command,status,completion,low,high,irq})write_le(out,word,4);
+      if(control)for(size_t i=0;i<step.control.size();++i)out.put(char(memory.byte(step.physical+i)));
+      else if(step.opcode)for(uint32_t word:result)write_le(out,word,4);
+    });
+  }
+  cleanup_records(sim,agent,bus,memory,session,ptes,1,timeout);
+}
 } // namespace native_owner

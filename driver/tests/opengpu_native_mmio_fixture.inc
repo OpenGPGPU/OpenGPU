@@ -289,6 +289,9 @@ static int native_mmio_flush_asid(struct opengpu_device *gpu,u32 asid)
 #define opengpu_hw_fence_wait native_mmio_fence_wait
 #include "native_mmio_joint_submit_under_test.inc"
 #include "native_mmio_joint_geometry_submit_under_test.inc"
+#ifdef OPENGPU_NATIVE_MMIO_REAL_FEEDBACK
+#include "native_mmio_feedback_submit_under_test.inc"
+#endif
 #undef opengpu_hw_fence_wait
 #undef opengpu_hw_wait_idle_locked
 #pragma GCC diagnostic pop
