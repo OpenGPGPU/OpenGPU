@@ -197,6 +197,75 @@ static void write_code(const struct opengpu_native_five_description *shader, uns
 
 enum patch_recipe { PATCH_DEFAULT, PATCH_FULL, PATCH_MIXED };
 
+static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context *pipe,
+    const struct opengpu_native_joint_view *vertices, const struct opengpu_native_joint_view *indices,
+    unsigned instances, unsigned divisor)
+{
+    struct pipe_vertex_buffer buffers[] = {
+        {.stride = 16, .buffer_offset = vertices->offset + 16, .buffer.resource = vertices->resource},
+        {.stride = 16, .buffer_offset = vertices->offset, .buffer.resource = vertices->resource},
+    };
+    struct pipe_vertex_element elements[16] = {
+        {.vertex_buffer_index = 15, .src_format = PIPE_FORMAT_R32G32B32A32_FLOAT, .instance_divisor = divisor},
+        {.vertex_buffer_index = 15, .src_format = PIPE_FORMAT_R16G16_SNORM, .instance_divisor = divisor + 1},
+        {.vertex_buffer_index = 15, .src_format = PIPE_FORMAT_R8_UINT, .instance_divisor = divisor + 1, .src_offset = 4},
+        {.vertex_buffer_index = 14, .src_format = PIPE_FORMAT_R32G32_FLOAT, .instance_divisor = divisor},
+    };
+    for (unsigned a = 4; a < ARRAY_SIZE(elements); ++a)
+        elements[a] = elements[a % 4];
+    pipe->set_vertex_buffers(pipe, 14, 2, 0, false, buffers);
+    void *ve = pipe->create_vertex_elements_state(pipe, ARRAY_SIZE(elements), elements);
+    assert(ve);
+    pipe->bind_vertex_elements_state(pipe, ve);
+    struct pipe_draw_info info = {.mode = PIPE_PRIM_PATCHES, .index_size = 1, .primitive_restart = true,
+        .index.resource = indices->resource, .start_instance = 7, .instance_count = instances, .restart_index = 255};
+    const struct pipe_draw_start_count_bias draw = {.start = indices->offset + 1, .count = 2, .index_bias = -1};
+    struct opengpu_native_joint_catalog_draw captured;
+    assert(!opengpu_native_joint_capture_draw(pipe, &info, &draw, ARRAY_SIZE(elements), &captured));
+    unsigned split = captured.attributes[1].binding;
+    assert(split < 14 && captured.attributes[2].binding == split &&
+        captured.bindings[split].divisor == divisor + 1 &&
+        captured.bindings[split].view.resource == vertices->resource &&
+        captured.bindings[split].view.offset == vertices->offset);
+    assert(captured.attributes[1].components == 2 &&
+        captured.attributes[1].format == OPENGPU_NATIVE_BINNED_INPUT_FORMAT_SNORM16 &&
+        captured.attributes[2].components == 1 && captured.attributes[2].offset == 4 &&
+        captured.attributes[2].format == OPENGPU_NATIVE_BINNED_INPUT_FORMAT_UINT8);
+    assert(captured.attributes[3].binding == 14 &&
+        captured.bindings[14].view.resource == vertices->resource &&
+        captured.bindings[14].view.offset == vertices->offset + 16 &&
+        captured.attributes[15].binding == 14);
+
+    struct pipe_draw_start_count_bias beyond = draw;
+    beyond.start = indices->offset + indices->bytes - 1;
+    assert(opengpu_native_joint_capture_draw(pipe, &info, &beyond, 1, &captured) && errno == EINVAL);
+    assert(captured.indices.resource == indices->resource && captured.indices.offset == draw.start &&
+        captured.indices.bytes == 2);
+
+    const struct pipe_draw_start_count_bias short_draw = {.start = 1, .count = 1};
+    for (unsigned size = 2; size <= 4; size *= 2) {
+        info.index_size = size;
+        info.index.resource = vertices->resource;
+        assert(!opengpu_native_joint_capture_draw(pipe, &info, &short_draw, 1, &captured));
+        assert(captured.index_format == (size == 2 ? 2 : 3) &&
+            captured.indices.offset == size && captured.indices.bytes == size);
+    }
+    info.index_size = 0;
+    assert(!opengpu_native_joint_capture_draw(pipe, &info, &short_draw, 1, &captured));
+    assert(!captured.indexed && !captured.indices.resource && captured.first_vertex == short_draw.start &&
+        !captured.primitive_restart && captured.base_instance == 7);
+    info.index_size = 1;
+    info.index.resource = indices->resource;
+
+    assert(!opengpu_native_joint_capture_draw(pipe, &info, &draw, 1, &captured));
+    assert(captured.attributes[0].binding == 15 && captured.bindings[15].divisor == divisor &&
+        captured.bindings[15].view.offset == vertices->offset && captured.bindings[15].view.bytes == vertices->bytes);
+    pipe->bind_vertex_elements_state(pipe, NULL);
+    pipe->delete_vertex_elements_state(pipe, ve);
+    pipe->set_vertex_buffers(pipe, 14, 0, 2, false, NULL);
+    return captured;
+}
+
 static void submit_domain(struct pipe_context *pipe,
     const char *sources, const char *directory, unsigned record, unsigned domain, bool vertex_mutation,
     enum patch_recipe patch, bool instance_divisor, bool pixel_mask, FILE *layout)
@@ -239,15 +308,10 @@ static void submit_domain(struct pipe_context *pipe,
     }
     struct opengpu_native_joint_view indices = view(screen, 4, 2);
     memcpy(map_view(&indices), (unsigned char[]){4, 255, 3, 0}, 4);
-    struct opengpu_native_joint_catalog_draw draw = {
-        .count = 2, .instances = instances, .base_instance = 7, .token = 41 + record,
-        .indexed = 1, .index_format = 1, .first_index = 1, .base_vertex = -1,
-        .indices = indices, .primitive_restart = 1,
-        .scratch = view(screen, (7 + 4 + 4 * shader.vertex_layout.varyings) * 512, 64),
-    };
-    draw.attributes[0] = (struct opengpu_native_draw_attribute){.enabled = 1, .binding = 15, .components = 4};
-    draw.bindings[15] = (struct opengpu_native_joint_binding){.view = vertices, .stride = 16,
-        .divisor = instance_divisor ? 2 : 0};
+    struct opengpu_native_joint_catalog_draw draw =
+        capture_draw(pipe, &vertices, &indices, instances, instance_divisor ? 2 : 0);
+    draw.token = 41 + record;
+    draw.scratch = view(screen, (7 + 4 + 4 * shader.vertex_layout.varyings) * 512, 64);
     struct opengpu_native_joint_invocation invocation = {(UINT64_C(1) << 32) + record + 3, 0, 2};
     struct opengpu_native_joint_range_request range = {
         .flags = 3, .task_id_base = 60 + record * 8, .patch_count = instances, .patches_per_instance = 1, .instances = instances,
@@ -362,7 +426,7 @@ int main(int argc, char **argv)
     path(filename, argv[3], "original-inputs.json");
     FILE *layout = fopen(filename, "wx");
     assert(layout);
-    fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"records\":[",
+    fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"galliumInputs\":true,\"records\":[",
         context, cpu_preflight ? "true" : "false");
     const unsigned count = uniform_recovery ? JOINT_GEOMETRY_MESA_RECOVERY_RECORDS :
         (vertex_mutation ? 2 : 1) * JOINT_GEOMETRY_LIVE_RECORDS;

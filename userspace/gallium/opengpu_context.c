@@ -25,6 +25,7 @@
 #include "opengpu_internal.h"
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 #include "opengpu_native_five_stage.h"
+#include "opengpu_native_joint_build_source.h"
 #endif
 #include "opengpu_native_graphics_internal.h"
 #include "opengpu_fs_emit.h"
@@ -47,6 +48,7 @@
 #include "pipe/p_defines.h"
 #include "tgsi/tgsi_dump.h"
 #include "tgsi/tgsi_parse.h"
+#include "util/bitscan.h"
 #include "util/u_inlines.h"
 #include "util/u_memory.h"
 #include "util/u_pack_color.h"
@@ -66,6 +68,11 @@
 
 #define OPENGPU_VB_SLOTS 8u
 #define OPENGPU_ATTRIBS 8u
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+#define OPENGPU_BOUND_INPUTS 16u
+#else
+#define OPENGPU_BOUND_INPUTS OPENGPU_VB_SLOTS
+#endif
 
 /* A vertex output the fragment shader can match by semantic. src is the
  * attribute slot; imm means the output is a constant, not an attribute. */
@@ -186,8 +193,8 @@ struct opengpu_context {
     struct pipe_sampler_view *fs_view;
     struct pipe_sampler_state fs_sampler;
     bool fs_sampler_bound;
-    struct pipe_vertex_buffer vb[OPENGPU_VB_SLOTS];
-    struct pipe_vertex_element ve[OPENGPU_ATTRIBS];
+    struct pipe_vertex_buffer vb[OPENGPU_BOUND_INPUTS];
+    struct pipe_vertex_element ve[OPENGPU_BOUND_INPUTS];
     unsigned nr_ve;
     struct pipe_rasterizer_state rast;
     struct pipe_depth_stencil_alpha_state dsa;
@@ -2064,16 +2071,20 @@ static void delete_state(struct pipe_context *pipe, void *hw)
 
 struct opengpu_ve {
     unsigned nr;
-    struct pipe_vertex_element ve[OPENGPU_ATTRIBS];
+    struct pipe_vertex_element ve[OPENGPU_BOUND_INPUTS];
 };
+
+static unsigned vertex_input_slots(const struct opengpu_context *ctx)
+{
+    return ctx->native_joint_geometry ? OPENGPU_BOUND_INPUTS : OPENGPU_VB_SLOTS;
+}
 
 static void *create_ve(struct pipe_context *pipe, unsigned num,
                        const struct pipe_vertex_element *elems)
 {
     struct opengpu_ve *box;
 
-    (void)pipe;
-    if (num > OPENGPU_ATTRIBS)
+    if (num > vertex_input_slots(octx(pipe)))
         return NULL;
     box = CALLOC_STRUCT(opengpu_ve);
     if (!box)
@@ -2100,14 +2111,14 @@ static void set_vertex_buffers(struct pipe_context *pipe, unsigned start,
                                const struct pipe_vertex_buffer *buffers)
 {
     struct opengpu_context *ctx = octx(pipe);
-    struct pipe_vertex_buffer next[OPENGPU_VB_SLOTS] = {{0}};
+    struct pipe_vertex_buffer next[OPENGPU_BOUND_INPUTS] = {{0}};
+    unsigned slots = vertex_input_slots(ctx);
     unsigned i;
 
-    if (start > OPENGPU_VB_SLOTS || num > OPENGPU_VB_SLOTS - start ||
-        unbind > OPENGPU_VB_SLOTS - start - num) {
+    if (start > slots || num > slots - start || unbind > slots - start - num) {
         /* Release bounded inputs whose ownership was transferred even though
          * this range cannot be bound. */
-        if (take && buffers && num <= OPENGPU_VB_SLOTS) {
+        if (take && buffers && num <= ARRAY_SIZE(next)) {
             for (i = 0; i < num; i++) {
                 if (!buffers[i].is_user_buffer) {
                     struct pipe_resource *owned = buffers[i].buffer.resource;
@@ -2144,6 +2155,151 @@ static void set_vertex_buffers(struct pipe_context *pipe, unsigned start,
         memset(dst, 0, sizeof(*dst));
     }
 }
+
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+static int native_patch_vertex_format(enum pipe_format format)
+{
+#define VERTEX_FORMAT(bits, gallium, native) \
+    case PIPE_FORMAT_R##bits##_##gallium: \
+    case PIPE_FORMAT_R##bits##G##bits##_##gallium: \
+    case PIPE_FORMAT_R##bits##G##bits##B##bits##_##gallium: \
+    case PIPE_FORMAT_R##bits##G##bits##B##bits##A##bits##_##gallium: \
+        return OPENGPU_NATIVE_BINNED_INPUT_FORMAT_##native;
+    switch (format) {
+    VERTEX_FORMAT(8, UINT, UINT8)
+    VERTEX_FORMAT(8, SINT, SINT8)
+    VERTEX_FORMAT(8, UNORM, UNORM8)
+    VERTEX_FORMAT(8, SNORM, SNORM8)
+    VERTEX_FORMAT(8, USCALED, UINT8_FLOAT)
+    VERTEX_FORMAT(8, SSCALED, SINT8_FLOAT)
+    VERTEX_FORMAT(16, UINT, UINT16)
+    VERTEX_FORMAT(16, SINT, SINT16)
+    VERTEX_FORMAT(16, UNORM, UNORM16)
+    VERTEX_FORMAT(16, SNORM, SNORM16)
+    VERTEX_FORMAT(16, USCALED, UINT16_FLOAT)
+    VERTEX_FORMAT(16, SSCALED, SINT16_FLOAT)
+    VERTEX_FORMAT(16, FLOAT, FLOAT16)
+    VERTEX_FORMAT(32, UINT, UINT32)
+    VERTEX_FORMAT(32, SINT, SINT32)
+    VERTEX_FORMAT(32, UNORM, UNORM32)
+    VERTEX_FORMAT(32, SNORM, SNORM32)
+    VERTEX_FORMAT(32, USCALED, UINT32_FLOAT)
+    VERTEX_FORMAT(32, SSCALED, SINT32_FLOAT)
+    VERTEX_FORMAT(32, FLOAT, FLOAT32)
+    VERTEX_FORMAT(32, FIXED, FIXED16_16)
+    case PIPE_FORMAT_R10G10B10A2_UNORM: return OPENGPU_NATIVE_BINNED_INPUT_FORMAT_UNORM2101010_REV;
+    case PIPE_FORMAT_R10G10B10A2_SNORM: return OPENGPU_NATIVE_BINNED_INPUT_FORMAT_SNORM2101010_REV;
+    case PIPE_FORMAT_R10G10B10A2_USCALED: return OPENGPU_NATIVE_BINNED_INPUT_FORMAT_UINT2101010_REV_FLOAT;
+    case PIPE_FORMAT_R10G10B10A2_SSCALED: return OPENGPU_NATIVE_BINNED_INPUT_FORMAT_SINT2101010_REV_FLOAT;
+    default: return -1;
+    }
+#undef VERTEX_FORMAT
+}
+
+int opengpu_native_joint_capture_draw(struct pipe_context *pipe,
+    const struct pipe_draw_info *info, const struct pipe_draw_start_count_bias *draw,
+    unsigned attributes, struct opengpu_native_joint_catalog_draw *out)
+{
+    struct opengpu_native_joint_catalog_draw captured = {0};
+    unsigned required = 0, used = 0, original_slot[OPENGPU_BOUND_INPUTS];
+
+    if (!pipe || !info || !draw || !out)
+        goto invalid;
+    struct opengpu_context *ctx = octx(pipe);
+    if (!ctx->native_joint_geometry || info->mode != PIPE_PRIM_PATCHES || info->view_mask ||
+        (info->index_size && info->has_user_indices)) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    if (!draw->count || !info->instance_count || attributes > ctx->nr_ve)
+        goto invalid;
+
+    captured.count = draw->count;
+    captured.instances = info->instance_count;
+    captured.base_instance = info->start_instance;
+    if (info->index_size) {
+        struct pipe_resource *resource = info->index.resource;
+        unsigned size = info->index_size;
+        uint64_t offset = (uint64_t)draw->start * size;
+        uint64_t bytes = (uint64_t)draw->count * size;
+
+        if ((size != 1 && size != 2 && size != 4) ||
+            !resource || resource->screen != pipe->screen || resource->target != PIPE_BUFFER ||
+            offset + bytes > resource->width0)
+            goto invalid;
+        captured.indices = (struct opengpu_native_joint_view){resource, offset, bytes};
+        captured.indexed = 1;
+        captured.index_format = size == 4 ? 3 : size;
+        captured.base_vertex = draw->index_bias;
+        /* The protected PATCHES source applies the query-false restart policy
+         * and clears this provenance bit before fetching any indices. */
+        captured.primitive_restart = info->primitive_restart;
+    } else {
+        if ((uint64_t)draw->start + draw->count > (UINT64_C(1) << 32))
+            goto invalid;
+        captured.first_vertex = draw->start;
+    }
+
+    for (unsigned a = 0; a < attributes; ++a) {
+        unsigned slot = ctx->ve[a].vertex_buffer_index;
+        if (slot >= ARRAY_SIZE(ctx->vb))
+            goto invalid;
+        required |= 1u << slot;
+    }
+    for (unsigned a = 0; a < attributes; ++a) {
+        const struct pipe_vertex_element *element = &ctx->ve[a];
+        unsigned slot = element->vertex_buffer_index;
+        const struct pipe_vertex_buffer *buffer = &ctx->vb[slot];
+        struct pipe_resource *resource = buffer->is_user_buffer ? NULL : buffer->buffer.resource;
+        int format = native_patch_vertex_format(element->src_format);
+
+        if (format < 0 || element->dual_slot || buffer->is_user_buffer) {
+            errno = ENOTSUP;
+            return -1;
+        }
+        if (!resource || resource->screen != pipe->screen || resource->target != PIPE_BUFFER ||
+            buffer->buffer_offset >= resource->width0)
+            goto invalid;
+
+        unsigned binding;
+        for (binding = 0; binding < ARRAY_SIZE(captured.bindings); ++binding)
+            if ((used & (1u << binding)) && original_slot[binding] == slot &&
+                captured.bindings[binding].divisor == element->instance_divisor)
+                break;
+        if (binding == ARRAY_SIZE(captured.bindings)) {
+            binding = slot;
+            if (used & (1u << slot)) {
+                /* Gallium assigns divisors to elements and the device assigns
+                 * them to bindings. Keep separate slots for each divisor. */
+                unsigned available = BITFIELD_MASK(ARRAY_SIZE(captured.bindings)) & ~(used | required);
+                if (!available)
+                    goto invalid;
+                binding = u_bit_scan(&available);
+            }
+            used |= 1u << binding;
+            original_slot[binding] = slot;
+            captured.bindings[binding] = (struct opengpu_native_joint_binding){
+                .view = {resource, buffer->buffer_offset, resource->width0 - buffer->buffer_offset},
+                .stride = buffer->stride,
+                .divisor = element->instance_divisor,
+            };
+        }
+        captured.attributes[a] = (struct opengpu_native_draw_attribute){
+            .enabled = 1,
+            .binding = binding,
+            .components = util_format_get_nr_components(element->src_format),
+            .format = format,
+            .offset = element->src_offset,
+        };
+    }
+    *out = captured;
+    return 0;
+
+invalid:
+    errno = EINVAL;
+    return -1;
+}
+#endif
 
 static struct pipe_surface *create_surface(struct pipe_context *ctx,
                             struct pipe_resource *resource,
@@ -2783,7 +2939,7 @@ static const uint8_t *attrib_ptr(struct opengpu_context *ctx, unsigned index,
     if (index >= ctx->nr_ve)
         return NULL;
     ve = &ctx->ve[index];
-    if (ve->vertex_buffer_index >= OPENGPU_VB_SLOTS || ve->instance_divisor ||
+    if (ve->vertex_buffer_index >= ARRAY_SIZE(ctx->vb) || ve->instance_divisor ||
         !opengpu_vertex_format_supported(ve->src_format))
         return NULL;
     desc = util_format_description(ve->src_format);
@@ -5575,7 +5731,7 @@ static void context_destroy(struct pipe_context *pipe)
     pipe_surface_reference(&ctx->cbuf, NULL);
     pipe_surface_reference(&ctx->zsbuf, NULL);
     pipe_sampler_view_reference(&ctx->fs_view, NULL);
-    for (i = 0; i < OPENGPU_VB_SLOTS; i++) {
+    for (i = 0; i < ARRAY_SIZE(ctx->vb); i++) {
         if (!ctx->vb[i].is_user_buffer)
             pipe_resource_reference(&ctx->vb[i].buffer.resource, NULL);
     }

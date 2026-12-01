@@ -41,7 +41,11 @@ def mesa_case(index, uniform_recovery):
 def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False,
                  patch_recipe=None, instance_divisor=False, pixel_mask=False):
     required_flags(value, dict(cpuPreflight=preflight))
-    require(set(value) == {'context', 'cpuPreflight', 'records'}, 'invalid Mesa geometry recipe')
+    fields = {'context', 'cpuPreflight', 'records'}
+    if 'galliumInputs' in value:
+        required_flags(value, {'galliumInputs': True})
+        fields.add('galliumInputs')
+    require(set(value) == fields, 'invalid Mesa geometry recipe')
     context = uint(value['context'])
     records = value['records']
     per_domain = len(UNIFORM_RECOVERY_CASES) if uniform_recovery else 2 if vertex_mutation else 1
@@ -68,6 +72,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             allocations.add(start)
             require(memory.read(start, size) == b'\xa5' * size, 'original Mesa image changed before execution')
         rows.append({**row, **images[0]})
+        if value.get('galliumInputs'):
+            rows[-1]['galliumInputs'] = True
         if vertex_mutation and index % per_domain:
             rows[-1]['vertexXor'] = VERTEX_MUTATION_XOR
         if patch_recipe:
@@ -158,10 +164,14 @@ def protected_graph(memory, regs, context, row, code):
     require(source[0] == 0x47565301 and source[22] == instances and source[32:37] == (1, 0, 1, 0, instances),
             'published GVS lost the original patch slice')
     draw = words(source[24], 512)
+    gallium_inputs = row.get('galliumInputs', False)
+    first_index, index_bytes, index_offset = (
+        (0, bytes((255, 3)), 3) if gallium_inputs else (1, bytes((4, 255, 3, 0)), 2))
     require(draw[0] == 0x474e4401 and draw[180:182] == (7, 0xffffffff) and
-            draw[307] == divisor and draw[310:313] == (16, 2, 1) and draw[317] == 1 and
+            draw[307] == divisor and draw[310:313] == (16, 2, first_index) and draw[317] == 1 and
             draw[325:328] == (instances, 0, 2), 'published GND lost its original indexed PATCHES draw')
-    require(read(draw[322], 4) == bytes((4, 255, 3, 0)) and
+    require(read(draw[322], len(index_bytes)) == index_bytes and
+            physical(memory, satp, draw[322], len(index_bytes), 3) % 4096 == index_offset and
             read(draw[306] + 254 * 16, 16) == struct.pack('<4f', center, center, 0, 1) and
             read(draw[306] + 2 * 16, 16) == struct.pack('<4f', -0.75, -0.75, 0, 1),
             'published GND changed the original UINT8 indices or vertex attribute data')

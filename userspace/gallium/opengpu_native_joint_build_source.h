@@ -2,7 +2,7 @@
 #ifndef OPENGPU_NATIVE_JOINT_BUILD_SOURCE_H
 #define OPENGPU_NATIVE_JOINT_BUILD_SOURCE_H
 #include "opengpu_native_joint.h"
-#include "../../driver/opengpu_native_frame_internal.h"
+#include "opengpu_native_frame_internal.h"
 
 /* Original Gallium object and exact window, retained independently of caller
  * bindings. Handles are derived from this object, never imported from a file. */
@@ -79,9 +79,16 @@ struct opengpu_native_joint_build_description {
 };
 struct opengpu_native_joint_build_source;
 struct opengpu_native_five_source;
+struct pipe_draw_info;
+struct pipe_draw_start_count_bias;
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Use the currently bound vertex elements and original resources. Views are
+ * borrowed through bundle creation and the output changes only on success. */
+int opengpu_native_joint_capture_draw(struct pipe_context *, const struct pipe_draw_info *,
+    const struct pipe_draw_start_count_bias *, unsigned attributes,
+    struct opengpu_native_joint_catalog_draw *);
 /* Pure source preparation. No verified profile, permission, ioctl, kernel
  * pointer, VA, CPU patch data or execution result is accepted or generated.
  * The context/screen outlive this lease. All arrays are captured before any

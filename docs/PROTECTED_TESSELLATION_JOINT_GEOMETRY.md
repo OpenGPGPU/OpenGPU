@@ -527,6 +527,16 @@ the first protected graph for each layout. The
 [patch reproduction](TESSELLATION_DYNAMIC_PATCH_READ.md#full-patch-geometry-cpu-preflight)
 covers both commands.
 
+The GJP2 and GJP3 producers capture their original vertex elements and
+buffers through Gallium's ordinary binding callbacks. Both profiles passed
+the three-domain Linux sanitizer preflight with the captured inputs.
+The fixture checks all 16 attribute slots, a shared buffer with different
+element divisors, a second view into the same GEM, and 8-, 16- and 32-bit
+indices alongside direct array draws and an out-of-range rejection.
+Independent Sv32 inspection of each profile's first protected graph
+checks the two bytes selected by the original UINT8 index start and count,
+the signed base vertex, the retained vertex data, and the uniform windows.
+
 Run the driver checks with a Linux sanitizer toolchain. Set up the pinned
 Mesa inputs from the [compiler reproduction](NATIVE_JOINT_COMPILER_SOURCE.md)
 for the two producer invocations.
