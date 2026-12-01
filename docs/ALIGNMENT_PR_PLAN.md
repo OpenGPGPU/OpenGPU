@@ -334,11 +334,15 @@
    双 CU 4×4 GJP4 还在三域各执行了两笔连续原 Gallium draw。第二笔恢复首笔
    GTF1 检查点，并在同一反馈 GEM 上追加。校验覆盖两笔输出与保护区、检查点
    偏移与计数、四个 MSAA 附件、两次应用 fence 和最终 PTE/context 清理。
-   完整工厂回放和联合产品验收仍待完成。[普通绘制结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#ordinary-gallium-patches)、
+   全容量 GJP4 已独立探测确认 128 KiB L2，并通过同一三域恢复与追加回放。
+   联合产品验收仍待完成。[普通绘制结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#ordinary-gallium-patches)、
    [GJP4 反馈结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#joint-gs-transform-feedback)。
 2. **P39/P40 剩余联合验收**：五阶段 owner 可用后，完成三域原 shader、完整
    资源/配置、双 owner/无关 owner、fault/cancel/drain/retirement 和健康复用。
-   已有 P16 uniform 工厂与 P40 endpoint 结果可以复用，但不能替代联合门槛。
+   全容量 GJP4 在三域通过原 Mesa 32×64 和 32×60 + 120 patch 回放，compute
+   在首个图像写响应挂起期间独立退役，并通过四 MRT、物理保护区和清理验证。
+   这些回放使用 4×4 附件。着色器读响应并发、完整故障恢复矩阵及其余配置
+   仍待联合验收。
 3. **P16 最后闭合**：P16 的直接依赖补为 P17、P39、P40；只有联合验收及实际
    protected submit/retirement 完成后才计为完成。P16 不是独立串行终点。
 4. 上述 tessellation 链闭合后，继续 P18→P35 的依赖顺序；P36–P38 仍保留
