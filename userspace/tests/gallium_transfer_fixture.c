@@ -356,7 +356,7 @@ static void depth_stencil_clears(struct opengpu_context *c)
         memcpy(color_expected+o,rgba,4);
         put_word(expected+o,0x56000000u|0xffffffu);
     }
-    c->width=5; c->height=4; c->zsbuf=&zs; c->cbuf=&cs;
+    c->width=5; c->height=4; c->zsbuf=&zs; c->cbufs[0]=&cs;
     clear(p,PIPE_CLEAR_COLOR0|PIPE_CLEAR_DEPTHSTENCIL,&scissor,&color,1.0,0x56);
     n+=2;
     assert(!memcmp(colors,color_expected,sizeof(colors)) && !memcmp(data,expected,sizeof(data)));
@@ -411,12 +411,12 @@ static void depth_stencil_clears(struct opengpu_context *c)
             const uint8_t rgba[4]={255,0,128,255};
             memcpy(expected_small+i,rgba,4);
         }
-        c->width=2; c->height=2; c->cbuf=&ss;
+        c->width=2; c->height=2; c->cbufs[0]=&ss;
         clear(p,PIPE_CLEAR_COLOR0,NULL,&color,0.0,0);
         assert(!memcmp(small,expected_small,sizeof(small)));
         assert(invalidations==++n && color_clears==1);
     }
-    c->zsbuf=NULL; c->cbuf=NULL;
+    c->zsbuf=NULL; c->cbufs[0]=NULL;
 }
 
 static void framebuffer_depth_binding(struct opengpu_context *c)
