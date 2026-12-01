@@ -989,6 +989,11 @@ class SharedL2CacheSpec extends AnyFlatSpec {
         if (issued.nonEmpty) { assert(refill.isEmpty); refill = issued }
       }
       assert(seen == Set(0, 1, 2))
+      // The refill response can retire during the SRAM fill-commit bubble.
+      dut.io.memoryResponse.valid.poke(false.B)
+      dut.io.memoryRequest.valid.expect(false.B)
+      dut.io.response.valid.expect(false.B)
+      dut.clock.step()
       dut.io.drained.expect(true.B)
     }
   }
