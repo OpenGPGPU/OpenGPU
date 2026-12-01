@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
@@ -645,6 +646,19 @@ class JointGeometryLiveOracle(unittest.TestCase):
                              [('normal', None)] + [('normal-healthy', None)] * 4)
             self.assertEqual(recipe[offset + 1:offset + 9:2],
                              [('read-fault', 'default'), ('cancel', 'default'), ('read-fault', 'ubo'), ('cancel', 'ubo')])
+
+    def test_controller_selects_each_original_shader_read_hold(self):
+        import qualify_native_joint_geometry_live as controller
+
+        for stage in ('vs', 'tcs', 'tes', 'gs', 'fs'):
+            args = ['geometry-live', '--executor-build', str(ROOT), '--dut-dir', str(ROOT), '--gjp4-profile',
+                    '--original-full-patch', '--with-companion', '--companion-read-stage', stage]
+            with (self.subTest(stage=stage), patch.object(sys, 'argv', args),
+                  patch('builtins.print'), patch.object(controller, 'run') as run):
+                controller.main()
+                run.assert_called_once()
+                self.assertTrue(run.call_args.kwargs['paired'])
+                self.assertEqual(run.call_args.kwargs['companion_read_stage'], stage)
 
     def test_original_uniform_recovery_selects_stage_private_endpoints(self):
         identity = (7, 11, 41)
