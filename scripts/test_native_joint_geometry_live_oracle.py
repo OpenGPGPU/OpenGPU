@@ -122,6 +122,13 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertEqual(value.packet()[:8], b'OGNP0004')
         self.assertEqual(struct.unpack_from('<I', value.packet(), 8)[0], 100)
         self.assertEqual(tuple(dict(value.words)[0x600 + 4 * index] for index in range(4)), PROFILE)
+        compact = profile()
+        l2 = next(word for word in compact['words'] if word['address'] == 0x398)
+        l2['value'] = 1024
+        self.assertEqual(dict(profile_words(compact).words)[0x398], 1024)
+        l2['value'] = 2048
+        with self.assertRaisesRegex(ValueError, 'exact protected geometry profile'):
+            profile_words(compact)
         wrong = profile()
         wrong['words'][2]['value'] ^= 1 << 22
         with self.assertRaisesRegex(ValueError, 'exact protected geometry profile'):
