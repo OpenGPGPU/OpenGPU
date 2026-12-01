@@ -433,7 +433,9 @@ The compact profile uses inferred memories, so its RTL file list is sufficient.
 ```sh
 sbt -batch 'Test / runMain opengpu.system.PrepareProtectedJointOwnerHost /path/to/host.fir --compact-joint-geometry'
 python3 -B scripts/qualify_native_joint_geometry_live.py --build-only --shared-model \
-  --shard-opt=-O1 --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
+  --jobs 3 --shard-opt=-O0 --link-flag=-Wl,-ld_classic --link-flag=-isysroot \
+  --link-flag="$(xcrun --show-sdk-path)" \
+  --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
 python3 -B scripts/qualify_native_joint_geometry_live.py --original-paired \
   --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
