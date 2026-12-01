@@ -9,7 +9,14 @@
 #include <limits.h>
 struct backing {unsigned refs;struct pipe_resource *resource;struct pipe_opengpu_resource *copy;struct pipe_opengpu_uniform_view view;};
 struct opengpu_native_five_constants {struct pipe_context sink;struct pipe_context *source;struct backing *slots[5][13];int error;};
-struct opengpu_native_five_bindings {struct pipe_opengpu_screen *screen;struct backing *slots[5][13];};
+struct opengpu_native_five_bindings {
+    struct pipe_opengpu_screen *screen;
+    bool from_context;
+    union {
+        struct backing *slots[5][13];
+        struct pipe_resource *resources[5][13];
+    };
+};
 static void drop(struct pipe_opengpu_screen *screen,struct backing *b){
     if(!b||--b->refs)return;
     pipe_resource_reference(&b->resource,NULL);
@@ -49,21 +56,47 @@ struct opengpu_native_five_constants *opengpu_native_five_constants_create(struc
 }
 struct pipe_context *opengpu_native_five_constants_pipe(struct opengpu_native_five_constants *c){return c?&c->sink:NULL;}
 void opengpu_native_five_constants_destroy(struct opengpu_native_five_constants *c){if(!c)return;for(unsigned s=0;s<5;s++)for(unsigned i=0;i<13;i++)drop(opengpu_screen_gpu(c->source->screen),c->slots[s][i]);free(c);}
-void opengpu_native_five_release(struct opengpu_native_five_bindings *b){if(!b)return;for(unsigned s=0;s<5;s++)for(unsigned i=0;i<13;i++)drop(b->screen,b->slots[s][i]);free(b);}
+void opengpu_native_five_release(struct opengpu_native_five_bindings *b)
+{
+    if (!b) return;
+    for (unsigned stage = 0; stage < 5; stage++) for (unsigned slot = 0; slot < 13; slot++) {
+        if (b->from_context)
+            pipe_resource_reference(&b->resources[stage][slot], NULL);
+        else
+            drop(b->screen, b->slots[stage][slot]);
+    }
+    free(b);
+}
 struct opengpu_native_five_bindings *opengpu_native_five_capture(struct opengpu_native_five_constants *c,struct pipe_context *source,
     const unsigned required[5][13],struct drm_opengpu_native_uniform_stage out[5]){
-    if(!c||c->source!=source||!required||!out||c->error){errno=EINVAL;return NULL;}
+    if(!source||!required||!out||(c&&(c->source!=source||c->error))){errno=EINVAL;return NULL;}
     struct opengpu_native_five_bindings *b=calloc(1,sizeof(*b));if(!b)return NULL;b->screen=opengpu_screen_gpu(source->screen);
+    b->from_context = !c;
     struct drm_opengpu_native_uniform_stage result[5]={0};
     /* Independent GUR1 VS/FS, GUR3 TC/TE and GUR2 GS tables, each <=24 mappings. This is original-view planning, not serialized-root authorization. */
     const unsigned pairs[3][2]={{0,4},{1,2},{3,5}};
+    const enum pipe_shader_type pipe_stages[5] = {PIPE_SHADER_VERTEX, PIPE_SHADER_TESS_CTRL,
+        PIPE_SHADER_TESS_EVAL, PIPE_SHADER_GEOMETRY, PIPE_SHADER_FRAGMENT};
     for(unsigned p=0;p<3;p++){
         struct pipe_opengpu_uniform_view views[2][13]={0};unsigned needs[2][13];struct drm_opengpu_native_uniform_stage stages[2];
         for(unsigned i=0;i<2;i++){unsigned s=pairs[p][i];if(s==5){memset(needs[i],0,sizeof(needs[i]));continue;}memcpy(needs[i],required[s],sizeof(needs[i]));
             for(unsigned k=0;k<13;k++)if(required[s][k]){
-                struct backing *v=c->slots[s][k];if(!v){errno=EINVAL;goto fail;}
-                if(v->refs==UINT_MAX){errno=EOVERFLOW;goto fail;}
-                v->refs++;b->slots[s][k]=v;views[i][k]=v->view;
+                if (c) {
+                    struct backing *v = c->slots[s][k];
+                    if (!v) { errno = EINVAL; goto fail; }
+                    if (v->refs == UINT_MAX) { errno = EOVERFLOW; goto fail; }
+                    v->refs++;
+                    b->slots[s][k] = v;
+                    views[i][k] = v->view;
+                } else {
+                    struct pipe_constant_buffer binding;
+                    if (opengpu_native_joint_geometry_uniform_binding(source, pipe_stages[s], k, &binding))
+                        goto fail;
+                    pipe_resource_reference(&b->resources[s][k], binding.buffer);
+                    views[i][k] = (struct pipe_opengpu_uniform_view){
+                        opengpu_resource(binding.buffer)->gpu, binding.buffer_offset, binding.buffer_size,
+                    };
+                }
             }
         }
         if(pipe_opengpu_native_uniform_stages_checked(b->screen,views,needs,stages))goto fail;

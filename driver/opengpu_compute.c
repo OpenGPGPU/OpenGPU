@@ -450,7 +450,9 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
             gpu->hw.compute_shared_limits.discovered ?
             gpu->hw.compute_shared_limits.lanes : 0;
         break;
-    case OPENGPU_PARAM_DRIVER_FEATURES:
+    case OPENGPU_PARAM_DRIVER_FEATURES: {
+        struct opengpu_protected_tessellation_joint_geometry_profile geometry;
+
         args->value = OPENGPU_DRIVER_FEATURE_DISCARD_PRIVATE_DEPTH |
                       OPENGPU_DRIVER_FEATURE_TRANSIENT_FRAGMENT_STAGING;
         if (gpu->hw.clip_depth)
@@ -547,7 +549,10 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
         if (opengpu_compute_image_backings_supported(gpu->hw.capabilities,
                 gpu->hw.compute_storage_transport, gpu->hw.compute_image_transport))
             args->value |= OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGE_BACKINGS;
+        if (!opengpu_hw_protected_tessellation_joint_geometry_profile(gpu, &geometry))
+            args->value |= OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY;
         break;
+    }
     default:
         return -EINVAL;
     }

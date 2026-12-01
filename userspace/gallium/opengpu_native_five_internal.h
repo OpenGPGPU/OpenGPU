@@ -20,6 +20,7 @@ struct opengpu_native_five_program *opengpu_native_five_compile(struct pipe_cont
 struct opengpu_native_five_source *opengpu_native_five_source_retain(
     struct opengpu_native_five_source *, struct pipe_context *);
 struct opengpu_native_five_bindings;
+/* A null constant sink captures the originating Gallium context's bindings. */
 struct opengpu_native_five_bindings *opengpu_native_five_capture(struct opengpu_native_five_constants *,struct pipe_context *,const unsigned [5][13],struct drm_opengpu_native_uniform_stage [5]);
 void opengpu_native_five_release(struct opengpu_native_five_bindings *);
 #ifdef __cplusplus

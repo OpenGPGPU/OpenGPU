@@ -53,6 +53,8 @@ void opengpu_native_five_constants_destroy(struct opengpu_native_five_constants 
  * The source pipe_context/screen must outlive every program/source object.
  * Data/fence synchronization and verified permission remain kernel concerns. */
 struct opengpu_native_five_source *opengpu_native_five_source_create(struct opengpu_native_five_program *,struct opengpu_native_five_constants *);
+/* Snapshot the program context's normal set_constant_buffer bindings. */
+struct opengpu_native_five_source *opengpu_native_five_source_create_bound(struct opengpu_native_five_program *);
 void opengpu_native_five_source_destroy(struct opengpu_native_five_source *);
 int opengpu_native_five_source_describe(const struct opengpu_native_five_source *,struct opengpu_native_five_description *);
 #ifdef __cplusplus

@@ -34,5 +34,8 @@ int opengpu_native_graphics_uniform_sources(struct pipe_context *pipe,
     const unsigned required[2][13], struct drm_opengpu_native_uniform_stage stages[2]);
 uint32_t opengpu_native_graphics_context_id(struct pipe_context *);
 uint32_t opengpu_gallium_context_id(struct pipe_context *);
+/* Borrow a bound GEM view until the next bind or context destruction. */
+int opengpu_native_joint_geometry_uniform_binding(struct pipe_context *, enum pipe_shader_type,
+    unsigned slot, struct pipe_constant_buffer *);
 
 #endif

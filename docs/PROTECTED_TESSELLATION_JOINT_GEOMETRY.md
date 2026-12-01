@@ -5,11 +5,10 @@ geometry attachments. GNQ1–6, GNT7–9 and GVM2 retain their existing formats 
 validators. The [word contract](abi/protected-tessellation-joint-geometry-v1.json)
 is explicit little-endian data; Scala Bundle packing is not a wire ABI.
 
-The schema now also freezes the independent private host command, GNZ3
-completion and GJP2 internal profile probe. The command uses tag `0x474a0200`;
-GNZ3 has 46 words and retains the GNZ2 prefix addresses; GJP2 uses
-`0x474a5002` at `0x600–0x60c`. The codec, exact wide-field validation, address
-map and test results are recorded in
+The schema freezes the private host command, GNZ3 completion and GJP2/GJP3
+profile probes. The command uses tag `0x474a0200`. GNZ3 has 46 words and
+retains the GNZ2 prefix addresses. The four profile words start at `0x600`.
+The codec, wide-field validation, address map and test results are recorded in
 [the geometry host ABI section](GEOMETRY.md#private-geometry-host-abi-codec).
 The schema alone enables no route; the opt-in Scala transport is described
 below.
@@ -18,11 +17,11 @@ The root retains the original sequence/frame/directory structure and adds an
 exact GGA1 table. Its 64-byte header binds count and context/pass/generation.
 Each 1,024-byte entry binds sequence index, state handle, domain, GS command ID,
 GS task/input-primitive bases, independent input/output sequences, a separately
-bounded GNG1 record and 64 TES-packed-to-GS-input mappings. Entry flags and words
-80..179 are zero: this BUILD route does not admit transform-feedback descriptors,
-resources or permissions. Linked fragment shaders are limited to GS-aware ABI5
-and ABI7. Their full 16-varying/four-color prefixes are 47,104 and 48,640 bytes;
-smaller ABI5 prefixes are rejected before any source copy.
+bounded GNG1 record and 64 TES-packed-to-GS-input mappings. Entry flags and
+words 80..179 are reserved and must be zero. The initial BUILD profile checks
+covered GS-aware ABI5 and the sample-input ABI7. Their full
+16-varying/four-color prefixes are 47,104 and 48,640 bytes. GJP3 adds the
+dedicated ABI10 pixel-mask permission.
 
 BUILD captures every nested input before invoking callbacks, checks exact source
 and identity relationships, rejects physical cache-line aliases across the five
@@ -482,8 +481,9 @@ arrays and points to one 1,568-byte GS plan per range. Each plan names the
 original GS executable and uniform views, an unbound GNG1 record and its exact
 TES export map. Empty clears carry no GS plans. The driver exposes the four
 verified GJP2 or GJP3 words at GET_PARAM `0x120–0x123` and the eight matching
-GNC5 words at `0x124–0x12b`. Devices without a verified joint geometry
-provider return zero for both blocks. GJP3 adds ABI10 pixel-mask admission as
+GNC5 words at `0x124–0x12b`. The driver advertises feature bit 45 after
+verifying the provider. Devices without a verified joint geometry provider
+return zero for both blocks. GJP3 adds ABI10 pixel-mask admission as
 described in [the fragment mask contract](FRAGMENT_GEOMETRY_PIXEL_MASK.md).
 
 The driver checks the provider and GNQ7/8/9 root before copying the variable
@@ -495,19 +495,23 @@ revokes the private graph, and revocation failure retains the original GEMs
 in quarantine.
 
 The linked Mesa producer uses the probed profile to select its compiler
-transport and calls the typed Gallium submission helper. Isoline, triangle and
-quad passed Linux ASan/UBSan preflight for the GJP2 instance-divisor and GJP3
-pixel-mask recipes. Both recipes rebind application binding 71 and the FS
-default block and release the caller's program and uniform references before
-submitting. The Sv32 oracle checked the five original executables, all 65
-original uniform views and the placed GS attachment in the first capture of
-each recipe. The preflight ended
-with pending fences. The Linux sanitizer fixtures also passed producer waits,
+transport and calls the typed Gallium submission helper. Mesa's state tracker
+binds the five stages through the ordinary Gallium `set_constant_buffer`
+callback with each stage's block ordinals. The program snapshot acquires
+references to those original GEM views and to the uploaded default blocks.
+Isoline, triangle and quad passed Linux ASan/UBSan preflight for the GJP2
+instance-divisor and GJP3 pixel-mask recipes. Removing application binding 71
+rejects a new snapshot. Rebinding it and the fragment default block updates
+the active context views. The first Sv32 capture of each recipe matched the
+earlier snapshot's five executables, 65 uniform views and placed GS attachment
+after the caller released all bindings. The preflights ended with pending
+fences. The Linux sanitizer fixtures also passed producer waits,
 GS reference retention across handle close, GJP2 rejection of ABI10 and
 enqueue-failure cleanup. ARM64 Linux 7.2 Kbuild passed MODPOST and linked
 `gpu_drv.ko` with `-Werror=frame-larger-than=2048`. The staged Gallium archive
 also cross-built from clean Mesa 22.3.6 with the geometry discovery and
-submission symbols.
+submission symbols. The existing compute, ordinary graphics and four- and
+five-stage compiler regressions passed, including their source mutations.
 
 Run the driver checks with a Linux sanitizer toolchain. Set up the pinned
 Mesa inputs from the [compiler reproduction](NATIVE_JOINT_COMPILER_SOURCE.md)
@@ -521,6 +525,7 @@ python3 -B scripts/test_protected_tessellation_submit.py --negative-controls
 python3 -B scripts/test_protected_tessellation_joint_geometry_host.py
 python3 -B scripts/test_native_mmio_capture.py --executor-root .
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
+python3 -B scripts/test_gallium_compute.py
 out="$PWD/.artifacts/joint-geometry-drm"
 mkdir -p "$out/instance-session" "$out/mask-session"
 python3 -B scripts/test_native_five.py --joint-geometry-producer \

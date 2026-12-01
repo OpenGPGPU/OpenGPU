@@ -158,8 +158,10 @@ struct opengpu_native_five_program *opengpu_native_five_compile(struct pipe_cont
     const struct opengpu_native_five_compile_options options={1,0,{0,0}};
     return opengpu_native_five_compile_options(pipe,input,vertices,&options);
 }
-struct opengpu_native_five_source *opengpu_native_five_source_create(struct opengpu_native_five_program *p,struct opengpu_native_five_constants *constants){
-    if(!p||!constants){errno=EINVAL;return NULL;}
+static struct opengpu_native_five_source *native_five_source_create(struct opengpu_native_five_program *p,
+    struct opengpu_native_five_constants *constants)
+{
+    if(!p){errno=EINVAL;return NULL;}
     if(p->refs==UINT_MAX){errno=EOVERFLOW;return NULL;}
     struct opengpu_native_five_source *s=calloc(1,sizeof(*s));if(!s)return NULL;s->d=p->d;
     unsigned need[5][13];memcpy(need[0],p->d.vertex.constant_bytes,sizeof(need[0]));
@@ -168,6 +170,18 @@ struct opengpu_native_five_source *opengpu_native_five_source_create(struct open
     memcpy(need[4],p->d.fragment.metadata.constant_bytes,sizeof(need[4]));
     s->bindings=opengpu_native_five_capture(constants,p->pipe,need,s->d.uniforms);
     if(!s->bindings){free(s);return NULL;}s->refs=1;s->program=p;p->refs++;return s;
+}
+
+struct opengpu_native_five_source *opengpu_native_five_source_create(struct opengpu_native_five_program *program,
+    struct opengpu_native_five_constants *constants)
+{
+    if (!constants) { errno = EINVAL; return NULL; }
+    return native_five_source_create(program, constants);
+}
+
+struct opengpu_native_five_source *opengpu_native_five_source_create_bound(struct opengpu_native_five_program *program)
+{
+    return native_five_source_create(program, NULL);
 }
 struct opengpu_native_five_source *opengpu_native_five_source_retain(
     struct opengpu_native_five_source *s, struct pipe_context *pipe)

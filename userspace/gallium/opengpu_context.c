@@ -151,13 +151,14 @@ struct opengpu_context {
     int cs_counter_error;
     struct pipe_constant_buffer cs_constants[13];
     unsigned cs_constant_errors;
-    struct pipe_constant_buffer native_constants[2][13];
-    unsigned native_constant_errors[2];
+    struct pipe_constant_buffer native_constants[PIPE_SHADER_COMPUTE][13];
+    unsigned native_constant_errors[PIPE_SHADER_COMPUTE];
     struct opengpu_native_shader_layout native_layout;
     bool native_layout_valid;
     void *native_sample_cache;
     size_t native_sample_cache_bytes;
     struct opengpu_native_joint_runtime native_joint_runtime;
+    bool native_joint_geometry;
     unsigned cs_access[4];
     int cs_binding_error;
     struct pipe_sampler_view *cs_sampler_views[32];
@@ -4583,7 +4584,7 @@ invalid:
 /* Borrow incoming resources: set_constant_buffer's existing ownership tail
  * consumes Mesa's transferred reference exactly once. Defaults receive a new
  * GEM on every bind, before Mesa may reuse its CPU parameter array. */
-static void set_native_graphics_constant(struct pipe_context *pipe, unsigned stage,
+static void set_native_graphics_constant(struct pipe_context *pipe, enum pipe_shader_type stage,
     unsigned slot, const struct pipe_constant_buffer *buf)
 {
     struct opengpu_context *ctx = octx(pipe);
@@ -4618,8 +4619,8 @@ static void set_native_graphics_constant(struct pipe_context *pipe, unsigned sta
         if (next.buffer->screen != pipe->screen || next.buffer->target != PIPE_BUFFER ||
             !next.buffer_size || next.buffer_offset > next.buffer->width0 ||
             next.buffer_size > next.buffer->width0 - next.buffer_offset) goto invalid;
-        views[stage][slot] = (struct pipe_opengpu_uniform_view){opengpu_resource(next.buffer)->gpu,next.buffer_offset,next.buffer_size};
-        required[stage][slot] = 4;
+        views[0][slot] = (struct pipe_opengpu_uniform_view){opengpu_resource(next.buffer)->gpu,next.buffer_offset,next.buffer_size};
+        required[0][slot] = 4;
         if (pipe_opengpu_native_uniform_plan(opengpu_screen_gpu(pipe->screen),views,required,&plan)) {
             saved = errno; goto invalid;
         }
@@ -4684,6 +4685,26 @@ uint32_t opengpu_gallium_context_id(struct pipe_context *pipe)
     return pipe ? pipe_opengpu_context_id(octx(pipe)->gpu) : 0;
 }
 
+int opengpu_native_joint_geometry_uniform_binding(struct pipe_context *pipe,
+    enum pipe_shader_type stage, unsigned slot, struct pipe_constant_buffer *binding)
+{
+    if (!pipe || !binding || stage < PIPE_SHADER_VERTEX || stage >= PIPE_SHADER_COMPUTE || slot >= 13) {
+        errno = EINVAL;
+        return -1;
+    }
+    const struct opengpu_context *ctx = octx(pipe);
+    if (!ctx->native_joint_geometry) { errno = ENOTSUP; return -1; }
+    if ((ctx->native_constant_errors[stage] & ((1u << slot) | (1u << 13))) ||
+        !ctx->native_constants[stage][slot].buffer) {
+        errno = EINVAL;
+        return -1;
+    }
+    *binding = ctx->native_constants[stage][slot];
+    return 0;
+}
+
+static const enum pipe_shader_type native_vs_fs[] = {PIPE_SHADER_VERTEX, PIPE_SHADER_FRAGMENT};
+
 static int graphics_uniform_sources(struct pipe_context *pipe,
     const unsigned required[2][13], struct drm_opengpu_native_uniform_stage stages[2],int sample)
 {
@@ -4693,8 +4714,8 @@ static int graphics_uniform_sources(struct pipe_context *pipe,
     if (sample ? !ctx->native_sample_cache : !ctx->native_layout_valid) { errno = ENOTSUP; return -1; }
     for (unsigned stage = 0; stage < 2; stage++) for (unsigned slot = 0; slot < 13; slot++) {
         if (!required[stage][slot]) continue;
-        const struct pipe_constant_buffer *cb = &ctx->native_constants[stage][slot];
-        if (ctx->native_constant_errors[stage] & ((1u << slot) | (1u << 13))) { errno = EINVAL; return -1; }
+        const struct pipe_constant_buffer *cb = &ctx->native_constants[native_vs_fs[stage]][slot];
+        if (ctx->native_constant_errors[native_vs_fs[stage]] & ((1u << slot) | (1u << 13))) { errno = EINVAL; return -1; }
         if (cb->buffer) views[stage][slot] = (struct pipe_opengpu_uniform_view){opengpu_resource(cb->buffer)->gpu,cb->buffer_offset,cb->buffer_size};
     }
     return sample ? pipe_opengpu_native_uniform_stages_checked(opengpu_screen_gpu(pipe->screen),views,required,stages) :
@@ -4723,7 +4744,7 @@ int opengpu_native_sample_uniform_lease_capture(struct pipe_context *pipe,
     struct opengpu_context *ctx=octx(pipe);
     if(!ctx->native_sample_cache){errno=ENOTSUP;return -1;}
     for(unsigned stage=0;stage<2;stage++)for(unsigned slot=0;slot<13;slot++)if(required[stage][slot]){
-        const struct pipe_constant_buffer *cb=&ctx->native_constants[stage][slot];
+        const struct pipe_constant_buffer *cb=&ctx->native_constants[native_vs_fs[stage]][slot];
         pipe_resource_reference(&lease.resources[stage][slot],cb->buffer);
     }
     if(graphics_uniform_sources(pipe,required,lease.stages,1)){
@@ -4745,8 +4766,10 @@ static void set_constant_buffer(struct pipe_context *pipe,
         set_compute_constant(pipe, index, take_ownership, buf);
         return;
     }
-    if ((ctx->native_layout_valid || ctx->native_sample_cache) && (shader == PIPE_SHADER_VERTEX || shader == PIPE_SHADER_FRAGMENT))
-        set_native_graphics_constant(pipe,shader == PIPE_SHADER_FRAGMENT,index,buf);
+    if ((ctx->native_joint_geometry && shader >= PIPE_SHADER_VERTEX && shader < PIPE_SHADER_COMPUTE) ||
+        ((ctx->native_layout_valid || ctx->native_sample_cache) &&
+         (shader == PIPE_SHADER_VERTEX || shader == PIPE_SHADER_FRAGMENT)))
+        set_native_graphics_constant(pipe, shader, index, buf);
 
     if (shader == PIPE_SHADER_VERTEX && index == 0) {
         ctx->mvp_set = 0;
@@ -5377,7 +5400,7 @@ static void context_destroy(struct pipe_context *pipe)
     for (i = 0; i < 4; i++) pipe_resource_reference(&ctx->cs_buffers[i].buffer, NULL);
     pipe_resource_reference(&ctx->cs_counter.buffer, NULL);
     for (i = 0; i < 13; i++) pipe_resource_reference(&ctx->cs_constants[i].buffer, NULL);
-    for (unsigned stage = 0; stage < 2; stage++) for (i = 0; i < 13; i++)
+    for (unsigned stage = 0; stage < PIPE_SHADER_COMPUTE; stage++) for (i = 0; i < 13; i++)
         pipe_resource_reference(&ctx->native_constants[stage][i].buffer,NULL);
     for (i = 0; i < 32; i++) pipe_sampler_view_reference(&ctx->cs_sampler_views[i],NULL);
     for (i = 0; i < 4; i++) util_copy_image_view(&ctx->cs_image_views[i],NULL);
@@ -5422,8 +5445,10 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
                        !strcmp(getenv("OPENGPU_TRACE_DRAWS"), "1");
     ctx->base.screen = screen;
     {
+        struct pipe_opengpu_screen *gpu = opengpu_screen_gpu(screen);
         int saved = errno;
-        ctx->native_layout_valid = !pipe_opengpu_screen_native_layout(opengpu_screen_gpu(screen),&ctx->native_layout);
+        ctx->native_layout_valid = !pipe_opengpu_screen_native_layout(gpu, &ctx->native_layout);
+        ctx->native_joint_geometry = pipe_opengpu_screen_joint_geometry(gpu);
         errno = saved;
     }
     ctx->base.priv = priv;

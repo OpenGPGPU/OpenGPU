@@ -78,6 +78,9 @@ int main(void)
         for (unsigned mode = 0; mode < 3; ++mode) {
             gpu.hw.joint_geometry.available = mode != 0;
             gpu.hw.joint_geometry.geometry_pixel_mask = mode == 2;
+            struct drm_opengpu_param features = {.param = OPENGPU_PARAM_DRIVER_FEATURES, .value = ~0ull};
+            assert(!opengpu_compute_get_param_ioctl(&drm, &features, &file) &&
+                !!(features.value & OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY) == (mode != 0));
             for (unsigned i = 0; i < 4; ++i) {
                 struct drm_opengpu_param request = {
                     .param = OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE + i, .value = ~0ull,
