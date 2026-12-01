@@ -428,6 +428,12 @@ The single-sample GJP3 paired recipe also passed Linux ASan/UBSan CPU
 preflight. It admitted the original ABI10 draw in each domain and prepared
 the separate read-only compute owner under the same Sv32 root.
 
+On the compact GJP3 DUT, the paired recipe passed all three original Mesa
+domains at `7a94f07b311a` using one reset. Compute retired with the geometry
+write held for 270, 274 and 268 cycles in isoline, triangle and quad order.
+Four MRT images, physical guards, independent kernel and GNZ3 retirement,
+and acknowledged mapping cleanup passed.
+
 Generate the two-CU 4×4 GJP2 host with the compact profile. Lower the FIRRTL
 and prepare an assertion-enabled FlashSim DUT using the
 [geometry replay instructions](TESSELLATION_DYNAMIC_PATCH_READ.md#full-patch-geometry-dut-replay).
@@ -587,8 +593,20 @@ ordinary draw submitted four 4×4 RGBA32UI attachments at 4× MSAA. Independent
 Sv32 inspection checked the original index slice, five executables, 65
 uniform views, four attachments, scissor and viewport depth. The fixture
 injected a wait timeout and observed the pending fence through Gallium
-`flush`, `fence_finish` and a blocked buffer map. The live recipe requires
-DUT-driven completion of the same fence.
+`flush`, `fence_finish` and a blocked buffer map.
+
+The assertion-enabled GJP3 FlashSim DUT also passed the ordinary draw in
+all three domains at `7a94f07b311a`. Each run reset the compact two-CU DUT
+and submitted one indexed draw through the Gallium callback. All four
+4× MSAA images matched the independent oracle, including masked samples,
+padding and guards. The real GNZ3 IRQ retired the job and signaled the
+application's syncobj. The device acknowledged owner and context cleanup.
+
+| Domain | Service cycles |
+| --- | ---: |
+| Isoline | 62,790 |
+| Triangle | 69,420 |
+| Quad | 95,634 |
 
 The implemented route accepts direct draws with the admitted RGBA32UI
 attachments. Additional framebuffer formats, depth/stencil, indirect draws,

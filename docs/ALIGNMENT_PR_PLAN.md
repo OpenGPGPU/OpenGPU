@@ -326,9 +326,10 @@
     joint geometry parent 与共享 image-bank/mux outer owner，完整映射实际
     frame/range completion、owner-local drain、tag-zero metadata/source handoff、
     retained-domain invalidation 与额外 geometry-uniform 容量；三笔 4×4 clear-only
-    已通过真实 reader/image/memory/drain。protected host/driver、public
-    discovery/submission、TF、ABI10 与完整 P39/P40 联合验收仍待完成，本增量
-    不增加闭环计数。
+    已通过真实 reader/image/memory/drain。
+   GJP3 已通过 Gallium `draw_vbo`、受保护 DRM、四个 4× MSAA 附件、GNZ3、
+   应用 fence 和清理的三域回放。此轮使用双 CU 4×4 配置，反馈和完整联合验收
+   仍待完成。[普通绘制结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#ordinary-gallium-patches)。
 2. **P39/P40 剩余联合验收**：五阶段 owner 可用后，完成三域原 shader、完整
    资源/配置、双 owner/无关 owner、fault/cancel/drain/retirement 和健康复用。
    已有 P16 uniform 工厂与 P40 endpoint 结果可以复用，但不能替代联合门槛。
