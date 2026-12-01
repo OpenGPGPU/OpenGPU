@@ -23,6 +23,9 @@
  * A GTK position that is only CONST[0][4] times the matrix is still
  * vertex_mvp: the draw stages that vec4 in place of an attribute. */
 #include "opengpu_internal.h"
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+#include "opengpu_native_five_stage.h"
+#endif
 #include "opengpu_native_graphics_internal.h"
 #include "opengpu_fs_emit.h"
 #include "opengpu_vs_emit.h"
@@ -75,6 +78,10 @@ struct opengpu_link {
 };
 
 struct opengpu_shader {
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    struct opengpu_native_five_stage *joint;
+    bool joint_only;
+#endif
     int is_fs;
     int pos_src;
     int color_src;
@@ -159,6 +166,11 @@ struct opengpu_context {
     size_t native_sample_cache_bytes;
     struct opengpu_native_joint_runtime native_joint_runtime;
     bool native_joint_geometry;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    const struct opengpu_native_five_stage *joint_stages[5];
+    struct opengpu_native_five_program *joint_program;
+    unsigned joint_patch_vertices;
+#endif
     unsigned cs_access[4];
     int cs_binding_error;
     struct pipe_sampler_view *cs_sampler_views[32];
@@ -1472,10 +1484,132 @@ int opengpu_vertex_lower_kind(const void *tokens, uint32_t *code,
     return 0;
 }
 
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+static void bind_joint_stage(struct opengpu_context *ctx, enum pipe_shader_type stage,
+    const struct opengpu_native_five_stage *shader)
+{
+    if (ctx->joint_stages[stage] == shader)
+        return;
+    ctx->joint_stages[stage] = shader;
+    opengpu_native_five_program_destroy(ctx->joint_program);
+    ctx->joint_program = NULL;
+}
+
+static void set_joint_patch_vertices(struct pipe_context *pipe, uint8_t vertices)
+{
+    struct opengpu_context *ctx = octx(pipe);
+    if (ctx->joint_patch_vertices == vertices)
+        return;
+    ctx->joint_patch_vertices = vertices;
+    opengpu_native_five_program_destroy(ctx->joint_program);
+    ctx->joint_program = NULL;
+}
+
+static void delete_joint_stage(struct opengpu_context *ctx, struct opengpu_native_five_stage *shader)
+{
+    if (!shader)
+        return;
+    for (unsigned i = 0; i < ARRAY_SIZE(ctx->joint_stages); i++)
+        if (ctx->joint_stages[i] == shader)
+            bind_joint_stage(ctx, i, NULL);
+    opengpu_native_five_stage_destroy(shader);
+}
+
+static void *create_joint_tcs(struct pipe_context *pipe, const struct pipe_shader_state *state)
+{
+    return opengpu_native_five_stage_create(pipe->screen, state, PIPE_SHADER_TESS_CTRL);
+}
+
+static void *create_joint_tes(struct pipe_context *pipe, const struct pipe_shader_state *state)
+{
+    return opengpu_native_five_stage_create(pipe->screen, state, PIPE_SHADER_TESS_EVAL);
+}
+
+static void *create_joint_gs(struct pipe_context *pipe, const struct pipe_shader_state *state)
+{
+    return opengpu_native_five_stage_create(pipe->screen, state, PIPE_SHADER_GEOMETRY);
+}
+
+static void bind_joint_tcs(struct pipe_context *pipe, void *shader)
+{
+    bind_joint_stage(octx(pipe), PIPE_SHADER_TESS_CTRL, shader);
+}
+
+static void bind_joint_tes(struct pipe_context *pipe, void *shader)
+{
+    bind_joint_stage(octx(pipe), PIPE_SHADER_TESS_EVAL, shader);
+}
+
+static void bind_joint_gs(struct pipe_context *pipe, void *shader)
+{
+    bind_joint_stage(octx(pipe), PIPE_SHADER_GEOMETRY, shader);
+}
+
+static void delete_joint_shader(struct pipe_context *pipe, void *shader)
+{
+    delete_joint_stage(octx(pipe), shader);
+}
+
+struct opengpu_native_five_source *opengpu_native_five_context_source(struct pipe_context *pipe)
+{
+    if (!pipe) { errno = EINVAL; return NULL; }
+    struct opengpu_context *ctx = octx(pipe);
+    const struct opengpu_native_five_stage *const *stages = ctx->joint_stages;
+    if (!ctx->native_joint_geometry) { errno = ENOTSUP; return NULL; }
+    for (unsigned i = 0; i < ARRAY_SIZE(ctx->joint_stages); i++)
+        if (!stages[i] || !stages[i]->linked) { errno = EINVAL; return NULL; }
+    if (stages[PIPE_SHADER_VERTEX]->next != PIPE_SHADER_TESS_CTRL ||
+        stages[PIPE_SHADER_TESS_EVAL]->next != PIPE_SHADER_GEOMETRY) { errno = EINVAL; return NULL; }
+    if (!ctx->joint_program) {
+        struct opengpu_native_five_input input = {
+            .fragment = stages[PIPE_SHADER_FRAGMENT]->fragment,
+            .maps = {
+                stages[PIPE_SHADER_VERTEX]->output,
+                stages[PIPE_SHADER_TESS_CTRL]->input, stages[PIPE_SHADER_TESS_CTRL]->output,
+                stages[PIPE_SHADER_TESS_EVAL]->input, stages[PIPE_SHADER_TESS_EVAL]->output,
+                stages[PIPE_SHADER_GEOMETRY]->input, stages[PIPE_SHADER_GEOMETRY]->output,
+                stages[PIPE_SHADER_FRAGMENT]->input,
+            },
+        };
+        for (unsigned i = 0; i < ARRAY_SIZE(ctx->joint_stages); i++) {
+            input.tokens[i] = stages[i]->tokens;
+            input.words[i] = stages[i]->words;
+        }
+        ctx->joint_program = opengpu_native_five_compile_driver(pipe, &input, ctx->joint_patch_vertices);
+        if (!ctx->joint_program)
+            return NULL;
+    }
+    return opengpu_native_five_source_create_bound(ctx->joint_program);
+}
+#endif
+
 static void *create_shader(struct pipe_context *pipe,
                            const struct pipe_shader_state *state, int want_fs)
 {
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    struct opengpu_native_five_stage *joint = NULL;
+    struct pipe_shader_state converted;
+    if (state && state->type == PIPE_SHADER_IR_NIR) {
+        joint = opengpu_native_five_stage_create(pipe->screen, state,
+            want_fs ? PIPE_SHADER_FRAGMENT : PIPE_SHADER_VERTEX);
+        if (!joint)
+            return NULL;
+        converted = *state;
+        converted.type = PIPE_SHADER_IR_TGSI;
+        converted.tokens = joint->tokens;
+        state = &converted;
+    }
+#endif
     struct opengpu_shader *shader = lower_shader(state, want_fs);
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (!shader && joint && joint->linked && octx(pipe)->native_joint_geometry) {
+        shader = CALLOC_STRUCT(opengpu_shader);
+        if (shader)
+            shader->joint_only = true;
+    }
+    if (shader)
+        shader->joint = joint;
+#endif
 
     if (octx(pipe)->trace_draws && state &&
         state->type == PIPE_SHADER_IR_TGSI && state->tokens) {
@@ -1487,6 +1621,9 @@ static void *create_shader(struct pipe_context *pipe,
                        : "vertex shader did not lower onto the vertex core");
         if (state && state->type == PIPE_SHADER_IR_TGSI && state->tokens)
             tgsi_dump(state->tokens, 0);
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        opengpu_native_five_stage_destroy(joint);
+#endif
     }
     return shader;
 }
@@ -1568,6 +1705,12 @@ static void bind_fs_state(struct pipe_context *pipe, void *hw)
 {
     struct opengpu_context *ctx = octx(pipe);
 
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    struct opengpu_shader *shader = hw;
+    bind_joint_stage(ctx, PIPE_SHADER_FRAGMENT, shader ? shader->joint : NULL);
+    if (shader && shader->joint_only)
+        hw = NULL;
+#endif
     ctx->fs = hw;
     if (!hw)
         return;
@@ -1622,6 +1765,12 @@ static void bind_vs_state(struct pipe_context *pipe, void *hw)
 {
     struct opengpu_context *ctx = octx(pipe);
 
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    struct opengpu_shader *shader = hw;
+    bind_joint_stage(ctx, PIPE_SHADER_VERTEX, shader ? shader->joint : NULL);
+    if (shader && shader->joint_only)
+        hw = NULL;
+#endif
     ctx->vs = hw;
     if (!hw)
         return;
@@ -1657,7 +1806,19 @@ static void bind_vs_state(struct pipe_context *pipe, void *hw)
 
 static void delete_shader(struct pipe_context *pipe, void *hw)
 {
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    struct opengpu_context *ctx = octx(pipe);
+    struct opengpu_shader *shader = hw;
+    if (shader) {
+        if (ctx->vs == shader)
+            ctx->vs = NULL;
+        if (ctx->fs == shader)
+            ctx->fs = NULL;
+        delete_joint_stage(ctx, shader->joint);
+    }
+#else
     (void)pipe;
+#endif
     FREE(hw);
 }
 
@@ -5388,6 +5549,9 @@ reset:
 static void context_destroy(struct pipe_context *pipe)
 {
     struct opengpu_context *ctx = octx(pipe);
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    opengpu_native_five_program_destroy(ctx->joint_program);
+#endif
     FREE(ctx->native_sample_cache);
     unsigned i;
 
@@ -5479,6 +5643,21 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
     ctx->base.create_vs_state = create_vs_state;
     ctx->base.bind_vs_state = bind_vs_state;
     ctx->base.delete_vs_state = delete_shader;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (ctx->native_joint_geometry) {
+        ctx->joint_patch_vertices = 3;
+        ctx->base.create_tcs_state = create_joint_tcs;
+        ctx->base.bind_tcs_state = bind_joint_tcs;
+        ctx->base.delete_tcs_state = delete_joint_shader;
+        ctx->base.create_tes_state = create_joint_tes;
+        ctx->base.bind_tes_state = bind_joint_tes;
+        ctx->base.delete_tes_state = delete_joint_shader;
+        ctx->base.create_gs_state = create_joint_gs;
+        ctx->base.bind_gs_state = bind_joint_gs;
+        ctx->base.delete_gs_state = delete_joint_shader;
+        ctx->base.set_patch_vertices = set_joint_patch_vertices;
+    }
+#endif
     ctx->base.create_vertex_elements_state = create_ve;
     ctx->base.bind_vertex_elements_state = bind_ve;
     ctx->base.delete_vertex_elements_state = delete_state;

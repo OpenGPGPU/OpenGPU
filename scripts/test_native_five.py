@@ -26,6 +26,7 @@ GPU_UNITS=tuple(p for p in FOUR_GPU_UNITS if p not in (
  'userspace/gallium/opengpu_native_joint_program.c','userspace/gallium/opengpu_native_joint_constants.c'))+(
  'userspace/gallium/opengpu_native_geometry_emit.c','userspace/gallium/opengpu_native_fragment_v3.c',
  'userspace/gallium/opengpu_native_five_program.c','userspace/gallium/opengpu_native_five_constants.c',
+ 'userspace/gallium/opengpu_native_five_frontend.c',
  'userspace/tests/native_five_resources.c','userspace/tests/native_five_frontend.cpp')
 
 GEOMETRY_KERNEL = 'scripts/native_joint_geometry_live_kernel.c'
@@ -34,6 +35,7 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
 )) + (
     'userspace/gallium/opengpu_native_joint_build_source.c',
     'userspace/gallium/opengpu_native_joint_geometry_build_source.c',
+    'userspace/gallium/opengpu_native_five_stage.c',
     'userspace/gallium/opengpu_native_joint_program.c',
     'userspace/gallium/opengpu_native_joint_constants.c',
     'userspace/tests/native_joint_geometry_mesa_flow.c', GEOMETRY_KERNEL,
@@ -307,13 +309,20 @@ def main():
     for unit in GEOMETRY_UNITS if a.joint_geometry_producer else GPU_UNITS:
         obj=out/(Path(unit).stem+'.o');cpp=unit.endswith('.cpp')
         extra=['-D'+n+'=cs_fixture_'+n for n in ('ioctl','mmap','munmap','dup','close')] if unit in primitive_units else []
+        if a.joint_geometry_producer:
+            extra += ['-DOPENGPU_GALLIUM_JOINT_GEOMETRY=1']
         if unit == GEOMETRY_KERNEL:
             extra += ['-DOPENGPU_MESA_JOINT_GEOMETRY=1', '-I' + str(ROOT / 'driver/tests')]
             extra += ['-I' + str(ROOT / 'driver/tests' / directory)
                       for directory in ('private_snapshot_stubs', 'mmu_stubs', 'compute_submit_stubs')]
         if (a.geometry_handoff or a.five_chain_handoff) and unit=='userspace/tests/native_five_resources.c':extra+=['-DOPENGPU_TEST_GEOMETRY_HANDOFF=1']
         if a.five_chain_handoff and unit=='userspace/tests/native_five_resources.c':extra+=['-DOPENGPU_TEST_FIVE_CHAIN_HANDOFF=1']
-        run((cxx if cpp else cc)+(flags(MESA_UNITS[0])+['-UNDEBUG','-Wall','-Wextra','-Werror','-Wno-unused-parameter'] if cpp else common)+extra+inc+san+
+        compiler_flags = common
+        if cpp:
+            compiler_flags = flags(MESA_UNITS[0])+['-UNDEBUG','-Wall','-Wextra','-Werror','-Wno-unused-parameter']
+        elif unit == 'userspace/gallium/opengpu_native_five_stage.c':
+            compiler_flags = flags('compiler/nir/nir_lower_io.c') + common
+        run((cxx if cpp else cc)+compiler_flags+extra+inc+san+
             ['-MMD','-MF',obj.with_suffix('.d'),'-c',ROOT/unit,'-o',obj],obj.stem);objects.append(obj)
     binary=out/('native-five-geometry' if a.joint_geometry_producer else 'native-five')
     link=cxx+san+['-rdynamic','-Wl,--gc-sections']+objects+[mb/'src/mesa/libmesa.a.p/state_tracker_st_atom_constbuf.c.o',

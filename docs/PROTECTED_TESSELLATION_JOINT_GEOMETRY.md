@@ -494,24 +494,38 @@ GNZ3 feeds the whole-owner retirement path. Validation or enqueue failure
 revokes the private graph, and revocation failure retains the original GEMs
 in quarantine.
 
-The linked Mesa producer uses the probed profile to select its compiler
-transport and calls the typed Gallium submission helper. Mesa's state tracker
-binds the five stages through the ordinary Gallium `set_constant_buffer`
-callback with each stage's block ordinals. The program snapshot acquires
-references to those original GEM views and to the uploaded default blocks.
+The verified Gallium screen selects NIR for graphics shader creation. The
+five ordinary shader create and bind callbacks retain eight linked interface
+maps before TGSI conversion. The context compiles the bound pipeline for the
+probed profile and discards its cached executable when the shader bindings or
+patch vertex count change. Mesa's state tracker binds the stage-local
+constants through `set_constant_buffer`. A per-submission snapshot retains
+the compiled program, original GEM views and uploaded default blocks.
+
 Isoline, triangle and quad passed Linux ASan/UBSan preflight for the GJP2
-instance-divisor and GJP3 pixel-mask recipes. Removing application binding 71
-rejects a new snapshot. Rebinding it and the fragment default block updates
-the active context views. The first Sv32 capture of each recipe matched the
-earlier snapshot's five executables, 65 uniform views and placed GS attachment
-after the caller released all bindings. The preflights ended with pending
-fences. The Linux sanitizer fixtures also passed producer waits,
+instance-divisor and GJP3 pixel-mask recipes through the ordinary Gallium
+shader and constant callbacks and typed DRM submission. Removing application
+binding 71 rejects a new snapshot. Rebinding it and the fragment default
+block updates the active context views. The first Sv32 capture of each recipe
+matched the earlier snapshot's five executables, 65 uniform views and placed
+GS attachment after the caller unbound and deleted the shader states and
+released the constant bindings. The preflights ended with pending fences.
+The 15 shader executables per profile matched the earlier linked-program
+producer byte for byte.
+The Linux sanitizer fixtures also passed producer waits,
 GS reference retention across handle close, GJP2 rejection of ABI10 and
 enqueue-failure cleanup. ARM64 Linux 7.2 Kbuild passed MODPOST and linked
-`gpu_drv.ko` with `-Werror=frame-larger-than=2048`. The staged Gallium archive
-also cross-built from clean Mesa 22.3.6 with the geometry discovery and
-submission symbols. The existing compute, ordinary graphics and four- and
-five-stage compiler regressions passed, including their source mutations.
+`gpu_drv.ko` with `-Werror=frame-larger-than=2048`. The staged ARM64 Gallium
+archive and DRI shared library cross-built from clean Mesa 22.3.6. The
+existing compute, ordinary graphics and four- and five-stage compiler
+regressions passed, including their source mutations.
+
+The same Gallium shader callbacks passed the three-domain GJP2 preflights
+for the `32×64` and `32×60 + 120` patch layouts. They compiled 455- and
+498-word TES programs respectively. Independent Sv32 inspection checked
+the first protected graph for each layout. The
+[patch reproduction](TESSELLATION_DYNAMIC_PATCH_READ.md#full-patch-geometry-cpu-preflight)
+covers both commands.
 
 Run the driver checks with a Linux sanitizer toolchain. Set up the pinned
 Mesa inputs from the [compiler reproduction](NATIVE_JOINT_COMPILER_SOURCE.md)
@@ -541,7 +555,8 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer \
 For the Gallium archive, stage an isolated Mesa 22.3.6 checkout with
 `scripts/stage_mesa_opengpu.sh` and configure it with the cross-build options
 from `scripts/build_mesa_opengpu.sh`. Build
-`src/gallium/drivers/opengpu/libopengpu_gallium.a` with Ninja.
+`src/gallium/drivers/opengpu/libopengpu_gallium.a` and
+`src/gallium/targets/dri/libgallium_dri.so` with Ninja.
 
 ## Validation
 
