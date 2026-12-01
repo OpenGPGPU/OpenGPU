@@ -30,6 +30,9 @@ void *native_kernel_original_allocate(struct native_kernel_session *,uint32_t ha
 int native_kernel_original_close(struct native_kernel_session *,uint32_t handle);
 int native_kernel_original_refcount(struct native_kernel_session *,uint32_t handle);
 int native_kernel_original_physical(struct native_kernel_session *,uint32_t handle,uint64_t *physical,uint64_t *bytes);
+int native_kernel_syncobj_register(struct native_kernel_session *, uint32_t handle);
+/* Zero while pending, one on success, or a negative errno. */
+int native_kernel_syncobj_status(struct native_kernel_session *, uint32_t handle);
 int native_kernel_submit(struct native_kernel_session *,struct drm_opengpu_submit_native_binned *,
     native_kernel_source_observer observer,void *record);
 int native_kernel_submit_joint_geometry(struct native_kernel_session *,

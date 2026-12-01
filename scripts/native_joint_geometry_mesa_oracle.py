@@ -15,6 +15,7 @@ IMAGE_WIDTH = 4
 IMAGE_HEIGHT = 4
 IMAGE_BYTES = IMAGE_HEIGHT * FRAME_PITCH
 PIXEL_MASK_PITCH = 320
+ORDINARY_MASK_PITCH = IMAGE_WIDTH * 4 * 16
 POINT_X = 1
 POINT_Y = 1
 UNIFORM_RECOVERY_CASES = (
@@ -39,39 +40,51 @@ def mesa_case(index, uniform_recovery):
 
 
 def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False,
-                 patch_recipe=None, instance_divisor=False, pixel_mask=False):
+                 patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None):
     required_flags(value, dict(cpuPreflight=preflight))
+    ordinary = ordinary_domain is not None
+    if ordinary:
+        require(ordinary_domain in range(RECORDS) and pixel_mask, 'invalid ordinary Gallium draw domain')
     fields = {'context', 'cpuPreflight', 'records'}
     if 'galliumInputs' in value:
         required_flags(value, {'galliumInputs': True})
         fields.add('galliumInputs')
+    if ordinary:
+        required_flags(value, dict(ordinaryDraw=True, galliumInputs=True))
+        fields.add('ordinaryDraw')
     require(set(value) == fields, 'invalid Mesa geometry recipe')
     context = uint(value['context'])
     records = value['records']
     per_domain = len(UNIFORM_RECOVERY_CASES) if uniform_recovery else 2 if vertex_mutation else 1
-    count = RECORDS * per_domain
+    count = 1 if ordinary else RECORDS * per_domain
     require(context and type(records) is list and len(records) == count, 'invalid Mesa geometry record set')
-    image_bytes = PIXEL_MASK_PITCH * IMAGE_HEIGHT if pixel_mask else IMAGE_BYTES
+    pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
+    offset = 0 if ordinary else IMAGE_OFFSET
     rows, allocations = [], set()
     backing = {(start, end) for start, end, _ in memory.ranges}
     for index, row in enumerate(records):
         require(type(row) is dict and set(row) == {'record', 'domain', 'pass', 'generation', 'images'},
                 'invalid Mesa geometry record fields')
-        domain = index // per_domain
-        required_flags(row, {'record': index, 'domain': domain, 'pass': 11 + index, 'generation': 41 + index})
+        domain = ordinary_domain if ordinary else index // per_domain
+        required_flags(row, {'record': index, 'domain': domain, 'pass': 1 if ordinary else 11 + index,
+                             'generation': 1 if ordinary else 41 + index})
         images = row['images']
         require(type(images) is list and len(images) == 4, 'the original recipe requires four images')
-        for image in images:
+        for attachment, image in enumerate(images):
             require(type(image) is dict and set(image) == {'allocation', 'allocationBytes', 'imageOffset', 'imageBytes'},
                     'invalid original Mesa image view')
             start, size = uint(image['allocation'], 64), uint(image['allocationBytes'], 64)
-            required_flags(image, dict(imageOffset=IMAGE_OFFSET, imageBytes=image_bytes))
+            required_flags(image, dict(imageOffset=offset, imageBytes=pitch * IMAGE_HEIGHT))
             require(start and not start & 4095 and size == 4096 and start + size <= 1 << 32 and
                     (start, start + size) in backing and start not in allocations,
                     'missing or aliased original Mesa image backing')
             allocations.add(start)
-            require(memory.read(start, size) == b'\xa5' * size, 'original Mesa image changed before execution')
+            expected = (expected_image(attachment, pixel_mask=True, ordinary=True, rendered=False)
+                        if ordinary else b'\xa5' * size)
+            require(memory.read(start, size) == expected, 'original Mesa image changed before execution')
         rows.append({**row, **images[0]})
+        if ordinary:
+            rows[-1]['ordinaryDraw'] = True
         if value.get('galliumInputs'):
             rows[-1]['galliumInputs'] = True
         if vertex_mutation and index % per_domain:
@@ -134,6 +147,7 @@ def protected_graph(memory, regs, context, row, code, *, gjp3_profile=False):
     instance_divisor = row.get('instanceDivisor', False)
     instances, divisor = (5, 2) if instance_divisor else (1, 0)
     pixel_mask = row.get('pixelMask', False)
+    ordinary = row.get('ordinaryDraw', False)
     center = -0.25 if pixel_mask else -0.375
 
     def read(address, count, permission=3):
@@ -147,7 +161,8 @@ def protected_graph(memory, regs, context, row, code, *, gjp3_profile=False):
             (context, row['generation'], row['pass']) and all(job[i] == 1 for i in (17, 31, 34, 35, 36, 40)),
             'published GNQ lost its original Mesa identity or domain')
     entry = words(job[28] + 64, 16)
-    require(entry[:5] == (0, 0, row['record'] + 3, 1, 3) and entry[6:10] == (0, instances, 0, 1) and
+    invocation = (1, 0) if ordinary else (row['record'] + 3, 1)
+    require(entry[:5] == (0, 0, *invocation, 3) and entry[6:10] == (0, instances, 0, 1) and
             entry[11] == instances,
             'published GVM lost the original instance/patch ordinal')
     sequence = words(job[16], 512)
@@ -156,6 +171,11 @@ def protected_graph(memory, regs, context, row, code, *, gjp3_profile=False):
             'published GNT lost its original patch range or TCS/TES roots')
     require(sequence[501:504] == sequence[506:509] == (0, 0, 0),
             'published GNT treats read-only uniforms as writable scratch')
+    if ordinary:
+        viewport = 484 if domain == 0 else 485
+        require(sequence[32:37] == (1, 3, 3, 1, 1) and
+                sequence[viewport:viewport + 7] == (4, 4, bits(0.75), bits(0.25), 1, 0, 0),
+                'published GNT lost Gallium scissor or viewport state')
     if patch_recipe := row.get('patchRecipe'):
         patch_layout = 217 if domain else 216
         require(sequence[patch_layout:patch_layout + 3] == PATCH_LAYOUTS[patch_recipe],
@@ -204,12 +224,12 @@ def protected_graph(memory, regs, context, row, code, *, gjp3_profile=False):
                 f'invalid {name} code extent')
         require(read(pc, len(expected), 11) == expected, f'private RX code differs from original {name} GEM')
     uniform_lines = uniform_graph(read, roots, identity)
-    pitch = PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
+    pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
     for i, image in enumerate(row['images']):
         offset = 210 + 12 * i
         address = frame[offset]
         require(frame[offset + 1:offset + 3] == (4, 4) and frame[offset + 6:offset + 9] == (pitch, 1, 1) and
-                physical(memory, satp, address, pitch * IMAGE_HEIGHT, 7) == image['allocation'] + IMAGE_OFFSET,
+                physical(memory, satp, address, pitch * IMAGE_HEIGHT, 7) == image['allocation'] + image['imageOffset'],
                 'actual frame store is outside its original Mesa image view')
     # Each stage reads defaults[255].w and block11.data[1023].w.
     return {name: {kind: physical(memory, satp, address, 64, 3)
@@ -237,21 +257,24 @@ def patch_channels(recipe):
     return tuple(common ^ (last_d + channel) ^ extra for channel, extra in enumerate(per_patch))
 
 
-def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False, pixel_mask=False):
+def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
+                   pixel_mask=False, ordinary=False, rendered=True):
     expected = bytearray([0xa5] * 4096)
     color = functools.reduce(operator.xor, STAGE_SUMS, vertex_xor)
     if not pixel_mask:
         color ^= bits(0.75) ^ bits(0.25)
     point = patch_channels(patch_recipe) if patch_recipe else (color,) * 4
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)
-    samples, pitch = (4, PIXEL_MASK_PITCH) if pixel_mask else (1, FRAME_PITCH)
+    samples = 4 if pixel_mask else 1
+    pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
+    offset = 0 if ordinary else IMAGE_OFFSET
     for y in range(IMAGE_HEIGHT):
         for x in range(IMAGE_WIDTH):
             for sample in range(samples):
                 # The centered 4x point covers all samples before the shader applies mask 0b0101.
-                shaded = x in point_x and y == POINT_Y and (not pixel_mask or sample in (0, 2))
+                shaded = rendered and x in point_x and y == POINT_Y and (not pixel_mask or sample in (0, 2))
                 channels = point if shaded else FRAME_CLEAR[attachment]
-                struct.pack_into('<4I', expected, IMAGE_OFFSET + y * pitch + (x * samples + sample) * 16, *channels)
+                struct.pack_into('<4I', expected, offset + y * pitch + (x * samples + sample) * 16, *channels)
     return bytes(expected)
 
 
@@ -263,13 +286,15 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
             start = image['allocation']
             end = start + image['allocationBytes']
             if record is row:
-                require(any(first <= start + IMAGE_OFFSET and start + IMAGE_OFFSET + image['imageBytes'] <= last
+                offset = image['imageOffset']
+                require(any(first <= start + offset and start + offset + image['imageBytes'] <= last
                             for first, last in writable), 'command does not own every original MRT image')
                 expected = (before.read(start, end - start) if preserve else
                             expected_image(index, vertex_xor=row.get('vertexXor', 0),
                                            patch_recipe=row.get('patchRecipe'),
                                            instance_divisor=row.get('instanceDivisor', False),
-                                           pixel_mask=row.get('pixelMask', False)))
+                                           pixel_mask=row.get('pixelMask', False),
+                                           ordinary=row.get('ordinaryDraw', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

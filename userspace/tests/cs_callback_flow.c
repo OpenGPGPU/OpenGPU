@@ -88,6 +88,9 @@ static void (*submission_capture)(const struct drm_opengpu_compute_storage *,
     const struct context *,const struct job *,const struct drm_opengpu_compute_uniform_resources *);
 /* Optional composition through actual extracted kernel resource bodies. */
 static int (*resource_ioctl)(unsigned long request, void *arg);
+#ifdef OPENGPU_CS_NATIVE_LAYOUT
+static int (*native_sync_wait)(unsigned handle, int *status);
+#endif
 static void (*resource_finish)(unsigned sync, int execute);
 /* Optional RTL input capture. Default CPU coverage and submission counts are
  * unchanged. Large resources retain their real view sizes; this OS model only
@@ -431,6 +434,15 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
     if(request==DRM_IOCTL_SYNCOBJ_WAIT){
         struct drm_syncobj_wait *p=arg;unsigned s=*(uint32_t *)(uintptr_t)p->handles;
         assert(p->count_handles==1 && live_sync[s]);
+#ifdef OPENGPU_CS_NATIVE_LAYOUT
+        if (!jobs[s].live && !sync_status[s] && native_sync_wait) {
+            int status = 0;
+            int error = native_sync_wait(s, &status);
+            if (error) { errno = -error; return -1; }
+            assert(status);
+            sync_status[s] = (unsigned)status;
+        }
+#endif
         if (!jobs[s].live) { assert(sync_status[s]); return 0; }
         if(jobs[s].kind==3)invalidate_waits++;else waits++;
         for(unsigned h=1;h<next_bo;h++)if(jobs[s].refs[h])assert(bos[h].data && bos[h].jobs);

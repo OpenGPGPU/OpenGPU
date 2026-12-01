@@ -553,6 +553,34 @@ sample masks. All four MRT images, original program and uniform views,
 physical guards, GNZ3 retirement and acknowledged owner cleanup passed.
 The full joint multi-owner and failure matrix remains pending.
 
+### Ordinary Gallium PATCHES
+
+`draw_vbo` captures the bound five-stage program, stage constants, vertex
+elements, index slice and framebuffer, then submits each direct PATCHES draw
+through the protected geometry ioctl. The framebuffer uses original linear
+RGBA32UI render targets with the exact verified GNC5 sample count, dimensions
+and tile storage. Bound viewport and raster state feed the GNT sequence. The
+submission loads and stores the original attachment bytes. Color clears
+populate each sample and publish the written cache lines before submission.
+
+Accepted jobs retain their original GEMs in the kernel. The context waits for
+the actual DRM syncobj and checks its completion status. A timed-out draw
+keeps the outstanding fence available through `flush` and blocks dependent
+CPU accesses until it signals.
+
+Linux ASan/UBSan preflight passed across isoline, triangle and quad. Each
+ordinary draw submitted four 4×4 RGBA32UI attachments at 4× MSAA. Independent
+Sv32 inspection checked the original index slice, five executables, 65
+uniform views, four attachments, scissor and viewport depth. The fixture
+injected a wait timeout and observed the pending fence through Gallium
+`flush`, `fence_finish` and a blocked buffer map. The live recipe requires
+DUT-driven completion of the same fence.
+
+The implemented route accepts direct draws with the admitted RGBA32UI
+attachments. Additional framebuffer formats, depth/stencil, indirect draws,
+Y-flipped viewports, multisample resolves, transform feedback and app-facing
+tessellation capabilities remain pending.
+
 Framebuffer binding retains all four original color surfaces. The callback
 fixture releases the caller's references, reorders an attachment whose last
 reference belongs to the context, and checks that replaced GEMs are released.
@@ -586,6 +614,11 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer \
   --geometry-pixel-mask --sanitize --build "$out/mask"
 "$out/mask/native-five-geometry" "$out/mask/sources" \
   --cpu-preflight "$out/mask-session" --pixel-mask
+for domain in 0 1 2; do
+  mkdir "$out/ordinary-$domain"
+  "$out/mask/native-five-geometry" "$out/mask/sources" --cpu-preflight \
+    "$out/ordinary-$domain" "--ordinary-draw-$domain"
+done
 ```
 
 Use the assertion-enabled GJP3 executor from the
@@ -600,6 +633,10 @@ for layout in full mixed; do
   python3 -B scripts/qualify_native_joint_geometry_live.py --gjp3-profile \
     "--original-${layout}-patch" --executor-build "$GJP3_OUT/executor" \
     --dut-dir "$GJP3_OUT/resharded"
+done
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-draw "$domain" \
+    --executor-build "$GJP3_OUT/executor" --dut-dir "$GJP3_OUT/resharded"
 done
 ```
 
@@ -657,9 +694,9 @@ Joint geometry submission uses the dedicated GJP2/GJP3 blocks. The version-1
 plan requires zero raster discard and reserved fields. Transform feedback and
 raster discard need their own joint admission and execution coverage.
 
-The P16/P17/P39/P40 gates require ordinary Gallium draw integration, the
-full joint resource and configuration matrix, and the two-CU VGA60 product
-qualification at a measured host frequency.
+The P16/P17/P39/P40 gates require DUT qualification of the ordinary Gallium
+draw and its fence, the full joint resource and configuration matrix, and
+the two-CU VGA60 product qualification at a measured host frequency.
 
 ## Reproduction
 

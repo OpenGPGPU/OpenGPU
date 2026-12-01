@@ -148,7 +148,8 @@ struct native_kernel_session {bool context_destroyed;struct native_kernel_profil
     struct native_kernel_record *records,*pending_record;unsigned record_count;struct opengpu_device gpu;struct opengpu_render_context context;
     struct opengpu_file render;struct drm_file file;struct drm_device drm;
     struct native_original *originals;struct drm_sched_job *head,*tail;
-    struct drm_syncobj sync[3];u64 next_seq;unsigned count;
+    struct drm_syncobj sync[3], registered_sync;u32 registered_sync_handle;
+    u64 next_seq;unsigned count;
     native_kernel_source_observer observer;void *record;struct dma_fence *hardware;
     struct opengpu_sched_job *submission_allocation;
     struct opengpu_protected_tessellation_joint_profile joint_profile;
@@ -186,8 +187,34 @@ static struct drm_gem_object *drm_gem_object_lookup(struct drm_file *f,u32 h)
 static struct opengpu_device *dev_get_drvdata(struct opengpu_device *d){return d;}
 static struct opengpu_render_context *opengpu_context_lookup(struct opengpu_file *f,u32 id)
 {assert(f->lock.held);return id==f->session->context.id?&f->session->context:NULL;}
+static bool dma_fence_is_signaled(struct dma_fence *f);
 static struct drm_syncobj *drm_syncobj_find(struct drm_file *f,u32 h)
-{return h<3?&f->driver_priv->session->sync[h]:NULL;}
+{
+    struct native_kernel_session *s = f->driver_priv->session;
+    if (h < sizeof(s->sync) / sizeof(s->sync[0]))
+        return &s->sync[h];
+    return h == s->registered_sync_handle ? &s->registered_sync : NULL;
+}
+int native_kernel_syncobj_register(struct native_kernel_session *s, u32 handle)
+{
+    if (!s || !handle)
+        return -EINVAL;
+    if (handle < sizeof(s->sync) / sizeof(s->sync[0]) || handle == s->registered_sync_handle)
+        return 0;
+    if (s->registered_sync_handle)
+        return -EBUSY;
+    s->registered_sync_handle = handle;
+    return 0;
+}
+int native_kernel_syncobj_status(struct native_kernel_session *s, u32 handle)
+{
+    struct drm_syncobj *sync = s ? drm_syncobj_find(&s->file, handle) : NULL;
+    if (!sync || !sync->fence)
+        return -ENOENT;
+    if (!dma_fence_is_signaled(sync->fence))
+        return 0;
+    return sync->fence->error ? sync->fence->error : 1;
+}
 static void drm_syncobj_put(struct drm_syncobj *s){(void)s;}
 static int drm_syncobj_find_fence(struct drm_file *f,u32 h,u64 point,u64 flags,struct dma_fence **out)
 {struct drm_syncobj *s=drm_syncobj_find(f,h);assert(!point&&!flags);
@@ -791,6 +818,7 @@ int native_kernel_session_destroy(struct native_kernel_session *s)
     for(struct native_original *o=s->originals;o;o=o->next)if(o->visible)native_kernel_original_close(s,o->handle);
     dma_fence_put(s->context.last_fence);
     for(unsigned i=0;i<3;i++)dma_fence_put(s->sync[i].fence);
+    dma_fence_put(s->registered_sync.fence);
     opengpu_admission_fini(&s->gpu);
 #ifdef OPENGPU_NATIVE_MMIO
     native_mmio_release(s);

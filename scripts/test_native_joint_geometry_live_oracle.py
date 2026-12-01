@@ -561,6 +561,11 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                              mesa_root=Path('/gpu'), patch_recipe=recipe, gjp3_profile=True)
             self.assertIn(f'--geometry-{recipe}-patch', gjp3[-1])
             self.assertTrue(gjp3[-1].endswith(f'--{recipe}-patch --gjp3-profile'))
+        for domain in range(RECORDS):
+            draw = controller.docker_command(Path('/joint-out'), 'geometry-draw', 30,
+                mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=domain)
+            self.assertIn('--geometry-pixel-mask', draw[-1])
+            self.assertTrue(draw[-1].endswith(f'--ordinary-draw-{domain}'))
         recipe = [mesa_case(n, True) for n in range(UNIFORM_RECOVERY_RECORDS)]
         for offset in range(0, UNIFORM_RECOVERY_RECORDS, 9):
             self.assertEqual(recipe[offset:offset + 9:2],
@@ -682,6 +687,11 @@ class JointGeometryLiveOracle(unittest.TestCase):
             self.assertEqual(image[point:point + 64], (shaded + clear) * 2)
             self.assertEqual(image[64 + 2 * 320 - 64:64 + 2 * 320], b'\xa5' * 64)
             self.assertEqual(image[64 + 4 * 320:], b'\xa5' * (4096 - 64 - 4 * 320))
+            ordinary = expected_image(attachment, pixel_mask=True, ordinary=True)
+            initial = expected_image(attachment, pixel_mask=True, ordinary=True, rendered=False)
+            self.assertEqual(initial[:1024], clear * 64)
+            self.assertEqual(ordinary[320:384], (shaded + clear) * 2)
+            self.assertEqual(ordinary[1024:], b'\xa5' * (4096 - 1024))
 
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []
