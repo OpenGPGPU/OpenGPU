@@ -1,0 +1,25 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef OPENGPU_NATIVE_FIVE_STAGE_H
+#define OPENGPU_NATIVE_FIVE_STAGE_H
+
+#include "opengpu_native_five_internal.h"
+#include "pipe/p_state.h"
+
+struct opengpu_native_five_stage {
+    const struct tgsi_token *tokens;
+    unsigned words;
+    enum pipe_shader_type next;
+    bool linked;
+    struct opengpu_native_tess_input_map input, output;
+    struct opengpu_native_fragment_reflection_v3 fragment;
+};
+
+/* Takes ownership of the NIR payload on every path. The token stream may
+ * also be lowered by the legacy VS/FS path. */
+struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_screen *,
+    const struct pipe_shader_state *, enum pipe_shader_type);
+void opengpu_native_five_stage_destroy(struct opengpu_native_five_stage *);
+/* Compile the bound shader variants and acquire their current constant views. */
+struct opengpu_native_five_source *opengpu_native_five_context_source(struct pipe_context *);
+
+#endif

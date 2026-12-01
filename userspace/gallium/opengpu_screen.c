@@ -58,6 +58,10 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
 {
     (void)screen;
     switch (param) {
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    case PIPE_CAP_GLSL_TESS_LEVELS_AS_INPUTS:
+        return pipe_opengpu_screen_joint_geometry(oscreen(screen)->gpu);
+#endif
     case PIPE_CAP_NPOT_TEXTURES:
     case PIPE_CAP_VERTEX_COLOR_UNCLAMPED:
     case PIPE_CAP_VERTEX_COLOR_CLAMPED:
@@ -157,6 +161,20 @@ static int screen_get_shader_param(struct pipe_screen *screen,
                                    enum pipe_shader_type shader,
                                    enum pipe_shader_cap param)
 {
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (shader >= PIPE_SHADER_VERTEX && shader <= PIPE_SHADER_FRAGMENT &&
+        pipe_opengpu_screen_joint_geometry(oscreen(screen)->gpu)) {
+        switch (param) {
+        case PIPE_SHADER_CAP_PREFERRED_IR: return PIPE_SHADER_IR_NIR;
+        case PIPE_SHADER_CAP_SUPPORTED_IRS: return (1u << PIPE_SHADER_IR_NIR) | (1u << PIPE_SHADER_IR_TGSI);
+        case PIPE_SHADER_CAP_INTEGERS: return 1;
+        case PIPE_SHADER_CAP_MAX_TEMPS: return 5;
+        case PIPE_SHADER_CAP_MAX_CONST_BUFFERS: return 13;
+        case PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE: return 4096;
+        default: break;
+        }
+    }
+#endif
     if (shader == PIPE_SHADER_COMPUTE) {
         uint32_t items, axis;
         if (pipe_opengpu_screen_compute_limits(oscreen(screen)->gpu, &items, &axis)) return 0;

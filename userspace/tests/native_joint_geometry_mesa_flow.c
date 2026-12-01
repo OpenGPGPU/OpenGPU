@@ -11,6 +11,7 @@
 #include "opengpu_native_sample_graphics.h"
 #include "opengpu_native_sample_program.h"
 #include "opengpu_native_five.h"
+#include "opengpu_native_five_stage.h"
 #include "opengpu_native_joint_build_source.h"
 #include "../../scripts/native_joint_geometry_live_bridge.h"
 
@@ -89,10 +90,33 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
         path(filenames[i], directory, name);
         files[i] = filenames[i];
     }
-    struct opengpu_native_five_link *link = opengpu_native_five_link_create(files);
+    struct opengpu_native_five_link *link = opengpu_native_five_link_create_nir(files);
     assert(link);
-    struct opengpu_native_five_program *program = opengpu_native_five_program_create_driver(pipe, link, 2);
-    assert(program);
+    const struct {
+        void *(*create)(struct pipe_context *, const struct pipe_shader_state *);
+        void (*bind)(struct pipe_context *, void *);
+        void (*destroy)(struct pipe_context *, void *);
+    } callbacks[5] = {
+        {pipe->create_vs_state, pipe->bind_vs_state, pipe->delete_vs_state},
+        {pipe->create_tcs_state, pipe->bind_tcs_state, pipe->delete_tcs_state},
+        {pipe->create_tes_state, pipe->bind_tes_state, pipe->delete_tes_state},
+        {pipe->create_gs_state, pipe->bind_gs_state, pipe->delete_gs_state},
+        {pipe->create_fs_state, pipe->bind_fs_state, pipe->delete_fs_state},
+    };
+    void *shaders[5];
+    assert(pipe->set_patch_vertices);
+    pipe->set_patch_vertices(pipe, 2);
+    for (unsigned s = 0; s < 5; s++) {
+        assert(callbacks[s].create && callbacks[s].bind && callbacks[s].destroy);
+        struct pipe_shader_state state = {.type = PIPE_SHADER_IR_NIR};
+        state.ir.nir = opengpu_native_five_link_take_nir(link, s);
+        assert(state.ir.nir);
+        assert(pipe->screen->get_shader_param(pipe->screen, pipe_stages[s], PIPE_SHADER_CAP_PREFERRED_IR) ==
+            PIPE_SHADER_IR_NIR);
+        shaders[s] = callbacks[s].create(pipe, &state);
+        assert(shaders[s]);
+        callbacks[s].bind(pipe, shaders[s]);
+    }
     struct opengpu_native_joint_view ubo = view(pipe->screen, 72 * UBO_STRIDE + 256, 0);
     uint32_t *values = map_view(&ubo);
     for (unsigned i = 0; i < ubo.bytes / 4; i++)
@@ -121,10 +145,10 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
         }
     }
     assert(buffers[71] && rebound_slot && !opengpu_native_five_bind_ubos(link, pipe, buffers, offsets, sizes));
-    struct opengpu_native_five_source *source = opengpu_native_five_source_create_bound(program);
+    struct opengpu_native_five_source *source = opengpu_native_five_context_source(pipe);
     assert(source);
     pipe->set_constant_buffer(pipe, rebound_stage, rebound_slot, false, NULL);
-    assert(!opengpu_native_five_source_create_bound(program) && errno == EINVAL);
+    assert(!opengpu_native_five_context_source(pipe) && errno == EINVAL);
     struct opengpu_native_joint_view rebound = view(pipe->screen, UBO_BYTES, 64);
     memset(map_view(&rebound), 0x5a, UBO_BYTES);
     buffers[71] = rebound.resource;
@@ -145,7 +169,11 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     for (unsigned i = 0; i < 5; i++)
         for (unsigned slot = 0; slot < 13; slot++)
             pipe->set_constant_buffer(pipe, pipe_stages[i], slot, false, NULL);
-    opengpu_native_five_program_destroy(program);
+    for (unsigned s = 0; s < 5; s++) {
+        callbacks[s].bind(pipe, NULL);
+        callbacks[s].destroy(pipe, shaders[s]);
+    }
+    assert(!opengpu_native_five_context_source(pipe) && errno == EINVAL);
     opengpu_native_five_link_destroy(link);
     pipe_resource_reference(&rebound.resource, NULL);
     pipe_resource_reference(&ubo.resource, NULL);

@@ -194,30 +194,15 @@ struct opengpu_native_five_source *opengpu_native_five_source_retain(
 void opengpu_native_five_source_destroy(struct opengpu_native_five_source *s){if(!s||--s->refs)return;opengpu_native_five_release(s->bindings);opengpu_native_five_program_destroy(s->program);free(s);}
 int opengpu_native_five_source_describe(const struct opengpu_native_five_source *s,struct opengpu_native_five_description *out){if(!s||!out){errno=EINVAL;return -1;}*out=s->d;return 0;}
 
-struct opengpu_native_five_program *opengpu_native_five_program_create(struct pipe_context *pipe,const struct opengpu_native_five_link *link,unsigned vertices){
-    struct opengpu_native_five_input input={0};
-    if(opengpu_native_five_link_capture(link,&input))return NULL;
-    return opengpu_native_five_compile(pipe,&input,vertices);
-}
-
-struct opengpu_native_five_program *opengpu_native_five_program_create_options(struct pipe_context *pipe,
-    const struct opengpu_native_five_link *link,unsigned vertices,const struct opengpu_native_five_compile_options *options){
-    struct opengpu_native_five_input input={0};
-    if(opengpu_native_five_link_capture(link,&input))return NULL;
-    return opengpu_native_five_compile_options(pipe,&input,vertices,options);
-}
-
-struct opengpu_native_five_program *opengpu_native_five_program_create_driver(struct pipe_context *pipe,
-    const struct opengpu_native_five_link *link, unsigned vertices)
+struct opengpu_native_five_program *opengpu_native_five_compile_driver(struct pipe_context *pipe,
+    const struct opengpu_native_five_input *input, unsigned vertices)
 {
     struct opengpu_native_joint_geometry_runtime runtime;
-    struct opengpu_native_five_input input = {0};
     unsigned context = opengpu_gallium_context_id(pipe);
 
-    if (!context || !link || !vertices || vertices > 32) { errno = EINVAL; return NULL; }
+    if (!context || !input || !vertices || vertices > 32) { errno = EINVAL; return NULL; }
     int fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen));
-    if (opengpu_native_joint_geometry_runtime_query(fd, &runtime) ||
-        opengpu_native_five_link_capture(link, &input))
+    if (opengpu_native_joint_geometry_runtime_query(fd, &runtime))
         return NULL;
-    return native_five_compile(pipe, &input, vertices, context, false, runtime.geometry_pixel_mask);
+    return native_five_compile(pipe, input, vertices, context, false, runtime.geometry_pixel_mask);
 }

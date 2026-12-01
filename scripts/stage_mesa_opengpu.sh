@@ -284,6 +284,12 @@ libopengpu_gallium = static_library(
     'opengpu_cs_emit.c',
     'opengpu_native_uniform_emit.c',
     'opengpu_native_fragment_v2.c',
+    'opengpu_native_fragment_v3.c',
+    'opengpu_native_tess_uniform_emit.c',
+    'opengpu_native_geometry_emit.c',
+    'opengpu_native_five_stage.c',
+    'opengpu_native_five_program.c',
+    'opengpu_native_five_constants.c',
     'opengpu_native_graphics.c',
     'opengpu_native_graphics_v2.c',
     'opengpu_native_draw_v2.c',
@@ -299,9 +305,9 @@ libopengpu_gallium = static_library(
     inc_include, inc_src, inc_gallium, inc_gallium_aux,
     include_directories('.'),
   ],
-  c_args : ['-DHAVE_ENDIAN_H'],
+  c_args : ['-DHAVE_ENDIAN_H', '-DOPENGPU_GALLIUM_JOINT_GEOMETRY=1'],
   gnu_symbol_visibility : 'hidden',
-  dependencies : [dep_libdrm, idep_mesautil],
+  dependencies : [dep_libdrm, idep_mesautil, idep_nir_headers],
 )
 
 driver_opengpu = declare_dependency(

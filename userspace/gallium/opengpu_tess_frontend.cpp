@@ -28,6 +28,7 @@ extern "C" {
 #include "opengpu_native_fragment_reflection_v2.h"
 #include "opengpu_native_fragment_reflection_v3.h"
 #include "opengpu_native_five_internal.h"
+#include "opengpu_native_linked_nir.h"
 
 static const gl_shader_stage stages[] = {MESA_SHADER_VERTEX, MESA_SHADER_TESS_CTRL,
     MESA_SHADER_TESS_EVAL, MESA_SHADER_GEOMETRY, MESA_SHADER_FRAGMENT};
@@ -82,6 +83,7 @@ struct graphics_program {
     standalone_options options;
     gl_shader_program *program;
     const tgsi_token *tokens[5];
+    nir_shader *nir_sources[5];
     unsigned color_types[4];
     opengpu_native_tess_input_map evaluation_inputs,control_outputs,geometry_inputs,geometry_outputs;
     bool joint;opengpu_native_joint_input captured;
@@ -89,7 +91,7 @@ struct graphics_program {
 };
 static int type_size(const glsl_type *type, bool) { return glsl_count_vec4_slots(type, false, false); }
 
-static void *compile(const char *const files[5], const char *prefix,unsigned family)
+static void *compile(const char *const files[5], const char *prefix,unsigned family, bool keep_nir = false)
 {
     if (!files || !files[0] || !files[4]) return nullptr;
     bool joint=family==1,five=family==2;
@@ -224,20 +226,8 @@ static void *compile(const char *const files[5], const char *prefix,unsigned fam
             if(stage==MESA_SHADER_GEOMETRY&&five){modes[nm++]={5,nir_var_shader_in};modes[nm++]={6,nir_var_shader_out};}
             if(stage==MESA_SHADER_FRAGMENT)modes[nm++]={five?7u:5u,nir_var_shader_in};
             for(unsigned q=0;q<nm;q++){
-                auto &map=five?f->captured_five.maps[modes[q].slot]:f->captured.maps[modes[q].slot];map.version=1;
-                nir_foreach_variable_with_modes(var,nir,modes[q].mode){
-                    if(var->data.location==VARYING_SLOT_PRIMITIVE_ID&&!(five&&stage==MESA_SHADER_GEOMETRY&&modes[q].mode==nir_var_shader_out))continue;
-                    if(stage==MESA_SHADER_FRAGMENT && (var->data.location<VARYING_SLOT_VAR0||var->data.location>=VARYING_SLOT_PATCH0))continue;
-                    if(map.count==64||var->data.location_frac){map.version=0;break;}
-                    auto *type=var->type;bool pv=nir_is_arrayed_io(var,stage);if(pv)type=glsl_get_array_element(type);
-                    auto &span=map.spans[map.count++];span.first=var->data.driver_location;
-                    span.slots=glsl_count_attribute_slots(type,false);span.per_vertex=pv;span.compact=var->data.compact;
-                    unsigned location=var->data.location;
-                    if(location>=VARYING_SLOT_VAR0&&location<VARYING_SLOT_PATCH0){span.semantic=TGSI_SEMANTIC_GENERIC;span.index=location-VARYING_SLOT_VAR0;}
-                    else tgsi_get_gl_varying_semantic((gl_varying_slot)location,true,&span.semantic,&span.index);
-                    unsigned n=span.compact?glsl_get_length(type):glsl_get_vector_elements(glsl_without_array_or_matrix(type));
-                    if(!n||n>4){map.version=0;break;}span.mask=(1u<<n)-1;
-                }
+                auto &map=five?f->captured_five.maps[modes[q].slot]:f->captured.maps[modes[q].slot];
+                opengpu_native_linked_nir_map(nir, modes[q].mode==nir_var_shader_out, &map);
             }
         }
         nir_validate_shader(nir, "actual linked graphics uniform frontend");
@@ -254,6 +244,8 @@ static void *compile(const char *const files[5], const char *prefix,unsigned fam
             if(joint)f->captured.fragment.color_types[var->data.driver_location]=f->color_types[var->data.driver_location];
             if(five)f->captured_five.fragment.color_types[target]=f->color_types[target];
         }
+        if (keep_nir)
+            f->nir_sources[i] = nir_shader_clone(nullptr, nir);
         f->tokens[i] = static_cast<const tgsi_token *>(nir_to_tgsi(nir, &screen));
         shader->Program->nir = nullptr; assert(f->tokens[i]);
         if(joint){unsigned j=i==4?3:i;f->captured.tokens[j]=f->tokens[i];f->captured.words[j]=tgsi_num_tokens(f->tokens[i]);}
@@ -327,6 +319,7 @@ extern "C" void opengpu_tess_frontend_destroy(void *p)
 {
     auto *f=static_cast<graphics_program *>(p);if(!f)return;
     for(auto *t:f->tokens)if(t)ureg_free_tokens(t);
+    for(auto *nir:f->nir_sources)ralloc_free(nir);
     if (f->program) {
         for (auto stage : stages) {
             auto *shader = f->program->_LinkedShaders[stage];
@@ -361,6 +354,19 @@ extern "C" int opengpu_native_joint_link_capture(const opengpu_native_joint_link
 }
 
 extern "C" opengpu_native_five_link *opengpu_native_five_link_create(const char *const files[5]){return static_cast<opengpu_native_five_link *>(compile(files,nullptr,2));}
+extern "C" opengpu_native_five_link *opengpu_native_five_link_create_nir(const char *const files[5])
+{
+    return static_cast<opengpu_native_five_link *>(compile(files, nullptr, 2, true));
+}
+extern "C" void *opengpu_native_five_link_take_nir(opengpu_native_five_link *p, unsigned stage)
+{
+    auto *f = reinterpret_cast<graphics_program *>(p);
+    if (!f || !f->five || stage >= 5)
+        return nullptr;
+    auto *nir = f->nir_sources[stage];
+    f->nir_sources[stage] = nullptr;
+    return nir;
+}
 extern "C" void opengpu_native_five_link_destroy(opengpu_native_five_link *p){opengpu_tess_frontend_destroy(p);}
 extern "C" unsigned opengpu_native_five_blocks(const opengpu_native_five_link *p,unsigned stage){return opengpu_tess_frontend_blocks(const_cast<opengpu_native_five_link *>(p),stage);}
 extern "C" unsigned opengpu_native_five_binding(const opengpu_native_five_link *p,unsigned stage,unsigned block){return opengpu_tess_frontend_binding(const_cast<opengpu_native_five_link *>(p),stage,block);}
