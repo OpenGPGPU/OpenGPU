@@ -698,6 +698,12 @@ accepted program, cookie, context and Sv32 root across subsequent MMIO
 writes. Admission tests exercise malformed roots, cancellation during the
 feedback owner switch and healthy reuse.
 
+The shared image owner passed the 4×4 GNQ7/8/9 test with one feedback object.
+The test pauses and resumes the object on each domain, holds an invalidate
+through the first retirement, and observes a delayed physical frame-store
+fault during cancellation on the second domain. The third domain retires
+successfully and ends the same feedback object.
+
 The protected joint geometry discovery still uses the verified render
 profiles. The development-only feedback configuration requires its own
 verified profile, DRM-backed object and buffer lifetime, Gallium
@@ -711,6 +717,8 @@ sbt -batch -Dopengpu.simJobs=2 -Dopengpu.simLowMem=1 \
 sbt -batch -Dopengpu.simJobs=2 -Dopengpu.simLowMem=1 \
   'testOnly opengpu.system.TessellationFeedbackAdmissionSpec opengpu.system.TessellationHostAxiCommandSpec' \
   'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "elaborate joint geometry feedback"'
+sbt -batch -Dopengpu.simJobs=2 -Dopengpu.simLowMem=1 -Dopengpu.simReleaseHeap=1 \
+  'testOnly opengpu.system.TessellationJointEmptyFrameSpec -- -z "retain one feedback object"'
 ```
 
 ## Validation
