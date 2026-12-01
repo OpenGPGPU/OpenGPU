@@ -746,13 +746,25 @@ and full 128 KiB L2 declarations and matches the remaining discovery words.
 Add `--full-capacity` to the GJP4 replay commands to require a 128 KiB L2
 discovery result before starting the Mesa producer.
 The full factory passed FIRRTL elaboration and firtool 1.158 RTL lowering
-with the pinned SRAM models. Its live replay and matched product results
-remain pending.
+with the pinned SRAM models. The assertion-enabled FlashSim executor reported
+131,072 bytes of L2 in an independent probe. The same executable passed two
+continuous original Gallium draws in each of isoline, triangle and quad.
+The second draw restored the first GTF1 checkpoint and appended with no
+intervening reset. The replay checked the original GS bytes and guards,
+checkpoint counters and offsets, four MSAA attachments, both application
+fences and final PTE and context cleanup. Quad preserved all framebuffer
+bytes during raster discard. These recipes used 4×4 attachments. The
+matched dual-CU VGA60 product result remains pending.
 [Four-engine preparation](PROTECTED_TESSELLATION_JOINT_BUILD.md#four-engine-target-replay)
 
 ```sh
 sbt -batch 'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "describe the protected joint geometry feedback factory"'
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --full-capacity \
+    --original-feedback-append "$domain" --executor-build "$GJP4_FULL_OUT/executor" \
+    --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+done
 ```
 
 The kernel GTF1 control uses an unexported, uncached RW/NX page. Its Sv32
