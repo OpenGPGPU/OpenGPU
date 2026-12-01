@@ -200,6 +200,11 @@
   计算 fence 在几何写响应仍保留时独立退役，随后四 MRT、GNZ3、物理 guard 与映射清理均通过。
   完整资源与配置、通用 DRM 并发和 2-CU VGA60 仍待验收，完成数为 15/40。
   [结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-original-mesa-replay)。
+- P39 的 [#997](https://github.com/OpenGPGPU/OpenGPU/pull/997) 在双 CU 私有几何路径通过原 Mesa
+  三域五实例回放。base instance 7、divisor 2 和原索引源在实际保护记录中逐项核对，
+  每域完成五个 patch 和五个 GS 输出，四个 MRT 各命中三个独立像素位置。物理保护区、
+  GNZ3 与映射清理均通过。公开提交、完整联合矩阵和 2-CU VGA60 仍待验收。
+  [结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-base-instance-and-divisor-replay)。
 - P16 原 draw catalog/invocation range 捕获、内部语言程序 v3、程序快照
   权限边界与 FS8/9 私有程序验证的六个逻辑提交已通过 #825 合入。
   [交付范围、结果与限制](P16_INVOCATION_SOURCE_DELIVERY.md)：准确交付源完整 host
