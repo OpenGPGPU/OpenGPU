@@ -55,6 +55,81 @@ static int opengpu_hw_invalidate_buffer_locked(struct opengpu_device *gpu,
 }
 static struct opengpu_device *copy_gpu;
 static unsigned sealed_dma_copies;
+#define dma_rmb() ((void)0)
+#include "../opengpu_protected_feedback.c"
+
+static unsigned feedback_submissions, feedback_resets, feedback_primitives;
+static bool feedback_live, feedback_bad_commit;
+static int feedback_recovery_error;
+
+static int opengpu_hw_feedback_submit_locked(struct opengpu_device *gpu, const struct opengpu_vm *vm,
+    const struct opengpu_feedback_command *command, bool *accepted)
+{
+    struct opengpu_transform_feedback_record *record;
+    const struct opengpu_snapshot_lease *lease;
+    struct fixture_buffer_record *backing;
+    u32 action, flags = 7;
+
+    assert(gpu->hw.submit_lock.held && !gpu->hw.wedged && vm->reservations);
+    for (lease = gpu->mmu.snapshot_leases; lease; lease = lease->next)
+        if (lease->feedback && lease->owner == vm && lease->va == command->address)
+            break;
+    assert(lease && lease->active && lease->mapped);
+    for (backing = fixture_buffers; backing && backing->dma != lease->base; backing = backing->next)
+        ;
+    assert(backing && backing->size == MMU_PAGE_SIZE);
+    record = backing->cpu;
+    action = le32_to_cpu(record->action);
+    assert(le32_to_cpu(record->magic) == 0x47544601 && command->bytes == 512);
+    assert(((u64)command->limit_hi << 32 | command->limit_lo) == (u64)command->address + 512);
+    assert(command->context == le32_to_cpu(record->context) &&
+           command->program == le32_to_cpu(record->program) && command->cookie == le32_to_cpu(record->cookie));
+    assert(le32_to_cpu(record->root) == (0x80000000u | vm->asid << 22 | (u32)(vm->root.dma >> 12)));
+    assert(!record->operation_flags && !record->operation_status);
+
+    if (action == 0 || action == 4) {
+        assert(!feedback_live);
+        feedback_live = true;
+    } else {
+        assert(feedback_live);
+        if (action == 1 || action == 5) {
+            feedback_live = false;
+            flags = 6;
+        }
+        if (action == 2) {
+            u32 vertices = feedback_primitives * (le32_to_cpu(record->kind) + 1);
+
+            record->layout_flags |= cpu_to_le32(2);
+            record->primitives_lo = cpu_to_le32(feedback_primitives);
+            record->vertices_lo = cpu_to_le32(vertices);
+            for (unsigned i = 0; i < le32_to_cpu(record->buffers); i++)
+                record->offsets[i].lo = cpu_to_le32(vertices * le32_to_cpu(record->components[i]) * 4);
+        } else if (action == 1 || action == 3) {
+            record->layout_flags &= cpu_to_le32(~2u);
+        }
+    }
+    assert(command->expected_flags == flags);
+    if (!feedback_bad_commit)
+        record->operation_flags = cpu_to_le32(flags);
+    ++feedback_submissions;
+    *accepted = true;
+    return 0;
+}
+
+static int opengpu_hw_feedback_recover_locked(struct opengpu_device *gpu)
+{
+    const struct opengpu_snapshot_lease *lease;
+
+    assert(gpu->hw.submit_lock.held);
+    for (lease = gpu->mmu.snapshot_leases; lease && !lease->feedback; lease = lease->next)
+        ;
+    assert(lease && lease->active && lease->mapped && lease->owner->reservations);
+    ++feedback_resets;
+    if (!feedback_recovery_error)
+        feedback_live = false;
+    return feedback_recovery_error;
+}
+
 static void *snapshot_copy(void *destination,const void *source,size_t bytes);
 #pragma push_macro("memcpy")
 #undef memcpy
@@ -378,6 +453,162 @@ static void resource_owner_test(struct opengpu_device *gpu,
     puts("private native resources: real RO/RW NX leaves, reserved gaps, metadata relocation, revoke quarantine/cancel and reuse PASS (C only)");
 }
 
+static void feedback_record_test(void)
+{
+    struct opengpu_feedback_control control = {
+        .context = 7, .cookie = 11, .program = 19, .root = 0x82800001,
+        .layout = {.kind = 2, .buffers = 1, .interleaved = true, .components = {1},
+                   .selectors = {68}, .views = {{0xffffffe0u, 1ULL << 32}}},
+    };
+    struct opengpu_transform_feedback_record record, valid;
+    struct opengpu_feedback_command command;
+    struct opengpu_feedback_checkpoint checkpoint;
+
+    assert(!opengpu_feedback_control_encode(&control, 0xfffffe00u, &record, &command));
+    assert(!command.limit_lo && command.limit_hi == 1 && command.expected_flags == 7);
+    assert(!record.views[0].limit_lo && le32_to_cpu(record.views[0].limit_hi) == 1);
+    assert(opengpu_feedback_control_encode(&control, 0xfffffe40u, &record, &command) == -EINVAL);
+    assert(record.context == cpu_to_le32(7) && command.address == 0xfffffe00u);
+    control.layout.selectors[0] = 69;
+    assert(opengpu_feedback_control_encode(&control, 0xfffffe00u, &record, &command) == -EINVAL);
+    control.layout.selectors[0] = 68;
+    control.action = OPENGPU_TF_ACTION_PAUSE;
+    assert(!opengpu_feedback_control_encode(&control, 0xfffffe00u, &record, &command));
+    record.operation_flags = cpu_to_le32(7);
+    record.layout_flags |= cpu_to_le32(2);
+    record.primitives_lo = cpu_to_le32(1);
+    record.vertices_lo = cpu_to_le32(3);
+    record.offsets[0].lo = cpu_to_le32(12);
+    assert(!opengpu_feedback_control_decode(&control, &record, 7, &checkpoint));
+    assert(checkpoint.paused && checkpoint.primitives == 1 && checkpoint.vertices == 3 &&
+           checkpoint.offsets[0] == 12 && !checkpoint.status);
+    valid = record;
+    assert(opengpu_feedback_control_decode(&control, &valid, (1ULL << 32) | 7, &checkpoint) == -EIO);
+    record.root ^= cpu_to_le32(1);
+    assert(opengpu_feedback_control_decode(&control, &record, 7, &checkpoint) == -EIO);
+    record = valid;
+    record.selectors[63] = cpu_to_le32(1);
+    assert(opengpu_feedback_control_decode(&control, &record, 7, &checkpoint) == -EIO);
+    record = valid;
+    record.offsets[0].lo = cpu_to_le32(8);
+    assert(opengpu_feedback_control_decode(&control, &record, 7, &checkpoint) == -EIO);
+    record = valid;
+    record.primitives_hi = record.vertices_hi = cpu_to_le32(1);
+    assert(opengpu_feedback_control_decode(&control, &record, 7, &checkpoint) == -EIO);
+    assert(checkpoint.paused && checkpoint.primitives == 1 && checkpoint.vertices == 3 &&
+           checkpoint.offsets[0] == 12 && !checkpoint.status);
+}
+
+static void feedback_owner_test(struct opengpu_device *gpu, struct opengpu_render_context *context,
+    struct opengpu_vm *attacker)
+{
+    struct opengpu_private_feedback_capture capture = {
+        .program = 19, .cookie = 11, .kind = 1, .buffers = 2,
+        .components = {1, 2}, .selectors = {2, 0, 0, 0, 63, 68},
+    };
+    struct opengpu_private_snapshot *owner = opengpu_private_snapshot_create(gpu, context);
+    struct opengpu_private_snapshot *other;
+    struct opengpu_feedback_checkpoint checkpoint = {0};
+    struct opengpu_feedback_checkpoint other_checkpoint = {0};
+    struct opengpu_buffer output;
+    struct snapshot_segment *segment;
+    dma_addr_t va = 0;
+    u32 metadata = 0, target, alias, id, value = 0;
+    u32 *leaf, pte, *other_leaf;
+
+    assert(!IS_ERR(owner) && !opengpu_buffer_alloc(gpu, &output, MMU_PAGE_SIZE));
+    assert(opengpu_mmu_vm_map_feedback_anywhere(gpu, &context->vm, output.dma, &va) == -EACCES && !va);
+    assert(!opengpu_private_snapshot_append(owner, &metadata, sizeof(metadata), &id));
+    assert(!opengpu_private_snapshot_resource(owner, MMU_PAGE_SIZE, &target));
+    assert(!opengpu_private_snapshot_resource_map(owner, target, 0, output.dma, output.size, true));
+    assert(!opengpu_private_snapshot_resource(owner, MMU_PAGE_SIZE, &alias));
+    assert(!opengpu_private_snapshot_resource_map(owner, alias, 0, output.dma, output.size, true));
+    capture.targets[0].resource = target;
+    capture.targets[0].offset = 64;
+    capture.targets[0].bytes = 32;
+    capture.targets[1].resource = alias;
+    capture.targets[1].offset = 128;
+    capture.targets[1].bytes = 32;
+    assert(!opengpu_private_snapshot_enable_feedback(owner, &capture));
+    assert(opengpu_private_snapshot_enable_feedback(owner, &capture) == -EINVAL);
+    segment = owner->feedback->segment;
+    assert(opengpu_private_snapshot_relocate(owner, id, 0, segment->id, 0,
+        OPENGPU_PRIVATE_SNAPSHOT_VA32) == -EACCES);
+    assert(opengpu_private_snapshot_relocate(owner, segment->id, 0, id, 0,
+        OPENGPU_PRIVATE_SNAPSHOT_VA32) == -EACCES);
+    assert(!opengpu_private_snapshot_prepare(owner) && !opengpu_private_snapshot_publish(owner));
+    assert(opengpu_private_snapshot_address(owner, segment->id, &value) == -ERANGE && !value);
+    assert(opengpu_private_snapshot_read32(owner, segment->id, 0, &value) == -ERANGE && !value);
+    assert(opengpu_mmu_vm_map_code_snapshot_anywhere(gpu, attacker, segment->backing.dma,
+        MMU_PAGE_SIZE, 2, &va) == -EACCES && !va);
+    assert(opengpu_mmu_vm_unmap(gpu, &context->vm, segment->va, MMU_PAGE_SIZE) == -EACCES);
+    assert(!opengpu_mmu_vm_map(gpu, attacker, 0x7000, output.dma, MMU_PAGE_SIZE, 2));
+    other_leaf = &((u32 *)vm_live_l1(attacker, 0)->cpu)[7];
+    leaf = &((u32 *)vm_live_l1(&context->vm, 0)->cpu)[segment->va / MMU_PAGE_SIZE];
+    pte = *leaf;
+    assert(pte == mmu_leaf_pte(segment->backing.dma, 2));
+
+    other = opengpu_private_snapshot_create(gpu, context);
+    assert(!IS_ERR(other));
+    assert(!opengpu_private_snapshot_resource(other, MMU_PAGE_SIZE, &target));
+    assert(!opengpu_private_snapshot_resource_map(other, target, 0, output.dma, output.size, true));
+    capture.targets[0].resource = capture.targets[1].resource = target;
+    capture.cookie++;
+    assert(!opengpu_private_snapshot_enable_feedback(other, &capture));
+    assert(!opengpu_private_snapshot_prepare(other) && !opengpu_private_snapshot_publish(other));
+
+    mutex_lock(&gpu->hw.submit_lock);
+    *leaf |= MMU_PTE_X;
+    assert(opengpu_private_snapshot_feedback_control_locked(owner, 0, &checkpoint) == -EACCES);
+    *leaf = pte;
+    *other_leaf = mmu_leaf_pte_snapshot(segment->backing.dma, 2);
+    assert(opengpu_private_snapshot_feedback_control_locked(owner, 0, &checkpoint) == -EACCES);
+    *other_leaf = mmu_leaf_pte_private(output.dma, 2);
+    owner->feedback->capture.targets[1].offset = 68;
+    assert(opengpu_private_snapshot_feedback_control_locked(owner, 0, &checkpoint) == -EINVAL);
+    owner->feedback->capture.targets[1].offset = 128;
+    assert(!feedback_submissions && !feedback_resets);
+    assert(!opengpu_private_snapshot_feedback_control_locked(owner, 0, &checkpoint));
+    assert(feedback_live && !checkpoint.paused);
+    assert(opengpu_private_snapshot_feedback_control_locked(other, 0, &other_checkpoint) == -EBUSY);
+    assert(opengpu_private_snapshot_feedback_control_locked(owner, 5, &checkpoint) == -EINVAL);
+    feedback_primitives = 2;
+    assert(!opengpu_private_snapshot_feedback_control_locked(owner, 2, &checkpoint));
+    assert(checkpoint.paused && checkpoint.vertices == 4 && checkpoint.primitives == 2 &&
+        checkpoint.offsets[0] == 16 && checkpoint.offsets[1] == 32);
+    assert(!opengpu_private_snapshot_feedback_control_locked(owner, 5, &checkpoint));
+    assert(!feedback_live && checkpoint.paused);
+    assert(!opengpu_private_snapshot_feedback_control_locked(other, 0, &other_checkpoint));
+    assert(!opengpu_private_snapshot_feedback_control_locked(other, 1, &other_checkpoint));
+    assert(!other_checkpoint.primitives && checkpoint.primitives == 2);
+    assert(!opengpu_private_snapshot_feedback_control_locked(owner, 4, &checkpoint));
+    assert(feedback_live && checkpoint.paused);
+    assert(!opengpu_private_snapshot_feedback_control_locked(owner, 3, &checkpoint));
+    assert(!checkpoint.paused && checkpoint.vertices == 4);
+    assert(!opengpu_private_snapshot_feedback_control_locked(owner, 1, &checkpoint));
+    assert(!feedback_live && !checkpoint.paused && checkpoint.primitives == 2);
+
+    feedback_bad_commit = true;
+    assert(opengpu_private_snapshot_feedback_control_locked(owner, 0, &checkpoint) == -EIO);
+    assert(!feedback_live && feedback_resets == 1 && checkpoint.primitives == 2);
+    feedback_bad_commit = false;
+    assert(!opengpu_private_snapshot_feedback_control_locked(owner, 0, &checkpoint));
+    mutex_unlock(&gpu->hw.submit_lock);
+    assert(!opengpu_private_snapshot_retire(other) && gpu->hw.feedback_owner == owner);
+
+    feedback_recovery_error = -ETIMEDOUT;
+    assert(opengpu_private_snapshot_retire(owner) == -ETIMEDOUT);
+    assert(feedback_live && feedback_resets == 2 && segment->mapped && segment->lease.active &&
+        context->vm.reservations && gpu->hw.wedged);
+    feedback_recovery_error = 0;
+    gpu->hw.wedged = false;
+    assert(!opengpu_private_snapshot_retire(owner));
+    assert(!feedback_live && feedback_resets == 3 && !context->vm.reservations && !gpu->mmu.snapshot_leases);
+    assert(!opengpu_mmu_vm_unmap(gpu, attacker, 0x7000, MMU_PAGE_SIZE));
+    opengpu_buffer_free(gpu, &output);
+    puts("protected GTF1: exact record and cursor, exclusive RW/NX page, original target aliases, lifecycle, recovery and reuse PASS (C only)");
+}
+
 #ifndef OPENGPU_PRIVATE_SNAPSHOT_TEST_MAIN
 #define OPENGPU_PRIVATE_SNAPSHOT_TEST_MAIN main
 #endif
@@ -390,6 +621,7 @@ int OPENGPU_PRIVATE_SNAPSHOT_TEST_MAIN(void)
     u32 metadata, data, value, address;
     int allocations;
     assert(!mmu_regression_main());
+    feedback_record_test();
     /* Independent literal byte oracle at the 33-bit exclusive-limit edge.
      * The source guards must survive both success and rejected pointer cases. */
     {
@@ -516,6 +748,7 @@ int OPENGPU_PRIVATE_SNAPSHOT_TEST_MAIN(void)
     resource_owner_test(&gpu, &context);
     simultaneous_owner_test(&gpu, &context);
     native_root_view_test(&gpu, &context);
+    feedback_owner_test(&gpu, &context, &attacker);
     opengpu_mmu_vm_destroy(&gpu, &attacker);
     opengpu_mmu_vm_destroy(&gpu, &context.vm);
     opengpu_mmu_fini(&gpu);

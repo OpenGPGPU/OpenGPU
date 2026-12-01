@@ -89,7 +89,7 @@ int opengpu_private_snapshot_bind_joint_geometry_mask(struct opengpu_private_sna
 
     if(!owner || owner->phase!=SNAPSHOT_BUILD || owner->joint_geometry_mask_root)return -EINVAL;
     root=snapshot_segment_find(owner,id);
-    if(!root || root->executable || root->bytes!=OPENGPU_JOINT_GEOMETRY_ROOT_BYTES)return -EINVAL;
+    if(!root || root->executable || root->feedback || root->bytes!=OPENGPU_JOINT_GEOMETRY_ROOT_BYTES)return -EINVAL;
     owner->joint_geometry_mask_root=root;
     return 0;
 }

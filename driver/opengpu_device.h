@@ -37,6 +37,7 @@ struct opengpu_drm;
 struct opengpu_private_snapshot;
 struct opengpu_private_compute;
 struct opengpu_render_context;
+struct opengpu_feedback_command;
 
 #define OPENGPU_NAME            "riscv-simt-opengpu"
 #define OPENGPU_COMPUTE_NAME    "opengpu0"
@@ -157,6 +158,8 @@ struct opengpu_hw {
     /* Immutable identity of the verified native command's held completion. */
     u32 native_context, native_pass, native_generation;
     struct opengpu_private_snapshot *native_pending_owner;
+    /* Hardware GTF1 residency follows submit_lock and the retained owner. */
+    struct opengpu_private_snapshot *feedback_owner;
     struct opengpu_protected_tessellation_joint_profile joint_tessellation;
     struct opengpu_tessellation_joint_completion *joint_pending_completion;
     struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry;
@@ -238,9 +241,8 @@ struct opengpu_vm_reservation {
     bool active;
 };
 
-/* Driver-private descriptor backing. A producer seals freshly allocated,
- * unexported pages before publishing their RO mappings. No GEM object or CPU
- * mapping is exposed; the enclosing job owns this node through VM retirement.
+/* Unexported descriptor, code or feedback backing. No GEM object or CPU
+ * mapping is exposed. The enclosing job owns this node through VM retirement.
  * Entries are linked rather than capped by a draw/state-count limit. */
 struct opengpu_snapshot_lease {
     struct opengpu_snapshot_lease *next;
@@ -248,7 +250,7 @@ struct opengpu_snapshot_lease {
     dma_addr_t base;
     dma_addr_t va;
     size_t size;
-    bool active, mapped, executable;
+    bool active, mapped, executable, feedback;
 };
 
 /** ASID-0 identity GPU MMU: one root table of 4 MiB superpages, split into
@@ -523,6 +525,11 @@ int opengpu_hw_flush_tlb_asid(struct opengpu_device *gpu, u32 asid);
 int opengpu_hw_flush_tlb_vpn(struct opengpu_device *gpu, u32 vpn);
 /* Caller holds submit_lock until its page-table update and flush finish. */
 int opengpu_hw_wait_idle_locked(struct opengpu_device *gpu);
+/* Internal GTF1 transport. A successful wait has matched the IRQ command
+ * identity and exact acknowledgement flags and popped the completion slot. */
+int opengpu_hw_feedback_submit_locked(struct opengpu_device *gpu, const struct opengpu_vm *vm,
+    const struct opengpu_feedback_command *command, bool *accepted);
+int opengpu_hw_feedback_recover_locked(struct opengpu_device *gpu);
 /* Internal physical cache operation; caller owns submit_lock and the exact
  * retained backing. Waits for real invalidate completion before returning. */
 int opengpu_hw_invalidate_buffer_locked(struct opengpu_device *gpu,
@@ -579,6 +586,11 @@ int opengpu_mmu_vm_map_snapshot_anywhere(struct opengpu_device *gpu,
 int opengpu_mmu_verify_snapshot_locked(struct opengpu_device *gpu,
                                        const struct opengpu_vm *vm,
                                        dma_addr_t va, dma_addr_t pa, size_t size);
+/* GTF1 has one kernel-owned page with a sole owner RW/NX mapping. */
+int opengpu_mmu_vm_map_feedback_anywhere(struct opengpu_device *gpu,
+    struct opengpu_vm *vm, dma_addr_t pa, dma_addr_t *va);
+int opengpu_mmu_verify_feedback_locked(struct opengpu_device *gpu,
+    const struct opengpu_vm *vm, dma_addr_t va, dma_addr_t pa);
 /* Acquire/release under submit_lock. Both wait for hardware idle before
  * examining all registered VMs. Acquire precedes publication; release follows
  * every mapping's successful revocation. Failures retain the active lease.
@@ -590,6 +602,8 @@ int opengpu_mmu_snapshot_acquire_locked(struct opengpu_device *gpu,
 int opengpu_mmu_code_snapshot_acquire_locked(struct opengpu_device *gpu,
     struct opengpu_snapshot_lease *lease, const struct opengpu_vm *owner,
     dma_addr_t base, size_t size);
+int opengpu_mmu_feedback_acquire_locked(struct opengpu_device *gpu,
+    struct opengpu_snapshot_lease *lease, const struct opengpu_vm *owner, dma_addr_t base);
 int opengpu_mmu_snapshot_release_locked(struct opengpu_device *gpu,
     struct opengpu_snapshot_lease *lease);
 int opengpu_mmu_snapshot_unmap(struct opengpu_device *gpu,

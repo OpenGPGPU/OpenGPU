@@ -9,6 +9,7 @@
 #include "opengpu_private_snapshot.h"
 #include "opengpu_native_binned_abi.h"
 #include "opengpu_native_layered_abi.h"
+#include "opengpu_protected_feedback.h"
 #include "opengpu_protected_tessellation_joint_abi.h"
 #include "opengpu_protected_tessellation_joint_geometry_abi.h"
 
@@ -24,7 +25,7 @@ struct snapshot_segment {
     dma_addr_t va;
     size_t bytes;
     u32 id;
-    bool mapped, executable;
+    bool mapped, executable, feedback;
 };
 
 struct snapshot_relocation {
@@ -51,12 +52,27 @@ struct snapshot_resource {
     u32 id;
 };
 
+enum snapshot_feedback_phase {
+    SNAPSHOT_FEEDBACK_ABSENT,
+    SNAPSHOT_FEEDBACK_RUNNING,
+    SNAPSHOT_FEEDBACK_PAUSED,
+    SNAPSHOT_FEEDBACK_UNCERTAIN,
+};
+
+struct snapshot_feedback {
+    struct snapshot_segment *segment;
+    struct opengpu_private_feedback_capture capture;
+    struct opengpu_feedback_checkpoint checkpoint;
+    enum snapshot_feedback_phase phase;
+};
+
 struct opengpu_private_snapshot {
     struct opengpu_device *gpu;
     struct opengpu_render_context *context;
     struct snapshot_segment *segments, **tail;
     struct snapshot_relocation *relocations;
     struct snapshot_resource *resources;
+    struct snapshot_feedback *feedback;
     enum snapshot_phase phase;
     u32 count, resource_count;
     const struct snapshot_segment *joint_root;
@@ -220,9 +236,47 @@ int opengpu_private_snapshot_append_code(struct opengpu_private_snapshot *owner,
     return snapshot_append(owner, stable_kernel_bytes, bytes, id, true);
 }
 
+int opengpu_private_snapshot_enable_feedback(struct opengpu_private_snapshot *owner,
+    const struct opengpu_private_feedback_capture *capture)
+{
+    static const struct opengpu_transform_feedback_record empty_record;
+    struct snapshot_feedback *feedback;
+    u32 id;
+    unsigned i;
+    int ret;
+
+    if (!owner || owner->phase != SNAPSHOT_BUILD || owner->feedback ||
+        !capture || !capture->buffers || capture->buffers > OPENGPU_TF_BINDINGS)
+        return -EINVAL;
+    for (i = 0; i < capture->buffers; i++) {
+        const struct snapshot_resource *resource =
+            snapshot_resource_find(owner, capture->targets[i].resource);
+        size_t offset = capture->targets[i].offset, bytes = capture->targets[i].bytes;
+
+        if (!resource || offset > resource->bytes || bytes > resource->bytes - offset)
+            return -ERANGE;
+    }
+    feedback = kzalloc(sizeof(*feedback), GFP_KERNEL);
+    if (!feedback)
+        return -ENOMEM;
+    ret = snapshot_append(owner, &empty_record, sizeof(empty_record), &id, false);
+    if (ret) {
+        kfree(feedback);
+        return ret;
+    }
+    feedback->segment = snapshot_segment_find(owner, id);
+    feedback->segment->feedback = true;
+    feedback->capture = *capture;
+    owner->feedback = feedback;
+    return 0;
+}
+
 static int snapshot_acquire(struct opengpu_private_snapshot *owner,
     struct snapshot_segment *segment)
 {
+    if (segment->feedback)
+        return opengpu_mmu_feedback_acquire_locked(owner->gpu, &segment->lease,
+            &owner->context->vm, segment->backing.dma);
     if (segment->executable)
         return opengpu_mmu_code_snapshot_acquire_locked(owner->gpu, &segment->lease,
             &owner->context->vm, segment->backing.dma, segment->backing.size);
@@ -238,7 +292,7 @@ int opengpu_private_snapshot_read32(const struct opengpu_private_snapshot *owner
     if (!owner || !value || (offset & 3u))
         return -EINVAL;
     segment = snapshot_segment_find(owner, id);
-    if (!segment || segment->bytes < 4u || offset > segment->bytes - 4u)
+    if (!segment || segment->feedback || segment->bytes < 4u || offset > segment->bytes - 4u)
         return -ERANGE;
     p = (const unsigned char *)(segment->staging ? segment->staging : segment->backing.cpu) + offset;
     *value = (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
@@ -263,6 +317,8 @@ static int snapshot_relocate(struct opengpu_private_snapshot *owner,
     if (!source || (!target && !resource) || source->bytes < width ||
         offset > source->bytes - width || addend > (external ? resource->bytes : target->bytes))
         return -ERANGE;
+    if (source->feedback || (target && target->feedback))
+        return -EACCES;
     for (other = owner->relocations; other; other = other->next) {
         size_t other_width = other->kind == OPENGPU_PRIVATE_SNAPSHOT_LIMIT33 ? 8u : 4u;
         if (other->source == source && offset < other->offset + other_width &&
@@ -350,7 +406,10 @@ int opengpu_private_snapshot_prepare(struct opengpu_private_snapshot *owner)
         }
         mutex_unlock(&gpu->hw.submit_lock);
         if(ret)return ret;
-        if (segment->executable)
+        if (segment->feedback)
+            ret = opengpu_mmu_vm_map_feedback_anywhere(gpu, &owner->context->vm,
+                segment->backing.dma, &segment->va);
+        else if (segment->executable)
             ret = opengpu_mmu_vm_map_code_snapshot_anywhere(gpu, &owner->context->vm,
                 segment->backing.dma, segment->backing.size, OPENGPU_MMU_POLICY_UNCACHED,
                 &segment->va);
@@ -380,7 +439,7 @@ int opengpu_private_snapshot_address(const struct opengpu_private_snapshot *owne
         (owner->phase != SNAPSHOT_PREPARED && owner->phase != SNAPSHOT_PUBLISHED))
         return -EINVAL;
     segment = snapshot_segment_find(owner, id);
-    if (!segment || !segment->mapped)
+    if (!segment || segment->feedback || !segment->mapped)
         return -ERANGE;
     *address = (u32)segment->va;
     return 0;
@@ -426,9 +485,13 @@ static int snapshot_verify_phase_locked(const struct opengpu_private_snapshot *o
             segment->lease.owner != &context->vm || segment->lease.va != segment->va ||
             segment->lease.base != segment->backing.dma ||
             segment->lease.size != segment->backing.size ||
-            segment->lease.executable != segment->executable)
+            segment->lease.executable != segment->executable ||
+            segment->lease.feedback != segment->feedback)
             return -EINVAL;
-        if (segment->executable)
+        if (segment->feedback)
+            ret = opengpu_mmu_verify_feedback_locked(gpu, &context->vm, segment->va,
+                segment->backing.dma);
+        else if (segment->executable)
             ret = opengpu_mmu_verify_code_snapshot_locked(gpu, &context->vm, segment->va,
                 segment->backing.dma, segment->backing.size);
         else
@@ -444,6 +507,136 @@ int opengpu_private_snapshot_verify_locked(const struct opengpu_private_snapshot
     struct opengpu_device *gpu,const struct opengpu_render_context *context)
 {
     return snapshot_verify_phase_locked(owner,gpu,context,SNAPSHOT_PUBLISHED);
+}
+
+static int snapshot_feedback_views(const struct opengpu_private_snapshot *owner,
+    const struct opengpu_private_feedback_capture *capture, struct opengpu_feedback_layout *layout)
+{
+    u64 physical[OPENGPU_TF_BINDINGS];
+    unsigned i, j;
+
+    layout->kind = capture->kind;
+    layout->buffers = capture->buffers;
+    layout->interleaved = capture->interleaved;
+    memcpy(layout->components, capture->components, sizeof(layout->components));
+    memcpy(layout->selectors, capture->selectors, sizeof(layout->selectors));
+    for (i = 0; i < capture->buffers; i++) {
+        const struct snapshot_resource *resource =
+            snapshot_resource_find(owner, capture->targets[i].resource);
+        const struct snapshot_resource_map *map;
+        size_t offset = capture->targets[i].offset, bytes = capture->targets[i].bytes;
+        u64 base = (u64)resource->reservation.va + offset;
+
+        if (base >= (1ULL << 32))
+            return -ERANGE;
+        for (map = resource->maps; map; map = map->next)
+            if (map->writable && offset >= map->offset &&
+                offset - map->offset < map->bytes && bytes <= map->bytes - (offset - map->offset))
+                break;
+        if (!map)
+            return -EACCES;
+        physical[i] = (u64)map->physical + offset - map->offset;
+        for (j = 0; j < i; j++) {
+            size_t other_bytes = capture->targets[j].bytes;
+
+            if (bytes && other_bytes && physical[i] < physical[j] + other_bytes &&
+                physical[j] < physical[i] + bytes)
+                return -EINVAL;
+        }
+        layout->views[i].base = (u32)base;
+        layout->views[i].limit = base + bytes;
+    }
+    return 0;
+}
+
+static bool snapshot_feedback_action_valid(enum snapshot_feedback_phase phase, u32 action)
+{
+    switch (action) {
+    case OPENGPU_TF_ACTION_BEGIN:
+    case OPENGPU_TF_ACTION_RESTORE:
+        return phase == SNAPSHOT_FEEDBACK_ABSENT;
+    case OPENGPU_TF_ACTION_END:
+        return phase == SNAPSHOT_FEEDBACK_RUNNING || phase == SNAPSHOT_FEEDBACK_PAUSED;
+    case OPENGPU_TF_ACTION_PAUSE:
+        return phase == SNAPSHOT_FEEDBACK_RUNNING;
+    case OPENGPU_TF_ACTION_RESUME:
+    case OPENGPU_TF_ACTION_EVICT:
+        return phase == SNAPSHOT_FEEDBACK_PAUSED;
+    default:
+        return false;
+    }
+}
+
+int opengpu_private_snapshot_feedback_control_locked(struct opengpu_private_snapshot *owner,
+    u32 action, struct opengpu_feedback_checkpoint *checkpoint)
+{
+    struct opengpu_feedback_control control = {0};
+    struct opengpu_feedback_command command;
+    struct opengpu_feedback_checkpoint result;
+    struct opengpu_transform_feedback_record *record;
+    struct snapshot_feedback *feedback;
+    struct opengpu_device *gpu;
+    const struct opengpu_vm *vm;
+    bool accepted;
+    int ret;
+
+    if (!owner || !owner->feedback || !checkpoint)
+        return -EINVAL;
+    gpu = owner->gpu;
+    lockdep_assert_held(&gpu->hw.submit_lock);
+    if (gpu->hw.feedback_owner && gpu->hw.feedback_owner != owner)
+        return -EBUSY;
+    feedback = owner->feedback;
+    if (!snapshot_feedback_action_valid(feedback->phase, action))
+        return -EINVAL;
+    ret = opengpu_private_snapshot_verify_locked(owner, gpu, owner->context);
+    if (ret)
+        return ret;
+    vm = &owner->context->vm;
+    control.action = action;
+    control.context = owner->context->id;
+    control.cookie = feedback->capture.cookie;
+    control.program = feedback->capture.program;
+    control.root = GPU_SATP_ENABLE | (vm->asid << GPU_SATP_ASID_SHIFT) | ((u32)vm->root.dma >> 12);
+    if (action == OPENGPU_TF_ACTION_RESTORE)
+        control.checkpoint = *checkpoint;
+    else if (action != OPENGPU_TF_ACTION_BEGIN)
+        control.checkpoint = feedback->checkpoint;
+    ret = snapshot_feedback_views(owner, &feedback->capture, &control.layout);
+    if (ret)
+        return ret;
+    record = feedback->segment->backing.cpu;
+    ret = opengpu_feedback_control_encode(&control, (u32)feedback->segment->va, record, &command);
+    if (ret)
+        return ret;
+    dma_wmb();
+    ret = opengpu_hw_feedback_submit_locked(gpu, vm, &command, &accepted);
+    if (!accepted)
+        return ret;
+    gpu->hw.feedback_owner = owner;
+    if (!ret) {
+        dma_rmb();
+        ret = opengpu_feedback_control_decode(&control, record, command.expected_flags, &result);
+    }
+    if (ret) {
+        feedback->phase = SNAPSHOT_FEEDBACK_UNCERTAIN;
+        if (!opengpu_hw_feedback_recover_locked(gpu)) {
+            feedback->phase = SNAPSHOT_FEEDBACK_ABSENT;
+            gpu->hw.feedback_owner = NULL;
+        } else {
+            WRITE_ONCE(gpu->hw.wedged, true);
+        }
+        return ret;
+    }
+    feedback->checkpoint = result;
+    if (action == OPENGPU_TF_ACTION_END || action == OPENGPU_TF_ACTION_EVICT) {
+        feedback->phase = SNAPSHOT_FEEDBACK_ABSENT;
+        gpu->hw.feedback_owner = NULL;
+    } else {
+        feedback->phase = result.paused ? SNAPSHOT_FEEDBACK_PAUSED : SNAPSHOT_FEEDBACK_RUNNING;
+    }
+    *checkpoint = result;
+    return 0;
 }
 
 int opengpu_private_snapshot_compute_views_locked(
@@ -462,7 +655,7 @@ int opengpu_private_snapshot_compute_views_locked(
     code = snapshot_segment_find(compute->owner, compute->code_segment);
     args = snapshot_segment_find(compute->owner, compute->kernarg_segment);
     if (!code || !code->executable || !code->va ||
-        !args || args->executable || !args->va || args->bytes < sizeof(u32))
+        !args || args->executable || args->feedback || !args->va || args->bytes < sizeof(u32))
         return -EINVAL;
 
     /* Private page leases already exclude physical aliases. Borrowed GEM
@@ -493,7 +686,8 @@ int opengpu_private_snapshot_compute_views_locked(
 static const struct snapshot_segment *snapshot_joint_target(const struct opengpu_private_snapshot *owner,u32 base)
 {
     const struct snapshot_segment *target;
-    for(target=owner->segments;target;target=target->next)if(target->va==base)break;
+    for(target=owner->segments;target;target=target->next)
+        if(!target->feedback && target->va==base)break;
     return target;
 }
 static bool snapshot_joint_view(const struct opengpu_private_snapshot *owner,u32 base,u64 limit,u64 bytes)
@@ -541,7 +735,7 @@ static int snapshot_joint_validate(struct opengpu_private_snapshot *owner,u32 id
     root=snapshot_segment_find(owner,id);
     if(!root || (owner->joint_root && owner->joint_root != root) ||
         (owner->joint_geometry_root && owner->joint_geometry_root != root) ||
-        root->executable || !root->mapped || root->bytes!=512 ||
+        root->executable || root->feedback || !root->mapped || root->bytes!=512 ||
         root->bytes > root->backing.size)goto fail;
     for(u32 i=0;i<128;i++) {
         if(opengpu_private_snapshot_read32(owner,id,4u*i,&words[i]))goto fail;
@@ -738,7 +932,7 @@ int opengpu_private_snapshot_native_job_address(const struct opengpu_private_sna
     if (!owner || !address || owner->phase != SNAPSHOT_PUBLISHED)
         return -EINVAL;
     segment = snapshot_segment_find(owner, id);
-    if (!segment || segment->executable || !segment->mapped ||
+    if (!segment || segment->executable || segment->feedback || !segment->mapped ||
         segment->bytes != OPENGPU_NATIVE_BINNED_JOB_BYTES)
         return -EINVAL;
     for (i = 0; i < OPENGPU_NATIVE_BINNED_JOB_WORDS; ++i) {
@@ -760,7 +954,7 @@ int opengpu_private_snapshot_protected_tessellation_job_address(const struct ope
     const struct snapshot_segment *root,*target;u32 words[27],value;u64 end;
     if(!owner || !address || owner->phase!=SNAPSHOT_PUBLISHED)return -EINVAL;
     root=snapshot_segment_find(owner,id);
-    if(!root || root->executable || !root->mapped || root->bytes!=512)return -EINVAL;
+    if(!root || root->executable || root->feedback || !root->mapped || root->bytes!=512)return -EINVAL;
     for(u32 i=0;i<128;i++){
         int ret=opengpu_private_snapshot_read32(owner,id,4u*i,&value);if(ret)return ret;
         if(i<27)words[i]=value;else if(value)return -EINVAL;
@@ -771,13 +965,13 @@ int opengpu_private_snapshot_protected_tessellation_job_address(const struct ope
        words[20]<2048 || (words[20]&63))return -EINVAL;
     for(u32 i=8;i<16;i++)if(words[i])return -EINVAL;
     end=words[22]|(u64)words[23]<<32;
-    for(target=owner->segments;target;target=target->next)if(target->va==words[21])break;
+    target=snapshot_joint_target(owner,words[21]);
     if(!target || target->executable || !target->mapped || target->bytes!=2048 ||
        end!=(u64)target->va+2048)return -EINVAL;
     if(words[17]){
         end=(u64)(words[17]-1u)*words[20]+2048;
         if(end>(1ULL<<32))return -EINVAL;
-        for(target=owner->segments;target;target=target->next)if(target->va==words[16])break;
+        target=snapshot_joint_target(owner,words[16]);
         if(!target || target->executable || !target->mapped || target->bytes!=end ||
            (words[18]|(u64)words[19]<<32)!=(u64)target->va+end)return -EINVAL;
     }else if(words[16] || words[18] || words[19])return -EINVAL;
@@ -792,7 +986,7 @@ int opengpu_private_snapshot_native_layered_job_address(const struct opengpu_pri
     u32 words[128],i;u64 base,end,limit;bool writable=false;
     if(!owner || !address || owner->phase!=SNAPSHOT_PUBLISHED)return -EINVAL;
     segment=snapshot_segment_find(owner,id);
-    if(!segment || segment->executable || !segment->mapped || segment->bytes!=512)return -EINVAL;
+    if(!segment || segment->executable || segment->feedback || !segment->mapped || segment->bytes!=512)return -EINVAL;
     for(i=0;i<128;++i){
         int ret=opengpu_private_snapshot_read32(owner,id,4u*i,&words[i]);
         if(ret)return ret;
@@ -826,6 +1020,21 @@ int opengpu_private_snapshot_retire(struct opengpu_private_snapshot *owner)
     if (!owner)
         return 0;
     gpu = owner->gpu;
+    if (owner->feedback) {
+        mutex_lock(&gpu->hw.submit_lock);
+        owner->phase = SNAPSHOT_FAILED;
+        ret = 0;
+        if (owner->feedback->phase != SNAPSHOT_FEEDBACK_ABSENT) {
+            ret = gpu->hw.feedback_owner == owner ? opengpu_hw_feedback_recover_locked(gpu) : -EIO;
+            if (!ret) {
+                owner->feedback->phase = SNAPSHOT_FEEDBACK_ABSENT;
+                gpu->hw.feedback_owner = NULL;
+            }
+        }
+        mutex_unlock(&gpu->hw.submit_lock);
+        if (ret)
+            goto quarantine;
+    }
     for(segment=owner->segments;segment && !segment->backing.cpu;segment=segment->next){}
     for (resource = owner->resources; resource && !resource->reservation.active;
          resource = resource->next) {}
@@ -906,6 +1115,7 @@ int opengpu_private_snapshot_retire(struct opengpu_private_snapshot *owner)
         kfree(resource);
     }
     opengpu_context_put(owner->context);
+    kfree(owner->feedback);
     kfree(owner);
     return 0;
 quarantine:
