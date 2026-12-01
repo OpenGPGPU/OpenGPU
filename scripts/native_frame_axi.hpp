@@ -196,6 +196,8 @@ class Agent {
     ResponseChannel channel;
     uint64_t begin, end, cycles_at_arm;
     bool read_bypass;
+    uint64_t companion_line = 0, companion_cycles = 0;
+    bool companion_released = false;
     bool released = false;
   };
   Memory &memory;
@@ -221,15 +223,22 @@ class Agent {
     return response_hold && !response_hold->released && response_hold->channel == channel &&
       response_hold->begin <= base && base < response_hold->end;
   }
+  bool companion_gated(uint64_t base) const {
+    return response_hold && response_hold->companion_line && !response_hold->companion_released &&
+      response_hold->companion_line == base;
+  }
+  bool read_gated(uint64_t base) const {
+    return gated(ResponseChannel::read, base) || companion_gated(base);
+  }
   size_t read_position(uint64_t cycle) const {
     if (presented_read) return *presented_read;
     if (reads.empty() || reads.front().due > cycle) return reads.size();
-    if (!gated(ResponseChannel::read, reads.front().base)) return 0;
+    if (!read_gated(reads.front().base)) return 0;
     if (!response_hold->read_bypass) return reads.size();
     // Requests with older responses under the same AXI ID cannot bypass.
     for (size_t index = 1; index < reads.size() && reads[index].due <= cycle; ++index) {
       const auto &next = reads[index];
-      if (!gated(ResponseChannel::read, next.base) &&
+      if (!read_gated(next.base) &&
           std::none_of(reads.begin(), reads.begin() + index,
                        [&](const auto &older) { return older.id == next.id; }))
         return index;
@@ -286,7 +295,8 @@ public:
 
   // Arm only before traffic: a VALID already exposed to the master must never
   // be withdrawn. Release only opens the gate; plan changes require full drain.
-  void arm_response_hold(ResponseChannel channel, uint64_t begin, uint64_t end, bool read_bypass = false) {
+  void arm_response_hold(ResponseChannel channel, uint64_t begin, uint64_t end, bool read_bypass = false,
+      uint64_t companion_line = 0) {
     require(channel == ResponseChannel::read || channel == ResponseChannel::write,
       "unknown AXI response hold channel");
     require(!read_bypass || channel == ResponseChannel::read, "AXI read bypass requires a read hold");
@@ -295,8 +305,15 @@ public:
       std::any_of(memory.ranges.begin(), memory.ranges.end(), [&](const auto &r) {
         return r.start <= begin && end <= r.end;
       }), "response hold interval is not aligned and fully backed");
+    require(!companion_line || (read_bypass && memory.contains_line(companion_line) &&
+      (companion_line + 64 <= begin || end <= companion_line)), "companion read requires a separate backed line");
     response_hold = Hold{channel, begin, end,
-      channel == ResponseChannel::read ? read_hold_cycles : write_hold_cycles, read_bypass};
+      channel == ResponseChannel::read ? read_hold_cycles : write_hold_cycles, read_bypass, companion_line};
+  }
+  void release_companion_response_hold() {
+    require(response_hold && response_hold->companion_cycles && !response_hold->companion_released && !drained(),
+      "no companion read response to release");
+    response_hold->companion_released = true;
   }
   void release_response_hold() {
     require(response_hold && !response_hold->released && !drained(), "response hold is absent, released or idle");
@@ -310,6 +327,7 @@ public:
   }
   uint64_t held_read_cycles() const { return read_hold_cycles; }
   uint64_t held_write_cycles() const { return write_hold_cycles; }
+  uint64_t held_companion_cycles() const { return response_hold ? response_hold->companion_cycles : 0; }
 
   Responses drive(uint64_t cycle) const {
     Responses out;
@@ -332,10 +350,20 @@ public:
 
   void observe(uint64_t cycle, const Requests &in, const Responses &out) {
     const size_t selected = read_position(cycle);
-    if (!reads.empty() && reads.front().due <= cycle && gated(ResponseChannel::read, reads.front().base)) {
-      require(!out.rvalid || selected != 0, "held read response escaped its gate");
+    if (response_hold && response_hold->companion_line) {
+      bool primary = false, companion = false;
+      for (const auto &pending : reads) {
+        if (pending.due > cycle) break;
+        primary |= gated(ResponseChannel::read, pending.base);
+        companion |= companion_gated(pending.base);
+      }
+      read_hold_cycles += primary;
+      response_hold->companion_cycles += companion;
+    } else if (!reads.empty() && reads.front().due <= cycle && gated(ResponseChannel::read, reads.front().base)) {
       ++read_hold_cycles;
     }
+    require(!out.rvalid || (selected < reads.size() && !read_gated(reads[selected].base)),
+      "held read response escaped its gate");
     if (!acks.empty() && acks.front().due <= cycle && gated(ResponseChannel::write, acks.front().base)) {
       require(!out.bvalid, "held write response escaped its gate");
       ++write_hold_cycles;

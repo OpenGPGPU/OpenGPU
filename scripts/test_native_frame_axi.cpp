@@ -323,6 +323,25 @@ int main(int argc, char **argv) {
     }
     {
       auto memory = backing(); Agent agent(memory);
+      rejects([&] { agent.arm_response_hold(ResponseChannel::read, 0x1000, 0x1040, true, 0x1000); });
+      agent.arm_response_hold(ResponseChannel::read, 0x1000, 0x1040, true, 0x2000);
+      rejects([&] { agent.release_companion_response_hold(); });
+      Requests r; r.arvalid = true; r.araddr = 0x1000; r.arid = 7; tick(agent, 0, r);
+      r.araddr = 0x2000; r.arid = 9; tick(agent, 1, r);
+      r.araddr = 0x3000; r.arid = 11; tick(agent, 2, r);
+      r = {}; r.rready = true;
+      require(!tick(agent, 4, r).rvalid && tick(agent, 5, r).rid == 11 &&
+        agent.held_read_cycles() == 2 && agent.held_companion_cycles() == 2,
+        "the two selected reads were not held independently while a third ID advanced");
+      agent.release_companion_response_hold();
+      require(tick(agent, 6, r).rid == 9 && !tick(agent, 7, r).rvalid &&
+        agent.held_companion_cycles() == 2 && !agent.drained(), "companion release disturbed the primary read hold");
+      agent.release_response_hold();
+      require(tick(agent, 8, r).rid == 7 && agent.drained(), "primary read did not retire after release");
+      agent.disarm_response_hold(); ++cases;
+    }
+    {
+      auto memory = backing(); Agent agent(memory);
       agent.arm_response_hold(ResponseChannel::write, 0x1000, 0x1080);
       tick(agent, 0, write_request(0x2000, 1, 0x33));
       auto w = write_request(0x1000, 9, 0x55); w.awvalid = false; tick(agent, 1, w);

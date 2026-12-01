@@ -465,9 +465,11 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --bu
 
 The read-hold recipe selects the last default-uniform line from the original
 VS or TES mapping. The independent compute owner shares the draw's Sv32
-root. The controller requires its IRQ and fence to retire while the selected
-geometry read is still held, then checks GNZ3, four MRTs, image guards and
-mapping cleanup.
+root. The driver stages both commands, and the controller waits until both the
+compute argument response and the selected geometry response are held. It
+releases the compute response and requires its IRQ and fence to retire while
+the geometry response is still held. It then checks GNZ3, four MRTs, image
+guards and mapping cleanup.
 
 The AXI memory agent can return responses for other IDs while holding the
 selected line. Its Linux ASan/UBSan tests check same-ID ordering, burst data
