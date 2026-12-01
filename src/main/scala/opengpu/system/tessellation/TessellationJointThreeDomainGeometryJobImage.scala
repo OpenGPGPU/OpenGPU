@@ -107,12 +107,14 @@ class TessellationJointThreeDomainGeometryJobImage(
     sampleShading: Boolean = false,
     tessellationUniforms: Boolean = false,
     primitiveIdInput: Boolean = false,
-    enabled: Boolean = false
+    enabled: Boolean = false,
+    geometryMaskControl: Boolean = false
 ) extends Module {
   import TessellationJointThreeDomainGeometryJobImage._
 
   require(engines >= 1 && engines <= 4)
   require(payload.forall(_.owners == engines + 1))
+  require(!geometryMaskControl || enabled)
   private val idWidth = shared.taskIdWidth
   private val cus = shared.numComputeUnits
   private val tasks = math.max(2, engines + 1)
@@ -256,7 +258,8 @@ class TessellationJointThreeDomainGeometryJobImage(
         geometryInput = true,
         sampleShading = sampleShading,
         primitiveIdInput = primitiveIdInput,
-        allowEmptyStates = true
+        allowEmptyStates = true,
+        geometryMaskControl = geometryMaskControl
       )
     )
   )

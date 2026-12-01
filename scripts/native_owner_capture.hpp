@@ -428,7 +428,7 @@ struct JointGeometryCapture : Capture {
   std::optional<JointGeometryCompanion> companion;
   bool cancel_read=false;
   JointUniformReadFault uniform_read_fault=JointUniformReadFault::none;
-  static std::vector<Command> profile() {
+  static std::vector<Command> profile(bool pixel_mask=false) {
     auto words=Capture::profile();
     words.erase(std::remove_if(words.begin(),words.end(),[](const auto &word) {
       return word.address>=0x4c0 && word.address<0x4e0;
@@ -441,7 +441,8 @@ struct JointGeometryCapture : Capture {
     }
     const std::array<uint32_t,8> geometry{0x47475301,8,0x1f,0x474e4a02,0x474e4603,
       0x474e5902,0xff840206,0x04001000};
-    const std::array<uint32_t,4> gjp{0x474a5002,0x8038ff,0x08100207,0x8ce58b2c};
+    const std::array<uint32_t,4> gjp{pixel_mask?0x474a5003u:0x474a5002u,
+      pixel_mask?0x8078ffu:0x8038ffu,0x08100207,0x8ce58b2c};
     for(unsigned i=0;i<geometry.size();++i)words.push_back({0x500+4*i,geometry[i]});
     for(unsigned i=0;i<gjp.size();++i)words.push_back({0x600+4*i,gjp[i]});
     require(words.size()==100,"geometry discovery word count");
@@ -456,7 +457,10 @@ struct JointGeometryCapture : Capture {
     return addresses;
   }
   static void validate_discovery(const std::vector<Command> &discovery) {
-    const auto expected=profile();
+    const auto magic=std::find_if(discovery.begin(),discovery.end(),[](const auto &word) {
+      return word.address==0x600;
+    });
+    const auto expected=profile(magic!=discovery.end() && magic->value==0x474a5003);
     const auto addresses=discovery_addresses();
     require(discovery.size()==addresses.size(),"geometry capture discovery length differs from the dedicated host");
     std::map<uint32_t,uint32_t> found;
@@ -467,7 +471,7 @@ struct JointGeometryCapture : Capture {
       const bool compact_l2=discovery[i].address==0x398 && discovery[i].value==1024;
       if(i<expected.size() && discovery[i].value!=expected[i].value && !compact_l2) {
         std::ostringstream message;
-        message<<"geometry GJP2 discovery mismatch at 0x"<<std::hex<<discovery[i].address
+        message<<"joint geometry discovery mismatch at 0x"<<std::hex<<discovery[i].address
           <<": expected 0x"<<expected[i].value<<", observed 0x"<<discovery[i].value;
         throw std::runtime_error(message.str());
       }

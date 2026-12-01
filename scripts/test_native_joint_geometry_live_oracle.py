@@ -8,14 +8,14 @@ import sys
 import tempfile
 import unittest
 
-from five_stage_inputs import BINDINGS, FRAME_PITCH, STAGES
+from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
     IMAGE_OFFSET, POINT_Y, UNIFORM_RECOVERY_RECORDS, expected_image, mesa_case, mesa_records, uniform_graph, verify_mesa_images,
 )
 
 from native_graphics_uniform_oracle import SparseMemory
 from native_joint_geometry_live_oracle import (
-    FRAGMENT_READ_FAULT, GEOMETRY_BASE, MAGIC, MODES, PROFILE, RECORDS, RECOVERY_RECORDS, TAIL_BASE,
+    FRAGMENT_READ_FAULT, GEOMETRY_BASE, MAGIC, MODES, PIXEL_MASK_PROFILE, PROFILE, RECORDS, RECOVERY_RECORDS, TAIL_BASE,
     VERTEX_READ_FAULT, WORDS,
     address, capture, cleanup_checked, decode, detail_prefix, geometry_read_line, original_records,
     WRITE_FAULT_OFFSET, owned_writable, paired_capture, physical, profile_words, receipt_words, record_mode, reset_receipt,
@@ -133,6 +133,21 @@ class JointGeometryLiveOracle(unittest.TestCase):
         wrong['words'][2]['value'] ^= 1 << 22
         with self.assertRaisesRegex(ValueError, 'exact protected geometry profile'):
             profile_words(wrong)
+
+    def test_pixel_mask_profile_requires_both_magic_and_independent_permission(self):
+        old = profile()
+        with self.assertRaises(ValueError):
+            profile_words(old, pixel_mask=True)
+        mask = profile()
+        words = {word['address']: word for word in mask['words']}
+        words[0x600]['value'], words[0x604]['value'], *_ = PIXEL_MASK_PROFILE
+        self.assertEqual(tuple(dict(profile_words(mask, pixel_mask=True).words)[0x600 + 4 * i]
+                               for i in range(4)), PIXEL_MASK_PROFILE)
+        with self.assertRaises(ValueError):
+            profile_words(mask)
+        words[0x604]['value'] = PROFILE[1]
+        with self.assertRaises(ValueError):
+            profile_words(mask, pixel_mask=True)
 
     def test_gnz3_address_map_and_padding(self):
         self.assertEqual([address(index) for index in range(16)],
@@ -651,6 +666,18 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 self.assertEqual(struct.unpack_from('<4I', patch, offset), pixels)
                 self.assertEqual(patch[:offset], original[:offset])
                 self.assertEqual(patch[offset + 16:], original[offset + 16:])
+
+    def test_original_pixel_mask_image_has_interleaved_sample_stores_and_guards(self):
+        for attachment in range(4):
+            image = expected_image(attachment, pixel_mask=True)
+            clear = struct.pack('<4I', *FRAME_CLEAR[attachment])
+            shaded = struct.pack('<I', 0x86990241) * 4
+            self.assertEqual(image[:64], b'\xa5' * 64)
+            self.assertEqual(image[64:64 + 256], clear * 16)
+            point = 64 + 320 + 64
+            self.assertEqual(image[point:point + 64], (shaded + clear) * 2)
+            self.assertEqual(image[64 + 2 * 320 - 64:64 + 2 * 320], b'\xa5' * 64)
+            self.assertEqual(image[64 + 4 * 320:], b'\xa5' * (4096 - 64 - 4 * 320))
 
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []

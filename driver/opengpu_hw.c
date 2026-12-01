@@ -2704,7 +2704,6 @@ static int opengpu_hw_protected_tessellation_joint_geometry_submit(struct opengp
     ret = opengpu_hw_protected_tessellation_joint_geometry_profile(gpu, &profile);
     if (ret)
         return ret;
-    (void)profile;
     mutex_lock(&gpu->hw.submit_lock);
     if (READ_ONCE(gpu->hw.wedged)) {
         ret = -EIO;
@@ -2715,6 +2714,8 @@ static int opengpu_hw_protected_tessellation_joint_geometry_submit(struct opengp
         goto unlock;
     ret = opengpu_protected_tessellation_joint_geometry_command_locked(owner, gpu, context,
         job_segment, &command);
+    if (!ret && command.requires_geometry_pixel_mask && !profile.geometry_pixel_mask)
+        ret = -EOPNOTSUPP;
     if (!ret && compute) {
         ret = opengpu_private_snapshot_compute_views_locked(owner, compute, gpu, context,
             &joint.companion_pc, &joint.companion_kernarg);

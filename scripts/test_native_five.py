@@ -100,7 +100,7 @@ void main() {{
 ''' + values + '}\n')
 
 
-def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False):
+def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False, pixel_mask=False):
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
         name = f'domain-{index}'
         write_sources(directory, name, False)
@@ -110,9 +110,9 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
             assert vertex.count(anchor) == 1
             (directory / f'{name}-mutated.vert').write_text(vertex.replace(anchor, 'payload=uvec4(sum^0x5aa55aa5u);'))
         fragment = directory / f'{name}.frag'
-        fragment.write_text(fragment.read_text().replace(
-            'color1=color0;',
-            'color0^=uvec4(floatBitsToUint(gl_PointCoord.x)^floatBitsToUint(gl_PointCoord.y));color1=color0;'))
+        output = ('gl_SampleMask[0]=gl_SampleMaskIn[0]&5;' if pixel_mask else
+                  'color0^=uvec4(floatBitsToUint(gl_PointCoord.x)^floatBitsToUint(gl_PointCoord.y));')
+        fragment.write_text(fragment.read_text().replace('color1=color0;', output + 'color1=color0;'))
         geometry = directory / f'{name}.geom'
         text = geometry.read_text().replace('layout(line_strip,max_vertices=2)', 'layout(points,max_vertices=2)')
         if index:
@@ -198,6 +198,8 @@ def main():
                     help='generate original 32-by-64 TES programs for private geometry CPU preflight')
     geometry_cases.add_argument('--geometry-mixed-patch', action='store_true',
                     help='generate original 32-by-60 plus 120 per-patch component programs')
+    geometry_cases.add_argument('--geometry-pixel-mask', action='store_true',
+                    help='generate GS-linked ESSL sample mask outputs for ABI10')
     ap.add_argument('--five-chain-handoff',action='store_true',help='export and bind the original five-stage description, geometry handoff and all 65 uniform views')
 
     ap.add_argument('--reuse-objects',action='store_true',help='reuse only private objects with exact argv/object/MMD-input SHA receipts from an earlier active build');ap.add_argument('--sanitize',action='store_true');ap.add_argument('--negative-controls',action='store_true');a=ap.parse_args()
@@ -209,6 +211,8 @@ def main():
         ap.error('--geometry-full-patch requires --joint-geometry-producer')
     if a.geometry_mixed_patch and not a.joint_geometry_producer:
         ap.error('--geometry-mixed-patch requires --joint-geometry-producer')
+    if a.geometry_pixel_mask and not a.joint_geometry_producer:
+        ap.error('--geometry-pixel-mask requires --joint-geometry-producer')
     if a.five_chain_handoff:a.five_chain_only=True
     out=a.build.resolve();out.mkdir(parents=True,exist_ok=a.reuse_objects)
     mesa=Path(os.environ['OPENGPU_MESA_DIR']).resolve();mb=Path(os.environ['OPENGPU_MESA_BUILD']).resolve()
@@ -324,7 +328,8 @@ def main():
     sources=out/'sources';sources.mkdir(exist_ok=a.reuse_objects)
     if a.joint_geometry_producer:
         write_geometry_sources(sources, vertex_mutation=a.geometry_vertex_mutation,
-                               full_patch=a.geometry_full_patch, mixed_patch=a.geometry_mixed_patch)
+                               full_patch=a.geometry_full_patch, mixed_patch=a.geometry_mixed_patch,
+                               pixel_mask=a.geometry_pixel_mask)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,

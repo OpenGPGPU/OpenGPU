@@ -154,8 +154,8 @@ class GpuHostAxi(
   require(
     jointTessellationGeometryProfile.isEmpty ||
       (jointTessellationGeometryHost && nativeProtectedSources &&
-        jointTessellationGeometryProfile.get.words == TessellationJointGeometryHostProtocol.profileWords),
-    "joint geometry discovery requires the exact protected GJP2 profile"
+        TessellationJointGeometryHostProtocol.parseProfile(jointTessellationGeometryProfile.get.words).isSuccess),
+    "joint geometry discovery requires an exact protected geometry profile"
   )
   require(
     !tessellationDiscovery || (tessellationHost && nativeCompletionInfo && computeResources.nonEmpty && version >= 2),

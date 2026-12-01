@@ -41,14 +41,16 @@ object PrepareProtectedJointOwnerHost {
     val fullFactory = args.length == 2 && args(1) == "--full-factory"
     val jointGeometry = args.length == 2 && args(1) == "--joint-geometry"
     val compactGeometry = args.length == 2 && args(1) == "--compact-joint-geometry"
+    val compactGeometryPixelMask = args.length == 2 && args(1) == "--compact-joint-geometry-pixel-mask"
     require(
-      args.length == 1 || fullFactory || jointGeometry || compactGeometry,
-      "pass a new protected joint FIRRTL path and optional --full-factory, --joint-geometry or --compact-joint-geometry"
+      args.length == 1 || fullFactory || jointGeometry || compactGeometry || compactGeometryPixelMask,
+      "pass a new protected joint FIRRTL path and an optional protected profile flag"
     )
     val output = Paths.get(args(0))
     require(!Files.exists(output), "protected joint FIRRTL output already exists")
     val config =
-      if (compactGeometry) geometryProfile
+      if (compactGeometryPixelMask) geometryProfile.copy(jointGeometryMaskControl = true)
+      else if (compactGeometry) geometryProfile
       else if (jointGeometry) NativeAlignmentHostProfile.protectedJointGeometryTarget
       else if (fullFactory) NativeAlignmentHostProfile.protectedTessellationTarget
       else profile

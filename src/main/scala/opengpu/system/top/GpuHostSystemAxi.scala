@@ -144,7 +144,8 @@ class GpuHostSystemAxi(
     imageFloatExchangeAvailable: Boolean = false,
     tessellationUniforms: Boolean = false,
     jointTessellationNative: Boolean = false,
-    jointTessellationGeometryNative: Boolean = false
+    jointTessellationGeometryNative: Boolean = false,
+    jointGeometryMaskControl: Boolean = false
 ) extends RawModule {
   require(
     !(jointTessellationNative && jointTessellationGeometryNative),
@@ -233,9 +234,15 @@ class GpuHostSystemAxi(
         numComputeUnits,
         n,
         enableFpuBackend && gpuConfig.enableFpu,
-        tessellationSampleShading
+        tessellationSampleShading,
+        jointGeometryMaskControl
       )
     }
+  require(
+    !jointGeometryMaskControl ||
+      (jointTessellationGeometryProfile.nonEmpty && nativeGeometryTransport && !nativeSampleTransport),
+    "joint geometry pixel masks require the protected geometry transport profile"
+  )
   require(
     !tessellationNative || nativeBinnedGraphics.nonEmpty,
     "internal tessellation host integration requires native binned graphics"
@@ -746,7 +753,8 @@ class GpuHostSystemAxi(
           sampleShading = tessellationSampleShading,
           tessellationUniforms = tessellationUniforms,
           primitiveIdInput = true,
-          enabled = true
+          enabled = true,
+          geometryMaskControl = jointGeometryMaskControl
         )
       )
     }

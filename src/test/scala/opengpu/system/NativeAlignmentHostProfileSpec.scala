@@ -80,6 +80,21 @@ class NativeAlignmentHostProfileSpec extends AnyFlatSpec {
     intercept[IllegalArgumentException](p.copy(native = p.native.copy(payload = None)))
   }
 
+  it should "derive the GJP3 profile from the independent protected GS pixel-mask setting" in {
+    val baseline = NativeAlignmentHostProfile.protectedJointGeometryTarget
+    val mask = NativeAlignmentHostProfile.protectedJointGeometryPixelMaskTarget
+    assert(mask.jointGeometryMaskControl && mask.copy(jointGeometryMaskControl = false) == baseline)
+    assert(mask.requiredDiscovery.dropRight(4) == baseline.requiredDiscovery.dropRight(4))
+    assert(
+      mask.requiredDiscovery.takeRight(4).map(_._2) ==
+        Seq[BigInt](0x474a5003, 0x8078ff, 0x08100207, BigInt("8ce58b2c", 16))
+    )
+    intercept[IllegalArgumentException](mask.copy(jointTessellationGeometryNative = false))
+    intercept[IllegalArgumentException](mask.copy(nativeGeometryTransport = false))
+    intercept[IllegalArgumentException](mask.copy(native = mask.native.copy(sampleShading = true)))
+    intercept[IllegalArgumentException](mask.copy(execution = mask.execution.copy(warps = 4)))
+  }
+
   it should "elaborate the complete feature connections together in a bounded host" in {
     val gpu = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
     val g = GraphicsConfig(

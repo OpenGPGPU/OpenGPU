@@ -339,7 +339,7 @@ class TessellationJointGeometryHostProtocolSpec extends AnyFlatSpec {
     }
   }
 
-  it should "parse only the exact four-word GJP2 protected geometry profile" in {
+  it should "parse the exact four-word protected geometry profiles" in {
     assert(protocol.profileMagic == BigInt("474a5002", 16))
     assert(protocol.profileBase == 0x600 && protocol.profileEnd == 0x610)
     assert(protocol.profileWordCount == 4)
@@ -382,6 +382,16 @@ class TessellationJointGeometryHostProtocolSpec extends AnyFlatSpec {
     )
     assert(protocol.parseProfile(protocol.profileWords.updated(2, protocol.profileWords(2) ^ 1)).isFailure)
     assert(protocol.parseProfile(protocol.profileWords.updated(3, protocol.profileWords(3) ^ 1)).isFailure)
+    assert(
+      protocol.pixelMaskProfileWords ==
+        Seq[BigInt](0x474a5003, 0x8078ff, 0x08100207, BigInt("8ce58b2c", 16))
+    )
+    assert(protocol.parseProfile(protocol.pixelMaskProfileWords).get == protocol.pixelMaskTargetProfile)
+    for (
+      words <- Seq(protocol.profileWords, protocol.pixelMaskProfileWords); word <- words.indices; bit <- 0 until 32
+    ) {
+      assert(protocol.parseProfile(words.updated(word, words(word).flipBit(bit))).isFailure)
+    }
   }
 }
 

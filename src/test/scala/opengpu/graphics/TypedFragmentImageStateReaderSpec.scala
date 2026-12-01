@@ -7,16 +7,19 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class TypedFragmentImageStateReaderSpec extends AnyFlatSpec {
   import WindowRecordTest.{zero, Memory}
-  for (abi <- Seq(1, 6, 8, 9))
+  for (abi <- Seq(1, 5, 6, 8, 9, 10))
     it should s"publish ABI$abi state and its captured image root only after both validate and drain" in {
-      val f = FragmentShaderConfig(if (abi >= 6) 16 else 2, 4)
+      val full = abi != 1
+      val f = FragmentShaderConfig(if (full) 16 else 2, 4)
       simulate(
         new TypedFragmentImageStateReader(
-          GpuConfig(lanes = if (abi >= 6) 16 else 4, warps = if (abi >= 6) 8 else 2),
+          GpuConfig(lanes = if (full) 16 else 4, warps = if (full) 8 else 2),
           f,
           GraphicsConfig(screenWidth = 16, screenHeight = 16),
           sampleShading = abi == 6 || abi == 9,
-          primitiveIdInput = abi == 8 || abi == 9
+          primitiveIdInput = abi == 8 || abi == 9,
+          geometryInput = abi == 5 || abi == 10,
+          geometryMaskControl = abi == 10
         )
       ) { d =>
         zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
@@ -44,7 +47,7 @@ class TypedFragmentImageStateReaderSpec extends AnyFlatSpec {
           "fragment.identity.pass" -> 8,
           "fragment.identity.generation" -> 9,
           "fragment.shaderPc" -> 0x1000,
-          "fragment.varyingSlots" -> (if (abi >= 6) 16 else 2),
+          "fragment.varyingSlots" -> (if (full) 16 else 2),
           "fragment.colorSlots" -> 4,
           "fragment.colorMask" -> 15,
           "fragment.scratch.base" -> 0x100000,
@@ -99,6 +102,7 @@ class TypedFragmentImageStateReaderSpec extends AnyFlatSpec {
           until(d.io.out.valid.peek().litToBoolean); d.io.out.bits.status.expect(code.U)
           d.io.out.bits.stateValid.expect((code == 0).B); d.io.out.bits.image.enabled.expect(enabled.B)
           if (code == 0) {
+            d.io.out.bits.state.fragment.version.expect(abi.U)
             d.io.out.bits.stateHit.expect(hit.B)
             d.io.out.bits.stateReadLines.expect((if (hit) 0 else 8).U)
           }
@@ -137,9 +141,9 @@ class TypedFragmentImageStateReaderSpec extends AnyFlatSpec {
         for (_ <- 0 until 4) { tick(); d.io.out.valid.expect(false.B) }
         mem.holdResponses = false; result(4); d.io.cancel.poke(false.B)
         begin(); result(0, enabled = true)
-        if (abi >= 6) {
-          // The patch producer has no GS primitive/layer metadata. ABI7 is
-          // rejected by actual GFS admission, before any image publication fetch.
+        if (full) {
+          // ABI7 requires both GS provenance and sample planes, even when
+          // the pixel-rate GS mask capability is enabled.
           d.io.invalidate.poke(true.B); tick(); d.io.invalidate.poke(false.B)
           val field = fields.find(_.name == "fragment.version").get
           mem.putWord(0x2000 + 4 * field.word, 7)
@@ -147,7 +151,13 @@ class TypedFragmentImageStateReaderSpec extends AnyFlatSpec {
           assert(mem.seen.count(_.address == 0x5000) == roots)
           // New primitive permission does not imply sample-plane permission;
           // old sample permission does not imply primitive metadata permission.
-          val rejected = if (abi == 6) Seq(8, 9) else if (abi == 8) Seq(6, 9) else Seq.empty[Int]
+          val rejected = abi match {
+            case 5 => Seq(6, 10)
+            case 6 => Seq(8, 9, 10)
+            case 8 => Seq(6, 9, 10)
+            case 9 => Seq(10)
+            case _ => Seq(6, 9)
+          }
           for (other <- rejected) {
             d.io.invalidate.poke(true.B); tick(); d.io.invalidate.poke(false.B)
             mem.putWord(0x2000 + 4 * field.word, other)

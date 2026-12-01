@@ -56,3 +56,70 @@ sbt -Dopengpu.simHierarchy=GpuComputeUnit -Dopengpu.simJobs=1 \
   -Dopengpu.simLowMem=1 -Dopengpu.nativeGeometryPixelMaskQualification=1 \
   'testOnly opengpu.graphics.FragmentShaderStageQualificationSpec -- -z "GS pixel-mask ABI10"'
 ```
+
+## Protected joint geometry
+
+The opt-in GJP3 host publishes four read-only words at `0x600`.
+They are `0x474a5003`, `0x8078ff`, `0x08100207` and `0x8ce58b2c`.
+Flags bit 14 supplies pixel-mask authority for the shared three-domain image
+bank. The profile uses two 16-lane, eight-warp CUs, four rendering engines
+and five payload owners with twelve ports. GJP2 continues to admit ABI5
+through the same private command and GNZ3 completion windows.
+
+The protected BUILD requires the captured GJP3 permission for ABI10.
+It validates the executable bytes with the same permission and records
+the authorization against the private root. The prepared graph checks
+the linked fragment states and carries the mask requirement into enqueue.
+A host downgrade to GJP2 is rejected before cache invalidation or enqueue.
+
+Linux sanitizer tests passed the owner lifecycle and rejected missing mask
+authority and an understated ABI10 scratch prefix. Both profile decoders
+rejected every single-bit change in their four-word records. Focused Verilator
+tests passed ABI10 image-state admission and read-only GJP3 discovery with
+GNZ3 held through POP and reset.
+
+The original Mesa preflight passed for isoline, triangle and quad with
+four 4×4 RGBA32UI attachments and all 65 uniform views per owner. It used
+ASan/UBSan and the private DRM/Sv32 fixture. The first submitted graph
+matched all five exact original executable views and the published ABI10
+state. Fences remained pending in this CPU preflight. Protected full-host
+image output and retirement are separate qualification results.
+
+Run the private admission and independent oracle checks with the repository
+Linux sanitizer toolchain.
+
+```sh
+ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+  python3 -B scripts/test_protected_tessellation_joint.py --sanitize --negative-controls
+python3 -B scripts/test_protected_tessellation_joint_geometry_host.py
+python3 -B scripts/test_protected_tessellation_joint_abi.py
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+python3 -B scripts/test_native_mmio_capture.py --executor-root .
+```
+
+Set up the pinned Mesa compiler inputs as described in the
+[original joint replay](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md).
+Run the CPU preflight in a fresh output directory.
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
+  --sanitize --build "$OUT/build"
+mkdir "$OUT/session"
+"$OUT/build/native-five-geometry" "$OUT/build/sources" --cpu-preflight "$OUT/session" --pixel-mask
+```
+
+Generate the compact GJP3 host and prepare an assertion-enabled model with
+the [existing geometry replay toolchain](TESSELLATION_DYNAMIC_PATCH_READ.md#full-patch-geometry-dut-replay).
+The replay checks samples 0 and 2 written by the original shader and samples
+1 and 3 preserved at their clear values on each MRT. It also checks the
+physical guards, GNZ3 and acknowledged owner cleanup.
+
+```sh
+sbt -batch "Test / runMain opengpu.system.PrepareProtectedJointOwnerHost $OUT/host.fir --compact-joint-geometry-pixel-mask"
+python3 -B scripts/qualify_native_joint_geometry_live.py --build-only --shared-model \
+  --jobs 3 --shard-opt=-O0 --link-flag=-Wl,-ld_classic --link-flag=-isysroot \
+  --link-flag="$(xcrun --show-sdk-path)" \
+  --dut-dir "$OUT/resharded" --executor-build "$OUT/executor"
+python3 -B scripts/qualify_native_joint_geometry_live.py --original-pixel-mask \
+  --dut-dir "$OUT/resharded" --executor-build "$OUT/executor"
+```

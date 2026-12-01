@@ -22,7 +22,8 @@ final case class NativeAlignmentHostConfig(
     imageFloatExchange: Boolean = false,
     tessellationUniforms: Boolean = false,
     jointTessellationNative: Boolean = false,
-    jointTessellationGeometryNative: Boolean = false
+    jointTessellationGeometryNative: Boolean = false,
+    jointGeometryMaskControl: Boolean = false
 ) {
   require(
     computeUnits > 0 && transactionsPerCu >= 16,
@@ -84,14 +85,20 @@ final case class NativeAlignmentHostConfig(
         computeUnits,
         native,
         execution.enableFpu,
-        tessellationSampleShading
+        tessellationSampleShading,
+        jointGeometryMaskControl
       )
     )
     .flatten
   require(
+    !jointGeometryMaskControl ||
+      (jointTessellationGeometryNative && nativeGeometryTransport && !nativeSampleTransport),
+    "joint geometry pixel masks require the protected geometry transport profile"
+  )
+  require(
     !jointTessellationGeometryNative ||
       (nativeProtectedSources && tessellationUniforms && jointTessellationGeometryProfile.nonEmpty),
-    "joint geometry requires the exact protected GJP2 profile and checked uniforms"
+    "joint geometry requires an exact protected profile and checked uniforms"
   )
 
   private def block(base: Int, words: Seq[BigInt]): Vector[(Int, BigInt)] =
@@ -198,6 +205,8 @@ object NativeAlignmentHostProfile {
       },
     "protected joint geometry requires the exact GJP2 discovery profile"
   )
+  val protectedJointGeometryPixelMaskTarget: NativeAlignmentHostConfig =
+    protectedJointGeometryTarget.copy(jointGeometryMaskControl = true)
   // This frozen product target leaves ordinary native GS and advanced blend
   // disabled. An advanced-enabled custom transport configuration is not v2
   // product qualification and reports its additional GAB1 discovery record.
@@ -245,5 +254,6 @@ class NativeAlignmentHostSystemAxi(
       tessellationSampleShading = profile.tessellationSampleShading,
       tessellationUniforms = profile.tessellationUniforms,
       jointTessellationNative = profile.jointTessellationNative,
-      jointTessellationGeometryNative = profile.jointTessellationGeometryNative
+      jointTessellationGeometryNative = profile.jointTessellationGeometryNative,
+      jointGeometryMaskControl = profile.jointGeometryMaskControl
     )
