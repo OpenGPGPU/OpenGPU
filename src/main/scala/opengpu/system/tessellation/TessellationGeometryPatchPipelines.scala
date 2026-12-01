@@ -88,7 +88,8 @@ class TessellationSystemIsolineGeometryViewportPipeline(
     tessellationUniforms: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
-    exclusiveGsSequence: Boolean = false
+    exclusiveGsSequence: Boolean = false,
+    transformFeedback: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -146,6 +147,7 @@ class TessellationSystemIsolineGeometryViewportPipeline(
     val geometryMemoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
     val geometryInvalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val geometryInvalidateDone = Decoupled(new CacheLineInvalidate(config))
+    val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
     val sourceTransportDrained = Input(Bool()); val geometryTransportDrained = Input(Bool())
     val cancel = Input(Bool()); val busy = Output(Bool()); val drained = Output(Bool())
   })
@@ -169,14 +171,17 @@ class TessellationSystemIsolineGeometryViewportPipeline(
       0,
       viewport,
       useSramBlackBoxes,
-      exclusiveGsSequence
+      exclusiveGsSequence,
+      transformFeedback
     )
   )
   private val sourceTask = Reg(new TessellationCuIsolineSystemTask(config, w))
   private val inputBinding = Reg(Valid(new TessellationInputPatchBinding))
   private val sourceReport = Reg(new TessellationCuIsolineCompletion)
-  owner.io.task.valid := io.task.valid; owner.io.task.bits := io.task.bits.geometry;
-  io.task.ready := owner.io.task.ready
+  private val feedbackCommand = io.feedback.map(_.command.valid).getOrElse(false.B)
+  owner.io.task.valid := io.task.valid && !feedbackCommand
+  owner.io.task.bits := io.task.bits.geometry
+  io.task.ready := owner.io.task.ready && !feedbackCommand
   owner.io.tupleLegal := TessellationGeometryPatchPipelineLink.legal(
     io.task.bits.source.patch.control.patch.context.taskId,
     io.task.bits.source.patch.outputComponents,
@@ -226,7 +231,11 @@ class TessellationSystemIsolineGeometryViewportPipeline(
   geometry.io.cancel := owner.io.geometryCancel; owner.io.geometryBusy := geometry.io.busy
   owner.io.geometryDrained := geometry.io.drained; geometry.io.ownerTransportDrained := io.geometryTransportDrained
   io.out <> geometry.io.out; io.outProvenance := geometry.io.outProvenance
-  owner.io.cancel := io.cancel
+  io.feedback.foreach { port =>
+    val scope = RegEnable(port.scope, io.task.fire)
+    TransformFeedbackPipelineIO.forward(port, geometry.io.feedback.get, scope, !owner.io.busy)
+  }
+  owner.io.cancel := io.cancel || io.feedback.map(_.cancel).getOrElse(false.B)
   io.completion.valid := owner.io.completion.valid; owner.io.completion.ready := io.completion.ready
   io.completion.bits.patch := owner.io.completion.bits
   io.completion.bits.sourceValid := owner.io.completion.bits.sourceValid; io.completion.bits.source := sourceReport
@@ -270,7 +279,8 @@ class TessellationSystemTriangleGeometryViewportPipeline(
     tessellationUniforms: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
-    exclusiveGsSequence: Boolean = false
+    exclusiveGsSequence: Boolean = false,
+    transformFeedback: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -328,6 +338,7 @@ class TessellationSystemTriangleGeometryViewportPipeline(
     val geometryMemoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
     val geometryInvalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val geometryInvalidateDone = Decoupled(new CacheLineInvalidate(config))
+    val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
     val sourceTransportDrained = Input(Bool()); val geometryTransportDrained = Input(Bool())
     val cancel = Input(Bool()); val busy = Output(Bool()); val drained = Output(Bool())
   })
@@ -351,14 +362,17 @@ class TessellationSystemTriangleGeometryViewportPipeline(
       1,
       viewport,
       useSramBlackBoxes,
-      exclusiveGsSequence
+      exclusiveGsSequence,
+      transformFeedback
     )
   )
   private val sourceTask = Reg(new TessellationCuTriangleSystemTask(config, w))
   private val inputBinding = Reg(Valid(new TessellationInputPatchBinding))
   private val sourceReport = Reg(new TessellationCuTriangleCompletion)
-  owner.io.task.valid := io.task.valid; owner.io.task.bits := io.task.bits.geometry;
-  io.task.ready := owner.io.task.ready
+  private val feedbackCommand = io.feedback.map(_.command.valid).getOrElse(false.B)
+  owner.io.task.valid := io.task.valid && !feedbackCommand
+  owner.io.task.bits := io.task.bits.geometry
+  io.task.ready := owner.io.task.ready && !feedbackCommand
   owner.io.tupleLegal := TessellationGeometryPatchPipelineLink.legal(
     io.task.bits.source.patch.control.patch.context.taskId,
     io.task.bits.source.patch.outputComponents,
@@ -408,7 +422,11 @@ class TessellationSystemTriangleGeometryViewportPipeline(
   geometry.io.cancel := owner.io.geometryCancel; owner.io.geometryBusy := geometry.io.busy
   owner.io.geometryDrained := geometry.io.drained; geometry.io.ownerTransportDrained := io.geometryTransportDrained
   io.out <> geometry.io.out; io.outProvenance := geometry.io.outProvenance
-  owner.io.cancel := io.cancel
+  io.feedback.foreach { port =>
+    val scope = RegEnable(port.scope, io.task.fire)
+    TransformFeedbackPipelineIO.forward(port, geometry.io.feedback.get, scope, !owner.io.busy)
+  }
+  owner.io.cancel := io.cancel || io.feedback.map(_.cancel).getOrElse(false.B)
   io.completion.valid := owner.io.completion.valid; owner.io.completion.ready := io.completion.ready
   io.completion.bits.patch := owner.io.completion.bits
   io.completion.bits.sourceValid := owner.io.completion.bits.sourceValid; io.completion.bits.source := sourceReport
@@ -451,7 +469,8 @@ class TessellationSystemQuadGeometryViewportPipeline(
     tessellationUniforms: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
-    exclusiveGsSequence: Boolean = false
+    exclusiveGsSequence: Boolean = false,
+    transformFeedback: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -509,6 +528,7 @@ class TessellationSystemQuadGeometryViewportPipeline(
     val geometryMemoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
     val geometryInvalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val geometryInvalidateDone = Decoupled(new CacheLineInvalidate(config))
+    val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
     val sourceTransportDrained = Input(Bool()); val geometryTransportDrained = Input(Bool())
     val cancel = Input(Bool()); val busy = Output(Bool()); val drained = Output(Bool())
   })
@@ -532,14 +552,17 @@ class TessellationSystemQuadGeometryViewportPipeline(
       2,
       viewport,
       useSramBlackBoxes,
-      exclusiveGsSequence
+      exclusiveGsSequence,
+      transformFeedback
     )
   )
   private val sourceTask = Reg(new TessellationCuQuadSystemTask(config, w))
   private val inputBinding = Reg(Valid(new TessellationInputPatchBinding))
   private val sourceReport = Reg(new TessellationCuQuadCompletion)
-  owner.io.task.valid := io.task.valid; owner.io.task.bits := io.task.bits.geometry;
-  io.task.ready := owner.io.task.ready
+  private val feedbackCommand = io.feedback.map(_.command.valid).getOrElse(false.B)
+  owner.io.task.valid := io.task.valid && !feedbackCommand
+  owner.io.task.bits := io.task.bits.geometry
+  io.task.ready := owner.io.task.ready && !feedbackCommand
   owner.io.tupleLegal := TessellationGeometryPatchPipelineLink.legal(
     io.task.bits.source.patch.control.patch.context.taskId,
     io.task.bits.source.patch.outputComponents,
@@ -589,7 +612,11 @@ class TessellationSystemQuadGeometryViewportPipeline(
   geometry.io.cancel := owner.io.geometryCancel; owner.io.geometryBusy := geometry.io.busy
   owner.io.geometryDrained := geometry.io.drained; geometry.io.ownerTransportDrained := io.geometryTransportDrained
   io.out <> geometry.io.out; io.outProvenance := geometry.io.outProvenance
-  owner.io.cancel := io.cancel
+  io.feedback.foreach { port =>
+    val scope = RegEnable(port.scope, io.task.fire)
+    TransformFeedbackPipelineIO.forward(port, geometry.io.feedback.get, scope, !owner.io.busy)
+  }
+  owner.io.cancel := io.cancel || io.feedback.map(_.cancel).getOrElse(false.B)
   io.completion.valid := owner.io.completion.valid; owner.io.completion.ready := io.completion.ready
   io.completion.bits.patch := owner.io.completion.bits
   io.completion.bits.sourceValid := owner.io.completion.bits.sourceValid; io.completion.bits.source := sourceReport

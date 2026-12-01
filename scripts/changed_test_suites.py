@@ -872,6 +872,7 @@ def changed_suites(root, changed, *, test_index=None):
         affected.update({
             "src/test/scala/opengpu/system/TessellationGeometryPipelineControlSpec.scala",
             "src/test/scala/opengpu/system/TessellationGeometryPatchDispatchSpec.scala",
+            "src/test/scala/opengpu/system/TessellationGeometryViewportFeedbackSpec.scala",
             "src/test/scala/opengpu/system/NativeGeometryPrimitivePipelineSpec.scala",
         })
     geometry_range_sources = {

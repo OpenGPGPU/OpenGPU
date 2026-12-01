@@ -44,10 +44,10 @@ class TessellationGeometryViewportCounts extends Bundle {
 class TessellationGeometryViewportCompletion(w: Int) extends Bundle {
   val provenance = new TessellationGeometryViewportProvenance(w)
 
-  /** Source codes 0..4 are unchanged; clip/viewport codes retain their stage. */
+  /** Source and downstream codes retain their stage. */
   val status = UInt(3.W)
 
-  /** 1 viewport admission, 2 TES/GS child, 3 clip, 4 viewport. */
+  /** 1 viewport admission, 2 TES/GS child, 3 clip, 4 viewport, 5 transform feedback. */
   val faultStage = UInt(3.W)
 
   /** Only a real child completion.fire authorizes this raw source report. */
@@ -70,6 +70,7 @@ class TessellationGeometryViewportControl(p: VertexShaderStageConfig, w: Int) ex
     // Actual completion/result handshakes, not guessed faults or child reports.
     val clipFault = Flipped(Valid(UInt(3.W)))
     val viewportFault = Flipped(Valid(UInt(3.W)))
+    val feedbackFault = Flipped(Valid(UInt(3.W)))
     val completion = Decoupled(new TessellationGeometryViewportCompletion(w))
     val saved = Output(new TessellationGeometryViewportTask(p, w))
     val provenance = Output(new TessellationGeometryViewportProvenance(w))
@@ -103,7 +104,7 @@ class TessellationGeometryViewportControl(p: VertexShaderStageConfig, w: Int) ex
   // and block the next begin, but does not retract or mutate that snapshot.
   io.drained := childrenDrained && !offered && (!active || done)
   private val sourceFault = io.sourceCompletion.valid && io.sourceCompletion.bits.status =/= 0.U
-  private val localFault = Seq(io.clipFault, io.viewportFault)
+  private val localFault = Seq(io.clipFault, io.viewportFault, io.feedbackFault)
     .map(f => f.valid && f.bits =/= 0.U)
     .reduce(_ || _)
   private val stop = status =/= 0.U || io.cancel || sourceFault || localFault
@@ -135,6 +136,7 @@ class TessellationGeometryViewportControl(p: VertexShaderStageConfig, w: Int) ex
   consider(io.sourceCompletion.fire, sourceCode, 2)
   consider(io.clipFault.valid, io.clipFault.bits, 3)
   consider(io.viewportFault.valid, io.viewportFault.bits, 4)
+  consider(io.feedbackFault.valid, io.feedbackFault.bits, 5)
   when(active && !done) { status := nextStatus; faultStage := nextStage }
   when(io.task.fire) {
     saved := io.task.bits; active := true.B; started := false.B; done := false.B; sourceValid := false.B
@@ -152,10 +154,9 @@ class TessellationGeometryViewportControl(p: VertexShaderStageConfig, w: Int) ex
   when(io.completion.fire) { active := false.B; done := false.B }
 }
 
-/** Actual raw TES -> original GNG/GUR2/GS -> existing flat-aware clip -> FP32 viewport. No VS, CU, router, resource
-  * permission or product factory is created. The caller retains program/views and supplies an exclusive filtered GS
-  * logical route and its precise extra owner credit. ownerTransportDrained is never global GPU/FS idle or an access
-  * permission.
+/** Raw TES -> original GNG/GUR2/GS -> optional transform feedback -> flat-aware clip -> FP32 viewport. The caller
+  * retains program/views and supplies an exclusive filtered GS logical route and its precise extra owner credit.
+  * ownerTransportDrained describes that route's drain.
   */
 class TessellationGeometryViewportPipeline(
     config: GpuConfig,
@@ -165,7 +166,8 @@ class TessellationGeometryViewportPipeline(
     domain: Int,
     viewport: Fp32ViewportConfig = Fp32ViewportConfig(),
     useSramBlackBoxes: Boolean = false,
-    exclusiveGsSequence: Boolean = false
+    exclusiveGsSequence: Boolean = false,
+    transformFeedback: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -189,6 +191,7 @@ class TessellationGeometryViewportPipeline(
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
     val invalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val invalidateDone = Decoupled(new CacheLineInvalidate(config))
+    val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
     val ownerTransportDrained = Input(Bool()); val cancel = Input(Bool())
     val busy = Output(Bool()); val drained = Output(Bool())
   })
@@ -196,12 +199,17 @@ class TessellationGeometryViewportPipeline(
   private val source = Module(
     new TessellationGeometryPrimitivePipeline(config, p, w, numComputeUnits, domain, exclusiveGsSequence)
   )
+  private val feedback = Option.when(transformFeedback)(Module(new GeometryTransformFeedbackStage(config, p)))
   private val clip = Module(new PrimitiveClipStage(p, useSramBlackBoxes))
   private val prep = Module(new Fp32ViewportStage(p, viewport))
   private val counts = Reg(new TessellationGeometryViewportCounts)
   private val clipGeometry = Reg(new WindowPrimitiveGeometryMetadata)
   private val prepGeometry = Reg(new WindowPrimitiveGeometryMetadata)
-  owner.io.task <> io.task; io.completion <> owner.io.completion
+  private val feedbackCommand = io.feedback.map(_.command.valid).getOrElse(false.B)
+  owner.io.task.valid := io.task.valid && !feedbackCommand
+  owner.io.task.bits := io.task.bits
+  io.task.ready := owner.io.task.ready && !feedbackCommand
+  io.completion <> owner.io.completion
   source.io.task <> owner.io.sourceTask; owner.io.sourceCompletion <> source.io.completion
   if (exclusiveGsSequence) io.nextSequenceExclusive.get := source.io.nextSequenceExclusive.get
   source.io.cancel := owner.io.sourceCancel; owner.io.sourceDrained := source.io.drained
@@ -209,23 +217,41 @@ class TessellationGeometryViewportPipeline(
   io.shared <> source.io.shared; io.memoryRequest <> source.io.memoryRequest
   source.io.memoryResponse <> io.memoryResponse; source.io.invalidate <> io.invalidate
   io.invalidateDone <> source.io.invalidateDone
-  owner.io.cancel := io.cancel
-  owner.io.downstreamDrained := !clip.io.busy && !prep.io.busy
+  owner.io.cancel := io.cancel || io.feedback.map(_.cancel).getOrElse(false.B)
+  owner.io.downstreamDrained := !clip.io.busy && !prep.io.busy && !feedback.map(_.io.busy).getOrElse(false.B)
   owner.io.counts := counts; owner.io.mappedTransfer := source.io.primitive.fire
   io.busy := owner.io.busy; io.drained := owner.io.drained
   when(io.task.fire) { counts := 0.U.asTypeOf(counts) }
   clip.io.cancel := owner.io.downstreamCancel; prep.io.cancel := owner.io.downstreamCancel
   private val active = owner.io.active; private val stop = owner.io.stopped
   private val mapped = Wire(Decoupled(new GeometryMappedPrimitive(p)))
-  mapped <> source.io.primitive
-  // Clip captures original raw words, applies provoking flat values itself,
-  // and emits its existing fan without a separate pre-clip stage.
+  private val raw = source.io.primitive
+  owner.io.feedbackFault := 0.U.asTypeOf(owner.io.feedbackFault)
+  feedback match {
+    case Some(stage) =>
+      val port = io.feedback.get
+      val scope = RegEnable(port.scope, io.task.fire)
+      TransformFeedbackPipelineIO.forward(port, stage.io.feedback, scope, !active)
+      stage.io.in.valid := active && !stop && raw.valid && stage.io.in.ready
+      stage.io.in.bits := raw.bits
+      raw.ready := active && (stop || stage.io.in.ready)
+      mapped <> stage.io.out
+      stage.io.cancel := owner.io.downstreamCancel
+      owner.io.feedbackFault.valid := stage.io.result.valid
+      owner.io.feedbackFault.bits := stage.io.result.bits.status
+
+      val rawDropped = raw.fire && !stage.io.in.fire
+      val rasterDropped = mapped.fire && !clip.io.in.fire
+      when(rawDropped || stage.io.dropped || rasterDropped) {
+        counts.droppedMapped := counts.droppedMapped + rawDropped.asUInt + stage.io.dropped.asUInt + rasterDropped.asUInt
+      }
+    case None =>
+      mapped <> raw
+      when(raw.fire && !clip.io.in.fire) { counts.droppedMapped := counts.droppedMapped + 1.U }
+  }
   clip.io.in.valid := active && !stop && mapped.valid && clip.io.in.ready
   clip.io.in.bits := mapped.bits.primitive; mapped.ready := active && (stop || clip.io.in.ready)
-  when(source.io.primitive.fire) {
-    counts.mappedInputs := counts.mappedInputs + 1.U
-    when(!clip.io.in.fire) { counts.droppedMapped := counts.droppedMapped + 1.U }
-  }
+  when(raw.fire) { counts.mappedInputs := counts.mappedInputs + 1.U }
   when(clip.io.in.fire) {
     counts.clipInputs := counts.clipInputs + 1.U; clipGeometry.inputPrimitiveId := mapped.bits.inputPrimitiveId
     clipGeometry.invocationId := mapped.bits.invocationId; clipGeometry.layer := mapped.bits.layer

@@ -29,7 +29,8 @@ class ChangedTestSuitesTest(unittest.TestCase):
             with self.subTest(path=path):
                 selected = set(changed_suites(REPO_ROOT, [f"src/main/scala/opengpu/{path}.scala"]))
                 self.assertTrue({"opengpu.system.TessellationGeometryPipelineControlSpec",
-                                 "opengpu.system.TessellationGeometryPatchDispatchSpec"} <= selected)
+                                 "opengpu.system.TessellationGeometryPatchDispatchSpec",
+                                 "opengpu.system.TessellationGeometryViewportFeedbackSpec"} <= selected)
 
     def test_geometry_host_abi_selects_protocol_spec(self):
         paths = (

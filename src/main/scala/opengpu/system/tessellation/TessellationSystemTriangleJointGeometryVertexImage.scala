@@ -27,7 +27,8 @@ class TessellationSystemTriangleJointGeometryVertexImage(
     sampleShading: Boolean = false,
     tessellationUniforms: Boolean = false,
     primitiveIdInput: Boolean = false,
-    enabled: Boolean = false
+    enabled: Boolean = false,
+    transformFeedback: Boolean = false
 ) extends Module {
   require(config.lanes == 16 && config.warps == 8 && config.xLen == 32 && shared.numComputeUnits == 2)
   require(p.input.attributes == 16 && p.input.bindings == 16 && p.varyings == 16 && f.varyings == 16 && f.colors == 4)
@@ -51,7 +52,8 @@ class TessellationSystemTriangleJointGeometryVertexImage(
       TessellationSystemTriangleImagePipeline
         .payloadPins(engines, ownedVertexSource = true, nativeGeometryAvailable = true),
       externalImages,
-      fragmentImageAvailable
+      fragmentImageAvailable,
+      transformFeedback
     )
   )
   private val owner = Module(
@@ -103,7 +105,7 @@ class TessellationSystemTriangleJointGeometryVertexImage(
       useSramBlackBoxes,
       payload,
       payloadOwner,
-      transformFeedback = false,
+      transformFeedback = transformFeedback,
       externalImages = externalImages,
       fragmentImageAvailable = fragmentImageAvailable,
       sampleShading = sampleShading,
@@ -119,8 +121,17 @@ class TessellationSystemTriangleJointGeometryVertexImage(
   private val geometryCompletion = image.io.geometryCompletion.get
   private val geometryTaskCompletion = image.io.geometryTaskCompletion.get
   val recordBytes = image.recordBytes
-  owner.io.submit <> io.submit; io.completion <> owner.io.completion
-  owner.io.cancel := io.cancel || io.payload.map(v => VecInit(v.map(_.cancel)).asUInt.orR).getOrElse(false.B)
+  private val feedbackCommand = io.feedback.map(_.command.valid).getOrElse(false.B)
+  owner.io.submit.valid := io.submit.valid && !feedbackCommand
+  owner.io.submit.bits := io.submit.bits
+  io.submit.ready := owner.io.submit.ready && !feedbackCommand
+  io.completion <> owner.io.completion
+  io.feedback.foreach { port =>
+    val scope = RegEnable(port.scope, io.submit.fire)
+    TransformFeedbackPipelineIO.forward(port, image.io.feedback.get, scope, !owner.io.busy)
+  }
+  owner.io.cancel := io.cancel || io.feedback.map(_.cancel).getOrElse(false.B) ||
+    io.payload.map(v => VecInit(v.map(_.cancel)).asUInt.orR).getOrElse(false.B)
   image.io.begin.valid := owner.io.frame.valid; image.io.begin.bits := owner.io.frame.bits.descriptor
   owner.io.frame.ready := image.io.begin.ready
   when(owner.io.frame.valid) {
