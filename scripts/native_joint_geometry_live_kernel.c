@@ -18,7 +18,7 @@ static struct {
     unsigned phase;
 } live_feedback;
 
-struct native_kernel_profile *joint_geometry_live_profile(const char *path, bool pixel_mask, bool paired)
+struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired)
 {
     struct native_kernel_profile_word words[100],registers[5];
     if(path) {
@@ -38,27 +38,16 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, bool
         live_end(f);
     }else {
         native_test_joint_geometry_profile_words(words,registers);
-        if(paired)registers[1].value|=GPU_CAP_UNIFIED_RESET;
-        if(pixel_mask) {
-            words[96].value=OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_MAGIC;
-            words[97].value=OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_FLAGS;
-        }
+        if(paired || version==OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION)
+            registers[1].value|=GPU_CAP_UNIFIED_RESET;
+        for(unsigned i=0;i<OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS;++i)
+            words[96+i].value=opengpu_tessellation_joint_geometry_profile_word(version,i);
     }
     struct native_kernel_profile *profile=native_kernel_joint_geometry_profile_create(words,100,registers,5);
-    live_require(profile!=NULL && profile->joint_geometry.geometry_pixel_mask==pixel_mask,
+    live_require(profile!=NULL && profile->joint_geometry.version==version,
         "joint geometry production profile rejected");
     if(paired)live_require(profile->capabilities&GPU_CAP_UNIFIED_RESET,"joint geometry pair requires unified reset");
     return profile;
-}
-
-struct native_kernel_profile *joint_geometry_feedback_cpu_profile(void)
-{
-    struct native_kernel_profile_word words[100], registers[5];
-    native_test_joint_geometry_profile_words(words, registers);
-    words[96].value = OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC;
-    words[97].value = OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_FLAGS;
-    registers[1].value |= GPU_CAP_UNIFIED_RESET;
-    return native_kernel_joint_geometry_profile_create(words, 100, registers, 5);
 }
 
 int joint_geometry_feedback_control(struct native_kernel_session *s, struct drm_opengpu_joint_feedback *command)

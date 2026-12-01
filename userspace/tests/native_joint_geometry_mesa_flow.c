@@ -809,7 +809,8 @@ static void submit_domain(struct pipe_context *pipe,
 int main(int argc, char **argv)
 {
     const bool gjp3_profile = argc > 4 && !strcmp(argv[argc - 1], "--gjp3-profile");
-    if (gjp3_profile)
+    const bool gjp4_profile = argc > 4 && !strcmp(argv[argc - 1], "--gjp4-profile");
+    if (gjp3_profile || gjp4_profile)
         --argc;
     const char *option = argc == 5 ? argv[4] : "";
     enum joint_geometry_live_recipe recipe = JOINT_GEOMETRY_LIVE_NORMAL;
@@ -818,8 +819,10 @@ int main(int argc, char **argv)
     if (!strcmp(option, "--fragment-uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_FRAGMENT_RECOVERY;
     const bool uniform_recovery = recipe != JOINT_GEOMETRY_LIVE_NORMAL;
     const bool vertex_mutation = !strcmp(option, "--vertex-mutation");
-    const bool full_patch_run = !strcmp(option, "--full-patch");
-    const bool mixed_patch_run = !strcmp(option, "--mixed-patch");
+    const bool paired_full_patch = !strcmp(option, "--paired-full-patch");
+    const bool paired_mixed_patch = !strcmp(option, "--paired-mixed-patch");
+    const bool full_patch_run = !strcmp(option, "--full-patch") || paired_full_patch;
+    const bool mixed_patch_run = !strcmp(option, "--mixed-patch") || paired_mixed_patch;
     int ordinary_domain = -1;
     if (!strcmp(option, "--ordinary-draw-0")) ordinary_domain = 0;
     if (!strcmp(option, "--ordinary-draw-1")) ordinary_domain = 1;
@@ -835,7 +838,7 @@ int main(int argc, char **argv)
     if (feedback_live >= 0)
         ordinary_domain = feedback_live;
     const bool pixel_mask = !strcmp(option, "--pixel-mask") || ordinary_domain >= 0 || feedback_link;
-    const bool paired = !strcmp(option, "--paired");
+    const bool paired = !strcmp(option, "--paired") || paired_full_patch || paired_mixed_patch;
     const bool instance_divisor = !strcmp(option, "--instance-divisor");
     if (paired) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED;
     if (argc != 4 && (argc != 5 ||
@@ -843,23 +846,27 @@ int main(int argc, char **argv)
          !paired && !instance_divisor && !pixel_mask))) {
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
               "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation|"
-              "--full-patch|--mixed-patch|--paired|--instance-divisor|--pixel-mask|"
-              "--ordinary-draw-N|--feedback-link|--feedback-draw|--feedback-live-N] [--gjp3-profile]\n",
+              "--full-patch|--mixed-patch|--paired|--paired-full-patch|--paired-mixed-patch|"
+              "--instance-divisor|--pixel-mask|--ordinary-draw-N|--feedback-link|--feedback-draw|--feedback-live-N] "
+              "[--gjp3-profile|--gjp4-profile]\n",
               stderr);
         return 2;
     }
     const bool full_patch_preflight = !strcmp(argv[2], "--full-patch-preflight");
     if (full_patch_preflight && argc != 4) return 2;
     const bool cpu_preflight = full_patch_preflight || !strcmp(argv[2], "--cpu-preflight");
-    if ((feedback_draw && !cpu_preflight) || (feedback_live >= 0 && cpu_preflight))
+    const bool feedback = feedback_draw || feedback_live >= 0;
+    if ((feedback_draw && !cpu_preflight) || (feedback_live >= 0 && cpu_preflight) || (feedback && gjp3_profile))
         return 2;
     enum patch_recipe patch = PATCH_DEFAULT;
     if (full_patch_preflight || full_patch_run)
         patch = PATCH_FULL;
     else if (mixed_patch_run)
         patch = PATCH_MIXED;
-    profile = feedback_draw ? joint_geometry_feedback_cpu_profile() :
-        joint_geometry_live_profile(cpu_preflight ? NULL : argv[2], pixel_mask || gjp3_profile, paired);
+    const bool abi10 = pixel_mask || gjp3_profile || gjp4_profile;
+    const unsigned version = gjp4_profile || feedback ? OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION :
+        abi10 ? OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION : 1;
+    profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2], version, paired);
     assert(profile);
     native_parameter_query = parameter;
     struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
@@ -879,7 +886,7 @@ int main(int argc, char **argv)
             check_feedback_link(pipe, argv[1]);
         else
             submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight,
-                feedback_draw || feedback_live >= 0 ? &feedback_links[ordinary_domain] : NULL);
+                feedback ? &feedback_links[ordinary_domain] : NULL);
         pipe->destroy(pipe);
         screen->destroy(screen);
         assert(!native_kernel_session_destroy(session));
@@ -896,7 +903,7 @@ int main(int argc, char **argv)
     const unsigned count = uniform_recovery ? JOINT_GEOMETRY_MESA_RECOVERY_RECORDS :
         (vertex_mutation ? 2 : 1) * JOINT_GEOMETRY_LIVE_RECORDS;
     const unsigned per_domain = count / JOINT_GEOMETRY_LIVE_RECORDS;
-    const unsigned fragment_abi = pixel_mask || gjp3_profile ? 10 : 5;
+    const unsigned fragment_abi = abi10 ? 10 : 5;
     for (unsigned record = 0; record < count; record++)
         submit_domain(pipe, argv[1], argv[3], record, record / per_domain,
             vertex_mutation && record % per_domain != 0, patch, instance_divisor, pixel_mask, fragment_abi, layout);

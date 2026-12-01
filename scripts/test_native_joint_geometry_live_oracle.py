@@ -600,11 +600,20 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                              mesa_root=Path('/gpu'), patch_recipe=recipe, gjp3_profile=True)
             self.assertIn(f'--geometry-{recipe}-patch', gjp3[-1])
             self.assertTrue(gjp3[-1].endswith(f'--{recipe}-patch --gjp3-profile'))
+            gjp4 = controller.docker_command(Path('/joint-out'), 'geometry-mesa-gjp4', 30, mesa_root=Path('/gpu'),
+                                             patch_recipe=recipe, paired=True, gjp4_profile=True)
+            self.assertIn(f'--geometry-{recipe}-patch', gjp4[-1])
+            self.assertNotIn('--geometry-pixel-mask', gjp4[-1])
+            self.assertTrue(gjp4[-1].endswith(f'--paired-{recipe}-patch --gjp4-profile'))
         for domain in range(RECORDS):
             draw = controller.docker_command(Path('/joint-out'), 'geometry-draw', 30,
                 mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=domain)
             self.assertIn('--geometry-pixel-mask', draw[-1])
             self.assertTrue(draw[-1].endswith(f'--ordinary-draw-{domain}'))
+            feedback = controller.docker_command(Path('/joint-out'), 'geometry-feedback', 30, mesa_root=Path('/gpu'),
+                pixel_mask=True, gjp4_profile=True, ordinary_domain=domain, feedback_capture=True)
+            self.assertIn('--geometry-feedback', feedback[-1])
+            self.assertTrue(feedback[-1].endswith(f'--feedback-live-{domain} --gjp4-profile'))
         recipe = [mesa_case(n, True) for n in range(UNIFORM_RECOVERY_RECORDS)]
         for offset in range(0, UNIFORM_RECOVERY_RECORDS, 9):
             self.assertEqual(recipe[offset:offset + 9:2],

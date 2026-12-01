@@ -60,8 +60,8 @@ MESA_RECOVERY_OPTIONS = {'vs': '--vertex-uniform-recovery', 'fs': '--fragment-un
 
 def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, uniform_recovery=False,
                    uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
-                   instance_divisor=False, pixel_mask=False, gjp3_profile=False, ordinary_domain=None,
-                   feedback_capture=False):
+                   instance_divisor=False, pixel_mask=False, gjp3_profile=False, gjp4_profile=False,
+                   ordinary_domain=None, feedback_capture=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
@@ -102,8 +102,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
     if vertex_mutation:
         recipe += ' --vertex-mutation'
     if patch_recipe:
-        recipe += f' --{patch_recipe}-patch'
-    if paired:
+        recipe += f' --{"paired-" if paired else ""}{patch_recipe}-patch'
+    elif paired:
         recipe += ' --paired'
     if instance_divisor:
         recipe += ' --instance-divisor'
@@ -112,7 +112,9 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    f' --ordinary-draw-{ordinary_domain}')
     elif pixel_mask:
         recipe += ' --pixel-mask'
-    if gjp3_profile:
+    if gjp4_profile:
+        recipe += ' --gjp4-profile'
+    elif gjp3_profile:
         recipe += ' --gjp3-profile'
     return [*command, IMAGE, '/bin/bash', '-ec', recipe]
 
@@ -159,7 +161,7 @@ def check_producer_build(directory, identities, *, sanitize=True, mesa=False, ve
 
 def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False,
              uniform_recovery=False, uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
-             instance_divisor=False, pixel_mask=False, gjp3_profile=False, ordinary_domain=None):
+             instance_divisor=False, pixel_mask=False, abi10_profile=False, ordinary_domain=None):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -209,7 +211,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         path = regular(session / f'{stem}-stage-{stage}.words')
                         code.append(path.read_bytes())
                         identities[path] = digest(path)
-                    uniform_lines = protected_graph(initial, regs, context, row, code, gjp3_profile=gjp3_profile)
+                    uniform_lines = protected_graph(initial, regs, context, row, code, abi10_profile=abi10_profile)
                     if vertex_mutation:
                         if index % 2:
                             require(code[0] != base_programs[0] and code[1:] == base_programs[1:],
@@ -364,12 +366,12 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         vertex_mutation=False, patch_recipe=None, paired=False, instance_divisor=False, pixel_mask=False,
         gjp3_profile=False, gjp4_profile=False, ordinary_domain=None, feedback_capture=False):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
-    require(not gjp4_profile or (not gjp3_profile and pixel_mask),
-            'GJP4 profile selection requires a four-sample original Mesa recipe')
-    original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation or patch_recipe)
+    require(not gjp4_profile or (not gjp3_profile and mesa),
+            'GJP4 profile selection requires an original Mesa recipe')
+    original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation)
     require(not paired or (original_draw and not (instance_divisor or pixel_mask)),
-            'paired replay requires normal original Mesa draws')
-    require(not instance_divisor or (original_draw and not (paired or pixel_mask)),
+            'paired replay requires original single-sample Mesa draws')
+    require(not instance_divisor or (original_draw and not (paired or pixel_mask or patch_recipe)),
             'instance divisor replay requires the original Mesa draw recipe')
     require(patch_recipe is None or (patch_recipe in PATCH_LAYOUTS and mesa and
             not uniform_recovery and not recovery and not vertex_mutation),
@@ -377,7 +379,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     require(not vertex_mutation or (mesa and not uniform_recovery and not recovery),
             'vertex mutation requires original Mesa draw pairs')
     require(not uniform_recovery or (mesa and not recovery), 'uniform recovery requires original Mesa draws')
-    require(not pixel_mask or (original_draw and not (paired or instance_divisor)),
+    require(not pixel_mask or (original_draw and not (paired or instance_divisor or patch_recipe)),
             'GS pixel-mask replay requires the original four-sample Mesa recipe')
     require(ordinary_domain is None or (pixel_mask and ordinary_domain in range(RECORDS)),
             'ordinary Gallium draw requires a four-sample Mesa domain')
@@ -449,7 +451,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
                     vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired,
                     instance_divisor=instance_divisor, pixel_mask=pixel_mask, gjp3_profile=gjp3_profile,
-                    ordinary_domain=ordinary_domain, feedback_capture=feedback_capture)
+                    gjp4_profile=gjp4_profile, ordinary_domain=ordinary_domain, feedback_capture=feedback_capture)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -468,8 +470,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     records = exchange(directory, start, bridge, discovery.discovery, identities, timeout, recovery,
                                        mesa=mesa, uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
                                        vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired,
-                                       instance_divisor=instance_divisor, pixel_mask=pixel_mask, gjp3_profile=gjp3_profile,
-                                       ordinary_domain=ordinary_domain)
+                                       instance_divisor=instance_divisor, pixel_mask=pixel_mask,
+                                       abi10_profile=gjp3_profile or gjp4_profile, ordinary_domain=ordinary_domain)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -524,7 +526,7 @@ def main():
     profile.add_argument('--gjp3-profile', action='store_true',
                          help='run a single-sample original Mesa recipe on the exact GJP3 host')
     profile.add_argument('--gjp4-profile', action='store_true',
-                         help='run a four-sample original Mesa recipe on the exact GJP4 host')
+                         help='run an original Mesa recipe on the exact GJP4 host')
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument('--original-instance-divisor', action='store_true',
                          help='replay original Mesa geometry with five instances and a divisor of two')
@@ -544,6 +546,8 @@ def main():
                          help='qualify the original 32-by-64 patch with dynamic TES reads in all three domains')
     fixture.add_argument('--original-mixed-patch', dest='patch_recipe', action='store_const', const='mixed',
                          help='execute the original three-domain 32-by-60 plus 120 per-patch component programs')
+    parser.add_argument('--with-companion', action='store_true',
+                        help='retire a compute kernel while each full or mixed patch draw owns an image write')
     fixture.add_argument('--original-uniform-recovery', action='store_true',
                          help='inject and hold original default/UBO data in every domain and verify healthy reuse')
     parser.add_argument('--uniform-stage', choices=tuple(UNIFORM_TARGETS),
@@ -553,6 +557,8 @@ def main():
     args = parser.parse_args()
     if args.uniform_stage and not args.original_uniform_recovery:
         parser.error('--uniform-stage requires --original-uniform-recovery')
+    if args.with_companion and (not args.patch_recipe or args.build_only):
+        parser.error('--with-companion requires an original full or mixed patch replay recipe')
     feedback_capture = args.original_feedback is not None
     selected_domain = args.ordinary_draw or args.original_feedback
     ordinary_domain = MESA_DOMAINS.index(selected_domain) if selected_domain else None
@@ -561,8 +567,8 @@ def main():
                 args.patch_recipe or args.original_paired or args.original_instance_divisor or pixel_mask)
     if args.gjp3_profile and (not mesa or args.build_only or pixel_mask):
         parser.error('--gjp3-profile requires a single-sample original Mesa replay recipe')
-    if args.gjp4_profile and (args.build_only or not pixel_mask):
-        parser.error('--gjp4-profile requires a four-sample original Mesa replay recipe')
+    if args.gjp4_profile and (args.build_only or not mesa):
+        parser.error('--gjp4-profile requires an original Mesa replay recipe')
     require(0 < args.timeout <= 86400 and args.jobs > 0, 'invalid geometry timeout or C++ job count')
     dut = args.dut_dir.resolve(strict=True)
     if args.build_only:
@@ -572,7 +578,8 @@ def main():
     run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery,
         mesa=mesa,
         uniform_recovery=args.original_uniform_recovery, uniform_stage=args.uniform_stage or 'gs',
-        vertex_mutation=args.original_vertex_mutation, patch_recipe=args.patch_recipe, paired=args.original_paired,
+        vertex_mutation=args.original_vertex_mutation, patch_recipe=args.patch_recipe,
+        paired=args.original_paired or args.with_companion,
         instance_divisor=args.original_instance_divisor, pixel_mask=pixel_mask,
         gjp3_profile=args.gjp3_profile, gjp4_profile=args.gjp4_profile or feedback_capture,
         ordinary_domain=ordinary_domain, feedback_capture=feedback_capture)
@@ -585,8 +592,9 @@ def main():
               'physical guards, actual GNZ3 retirement and acknowledged cleanup')
     elif args.patch_recipe:
         components, vertices, per_patch = PATCH_LAYOUTS[args.patch_recipe]
+        companion = 'independent compute retirement during each held image write, ' if args.with_companion else ''
         print(f'Original Mesa geometry DUT passed three {vertices}-by-{components} dynamic patch records '
-              f'with {per_patch} per-patch components, MRT4 image checks, physical guards, '
+              f'with {per_patch} per-patch components, {companion}MRT4 image checks, physical guards, '
               'actual GNZ3 retirement and acknowledged cleanup')
     elif args.original_instance_divisor:
         print('Original Mesa geometry DUT passed instance divisor replay in all three domains, four MRTs, '
