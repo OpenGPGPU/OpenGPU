@@ -28,8 +28,7 @@ object PrepareProtectedJointOwnerHost {
     target.copy(graphics = graphics, execution = gpu, native = native)
   }
 
-  private[system] def geometryProfile: NativeAlignmentHostConfig = {
-    val target = NativeAlignmentHostProfile.protectedJointGeometryTarget
+  private def compactGeometry(target: NativeAlignmentHostConfig): NativeAlignmentHostConfig = {
     val graphics = GraphicsConfig(
       screenWidth = math.min(4, GraphicsTestResolution.width),
       screenHeight = math.min(4, GraphicsTestResolution.height)
@@ -37,19 +36,28 @@ object PrepareProtectedJointOwnerHost {
     target.copy(graphics = graphics, execution = target.execution.copy(l2Sets = 8, l2Ways = 2))
   }
 
+  private[system] def geometryProfile: NativeAlignmentHostConfig =
+    compactGeometry(NativeAlignmentHostProfile.protectedJointGeometryTarget)
+
+  private[system] def geometryFeedbackProfile: NativeAlignmentHostConfig =
+    compactGeometry(NativeAlignmentHostProfile.protectedJointGeometryFeedbackTarget)
+
   def main(args: Array[String]): Unit = {
     val fullFactory = args.length == 2 && args(1) == "--full-factory"
     val jointGeometry = args.length == 2 && args(1) == "--joint-geometry"
     val compactGeometry = args.length == 2 && args(1) == "--compact-joint-geometry"
     val compactGeometryPixelMask = args.length == 2 && args(1) == "--compact-joint-geometry-pixel-mask"
+    val compactGeometryFeedback = args.length == 2 && args(1) == "--compact-joint-geometry-feedback"
     require(
-      args.length == 1 || fullFactory || jointGeometry || compactGeometry || compactGeometryPixelMask,
+      args.length == 1 || fullFactory || jointGeometry || compactGeometry || compactGeometryPixelMask ||
+        compactGeometryFeedback,
       "pass a new protected joint FIRRTL path and an optional protected profile flag"
     )
     val output = Paths.get(args(0))
     require(!Files.exists(output), "protected joint FIRRTL output already exists")
     val config =
-      if (compactGeometryPixelMask) geometryProfile.copy(jointGeometryMaskControl = true)
+      if (compactGeometryFeedback) geometryFeedbackProfile
+      else if (compactGeometryPixelMask) geometryProfile.copy(jointGeometryMaskControl = true)
       else if (compactGeometry) geometryProfile
       else if (jointGeometry) NativeAlignmentHostProfile.protectedJointGeometryTarget
       else if (fullFactory) NativeAlignmentHostProfile.protectedTessellationTarget
@@ -673,5 +681,18 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
     assert(modules.count(_ == "TessellationThreeDomainFeedbackBridge") == 1)
     assert(modules.count(_ == "GeometryTransformFeedbackStage") == 3)
     assert(modules.count(_ == "NativeTransformFeedbackControl") == 1)
+  }
+
+  it should "describe the protected joint geometry feedback factory" in {
+    val profile = PrepareProtectedJointOwnerHost.geometryFeedbackProfile
+    val registers = profile.requiredDiscovery.toMap
+    assert(
+      (0 until 4).map(i => registers(0x600 + 4 * i)) ==
+        Seq[BigInt](0x474a5004, 0x807cff, 0x08100207, BigInt("8ce58b2c", 16))
+    )
+    assert(
+      (0 until 8).map(i => registers(0x260 + 4 * i)) ==
+        Seq[BigInt](0x47464301, 8, 0x1003010c, 0x47544601, 512, 0x04400408, 69, 255)
+    )
   }
 }

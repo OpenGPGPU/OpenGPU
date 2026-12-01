@@ -137,8 +137,17 @@ bool opengpu_protected_tessellation_joint_geometry_profile_valid(
     const struct opengpu_protected_tessellation_joint_geometry_profile *p)
 {
     static const char provider[48]="two-cu-vga60-owner-v3-five-stage";
-    return p && p->available &&
-        p->version==(p->geometry_pixel_mask?OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION:1) &&
+    u32 version;
+
+    if (!p)
+        return false;
+    version = p->geometry_pixel_mask ? OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION : 1;
+    if (p->transform_feedback) {
+        if (!p->geometry_pixel_mask)
+            return false;
+        version = OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION;
+    }
+    return p->available && p->version == version &&
         !memcmp(p->provider,provider,sizeof(provider)) &&
         p->owner_resource_version==3 && p->payload_bytes==524288 && p->max_payload_bytes==69632 &&
         p->payload_owners==5 && p->payload_ports==12 && p->image_producer_pins==34 && p->single_domain_total_pins==37 && p->domains==7 && p->compute_units==2 &&

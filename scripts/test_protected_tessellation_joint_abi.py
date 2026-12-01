@@ -52,6 +52,8 @@ class JointGeometryAbi(unittest.TestCase):
                          [0x474a5002, 0x8038ff, 0x08100207, 0x8ce58b2c])
         self.assertEqual(geometry_abi.profile_words(profile, pixel_mask=True),
                          [0x474a5003, 0x8078ff, 0x08100207, 0x8ce58b2c])
+        self.assertEqual(geometry_abi.profile_words(profile, feedback=True),
+                         [0x474a5004, 0x807cff, 0x08100207, 0x8ce58b2c])
         flags = {item['name']: item for item in profile['flags']}
         self.assertEqual(set(flags), {
             'OWNED_VERTEX_SOURCE', 'PATCH_ZERO_INITIALIZED', 'OWNED_PATCH_READS',
@@ -115,6 +117,8 @@ class JointGeometryAbi(unittest.TestCase):
             lambda s: s['profile']['pixelMaskVariant'].update(magic='0x474a5002'),
             lambda s: s['profile']['pixelMaskVariant'].update(flagBit=9),
             lambda s: s['profile']['pixelMaskVariant'].update(version=1),
+            lambda s: s['profile']['feedbackVariant'].update(flagBit=9),
+            lambda s: s['hostSubmission']['feedbackVariant']['registers'].update(cookie='HEIGHT'),
             lambda s: next(f for f in s['profile']['flags'] if f['name'] == 'FEEDBACK').update(required=True),
             lambda s: next(f for f in s['profile']['flags']
                            if f['name'] == 'SHARED_THREE_DOMAIN_OWNER').update(required=False),

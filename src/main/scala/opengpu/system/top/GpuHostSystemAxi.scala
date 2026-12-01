@@ -237,7 +237,8 @@ class GpuHostSystemAxi(
         n,
         enableFpuBackend && gpuConfig.enableFpu,
         tessellationSampleShading,
-        jointGeometryMaskControl
+        jointGeometryMaskControl,
+        jointGeometryFeedback
       )
     }
   require(
@@ -577,7 +578,7 @@ class GpuHostSystemAxi(
         jointTessellationHost = jointTessellationNative || jointTessellationGeometryNative,
         jointTessellationProfile = jointTessellationProfile,
         jointTessellationGeometryHost = jointTessellationGeometryNative,
-        jointTessellationGeometryProfile = jointTessellationGeometryProfile.filter(_ => !jointGeometryFeedback),
+        jointTessellationGeometryProfile = jointTessellationGeometryProfile,
         jointGeometryFeedback = jointGeometryFeedback,
         nativeDescriptorPreflight = nativeBinnedGraphics.exists(_.descriptorPreflight),
         nativeProtectedSources = nativeProtectedSources,

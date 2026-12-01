@@ -49,8 +49,6 @@ def write_bodies(out):
         last=hw.index('\n}\n',first)+2
         if name == 'submit':
             first = hw.index('struct opengpu_hw_joint_submission {')
-        if name == 'feedback_submit':
-            first = hw.index('static bool opengpu_hw_feedback_supported(')
         if name == 'joint_geometry_submit':
             last = hw.index('\n}\n',hw.index('int opengpu_hw_protected_tessellation_joint_geometry_pair_async('))+2
         prefix=reset_config[0]+'\n' if name=='reset_request' else ''
