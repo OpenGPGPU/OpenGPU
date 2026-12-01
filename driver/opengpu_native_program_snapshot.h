@@ -16,6 +16,9 @@ struct opengpu_native_program_profile {
     /* Independently verified ordinary PrimitiveID transport. This internal
      * owner prerequisite is not derived from GSS1 or compiler metadata. */
     bool primitive_inputs;
+    /* Independent verified GS pixel-rate mask-control transport. Neither the
+     * old geometry/sample permission nor compiler metadata grants this flag. */
+    bool geometry_pixel_mask;
 };
 struct opengpu_native_program_snapshot {
     u32 segment, entry_offset;

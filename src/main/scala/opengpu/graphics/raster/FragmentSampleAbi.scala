@@ -11,7 +11,8 @@ object FragmentSampleAbi {
   // Pixel-rate primitive ABI8 permits an output mask without requesting
   // SampleID/Position or per-sample raster invocations. ABI1..7 are unchanged.
   def hasMaskControl(version: UInt): Bool =
-    FragmentInputAbi.hasSample(version) || version === FragmentInputAbi.primitive.U
+    FragmentInputAbi.hasSample(version) || version === FragmentInputAbi.primitive.U ||
+      version === FragmentInputAbi.geometryPixelMask.U
   def invalidControl(control: UInt, version: UInt): Bool =
     Mux(hasMaskControl(version), control(31, 11).orR, control(31, 6).orR)
   def effectiveMask(coverage: UInt, control: UInt, version: UInt, enabled: Bool): UInt =

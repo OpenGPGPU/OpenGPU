@@ -36,8 +36,51 @@ class TypedTileImagePipeline(
     geometryInput: Boolean = false,
     fragmentImageAvailable: Boolean = false,
     sampleShading: Boolean = false,
-    primitiveIdInput: Boolean = false
+    primitiveIdInput: Boolean = false,
+    geometryMaskControl: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      f: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      viewport: Fp32ViewportConfig,
+      storage: TypedTileColorConfig,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      preparedGeometry: Boolean,
+      groupedTexture: Boolean,
+      transformFeedback: Boolean,
+      geometryInput: Boolean,
+      fragmentImageAvailable: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean
+  ) =
+    this(
+      config,
+      p,
+      f,
+      shared,
+      g,
+      viewport,
+      storage,
+      useSramBlackBoxes,
+      payload,
+      payloadOwner,
+      preparedGeometry,
+      groupedTexture,
+      transformFeedback,
+      geometryInput,
+      fragmentImageAvailable,
+      sampleShading,
+      primitiveIdInput,
+      false
+    )
+
+  require(!geometryMaskControl || geometryInput, "GS pixel-mask transport requires geometry provenance")
+
   // Preserve the previous full JVM constructor; it never enables ABI8/9.
   def this(
       config: GpuConfig,
@@ -131,7 +174,8 @@ class TypedTileImagePipeline(
       geometryInput = geometryInput,
       fragmentImageAvailable = fragmentImageAvailable,
       sampleShading = sampleShading,
-      primitiveIdInput = primitiveIdInput
+      primitiveIdInput = primitiveIdInput,
+      geometryMaskControl = geometryMaskControl
     )
   )
   if (fragmentImageAvailable) renderer.io.fragmentImageTask.get := io.fragmentImageTask.get

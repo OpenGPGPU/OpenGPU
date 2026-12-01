@@ -12,13 +12,16 @@ import scala.collection.mutable
 
 private class FragmentShaderSramModels extends BlackBox with HasBlackBoxInline {
   val io = IO(new Bundle { val present = Output(Bool()) })
+  private val sramRoot = java.nio.file.Paths.get(
+    sys.props.getOrElse("opengpu.testSramRoot", "depends/asap7_sram_0p0/generated/verilog")
+  )
   setInline(
     "FragmentShaderSramModels.sv",
     "module FragmentShaderSramModels(output present); assign present=1'b1; endmodule\n" +
       Seq(32, 64)
         .map(width =>
           java.nio.file.Files.readString(
-            java.nio.file.Paths.get(s"depends/asap7_sram_0p0/generated/verilog/srambank_64x4x${width}_6t122.v")
+            sramRoot.resolve(s"srambank_64x4x${width}_6t122.v")
           )
         )
         .mkString("\n")
@@ -38,7 +41,8 @@ private class FragmentShaderHarness(
     val guardQualification: Boolean = false,
     val inputBankQualification: Boolean = false,
     val sampleShading: Boolean = false,
-    val primitiveIdInput: Boolean = false
+    val primitiveIdInput: Boolean = false,
+    val geometryMaskControl: Boolean = false
 ) extends Module {
   require(
     !guardQualification || (local && nativeProfile && fullInterface && scalarFpu && lanes == 16 && warps == 8 && !oversize)
@@ -51,12 +55,15 @@ private class FragmentShaderHarness(
     else if (nativeProfile) GpuConfig(lanes = lanes, warps = warps)
     else GpuConfig(lanes = lanes, warps = warps, l2Sets = 8, l2Ways = 2)
   val vp = if (fullInterface) FragmentShaderConfig() else FragmentShaderConfig(2, 4)
-  val inputAbi = if (primitiveIdInput) { if (sampleShading) 9 else 8 }
-  else if (sampleShading) { if (geometryInput) 7 else 6 }
-  else if (geometryInput) 5
-  else 1
+  val inputAbi =
+    if (geometryMaskControl) FragmentInputAbi.geometryPixelMask
+    else if (primitiveIdInput) { if (sampleShading) 9 else 8 }
+    else if (sampleShading) { if (geometryInput) 7 else 6 }
+    else if (geometryInput) 5
+    else 1
   val pp =
-    if (guardQualification || inputBankQualification) NativeShaderPayloadSizing.pool(owners = 3, ports = 8)
+    if (geometryMaskControl) NativeShaderPayloadSizing.pool(owners = 5, ports = 12)
+    else if (guardQualification || inputBankQualification) NativeShaderPayloadSizing.pool(owners = 3, ports = 8)
     else
       ShaderPayloadConfig(
         capacityBytes = if (fullInterface) 65536 else 4096,
@@ -103,7 +110,8 @@ private class FragmentShaderHarness(
       inputReturnCredit = inputReturnCredit,
       groupedTexture = inputBankQualification,
       sampleShading = sampleShading,
-      primitiveIdInput = primitiveIdInput
+      primitiveIdInput = primitiveIdInput,
+      geometryMaskControl = geometryMaskControl
     )
   )
   private val system = Module(
@@ -904,90 +912,136 @@ abstract class FragmentShaderStageBaseSpec(nativeTextureMatrixOnly: Boolean, rou
           }
         }
     // Full-capacity shader execution is an explicit qualification, separate
-    // from the small ABI/admission RTL fixtures. No GS metadata is provided.
-    if (sys.props.get("opengpu.nativePrimitiveInputQualification").contains("1"))
-      for (local <- Seq(true, false); abi <- Seq(8, 9))
-        it should s"execute no-GS PrimitiveID ABI$abi with16 varyings and4 MRTs on two full CUs local=$local" in {
-          simulate(
-            new FragmentShaderHarness(
-              local = local,
-              lanes = 16,
-              warps = 8,
-              fullInterface = true,
-              nativeProfile = true,
-              scalarFpu = true,
-              primitiveIdInput = true,
-              sampleShading = abi == 9
-            )
-          ) { d =>
-            val t = new Driver(d)
-            val inputs = if (abi == 8) 73 else 76
-            val code = mutable.ArrayBuffer[BigInt](
-              (BigInt(2) << 20) | (BigInt(8) << 15) | (BigInt(1) << 12) | (BigInt(7) << 7) | 0x13,
-              add(7, 1, 7),
-              (BigInt(3) << 30) | (BigInt(0x10) << 20) | (BigInt(16) << 15) | (BigInt(7) << 12) | 0x57
-            )
-            val sourceArrays = Vector(72, 4, 5, 70) ++ (if (abi == 9) Vector(73, 74, 75, 0) else Vector(0, 1, 2, 3)) ++
-              Vector(66, 67, 68, 69, 71, 6, 37, 53)
-            for ((in, out) <- (sourceArrays.zipWithIndex :+ (13 -> 17))) {
-              code ++= address(5, 7, in * t.stride); code += vectorMemory(5, 1, false)
-              code ++= address(6, 7, (inputs + out) * t.stride); code += vectorMemory(6, 1, true)
+    // from the small ABI/admission RTL fixtures. ABI10 alone supplies GS metadata.
+    val primitiveAbis =
+      if (sys.props.get("opengpu.nativePrimitiveInputQualification").contains("1")) Seq(8, 9)
+      else Seq.empty
+    val geometryMaskAbis =
+      if (sys.props.get("opengpu.nativeGeometryPixelMaskQualification").contains("1")) Seq(10)
+      else Seq.empty
+    for (abi <- primitiveAbis ++ geometryMaskAbis; local <- if (abi == 10) Seq(true) else Seq(true, false)) {
+      val path = if (abi == 10) "GS pixel-mask" else "no-GS PrimitiveID"
+      val storage = if (abi == 10) "resident and forced spill" else s"local=$local"
+      it should s"execute $path ABI$abi with 16 varyings and 4 MRTs on two full CUs $storage" in {
+        simulate(
+          new FragmentShaderHarness(
+            local = local,
+            lanes = 16,
+            warps = 8,
+            fullInterface = true,
+            nativeProfile = true,
+            scalarFpu = true,
+            primitiveIdInput = abi != 10,
+            sampleShading = abi == 9,
+            geometryInput = abi == 10,
+            geometryMaskControl = abi == 10
+          )
+        ) { d =>
+          val t = new Driver(d)
+          val inputs = if (abi == 8) 73 else if (abi == 9) 76 else 74
+          val code = mutable.ArrayBuffer[BigInt](
+            (BigInt(2) << 20) | (BigInt(8) << 15) | (BigInt(1) << 12) | (BigInt(7) << 7) | 0x13,
+            add(7, 1, 7),
+            (BigInt(3) << 30) | (BigInt(0x10) << 20) | (BigInt(16) << 15) | (BigInt(7) << 12) | 0x57
+          )
+          val sourceArrays = Vector(72, if (abi == 10) 73 else 4, 5, 70) ++ (if (abi == 9) Vector(73, 74, 75, 0)
+                                                                             else Vector(0, 1, 2, 3)) ++
+            Vector(66, 67, 68, 69, 71, 6, 37, 53)
+          for ((in, out) <- (sourceArrays.zipWithIndex :+ (13 -> 17))) {
+            code ++= address(5, 7, in * t.stride); code += vectorMemory(5, 1, false)
+            code ++= address(6, 7, (inputs + out) * t.stride); code += vectorMemory(6, 1, true)
+          }
+          code += cease; assert(code.size <= 512);
+          code.zipWithIndex.foreach { case (w, i) => t.put(0x2000 + 4 * i, w) }
+          for (
+            resident <- if (abi == 10) Seq(true, false) else Seq(local);
+            mode <- 0 to 2; id <- 0 until (if (abi == 9) 1 << mode else 1)
+          ) {
+            val leases =
+              if (abi == 10 && !resident) Vector.fill(d.pp.slots)(t.pressure(ShaderPayloadControl.allocate))
+              else Vector.empty
+            if (abi == 10) {
+              assert(d.pp.capacityBytes == 512 * 1024 && d.pp.owners == 5 && d.pp.ports == 12)
+              assert(d.pp.maxPayloadBytes == 69632 && t.prefix == 47104)
+              if (!resident) d.io.reservedBytes.expect((d.pp.slots * d.pp.slotBytes).U)
             }
-            code += cease; assert(code.size <= 512);
-            code.zipWithIndex.foreach { case (w, i) => t.put(0x2000 + 4 * i, w) }
-            for (mode <- 0 to 2; id <- 0 until (if (abi == 9) 1 << mode else 1)) {
-              val previous = t.exports.size; val primitive = BigInt("fedcba98", 16) - mode * 17 - id
-              t.descriptor(); d.io.draw.bits.version.poke(abi.U); d.io.draw.bits.sampleMode.poke(mode.U)
-              d.io.draw.bits.shaderPc.poke(0x2000.U); t.submit()
-              for (qi <- 0 until 32) {
-                t.input(qi)
-                val r = d.io.in.bits; r.values.primitiveId.poke((primitive - qi * 131).U); r.sampleMode.poke(mode.U)
-                r.frontFacing.poke(true.B); r.values.perSample.poke((abi == 9).B); r.values.sampleId.poke(id.U)
-                for (i <- 0 until 4) {
-                  val lane = r.values.lanes(i); val covered = i == 0 || i == 2
-                  lane.covered.poke(covered.B);
-                  lane.coverageMask.poke((if (!covered) 0 else if (abi == 9) 1 << id else (1 << (1 << mode)) - 1).U)
-                  lane.sampleLocationValid.poke((abi == 9).B); lane.sampleLocation.poke(id.U)
-                  lane.pointCoord(0).poke(fp(.25f).U); lane.pointCoord(1).poke(fp(.75f).U)
-                  // lane0 keeps only this invocation's samples; lane2 kills all.
-                  val mask = if (i == 0) 15 else 0
-                  lane.varyings(1)(3).poke((61 | 64 | (mask << 7)).U)
-                }
-                d.io.in.valid.poke(true.B); t.until(d.io.in.ready.peek().litToBoolean); t.tick();
-                d.io.in.valid.poke(false.B)
+            val previous = t.exports.size
+            val previousLaunches = t.launches
+            val previousStaging = t.globalStaging
+            val primitive = BigInt("fedcba98", 16) - mode * 17 - id
+            t.descriptor(); d.io.draw.bits.version.poke(abi.U); d.io.draw.bits.sampleMode.poke(mode.U)
+            d.io.draw.bits.shaderPc.poke(0x2000.U); t.submit()
+            for (qi <- 0 until 32) {
+              t.input(qi)
+              d.io.geometry.foreach { geometry =>
+                geometry.valid.poke(true.B)
+                geometry.bits.poke((0xabc00000L + qi * 257).U)
               }
-              t.end(32); t.until(d.io.out.valid.peek().litToBoolean); val held = d.io.out.bits.peek().litValue
-              for (_ <- 0 until 5) {
-                t.tick(); d.io.out.valid.expect(true.B); assert(d.io.out.bits.peek().litValue == held)
+              val r = d.io.in.bits; r.values.primitiveId.poke((primitive - qi * 131).U); r.sampleMode.poke(mode.U)
+              r.frontFacing.poke(true.B); r.values.perSample.poke((abi == 9).B); r.values.sampleId.poke(id.U)
+              for (i <- 0 until 4) {
+                val lane = r.values.lanes(i); val covered = i == 0 || i == 2
+                lane.covered.poke(covered.B);
+                lane.coverageMask.poke((if (!covered) 0 else if (abi == 9) 1 << id else (1 << (1 << mode)) - 1).U)
+                lane.sampleLocationValid.poke((abi == 9).B); lane.sampleLocation.poke(id.U)
+                lane.pointCoord(0).poke(fp(.25f).U); lane.pointCoord(1).poke(fp(.75f).U)
+                // lane0 keeps only this invocation's samples; lane2 kills all.
+                val mask = if (i == 0) 15 else 0
+                lane.varyings(1)(3).poke((61 | 64 | (mask << 7)).U)
               }
-              d.io.out.ready.poke(true.B); t.complete(0); d.io.out.ready.poke(false.B)
-              assert(t.exports.size == previous + 32)
-              for (qi <- 0 until 32) {
-                val out = t.exports(previous + qi); assert(out.primitive == primitive - qi * 131)
-                for (i <- 0 until 4) {
-                  val lane = out.lanes(i); val covered = i == 0 || i == 2
-                  val expectedCoverage = if (i != 0) 0 else if (abi == 9) 1 << id else (1 << (1 << mode)) - 1
-                  assert(lane.coverage == expectedCoverage)
-                  assert(
-                    lane.colors(0) == primitive - qi * 131 && lane.colors(1) == (5 + (if (covered) 0
-                                                                                      else 2) + (mode << 3))
-                  )
-                  assert(lane.colors(2) == (if (!covered) 0 else if (abi == 9) 1 << id else (1 << (1 << mode)) - 1))
-                  assert(lane.colors(3) == fp(.25f) && lane.colors(12) == fp(.75f))
-                  for ((component, color) <- Seq(60 -> 8, 61 -> 9, 62 -> 10, 63 -> 11, 0 -> 13, 31 -> 14, 47 -> 15))
-                    assert(lane.colors(color) == t.varying(qi, i, component))
-                  if (abi == 9) {
-                    val x = if (mode == 0) .5f else if ((id & 1) == 0) .25f else .75f
-                    val y = if (mode == 0) .5f else if ((id & (if (mode == 1) 1 else 2)) == 0) .25f else .75f
-                    assert(lane.colors(4) == id && lane.colors(5) == fp(x) && lane.colors(6) == fp(y))
-                  } else {
-                    assert(lane.colors(4) == fp(2 * qi + i % 2 + .5f) && lane.colors(5) == fp(-4 + i / 2 + .5f))
-                  }
+              d.io.in.valid.poke(true.B); t.until(d.io.in.ready.peek().litToBoolean); t.tick();
+              d.io.in.valid.poke(false.B)
+              d.io.geometry.foreach(_.valid.poke(false.B))
+            }
+            t.end(32); t.until(d.io.out.valid.peek().litToBoolean); val held = d.io.out.bits.peek().litValue
+            for (_ <- 0 until 5) {
+              t.tick(); d.io.out.valid.expect(true.B); assert(d.io.out.bits.peek().litValue == held)
+            }
+            d.io.out.ready.poke(true.B)
+            if (abi == 10) {
+              t.until(d.io.completion.valid.peek().litToBoolean)
+              d.io.completion.bits.localBatches.expect((if (resident) 1 else 0).U)
+              d.io.completion.bits.globalBatches.expect((if (resident) 0 else 1).U)
+              leases.foreach { case (handle, generation) =>
+                t.pressure(ShaderPayloadControl.release, handle, generation)
+              }
+            }
+            t.complete(0)
+            d.io.out.ready.poke(false.B)
+            if (abi == 10) {
+              assert(t.launches == previousLaunches + 1)
+              assert((t.globalStaging == previousStaging) == resident)
+              assert(t.word(t.scratch + t.prefix) == BigInt("bead1234", 16))
+            }
+            assert(t.exports.size == previous + 32)
+            for (qi <- 0 until 32) {
+              val out = t.exports(previous + qi); assert(out.primitive == primitive - qi * 131)
+              for (i <- 0 until 4) {
+                val lane = out.lanes(i); val covered = i == 0 || i == 2
+                val expectedCoverage = if (i != 0) 0 else if (abi == 9) 1 << id else (1 << (1 << mode)) - 1
+                assert(lane.coverage == expectedCoverage)
+                assert(lane.colors(0) == primitive - qi * 131)
+                val expectedLayerOrFlags =
+                  if (abi == 10) BigInt(0xabc00000L + qi * 257)
+                  else BigInt(5 + (if (covered) 0 else 2) + (mode << 3))
+                assert(lane.colors(1) == expectedLayerOrFlags)
+                assert(lane.colors(2) == (if (!covered) 0 else if (abi == 9) 1 << id else (1 << (1 << mode)) - 1))
+                assert(lane.colors(3) == fp(.25f) && lane.colors(12) == fp(.75f))
+                for ((component, color) <- Seq(60 -> 8, 61 -> 9, 62 -> 10, 63 -> 11, 0 -> 13, 31 -> 14, 47 -> 15))
+                  assert(lane.colors(color) == t.varying(qi, i, component))
+                if (abi == 9) {
+                  val x = if (mode == 0) .5f else if ((id & 1) == 0) .25f else .75f
+                  val y = if (mode == 0) .5f else if ((id & (if (mode == 1) 1 else 2)) == 0) .25f else .75f
+                  assert(lane.colors(4) == id && lane.colors(5) == fp(x) && lane.colors(6) == fp(y))
+                } else {
+                  assert(lane.colors(4) == fp(2 * qi + i % 2 + .5f) && lane.colors(5) == fp(-4 + i / 2 + .5f))
                 }
               }
             }
           }
         }
+      }
+    }
     it should "deliver captured geometry metadata to a real fragment shader and reject missing metadata" in {
       simulate(new FragmentShaderHarness(local = false, geometryInput = true)) { d =>
         val t = new Driver(d); val inputs = 10 + 4 * t.varyingSlots

@@ -23,11 +23,19 @@ def main():
                         help='original OGNSF002 files; CPU-only validator/RX inputs')
     parser.add_argument('--owned-primitive-inputs', action='store_true',
                         help='explicit offline verified-test permission, never hardware discovery')
+    parser.add_argument('--geometry-pixel-mask-program', type=Path,
+                        help='original raw ABI10 FS words; separate CPU-only validator/RX input')
+    parser.add_argument('--owned-geometry-pixel-mask', action='store_true',
+                        help='explicit offline GS mask-test permission, never hardware discovery')
     args = parser.parse_args()
     if bool(args.primitive_artifacts) != args.owned_primitive_inputs:
         parser.error('--primitive-artifacts requires explicit --owned-primitive-inputs, and vice versa')
     if args.primitive_artifacts and args.programs:
         parser.error('legacy --programs and --primitive-artifacts are separate input contracts')
+    if bool(args.geometry_pixel_mask_program) != args.owned_geometry_pixel_mask:
+        parser.error('--geometry-pixel-mask-program requires explicit --owned-geometry-pixel-mask, and vice versa')
+    if args.geometry_pixel_mask_program and (args.programs or args.primitive_artifacts):
+        parser.error('GS pixel-mask and previous program inputs are separate contracts')
     dependency = args.snapshot_root.resolve(strict=True)
     for name in ('driver/opengpu_private_snapshot.h', 'driver/tests/opengpu_private_snapshot_test.c'):
         if not (dependency / name).is_file():
@@ -57,6 +65,8 @@ def main():
                        [str(ROOT / 'driver/tests/opengpu_native_program_snapshot_test.c'), '-o', str(out / 'test')],
                        check=True, env=environment)
         inputs = ['--primitive-artifacts'] + [str(p.resolve(strict=True)) for p in args.primitive_artifacts] if args.primitive_artifacts else []
+        if args.geometry_pixel_mask_program:
+            inputs = ['--geometry-pixel-mask-program', str(args.geometry_pixel_mask_program.resolve(strict=True))]
         subprocess.run([str(out / 'test')] + ([str(programs)] if args.programs else inputs),
                        check=True, env=environment)
         if args.negative_controls:
@@ -80,12 +90,16 @@ def main():
                     raise SystemExit('negative control did not fail its semantic assertion: ' + kind)
                 print('native snapshot semantic negative control rejected: uncaptured-' + kind)
             header = (dependency / 'driver/opengpu_shader_validator.h').read_text()
-            for name, before, after in (
-                ('primitive-permission', '!primitive_inputs_enabled || geometry_inputs_enabled ||', 'geometry_inputs_enabled ||'),
-                ('primitive-gs-isolation', '!primitive_inputs_enabled || geometry_inputs_enabled ||', '!primitive_inputs_enabled ||'),
-                ('primitive-sample-permission', '(version==9 && !sample_inputs_enabled)', 'false'),
-                ('primitive-input-boundary', 'start=9u+4u*varyings', 'start=10u+4u*varyings'),
-                ('primitive-legacy-isolation', 'if(primitive_inputs_enabled)return false;', ''),
+            for name, before, after, expected in (
+                ('primitive-permission', '!primitive_inputs_enabled || geometry_inputs_enabled ||', 'geometry_inputs_enabled ||', None),
+                ('primitive-gs-isolation', '!primitive_inputs_enabled || geometry_inputs_enabled ||', '!primitive_inputs_enabled ||', None),
+                ('primitive-sample-permission', '(version==9 && !sample_inputs_enabled)', 'false', None),
+                ('primitive-input-boundary', 'start=9u+4u*varyings', 'start=10u+4u*varyings', None),
+                ('primitive-legacy-isolation', 'if(primitive_inputs_enabled)return false;', '', None),
+                ('gs-pixel-mask-permission', '!geometry_pixel_mask_enabled || !geometry_inputs_enabled ||',
+                 '!geometry_inputs_enabled ||', 'valid==(geometry&&mask&&!ordinary)'),
+                ('gs-pixel-mask-readonly-layer', 'start=10u+4u*varyings', 'start=9u+4u*varyings',
+                 'GS pixel-mask input/tail slice admitted for writing'),
             ):
                 assert header.count(before) == 1
                 mutated_header = out / (name + '.h')
@@ -103,6 +117,8 @@ def main():
                 result = subprocess.run([str(binary)], capture_output=True, text=True, env=environment)
                 if result.returncode == 0 or not re.search(r'assertion.*failed', result.stderr, re.I | re.S):
                     raise SystemExit('negative control did not fail its semantic assertion: ' + name)
+                if expected and expected not in result.stderr:
+                    raise SystemExit('negative control failed at a different assertion: ' + name)
                 print('native primitive semantic negative control rejected: ' + name)
     if args.programs:
         print('Actual Mesa original code-GEM inputs -> actual private RX owner/MMU: PASS (CPU only)')

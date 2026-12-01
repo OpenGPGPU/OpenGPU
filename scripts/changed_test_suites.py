@@ -25,6 +25,7 @@ LOCAL_QUALIFICATION_CHECKS = {
     },
     "opengpu.graphics.FragmentPrimitiveInputPackingSpec": {
         "opengpu.graphics.FragmentPrimitiveInputAbiSpec",
+        "opengpu.graphics.FragmentGeometryPixelMaskAbiSpec",
         "opengpu.graphics.TypedFragmentImageStateReaderSpec",
     },
     "opengpu.core.GpuComputeUnitTessellationInfoSpec": {
@@ -505,6 +506,7 @@ LOCAL_QUALIFICATION_CHECKS = {
         "opengpu.graphics.FragmentInputCoalescerSpec", "opengpu.graphics.FragmentShaderAbiSpec",
         "opengpu.graphics.FragmentMetadataReaderSpec",
         "opengpu.graphics.FragmentPrimitiveInputAbiSpec",
+        "opengpu.graphics.FragmentGeometryPixelMaskAbiSpec",
         "opengpu.graphics.TypedFragmentImageStateReaderSpec",
     },
     "opengpu.system.GpuHostAxiSpec": {

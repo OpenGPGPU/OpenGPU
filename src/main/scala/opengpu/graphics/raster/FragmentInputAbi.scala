@@ -14,17 +14,30 @@ object FragmentInputAbi {
   // Separate opt-in primitive metadata, without a geometry/layer sideband.
   // These internal ABIs are not advertised by the frozen GSS1 contract.
   val primitive = 8; val primitiveSample = 9
+  // Geometry metadata with pixel-rate output mask, without sample planes.
+  val geometryPixelMask = 10
   def hasSample(version: UInt): Bool =
     version === sample.U || version === geometrySample.U || version === primitiveSample.U
   def hasSample(version: Int): Boolean = version == sample || version == geometrySample || version == primitiveSample
   def supported(version: UInt, geometryInput: Boolean = false, sampleShading: Boolean = false): Bool =
     supported(version, geometryInput, sampleShading, false)
   def supported(version: UInt, geometryInput: Boolean, sampleShading: Boolean, primitiveIdInput: Boolean): Bool =
+    supported(version, geometryInput, sampleShading, primitiveIdInput, false)
+  def supported(
+      version: UInt,
+      geometryInput: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      geometryMaskControl: Boolean
+  ): Bool =
     legal(version) || (geometryInput.B && version === geometry.U) ||
       (sampleShading.B && (version === sample.U || (geometryInput.B && version === geometrySample.U))) ||
-      (primitiveIdInput.B && (version === primitive.U || (sampleShading.B && version === primitiveSample.U)))
-  def hasGeometry(version: UInt): Bool = version === geometry.U || version === geometrySample.U
-  def hasGeometry(version: Int): Boolean = version == geometry || version == geometrySample
+      (primitiveIdInput.B && (version === primitive.U || (sampleShading.B && version === primitiveSample.U))) ||
+      (geometryInput.B && geometryMaskControl.B && version === geometryPixelMask.U)
+  def hasGeometry(version: UInt): Bool =
+    version === geometry.U || version === geometrySample.U || version === geometryPixelMask.U
+  def hasGeometry(version: Int): Boolean =
+    version == geometry || version == geometrySample || version == geometryPixelMask
   def hasPrimitiveId(version: UInt): Bool =
     hasGeometry(version) || version === primitive.U || version === primitiveSample.U
   def hasPrimitiveId(version: Int): Boolean = hasGeometry(version) || version == primitive || version == primitiveSample
@@ -41,7 +54,16 @@ object FragmentInputAbi {
       sampleShading: Boolean = false,
       primitiveIdInput: Boolean = false
   ): Bool =
-    supported(version, geometryInput, sampleShading, primitiveIdInput) &&
+    replaySupported(version, geometryValid, geometryInput, sampleShading, primitiveIdInput, false)
+  def replaySupported(
+      version: UInt,
+      geometryValid: Bool,
+      geometryInput: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      geometryMaskControl: Boolean
+  ): Bool =
+    supported(version, geometryInput, sampleShading, primitiveIdInput, geometryMaskControl) &&
       (!hasGeometry(version) || geometryValid)
   def legal(version: UInt): Bool = version >= center.U && version <= centroidPointCoord.U
   def hasPointCoord(version: UInt): Bool =
