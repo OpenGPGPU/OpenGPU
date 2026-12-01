@@ -486,7 +486,9 @@ to the selected channel and address.
 The shared L2 uses distinct lower transaction IDs for two uncached read
 slots when its ID budget permits. The 38 shared-L2 RTL tests passed, including
 younger fault delivery under response backpressure and same-line store and
-fence ordering. Another 20 RTL tests passed across the AXI master and the L2
+fence ordering. The dual-read case stalled before issuing a second lower
+request on the original single-slot RTL and passed on the two-slot RTL.
+Another 20 RTL tests passed across the AXI master and the L2
 lower-memory routing, including interleaved read replies and four-bank
 backpressure. Actual DUT results for the paired recipe remain pending.
 
