@@ -8,9 +8,9 @@ import sys
 import tempfile
 import unittest
 
-from five_stage_inputs import BINDINGS, STAGES
+from five_stage_inputs import BINDINGS, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
-    UNIFORM_RECOVERY_RECORDS, expected_image, mesa_case, mesa_records, uniform_graph, verify_mesa_images,
+    IMAGE_OFFSET, POINT_Y, UNIFORM_RECOVERY_RECORDS, expected_image, mesa_case, mesa_records, uniform_graph, verify_mesa_images,
 )
 
 from native_graphics_uniform_oracle import SparseMemory
@@ -615,6 +615,15 @@ class JointGeometryLiveOracle(unittest.TestCase):
             self.assertEqual(struct.unpack_from('<4I', mutated, offset), tuple(word ^ 0x5aa55aa5 for word in pixel))
             self.assertEqual(original[:offset], mutated[:offset])
             self.assertEqual(original[offset + 16:], mutated[offset + 16:])
+
+    def test_original_instance_divisor_requires_all_three_points_on_each_attachment(self):
+        for attachment in range(4):
+            original = expected_image(attachment)
+            instanced = expected_image(attachment, instance_divisor=True)
+            row = IMAGE_OFFSET + POINT_Y * FRAME_PITCH
+            self.assertEqual(instanced[:row + 32], original[:row + 32])
+            self.assertEqual(instanced[row + 32:row + 64], original[row + 16:row + 32] * 2)
+            self.assertEqual(instanced[row + 64:], original[row + 64:])
 
     def test_original_patch_capacities_use_the_expected_endpoint_values(self):
         offset = 64 + 192 + 16
