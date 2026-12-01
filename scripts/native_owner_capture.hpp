@@ -428,7 +428,7 @@ struct JointGeometryCapture : Capture {
   std::optional<JointGeometryCompanion> companion;
   bool cancel_read=false;
   JointUniformReadFault uniform_read_fault=JointUniformReadFault::none;
-  static std::vector<Command> profile(bool pixel_mask=false) {
+  static std::vector<Command> profile(uint32_t magic=OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC) {
     auto words=Capture::profile();
     words.erase(std::remove_if(words.begin(),words.end(),[](const auto &word) {
       return word.address>=0x4c0 && word.address<0x4e0;
@@ -441,8 +441,22 @@ struct JointGeometryCapture : Capture {
     }
     const std::array<uint32_t,8> geometry{0x47475301,8,0x1f,0x474e4a02,0x474e4603,
       0x474e5902,0xff840206,0x04001000};
-    const std::array<uint32_t,4> gjp{pixel_mask?0x474a5003u:0x474a5002u,
-      pixel_mask?0x8078ffu:0x8038ffu,0x08100207,0x8ce58b2c};
+    uint32_t flags;
+    switch (magic) {
+      case OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC:
+        flags=OPENGPU_JOINT_GEOMETRY_PROFILE_FLAGS;
+        break;
+      case OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_MAGIC:
+        flags=OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_FLAGS;
+        break;
+      case OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC:
+        flags=OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_FLAGS;
+        break;
+      default:
+        throw std::runtime_error("unknown joint geometry discovery magic");
+    }
+    const std::array<uint32_t,4> gjp{magic,flags,OPENGPU_JOINT_GEOMETRY_PROFILE_SHAPE_WORD,
+      OPENGPU_JOINT_GEOMETRY_PROFILE_CAPACITY_WORD};
     for(unsigned i=0;i<geometry.size();++i)words.push_back({0x500+4*i,geometry[i]});
     for(unsigned i=0;i<gjp.size();++i)words.push_back({0x600+4*i,gjp[i]});
     require(words.size()==100,"geometry discovery word count");
@@ -460,7 +474,8 @@ struct JointGeometryCapture : Capture {
     const auto magic=std::find_if(discovery.begin(),discovery.end(),[](const auto &word) {
       return word.address==0x600;
     });
-    const auto expected=profile(magic!=discovery.end() && magic->value==0x474a5003);
+    require(magic!=discovery.end(),"joint geometry discovery is missing its profile");
+    const auto expected=profile(magic->value);
     const auto addresses=discovery_addresses();
     require(discovery.size()==addresses.size(),"geometry capture discovery length differs from the dedicated host");
     std::map<uint32_t,uint32_t> found;
@@ -483,6 +498,8 @@ struct JointGeometryCapture : Capture {
       found.at(GPU_REG_BIN_CAPABILITY_PTR)==GPU_REG_BIN_CAPABILITIES && found.at(0x320),
       "geometry capture lacks the required GPU discovery");
     require_owner_shader_profile(caps,found.at(GPU_REG_SHADER_CONFIG));
+    if(magic->value==OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC)
+      require(caps&GPU_CAP_UNIFIED_RESET,"joint geometry feedback requires safe reset");
   }
   void validate(bool prefix_only=true) const {
     validate_discovery(discovery);

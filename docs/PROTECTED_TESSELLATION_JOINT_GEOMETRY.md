@@ -711,6 +711,9 @@ GFC1 record and safe-reset capability before reporting that profile. An
 AXI simulation read both blocks and retained the accepted feedback identity
 through later MMIO writes. The compact factory can be emitted with
 `PrepareProtectedJointOwnerHost --compact-joint-geometry-feedback`.
+The replay verifier selects the exact GJP4 profile with `--gjp4-profile`
+for the four-sample recipes. Discovery tests reject a changed transport
+word or a missing safe-reset capability.
 
 The kernel GTF1 control uses an unexported, uncached RW/NX page. Its Sv32
 lease excludes aliases in every registered context. Capture targets resolve

@@ -326,8 +326,10 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
 
 def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=False, uniform_stage='gs',
         vertex_mutation=False, patch_recipe=None, paired=False, instance_divisor=False, pixel_mask=False,
-        gjp3_profile=False, ordinary_domain=None):
+        gjp3_profile=False, gjp4_profile=False, ordinary_domain=None):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
+    require(not gjp4_profile or (not gjp3_profile and pixel_mask),
+            'GJP4 profile selection requires a four-sample original Mesa recipe')
     original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation or patch_recipe)
     require(not paired or (original_draw and not (instance_divisor or pixel_mask)),
             'paired replay requires normal original Mesa draws')
@@ -398,7 +400,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                 probe = subprocess.Popen([executable, '--probe-joint-geometry-profile', profile], env=env,
                                          stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 require(probe.wait(timeout=timeout) == 0, 'protected geometry DUT discovery failed')
-            discovery = profile_words(strict_json(regular(profile)), pixel_mask=pixel_mask or gjp3_profile)
+            discovery = profile_words(strict_json(regular(profile)), pixel_mask=pixel_mask or gjp3_profile,
+                                      feedback=gjp4_profile)
             atomic(directory / 'profile.bin', discovery.packet())
             (directory / 'session').mkdir()
             identities.update({path: digest(path) for path in (profile, directory / 'profile.bin')})
@@ -475,8 +478,11 @@ def main():
     parser.add_argument('--shard-opt', choices=('-O0', '-O1', '-O2', '-O3'), default='-O2')
     parser.add_argument('--link-flag', action='append', default=[])
     parser.add_argument('--shared-model', action='store_true')
-    parser.add_argument('--gjp3-profile', action='store_true',
-                        help='run a single-sample original Mesa recipe on the exact GJP3 host')
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument('--gjp3-profile', action='store_true',
+                         help='run a single-sample original Mesa recipe on the exact GJP3 host')
+    profile.add_argument('--gjp4-profile', action='store_true',
+                         help='run a four-sample original Mesa recipe on the exact GJP4 host')
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument('--original-instance-divisor', action='store_true',
                          help='replay original Mesa geometry with five instances and a divisor of two')
@@ -509,6 +515,8 @@ def main():
                 args.patch_recipe or args.original_paired or args.original_instance_divisor or pixel_mask)
     if args.gjp3_profile and (not mesa or args.build_only or pixel_mask):
         parser.error('--gjp3-profile requires a single-sample original Mesa replay recipe')
+    if args.gjp4_profile and (args.build_only or not pixel_mask):
+        parser.error('--gjp4-profile requires a four-sample original Mesa replay recipe')
     require(0 < args.timeout <= 86400 and args.jobs > 0, 'invalid geometry timeout or C++ job count')
     dut = args.dut_dir.resolve(strict=True)
     if args.build_only:
@@ -520,7 +528,7 @@ def main():
         uniform_recovery=args.original_uniform_recovery, uniform_stage=args.uniform_stage or 'gs',
         vertex_mutation=args.original_vertex_mutation, patch_recipe=args.patch_recipe, paired=args.original_paired,
         instance_divisor=args.original_instance_divisor, pixel_mask=pixel_mask,
-        gjp3_profile=args.gjp3_profile, ordinary_domain=ordinary_domain)
+        gjp3_profile=args.gjp3_profile, gjp4_profile=args.gjp4_profile, ordinary_domain=ordinary_domain)
     if args.original_uniform_recovery:
         stage = (args.uniform_stage or 'gs').upper()
         print(f'Original Mesa geometry DUT passed 27 records with {stage} uniform-data faults, '
