@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
-    IMAGE_OFFSET, POINT_Y, UNIFORM_RECOVERY_RECORDS, expected_image, feedback_step, mesa_case, mesa_records,
-    uniform_graph, verify_mesa_images,
+    IMAGE_OFFSET, ORDINARY_MASK_PITCH, POINT_X, POINT_Y, UNIFORM_RECOVERY_RECORDS, expected_image, feedback_step,
+    mesa_case, mesa_records, uniform_graph, verify_mesa_images,
 )
 
 from native_graphics_uniform_oracle import SparseMemory
@@ -635,6 +635,11 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=domain)
             self.assertIn('--geometry-pixel-mask', draw[-1])
             self.assertTrue(draw[-1].endswith(f'--ordinary-draw-{domain}'))
+            wide_draw = controller.docker_command(Path('/joint-out'), 'geometry-draw-attributes', 30,
+                mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=domain, gjp4_profile=True,
+                attribute_capacity=True)
+            self.assertIn('--geometry-pixel-mask --geometry-attribute-capacity', wide_draw[-1])
+            self.assertTrue(wide_draw[-1].endswith(f'--ordinary-attribute-capacity-{domain} --gjp4-profile'))
             feedback = controller.docker_command(Path('/joint-out'), 'geometry-feedback', 30, mesa_root=Path('/gpu'),
                 pixel_mask=True, gjp4_profile=True, ordinary_domain=domain, feedback_capture=True)
             self.assertIn('--geometry-feedback', feedback[-1])
@@ -761,6 +766,18 @@ class JointGeometryLiveOracle(unittest.TestCase):
             self.assertNotEqual(wide[offset:offset + 16], original[offset:offset + 16])
             self.assertEqual(wide[:offset], original[:offset])
             self.assertEqual(wide[offset + 16:], original[offset + 16:])
+
+    def test_ordinary_attribute_capacity_preserves_masked_samples_and_guards(self):
+        point = POINT_Y * ORDINARY_MASK_PITCH + POINT_X * 4 * 16
+        for attachment in range(4):
+            original = expected_image(attachment, pixel_mask=True, ordinary=True)
+            wide = expected_image(attachment, pixel_mask=True, ordinary=True, attribute_capacity=True)
+            for sample in range(4):
+                offset = point + sample * 16
+                equal = wide[offset:offset + 16] == original[offset:offset + 16]
+                self.assertEqual(equal, sample in (1, 3))
+            self.assertEqual(wide[:point], original[:point])
+            self.assertEqual(wide[point + 64:], original[point + 64:])
 
     def test_original_patch_capacities_use_the_expected_endpoint_values(self):
         offset = 64 + 192 + 16

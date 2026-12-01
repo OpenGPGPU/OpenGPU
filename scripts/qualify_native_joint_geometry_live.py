@@ -110,13 +110,13 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         recipe += ' --paired'
     if instance_divisor:
         recipe += ' --instance-divisor'
-    if attribute_capacity:
+    if attribute_capacity and ordinary_domain is None:
         recipe += ' --attribute-capacity'
     if ordinary_domain is not None:
         if feedback_capture:
             operation = 'feedback-append' if feedback_append else 'feedback-live'
         else:
-            operation = 'ordinary-draw'
+            operation = 'ordinary-attribute-capacity' if attribute_capacity else 'ordinary-draw'
         recipe += f' --{operation}-{ordinary_domain}'
     elif pixel_mask:
         recipe += ' --pixel-mask'
@@ -394,8 +394,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             'an original shader read hold requires a paired replay and a supported stage')
     require(not instance_divisor or (original_draw and not (paired or pixel_mask or patch_recipe)),
             'instance divisor replay requires the original Mesa draw recipe')
-    require(not attribute_capacity or (original_draw and not (paired or pixel_mask or patch_recipe or instance_divisor)),
-            'attribute capacity replay requires its original single-sample Mesa draw recipe')
+    require(not attribute_capacity or (original_draw and not (paired or patch_recipe or instance_divisor or
+            feedback_capture) and (not pixel_mask or ordinary_domain is not None)),
+            'attribute capacity replay requires the original indexed Mesa recipe')
     require(patch_recipe is None or (patch_recipe in PATCH_LAYOUTS and mesa and
             not uniform_recovery and not recovery and not vertex_mutation),
             'patch capacity requires the original Mesa recipe')
@@ -421,12 +422,12 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         count, success = RECORDS, MESA_PAIR_SUCCESS
     elif instance_divisor:
         count, success = RECORDS, MESA_INSTANCE_SUCCESS
-    elif attribute_capacity:
-        count, success = RECORDS, MESA_ATTRIBUTE_SUCCESS
     elif ordinary_domain is not None:
         count = 2 if feedback_append else 1
         success = (f'ORIGINAL_MESA_JOINT_FEEDBACK_DUT_CLEANUP records={count}'
                    if feedback_capture else MESA_ORDINARY_SUCCESS)
+    elif attribute_capacity:
+        count, success = RECORDS, MESA_ATTRIBUTE_SUCCESS
     elif pixel_mask:
         count, success = RECORDS, MESA_MASK_SUCCESS
     elif mesa:
@@ -571,6 +572,8 @@ def main():
                          help='prove original GS-linked ABI10 and independent raw 4x sample images on GJP3')
     fixture.add_argument('--ordinary-draw', choices=MESA_DOMAINS,
                          help='use Gallium draw_vbo and wait on its real DRM fence on GJP3')
+    fixture.add_argument('--ordinary-attribute-capacity', choices=MESA_DOMAINS,
+                         help='use all 16 vertex attribute slots in ordinary Gallium draw_vbo')
     fixture.add_argument('--original-feedback', choices=MESA_DOMAINS,
                          help='check actual GTF1 control, original raw GS output and cleanup on GJP4')
     fixture.add_argument('--original-feedback-append', choices=MESA_DOMAINS,
@@ -603,12 +606,14 @@ def main():
         parser.error('--companion-read-stage requires an original paired replay recipe')
     feedback_append = args.original_feedback_append is not None
     feedback_capture = args.original_feedback is not None or feedback_append
-    selected_domain = args.ordinary_draw or args.original_feedback or args.original_feedback_append
+    ordinary_draw = args.ordinary_draw or args.ordinary_attribute_capacity
+    selected_domain = ordinary_draw or args.original_feedback or args.original_feedback_append
     ordinary_domain = MESA_DOMAINS.index(selected_domain) if selected_domain else None
     pixel_mask = args.original_pixel_mask or ordinary_domain is not None
+    attribute_capacity = args.original_attribute_capacity or args.ordinary_attribute_capacity is not None
     mesa = bool(args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation or
                 args.patch_recipe or args.original_paired or args.original_instance_divisor or pixel_mask or
-                args.original_attribute_capacity)
+                attribute_capacity)
     if args.gjp3_profile and (not mesa or args.build_only or pixel_mask):
         parser.error('--gjp3-profile requires a single-sample original Mesa replay recipe')
     if args.gjp4_profile and (args.build_only or not mesa):
@@ -629,7 +634,7 @@ def main():
         instance_divisor=args.original_instance_divisor, pixel_mask=pixel_mask,
         gjp3_profile=args.gjp3_profile, gjp4_profile=args.gjp4_profile or feedback_capture,
         ordinary_domain=ordinary_domain, feedback_capture=feedback_capture, feedback_append=feedback_append,
-        full_capacity=args.full_capacity, attribute_capacity=args.original_attribute_capacity)
+        full_capacity=args.full_capacity, attribute_capacity=attribute_capacity)
     if args.original_uniform_recovery:
         stage = (args.uniform_stage or 'gs').upper()
         print(f'Original Mesa geometry DUT passed 27 records with {stage} uniform-data faults, '
@@ -656,8 +661,9 @@ def main():
     elif args.original_paired:
         print('Original Mesa geometry DUT passed all three paired domains, independent compute and GNZ3 '
               'retirement under one Sv32 root, four MRTs, physical guards and acknowledged cleanup')
-    elif args.ordinary_draw:
-        print(f'Ordinary Gallium {args.ordinary_draw} draw passed four multisample attachments, '
+    elif ordinary_draw:
+        vertex_inputs = ' with all 16 vertex attribute slots' if attribute_capacity else ''
+        print(f'Ordinary Gallium {ordinary_draw} draw{vertex_inputs} passed four multisample attachments, '
               'GNZ3 retirement, the application fence wait and acknowledged cleanup')
     elif feedback_append:
         print(f'Original Mesa {selected_domain} restored the GJP4 checkpoint and appended a second draw '

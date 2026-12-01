@@ -519,15 +519,55 @@ static void feedback_capture_live(struct pipe_context *pipe, const struct pipe_d
     printf("ORIGINAL_MESA_JOINT_FEEDBACK_DUT_CLEANUP records=%u\n", peer.submits);
 }
 
+static struct opengpu_native_joint_view extra_vertex_attributes(struct pipe_screen *screen)
+{
+    struct opengpu_native_joint_view extra = view(screen, 256 * AUX_VERTEX_BYTES, 64);
+    uint32_t *words = map_view(&extra);
+    const unsigned indices[] = {254, 2};
+    for (unsigned i = 0; i < ARRAY_SIZE(indices); ++i) {
+        const unsigned vertex = indices[i];
+        uint32_t *row = words + vertex * AUX_VERTEX_BYTES / sizeof(*words);
+        for (unsigned slot = 1; slot < WIDE_ATTRIBUTES; ++slot)
+            for (unsigned channel = 0; channel < 4; ++channel)
+                row[(slot - 1) * 4 + channel] =
+                    (0x11111111u * (channel + 1)) ^ (vertex << 20) ^ (slot * 0x10203u);
+    }
+    return extra;
+}
+
+static void *bind_draw_attributes(struct pipe_context *pipe, const struct opengpu_native_joint_view *extra,
+                                  unsigned divisor)
+{
+    struct pipe_vertex_element elements[WIDE_ATTRIBUTES] = {
+        {.vertex_buffer_index = 15, .src_format = PIPE_FORMAT_R32G32B32A32_FLOAT, .instance_divisor = divisor},
+    };
+    if (extra) {
+        const struct pipe_vertex_buffer buffer = {
+            .stride = AUX_VERTEX_BYTES, .buffer_offset = extra->offset, .buffer.resource = extra->resource,
+        };
+        pipe->set_vertex_buffers(pipe, 14, 1, 0, false, &buffer);
+        for (unsigned slot = 1; slot < ARRAY_SIZE(elements); ++slot)
+            elements[slot] = (struct pipe_vertex_element){
+                .vertex_buffer_index = 14, .src_format = PIPE_FORMAT_R32G32B32A32_UINT,
+                .src_offset = (slot - 1) * 4 * sizeof(uint32_t),
+            };
+    }
+    void *state = pipe->create_vertex_elements_state(pipe, extra ? ARRAY_SIZE(elements) : 1, elements);
+    assert(state);
+    pipe->bind_vertex_elements_state(pipe, state);
+    return state;
+}
+
 static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources, const char *directory,
-                                 unsigned context, unsigned domain, bool cpu_preflight,
+                                 unsigned context, unsigned domain, bool cpu_preflight, bool attribute_capacity,
                                  const struct feedback_link_case *feedback, bool feedback_append)
 {
     void *shaders[5];
     struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, false, shaders, feedback);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
-    assert(shader.fragment.metadata.writes_sample_mask && shader.vertex_layout.attributes == 1);
+    assert(shader.fragment.metadata.writes_sample_mask &&
+        shader.vertex_layout.attributes == (attribute_capacity ? WIDE_ATTRIBUTES : 1));
     write_code(&shader, 0, directory);
     opengpu_native_five_source_destroy(source);
 
@@ -595,12 +635,11 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     memcpy(map_view(&indices), (unsigned char[]){4, 255, 3, 0}, 4);
     const struct pipe_vertex_buffer vb = {.stride = 16, .buffer_offset = vertices.offset,
                                           .buffer.resource = vertices.resource};
-    const struct pipe_vertex_element element = {.vertex_buffer_index = 15,
-                                                 .src_format = PIPE_FORMAT_R32G32B32A32_FLOAT};
+    struct opengpu_native_joint_view extra = {0};
+    if (attribute_capacity)
+        extra = extra_vertex_attributes(screen);
     pipe->set_vertex_buffers(pipe, 15, 1, 0, false, &vb);
-    void *elements = pipe->create_vertex_elements_state(pipe, 1, &element);
-    assert(elements);
-    pipe->bind_vertex_elements_state(pipe, elements);
+    void *elements = bind_draw_attributes(pipe, attribute_capacity ? &extra : NULL, 0);
     struct pipe_resource *transferred_index = NULL;
     pipe_resource_reference(&transferred_index, indices.resource);
     const struct pipe_draw_info info = {.mode = PIPE_PRIM_PATCHES, .index_size = 1,
@@ -650,6 +689,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         pipe_surface_reference(&framebuffer.cbufs[i], NULL);
     pipe_resource_reference(&vertices.resource, NULL);
     pipe_resource_reference(&indices.resource, NULL);
+    pipe_resource_reference(&extra.resource, NULL);
     if (!feedback)
         puts("ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=1");
 }
@@ -717,18 +757,7 @@ static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context
     if (extra) {
         pipe->bind_vertex_elements_state(pipe, NULL);
         pipe->delete_vertex_elements_state(pipe, ve);
-        const struct pipe_vertex_buffer buffer = {
-            .stride = AUX_VERTEX_BYTES, .buffer_offset = extra->offset, .buffer.resource = extra->resource,
-        };
-        pipe->set_vertex_buffers(pipe, 14, 1, 0, false, &buffer);
-        for (unsigned slot = 1; slot < ARRAY_SIZE(elements); ++slot)
-            elements[slot] = (struct pipe_vertex_element){
-                .vertex_buffer_index = 14, .src_format = PIPE_FORMAT_R32G32B32A32_UINT,
-                .src_offset = (slot - 1) * 4 * sizeof(uint32_t),
-            };
-        ve = pipe->create_vertex_elements_state(pipe, ARRAY_SIZE(elements), elements);
-        assert(ve);
-        pipe->bind_vertex_elements_state(pipe, ve);
+        ve = bind_draw_attributes(pipe, extra, divisor);
     }
     assert(!opengpu_native_joint_capture_draw(pipe, &info, &draw, extra ? WIDE_ATTRIBUTES : 1, &captured));
     assert(captured.attributes[0].binding == 15 && captured.bindings[15].divisor == divisor &&
@@ -737,22 +766,6 @@ static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context
     pipe->delete_vertex_elements_state(pipe, ve);
     pipe->set_vertex_buffers(pipe, 14, 0, 2, false, NULL);
     return captured;
-}
-
-static struct opengpu_native_joint_view extra_vertex_attributes(struct pipe_screen *screen)
-{
-    struct opengpu_native_joint_view extra = view(screen, 256 * AUX_VERTEX_BYTES, 64);
-    uint32_t *words = map_view(&extra);
-    const unsigned indices[] = {254, 2};
-    for (unsigned i = 0; i < ARRAY_SIZE(indices); ++i) {
-        const unsigned vertex = indices[i];
-        uint32_t *row = words + vertex * AUX_VERTEX_BYTES / sizeof(*words);
-        for (unsigned slot = 1; slot < WIDE_ATTRIBUTES; ++slot)
-            for (unsigned channel = 0; channel < 4; ++channel)
-                row[(slot - 1) * 4 + channel] =
-                    (0x11111111u * (channel + 1)) ^ (vertex << 20) ^ (slot * 0x10203u);
-    }
-    return extra;
 }
 
 static void submit_domain(struct pipe_context *pipe,
@@ -868,6 +881,15 @@ static void submit_domain(struct pipe_context *pipe,
     for (unsigned i = 0; i < 5; i++) assert(references(shader.code[i].handle) > 0);
 }
 
+static int draw_option_domain(const char *option, const char *prefix)
+{
+    size_t prefix_length = strlen(prefix);
+    if (strlen(option) != prefix_length + 1 || strncmp(option, prefix, prefix_length))
+        return -1;
+    unsigned domain = (unsigned char)option[prefix_length] - '0';
+    return domain < JOINT_GEOMETRY_LIVE_RECORDS ? (int)domain : -1;
+}
+
 int main(int argc, char **argv)
 {
     const bool gjp3_profile = argc > 4 && !strcmp(argv[argc - 1], "--gjp3-profile");
@@ -885,10 +907,10 @@ int main(int argc, char **argv)
     const bool paired_mixed_patch = !strcmp(option, "--paired-mixed-patch");
     const bool full_patch_run = !strcmp(option, "--full-patch") || paired_full_patch;
     const bool mixed_patch_run = !strcmp(option, "--mixed-patch") || paired_mixed_patch;
-    int ordinary_domain = -1;
-    if (!strcmp(option, "--ordinary-draw-0")) ordinary_domain = 0;
-    if (!strcmp(option, "--ordinary-draw-1")) ordinary_domain = 1;
-    if (!strcmp(option, "--ordinary-draw-2")) ordinary_domain = 2;
+    int ordinary_domain = draw_option_domain(option, "--ordinary-draw-");
+    const int attribute_domain = draw_option_domain(option, "--ordinary-attribute-capacity-");
+    if (attribute_domain >= 0)
+        ordinary_domain = attribute_domain;
     const bool feedback_link = !strcmp(option, "--feedback-link");
     const bool feedback_draw = !strcmp(option, "--feedback-draw");
     if (feedback_draw)
@@ -906,7 +928,7 @@ int main(int argc, char **argv)
     const bool pixel_mask = !strcmp(option, "--pixel-mask") || ordinary_domain >= 0 || feedback_link;
     const bool paired = !strcmp(option, "--paired") || paired_full_patch || paired_mixed_patch;
     const bool instance_divisor = !strcmp(option, "--instance-divisor");
-    const bool attribute_capacity = !strcmp(option, "--attribute-capacity");
+    const bool attribute_capacity = attribute_domain >= 0 || !strcmp(option, "--attribute-capacity");
     if (paired) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED;
     if (argc != 4 && (argc != 5 ||
         (!uniform_recovery && !vertex_mutation && !full_patch_run && !mixed_patch_run &&
@@ -914,8 +936,8 @@ int main(int argc, char **argv)
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
               "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation|"
               "--full-patch|--mixed-patch|--paired|--paired-full-patch|--paired-mixed-patch|"
-              "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--feedback-link|--feedback-draw|"
-              "--feedback-live-N|--feedback-append-N] "
+              "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
+              "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N] "
               "[--gjp3-profile|--gjp4-profile]\n",
               stderr);
         return 2;
@@ -953,7 +975,7 @@ int main(int argc, char **argv)
         if (feedback_link)
             check_feedback_link(pipe, argv[1]);
         else
-            submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight,
+            submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight, attribute_capacity,
                 feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append);
         pipe->destroy(pipe);
         screen->destroy(screen);

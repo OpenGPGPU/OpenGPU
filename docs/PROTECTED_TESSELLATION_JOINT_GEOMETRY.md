@@ -584,6 +584,30 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-c
   --dut-dir "$GJP4_FULL_OUT/resharded"
 ```
 
+The ordinary Gallium `draw_vbo` fixture also passed Linux ASan/UBSan
+preflight with the 488-word VS in each domain. The independent Sv32 walk of
+all three submissions checked the 16 attribute descriptors, both actual
+indexed vertex rows, the original UINT8 index view, all 65 uniform views and
+four RGBA32UI attachments at 4× MSAA. The fixture checks that a pending
+application fence blocks a buffer map. Live image and fence retirement on
+the full-capacity model remain pending.
+
+```sh
+out="$PWD/.artifacts/gjp4-ordinary-attribute-capacity"
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
+  --geometry-attribute-capacity --sanitize --build "$out/build"
+for domain in 0 1 2; do
+  mkdir -p "$out/session-$domain"
+  "$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight "$out/session-$domain" \
+    "--ordinary-attribute-capacity-$domain" --gjp4-profile || exit
+done
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+    --ordinary-attribute-capacity "$domain" --executor-build "$GJP4_FULL_OUT/executor" \
+    --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+done
+```
+
 ### Typed DRM submission and discovery
 
 The render-node ioctl `DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY`
