@@ -51,6 +51,7 @@ MESA_MASK_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_PIXEL_MASK_DUT_CLEANUP '
                      'records=3 domains=isoline,triangle,quad')
 MESA_ORDINARY_SUCCESS = 'ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=1'
 MESA_DOMAINS = ('isoline', 'triangle', 'quad')
+COMPANION_READ_STAGES = ('vs', 'tes')
 MESA_PATCH_SUCCESS = {recipe: f'ORIGINAL_MESA_PRIVATE_GEOMETRY_{recipe.upper()}_PATCH_DUT_CLEANUP '
                       'records=3 domains=isoline,triangle,quad' for recipe in PATCH_LAYOUTS}
 MESA_READ_FAULT_MODES = {'vs': VERTEX_READ_FAULT, 'fs': FRAGMENT_READ_FAULT}
@@ -163,7 +164,8 @@ def check_producer_build(directory, identities, *, sanitize=True, mesa=False, ve
 
 def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False,
              uniform_recovery=False, uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
-             instance_divisor=False, pixel_mask=False, abi10_profile=False, ordinary_domain=None):
+             instance_divisor=False, pixel_mask=False, abi10_profile=False, ordinary_domain=None,
+             companion_read_stage=None):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -230,6 +232,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     read_line = uniform_lines[uniform_stage][uniform] if mesa else geometry_read_line(initial, regs, row)
                 result = results / (stem + '.memory')
                 if pair:
+                    if companion_read_stage:
+                        pair = pair.with_read_hold(uniform_lines[companion_read_stage]['default'], writable)
                     plan = session / (stem + '.pair.plan')
                     atomic(plan, pair.plan())
                     identities[plan] = digest(plan)
@@ -245,8 +249,9 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     pair.check_retired(strict_json(regular(companion_retired)))
                     trace = regular(session / (stem + '.companion.retire'))
                     identities.update({path: digest(path) for path in (companion_retired, trace)})
+                    cycles = held_companion[f'held{pair.hold_channel.capitalize()}Cycles']
                     print(f'Original Mesa geometry record {index}: compute {pair.command} retired '
-                          f'after {held_companion["heldWriteCycles"]} held geometry write cycles', flush=True)
+                          f'after {cycles} held geometry {pair.hold_channel} cycles', flush=True)
                 if mode == 'cancel':
                     reset_stem = stem + '.reset.'
                     plan = session / (reset_stem + 'plan')
@@ -373,13 +378,15 @@ def exchange_feedback(directory, start, bridge, identities, timeout, domain, app
 def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=False, uniform_stage='gs',
         vertex_mutation=False, patch_recipe=None, paired=False, instance_divisor=False, pixel_mask=False,
         gjp3_profile=False, gjp4_profile=False, ordinary_domain=None, feedback_capture=False, feedback_append=False,
-        full_capacity=False):
+        full_capacity=False, companion_read_stage=None):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(not gjp4_profile or (not gjp3_profile and mesa),
             'GJP4 profile selection requires an original Mesa recipe')
     original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation)
     require(not paired or (original_draw and not (instance_divisor or pixel_mask)),
             'paired replay requires original single-sample Mesa draws')
+    require(companion_read_stage is None or (paired and companion_read_stage in COMPANION_READ_STAGES),
+            'an original VS or TES read hold requires a paired replay')
     require(not instance_divisor or (original_draw and not (paired or pixel_mask or patch_recipe)),
             'instance divisor replay requires the original Mesa draw recipe')
     require(patch_recipe is None or (patch_recipe in PATCH_LAYOUTS and mesa and
@@ -484,7 +491,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        mesa=mesa, uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
                                        vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired,
                                        instance_divisor=instance_divisor, pixel_mask=pixel_mask,
-                                       abi10_profile=gjp3_profile or gjp4_profile, ordinary_domain=ordinary_domain)
+                                       abi10_profile=gjp3_profile or gjp4_profile, ordinary_domain=ordinary_domain,
+                                       companion_read_stage=companion_read_stage)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -556,7 +564,7 @@ def main():
     fixture.add_argument('--original-feedback-append', choices=MESA_DOMAINS,
                          help='restore the original checkpoint and append a second Gallium draw on GJP4')
     fixture.add_argument('--original-paired', action='store_true',
-                         help='retire a compute kernel while each original Mesa domain still owns an image write')
+                         help='retire an independent compute kernel during each original Mesa domain')
     fixture.add_argument('--original-vertex-mutation', action='store_true',
                          help='compare original VS and payload mutation draw pairs across all three domains')
     fixture.add_argument('--original-full-patch', dest='patch_recipe', action='store_const', const='full',
@@ -564,7 +572,9 @@ def main():
     fixture.add_argument('--original-mixed-patch', dest='patch_recipe', action='store_const', const='mixed',
                          help='execute the original three-domain 32-by-60 plus 120 per-patch component programs')
     parser.add_argument('--with-companion', action='store_true',
-                        help='retire a compute kernel while each full or mixed patch draw owns an image write')
+                        help='retire an independent compute kernel during each full or mixed patch draw')
+    parser.add_argument('--companion-read-stage', choices=COMPANION_READ_STAGES,
+                        help='hold an original stage default-uniform read during paired replay')
     fixture.add_argument('--original-uniform-recovery', action='store_true',
                          help='inject and hold original default/UBO data in every domain and verify healthy reuse')
     parser.add_argument('--uniform-stage', choices=tuple(UNIFORM_TARGETS),
@@ -576,6 +586,9 @@ def main():
         parser.error('--uniform-stage requires --original-uniform-recovery')
     if args.with_companion and (not args.patch_recipe or args.build_only):
         parser.error('--with-companion requires an original full or mixed patch replay recipe')
+    paired = args.original_paired or args.with_companion
+    if args.companion_read_stage and (not paired or args.build_only):
+        parser.error('--companion-read-stage requires an original paired replay recipe')
     feedback_append = args.original_feedback_append is not None
     feedback_capture = args.original_feedback is not None or feedback_append
     selected_domain = args.ordinary_draw or args.original_feedback or args.original_feedback_append
@@ -599,7 +612,7 @@ def main():
         mesa=mesa,
         uniform_recovery=args.original_uniform_recovery, uniform_stage=args.uniform_stage or 'gs',
         vertex_mutation=args.original_vertex_mutation, patch_recipe=args.patch_recipe,
-        paired=args.original_paired or args.with_companion,
+        paired=paired, companion_read_stage=args.companion_read_stage,
         instance_divisor=args.original_instance_divisor, pixel_mask=pixel_mask,
         gjp3_profile=args.gjp3_profile, gjp4_profile=args.gjp4_profile or feedback_capture,
         ordinary_domain=ordinary_domain, feedback_capture=feedback_capture, feedback_append=feedback_append,
@@ -613,7 +626,8 @@ def main():
               'physical guards, actual GNZ3 retirement and acknowledged cleanup')
     elif args.patch_recipe:
         components, vertices, per_patch = PATCH_LAYOUTS[args.patch_recipe]
-        companion = 'independent compute retirement during each held image write, ' if args.with_companion else ''
+        hold = f'{args.companion_read_stage.upper()} default-uniform read' if args.companion_read_stage else 'image write'
+        companion = f'independent compute retirement during each held {hold}, ' if args.with_companion else ''
         print(f'Original Mesa geometry DUT passed three {vertices}-by-{components} dynamic patch records '
               f'with {per_patch} per-patch components, {companion}MRT4 image checks, physical guards, '
               'actual GNZ3 retirement and acknowledged cleanup')
