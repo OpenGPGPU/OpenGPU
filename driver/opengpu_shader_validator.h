@@ -2682,6 +2682,40 @@ static inline bool opengpu_native_shader_validate_words_primitive_inputs(
         owned_uniforms,0,0,0,false,false,true,false,NULL);
 }
 
+/* Pixel-rate GS mask-control transport. A separately verified owner is needed
+ * in addition to GS provenance. Its SoA inputs are exactly geometry ABI5:
+ * primitive/layer are read-only and no SampleID/Position planes are present.
+ * All earlier entry points still reject version10. */
+static inline bool opengpu_native_shader_validate_words_geometry_pixel_mask(
+    const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
+    opengpu_shader_u64 kernarg_size, opengpu_shader_u32 capacity,
+    opengpu_shader_u32 stage, opengpu_shader_u32 version,
+    opengpu_shader_u32 attributes, opengpu_shader_u32 varyings,
+    opengpu_shader_u32 colors, bool scalar_fpu_enabled,
+    bool owned_uniforms, bool geometry_inputs_enabled, bool sample_inputs_enabled,
+    bool primitive_inputs_enabled, bool geometry_pixel_mask_enabled)
+{
+    if (version != 10u) {
+        if (geometry_pixel_mask_enabled) return false;
+        return opengpu_native_shader_validate_words_primitive_inputs(words,
+            word_count,kernarg_size,capacity,stage,version,attributes,varyings,
+            colors,scalar_fpu_enabled,owned_uniforms,geometry_inputs_enabled,
+            sample_inputs_enabled,primitive_inputs_enabled);
+    }
+    if (!geometry_pixel_mask_enabled || !geometry_inputs_enabled || primitive_inputs_enabled ||
+        stage != 1u || attributes || varyings > 16u || colors > 4u ||
+        !word_count || word_count > OPENGPU_SHADER_MAX_INSTRUCTIONS)
+        return false;
+    opengpu_shader_u32 start=10u+4u*varyings;
+    opengpu_shader_u32 end=start+4u*colors+2u;
+    return opengpu_shader_validate_words_profile_runtime_features_buffer_images_proofs(
+        words,word_count,kernarg_size,capacity,start,end,
+        false,false,false,scalar_fpu_enabled,capacity,
+        (opengpu_shader_u32 *)0,(opengpu_shader_u32 *)0,
+        false,false,false,false,false,false,false,
+        owned_uniforms,0,0,0,false,false,true,false,NULL);
+}
+
 /* Existing callers do not authorize SampleID/Position or sample-mask output. */
 static inline bool opengpu_native_shader_validate_words(
     const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,

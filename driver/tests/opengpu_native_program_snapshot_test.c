@@ -84,6 +84,7 @@ static void callback_capture(struct opengpu_device *gpu,struct opengpu_render_co
     }
 }
 #include "opengpu_native_primitive_program_test.inc"
+#include "opengpu_native_geometry_pixel_mask_test.inc"
 #ifndef OPENGPU_NATIVE_PROGRAM_SNAPSHOT_TEST_MAIN
 #define OPENGPU_NATIVE_PROGRAM_SNAPSHOT_TEST_MAIN main
 #endif
@@ -177,7 +178,9 @@ int OPENGPU_NATIVE_PROGRAM_SNAPSHOT_TEST_MAIN(int argc,char **argv)
         else {owner=opengpu_private_snapshot_create(&gpu,&context);assert(!IS_ERR(owner));
             reject(owner,view,profile,-EINVAL);assert(!opengpu_private_snapshot_retire(owner));}
     }
-    if(argc>2 && !strcmp(argv[1],"--primitive-artifacts")){
+    if(argc==3 && !strcmp(argv[1],"--geometry-pixel-mask-program")){
+        geometry_pixel_mask_original_program(&gpu,&context,argv[2]);
+    }else if(argc>2 && !strcmp(argv[1],"--primitive-artifacts")){
         for(int i=2;i<argc;i++)primitive_artifact(&gpu,&context,argv[i]);
     }else if(argc==2)for(unsigned fixture=0;fixture<4;fixture++) {
         const char *names[]={"native-real-vs.words","native-real-fs.words","native-full-vs.words","native-full-fs.words"};
@@ -199,6 +202,7 @@ int OPENGPU_NATIVE_PROGRAM_SNAPSHOT_TEST_MAIN(int argc,char **argv)
     }
     callback_capture(&gpu,&context,profile);
     primitive_program_tests(&gpu,&context);
+    geometry_pixel_mask_program_tests(&gpu,&context);
     opengpu_mmu_vm_destroy(&gpu,&context.vm);opengpu_mmu_fini(&gpu);
     assert(context.references==1&&!live_allocations&&!fixture_buffers);
     puts("native program: actual validator/opaque RX owner/MMU, exact entry suffix, readonly inputs/tails, failure atomicity and reuse PASS (CPU only)");

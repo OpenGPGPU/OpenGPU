@@ -80,6 +80,20 @@ object TypedFragmentStateLayout {
       geometryInput: Boolean,
       sampleShading: Boolean,
       primitiveIdInput: Boolean
+  ): (Bool, Bool) =
+    errors(d, arena, f, g, c, imageAvailable, nativeAdvanced, geometryInput, sampleShading, primitiveIdInput, false)
+  def errors(
+      d: TypedFragmentState,
+      arena: PrimitiveStateDescriptor,
+      f: FragmentShaderConfig,
+      g: GraphicsConfig,
+      c: GpuConfig,
+      imageAvailable: Boolean,
+      nativeAdvanced: Boolean,
+      geometryInput: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      geometryMaskControl: Boolean
   ): (Bool, Bool) = {
     val checks = (0 until engines).map { e =>
       val view = scratch(d, e); val shader = WireDefault(d.fragment); shader.scratch := view
@@ -90,7 +104,8 @@ object TypedFragmentStateLayout {
         c,
         geometryInput = geometryInput,
         sampleShading = sampleShading,
-        primitiveIdInput = primitiveIdInput
+        primitiveIdInput = primitiveIdInput,
+        geometryMaskControl = geometryMaskControl
       )
       val alias = view.base < arena.limit && view.limit > arena.base
       val active = e.U < d.engineCount
@@ -138,8 +153,23 @@ class TypedFragmentStateReader(
     nativeAdvanced: Boolean = false,
     geometryInput: Boolean = false,
     sampleShading: Boolean = false,
-    primitiveIdInput: Boolean = false
+    primitiveIdInput: Boolean = false,
+    geometryMaskControl: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      f: FragmentShaderConfig,
+      g: GraphicsConfig,
+      imageAvailable: Boolean,
+      nativeAdvanced: Boolean,
+      geometryInput: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean
+  ) =
+    this(config, f, g, imageAvailable, nativeAdvanced, geometryInput, sampleShading, primitiveIdInput, false)
+
+  require(!geometryMaskControl || geometryInput, "GS pixel-mask transport requires geometry provenance")
+
   // Preserve the previous full JVM constructor; it never enables ABI8/9.
   def this(
       config: GpuConfig,
@@ -247,7 +277,8 @@ class TypedFragmentStateReader(
         nativeAdvanced,
         geometryInput,
         sampleShading,
-        primitiveIdInput
+        primitiveIdInput,
+        geometryMaskControl
       )
       val legacyPadding = snapshot.version === 1.U && snapshot.blend.buffers.asUInt.orR
       val unsupportedImage = !imageAvailable.B && snapshot.image.asUInt.orR

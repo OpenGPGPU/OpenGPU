@@ -218,6 +218,7 @@ class ChangedTestSuitesTest(unittest.TestCase):
             with self.subTest(path=path):
                 selected = set(changed_suites(REPO_ROOT, [path]))
                 self.assertTrue({"opengpu.graphics.FragmentPrimitiveInputAbiSpec",
+                                 "opengpu.graphics.FragmentGeometryPixelMaskAbiSpec",
                                  "opengpu.graphics.TypedFragmentImageStateReaderSpec"} <= selected)
                 self.assertNotIn("opengpu.graphics.FragmentPrimitiveInputPackingSpec", selected)
 
@@ -1255,6 +1256,7 @@ class ChangedTestSuitesTest(unittest.TestCase):
                                     "opengpu.graphics.FragmentShaderAbiSpec",
                                     "opengpu.graphics.FragmentMetadataReaderSpec",
                                     "opengpu.graphics.FragmentPrimitiveInputAbiSpec",
+                                    "opengpu.graphics.FragmentGeometryPixelMaskAbiSpec",
                                     "opengpu.graphics.TypedFragmentImageStateReaderSpec"})
 
     def test_geometry_fragment_qualification_selects_bounded_admission(self):

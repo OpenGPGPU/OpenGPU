@@ -58,9 +58,9 @@ class FragmentPrimitiveInputAbiSpec extends AnyFlatSpec {
       q.shaderPc.poke(0x1000.U); q.varyingSlots.poke(16.U); q.colorSlots.poke(4.U); q.colorMask.poke(15.U)
       q.scratch.allocationBase.poke(0x100000.U); q.scratch.base.poke(0x100000.U)
       q.scratch.allocationLimit.poke(0x110000.U); q.scratch.limit.poke(0x110000.U)
-      for (v <- 0 to 10) {
+      for (v <- 0 to 11) {
         q.version.poke(v.U)
-        val sample = Set(6, 7, 9)(v); val geometry = Set(5, 7)(v); val primitive = Set(5, 7, 8, 9)(v)
+        val sample = Set(6, 7, 9)(v); val geometry = Set(5, 7, 10)(v); val primitive = Set(5, 7, 8, 9, 10)(v)
         d.io.samplePlane.expect(sample.B); d.io.geometry.expect(geometry.B); d.io.primitive.expect(primitive.B)
         d.io.metadataWords.expect((if (geometry) 2 else if (primitive) 1 else 0).U)
         for (sideband <- Seq(false, true)) {
@@ -77,7 +77,7 @@ class FragmentPrimitiveInputAbiSpec extends AnyFlatSpec {
         }
         for (control <- Seq(BigInt(61), BigInt(61 | 64 | (7 << 7)), BigInt(1 << 11))) {
           d.io.control.poke(control.U); d.io.coverage.poke(10.U); d.io.enabled.poke(true.B)
-          val maskControl = Set(6, 7, 8, 9)(v)
+          val maskControl = Set(6, 7, 8, 9, 10)(v)
           d.io.invalidControl.expect(((control >> (if (maskControl) 11 else 6)) != 0).B)
           val expected = 10 & (if (maskControl && control.testBit(6)) ((control >> 7) & 15).toInt else 15)
           d.io.mask.expect(expected.U); d.io.enabled.poke(false.B); d.io.mask.expect(0.U)

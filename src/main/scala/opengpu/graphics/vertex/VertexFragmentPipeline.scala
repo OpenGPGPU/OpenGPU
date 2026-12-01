@@ -45,8 +45,53 @@ class VertexFragmentPipeline(
     geometryInput: Boolean = false,
     fragmentImageAvailable: Boolean = false,
     sampleShading: Boolean = false,
-    primitiveIdInput: Boolean = false
+    primitiveIdInput: Boolean = false,
+    geometryMaskControl: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      f: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      viewport: Fp32ViewportConfig,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      preparedGeometry: Boolean,
+      depthFormatInput: Boolean,
+      groupedTexture: Boolean,
+      transformFeedback: Boolean,
+      earlyDepthInput: Boolean,
+      geometryInput: Boolean,
+      fragmentImageAvailable: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean
+  ) =
+    this(
+      config,
+      p,
+      f,
+      shared,
+      g,
+      viewport,
+      useSramBlackBoxes,
+      payload,
+      payloadOwner,
+      preparedGeometry,
+      depthFormatInput,
+      groupedTexture,
+      transformFeedback,
+      earlyDepthInput,
+      geometryInput,
+      fragmentImageAvailable,
+      sampleShading,
+      primitiveIdInput,
+      false
+    )
+
+  require(!geometryMaskControl || geometryInput, "GS pixel-mask transport requires geometry provenance")
+
   // Preserve the previous full JVM constructor; it never enables ABI8/9.
   def this(
       config: GpuConfig,
@@ -158,7 +203,8 @@ class VertexFragmentPipeline(
       geometryInput = geometryInput,
       imageAvailable = fragmentImageAvailable,
       sampleShading = sampleShading,
-      primitiveIdInput = primitiveIdInput
+      primitiveIdInput = primitiveIdInput,
+      geometryMaskControl = geometryMaskControl
     )
   )
   fragment.io.earlyDepth.foreach(_ := io.earlyDepth.get)
@@ -368,7 +414,8 @@ class VertexFragmentPipeline(
         config,
         geometryInput = geometryInput,
         sampleShading = sampleShading,
-        primitiveIdInput = primitiveIdInput
+        primitiveIdInput = primitiveIdInput,
+        geometryMaskControl = geometryMaskControl
       )
       val identity = primitive.map(_.clipped.primitive.identity).getOrElse(v.input.identity)
       val slots = primitive.map(_.clipped.primitive.varyingSlots).getOrElse(v.varyingSlots)

@@ -86,8 +86,49 @@ class TypedReplayTileImagePipeline(
     geometryInput: Boolean = false,
     sampleShading: Boolean = false,
     primitiveIdInput: Boolean = false,
-    allowEmptyStates: Boolean = false
+    allowEmptyStates: Boolean = false,
+    geometryMaskControl: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      f: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      storage: TypedTileColorConfig,
+      engine: Int,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      groupedTexture: Boolean,
+      fragmentImageAvailable: Boolean,
+      geometryInput: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      allowEmptyStates: Boolean
+  ) =
+    this(
+      config,
+      p,
+      f,
+      shared,
+      g,
+      storage,
+      engine,
+      useSramBlackBoxes,
+      payload,
+      payloadOwner,
+      groupedTexture,
+      fragmentImageAvailable,
+      geometryInput,
+      sampleShading,
+      primitiveIdInput,
+      allowEmptyStates,
+      false
+    )
+
+  require(!geometryMaskControl || geometryInput, "GS pixel-mask transport requires geometry provenance")
+
   // Empty-state clear is an explicit internal route; existing constructors
   // retain their nonempty immutable state-table contract.
   def this(
@@ -179,7 +220,8 @@ class TypedReplayTileImagePipeline(
       fragmentImageAvailable = fragmentImageAvailable,
       geometryInput = geometryInput,
       sampleShading = sampleShading,
-      primitiveIdInput = primitiveIdInput
+      primitiveIdInput = primitiveIdInput,
+      geometryMaskControl = geometryMaskControl
     )
   )
   if (groupedTexture) io.grouped.get <> image.io.grouped.get
@@ -199,7 +241,8 @@ class TypedReplayTileImagePipeline(
         nativeAdvanced = storage.nativeAdvancedDraws,
         geometryInput = geometryInput,
         sampleShading = sampleShading,
-        primitiveIdInput = primitiveIdInput
+        primitiveIdInput = primitiveIdInput,
+        geometryMaskControl = geometryMaskControl
       )
     )
     reader.io.in.valid := readerLookup.valid; reader.io.in.bits.state := readerLookup.bits;
@@ -220,7 +263,8 @@ class TypedReplayTileImagePipeline(
         nativeAdvanced = storage.nativeAdvancedDraws,
         geometryInput = geometryInput,
         sampleShading = sampleShading,
-        primitiveIdInput = primitiveIdInput
+        primitiveIdInput = primitiveIdInput,
+        geometryMaskControl = geometryMaskControl
       )
     )
     reader.io.lookup <> readerLookup; readerResult <> reader.io.result
@@ -464,7 +508,8 @@ class TypedReplayTileImagePipeline(
             current.record.geometry.valid,
             geometryInput,
             sampleShading,
-            primitiveIdInput
+            primitiveIdInput,
+            geometryMaskControl
           )
       when(stop || imageDone) { phase := State.closing }
         .elsewhen(!valid) { fail(1.U, 1); phase := State.closing }

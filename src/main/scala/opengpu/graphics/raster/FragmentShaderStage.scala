@@ -65,6 +65,17 @@ object FragmentShaderDescriptor {
       geometryInput: Boolean,
       sampleShading: Boolean,
       primitiveIdInput: Boolean
+  ): (Bool, Bool) =
+    errors(draw, p, g, config, geometryInput, sampleShading, primitiveIdInput, false)
+  def errors(
+      draw: FragmentShaderDraw,
+      p: FragmentShaderConfig,
+      g: GraphicsConfig,
+      config: GpuConfig,
+      geometryInput: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      geometryMaskControl: Boolean
   ): (Bool, Bool) = {
     val s = draw.scratch; val stride = config.lanes * config.warps * 4
     val prefix = (8.U +& (draw.varyingSlots << 2) +& (draw.colorSlots << 2) +& Mux(
@@ -89,7 +100,13 @@ object FragmentShaderDescriptor {
         ) || !draw.centroidMask.orR)
     val sharedAlias = s.base < (config.sharedMemoryBase + config.sharedMemoryBytes).U && end > config.sharedMemoryBase.U
     val invalid =
-      !FragmentInputAbi.supported(draw.version, geometryInput, sampleShading, primitiveIdInput) || !VertexShaderSampler
+      !FragmentInputAbi.supported(
+        draw.version,
+        geometryInput,
+        sampleShading,
+        primitiveIdInput,
+        geometryMaskControl
+      ) || !VertexShaderSampler
         .legal(draw.sampler) || !ShaderTextureResources.legal(draw.resources) || !ShaderUniformResources.legal(
         draw.uniforms
       ) || !fields || !view || draw.shaderPc === 0.U || draw.shaderPc(1, 0) =/= 0.U || sharedAlias
@@ -156,8 +173,45 @@ class FragmentShaderStage(
     imageAvailable: Boolean = false,
     inputReturnCredit: Boolean = true,
     sampleShading: Boolean = false,
-    primitiveIdInput: Boolean = false
+    primitiveIdInput: Boolean = false,
+    geometryMaskControl: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      groupedTexture: Boolean,
+      earlyDepthInput: Boolean,
+      geometryInput: Boolean,
+      imageAvailable: Boolean,
+      inputReturnCredit: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean
+  ) =
+    this(
+      config,
+      p,
+      shared,
+      g,
+      useSramBlackBoxes,
+      payload,
+      payloadOwner,
+      groupedTexture,
+      earlyDepthInput,
+      geometryInput,
+      imageAvailable,
+      inputReturnCredit,
+      sampleShading,
+      primitiveIdInput,
+      false
+    )
+
+  require(!geometryMaskControl || geometryInput, "GS pixel-mask transport requires geometry provenance")
+
   // Preserve the previous full JVM constructor; it never enables ABI8/9.
   def this(
       config: GpuConfig,
@@ -834,7 +888,16 @@ class FragmentShaderStage(
       }
       is(State.validate) {
         val (invalid, bounds) =
-          FragmentShaderDescriptor.errors(draw, p, g, config, geometryInput, sampleShading, primitiveIdInput)
+          FragmentShaderDescriptor.errors(
+            draw,
+            p,
+            g,
+            config,
+            geometryInput,
+            sampleShading,
+            primitiveIdInput,
+            geometryMaskControl
+          )
         when(invalid || imageCapture.map(_.io.invalid).getOrElse(false.B)) {
           fail(1.U, 1.U, draw.scratch.base); phase := State.drain
         }

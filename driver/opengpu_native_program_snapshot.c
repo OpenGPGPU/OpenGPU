@@ -32,11 +32,14 @@ int opengpu_native_program_snapshot_append(struct opengpu_private_snapshot *owne
         (!profile->stage && ((profile->version!=1 && profile->version!=2) || profile->colors)) ||
         (profile->geometry_inputs && profile->stage!=1) ||
         (profile->sample_inputs && profile->stage!=1) ||
+        (profile->geometry_pixel_mask && (profile->stage!=1 || profile->version!=10u ||
+            !profile->geometry_inputs || profile->primitive_inputs)) ||
         (profile->primitive_inputs && (profile->stage!=1 || profile->version<8u || profile->version>9u)) ||
-        (profile->stage && (!profile->version || profile->version>9u || profile->attributes ||
-            ((profile->version==5u || profile->version==7u) && !profile->geometry_inputs) ||
+        (profile->stage && (!profile->version ||
+            (profile->version>9u && !(profile->version==10u && profile->geometry_pixel_mask)) || profile->attributes ||
+            ((profile->version==5u || profile->version==7u || profile->version==10u) && !profile->geometry_inputs) ||
             ((profile->version==6u || profile->version==7u || profile->version==9u) && !profile->sample_inputs) ||
-            (profile->version>=8u && (!profile->primitive_inputs || profile->geometry_inputs)))))return -EINVAL;
+            ((profile->version==8u || profile->version==9u) && (!profile->primitive_inputs || profile->geometry_inputs)))))return -EINVAL;
     /* Keep original instruction bytes distinct from host-endian analysis.
      * Neither a nonzero entry nor a big-endian CPU may rewrite the RX copy. */
     bytes=kvzalloc(view->bytes*2u,GFP_KERNEL);if(!bytes)return -ENOMEM;
@@ -46,11 +49,11 @@ int opengpu_native_program_snapshot_append(struct opengpu_private_snapshot *owne
     if(ret)goto done;
     for(u32 i=0;i<view->bytes/4;++i)
         words[i]=(u32)bytes[4*i]|(u32)bytes[4*i+1]<<8|(u32)bytes[4*i+2]<<16|(u32)bytes[4*i+3]<<24;
-    if(!opengpu_native_shader_validate_words_primitive_inputs(words+view->entry_offset/4,
+    if(!opengpu_native_shader_validate_words_geometry_pixel_mask(words+view->entry_offset/4,
         (view->bytes-view->entry_offset)/4,profile->staging_bytes,profile->capacity,
         profile->stage,profile->version,profile->attributes,profile->varyings,profile->colors,
         profile->scalar_fpu,profile->owned_uniforms,profile->geometry_inputs,
-        profile->sample_inputs,profile->primitive_inputs)) {ret=-EINVAL;goto done;}
+        profile->sample_inputs,profile->primitive_inputs,profile->geometry_pixel_mask)) {ret=-EINVAL;goto done;}
     ret=opengpu_private_snapshot_append_code(owner,bytes,view->bytes,&result.segment);
     if(!ret){result.entry_offset=view->entry_offset;*output=result;}
 done:

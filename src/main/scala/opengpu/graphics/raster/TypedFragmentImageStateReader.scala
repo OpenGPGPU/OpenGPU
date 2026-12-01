@@ -28,8 +28,22 @@ class TypedFragmentImageStateReader(
     nativeAdvanced: Boolean = false,
     geometryInput: Boolean = false,
     sampleShading: Boolean = false,
-    primitiveIdInput: Boolean = false
+    primitiveIdInput: Boolean = false,
+    geometryMaskControl: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      f: FragmentShaderConfig,
+      g: GraphicsConfig,
+      nativeAdvanced: Boolean,
+      geometryInput: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean
+  ) =
+    this(config, f, g, nativeAdvanced, geometryInput, sampleShading, primitiveIdInput, false)
+
+  require(!geometryMaskControl || geometryInput, "GS pixel-mask transport requires geometry provenance")
+
   // Preserve the previous full JVM constructor; it never enables ABI8/9.
   def this(
       config: GpuConfig,
@@ -61,7 +75,8 @@ class TypedFragmentImageStateReader(
       nativeAdvanced = nativeAdvanced,
       geometryInput = geometryInput,
       sampleShading = sampleShading,
-      primitiveIdInput = primitiveIdInput
+      primitiveIdInput = primitiveIdInput,
+      geometryMaskControl = geometryMaskControl
     )
   )
   private val imageReader = Module(new ShaderImagePublicationReader(config))

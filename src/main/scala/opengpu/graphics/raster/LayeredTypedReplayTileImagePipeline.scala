@@ -46,8 +46,43 @@ class LayeredTypedReplayTileImagePipeline(
     payloadOwner: Int = 0,
     groupedTexture: Boolean = false,
     fragmentImageAvailable: Boolean = false,
-    sampleShading: Boolean = false
+    sampleShading: Boolean = false,
+    geometryMaskControl: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      f: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      storage: TypedTileColorConfig,
+      engine: Int,
+      pageBytes: Int,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      groupedTexture: Boolean,
+      fragmentImageAvailable: Boolean,
+      sampleShading: Boolean
+  ) =
+    this(
+      config,
+      p,
+      f,
+      shared,
+      g,
+      storage,
+      engine,
+      pageBytes,
+      useSramBlackBoxes,
+      payload,
+      payloadOwner,
+      groupedTexture,
+      fragmentImageAvailable,
+      sampleShading,
+      false
+    )
+
   private val sharedConfig = shared; private val payloadConfig = payload
   val io = IO(new Bundle {
     val begin = Flipped(Decoupled(new LayeredTypedReplayTileDescriptor))
@@ -90,7 +125,8 @@ class LayeredTypedReplayTileImagePipeline(
       groupedTexture,
       fragmentImageAvailable,
       geometryInput = true,
-      sampleShading = sampleShading
+      sampleShading = sampleShading,
+      geometryMaskControl = geometryMaskControl
     )
   )
   private object State extends ChiselEnum { val idle, validate, admit, run, closing, finish, complete = Value }
