@@ -786,8 +786,7 @@ The Linux ASan/UBSan Gallium preflight passed four triangle-domain draws with
 three disjoint targets on one GEM. It checked pause and append across an FS
 rebind, raster discard, retention of the previous checkpoint after a draw
 fault, explicit restart on the same output GEM, and target release. The
-preflight uses a CPU completion peer. Live restore, resume and append across
-draws remain pending.
+preflight uses a CPU completion peer.
 
 The compact GJP4 DUT passed the kernel's BEGIN, PATCHES draw, PAUSE and EVICT
 sequence independently for isoline, triangle and quad. The runner held the
@@ -800,10 +799,24 @@ attachments and the acknowledged checkpoint. Quad enabled raster discard
 and preserved every image byte. Each domain passed acknowledged driver and
 context cleanup.
 
+The compact DUT also passed two continuous original Gallium draws in each
+domain. The second draw reused the same feedback object and target GEM.
+The driver restored the first paused GTF1 checkpoint into a fresh private
+record, resumed capture, and evicted the updated checkpoint. The replay kept
+one DUT reset and the original RAM, adding only the second draw's allocations
+and its new Sv32 mappings. The independent oracle checked both writes and
+their byte guards, both checkpoint offsets and counters, four multisample
+attachments, both application fences and final PTE and context cleanup.
+Quad preserved the framebuffer throughout raster discard. Full-capacity
+qualification and the two-CU VGA60 product gate remain pending.
+
 ```sh
 for domain in isoline triangle quad; do
   python3 -B scripts/qualify_native_joint_geometry_live.py \
     --original-feedback "$domain" --executor-build "$GJP4_OUT/executor" \
+    --dut-dir "$GJP4_OUT/resharded" || exit
+  python3 -B scripts/qualify_native_joint_geometry_live.py \
+    --original-feedback-append "$domain" --executor-build "$GJP4_OUT/executor" \
     --dut-dir "$GJP4_OUT/resharded" || exit
 done
 ```

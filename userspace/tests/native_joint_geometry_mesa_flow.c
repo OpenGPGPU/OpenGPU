@@ -37,6 +37,7 @@ struct feedback_draw_peer {
     struct drm_opengpu_native_program_view program;
     struct opengpu_native_five_feedback layout;
     const char *live_directory;
+    bool live_append;
 };
 static struct feedback_draw_peer *feedback_peer;
 
@@ -60,7 +61,8 @@ static int submit_geometry(unsigned long request, void *argument)
             assert(!memcmp(layout->selectors, feedback_peer->layout.selectors, sizeof(layout->selectors)));
             for (unsigned i = 0; i < layout->buffers; i++)
                 assert(layout->targets[i].handle == feedback_peer->target &&
-                    layout->targets[i].offset == 64 + i * 64 && layout->targets[i].bytes == 64);
+                    layout->targets[i].offset == 64 + i * 64 &&
+                    layout->targets[i].bytes == (feedback_peer->live_append && layout->buffers == 1 ? 128 : 64));
         } else {
             assert(command->feedback_id == feedback_peer->id);
         }
@@ -113,7 +115,7 @@ static int feedback_draw_wait(unsigned handle, int *status)
     assert(feedback_peer && handle == feedback_peer->syncobj);
     const struct feedback_draw_expectation expected = feedback_peer->expected;
     if (feedback_peer->live_directory)
-        joint_geometry_feedback_live_run(session, handle, feedback_peer->live_directory);
+        joint_geometry_feedback_live_run(session, handle, feedback_peer->live_directory, feedback_peer->live_append);
     else
         assert(!joint_geometry_feedback_cpu_complete(session, handle, expected.restore, expected.discard, expected.error));
     *status = native_kernel_syncobj_status(session, handle);
@@ -438,19 +440,20 @@ static void feedback_capture_draw(struct pipe_context *pipe, const struct pipe_d
 
 static void feedback_capture_live(struct pipe_context *pipe, const struct pipe_draw_info *info,
     const struct pipe_draw_start_count_bias *draw, const struct opengpu_native_five_description *shader,
-    const char *directory, unsigned domain)
+    const char *directory, unsigned domain, bool append)
 {
     assert(pipe->create_stream_output_target && pipe->set_stream_output_targets &&
         pipe->stream_output_target_offset && pipe->stream_output_target_destroy);
     struct opengpu_native_joint_view output = view(pipe->screen, 256, 0);
     const bool discard = domain == 2;
     struct feedback_draw_peer peer = {.program = shader->code[3], .layout = shader->feedback,
-        .target = handle_of(output.resource), .expected = {.discard = discard}, .live_directory = directory};
+        .target = handle_of(output.resource), .expected = {.discard = discard}, .live_directory = directory, .live_append = append};
     assert(peer.layout.buffers == (feedback_links[domain].interleaved ? 1 : 3));
     struct pipe_stream_output_target *targets[3] = {0};
     const unsigned offsets[3] = {0};
+    const unsigned target_bytes = append && peer.layout.buffers == 1 ? 128 : 64;
     for (unsigned i = 0; i < peer.layout.buffers; i++) {
-        targets[i] = pipe->create_stream_output_target(pipe, output.resource, 64 + i * 64, 64);
+        targets[i] = pipe->create_stream_output_target(pipe, output.resource, 64 + i * 64, target_bytes);
         assert(targets[i]);
     }
 
@@ -483,6 +486,23 @@ static void feedback_capture_live(struct pipe_context *pipe, const struct pipe_d
     pipe->screen->fence_reference(pipe->screen, &fence, NULL);
     for (unsigned i = 0; i < peer.layout.buffers; i++)
         assert(pipe->stream_output_target_offset(targets[i]) == 4 * peer.layout.components[i]);
+    if (append) {
+        const unsigned id = peer.id;
+        const unsigned append_offsets[3] = {UINT_MAX, UINT_MAX, UINT_MAX};
+        struct pipe_draw_info repeat = *info;
+        repeat.take_index_buffer_ownership = false;
+        pipe->set_stream_output_targets(pipe, 0, NULL, NULL);
+        assert(peer.operations[OPENGPU_JOINT_FEEDBACK_PAUSE] == 1);
+        pipe->set_stream_output_targets(pipe, peer.layout.buffers, targets, append_offsets);
+        peer.expected.restore = true;
+        pipe->draw_vbo(pipe, &repeat, 0, NULL, draw, 1);
+        assert(peer.submits == 2 && peer.id == id && peer.operations[OPENGPU_JOINT_FEEDBACK_RESUME] == 1);
+        pipe->flush(pipe, &fence, 0);
+        assert(fence && pipe->screen->fence_finish(pipe->screen, pipe, fence, 0));
+        pipe->screen->fence_reference(pipe->screen, &fence, NULL);
+        for (unsigned i = 0; i < peer.layout.buffers; i++)
+            assert(pipe->stream_output_target_offset(targets[i]) == 8 * peer.layout.components[i]);
+    }
     pipe->set_stream_output_targets(pipe, 0, NULL, NULL);
     for (unsigned i = 0; i < peer.layout.buffers; i++)
         pipe_so_target_reference(&targets[i], NULL);
@@ -495,12 +515,12 @@ static void feedback_capture_live(struct pipe_context *pipe, const struct pipe_d
         pipe->bind_rasterizer_state(pipe, NULL);
         pipe->delete_rasterizer_state(pipe, discard_state);
     }
-    puts("ORIGINAL_MESA_JOINT_FEEDBACK_DUT_CLEANUP records=1");
+    printf("ORIGINAL_MESA_JOINT_FEEDBACK_DUT_CLEANUP records=%u\n", peer.submits);
 }
 
 static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources, const char *directory,
                                  unsigned context, unsigned domain, bool cpu_preflight,
-                                 const struct feedback_link_case *feedback)
+                                 const struct feedback_link_case *feedback, bool feedback_append)
 {
     void *shaders[5];
     struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, false, shaders, feedback);
@@ -590,7 +610,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         if (cpu_preflight)
             feedback_capture_draw(pipe, &info, &draw, shaders[4], rast_state, &framebuffer, &image_templ, &shader);
         else
-            feedback_capture_live(pipe, &info, &draw, &shader, directory, domain);
+            feedback_capture_live(pipe, &info, &draw, &shader, directory, domain, feedback_append);
     } else {
         ordinary_session = directory;
         ordinary_preflight = cpu_preflight;
@@ -835,6 +855,10 @@ int main(int argc, char **argv)
     if (!strcmp(option, "--feedback-live-0")) feedback_live = 0;
     if (!strcmp(option, "--feedback-live-1")) feedback_live = 1;
     if (!strcmp(option, "--feedback-live-2")) feedback_live = 2;
+    const bool feedback_append = !strcmp(option, "--feedback-append-0") ||
+        !strcmp(option, "--feedback-append-1") || !strcmp(option, "--feedback-append-2");
+    if (feedback_append)
+        feedback_live = option[strlen("--feedback-append-")] - '0';
     if (feedback_live >= 0)
         ordinary_domain = feedback_live;
     const bool pixel_mask = !strcmp(option, "--pixel-mask") || ordinary_domain >= 0 || feedback_link;
@@ -847,7 +871,7 @@ int main(int argc, char **argv)
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
               "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation|"
               "--full-patch|--mixed-patch|--paired|--paired-full-patch|--paired-mixed-patch|"
-              "--instance-divisor|--pixel-mask|--ordinary-draw-N|--feedback-link|--feedback-draw|--feedback-live-N] "
+              "--instance-divisor|--pixel-mask|--ordinary-draw-N|--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N] "
               "[--gjp3-profile|--gjp4-profile]\n",
               stderr);
         return 2;
@@ -886,7 +910,7 @@ int main(int argc, char **argv)
             check_feedback_link(pipe, argv[1]);
         else
             submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight,
-                feedback ? &feedback_links[ordinary_domain] : NULL);
+                feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append);
         pipe->destroy(pipe);
         screen->destroy(screen);
         assert(!native_kernel_session_destroy(session));

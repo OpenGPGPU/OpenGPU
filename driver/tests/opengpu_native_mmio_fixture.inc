@@ -523,18 +523,17 @@ int native_kernel_prepare_geometry_pair(struct native_kernel_session *s,unsigned
     return 0;
 }
 
-int native_kernel_export_memory(struct native_kernel_session *s,const char *path)
+static int native_mmio_export_buffers(const char *path,dma_addr_t from)
 {
-    if(!s || !s->profile || !s->records)return -EINVAL;
-    struct native_mmio_state *m=native_mmio_state(&s->gpu);
-    if(m->exported || m->native_waiting || s->gpu.hw.unified_fence)return -EBUSY;
     size_t count=0,pages=0;for(struct fixture_buffer_record *b=fixture_buffers;b;b=b->next){
+        if(b->dma<from)continue;
         if(!b->cpu || !b->size || (b->dma&4095) || (b->size&4095) || b->dma+b->size>(1ull<<32))return -ERANGE;
         ++count;pages+=b->size/4096;
     }
     if(!count || count>UINT32_MAX || pages>(1u<<20))return -ERANGE;
     struct fixture_buffer_record **buffers=malloc(count*sizeof(*buffers));if(!buffers)return -ENOMEM;
-    size_t n=0;for(struct fixture_buffer_record *b=fixture_buffers;b;b=b->next)buffers[n++]=b;
+    size_t n=0;for(struct fixture_buffer_record *b=fixture_buffers;b;b=b->next)
+        if(b->dma>=from)buffers[n++]=b;
     qsort(buffers,count,sizeof(*buffers),native_mmio_buffer_compare);
     for(size_t i=1;i<count;i++)if(buffers[i-1]->dma+buffers[i-1]->size>buffers[i]->dma){free(buffers);return -EINVAL;}
     char *temporary=NULL;FILE *f=native_mmio_file(path,&temporary);if(!f){free(buffers);return -EIO;}
@@ -546,7 +545,14 @@ int native_kernel_export_memory(struct native_kernel_session *s,const char *path
     for(size_t i=0;i<count;i++)for(size_t offset=0;offset<buffers[i]->size;offset+=4096){
         native_mmio_le(f,buffers[i]->dma+offset,8);fwrite((const u8 *)buffers[i]->cpu+offset,1,4096,f);
     }
-    free(buffers);int error=native_mmio_close(f,path,temporary);
+    free(buffers);return native_mmio_close(f,path,temporary);
+}
+int native_kernel_export_memory(struct native_kernel_session *s,const char *path)
+{
+    if(!s || !s->profile || !s->records)return -EINVAL;
+    struct native_mmio_state *m=native_mmio_state(&s->gpu);
+    if(m->exported || m->native_waiting || s->gpu.hw.unified_fence)return -EBUSY;
+    int error=native_mmio_export_buffers(path,0);
     if(!error)error=fixture_mmu_visit_pte_pages(&s->gpu,native_mmio_shadow_pte,m);
     if(!error){m->exported=true;m->allocation_signature=native_mmio_allocation_signature();}return error;
 }

@@ -614,6 +614,11 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 pixel_mask=True, gjp4_profile=True, ordinary_domain=domain, feedback_capture=True)
             self.assertIn('--geometry-feedback', feedback[-1])
             self.assertTrue(feedback[-1].endswith(f'--feedback-live-{domain} --gjp4-profile'))
+            append = controller.docker_command(Path('/joint-out'), 'geometry-append', 30, mesa_root=Path('/gpu'),
+                pixel_mask=True, gjp4_profile=True, ordinary_domain=domain, feedback_capture=True, feedback_append=True)
+            self.assertIn('--geometry-feedback', append[-1])
+            self.assertIn('--geometry-pixel-mask', append[-1])
+            self.assertTrue(append[-1].endswith(f'--feedback-append-{domain} --gjp4-profile'))
         recipe = [mesa_case(n, True) for n in range(UNIFORM_RECOVERY_RECORDS)]
         for offset in range(0, UNIFORM_RECOVERY_RECORDS, 9):
             self.assertEqual(recipe[offset:offset + 9:2],

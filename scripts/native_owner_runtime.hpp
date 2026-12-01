@@ -829,30 +829,77 @@ void cleanup_records(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
         "\"sourceQualificationRequired\":true,\"clockQualified\":false,\"fpsQualified\":false}\n";
   });
 }
+inline void append_joint_feedback_memory(Memory &memory,PtePages &ptes,uint32_t satp,
+    const std::filesystem::path &session,std::chrono::milliseconds timeout) {
+  const auto upload_path=session/"feedback-append.memory",pte_path=session/"feedback-append.ptes";
+  wait_input(upload_path,session,timeout);
+  wait_input(pte_path,session,timeout);
+  const auto upload=Memory::read(upload_path.string());
+  require(!upload.ranges.empty() && !memory.ranges.empty() &&
+    upload.ranges.front().start>=memory.ranges.back().end &&
+    std::all_of(upload.ranges.begin(),upload.ranges.end(),[](const auto &r) {return !((r.start|r.end)&4095);}),
+    "feedback append uploads must extend the original allocation set");
+
+  std::ifstream wire(pte_path,std::ios::binary);
+  magic(wire,"OGGFPTE1");
+  const auto asid=(satp>>GPU_SATP_ASID_SHIFT)&GPU_SATP_ASID_MASK;
+  const uint64_t root=uint64_t(satp&0x3fffffu)<<12;
+  require(asid && ptes.satps.count(satp),"feedback append lacks its original protected address space");
+  std::map<uint64_t,uint32_t> additions;
+  while(wire.peek()!=EOF) {
+    const auto address=read_le(wire,4);
+    const uint32_t pte=read_le(wire,4);
+    const uint64_t page=address&~uint64_t(4095),target=uint64_t(pte>>10)<<12;
+    const auto owner=ptes.page_asids.find(page);
+    require(owner!=ptes.page_asids.end() && owner->second==std::set<uint32_t>{asid} &&
+      !PtePages::word(memory,address) && !(pte&0x20),"feedback append would replace or escape the original mappings");
+    const unsigned access=pte&15;
+    require(page==root ? access==1 && upload.contains_line(target) :
+      (access==3 || access==7 || access==11) && (memory.contains_line(target) || upload.contains_line(target)),
+      "feedback append mapping lacks its page or protected permissions");
+    require(additions.size()<1u<<20 && additions.emplace(address,pte).second,
+      "feedback append has too many or duplicate PTEs");
+  }
+  require(!additions.empty(),"feedback append has no new mappings");
+  memory.append_disjoint(upload);
+  for(const auto &[address,pte]:additions)
+    for(unsigned n=0;n<4;++n)memory.byte(address+n,uint8_t(pte>>(8*n)));
+  ptes.observe_satp(memory,satp);
+}
+
 template<class Sim>
 void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
-    const std::filesystem::path &output,const std::filesystem::path &session,std::chrono::milliseconds timeout) {
+    const std::filesystem::path &output,const std::filesystem::path &session,std::chrono::milliseconds timeout,
+    bool append) {
   const auto profile=probe_joint_geometry_profile(sim,agent,bus);
   require(std::any_of(profile.begin(),profile.end(),[](const auto &word) {
     return word.address==OPENGPU_JOINT_GEOMETRY_PROFILE_BASE &&
       word.value==OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC;
   }),"feedback replay requires the exact GJP4 DUT");
 
-  constexpr std::array<uint32_t,5> opcodes{GPU_UCMD_OP_TRANSFORM_FEEDBACK,GPU_UCMD_OP_TESSELLATION,
-    GPU_UCMD_OP_TRANSFORM_FEEDBACK,GPU_UCMD_OP_TRANSFORM_FEEDBACK,0};
-  constexpr std::array<uint32_t,5> actions{OPENGPU_TF_ACTION_BEGIN,0,OPENGPU_TF_ACTION_PAUSE,
-    OPENGPU_TF_ACTION_EVICT,0};
+  constexpr uint32_t control_opcode=GPU_UCMD_OP_TRANSFORM_FEEDBACK,geometry_opcode=GPU_UCMD_OP_TESSELLATION;
+  struct Phase {uint32_t opcode,action;};
+  constexpr Phase phases[]={{control_opcode,OPENGPU_TF_ACTION_BEGIN},{geometry_opcode,0},
+    {control_opcode,OPENGPU_TF_ACTION_PAUSE},{control_opcode,OPENGPU_TF_ACTION_EVICT},{0,0},
+    {control_opcode,OPENGPU_TF_ACTION_RESTORE},{control_opcode,OPENGPU_TF_ACTION_RESUME},{geometry_opcode,0},
+    {control_opcode,OPENGPU_TF_ACTION_PAUSE},{control_opcode,OPENGPU_TF_ACTION_EVICT},{0,0}};
   std::map<uint32_t,uint32_t> staged;
   PtePages ptes;
   uint32_t root=0,context=0,program=0,cookie=0;
   uint64_t control_page=0,checkpoint_hold=0;
   std::array<uint32_t,3> checkpoint_result{};
-  for(uint32_t phase=0;phase<opcodes.size();++phase) {
+  for(uint32_t phase=0;phase<(append ? std::size(phases) : 5);++phase) {
+    const auto [opcode,action]=phases[phase];
+    if(phase==5) {
+      require(agent.drained() && !sim.model->io_m_irq,"feedback append preceded the first draw drain");
+      append_joint_feedback_memory(memory,ptes,root,session,timeout);
+      memory.write((output/"record-1.before.memory").string());
+    }
     const std::string stem="feedback-"+std::to_string(phase);
     const auto command_path=session/(stem+".request");
     wait_input(command_path,session,timeout);
     const auto step=JointFeedbackStep::read(command_path);
-    require(step.phase==phase && step.opcode==opcodes[phase],"joint feedback phase order changed");
+    require(step.phase==phase && step.opcode==opcode,"joint feedback phase order changed");
     ptes.observe_tables(memory,step.actions);
     bus.begin_record(10000000);
     for(size_t i=0;i<step.actions.size()-bool(step.opcode);++i) {
@@ -861,7 +908,7 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
       if(action.kind==Kind::write)staged[action.address]=action.value;
     }
 
-    const bool control=step.opcode==GPU_UCMD_OP_TRANSFORM_FEEDBACK;
+    const bool control=step.opcode==control_opcode;
     if(step.opcode) {
       require(staged.at(GPU_REG_UCMD_OPCODE)==step.opcode && staged.at(GPU_REG_UCMD_ID)==step.command,
         "feedback command staging does not match the request");
@@ -874,6 +921,14 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
           cookie=step.control_word(OPENGPU_TF_COOKIE_WORD);
           program=step.control_word(OPENGPU_TF_PROGRAM_WORD);
           root=step.control_word(OPENGPU_TF_ROOT_WORD);
+        } else if(action==OPENGPU_TF_ACTION_RESTORE) {
+          require(step.physical!=control_page &&
+            (step.control_word(OPENGPU_TF_LAYOUT_FLAGS_WORD)&OPENGPU_TF_LAYOUT_PAUSED),
+            "feedback restore requires a second private record and a paused checkpoint");
+          for(unsigned n=OPENGPU_TF_OFFSETS_WORD;n<=OPENGPU_TF_STATE_STATUS_WORD;++n)
+            require(step.control_word(n)==PtePages::word(memory,control_page+4*n),
+              "feedback restore did not consume the first DUT checkpoint");
+          control_page=step.physical;
         }
         const uint32_t source=staged.at(GPU_REG_UCMD_SOURCE);
         const uint64_t root_page=uint64_t(root&0x3fffffu)<<12;
@@ -883,7 +938,7 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
         require(!(source&4095) && (leaf&15)==7 && (uint64_t(leaf>>10)<<12)==step.physical,
           "feedback record is outside the driver's RW/NX mapping");
         require(step.physical==control_page && memory.contains_line(step.physical) &&
-          step.control_word(OPENGPU_TF_ACTION_WORD)==actions[phase] &&
+          step.control_word(OPENGPU_TF_ACTION_WORD)==action &&
           step.control_word(OPENGPU_TF_ROOT_WORD)==root &&
           step.control_word(OPENGPU_TF_CONTEXT_WORD)==context &&
           step.control_word(OPENGPU_TF_COOKIE_WORD)==cookie &&
@@ -902,7 +957,7 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
       }
       require(bus.read(GPU_REG_UCMD_VECTOR_SATP)==root && bus.read(GPU_REG_UCMD_INSTRUCTION_SATP)==root,
         "feedback and geometry use different address spaces");
-      const bool hold=control && actions[phase]==OPENGPU_TF_ACTION_EVICT;
+      const bool hold=control && action==OPENGPU_TF_ACTION_EVICT;
       const auto before_ack=agent.held_write_cycles();
       const auto checkpoint_traffic=agent.traffic;
       if(hold)agent.arm_response_hold(ResponseChannel::write,step.physical+128,step.physical+192);
@@ -936,7 +991,7 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
         GPU_UCMD_COMPLETION_OPCODE(completion)==step.opcode && GPU_UCMD_COMPLETION_SUCCESS(completion) &&
         !GPU_UCMD_COMPLETION_STATUS(completion) && irq==(GPU_IRQ_ENABLE|GPU_IRQ_PENDING),
         "GJP4 completion did not match the active command");
-      if(control && actions[phase]==OPENGPU_TF_ACTION_EVICT)checkpoint_result={completion,low,high};
+      if(control && action==OPENGPU_TF_ACTION_EVICT)checkpoint_result={completion,low,high};
       if(!control)for(unsigned n=0;n<result.size();++n)result[n]=bus.read(joint_geometry_detail_address(n));
     } else {
       // POP clears validity and the detail words. The raw completion retains
@@ -947,7 +1002,7 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
         "GJP4 final retirement did not drain or lost the evicted completion");
       for(unsigned n=0;n<result.size();++n)
         require(!bus.read(joint_geometry_detail_address(n)),"GJP4 final POP retained stale GNZ3 detail");
-      memory.write((output/"record-0.memory").string());
+      memory.write((output/("record-"+std::to_string(phase==4 ? 0 : 1)+".memory")).string());
     }
     atomic_json(session/(stem+".response"),[&](auto &out) {
       out.write("OGGFACK1",8);
@@ -956,6 +1011,6 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
       else if(step.opcode)for(uint32_t word:result)write_le(out,word,4);
     });
   }
-  cleanup_records(sim,agent,bus,memory,session,ptes,1,timeout);
+  cleanup_records(sim,agent,bus,memory,session,ptes,append ? 2 : 1,timeout);
 }
 } // namespace native_owner
