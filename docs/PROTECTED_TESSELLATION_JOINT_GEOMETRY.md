@@ -738,9 +738,29 @@ output GEMs after a fault. Other failed producers still block submission.
 The Linux ASan/UBSan composition test passed target handle close before
 enqueue, writable GEM reservation waits, disjoint targets on one GEM,
 append after pause/resume, raster discard, queued cancellation and reuse
-after a draw fault. The ARM64 kernel module built against Linux 7.2.
-Gallium stream-output integration and original five-stage GJP4 DUT replay
-remain pending.
+after a draw fault.
+
+The Gallium five-stage compiler now preserves the original Mesa stream-output
+order and resolves linked GS position and generic components to GNG slots.
+It keeps capture-only GS outputs in the raw transport without adding FS
+reads. The current layout supports dense stream-zero buffers with up to 64
+interleaved components or four separate components per buffer. Linux
+ASan/UBSan checks passed for original ESSL in all three tessellation domains,
+including separate and interleaved declarations and an output unused by the
+FS. Binding Gallium targets to the DRM object and replaying an original
+five-stage capture on the GJP4 DUT remain pending.
+
+With the pinned Mesa compiler inputs configured, reproduce the original
+link checks in Linux.
+
+```sh
+out="$PWD/.artifacts/joint-feedback-link"
+mkdir -p "$out/session"
+python3 -B scripts/test_native_five.py --joint-geometry-producer \
+  --geometry-feedback --geometry-pixel-mask --sanitize --build "$out/build"
+"$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight \
+  "$out/session" --feedback-link
+```
 
 Run the focused feedback and GS ownership checks with JDK 21 and Verilator.
 

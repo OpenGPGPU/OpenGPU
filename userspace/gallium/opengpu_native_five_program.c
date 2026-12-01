@@ -2,6 +2,7 @@
 #include "opengpu_native_five_internal.h"
 #include "opengpu_internal.h"
 #include "opengpu_native_runtime.h"
+#include "opengpu_transform_feedback_abi.h"
 #include "pipe/p_context.h"
 #include "tgsi/tgsi_parse.h"
 #include <errno.h>
@@ -35,6 +36,34 @@ static int masks_from_tokens(const void *tokens,unsigned *v,unsigned *colors){
     }tgsi_parse_free(&p);*v=varying;*colors=color;return 0;
 bad:tgsi_parse_free(&p);return -1;
 }
+
+static int link_feedback_outputs(struct opengpu_native_five_description *program,
+    const struct opengpu_native_five_feedback *feedback, unsigned *varyings)
+{
+    /* Feedback and raster transport share the raw GS slots. A captured slot
+     * can extend the transport without becoming an input read by the FS. */
+    if (feedback->buffers > OPENGPU_JOINT_FEEDBACK_BINDINGS)
+        return -1;
+    const unsigned limit = feedback->buffers == 1 ? OPENGPU_TF_INTERLEAVED_COMPONENTS :
+        OPENGPU_TF_SEPARATE_COMPONENTS;
+    for (unsigned b = 0; b < feedback->buffers; b++) {
+        if (!feedback->components[b] || feedback->components[b] > limit)
+            return -1;
+        for (unsigned c = 0; c < feedback->components[b]; c++) {
+            const unsigned raw = feedback->selectors[b * limit + c];
+            if (raw >= 68 || !program->geometry.layout.output_sources[raw].valid)
+                return -1;
+            program->fragment_components[raw] = (struct opengpu_native_joint_mapping){
+                1, program->geometry.layout.output_sources[raw].source,
+            };
+            if (raw / 4 > *varyings)
+                *varyings = raw / 4;
+        }
+    }
+    program->feedback = *feedback;
+    return 0;
+}
+
 static struct opengpu_native_five_program *native_five_compile(struct pipe_context *pipe,
     const struct opengpu_native_five_input *input, unsigned vertices, unsigned context,
     bool sample_inputs, bool geometry_pixel_mask)
@@ -101,6 +130,7 @@ static struct opengpu_native_five_program *native_five_compile(struct pipe_conte
     struct opengpu_native_fragment_config_v3 fs={128,16,4,1,sample_inputs,geometry_pixel_mask};
     if(opengpu_native_fragment_uniform_compile_v3(tokens[4],captured.words[4],&captured.fragment,&fs,&p->d.fragment)||
         masks_from_tokens(tokens[4],&fs.varying_slots,&fs.color_slots)||
+        link_feedback_outputs(&p->d,&captured.feedback,&fs.varying_slots)||
         opengpu_native_fragment_uniform_compile_v3(tokens[4],captured.words[4],&captured.fragment,&fs,&p->d.fragment))goto fail;
     /* Original VS semantic word -> actual packed TCS input component. */
     for(unsigned i=0;i<4*a.position;i++){

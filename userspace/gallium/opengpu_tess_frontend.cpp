@@ -9,6 +9,11 @@
 #include "state_tracker/st_context.h"
 #include "state_tracker/st_atom.h"
 #include "compiler/glsl/standalone.h"
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+#include "compiler/glsl/program.h"
+#include "compiler/glsl/standalone_scaffolding.h"
+#include "state_tracker/st_program.h"
+#endif
 #include "compiler/glsl/glsl_to_nir.h"
 #include "compiler/glsl/gl_nir.h"
 #include "compiler/glsl/gl_nir_linker.h"
@@ -58,6 +63,11 @@ void opengpu_tess_frontend_limits(gl_context *ctx)
     ctx->Const.MaxGeometryOutputVertices = 256;
     ctx->Const.MaxGeometryTotalOutputComponents = 1024;
     ctx->Const.MaxGeometryShaderInvocations = 32;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    ctx->Const.MaxTransformFeedbackBuffers = 4;
+    ctx->Const.MaxTransformFeedbackSeparateComponents = 4;
+    ctx->Const.MaxTransformFeedbackInterleavedComponents = 64;
+#endif
     ctx->Const.MaxTessGenLevel = 64; ctx->Const.MaxPatchVertices = 32;
     ctx->Const.MaxTessPatchComponents = 120; ctx->Const.MaxTessControlTotalOutputComponents = 2048;
     /* The checked patch backend consumes levels as compact patch inputs.
@@ -91,7 +101,15 @@ struct graphics_program {
 };
 static int type_size(const glsl_type *type, bool) { return glsl_count_vec4_slots(type, false, false); }
 
-static void *compile(const char *const files[5], const char *prefix,unsigned family, bool keep_nir = false)
+struct fixture_feedback_link {
+    const char *const *varyings;
+    unsigned count;
+    bool interleaved;
+    pipe_stream_output_info *output;
+};
+
+static void *compile(const char *const files[5], const char *prefix,unsigned family, bool keep_nir = false,
+                     const fixture_feedback_link *feedback = nullptr)
 {
     if (!files || !files[0] || !files[4]) return nullptr;
     bool joint=family==1,five=family==2;
@@ -106,6 +124,18 @@ static void *compile(const char *const files[5], const char *prefix,unsigned fam
     char *filenames[5]; unsigned count=0;
     for(unsigned i=0;i<5;i++)if(files[i])filenames[count++]=const_cast<char *>(files[i]);
     f->program = standalone_compile_shader(&f->options, count, filenames, &f->ctx);
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (feedback && f->program && f->program->data->LinkStatus == LINKING_SUCCESS) {
+        auto &state = f->program->TransformFeedback;
+        state.BufferMode = feedback->interleaved ? GL_INTERLEAVED_ATTRIBS : GL_SEPARATE_ATTRIBS;
+        state.NumVarying = feedback->count;
+        state.VaryingNames = ralloc_array(f->program, char *, feedback->count);
+        for (unsigned i = 0; i < feedback->count; i++)
+            state.VaryingNames[i] = ralloc_strdup(f->program, feedback->varyings[i]);
+        _mesa_clear_shader_program_data(&f->ctx, f->program);
+        link_shaders(&f->ctx, f->program);
+    }
+#endif
     if (!f->program || f->program->data->LinkStatus != LINKING_SUCCESS) {
         if(f->program && f->program->data)fprintf(stderr,"ESSL tess link: %s\n",f->program->data->InfoLog);
         fflush(stdout);
@@ -232,6 +262,12 @@ static void *compile(const char *const files[5], const char *prefix,unsigned fam
         }
         nir_validate_shader(nir, "actual linked graphics uniform frontend");
         nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir)); shader->Program->info = nir->info;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        if (feedback && stage == MESA_SHADER_GEOMETRY) {
+            st_translate_stream_output_info(shader->Program);
+            *feedback->output = shader->Program->state.stream_output;
+        }
+#endif
         if (stage == MESA_SHADER_FRAGMENT) nir_foreach_shader_out_variable(var, nir) {
             if ((joint || five || geometry) && (var->data.location < FRAG_RESULT_DATA0 ||
                                                 var->data.location >= FRAG_RESULT_DATA0 + 4)) continue;
@@ -358,6 +394,17 @@ extern "C" opengpu_native_five_link *opengpu_native_five_link_create_nir(const c
 {
     return static_cast<opengpu_native_five_link *>(compile(files, nullptr, 2, true));
 }
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+extern "C" opengpu_native_five_link *opengpu_native_five_link_create_nir_feedback(
+    const char *const files[5], const char *const varyings[], unsigned count,
+    bool interleaved, pipe_stream_output_info *output)
+{
+    if (!varyings || !count || !output)
+        return nullptr;
+    const fixture_feedback_link feedback = {varyings, count, interleaved, output};
+    return static_cast<opengpu_native_five_link *>(compile(files, nullptr, 2, true, &feedback));
+}
+#endif
 extern "C" void *opengpu_native_five_link_take_nir(opengpu_native_five_link *p, unsigned stage)
 {
     auto *f = reinterpret_cast<graphics_program *>(p);

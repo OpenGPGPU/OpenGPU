@@ -16,6 +16,11 @@ struct opengpu_native_five_source;
 struct opengpu_native_five_compile_options {
     uint32_t version,geometry_pixel_mask_transport,reserved[2];
 };
+struct opengpu_native_five_feedback {
+    uint32_t buffers;
+    uint32_t components[OPENGPU_JOINT_FEEDBACK_BINDINGS];
+    uint32_t selectors[OPENGPU_JOINT_FEEDBACK_COMPONENTS];
+};
 struct opengpu_native_five_description {
     unsigned context_id;
     struct opengpu_native_uniform_layout vertex_layout;
@@ -28,6 +33,7 @@ struct opengpu_native_five_description {
     struct opengpu_native_joint_component vertex_components[64];
     struct opengpu_native_joint_mapping evaluation_components[64];
     struct opengpu_native_joint_mapping fragment_components[68];
+    struct opengpu_native_five_feedback feedback;
 };
 struct opengpu_native_five_link *opengpu_native_five_link_create(const char *const [5]);
 void opengpu_native_five_link_destroy(struct opengpu_native_five_link *);

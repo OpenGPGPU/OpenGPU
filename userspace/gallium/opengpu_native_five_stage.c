@@ -1,12 +1,78 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_five_stage.h"
 #include "opengpu_native_linked_nir.h"
+#include "opengpu_transform_feedback_abi.h"
 #include "nir/nir_to_tgsi.h"
 #include "tgsi/tgsi_parse.h"
 #include "tgsi/tgsi_ureg.h"
 #include "util/ralloc.h"
 #include <errno.h>
 #include <stdlib.h>
+
+static bool capture_feedback(const nir_shader *nir, const struct pipe_stream_output_info *info,
+    struct opengpu_native_five_feedback *feedback)
+{
+    if (!info->num_outputs)
+        return true;
+    if (nir->info.stage != MESA_SHADER_GEOMETRY || info->num_outputs > ARRAY_SIZE(info->output))
+        return false;
+
+    uint8_t locations[64];
+    unsigned registers = 0;
+    /* Mesa's stream-output register indexes enumerate the linked output slots. */
+    for (unsigned slot = 0; slot < ARRAY_SIZE(locations); slot++)
+        if (nir->info.outputs_written & (UINT64_C(1) << slot))
+            locations[registers++] = slot;
+
+    unsigned buffers = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(info->stride); i++)
+        if (info->stride[i])
+            buffers = i + 1;
+    if (!buffers)
+        return false;
+
+    const unsigned limit = buffers == 1 ? OPENGPU_TF_INTERLEAVED_COMPONENTS :
+        OPENGPU_TF_SEPARATE_COMPONENTS;
+    uint64_t written[OPENGPU_JOINT_FEEDBACK_BINDINGS] = {0};
+    for (unsigned i = 0; i < buffers; i++)
+        if (!info->stride[i] || info->stride[i] > limit)
+            return false;
+
+    for (unsigned i = 0; i < info->num_outputs; i++) {
+        const struct pipe_stream_output *output = &info->output[i];
+        const unsigned buffer = output->output_buffer;
+        const unsigned first = output->start_component;
+        const unsigned count = output->num_components;
+        const unsigned offset = output->dst_offset;
+        if (output->stream || output->register_index >= registers || buffer >= buffers ||
+            !count || first + count > 4 || offset + count > info->stride[buffer])
+            return false;
+
+        const unsigned location = locations[output->register_index];
+        unsigned source;
+        if (location == VARYING_SLOT_POS)
+            source = 0;
+        else if (location >= VARYING_SLOT_VAR0 && location - VARYING_SLOT_VAR0 < 16)
+            source = 4 + 4 * (location - VARYING_SLOT_VAR0);
+        else
+            return false;
+
+        const uint64_t mask = ((UINT64_C(1) << count) - 1) << offset;
+        if (written[buffer] & mask)
+            return false;
+        written[buffer] |= mask;
+        for (unsigned c = 0; c < count; c++)
+            feedback->selectors[buffer * limit + offset + c] = source + first + c;
+    }
+    for (unsigned i = 0; i < buffers; i++) {
+        const unsigned count = info->stride[i];
+        if (written[i] != (UINT64_MAX >> (64 - count)))
+            return false;
+        feedback->components[i] = count;
+    }
+    feedback->buffers = buffers;
+    return true;
+}
 
 static bool fragment_reflection(nir_shader *nir, struct opengpu_native_fragment_reflection_v3 *out)
 {
@@ -79,7 +145,8 @@ struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_s
         return NULL;
     }
     result->next = nir->info.next_stage;
-    result->linked = !nir->info.separate_shader && !state->stream_output.num_outputs &&
+    result->linked = !nir->info.separate_shader &&
+        capture_feedback(nir, &state->stream_output, &result->feedback) &&
         (stage == PIPE_SHADER_VERTEX || opengpu_native_linked_nir_map(nir, false, &result->input)) &&
         (stage == PIPE_SHADER_FRAGMENT ? fragment_reflection(nir, &result->fragment) :
             opengpu_native_linked_nir_map(nir, true, &result->output));
