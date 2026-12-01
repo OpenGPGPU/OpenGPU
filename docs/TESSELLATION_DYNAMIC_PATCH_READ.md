@@ -397,8 +397,24 @@ three domains.
 | Triangle | 93,938 | 96,454 |
 | Quad | 124,946 | 129,672 |
 
-Concurrent protected replay, the remaining resource/configuration matrix and
-two-CU 640×480 at 60 FPS remain pending.
+The GJP4 paired recipes admit the original full and mixed layouts with
+single-sample ABI10 in all three domains. Each recipe adds a read-only
+compute owner under the draw's Sv32 root. The controller requires its
+completion while the geometry draw still owns its first MRT write response.
+Linux ASan/UBSan preflight passed three original Mesa admissions per layout
+and verified the first paired command, protected graph and pending fence.
+Use `--paired-full-patch --gjp4-profile` or `--paired-mixed-patch --gjp4-profile`
+with the respective CPU preflight recipe above. Live GJP4 completion,
+cross-context isolation, the remaining resource and configuration matrix,
+and two-CU 640×480 at 60 FPS remain pending.
+
+```sh
+for layout in full mixed; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py \
+    --gjp4-profile "--original-$layout-patch" --with-companion \
+    --executor-build "$GJP4_OUT/executor" --dut-dir "$GJP4_OUT/resharded" || exit
+done
+```
 
 Prepare the GJP2 host with `PrepareProtectedJointOwnerHost` and
 `--joint-geometry`, using the FIRRTL lowering, SRAM model list and CIRCT

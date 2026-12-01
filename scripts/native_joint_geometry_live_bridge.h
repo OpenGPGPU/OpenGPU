@@ -2,6 +2,7 @@
 #define OPENGPU_NATIVE_JOINT_GEOMETRY_LIVE_BRIDGE_H
 
 #include <stdbool.h>
+#include "../driver/opengpu_protected_tessellation_joint_geometry_abi.h"
 #include "../driver/tests/opengpu_native_submit_fixture.h"
 
 enum {
@@ -19,8 +20,7 @@ enum joint_geometry_live_recipe {
     JOINT_GEOMETRY_LIVE_MESA_FRAGMENT_RECOVERY,
     JOINT_GEOMETRY_LIVE_MESA_PAIRED,
 };
-struct native_kernel_profile *joint_geometry_live_profile(const char *path, bool pixel_mask, bool paired);
-struct native_kernel_profile *joint_geometry_feedback_cpu_profile(void);
+struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired);
 int joint_geometry_feedback_control(struct native_kernel_session *, struct drm_opengpu_joint_feedback *);
 int joint_geometry_feedback_cpu_complete(struct native_kernel_session *, unsigned syncobj,
     bool restore, bool discard, int error);

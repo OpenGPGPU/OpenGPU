@@ -139,7 +139,7 @@ def uniform_graph(read, roots, identity):
     return lines
 
 
-def protected_graph(memory, regs, context, row, code, *, gjp3_profile=False):
+def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     """Walk the actual command, owner relocations and Sv32 permissions."""
     satp = regs[0x14c]
     domain = row['domain']
@@ -216,7 +216,7 @@ def protected_graph(memory, regs, context, row, code, *, gjp3_profile=False):
             frame[110] == sample_mode and frame[299] == 2,
             'published frame changed the original viewport or layout')
     state = words(frame[292], 128)
-    require(state[0] == 0x47465301 and state[56] == (10 if pixel_mask or gjp3_profile else 5) and
+    require(state[0] == 0x47465301 and state[56] == (10 if pixel_mask or abi10_profile else 5) and
             state[39] == sample_mode and state[118] == 1, 'published GFS lost its GS-linked ABI or sample mode')
     roots = (draw[507], sequence[500], sequence[505], gng[24], state[119])
     pcs = (draw[342], sequence[210], sequence[233 if domain else 232], gng[16], state[54])
