@@ -481,10 +481,17 @@ guards and mapping cleanup.
 The AXI memory agent can return responses for other IDs while holding the
 selected line. Its Linux ASan/UBSan tests check same-ID ordering, burst data
 and stable VALID under backpressure. The Python checks bind the held receipt
-to the selected channel and address. Actual DUT results for this recipe
-remain pending.
+to the selected channel and address.
+
+The shared L2 uses distinct lower transaction IDs for two uncached read
+slots when its ID budget permits. The 38 shared-L2 RTL tests passed, including
+younger fault delivery under response backpressure and same-line store and
+fence ordering. Another 20 RTL tests passed across the AXI master and the L2
+lower-memory routing, including interleaved read replies and four-bank
+backpressure. Actual DUT results for the paired recipe remain pending.
 
 ```sh
+sbt -batch 'testOnly opengpu.core.memory.SharedL2CacheSpec opengpu.system.ComputeMemoryAxiMasterSpec opengpu.core.memory.L2HeldLowerRequestRoutingSpec opengpu.core.memory.L2BankedHeldLowerRequestSpec opengpu.core.memory.L2FourBankLowerQueueSpec'
 python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile \
   --original-full-patch --with-companion --companion-read-stage vs \
   --executor-build "$GJP4_OUT/executor" --dut-dir "$GJP4_OUT/resharded"
