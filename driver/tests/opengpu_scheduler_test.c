@@ -28,14 +28,21 @@ struct drm_syncobj { int unused; };
 struct drm_file { u64 client_id; };
 struct opengpu_vm { int unused; };
 struct opengpu_buffer { int unused; };
-struct opengpu_device { void *dev; struct { int scheduler,admission_lock; } compute; struct { int wedged; } hw; };
+struct drm_gpu_scheduler { bool timeout_suspended; };
+struct opengpu_device {
+    void *dev;
+    struct { struct drm_gpu_scheduler scheduler; int admission_lock; } compute;
+    struct { int wedged; } hw;
+};
 struct opengpu_render_context { int refs; struct drm_sched_entity entity; struct dma_fence *last_fence; struct opengpu_vm vm; };
 struct opengpu_file { int unused; };
 struct opengpu_job_temporary_mapping { u64 va; size_t size; };
 enum { OPENGPU_SCHED_RENDER, OPENGPU_SCHED_TESSELLATION = 7 };
+struct opengpu_joint_feedback_draw { int unused; };
 struct opengpu_sched_job {
     struct drm_sched_job base; struct opengpu_device *gpu;
     int type;void *native_owner;
+    struct opengpu_joint_feedback_draw *joint_feedback;
     struct opengpu_render_context *context; struct drm_gem_object **objects; u32 object_count;
     struct opengpu_job_temporary_mapping temporary_mappings[8]; u32 temporary_mapping_count;
     struct opengpu_buffer depth, vertex_shader, shader, texture_records, storage_records, image_records, counter_records, uniform_snapshot, indirect_snapshot, render_desc, commands;
@@ -50,7 +57,11 @@ struct drm_sched_backend_ops {
 struct drm_sched_init_args { const struct drm_sched_backend_ops *ops; int num_rqs, credit_limit, hang_limit, timeout; const char *name; void *dev; };
 static int init_error, dep_error, dep_calls, cleanup_count, free_count, unmap_count, unmap_error, tess_releases;
 static struct drm_sched_fence sched_fence;
-static struct dma_fence *opengpu_job_run(struct opengpu_sched_job *j) { (void)j; return NULL; }
+static struct dma_fence *opengpu_job_run(struct opengpu_sched_job *j)
+{
+    assert(j->gpu->compute.scheduler.timeout_suspended == (j->joint_feedback != NULL));
+    return &sched_fence.finished;
+}
 static void opengpu_context_get(struct opengpu_render_context *c) { c->refs++; }
 static void opengpu_context_put(struct opengpu_render_context *c) { assert(c->refs > 0); c->refs--; }
 static void opengpu_hw_abort(struct opengpu_device *g, int e) { (void)g; (void)e; }
@@ -73,8 +84,20 @@ static void dma_fence_put(struct dma_fence *f) { (void)f; }
 static void dma_resv_add_fence(struct dma_resv *r, struct dma_fence *f, int u) { (void)f; (void)u; r->fence_count++; }
 static void drm_syncobj_replace_fence(struct drm_syncobj *s, struct dma_fence *f) { (void)s; (void)f; }
 static void drm_sched_entity_push_job(struct drm_sched_job *j) { (void)j; }
-static int drm_sched_init(int *s, const struct drm_sched_init_args *a) { (void)s; (void)a; return 0; }
-static void drm_sched_fini(int *s) { (void)s; }
+static int drm_sched_init(struct drm_gpu_scheduler *s, const struct drm_sched_init_args *a)
+{ (void)s; (void)a; return 0; }
+static void drm_sched_fini(struct drm_gpu_scheduler *s) { (void)s; }
+static unsigned long drm_sched_suspend_timeout(struct drm_gpu_scheduler *s)
+{
+    assert(!s->timeout_suspended);
+    s->timeout_suspended = true;
+    return 123;
+}
+static void drm_sched_resume_timeout(struct drm_gpu_scheduler *s, unsigned long remaining)
+{
+    assert(s->timeout_suspended && remaining == 123);
+    s->timeout_suspended = false;
+}
 int opengpu_private_snapshot_retire(void *owner){(void)owner;assert(0);return -EINVAL;}
 void opengpu_admission_init(struct opengpu_device *g){g->compute.admission_lock=0;}
 void opengpu_admission_fini(struct opengpu_device *g){(void)g;}
@@ -94,6 +117,12 @@ int main(void)
     job = calloc(1, sizeof(*job)); assert(job); job->gpu = &gpu;
     assert(opengpu_sched_job_submit(&file, &drm, &context, job, 0, NULL, deps, 32, NULL) == 0);
     assert(job->object_count == 32 && context.refs == 2);
+    assert(opengpu_sched_run_job(&job->base) == &sched_fence.finished);
+    struct opengpu_joint_feedback_draw feedback = {0};
+    job->joint_feedback = &feedback;
+    assert(opengpu_sched_run_job(&job->base) == &sched_fence.finished);
+    assert(!gpu.compute.scheduler.timeout_suspended);
+    job->joint_feedback = NULL;
     for (u32 i = 0; i < 32; i++) assert(objs[i].refs == 1 && resv[i].fence_count == 1);
     job->temporary_mapping_count = 1;
     opengpu_context_put(&context); /* owner destroyed while job is pending */
