@@ -45,12 +45,13 @@ object PrepareProtectedJointOwnerHost {
   def main(args: Array[String]): Unit = {
     val fullFactory = args.length == 2 && args(1) == "--full-factory"
     val jointGeometry = args.length == 2 && args(1) == "--joint-geometry"
+    val jointGeometryFeedback = args.length == 2 && args(1) == "--joint-geometry-feedback"
     val compactGeometry = args.length == 2 && args(1) == "--compact-joint-geometry"
     val compactGeometryPixelMask = args.length == 2 && args(1) == "--compact-joint-geometry-pixel-mask"
     val compactGeometryFeedback = args.length == 2 && args(1) == "--compact-joint-geometry-feedback"
+    val fullCapacity = fullFactory || jointGeometry || jointGeometryFeedback
     require(
-      args.length == 1 || fullFactory || jointGeometry || compactGeometry || compactGeometryPixelMask ||
-        compactGeometryFeedback,
+      args.length == 1 || fullCapacity || compactGeometry || compactGeometryPixelMask || compactGeometryFeedback,
       "pass a new protected joint FIRRTL path and an optional protected profile flag"
     )
     val output = Paths.get(args(0))
@@ -59,14 +60,15 @@ object PrepareProtectedJointOwnerHost {
       if (compactGeometryFeedback) geometryFeedbackProfile
       else if (compactGeometryPixelMask) geometryProfile.copy(jointGeometryMaskControl = true)
       else if (compactGeometry) geometryProfile
+      else if (jointGeometryFeedback) NativeAlignmentHostProfile.protectedJointGeometryFeedbackTarget
       else if (jointGeometry) NativeAlignmentHostProfile.protectedJointGeometryTarget
       else if (fullFactory) NativeAlignmentHostProfile.protectedTessellationTarget
       else profile
     PrepareOwnerResourceImageFloatHost.writeFirrtl(
       new NativeAlignmentHostSystemAxi(
         config,
-        useBlackBoxes = fullFactory || jointGeometry,
-        exposePerformance = fullFactory || jointGeometry
+        useBlackBoxes = fullCapacity,
+        exposePerformance = fullCapacity
       ),
       output
     )
@@ -686,6 +688,14 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
   it should "describe the protected joint geometry feedback factory" in {
     val profile = PrepareProtectedJointOwnerHost.geometryFeedbackProfile
     val registers = profile.requiredDiscovery.toMap
+    val full = NativeAlignmentHostProfile.protectedJointGeometryFeedbackTarget
+    assert(full.graphics.screenWidth == 640 && full.graphics.screenHeight == 480)
+    assert(full.computeUnits == 2 && full.native.engines == 4)
+    assert(full.execution == NativeAlignmentHostProfile.target.execution)
+    val fullRegisters = full.requiredDiscovery.toMap
+    val l2Capacity = ComputeResourceCapabilities.base + 4 * ComputeResourceCapabilities.fields.indexOf("L2_DATA_BYTES")
+    assert(fullRegisters(l2Capacity) == 128 * 1024 && registers(l2Capacity) == 1024)
+    assert((fullRegisters - l2Capacity) == (registers - l2Capacity))
     assert(
       (0 until 4).map(i => registers(0x600 + 4 * i)) ==
         Seq[BigInt](0x474a5004, 0x807cff, 0x08100207, BigInt("8ce58b2c", 16))

@@ -738,6 +738,16 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile \
   --original-vertex-mutation --executor-build "$GJP4_OUT/executor" --dut-dir "$GJP4_OUT/resharded"
 ```
 
+The full GJP4 factory uses a 640×480 display configuration, two CUs, four
+render engines, and 128 KiB of L2. Use `--joint-geometry-feedback` in the
+four-engine preparation command to enable the SRAM black boxes and
+performance ports. The Scala discovery test checks the compact 1 KiB
+and full 128 KiB L2 declarations and matches the remaining discovery words.
+The full factory passed FIRRTL elaboration and firtool 1.158 RTL lowering
+with the pinned SRAM models. Its live replay and matched product results
+remain pending.
+[Four-engine preparation](PROTECTED_TESSELLATION_JOINT_BUILD.md#four-engine-target-replay)
+
 The kernel GTF1 control uses an unexported, uncached RW/NX page. Its Sv32
 lease excludes aliases in every registered context. Capture targets resolve
 to writable byte views of the owner's original resource pages. Disjoint
