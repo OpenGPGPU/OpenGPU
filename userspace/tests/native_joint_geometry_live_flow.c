@@ -42,7 +42,7 @@ int main(int argc, char **argv)
     live_require(argc == 3 || optional_preflight || recovery || recovery_preflight,
                  "usage: native-joint-geometry PROFILE_BIN SESSION_DIR [--cpu-preflight|--recovery]");
     live_set_directory(argv[2]);
-    struct native_kernel_profile *profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[1], false);
+    struct native_kernel_profile *profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[1], false, false);
     live_require(profile != NULL, "synthetic geometry profile");
     struct native_kernel_session *session = native_kernel_session_create_profile(7, profile);
     live_require(session != NULL, "synthetic geometry session");

@@ -5,7 +5,7 @@
 #include "native_sample_live_transport.h"
 #include "native_joint_geometry_live_bridge.h"
 
-struct native_kernel_profile *joint_geometry_live_profile(const char *path, bool pixel_mask)
+struct native_kernel_profile *joint_geometry_live_profile(const char *path, bool pixel_mask, bool paired)
 {
     struct native_kernel_profile_word words[100],registers[5];
     if(path) {
@@ -25,6 +25,7 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, bool
         live_end(f);
     }else {
         native_test_joint_geometry_profile_words(words,registers);
+        if(paired)registers[1].value|=GPU_CAP_UNIFIED_RESET;
         if(pixel_mask) {
             words[96].value=OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_MAGIC;
             words[97].value=OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_FLAGS;
@@ -33,6 +34,7 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, bool
     struct native_kernel_profile *profile=native_kernel_joint_geometry_profile_create(words,100,registers,5);
     live_require(profile!=NULL && profile->joint_geometry.geometry_pixel_mask==pixel_mask,
         "joint geometry production profile rejected");
+    if(paired)live_require(profile->capabilities&GPU_CAP_UNIFIED_RESET,"joint geometry pair requires unified reset");
     return profile;
 }
 
