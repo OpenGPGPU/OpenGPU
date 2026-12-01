@@ -763,6 +763,12 @@ physical guards, actual GNZ3 retirement and acknowledged mapping cleanup.
 The shader-read overlap recipes use a separate response hold and remain
 pending.
 
+The full-capacity executor also passed all 27 VS uniform recovery records,
+covering six physical read faults, six delayed-response cancellations and
+fifteen healthy draws across isoline, triangle and quad. The controller
+checked reset drain, four MRTs and physical guards, reuse in the same DUT
+and RAM, and acknowledged mapping and context cleanup.
+
 [Four-engine preparation](PROTECTED_TESSELLATION_JOINT_BUILD.md#four-engine-target-replay)
 
 ```sh
@@ -778,6 +784,9 @@ for layout in full mixed; do
     "--original-$layout-patch" --with-companion --executor-build "$GJP4_FULL_OUT/executor" \
     --dut-dir "$GJP4_FULL_OUT/resharded" || exit
 done
+python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+  --original-uniform-recovery --uniform-stage vs --executor-build "$GJP4_FULL_OUT/executor" \
+  --dut-dir "$GJP4_FULL_OUT/resharded"
 ```
 
 The kernel GTF1 control uses an unexported, uncached RW/NX page. Its Sv32
