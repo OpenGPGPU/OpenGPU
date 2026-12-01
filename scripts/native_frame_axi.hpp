@@ -196,9 +196,8 @@ class Agent {
     ResponseChannel channel;
     uint64_t begin, end, cycles_at_arm;
     bool read_bypass;
-    uint64_t companion_line = 0, companion_cycles = 0, start_line = 0;
+    uint64_t companion_line = 0, companion_cycles = 0;
     bool companion_released = false;
-    bool start_observed = false;
     bool released = false;
   };
   Memory &memory;
@@ -297,7 +296,7 @@ public:
   // Arm only before traffic: a VALID already exposed to the master must never
   // be withdrawn. Release only opens the gate; plan changes require full drain.
   void arm_response_hold(ResponseChannel channel, uint64_t begin, uint64_t end, bool read_bypass = false,
-      uint64_t companion_line = 0, uint64_t start_line = 0) {
+      uint64_t companion_line = 0) {
     require(channel == ResponseChannel::read || channel == ResponseChannel::write,
       "unknown AXI response hold channel");
     require(!read_bypass || channel == ResponseChannel::read, "AXI read bypass requires a read hold");
@@ -308,11 +307,8 @@ public:
       }), "response hold interval is not aligned and fully backed");
     require(!companion_line || (read_bypass && memory.contains_line(companion_line) &&
       (companion_line + 64 <= begin || end <= companion_line)), "companion read requires a separate backed line");
-    require(!start_line || (companion_line && start_line != companion_line && memory.contains_line(start_line) &&
-      (start_line + 64 <= begin || end <= start_line)), "companion start requires a distinct original read line");
     response_hold = Hold{channel, begin, end,
-      channel == ResponseChannel::read ? read_hold_cycles : write_hold_cycles, read_bypass, companion_line, 0,
-      start_line};
+      channel == ResponseChannel::read ? read_hold_cycles : write_hold_cycles, read_bypass, companion_line};
   }
   void release_companion_response_hold() {
     require(response_hold && response_hold->companion_cycles && !response_hold->companion_released && !drained(),
@@ -332,7 +328,6 @@ public:
   uint64_t held_read_cycles() const { return read_hold_cycles; }
   uint64_t held_write_cycles() const { return write_hold_cycles; }
   uint64_t held_companion_cycles() const { return response_hold ? response_hold->companion_cycles : 0; }
-  bool companion_start_observed() const { return response_hold && response_hold->start_observed; }
 
   Responses drive(uint64_t cycle) const {
     Responses out;
@@ -384,8 +379,6 @@ public:
       const bool injected = read_fault_range && read_fault_range->first <= base && base < read_fault_range->second;
       require(!injected || backed, "physical fault source lost its original backing");
       const bool fault = !backed || injected;
-      if(response_hold && response_hold->start_line && response_hold->start_line==base && !fault)
-        response_hold->start_observed = true;
       Read r{cycle + 3, base, in.arid, in.arlen + 1, 0, uint32_t(in.araddr & 32), uint32_t(fault ? 2 : 0), {}};
       for (unsigned b = 0; b < 64; ++b) r.data[b] = memory.byte(base + b);
       reads.push_back(r); ++traffic.reads; traffic.read_faults += fault;

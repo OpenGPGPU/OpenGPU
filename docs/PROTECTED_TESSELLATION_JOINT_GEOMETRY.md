@@ -471,10 +471,10 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --bu
 
 The read-hold recipe selects the last default-uniform line from the original
 VS or TES mapping. The independent compute owner shares the draw's Sv32
-root. The runner submits the compute doorbell after the DUT issues its
-original index read, then waits until both the compute argument response and
-the selected geometry response are held. It
-releases the compute response and requires its IRQ and fence to retire while
+root. The runner waits for the selected geometry read response to be held
+before ringing the compute doorbell. It waits for the compute argument
+response to reach its own hold, then releases that response and requires
+its IRQ and fence to retire while
 the geometry response is still held. It then checks GNZ3, four MRTs, image
 guards and mapping cleanup.
 
