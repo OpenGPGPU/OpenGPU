@@ -537,6 +537,15 @@ Independent Sv32 inspection of each profile's first protected graph
 checks the two bytes selected by the original UINT8 index start and count,
 the signed base vertex, the retained vertex data, and the uniform windows.
 
+The original Mesa GJP3 pixel-mask draws also passed the assertion-enabled
+compact FlashSim DUT through the production ioctl's validation, scheduler,
+and retirement bodies in the Linux bridge. The independent oracle checked
+the exact UINT8 index window, five original executables, 65 uniform views
+and four 4×4 color attachments for each domain. Samples 0 and 2 received the
+shader colors. Samples 1 and 3, row padding and allocation guards retained
+their expected values. All three records completed with GNZ3 retirement
+and acknowledged owner cleanup.
+
 Framebuffer binding retains all four original color surfaces. The callback
 fixture releases the caller's references, reorders an attachment whose last
 reference belongs to the context, and checks that replaced GEMs are released.
@@ -626,10 +635,9 @@ Joint geometry submission uses the dedicated GJP2/GJP3 blocks. The version-1
 plan requires zero raster discard and reserved fields. Transform feedback and
 raster discard need their own joint admission and execution coverage.
 
-The P16/P17/P39/P40 gates still require DUT retirement from the typed DRM
-entry, ordinary Gallium draw integration, the full joint resource and
-configuration matrix, and the two-CU VGA60 product qualification at a
-measured host frequency.
+The P16/P17/P39/P40 gates require ordinary Gallium draw integration, the
+full joint resource and configuration matrix, and the two-CU VGA60 product
+qualification at a measured host frequency.
 
 ## Reproduction
 
