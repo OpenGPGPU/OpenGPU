@@ -106,7 +106,7 @@ class GeometryProfile:
         return bytes(wire)
 
 
-def profile_words(profile, *, pixel_mask=False, feedback=False):
+def profile_words(profile, *, pixel_mask=False, feedback=False, full_capacity=False):
     required_flags(profile, dict(schema='opengpu-protected-joint-geometry-owner-profile-v1',
                                  resetCount=1, gpuExecution=False))
     sections = []
@@ -128,6 +128,9 @@ def profile_words(profile, *, pixel_mask=False, feedback=False):
             tuple(values.get(0x500 + 4 * index) for index in range(8)) ==
             (0x47475301, 8, 0x1f, 0x474e4a02, 0x474e4603, 0x474e5902, 0xff840206, 0x04001000),
             'DUT discovery lacks the exact protected geometry profile')
+    if full_capacity:
+        require(feedback and values[0x398] == 128 * 1024,
+                'full-capacity replay requires GJP4 with 128 KiB L2')
     if feedback:
         require(values[0x60] & (1 << 18) and
                 tuple(values.get(0x260 + 4 * index) for index in range(8)) ==

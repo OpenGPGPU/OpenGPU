@@ -372,7 +372,8 @@ def exchange_feedback(directory, start, bridge, identities, timeout, domain, app
 
 def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=False, uniform_stage='gs',
         vertex_mutation=False, patch_recipe=None, paired=False, instance_divisor=False, pixel_mask=False,
-        gjp3_profile=False, gjp4_profile=False, ordinary_domain=None, feedback_capture=False, feedback_append=False):
+        gjp3_profile=False, gjp4_profile=False, ordinary_domain=None, feedback_capture=False, feedback_append=False,
+        full_capacity=False):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(not gjp4_profile or (not gjp3_profile and mesa),
             'GJP4 profile selection requires an original Mesa recipe')
@@ -452,7 +453,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                          stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 require(probe.wait(timeout=timeout) == 0, 'protected geometry DUT discovery failed')
             discovery = profile_words(strict_json(regular(profile)), pixel_mask=pixel_mask or gjp3_profile,
-                                      feedback=gjp4_profile)
+                                      feedback=gjp4_profile, full_capacity=full_capacity)
             atomic(directory / 'profile.bin', discovery.packet())
             (directory / 'session').mkdir()
             identities.update({path: digest(path) for path in (profile, directory / 'profile.bin')})
@@ -539,6 +540,8 @@ def main():
                          help='run a single-sample original Mesa recipe on the exact GJP3 host')
     profile.add_argument('--gjp4-profile', action='store_true',
                          help='run an original Mesa recipe on the exact GJP4 host')
+    parser.add_argument('--full-capacity', action='store_true',
+                        help='require the DUT to report the full-capacity GJP4 L2 size')
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument('--original-instance-divisor', action='store_true',
                          help='replay original Mesa geometry with five instances and a divisor of two')
@@ -584,6 +587,8 @@ def main():
         parser.error('--gjp3-profile requires a single-sample original Mesa replay recipe')
     if args.gjp4_profile and (args.build_only or not mesa):
         parser.error('--gjp4-profile requires an original Mesa replay recipe')
+    if args.full_capacity and (args.build_only or not (args.gjp4_profile or feedback_capture)):
+        parser.error('--full-capacity requires a GJP4 replay recipe')
     require(0 < args.timeout <= 86400 and args.jobs > 0, 'invalid geometry timeout or C++ job count')
     dut = args.dut_dir.resolve(strict=True)
     if args.build_only:
@@ -597,7 +602,8 @@ def main():
         paired=args.original_paired or args.with_companion,
         instance_divisor=args.original_instance_divisor, pixel_mask=pixel_mask,
         gjp3_profile=args.gjp3_profile, gjp4_profile=args.gjp4_profile or feedback_capture,
-        ordinary_domain=ordinary_domain, feedback_capture=feedback_capture, feedback_append=feedback_append)
+        ordinary_domain=ordinary_domain, feedback_capture=feedback_capture, feedback_append=feedback_append,
+        full_capacity=args.full_capacity)
     if args.original_uniform_recovery:
         stage = (args.uniform_stage or 'gs').upper()
         print(f'Original Mesa geometry DUT passed 27 records with {stage} uniform-data faults, '
