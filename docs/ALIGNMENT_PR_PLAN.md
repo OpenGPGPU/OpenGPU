@@ -341,8 +341,10 @@
    资源/配置、双 owner/无关 owner、fault/cancel/drain/retirement 和健康复用。
    全容量 GJP4 在三域通过原 Mesa 32×64 和 32×60 + 120 patch 回放，compute
    在首个图像写响应挂起期间独立退役，并通过四 MRT、物理保护区和清理验证。
-   这些回放使用 4×4 附件。着色器读响应并发、完整故障恢复矩阵及其余配置
-   仍待联合验收。
+   这些回放使用 4×4 附件。紧凑双 CU GJP4 也通过了两种 patch 布局的三域回放，
+   compute 在 VS 或 TES 的默认 uniform 读响应保持期间独立退役。全容量 GJP4
+   已通过五阶段共 135 项 uniform 读故障、延迟响应取消和健康复用回放。全容量
+   着色器读响应并发及其余联合配置仍待验收。[读响应并发结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-replay-during-an-original-shader-read)
 3. **P16 最后闭合**：P16 的直接依赖补为 P17、P39、P40；只有联合验收及实际
    protected submit/retirement 完成后才计为完成。P16 不是独立串行终点。
 4. 上述 tessellation 链闭合后，继续 P18→P35 的依赖顺序；P36–P38 仍保留

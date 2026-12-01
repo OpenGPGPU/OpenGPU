@@ -404,9 +404,11 @@ completion while the geometry draw still owns its first MRT write response.
 Linux ASan/UBSan preflight passed three original Mesa admissions per layout
 and verified the first paired command, protected graph and pending fence.
 Use `--paired-full-patch --gjp4-profile` or `--paired-mixed-patch --gjp4-profile`
-with the respective CPU preflight recipe above. Live GJP4 completion,
-cross-context isolation, the remaining resource and configuration matrix,
-and two-CU 640×480 at 60 FPS remain pending.
+with the respective CPU preflight recipe above. The compact and full-capacity
+GJP4 DUTs also passed independent compute retirement during the held image
+write in each domain. Cross-context isolation, the remaining resource and
+configuration matrix, and two-CU 640×480 at 60 FPS remain pending.
+[GJP4 replay results](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#joint-gs-transform-feedback)
 
 ```sh
 for layout in full mixed; do

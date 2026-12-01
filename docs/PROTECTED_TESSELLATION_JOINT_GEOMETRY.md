@@ -474,8 +474,8 @@ VS or TES mapping. The independent compute owner shares the draw's Sv32
 root. The runner waits for the selected geometry read response to be held
 before ringing the compute doorbell. It waits for the compute argument
 response to reach its own hold, then releases that response and requires
-its IRQ and fence to retire while
-the geometry response is still held. It then checks GNZ3, four MRTs, image
+its IRQ and fence to retire while the geometry response is still held.
+It then checks GNZ3, four MRTs, image
 guards and mapping cleanup.
 
 The AXI memory agent can return responses for other IDs while holding the
@@ -490,7 +490,22 @@ fence ordering. The dual-read case stalled before issuing a second lower
 request on the original single-slot RTL and passed on the two-slot RTL.
 Another 20 RTL tests passed across the AXI master and the L2
 lower-memory routing, including interleaved read replies and four-bank
-backpressure. Actual DUT results for the paired recipe remain pending.
+backpressure.
+
+The assertion-enabled compact GJP4 DUT passed six original Mesa records on
+the same two-CU, four-engine configuration with 4×4 attachments. The MMIO
+probe reported 1 KiB of L2. In isoline, triangle and quad order, the compute
+owner retired after 281, 281 and 295 cycles of held VS default-uniform
+response for the 32×64 patch layout, and after 271, 286 and 288 cycles of held
+TES default-uniform response for the 32×60 + 120 layout. Both recipes checked
+all four MRT images, physical guards, actual GNZ3 retirement and acknowledged
+mapping cleanup. Full-capacity shader-read overlap and VGA60 product
+qualification remain pending.
+
+Generate the compact model with
+`PrepareProtectedJointOwnerHost --compact-joint-geometry-feedback`.
+Use the [geometry replay preparation](TESSELLATION_DYNAMIC_PATCH_READ.md#full-patch-geometry-dut-replay)
+and rebuild the executor from the checkout used for replay.
 
 ```sh
 sbt -batch 'testOnly opengpu.core.memory.SharedL2CacheSpec opengpu.system.ComputeMemoryAxiMasterSpec opengpu.core.memory.L2HeldLowerRequestRoutingSpec opengpu.core.memory.L2BankedHeldLowerRequestSpec opengpu.core.memory.L2FourBankLowerQueueSpec'
@@ -801,8 +816,8 @@ The same full-capacity executor passed the original Mesa 32×64 and
 fence retired while the draw's first external image write response remained
 held for 263–294 cycles. Both recipes passed the four-MRT byte oracle,
 physical guards, actual GNZ3 retirement and acknowledged mapping cleanup.
-The shader-read overlap recipes use a separate response hold and remain
-pending.
+The [shader-read overlap recipes](#paired-replay-during-an-original-shader-read)
+passed on the compact GJP4 DUT. Their full-capacity run remains pending.
 
 The full-capacity executor passed 135 uniform recovery records across VS,
 TCS, TES, GS and FS, with 27 records per stage. Each stage covered six
