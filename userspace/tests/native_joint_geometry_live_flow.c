@@ -10,7 +10,7 @@ static void geometry_record(struct native_kernel_session *session, unsigned inde
     word(original_handle(session, defaults)->gem.vaddr, 4, 0x11223344u + index * 0x10001u);
     joint_geometry_drm_inputs_init(session, &inputs, recovery ? index / JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN : index,
                                    code, defaults);
-    live_require(!native_kernel_submit_joint_geometry(session, &inputs.source, NULL, NULL),
+    live_require(!native_kernel_submit_joint_geometry(session, &inputs.request, NULL, NULL),
                  "synthetic geometry submit");
     const struct opengpu_native_frame_resource *image = NULL;
     for (unsigned i = 0; i < inputs.base.encoded.resource_count; ++i) {

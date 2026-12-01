@@ -34,6 +34,7 @@ int opengpu_native_layout(int fd, uint64_t *value);
  * in opengpu_native_runtime_query, before a native submission is assembled. */
 int opengpu_native_caps(int fd, uint32_t words[OPENGPU_PARAM_NATIVE_CAPS_WORDS]);
 int opengpu_tessellation_joint_caps(int fd, uint32_t *profile, uint32_t *frame);
+int opengpu_tessellation_joint_geometry_caps(int fd, uint32_t *profile, uint32_t *frame);
 /* Raw transport; the guarded native frontend assembles canonical source plans.
  * Kernel admission owns all validation, producer waits and private snapshots.
  * A failed ioctl does not change the caller's returned sequence number. */
@@ -41,6 +42,8 @@ int opengpu_native_submit(int fd, const struct drm_opengpu_submit_native_binned 
     uint64_t *fence_sequence);
 int opengpu_tessellation_joint_submit(int fd, const struct drm_opengpu_submit_tessellation_joint *request,
     uint64_t *fence_sequence);
+int opengpu_tessellation_joint_geometry_submit(int fd,
+    const struct drm_opengpu_submit_tessellation_joint_geometry *request, uint64_t *fence_sequence);
 /* Both limits are zero when unknown or compute is unavailable. Older drivers
  * may return EINVAL or ENOTTY for this query. */
 int opengpu_compute_local_limits(int fd, uint32_t *items, uint32_t *axis);

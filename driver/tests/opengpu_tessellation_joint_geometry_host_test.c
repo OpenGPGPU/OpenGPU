@@ -70,12 +70,11 @@ static void geometry_profile_test(void)
     struct geometry_registers regs = {.profile = {0x474a5002u, 0x8038ffu,
         0x08100207u, 0x8ce58b2cu}};
     struct opengpu_native_source_limits native = {.available = true, .lanes = 16,
-        .warps = 8, .engines = 4};
+        .warps = 8, .engines = 4, .frame = {.words = {
+            0x474e4305u, 8, 0x474e4a02u, 0x08000200u, 0xc2100800u, 0x08000800u, 0xe4908000u, 0x8813db02u,
+        }}};
     struct opengpu_protected_tessellation_joint_geometry_profile profile;
     native.geometry_words[0] = OPENGPU_NATIVE_GEOMETRY_TRANSPORT_MAGIC;
-    native.frame.words[4] = (16u << 16) | (16u << 21) | (16u << 26);
-    native.frame.words[6] = (4u << 21) | (4u << 24);
-    native.frame.words[7] = 2;
     memset(&profile, 0xa5, sizeof(profile));
     assert(opengpu_read_tessellation_joint_geometry_profile(flags & ~(1u << 23), caps,
         0x610, &native, false, &regs, geometry_read, &profile));

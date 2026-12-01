@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_five_internal.h"
 #include "opengpu_internal.h"
+#include "opengpu_native_runtime.h"
 #include "pipe/p_context.h"
 #include "tgsi/tgsi_parse.h"
 #include <errno.h>
@@ -34,11 +35,11 @@ static int masks_from_tokens(const void *tokens,unsigned *v,unsigned *colors){
     }tgsi_parse_free(&p);*v=varying;*colors=color;return 0;
 bad:tgsi_parse_free(&p);return -1;
 }
-struct opengpu_native_five_program *opengpu_native_five_compile_options(struct pipe_context *pipe,const struct opengpu_native_five_input *input,unsigned vertices,
-    const struct opengpu_native_five_compile_options *options){
-    if(!pipe||!input||!vertices||vertices>32||!options){errno=EINVAL;return NULL;}
-    const struct opengpu_native_five_compile_options selected=*options;
-    if(selected.version!=1||selected.geometry_pixel_mask_transport>1||selected.reserved[0]||selected.reserved[1]){errno=EINVAL;return NULL;}
+static struct opengpu_native_five_program *native_five_compile(struct pipe_context *pipe,
+    const struct opengpu_native_five_input *input, unsigned vertices, unsigned context,
+    bool sample_inputs, bool geometry_pixel_mask)
+{
+    if(!pipe||!input||!context||!vertices||vertices>32){errno=EINVAL;return NULL;}
     /* Freeze all original words and compiler metadata BEFORE any GEM callback.
      * No later stage is relinked with an unrelated VS or placeholder FS. */
     struct opengpu_native_five_input captured=*input;
@@ -65,8 +66,7 @@ struct opengpu_native_five_program *opengpu_native_five_compile_options(struct p
         memcpy(tokens[s],input->tokens[s],input->words[s]*4);captured.tokens[s]=tokens[s];
     }
     p=calloc(1,sizeof(*p));if(!p)goto fail;p->refs=1;p->pipe=pipe;p->screen=opengpu_screen_gpu(pipe->screen);
-    struct opengpu_native_sample_runtime runtime;
-    if(opengpu_native_sample_context_runtime(pipe,&runtime,&p->d.context_id)||runtime.limits.capacity!=128)goto fail;
+    p->d.context_id=context;
     struct opengpu_native_tess_packing a,b,c;
     if(opengpu_native_tess_pack(captured.maps+1,&a)||opengpu_native_tess_pack(captured.maps+2,&b)||
         opengpu_native_tess_pack(captured.maps+4,&c)||!c.position)goto fail;
@@ -98,7 +98,7 @@ struct opengpu_native_five_program *opengpu_native_five_compile_options(struct p
     }
     /* Validate original FS packets before inspecting their GENERIC semantics.
      * Final re-emission uses GS->FS prefix, independent of VS->TC. */
-    struct opengpu_native_fragment_config_v3 fs={128,16,4,1,!selected.geometry_pixel_mask_transport,selected.geometry_pixel_mask_transport};
+    struct opengpu_native_fragment_config_v3 fs={128,16,4,1,sample_inputs,geometry_pixel_mask};
     if(opengpu_native_fragment_uniform_compile_v3(tokens[4],captured.words[4],&captured.fragment,&fs,&p->d.fragment)||
         masks_from_tokens(tokens[4],&fs.varying_slots,&fs.color_slots)||
         opengpu_native_fragment_uniform_compile_v3(tokens[4],captured.words[4],&captured.fragment,&fs,&p->d.fragment))goto fail;
@@ -136,6 +136,24 @@ struct opengpu_native_five_program *opengpu_native_five_compile_options(struct p
     return p;
 fail:{int error=errno?errno:ENOTSUP;for(unsigned s=0;s<5;s++)free(tokens[s]);opengpu_native_five_program_destroy(p);errno=error;return NULL;}
 }
+struct opengpu_native_five_program *opengpu_native_five_compile_options(struct pipe_context *pipe,
+    const struct opengpu_native_five_input *input, unsigned vertices,
+    const struct opengpu_native_five_compile_options *options)
+{
+    struct opengpu_native_sample_runtime runtime;
+    unsigned context;
+
+    if(!pipe||!input||!vertices||vertices>32||!options){errno=EINVAL;return NULL;}
+    const struct opengpu_native_five_compile_options selected=*options;
+    if(selected.version!=1||selected.geometry_pixel_mask_transport>1||selected.reserved[0]||selected.reserved[1]){
+        errno=EINVAL;return NULL;
+    }
+    if(opengpu_native_sample_context_runtime(pipe,&runtime,&context))return NULL;
+    if(runtime.limits.capacity!=128){errno=ENOTSUP;return NULL;}
+    return native_five_compile(pipe,input,vertices,context,!selected.geometry_pixel_mask_transport,
+        selected.geometry_pixel_mask_transport);
+}
+
 struct opengpu_native_five_program *opengpu_native_five_compile(struct pipe_context *pipe,const struct opengpu_native_five_input *input,unsigned vertices){
     const struct opengpu_native_five_compile_options options={1,0,{0,0}};
     return opengpu_native_five_compile_options(pipe,input,vertices,&options);
@@ -173,4 +191,19 @@ struct opengpu_native_five_program *opengpu_native_five_program_create_options(s
     struct opengpu_native_five_input input={0};
     if(opengpu_native_five_link_capture(link,&input))return NULL;
     return opengpu_native_five_compile_options(pipe,&input,vertices,options);
+}
+
+struct opengpu_native_five_program *opengpu_native_five_program_create_driver(struct pipe_context *pipe,
+    const struct opengpu_native_five_link *link, unsigned vertices)
+{
+    struct opengpu_native_joint_geometry_runtime runtime;
+    struct opengpu_native_five_input input = {0};
+    unsigned context = opengpu_gallium_context_id(pipe);
+
+    if (!context || !link || !vertices || vertices > 32) { errno = EINVAL; return NULL; }
+    int fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen));
+    if (opengpu_native_joint_geometry_runtime_query(fd, &runtime) ||
+        opengpu_native_five_link_capture(link, &input))
+        return NULL;
+    return native_five_compile(pipe, &input, vertices, context, false, runtime.geometry_pixel_mask);
 }

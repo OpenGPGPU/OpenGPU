@@ -729,7 +729,7 @@ class JointGeometryLiveOracle(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'trailing|witnesses|truncated'):
             capture(bytes(wrong), value.discovery, 7, self.row)
 
-    def test_report_kind_and_public_ioctl_exclusion(self):
+    def test_report_kind_and_dedicated_drm_route(self):
         header = (ROOT / 'driver/tests/opengpu_native_submit_fixture.h').read_text()
         fixture = (ROOT / 'driver/tests/opengpu_native_submit_fixture.c').read_text()
         mmio = (ROOT / 'driver/tests/opengpu_native_mmio_fixture.inc').read_text()
@@ -749,15 +749,18 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertIn('JOINT_GEOMETRY_LIVE_RECOVERY_RECORDS = 3 *', bridge)
         self.assertIn('index / JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN', caller)
         self.assertIn('SYNTHETIC_PRIVATE_GEOMETRY_RECOVERY_DUT_CLEANUP records=15', caller)
-        self.assertNotIn('OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY', drm)
-        self.assertNotIn('OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY', uapi)
-        self.assertNotIn('opengpu_protected_tessellation_joint_geometry_ioctl', submit)
+        self.assertIn('DRM_IOCTL_DEF_DRV(OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY,', drm)
+        self.assertIn('DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY', uapi)
+        self.assertIn('opengpu_protected_tessellation_joint_geometry_ioctl', submit)
+        self.assertIn('native_kernel_submit_record(s,request,opengpu_protected_tessellation_joint_geometry_ioctl', fixture)
+        mesa = (ROOT / 'userspace/tests/native_joint_geometry_mesa_flow.c').read_text()
+        self.assertIn('opengpu_native_joint_build_source_submit(owner,', mesa)
         source = (ROOT / 'driver/opengpu_hw.c').read_text()
         mask = re.search(r'source_flags\s*=\s*gpu->hw\.compute_resource_flags\s*&\s*~\((.*?)\);', source, re.S)
         self.assertIsNotNone(mask)
         self.assertIn('OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_V1', mask.group(1))
         self.assertIn('OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_GEOMETRY_V1', mask.group(1))
-        self.assertNotIn('OPENGPU_PARAM_TESS_JOINT_GEOMETRY', (ROOT / 'driver/opengpu_drm.h').read_text())
+        self.assertIn('OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE', uapi)
 
     def test_controller_sends_retired_receipt_without_duplicate_magic(self):
         source = (ROOT / 'scripts/qualify_native_joint_geometry_live.py').read_text()

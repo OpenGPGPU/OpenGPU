@@ -81,17 +81,34 @@ int opengpu_native_caps(int fd, uint32_t words[OPENGPU_PARAM_NATIVE_CAPS_WORDS])
     return 0;
 }
 
-int opengpu_tessellation_joint_caps(int fd, uint32_t *profile, uint32_t *frame)
+static int tessellation_joint_caps(int fd, uint32_t profile_base, uint32_t frame_base,
+    uint32_t *profile, uint32_t *frame)
 {
+    _Static_assert(OPENGPU_PARAM_TESS_JOINT_PROFILE_WORDS == OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_WORDS,
+        "joint profile query width");
+    _Static_assert(OPENGPU_PARAM_TESS_JOINT_FRAME_WORDS == OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_WORDS,
+        "joint frame query width");
     uint32_t caps[OPENGPU_PARAM_TESS_JOINT_PROFILE_WORDS];
     uint32_t native[OPENGPU_PARAM_TESS_JOINT_FRAME_WORDS];
     if (!profile || !frame) { errno = EINVAL; return -1; }
-    if (get_param_words(fd, OPENGPU_PARAM_TESS_JOINT_PROFILE_BASE, caps, OPENGPU_PARAM_TESS_JOINT_PROFILE_WORDS) ||
-        get_param_words(fd, OPENGPU_PARAM_TESS_JOINT_FRAME_BASE, native, OPENGPU_PARAM_TESS_JOINT_FRAME_WORDS))
+    if (get_param_words(fd, profile_base, caps, OPENGPU_PARAM_TESS_JOINT_PROFILE_WORDS) ||
+        get_param_words(fd, frame_base, native, OPENGPU_PARAM_TESS_JOINT_FRAME_WORDS))
         return -1;
     memcpy(profile, caps, sizeof(caps));
     memcpy(frame, native, sizeof(native));
     return 0;
+}
+
+int opengpu_tessellation_joint_caps(int fd, uint32_t *profile, uint32_t *frame)
+{
+    return tessellation_joint_caps(fd, OPENGPU_PARAM_TESS_JOINT_PROFILE_BASE,
+        OPENGPU_PARAM_TESS_JOINT_FRAME_BASE, profile, frame);
+}
+
+int opengpu_tessellation_joint_geometry_caps(int fd, uint32_t *profile, uint32_t *frame)
+{
+    return tessellation_joint_caps(fd, OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE,
+        OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE, profile, frame);
 }
 
 int opengpu_native_submit(int fd, const struct drm_opengpu_submit_native_binned *request,
@@ -111,6 +128,16 @@ int opengpu_tessellation_joint_submit(int fd, const struct drm_opengpu_submit_te
     struct drm_opengpu_submit_tessellation_joint command = *request;
     if (ioctl(fd, DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT, &command) < 0) return -1;
     *fence_sequence = command.fence_seqno;
+    return 0;
+}
+
+int opengpu_tessellation_joint_geometry_submit(int fd,
+    const struct drm_opengpu_submit_tessellation_joint_geometry *request, uint64_t *fence_sequence)
+{
+    if (!request || !fence_sequence) { errno = EINVAL; return -1; }
+    struct drm_opengpu_submit_tessellation_joint_geometry command = *request;
+    if (ioctl(fd, DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY, &command) < 0) return -1;
+    *fence_sequence = command.joint.fence_seqno;
     return 0;
 }
 

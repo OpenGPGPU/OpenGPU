@@ -126,6 +126,46 @@ struct opengpu_protected_tessellation_joint_geometry_profile {
     bool geometry_pixel_mask;
 };
 
+static inline u32 opengpu_tessellation_joint_geometry_profile_word(bool pixel_mask, unsigned word)
+{
+    const u32 words[] = {
+        pixel_mask ? OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_MAGIC : OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC,
+        pixel_mask ? OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_FLAGS : OPENGPU_JOINT_GEOMETRY_PROFILE_FLAGS,
+        OPENGPU_JOINT_GEOMETRY_PROFILE_SHAPE_WORD, OPENGPU_JOINT_GEOMETRY_PROFILE_CAPACITY_WORD,
+    };
+
+    return word < OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS ? words[word] : 0;
+}
+
+static inline bool opengpu_decode_tessellation_joint_geometry_profile(
+    const u32 words[OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS], bool *pixel_mask)
+{
+    const bool mask = words[0] == OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_MAGIC;
+
+    for (unsigned i = 0; i < OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS; ++i)
+        if (words[i] != opengpu_tessellation_joint_geometry_profile_word(mask, i))
+            return false;
+    *pixel_mask = mask;
+    return true;
+}
+
+static inline bool opengpu_tessellation_joint_geometry_frame_valid(
+    const struct opengpu_native_binned_host_caps *frame)
+{
+#define JOINT_GEOMETRY_SOURCE_FIELD(name) \
+    ((frame->words[OPENGPU_NATIVE_BINNED_HOST_##name##_WORD] & \
+        OPENGPU_NATIVE_BINNED_HOST_##name##_MASK) >> OPENGPU_NATIVE_BINNED_HOST_##name##_SHIFT)
+    return opengpu_native_source_frame_valid_profile(frame, true) &&
+        JOINT_GEOMETRY_SOURCE_FIELD(CUS) == 2 &&
+        JOINT_GEOMETRY_SOURCE_FIELD(ENGINES) == 4 &&
+        JOINT_GEOMETRY_SOURCE_FIELD(ATTRIBUTES) == 16 &&
+        JOINT_GEOMETRY_SOURCE_FIELD(BINDINGS) == 16 &&
+        JOINT_GEOMETRY_SOURCE_FIELD(VARYINGS) == 16 &&
+        JOINT_GEOMETRY_SOURCE_FIELD(COLORS) == 4 &&
+        JOINT_GEOMETRY_SOURCE_FIELD(SAMPLES) == 4;
+#undef JOINT_GEOMETRY_SOURCE_FIELD
+}
+
 static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u32 capabilities,
     unsigned long long aperture, const struct opengpu_native_source_limits *native,
     bool sample_transport, void *registers,
@@ -157,26 +197,12 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
         return false;
     for (i = 0; i < OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS; ++i)
         words[i] = read_reg(registers, base + 4u * i);
-    pixel_mask = words[0] == OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_MAGIC &&
-        words[1] == OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_FLAGS;
-    if ((!pixel_mask && (words[0] != OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC ||
-        words[1] != OPENGPU_JOINT_GEOMETRY_PROFILE_FLAGS)) ||
-        words[2] != OPENGPU_JOINT_GEOMETRY_PROFILE_SHAPE_WORD ||
-        words[3] != OPENGPU_JOINT_GEOMETRY_PROFILE_CAPACITY_WORD ||
+    if (!opengpu_decode_tessellation_joint_geometry_profile(words, &pixel_mask) ||
         native->geometry_words[0] != OPENGPU_NATIVE_GEOMETRY_TRANSPORT_MAGIC)
         return false;
-#define JOINT_GEOMETRY_SOURCE_FIELD(name) \
-    ((native->frame.words[OPENGPU_NATIVE_BINNED_HOST_##name##_WORD] & \
-        OPENGPU_NATIVE_BINNED_HOST_##name##_MASK) >> OPENGPU_NATIVE_BINNED_HOST_##name##_SHIFT)
     if (native->lanes != 16 || native->warps != 8 || native->engines != 4 ||
-        JOINT_GEOMETRY_SOURCE_FIELD(CUS) != 2 ||
-        JOINT_GEOMETRY_SOURCE_FIELD(ATTRIBUTES) != 16 ||
-        JOINT_GEOMETRY_SOURCE_FIELD(BINDINGS) != 16 ||
-        JOINT_GEOMETRY_SOURCE_FIELD(VARYINGS) != 16 ||
-        JOINT_GEOMETRY_SOURCE_FIELD(COLORS) != 4 ||
-        JOINT_GEOMETRY_SOURCE_FIELD(SAMPLES) != 4)
+        !opengpu_tessellation_joint_geometry_frame_valid(&native->frame))
         return false;
-#undef JOINT_GEOMETRY_SOURCE_FIELD
     *out = (struct opengpu_protected_tessellation_joint_geometry_profile) {
         .version = pixel_mask ? OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION : 1,
         .domains = 7, .compute_units = 2, .lanes = 16, .warps = 8, .engines = 4,

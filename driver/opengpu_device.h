@@ -645,6 +645,8 @@ int opengpu_compute_context_create_ioctl(struct drm_device *drm, void *data,
 int opengpu_native_binned_ioctl(struct drm_device *drm, void *data, struct drm_file *file);
 int opengpu_protected_tessellation_joint_ioctl(struct drm_device *drm, void *data,
                                               struct drm_file *file);
+int opengpu_protected_tessellation_joint_geometry_ioctl(struct drm_device *drm, void *data,
+                                                       struct drm_file *file);
 int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
                                     struct drm_file *file);
 int opengpu_compute_get_fault_ioctl(struct drm_device *drm, void *data,

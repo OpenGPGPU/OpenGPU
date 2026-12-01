@@ -1,5 +1,5 @@
 static struct opengpu_protected_tessellation_joint_geometry_source geometry_source(struct joint_fixture *f,
-    struct opengpu_joint_geometry_plan gs[3],struct opengpu_protected_tessellation_joint_geometry_plan plans[3],
+    struct opengpu_joint_geometry_plan gs[3],struct opengpu_protected_tessellation_joint_plan plans[3],
     struct opengpu_device *gpu,u32 domain)
 {
     struct opengpu_protected_tessellation_joint_geometry_source s={0};
@@ -345,7 +345,7 @@ int main(void)
         struct opengpu_device gpu={0};struct opengpu_render_context ctx={.gpu=&gpu,.references=1,.id=7};
         gpu.hw.capabilities=GPU_CAP_UNIFIED_COMMANDS;assert(!opengpu_mmu_init(&gpu) && !opengpu_mmu_vm_create(&gpu,&ctx.vm));copy_gpu=&gpu;
         struct joint_fixture *f=calloc(1,sizeof(*f));assert(f);joint_init(f,&gpu,domain);
-        struct opengpu_joint_geometry_plan gs[3];struct opengpu_protected_tessellation_joint_geometry_plan plans[3];
+        struct opengpu_joint_geometry_plan gs[3];struct opengpu_protected_tessellation_joint_plan plans[3];
         struct opengpu_protected_tessellation_joint_geometry_source s=geometry_source(f,gs,plans,&gpu,domain);
         struct opengpu_protected_tessellation_joint_geometry_profile profile=s.profile;
         geometry_negative_cases(&gpu,&ctx,&s,gs);

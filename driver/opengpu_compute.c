@@ -404,6 +404,20 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
             gpu->hw.native_sources.frame.words[args->param - OPENGPU_PARAM_TESS_JOINT_FRAME_BASE] : 0;
         return 0;
     }
+    if (args->param >= OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE &&
+        args->param < OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE + OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_WORDS) {
+        struct opengpu_protected_tessellation_joint_geometry_profile profile;
+
+        args->value = 0;
+        if (opengpu_hw_protected_tessellation_joint_geometry_profile(gpu, &profile))
+            return 0;
+        if (args->param < OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE)
+            args->value = opengpu_tessellation_joint_geometry_profile_word(profile.geometry_pixel_mask,
+                args->param - OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE);
+        else
+            args->value = gpu->hw.native_sources.frame.words[args->param - OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE];
+        return 0;
+    }
     switch (args->param) {
     case OPENGPU_PARAM_CAPABILITIES:
         args->value = gpu->hw.capabilities;

@@ -172,7 +172,7 @@ def protected_graph(memory, regs, context, row, code):
     directory = words(job[37], 16)
     require(directory[:8] == (0x47474101, 1088, 1, 1024, 1, *identity), 'published GGA directory changed')
     geometry = words(job[37] + 64, 256)
-    require(geometry[:8] == (0, 0, domain, 0, *identity, 3), 'wrong geometry attachment for original invocation')
+    require(geometry[:8] == (0, 0, domain, 0, *identity, 0), 'wrong geometry attachment for original invocation')
     gng = words(geometry[12], 256)
     require(gng[:6] == (0x474e4701, 1024, 1, *identity) and
             gng[6:10] == (3 if domain else 2, 1, 0, 2) and

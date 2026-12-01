@@ -37,6 +37,9 @@ unsigned opengpu_native_five_defaults(const struct opengpu_native_five_link *,un
 int opengpu_native_five_bind_ubos(struct opengpu_native_five_link *,struct pipe_context *,struct pipe_resource *const [72],const unsigned [72],const unsigned [72]);
 int opengpu_native_five_bind_defaults(struct opengpu_native_five_link *,struct pipe_context *,unsigned,const unsigned *,unsigned);
 struct opengpu_native_five_program *opengpu_native_five_program_create(struct pipe_context *,const struct opengpu_native_five_link *,unsigned);
+/* Select the compiler layout from the joint geometry profile of this DRM context. */
+struct opengpu_native_five_program *opengpu_native_five_program_create_driver(struct pipe_context *,
+    const struct opengpu_native_five_link *, unsigned);
 /* Explicit compiler transport selection; this cannot enable kernel admission,
  * discovery or public caps. Existing create() always selects defaults/off. */
 struct opengpu_native_five_program *opengpu_native_five_program_create_options(struct pipe_context *,

@@ -148,9 +148,9 @@ static void joint_drm_inputs_init(struct native_kernel_session *s, struct joint_
 
 struct joint_geometry_drm_inputs {
     struct joint_drm_inputs base;
-    struct opengpu_protected_tessellation_joint_geometry_plan plan;
     struct opengpu_joint_geometry_plan geometry;
-    struct opengpu_protected_tessellation_joint_geometry_source source;
+    struct drm_opengpu_submit_tessellation_joint_geometry request;
+    struct opengpu_protected_tessellation_joint_geometry_profile profile;
     u32 geometry_code;
 };
 static void joint_geometry_drm_inputs_init(struct native_kernel_session *s,
@@ -217,27 +217,15 @@ static void joint_geometry_drm_inputs_init(struct native_kernel_session *s,
     n[0]=0x474e4701u;n[1]=1024;n[2]=1;n[3]=s->context.id;n[4]=8;n[5]=9;
     n[6]=domain?3:2;n[7]=1;n[8]=0;n[9]=1;n[10]=0;n[11]=4;n[12]=0;n[13]=1;n[14]=1;n[15]=1;
     n[96]=1;n[97]=0;n[98]=1;n[99]=1;n[100]=1;n[101]=2;n[102]=1;n[103]=3;
-    inputs->plan=(struct opengpu_protected_tessellation_joint_geometry_plan){
-        .sequence_index=inputs->base.plan.sequence_index,.state_handle=inputs->base.plan.state_handle,
-        .control_program=control_view,.evaluation_program=evaluation_view,
-        .control_uniforms=inputs->base.plan.control_uniforms,.evaluation_uniforms=inputs->base.plan.evaluation_uniforms,
+    inputs->request=(struct drm_opengpu_submit_tessellation_joint_geometry){
+        .joint=inputs->base.request,.geometry_plans=(uintptr_t)g,
     };
-    inputs->source=(struct opengpu_protected_tessellation_joint_geometry_source){
-        .job=job,.frame=&inputs->base.encoded.frame,.sequences=sequence,.sequences_bytes=sizeof(inputs->base.sequence),
-        .states=inputs->base.state,.states_bytes=sizeof(inputs->base.state),.draws=inputs->base.draw,
-        .draws_bytes=sizeof(inputs->base.draw),.draw_plans=&inputs->base.draw_plan,
-        .invocations=&inputs->base.invocation,.invocation_count=1,.ranges=&inputs->base.range,.range_count=1,
-        .plans=&inputs->plan,.plan_count=1,.state_plans=&inputs->base.state_plan,.state_plan_count=1,
-        .resources=inputs->base.encoded.resources,.resource_count=inputs->base.encoded.resource_count,
-        .draw_count=1,.draw_plan_count=1,.context=s->context.id,.pass=8,.generation=9,
-        .geometry_plans=g,.geometry_plan_count=1,
-        .profile={.version=1,.domains=7,.compute_units=2,.lanes=16,.warps=8,.engines=4,
+    inputs->profile=(struct opengpu_protected_tessellation_joint_geometry_profile){.version=1,.domains=7,.compute_units=2,.lanes=16,.warps=8,.engines=4,
             .provider="two-cu-vga60-owner-v3-five-stage",.owner_resource_version=3,.payload_bytes=524288,
             .max_payload_bytes=69632,.payload_owners=5,.payload_ports=12,.image_producer_pins=34,
             .single_domain_total_pins=37,.available=true,.scalar_fpu=true,.owned_vertex_source=true,
             .patch_zero_initialized=true,.owned_patch_reads=true,.owned_tessellation_info=true,
             .geometry_inputs=true,.geometry_route=true,.geometry_uniforms=true,
-            .joint_directory_route=true,.whole_owner_retirement=true}
-    };
+            .joint_directory_route=true,.whole_owner_retirement=true};
 }
 #endif
