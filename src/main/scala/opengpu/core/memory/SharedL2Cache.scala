@@ -492,7 +492,8 @@ class SharedL2Slice(
     slot.io.allocate.valid := io.request.fire && state === State.idle && incomingUncachedRead && !earlierAvailable
     slot.io.allocate.bits := io.request.bits
   }
-  private val uncachedResponseReady = uncachedReads.zip(uncachedResponseMatches)
+  private val uncachedResponseReady = uncachedReads
+    .zip(uncachedResponseMatches)
     .map { case (slot, matches) => matches && slot.io.lowerResponse.ready }
     .foldLeft(false.B)(_ || _)
   private val blockingMemoryResponseReady = state === State.lower ||
