@@ -5,6 +5,12 @@
 #include "opengpu_internal.h"
 #include "opengpu_buffer_views.h"
 #include "opengpu_vertex_formats.h"
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+#include "opengpu.h"
+#include "opengpu_native_frame_internal.h"
+#include "opengpu_native_runtime.h"
+#include "util/u_inlines.h"
+#endif
 
 #include "pipe/p_defines.h"
 #include "frontend/winsys_handle.h"
@@ -17,6 +23,9 @@
 struct opengpu_screen {
     struct pipe_screen base;
     struct pipe_opengpu_screen *gpu;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    struct opengpu_native_frame_limits joint_frame;
+#endif
 };
 
 static struct opengpu_screen *oscreen(struct pipe_screen *screen)
@@ -33,6 +42,14 @@ struct pipe_opengpu_screen *opengpu_screen_gpu(struct pipe_screen *screen)
 {
     return oscreen(screen)->gpu;
 }
+
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+const struct opengpu_native_frame_limits *opengpu_screen_joint_frame_limits(struct pipe_screen *screen)
+{
+    const struct opengpu_native_frame_limits *limits = &oscreen(screen)->joint_frame;
+    return limits->width ? limits : NULL;
+}
+#endif
 
 static void screen_destroy(struct pipe_screen *screen)
 {
@@ -60,7 +77,7 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
     switch (param) {
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     case PIPE_CAP_GLSL_TESS_LEVELS_AS_INPUTS:
-        return pipe_opengpu_screen_joint_geometry(oscreen(screen)->gpu);
+        return opengpu_screen_joint_frame_limits(screen) != NULL;
 #endif
     case PIPE_CAP_NPOT_TEXTURES:
     case PIPE_CAP_VERTEX_COLOR_UNCLAMPED:
@@ -163,7 +180,7 @@ static int screen_get_shader_param(struct pipe_screen *screen,
 {
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     if (shader >= PIPE_SHADER_VERTEX && shader <= PIPE_SHADER_FRAGMENT &&
-        pipe_opengpu_screen_joint_geometry(oscreen(screen)->gpu)) {
+        opengpu_screen_joint_frame_limits(screen)) {
         switch (param) {
         case PIPE_SHADER_CAP_PREFERRED_IR: return PIPE_SHADER_IR_NIR;
         case PIPE_SHADER_CAP_SUPPORTED_IRS: return (1u << PIPE_SHADER_IR_NIR) | (1u << PIPE_SHADER_IR_TGSI);
@@ -295,6 +312,17 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
                                        unsigned bindings)
 {
     (void)screen;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (format == PIPE_FORMAT_R32G32B32A32_UINT && (bindings & PIPE_BIND_RENDER_TARGET)) {
+        const struct opengpu_native_frame_limits *limits = opengpu_screen_joint_frame_limits(screen);
+        unsigned samples = sample_count ? sample_count : 1;
+        unsigned storage = storage_sample_count ? storage_sample_count : 1;
+        return limits && target == PIPE_TEXTURE_2D &&
+            !(bindings & ~(PIPE_BIND_RENDER_TARGET | PIPE_BIND_LINEAR)) &&
+            (samples == 1 || samples == 2 || samples == 4) &&
+            samples == storage && samples <= limits->samples;
+    }
+#endif
     if (sample_count > 1 || storage_sample_count > 1)
         return false;
     if (target != PIPE_BUFFER && (bindings & PIPE_BIND_SHADER_IMAGE)) {
@@ -325,7 +353,7 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
     return format_ok(format, bindings);
 }
 
-static uint32_t align64(uint32_t bytes)
+static uint32_t align_cacheline(uint32_t bytes)
 {
     return (bytes + 63u) & ~63u;
 }
@@ -354,15 +382,51 @@ static void resource_destroy(struct pipe_screen *screen,
     FREE(res);
 }
 
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+static bool joint_color_layout(struct pipe_screen *screen, const struct pipe_resource *templ,
+                               struct opengpu_image_layout *image)
+{
+    const struct opengpu_native_frame_limits *limits = opengpu_screen_joint_frame_limits(screen);
+    if (!limits || !screen_is_format_supported(screen, templ->format, templ->target,
+            templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
+        !templ->width0 || templ->width0 > limits->width ||
+        !templ->height0 || templ->height0 > limits->height ||
+        templ->last_level || templ->depth0 != 1 || templ->array_size != 1)
+        return false;
+    unsigned samples = templ->nr_samples ? templ->nr_samples : 1;
+    unsigned pixel_bytes = OPENGPU_TEXTURE_FORMAT_RGBA32UI_BYTES * samples;
+    unsigned pitch = align_cacheline(templ->width0 * pixel_bytes);
+    uint64_t bytes = (uint64_t)pitch * templ->height0;
+    if (bytes > UINT32_MAX)
+        return false;
+    *image = (struct opengpu_image_layout){
+        .bytes = bytes, .format = OPENGPU_TEXTURE_FORMAT_RGBA32UI,
+        .texel_bytes = pixel_bytes, .levels = 1,
+        .level = {{.width = templ->width0, .height = templ->height0, .depth = 1,
+                   .layers = 1, .planes = 1, .row_pitch = pitch, .plane_pitch = bytes}},
+    };
+    return true;
+}
+#endif
+
 static struct pipe_resource *resource_create(struct pipe_screen *screen,
                                              const struct pipe_resource *templ)
 {
     struct opengpu_resource *res;
     uint32_t bytes;
     struct opengpu_image_layout image = {0};
+    bool joint_color = false;
 
     if (!templ)
         return NULL;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (templ->format == PIPE_FORMAT_R32G32B32A32_UINT && (templ->bind & PIPE_BIND_RENDER_TARGET)) {
+        if (!joint_color_layout(screen, templ, &image))
+            return NULL;
+        joint_color = true;
+        bytes = image.bytes;
+    } else
+#endif
     if (templ->target != PIPE_BUFFER && (templ->bind & PIPE_BIND_SHADER_IMAGE)) {
         if (!screen_is_format_supported(screen, templ->format, templ->target,
                 templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
@@ -374,7 +438,7 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
             templ->array_size != 1 || templ->last_level ||
             templ->nr_samples > 1 || templ->nr_storage_samples > 1)
             return NULL;
-        bytes = align64((uint32_t)templ->width0);
+        bytes = align_cacheline((uint32_t)templ->width0);
     } else if (templ->target == PIPE_TEXTURE_2D ||
                templ->target == PIPE_TEXTURE_RECT) {
         if (!image_shape_supported(templ) ||
@@ -385,7 +449,7 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
             templ->format != PIPE_FORMAT_Z24_UNORM_S8_UINT &&
             templ->format != PIPE_FORMAT_Z24X8_UNORM)
             return NULL;
-        bytes = align64((uint32_t)templ->width0 * (uint32_t)templ->height0 * 4u);
+        bytes = align_cacheline((uint32_t)templ->width0 * (uint32_t)templ->height0 * 4u);
     } else {
         return NULL;
     }
@@ -397,6 +461,7 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
     res->base.screen = screen;
     res->base.reference.count = 1;
     res->image = image;
+    res->joint_color = joint_color;
     if (image.levels || templ->target == PIPE_BUFFER) {
         res->gpu = pipe_opengpu_resource_create(opengpu_screen_gpu(screen), bytes);
     } else if (templ->format == PIPE_FORMAT_Z24_UNORM_S8_UINT ||
@@ -594,12 +659,25 @@ static void fence_reference(struct pipe_screen *screen,
                             struct pipe_fence_handle *fence)
 {
     (void)screen;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (!ptr || *ptr == fence)
+        return;
+    struct pipe_fence_handle *old = *ptr;
+    if (pipe_reference(old ? &old->reference : NULL, fence ? &fence->reference : NULL)) {
+        int saved = errno;
+        opengpu_sync_destroy(old->fd, old->syncobj);
+        FREE(old);
+        errno = saved;
+    }
+    *ptr = fence;
+#else
     /* OpenGPU waits for completion before every submit returns.  There is no
      * asynchronous handle to retain; NULL is the Gallium representation of an
      * already-signalled flush for this synchronous backend. */
     (void)fence;
     if (ptr)
         *ptr = NULL;
+#endif
 }
 
 static bool fence_finish(struct pipe_screen *screen, struct pipe_context *ctx,
@@ -607,8 +685,16 @@ static bool fence_finish(struct pipe_screen *screen, struct pipe_context *ctx,
 {
     (void)screen;
     (void)ctx;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (fence) {
+        uint64_t milliseconds = timeout / 1000000 + (timeout % 1000000 != 0);
+        const uint64_t maximum = INT64_MAX / 2000000;
+        return !opengpu_sync_wait(fence->fd, fence->syncobj, MIN2(milliseconds, maximum));
+    }
+#else
     (void)fence;
     (void)timeout;
+#endif
     return true;
 }
 
@@ -633,6 +719,15 @@ struct pipe_screen *opengpu_drm_screen_create(
         FREE(screen);
         return NULL;
     }
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (pipe_opengpu_screen_joint_geometry(screen->gpu)) {
+        int saved = errno;
+        struct opengpu_native_joint_geometry_runtime runtime;
+        if (!opengpu_native_joint_geometry_runtime_query(pipe_opengpu_screen_fd(screen->gpu), &runtime))
+            opengpu_native_frame_limits_gnc5(&runtime.frame, &screen->joint_frame);
+        errno = saved;
+    }
+#endif
     screen->base.destroy = screen_destroy;
     screen->base.get_name = screen_get_name;
     screen->base.get_vendor = screen_get_vendor;

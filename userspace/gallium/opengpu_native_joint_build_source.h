@@ -8,6 +8,13 @@
  * bindings. Handles are derived from this object, never imported from a file. */
 struct opengpu_native_joint_view {struct pipe_resource *resource;uint64_t offset,bytes;};
 struct opengpu_native_joint_binding {struct opengpu_native_joint_view view;unsigned stride,divisor;};
+struct opengpu_native_joint_raster {
+    bool valid, front_ccw, scissor;
+    unsigned cull, width, height;
+    int32_t x, y;
+    unsigned min_x, min_y, max_x, max_y;
+    float line_width, point_size, near_depth, far_depth;
+};
 struct opengpu_native_joint_catalog_draw {
     unsigned state_handle,token,count,instances,first_vertex,base_instance;
     unsigned indexed,index_format,first_index;int32_t base_vertex;
@@ -15,6 +22,7 @@ struct opengpu_native_joint_catalog_draw {
     struct opengpu_native_joint_binding bindings[16];
     struct opengpu_native_joint_view indices,scratch;
     unsigned primitive_restart;
+    struct opengpu_native_joint_raster raster;
 };
 struct opengpu_native_joint_invocation {
     uint64_t invocation_id;unsigned draw_index,patch_vertices;

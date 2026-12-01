@@ -77,6 +77,12 @@ static int limits_from_caps(const struct opengpu_native_binned_host_caps *c,int 
     return 0;
 }
 
+int opengpu_native_frame_limits_gnc5(const struct opengpu_native_binned_host_caps *caps,
+    struct opengpu_native_frame_limits *limits)
+{
+    return limits ? limits_from_caps(caps, 1, limits) : -EINVAL;
+}
+
 static int layout_for(const struct opengpu_native_tile_request *r,
                       unsigned log2, unsigned storage, unsigned mode,
                       struct opengpu_native_tile_layout *out, unsigned maximum)
@@ -142,6 +148,12 @@ int opengpu_native_tile_plan(const struct opengpu_native_tile_request *r,
     if(!r || !r->caps || !out)return -EINVAL;
     int error=limits_from_caps(r->caps,0,&limits);
     return error?error:tile_plan_limits(r,out,&limits);
+}
+
+int opengpu_native_tile_plan_joint(const struct opengpu_native_tile_request *request,
+    const struct opengpu_native_frame_limits *limits, struct opengpu_native_tile_layout *layout)
+{
+    return tile_plan_limits(request, layout, limits);
 }
 
 #define W(name) OPENGPU_NATIVE_BINNED_FRAME_##name##_WORD
