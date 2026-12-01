@@ -824,6 +824,44 @@ static void graphics_clear(struct pipe_context *p,struct pipe_resource *color,fl
  for(unsigned n=0;n<256;n++)assert(pixels[n]==expected);
 }
 
+static void framebuffer_binding_lifetime(struct pipe_context *pipe, struct pipe_surface *first)
+{
+ struct pipe_resource resource = {.target = PIPE_TEXTURE_2D, .format = first->format,
+     .width0 = first->width, .height0 = first->height, .depth0 = 1, .array_size = 1,
+     .bind = PIPE_BIND_RENDER_TARGET};
+ struct pipe_surface view = {.format = resource.format};
+ struct pipe_framebuffer_state framebuffer = {.width = first->width, .height = first->height,
+     .nr_cbufs = 4, .cbufs = {first}};
+ unsigned handles[4] = {0};
+
+ for (unsigned i = 1; i < 4; ++i) {
+     struct pipe_resource *texture = pipe->screen->resource_create(pipe->screen, &resource);
+     assert(texture);
+     handles[i] = pipe_opengpu_resource_handle(opengpu_resource(texture)->gpu);
+     framebuffer.cbufs[i] = pipe->create_surface(pipe, texture, &view);
+     assert(framebuffer.cbufs[i]);
+     pipe_resource_reference(&texture, NULL);
+ }
+ pipe->set_framebuffer_state(pipe, &framebuffer);
+ for (unsigned i = 1; i < 4; ++i) {
+     struct pipe_surface *caller = framebuffer.cbufs[i];
+     pipe_surface_reference(&caller, NULL);
+     assert(bos[handles[i]].handle);
+ }
+
+ /* Reorder a surface whose last reference belongs to the current state. */
+ framebuffer.cbufs[1] = framebuffer.cbufs[3];
+ framebuffer.cbufs[2] = framebuffer.cbufs[3] = NULL;
+ framebuffer.nr_cbufs = 2;
+ pipe->set_framebuffer_state(pipe, &framebuffer);
+ assert(!bos[handles[1]].handle && !bos[handles[2]].handle && bos[handles[3]].handle);
+
+ framebuffer.cbufs[1] = NULL;
+ framebuffer.nr_cbufs = 1;
+ pipe->set_framebuffer_state(pipe, &framebuffer);
+ assert(!bos[handles[3]].handle);
+}
+
 static void reference_and_state_tests(struct pipe_screen *s,struct pipe_context *p,void *cs,
                                      struct pipe_resource *r[4],const struct pipe_grid_info *g)
 {
@@ -1152,7 +1190,9 @@ int main(void)
  compiler_negatives(p);
  predicate_tests(p);
  struct pipe_resource *color;struct pipe_surface *surface;void *fs;
- graphics_setup(p,&color,&surface,&fs);graphics_clear(p,color,1,0,0xff0000ffu);
+ graphics_setup(p,&color,&surface,&fs);
+ framebuffer_binding_lifetime(p,surface);
+ graphics_clear(p,color,1,0,0xff0000ffu);
  unsigned graphics_context=next_context-1;struct context graphics_saved=contexts[graphics_context];
  struct builder b;program(&b,0x12345u);struct pipe_compute_state state={.ir_type=PIPE_SHADER_IR_TGSI,.prog=b.t};
  struct opengpu_cs_program compiled;assert(!opengpu_cs_emit(b.t,&compiled));assert(compiled.words>16 && compiled.words<=512 && compiled.reads==1 && compiled.writes==14);

@@ -13,6 +13,8 @@ struct pipe_opengpu_resource {
 static unsigned invalidations, allocations, frees;
 static int fail_invalidation, fail_wait;
 
+struct opengpu_resource *opengpu_resource(struct pipe_resource *resource)
+{ return (struct opengpu_resource *)resource; }
 struct pipe_opengpu_screen *opengpu_screen_gpu(struct pipe_screen *screen)
 { (void)screen; return (struct pipe_opengpu_screen *)1; }
 int pipe_opengpu_screen_compute_buffer_textures(const struct pipe_opengpu_screen *screen)

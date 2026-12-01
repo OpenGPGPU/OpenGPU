@@ -183,7 +183,7 @@ struct opengpu_context {
     struct pipe_sampler_view *cs_sampler_views[32];
     struct pipe_image_view cs_image_views[4];
     int cs_sampler_error, cs_image_error;
-    struct pipe_surface *cbuf;
+    struct pipe_surface *cbufs[4];
     struct pipe_surface *zsbuf;
     struct pipe_opengpu_resource *sample_upload;
     uint32_t width;
@@ -2353,28 +2353,37 @@ static void set_framebuffer(struct pipe_context *pipe,
                             const struct pipe_framebuffer_state *state)
 {
     struct opengpu_context *ctx = octx(pipe);
-    struct pipe_surface *color = state->nr_cbufs ? state->cbufs[0] : NULL;
-    struct pipe_opengpu_resource *gcres[4];
+    struct pipe_surface *colors[ARRAY_SIZE(ctx->cbufs)] = {0}, *depth = NULL;
+    struct pipe_opengpu_resource *gcres[ARRAY_SIZE(ctx->cbufs)] = {0};
     struct opengpu_resource *dres = NULL;
+    unsigned count = state->nr_cbufs;
     unsigned i;
 
-    pipe_surface_reference(&ctx->cbuf, color);
-    pipe_surface_reference(&ctx->zsbuf, state->zsbuf);
+    if (count > ARRAY_SIZE(colors)) {
+        reject("too many framebuffer color surfaces");
+        count = 0;
+    }
+    /* A rebind can reorder or alias the previously bound surfaces. Acquire
+     * all the new references before releasing any old ones. */
+    for (i = 0; i < count; ++i)
+        pipe_surface_reference(&colors[i], state->cbufs[i]);
+    pipe_surface_reference(&depth, state->zsbuf);
+    for (i = 0; i < ARRAY_SIZE(colors); ++i) {
+        pipe_surface_reference(&ctx->cbufs[i], NULL);
+        ctx->cbufs[i] = colors[i];
+        if (colors[i] && colors[i]->texture)
+            gcres[i] = opengpu_resource(colors[i]->texture)->gpu;
+    }
+    pipe_surface_reference(&ctx->zsbuf, NULL);
+    ctx->zsbuf = depth;
     ctx->width = state->width;
     ctx->height = state->height;
-    if (!ctx->cbuf || !ctx->cbuf->texture)
-        return;
-    memset(gcres, 0, sizeof(gcres));
-    for (i = 0; i < state->nr_cbufs && i < 4; i++) {
-        if (state->cbufs[i] && state->cbufs[i]->texture)
-            gcres[i] = opengpu_resource(state->cbufs[i]->texture)->gpu;
-    }
     if (ctx->zsbuf && ctx->zsbuf->texture)
         dres = opengpu_resource(ctx->zsbuf->texture);
     /* The job carries this attachment's extent independently of KMS. A
      * display-sized intermediate changes the clip-space mapping and cropping
      * it back loses pixels from offscreen targets such as GtkGLArea FBOs. */
-    pipe_opengpu_set_framebuffer_mrt(ctx->gpu, gcres, state->nr_cbufs,
+    pipe_opengpu_set_framebuffer_mrt(ctx->gpu, gcres, count,
                                      state->width, state->height);
     /* An API attachment retains its contents across draws; the private
      * scratch depth plane is still cleared by the kernel when none is bound. */
@@ -2391,11 +2400,11 @@ static bool depth_layout_supported(const struct opengpu_context *ctx)
 
     if (!ctx->zsbuf || !ctx->zsbuf->texture)
         return true;
-    if (!ctx->cbuf || !ctx->cbuf->texture || !ctx->width || !ctx->height ||
+    if (!ctx->cbufs[0] || !ctx->cbufs[0]->texture || !ctx->width || !ctx->height ||
         ctx->width > ctx->zsbuf->texture->width0 ||
         ctx->height > ctx->zsbuf->texture->height0)
         return false;
-    color = opengpu_resource(ctx->cbuf->texture);
+    color = opengpu_resource(ctx->cbufs[0]->texture);
     depth = opengpu_resource(ctx->zsbuf->texture);
     color_pitch = pipe_opengpu_resource_pitch(color->gpu);
     depth_pitch = pipe_opengpu_resource_pitch(depth->gpu);
@@ -2475,13 +2484,13 @@ static int prepare_color_mask_staging(struct opengpu_context *ctx,
     memset(stage, 0, sizeof(*stage));
     if (mask == PIPE_MASK_RGBA)
         return 0;
-    if (!ctx->cbuf || !(texture = ctx->cbuf->texture) || !ctx->width ||
-        !ctx->height || ctx->cbuf->format != texture->format ||
+    if (!ctx->cbufs[0] || !(texture = ctx->cbufs[0]->texture) || !ctx->width ||
+        !ctx->height || ctx->cbufs[0]->format != texture->format ||
         ctx->width != texture->width0 || ctx->height != texture->height0) {
         errno = EINVAL;
         return -1;
     }
-    switch (ctx->cbuf->format) {
+    switch (ctx->cbufs[0]->format) {
     case PIPE_FORMAT_R8G8B8A8_UNORM:
     case PIPE_FORMAT_R8G8B8X8_UNORM:
         stage->enabled[0] = !!(mask & PIPE_MASK_R);
@@ -2587,12 +2596,12 @@ static int prepare_depth_staging(struct opengpu_context *ctx,
     if (!ctx->zsbuf || !ctx->zsbuf->texture || depth_layout_supported(ctx))
         return 0;
     texture = ctx->zsbuf->texture;
-    if (!ctx->cbuf || !ctx->cbuf->texture || !ctx->width || !ctx->height ||
+    if (!ctx->cbufs[0] || !ctx->cbufs[0]->texture || !ctx->width || !ctx->height ||
         ctx->width > texture->width0 || ctx->height > texture->height0) {
         errno = EINVAL;
         return -1;
     }
-    color = opengpu_resource(ctx->cbuf->texture)->gpu;
+    color = opengpu_resource(ctx->cbufs[0]->texture)->gpu;
     original = opengpu_resource(texture)->gpu;
     row = (uint64_t)ctx->width * 4u;
     src_pitch = pipe_opengpu_resource_pitch(original);
@@ -2893,11 +2902,11 @@ static void clear(struct pipe_context *pipe, unsigned buffers,
     }
     if (x >= maxx || y >= maxy)
         return;
-    if ((buffers & PIPE_CLEAR_COLOR0) && color && ctx->cbuf &&
-        ctx->cbuf->texture && !x && !y &&
-        ctx->cbuf->format == ctx->cbuf->texture->format &&
-        maxx == ctx->cbuf->width && maxy == ctx->cbuf->height) {
-        struct opengpu_resource *res = opengpu_resource(ctx->cbuf->texture);
+    if ((buffers & PIPE_CLEAR_COLOR0) && color && ctx->cbufs[0] &&
+        ctx->cbufs[0]->texture && !x && !y &&
+        ctx->cbufs[0]->format == ctx->cbufs[0]->texture->format &&
+        maxx == ctx->cbufs[0]->width && maxy == ctx->cbufs[0]->height) {
+        struct opengpu_resource *res = opengpu_resource(ctx->cbufs[0]->texture);
         uint64_t pitch = pipe_opengpu_resource_pitch(res->gpu);
         float rgba[4] = { color->f[0], color->f[1], color->f[2], color->f[3] };
 
@@ -2906,7 +2915,7 @@ static void clear(struct pipe_context *pipe, unsigned buffers,
         if ((pitch * ctx->height) & 63u) {
             /* GPU fill requires whole cache lines. Keep bytes beyond the
              * image untouched, including padding on imported resources. */
-            util_clear_render_target(pipe, ctx->cbuf, color, 0, 0, maxx, maxy);
+            util_clear_render_target(pipe, ctx->cbufs[0], color, 0, 0, maxx, maxy);
         } else {
             ctx->clear_pattern = pack_color(rgba);
             if (pipe_opengpu_clear(ctx->gpu, ctx->clear_pattern, &fence) ||
@@ -2915,9 +2924,9 @@ static void clear(struct pipe_context *pipe, unsigned buffers,
                 gpu_failed("colour clear failed");
             pipe_opengpu_fence_reference(&fence, NULL);
         }
-    } else if ((buffers & PIPE_CLEAR_COLOR0) && color && ctx->cbuf &&
-               ctx->cbuf->texture) {
-        util_clear_render_target(pipe, ctx->cbuf, color,
+    } else if ((buffers & PIPE_CLEAR_COLOR0) && color && ctx->cbufs[0] &&
+               ctx->cbufs[0]->texture) {
+        util_clear_render_target(pipe, ctx->cbufs[0], color,
                                  x, y, maxx - x, maxy - y);
     }
     if ((buffers & (PIPE_CLEAR_DEPTH | PIPE_CLEAR_STENCIL)) && ctx->zsbuf &&
@@ -3680,7 +3689,7 @@ static void draw_vbo_impl(struct pipe_context *pipe,
 
     (void)drawid_offset;
     fprintf(stderr, "opengpu: draw\n");
-    if (!ctx->vs || !ctx->fs || !ctx->cbuf) {
+    if (!ctx->vs || !ctx->fs || !ctx->cbufs[0]) {
         reject("draw without a lowered shader or a colour target");
         return;
     }
@@ -3747,7 +3756,7 @@ static void draw_vbo_impl(struct pipe_context *pipe,
                              count >= 3u ? count - 2u : 0u;
         unsigned tri;
         int sample_src_format = sampler_texture_format(ctx->fs_view);
-        int sample_dst_format = opengpu_format(ctx->cbuf->format);
+        int sample_dst_format = opengpu_format(ctx->cbufs[0]->format);
         bool sample_swap = opengpu_apply_sample_rb_swap(
             sample_src_format, sample_dst_format,
             ctx->fs->sample_swizzle && ctx->fs_const_set &&
@@ -4128,7 +4137,7 @@ static void draw_vbo_impl(struct pipe_context *pipe,
                             ctx->fs_view->swizzle_r, ctx->fs_view->swizzle_g,
                             ctx->fs_view->swizzle_b, ctx->fs_view->swizzle_a,
                             ctx->fs_const[0], ctx->fs->sample_swizzle,
-                            ctx->cbuf->format, sample_plan.texture_format,
+                            ctx->cbufs[0]->format, sample_plan.texture_format,
                             sample_swap && !sample_plan.shader_swizzle);
                 sample = gpu ? prepare_sample_texture(ctx, gpu->gpu, tw, th,
                                                        ctx->fs_view) : NULL;
@@ -5728,7 +5737,8 @@ static void context_destroy(struct pipe_context *pipe)
         u_upload_destroy(ctx->base.stream_uploader);
     ctx->base.stream_uploader = NULL;
     ctx->base.const_uploader = NULL;
-    pipe_surface_reference(&ctx->cbuf, NULL);
+    for (i = 0; i < ARRAY_SIZE(ctx->cbufs); ++i)
+        pipe_surface_reference(&ctx->cbufs[i], NULL);
     pipe_surface_reference(&ctx->zsbuf, NULL);
     pipe_sampler_view_reference(&ctx->fs_view, NULL);
     for (i = 0; i < ARRAY_SIZE(ctx->vb); i++) {

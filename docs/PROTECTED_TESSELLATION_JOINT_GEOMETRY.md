@@ -537,6 +537,12 @@ Independent Sv32 inspection of each profile's first protected graph
 checks the two bytes selected by the original UINT8 index start and count,
 the signed base vertex, the retained vertex data, and the uniform windows.
 
+Framebuffer binding retains all four original color surfaces. The callback
+fixture releases the caller's references, reorders an attachment whose last
+reference belongs to the context, and checks that replaced GEMs are released.
+Transfers, depth, viewport, surface views, resource shapes and the existing
+vertex and index fixtures pass with the updated framebuffer state.
+
 Run the driver checks with a Linux sanitizer toolchain. Set up the pinned
 Mesa inputs from the [compiler reproduction](NATIVE_JOINT_COMPILER_SOURCE.md)
 for the two producer invocations.
@@ -550,6 +556,10 @@ python3 -B scripts/test_protected_tessellation_joint_geometry_host.py
 python3 -B scripts/test_native_mmio_capture.py --executor-root .
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 python3 -B scripts/test_gallium_compute.py
+python3 -B scripts/test_gallium_transfers.py
+python3 -B scripts/test_gallium_resource_shapes.py
+python3 -B scripts/test_gallium_vertex_bindings.py
+python3 -B scripts/test_gallium_index_buffers.py
 out="$PWD/.artifacts/joint-geometry-drm"
 mkdir -p "$out/instance-session" "$out/mask-session"
 python3 -B scripts/test_native_five.py --joint-geometry-producer \
