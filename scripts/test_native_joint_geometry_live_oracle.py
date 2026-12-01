@@ -15,7 +15,8 @@ from native_joint_geometry_mesa_oracle import (
 
 from native_graphics_uniform_oracle import SparseMemory
 from native_joint_geometry_live_oracle import (
-    FRAGMENT_READ_FAULT, GEOMETRY_BASE, MAGIC, MODES, PIXEL_MASK_PROFILE, PROFILE, RECORDS, RECOVERY_RECORDS, TAIL_BASE,
+    FEEDBACK_PROFILE, FRAGMENT_READ_FAULT, GEOMETRY_BASE, MAGIC, MODES, PIXEL_MASK_PROFILE, PROFILE, RECORDS,
+    RECOVERY_RECORDS, TAIL_BASE,
     VERTEX_READ_FAULT, WORDS,
     address, capture, cleanup_checked, decode, detail_prefix, geometry_read_line, original_records,
     WRITE_FAULT_OFFSET, owned_writable, paired_capture, physical, profile_words, receipt_words, record_mode, reset_receipt,
@@ -148,6 +149,23 @@ class JointGeometryLiveOracle(unittest.TestCase):
         words[0x604]['value'] = PROFILE[1]
         with self.assertRaises(ValueError):
             profile_words(mask, pixel_mask=True)
+
+    def test_feedback_profile_requires_exact_transport_and_safe_reset(self):
+        source = profile()
+        words = {word['address']: word for word in source['words']}
+        regs = {word['address']: word for word in source['registers']}
+        words[0x600]['value'], words[0x604]['value'], *_ = FEEDBACK_PROFILE
+        regs[0x60]['value'] |= 1 << 18
+        self.assertEqual(dict(profile_words(source, feedback=True).words)[0x600], FEEDBACK_PROFILE[0])
+        with self.assertRaises(ValueError):
+            profile_words(source, pixel_mask=True)
+        regs[0x60]['value'] ^= 1 << 18
+        with self.assertRaisesRegex(ValueError, 'GTF1 transport or safe reset'):
+            profile_words(source, feedback=True)
+        regs[0x60]['value'] |= 1 << 18
+        words[0x274]['value'] -= 4
+        with self.assertRaisesRegex(ValueError, 'GTF1 transport or safe reset'):
+            profile_words(source, feedback=True)
 
     def test_gnz3_address_map_and_padding(self):
         self.assertEqual([address(index) for index in range(16)],

@@ -27,6 +27,7 @@ END = 0x5e8
 MAGIC = 0x474e5a03
 PROFILE = (0x474a5002, 0x8038ff, 0x08100207, 0x8ce58b2c)
 PIXEL_MASK_PROFILE = (0x474a5003, 0x8078ff, 0x08100207, 0x8ce58b2c)
+FEEDBACK_PROFILE = (0x474a5004, 0x807cff, 0x08100207, 0x8ce58b2c)
 
 
 def address(word):
@@ -105,7 +106,7 @@ class GeometryProfile:
         return bytes(wire)
 
 
-def profile_words(profile, *, pixel_mask=False):
+def profile_words(profile, *, pixel_mask=False, feedback=False):
     required_flags(profile, dict(schema='opengpu-protected-joint-geometry-owner-profile-v1',
                                  resetCount=1, gpuExecution=False))
     sections = []
@@ -119,7 +120,7 @@ def profile_words(profile, *, pixel_mask=False):
     values = dict(words + registers)
     require(len(values) == 105 and [item[0] for item in registers] == [0, 0x60, 0x68, 0x320, 0x158],
             'joint geometry discovery aliases or reorders auxiliary words')
-    expected = PIXEL_MASK_PROFILE if pixel_mask else PROFILE
+    expected = FEEDBACK_PROFILE if feedback else PIXEL_MASK_PROFILE if pixel_mask else PROFILE
     require(tuple(values.get(0x600 + 4 * index) for index in range(4)) == expected and
             values.get(0x368) == 0x8b67ff and values.get(0x398) in (1024, 131072) and
             values.get(0x160) == 0x474e4305 and
@@ -127,6 +128,11 @@ def profile_words(profile, *, pixel_mask=False):
             tuple(values.get(0x500 + 4 * index) for index in range(8)) ==
             (0x47475301, 8, 0x1f, 0x474e4a02, 0x474e4603, 0x474e5902, 0xff840206, 0x04001000),
             'DUT discovery lacks the exact protected geometry profile')
+    if feedback:
+        require(values[0x60] & (1 << 18) and
+                tuple(values.get(0x260 + 4 * index) for index in range(8)) ==
+                (0x47464301, 8, 0x1003010c, 0x47544601, 512, 0x04400408, 69, 255),
+                'DUT discovery lacks the GTF1 transport or safe reset')
     return GeometryProfile(words, registers)
 
 
