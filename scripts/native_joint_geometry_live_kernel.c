@@ -5,8 +5,10 @@ struct native_mmio_state;
 struct opengpu_device;
 static void live_feedback_control_ack(struct native_mmio_state *);
 static void live_feedback_geometry_ack(struct opengpu_device *);
+static void live_feedback_control_irq(struct opengpu_device *);
 #define OPENGPU_NATIVE_MMIO_FEEDBACK_TEST_PEER(m) live_feedback_control_ack(m)
 #define OPENGPU_NATIVE_MMIO_FEEDBACK_DRAW_TEST_PEER(gpu) live_feedback_geometry_ack(gpu)
+#define OPENGPU_NATIVE_MMIO_CONTROL_IRQ_TEST_PEER(gpu) live_feedback_control_irq(gpu)
 #define OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN unused_joint_geometry_submit_corpus
 #include "../driver/tests/opengpu_native_submit_fixture.c"
 #undef OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN
@@ -151,6 +153,23 @@ static void live_feedback_geometry_ack(struct opengpu_device *gpu)
     live_require(live_feedback.record && live_feedback.record->job->gpu == gpu, "geometry feedback draw owner");
     live_feedback_exchange(native_mmio_state(gpu), GPU_UCMD_OP_TESSELLATION, NULL);
     live_require(opengpu_irq_handler(0, gpu) == IRQ_HANDLED, "feedback draw IRQ");
+}
+
+static void live_feedback_control_irq(struct opengpu_device *gpu)
+{
+    if (!live_feedback.record)
+        return;
+
+    struct native_mmio_state *m = native_mmio_state(gpu);
+    if (gpu->hw.unified_opcode == GPU_UCMD_OP_INVALIDATE) {
+        /* The invalidate peer supplies the register values for capture. On
+         * the DUT, wait for the actual completion before reading its IRQ. */
+        m->regs[GPU_REG_IRQ / 4] |= GPU_IRQ_PENDING;
+        opengpu_reg_read(gpu, GPU_REG_UCMD_STATUS);
+    } else if (gpu->hw.unified_opcode != GPU_UCMD_OP_TRANSFORM_FEEDBACK) {
+        return;
+    }
+    live_require(opengpu_irq_handler(0, gpu) == IRQ_HANDLED, "feedback control IRQ");
 }
 
 void joint_geometry_feedback_live_run(struct native_kernel_session *s, unsigned syncobj, const char *directory)
