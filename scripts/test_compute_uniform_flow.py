@@ -23,6 +23,9 @@ def between(source, begin, end):
 
 def write_bodies(path):
     """Share exact production extraction with the composed Gallium fixture."""
+    submit_begin = hw.index("struct opengpu_hw_joint_submission {")
+    submit = hw.index("static int opengpu_hw_unified_submit_locked(", submit_begin)
+    submit_end = hw.index("\n}\n", submit) + 3
     bodies = {
         "uniform_events.inc": between(compute,
             "static int opengpu_command_events_init(\n",
@@ -35,8 +38,7 @@ def write_bodies(path):
         "uniform_job.inc": between(compute, "int opengpu_job_track_mapping(",
                                    "    if (job->type == OPENGPU_SCHED_BLIT)") +
                            "    return ERR_PTR(-EINVAL);\n}\n",
-        "uniform_submit.inc": between(hw, "struct opengpu_hw_joint_submission {",
-                                      "static int opengpu_hw_unified_dma_submit_locked("),
+        "uniform_submit.inc": hw[submit_begin:submit_end],
         "uniform_hw.inc": between(hw, "int opengpu_hw_compute_async(",
                                   "\n/* Drop shared-L2 lines"),
         "uniform_drain.inc": between(hw, "static int opengpu_hw_unified_result_error(u32 opcode, u32 status)\n{",
