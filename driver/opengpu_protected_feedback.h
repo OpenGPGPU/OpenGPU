@@ -2,9 +2,7 @@
 #ifndef OPENGPU_PROTECTED_FEEDBACK_H
 #define OPENGPU_PROTECTED_FEEDBACK_H
 
-#include "opengpu_transform_feedback_abi.h"
-
-#define OPENGPU_FEEDBACK_SOURCE_WORDS (5u + 4u * 16u)
+#include "opengpu_transform_feedback_transport.h"
 
 /* Resolved kernel views in the submitting Sv32 address space. */
 struct opengpu_feedback_layout {

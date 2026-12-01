@@ -211,7 +211,7 @@ struct drm_opengpu_param {
 #define OPENGPU_PARAM_TESS_JOINT_PROFILE_WORDS 4u
 #define OPENGPU_PARAM_TESS_JOINT_FRAME_BASE 0x114u
 #define OPENGPU_PARAM_TESS_JOINT_FRAME_WORDS 8u
-/* The four verified GJP2/GJP3 words and their eight GNC5 frame words.
+/* The four verified joint geometry profile words and their eight GNC5 frame words.
  * Both blocks read as zero without the joint geometry submission route. */
 #define OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE 0x120u
 #define OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_WORDS 4u
@@ -290,7 +290,7 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGE_FLOAT_EXCHANGE (1ull << 43)
 /* Version-2 indirect snapshots: optional counter and shared count kernarg. */
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_INDIRECT_RESOURCES_V2 (1ull << 44)
-/* Verified joint GJP2/GJP3 render-node submission and discovery. */
+/* Verified joint geometry render-node submission and discovery. */
 #define OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY (1ull << 45)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u

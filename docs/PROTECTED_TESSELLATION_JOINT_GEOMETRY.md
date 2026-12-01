@@ -5,7 +5,7 @@ geometry attachments. GNQ1–6, GNT7–9 and GVM2 retain their existing formats 
 validators. The [word contract](abi/protected-tessellation-joint-geometry-v1.json)
 is explicit little-endian data; Scala Bundle packing is not a wire ABI.
 
-The schema freezes the private host command, GNZ3 completion and GJP2/GJP3
+The schema freezes the private host command, GNZ3 completion and GJP2/GJP3/GJP4
 profile probes. The command uses tag `0x474a0200`. GNZ3 has 46 words and
 retains the GNZ2 prefix addresses. The four profile words start at `0x600`.
 The codec, wide-field validation, address map and test results are recorded in
@@ -704,6 +704,14 @@ through the first retirement, and observes a delayed physical frame-store
 fault during cancellation on the second domain. The third domain retires
 successfully and ends the same feedback object.
 
+The compact GJP4 factory elaborated with four render engines, two CUs,
+ABI10 pixel-mask support and the three-domain feedback bridge. GJP4 exposes
+words `474a5004 00807cff 08100207 8ce58b2c`. The kernel checks the full
+GFC1 record and safe-reset capability before reporting that profile. An
+AXI simulation read both blocks and retained the accepted feedback identity
+through later MMIO writes. The compact factory can be emitted with
+`PrepareProtectedJointOwnerHost --compact-joint-geometry-feedback`.
+
 The kernel GTF1 control uses an unexported, uncached RW/NX page. Its Sv32
 lease excludes aliases in every registered context. Capture targets resolve
 to writable byte views of the owner's original resource pages. Disjoint
@@ -717,9 +725,9 @@ The ARM64 kernel module built against Linux 7.2. The Linux ASan/UBSan CPU
 fixtures passed the owner handoff, wrong-permission and cross-context alias
 rejection, same-backing bounds, forged completion and reset quarantine checks.
 The fixtures use the production MMU, command staging and completion paths
-with a CPU control peer. Public feedback discovery, DRM object and GEM
-reference management, Gallium stream output, and the original five-stage
-DUT replay remain pending.
+with a CPU control peer. DRM feedback objects and GEM reference management,
+Gallium stream-output capability and submission, and the original five-stage
+GJP4 DUT replay remain pending.
 
 Run the focused feedback and GS ownership checks with JDK 21 and Verilator.
 
@@ -732,6 +740,8 @@ sbt -batch -Dopengpu.simJobs=2 -Dopengpu.simLowMem=1 \
 sbt -batch -Dopengpu.simJobs=2 -Dopengpu.simLowMem=1 -Dopengpu.simReleaseHeap=1 \
   'testOnly opengpu.system.TessellationJointEmptyFrameSpec -- -z "retain one feedback object"'
 sbt -batch 'runMain opengpu.elaboration.EmitNativeTransformFeedbackAbi --check'
+python3 -B scripts/test_protected_tessellation_joint_geometry_host.py
+python3 -B scripts/test_compute_feature_query.py
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_private_snapshot.py
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py --executor-root .
 ```
@@ -780,7 +790,7 @@ OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py --execu
 
 ## Limits
 
-Joint geometry submission uses the dedicated GJP2/GJP3 blocks. The version-1
+Joint geometry submission uses the dedicated GJP2/GJP3/GJP4 blocks. The version-1
 plan requires zero raster discard and reserved fields. Transform feedback and
 raster discard need their own joint admission and execution coverage.
 

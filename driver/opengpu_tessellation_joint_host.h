@@ -9,6 +9,7 @@
 #include "opengpu_native_geometry_transport_abi.h"
 #include "opengpu_protected_tessellation_joint_abi.h"
 #include "opengpu_protected_tessellation_joint_geometry_abi.h"
+#include "opengpu_transform_feedback_transport.h"
 
 enum opengpu_tessellation_joint_report_kind {
     OPENGPU_TESSELLATION_JOINT_REPORT_NONE,
@@ -123,29 +124,39 @@ struct opengpu_protected_tessellation_joint_geometry_profile {
     bool owned_tessellation_info, geometry_inputs, sample_inputs;
     bool geometry_route, geometry_uniforms;
     bool joint_directory_route, whole_owner_retirement;
-    bool geometry_pixel_mask;
+    bool geometry_pixel_mask, transform_feedback;
 };
 
-static inline u32 opengpu_tessellation_joint_geometry_profile_word(bool pixel_mask, unsigned word)
+static inline u32 opengpu_tessellation_joint_geometry_profile_word(u32 version, unsigned word)
 {
-    const u32 words[] = {
-        pixel_mask ? OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_MAGIC : OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC,
-        pixel_mask ? OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_FLAGS : OPENGPU_JOINT_GEOMETRY_PROFILE_FLAGS,
-        OPENGPU_JOINT_GEOMETRY_PROFILE_SHAPE_WORD, OPENGPU_JOINT_GEOMETRY_PROFILE_CAPACITY_WORD,
+    static const u32 words[][OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS] = {
+        {OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC, OPENGPU_JOINT_GEOMETRY_PROFILE_FLAGS,
+         OPENGPU_JOINT_GEOMETRY_PROFILE_SHAPE_WORD, OPENGPU_JOINT_GEOMETRY_PROFILE_CAPACITY_WORD},
+        {OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_MAGIC, OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_FLAGS,
+         OPENGPU_JOINT_GEOMETRY_PROFILE_SHAPE_WORD, OPENGPU_JOINT_GEOMETRY_PROFILE_CAPACITY_WORD},
+        {OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC, OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_FLAGS,
+         OPENGPU_JOINT_GEOMETRY_PROFILE_SHAPE_WORD, OPENGPU_JOINT_GEOMETRY_PROFILE_CAPACITY_WORD},
     };
 
-    return word < OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS ? words[word] : 0;
+    if (!version || version > OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION ||
+        word >= OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS)
+        return 0;
+    return words[version - 1][word];
 }
 
 static inline bool opengpu_decode_tessellation_joint_geometry_profile(
-    const u32 words[OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS], bool *pixel_mask)
+    const u32 words[OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS], u32 *version)
 {
-    const bool mask = words[0] == OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_MAGIC;
+    u32 kind = 1;
 
+    if (words[0] == OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC)
+        kind = OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION;
+    else if (words[0] == OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_MAGIC)
+        kind = OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION;
     for (unsigned i = 0; i < OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS; ++i)
-        if (words[i] != opengpu_tessellation_joint_geometry_profile_word(mask, i))
+        if (words[i] != opengpu_tessellation_joint_geometry_profile_word(kind, i))
             return false;
-    *pixel_mask = mask;
+    *version = kind;
     return true;
 }
 
@@ -177,8 +188,8 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
         OPENGPU_COMPUTE_RESOURCE_NATIVE_GEOMETRY_TRANSPORT_V1 | 7u;
     const u32 transport = GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_PROTECTED_VM_STATE |
         GPU_CAP_COMPUTE_SCALAR_FPU | GPU_CAP_SHADER_CONFIG_INFO | GPU_CAP_NATIVE_PIXEL_FORMATS;
-    u32 words[OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS], i;
-    bool pixel_mask;
+    u32 words[OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS], i, version;
+    bool feedback;
 
     if (!out)
         return false;
@@ -197,14 +208,17 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
         return false;
     for (i = 0; i < OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS; ++i)
         words[i] = read_reg(registers, base + 4u * i);
-    if (!opengpu_decode_tessellation_joint_geometry_profile(words, &pixel_mask) ||
+    if (!opengpu_decode_tessellation_joint_geometry_profile(words, &version) ||
         native->geometry_words[0] != OPENGPU_NATIVE_GEOMETRY_TRANSPORT_MAGIC)
         return false;
     if (native->lanes != 16 || native->warps != 8 || native->engines != 4 ||
         !opengpu_tessellation_joint_geometry_frame_valid(&native->frame))
         return false;
+    feedback = version == OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION;
+    if (feedback && !opengpu_read_transform_feedback_profile(capabilities, aperture, registers, read_reg))
+        return false;
     *out = (struct opengpu_protected_tessellation_joint_geometry_profile) {
-        .version = pixel_mask ? OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION : 1,
+        .version = version,
         .domains = 7, .compute_units = 2, .lanes = 16, .warps = 8, .engines = 4,
         .provider = OPENGPU_JOINT_GEOMETRY_PROFILE_PROVIDER, .owner_resource_version = 3,
         .payload_bytes = 524288, .max_payload_bytes = 69632, .payload_owners = 5,
@@ -213,7 +227,9 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
         .owned_vertex_source = true, .patch_zero_initialized = true, .owned_patch_reads = true,
         .owned_tessellation_info = true, .geometry_inputs = true, .sample_inputs = false,
         .geometry_route = true, .geometry_uniforms = true, .joint_directory_route = true,
-        .whole_owner_retirement = true, .geometry_pixel_mask = pixel_mask,
+        .whole_owner_retirement = true,
+        .geometry_pixel_mask = version >= OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION,
+        .transform_feedback = feedback,
     };
     return true;
 }

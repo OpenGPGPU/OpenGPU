@@ -123,6 +123,14 @@
       "rasterDiscard",
       "feedbackCapture"
     ],
+    "feedbackVariant": {
+      "profileMagic": "0x474a5004",
+      "flags": ["rasterDiscard", "feedbackCapture"],
+      "registers": {
+        "program": "GRID_X",
+        "cookie": "GRID_Y"
+      }
+    },
     "rules": [
       "opcode, tag and domain are exact; domain 3 is rejected",
       "source is 4096-byte aligned and its 4096-byte allocation may end at 4 GiB",
@@ -305,6 +313,11 @@
       "flagBit": 14,
       "version": 2
     },
+    "feedbackVariant": {
+      "magic": "0x474a5004",
+      "flagBit": 10,
+      "version": 3
+    },
     "flags": [
       {
         "name": "OWNED_VERTEX_SOURCE",
@@ -453,6 +466,6 @@
     "GS program permissions are independent verified kernel profile inputs",
     "full physical cache-line alias exclusion across five stages, VS scratch and frame resources",
     "GNT7/8/9 and GVM2 bytes remain unchanged; geometry table is separate",
-    "linked fragment shaders use GS-aware ABI5, ABI7 with sample permission, or ABI10 with GJP3 pixel-mask permission"
+    "linked fragment shaders use GS-aware ABI5, ABI7 with sample permission, or ABI10 with protected pixel-mask permission"
   ]
 }

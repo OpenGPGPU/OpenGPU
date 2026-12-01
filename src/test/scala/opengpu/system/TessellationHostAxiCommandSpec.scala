@@ -5,6 +5,7 @@ import chisel3.reflect.DataMirror
 import opengpu.config.{ComputeResourceProfile, GpuConfig}
 import opengpu.graphics.{
   GpuCommandMmioRegs,
+  NativeTransformFeedbackCapabilities,
   NativeVertexInputCapabilities,
   RenderHostRegs,
   TessellationJointGeometryHostProtocol,
@@ -458,7 +459,8 @@ class TessellationHostAxiCommandSpec extends AnyFlatSpec {
   }
 
   it should "retain a joint geometry feedback scope from the accepted MMIO command" in {
-    val gpu = GpuConfig(lanes = 4, warps = 2)
+    val gpu = GpuConfig(lanes = 16, warps = 8)
+    val profile = TessellationJointGeometryHostProtocol.feedbackTargetProfile
     simulate(
       new GpuHostAxi(
         gpuConfig = gpu,
@@ -472,10 +474,12 @@ class TessellationHostAxiCommandSpec extends AnyFlatSpec {
         shaderExecutionLimits = true,
         nativeDescriptorPreflight = true,
         nativeProtectedSources = true,
+        nativeGeometryTransport = true,
         jointTessellationGeometryHost = true,
+        jointTessellationGeometryProfile = Some(profile),
         transformFeedback = true,
         jointGeometryFeedback = true,
-        computeResources = Some(ComputeResourceProfile(gpu, 1, 8))
+        computeResources = Some(ComputeResourceProfile(gpu, 2, 32))
       )
     ) { d =>
       zero(d.io)
@@ -486,7 +490,12 @@ class TessellationHostAxiCommandSpec extends AnyFlatSpec {
       d.io.vmContextIdle.get.poke(true.B); d.io.graphicsDependencyIdle.get.poke(true.B)
       d.io.binDrained.get.poke(true.B); d.io.tessellationDrained.get.poke(true.B)
       d.io.gpuCommand.get.ready.poke(true.B)
-      assert(read(d, TessellationJointGeometryHostProtocol.profileBase, response = 2) == 0)
+      profile.words.zipWithIndex.foreach { case (word, i) =>
+        assert(read(d, TessellationJointGeometryHostProtocol.profileAddress(i)) == word)
+      }
+      NativeTransformFeedbackCapabilities.words(69).zipWithIndex.foreach { case (word, i) =>
+        assert(read(d, NativeTransformFeedbackCapabilities.base + 4 * i) == word)
+      }
       val r = GpuCommandMmioRegs
       val root = BigInt("80000030", 16)
       write(d, r.VECTOR_SATP, root.toInt)

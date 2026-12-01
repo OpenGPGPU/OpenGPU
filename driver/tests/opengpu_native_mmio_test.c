@@ -675,9 +675,7 @@ static void test_joint_geometry_cancel(const char *directory)
 }
 #define opengpu_hw_feedback_submit_locked test_feedback_submit_locked
 #define opengpu_hw_fence_wait native_mmio_fence_wait
-#define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
 #include "native_mmio_feedback_submit_under_test.inc"
-#undef ARRAY_SIZE
 #undef opengpu_hw_fence_wait
 #undef opengpu_hw_feedback_submit_locked
 

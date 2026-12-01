@@ -103,7 +103,6 @@ class GpuHostAxi(
     jointGeometryFeedback: Boolean = false
 ) extends Module {
   require(!jointGeometryFeedback || (jointTessellationGeometryHost && transformFeedback))
-  require(!jointGeometryFeedback || jointTessellationGeometryProfile.isEmpty)
   require(
     jointTessellationProfile.isEmpty || (jointTessellationHost && nativeProtectedSources &&
       !tessellationDiscovery && computeResources.exists(p =>
@@ -155,9 +154,11 @@ class GpuHostAxi(
     "joint geometry requires the protected binned command port and completion details"
   )
   require(
-    jointTessellationGeometryProfile.isEmpty ||
-      (jointTessellationGeometryHost && nativeProtectedSources &&
-        TessellationJointGeometryHostProtocol.parseProfile(jointTessellationGeometryProfile.get.words).isSuccess),
+    jointTessellationGeometryProfile.forall(p =>
+      jointTessellationGeometryHost && nativeProtectedSources &&
+        (((p.flags & TessellationJointGeometryHostProtocol.profileFeedback) != 0) == jointGeometryFeedback) &&
+        TessellationJointGeometryHostProtocol.parseProfile(p.words).isSuccess
+    ),
     "joint geometry discovery requires an exact protected geometry profile"
   )
   require(

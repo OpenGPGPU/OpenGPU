@@ -597,7 +597,7 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
     else if(param>=OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE &&
         param<OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE+OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_WORDS)
         value=p->joint_geometry.available ?
-            opengpu_tessellation_joint_geometry_profile_word(p->joint_geometry.geometry_pixel_mask,
+            opengpu_tessellation_joint_geometry_profile_word(p->joint_geometry.version,
                 param-OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE):0;
     else if(param>=OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE &&
         param<OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE+OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_WORDS)

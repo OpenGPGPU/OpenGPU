@@ -67,17 +67,20 @@ int main(void)
         }
     }
     {
-        const u32 profile[2][4] = {
+        const u32 profile[3][4] = {
             {0x474a5002u, 0x8038ffu, 0x08100207u, 0x8ce58b2cu},
             {0x474a5003u, 0x8078ffu, 0x08100207u, 0x8ce58b2cu},
+            {0x474a5004u, 0x807cffu, 0x08100207u, 0x8ce58b2cu},
         };
         const u32 frame[8] = {
             0x474e4305u, 8, 0x474e4a02u, 0x08000200u,
             0xc2100800u, 0x08000800u, 0xe4908000u, 0x8813db02u,
         };
-        for (unsigned mode = 0; mode < 3; ++mode) {
+        for (unsigned mode = 0; mode < 4; ++mode) {
             gpu.hw.joint_geometry.available = mode != 0;
-            gpu.hw.joint_geometry.geometry_pixel_mask = mode == 2;
+            gpu.hw.joint_geometry.version = mode;
+            gpu.hw.joint_geometry.geometry_pixel_mask = mode >= 2;
+            gpu.hw.joint_geometry.transform_feedback = mode == 3;
             struct drm_opengpu_param features = {.param = OPENGPU_PARAM_DRIVER_FEATURES, .value = ~0ull};
             assert(!opengpu_compute_get_param_ioctl(&drm, &features, &file) &&
                 !!(features.value & OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY) == (mode != 0));

@@ -23,7 +23,8 @@ final case class NativeAlignmentHostConfig(
     tessellationUniforms: Boolean = false,
     jointTessellationNative: Boolean = false,
     jointTessellationGeometryNative: Boolean = false,
-    jointGeometryMaskControl: Boolean = false
+    jointGeometryMaskControl: Boolean = false,
+    jointGeometryFeedback: Boolean = false
 ) {
   require(
     computeUnits > 0 && transactionsPerCu >= 16,
@@ -86,7 +87,8 @@ final case class NativeAlignmentHostConfig(
         native,
         execution.enableFpu,
         tessellationSampleShading,
-        jointGeometryMaskControl
+        jointGeometryMaskControl,
+        jointGeometryFeedback
       )
     )
     .flatten
@@ -94,6 +96,10 @@ final case class NativeAlignmentHostConfig(
     !jointGeometryMaskControl ||
       (jointTessellationGeometryNative && nativeGeometryTransport && !nativeSampleTransport),
     "joint geometry pixel masks require the protected geometry transport profile"
+  )
+  require(
+    !jointGeometryFeedback || (jointGeometryMaskControl && jointTessellationGeometryProfile.nonEmpty),
+    "joint feedback requires the exact protected geometry feedback profile"
   )
   require(
     !jointTessellationGeometryNative ||
@@ -207,6 +213,8 @@ object NativeAlignmentHostProfile {
   )
   val protectedJointGeometryPixelMaskTarget: NativeAlignmentHostConfig =
     protectedJointGeometryTarget.copy(jointGeometryMaskControl = true)
+  val protectedJointGeometryFeedbackTarget: NativeAlignmentHostConfig =
+    protectedJointGeometryPixelMaskTarget.copy(jointGeometryFeedback = true)
   // This frozen product target leaves ordinary native GS and advanced blend
   // disabled. An advanced-enabled custom transport configuration is not v2
   // product qualification and reports its additional GAB1 discovery record.
@@ -255,5 +263,6 @@ class NativeAlignmentHostSystemAxi(
       tessellationUniforms = profile.tessellationUniforms,
       jointTessellationNative = profile.jointTessellationNative,
       jointTessellationGeometryNative = profile.jointTessellationGeometryNative,
-      jointGeometryMaskControl = profile.jointGeometryMaskControl
+      jointGeometryMaskControl = profile.jointGeometryMaskControl,
+      jointGeometryFeedback = profile.jointGeometryFeedback
     )
