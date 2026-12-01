@@ -119,7 +119,8 @@ def profile_words(profile):
     require(len(values) == 105 and [item[0] for item in registers] == [0, 0x60, 0x68, 0x320, 0x158],
             'joint geometry discovery aliases or reorders auxiliary words')
     require(tuple(values.get(0x600 + 4 * index) for index in range(4)) == PROFILE and
-            values.get(0x368) == 0x8b67ff and values.get(0x160) == 0x474e4305 and
+            values.get(0x368) == 0x8b67ff and values.get(0x398) in (1024, 131072) and
+            values.get(0x160) == 0x474e4305 and
             values.get(0x168) == 0x474e4a02 and values.get(0x17c) == 0x8813db02 and
             tuple(values.get(0x500 + 4 * index) for index in range(8)) ==
             (0x47475301, 8, 0x1f, 0x474e4a02, 0x474e4603, 0x474e5902, 0xff840206, 0x04001000),
