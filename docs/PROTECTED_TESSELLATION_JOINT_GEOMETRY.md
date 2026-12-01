@@ -399,10 +399,7 @@ make -C /path/to/configured/linux-build ARCH=arm64 M=/path/to/staged-driver \
   KCFLAGS=-Werror=frame-larger-than=2048 opengpu_hw.o opengpu_private_snapshot.o
 ```
 
-This entry point is limited to kernel-produced pairs. General DRM scheduling
-and per-owner unmapping during peer execution remain pending. Concurrent
-original Mesa execution across all three domains and the two-CU VGA60 product
-gate require separate DUT validation.
+This entry point is limited to kernel-produced pairs. General DRM scheduling and per-owner unmapping during peer execution remain pending.
 
 ### Paired original Mesa replay
 
@@ -412,6 +409,14 @@ write response, submits the captured kernel doorbell, and requires the
 kernel's IRQ and fence to retire while geometry still owns the write.
 It then releases the write and checks the full GNZ3 report, four MRT images,
 padding, physical guards and acknowledged mapping cleanup for each domain.
+
+The assertion-enabled two-CU 4×4 DUT passed all three domains on one reset
+and one RAM image. The kernel retired while the geometry write response had
+been held for 270, 274 and 268 cycles for isoline, triangle and quad,
+respectively. Geometry retired in 62,826, 68,404 and 94,618 service cycles.
+All four MRT images, physical guards and acknowledged mapping cleanup passed.
+The replay used the compact 1 KiB L2 profile. The resource/configuration
+matrix, physical clock and two-CU VGA60 qualification remain pending.
 
 The original Mesa producer compiled with Linux ASan/UBSan across 38 objects
 and 392 bound dependencies. The Linux ASan/UBSan MMIO fixture covers the paired enqueue, separate kernel

@@ -196,6 +196,10 @@
   独立退役、第二次提交队列满和复位期间的映射保留。通用 DRM 并发调度、原 Mesa 三域并发、
   以及 2-CU VGA60 仍待验收，完成数为 15/40。
   [结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#same-vm-driver-fences)。
+- 原 Mesa 五阶段三域与只读计算命令已在同一 Sv32、同一双 CU 4×4 DUT 上通过并发回放。
+  计算 fence 在几何写响应仍保留时独立退役，随后四 MRT、GNZ3、物理 guard 与映射清理均通过。
+  完整资源与配置、通用 DRM 并发和 2-CU VGA60 仍待验收，完成数为 15/40。
+  [结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-original-mesa-replay)。
 - P16 原 draw catalog/invocation range 捕获、内部语言程序 v3、程序快照
   权限边界与 FS8/9 私有程序验证的六个逻辑提交已通过 #825 合入。
   [交付范围、结果与限制](P16_INVOCATION_SOURCE_DELIVERY.md)：准确交付源完整 host
