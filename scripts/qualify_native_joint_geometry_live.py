@@ -57,7 +57,7 @@ MESA_RECOVERY_OPTIONS = {'vs': '--vertex-uniform-recovery', 'fs': '--fragment-un
 
 def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, uniform_recovery=False,
                    uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
-                   instance_divisor=False, pixel_mask=False):
+                   instance_divisor=False, pixel_mask=False, gjp3_profile=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
@@ -103,6 +103,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         recipe += ' --instance-divisor'
     if pixel_mask:
         recipe += ' --pixel-mask'
+    if gjp3_profile:
+        recipe += ' --gjp3-profile'
     return [*command, IMAGE, '/bin/bash', '-ec', recipe]
 
 
@@ -148,7 +150,7 @@ def check_producer_build(directory, identities, *, sanitize=True, mesa=False, ve
 
 def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False,
              uniform_recovery=False, uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
-             instance_divisor=False, pixel_mask=False):
+             instance_divisor=False, pixel_mask=False, gjp3_profile=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -197,7 +199,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         path = regular(session / f'{stem}-stage-{stage}.words')
                         code.append(path.read_bytes())
                         identities[path] = digest(path)
-                    uniform_lines = protected_graph(initial, regs, context, row, code)
+                    uniform_lines = protected_graph(initial, regs, context, row, code, gjp3_profile=gjp3_profile)
                     if vertex_mutation:
                         if index % 2:
                             require(code[0] != base_programs[0] and code[1:] == base_programs[1:],
@@ -318,7 +320,9 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
 
 
 def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=False, uniform_stage='gs',
-        vertex_mutation=False, patch_recipe=None, paired=False, instance_divisor=False, pixel_mask=False):
+        vertex_mutation=False, patch_recipe=None, paired=False, instance_divisor=False, pixel_mask=False,
+        gjp3_profile=False):
+    require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation or patch_recipe)
     require(not paired or (original_draw and not (instance_divisor or pixel_mask)),
             'paired replay requires normal original Mesa draws')
@@ -385,7 +389,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                 probe = subprocess.Popen([executable, '--probe-joint-geometry-profile', profile], env=env,
                                          stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 require(probe.wait(timeout=timeout) == 0, 'protected geometry DUT discovery failed')
-            discovery = profile_words(strict_json(regular(profile)), pixel_mask=pixel_mask)
+            discovery = profile_words(strict_json(regular(profile)), pixel_mask=pixel_mask or gjp3_profile)
             atomic(directory / 'profile.bin', discovery.packet())
             (directory / 'session').mkdir()
             identities.update({path: digest(path) for path in (profile, directory / 'profile.bin')})
@@ -394,7 +398,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                 command = docker_command(directory, name, timeout, recovery, mesa_root=mesa_root,
                     uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
                     vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired,
-                    instance_divisor=instance_divisor, pixel_mask=pixel_mask)
+                    instance_divisor=instance_divisor, pixel_mask=pixel_mask, gjp3_profile=gjp3_profile)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -409,7 +413,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                 records = exchange(directory, start, bridge, discovery.discovery, identities, timeout, recovery,
                                    mesa=mesa, uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
                                    vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired,
-                                   instance_divisor=instance_divisor, pixel_mask=pixel_mask)
+                                   instance_divisor=instance_divisor, pixel_mask=pixel_mask, gjp3_profile=gjp3_profile)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -460,6 +464,8 @@ def main():
     parser.add_argument('--shard-opt', choices=('-O0', '-O1', '-O2', '-O3'), default='-O2')
     parser.add_argument('--link-flag', action='append', default=[])
     parser.add_argument('--shared-model', action='store_true')
+    parser.add_argument('--gjp3-profile', action='store_true',
+                        help='run a single-sample original Mesa recipe on the exact GJP3 host')
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument('--original-instance-divisor', action='store_true',
                          help='replay original Mesa geometry with five instances and a divisor of two')
@@ -484,6 +490,10 @@ def main():
     args = parser.parse_args()
     if args.uniform_stage and not args.original_uniform_recovery:
         parser.error('--uniform-stage requires --original-uniform-recovery')
+    mesa = bool(args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation or
+                args.patch_recipe or args.original_paired or args.original_instance_divisor or args.original_pixel_mask)
+    if args.gjp3_profile and (not mesa or args.build_only or args.original_pixel_mask):
+        parser.error('--gjp3-profile requires a single-sample original Mesa replay recipe')
     require(0 < args.timeout <= 86400 and args.jobs > 0, 'invalid geometry timeout or C++ job count')
     dut = args.dut_dir.resolve(strict=True)
     if args.build_only:
@@ -491,11 +501,11 @@ def main():
                        args.link_flag, args.shared_model)
         return
     run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery,
-        mesa=bool(args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation or
-                  args.patch_recipe or args.original_paired or args.original_instance_divisor or args.original_pixel_mask),
+        mesa=mesa,
         uniform_recovery=args.original_uniform_recovery, uniform_stage=args.uniform_stage or 'gs',
         vertex_mutation=args.original_vertex_mutation, patch_recipe=args.patch_recipe, paired=args.original_paired,
-        instance_divisor=args.original_instance_divisor, pixel_mask=args.original_pixel_mask)
+        instance_divisor=args.original_instance_divisor, pixel_mask=args.original_pixel_mask,
+        gjp3_profile=args.gjp3_profile)
     if args.original_uniform_recovery:
         stage = (args.uniform_stage or 'gs').upper()
         print(f'Original Mesa geometry DUT passed 27 records with {stage} uniform-data faults, '
