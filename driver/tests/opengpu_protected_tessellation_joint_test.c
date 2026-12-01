@@ -12,7 +12,6 @@
 #endif
 #include OPENGPU_JOINT_SOURCE
 
-struct opengpu_tessellation_scope { u32 flags, program, cookie; };
 struct opengpu_command_events { u32 flags, wait_event, signal_event; };
 struct opengpu_kernel_launch;
 struct dma_fence;
