@@ -51,7 +51,6 @@ MESA_MASK_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_PIXEL_MASK_DUT_CLEANUP '
                      'records=3 domains=isoline,triangle,quad')
 MESA_ORDINARY_SUCCESS = 'ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=1'
 MESA_DOMAINS = ('isoline', 'triangle', 'quad')
-COMPANION_READ_STAGES = ('vs', 'tes')
 MESA_PATCH_SUCCESS = {recipe: f'ORIGINAL_MESA_PRIVATE_GEOMETRY_{recipe.upper()}_PATCH_DUT_CLEANUP '
                       'records=3 domains=isoline,triangle,quad' for recipe in PATCH_LAYOUTS}
 MESA_READ_FAULT_MODES = {'vs': VERTEX_READ_FAULT, 'fs': FRAGMENT_READ_FAULT}
@@ -385,8 +384,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation)
     require(not paired or (original_draw and not (instance_divisor or pixel_mask)),
             'paired replay requires original single-sample Mesa draws')
-    require(companion_read_stage is None or (paired and companion_read_stage in COMPANION_READ_STAGES),
-            'an original VS or TES read hold requires a paired replay')
+    require(companion_read_stage is None or (paired and companion_read_stage in UNIFORM_TARGETS),
+            'an original shader read hold requires a paired replay and a supported stage')
     require(not instance_divisor or (original_draw and not (paired or pixel_mask or patch_recipe)),
             'instance divisor replay requires the original Mesa draw recipe')
     require(patch_recipe is None or (patch_recipe in PATCH_LAYOUTS and mesa and
@@ -573,7 +572,7 @@ def main():
                          help='execute the original three-domain 32-by-60 plus 120 per-patch component programs')
     parser.add_argument('--with-companion', action='store_true',
                         help='retire an independent compute kernel during each full or mixed patch draw')
-    parser.add_argument('--companion-read-stage', choices=COMPANION_READ_STAGES,
+    parser.add_argument('--companion-read-stage', choices=tuple(UNIFORM_TARGETS),
                         help='hold an original stage default-uniform read during paired replay')
     fixture.add_argument('--original-uniform-recovery', action='store_true',
                          help='inject and hold original default/UBO data in every domain and verify healthy reuse')
