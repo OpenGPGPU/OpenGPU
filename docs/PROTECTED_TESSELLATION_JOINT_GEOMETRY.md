@@ -465,6 +465,29 @@ python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
 sbt -batch 'testOnly opengpu.graphics.TessellationVertexPatchPublisherSpec opengpu.system.TessellationEvaluationPatchProviderSpec opengpu.graphics.TessellationEvaluationVectorAccessSpec opengpu.graphics.tessellation.TessellationOwnedPatchStoreSpec'
 ```
 
+### TES patch replay across two Sv32 contexts
+
+The assertion-enabled full-capacity GJP4 DUT passed 36 original indexed
+Mesa replay records using 32×64 and 32×60 + 120 patches. Each layout
+executed six records per domain for isoline, triangle and quad. Two
+Gallium contexts alternated protected submissions in one driver session.
+
+The first two draws in each layout used the same TES default-uniform
+virtual address through distinct Sv32 roots, ASIDs and physical lines.
+The first context cancelled with a held TES read response. The second
+received a physical read fault. Both then completed healthy draws using
+their original roots. The verifier checked both hardware SATP registers,
+fault and reset drain, all four 4×4 attachments, physical guards and
+acknowledged teardown for both ASIDs.
+
+```sh
+for layout in full mixed; do
+  python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+    "--original-$layout-patch" --patch-endpoints --cross-context \
+    --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+done
+```
+
 ### Concurrent completion interrupts
 
 The compact AXI test submits a kernel while a GNQ geometry request is live
