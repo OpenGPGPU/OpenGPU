@@ -1141,6 +1141,31 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 self.assertEqual(configured[320:384], (struct.pack('<4I', *(word ^ 8 for word in words)) + clear) * 2)
                 self.assertEqual(configured[:320] + configured[384:], initial[:320] + initial[384:])
 
+    def test_isoline_coordinates_match_both_endpoints_in_primitive_order(self):
+        edge_bits = {
+            'equal': (0, 0x3f000000, 0x3f800000),
+            'fractional-even': (0, 0x3d638e40, 0x3f000000, 0x3f71c71c, 0x3f800000),
+            'fractional-odd': (0, 0x3dccccd0, 0x3f666666, 0x3f800000),
+            'point': (0, 0x3f000000, 0x3f800000),
+        }
+        options = dict(pixel_mask=True, ordinary=True, patch_recipe='mixed',
+                       patch_endpoint='high', attribute_capacity=True)
+        base = expected_image(0, **options)
+        color = struct.unpack_from('<4I', base, 320)
+        clear = struct.pack('<4I', *FRAME_CLEAR[0])
+        pixels = ((1, 1), (2, 1), (1, 2), (2, 2))
+        for mode, levels in edge_bits.items():
+            initialized = bytearray(expected_image(0, pixel_mask=True, ordinary=True, rendered=False))
+            for index, left in enumerate(levels if mode == 'point' else levels[:-1]):
+                right = left if mode == 'point' else levels[index + 1]
+                pixel_x, pixel_y = pixels[index]
+                pixel = pixel_y * 256 + pixel_x * 64
+                sample = struct.pack('<4I', color[0] ^ index, color[1] ^ index,
+                                     color[2] ^ index ^ left, color[3] ^ index ^ right)
+                initialized[pixel:pixel + 64] = (sample + clear) * 2
+            with self.subTest(mode=mode):
+                self.assertEqual(expected_image(0, isoline_mode=mode, **options), bytes(initialized))
+
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []
         for record in range(RECORDS):

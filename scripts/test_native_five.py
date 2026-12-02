@@ -43,7 +43,8 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
 )
 
 
-def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=False, outer_level_1=1.0):
+def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=False, outer_level_1=1.0,
+                             isoline_coordinates=False):
     control_header = control.read_text().split('layout(vertices=', 1)[0]
     evaluation_header = evaluation.read_text().split('layout(location=7)', 1)[0]
     signature = '    uint signature = defaults[0].x ^ defaults[255].w;\n'
@@ -118,6 +119,8 @@ void main() {{
     uint col = {column};
     gl_Position = gl_in[vertex].gl_Position;
 ''' + values
+    if isoline_coordinates:
+        source += '    shade.zw ^= uvec2(floatBitsToUint(gl_TessCoord.x));\n'
     evaluation.write_text(source + ('    values = shade;\n}\n' if endpoints else '}\n'))
     if endpoints:
         variant = evaluation.with_name(evaluation.stem + '-mutated.tese')
@@ -131,6 +134,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
     if tessellation_mode:
         outer_level_1 = 2.25 if tessellation_mode == 'fractional-even' else 1.25
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
+        isoline_coordinates = index == 0 and tessellation_mode is not None
         name = f'domain-{index}'
         write_sources(directory, name, False)
         if attribute_capacity:
@@ -196,10 +200,22 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 old_layout, f'layout({domain},{spacing}_spacing{modifiers}) in;'))
             if point:
                 text = text.replace('layout(triangles) in;' if index else 'layout(lines) in;', 'layout(points) in;')
+            if isoline_coordinates:
+                # Use one pixel per GS primitive ID inside the 2-by-2 scissor.
+                text = text.replace('gl_Position=gl_in[0].gl_Position;', '''vec4 position = gl_in[0].gl_Position;
+uint primitive = uint(gl_PrimitiveIDIn);
+position.x = uintBitsToFloat(floatBitsToUint(position.x) ^ ((primitive & 1u) << 31u));
+position.y = uintBitsToFloat(floatBitsToUint(position.y) ^ ((primitive & 2u) << 30u));
+gl_Position = position;
+''')
+                if not point:
+                    text = text.replace('forwarded=values[0]^uvec4(sum);',
+                                        'forwarded=values[0]^uvec4(sum);forwarded.w=values[1].w^sum;')
         geometry.write_text(text)
         if full_patch or mixed_patch:
             write_full_patch_sources(directory / f'{name}.tesc', directory / f'{name}.tese', mixed=mixed_patch,
-                                     endpoints=patch_endpoints, outer_level_1=outer_level_1)
+                                     endpoints=patch_endpoints, outer_level_1=outer_level_1,
+                                     isoline_coordinates=isoline_coordinates)
 
 def check_geometry_handoff(prefix):
     """Strict test artifact reader; exported compiler data grants no permission."""
