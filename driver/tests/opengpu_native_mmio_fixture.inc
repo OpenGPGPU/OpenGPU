@@ -896,10 +896,11 @@ int native_kernel_drain_companion(struct native_kernel_session *s,unsigned index
 {
     struct native_kernel_record *r=native_session_record(s,index);
     if(!r || !r->captured || r->drained || !r->companion_owner || !r->companion_hardware ||
-        !held || held->record_index!=index || held->legacy_status || held->bytes ||
+        !held || held->record_index!=index || held->legacy_status || held->bytes || held->execution_fault>1 ||
         held->irq!=(GPU_IRQ_ENABLE|GPU_IRQ_PENDING) || held->irq_asserted!=1 ||
-        (held->status&~GPU_UCMD_STATUS_READY)!=(GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY) ||
-        held->completion!=(0x8000u|(GPU_UCMD_OP_KERNEL<<8)|s->gpu.hw.companion_command_id))return -EINVAL;
+        (held->status&~GPU_UCMD_STATUS_READY)!=(GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY))return -EINVAL;
+    const u32 result_bits=held->execution_fault?(GPU_UCMD_KERNEL_EXECUTION_FAILED<<11):0x8000u;
+    if(held->completion!=(result_bits|(GPU_UCMD_OP_KERNEL<<8)|s->gpu.hw.companion_command_id))return -EINVAL;
     struct native_mmio_state *m=native_mmio_state(&s->gpu);
     if(!m->native_waiting || !m->compute_waiting || m->receipt_loaded ||
         s->gpu.hw.companion_fence!=r->companion_hardware || s->gpu.hw.unified_fence!=r->hardware)return -EBUSY;
@@ -912,7 +913,8 @@ int native_kernel_drain_companion(struct native_kernel_session *s,unsigned index
     m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO/4]=m->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI/4]=0;
     m->receipt_loaded=true;
     opengpu_irq_handler(0,&s->gpu);
-    if(!dma_fence_is_signaled(r->companion_hardware) || r->companion_hardware->error ||
+    const int expected_error=held->execution_fault?-EIO:0;
+    if(!dma_fence_is_signaled(r->companion_hardware) || r->companion_hardware->error!=expected_error ||
         dma_fence_is_signaled(r->hardware) || s->gpu.hw.unified_fence!=r->hardware ||
         s->gpu.hw.joint_geometry_pending_completion!=r->job->joint_geometry_report ||
         m->compute_waiting || !m->native_waiting) {
@@ -921,7 +923,11 @@ int native_kernel_drain_companion(struct native_kernel_session *s,unsigned index
     fwrite("OGRTR003",1,8,f);
     native_mmio_le(f,m->count-start,4);native_mmio_actions(f,m,start);
     int error=native_mmio_close(f,path,temporary);
-    if(!error)m->start=m->count;
+    if(!error){
+        r->companion_error=expected_error;
+        r->companion_drained=true;
+        m->start=m->count;
+    }
     return error;
 }
 static struct native_kernel_record *native_mmio_reset_record(struct native_kernel_session *s,

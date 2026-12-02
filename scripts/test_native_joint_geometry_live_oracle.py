@@ -501,6 +501,20 @@ class JointGeometryLiveOracle(unittest.TestCase):
         for changes in (dict(companionReadLine=0x13040), dict(companionHeldReadCycles=0)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 read_pair.held_response(dict(read_held, **changes))
+        fault_pair = pair.with_read_hold(0x13040, result[2], companion_fault=True)
+        self.assertEqual(fault_pair.plan(), struct.pack('<8s3Q', b'OGJPF001', 0x13040, 0x13080, 0x14000))
+        fault_held = dict(read_held, completion=0x806, companionReadFaults=1)
+        self.assertEqual(fault_pair.held_response(fault_held),
+                         struct.pack('<8s6IQ', b'OGJPH002', 0, 0x806, 0, 0x23, 3, 1, 0))
+        for changes in (dict(completion=0x8006), dict(completion=0x807), dict(companionReadFaults=0),
+                        dict(companionReadFaults=2), dict(companionReadFaults=True),
+                        dict(companionHeldReadCycles=0), dict(companionReadLine=0x13040)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                fault_pair.held_response(dict(fault_held, **changes))
+        with self.assertRaises(ValueError):
+            fault_pair.held_response(dict(read_held, completion=0x806))
+        with self.assertRaises(ValueError):
+            read_pair.held_response(dict(read_held, companionReadFaults=1))
         for line in (0, 0x103f, 0x1080, 0x14000, 1 << 32):
             with self.subTest(line=line), self.assertRaisesRegex(ValueError, 'read-only line'):
                 pair.with_read_hold(line, result[2])
@@ -668,6 +682,20 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 run.assert_called_once()
                 self.assertTrue(run.call_args.kwargs['paired'])
                 self.assertEqual(run.call_args.kwargs['companion_read_stage'], stage)
+
+    def test_controller_fault_requires_an_original_shader_read_hold(self):
+        import qualify_native_joint_geometry_live as controller
+
+        args = ['geometry-live', '--executor-build', str(ROOT), '--dut-dir', str(ROOT), '--gjp4-profile',
+                '--original-full-patch', '--with-companion', '--companion-read-fault']
+        with patch.object(sys, 'argv', args), patch('sys.stderr'), self.assertRaises(SystemExit) as stopped:
+            controller.main()
+        self.assertEqual(stopped.exception.code, 2)
+        with (patch.object(sys, 'argv', args + ['--companion-read-stage', 'vs']),
+              patch('builtins.print'), patch.object(controller, 'run') as run):
+            controller.main()
+            run.assert_called_once()
+            self.assertIs(run.call_args.kwargs['companion_read_fault'], True)
 
     def test_original_uniform_recovery_selects_stage_private_endpoints(self):
         identity = (7, 11, 41)

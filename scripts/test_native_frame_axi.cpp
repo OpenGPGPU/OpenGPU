@@ -321,10 +321,11 @@ int main(int argc, char **argv) {
         "bypass changed the drain order of the original AXI ID");
       agent.disarm_response_hold(); ++cases;
     }
-    {
+    for (const bool fault : {false, true}) {
       auto memory = backing(); Agent agent(memory);
       rejects([&] { agent.arm_response_hold(ResponseChannel::read, 0x1000, 0x1040, true, 0x1000); });
       agent.arm_response_hold(ResponseChannel::read, 0x1000, 0x1040, true, 0x2000);
+      if (fault) agent.arm_read_faults(0x2000, 0x2040);
       rejects([&] { agent.release_companion_response_hold(); });
       Requests r; r.arvalid = true; r.araddr = 0x1000; r.arid = 7; tick(agent, 0, r);
       r.araddr = 0x2000; r.arid = 9; tick(agent, 1, r);
@@ -334,12 +335,20 @@ int main(int argc, char **argv) {
         agent.held_read_cycles() == 2 && agent.held_companion_cycles() == 2,
         "the two selected reads were not held independently while a third ID advanced");
       agent.release_companion_response_hold();
-      require(tick(agent, 6, r).rid == 9 && !tick(agent, 7, r).rvalid &&
+      const auto companion = tick(agent, 6, r);
+      require(companion.rvalid && companion.rid == 9 && companion.rresp == (fault ? 2u : 0u) &&
+        !tick(agent, 7, r).rvalid &&
         agent.held_companion_cycles() == 2 && !agent.drained(), "companion release disturbed the primary read hold");
       agent.release_response_hold();
-      require(tick(agent, 8, r).rid == 7 && agent.drained(), "primary read did not retire after release");
-      agent.disarm_response_hold(); ++cases;
+      const auto primary = tick(agent, 8, r);
+      require(primary.rvalid && primary.rid == 7 && !primary.rresp && agent.drained(),
+        "primary read did not retire successfully after release");
+      require(agent.traffic.read_faults == unsigned(fault) && agent.injected_read_faults() == unsigned(fault),
+        "selected companion line had unexpected physical faults");
+      agent.disarm_response_hold();
+      if (fault) agent.disarm_read_faults();
     }
+    ++cases;
     {
       auto memory = backing(); Agent agent(memory);
       agent.arm_response_hold(ResponseChannel::write, 0x1000, 0x1080);

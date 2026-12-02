@@ -133,6 +133,8 @@ struct native_kernel_record {
     struct opengpu_private_snapshot *companion_owner;
     struct dma_fence *companion_hardware;
     u32 companion_code, companion_args;
+    int companion_error;
+    bool companion_drained;
 #endif
     struct native_kernel_held_receipt held;
     struct native_kernel_observed_receipt observed;
@@ -791,8 +793,9 @@ int native_kernel_finish_observed(struct native_kernel_session *s,unsigned index
         if(!other->verified)return -EBUSY;
 #ifdef OPENGPU_NATIVE_MMIO
     if(!native_mmio_state(&s->gpu)->cleanup_active)return -EBUSY;
-    if(r->companion_owner && (!r->companion_hardware ||
-        !dma_fence_is_signaled(r->companion_hardware) || r->companion_hardware->error))return -EBUSY;
+    if(r->companion_owner && (!r->companion_drained || !r->companion_hardware ||
+        !dma_fence_is_signaled(r->companion_hardware) ||
+        r->companion_hardware->error!=r->companion_error))return -EBUSY;
 #endif
     link=&s->head;while(*link && *link!=&r->job->base)link=&(*link)->next;
     if(!*link)return -ENOENT;

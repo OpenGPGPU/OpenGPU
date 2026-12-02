@@ -346,8 +346,12 @@ static void joint_geometry_live_drain_companion(struct native_kernel_session *se
     char name[96],path[4096];
     snprintf(name,sizeof(name),"record-%u.companion.held.response",index);
     FILE *f=live_wait(name);
-    live_magic(f,"OGJPH001");
+    char magic[8];
+    live_require(fread(magic,1,sizeof(magic),f)==sizeof(magic),"truncated companion receipt magic");
     struct native_kernel_companion_receipt receipt={0};
+    receipt.execution_fault=!memcmp(magic,"OGJPH002",sizeof(magic));
+    live_require(receipt.execution_fault || !memcmp(magic,"OGJPH001",sizeof(magic)),
+        "wrong companion receipt magic");
     receipt.record_index=live_u32(f);
     receipt.completion=live_u32(f);
     receipt.legacy_status=live_u32(f);
