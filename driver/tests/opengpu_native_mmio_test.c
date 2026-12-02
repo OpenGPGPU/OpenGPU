@@ -15,6 +15,7 @@ static void test_feedback_draw_peer(struct opengpu_device *);
 #include "opengpu_joint_drm_inputs.inc"
 #include <sys/wait.h>
 static unsigned test_cleanup_bad,test_cleanup_bad_phase,test_context_flushes,test_final_flushes;
+static u32 test_cleanup_bad_flush;
 static void test_cleanup_peer(struct opengpu_device *gpu,const char *directory,unsigned sequence)
 {
     assert(!gpu->hw.wedged);
@@ -23,6 +24,7 @@ static void test_cleanup_peer(struct opengpu_device *gpu,const char *directory,u
     FILE *f=fopen(path,"rb");assert(f);char magic[8];u32 count;
     assert(fread(magic,1,8,f)==8 && !memcmp(magic,"OGCLN001",8) && !native_mmio_read_le(f,&count));
     unsigned clears=0,flushes=0,vector_zero=0,instruction_zero=0;
+    u32 flush=0;
     for(u32 n=0;n<count;n++){
         u32 a[4];for(unsigned k=0;k<4;k++)assert(!native_mmio_read_le(f,&a[k]));
         if(a[0]==4){
@@ -31,7 +33,7 @@ static void test_cleanup_peer(struct opengpu_device *gpu,const char *directory,u
                 assert(!p->words[(a[1]-p->physical)/4]);found=true;break;}
             assert(found);++clears;
         }else if(a[0]==1){
-            if(a[1]==GPU_REG_UCMD_TLB_FLUSH)++flushes;
+            if(a[1]==GPU_REG_UCMD_TLB_FLUSH){++flushes;flush=a[2];}
             else if(a[1]==GPU_REG_UCMD_VECTOR_SATP)vector_zero=a[2]==0;
             else if(a[1]==GPU_REG_UCMD_INSTRUCTION_SATP)instruction_zero=a[2]==0;
             else assert(0);
@@ -50,13 +52,22 @@ static void test_cleanup_peer(struct opengpu_device *gpu,const char *directory,u
     }
     unsigned phase=owner_live?0:gpu->mmu.vms?1:2;
     if(flushes && phase){
-        assert(running->context.vm.root.cpu || phase==2);
         assert(gpu->mmu.enabled && gpu->mmu.root.cpu);
-        if(phase==1){++test_context_flushes;assert(!vector_zero && !instruction_zero);}
-        else {++test_final_flushes;assert(vector_zero && instruction_zero);
+        if(phase==1){
+            const u32 asid=(flush>>GPU_TLB_FLUSH_ASID_SHIFT)&GPU_TLB_FLUSH_ASID_MASK;
+            const struct opengpu_vm *vm=gpu->mmu.vms;
+            while(vm && vm->asid!=asid)vm=vm->next;
+            u32 expected;
+            assert(vm && vm->enabled && vm->root.cpu && !opengpu_tlb_flush_asid(asid,&expected) && flush==expected);
+            ++test_context_flushes;
+            assert(!vector_zero && !instruction_zero);
+        }
+        else {++test_final_flushes;assert(flush==GPU_TLB_FLUSH_FULL && vector_zero && instruction_zero);
             assert(!m->regs[GPU_REG_UCMD_VECTOR_SATP/4] && !m->regs[GPU_REG_UCMD_INSTRUCTION_SATP/4]);}
     }
-    unsigned bad=(!test_cleanup_bad_phase || phase==test_cleanup_bad_phase)?test_cleanup_bad:0;
+    const bool reject_phase=!test_cleanup_bad_phase || phase==test_cleanup_bad_phase;
+    const bool reject_flush=!test_cleanup_bad_flush || flush==test_cleanup_bad_flush;
+    unsigned bad=reject_phase && reject_flush ? test_cleanup_bad : 0;
     snprintf(path,sizeof(path),"%s/cleanup-%u.observed",directory,sequence);
     f=fopen(path,"wbx");assert(f);fwrite("OGCLA001",1,8,f);
     native_mmio_le(f,sequence+(bad==1),4);
@@ -241,7 +252,7 @@ static void test_joint_mmio(const char *directory,enum native_joint_replay mode)
     u32 code=test_gem(s,4096).handle,defaults=test_gem(s,4096).handle;
     word(original_handle(s,code)->gem.vaddr,0,0x30500073);
     struct joint_drm_inputs original;
-    joint_drm_inputs_init(s,&original,1,code,defaults);
+    joint_drm_inputs_init(s,&original,s->context.id,1,code,defaults);
     assert(!native_kernel_submit_joint(s,&original.request,NULL,NULL));
     struct native_kernel_record *record=native_session_record(s,0);
     assert(record && record->job && record->job->joint_report);
@@ -321,7 +332,7 @@ static void test_joint_geometry_mmio(const char *directory,bool paired,bool comp
     word(original_handle(s,code)->gem.vaddr,0,0x30500073);
     word(original_handle(s,defaults)->gem.vaddr,4,0x11223344);
     struct joint_geometry_drm_inputs inputs;
-    joint_geometry_drm_inputs_init(s,&inputs,1,code,defaults);
+    joint_geometry_drm_inputs_init(s,&inputs,s->context.id,1,code,defaults);
     assert(!native_kernel_submit_joint_geometry(s,&inputs.request,NULL,NULL));
     struct native_kernel_record *record=native_session_record(s,0);
     assert(record && record->job && record->job->joint_geometry_report && !record->job->joint_report &&
@@ -405,7 +416,7 @@ static struct native_kernel_record *test_joint_geometry_submit_record(struct nat
     code=test_gem(s,4096).handle;defaults=test_gem(s,4096).handle;
     word(original_handle(s,code)->gem.vaddr,0,0x30500073);
     word(original_handle(s,defaults)->gem.vaddr,4,0x11223344);
-    joint_geometry_drm_inputs_init(s,inputs,1,code,defaults);
+    joint_geometry_drm_inputs_init(s,inputs,s->context.id,1,code,defaults);
     assert(!native_kernel_submit_joint_geometry(s,&inputs->request,NULL,NULL));
     struct native_kernel_record *record=native_session_record(s,0);
     assert(record && record->job && record->job->joint_geometry_report);
@@ -682,6 +693,85 @@ static void test_joint_geometry_read_fault(const char *directory,const char *nam
     assert(!native_kernel_end_cleanup(s));
     assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
 }
+static void test_alternate_context_cleanup(struct native_kernel_session *s,const char *base)
+{
+    char directory[4096];
+    test_path(directory,sizeof(directory),base,"alternate-asid-unacknowledged");
+    assert(!mkdir(directory,0700));
+    pid_t child=fork();assert(child>=0);
+    if(!child){
+        struct native_mmio_state *m=native_mmio_state(&s->gpu);
+        free(m->cleanup_directory);m->cleanup_directory=strdup(directory);assert(m->cleanup_directory);
+        struct opengpu_vm *alternate=&s->alternate_context.vm;
+        void *root=alternate->root.cpu;
+        const int retained=live_allocations-(int)s->context.vm.l1_count-1;
+        test_cleanup_bad=1;test_cleanup_bad_phase=1;
+        assert(!opengpu_tlb_flush_asid(alternate->asid,&test_cleanup_bad_flush));
+        assert(native_kernel_end_cleanup(s)==-EINVAL);
+        assert(s->gpu.hw.wedged && !s->context_destroyed && m->cleanup_active && !m->cleanup_done);
+        assert(!s->context.vm.enabled && !s->context.vm.root.cpu);
+        assert(alternate->enabled && alternate->root.cpu==root && s->gpu.mmu.vms==alternate);
+        assert(s->gpu.mmu.enabled && live_allocations==retained);
+        assert(native_kernel_session_destroy(s)==-EBUSY);
+        _exit(0);
+    }
+    int status;assert(waitpid(child,&status,0)==child && WIFEXITED(status) && !WEXITSTATUS(status));
+}
+static void test_joint_geometry_context_switch(const char *directory)
+{
+    struct native_kernel_session *s=test_joint_geometry_session();
+    struct opengpu_render_context *contexts[]={&s->context,&s->alternate_context};
+    assert(native_kernel_session_add_context(s,s->context.id)==-EINVAL);
+    assert(!native_kernel_session_add_context(s,s->context.id+1));
+    assert(contexts[0]->vm.asid!=contexts[1]->vm.asid && contexts[0]->vm.root.dma!=contexts[1]->vm.root.dma);
+    assert(contexts[0]->vm.reserve_joint_lds && contexts[1]->vm.reserve_joint_lds);
+
+    const unsigned records=4;
+    test_next_handle=0;
+    for(unsigned index=0;index<records;++index){
+        const struct opengpu_render_context *context=contexts[index%2];
+        const u32 code=test_gem(s,4096).handle,defaults=test_gem(s,4096).handle;
+        word(original_handle(s,code)->gem.vaddr,0,0x30500073);
+        word(original_handle(s,defaults)->gem.vaddr,4,0x11223344u+index);
+        struct joint_geometry_drm_inputs inputs;
+        joint_geometry_drm_inputs_init(s,&inputs,context->id,1,code,defaults);
+        assert(!native_kernel_submit_joint_geometry(s,&inputs.request,NULL,NULL));
+        assert(native_session_record(s,index)->job->context==context);
+    }
+    char session[4096],memory[4096];
+    test_path(session,sizeof(session),directory,"joint-geometry-context-switch");
+    assert(!mkdir(session,0700));
+    test_path(memory,sizeof(memory),session,"union.memory");
+    assert(!native_kernel_export_memory(s,memory));
+    const struct native_mmio_state *m=native_mmio_state(&s->gpu);
+    for(unsigned index=0;index<records;++index){
+        char name[64],capture[4096],retire[4096];
+        snprintf(name,sizeof(name),"record-%u.capture",index);test_path(capture,sizeof(capture),session,name);
+        snprintf(name,sizeof(name),"record-%u.retire",index);test_path(retire,sizeof(retire),session,name);
+        const enum native_joint_replay mode=index==1 ? NATIVE_JOINT_UNIFORM_READ_FAULT : NATIVE_JOINT_RENDER;
+        assert(!native_mmio_capture(s,index,capture,1000000,16,mode));
+        const struct opengpu_render_context *context=contexts[index%2];
+        const u32 satp=GPU_SATP_ENABLE|context->vm.asid<<GPU_SATP_ASID_SHIFT|(u32)(context->vm.root.dma>>12);
+        assert(m->regs[GPU_REG_UCMD_VECTOR_SATP/4]==satp && m->regs[GPU_REG_UCMD_INSTRUCTION_SATP/4]==satp);
+        struct native_kernel_held_receipt held=test_joint_geometry_held(s,index,mode),wrong=held;
+        wrong.gnz3[3]=contexts[1-index%2]->id;
+        assert(held.gnz3[3]==context->id && native_kernel_drain_held(s,index,&wrong,retire)==-EINVAL);
+        assert(!native_kernel_drain_held(s,index,&held,retire));
+        if(index+1<records)assert(native_kernel_capture(s,index+1,capture,1000000,16)==-EBUSY);
+        struct native_kernel_observed_receipt observed=test_observed(held);
+        assert(!native_kernel_observe_retired(s,index,&observed));
+        const struct dma_fence *f=&native_session_record(s,index)->job->base.s_fence->finished;
+        assert(f->signaled && f->error==(index==1 ? -EIO : 0));
+    }
+    assert(!native_kernel_begin_cleanup(s,session));
+    for(unsigned index=0;index<records;++index)assert(!native_kernel_finish_observed(s,index));
+    test_alternate_context_cleanup(s,session);
+    const unsigned vm_flushes=test_context_flushes,final_flushes=test_final_flushes;
+    assert(!native_kernel_end_cleanup(s));
+    assert(test_context_flushes==vm_flushes+2 && test_final_flushes==final_flushes+1);
+    assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
+    puts("joint geometry context switch: separate SATP, fault, fence and ASID cleanup PASS (CPU peer)");
+}
 static void test_joint_geometry_cancel(const char *directory)
 {
     struct native_kernel_session *s=test_joint_geometry_session();
@@ -926,7 +1016,7 @@ static void test_feedback_drm_capture(void)
     word(original_handle(s, code)->gem.vaddr, 0, 0x30500073);
     word(original_handle(s, defaults)->gem.vaddr, 4, 0x11223344);
     struct joint_geometry_drm_inputs inputs;
-    joint_geometry_drm_inputs_init(s, &inputs, 1, code, defaults);
+    joint_geometry_drm_inputs_init(s, &inputs, s->context.id, 1, code, defaults);
     struct drm_opengpu_joint_feedback_layout layout = {
         .program = inputs.geometry.program, .kind = 0, .buffers = 2,
         .targets = {{64, defaults, 16}, {80, output, 16}},
@@ -974,7 +1064,7 @@ static void test_feedback_drm_capture(void)
     assert(native_kernel_submit_joint_geometry(s, request, NULL, NULL) == -EIO);
     struct drm_opengpu_native_program_view program = inputs.geometry.program;
     u32 feedback_id = request->feedback_id;
-    joint_geometry_drm_inputs_init(s, &inputs, 1, code, defaults);
+    joint_geometry_drm_inputs_init(s, &inputs, s->context.id, 1, code, defaults);
     inputs.geometry.program = program;
     request->joint.version = OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_VERSION;
     request->feedback_id = feedback_id;
@@ -1085,6 +1175,7 @@ int main(int argc,char **argv)
     test_joint_geometry_read_fault(argv[1],"joint-geometry-read-fault",NATIVE_JOINT_UNIFORM_READ_FAULT);
     test_joint_geometry_read_fault(argv[1],"joint-geometry-vertex-fault",NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT);
     test_joint_geometry_read_fault(argv[1],"joint-geometry-fragment-fault",NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT);
+    test_joint_geometry_context_switch(argv[1]);
     test_joint_geometry_cancel(argv[1]);
     test_joint_geometry_pair(PAIR_COMPUTE_FIRST);
     test_joint_geometry_pair(PAIR_GEOMETRY_FIRST);

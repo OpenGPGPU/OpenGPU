@@ -81,6 +81,17 @@ static uint64_t translate(const Memory &m,uint32_t satp,uint32_t va,uint32_t acc
   require((leaf&15)==access,"private leaf does not have the exact expected permissions");
   return (uint64_t(leaf>>10)<<12)|(va&4095);
 }
+static void check_cleanup(const std::filesystem::path &base,Memory &memory,const PtePages &pte) {
+  std::ifstream done(base/"cleanup.done",std::ios::binary);magic(done,"OGCLD001");
+  const auto batches=read_le(done,4);require(batches && done.peek()==EOF,"actual owner cleanup lost final batch count");
+  unsigned cleared=0;
+  for(unsigned n=0;n<batches;n++) {
+    const auto batch=Cleanup::read((base/("cleanup-"+std::to_string(n)+".trace")).string());
+    pte.validate_scope(batch,&memory);
+    for(const auto &a:batch.actions)if(a.kind==Kind::pte_clear){pte.clear(memory,a);++cleared;}
+  }
+  require(cleared,"actual cleanup cleared no PTEs");pte.revoked(memory);
+}
 #ifdef OPENGPU_TEST_JOINT_CAPTURE
 static void joint_capture(const std::filesystem::path &base) {
   auto memory=Memory::read((base/"joint.memory").string());
@@ -161,6 +172,33 @@ static void joint_capture(const std::filesystem::path &base) {
 }
 #endif
 #ifdef OPENGPU_TEST_JOINT_GEOMETRY_CAPTURE
+static void joint_geometry_context_switch(const std::filesystem::path &session) {
+  auto memory=Memory::read((session/"union.memory").string());
+  PtePages pte;
+  std::array<uint32_t,2> satps{},addresses{};
+  std::array<uint64_t,2> physical{};
+  for(unsigned n=0;n<4;n++) {
+    const auto stem="record-"+std::to_string(n);
+    const auto capture=JointGeometryCapture::read((session/(stem+".capture")).string(),true);
+    Retirement::read((session/(stem+".retire")).string(),true,true);
+    pte.observe(memory,capture);
+    verify_readonly(memory,memory,capture.writable);
+    require(capture.uniform_read_fault==(n==1?JointUniformReadFault::range:JointUniformReadFault::none),
+      "context switching changed the captured fault owner");
+    std::map<uint32_t,uint32_t> regs;
+    for(const auto &action:capture.trace)if(action.kind==Kind::write)regs[action.address]=action.value;
+    const auto root=regs.at(GPU_REG_UCMD_VECTOR_SATP),address=regs.at(GPU_REG_UCMD_SOURCE);
+    const auto translated=translate(memory,root,address);
+    require(pa_word(memory,translated+24*4)==regs.at(GPU_REG_UCMD_HEIGHT),
+      "command context does not own the mapped GNQ");
+    if(n<2) {
+      satps[n]=root;addresses[n]=address;physical[n]=translated;
+    } else require(root==satps[n%2],"healthy reuse switched to another context's SATP");
+  }
+  require(satps[0]!=satps[1] && addresses[0]==addresses[1] && physical[0]!=physical[1],
+    "first GNQ addresses must alias virtually across isolated physical owners");
+  check_cleanup(session,memory,pte);
+}
 static void joint_geometry_capture(const std::filesystem::path &base) {
   auto memory=Memory::read((base/"joint-geometry.memory").string());
   auto capture=JointGeometryCapture::read((base/"joint-geometry.capture").string());
@@ -277,21 +315,13 @@ int main(int argc,char **argv) {
       if(a.address==GPU_REG_UCMD_COMPLETION_BYTES_HI)hi=a.value==1 && a.mask==0xffffffffu;}
     require(legacy && raw && hi,"real IRQ drain lost legacy status, raw GNX or 64-bit telemetry");
   }
-  std::ifstream done(base/"cleanup.done",std::ios::binary);magic(done,"OGCLD001");
-  const auto batches=read_le(done,4);require(batches && done.peek()==EOF,"actual owner cleanup lost final batch count");
-  unsigned cleared=0;
-  for(unsigned n=0;n<batches;n++) {
-    const auto batch=Cleanup::read((base/("cleanup-"+std::to_string(n)+".trace")).string());
-    pte.validate_scope(batch,&memory);
-    for(const auto &a:batch.actions)if(a.kind==Kind::pte_clear){pte.clear(memory,a);++cleared;}
-  }
-  require(cleared,"actual cleanup cleared no PTEs");pte.revoked(memory);
+  check_cleanup(base,memory,pte);
 #ifdef OPENGPU_TEST_JOINT_CAPTURE
   joint_capture(base);
 #endif
 #ifdef OPENGPU_TEST_JOINT_GEOMETRY_CAPTURE
   joint_geometry_capture(base);
-
+  joint_geometry_context_switch(base/"joint-geometry-context-switch");
 #endif
   std::cout<<"actual C capture parser/physical owner checks: PASS\n";
 }

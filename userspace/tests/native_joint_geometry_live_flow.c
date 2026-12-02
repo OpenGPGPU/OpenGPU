@@ -8,7 +8,8 @@ static void geometry_record(struct native_kernel_session *session, unsigned inde
     const u32 defaults = test_gem(session, 4096).handle;
     word(original_handle(session, code)->gem.vaddr, 0, 0x30500073);
     word(original_handle(session, defaults)->gem.vaddr, 4, 0x11223344u + index * 0x10001u);
-    joint_geometry_drm_inputs_init(session, &inputs, recovery ? index / JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN : index,
+    joint_geometry_drm_inputs_init(session, &inputs, session->context.id,
+        recovery ? index / JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN : index,
                                    code, defaults);
     live_require(!native_kernel_submit_joint_geometry(session, &inputs.request, NULL, NULL),
                  "synthetic geometry submit");
