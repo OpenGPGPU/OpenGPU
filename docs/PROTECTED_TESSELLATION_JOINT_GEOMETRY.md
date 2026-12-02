@@ -653,6 +653,31 @@ for domain in isoline triangle quad; do
 done
 ```
 
+### Paired compute argument fault
+
+The assertion-enabled two-CU 128 KiB GJP4 model replayed original Mesa
+draws in isoline, triangle and quad with a 32×64 patch layout and 4×4
+attachments. While the VS default-uniform response was held, each compute
+owner received exactly one physical AXI SLVERR on its private argument
+read. The driver retired the compute fence with `-EIO` while the geometry
+fence and original Sv32 root stayed live. After
+releasing the geometry response, all three draws passed GNZ3 retirement,
+four-MRT image checks, physical guards and acknowledged mapping cleanup.
+
+| Domain | Held VS cycles at compute completion | Draw service cycles |
+| --- | ---: | ---: |
+| Isoline | 281 | 86,754 |
+| Triangle | 281 | 94,848 |
+| Quad | 295 | 125,890 |
+
+Build the full-capacity executor from this checkout before running the replay.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+  --original-full-patch --with-companion --companion-read-stage vs --companion-read-fault \
+  --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded"
+```
+
 ### Typed DRM submission and discovery
 
 The render-node ioctl `DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY`
