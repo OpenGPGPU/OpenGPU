@@ -119,7 +119,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
     if vertex_mutation:
         recipe += ' --vertex-mutation'
     if cross_context:
-        recipe += ' --cross-context-mixed-patch-endpoints'
+        recipe += f' --cross-context-{patch_recipe}-patch-endpoints'
     elif patch_recipe:
         recipe += f' --{"paired-" if paired else ""}{patch_recipe}-patch'
         if patch_endpoints:
@@ -448,8 +448,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             'patch capacity requires the original Mesa recipe')
     require(not patch_endpoints or (gjp4_profile and patch_recipe and not uniform_rebind),
             'TES endpoints require an original GJP4 patch capacity recipe')
-    require(not cross_context or (gjp4_profile and patch_recipe == 'mixed' and patch_endpoints and not paired),
-            'context switching requires unpaired original GJP4 mixed patch endpoints')
+    require(not cross_context or (gjp4_profile and patch_recipe in PATCH_LAYOUTS and patch_endpoints and not paired),
+            'context switching requires unpaired original GJP4 patch endpoints')
     require(not vertex_mutation or (mesa and not uniform_recovery and not recovery),
             'vertex mutation requires original Mesa draw pairs')
     require(not uniform_recovery or (mesa and not recovery), 'uniform recovery requires original Mesa draws')
@@ -652,7 +652,7 @@ def main():
     parser.add_argument('--patch-endpoints', action='store_true',
                         help='compare high and low TES selectors and a TES-only mutation in all three domains')
     parser.add_argument('--cross-context', action='store_true',
-                        help='alternate two context roots through mixed patch draws, a TES fault and a reset')
+                        help='alternate two context roots through patch draws, a TES fault and a reset')
     parser.add_argument('--with-companion', action='store_true',
                         help='retire an independent compute kernel during each full or mixed patch draw')
     parser.add_argument('--companion-read-stage', choices=tuple(UNIFORM_TARGETS),
@@ -676,8 +676,8 @@ def main():
         parser.error('--with-companion requires an original full or mixed patch replay recipe')
     if args.patch_endpoints and (not args.gjp4_profile or not args.patch_recipe or args.build_only):
         parser.error('--patch-endpoints requires an original GJP4 patch capacity recipe')
-    if args.cross_context and (not args.patch_endpoints or args.patch_recipe != 'mixed' or args.with_companion):
-        parser.error('--cross-context requires --original-mixed-patch and --patch-endpoints')
+    if args.cross_context and (not args.patch_endpoints or args.with_companion):
+        parser.error('--cross-context requires original GJP4 patch endpoints without a compute companion')
     paired = args.original_paired or args.with_companion
     if args.companion_read_stage and (not paired or args.build_only):
         parser.error('--companion-read-stage requires an original paired replay recipe')
@@ -717,9 +717,9 @@ def main():
         uniform_rebind=args.original_uniform_rebind, patch_endpoints=args.patch_endpoints,
         cross_context=args.cross_context)
     if args.cross_context:
-        print(f'Original Mesa geometry DUT passed {CONTEXT_SWITCH_RECORDS} mixed patch records alternating two '
-              'Sv32 roots with a shared TES read VA, physical faults, reset drain, independent MRT4 images, '
-              'healthy reuse and acknowledged cleanup')
+        print(f'Original Mesa geometry DUT passed {CONTEXT_SWITCH_RECORDS} {args.patch_recipe} patch records '
+              'alternating two Sv32 roots with a shared TES read VA, physical faults, reset drain, '
+              'independent MRT4 images, healthy reuse and acknowledged cleanup')
     elif args.original_uniform_recovery:
         stage = (args.uniform_stage or 'gs').upper()
         print(f'Original Mesa geometry DUT passed 27 records with {stage} uniform-data faults, '

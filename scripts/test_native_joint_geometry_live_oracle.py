@@ -758,19 +758,21 @@ class JointGeometryLiveOracle(unittest.TestCase):
     def test_cross_context_recipe_binds_alternating_original_draws(self):
         import qualify_native_joint_geometry_live as controller
 
-        args = ['geometry-live', '--executor-build', str(ROOT), '--dut-dir', str(ROOT), '--gjp4-profile',
-                '--full-capacity', '--original-mixed-patch', '--patch-endpoints', '--cross-context']
-        with (patch.object(sys, 'argv', args), patch('builtins.print'), patch.object(controller, 'run') as run):
-            controller.main()
-            self.assertTrue(run.call_args.kwargs['cross_context'])
-            self.assertFalse(run.call_args.kwargs['paired'])
-        with (patch.object(sys, 'argv', args + ['--with-companion']), patch('sys.stderr'),
-              self.assertRaises(SystemExit)):
-            controller.main()
-        command = controller.docker_command(Path('/joint-out'), 'context-switch', 30, mesa_root=Path('/gpu'),
-            patch_recipe='mixed', gjp4_profile=True, patch_endpoints=True, cross_context=True)
-        self.assertIn('--geometry-mixed-patch --geometry-patch-endpoints', command[-1])
-        self.assertTrue(command[-1].endswith('--cross-context-mixed-patch-endpoints --gjp4-profile'))
+        for layout in ('full', 'mixed'):
+            args = ['geometry-live', '--executor-build', str(ROOT), '--dut-dir', str(ROOT), '--gjp4-profile',
+                    '--full-capacity', f'--original-{layout}-patch', '--patch-endpoints', '--cross-context']
+            with (patch.object(sys, 'argv', args), patch('builtins.print'), patch.object(controller, 'run') as run):
+                controller.main()
+                self.assertEqual(run.call_args.kwargs['patch_recipe'], layout)
+                self.assertTrue(run.call_args.kwargs['cross_context'])
+                self.assertFalse(run.call_args.kwargs['paired'])
+            with (patch.object(sys, 'argv', args + ['--with-companion']), patch('sys.stderr'),
+                  self.assertRaises(SystemExit)):
+                controller.main()
+            command = controller.docker_command(Path('/joint-out'), 'context-switch', 30, mesa_root=Path('/gpu'),
+                patch_recipe=layout, gjp4_profile=True, patch_endpoints=True, cross_context=True)
+            self.assertIn(f'--geometry-{layout}-patch --geometry-patch-endpoints', command[-1])
+            self.assertTrue(command[-1].endswith(f'--cross-context-{layout}-patch-endpoints --gjp4-profile'))
 
         rows, pages = [], {}
         for index in range(CONTEXT_SWITCH_RECORDS):
