@@ -55,7 +55,9 @@ uses the real vector commit arbiter and fault path. If physical kernel
 retirement has already been proven, only the orphaned commit is discarded;
 its patch traffic must still drain. CU completion, shared-owner completion and
 frame retirement remain blocked while this work or an inspection credit is
-outstanding. A provider fault is retained through subsequent abort draining.
+outstanding. PatchContext continues checking inspection reads during
+cancellation. A failed reply retains fault status through the drain, and a
+successful reply to the canceled operation returns cancellation status.
 
 Input publication replies (context source 0) return directly to the original
 publisher; only inspection replies (source 2) consume inspection arbitration
@@ -145,6 +147,31 @@ regression passed. This is component evidence only; it does not qualify
 original Mesa execution, the complete three-domain CU chain, full-capacity
 dynamic accesses, native protected admission, the final host profile or the
 two-CU VGA60 product. P39/P40 and the whole alignment target remain open.
+
+### Failed inspection replies during cancellation
+
+Verilator checks both outcomes of a delayed reply to an accepted TES read.
+The provider holds the request stable through backpressure, drains the reply,
+preserves a late fault for the original CU, and accepts a healthy request
+without reset. The CU vector commit suppresses writeback for both a canceled
+read and a failed read. The former provider logic returned cancellation
+status 2 for the delayed failed reply. The regression expects fault status 1.
+Nine component checks passed, including isoline, triangle, quad and legacy
+input write acknowledgments. The compact two-CU system test also passed.
+CU1 canceled and reused its TES task without reset while an unrelated CU0
+command retained an outstanding memory read. Full protected GJP4
+qualification remains pending.
+
+```sh
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator -Dopengpu.simJobs=1 \
+  -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=0 -Dopengpu.simHierarchy=GpuComputeUnit \
+  -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+  'set Test / parallelExecution := false' \
+  'testOnly opengpu.system.TessellationEvaluationPatchProviderSpec opengpu.graphics.TessellationEvaluationVectorAccessSpec opengpu.system.TessellationSharedLoadReplySpec' \
+  'testOnly opengpu.system.TessellationDynamicPatchSystemSpec'
+```
+
+### Standalone patch store
 
 For routine patch storage development, the two standalone PatchStore suites
 passed on the full 2048-word bank. They cover the last vertex/component,
