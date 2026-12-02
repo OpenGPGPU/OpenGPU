@@ -811,6 +811,32 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-c
   --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded"
 ```
 
+#### Geometry retirement during a held compute argument read
+
+The assertion-enabled, two-CU GJP4 factory with 128 KiB L2 passed 36
+paired original Mesa draws using the 32×64 and 32×60 + 120 TES layouts.
+Each layout ran the high and low TES selectors and the TES-only mutation
+in isoline, triangle and quad. The suite ran once with a successful
+delayed compute argument read and once with a physical read fault.
+
+The GPU retired geometry and the driver acknowledged its fence while
+the compute argument response remained held. After release, the compute
+fence reported the expected success or physical fault. The verifier
+checked four 4×4 attachments, physical guards, the shared Sv32 root,
+independent command retirement and acknowledged cleanup.
+
+```sh
+for layout in full mixed; do
+  for outcome in success fault; do
+    set --
+    if [ "$outcome" = fault ]; then set -- --companion-read-fault; fi
+    python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+      "--original-$layout-patch" --patch-endpoints --with-companion --hold-companion-read "$@" \
+      --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+  done
+done
+```
+
 ### Typed DRM submission and discovery
 
 The render-node ioctl `DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY`
