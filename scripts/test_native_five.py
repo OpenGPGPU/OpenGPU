@@ -16,6 +16,7 @@ import re
 import runpy
 import shutil
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
+from native_joint_geometry_mesa_oracle import TESSELLATION_SPACING
 from native_sample_graphics_inputs import snapshot
 from owner_process_lifetime import stop_group
 ROOT=Path(__file__).resolve().parents[1]
@@ -42,7 +43,7 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
 )
 
 
-def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=False):
+def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=False, outer_level_1=1.0):
     control_header = control.read_text().split('layout(vertices=', 1)[0]
     evaluation_header = evaluation.read_text().split('layout(location=7)', 1)[0]
     signature = '    uint signature = defaults[0].x ^ defaults[255].w;\n'
@@ -71,7 +72,7 @@ out mat4 d[];
     d[gl_InvocationID][3] = uintBitsToFloat(uvec4(0x3f840000u,
         0x3f840001u, 0x3f840002u, 0x3f840003u) + uvec4((signature ^ payload[{input_vertex}].x) & 0xffu) + uvec4(id));
     if (gl_InvocationID == 0) {{
-{patch_writes}        gl_TessLevelOuter[0]=1.0; gl_TessLevelOuter[1]=1.0;
+{patch_writes}        gl_TessLevelOuter[0]=1.0; gl_TessLevelOuter[1]={outer_level_1};
         gl_TessLevelOuter[2]=1.0; gl_TessLevelOuter[3]=1.0;
         gl_TessLevelInner[0]=1.0; gl_TessLevelInner[1]=1.0;
     }}
@@ -125,7 +126,10 @@ void main() {{
 
 def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False,
                            pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False,
-                           patch_endpoints=False):
+                           patch_endpoints=False, tessellation_mode=None):
+    outer_level_1 = 1.0
+    if tessellation_mode:
+        outer_level_1 = 2.25 if tessellation_mode == 'fractional-even' else 1.25
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
         name = f'domain-{index}'
         write_sources(directory, name, False)
@@ -169,7 +173,9 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                                 'capture_only=values[0]^uvec4(1u,3u,5u,7u);gl_PrimitiveID=gl_PrimitiveIDIn;')
         if index:
             text = text.replace('layout(lines) in;', 'layout(triangles) in;')
-            text = text.replace('EmitVertex();EndPrimitive();', 'if(gl_PrimitiveIDIn==0){EmitVertex();EndPrimitive();}')
+            if tessellation_mode is None:
+                text = text.replace('EmitVertex();EndPrimitive();',
+                                    'if(gl_PrimitiveIDIn==0){EmitVertex();EndPrimitive();}')
             control = directory / f'{name}.tesc'
             control.write_text(control.read_text().replace(
                 'gl_TessLevelOuter[gl_InvocationID]=1.;',
@@ -179,10 +185,21 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
             evaluation.write_text(evaluation.read_text().replace(
                 'layout(isolines,equal_spacing)', f'layout({domain},equal_spacing,ccw)').replace(
                 'gl_in[0].gl_Position+vec4(gl_TessCoord.x,0.,0.,0.)', 'gl_in[0].gl_Position'))
+        if tessellation_mode is not None:
+            point = tessellation_mode == 'point'
+            spacing = 'equal' if point else tessellation_mode.replace('-', '_')
+            winding = ',cw' if tessellation_mode == 'fractional-odd' else ',ccw'
+            modifiers = (winding if index else '') + (',point_mode' if point else '')
+            evaluation = directory / f'{name}.tese'
+            old_layout = f'layout({domain},equal_spacing{",ccw" if index else ""}) in;'
+            evaluation.write_text(evaluation.read_text().replace(
+                old_layout, f'layout({domain},{spacing}_spacing{modifiers}) in;'))
+            if point:
+                text = text.replace('layout(triangles) in;' if index else 'layout(lines) in;', 'layout(points) in;')
         geometry.write_text(text)
         if full_patch or mixed_patch:
             write_full_patch_sources(directory / f'{name}.tesc', directory / f'{name}.tese', mixed=mixed_patch,
-                                     endpoints=patch_endpoints)
+                                     endpoints=patch_endpoints, outer_level_1=outer_level_1)
 
 def check_geometry_handoff(prefix):
     """Strict test artifact reader; exported compiler data grants no permission."""
@@ -261,6 +278,8 @@ def main():
                     help='add a linked GS varying that only transform feedback consumes')
     ap.add_argument('--geometry-patch-endpoints', action='store_true',
                     help='generate the original TES endpoint and source mutation shaders')
+    ap.add_argument('--geometry-tessellation-mode', choices=tuple(TESSELLATION_SPACING),
+                    help='generate a fractional-level TES fixture with the specified layout')
     ap.add_argument('--five-chain-handoff',action='store_true',help='export and bind the original five-stage description, geometry handoff and all 65 uniform views')
 
     ap.add_argument('--reuse-objects',action='store_true',help='reuse only private objects with exact argv/object/MMD-input SHA receipts from an earlier active build');ap.add_argument('--sanitize',action='store_true');ap.add_argument('--negative-controls',action='store_true');a=ap.parse_args()
@@ -274,6 +293,8 @@ def main():
         ap.error('--geometry-mixed-patch requires --joint-geometry-producer')
     if a.geometry_patch_endpoints and not (a.geometry_full_patch or a.geometry_mixed_patch):
         ap.error('--geometry-patch-endpoints requires a geometry patch capacity recipe')
+    if a.geometry_tessellation_mode and not (a.geometry_patch_endpoints and a.geometry_pixel_mask):
+        ap.error('--geometry-tessellation-mode requires patch endpoints and the pixel mask fixture')
     if a.geometry_pixel_mask and not a.joint_geometry_producer:
         ap.error('--geometry-pixel-mask requires --joint-geometry-producer')
     if a.geometry_pixel_mask and (a.geometry_vertex_mutation or a.geometry_uniform_rebind):
@@ -424,7 +445,8 @@ def main():
                                full_patch=a.geometry_full_patch, mixed_patch=a.geometry_mixed_patch,
                                pixel_mask=a.geometry_pixel_mask, feedback=a.geometry_feedback,
                                attribute_capacity=a.geometry_attribute_capacity, uniform_rebind=a.geometry_uniform_rebind,
-                               patch_endpoints=a.geometry_patch_endpoints)
+                               patch_endpoints=a.geometry_patch_endpoints,
+                               tessellation_mode=a.geometry_tessellation_mode)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,

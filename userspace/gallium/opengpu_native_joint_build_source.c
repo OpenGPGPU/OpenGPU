@@ -5,6 +5,7 @@
 #include "opengpu_native_geometry_abi.h"
 #include "opengpu_internal.h"
 #include "pipe/p_context.h"
+#include "pipe/p_defines.h"
 #include "util/u_inlines.h"
 #include "opengpu_tessellation_job_validate.h"
 #include <errno.h>
@@ -252,6 +253,21 @@ static int sequence(struct opengpu_native_joint_build_source *s,const struct ope
 {
     unsigned n=r->sequence_index;
     const struct opengpu_native_tess_layout *tc=&s->program.tess[0].layout,*te=&s->program.tess[1].layout;
+    uint32_t spacing;
+    /* Translate Gallium's TES property into the GNT patch-control encoding. */
+    switch (te->spacing) {
+    case PIPE_TESS_SPACING_EQUAL:
+        spacing = 0;
+        break;
+    case PIPE_TESS_SPACING_FRACTIONAL_EVEN:
+        spacing = 1;
+        break;
+    case PIPE_TESS_SPACING_FRACTIONAL_ODD:
+        spacing = 2;
+        break;
+    default:
+        return -1;
+    }
     if(n>=s->d.range_count || r->draw_index>=s->d.draw_count || r->invocation_index>=s->d.invocation_count ||
         r->flags&~7u || (r->patch_count?(!r->patches_per_instance||!r->instances):
             (r->first_ordinal||r->patches_per_instance||r->first_instance||r->instances)) ||
@@ -285,7 +301,7 @@ static int sequence(struct opengpu_native_joint_build_source *s,const struct ope
     w[l->input_components]=tc->input_components;w[l->input_vertices]=tc->input_vertices;
     w[l->output_components]=tc->output_components;w[l->output_vertices]=tc->output_vertices;
     w[l->patch_components]=tc->patch_components;w[l->task]=r->task_id_base;
-    w[l->point]=te->point_mode;w[l->spacing]=te->spacing;if(l->clockwise)w[l->clockwise]=te->clockwise;
+    w[l->point]=te->point_mode;w[l->spacing]=spacing;if(l->clockwise)w[l->clockwise]=te->clockwise;
     w[l->exports]=te->output_components;w[l->varyings]=s->program.fragment.metadata.varying_slots;
     w[l->viewport]=w[38];w[l->viewport+1]=w[37];w[l->viewport+2]=fp32(1);w[l->viewport+4]=1;
     const struct opengpu_native_joint_raster *raster = &source->raster;

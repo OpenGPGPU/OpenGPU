@@ -33,6 +33,17 @@ VERTEX_MUTATION_XOR = 0x5aa55aa5
 UNIFORM_REBIND_RECORDS = 2 * RECORDS
 REBOUND_WINDOWS = {35: 23, 71: 72}
 PATCH_LAYOUTS = {'full': (64, 32, 0), 'mixed': (60, 32, 120)}
+TESSELLATION_SPACING = {'equal': 0, 'fractional-even': 1, 'fractional-odd': 2, 'point': 0}
+# Outer level one uses 1.25 (2 equal or 3 odd segments) or 2.25 (4 even
+# segments). The other levels are 1.0. Isolines have one line, triangles
+# have a center or a three-vertex inner ring, and quads have 1 or 4 interior
+# vertices. With boundary B and V vertices there are 2V-B-2 triangles.
+TESSELLATION_PRIMITIVES = {
+    'equal': (2, 4, 5),
+    'fractional-even': (4, 8, 10),
+    'fractional-odd': (3, 9, 12),
+    'point': (3, 5, 6),
+}
 PATCH_ENDPOINT_VARIANTS = ('high', 'low', 'mutation')
 PATCH_ENDPOINT_RECORDS = RECORDS * len(PATCH_ENDPOINT_VARIANTS)
 CONTEXT_SWITCH_CASES = (
@@ -56,11 +67,15 @@ def mesa_case(index, uniform_recovery, cross_context=False):
 
 def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False,
                  patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
-                 attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False):
+                 attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
+                 tessellation_mode=None):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     if ordinary:
         require(ordinary_domain in range(RECORDS) and pixel_mask, 'invalid ordinary Gallium draw domain')
+    if tessellation_mode is not None:
+        require(ordinary and patch_recipe in PATCH_LAYOUTS and patch_endpoints and
+                tessellation_mode in TESSELLATION_SPACING, 'tessellation mode requires an ordinary patch draw')
     fields = {'context', 'cpuPreflight', 'records'}
     if 'galliumInputs' in value:
         required_flags(value, {'galliumInputs': True})
@@ -139,6 +154,9 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             rows[-1]['attributeCapacity'] = True
         if pixel_mask:
             rows[-1]['pixelMask'] = True
+        if tessellation_mode is not None:
+            rows[-1].update(tessellationMode=tessellation_mode,
+                            tessellationPrimitives=TESSELLATION_PRIMITIVES[tessellation_mode][domain])
     return context, rows
 
 
@@ -260,6 +278,14 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             'published GNT lost its original patch range or TCS/TES roots')
     require(sequence[501:504] == sequence[506:509] == (0, 0, 0),
             'published GNT treats read-only uniforms as writable scratch')
+    tessellation_mode = row.get('tessellationMode', 'equal')
+    point = tessellation_mode == 'point'
+    point_word = 221 if domain else 220
+    require(sequence[point_word:point_word + 2] == (int(point), TESSELLATION_SPACING[tessellation_mode]),
+            'published GNT changed the original TES point mode or spacing')
+    if domain:
+        require(sequence[214] == int(tessellation_mode == 'fractional-odd'),
+                'published GNT changed the original TES winding')
     if ordinary:
         viewport = 484 if domain == 0 else 485
         discard = row.get('rasterDiscard', False)
@@ -324,7 +350,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     require(geometry[:8] == (0, 0, domain, 0, *identity, 0), 'wrong geometry attachment for original invocation')
     gng = words(geometry[12], 256)
     require(gng[:6] == (0x474e4701, 1024, 1, *identity) and
-            gng[6:10] == (3 if domain else 2, 1, 0, 2) and
+            gng[6:10] == (1 if point else 3 if domain else 2, 1, 0, 2) and
             gng[14:16] == (16, 1) and gng[23] == 2, 'published GS program changed topology or uniform ABI')
     frame = words(job[21], 512)
     sample_mode = 2 if pixel_mask else 0
@@ -434,7 +460,7 @@ def uniform_stage_sums(rebound, upper_geometry_bindings):
 
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
-                   uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None):
+                   uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None, primitive_id=0):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -446,6 +472,9 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
         color ^= bits(0.75) ^ bits(0.25)
     point = (patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask, attribute_capacity=attribute_capacity)
              if patch_recipe else (color,) * 4)
+    # Each GS output covers the same pixel. The FS includes the forwarded
+    # primitive ID, so the final samples must contain the last primitive's ID.
+    point = tuple(channel ^ primitive_id for channel in point)
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)
     samples = 4 if pixel_mask else 1
     pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
@@ -480,7 +509,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            ordinary=row.get('ordinaryDraw', False),
                                            attribute_capacity=row.get('attributeCapacity', False),
                                            uniform_rebound=row.get('uniformRebound', False),
-                                           upper_geometry_bindings='uniformRebound' in row and row['domain'] == 2))
+                                           upper_geometry_bindings='uniformRebound' in row and row['domain'] == 2,
+                                           primitive_id=row.get('tessellationPrimitives', 1) - 1))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

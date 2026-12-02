@@ -264,6 +264,11 @@ def receipt_words(value, phase, command, context, row, *, mode='normal', read_fa
     if row.get('instanceDivisor'):
         require(wide(detail, 8, 2) == wide(detail, 16, 5) == wide(detail, 33, 4) == 5,
                 'instanced geometry must retire five patches and admit five GS outputs')
+    if (expected := row.get('tessellationPrimitives')) is not None:
+        require(wide(detail, 8, 2) == 1, 'configured tessellation must retire one patch')
+        counters = tuple(wide(detail, start, width) for start, width in ((16, 5), (21, 6), (33, 4)))
+        require(counters == (expected,) * 3,
+                f'expected {expected} GS primitives, published/received/admitted {counters}')
     return struct.pack('<3I46IQ4I', row['record'], command, value['completion'], *detail,
                        read, legacy, status, 3, 1)
 
