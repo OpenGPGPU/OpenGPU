@@ -386,6 +386,7 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
     const bool vertex_recovery=recipe==JOINT_GEOMETRY_LIVE_MESA_VERTEX_RECOVERY;
     const bool fragment_recovery=recipe==JOINT_GEOMETRY_LIVE_MESA_FRAGMENT_RECOVERY;
     const bool mesa_recovery=recipe==JOINT_GEOMETRY_LIVE_MESA_RECOVERY || vertex_recovery || fragment_recovery;
+    const bool cross_context=recipe==JOINT_GEOMETRY_LIVE_MESA_CONTEXT_SWITCH;
     int (*capture_read_fault)(struct native_kernel_session *,unsigned,const char *,uint64_t,uint32_t)=
         native_kernel_capture_joint_uniform_read_fault;
     if(vertex_recovery)capture_read_fault=native_kernel_capture_joint_vertex_uniform_read_fault;
@@ -393,8 +394,11 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
     for(unsigned i=0;i<count;++i) {
         const unsigned position=i%JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN;
         const unsigned mesa_position=i%JOINT_GEOMETRY_MESA_RECOVERY_PER_DOMAIN;
-        const bool cancel=(recovery && position==3) || (mesa_recovery && (mesa_position==3 || mesa_position==7));
-        const bool read_fault=(recovery && position==2) || (mesa_recovery && (mesa_position==1 || mesa_position==5));
+        const unsigned context_position=i%JOINT_GEOMETRY_MESA_CONTEXT_PER_DOMAIN;
+        const bool cancel=(recovery && position==3) || (mesa_recovery && (mesa_position==3 || mesa_position==7)) ||
+            (cross_context && context_position==2);
+        const bool read_fault=(recovery && position==2) || (mesa_recovery && (mesa_position==1 || mesa_position==5)) ||
+            (cross_context && context_position==3);
         const bool write_fault=recovery && position==1;
         snprintf(name,sizeof(name),"record-%u.capture",i);
         live_path(path,name);

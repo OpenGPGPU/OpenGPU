@@ -799,7 +799,7 @@ static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context
 static void submit_domain(struct pipe_context *pipe,
     struct opengpu_native_five_source *source, const char *directory, unsigned record, unsigned domain,
     enum patch_recipe patch, unsigned input_vertices, bool instance_divisor, bool pixel_mask, bool attribute_capacity,
-    unsigned fragment_abi, FILE *layout)
+    unsigned fragment_abi, bool report_context, FILE *layout)
 {
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader));
@@ -900,8 +900,11 @@ static void submit_domain(struct pipe_context *pipe,
     if (status) fprintf(stderr, "Original Mesa geometry domain %u DRM submission: %d\n", domain, errno);
     assert(!status && fence);
 
-    fprintf(layout, "%s{\"record\":%u,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
+    fprintf(layout, "%s{\"record\":%u,\"domain\":%u,\"pass\":%u,\"generation\":%u",
         record ? "," : "", record, domain, request.pass, request.generation);
+    if (report_context)
+        fprintf(layout, ",\"context\":%u", opengpu_gallium_context_id(pipe));
+    fputs(",\"images\":[", layout);
     for (unsigned i = 0; i < 4; i++) {
         struct opengpu_native_joint_view *image = &frame->attachments[i].image.view;
         write_image(layout, i, image->resource, image->offset, image->bytes);
@@ -947,8 +950,10 @@ int main(int argc, char **argv)
     const bool paired_mixed_patch = !strcmp(option, "--paired-mixed-patch");
     const bool paired_full_endpoints = !strcmp(option, "--paired-full-patch-endpoints");
     const bool paired_mixed_endpoints = !strcmp(option, "--paired-mixed-patch-endpoints");
+    const bool cross_context = !strcmp(option, "--cross-context-mixed-patch-endpoints");
     const bool full_patch_endpoints = !strcmp(option, "--full-patch-endpoints") || paired_full_endpoints;
-    const bool mixed_patch_endpoints = !strcmp(option, "--mixed-patch-endpoints") || paired_mixed_endpoints;
+    const bool mixed_patch_endpoints = !strcmp(option, "--mixed-patch-endpoints") || paired_mixed_endpoints ||
+        cross_context;
     const bool patch_endpoints = full_patch_endpoints || mixed_patch_endpoints;
     const bool full_patch_run = !strcmp(option, "--full-patch") || paired_full_patch || full_patch_endpoints;
     const bool mixed_patch_run = !strcmp(option, "--mixed-patch") || paired_mixed_patch || mixed_patch_endpoints;
@@ -976,6 +981,7 @@ int main(int argc, char **argv)
     const bool instance_divisor = !strcmp(option, "--instance-divisor");
     const bool attribute_capacity = attribute_domain >= 0 || !strcmp(option, "--attribute-capacity");
     if (paired) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED;
+    if (cross_context) recipe = JOINT_GEOMETRY_LIVE_MESA_CONTEXT_SWITCH;
     if (argc != 4 && (argc != 5 ||
         (!uniform_recovery && !uniform_rebind && !vertex_mutation && !full_patch_run && !mixed_patch_run &&
          !paired && !instance_divisor && !pixel_mask && !attribute_capacity))) {
@@ -983,6 +989,7 @@ int main(int argc, char **argv)
               "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--uniform-rebind|--vertex-mutation|"
               "--full-patch|--mixed-patch|--paired|--paired-full-patch|--paired-mixed-patch|"
               "--full-patch-endpoints|--mixed-patch-endpoints|--paired-full-patch-endpoints|--paired-mixed-patch-endpoints|"
+              "--cross-context-mixed-patch-endpoints|"
               "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N] "
               "[--gjp3-profile|--gjp4-profile]\n",
@@ -1014,6 +1021,14 @@ int main(int argc, char **argv)
     assert(context);
     session = native_kernel_session_create_profile(context, profile);
     assert(session);
+    struct pipe_context *alternate = NULL;
+    unsigned alternate_context = 0;
+    if (cross_context) {
+        alternate = screen->context_create(screen, NULL, 0);
+        assert(alternate);
+        alternate_context = opengpu_gallium_context_id(alternate);
+        assert(!native_kernel_session_add_context(session, alternate_context));
+    }
     native_original_allocate = allocate;
     native_original_close = close_original;
     native_original_refcount = references;
@@ -1035,9 +1050,13 @@ int main(int argc, char **argv)
     path(filename, argv[3], "original-inputs.json");
     FILE *layout = fopen(filename, "wx");
     assert(layout);
-    fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"galliumInputs\":true,\"records\":[",
+    fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"galliumInputs\":true",
         context, cpu_preflight ? "true" : "false");
-    const unsigned per_domain = uniform_recovery ? JOINT_GEOMETRY_MESA_RECOVERY_RECORDS / JOINT_GEOMETRY_LIVE_RECORDS :
+    if (cross_context)
+        fprintf(layout, ",\"alternateContext\":%u", alternate_context);
+    fputs(",\"records\":[", layout);
+    const unsigned per_domain = cross_context ? JOINT_GEOMETRY_MESA_CONTEXT_PER_DOMAIN :
+        uniform_recovery ? JOINT_GEOMETRY_MESA_RECOVERY_PER_DOMAIN :
         patch_endpoints ? 3 : vertex_mutation || uniform_rebind ? 2 : 1;
     const unsigned count = per_domain * JOINT_GEOMETRY_LIVE_RECORDS;
     const unsigned fragment_abi = abi10 ? 10 : 5;
@@ -1046,16 +1065,19 @@ int main(int argc, char **argv)
     for (unsigned record = 0; record < count; record++) {
         const unsigned domain = record / per_domain;
         const unsigned variant = record % per_domain;
+        struct pipe_context *row_pipe = cross_context && variant % 2 ? alternate : pipe;
+        const bool low_endpoint = patch_endpoints && (cross_context ? variant % 2 : variant == 1);
+        const bool mutate_endpoint = patch_endpoints && (variant == 2 || (cross_context && variant == 4));
         struct opengpu_native_five_source *source = rebound_source;
         rebound_source = NULL;
         if (!source) {
             const enum shader_mutation mutation = vertex_mutation && variant != 0 ? MUTATE_VERTEX :
-                patch_endpoints && variant == 2 ? MUTATE_EVALUATION : MUTATE_NONE;
-            source = compile_sources(pipe, argv[1], domain, input_vertices, mutation, patch_endpoints && variant == 1,
+                mutate_endpoint ? MUTATE_EVALUATION : MUTATE_NONE;
+            source = compile_sources(row_pipe, argv[1], domain, input_vertices, mutation, low_endpoint,
                 NULL, NULL, uniform_rebind ? &rebound_source : NULL);
         }
-        submit_domain(pipe, source, argv[3], record, domain, patch, input_vertices, instance_divisor, pixel_mask,
-            attribute_capacity, fragment_abi, layout);
+        submit_domain(row_pipe, source, argv[3], record, domain, patch, input_vertices, instance_divisor, pixel_mask,
+            attribute_capacity, fragment_abi, cross_context, layout);
     }
     assert(!rebound_source);
     fputs("]}\n", layout);
@@ -1067,10 +1089,14 @@ int main(int argc, char **argv)
     joint_geometry_live_export(session, argv[3]);
     joint_geometry_live_run(session, count, cpu_preflight, recipe);
     assert(!native_kernel_session_destroy(session));
+    if (alternate) alternate->destroy(alternate);
     pipe->destroy(pipe);
     screen->destroy(screen);
     native_kernel_profile_destroy(profile);
-    if (uniform_recovery)
+    if (cross_context)
+        printf("ORIGINAL_MESA_PRIVATE_GEOMETRY_CONTEXT_SWITCH_DUT_CLEANUP records=%u domains=isoline,triangle,quad\n",
+            JOINT_GEOMETRY_MESA_CONTEXT_RECORDS);
+    else if (uniform_recovery)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_RECOVERY_DUT_CLEANUP records=27 domains=isoline,triangle,quad");
     else if (uniform_rebind)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_REBIND_DUT_CLEANUP records=6 domains=isoline,triangle,quad");
