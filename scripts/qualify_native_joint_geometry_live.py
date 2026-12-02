@@ -642,6 +642,10 @@ def main():
     parser.add_argument('--shard-opt', choices=('-O0', '-O1', '-O2', '-O3'), default='-O2')
     parser.add_argument('--link-flag', action='append', default=[])
     parser.add_argument('--shared-model', action='store_true')
+    parser.add_argument('--reuse-shared-model', action='store_true',
+                        help='reuse the verified model library when rebuilding only the replay driver')
+    parser.add_argument('--shard-cache', type=Path,
+                        help='pin another build directory and its object hashes in build-only mode')
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument('--gjp3-profile', action='store_true',
                          help='run a single-sample original Mesa recipe on the exact GJP3 host')
@@ -695,6 +699,10 @@ def main():
     fixture.add_argument('--recovery', action='store_true',
                         help='run 15 normal/fault/cancel/healthy records instead of three Stage A records')
     args = parser.parse_args()
+    if args.reuse_shared_model and not (args.build_only and args.shared_model):
+        parser.error('--reuse-shared-model requires --build-only and --shared-model')
+    if args.shard_cache is not None and not args.build_only:
+        parser.error('--shard-cache requires --build-only')
     if args.uniform_stage and not args.original_uniform_recovery:
         parser.error('--uniform-stage requires --original-uniform-recovery')
     if args.original_uniform_rebind and (not args.gjp4_profile or args.build_only):
@@ -732,7 +740,8 @@ def main():
     dut = args.dut_dir.resolve(strict=True)
     if args.build_only:
         build_executor(args.executor_build.resolve(), dut, args.jobs, args.shard_opt,
-                       args.link_flag, args.shared_model)
+                       args.link_flag, args.shared_model, reuse_shared_model=args.reuse_shared_model,
+                       shard_cache=args.shard_cache)
         return
     run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery,
         mesa=mesa,

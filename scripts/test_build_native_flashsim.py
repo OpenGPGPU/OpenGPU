@@ -144,6 +144,81 @@ def check_builder_reuses_only_matching_objects(tmp_path):
     assert failed.returncode != 0 and "unsupported or shadowed driver include" in failed.stderr
 
 
+def check_shared_model_survives_driver_rebuild(tmp_path):
+    if not shutil.which("c++"):
+        raise unittest.SkipTest("C++ compiler unavailable")
+    dut, build, driver = tmp_path / "dut", tmp_path / "build", tmp_path / "driver.cpp"
+    dut.mkdir()
+    (dut / "dut.h").write_text("int value();\n")
+    shard = dut / "dut_0.cpp"
+    shard.write_text('#include "dut.h"\nint value() { return 40; }\n')
+    receipt = build / "native-flashsim-build.json"
+    executable = build / "native_product_driver"
+    command = [sys.executable, str(SCRIPT), "--dut-dir", str(dut), "--driver", str(driver),
+               "--shared-model", "--reuse-shared-model"]
+
+    def write_driver(offset):
+        driver.write_text('#include "dut.h"\n#include <cstdio>\n'
+                          f'int main() {{ std::printf("%d\\n", value()+{offset}); }}\n')
+
+    def run(*extra):
+        result = subprocess.run([*command, "--build-dir", str(build), *extra],
+                                check=True, capture_output=True, text=True)
+        return result.stdout, json.loads(receipt.read_text())
+
+    write_driver(2)
+    first_log, first = run()
+    assert "reused verified shared model" not in first_log
+    write_driver(3)
+    warm_log, warm = run()
+    library = build / first["model_library"]["name"]
+    assert "reused verified shared model" in warm_log and warm["model_library"] == first["model_library"]
+    assert warm["executable_sha256"] != first["executable_sha256"]
+    assert subprocess.check_output([str(executable)], text=True).strip() == "43"
+
+    driver.write_text("int missing(); int main() { return missing(); }\n")
+    failed = subprocess.run([*command, "--build-dir", str(build)], capture_output=True, text=True)
+    assert failed.returncode and json.loads(receipt.read_text()) == warm
+    assert hashlib.sha256(library.read_bytes()).hexdigest() == warm["model_library"]["sha256"]
+    assert subprocess.check_output([str(executable)], text=True).strip() == "43"
+    write_driver(2)
+
+    library.write_bytes(b"damaged model")
+    retry_log, retry = run()
+    assert "reused verified shared model" not in retry_log and retry["model_library"] != warm["model_library"]
+    assert not library.exists() and subprocess.check_output([str(executable)], text=True).strip() == "42"
+    library = build / retry["model_library"]["name"]
+    flags_log, flags = run("--link-flag=-v")
+    assert "reused verified shared model" not in flags_log and flags["model_library"] != retry["model_library"]
+    assert not library.exists()
+    shard.write_text('#include "dut.h"\nint value() { return 41; }\n')
+    model_log, changed = run("--link-flag=-v")
+    assert "reused verified shared model" not in model_log and changed["model_library"] != flags["model_library"]
+    assert subprocess.check_output([str(executable)], text=True).strip() == "43"
+    assert list(build.glob("native_dut_*.dylib")) == [build / changed["model_library"]["name"]]
+
+    pins = tmp_path / "pinned-shards.json"
+    pins.write_text(json.dumps({"directory": str(build), "objects": changed["objects"]}))
+    borrower = tmp_path / "borrower"
+    write_driver(3)
+    borrowed = subprocess.run([*command, "--build-dir", str(borrower), "--shard-cache", str(pins), "--link-flag=-v"],
+                              check=True, capture_output=True, text=True)
+    borrowed_record = json.loads((borrower / receipt.name).read_text())
+    assert "reused verified shared model" in borrowed.stdout and "dut_0.cpp: cached" in borrowed.stdout
+    assert borrowed_record["model_library"] == changed["model_library"]
+    name = changed["model_library"]["name"]
+    assert (build / name).samefile(borrower / name) and not list(borrower.glob("dut_*.o"))
+    assert subprocess.check_output([str(borrower / executable.name)], text=True).strip() == "44"
+    assert subprocess.check_output([str(executable)], text=True).strip() == "43"
+
+    driver.write_text("int missing(); int main() { return missing(); }\n")
+    broken = tmp_path / "failed-borrower"
+    failed = subprocess.run([*command, "--build-dir", str(broken), "--shard-cache", str(pins), "--link-flag=-v"],
+                            capture_output=True, text=True)
+    assert failed.returncode and not list(broken.glob("native_dut_*.dylib"))
+    assert (build / name).samefile(borrower / name) and json.loads(receipt.read_text()) == changed
+
+
 def check_precompiled_header_build_matches_normal_objects(tmp_path):
     compiler = shutil.which("c++")
     if not compiler or "clang" not in subprocess.check_output([compiler, "--version"], text=True).lower():
@@ -547,6 +622,10 @@ class BuildNativeFlashSimTest(unittest.TestCase):
 
     def test_reuses_only_matching_objects(self):
         self.run_in_temporary_directory(check_builder_reuses_only_matching_objects)
+
+    @unittest.skipUnless(sys.platform == "darwin", "shared models require Darwin")
+    def test_reuses_the_verified_shared_model_when_relinking_the_driver(self):
+        self.run_in_temporary_directory(check_shared_model_survives_driver_rebuild)
 
     def test_precompiled_header_matches_normal_objects(self):
         self.run_in_temporary_directory(check_precompiled_header_build_matches_normal_objects)
