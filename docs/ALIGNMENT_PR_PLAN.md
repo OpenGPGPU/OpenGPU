@@ -344,6 +344,7 @@
    Gallium 4× MSAA 回放。[顶点属性组合验证](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#complete-tes-layouts-with-all-vertex-attributes)。
    Gallium 修正了 TES 间距编码。两种完整布局在三域通过 24 场等距、fractional-even、
    fractional-odd 和点模式回放，核对绕序字段、实际图元计数和四个 MSAA 附件。
+   两种布局另外通过八场单 isoline 回放，逐个核对线段两端及点的 X 坐标与图元顺序。
    [配置结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#tes-spacing-winding-and-point-mode)。
    其余联合配置及 VGA60 产品资格仍待验收。[读响应并发结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-replay-during-an-original-shader-read)
 3. **P16 最后闭合**：P16 的直接依赖补为 P17、P39、P40；只有联合验收及实际
