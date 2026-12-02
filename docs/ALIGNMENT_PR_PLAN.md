@@ -340,6 +340,8 @@
    两种满容量 TES 布局也通过六场普通 Gallium 4× MSAA 三域回放。
    [并发退役与故障](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#geometry-retirement-during-a-held-compute-argument-read)
    · [普通 Gallium 满容量绘制](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#complete-tes-patch-layouts-with-four-samples)。
+   两种满容量 TES 布局再启用全部 16 个顶点属性和 32 个索引输入，通过六场普通
+   Gallium 4× MSAA 回放。[顶点属性组合验证](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#complete-tes-layouts-with-all-vertex-attributes)。
    其余联合配置及 VGA60 产品资格仍待验收。[读响应并发结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-replay-during-an-original-shader-read)
 3. **P16 最后闭合**：P16 的直接依赖补为 P17、P39、P40；只有联合验收及实际
    protected submit/retirement 完成后才计为完成。P16 不是独立串行终点。
