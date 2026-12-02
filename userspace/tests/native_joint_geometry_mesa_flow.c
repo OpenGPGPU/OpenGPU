@@ -176,8 +176,11 @@ static const struct feedback_link_case feedback_links[] = {
     {{"gl_Position", "forwarded", "capture_only"}, true},
 };
 
+enum shader_mutation { MUTATE_VERTEX = 0, MUTATE_EVALUATION = 2, MUTATE_NONE = 5 };
+
 static struct opengpu_native_five_source *compile_sources(struct pipe_context *pipe, const char *directory,
-    unsigned domain, bool vertex_mutation, void *bound_shaders[5], const struct feedback_link_case *feedback,
+    unsigned domain, enum shader_mutation mutation, bool low_patch_endpoint,
+    void *bound_shaders[5], const struct feedback_link_case *feedback,
     struct opengpu_native_five_source **rebound_source)
 {
     static const char *const suffixes[] = {"vert", "tesc", "tese", "geom", "frag"};
@@ -185,7 +188,7 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     const char *files[5];
     for (unsigned i = 0; i < 5; i++) {
         char name[32];
-        snprintf(name, sizeof(name), "domain-%u%s.%s", domain, vertex_mutation && i == 0 ? "-mutated" : "",
+        snprintf(name, sizeof(name), "domain-%u%s.%s", domain, i == mutation ? "-mutated" : "",
             suffixes[i]);
         path(filenames[i], directory, name);
         files[i] = filenames[i];
@@ -239,6 +242,8 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
         uint32_t defaults[DEFAULT_WORDS];
         for (unsigned i = 0; i < DEFAULT_WORDS; i++)
             defaults[i] = 0x76543210u - i - s * 4096;
+        if (low_patch_endpoint && pipe_stages[s] == PIPE_SHADER_TESS_EVAL)
+            defaults[0] ^= 1u;
         assert(!opengpu_native_five_bind_defaults(link, pipe, stages[s], defaults, DEFAULT_WORDS));
         for (unsigned slot = 0; slot < 12; slot++) {
             unsigned binding = opengpu_native_five_binding(link, stages[s], slot);
@@ -314,7 +319,7 @@ static void check_feedback_link(struct pipe_context *pipe, const char *sources)
     const unsigned raw[][3] = {{64, 0, 8}, {8, 64, 0}, {0, 8, 64}};
     for (unsigned domain = 0; domain < 3; domain++) {
         const struct feedback_link_case *link = &feedback_links[domain];
-        struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, false, NULL,
+        struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, MUTATE_NONE, false, NULL,
             link, NULL);
         struct opengpu_native_five_description shader;
         assert(!opengpu_native_five_source_describe(source, &shader));
@@ -582,7 +587,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                                  const struct feedback_link_case *feedback, bool feedback_append)
 {
     void *shaders[5];
-    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, false, shaders, feedback, NULL);
+    struct opengpu_native_five_source *source =
+        compile_sources(pipe, sources, domain, MUTATE_NONE, false, shaders, feedback, NULL);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
     assert(shader.fragment.metadata.writes_sample_mask &&
@@ -924,8 +930,11 @@ int main(int argc, char **argv)
     const bool vertex_mutation = !strcmp(option, "--vertex-mutation");
     const bool paired_full_patch = !strcmp(option, "--paired-full-patch");
     const bool paired_mixed_patch = !strcmp(option, "--paired-mixed-patch");
-    const bool full_patch_run = !strcmp(option, "--full-patch") || paired_full_patch;
-    const bool mixed_patch_run = !strcmp(option, "--mixed-patch") || paired_mixed_patch;
+    const bool full_patch_endpoints = !strcmp(option, "--full-patch-endpoints");
+    const bool mixed_patch_endpoints = !strcmp(option, "--mixed-patch-endpoints");
+    const bool patch_endpoints = full_patch_endpoints || mixed_patch_endpoints;
+    const bool full_patch_run = !strcmp(option, "--full-patch") || paired_full_patch || full_patch_endpoints;
+    const bool mixed_patch_run = !strcmp(option, "--mixed-patch") || paired_mixed_patch || mixed_patch_endpoints;
     int ordinary_domain = draw_option_domain(option, "--ordinary-draw-");
     const int attribute_domain = draw_option_domain(option, "--ordinary-attribute-capacity-");
     if (attribute_domain >= 0)
@@ -955,6 +964,7 @@ int main(int argc, char **argv)
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
               "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--uniform-rebind|--vertex-mutation|"
               "--full-patch|--mixed-patch|--paired|--paired-full-patch|--paired-mixed-patch|"
+              "--full-patch-endpoints|--mixed-patch-endpoints|"
               "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N] "
               "[--gjp3-profile|--gjp4-profile]\n",
@@ -962,7 +972,7 @@ int main(int argc, char **argv)
         return 2;
     }
     const bool full_patch_preflight = !strcmp(argv[2], "--full-patch-preflight");
-    if (full_patch_preflight && argc != 4) return 2;
+    if ((full_patch_preflight && argc != 4) || (patch_endpoints && !gjp4_profile)) return 2;
     const bool cpu_preflight = full_patch_preflight || !strcmp(argv[2], "--cpu-preflight");
     const bool feedback = feedback_draw || feedback_live >= 0;
     if ((feedback_draw && !cpu_preflight) || (feedback_live >= 0 && cpu_preflight) || (feedback && gjp3_profile))
@@ -1009,18 +1019,22 @@ int main(int argc, char **argv)
     assert(layout);
     fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"galliumInputs\":true,\"records\":[",
         context, cpu_preflight ? "true" : "false");
-    const unsigned count = uniform_recovery ? JOINT_GEOMETRY_MESA_RECOVERY_RECORDS :
-        (vertex_mutation || uniform_rebind ? 2 : 1) * JOINT_GEOMETRY_LIVE_RECORDS;
-    const unsigned per_domain = count / JOINT_GEOMETRY_LIVE_RECORDS;
+    const unsigned per_domain = uniform_recovery ? JOINT_GEOMETRY_MESA_RECOVERY_RECORDS / JOINT_GEOMETRY_LIVE_RECORDS :
+        patch_endpoints ? 3 : vertex_mutation || uniform_rebind ? 2 : 1;
+    const unsigned count = per_domain * JOINT_GEOMETRY_LIVE_RECORDS;
     const unsigned fragment_abi = abi10 ? 10 : 5;
     struct opengpu_native_five_source *rebound_source = NULL;
     for (unsigned record = 0; record < count; record++) {
         const unsigned domain = record / per_domain;
+        const unsigned variant = record % per_domain;
         struct opengpu_native_five_source *source = rebound_source;
         rebound_source = NULL;
-        if (!source)
-            source = compile_sources(pipe, argv[1], domain, vertex_mutation && record % per_domain != 0,
+        if (!source) {
+            const enum shader_mutation mutation = vertex_mutation && variant != 0 ? MUTATE_VERTEX :
+                patch_endpoints && variant == 2 ? MUTATE_EVALUATION : MUTATE_NONE;
+            source = compile_sources(pipe, argv[1], domain, mutation, patch_endpoints && variant == 1,
                 NULL, NULL, uniform_rebind ? &rebound_source : NULL);
+        }
         submit_domain(pipe, source, argv[3], record, domain, patch, instance_divisor, pixel_mask, attribute_capacity,
             fragment_abi, layout);
     }
@@ -1043,6 +1057,8 @@ int main(int argc, char **argv)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_REBIND_DUT_CLEANUP records=6 domains=isoline,triangle,quad");
     else if (vertex_mutation)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_VERTEX_MUTATION_DUT_CLEANUP records=6 domains=isoline,triangle,quad");
+    else if (patch_endpoints)
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_PATCH_ENDPOINTS_DUT_CLEANUP records=9 domains=isoline,triangle,quad");
     else if (full_patch_run)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_FULL_PATCH_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else if (mixed_patch_run)
