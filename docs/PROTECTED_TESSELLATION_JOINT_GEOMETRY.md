@@ -387,6 +387,84 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --original-vertex-mutat
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 ```
 
+### Full-capacity original vertex shader mutation
+
+The assertion-enabled GJP4 model reported 128 KiB of L2 and used two
+16-lane, eight-warp CUs with four render engines. It passed the six original
+and mutated VS draws on one DUT and RAM with a single reset. Each variant
+changed only the original VS executable and changed the independently
+expected pixel on all four 4×4 MRTs. Physical guards, GNZ3 retirement and
+acknowledged PTE, shootdown and context cleanup passed.
+
+| Domain | Original service cycles | Mutated service cycles |
+| --- | ---: | ---: |
+| Isoline | 81,480 | 79,624 |
+| Triangle | 86,152 | 86,254 |
+| Quad | 112,366 | 112,434 |
+
+Prepare the [full GJP4 model](#joint-gs-transform-feedback) and build its
+executor from this checkout.
+
+```sh
+python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+  --original-vertex-mutation --executor-build "$GJP4_FULL_OUT/executor" \
+  --dut-dir "$GJP4_FULL_OUT/resharded"
+```
+
+### Full-capacity original TES patch endpoints
+
+The same full-capacity GJP4 executable passed nine original Mesa draws per
+layout on 4×4 MRTs. Each draw supplied 32 original UINT8 indices with base
+vertex −1. The Sv32 oracle checked the original index stream and every
+position. The TCS used the VS payload from the final indexed vertex, so the
+expected pixel depended on that vertex's source position.
+
+In every domain, one bit of the original TES default block switched from
+vertex 31 to vertex 0 without changing any executable. The third draw used
+the high selector and changed only the TES source and its RX executable.
+With the 32×64 layout, the TES reads per-vertex components 0 and 63 and
+tessellation levels 0 and 5. With the 32×60 + 120 layout, it reads
+per-vertex components 0 and 59 and per-patch words 0 and 119. The independent
+oracle checked all four images, physical guards, GNZ3 retirement and
+acknowledged owner and context cleanup.
+
+| TCS output layout | Isoline high / low / mutation cycles | Triangle high / low / mutation cycles | Quad high / low / mutation cycles |
+| --- | ---: | ---: | ---: |
+| 32 × 64 | 94,692 / 91,762 / 91,864 | 101,452 / 101,452 / 101,588 | 134,024 / 134,024 / 134,296 |
+| 32 × 60 + 120 | 95,542 / 92,612 / 93,054 | 102,472 / 102,472 / 103,118 | 135,622 / 135,622 / 136,880 |
+
+A second sequence of nine mixed-layout draws paired each TES variant with
+an independent compute owner under the same Sv32 root. The compute owner
+retired while the TES default-block read response was still held, after
+262–289 held cycles. Geometry then produced the expected four images and
+retired. Each sequence kept its DUT and RAM across records with one reset
+and passed final acknowledged cleanup.
+
+The RTL source was `1e300cde2`. Preparation used firtool 1.158.0,
+assertion-enabled FlashSim `bfe7f2c1d8` with changes `e0dca132` and
+`b30ffb8e`, and the full GJP4 factory. Use the
+[model preparation](TESSELLATION_DYNAMIC_PATCH_READ.md#full-patch-geometry-dut-replay)
+with `PrepareProtectedJointOwnerHost --joint-geometry-feedback` and reshard
+at 32 MiB with 32 commit parts and 24 MiB invalidation outlining. Reuse
+the resulting executor for all recipes.
+
+```sh
+python3.13 -B scripts/qualify_native_joint_geometry_live.py --build-only \
+  --shared-model --jobs 3 --shard-opt=-O0 --link-flag=-Wl,-ld_classic \
+  --link-flag=-isysroot --link-flag="$(xcrun --show-sdk-path)" \
+  --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded"
+for layout in full mixed; do
+  python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+    "--original-$layout-patch" --patch-endpoints --executor-build "$GJP4_FULL_OUT/executor" \
+    --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+done
+python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+  --original-mixed-patch --patch-endpoints --with-companion --companion-read-stage tes \
+  --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded"
+python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
+sbt -batch 'testOnly opengpu.graphics.TessellationVertexPatchPublisherSpec opengpu.system.TessellationEvaluationPatchProviderSpec opengpu.graphics.TessellationEvaluationVectorAccessSpec opengpu.graphics.tessellation.TessellationOwnedPatchStoreSpec'
+```
+
 ### Concurrent completion interrupts
 
 The compact AXI test submits a kernel while a GNQ geometry request is live
