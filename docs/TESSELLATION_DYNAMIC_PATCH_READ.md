@@ -217,13 +217,17 @@ Both Verilator cases use two 16-lane, eight-warp CUs, reduced cache geometry
 and small instruction fixtures. Each holds a physical read from an unrelated
 compute command on CU0 while CU1 executes graphics.
 
-- `TessellationVertexPatchSourceSpec` holds the final VS staging clear
-  acknowledgement while starting CU0. The clear traverses every L2 bank. An
-  outstanding cache miss can block writes in its bank, and the remaining shader
-  stores go to a different bank from the held read. CU1 executes the second
-  sliced draw, publishes all eight words per vertex to patch SRAM and seals
-  through the harness. The test reads back every word and releases the patch
-  while the compute read is still outstanding.
+- `TessellationVertexPatchSourceSpec` starts CU0 at the final VS staging
+  clear acknowledgement, then runs three sliced draws on CU1. The first holds
+  a successful input patch SRAM reply through cancellation. It retires only
+  after consuming that reply and leaves exactly one written word in the
+  unsealed patch. The second holds the actual SRAM rejection of component 64
+  and retires the failure with no written words and no seal. During both
+  stalls the reply stays unchanged and completion stays pending. The third
+  reuses the same vertex task ID without reset, seals the patch, and checks
+  all eight words per vertex. Each compute command remains pending through the
+  corresponding patch retirement and drains before the next staging clear,
+  which traverses every L2 bank.
 - `TessellationDynamicPatchSystemSpec` holds a real TES patch result on CU1
   during cancellation. The graphics owner waits for that result to drain and
   retires with status 4 and zero additional primitives. A new TCS program then
@@ -231,11 +235,13 @@ compute command on CU0 while CU1 executes graphics.
   `0x2003` and `0x2103` while CU0 still waits.
 
 In both cases, releasing CU0's read completes its compute command. The test
-verifies one four-byte store of `0x12345679` and unchanged surrounding bytes.
-Concurrent original Mesa GNQ7/8/9 replay, the remaining resource and
-configuration matrix and two-CU 640×480 at 60 FPS remain pending.
+verifies one four-byte store of `0x12345679` per compute command and unchanged
+surrounding bytes. The remaining joint gate combines these patch reply holds
+with protected GNQ7/8/9 submission and original Mesa programs. The remaining
+configuration matrix and two-CU 640×480 at 60 FPS also remain pending.
 
-All seven cases across the three suites below passed.
+The VS source suite passed all four draws, including its initial healthy
+draw. The prior three-suite run passed seven cases.
 
 ```sh
 python3 -B scripts/run_owner_bounded.py --memory-mib 8192 --timeout-seconds 1200 -- \
