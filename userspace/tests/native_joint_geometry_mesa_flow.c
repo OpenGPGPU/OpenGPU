@@ -945,8 +945,10 @@ int main(int argc, char **argv)
     const bool vertex_mutation = !strcmp(option, "--vertex-mutation");
     const bool paired_full_patch = !strcmp(option, "--paired-full-patch");
     const bool paired_mixed_patch = !strcmp(option, "--paired-mixed-patch");
-    const bool full_patch_endpoints = !strcmp(option, "--full-patch-endpoints");
-    const bool mixed_patch_endpoints = !strcmp(option, "--mixed-patch-endpoints");
+    const bool paired_full_endpoints = !strcmp(option, "--paired-full-patch-endpoints");
+    const bool paired_mixed_endpoints = !strcmp(option, "--paired-mixed-patch-endpoints");
+    const bool full_patch_endpoints = !strcmp(option, "--full-patch-endpoints") || paired_full_endpoints;
+    const bool mixed_patch_endpoints = !strcmp(option, "--mixed-patch-endpoints") || paired_mixed_endpoints;
     const bool patch_endpoints = full_patch_endpoints || mixed_patch_endpoints;
     const bool full_patch_run = !strcmp(option, "--full-patch") || paired_full_patch || full_patch_endpoints;
     const bool mixed_patch_run = !strcmp(option, "--mixed-patch") || paired_mixed_patch || mixed_patch_endpoints;
@@ -969,7 +971,8 @@ int main(int argc, char **argv)
     if (feedback_live >= 0)
         ordinary_domain = feedback_live;
     const bool pixel_mask = !strcmp(option, "--pixel-mask") || ordinary_domain >= 0 || feedback_link;
-    const bool paired = !strcmp(option, "--paired") || paired_full_patch || paired_mixed_patch;
+    const bool paired = !strcmp(option, "--paired") || paired_full_patch || paired_mixed_patch ||
+        paired_full_endpoints || paired_mixed_endpoints;
     const bool instance_divisor = !strcmp(option, "--instance-divisor");
     const bool attribute_capacity = attribute_domain >= 0 || !strcmp(option, "--attribute-capacity");
     if (paired) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED;
@@ -979,7 +982,7 @@ int main(int argc, char **argv)
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
               "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--uniform-rebind|--vertex-mutation|"
               "--full-patch|--mixed-patch|--paired|--paired-full-patch|--paired-mixed-patch|"
-              "--full-patch-endpoints|--mixed-patch-endpoints|"
+              "--full-patch-endpoints|--mixed-patch-endpoints|--paired-full-patch-endpoints|--paired-mixed-patch-endpoints|"
               "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N] "
               "[--gjp3-profile|--gjp4-profile]\n",

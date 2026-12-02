@@ -433,8 +433,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     require(patch_recipe is None or (patch_recipe in PATCH_LAYOUTS and mesa and
             not uniform_recovery and not recovery and not vertex_mutation),
             'patch capacity requires the original Mesa recipe')
-    require(not patch_endpoints or (gjp4_profile and patch_recipe and not (paired or uniform_rebind)),
-            'TES endpoints require an unpaired original GJP4 patch capacity recipe')
+    require(not patch_endpoints or (gjp4_profile and patch_recipe and not uniform_rebind),
+            'TES endpoints require an original GJP4 patch capacity recipe')
     require(not vertex_mutation or (mesa and not uniform_recovery and not recovery),
             'vertex mutation requires original Mesa draw pairs')
     require(not uniform_recovery or (mesa and not recovery), 'uniform recovery requires original Mesa draws')
@@ -654,9 +654,8 @@ def main():
         parser.error('--original-uniform-rebind requires a GJP4 replay')
     if args.with_companion and (not args.patch_recipe or args.build_only):
         parser.error('--with-companion requires an original full or mixed patch replay recipe')
-    if args.patch_endpoints and (not args.gjp4_profile or not args.patch_recipe or
-                                 args.with_companion or args.build_only):
-        parser.error('--patch-endpoints requires an unpaired original GJP4 patch capacity recipe')
+    if args.patch_endpoints and (not args.gjp4_profile or not args.patch_recipe or args.build_only):
+        parser.error('--patch-endpoints requires an original GJP4 patch capacity recipe')
     paired = args.original_paired or args.with_companion
     if args.companion_read_stage and (not paired or args.build_only):
         parser.error('--companion-read-stage requires an original paired replay recipe')
@@ -706,8 +705,10 @@ def main():
         print('Original Mesa geometry DUT passed six VS mutation records with independently checked MRT4 changes, '
               'physical guards, actual GNZ3 retirement and acknowledged cleanup')
     elif args.patch_endpoints:
+        companion = 'independent compute retirement, ' if paired else ''
         print(f'Original Mesa geometry DUT passed nine {args.patch_recipe} patch endpoint records with '
-              'dynamic TES selectors, TES-only source mutation, independent MRT4 images and acknowledged cleanup')
+              f'dynamic TES selectors, TES-only source mutation, {companion}'
+              'independent MRT4 images and acknowledged cleanup')
     elif args.patch_recipe:
         components, vertices, per_patch = PATCH_LAYOUTS[args.patch_recipe]
         hold = f'{args.companion_read_stage.upper()} default-uniform read' if args.companion_read_stage else 'image write'

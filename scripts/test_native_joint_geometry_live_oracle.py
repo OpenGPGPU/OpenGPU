@@ -743,6 +743,16 @@ class JointGeometryLiveOracle(unittest.TestCase):
             mesa_root=Path('/gpu'), patch_recipe='mixed', gjp4_profile=True, patch_endpoints=True)
         self.assertIn('--geometry-mixed-patch --geometry-patch-endpoints', command[-1])
         self.assertTrue(command[-1].endswith('--mixed-patch-endpoints --gjp4-profile'))
+        with (patch.object(sys, 'argv', args + ['--gjp4-profile', '--full-capacity', '--with-companion',
+                                               '--companion-read-stage', 'tes']),
+              patch('builtins.print'), patch.object(controller, 'run') as run):
+            controller.main()
+            self.assertTrue(run.call_args.kwargs['patch_endpoints'])
+            self.assertTrue(run.call_args.kwargs['paired'])
+            self.assertEqual(run.call_args.kwargs['companion_read_stage'], 'tes')
+        command = controller.docker_command(Path('/joint-out'), 'paired-endpoints', 30,
+            mesa_root=Path('/gpu'), patch_recipe='mixed', gjp4_profile=True, patch_endpoints=True, paired=True)
+        self.assertTrue(command[-1].endswith('--paired-mixed-patch-endpoints --gjp4-profile'))
 
     def test_uniform_graph_checks_private_endpoints_and_rebound_sharing(self):
         identity = (7, 11, 41)
