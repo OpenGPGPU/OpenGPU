@@ -328,6 +328,10 @@
    已通过五阶段共 135 项 uniform 读故障、延迟响应取消和健康复用回放。更新后的
    全容量双 CU GJP4 在三域共通过 15 笔五阶段读保持回放。三域还通过了五实例
    divisor 读入、16 属性槽 protected 回放和普通 Gallium 4× MSAA 回放。
+   同一全容量执行器通过三域六笔原 VS 变异，以及 18 笔含 32 个原始索引输入的
+   满容量 TES 端点和源码变异回放。混合布局另通过九笔 TES 读保持期间的 compute
+   并发退役，所有回放均通过四 MRT、保护区和清理检查。
+   [原始 VS、TES 端点与并发结果](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#full-capacity-original-vertex-shader-mutation)。
    其余联合配置及 VGA60 产品资格仍待验收。[读响应并发结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-replay-during-an-original-shader-read)
 3. **P16 最后闭合**：P16 的直接依赖补为 P17、P39、P40；只有联合验收及实际
    protected submit/retirement 完成后才计为完成。P16 不是独立串行终点。
