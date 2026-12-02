@@ -69,8 +69,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         required_flags(value, dict(ordinaryDraw=True, galliumInputs=True))
         fields.add('ordinaryDraw')
     if cross_context:
-        require(patch_recipe == 'mixed' and patch_endpoints and not (ordinary or uniform_recovery),
-                'context switching requires the original mixed patch endpoints')
+        require(patch_recipe in PATCH_LAYOUTS and patch_endpoints and not (ordinary or uniform_recovery),
+                'context switching requires original patch endpoints')
         required_flags(value, {'galliumInputs': True})
         fields.add('alternateContext')
     require(set(value) == fields, 'invalid Mesa geometry recipe')

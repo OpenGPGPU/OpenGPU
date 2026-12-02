@@ -950,10 +950,13 @@ int main(int argc, char **argv)
     const bool paired_mixed_patch = !strcmp(option, "--paired-mixed-patch");
     const bool paired_full_endpoints = !strcmp(option, "--paired-full-patch-endpoints");
     const bool paired_mixed_endpoints = !strcmp(option, "--paired-mixed-patch-endpoints");
-    const bool cross_context = !strcmp(option, "--cross-context-mixed-patch-endpoints");
-    const bool full_patch_endpoints = !strcmp(option, "--full-patch-endpoints") || paired_full_endpoints;
+    const bool cross_full = !strcmp(option, "--cross-context-full-patch-endpoints");
+    const bool cross_mixed = !strcmp(option, "--cross-context-mixed-patch-endpoints");
+    const bool cross_context = cross_full || cross_mixed;
+    const bool full_patch_endpoints = !strcmp(option, "--full-patch-endpoints") || paired_full_endpoints ||
+        cross_full;
     const bool mixed_patch_endpoints = !strcmp(option, "--mixed-patch-endpoints") || paired_mixed_endpoints ||
-        cross_context;
+        cross_mixed;
     const bool patch_endpoints = full_patch_endpoints || mixed_patch_endpoints;
     const bool full_patch_run = !strcmp(option, "--full-patch") || paired_full_patch || full_patch_endpoints;
     const bool mixed_patch_run = !strcmp(option, "--mixed-patch") || paired_mixed_patch || mixed_patch_endpoints;
@@ -989,7 +992,7 @@ int main(int argc, char **argv)
               "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--uniform-rebind|--vertex-mutation|"
               "--full-patch|--mixed-patch|--paired|--paired-full-patch|--paired-mixed-patch|"
               "--full-patch-endpoints|--mixed-patch-endpoints|--paired-full-patch-endpoints|--paired-mixed-patch-endpoints|"
-              "--cross-context-mixed-patch-endpoints|"
+              "--cross-context-full-patch-endpoints|--cross-context-mixed-patch-endpoints|"
               "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N] "
               "[--gjp3-profile|--gjp4-profile]\n",
