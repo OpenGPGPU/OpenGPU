@@ -1042,6 +1042,26 @@ for layout in full mixed; do
 done
 ```
 
+#### Complete TES layouts with all vertex attributes
+
+The same full-capacity GJP4 DUT passed six ordinary Gallium PATCHES draws
+with all 16 linked vertex attributes and 32 indexed inputs. The two TES
+layouts each ran isoline, triangle and quad with four 4×4 attachments at
+4× MSAA. The verifier checked the bound attribute descriptors and the
+original attribute bytes for all 32 vertices. The expected pixel signature
+uses the last indexed vertex's attributes. All sample values, allocation
+guards, fence retirement and acknowledged mapping cleanup passed.
+
+```sh
+for layout in full mixed; do
+  for domain in isoline triangle quad; do
+    python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+      --ordinary-attribute-capacity "$domain" --ordinary-patch-layout "$layout" \
+      --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+  done
+done
+```
+
 ### Joint GS transform feedback
 
 The optional joint geometry pipeline sends original GS output through the
