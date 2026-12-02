@@ -99,13 +99,13 @@ private[opengpu] object WindowRecordTest {
   }
 
   /** A compute kernel whose load can stay outstanding while graphics uses the other CU. */
-  class HeldComputeRead(val memory: Memory) {
-    private val pc = 0x710000
-    private val readAddress = BigInt(0x3040)
-    val outputAddress = BigInt(0x3080)
+  class HeldComputeRead(val memory: Memory, dataBase: Int = 0x3000, pc: Int = 0x710000) {
+    require((dataBase & 4095) == 0)
+    private val readAddress = BigInt(dataBase) + 64
+    val outputAddress = BigInt(dataBase) + 128
     private val value = BigInt(0x12345678)
     private val program = Seq(
-      BigInt("00003337", 16), // lui x6, 0x3
+      BigInt(dataBase | 0x337), // lui x6, dataBase upper bits
       BigInt("04032383", 16), // lw x7, 64(x6)
       BigInt("00138393", 16), // addi x7, x7, 1
       BigInt("08732023", 16), // sw x7, 128(x6)

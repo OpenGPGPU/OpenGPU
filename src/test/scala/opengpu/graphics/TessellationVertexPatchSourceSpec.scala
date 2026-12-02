@@ -26,6 +26,8 @@ private class TessellationVertexPatchSourceHarness extends Module {
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, slots))
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, slots)))
     val cancel = Input(Bool()); val sealedInput = Output(Bool()); val patchBusy = Output(Bool())
+    val holdInputReply = Input(Bool()); val rejectInputComponent = Input(Bool())
+    val heldInputReply = Output(Valid(new TessellationPatchReply))
     val sourceBusy = Output(Bool()); val launched = Output(Bool())
     val compute = Flipped(Decoupled(new KernelCommand(config, 8)))
     val computeCompletion = Decoupled(new KernelCommandResult(8))
@@ -86,15 +88,19 @@ private class TessellationVertexPatchSourceHarness extends Module {
 
   store.io.access.valid := Mux(state === State.inspect, io.inspect.valid, source.io.load.valid)
   store.io.access.bits := Mux(state === State.inspect, io.inspect.bits, source.io.load.bits)
+  when(state === State.running && io.rejectInputComponent) { store.io.access.bits.component := 64.U }
   source.io.load.ready := state === State.running && store.io.access.ready
   io.inspect.ready := state === State.inspect && store.io.access.ready
   when(store.io.access.fire) { inspectionReply := state === State.inspect }
-  source.io.reply.valid := store.io.reply.valid && !inspectionReply
+  val blockInputReply = io.holdInputReply && !inspectionReply
+  io.heldInputReply.valid := store.io.reply.valid && blockInputReply
+  io.heldInputReply.bits := store.io.reply.bits
+  source.io.reply.valid := store.io.reply.valid && !inspectionReply && !blockInputReply
   source.io.reply.bits := 0.U.asTypeOf(source.io.reply.bits)
   source.io.reply.bits.result := store.io.reply.bits
   io.inspected.valid := store.io.reply.valid && inspectionReply
   io.inspected.bits := store.io.reply.bits
-  store.io.reply.ready := Mux(inspectionReply, io.inspected.ready, source.io.reply.ready)
+  store.io.reply.ready := Mux(inspectionReply, io.inspected.ready, source.io.reply.ready && !blockInputReply)
   source.io.seal.ready := state === State.running && store.io.access.ready && !source.io.load.valid
   when(source.io.seal.fire) { sealedInput := true.B }
   io.sealedInput := sealedInput; io.patchBusy := store.io.busy
@@ -139,7 +145,7 @@ class TessellationVertexPatchSourceSpec extends AnyFlatSpec {
     }
     code += BigInt("30500073", 16); code.toVector
   }
-  it should "seal an acknowledged VS patch on CU1 while an unrelated CU0 command awaits memory" in {
+  it should "drain canceled and failed VS patch replies and then seal a reused patch while CU0 awaits memory" in {
     simulate(new TessellationVertexPatchSourceHarness) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
       val memory = new Memory(
@@ -153,7 +159,7 @@ class TessellationVertexPatchSourceSpec extends AnyFlatSpec {
       program.zipWithIndex.foreach { case (w, i) => memory.putWord(0x1000 + 4 * i, w) }
       def attr(v: Int, c: Int): BigInt = BigInt(0x3f000000L + v * 256 + c)
       for (v <- 0 until 16; c <- 0 until 4) memory.putWord(0x4000 + v * 16 + c * 4, attr(v, c))
-      val compute = new HeldComputeRead(memory)
+      var compute = new HeldComputeRead(memory)
       var launches = 0
       var concurrentVertex = false
       def tick(): Unit = {
@@ -187,12 +193,42 @@ class TessellationVertexPatchSourceSpec extends AnyFlatSpec {
         v.base.poke(base.U); v.limit.poke((base + bytes).U); v.allocationBase.poke((base & ~63).U)
         v.allocationLimit.poke(((base + bytes + 63) & ~63).U)
       }
+      def retireCompute(): Unit = {
+        compute.expectHeld()
+        d.io.computeActive.expect(true.B)
+        d.io.computeCompletion.valid.expect(false.B)
+        val graphicsEndRequestCount = memory.seen.size
+        compute.release()
+        until("compute retirement")(d.io.computeCompletion.valid.peek().litToBoolean)
+        d.io.computeCompletion.bits.commandId.expect(77.U)
+        d.io.computeCompletion.bits.status.expect(KernelCommandStatus.success)
+        d.io.computeCompletion.bits.success.expect(true.B)
+        d.io.computeCompletion.ready.poke(true.B)
+        tick()
+        d.io.computeCompletion.ready.poke(false.B)
+        d.io.computeCompletion.valid.expect(false.B)
+        d.io.computeActive.expect(false.B)
+        compute.expectOnlyHeldRead()
+        compute.expectStore()
+        assert(
+          memory.seen.drop(graphicsEndRequestCount).filter(_.write).map(_.address).toSeq == Seq(compute.outputAddress)
+        )
+      }
       val scratchBase = 0x100000
       val scratchBytes = d.p.prefixBytes(128, 1, 1)
       val finalClearLine = BigInt(scratchBase + scratchBytes - 64)
-      val draws = Seq((2, 3, 3), (1, 2, 4))
-      for (((first, count, instance), index) <- draws.zipWithIndex) {
-        if (index == 1) memory.holdResponseAt += finalClearLine
+      val draws = Seq((2, 3, 3, 0), (1, 2, 4, 4), (3, 2, 1, 3), (0, 4, 2, 0))
+      for (((first, count, instance, status), index) <- draws.zipWithIndex) {
+        // A held compute miss would also block the next staging clear in
+        // its L2 bank. Start a fresh cold compute read at each last clear.
+        if (index >= 2)
+          compute = new HeldComputeRead(memory, dataBase = 0x3000 + index * 4096, pc = 0x710000 + index * 4096)
+        concurrentVertex = false
+        val canceled = status == 4
+        val rejected = status == 3
+        d.io.holdInputReply.poke((canceled || rejected).B)
+        d.io.rejectInputComponent.poke(rejected.B)
+        if (index > 0) memory.holdResponseAt += finalClearLine
         val t = d.io.task.bits; zero(t); t.version.poke(1.U); t.taskId.poke(77.U)
         t.layout.inputVertices.poke(count.U); t.layout.inputComponents.poke(8.U)
         t.layout.outputVertices.poke(count.U); t.layout.outputComponents.poke(4.U)
@@ -217,11 +253,11 @@ class TessellationVertexPatchSourceSpec extends AnyFlatSpec {
         tick()
         d.io.task.valid.poke(false.B)
         zero(t)
-        if (index == 1) {
+        if (index > 0) {
           // The staging clear spans every L2 bank. At the final clear ACK, the only
           // remaining shader stores are in a different bank from the compute load.
           until("last VS staging clear")(memory.pending.exists(r => r.write && r.address == finalClearLine))
-          assert(launches == 1)
+          assert(launches == index)
           compute.prepare(d.io.compute.bits, 77)
           d.io.compute.valid.poke(true.B)
           until("compute command acceptance")(d.io.compute.ready.peek().litToBoolean)
@@ -232,23 +268,46 @@ class TessellationVertexPatchSourceSpec extends AnyFlatSpec {
           d.io.computeActive.expect(true.B)
           memory.holdResponseAt -= finalClearLine
         }
-        until(s"patch ${index + 1} publication")(d.io.completion.valid.peek().litToBoolean)
-        d.io.completion.bits.status.expect(0.U); d.io.completion.bits.taskId.expect(77.U)
-        d.io.completion.bits.vertices.expect(count.U); d.io.completion.bits.words.expect((8 * count).U)
-        d.io.completion.bits.source.status.expect(0.U); d.io.completion.bits.source.batches.expect(1.U)
-        d.io.completion.bits.source.localBatches.expect(0.U); d.io.completion.bits.source.spilledBatches.expect(0.U)
-        d.io.completion.bits.source.restarts.expect(0.U)
-        d.io.sealedInput.expect(true.B); d.io.patchBusy.expect(true.B); d.io.sourceBusy.expect(true.B)
+        if (canceled || rejected) {
+          until(s"reply to the first actual VS write for draw ${index + 1}")(
+            d.io.heldInputReply.valid.peek().litToBoolean
+          )
+          d.io.heldInputReply.bits.status.expect((if (rejected) 1 else 0).U)
+          val heldReply = d.io.heldInputReply.bits.peek().litValue
+          compute.expectHeld()
+          d.io.cancel.poke(canceled.B)
+          for (_ <- 0 until 6) {
+            tick()
+            d.io.heldInputReply.valid.expect(true.B)
+            assert(d.io.heldInputReply.bits.peek().litValue == heldReply)
+            d.io.completion.valid.expect(false.B); d.io.sealedInput.expect(false.B)
+            d.io.task.ready.expect(false.B); d.io.patchBusy.expect(true.B)
+          }
+          d.io.holdInputReply.poke(false.B)
+        }
+        until(s"patch ${index + 1} completion")(d.io.completion.valid.peek().litToBoolean)
+        d.io.completion.bits.status.expect(status.U); d.io.completion.bits.taskId.expect(77.U)
+        d.io.completion.bits.vertices.expect((if (status == 0) count else 1).U)
+        d.io.completion.bits.words.expect((if (canceled) 1 else if (rejected) 0 else 8 * count).U)
+        if (status == 0) {
+          d.io.completion.bits.source.status.expect(0.U); d.io.completion.bits.source.batches.expect(1.U)
+          d.io.completion.bits.source.localBatches.expect(0.U); d.io.completion.bits.source.spilledBatches.expect(0.U)
+          d.io.completion.bits.source.restarts.expect(0.U)
+        }
+        d.io.sealedInput.expect((status == 0).B); d.io.patchBusy.expect(true.B); d.io.sourceBusy.expect(true.B)
         val held = d.io.completion.bits.peek().litValue
         for (_ <- 0 until 5) {
           tick(); assert(d.io.completion.bits.peek().litValue == held); d.io.task.ready.expect(false.B)
         }
         d.io.completion.ready.poke(true.B); tick(); d.io.completion.ready.poke(false.B)
+        d.io.cancel.poke(false.B)
+        d.io.rejectInputComponent.poke(false.B)
         d.io.sourceBusy.expect(false.B); d.io.patchBusy.expect(true.B)
         for (v <- 0 until count; c <- 0 until 8) {
           val vertexId = 1 + first + v
           val expected =
-            if (c < 4) attr(vertexId, c)
+            if (rejected || (canceled && (v != 0 || c != 0))) BigInt(0)
+            else if (c < 4) attr(vertexId, c)
             else Vector(BigInt(instance), BigInt(vertexId), BigInt(2), attr(vertexId, 0))(c - 4)
           zero(d.io.inspect.bits); d.io.inspect.bits.vertex.poke(v.U); d.io.inspect.bits.component.poke(c.U)
           d.io.inspect.valid.poke(true.B)
@@ -268,27 +327,12 @@ class TessellationVertexPatchSourceSpec extends AnyFlatSpec {
         tick()
         d.io.end.valid.poke(false.B)
         d.io.patchBusy.expect(false.B)
+        if (index > 0) {
+          assert(concurrentVertex, s"VS draw ${index + 1} did not run on CU1 while CU0 waited")
+          retireCompute()
+        }
       }
-      assert(launches == 2, "VS work did not execute exactly once per patch")
-      assert(concurrentVertex, "the second VS never ran alongside compute on CU0")
-      compute.expectHeld()
-      d.io.computeActive.expect(true.B)
-      d.io.computeCompletion.valid.expect(false.B)
-      val graphicsEndRequestCount = memory.seen.size
-      compute.release()
-      until("compute retirement")(d.io.computeCompletion.valid.peek().litToBoolean)
-      d.io.computeCompletion.bits.commandId.expect(77.U)
-      d.io.computeCompletion.bits.status.expect(KernelCommandStatus.success)
-      d.io.computeCompletion.bits.success.expect(true.B)
-      d.io.computeCompletion.ready.poke(true.B)
-      tick()
-      d.io.computeCompletion.valid.expect(false.B)
-      d.io.computeActive.expect(false.B)
-      compute.expectOnlyHeldRead()
-      compute.expectStore()
-      assert(
-        memory.seen.drop(graphicsEndRequestCount).filter(_.write).map(_.address).toSeq == Seq(compute.outputAddress)
-      )
+      assert(launches == draws.size, "VS work did not execute exactly once per patch")
     }
   }
 }
