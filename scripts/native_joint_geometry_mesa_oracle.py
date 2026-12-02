@@ -30,6 +30,8 @@ UNIFORM_RECOVERY_CASES = (
 UNIFORM_RECOVERY_RECORDS = RECORDS * len(UNIFORM_RECOVERY_CASES)
 VERTEX_MUTATION_RECORDS = 2 * RECORDS
 VERTEX_MUTATION_XOR = 0x5aa55aa5
+UNIFORM_REBIND_RECORDS = 2 * RECORDS
+REBOUND_WINDOWS = {35: 23, 71: 72}
 PATCH_LAYOUTS = {'full': (64, 32, 0), 'mixed': (60, 32, 120)}
 # Native stage ID and API binding for block11 in the linked ESSL recipe.
 UNIFORM_TARGETS = {'vs': (0, 11), 'tcs': (4, 23), 'tes': (5, 35), 'gs': (3, 47), 'fs': (1, 71)}
@@ -43,7 +45,7 @@ def mesa_case(index, uniform_recovery):
 
 def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False,
                  patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
-                 attribute_capacity=False):
+                 attribute_capacity=False, uniform_rebind=False):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     if ordinary:
@@ -58,7 +60,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
     require(set(value) == fields, 'invalid Mesa geometry recipe')
     context = uint(value['context'])
     records = value['records']
-    per_domain = len(UNIFORM_RECOVERY_CASES) if uniform_recovery else 2 if vertex_mutation else 1
+    per_domain = len(UNIFORM_RECOVERY_CASES) if uniform_recovery else 2 if vertex_mutation or uniform_rebind else 1
     count = 1 if ordinary else RECORDS * per_domain
     require(context and type(records) is list and len(records) == count, 'invalid Mesa geometry record set')
     pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
@@ -92,6 +94,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             rows[-1]['galliumInputs'] = True
         if vertex_mutation and index % per_domain:
             rows[-1]['vertexXor'] = VERTEX_MUTATION_XOR
+        if uniform_rebind:
+            rows[-1]['uniformRebound'] = bool(index % per_domain)
         if patch_recipe:
             rows[-1]['patchRecipe'] = patch_recipe
         if instance_divisor:
@@ -103,12 +107,36 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
     return context, rows
 
 
-def uniform_graph(read, roots, identity):
+def uniform_ubo_word(window, word):
+    return 0x13579bdf + (1 + window * (16448 // 4) + word) * 33
+
+
+def uniform_default_word(index, word, rebound):
+    return 0 if rebound and NAMES[index] == 'fs' else 0x76543210 - word - index * 4096
+
+
+def uniform_bindings(upper_geometry_bindings):
+    if upper_geometry_bindings:
+        return (*BINDINGS[:3], tuple(binding + 12 for binding in BINDINGS[3]), BINDINGS[4])
+    return BINDINGS
+
+
+def uniform_graph(read, roots, identity, *, rebound=False, upper_geometry_bindings=False):
     layout_versions = (1, 3, 3, 2, 1)
+    reflected_bindings = uniform_bindings(upper_geometry_bindings)
+    windows = REBOUND_WINDOWS if rebound else {}
+    masks, placed = {}, {}
+    for stage, reflected in zip(STAGES, reflected_bindings):
+        for api_binding in reflected:
+            window = windows.get(api_binding, api_binding)
+            masks[window] = masks.get(window, 0) | (1 << stage)
     spans = []
     lines = {stage: {} for stage, _ in UNIFORM_TARGETS.values()}
     final_bindings = dict(UNIFORM_TARGETS.values())
-    for index, (root_address, version, stage, reflected) in enumerate(zip(roots, layout_versions, STAGES, BINDINGS)):
+    if upper_geometry_bindings:
+        final_bindings[UNIFORM_TARGETS['gs'][0]] = 59
+    for index, (root_address, version, stage, reflected) in enumerate(zip(
+            roots, layout_versions, STAGES, reflected_bindings)):
         root = struct.unpack('<16I', read(root_address, 64))
         require(root[:8] == (0x47555200 + version, 64, version, *identity, stage, 0xfff) and
                 max(root[8:10]) < 1 << 30 and root[10] + 24 * 64 == root[11] and
@@ -116,22 +144,29 @@ def uniform_graph(read, roots, identity):
                 f'{NAMES[index]} changed its GUR version, stage or original layout')
         slots = [word >> shift & 31 for word in root[8:10] for shift in range(0, 30, 5)]
         require(len(set(slots)) == 12 and max(slots) < 24, 'original Mesa UBO slots are not distinct')
-        default = tuple(0x76543210 - word - index * 4096 for word in range(1024))
+        default = tuple(uniform_default_word(index, word, rebound) for word in range(1024))
         bindings = [(root[13], 31, None, default)]
         for slot, api_binding in zip(slots, reflected):
-            start = 1 + api_binding * (16448 // 4)
-            expected = tuple(0x13579bdf + (start + word) * 33 for word in range(4096))
+            window = windows.get(api_binding, api_binding)
+            expected = tuple(uniform_ubo_word(window, word) for word in range(4096))
             bindings.append((root[10] + slot * 64, slot, api_binding, expected))
         for record, slot, api_binding, expected in bindings:
             binding = struct.unpack('<16I', read(record, 64))
             base = binding[8]
             end = base + len(expected) * 4
+            window = windows.get(api_binding, api_binding)
+            mask = (1 << stage) if window is None else masks[window]
             require(base and not base & 255 and binding ==
-                    (0x47554200 + version, 64, version, *identity, slot, 1 << stage,
+                    (0x47554200 + version, 64, version, *identity, slot, mask,
                      base, end, 0, base, end, 0, 1, 0), f'{NAMES[index]} changed its GUB bounds or owner')
-            require(read(base, end - base) == struct.pack(f'<{len(expected)}I', *expected),
-                    f'{NAMES[index]} original API uniform window changed')
-            spans.append((base, end))
+            if window in placed:
+                require(placed[window] == (record, base), 'shared TCS/TES window must use one GUB3 entry')
+            else:
+                require(read(base, end - base) == struct.pack(f'<{len(expected)}I', *expected),
+                        f'{NAMES[index]} original API uniform window changed')
+                spans.append((base, end))
+                if window is not None:
+                    placed[window] = (record, base)
             if stage in lines and slot == 31:
                 lines[stage]['default'] = end - 64
             if stage in lines and api_binding == final_bindings[stage]:
@@ -251,7 +286,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         require(pc and not pc & 3 and len(expected) % 4 == 0 and 4 <= len(expected) <= 2048,
                 f'invalid {name} code extent')
         require(read(pc, len(expected), 11) == expected, f'private RX code differs from original {name} GEM')
-    uniform_lines = uniform_graph(read, roots, identity)
+    uniform_lines = uniform_graph(read, roots, identity, rebound=row.get('uniformRebound', False),
+                                  upper_geometry_bindings='uniformRebound' in row and domain == 2)
     pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
     for i, image in enumerate(row['images']):
         offset = 210 + 12 * i
@@ -285,14 +321,29 @@ def patch_channels(recipe):
     return tuple(common ^ (last_d + channel) ^ extra for channel, extra in enumerate(per_patch))
 
 
+def uniform_stage_sums(rebound, upper_geometry_bindings):
+    windows = REBOUND_WINDOWS if rebound else {}
+    sums = []
+    for index, reflected in enumerate(uniform_bindings(upper_geometry_bindings)):
+        fold = uniform_default_word(index, 0, rebound) ^ uniform_default_word(index, 1023, rebound)
+        for binding in sorted(reflected):
+            window = windows.get(binding, binding)
+            fold = ((fold * 33) ^ uniform_ubo_word(window, 0) ^ uniform_ubo_word(window, 4095)) & 0xffffffff
+        sums.append(fold)
+    return sums
+
+
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
-                   pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False):
+                   pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
+                   uniform_rebound=False, upper_geometry_bindings=False):
     expected = bytearray([0xa5] * 4096)
-    signature = STAGE_SUMS[0]
+    sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
+        uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
+    signature = sums[0]
     if attribute_capacity:
         for index, words in enumerate(vertex_attribute_row(254)):
             signature = ((signature * 33) ^ words[index % 4]) & 0xffffffff
-    color = functools.reduce(operator.xor, STAGE_SUMS[1:], signature ^ vertex_xor)
+    color = functools.reduce(operator.xor, sums[1:], signature ^ vertex_xor)
     if not pixel_mask:
         color ^= bits(0.75) ^ bits(0.25)
     point = patch_channels(patch_recipe) if patch_recipe else (color,) * 4
@@ -327,7 +378,9 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            instance_divisor=row.get('instanceDivisor', False),
                                            pixel_mask=row.get('pixelMask', False),
                                            ordinary=row.get('ordinaryDraw', False),
-                                           attribute_capacity=row.get('attributeCapacity', False)))
+                                           attribute_capacity=row.get('attributeCapacity', False),
+                                           uniform_rebound=row.get('uniformRebound', False),
+                                           upper_geometry_bindings='uniformRebound' in row and row['domain'] == 2))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

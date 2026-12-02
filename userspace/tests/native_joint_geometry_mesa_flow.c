@@ -17,6 +17,7 @@
 
 enum { WIDTH = 4, HEIGHT = 4, IMAGE_PITCH = 192,
     IMAGE_OFFSET = 64, UBO_STRIDE = 16448, UBO_BYTES = 16384, DEFAULT_WORDS = 1024,
+    SHARED_TCS_BINDING = 23, SHARED_TES_BINDING = 35, REBOUND_FS_WINDOW = 72,
     WIDE_ATTRIBUTES = 16, AUX_VERTEX_BYTES = (WIDE_ATTRIBUTES - 1) * 4 * sizeof(uint32_t) };
 /* The retained compiler API uses native stage IDs in linked order. */
 static const unsigned stages[] = {0, 4, 5, 3, 1};
@@ -176,7 +177,8 @@ static const struct feedback_link_case feedback_links[] = {
 };
 
 static struct opengpu_native_five_source *compile_sources(struct pipe_context *pipe, const char *directory,
-    unsigned domain, bool vertex_mutation, void *bound_shaders[5], const struct feedback_link_case *feedback)
+    unsigned domain, bool vertex_mutation, void *bound_shaders[5], const struct feedback_link_case *feedback,
+    struct opengpu_native_five_source **rebound_source)
 {
     static const char *const suffixes[] = {"vert", "tesc", "tese", "geom", "frag"};
     char filenames[5][4096];
@@ -221,7 +223,9 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
         assert(shaders[s]);
         callbacks[s].bind(pipe, shaders[s]);
     }
-    struct opengpu_native_joint_view ubo = view(pipe->screen, 72 * UBO_STRIDE + 256, 0);
+    /* Reserve one additional data window for the new contents of API binding 71. */
+    const unsigned windows = rebound_source ? REBOUND_FS_WINDOW + 1 : 72;
+    struct opengpu_native_joint_view ubo = view(pipe->screen, windows * UBO_STRIDE + 256, 0);
     uint32_t *values = map_view(&ubo);
     for (unsigned i = 0; i < ubo.bytes / 4; i++)
         values[i] = 0x13579bdfu + i * 33u;
@@ -259,23 +263,38 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     }
     pipe->set_constant_buffer(pipe, rebound_stage, rebound_slot, false, NULL);
     assert(!opengpu_native_five_context_source(pipe) && errno == EINVAL);
-    struct opengpu_native_joint_view rebound = view(pipe->screen, UBO_BYTES, 64);
-    memset(map_view(&rebound), 0x5a, UBO_BYTES);
-    buffers[71] = rebound.resource;
-    offsets[71] = rebound.offset;
+    struct opengpu_native_joint_view rebound = {0};
+    if (rebound_source) {
+        assert(buffers[SHARED_TCS_BINDING] == ubo.resource && buffers[SHARED_TES_BINDING] == ubo.resource &&
+            buffers[71] == ubo.resource);
+        offsets[SHARED_TES_BINDING] = offsets[SHARED_TCS_BINDING];
+        offsets[71] = 4 + REBOUND_FS_WINDOW * UBO_STRIDE;
+    } else {
+        rebound = view(pipe->screen, UBO_BYTES, 64);
+        memset(map_view(&rebound), 0x5a, UBO_BYTES);
+        buffers[71] = rebound.resource;
+        offsets[71] = rebound.offset;
+    }
     assert(!opengpu_native_five_bind_ubos(link, pipe, buffers, offsets, sizes));
     uint32_t replacement_defaults[DEFAULT_WORDS] = {0};
     assert(!opengpu_native_five_bind_defaults(link, pipe, 1, replacement_defaults, DEFAULT_WORDS));
     struct pipe_constant_buffer current;
     assert(!opengpu_native_joint_geometry_uniform_binding(pipe, rebound_stage, rebound_slot, &current));
-    assert(current.buffer == rebound.resource && current.buffer_offset == rebound.offset &&
+    assert(current.buffer == buffers[71] && current.buffer_offset == offsets[71] &&
         current.buffer_size == UBO_BYTES);
     assert(!opengpu_native_joint_geometry_uniform_binding(pipe, PIPE_SHADER_FRAGMENT, 0, &current));
     assert(current.buffer_offset == 0 && current.buffer_size == sizeof(replacement_defaults));
     const void *current_defaults = pipe_opengpu_resource_map(opengpu_resource(current.buffer)->gpu);
     assert(current_defaults && !memcmp(current_defaults, replacement_defaults, sizeof(replacement_defaults)));
-    /* The submitter receives the old binding 71 and FS default window
-     * after both have been rebound and the caller releases its references. */
+    if (rebound_source) {
+        *rebound_source = opengpu_native_five_context_source(pipe);
+        struct opengpu_native_five_description before, after;
+        assert(*rebound_source && !opengpu_native_five_source_describe(source, &before) &&
+            !opengpu_native_five_source_describe(*rebound_source, &after));
+        for (unsigned s = 0; s < 5; ++s)
+            assert(before.code[s].handle == after.code[s].handle);
+    }
+    /* Retain the captured inputs while releasing the caller's bindings. */
     for (unsigned i = 0; i < 5; i++)
         for (unsigned slot = 0; slot < 13; slot++)
             pipe->set_constant_buffer(pipe, pipe_stages[i], slot, false, NULL);
@@ -296,7 +315,7 @@ static void check_feedback_link(struct pipe_context *pipe, const char *sources)
     for (unsigned domain = 0; domain < 3; domain++) {
         const struct feedback_link_case *link = &feedback_links[domain];
         struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, false, NULL,
-            link);
+            link, NULL);
         struct opengpu_native_five_description shader;
         assert(!opengpu_native_five_source_describe(source, &shader));
         assert(shader.fragment.metadata.abi_version == 10);
@@ -563,7 +582,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                                  const struct feedback_link_case *feedback, bool feedback_append)
 {
     void *shaders[5];
-    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, false, shaders, feedback);
+    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, false, shaders, feedback, NULL);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
     assert(shader.fragment.metadata.writes_sample_mask &&
@@ -769,11 +788,10 @@ static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context
 }
 
 static void submit_domain(struct pipe_context *pipe,
-    const char *sources, const char *directory, unsigned record, unsigned domain, bool vertex_mutation,
+    struct opengpu_native_five_source *source, const char *directory, unsigned record, unsigned domain,
     enum patch_recipe patch, bool instance_divisor, bool pixel_mask, bool attribute_capacity,
     unsigned fragment_abi, FILE *layout)
 {
-    struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, vertex_mutation, NULL, NULL);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader));
     assert(shader.vertex_layout.attributes == (attribute_capacity ? WIDE_ATTRIBUTES : 1) &&
@@ -902,6 +920,7 @@ int main(int argc, char **argv)
     if (!strcmp(option, "--vertex-uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_VERTEX_RECOVERY;
     if (!strcmp(option, "--fragment-uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_FRAGMENT_RECOVERY;
     const bool uniform_recovery = recipe != JOINT_GEOMETRY_LIVE_NORMAL;
+    const bool uniform_rebind = !strcmp(option, "--uniform-rebind");
     const bool vertex_mutation = !strcmp(option, "--vertex-mutation");
     const bool paired_full_patch = !strcmp(option, "--paired-full-patch");
     const bool paired_mixed_patch = !strcmp(option, "--paired-mixed-patch");
@@ -931,10 +950,10 @@ int main(int argc, char **argv)
     const bool attribute_capacity = attribute_domain >= 0 || !strcmp(option, "--attribute-capacity");
     if (paired) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED;
     if (argc != 4 && (argc != 5 ||
-        (!uniform_recovery && !vertex_mutation && !full_patch_run && !mixed_patch_run &&
+        (!uniform_recovery && !uniform_rebind && !vertex_mutation && !full_patch_run && !mixed_patch_run &&
          !paired && !instance_divisor && !pixel_mask && !attribute_capacity))) {
         fputs("usage: native-five-geometry SOURCES PROFILE_OR_--cpu-preflight_OR_--full-patch-preflight SESSION_DIR "
-              "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--vertex-mutation|"
+              "[--uniform-recovery|--vertex-uniform-recovery|--fragment-uniform-recovery|--uniform-rebind|--vertex-mutation|"
               "--full-patch|--mixed-patch|--paired|--paired-full-patch|--paired-mixed-patch|"
               "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N] "
@@ -991,13 +1010,21 @@ int main(int argc, char **argv)
     fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"galliumInputs\":true,\"records\":[",
         context, cpu_preflight ? "true" : "false");
     const unsigned count = uniform_recovery ? JOINT_GEOMETRY_MESA_RECOVERY_RECORDS :
-        (vertex_mutation ? 2 : 1) * JOINT_GEOMETRY_LIVE_RECORDS;
+        (vertex_mutation || uniform_rebind ? 2 : 1) * JOINT_GEOMETRY_LIVE_RECORDS;
     const unsigned per_domain = count / JOINT_GEOMETRY_LIVE_RECORDS;
     const unsigned fragment_abi = abi10 ? 10 : 5;
-    for (unsigned record = 0; record < count; record++)
-        submit_domain(pipe, argv[1], argv[3], record, record / per_domain,
-            vertex_mutation && record % per_domain != 0, patch, instance_divisor, pixel_mask, attribute_capacity,
+    struct opengpu_native_five_source *rebound_source = NULL;
+    for (unsigned record = 0; record < count; record++) {
+        const unsigned domain = record / per_domain;
+        struct opengpu_native_five_source *source = rebound_source;
+        rebound_source = NULL;
+        if (!source)
+            source = compile_sources(pipe, argv[1], domain, vertex_mutation && record % per_domain != 0,
+                NULL, NULL, uniform_rebind ? &rebound_source : NULL);
+        submit_domain(pipe, source, argv[3], record, domain, patch, instance_divisor, pixel_mask, attribute_capacity,
             fragment_abi, layout);
+    }
+    assert(!rebound_source);
     fputs("]}\n", layout);
     assert(!fclose(layout));
 
@@ -1012,6 +1039,8 @@ int main(int argc, char **argv)
     native_kernel_profile_destroy(profile);
     if (uniform_recovery)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_RECOVERY_DUT_CLEANUP records=27 domains=isoline,triangle,quad");
+    else if (uniform_rebind)
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_REBIND_DUT_CLEANUP records=6 domains=isoline,triangle,quad");
     else if (vertex_mutation)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_VERTEX_MUTATION_DUT_CLEANUP records=6 domains=isoline,triangle,quad");
     else if (full_patch_run)

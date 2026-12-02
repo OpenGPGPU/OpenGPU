@@ -103,7 +103,7 @@ void main() {{
 
 
 def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False,
-                           pixel_mask=False, feedback=False, attribute_capacity=False):
+                           pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False):
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
         name = f'domain-{index}'
         write_sources(directory, name, False)
@@ -129,6 +129,10 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
         fragment.write_text(fragment.read_text().replace('color1=color0;', output + 'color1=color0;'))
         geometry = directory / f'{name}.geom'
         text = geometry.read_text().replace('layout(line_strip,max_vertices=2)', 'layout(points,max_vertices=2)')
+        if uniform_rebind and domain == 'quads':
+            text, changed = re.subn(r'(?<=binding=)(3[6-9]|4[0-7])\b',
+                                    lambda match: str(int(match[0]) + 12), text)
+            assert changed == 12
         if feedback:
             fragment.write_text(fragment.read_text().replace('layout(location=15) flat in uvec4 forwarded',
                                                              'layout(location=1) flat in uvec4 forwarded'))
@@ -222,6 +226,8 @@ def main():
                     help='generate original 32-by-60 plus 120 per-patch component programs')
     geometry_cases.add_argument('--geometry-pixel-mask', action='store_true',
                     help='generate GS-linked ESSL sample mask outputs for ABI10')
+    geometry_cases.add_argument('--geometry-uniform-rebind', action='store_true',
+                    help='cover API bindings 48 through 59 in the quad GS')
     ap.add_argument('--geometry-attribute-capacity', action='store_true',
                     help='generate an original VS using all 16 vertex attribute slots')
     ap.add_argument('--geometry-feedback', action='store_true',
@@ -239,6 +245,8 @@ def main():
         ap.error('--geometry-mixed-patch requires --joint-geometry-producer')
     if a.geometry_pixel_mask and not a.joint_geometry_producer:
         ap.error('--geometry-pixel-mask requires --joint-geometry-producer')
+    if a.geometry_uniform_rebind and not a.joint_geometry_producer:
+        ap.error('--geometry-uniform-rebind requires --joint-geometry-producer')
     if a.geometry_attribute_capacity and not a.joint_geometry_producer:
         ap.error('--geometry-attribute-capacity requires --joint-geometry-producer')
     if a.geometry_attribute_capacity and (a.geometry_vertex_mutation or a.geometry_full_patch or a.geometry_mixed_patch):
@@ -382,7 +390,7 @@ def main():
         write_geometry_sources(sources, vertex_mutation=a.geometry_vertex_mutation,
                                full_patch=a.geometry_full_patch, mixed_patch=a.geometry_mixed_patch,
                                pixel_mask=a.geometry_pixel_mask, feedback=a.geometry_feedback,
-                               attribute_capacity=a.geometry_attribute_capacity)
+                               attribute_capacity=a.geometry_attribute_capacity, uniform_rebind=a.geometry_uniform_rebind)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,
