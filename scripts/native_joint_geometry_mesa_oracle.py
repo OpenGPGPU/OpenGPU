@@ -2,6 +2,7 @@
 """Independent original indexed PATCHES, RX/GUR graph and MRT4 result checks."""
 
 import functools
+from fractions import Fraction
 import operator
 import struct
 
@@ -43,6 +44,15 @@ TESSELLATION_PRIMITIVES = {
     'fractional-even': (4, 8, 10),
     'fractional-odd': (3, 9, 12),
     'point': (3, 5, 6),
+}
+# The one-line fixture's edge positions at the configured level. Fractional
+# spacing keeps the short segments at the ends and spaces all inner edges
+# by the reciprocal of the level.
+ISOLINE_EDGE_COORDINATES = {
+    'equal': (0, Fraction(1, 2), 1),
+    'fractional-even': (0, Fraction(1, 18), Fraction(1, 2), Fraction(17, 18), 1),
+    'fractional-odd': (0, Fraction(1, 10), Fraction(9, 10), 1),
+    'point': (0, Fraction(1, 2), 1),
 }
 PATCH_ENDPOINT_VARIANTS = ('high', 'low', 'mutation')
 PATCH_ENDPOINT_RECORDS = RECORDS * len(PATCH_ENDPOINT_VARIANTS)
@@ -460,7 +470,8 @@ def uniform_stage_sums(rebound, upper_geometry_bindings):
 
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
-                   uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None, primitive_id=0):
+                   uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
+                   primitive_id=0, isoline_mode=None):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -474,8 +485,15 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
              if patch_recipe else (color,) * 4)
     # Each GS output covers the same pixel. The FS includes the forwarded
     # primitive ID, so the final samples must contain the last primitive's ID.
-    point = tuple(channel ^ primitive_id for channel in point)
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)
+    colors = {(x, POINT_Y): tuple(channel ^ primitive_id for channel in point) for x in point_x}
+    if isoline_mode is not None:
+        scale = 1 << 24
+        words = [bits(round(coordinate * scale) / scale) for coordinate in ISOLINE_EDGE_COORDINATES[isoline_mode]]
+        pairs = zip(words, words if isoline_mode == 'point' else words[1:])
+        colors = {(1 + (index & 1), 1 + (index >> 1)):
+                  (point[0] ^ index, point[1] ^ index, point[2] ^ index ^ left, point[3] ^ index ^ right)
+                  for index, (left, right) in enumerate(pairs)}
     samples = 4 if pixel_mask else 1
     pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
     offset = 0 if ordinary else IMAGE_OFFSET
@@ -483,8 +501,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
         for x in range(IMAGE_WIDTH):
             for sample in range(samples):
                 # The centered 4x point covers all samples before the shader applies mask 0b0101.
-                shaded = rendered and x in point_x and y == POINT_Y and (not pixel_mask or sample in (0, 2))
-                channels = point if shaded else FRAME_CLEAR[attachment]
+                shaded = rendered and (not pixel_mask or sample in (0, 2))
+                channels = colors.get((x, y), FRAME_CLEAR[attachment]) if shaded else FRAME_CLEAR[attachment]
                 struct.pack_into('<4I', expected, offset + y * pitch + (x * samples + sample) * 16, *channels)
     return bytes(expected)
 
@@ -510,7 +528,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            attribute_capacity=row.get('attributeCapacity', False),
                                            uniform_rebound=row.get('uniformRebound', False),
                                            upper_geometry_bindings='uniformRebound' in row and row['domain'] == 2,
-                                           primitive_id=row.get('tessellationPrimitives', 1) - 1))
+                                           primitive_id=row.get('tessellationPrimitives', 1) - 1,
+                                           isoline_mode=row.get('tessellationMode') if row['domain'] == 0 else None))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')
