@@ -996,6 +996,26 @@ from `scripts/build_mesa_opengpu.sh`. Build
 `src/gallium/drivers/opengpu/libopengpu_gallium.a` and
 `src/gallium/targets/dri/libgallium_dri.so` with Ninja.
 
+#### Complete TES patch layouts with four samples
+
+The full-capacity, assertion-enabled GJP4 DUT passed ordinary Gallium
+PATCHES draws in all three domains for both the 32×64 and 32×60 + 120
+layouts. Each of the six draws used 32 original indexed inputs and
+four 4×4 multisample attachments. The independent verifier checked the
+protected shader code and patch layout, stores to samples 0 and 2,
+clear values in samples 1 and 3, physical guards, fence retirement and
+acknowledged mapping cleanup.
+
+```sh
+for layout in full mixed; do
+  for domain in isoline triangle quad; do
+    python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+      --ordinary-draw "$domain" --ordinary-patch-layout "$layout" \
+      --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+  done
+done
+```
+
 ### Joint GS transform feedback
 
 The optional joint geometry pipeline sends original GS output through the
