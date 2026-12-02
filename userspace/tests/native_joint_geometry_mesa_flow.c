@@ -18,7 +18,8 @@
 enum { WIDTH = 4, HEIGHT = 4, IMAGE_PITCH = 192,
     IMAGE_OFFSET = 64, UBO_STRIDE = 16448, UBO_BYTES = 16384, DEFAULT_WORDS = 1024,
     SHARED_TCS_BINDING = 23, SHARED_TES_BINDING = 35, REBOUND_FS_WINDOW = 72,
-    WIDE_ATTRIBUTES = 16, AUX_VERTEX_BYTES = (WIDE_ATTRIBUTES - 1) * 4 * sizeof(uint32_t) };
+    WIDE_ATTRIBUTES = 16, AUX_VERTEX_BYTES = (WIDE_ATTRIBUTES - 1) * 4 * sizeof(uint32_t),
+    PATCH_CONTROL_POINTS = 32 };
 /* The retained compiler API uses native stage IDs in linked order. */
 static const unsigned stages[] = {0, 4, 5, 3, 1};
 static const enum pipe_shader_type pipe_stages[] = {PIPE_SHADER_VERTEX, PIPE_SHADER_TESS_CTRL,
@@ -179,7 +180,7 @@ static const struct feedback_link_case feedback_links[] = {
 enum shader_mutation { MUTATE_VERTEX = 0, MUTATE_EVALUATION = 2, MUTATE_NONE = 5 };
 
 static struct opengpu_native_five_source *compile_sources(struct pipe_context *pipe, const char *directory,
-    unsigned domain, enum shader_mutation mutation, bool low_patch_endpoint,
+    unsigned domain, unsigned input_vertices, enum shader_mutation mutation, bool low_patch_endpoint,
     void *bound_shaders[5], const struct feedback_link_case *feedback,
     struct opengpu_native_five_source **rebound_source)
 {
@@ -212,7 +213,7 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     };
     void *shaders[5];
     assert(pipe->set_patch_vertices);
-    pipe->set_patch_vertices(pipe, 2);
+    pipe->set_patch_vertices(pipe, input_vertices);
     for (unsigned s = 0; s < 5; s++) {
         assert(callbacks[s].create && callbacks[s].bind && callbacks[s].destroy);
         struct pipe_shader_state state = {.type = PIPE_SHADER_IR_NIR};
@@ -319,8 +320,8 @@ static void check_feedback_link(struct pipe_context *pipe, const char *sources)
     const unsigned raw[][3] = {{64, 0, 8}, {8, 64, 0}, {0, 8, 64}};
     for (unsigned domain = 0; domain < 3; domain++) {
         const struct feedback_link_case *link = &feedback_links[domain];
-        struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, MUTATE_NONE, false, NULL,
-            link, NULL);
+        struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, 2, MUTATE_NONE, false,
+            NULL, link, NULL);
         struct opengpu_native_five_description shader;
         assert(!opengpu_native_five_source_describe(source, &shader));
         assert(shader.fragment.metadata.abi_version == 10);
@@ -588,7 +589,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
 {
     void *shaders[5];
     struct opengpu_native_five_source *source =
-        compile_sources(pipe, sources, domain, MUTATE_NONE, false, shaders, feedback, NULL);
+        compile_sources(pipe, sources, domain, 2, MUTATE_NONE, false, shaders, feedback, NULL);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
     assert(shader.fragment.metadata.writes_sample_mask &&
@@ -721,7 +722,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
 
 static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context *pipe,
     const struct opengpu_native_joint_view *vertices, const struct opengpu_native_joint_view *indices,
-    const struct opengpu_native_joint_view *extra, unsigned instances, unsigned divisor)
+    const struct opengpu_native_joint_view *extra, unsigned input_vertices, unsigned instances, unsigned divisor)
 {
     struct pipe_vertex_buffer buffers[] = {
         {.stride = 16, .buffer_offset = vertices->offset + 16, .buffer.resource = vertices->resource},
@@ -741,7 +742,9 @@ static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context
     pipe->bind_vertex_elements_state(pipe, ve);
     struct pipe_draw_info info = {.mode = PIPE_PRIM_PATCHES, .index_size = 1, .primitive_restart = true,
         .index.resource = indices->resource, .start_instance = 7, .instance_count = instances, .restart_index = 255};
-    const struct pipe_draw_start_count_bias draw = {.start = indices->offset + 1, .count = 2, .index_bias = -1};
+    const struct pipe_draw_start_count_bias draw = {
+        .start = indices->offset + 1, .count = input_vertices, .index_bias = -1,
+    };
     struct opengpu_native_joint_catalog_draw captured;
     assert(!opengpu_native_joint_capture_draw(pipe, &info, &draw, ARRAY_SIZE(elements), &captured));
     unsigned split = captured.attributes[1].binding;
@@ -762,7 +765,7 @@ static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context
     beyond.start = indices->offset + indices->bytes - 1;
     assert(opengpu_native_joint_capture_draw(pipe, &info, &beyond, 1, &captured) && errno == EINVAL);
     assert(captured.indices.resource == indices->resource && captured.indices.offset == draw.start &&
-        captured.indices.bytes == 2);
+        captured.indices.bytes == input_vertices);
 
     const struct pipe_draw_start_count_bias short_draw = {.start = 1, .count = 1};
     for (unsigned size = 2; size <= 4; size *= 2) {
@@ -795,7 +798,7 @@ static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context
 
 static void submit_domain(struct pipe_context *pipe,
     struct opengpu_native_five_source *source, const char *directory, unsigned record, unsigned domain,
-    enum patch_recipe patch, bool instance_divisor, bool pixel_mask, bool attribute_capacity,
+    enum patch_recipe patch, unsigned input_vertices, bool instance_divisor, bool pixel_mask, bool attribute_capacity,
     unsigned fragment_abi, FILE *layout)
 {
     struct opengpu_native_five_description shader;
@@ -812,7 +815,8 @@ static void submit_domain(struct pipe_context *pipe,
         const struct opengpu_native_tess_layout *tcs = &shader.tess[0].layout, *tes = &shader.tess[1].layout;
         const unsigned vertex_components = patch == PATCH_MIXED ? 60 : 64;
         const unsigned patch_components = patch == PATCH_MIXED ? 120 : 0;
-        assert(tcs->output_vertices == 32 && tcs->output_components == vertex_components &&
+        assert(tcs->input_vertices == input_vertices && tcs->output_vertices == 32 &&
+            tcs->output_components == vertex_components &&
             tcs->patch_components == patch_components);
         assert(tes->owned_patch_reads == 1 && tes->input_components == vertex_components &&
             tes->tes_patch_layout.output_vertices == 32 &&
@@ -830,6 +834,11 @@ static void submit_domain(struct pipe_context *pipe,
     float first[4] = {center, center, 0, 1}, second[4] = {-0.75f, -0.75f, 0, 1};
     memcpy((char *)map_view(&vertices) + 254 * 16, first, sizeof(first));
     memcpy((char *)map_view(&vertices) + 2 * 16, second, sizeof(second));
+    /* Payload from the last indexed vertex affects the TCS result. */
+    for (unsigned vertex = 3; vertex <= input_vertices; vertex++) {
+        const uint32_t position[] = {0x3f000000u + 0x17u + vertex, 0xbf400000u, 0u, 0x3f800000u};
+        memcpy((char *)map_view(&vertices) + vertex * 16, position, sizeof(position));
+    }
     const unsigned instances = instance_divisor ? 5 : 1;
     if (instance_divisor) {
         const float positions[][4] = {
@@ -837,16 +846,22 @@ static void submit_domain(struct pipe_context *pipe,
         };
         memcpy((char *)map_view(&vertices) + 7 * 16, positions, sizeof(positions));
     }
-    struct opengpu_native_joint_view indices = view(screen, 4, 2);
-    memcpy(map_view(&indices), (unsigned char[]){4, 255, 3, 0}, 4);
+    struct opengpu_native_joint_view indices = view(screen, input_vertices + 2, 2);
+    uint8_t *index_data = map_view(&indices);
+    index_data[0] = 4;
+    index_data[1] = 255;
+    for (unsigned vertex = 2; vertex <= input_vertices; vertex++)
+        index_data[vertex] = vertex + 1;
+    index_data[input_vertices + 1] = 0;
     struct opengpu_native_joint_view extra = {0};
     if (attribute_capacity)
         extra = extra_vertex_attributes(screen);
     struct opengpu_native_joint_catalog_draw draw =
-        capture_draw(pipe, &vertices, &indices, extra.resource ? &extra : NULL, instances, instance_divisor ? 2 : 0);
+        capture_draw(pipe, &vertices, &indices, extra.resource ? &extra : NULL, input_vertices, instances,
+            instance_divisor ? 2 : 0);
     draw.token = 41 + record;
     draw.scratch = view(screen, (7 + 4 * shader.vertex_layout.attributes + 4 * shader.vertex_layout.varyings) * 512, 64);
-    struct opengpu_native_joint_invocation invocation = {(UINT64_C(1) << 32) + record + 3, 0, 2};
+    struct opengpu_native_joint_invocation invocation = {(UINT64_C(1) << 32) + record + 3, 0, input_vertices};
     struct opengpu_native_joint_range_request range = {
         .flags = 3, .task_id_base = 60 + record * 8, .patch_count = instances, .patches_per_instance = 1, .instances = instances,
     };
@@ -1023,6 +1038,7 @@ int main(int argc, char **argv)
         patch_endpoints ? 3 : vertex_mutation || uniform_rebind ? 2 : 1;
     const unsigned count = per_domain * JOINT_GEOMETRY_LIVE_RECORDS;
     const unsigned fragment_abi = abi10 ? 10 : 5;
+    const unsigned input_vertices = patch_endpoints ? PATCH_CONTROL_POINTS : 2;
     struct opengpu_native_five_source *rebound_source = NULL;
     for (unsigned record = 0; record < count; record++) {
         const unsigned domain = record / per_domain;
@@ -1032,11 +1048,11 @@ int main(int argc, char **argv)
         if (!source) {
             const enum shader_mutation mutation = vertex_mutation && variant != 0 ? MUTATE_VERTEX :
                 patch_endpoints && variant == 2 ? MUTATE_EVALUATION : MUTATE_NONE;
-            source = compile_sources(pipe, argv[1], domain, mutation, patch_endpoints && variant == 1,
+            source = compile_sources(pipe, argv[1], domain, input_vertices, mutation, patch_endpoints && variant == 1,
                 NULL, NULL, uniform_rebind ? &rebound_source : NULL);
         }
-        submit_domain(pipe, source, argv[3], record, domain, patch, instance_divisor, pixel_mask, attribute_capacity,
-            fragment_abi, layout);
+        submit_domain(pipe, source, argv[3], record, domain, patch, input_vertices, instance_divisor, pixel_mask,
+            attribute_capacity, fragment_abi, layout);
     }
     assert(!rebound_source);
     fputs("]}\n", layout);
