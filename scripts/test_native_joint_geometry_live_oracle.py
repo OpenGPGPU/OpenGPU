@@ -697,7 +697,35 @@ class JointGeometryLiveOracle(unittest.TestCase):
             run.assert_called_once()
             self.assertIs(run.call_args.kwargs['companion_read_fault'], True)
 
-    def test_original_uniform_recovery_selects_stage_private_endpoints(self):
+    def test_uniform_rebind_selects_the_original_gjp4_namespace(self):
+        import qualify_native_joint_geometry_live as controller
+        from test_native_five import write_geometry_sources
+
+        args = ['geometry-live', '--executor-build', str(ROOT), '--dut-dir', str(ROOT),
+                '--original-uniform-rebind']
+        with patch.object(sys, 'argv', args), patch('sys.stderr'), self.assertRaises(SystemExit):
+            controller.main()
+        with (patch.object(sys, 'argv', args + ['--gjp4-profile', '--full-capacity']),
+              patch('builtins.print'), patch.object(controller, 'run') as run):
+            controller.main()
+            run.assert_called_once()
+            self.assertTrue(run.call_args.kwargs['mesa'])
+            self.assertTrue(run.call_args.kwargs['uniform_rebind'])
+            self.assertTrue(run.call_args.kwargs['full_capacity'])
+        command = controller.docker_command(Path('/joint-out'), 'rebind', 30,
+            mesa_root=Path('/gpu'), gjp4_profile=True, uniform_rebind=True)
+        self.assertIn('--geometry-uniform-rebind', command[-1])
+        self.assertTrue(command[-1].endswith('--uniform-rebind --gjp4-profile'))
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parent) as directory:
+            sources = Path(directory)
+            write_geometry_sources(sources, uniform_rebind=True)
+            for domain in range(3):
+                bindings = set(map(int, re.findall(r'binding=(\d+)', (sources / f'domain-{domain}.geom').read_text())))
+                self.assertEqual(bindings, set(range(48, 60) if domain == 2 else range(36, 48)))
+
+    def test_uniform_graph_checks_private_endpoints_and_rebound_sharing(self):
         identity = (7, 11, 41)
         roots, values = [], {}
         block_base = 0x200000
@@ -732,6 +760,72 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     'ubo': block_base + (binding + 1) * 16384 - 64}
             for stage, binding in ((0, 11), (4, 23), (5, 35), (3, 47), (1, 71))
         })
+
+        control_table, eval_table = (values[root][10] for root in roots[1:3])
+        shared_slot = slots[BINDINGS[1].index(23)]
+        shared_address = control_table + shared_slot * 64
+        stage_mask = list(values[shared_address])
+        stage_mask[7] = 0x30
+        values[shared_address] = tuple(stage_mask)
+        eval_slots = []
+        private_slots = iter(range(11))
+        for old_slot, binding in zip(slots, BINDINGS[2]):
+            if binding == 35:
+                eval_slots.append(shared_slot)
+            else:
+                slot = next(private_slots)
+                view = list(values[eval_table + old_slot * 64])
+                view[6] = slot
+                values[control_table + slot * 64] = tuple(view)
+                eval_slots.append(slot)
+
+        def remap_evaluation(slot_list):
+            root = list(values[roots[2]])
+            root[8:10] = [sum(slot << (5 * index) for index, slot in enumerate(group))
+                          for group in (slot_list[:6], slot_list[6:])]
+            root[10:12] = values[roots[1]][10:12]
+            values[roots[2]] = tuple(root)
+
+        remap_evaluation(eval_slots)
+        fragment_table = values[roots[4]][10]
+        fragment_address = fragment_table + slots[BINDINGS[4].index(71)] * 64
+        fragment_view = values[fragment_address]
+        old_base = fragment_view[8]
+        new_base = block_base + 72 * 16384
+        new_end = new_base + 16384
+        new_words = tuple(0x13579bdf + (1 + 72 * 4112 + word) * 33 for word in range(4096))
+        values[fragment_address] = (*fragment_view[:8], new_base, new_end, 0, new_base, new_end, 0, 1, 0)
+        values[new_base] = new_words
+        values[default_base + STAGES[4] * 4096] = (0,) * 1024
+        rebound = uniform_graph(read, roots, identity, rebound=True)
+        self.assertEqual(rebound[4]['ubo'], rebound[5]['ubo'])
+        self.assertEqual(rebound[1]['ubo'], new_end - 64)
+
+        shared_view = list(values[shared_address])
+        values[shared_address] = (*shared_view[:7], 0x10, *shared_view[8:])
+        with self.assertRaisesRegex(ValueError, 'GUB bounds or owner'):
+            uniform_graph(read, roots, identity, rebound=True)
+        values[shared_address] = tuple(shared_view)
+        values[new_base] = values[old_base]
+        with self.assertRaisesRegex(ValueError, 'original API uniform window changed'):
+            uniform_graph(read, roots, identity, rebound=True)
+        values[new_base] = new_words
+        shared_view[6] = 11
+        values[control_table + 11 * 64] = tuple(shared_view)
+        eval_slots[BINDINGS[2].index(35)] = 11
+        remap_evaluation(eval_slots)
+        with self.assertRaisesRegex(ValueError, 'one GUB3 entry'):
+            uniform_graph(read, roots, identity, rebound=True)
+
+    def test_original_and_rebound_mrt_pixels_differ_in_both_binding_ranges(self):
+        offset = IMAGE_OFFSET + POINT_Y * FRAME_PITCH + POINT_X * 16
+        for upper, before, after in ((False, 0x87590241, 0xe2397ea0), (True, 0x209b63c1, 0x45fb1f20)):
+            for attachment in range(4):
+                original = expected_image(attachment, upper_geometry_bindings=upper)
+                rebound = expected_image(attachment, upper_geometry_bindings=upper, uniform_rebound=True)
+                self.assertEqual(struct.unpack_from('<4I', original, offset), (before,) * 4)
+                self.assertEqual(struct.unpack_from('<4I', rebound, offset), (after,) * 4)
+                self.assertEqual(original[:offset] + original[offset + 16:], rebound[:offset] + rebound[offset + 16:])
 
     def test_original_vertex_fault_retires_without_patch_or_frame_output(self):
         row = self.row
