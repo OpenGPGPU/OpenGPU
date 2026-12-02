@@ -370,7 +370,8 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
     enum joint_geometry_live_recipe recipe)
 {
     char name[96],path[4096];
-    const bool geometry_first=recipe==JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST;
+    const bool pair_recovery=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED_RECOVERY;
+    const bool geometry_first=recipe==JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST || pair_recovery;
     const bool paired=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED || geometry_first;
     if(cpu_preflight) {
         live_path(path,"record-0.capture");
@@ -396,8 +397,9 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
         const unsigned position=i%JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN;
         const unsigned mesa_position=i%JOINT_GEOMETRY_MESA_RECOVERY_PER_DOMAIN;
         const unsigned context_position=i%JOINT_GEOMETRY_MESA_CONTEXT_PER_DOMAIN;
+        const unsigned pair_position=i%JOINT_GEOMETRY_MESA_PAIRED_RECOVERY_PER_DOMAIN;
         const bool cancel=(recovery && position==3) || (mesa_recovery && (mesa_position==3 || mesa_position==7)) ||
-            (cross_context && context_position==2);
+            (cross_context && context_position==2) || (pair_recovery && pair_position==5);
         const bool read_fault=(recovery && position==2) || (mesa_recovery && (mesa_position==1 || mesa_position==5)) ||
             (cross_context && context_position==3);
         const bool write_fault=recovery && position==1;
@@ -405,6 +407,10 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
         live_path(path,name);
         int error;
         if(cancel)error=native_kernel_capture_joint_cancel(session,i,path,100000000,32);
+        else if(pair_recovery && pair_position==1)
+            error=native_kernel_capture_joint_vertex_uniform_read_fault(session,i,path,100000000,32);
+        else if(pair_recovery && pair_position==3)
+            error=native_kernel_capture_joint_uniform_read_fault(session,i,path,100000000,32);
         else if(read_fault)error=capture_read_fault(session,i,path,100000000,32);
         else if(write_fault)error=native_kernel_capture_joint_write_fault(session,i,path,100000000,32);
         else error=native_kernel_capture(session,i,path,paired?1000000:100000000,32);

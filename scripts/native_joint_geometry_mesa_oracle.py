@@ -9,7 +9,7 @@ import struct
 from compute_owner_protocol import required_flags, uint
 from five_stage_frame_oracle import bits
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, NAMES, STAGES, STAGE_SUMS, require
-from native_joint_geometry_live_oracle import READ_FAULT_MODES, RECORDS, physical, verify_guards
+from native_joint_geometry_live_oracle import READ_FAULT_MODES, RECORDS, VERTEX_READ_FAULT, physical, verify_guards
 
 IMAGE_OFFSET = 64
 IMAGE_WIDTH = 4
@@ -62,6 +62,13 @@ CONTEXT_SWITCH_CASES = (
     (0, 'mutation', 'normal-healthy'), (1, 'low', 'normal-healthy'),
 )
 CONTEXT_SWITCH_RECORDS = RECORDS * len(CONTEXT_SWITCH_CASES)
+PAIRED_RECOVERY_CASES = (
+    ('high', 'normal', None, None),
+    ('low', VERTEX_READ_FAULT, 'vs', 'position'), ('low', 'normal-healthy', None, None),
+    ('mutation', 'read-fault', 'tes', 'default'), ('mutation', 'normal-healthy', None, None),
+    ('mutation', 'cancel', 'tes', 'default'), ('mutation', 'normal-healthy', None, None),
+)
+PAIRED_RECOVERY_RECORDS = RECORDS * len(PAIRED_RECOVERY_CASES)
 TES_MUTATION_XOR = 0x5a5a5a5a
 # Native stage ID and API binding for block11 in the linked ESSL recipe.
 UNIFORM_TARGETS = {'vs': (0, 11), 'tcs': (4, 23), 'tes': (5, 35), 'gs': (3, 47), 'fs': (1, 71)}
@@ -78,7 +85,7 @@ def mesa_case(index, uniform_recovery, cross_context=False):
 def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False,
                  patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
-                 tessellation_mode=None):
+                 tessellation_mode=None, paired_recovery=False):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     if ordinary:
@@ -98,6 +105,10 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                 'context switching requires original patch endpoints')
         required_flags(value, {'galliumInputs': True})
         fields.add('alternateContext')
+    if paired_recovery:
+        require(patch_recipe in PATCH_LAYOUTS and patch_endpoints and not (ordinary or uniform_recovery or cross_context),
+                'paired recovery requires original patch endpoints')
+        required_flags(value, {'galliumInputs': True})
     require(set(value) == fields, 'invalid Mesa geometry recipe')
     context = uint(value['context'])
     records = value['records']
@@ -108,6 +119,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         contexts = (context, alternate)
         row_fields.add('context')
         per_domain = len(CONTEXT_SWITCH_CASES)
+    elif paired_recovery:
+        per_domain = len(PAIRED_RECOVERY_CASES)
     elif patch_endpoints:
         require(patch_recipe in PATCH_LAYOUTS, 'original TES endpoints require a defined patch layout')
         per_domain = len(PATCH_ENDPOINT_VARIANTS)
@@ -156,6 +169,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             rows[-1]['patchRecipe'] = patch_recipe
         if cross_context:
             rows[-1]['patchEndpoint'] = endpoint
+        elif paired_recovery:
+            rows[-1].update(patchEndpoint=PAIRED_RECOVERY_CASES[variant][0], pairedRecovery=True)
         elif patch_endpoints:
             rows[-1]['patchEndpoint'] = PATCH_ENDPOINT_VARIANTS[variant]
         if instance_divisor:
@@ -392,6 +407,12 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     physical_lines = {name: {kind: physical(memory, satp, address, 64, 3)
                              for kind, address in uniform_lines[stage].items()}
                       for name, (stage, _) in UNIFORM_TARGETS.items()}
+    if row.get('pairedRecovery'):
+        # Use the last original indexed vertex. The input graph above verified
+        # all 32 positions and the signed base vertex in the captured draw.
+        last_vertex = index_bytes[-1] - 1
+        position_line = (draw[306] + 16 * last_vertex) & ~63
+        physical_lines['vs']['position'] = physical(memory, satp, position_line, 64, 3)
     return physical_lines, uniform_lines[UNIFORM_TARGETS['tes'][0]]['default']
 
 

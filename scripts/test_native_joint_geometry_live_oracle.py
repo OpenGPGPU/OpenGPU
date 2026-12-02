@@ -18,7 +18,7 @@ from native_joint_geometry_mesa_oracle import (
 
 from native_graphics_uniform_oracle import SparseMemory
 from native_joint_geometry_live_oracle import (
-    FEEDBACK_PROFILE, FRAGMENT_READ_FAULT, GEOMETRY_BASE, MAGIC, MODES, PIXEL_MASK_PROFILE, PROFILE, RECORDS,
+    FEEDBACK_PROFILE, FRAGMENT_READ_FAULT, GEOMETRY_BASE, GeometryPair, MAGIC, MODES, PIXEL_MASK_PROFILE, PROFILE, RECORDS,
     RECOVERY_RECORDS, TAIL_BASE,
     VERTEX_READ_FAULT, WORDS,
     address, capture, cleanup_checked, decode, detail_prefix, geometry_read_line, original_records,
@@ -75,21 +75,22 @@ def held(row, mode='normal', read_fault_line=0):
                 readOnlyGuards=True, sourceQualificationRequired=True)
 
 
-def packet(profile_value, row, *, recovery=False):
-    mode = record_mode(row['record'], recovery)
-    detail = held(row, mode)['gnz3'] if mode != 'cancel' else [0] * WORDS
+def packet(profile_value, row, *, recovery=False, mode=None):
+    if mode is None:
+        mode = record_mode(row['record'], recovery)
+    detail = () if mode == 'cancel' else detail_prefix(mode, 7, row)
     trace = [(1, 0xc4, 5, 0), (1, 0xc8, 15, 0), (1, 0xfc, 512, 0),
              (1, 0x108, 7, 0), (1, 0x10c, row['pass'], 0), (1, 0x110, row['generation'], 0),
              (1, 0x100, 0x474a0200 | (row['domain'] << 1), 0),
              (1, 0x14c, 0x80400011, 0), (1, 0x150, 0x80400011, 0), (1, 0xf4, 0x4000, 0),
              (1, 0x11c, 1, 0)]
-    checks = [] if mode == 'cancel' else [(0x124, 0xffffffff,
-        0x11f05 if mode == 'write-fault' else 0x10f05 if mode == 'read-fault' else 0x18705)]
+    fault_completion = {'write-fault': 0x11f05, 'read-fault': 0x10f05, VERTEX_READ_FAULT: 0x11705}
+    checks = [] if mode == 'cancel' else [(0x124, 0xffffffff, fault_completion.get(mode, 0x18705))]
     if checks:
         checks += [(address(index), 0xffffffff if index < 8 else 0,
                     detail[index] if index < 8 else 0) for index in range(WORDS)]
     magic = b'OGCAP008' if mode == 'write-fault' else b'OGCAP010' if mode == 'read-fault' else \
-            b'OGCAP009' if mode == 'cancel' else b'OGCAP007'
+            b'OGCAP009' if mode == 'cancel' else b'OGCAP012' if mode == VERTEX_READ_FAULT else b'OGCAP007'
     data = bytearray(magic)
     if mode == 'write-fault':
         data.extend(struct.pack('<QI', row['allocation'] + row['imageOffset'] + WRITE_FAULT_OFFSET, 0x8000))
@@ -326,6 +327,20 @@ class JointGeometryLiveOracle(unittest.TestCase):
         with self.assertRaises(ValueError):
             reset_receipt(dict(retired_value, status=0x21), 'retired', 5, 3, 0x9000,
                           0x80400011, ack_value)
+        pair = GeometryPair(3, 6, 0x80400011, 0x1000, 0x1400, 32, 0xa000, geometry_first=True)
+        held_pair = dict(held_value, companionCommandId=6, companionReadLine=0xa000,
+                         companionHeldReadCycles=8, companionOnlyResetCycles=0)
+        ack_pair = dict(ack_value, companionCommandId=6, companionReadLine=0xa000,
+                        companionHeldReadCycles=75, companionOnlyResetCycles=32)
+        retired_pair = dict(ack_pair, phase='retired', irq=1, irqAsserted=False, serviceCycles=300)
+        self.assertEqual(reset_receipt(held_pair, 'held', 5, 3, 0x9000, pair.satp, pair=pair), held_packet)
+        self.assertEqual(reset_receipt(ack_pair, 'ack', 5, 3, 0x9000, pair.satp, held_pair, pair=pair), ack_packet)
+        self.assertEqual(reset_receipt(retired_pair, 'retired', 5, 3, 0x9000, pair.satp, ack_pair, pair=pair),
+                         retired_packet)
+        for change in (dict(companionOnlyResetCycles=31), dict(companionHeldReadCycles=71),
+                       dict(companionReadLine=0x9000), dict(companionCommandId=5)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                reset_receipt(dict(ack_pair, **change), 'ack', 5, 3, 0x9000, pair.satp, held_pair, pair=pair)
 
     def test_geometry_read_line_uses_exact_gga_gng_rx_layout(self):
         row = dict(self.row, domain=1)
@@ -500,6 +515,16 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 result, pair = paired_capture(wire, discovery.discovery, 7, row, memory)
                 self.assertEqual(result[0], 5)
                 self.assertEqual(pair.command, 6)
+                for mode, magic in (('read-fault', b'OGCAP014'), (VERTEX_READ_FAULT, b'OGCAP015'),
+                                    ('cancel', b'OGCAP016'), ('normal-healthy', b'OGCAP013')):
+                    body = packet(discovery, row, mode=mode)
+                    recovery_wire = magic + wire[8:16 + len(actions) * 16] + body[8:]
+                    with self.subTest(mode=mode):
+                        self.assertEqual(paired_capture(recovery_wire, discovery.discovery, 7, row, memory,
+                                                        mode=mode), (result, pair))
+                        if mode != 'normal-healthy':
+                            with self.assertRaisesRegex(ValueError, 'paired capture wire'):
+                                paired_capture(recovery_wire, discovery.discovery, 7, row, memory)
                 struct.pack_into('<I', pages[0x12000], 4, 0x14 << 10 | 7)
             sparse(path, pages)
             with SparseMemory(path) as memory, self.assertRaisesRegex(ValueError, 'permissions'):
@@ -766,6 +791,26 @@ class JointGeometryLiveOracle(unittest.TestCase):
         command = controller.docker_command(Path('/joint-out'), 'hold-companion', 30, mesa_root=Path('/gpu'),
             patch_recipe='full', paired=True, gjp4_profile=True, hold_companion_read=True)
         self.assertTrue(command[-1].endswith('--paired-full-patch --gjp4-profile --hold-companion-read'))
+
+    def test_controller_pairs_full_layout_recovery_with_healthy_compute_only(self):
+        import qualify_native_joint_geometry_live as controller
+
+        args = ['geometry-live', '--executor-build', str(ROOT), '--dut-dir', str(ROOT), '--gjp4-profile',
+                '--original-full-patch', '--with-companion', '--paired-recovery']
+        required = ['--patch-endpoints', '--hold-companion-read']
+        with (patch.object(sys, 'argv', args + required), patch('builtins.print'),
+              patch.object(controller, 'run') as run):
+            controller.main()
+            self.assertTrue(run.call_args.kwargs['paired_recovery'])
+        for options in ([], required[:1], required + ['--companion-read-fault']):
+            with self.subTest(options=options), patch.object(sys, 'argv', args + options), patch('sys.stderr'):
+                with self.assertRaises(SystemExit):
+                    controller.main()
+        command = controller.docker_command(Path('/joint-out'), 'paired-recovery', 30, mesa_root=Path('/gpu'),
+            patch_recipe='full', patch_endpoints=True, paired=True, gjp4_profile=True, hold_companion_read=True,
+            paired_recovery=True)
+        self.assertTrue(command[-1].endswith(
+            '--paired-full-patch-endpoints --gjp4-profile --hold-companion-read --paired-recovery'))
 
     def test_uniform_rebind_selects_the_original_gjp4_namespace(self):
         import qualify_native_joint_geometry_live as controller

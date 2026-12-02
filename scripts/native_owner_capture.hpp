@@ -506,23 +506,24 @@ struct JointGeometryCapture : Capture {
     validate_discovery(discovery);
     validate_contract({},prefix_only,true,write_fault?&*write_fault:nullptr,cancel_read,uniform_read_fault,true);
     if(companion) {
-      require(!write_fault && !cancel_read && uniform_read_fault==JointUniformReadFault::none,
-        "paired replay requires a normal geometry command");
+      require(!write_fault && uniform_read_fault!=JointUniformReadFault::fragment,
+        "paired capture does not admit image write or fragment read faults");
       companion->validate(command_id);
     }
   }
   static JointGeometryCapture read(std::istream &in,bool prefix_only=true) {
     std::string format(8,'\0');in.read(format.data(),format.size());
+    const bool paired=format=="OGCAP013" || format=="OGCAP014" || format=="OGCAP015" || format=="OGCAP016";
     require(format=="OGCAP007" || format=="OGCAP008" || format=="OGCAP009" || format=="OGCAP010" ||
-      format=="OGCAP011" || format=="OGCAP012" || format=="OGCAP013",
+      format=="OGCAP011" || format=="OGCAP012" || paired,
       "unknown protected joint geometry capture format");
     JointGeometryCapture capture;
     if(format=="OGCAP008")capture.write_fault=JointImageWriteFault{read_le(in,8),uint32_t(read_le(in,4))};
-    capture.cancel_read=format=="OGCAP009";
-    if(format=="OGCAP010")capture.uniform_read_fault=JointUniformReadFault::range;
+    capture.cancel_read=format=="OGCAP009" || format=="OGCAP016";
+    if(format=="OGCAP010" || format=="OGCAP014")capture.uniform_read_fault=JointUniformReadFault::range;
     if(format=="OGCAP011")capture.uniform_read_fault=JointUniformReadFault::fragment;
-    if(format=="OGCAP012")capture.uniform_read_fault=JointUniformReadFault::vertex;
-    if(format=="OGCAP013")capture.companion=JointGeometryCompanion::read(in);
+    if(format=="OGCAP012" || format=="OGCAP015")capture.uniform_read_fault=JointUniformReadFault::vertex;
+    if(paired)capture.companion=JointGeometryCompanion::read(in);
     static_cast<Capture &>(capture)=Capture::payload(in);
     capture.validate(prefix_only);return capture;
   }

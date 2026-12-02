@@ -288,7 +288,7 @@ def retired_receipt(value, held, command, context, row, *, mode='normal', read_f
     return b'OGJR0001' + payload + struct.pack('<4I', status, 1, 0, int(not companion_pending))
 
 
-def reset_receipt(value, phase, command, record, read_line, satp, previous=None):
+def reset_receipt(value, phase, command, record, read_line, satp, previous=None, *, pair=None):
     require((phase == 'held') == (previous is None), 'geometry reset phase lacks its preceding receipt')
     required_flags(value, dict(phase=phase, record=record, commandId=command, legacyStatus=0,
                                satp=satp, externalDrained=phase != 'held', physicalReadLine=read_line))
@@ -316,6 +316,23 @@ def reset_receipt(value, phase, command, record, read_line, satp, previous=None)
         magic = b'OGJCV001'
     if previous:
         require(cycles > previous['serviceCycles'], 'geometry reset receipt did not advance')
+    if pair:
+        require(pair.geometry_first and not pair.companion_fault and read_line != pair.companion_line,
+                'paired cancellation requires separate geometry and healthy compute responses')
+        required_flags(value, dict(companionCommandId=pair.command, companionReadLine=pair.companion_line))
+        companion_held = uint(value.get('companionHeldReadCycles'), 64)
+        companion_alone = uint(value.get('companionOnlyResetCycles'), 64)
+        require(companion_held > 0, 'compute must own an actual held response during geometry cancellation')
+        if phase == 'held':
+            require(companion_alone == 0, 'compute-only reset hold preceded cancellation')
+        elif phase == 'ack':
+            require(companion_alone >= pair.hold_cycles and
+                    companion_held >= previous['companionHeldReadCycles'] + reset_holds + companion_alone,
+                    'joint reset acknowledged before its remaining compute response drained')
+        else:
+            require(companion_held == previous['companionHeldReadCycles'] and
+                    companion_alone == previous['companionOnlyResetCycles'],
+                    'joint reset IRQ retirement changed the compute drain')
     return magic + struct.pack('<7I', record, command, 0, status, irq, int(pin),
                                int(value['externalDrained']))
 
@@ -512,8 +529,15 @@ class GeometryPair:
                                     geometryPending=not self.geometry_first))
 
 
-def paired_capture(data, discovery, context, row, memory):
-    require(data.startswith(b'OGCAP013') and len(data) >= 16,
+def paired_capture(data, discovery, context, row, memory, *, mode='normal'):
+    formats = {
+        'normal': (b'OGCAP013', b'OGCAP007'),
+        'normal-healthy': (b'OGCAP013', b'OGCAP007'),
+        'read-fault': (b'OGCAP014', b'OGCAP010'),
+        VERTEX_READ_FAULT: (b'OGCAP015', b'OGCAP012'),
+        'cancel': (b'OGCAP016', b'OGCAP009'),
+    }
+    require(mode in formats and len(data) >= 16 and data[:8] == formats[mode][0],
             'original paired replay requires the paired capture wire')
     companion, count = struct.unpack_from('<2I', data, 8)
     end = 16 + count * 16
@@ -527,7 +551,7 @@ def paired_capture(data, discovery, context, row, memory):
     writes.append((0x11c, 1))
     require(actions == [(2, 0x120, 0x21, 0x3f)] + [(1, address, value, 0) for address, value in writes],
             'paired kernel cannot change the geometry VM or its one-work-item launch')
-    geometry = capture(b'OGCAP007' + data[end:], discovery, context, row, mode='normal')
+    geometry = capture(formats[mode][1] + data[end:], discovery, context, row, mode=mode)
     command, regs, writable, _ = geometry
     require(companion != command, 'paired kernel reused the geometry command tag')
     require(pc and args and not (pc | args) & 4095 and pc != args,

@@ -328,6 +328,9 @@ public:
   uint64_t held_read_cycles() const { return read_hold_cycles; }
   uint64_t held_write_cycles() const { return write_hold_cycles; }
   uint64_t held_companion_cycles() const { return response_hold ? response_hold->companion_cycles : 0; }
+  bool read_pending(uint64_t line) const {
+    return std::any_of(reads.begin(), reads.end(), [line](const auto &burst) { return burst.base == line; });
+  }
   uint64_t sole_held_read_cycles(uint64_t line) const {
     if (!gated(ResponseChannel::read, line) || response_hold->begin != line ||
         response_hold->end != line + 64 || reads.size() != 1 || reads.front().base != line ||

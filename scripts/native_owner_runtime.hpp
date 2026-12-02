@@ -539,7 +539,7 @@ inline uint64_t joint_read_line(std::istream &plan,const Capture &capture) {
 template<class Sim,class CaptureType>
 void cancel_joint_read(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
     const CaptureType &capture,const std::filesystem::path &output,const std::filesystem::path &session,
-    uint64_t index,std::chrono::milliseconds timeout) {
+    uint64_t index,std::chrono::milliseconds timeout,uint64_t companion_line=0) {
   const auto stem="record-"+std::to_string(index);
   const auto reset_stem=stem+".reset.";
   const auto plan_path=session/(reset_stem+"plan");
@@ -561,15 +561,24 @@ void cancel_joint_read(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
       bus.read(GPU_REG_UCMD_INSTRUCTION_SATP)==satp,"joint reset changed the original Sv32 context");
   };
   verify_vm();
-  agent.arm_response_hold(ResponseChannel::read,physical,physical+64);
+  agent.arm_response_hold(ResponseChannel::read,physical,physical+64,bool(companion_line),companion_line);
   bus.action(capture.trace.back());
-  while(agent.held_read_cycles()==previous_holds) {
+  uint32_t companion_tag=0;
+  if constexpr(CaptureType::geometry_completion) {
+    if(companion_line) {
+      require(capture.companion.has_value(),"paired reset is missing the original compute enqueue");
+      companion_tag=capture.companion->command_id;
+      for(const auto &action:capture.companion->trace)bus.action(action);
+    }
+  }
+  while(agent.held_read_cycles()==previous_holds || (companion_line && !agent.held_companion_cycles())) {
     bus.step();
     if((bus.cycles-start)%64==0)
       require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
         "joint job completed before the selected read response was held");
   }
   auto held_cycles=[&] {return agent.held_read_cycles()-previous_holds;};
+  uint64_t companion_held=agent.held_companion_cycles(), companion_alone=0;
   struct ResetState {
     uint32_t legacy,status,irq;
     bool pin,drained;
@@ -587,7 +596,11 @@ void cancel_joint_read(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
         <<",\"irqAsserted\":"<<(s.pin?"true":"false")<<",\"externalDrained\":"<<(s.drained?"true":"false")
         <<(format=="OGJCP001"?",\"physicalIndexLine\":":",\"physicalReadLine\":")<<physical
         <<",\"satp\":"<<satp<<",\"heldReadCycles\":"<<held_cycles()
-        <<",\"resetHeldReadCycles\":"<<reset_holds<<",\"serviceCycles\":"<<bus.cycles-start<<"}\n";
+        <<",\"resetHeldReadCycles\":"<<reset_holds<<",\"serviceCycles\":"<<bus.cycles-start;
+      if(companion_line)
+        out<<",\"companionCommandId\":"<<companion_tag<<",\"companionReadLine\":"<<companion_line
+          <<",\"companionHeldReadCycles\":"<<companion_held<<",\"companionOnlyResetCycles\":"<<companion_alone;
+      out<<"}\n";
     });
   };
   const auto held=observe();
@@ -609,16 +622,39 @@ void cancel_joint_read(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
   };
   replay("request",ResetPhase::request_with_irq);
   const auto before_reset_hold=held_cycles();
-  for(unsigned cycle=0;cycle<capture.hold_cycles;++cycle) {
-    bus.step();
+  const auto before_companion_hold=agent.held_companion_cycles();
+  auto check_waiting_reset=[&] {
     require((bus.read(GPU_REG_UCMD_STATUS)&~GPU_UCMD_STATUS_READY)==
       (GPU_UCMD_STATUS_RESET_BUSY|GPU_UCMD_STATUS_VM_BUSY) && !agent.drained(),
       "joint reset released the owner before its held read response drained");
+  };
+  for(unsigned cycle=0;cycle<capture.hold_cycles;++cycle) {
+    bus.step();
+    check_waiting_reset();
   }
   verify_vm();
   const auto reset_holds=held_cycles()-before_reset_hold;
   require(reset_holds>=capture.hold_cycles,"joint reset lost its withheld read response");
+  if(companion_line)
+    require(agent.held_companion_cycles()-before_companion_hold>=capture.hold_cycles,
+      "joint reset lost the withheld compute response");
   agent.release_response_hold();
+  if(companion_line) {
+    while(agent.read_pending(physical)) {
+      bus.step();
+      check_waiting_reset();
+    }
+    const auto before=agent.held_companion_cycles();
+    for(unsigned cycle=0;cycle<capture.hold_cycles;++cycle) {
+      bus.step();
+      check_waiting_reset();
+      require(agent.read_pending(companion_line),"compute response escaped the remaining reset hold");
+    }
+    companion_held=agent.held_companion_cycles();
+    companion_alone=companion_held-before;
+    require(companion_alone>=capture.hold_cycles,"compute response never held reset after graphics drained");
+    agent.release_companion_response_hold();
+  }
   while(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_RESET_BUSY)bus.step();
   require(agent.drained(),"joint reset acknowledged before external drain");
   agent.disarm_response_hold();
@@ -778,17 +814,21 @@ unsigned submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
 
 template<class Sim>
 unsigned submit_pair_with_held_compute(Agent &agent,ReplayBus<Sim> &bus,const JointGeometryCapture &capture,
-    const GeometryPairPlan &plan) {
+    const GeometryPairPlan &plan,uint64_t geometry_read_fault) {
+  require(!geometry_read_fault || !plan.companion_fault,"the two owners require distinct fault recipes");
   if(plan.companion_fault)agent.arm_read_faults(plan.first,plan.end);
   const auto initial_holds=agent.held_read_cycles();
-  agent.arm_response_hold(ResponseChannel::read,plan.first,plan.end,true);
+  agent.arm_response_hold(ResponseChannel::read,plan.first,plan.end,true,geometry_read_fault);
   bus.action(capture.trace.back());
   for(const auto &action:capture.companion->trace)bus.action(action);
-  while(agent.held_read_cycles()==initial_holds) {
+  while(agent.held_read_cycles()==initial_holds ||
+      (geometry_read_fault && (agent.held_companion_cycles()<capture.hold_cycles ||
+        agent.held_read_cycles()-initial_holds<capture.hold_cycles))) {
     require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
       "a paired command completed before the compute argument read was held");
     bus.wait_before_status_poll(32);
   }
+  if(geometry_read_fault)agent.release_companion_response_hold();
   return unsigned(plan.companion_fault);
 }
 template<class Sim>
@@ -817,25 +857,29 @@ void retire_held_compute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memor
   const auto command=capture.companion->command_id;
   const auto expected=(plan.companion_fault ? GPU_UCMD_KERNEL_EXECUTION_FAILED<<11 : 0x8000u) |
     (GPU_UCMD_OP_KERNEL<<8) | command;
+  // The AXI agent counts an injected fault at AR, before the held R response.
   const auto read_faults=agent.traffic.read_faults-geometry.start_traffic.read_faults;
+  const auto expected_faults=geometry.result.physical_read_faults+unsigned(plan.companion_fault);
   require((status&~GPU_UCMD_STATUS_READY)==(GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY) &&
     irq==(GPU_IRQ_ENABLE|GPU_IRQ_PENDING) && sim.model->io_m_irq && completion==expected &&
     !bus.read(GPU_REG_STATUS) && !bus.read(GPU_REG_UCMD_COMPLETION_BYTES_LO) &&
     !bus.read(GPU_REG_UCMD_COMPLETION_BYTES_HI) && agent.drained() &&
-    agent.traffic.read_bus_bytes>before.read_bus_bytes && read_faults==unsigned(plan.companion_fault) &&
+    agent.traffic.read_bus_bytes>before.read_bus_bytes && read_faults==expected_faults &&
+    agent.traffic.read_faults==before.read_faults &&
     agent.traffic.write_faults==before.write_faults && agent.traffic.writes==before.writes &&
     agent.traffic.write_beats==before.write_beats && agent.traffic.acknowledgements==before.acknowledgements,
     "compute completion did not retire its selected read after the geometry fence");
   verify_readonly(images,memory,{});
   verify_paired_vm(bus,satp);
   agent.disarm_response_hold();
-  if(plan.companion_fault)agent.disarm_read_faults();
+  if(plan.companion_fault || capture.uniform_read_fault!=JointUniformReadFault::none)agent.disarm_read_faults();
   const auto completed=agent.traffic;
   atomic_json(session/(stem+".companion.held.json"),[&](auto &out) {
     out<<"{\"record\":"<<index<<",\"commandId\":"<<command<<",\"completion\":"<<completion
       <<",\"status\":"<<status<<",\"irq\":"<<irq<<",\"irqAsserted\":true,\"legacyStatus\":0,\"bytes\":0"
       <<",\"satp\":"<<satp<<",\"geometryRetired\":true,\"companionReadLine\":"<<plan.companion_line
-      <<",\"companionHeldReadCycles\":"<<held_cycles<<",\"companionReadFaults\":"<<read_faults
+      <<",\"companionHeldReadCycles\":"<<held_cycles<<",\"companionReadFaults\":"
+      <<read_faults-geometry.result.physical_read_faults
       <<",\"readBusBytes\":"<<completed.read_bus_bytes-before.read_bus_bytes<<"}\n";
   });
   const auto trace=session/(stem+".companion.retire");
@@ -883,15 +927,19 @@ std::pair<uint64_t,uint64_t> active_records(Sim &sim,Agent &agent,ReplayBus<Sim>
         const auto path=session/(stem+".pair.plan");
         wait_input(path,session,response_timeout);
         pair=read_geometry_pair_plan(path,capture);
+        if(capture.cancel_read || capture.uniform_read_fault!=JointUniformReadFault::none)
+          require(pair->geometry_first && !pair->companion_fault,
+            "paired geometry fault or cancellation requires a held healthy compute read");
         submit=[&] {
-          if(pair->geometry_first)return submit_pair_with_held_compute(agent,bus,capture,*pair);
+          if(pair->geometry_first)return submit_pair_with_held_compute(agent,bus,capture,*pair,read_fault_line);
           return submit_geometry_pair(sim,agent,bus,capture,*pair,session,stem,n,response_timeout);
         };
       }
     }
     if constexpr(CaptureType::joint_completion) {
       if(capture.cancel_read) {
-        cancel_joint_read(sim,agent,bus,memory,capture,output,session,n,response_timeout);
+        cancel_joint_read(sim,agent,bus,memory,capture,output,session,n,response_timeout,
+          pair ? pair->companion_line : 0);
         continue;
       }
       if(bool(capture.uniform_read_fault)) {

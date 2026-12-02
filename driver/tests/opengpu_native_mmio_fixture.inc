@@ -674,7 +674,9 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
     bool geometry=job->type==OPENGPU_SCHED_PROTECTED_TESSELLATION &&
         job->joint_report_kind==OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3;
     bool paired=r->companion_owner!=NULL;
-    if(r->captured || (paired && (!geometry || replay!=NATIVE_JOINT_RENDER)))return -EINVAL;
+    const bool paired_recovery=r->geometry_first && (replay==NATIVE_JOINT_CANCEL ||
+        replay==NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT || replay==NATIVE_JOINT_UNIFORM_READ_FAULT);
+    if(r->captured || (paired && (!geometry || (replay!=NATIVE_JOINT_RENDER && !paired_recovery))))return -EINVAL;
     enum native_joint_uniform_source uniform_source=NATIVE_JOINT_UNIFORM_NONE;
     switch(replay) {
     case NATIVE_JOINT_UNIFORM_READ_FAULT: uniform_source=NATIVE_JOINT_UNIFORM_RANGE; break;
@@ -764,7 +766,12 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
             if(r->joint_uniform_read_fault)magic="OGCAP006";
         }
     }
-    if(paired)magic="OGCAP013";
+    if(paired) {
+        magic="OGCAP013";
+        if(r->joint_source_cancel)magic="OGCAP016";
+        else if(uniform_source==NATIVE_JOINT_UNIFORM_VERTEX)magic="OGCAP015";
+        else if(uniform_source==NATIVE_JOINT_UNIFORM_RANGE)magic="OGCAP014";
+    }
     fwrite(magic,1,8,f);
     size_t geometry_end=m->count;
     if(paired) {
@@ -994,6 +1001,7 @@ int native_kernel_cancel_joint(struct native_kernel_session *s,
         held->irq_asserted!=!!(held->irq&GPU_IRQ_PENDING))return -EINVAL;
     struct native_mmio_state *m=native_mmio_state(gpu);
     if(!m->native_waiting || m->receipt_loaded || m->issued_reset || m->cleanup_active)return -EBUSY;
+    if(r->companion_owner && !native_mmio_companion_pending(s,r))return -EBUSY;
 
     native_mmio_load_reset_receipt(m,held);
     running=s;copy_gpu=gpu;
@@ -1011,6 +1019,8 @@ int native_kernel_cancel_joint(struct native_kernel_session *s,
         fault->command_id!=held->command_id || fault->expected_command_id!=held->command_id ||
         fault->opcode!=OPENGPU_TESS_JOINT_HOST_OPCODE || fault->expected_opcode!=OPENGPU_TESS_JOINT_HOST_OPCODE ||
         fault->status || fault->bytes_processed)return -EIO;
+    if(r->companion_owner && (gpu->hw.companion_fence || !dma_fence_is_signaled(r->companion_hardware) ||
+        r->companion_hardware->error!=-ECANCELED))return -EIO;
     return native_mmio_reset_trace(m,request_trace,"OGJCQ001",held->command_id,start);
 }
 static bool native_mmio_reset_ack(const struct native_kernel_reset_receipt *receipt,bool retired)
@@ -1040,6 +1050,7 @@ int native_kernel_drain_joint_reset(struct native_kernel_session *s,
     if(!error) {
         r->drained=true;
         m->native_waiting=false;
+        if(r->companion_owner)m->compute_waiting=false;
         m->issued_reset=false;
     }
     return error;
@@ -1054,6 +1065,12 @@ int native_kernel_observe_joint_reset_retired(struct native_kernel_session *s,
     struct native_mmio_state *m=native_mmio_state(&s->gpu);
     if(m->native_waiting || m->issued_reset)return -EBUSY;
     native_mmio_load_reset_receipt(m,retired);
+    if(r->companion_owner) {
+        if(m->compute_waiting || s->gpu.hw.companion_fence || !dma_fence_is_signaled(r->companion_hardware) ||
+            r->companion_hardware->error!=-ECANCELED)return -EIO;
+        r->companion_error=-ECANCELED;
+        r->companion_drained=true;
+    }
     dma_fence_set_error(&r->job->base.s_fence->finished,-ECANCELED);
     dma_fence_signal(&r->job->base.s_fence->finished);
     r->verified=true;
