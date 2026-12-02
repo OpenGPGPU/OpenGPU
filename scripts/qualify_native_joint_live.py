@@ -54,7 +54,8 @@ def driver_qualification(build, dut):
     return executor, identities
 
 
-def build_executor(build, dut, jobs, shard_opt='-O2', link_flags=(), shared_model=False):
+def build_executor(build, dut, jobs, shard_opt='-O2', link_flags=(), shared_model=False,
+                   reuse_shared_model=False, shard_cache=None):
     files = driver_files('native')
     command = [sys.executable,'-B',ROOT/'scripts/build_native_flashsim.py','--dut-dir',dut,
                '--build-dir',build,'--driver',ROOT/files[0],'--jobs',str(jobs),
@@ -62,6 +63,10 @@ def build_executor(build, dut, jobs, shard_opt='-O2', link_flags=(), shared_mode
     command.extend(f'--link-flag={flag}' for flag in link_flags)
     if shared_model:
         command.append('--shared-model')
+    if reuse_shared_model:
+        command.append('--reuse-shared-model')
+    if shard_cache is not None:
+        command.extend(('--shard-cache', str(shard_cache)))
     for name in files[1:]:
         command.extend(('--driver-dependency',ROOT/name))
     subprocess.run(command,cwd=ROOT,check=True)
