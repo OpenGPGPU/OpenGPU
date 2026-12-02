@@ -35,12 +35,20 @@ REBOUND_WINDOWS = {35: 23, 71: 72}
 PATCH_LAYOUTS = {'full': (64, 32, 0), 'mixed': (60, 32, 120)}
 PATCH_ENDPOINT_VARIANTS = ('high', 'low', 'mutation')
 PATCH_ENDPOINT_RECORDS = RECORDS * len(PATCH_ENDPOINT_VARIANTS)
+CONTEXT_SWITCH_CASES = (
+    (0, 'high', 'normal'), (1, 'low', 'normal'),
+    (0, 'mutation', 'cancel'), (1, 'low', 'read-fault'),
+    (0, 'mutation', 'normal-healthy'), (1, 'low', 'normal-healthy'),
+)
+CONTEXT_SWITCH_RECORDS = RECORDS * len(CONTEXT_SWITCH_CASES)
 TES_MUTATION_XOR = 0x5a5a5a5a
 # Native stage ID and API binding for block11 in the linked ESSL recipe.
 UNIFORM_TARGETS = {'vs': (0, 11), 'tcs': (4, 23), 'tes': (5, 35), 'gs': (3, 47), 'fs': (1, 71)}
 
 
-def mesa_case(index, uniform_recovery):
+def mesa_case(index, uniform_recovery, cross_context=False):
+    if cross_context:
+        return CONTEXT_SWITCH_CASES[index % len(CONTEXT_SWITCH_CASES)][2], 'default'
     if not uniform_recovery:
         return 'normal', None
     return UNIFORM_RECOVERY_CASES[index % len(UNIFORM_RECOVERY_CASES)]
@@ -48,7 +56,7 @@ def mesa_case(index, uniform_recovery):
 
 def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False,
                  patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
-                 attribute_capacity=False, uniform_rebind=False, patch_endpoints=False):
+                 attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     if ordinary:
@@ -60,10 +68,22 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
     if ordinary:
         required_flags(value, dict(ordinaryDraw=True, galliumInputs=True))
         fields.add('ordinaryDraw')
+    if cross_context:
+        require(patch_recipe == 'mixed' and patch_endpoints and not (ordinary or uniform_recovery),
+                'context switching requires the original mixed patch endpoints')
+        required_flags(value, {'galliumInputs': True})
+        fields.add('alternateContext')
     require(set(value) == fields, 'invalid Mesa geometry recipe')
     context = uint(value['context'])
     records = value['records']
-    if patch_endpoints:
+    row_fields = {'record', 'domain', 'pass', 'generation', 'images'}
+    if cross_context:
+        alternate = uint(value['alternateContext'])
+        require(alternate and alternate != context, 'the two Gallium context IDs must be distinct')
+        contexts = (context, alternate)
+        row_fields.add('context')
+        per_domain = len(CONTEXT_SWITCH_CASES)
+    elif patch_endpoints:
         require(patch_recipe in PATCH_LAYOUTS, 'original TES endpoints require a defined patch layout')
         per_domain = len(PATCH_ENDPOINT_VARIANTS)
     else:
@@ -75,11 +95,15 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
     rows, allocations = [], set()
     backing = {(start, end) for start, end, _ in memory.ranges}
     for index, row in enumerate(records):
-        require(type(row) is dict and set(row) == {'record', 'domain', 'pass', 'generation', 'images'},
+        require(type(row) is dict and set(row) == row_fields,
                 'invalid Mesa geometry record fields')
         domain = ordinary_domain if ordinary else index // per_domain
+        variant = index % per_domain
         required_flags(row, {'record': index, 'domain': domain, 'pass': 1 if ordinary else 11 + index,
                              'generation': 1 if ordinary else 41 + index})
+        if cross_context:
+            assigned, endpoint, _ = CONTEXT_SWITCH_CASES[variant]
+            required_flags(row, {'context': contexts[assigned]})
         images = row['images']
         require(type(images) is list and len(images) == 4, 'the original recipe requires four images')
         for attachment, image in enumerate(images):
@@ -105,8 +129,10 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             rows[-1]['uniformRebound'] = bool(index % per_domain)
         if patch_recipe:
             rows[-1]['patchRecipe'] = patch_recipe
-        if patch_endpoints:
-            rows[-1]['patchEndpoint'] = PATCH_ENDPOINT_VARIANTS[index % per_domain]
+        if cross_context:
+            rows[-1]['patchEndpoint'] = endpoint
+        elif patch_endpoints:
+            rows[-1]['patchEndpoint'] = PATCH_ENDPOINT_VARIANTS[variant]
         if instance_divisor:
             rows[-1]['instanceDivisor'] = True
         if attribute_capacity:
@@ -318,9 +344,26 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
                 physical(memory, satp, address, pitch * IMAGE_HEIGHT, 7) == image['allocation'] + image['imageOffset'],
                 'actual frame store is outside its original Mesa image view')
     # Each stage reads defaults[255].w and block11.data[1023].w.
-    return {name: {kind: physical(memory, satp, address, 64, 3)
-                   for kind, address in uniform_lines[stage].items()}
-            for name, (stage, _) in UNIFORM_TARGETS.items()}
+    physical_lines = {name: {kind: physical(memory, satp, address, 64, 3)
+                             for kind, address in uniform_lines[stage].items()}
+                      for name, (stage, _) in UNIFORM_TARGETS.items()}
+    return physical_lines, uniform_lines[UNIFORM_TARGETS['tes'][0]]['default']
+
+
+def observe_context_mapping(mappings, context, regs, tes_read, tes_physical):
+    satp = regs[0x14c]
+    asid, root = satp >> 22 & 0x1ff, satp & 0x3fffff
+    require(satp == regs[0x150] and satp >> 31 == 1 and asid and root,
+            'geometry context lacks matching enabled Sv32 roots')
+    if context in mappings:
+        require(satp == mappings[context][0], 'geometry context changed its Sv32 root or ASID on reuse')
+        return
+    for previous, previous_read, previous_physical in mappings.values():
+        require(asid != (previous >> 22 & 0x1ff) and root != (previous & 0x3fffff),
+                'geometry contexts share a Sv32 root or ASID')
+        require(tes_read == previous_read and tes_physical != previous_physical,
+                'the first draws must map the same TES default read VA to distinct physical lines')
+    mappings[context] = satp, tes_read, tes_physical
 
 
 def verify_patch_variant_code(original, observed, variant):

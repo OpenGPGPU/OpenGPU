@@ -274,6 +274,12 @@ void replay_enqueue_prefix(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,const Captu
   require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
     "owner record starts with an unretired completion");
   for(auto it=capture.trace.begin();it!=capture.trace.end()-1;++it)bus.action(*it);
+  const auto satp=std::find_if(capture.trace.rbegin(),capture.trace.rend(),[](const auto &action) {
+    return action.kind==Kind::write && action.address==GPU_REG_UCMD_VECTOR_SATP;
+  });
+  require(satp!=capture.trace.rend() && bus.read(GPU_REG_UCMD_VECTOR_SATP)==satp->value &&
+    bus.read(GPU_REG_UCMD_INSTRUCTION_SATP)==satp->value,
+    "native enqueue did not activate both captured Sv32 roots on the DUT");
 }
 template<class Sim,class CaptureType>
 HeldRecord hold_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,

@@ -11,8 +11,9 @@ from unittest.mock import patch
 
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
-    IMAGE_OFFSET, ORDINARY_MASK_PITCH, POINT_X, POINT_Y, UNIFORM_RECOVERY_RECORDS, expected_image, feedback_step,
-    mesa_case, mesa_records, uniform_graph, verify_mesa_images, verify_patch_variant_code,
+    CONTEXT_SWITCH_RECORDS, IMAGE_OFFSET, ORDINARY_MASK_PITCH, POINT_X, POINT_Y, UNIFORM_RECOVERY_RECORDS,
+    expected_image, feedback_step, mesa_case, mesa_records, observe_context_mapping, uniform_graph,
+    verify_mesa_images, verify_patch_variant_code,
 )
 
 from native_graphics_uniform_oracle import SparseMemory
@@ -753,6 +754,73 @@ class JointGeometryLiveOracle(unittest.TestCase):
         command = controller.docker_command(Path('/joint-out'), 'paired-endpoints', 30,
             mesa_root=Path('/gpu'), patch_recipe='mixed', gjp4_profile=True, patch_endpoints=True, paired=True)
         self.assertTrue(command[-1].endswith('--paired-mixed-patch-endpoints --gjp4-profile'))
+
+    def test_cross_context_recipe_binds_alternating_original_draws(self):
+        import qualify_native_joint_geometry_live as controller
+
+        args = ['geometry-live', '--executor-build', str(ROOT), '--dut-dir', str(ROOT), '--gjp4-profile',
+                '--full-capacity', '--original-mixed-patch', '--patch-endpoints', '--cross-context']
+        with (patch.object(sys, 'argv', args), patch('builtins.print'), patch.object(controller, 'run') as run):
+            controller.main()
+            self.assertTrue(run.call_args.kwargs['cross_context'])
+            self.assertFalse(run.call_args.kwargs['paired'])
+        with (patch.object(sys, 'argv', args + ['--with-companion']), patch('sys.stderr'),
+              self.assertRaises(SystemExit)):
+            controller.main()
+        command = controller.docker_command(Path('/joint-out'), 'context-switch', 30, mesa_root=Path('/gpu'),
+            patch_recipe='mixed', gjp4_profile=True, patch_endpoints=True, cross_context=True)
+        self.assertIn('--geometry-mixed-patch --geometry-patch-endpoints', command[-1])
+        self.assertTrue(command[-1].endswith('--cross-context-mixed-patch-endpoints --gjp4-profile'))
+
+        rows, pages = [], {}
+        for index in range(CONTEXT_SWITCH_RECORDS):
+            images = [dict(allocation=(4 * index + i + 1) * 4096, allocationBytes=4096,
+                           imageOffset=64, imageBytes=768) for i in range(4)]
+            pages.update({image['allocation']: b'\xa5' * 4096 for image in images})
+            rows.append(dict(record=index, domain=index // 6, context=7 + index % 2,
+                             images=images, **{'pass': 11 + index, 'generation': 41 + index}))
+        scenario = dict(context=7, alternateContext=8, cpuPreflight=False, galliumInputs=True, records=rows)
+        with tempfile.TemporaryDirectory(dir=ROOT / '.artifacts') as directory:
+            path = Path(directory) / 'before'
+            sparse(path, pages)
+            with SparseMemory(path) as original:
+                options = dict(patch_recipe='mixed', patch_endpoints=True, cross_context=True)
+                _, records = mesa_records(scenario, original, **options)
+                expected = ['normal', 'normal', 'cancel', 'read-fault', 'normal-healthy', 'normal-healthy']
+                self.assertEqual([mesa_case(i, False, cross_context=True)[0] for i in range(len(records))],
+                                 expected * RECORDS)
+                self.assertEqual([row['patchEndpoint'] for row in records],
+                                 ['high', 'low', 'mutation', 'low', 'mutation', 'low'] * RECORDS)
+                rows[3]['context'] = 7
+                with self.assertRaisesRegex(ValueError, 'invalid context'):
+                    mesa_records(scenario, original, **options)
+                with self.assertRaisesRegex(ValueError, 'context IDs must be distinct'):
+                    mesa_records(dict(scenario, alternateContext=7), original, **options)
+
+    def test_cross_context_read_alias_requires_distinct_stable_roots(self):
+        roots = {}
+
+        def satp(asid, page):
+            return 0x80000000 | asid << 22 | page
+
+        def observe(context, root, va, physical, instruction=None):
+            observe_context_mapping(roots, context, {0x14c: root, 0x150: root if instruction is None else instruction},
+                                    va, physical)
+
+        first, second = satp(1, 0x100), satp(2, 0x101)
+        observe(7, first, 0x4040, 0x1040)
+        for alias in (satp(1, 0x101), satp(2, 0x100)):
+            with self.assertRaisesRegex(ValueError, 'share a Sv32 root or ASID'):
+                observe(8, alias, 0x4040, 0x2040)
+        with self.assertRaisesRegex(ValueError, 'matching enabled Sv32 roots'):
+            observe(8, second, 0x4040, 0x2040, instruction=first)
+        for va, physical in ((0x4080, 0x2040), (0x4040, 0x1040)):
+            with self.assertRaisesRegex(ValueError, 'same TES default read VA to distinct physical lines'):
+                observe(8, second, va, physical)
+        observe(8, second, 0x4040, 0x2040)
+        observe(7, first, 0x8040, 0x3040)
+        with self.assertRaisesRegex(ValueError, 'changed its Sv32 root or ASID on reuse'):
+            observe(7, second, 0x8040, 0x3040)
 
     def test_uniform_graph_checks_private_endpoints_and_rebound_sharing(self):
         identity = (7, 11, 41)

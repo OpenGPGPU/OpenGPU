@@ -476,12 +476,8 @@ int native_kernel_end_cleanup(struct native_kernel_session *s)
     running=s;copy_gpu=&s->gpu;
     /* Context teardown and the final Bare/full-flush must be acknowledged by
      * the still-live DUT before its page tables or ASID can be reclaimed. */
-    if(!s->context_destroyed){
-        int error=opengpu_mmu_vm_destroy(&s->gpu,&s->context.vm);
-        if(!error)error=opengpu_mmu_fini(&s->gpu);
-        if(error)return error;
-        s->context_destroyed=true;
-    }
+    int error=native_kernel_destroy_context_vms(s);
+    if(error)return error;
     if(m->count!=m->cleanup_start)m->cleanup_error=native_mmio_cleanup_sync(&s->gpu);
     if(m->cleanup_error)return m->cleanup_error;
     if(!m->cleanup_sequence)return -EINVAL;
@@ -489,7 +485,7 @@ int native_kernel_end_cleanup(struct native_kernel_session *s)
     if(!path)return -ENOMEM;
     FILE *f=native_mmio_file(path,&temporary);if(!f){free(path);return -EIO;}
     fwrite("OGCLD001",1,8,f);native_mmio_le(f,m->cleanup_sequence,4);
-    int error=native_mmio_close(f,path,temporary);free(path);
+    error=native_mmio_close(f,path,temporary);free(path);
     if(!error){m->cleanup_active=false;m->cleanup_done=true;}return error;
 }
 static int native_mmio_buffer_compare(const void *a,const void *b)

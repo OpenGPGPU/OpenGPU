@@ -26,6 +26,7 @@ struct native_kernel_session *native_kernel_session_create_profile(uint32_t cont
 typedef void (*native_kernel_source_observer)(void *record,uint32_t handle,
     uint64_t offset,uint32_t bytes,const void *stable_original_bytes);
 struct native_kernel_session *native_kernel_session_create(uint32_t context_id);
+int native_kernel_session_add_context(struct native_kernel_session *,uint32_t context_id);
 void *native_kernel_original_allocate(struct native_kernel_session *,uint32_t handle,uint64_t page_bytes);
 int native_kernel_original_close(struct native_kernel_session *,uint32_t handle);
 int native_kernel_original_refcount(struct native_kernel_session *,uint32_t handle);

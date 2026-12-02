@@ -153,6 +153,7 @@ static int native_kernel_expected_error(const struct native_kernel_record *r)
 #endif
 struct native_kernel_session {bool context_destroyed;struct native_kernel_profile *profile;
     struct native_kernel_record *records,*pending_record;unsigned record_count;struct opengpu_device gpu;struct opengpu_render_context context;
+    struct opengpu_render_context alternate_context;
     struct opengpu_file render;struct drm_file file;struct drm_device drm;
     struct native_original *originals;struct drm_sched_job *head,*tail;
     struct drm_syncobj sync[OPENGPU_NATIVE_FIXTURE_SYNC_SLOTS], registered_sync;u32 registered_sync_handle;
@@ -193,7 +194,12 @@ static struct drm_gem_object *drm_gem_object_lookup(struct drm_file *f,u32 h)
  drm_gem_object_get(&o->gem.base);return &o->gem.base;}
 static struct opengpu_device *dev_get_drvdata(struct opengpu_device *d){return d;}
 static struct opengpu_render_context *opengpu_context_lookup(struct opengpu_file *f,u32 id)
-{assert(f->lock.held);return id==f->session->context.id?&f->session->context:NULL;}
+{
+    struct native_kernel_session *s=f->session;
+    assert(f->lock.held);
+    if(id==s->context.id)return &s->context;
+    return id && id==s->alternate_context.id ? &s->alternate_context : NULL;
+}
 static bool dma_fence_is_signaled(struct dma_fence *f);
 static struct drm_syncobj *drm_syncobj_find(struct drm_file *f,u32 h)
 {
@@ -389,7 +395,8 @@ static int opengpu_hw_protected_tessellation_joint_geometry_async(struct opengpu
 {
     if(geometry_expected_owner)
         assert(owner==geometry_expected_owner && segment==geometry_expected_segment && report==geometry_expected_report);
-    assert(running && gpu==&running->gpu && context==&running->context && report && !running->hardware);
+    assert(running && gpu==&running->gpu &&
+        (context==&running->context || context==&running->alternate_context) && report && !running->hardware);
     ++geometry_async_calls;
     *fence=calloc(1,sizeof(**fence));
     if(!*fence)return -ENOMEM;
@@ -412,6 +419,15 @@ static int opengpu_hw_protected_tessellation_joint_geometry_feedback(struct open
 #undef kzalloc
 struct opengpu_kernel_launch;
 struct opengpu_command_events;
+static int native_kernel_destroy_context_vms(struct native_kernel_session *s)
+{
+    if(s->context_destroyed)return 0;
+    int error=opengpu_mmu_vm_destroy(&s->gpu,&s->context.vm);
+    if(!error)error=opengpu_mmu_vm_destroy(&s->gpu,&s->alternate_context.vm);
+    if(!error)error=opengpu_mmu_fini(&s->gpu);
+    if(!error)s->context_destroyed=true;
+    return error;
+}
 #ifdef OPENGPU_NATIVE_MMIO
 #include "opengpu_native_mmio_fixture.inc"
 #else
@@ -653,6 +669,19 @@ struct native_kernel_session *native_kernel_session_create_profile(uint32_t id,c
 #endif
     return s;
 }
+int native_kernel_session_add_context(struct native_kernel_session *s,uint32_t id)
+{
+    if(!s || !id || id==s->context.id || s->alternate_context.id || s->records || s->context_destroyed)
+        return -EINVAL;
+    struct opengpu_render_context *context=&s->alternate_context;
+    int error=opengpu_mmu_vm_create(&s->gpu,&context->vm);
+    if(error)return error;
+    context->gpu=&s->gpu;
+    context->id=id;
+    context->references=1;
+    context->vm.reserve_joint_lds=s->context.vm.reserve_joint_lds;
+    return 0;
+}
 void *native_kernel_original_allocate(struct native_kernel_session *s,uint32_t h,uint64_t bytes)
 {
     struct native_original *o;
@@ -828,16 +857,14 @@ int native_kernel_session_destroy(struct native_kernel_session *s)
 #endif
     running=s;copy_gpu=&s->gpu;
     opengpu_joint_feedback_context_release(&s->context);
+    if(s->alternate_context.id)opengpu_joint_feedback_context_release(&s->alternate_context);
     for(struct native_original *o=s->originals;o;o=o->next)
         if(o->refs!=(o->visible?1:0))return -EBUSY;
-    if(!s->context_destroyed){
-        int error=opengpu_mmu_vm_destroy(&s->gpu,&s->context.vm);
-        if(!error)error=opengpu_mmu_fini(&s->gpu);
-        if(error)return error;
-        s->context_destroyed=true;
-    }
+    int error=native_kernel_destroy_context_vms(s);
+    if(error)return error;
     for(struct native_original *o=s->originals;o;o=o->next)if(o->visible)native_kernel_original_close(s,o->handle);
     dma_fence_put(s->context.last_fence);
+    dma_fence_put(s->alternate_context.last_fence);
     for(unsigned i=0;i<3;i++)dma_fence_put(s->sync[i].fence);
     dma_fence_put(s->registered_sync.fence);
     opengpu_admission_fini(&s->gpu);
@@ -845,6 +872,7 @@ int native_kernel_session_destroy(struct native_kernel_session *s)
     native_mmio_release(s);
 #endif
     assert(s->context.references==1);
+    assert(s->alternate_context.references==(s->alternate_context.id ? 1 : 0));
     while(s->originals){struct native_original *o=s->originals;s->originals=o->next;free(o);}
     while(s->records){struct native_kernel_record *r=s->records;s->records=r->next;
         assert(!r->job && !r->hardware && !r->mmio_state);free(r);}
