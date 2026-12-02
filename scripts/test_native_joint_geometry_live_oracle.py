@@ -12,7 +12,7 @@ from unittest.mock import patch
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
     IMAGE_OFFSET, ORDINARY_MASK_PITCH, POINT_X, POINT_Y, UNIFORM_RECOVERY_RECORDS, expected_image, feedback_step,
-    mesa_case, mesa_records, uniform_graph, verify_mesa_images,
+    mesa_case, mesa_records, uniform_graph, verify_mesa_images, verify_patch_variant_code,
 )
 
 from native_graphics_uniform_oracle import SparseMemory
@@ -725,6 +725,25 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 bindings = set(map(int, re.findall(r'binding=(\d+)', (sources / f'domain-{domain}.geom').read_text())))
                 self.assertEqual(bindings, set(range(48, 60) if domain == 2 else range(36, 48)))
 
+    def test_patch_endpoints_select_the_original_gjp4_recipe(self):
+        import qualify_native_joint_geometry_live as controller
+
+        args = ['geometry-live', '--executor-build', str(ROOT), '--dut-dir', str(ROOT), '--patch-endpoints',
+                '--original-mixed-patch']
+        with patch.object(sys, 'argv', args), patch('sys.stderr'), self.assertRaises(SystemExit):
+            controller.main()
+        with (patch.object(sys, 'argv', args + ['--gjp4-profile', '--full-capacity']),
+              patch('builtins.print'), patch.object(controller, 'run') as run):
+            controller.main()
+            run.assert_called_once()
+            self.assertEqual(run.call_args.kwargs['patch_recipe'], 'mixed')
+            self.assertTrue(run.call_args.kwargs['patch_endpoints'])
+            self.assertTrue(run.call_args.kwargs['full_capacity'])
+        command = controller.docker_command(Path('/joint-out'), 'endpoints', 30,
+            mesa_root=Path('/gpu'), patch_recipe='mixed', gjp4_profile=True, patch_endpoints=True)
+        self.assertIn('--geometry-mixed-patch --geometry-patch-endpoints', command[-1])
+        self.assertTrue(command[-1].endswith('--mixed-patch-endpoints --gjp4-profile'))
+
     def test_uniform_graph_checks_private_endpoints_and_rebound_sharing(self):
         identity = (7, 11, 41)
         roots, values = [], {}
@@ -914,6 +933,32 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 self.assertEqual(struct.unpack_from('<4I', patch, offset), pixels)
                 self.assertEqual(patch[:offset], original[:offset])
                 self.assertEqual(patch[offset + 16:], original[offset + 16:])
+
+    def test_patch_endpoint_pixels_and_tes_executable_change_independently(self):
+        offset = IMAGE_OFFSET + POINT_Y * FRAME_PITCH + POINT_X * 16
+        expected = {
+            'full': ((0x4c498941, 0x73c9897e, 0x4c49897f, 0x73c9897c),
+                     (0x4c4989e0, 0x73c989e1, 0x4c4989e2, 0x73c989e3)),
+            'mixed': ((0x4c498925, 0x4c49897e, 0x4c49897f, 0x4c498afb),
+                      (0x4c498984, 0x4c4989e1, 0x4c4989e2, 0x4c4989e3)),
+        }
+        for recipe, (high, low) in expected.items():
+            mutated = (*high[:2], high[2] ^ 0x5a5a5a5a, high[3])
+            for attachment in range(4):
+                for variant, pixels in zip(('high', 'low', 'mutation'), (high, low, mutated)):
+                    image = expected_image(attachment, patch_recipe=recipe, patch_endpoint=variant)
+                    original = expected_image(attachment)
+                    self.assertEqual(struct.unpack_from('<4I', image, offset), pixels)
+                    self.assertEqual(image[:offset] + image[offset + 16:], original[:offset] + original[offset + 16:])
+        code = [b'vs', b'tcs', b'tes', b'gs', b'fs']
+        variant = [*code[:2], b'tes-mutated', *code[3:]]
+        verify_patch_variant_code(code, code.copy(), 'low')
+        verify_patch_variant_code(code, variant, 'mutation')
+        with self.assertRaisesRegex(ValueError, 'selector changed protected shader code'):
+            verify_patch_variant_code(code, variant, 'low')
+        variant[3] = b'gs-mutated'
+        with self.assertRaisesRegex(ValueError, 'change only the TES executable'):
+            verify_patch_variant_code(code, variant, 'mutation')
 
     def test_original_pixel_mask_image_has_interleaved_sample_stores_and_guards(self):
         for attachment in range(4):

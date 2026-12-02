@@ -22,8 +22,9 @@ from native_joint_geometry_live_oracle import (
     reset_receipt, retired_receipt, verify_guards,
 )
 from native_joint_geometry_mesa_oracle import (
-    PATCH_LAYOUTS, UNIFORM_REBIND_RECORDS, UNIFORM_RECOVERY_RECORDS, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS,
-    mesa_case, mesa_records, protected_graph, verify_feedback_capture, verify_mesa_images,
+    PATCH_ENDPOINT_RECORDS, PATCH_LAYOUTS, UNIFORM_REBIND_RECORDS, UNIFORM_RECOVERY_RECORDS, UNIFORM_TARGETS,
+    VERTEX_MUTATION_RECORDS, mesa_case, mesa_records, protected_graph, verify_feedback_capture, verify_mesa_images,
+    verify_patch_variant_code,
 )
 from native_sample_graphics_controller import wait_cleanup
 from native_sample_owner_controller import atomic, regular, wait_file
@@ -57,6 +58,8 @@ MESA_ORDINARY_SUCCESS = 'ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=1'
 MESA_DOMAINS = ('isoline', 'triangle', 'quad')
 MESA_PATCH_SUCCESS = {recipe: f'ORIGINAL_MESA_PRIVATE_GEOMETRY_{recipe.upper()}_PATCH_DUT_CLEANUP '
                       'records=3 domains=isoline,triangle,quad' for recipe in PATCH_LAYOUTS}
+MESA_PATCH_ENDPOINT_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_PATCH_ENDPOINTS_DUT_CLEANUP '
+                               'records=9 domains=isoline,triangle,quad')
 MESA_READ_FAULT_MODES = {'vs': VERTEX_READ_FAULT, 'fs': FRAGMENT_READ_FAULT}
 MESA_RECOVERY_OPTIONS = {'vs': '--vertex-uniform-recovery', 'fs': '--fragment-uniform-recovery'}
 
@@ -65,7 +68,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
                    instance_divisor=False, pixel_mask=False, gjp3_profile=False, gjp4_profile=False,
                    ordinary_domain=None, feedback_capture=False, feedback_append=False, attribute_capacity=False,
-                   uniform_rebind=False):
+                   uniform_rebind=False, patch_endpoints=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
@@ -93,6 +96,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             build_recipe += ' --geometry-vertex-mutation'
         if patch_recipe:
             build_recipe += f' --geometry-{patch_recipe}-patch'
+        if patch_endpoints:
+            build_recipe += ' --geometry-patch-endpoints'
         if pixel_mask:
             build_recipe += ' --geometry-pixel-mask'
         if attribute_capacity:
@@ -113,6 +118,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         recipe += ' --vertex-mutation'
     if patch_recipe:
         recipe += f' --{"paired-" if paired else ""}{patch_recipe}-patch'
+        if patch_endpoints:
+            recipe += '-endpoints'
     elif paired:
         recipe += ' --paired'
     if instance_divisor:
@@ -139,7 +146,8 @@ def check_inputs(identities):
             'geometry qualification input changed')
 
 
-def check_producer_build(directory, identities, *, sanitize=True, mesa=False, vertex_mutation=False):
+def check_producer_build(directory, identities, *, sanitize=True, mesa=False, vertex_mutation=False,
+                         patch_endpoints=False):
     receipt = strict_json(regular(directory / 'build/producer-build.json'))
     producer = 'mesa' if mesa else 'synthetic'
     require(receipt.get('schema') == f'opengpu-{producer}-joint-geometry-producer-build-v1' and
@@ -162,6 +170,8 @@ def check_producer_build(directory, identities, *, sanitize=True, mesa=False, ve
                  for stage in ('vert', 'tesc', 'tese', 'geom', 'frag')}
         if vertex_mutation:
             names.update(f'domain-{domain}-mutated.vert' for domain in range(RECORDS))
+        if patch_endpoints:
+            names.update(f'domain-{domain}-mutated.tese' for domain in range(RECORDS))
         require(type(es) is dict and set(es) == names, 'Mesa producer is missing original ESSL sources')
         for name, value in es.items():
             path = regular(directory / 'build/sources' / name)
@@ -177,14 +187,16 @@ def check_producer_build(directory, identities, *, sanitize=True, mesa=False, ve
 def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False,
              uniform_recovery=False, uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
              instance_divisor=False, pixel_mask=False, abi10_profile=False, ordinary_domain=None,
-             companion_read_stage=None, companion_read_fault=False, attribute_capacity=False, uniform_rebind=False):
+             companion_read_stage=None, companion_read_fault=False, attribute_capacity=False, uniform_rebind=False,
+             patch_endpoints=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
     wait_file(directory / 'build/producer-build.json', bridge, None, timeout)
     for path in (layout, memory, first):
         wait_file(path, bridge, None, timeout)
-    check_producer_build(directory, identities, mesa=mesa, vertex_mutation=vertex_mutation)
+    check_producer_build(directory, identities, mesa=mesa, vertex_mutation=vertex_mutation,
+                         patch_endpoints=patch_endpoints)
     with SparseMemory(memory) as initial:
         inputs = strict_json(layout)
         if mesa:
@@ -192,7 +204,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          vertex_mutation=vertex_mutation, patch_recipe=patch_recipe,
                                          instance_divisor=instance_divisor, pixel_mask=pixel_mask,
                                          ordinary_domain=ordinary_domain, attribute_capacity=attribute_capacity,
-                                         uniform_rebind=uniform_rebind)
+                                         uniform_rebind=uniform_rebind, patch_endpoints=patch_endpoints)
         else:
             context, rows = original_records(inputs, initial, recovery=recovery)
     identities.update({path: digest(path) for path in (layout, memory, first)})
@@ -229,7 +241,13 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         code.append(path.read_bytes())
                         identities[path] = digest(path)
                     uniform_lines = protected_graph(initial, regs, context, row, code, abi10_profile=abi10_profile)
-                    if vertex_mutation or uniform_rebind:
+                    if patch_endpoints:
+                        variant = row['patchEndpoint']
+                        if variant == 'high':
+                            base_programs = code
+                        else:
+                            verify_patch_variant_code(base_programs, code, variant)
+                    elif vertex_mutation or uniform_rebind:
                         if index % 2 == 0:
                             base_programs = code
                         elif vertex_mutation:
@@ -396,7 +414,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         vertex_mutation=False, patch_recipe=None, paired=False, instance_divisor=False, pixel_mask=False,
         gjp3_profile=False, gjp4_profile=False, ordinary_domain=None, feedback_capture=False, feedback_append=False,
         full_capacity=False, companion_read_stage=None, companion_read_fault=False, attribute_capacity=False,
-        uniform_rebind=False):
+        uniform_rebind=False, patch_endpoints=False):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(not gjp4_profile or (not gjp3_profile and mesa),
             'GJP4 profile selection requires an original Mesa recipe')
@@ -415,6 +433,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     require(patch_recipe is None or (patch_recipe in PATCH_LAYOUTS and mesa and
             not uniform_recovery and not recovery and not vertex_mutation),
             'patch capacity requires the original Mesa recipe')
+    require(not patch_endpoints or (gjp4_profile and patch_recipe and not (paired or uniform_rebind)),
+            'TES endpoints require an unpaired original GJP4 patch capacity recipe')
     require(not vertex_mutation or (mesa and not uniform_recovery and not recovery),
             'vertex mutation requires original Mesa draw pairs')
     require(not uniform_recovery or (mesa and not recovery), 'uniform recovery requires original Mesa draws')
@@ -436,6 +456,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         count, success = UNIFORM_REBIND_RECORDS, MESA_REBIND_SUCCESS
     elif vertex_mutation:
         count, success = VERTEX_MUTATION_RECORDS, MESA_MUTATION_SUCCESS
+    elif patch_endpoints:
+        count, success = PATCH_ENDPOINT_RECORDS, MESA_PATCH_ENDPOINT_SUCCESS
     elif patch_recipe:
         count, success = RECORDS, MESA_PATCH_SUCCESS[patch_recipe]
     elif paired:
@@ -501,7 +523,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired,
                     instance_divisor=instance_divisor, pixel_mask=pixel_mask, gjp3_profile=gjp3_profile,
                     gjp4_profile=gjp4_profile, ordinary_domain=ordinary_domain, feedback_capture=feedback_capture,
-                    feedback_append=feedback_append, attribute_capacity=attribute_capacity, uniform_rebind=uniform_rebind)
+                    feedback_append=feedback_append, attribute_capacity=attribute_capacity, uniform_rebind=uniform_rebind,
+                    patch_endpoints=patch_endpoints)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -525,7 +548,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        abi10_profile=gjp3_profile or gjp4_profile, ordinary_domain=ordinary_domain,
                                        companion_read_stage=companion_read_stage,
                                        companion_read_fault=companion_read_fault, attribute_capacity=attribute_capacity,
-                                       uniform_rebind=uniform_rebind)
+                                       uniform_rebind=uniform_rebind, patch_endpoints=patch_endpoints)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -608,6 +631,8 @@ def main():
                          help='qualify the original 32-by-64 patch with dynamic TES reads in all three domains')
     fixture.add_argument('--original-mixed-patch', dest='patch_recipe', action='store_const', const='mixed',
                          help='execute the original three-domain 32-by-60 plus 120 per-patch component programs')
+    parser.add_argument('--patch-endpoints', action='store_true',
+                        help='compare high and low TES selectors and a TES-only mutation in all three domains')
     parser.add_argument('--with-companion', action='store_true',
                         help='retire an independent compute kernel during each full or mixed patch draw')
     parser.add_argument('--companion-read-stage', choices=tuple(UNIFORM_TARGETS),
@@ -629,6 +654,9 @@ def main():
         parser.error('--original-uniform-rebind requires a GJP4 replay')
     if args.with_companion and (not args.patch_recipe or args.build_only):
         parser.error('--with-companion requires an original full or mixed patch replay recipe')
+    if args.patch_endpoints and (not args.gjp4_profile or not args.patch_recipe or
+                                 args.with_companion or args.build_only):
+        parser.error('--patch-endpoints requires an unpaired original GJP4 patch capacity recipe')
     paired = args.original_paired or args.with_companion
     if args.companion_read_stage and (not paired or args.build_only):
         parser.error('--companion-read-stage requires an original paired replay recipe')
@@ -665,7 +693,7 @@ def main():
         gjp3_profile=args.gjp3_profile, gjp4_profile=args.gjp4_profile or feedback_capture,
         ordinary_domain=ordinary_domain, feedback_capture=feedback_capture, feedback_append=feedback_append,
         full_capacity=args.full_capacity, attribute_capacity=attribute_capacity,
-        uniform_rebind=args.original_uniform_rebind)
+        uniform_rebind=args.original_uniform_rebind, patch_endpoints=args.patch_endpoints)
     if args.original_uniform_recovery:
         stage = (args.uniform_stage or 'gs').upper()
         print(f'Original Mesa geometry DUT passed 27 records with {stage} uniform-data faults, '
@@ -677,6 +705,9 @@ def main():
     elif args.original_vertex_mutation:
         print('Original Mesa geometry DUT passed six VS mutation records with independently checked MRT4 changes, '
               'physical guards, actual GNZ3 retirement and acknowledged cleanup')
+    elif args.patch_endpoints:
+        print(f'Original Mesa geometry DUT passed nine {args.patch_recipe} patch endpoint records with '
+              'dynamic TES selectors, TES-only source mutation, independent MRT4 images and acknowledged cleanup')
     elif args.patch_recipe:
         components, vertices, per_patch = PATCH_LAYOUTS[args.patch_recipe]
         hold = f'{args.companion_read_stage.upper()} default-uniform read' if args.companion_read_stage else 'image write'

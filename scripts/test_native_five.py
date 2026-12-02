@@ -42,7 +42,7 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
 )
 
 
-def write_full_patch_sources(control, evaluation, *, mixed=False):
+def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=False):
     control_header = control.read_text().split('layout(vertices=', 1)[0]
     evaluation_header = evaluation.read_text().split('layout(location=7)', 1)[0]
     signature = '    uint signature = defaults[0].x ^ defaults[255].w;\n'
@@ -75,7 +75,18 @@ out mat4 d[];
     barrier();
 }}
 ''')
-    if mixed:
+    if endpoints:
+        values = '''    uint commonWord = floatBitsToUint(a[vertex][a_col].w) ^ floatBitsToUint(b[vertex][col].w) ^
+        floatBitsToUint(c[vertex][col].w) ^ signature;
+    uvec4 shade = uvec4(commonWord) ^ floatBitsToUint(d[vertex][col]);
+'''
+        if mixed:
+            values += '    shade ^= uvec4(patchWords[0].x, 0u, 0u, patchWords[29u * (select ^ 1u)].w);\n'
+        else:
+            values += '''    shade.y ^= floatBitsToUint(gl_TessLevelOuter[0]);
+    shade.w ^= floatBitsToUint(gl_TessLevelInner[1]);
+'''
+    elif mixed:
         # Share the scalar reads across channels to leave room for both
         # per-patch endpoints in the same 512-word TES program.
         values = '''    uint commonWord = floatBitsToUint(a[vertex][a_col].w) ^ floatBitsToUint(b[vertex][col].w) ^
@@ -88,22 +99,30 @@ out mat4 d[];
              floatBitsToUint(c[vertex][col]) ^ floatBitsToUint(d[vertex][col]) ^
              floatBitsToUint(a[0][0]) ^ uvec4(signature);
 '''
-    evaluation.write_text(evaluation_header + f'''in mat{a_columns}x4 a[];
+    vertex = '31u * (select ^ 1u)' if endpoints else '31u ^ select'
+    a_column = f'{a_columns - 1}u * (select ^ 1u)' if endpoints else f'{a_columns - 1}u ^ select'
+    column = 'defaults[0].y & 3u' if endpoints else '3u ^ select'
+    source = evaluation_header + f'''in mat{a_columns}x4 a[];
 in mat4 b[];
 in mat4 c[];
 in mat4 d[];
 {patch_in}layout(location=13) flat out uvec4 values;
 void main() {{
 ''' + signature + f'''    uint select = defaults[0].x & 1u;
-    uint vertex = 31u ^ select;
-    uint a_col = {a_columns - 1}u ^ select;
-    uint col = 3u ^ select;
+    uint vertex = {vertex};
+    uint a_col = {a_column};
+    uint col = {column};
     gl_Position = gl_in[vertex].gl_Position;
-''' + values + '}\n')
+''' + values
+    evaluation.write_text(source + ('    values = shade;\n}\n' if endpoints else '}\n'))
+    if endpoints:
+        variant = evaluation.with_name(evaluation.stem + '-mutated.tese')
+        variant.write_text(source + '    shade.z ^= 0x5a5a5a5au;\n    values = shade;\n}\n')
 
 
 def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False,
-                           pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False):
+                           pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False,
+                           patch_endpoints=False):
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
         name = f'domain-{index}'
         write_sources(directory, name, False)
@@ -155,7 +174,8 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 'gl_in[0].gl_Position+vec4(gl_TessCoord.x,0.,0.,0.)', 'gl_in[0].gl_Position'))
         geometry.write_text(text)
         if full_patch or mixed_patch:
-            write_full_patch_sources(directory / f'{name}.tesc', directory / f'{name}.tese', mixed=mixed_patch)
+            write_full_patch_sources(directory / f'{name}.tesc', directory / f'{name}.tese', mixed=mixed_patch,
+                                     endpoints=patch_endpoints)
 
 def check_geometry_handoff(prefix):
     """Strict test artifact reader; exported compiler data grants no permission."""
@@ -232,6 +252,8 @@ def main():
                     help='generate an original VS using all 16 vertex attribute slots')
     ap.add_argument('--geometry-feedback', action='store_true',
                     help='add a linked GS varying that only transform feedback consumes')
+    ap.add_argument('--geometry-patch-endpoints', action='store_true',
+                    help='generate the original TES endpoint and source mutation shaders')
     ap.add_argument('--five-chain-handoff',action='store_true',help='export and bind the original five-stage description, geometry handoff and all 65 uniform views')
 
     ap.add_argument('--reuse-objects',action='store_true',help='reuse only private objects with exact argv/object/MMD-input SHA receipts from an earlier active build');ap.add_argument('--sanitize',action='store_true');ap.add_argument('--negative-controls',action='store_true');a=ap.parse_args()
@@ -243,6 +265,8 @@ def main():
         ap.error('--geometry-full-patch requires --joint-geometry-producer')
     if a.geometry_mixed_patch and not a.joint_geometry_producer:
         ap.error('--geometry-mixed-patch requires --joint-geometry-producer')
+    if a.geometry_patch_endpoints and not (a.geometry_full_patch or a.geometry_mixed_patch):
+        ap.error('--geometry-patch-endpoints requires a geometry patch capacity recipe')
     if a.geometry_pixel_mask and not a.joint_geometry_producer:
         ap.error('--geometry-pixel-mask requires --joint-geometry-producer')
     if a.geometry_uniform_rebind and not a.joint_geometry_producer:
@@ -390,7 +414,8 @@ def main():
         write_geometry_sources(sources, vertex_mutation=a.geometry_vertex_mutation,
                                full_patch=a.geometry_full_patch, mixed_patch=a.geometry_mixed_patch,
                                pixel_mask=a.geometry_pixel_mask, feedback=a.geometry_feedback,
-                               attribute_capacity=a.geometry_attribute_capacity, uniform_rebind=a.geometry_uniform_rebind)
+                               attribute_capacity=a.geometry_attribute_capacity, uniform_rebind=a.geometry_uniform_rebind,
+                               patch_endpoints=a.geometry_patch_endpoints)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,
