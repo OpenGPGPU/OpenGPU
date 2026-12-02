@@ -13,6 +13,7 @@ enum {
     JOINT_GEOMETRY_MESA_RECOVERY_RECORDS = 3 * JOINT_GEOMETRY_MESA_RECOVERY_PER_DOMAIN,
     JOINT_GEOMETRY_MESA_CONTEXT_PER_DOMAIN = 6,
     JOINT_GEOMETRY_MESA_CONTEXT_RECORDS = JOINT_GEOMETRY_LIVE_RECORDS * JOINT_GEOMETRY_MESA_CONTEXT_PER_DOMAIN,
+    JOINT_GEOMETRY_MESA_PAIRED_RECOVERY_PER_DOMAIN = 7,
 };
 enum joint_geometry_live_recipe {
     JOINT_GEOMETRY_LIVE_NORMAL,
@@ -23,6 +24,7 @@ enum joint_geometry_live_recipe {
     JOINT_GEOMETRY_LIVE_MESA_PAIRED,
     JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST,
     JOINT_GEOMETRY_LIVE_MESA_CONTEXT_SWITCH,
+    JOINT_GEOMETRY_LIVE_MESA_PAIRED_RECOVERY,
 };
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired);
 int joint_geometry_feedback_control(struct native_kernel_session *, struct drm_opengpu_joint_feedback *);

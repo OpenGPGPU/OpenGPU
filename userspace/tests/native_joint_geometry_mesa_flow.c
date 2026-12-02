@@ -949,6 +949,9 @@ static int draw_option_domain(const char *option, const char *prefix)
 
 int main(int argc, char **argv)
 {
+    const bool pair_recovery = argc > 4 && !strcmp(argv[argc - 1], "--paired-recovery");
+    if (pair_recovery)
+        --argc;
     const bool geometry_first = argc > 4 && !strcmp(argv[argc - 1], "--hold-companion-read");
     if (geometry_first)
         --argc;
@@ -1014,8 +1017,11 @@ int main(int argc, char **argv)
     const bool attribute_capacity = patch_attributes || attribute_domain >= 0 || !strcmp(option, "--attribute-capacity");
     if (geometry_first && !paired)
         return 2;
+    if (pair_recovery && !(geometry_first && patch_endpoints && gjp4_profile))
+        return 2;
     if (paired) recipe = geometry_first ? JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST : JOINT_GEOMETRY_LIVE_MESA_PAIRED;
     if (cross_context) recipe = JOINT_GEOMETRY_LIVE_MESA_CONTEXT_SWITCH;
+    if (pair_recovery) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED_RECOVERY;
     if (argc != 4 && (argc != 5 ||
         (!uniform_recovery && !uniform_rebind && !vertex_mutation && !full_patch_run && !mixed_patch_run &&
          !paired && !instance_divisor && !pixel_mask && !attribute_capacity))) {
@@ -1028,7 +1034,7 @@ int main(int argc, char **argv)
               "--ordinary-full-patch-N|--ordinary-mixed-patch-N|"
               "--ordinary-full-patch-attributes-N|--ordinary-mixed-patch-attributes-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N] "
-              "[--gjp3-profile|--gjp4-profile] [--hold-companion-read]\n",
+              "[--gjp3-profile|--gjp4-profile] [--hold-companion-read [--paired-recovery]]\n",
               stderr);
         return 2;
     }
@@ -1092,6 +1098,7 @@ int main(int argc, char **argv)
         fprintf(layout, ",\"alternateContext\":%u", alternate_context);
     fputs(",\"records\":[", layout);
     const unsigned per_domain = cross_context ? JOINT_GEOMETRY_MESA_CONTEXT_PER_DOMAIN :
+        pair_recovery ? JOINT_GEOMETRY_MESA_PAIRED_RECOVERY_PER_DOMAIN :
         uniform_recovery ? JOINT_GEOMETRY_MESA_RECOVERY_PER_DOMAIN :
         patch_endpoints ? 3 : vertex_mutation || uniform_rebind ? 2 : 1;
     const unsigned count = per_domain * JOINT_GEOMETRY_LIVE_RECORDS;
@@ -1102,8 +1109,10 @@ int main(int argc, char **argv)
         const unsigned domain = record / per_domain;
         const unsigned variant = record % per_domain;
         struct pipe_context *row_pipe = cross_context && variant % 2 ? alternate : pipe;
-        const bool low_endpoint = patch_endpoints && (cross_context ? variant % 2 : variant == 1);
-        const bool mutate_endpoint = patch_endpoints && (variant == 2 || (cross_context && variant == 4));
+        const bool low_endpoint = patch_endpoints &&
+            (pair_recovery ? variant == 1 || variant == 2 : cross_context ? variant % 2 : variant == 1);
+        const bool mutate_endpoint = patch_endpoints &&
+            (pair_recovery ? variant >= 3 : variant == 2 || (cross_context && variant == 4));
         struct opengpu_native_five_source *source = rebound_source;
         rebound_source = NULL;
         if (!source) {
@@ -1132,6 +1141,9 @@ int main(int argc, char **argv)
     if (cross_context)
         printf("ORIGINAL_MESA_PRIVATE_GEOMETRY_CONTEXT_SWITCH_DUT_CLEANUP records=%u domains=isoline,triangle,quad\n",
             JOINT_GEOMETRY_MESA_CONTEXT_RECORDS);
+    else if (pair_recovery)
+        printf("ORIGINAL_MESA_PRIVATE_GEOMETRY_PAIRED_RECOVERY_DUT_CLEANUP records=%u domains=isoline,triangle,quad\n",
+            count);
     else if (uniform_recovery)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_UNIFORM_RECOVERY_DUT_CLEANUP records=27 domains=isoline,triangle,quad");
     else if (uniform_rebind)
