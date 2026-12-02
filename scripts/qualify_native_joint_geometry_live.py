@@ -135,6 +135,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             operation = 'feedback-append' if feedback_append else 'feedback-live'
         elif patch_recipe:
             operation = f'ordinary-{patch_recipe}-patch'
+            if attribute_capacity:
+                operation += '-attributes'
         else:
             operation = 'ordinary-attribute-capacity' if attribute_capacity else 'ordinary-draw'
         recipe += f' --{operation}-{ordinary_domain}'
@@ -467,8 +469,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             'a companion argument read fault requires a paired read hold')
     require(not instance_divisor or (original_draw and not (paired or pixel_mask or patch_recipe)),
             'instance divisor replay requires the original Mesa draw recipe')
-    require(not attribute_capacity or (original_draw and not (paired or patch_recipe or instance_divisor or
-            feedback_capture) and (not pixel_mask or ordinary_domain is not None)),
+    require(not attribute_capacity or (original_draw and not (paired or instance_divisor or feedback_capture)
+            and (not (pixel_mask or patch_recipe) or ordinary_domain is not None)),
             'attribute capacity replay requires the original indexed Mesa recipe')
     require(patch_recipe is None or (patch_recipe in PATCH_LAYOUTS and mesa and
             not uniform_recovery and not recovery and not vertex_mutation),
@@ -685,7 +687,7 @@ def main():
     parser.add_argument('--patch-endpoints', action='store_true',
                         help='compare high and low TES selectors and a TES-only mutation in all three domains')
     parser.add_argument('--ordinary-patch-layout', choices=tuple(PATCH_LAYOUTS),
-                        help='use all 32 indexed inputs and a complete TES layout with --ordinary-draw')
+                        help='use all 32 indexed inputs and a complete TES layout with an ordinary draw')
     parser.add_argument('--cross-context', action='store_true',
                         help='alternate two context roots through patch draws, a TES fault and a reset')
     parser.add_argument('--with-companion', action='store_true',
@@ -705,13 +707,14 @@ def main():
     fixture.add_argument('--recovery', action='store_true',
                         help='run 15 normal/fault/cancel/healthy records instead of three Stage A records')
     args = parser.parse_args()
+    ordinary_draw = args.ordinary_draw or args.ordinary_attribute_capacity
     if args.reuse_shared_model and not (args.build_only and args.shared_model):
         parser.error('--reuse-shared-model requires --build-only and --shared-model')
     if args.shard_cache is not None and not args.build_only:
         parser.error('--shard-cache requires --build-only')
     if args.ordinary_patch_layout:
-        if args.ordinary_draw is None or not args.gjp4_profile or args.build_only:
-            parser.error('--ordinary-patch-layout requires --ordinary-draw and --gjp4-profile')
+        if ordinary_draw is None or not args.gjp4_profile or args.build_only:
+            parser.error('--ordinary-patch-layout requires an ordinary Gallium draw and --gjp4-profile')
         if args.cross_context or args.with_companion:
             parser.error('--ordinary-patch-layout accepts one ordinary Gallium draw')
         args.patch_recipe = args.ordinary_patch_layout
@@ -735,7 +738,6 @@ def main():
         parser.error('--companion-read-fault requires --companion-read-stage or --hold-companion-read')
     feedback_append = args.original_feedback_append is not None
     feedback_capture = args.original_feedback is not None or feedback_append
-    ordinary_draw = args.ordinary_draw or args.ordinary_attribute_capacity
     selected_domain = ordinary_draw or args.original_feedback or args.original_feedback_append
     ordinary_domain = MESA_DOMAINS.index(selected_domain) if selected_domain else None
     pixel_mask = args.original_pixel_mask or ordinary_domain is not None
@@ -787,8 +789,10 @@ def main():
         print('Original Mesa geometry DUT passed six VS mutation records with independently checked MRT4 changes, '
               'physical guards, actual GNZ3 retirement and acknowledged cleanup')
     elif args.ordinary_patch_layout:
-        print(f'Original Gallium {args.ordinary_draw} PATCHES draw passed the {args.patch_recipe} TES layout '
-              'with all 32 indexed inputs, four 4× MSAA attachments, independent image checks and acknowledged cleanup')
+        attributes = ' and all 16 vertex attributes' if attribute_capacity else ''
+        print(f'Original Gallium {ordinary_draw} PATCHES draw passed the {args.patch_recipe} TES layout '
+              f'with all 32 indexed inputs{attributes}, four 4× MSAA attachments, independent image checks '
+              'and acknowledged cleanup')
     elif args.patch_endpoints:
         companion = 'independent compute retirement, ' if paired else ''
         print(f'Original Mesa geometry DUT passed nine {args.patch_recipe} patch endpoint records with '
