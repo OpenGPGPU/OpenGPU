@@ -374,7 +374,7 @@ def verify_patch_variant_code(original, observed, variant):
                 observed[2] != original[2], 'the TES source mutation must change only the TES executable')
 
 
-def patch_channels(recipe, endpoint=None):
+def patch_channels(recipe, endpoint=None, *, pixel_mask=False):
     low = endpoint == 'low'
 
     def uniform_signature(stage):
@@ -392,8 +392,10 @@ def patch_channels(recipe, endpoint=None):
     b, c = 0x3f810040 + vertex, 0x3f820040 + vertex
     common = functools.reduce(operator.xor, (
         a, b, c, 0 if endpoint else 0x3f800020,
-        uniform_signature(2), STAGE_SUMS[3], STAGE_SUMS[4], bits(0.75), bits(0.25),
+        uniform_signature(2), STAGE_SUMS[3], STAGE_SUMS[4],
     ))
+    if not pixel_mask:
+        common ^= bits(0.75) ^ bits(0.25)
     words = (100, 0, 0, 227 if low else 903) if recipe == 'mixed' else (0,) * 4
     channels = [common ^ (last_d + channel) ^ extra for channel, extra in enumerate(words)]
     if endpoint is not None:
@@ -430,7 +432,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     color = functools.reduce(operator.xor, sums[1:], signature ^ vertex_xor)
     if not pixel_mask:
         color ^= bits(0.75) ^ bits(0.25)
-    point = patch_channels(patch_recipe, patch_endpoint) if patch_recipe else (color,) * 4
+    point = patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask) if patch_recipe else (color,) * 4
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)
     samples = 4 if pixel_mask else 1
     pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH

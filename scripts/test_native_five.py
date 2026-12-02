@@ -251,10 +251,10 @@ def main():
                     help='generate original 32-by-64 TES programs for private geometry CPU preflight')
     geometry_cases.add_argument('--geometry-mixed-patch', action='store_true',
                     help='generate original 32-by-60 plus 120 per-patch component programs')
-    geometry_cases.add_argument('--geometry-pixel-mask', action='store_true',
-                    help='generate GS-linked ESSL sample mask outputs for ABI10')
     geometry_cases.add_argument('--geometry-uniform-rebind', action='store_true',
                     help='cover API bindings 48 through 59 in the quad GS')
+    ap.add_argument('--geometry-pixel-mask', action='store_true',
+                    help='generate GS-linked ESSL sample mask outputs for ABI10')
     ap.add_argument('--geometry-attribute-capacity', action='store_true',
                     help='generate an original VS using all 16 vertex attribute slots')
     ap.add_argument('--geometry-feedback', action='store_true',
@@ -276,6 +276,8 @@ def main():
         ap.error('--geometry-patch-endpoints requires a geometry patch capacity recipe')
     if a.geometry_pixel_mask and not a.joint_geometry_producer:
         ap.error('--geometry-pixel-mask requires --joint-geometry-producer')
+    if a.geometry_pixel_mask and (a.geometry_vertex_mutation or a.geometry_uniform_rebind):
+        ap.error('--geometry-pixel-mask conflicts with vertex mutation and uniform rebinding')
     if a.geometry_uniform_rebind and not a.joint_geometry_producer:
         ap.error('--geometry-uniform-rebind requires --joint-geometry-producer')
     if a.geometry_attribute_capacity and not a.joint_geometry_producer:
