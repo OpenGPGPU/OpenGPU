@@ -222,6 +222,13 @@ class JointGeometryLiveOracle(unittest.TestCase):
                        clockQualified=False, fpsQualified=False, serviceCycles=5000, writeBusBytes=256)
         self.assertEqual(retired_receipt(retired, payload, 5, 7, self.row),
                          b'OGJR0001' + payload + struct.pack('<4I', 1, 1, 0, 1))
+        pending = dict(retired, retiredStatus=0x21, externalDrained=False)
+        self.assertEqual(retired_receipt(pending, payload, 5, 7, self.row, companion_pending=True),
+                         b'OGJR0001' + payload + struct.pack('<4I', 0x21, 1, 0, 0))
+        with self.assertRaises(ValueError):
+            retired_receipt(pending, payload, 5, 7, self.row)
+        with self.assertRaises(ValueError):
+            retired_receipt(retired, payload, 5, 7, self.row, companion_pending=True)
         wrong = dict(value, gnz3=value['gnz3'][:45] + [2])
         with self.assertRaisesRegex(ValueError, 'padding'):
             receipt_words(wrong, 'held', 5, 7, self.row)
@@ -516,6 +523,22 @@ class JointGeometryLiveOracle(unittest.TestCase):
             fault_pair.held_response(dict(read_held, completion=0x806))
         with self.assertRaises(ValueError):
             read_pair.held_response(dict(read_held, companionReadFaults=1))
+        for fault in (False, True):
+            reverse = pair.with_companion_hold(result[2], companion_fault=fault)
+            magic = b'OGJPG002' if fault else b'OGJPG001'
+            self.assertEqual(reverse.plan(), struct.pack('<8sQ', magic, 0x14000))
+            companion = dict(held, completion=0x806 if fault else 0x8006, status=0x23, geometryRetired=True,
+                             companionReadLine=0x14000, companionHeldReadCycles=108, companionReadFaults=int(fault))
+            response = reverse.held_response(companion, geometry_hold_cycles=107)
+            self.assertTrue(response.startswith(b'OGJPH002' if fault else b'OGJPH001'))
+            for changes in (dict(geometryRetired=False), dict(status=3), dict(companionReadLine=0x13040),
+                            dict(companionHeldReadCycles=106), dict(companionReadFaults=int(not fault))):
+                with self.subTest(fault=fault, changes=changes), self.assertRaises(ValueError):
+                    reverse.held_response(dict(companion, **changes), geometry_hold_cycles=107)
+            with self.assertRaises(ValueError):
+                reverse.held_response(companion)
+            reverse.check_retired(dict(record=0, commandId=6, satp=0x80400011, status=1, irq=1,
+                                       geometryPending=False))
         for line in (0, 0x103f, 0x1080, 0x14000, 1 << 32):
             with self.subTest(line=line), self.assertRaisesRegex(ValueError, 'read-only line'):
                 pair.with_read_hold(line, result[2])
@@ -684,7 +707,7 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 self.assertTrue(run.call_args.kwargs['paired'])
                 self.assertEqual(run.call_args.kwargs['companion_read_stage'], stage)
 
-    def test_controller_fault_requires_an_original_shader_read_hold(self):
+    def test_controller_fault_requires_a_paired_read_hold(self):
         import qualify_native_joint_geometry_live as controller
 
         args = ['geometry-live', '--executor-build', str(ROOT), '--dut-dir', str(ROOT), '--gjp4-profile',
@@ -697,6 +720,17 @@ class JointGeometryLiveOracle(unittest.TestCase):
             controller.main()
             run.assert_called_once()
             self.assertIs(run.call_args.kwargs['companion_read_fault'], True)
+        with (patch.object(sys, 'argv', args + ['--hold-companion-read']),
+              patch('builtins.print'), patch.object(controller, 'run') as run):
+            controller.main()
+            self.assertTrue(run.call_args.kwargs['hold_companion_read'])
+            self.assertTrue(run.call_args.kwargs['companion_read_fault'])
+        with (patch.object(sys, 'argv', args + ['--hold-companion-read', '--companion-read-stage', 'vs']),
+              patch('sys.stderr'), self.assertRaises(SystemExit)):
+            controller.main()
+        command = controller.docker_command(Path('/joint-out'), 'hold-companion', 30, mesa_root=Path('/gpu'),
+            patch_recipe='full', paired=True, gjp4_profile=True, hold_companion_read=True)
+        self.assertTrue(command[-1].endswith('--paired-full-patch --gjp4-profile --hold-companion-read'))
 
     def test_uniform_rebind_selects_the_original_gjp4_namespace(self):
         import qualify_native_joint_geometry_live as controller

@@ -268,9 +268,11 @@ def receipt_words(value, phase, command, context, row, *, mode='normal', read_fa
                        read, legacy, status, 3, 1)
 
 
-def retired_receipt(value, held, command, context, row, *, mode='normal', read_fault_line=0):
-    required_flags(value, dict(ownerReplay=True, retiredStatus=1, retiredIrq=1,
-        retiredIrqAsserted=False, externalDrained=True, resets=1, resetsBetweenRecords=False,
+def retired_receipt(value, held, command, context, row, *, mode='normal', read_fault_line=0,
+                    companion_pending=False):
+    status = 0x21 if companion_pending else 1
+    required_flags(value, dict(ownerReplay=True, retiredStatus=status, retiredIrq=1,
+        retiredIrqAsserted=False, externalDrained=not companion_pending, resets=1, resetsBetweenRecords=False,
         independentImagesRequired=True, clockQualified=False, fpsQualified=False))
     payload = receipt_words(value, 'retired', command, context, row, mode=mode,
                             read_fault_line=read_fault_line)
@@ -278,7 +280,7 @@ def retired_receipt(value, held, command, context, row, *, mode='normal', read_f
     require(uint(value.get('serviceCycles'), 64) > 0 and
             (mode in (*READ_FAULT_MODES, 'write-fault') or uint(value.get('writeBusBytes'), 64) > 0),
             'no observed service or required writes for the geometry record')
-    return b'OGJR0001' + payload + struct.pack('<4I', 1, 1, 0, 1)
+    return b'OGJR0001' + payload + struct.pack('<4I', status, 1, 0, int(not companion_pending))
 
 
 def reset_receipt(value, phase, command, record, read_line, satp, previous=None):
@@ -436,6 +438,7 @@ class GeometryPair:
     companion_line: int
     hold_channel: str = 'write'
     companion_fault: bool = False
+    geometry_first: bool = False
 
     def with_read_hold(self, line, writable, *, companion_fault=False):
         require(0 < line <= (1 << 32) - 64 and not line & 63 and
@@ -447,35 +450,61 @@ class GeometryPair:
         return replace(self, hold_first=line, hold_end=line + 64, hold_channel='read',
                        companion_fault=companion_fault)
 
+    def with_companion_hold(self, writable, *, companion_fault=False):
+        line = self.companion_line
+        require(0 < line <= (1 << 32) - 64 and not line & 63 and
+                all(line + 64 <= first or end <= line for first, end in writable),
+                'held companion read requires its independent read-only physical line')
+        return replace(self, geometry_first=True, companion_fault=companion_fault)
+
     def plan(self):
+        if self.geometry_first:
+            magic = b'OGJPG002' if self.companion_fault else b'OGJPG001'
+            return struct.pack('<8sQ', magic, self.companion_line)
         if self.hold_channel == 'read':
             magic = b'OGJPF001' if self.companion_fault else b'OGJPR002'
             return struct.pack('<8s3Q', magic, self.hold_first, self.hold_end, self.companion_line)
         return struct.pack('<8s2Q', b'OGJPP001', self.hold_first, self.hold_end)
 
-    def held_response(self, held):
-        channel = self.hold_channel.capitalize()
+    def check_companion_hold(self, receipt, *, since=0):
+        required_flags(receipt, {'companionReadLine': self.companion_line})
+        cycles = uint(receipt.get('companionHeldReadCycles'), 64)
+        require(cycles > self.hold_cycles and cycles >= since,
+                'geometry retirement lost its continuously held companion read')
+        return cycles
+
+    def held_response(self, held, *, geometry_hold_cycles=0):
         # Kernel execution failed is status 1 with the success bit clear.
         completion = ((1 << 11) if self.companion_fault else (1 << 15)) | self.command
         required_flags(held, dict(record=self.record, commandId=self.command,
             completion=completion, legacyStatus=0, irq=3, irqAsserted=True, bytes=0, satp=self.satp))
-        required_flags(held, {f'geometry{channel}First': self.hold_first, f'geometry{channel}End': self.hold_end})
-        if self.hold_channel == 'read':
-            required_flags(held, {'companionReadLine': self.companion_line})
-            require(uint(held.get('companionHeldReadCycles'), 64) > 0,
-                    'companion argument response was never held')
+        status = uint(held.get('status'))
+        if self.geometry_first:
+            required_flags(held, {'geometryRetired': True})
+            require(geometry_hold_cycles > self.hold_cycles,
+                    'companion completed without an earlier held-read geometry retirement')
+            self.check_companion_hold(held, since=geometry_hold_cycles)
+            require(status in (0x22, 0x23), 'invalid compute completion status after geometry')
+        else:
+            channel = self.hold_channel.capitalize()
+            required_flags(held, {f'geometry{channel}First': self.hold_first, f'geometry{channel}End': self.hold_end})
+            require(status in (0x22, 0x23) and uint(held.get(f'held{channel}Cycles'), 64) > self.hold_cycles,
+                    f'companion did not finish with a live geometry {self.hold_channel} response')
+            if self.hold_channel == 'read':
+                required_flags(held, {'companionReadLine': self.companion_line})
+                require(uint(held.get('companionHeldReadCycles'), 64) > 0,
+                        'companion argument response was never held')
+        if self.geometry_first or self.hold_channel == 'read':
             require(uint(held.get('companionReadFaults', 0)) == int(self.companion_fault),
                     'unexpected physical fault count for the companion argument')
-        status = uint(held.get('status'))
-        require(status in (0x22, 0x23) and uint(held.get(f'held{channel}Cycles'), 64) > self.hold_cycles and
-                uint(held.get('readBusBytes'), 64) > 0,
-                f'companion did not finish with a live geometry {self.hold_channel} response and actual read traffic')
+        require(uint(held.get('readBusBytes'), 64) > 0, 'companion completion lacks actual read traffic')
         magic = b'OGJPH002' if self.companion_fault else b'OGJPH001'
         return magic + struct.pack('<6IQ', self.record, completion, 0, status, 3, 1, 0)
 
     def check_retired(self, retired):
         required_flags(retired, dict(record=self.record, commandId=self.command, satp=self.satp,
-                                    status=0x21, irq=1, geometryPending=True))
+                                    status=1 if self.geometry_first else 0x21, irq=1,
+                                    geometryPending=not self.geometry_first))
 
 
 def paired_capture(data, discovery, context, row, memory):

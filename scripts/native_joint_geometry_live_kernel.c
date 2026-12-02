@@ -370,7 +370,8 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
     enum joint_geometry_live_recipe recipe)
 {
     char name[96],path[4096];
-    const bool paired=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED;
+    const bool geometry_first=recipe==JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST;
+    const bool paired=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED || geometry_first;
     if(cpu_preflight) {
         live_path(path,"record-0.capture");
         live_require(!native_kernel_capture(session,0,path,100000000,32),"joint geometry preflight capture");
@@ -412,7 +413,7 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
             joint_geometry_live_cancel(session,i);
             continue;
         }
-        if(paired)joint_geometry_live_drain_companion(session,i);
+        if(paired && !geometry_first)joint_geometry_live_drain_companion(session,i);
         snprintf(name,sizeof(name),"record-%u.held.response",i);
         FILE *f=live_wait(name);
         live_magic(f,"OGJH0001");
@@ -431,6 +432,17 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
         observed.external_drained=live_u32(f);
         live_end(f);
         live_require(!native_kernel_observe_retired(session,i,&observed),"joint geometry retired observation");
+        if(geometry_first) {
+            snprintf(name,sizeof(name),"record-%u.geometry.verified",i);
+            live_path(path,name);
+            char *temporary=NULL;
+            FILE *verified=native_mmio_file(path,&temporary);
+            live_require(verified,"joint geometry fence acknowledgment open");
+            fwrite("OGJGA001",1,8,verified);
+            native_mmio_le(verified,i,4);
+            live_require(!native_mmio_close(verified,path,temporary),"joint geometry fence acknowledgment");
+            joint_geometry_live_drain_companion(session,i);
+        }
     }
     FILE *f=live_wait("oracle-authorized.response");
     live_magic(f,"OGJBA001");

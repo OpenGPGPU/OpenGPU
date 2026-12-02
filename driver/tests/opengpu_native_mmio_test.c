@@ -344,7 +344,7 @@ static void test_joint_geometry_mmio(const char *directory,bool paired,bool comp
     snprintf(retire,sizeof(retire),"%s/joint-geometry%s.retire",directory,suffix);
     snprintf(cleanup,sizeof(cleanup),"%s/joint-geometry%s-cleanup",directory,suffix);assert(!mkdir(cleanup,0700));
     test_path(rejected,sizeof(rejected),directory,"joint-geometry-rejected.capture");
-    if(paired)assert(!native_kernel_prepare_geometry_pair(s,0));
+    if(paired)assert(!native_kernel_prepare_geometry_pair(s,0,false));
     assert(!native_kernel_export_memory(s,memory));
     assert(!native_mmio_capture(s,0,capture_path,1000000,16,NATIVE_JOINT_RENDER));
     struct native_mmio_state *mmio=native_mmio_state(&s->gpu);
@@ -421,6 +421,47 @@ static struct native_kernel_record *test_joint_geometry_submit_record(struct nat
     struct native_kernel_record *record=native_session_record(s,0);
     assert(record && record->job && record->job->joint_geometry_report);
     return record;
+}
+static void test_joint_geometry_first_mmio(const char *directory,bool fault)
+{
+    struct native_kernel_session *s=test_joint_geometry_session();
+    struct joint_geometry_drm_inputs inputs;
+    struct native_kernel_record *record=test_joint_geometry_submit_record(s,0,0,&inputs);
+    char session[4096],memory[4096],capture[4096],geometry[4096],compute[4096];
+    test_path(session,sizeof(session),directory,fault?"joint-geometry-first-fault":"joint-geometry-first");
+    assert(!mkdir(session,0700));
+    test_path(memory,sizeof(memory),session,"union.memory");
+    test_path(capture,sizeof(capture),session,"record.capture");
+    test_path(geometry,sizeof(geometry),session,"geometry.retire");
+    test_path(compute,sizeof(compute),session,"companion.retire");
+    assert(!native_kernel_prepare_geometry_pair(s,0,true));
+    assert(!native_kernel_export_memory(s,memory));
+    assert(!native_kernel_capture(s,0,capture,1000000,16));
+    const u32 command=s->gpu.hw.companion_command_id;
+    const u32 outcome=fault ? GPU_UCMD_KERNEL_EXECUTION_FAILED<<11 : 0x8000u;
+    const struct native_kernel_companion_receipt completion={
+        .completion=outcome|command,
+        .status=GPU_UCMD_STATUS_READY|GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY,
+        .irq=GPU_IRQ_ENABLE|GPU_IRQ_PENDING,.irq_asserted=1,.execution_fault=fault,
+    };
+    assert(native_kernel_drain_companion(s,0,&completion,compute)==-EBUSY);
+    const struct native_kernel_held_receipt held=test_joint_geometry_held(s,0,NATIVE_JOINT_RENDER);
+    assert(!native_kernel_drain_held(s,0,&held,geometry));
+    assert(dma_fence_is_signaled(record->hardware) && !dma_fence_is_signaled(record->companion_hardware));
+    assert(native_kernel_drain_companion(s,0,&completion,compute)==-EBUSY);
+    struct native_kernel_observed_receipt observed=test_observed(held);
+    assert(native_kernel_observe_retired(s,0,&observed)==-EINVAL);
+    observed.retired_status|=GPU_UCMD_STATUS_VM_BUSY;
+    observed.external_drained=0;
+    assert(!native_kernel_observe_retired(s,0,&observed));
+    assert(record->job->base.s_fence->finished.signaled && !dma_fence_is_signaled(record->companion_hardware));
+    assert(native_kernel_begin_cleanup(s,session)==-EBUSY);
+    assert(!native_kernel_drain_companion(s,0,&completion,compute));
+    assert(record->companion_hardware->error==(fault ? -EIO : 0) && !record->hardware->error);
+    assert(!native_kernel_begin_cleanup(s,session));
+    assert(!native_kernel_finish_observed(s,0));
+    assert(!native_kernel_end_cleanup(s));
+    assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
 }
 
 static void test_pair_completion(struct opengpu_device *gpu, u32 completion,
@@ -1171,6 +1212,8 @@ int main(int argc,char **argv)
     test_joint_geometry_mmio(argv[1],false,false);
     test_joint_geometry_mmio(argv[1],true,false);
     test_joint_geometry_mmio(argv[1],true,true);
+    test_joint_geometry_first_mmio(argv[1],false);
+    test_joint_geometry_first_mmio(argv[1],true);
     test_joint_geometry_write_fault(argv[1]);
     test_joint_geometry_read_fault(argv[1],"joint-geometry-read-fault",NATIVE_JOINT_UNIFORM_READ_FAULT);
     test_joint_geometry_read_fault(argv[1],"joint-geometry-vertex-fault",NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT);

@@ -134,7 +134,7 @@ struct native_kernel_record {
     struct dma_fence *companion_hardware;
     u32 companion_code, companion_args;
     int companion_error;
-    bool companion_drained;
+    bool companion_drained, geometry_first;
 #endif
     struct native_kernel_held_receipt held;
     struct native_kernel_observed_receipt observed;
@@ -794,13 +794,21 @@ int native_kernel_observe_retired(struct native_kernel_session *s,unsigned index
     const struct native_kernel_observed_receipt *observation)
 {
     struct native_kernel_record *r=native_session_record(s,index);
+    bool companion_pending=false;
+#ifdef OPENGPU_NATIVE_MMIO
+    if(r && r->geometry_first){
+        if(!native_mmio_companion_pending(s,r))return -EBUSY;
+        companion_pending=true;
+    }
+#endif
     const u32 busy=GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_OVERFLOW|
-        GPU_UCMD_STATUS_RESET_BUSY|GPU_UCMD_STATUS_RESET_REJECTED|GPU_UCMD_STATUS_VM_BUSY;
+        GPU_UCMD_STATUS_RESET_BUSY|GPU_UCMD_STATUS_RESET_REJECTED;
     if(!r || !r->job || !observation || !r->captured || !r->drained || r->verified || r->joint_source_cancel ||
         observation->held.record_index!=index || !native_same_held(&r->held,&observation->held,r->job->joint_report_kind) ||
-        observation->external_drained!=1 || observation->retired_irq_asserted ||
+        observation->external_drained!=(u32)!companion_pending || observation->retired_irq_asserted ||
         observation->retired_irq!=GPU_IRQ_ENABLE ||
         !(observation->retired_status&GPU_UCMD_STATUS_READY) || (observation->retired_status&busy) ||
+        !!(observation->retired_status&GPU_UCMD_STATUS_VM_BUSY)!=companion_pending ||
         !r->hardware || !dma_fence_is_signaled(r->hardware) ||
         r->hardware->error!=native_kernel_expected_error(r) ||
         s->gpu.hw.native_pending_owner || r->job->base.s_fence->finished.signaled)return -EINVAL;

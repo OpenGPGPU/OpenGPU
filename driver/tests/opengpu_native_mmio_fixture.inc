@@ -457,8 +457,10 @@ int native_kernel_begin_cleanup(struct native_kernel_session *s,const char *dire
     struct stat st;if(!s || !directory || lstat(directory,&st) || !S_ISDIR(st.st_mode))return -EINVAL;
     struct native_mmio_state *m=native_mmio_state(&s->gpu);
     if(!m->exported || !m->pte || m->cleanup_active || m->cleanup_done || m->cleanup_error ||
-        m->native_waiting || s->gpu.hw.unified_fence || s->gpu.hw.active_fence || s->gpu.hw.wedged)return -EBUSY;
-    for(struct native_kernel_record *r=s->records;r;r=r->next)if(!r->verified || r->freed)return -EBUSY;
+        m->native_waiting || m->compute_waiting || s->gpu.hw.unified_fence || s->gpu.hw.companion_fence ||
+        s->gpu.hw.active_fence || s->gpu.hw.wedged)return -EBUSY;
+    for(struct native_kernel_record *r=s->records;r;r=r->next)
+        if(!r->verified || r->freed || (r->companion_owner && !r->companion_drained))return -EBUSY;
     m->cleanup_directory=strdup(directory);if(!m->cleanup_directory)return -ENOMEM;
     char *path=native_mmio_cleanup_path(m,"cleanup.begin",UINT32_MAX),*temporary=NULL;
     if(!path){free(m->cleanup_directory);m->cleanup_directory=NULL;return -ENOMEM;}
@@ -494,7 +496,7 @@ static int native_mmio_buffer_compare(const void *a,const void *b)
     const struct fixture_buffer_record *y=*(const struct fixture_buffer_record * const *)b;
     return x->dma<y->dma?-1:x->dma>y->dma;
 }
-int native_kernel_prepare_geometry_pair(struct native_kernel_session *s,unsigned index)
+int native_kernel_prepare_geometry_pair(struct native_kernel_session *s,unsigned index,bool geometry_first)
 {
     struct native_kernel_record *r=native_session_record(s,index);
     if(!r || !r->job || !r->job->joint_geometry_report || r->companion_owner ||
@@ -516,6 +518,7 @@ int native_kernel_prepare_geometry_pair(struct native_kernel_session *s,unsigned
         return revoke;
     }
     r->companion_owner=owner;
+    r->geometry_first=geometry_first;
     return 0;
 }
 
@@ -688,7 +691,8 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
             job->joint_report_kind!=OPENGPU_TESSELLATION_JOINT_REPORT_GNZ2 || !s->profile->joint.available)) ||
         (!joint && (replay!=NATIVE_JOINT_RENDER || job->type!=OPENGPU_SCHED_NATIVE_BINNED)))return -EINVAL;
     struct native_mmio_state *m=native_mmio_state(&s->gpu);
-    if(!m->exported || m->native_waiting || m->allocation_signature!=native_mmio_allocation_signature())return -EBUSY;
+    if(!m->exported || m->native_waiting || m->compute_waiting ||
+        m->allocation_signature!=native_mmio_allocation_signature())return -EBUSY;
     for(struct native_kernel_record *old=s->records;old && old!=r;old=old->next)if(!old->verified)return -EBUSY;
     for(struct fixture_dependency *d=job->base.dependencies;d;d=d->next)if(!dma_fence_is_signaled(d->fence))return -EBUSY;
     if(geometry && (opengpu_private_snapshot_read32(job->native_owner,job->native_job_segment,
@@ -827,6 +831,11 @@ int native_kernel_capture_joint_cancel(struct native_kernel_session *s,unsigned 
 {
     return native_mmio_capture(s,index,path,budget,hold,NATIVE_JOINT_CANCEL);
 }
+static bool native_mmio_companion_pending(struct native_kernel_session *s,const struct native_kernel_record *r)
+{
+    return native_mmio_state(&s->gpu)->compute_waiting && r->companion_hardware &&
+        s->gpu.hw.companion_fence==r->companion_hardware && !dma_fence_is_signaled(r->companion_hardware);
+}
 int native_kernel_drain_held(struct native_kernel_session *s,unsigned index,
     const struct native_kernel_held_receipt *held,const char *path)
 {
@@ -861,7 +870,8 @@ int native_kernel_drain_held(struct native_kernel_session *s,unsigned index,
         !opengpu_native_completion_decode(held->gnx,12,0,held->append_read_bytes,
             s->gpu.hw.native_context,s->gpu.hw.native_pass,s->gpu.hw.native_generation,&decoded))return -EINVAL;
     struct native_mmio_state *m=native_mmio_state(&s->gpu);
-    if(!m->native_waiting || m->compute_waiting || m->receipt_loaded)return -EBUSY;
+    if(!m->native_waiting || m->receipt_loaded || m->compute_waiting!=r->geometry_first ||
+        (r->geometry_first && !native_mmio_companion_pending(s,r)))return -EBUSY;
     char *temporary=NULL;FILE *f=native_mmio_file(path,&temporary);if(!f)return -EIO;
     running=s;copy_gpu=&s->gpu;size_t start=m->count;
     m->regs[GPU_REG_STATUS/4]=held->held_legacy_status;m->regs[GPU_REG_UCMD_STATUS/4]=held->held_status;
@@ -878,7 +888,8 @@ int native_kernel_drain_held(struct native_kernel_session *s,unsigned index,
     if(!dma_fence_is_signaled(r->hardware) || r->hardware->error!=native_kernel_expected_error(r) ||
         s->gpu.hw.native_pending_owner ||
         s->gpu.hw.joint_pending_completion || s->gpu.hw.joint_geometry_pending_completion ||
-        m->native_waiting || (geometry && !r->job->joint_geometry_report->valid) ||
+        m->native_waiting || (r->geometry_first && !native_mmio_companion_pending(s,r)) ||
+        (geometry && !r->job->joint_geometry_report->valid) ||
         (joint && !geometry && !r->job->joint_report->valid)){
         fclose(f);remove(temporary);free(temporary);return -EIO;
     }
@@ -891,15 +902,20 @@ int native_kernel_drain_companion(struct native_kernel_session *s,unsigned index
     const struct native_kernel_companion_receipt *held,const char *path)
 {
     struct native_kernel_record *r=native_session_record(s,index);
-    if(!r || !r->captured || r->drained || !r->companion_owner || !r->companion_hardware ||
+    if(!r || !r->captured || !r->companion_owner || !r->companion_hardware ||
         !held || held->record_index!=index || held->legacy_status || held->bytes || held->execution_fault>1 ||
         held->irq!=(GPU_IRQ_ENABLE|GPU_IRQ_PENDING) || held->irq_asserted!=1 ||
         (held->status&~GPU_UCMD_STATUS_READY)!=(GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY))return -EINVAL;
     const u32 result_bits=held->execution_fault?(GPU_UCMD_KERNEL_EXECUTION_FAILED<<11):0x8000u;
     if(held->completion!=(result_bits|(GPU_UCMD_OP_KERNEL<<8)|s->gpu.hw.companion_command_id))return -EINVAL;
     struct native_mmio_state *m=native_mmio_state(&s->gpu);
-    if(!m->native_waiting || !m->compute_waiting || m->receipt_loaded ||
-        s->gpu.hw.companion_fence!=r->companion_hardware || s->gpu.hw.unified_fence!=r->hardware)return -EBUSY;
+    const bool geometry_pending=!r->geometry_first;
+    struct dma_fence *geometry_fence=geometry_pending ? r->hardware : NULL;
+    const struct opengpu_tessellation_joint_geometry_completion *report=
+        geometry_pending ? r->job->joint_geometry_report : NULL;
+    if(r->drained!=r->geometry_first || r->verified!=r->geometry_first || r->companion_drained ||
+        m->native_waiting!=geometry_pending || m->receipt_loaded || !native_mmio_companion_pending(s,r) ||
+        s->gpu.hw.unified_fence!=geometry_fence)return -EBUSY;
     char *temporary=NULL;FILE *f=native_mmio_file(path,&temporary);if(!f)return -EIO;
     size_t start=m->count;
     m->regs[GPU_REG_STATUS/4]=held->legacy_status;
@@ -911,9 +927,9 @@ int native_kernel_drain_companion(struct native_kernel_session *s,unsigned index
     opengpu_irq_handler(0,&s->gpu);
     const int expected_error=held->execution_fault?-EIO:0;
     if(!dma_fence_is_signaled(r->companion_hardware) || r->companion_hardware->error!=expected_error ||
-        dma_fence_is_signaled(r->hardware) || s->gpu.hw.unified_fence!=r->hardware ||
-        s->gpu.hw.joint_geometry_pending_completion!=r->job->joint_geometry_report ||
-        m->compute_waiting || !m->native_waiting) {
+        dma_fence_is_signaled(r->hardware)!=r->geometry_first || s->gpu.hw.unified_fence!=geometry_fence ||
+        s->gpu.hw.joint_geometry_pending_completion!=report ||
+        m->compute_waiting || m->native_waiting!=geometry_pending) {
         fclose(f);remove(temporary);free(temporary);return -EIO;
     }
     fwrite("OGRTR003",1,8,f);
