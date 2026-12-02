@@ -23,7 +23,8 @@ from native_joint_geometry_live_oracle import (
 )
 from native_joint_geometry_mesa_oracle import (
     CONTEXT_SWITCH_RECORDS, PATCH_ENDPOINT_RECORDS, PATCH_LAYOUTS, UNIFORM_REBIND_RECORDS, UNIFORM_RECOVERY_RECORDS,
-    UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS, mesa_case, mesa_records, observe_context_mapping, protected_graph,
+    TESSELLATION_SPACING, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS, mesa_case, mesa_records,
+    observe_context_mapping, protected_graph,
     verify_feedback_capture, verify_mesa_images, verify_patch_variant_code,
 )
 from native_sample_graphics_controller import wait_cleanup
@@ -70,7 +71,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
                    instance_divisor=False, pixel_mask=False, gjp3_profile=False, gjp4_profile=False,
                    ordinary_domain=None, feedback_capture=False, feedback_append=False, attribute_capacity=False,
-                   uniform_rebind=False, patch_endpoints=False, cross_context=False, hold_companion_read=False):
+                   uniform_rebind=False, patch_endpoints=False, cross_context=False, hold_companion_read=False,
+                   tessellation_mode=None):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
@@ -100,6 +102,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             build_recipe += f' --geometry-{patch_recipe}-patch'
         if patch_endpoints:
             build_recipe += ' --geometry-patch-endpoints'
+        if tessellation_mode is not None:
+            build_recipe += f' --geometry-tessellation-mode {tessellation_mode}'
         if pixel_mask:
             build_recipe += ' --geometry-pixel-mask'
         if attribute_capacity:
@@ -198,7 +202,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              uniform_recovery=False, uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
              instance_divisor=False, pixel_mask=False, abi10_profile=False, ordinary_domain=None,
              companion_read_stage=None, companion_read_fault=False, attribute_capacity=False, uniform_rebind=False,
-             patch_endpoints=False, cross_context=False, hold_companion_read=False):
+             patch_endpoints=False, cross_context=False, hold_companion_read=False, tessellation_mode=None):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -215,7 +219,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          instance_divisor=instance_divisor, pixel_mask=pixel_mask,
                                          ordinary_domain=ordinary_domain, attribute_capacity=attribute_capacity,
                                          uniform_rebind=uniform_rebind, patch_endpoints=patch_endpoints,
-                                         cross_context=cross_context)
+                                         cross_context=cross_context, tessellation_mode=tessellation_mode)
         else:
             context, rows = original_records(inputs, initial, recovery=recovery)
     identities.update({path: digest(path) for path in (layout, memory, first)})
@@ -454,7 +458,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         vertex_mutation=False, patch_recipe=None, paired=False, instance_divisor=False, pixel_mask=False,
         gjp3_profile=False, gjp4_profile=False, ordinary_domain=None, feedback_capture=False, feedback_append=False,
         full_capacity=False, companion_read_stage=None, companion_read_fault=False, attribute_capacity=False,
-        uniform_rebind=False, patch_endpoints=False, cross_context=False, hold_companion_read=False):
+        uniform_rebind=False, patch_endpoints=False, cross_context=False, hold_companion_read=False,
+        tessellation_mode=None):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(not gjp4_profile or (not gjp3_profile and mesa),
             'GJP4 profile selection requires an original Mesa recipe')
@@ -491,6 +496,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             'GS pixel-mask replay requires the original four-sample Mesa recipe')
     require(ordinary_domain is None or (pixel_mask and ordinary_domain in range(RECORDS)),
             'ordinary Gallium draw requires a four-sample Mesa domain')
+    require(tessellation_mode is None or (tessellation_mode in TESSELLATION_SPACING and
+            ordinary_domain is not None and patch_endpoints), 'tessellation mode requires an ordinary patch draw')
     require(not feedback_append or feedback_capture, 'feedback append requires feedback capture')
     require(not feedback_capture or (gjp4_profile and ordinary_domain is not None),
             'feedback capture requires one original GJP4 domain')
@@ -572,7 +579,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     instance_divisor=instance_divisor, pixel_mask=pixel_mask, gjp3_profile=gjp3_profile,
                     gjp4_profile=gjp4_profile, ordinary_domain=ordinary_domain, feedback_capture=feedback_capture,
                     feedback_append=feedback_append, attribute_capacity=attribute_capacity, uniform_rebind=uniform_rebind,
-                    patch_endpoints=patch_endpoints, cross_context=cross_context, hold_companion_read=hold_companion_read)
+                    patch_endpoints=patch_endpoints, cross_context=cross_context, hold_companion_read=hold_companion_read,
+                    tessellation_mode=tessellation_mode)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -597,7 +605,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        companion_read_stage=companion_read_stage,
                                        companion_read_fault=companion_read_fault, attribute_capacity=attribute_capacity,
                                        uniform_rebind=uniform_rebind, patch_endpoints=patch_endpoints,
-                                       cross_context=cross_context, hold_companion_read=hold_companion_read)
+                                       cross_context=cross_context, hold_companion_read=hold_companion_read,
+                                       tessellation_mode=tessellation_mode)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -688,6 +697,8 @@ def main():
                         help='compare high and low TES selectors and a TES-only mutation in all three domains')
     parser.add_argument('--ordinary-patch-layout', choices=tuple(PATCH_LAYOUTS),
                         help='use all 32 indexed inputs and a complete TES layout with an ordinary draw')
+    parser.add_argument('--tessellation-mode', choices=tuple(TESSELLATION_SPACING),
+                        help='qualify a specified TES layout at a non-integer level on an ordinary patch draw')
     parser.add_argument('--cross-context', action='store_true',
                         help='alternate two context roots through patch draws, a TES fault and a reset')
     parser.add_argument('--with-companion', action='store_true',
@@ -719,6 +730,8 @@ def main():
             parser.error('--ordinary-patch-layout accepts one ordinary Gallium draw')
         args.patch_recipe = args.ordinary_patch_layout
         args.patch_endpoints = True
+    if args.tessellation_mode and not args.ordinary_patch_layout:
+        parser.error('--tessellation-mode requires --ordinary-patch-layout')
     if args.uniform_stage and not args.original_uniform_recovery:
         parser.error('--uniform-stage requires --original-uniform-recovery')
     if args.original_uniform_rebind and (not args.gjp4_profile or args.build_only):
@@ -768,7 +781,8 @@ def main():
         ordinary_domain=ordinary_domain, feedback_capture=feedback_capture, feedback_append=feedback_append,
         full_capacity=args.full_capacity, attribute_capacity=attribute_capacity,
         uniform_rebind=args.original_uniform_rebind, patch_endpoints=args.patch_endpoints,
-        cross_context=args.cross_context, hold_companion_read=args.hold_companion_read)
+        cross_context=args.cross_context, hold_companion_read=args.hold_companion_read,
+        tessellation_mode=args.tessellation_mode)
     if args.cross_context:
         print(f'Original Mesa geometry DUT passed {CONTEXT_SWITCH_RECORDS} {args.patch_recipe} patch records '
               'alternating two Sv32 roots with a shared TES read VA, physical faults, reset drain, '
@@ -790,8 +804,9 @@ def main():
               'physical guards, actual GNZ3 retirement and acknowledged cleanup')
     elif args.ordinary_patch_layout:
         attributes = ' and all 16 vertex attributes' if attribute_capacity else ''
+        topology = f', {args.tessellation_mode} tessellation and verified GS primitive counts' if args.tessellation_mode else ''
         print(f'Original Gallium {ordinary_draw} PATCHES draw passed the {args.patch_recipe} TES layout '
-              f'with all 32 indexed inputs{attributes}, four 4× MSAA attachments, independent image checks '
+              f'with all 32 indexed inputs{attributes}{topology}, four 4× MSAA attachments, independent image checks '
               'and acknowledged cleanup')
     elif args.patch_endpoints:
         companion = 'independent compute retirement, ' if paired else ''

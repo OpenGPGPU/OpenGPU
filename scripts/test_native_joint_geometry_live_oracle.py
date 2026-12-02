@@ -251,6 +251,20 @@ class JointGeometryLiveOracle(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'retire five patches'):
                 receipt_words(dict(value, gnz3=wrong), 'held', 5, 7, row)
 
+    def test_tessellation_mode_checks_published_received_and_admitted_primitives(self):
+        row = dict(self.row, tessellationPrimitives=20)
+        value = held(row)
+        value['gnz3'][8] = 1
+        for word in (16, 21, 33):
+            value['gnz3'][word] = 20
+        self.assertEqual(len(receipt_words(value, 'held', 5, 7, row)), 220)
+        for words in ((16,), (21, 33), (27, 33)):
+            wrong = value['gnz3'].copy()
+            for index in words:
+                wrong[index] += 1 if index == 27 else -1
+            with self.assertRaisesRegex(ValueError, 'expected 20 GS primitives'):
+                receipt_words(dict(value, gnz3=wrong), 'held', 5, 7, row)
+
     def test_recovery_schedule_and_exact_mode_receipts(self):
         rows = synthetic_rows()
         self.assertEqual([record_mode(index, True) for index in range(15)], list(MODES) * 3)
@@ -687,6 +701,13 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 self.assertIn('--geometry-pixel-mask --geometry-attribute-capacity', wide_patch[-1])
                 self.assertTrue(wide_patch[-1].endswith(
                     f'--ordinary-{recipe}-patch-attributes-{domain} --gjp4-profile'))
+                odd_patch = controller.docker_command(Path('/joint-out'), 'geometry-draw-odd-patch', 30,
+                    mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=domain, gjp4_profile=True,
+                    patch_recipe=recipe, patch_endpoints=True, attribute_capacity=True,
+                    tessellation_mode='fractional-odd')
+                self.assertIn('--geometry-tessellation-mode fractional-odd', odd_patch[-1])
+                self.assertTrue(odd_patch[-1].endswith(
+                    f'--ordinary-{recipe}-patch-attributes-{domain} --gjp4-profile'))
             wide_draw = controller.docker_command(Path('/joint-out'), 'geometry-draw-attributes', 30,
                 mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=domain, gjp4_profile=True,
                 attribute_capacity=True)
@@ -1115,6 +1136,10 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                        patch_recipe=recipe, patch_endpoint='high', attribute_capacity=wide)
                 self.assertEqual(patch[320:384], (struct.pack('<4I', *words) + clear) * 2)
                 self.assertEqual(patch[:320] + patch[384:], initial[:320] + initial[384:])
+                configured = expected_image(attachment, pixel_mask=True, ordinary=True, patch_recipe=recipe,
+                                            patch_endpoint='high', attribute_capacity=wide, primitive_id=8)
+                self.assertEqual(configured[320:384], (struct.pack('<4I', *(word ^ 8 for word in words)) + clear) * 2)
+                self.assertEqual(configured[:320] + configured[384:], initial[:320] + initial[384:])
 
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []
