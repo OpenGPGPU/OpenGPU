@@ -1088,9 +1088,16 @@ fields and the GS input shape. The independent primitive totals matched the
 published, received and admitted GNZ3 counts. The final masked samples matched
 the pixel oracle, including the last forwarded primitive ID. All allocation
 guards, application fences and mapping cleanup passed. Six level-one
-regressions, four Linux ASan/UBSan preflights and 42 geometry-oracle tests also
-passed. Exact ordered tessellation coordinates, the remaining level matrix
-and joint owner fault combinations remain pending.
+regressions and four Linux ASan/UBSan preflights also passed.
+
+Both layouts passed all eight replay cases that check the exact ordered X
+coordinates of a single isoline. The original TES forwards the bits of
+`gl_TessCoord.x` and the GS assigns a separate pixel to each primitive ID.
+The two endpoint values of each line and the value of each point matched an
+independent Q0.24 and FP32 reference in every masked attachment. The two
+additional Linux ASan/UBSan preflights and 43 geometry-oracle tests passed.
+Ordered coordinates in the remaining domain and level combinations and the
+joint owner fault matrix remain pending.
 
 ```sh
 python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
