@@ -236,6 +236,38 @@ python3 -B scripts/test_native_joint_geometry_live_oracle.py
 python3 -B scripts/test_protected_tessellation_joint.py --sanitize --negative-controls
 ```
 
+### Original Mesa uniform sharing and rebinding
+
+The assertion-enabled two-CU 128 KiB GJP4 model passed six original Mesa
+VS/TCS/TES/GS/FS draws on one DUT and RAM. Each draw used five default
+blocks and 60 UBO references, with 12 16 KiB UBOs and 1,024 default
+components per stage. The quad GS used API bindings 48 through 59. Together
+the three domains exercised every API binding from 0 through 71.
+
+The producer retained both source snapshots before releasing the Gallium
+bindings. The rebound draw used the same five executables, moved fragment
+binding 71 to another window of the original GEM, replaced the FS default
+block, and shared TCS binding 23 and TES binding 35 through one read-only
+GUB3 entry with stage mask 0x30. The independent Sv32 walk checked all bytes,
+including the original distinct windows and both sets of fragment inputs.
+Each 4×4 draw matched its four MRT images and physical guards and passed
+GNZ3 retirement and acknowledged owner and context cleanup.
+
+| Domain | Original service cycles | Rebound service cycles |
+| --- | ---: | ---: |
+| Isoline | 81,480 | 79,488 |
+| Triangle | 86,152 | 86,118 |
+| Quad | 112,366 | 112,332 |
+
+Build the full-capacity executor from this checkout.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+  --original-uniform-rebind --executor-build "$GJP4_FULL_OUT/executor" \
+  --dut-dir "$GJP4_FULL_OUT/resharded"
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+```
+
 ### Original GS uniform-data recovery
 
 The same two-CU geometry DUT passed 27 original Mesa records in one RAM image.
@@ -1140,8 +1172,8 @@ Joint geometry submission uses the dedicated GJP2/GJP3/GJP4 blocks. The version-
 plan requires zero raster discard and reserved fields. Transform feedback and
 raster discard need their own joint admission and execution coverage.
 
-The P16/P17/P39/P40 gates require DUT qualification of the ordinary Gallium
-draw and its fence, plus the full joint resource and configuration matrix.
+The remaining P16/P39/P40 gates cover the full joint resource and
+configuration matrix.
 P36–P38 require two-CU VGA60 product qualification at a measured host
 frequency.
 
