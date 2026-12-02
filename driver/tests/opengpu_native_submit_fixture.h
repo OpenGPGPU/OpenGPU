@@ -65,6 +65,7 @@ int native_kernel_prepare_geometry_pair(struct native_kernel_session *,unsigned 
 struct native_kernel_companion_receipt {
     uint32_t record_index, completion, legacy_status, status, irq, irq_asserted;
     uint64_t bytes;
+    uint32_t execution_fault;
 };
 int native_kernel_drain_companion(struct native_kernel_session *,unsigned record,
     const struct native_kernel_companion_receipt *,const char *path);

@@ -173,6 +173,13 @@ static void joint_geometry_capture(const std::filesystem::path &base) {
   require(pair.companion.has_value(),"paired driver did not preserve the companion enqueue");
   Retirement::read((base/"joint-geometry-paired.companion").string(),false,false,true);
   Retirement::read((base/"joint-geometry-paired.retire").string(),true,true);
+  const auto fault_pair=JointGeometryCapture::read((base/"joint-geometry-paired-fault.capture").string());
+  const auto fault_retirement=Retirement::read((base/"joint-geometry-paired-fault.companion").string(),false,false,true);
+  require(fault_pair.companion.has_value(),"paired failure did not preserve the companion enqueue");
+  const auto failure=(GPU_UCMD_KERNEL_EXECUTION_FAILED<<11)|fault_pair.companion->command_id;
+  for(const auto &action:fault_retirement.actions)if(action.address==GPU_REG_UCMD_COMPLETION)
+    require(action.value==failure,"paired driver trace lost the failed kernel completion");
+  Retirement::read((base/"joint-geometry-paired-fault.retire").string(),true,true);
   auto invalid_pair=pair;
   invalid_pair.companion->trace[4].address=GPU_REG_UCMD_VECTOR_SATP;
   rejects([&]{invalid_pair.validate();});

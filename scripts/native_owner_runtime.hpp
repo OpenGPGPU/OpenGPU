@@ -255,6 +255,7 @@ struct HeldRecord {
   Memory initial;
   Traffic start_traffic,completed;
   uint64_t start_cycles;
+  unsigned companion_read_faults=0;
 };
 template<class Sim>
 void replay_enqueue_prefix(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,const Capture &capture) {
@@ -278,7 +279,7 @@ template<class Sim,class CaptureType>
 HeldRecord hold_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
                        Memory &memory,const CaptureType &capture,bool prefix_only=false,
                        native_frame::ExecutionProgress *progress=nullptr,uint64_t read_fault_line=0,
-                       const std::function<void()> &submit={}) {
+                       const std::function<unsigned()> &submit={}) {
   capture.validate(prefix_only);
   HeldRecord held_record;held_record.initial=memory;
   verify_readonly(held_record.initial,memory,capture.writable);
@@ -294,7 +295,7 @@ HeldRecord hold_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
       agent.arm_first_write_fault(address,address+64);
     }
   }
-  if(submit)submit();
+  if(submit)held_record.companion_read_faults=submit();
   else bus.action(capture.trace.back());
   // IRQ is sticky and may still describe a preceding invalidation whose
   // result was drained by polling. Observe the actual unified slot before
@@ -315,7 +316,7 @@ HeldRecord hold_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   result.joint_completion=CaptureType::joint_completion;
   result.geometry_completion=CaptureType::geometry_completion;
   if constexpr(CaptureType::joint_completion) {
-    const unsigned expected_reads=bool(read_fault_line);
+    const unsigned expected_reads=bool(read_fault_line)+held_record.companion_read_faults;
     const unsigned expected_writes=bool(capture.write_fault);
     if(completed.read_faults!=held_record.start_traffic.read_faults+expected_reads ||
         completed.write_faults!=held_record.start_traffic.write_faults+expected_writes ||
@@ -330,12 +331,12 @@ HeldRecord hold_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
       if(capture.write_fault)message<<" target="<<capture.write_fault->physical;
       throw std::runtime_error(message.str());
     }
-    if(read_fault_line)agent.disarm_read_faults();
+    if(expected_reads)agent.disarm_read_faults();
     if(capture.write_fault) {
       require(agent.first_write_attempts()==1,"protected joint store retried a failed physical line");
       agent.disarm_first_write_fault();
     }
-    result.physical_read_faults=expected_reads;result.physical_read_fault_line=read_fault_line;
+    result.physical_read_faults=bool(read_fault_line);result.physical_read_fault_line=read_fault_line;
     result.physical_write_faults=expected_writes;
   }
   result.held_legacy_status=bus.read(GPU_REG_STATUS);
@@ -636,7 +637,7 @@ void cancel_joint_read(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
   publish("retired",retired,reset_holds);
 }
 template<class Sim>
-void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
+unsigned submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
     const JointGeometryCapture &capture,const std::filesystem::path &session,const std::string &stem,
     uint64_t index,std::chrono::milliseconds timeout) {
   const auto &companion=*capture.companion;
@@ -645,7 +646,8 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   std::ifstream plan(plan_path,std::ios::binary);
   std::string format(8, '\0');
   plan.read(format.data(),format.size());
-  const bool hold_read=format=="OGJPR002";
+  const bool companion_fault=format=="OGJPF001";
+  const bool hold_read=companion_fault || format=="OGJPR002";
   require(bool(plan) && (hold_read || format=="OGJPP001"),"unknown geometry pair plan");
   const auto first=read_le(plan,8),end=read_le(plan,8);
   const auto companion_line=hold_read ? read_le(plan,8) : 0;
@@ -669,6 +671,7 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   const auto holds=held_cycles();
   agent.arm_response_hold(hold_read ? ResponseChannel::read : ResponseChannel::write,first,end,hold_read,
     companion_line);
+  if(companion_fault)agent.arm_read_faults(companion_line,companion_line+64);
   bus.action(capture.trace.back());
   constexpr uint32_t live=GPU_UCMD_STATUS_READY|GPU_UCMD_STATUS_VM_BUSY;
   while(held_cycles()==holds) {
@@ -679,6 +682,7 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   require(bus.read(GPU_REG_UCMD_STATUS)==live && !agent.drained(),
     "paired kernel requires a live geometry command and a held response");
   const auto before=agent.traffic;
+  const auto injected_before=agent.injected_read_faults();
   for(const auto &action:companion.trace)bus.action(action);
   if(hold_read) {
     // Keep both responses pending until the original compute argument read
@@ -702,11 +706,15 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   const auto status=bus.read(GPU_REG_UCMD_STATUS),irq=bus.read(GPU_REG_IRQ);
   const auto legacy=bus.read(GPU_REG_STATUS),completion=bus.read(GPU_REG_UCMD_COMPLETION);
   const auto lo=bus.read(GPU_REG_UCMD_COMPLETION_BYTES_LO),hi=bus.read(GPU_REG_UCMD_COMPLETION_BYTES_HI);
+  const auto expected_completion=(companion_fault ? GPU_UCMD_KERNEL_EXECUTION_FAILED<<11 : 0x8000u) |
+    (GPU_UCMD_OP_KERNEL<<8) | companion.command_id;
+  const auto read_faults=agent.traffic.read_faults-before.read_faults;
   require((status&~GPU_UCMD_STATUS_READY)==(GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY) &&
     irq==(GPU_IRQ_ENABLE|GPU_IRQ_PENDING) && sim.model->io_m_irq && !legacy && !lo && !hi &&
-    completion==(0x8000u|(GPU_UCMD_OP_KERNEL<<8)|companion.command_id) &&
+    completion==expected_completion &&
     !agent.drained() && held_cycles()>holds+capture.hold_cycles &&
-    agent.traffic.read_bus_bytes>before.read_bus_bytes && agent.traffic.read_faults==before.read_faults &&
+    agent.traffic.read_bus_bytes>before.read_bus_bytes && read_faults==unsigned(companion_fault) &&
+    agent.injected_read_faults()==injected_before+read_faults &&
     agent.traffic.write_faults==before.write_faults,
     "compute completion did not arrive with geometry's physical response still held");
   verify_vm();
@@ -718,7 +726,8 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
       <<",\"held"<<channel<<"Cycles\":"<<held_cycles()-holds
       <<",\"readBusBytes\":"<<agent.traffic.read_bus_bytes-before.read_bus_bytes;
     if(hold_read)out<<",\"companionReadLine\":"<<companion_line
-      <<",\"companionHeldReadCycles\":"<<agent.held_companion_cycles();
+      <<",\"companionHeldReadCycles\":"<<agent.held_companion_cycles()
+      <<",\"companionReadFaults\":"<<read_faults;
     out<<"}\n";
   });
   const auto trace=session/(stem+".companion.retire");
@@ -733,6 +742,7 @@ void submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
       <<",\"status\":"<<retired_status<<",\"irq\":"<<retired_irq<<",\"geometryPending\":true}\n";
   });
   agent.release_response_hold();
+  return unsigned(read_faults);
 }
 
 template<class Sim,class CaptureType>
@@ -758,11 +768,11 @@ std::pair<uint64_t,uint64_t> active_records(Sim &sim,Agent &agent,ReplayBus<Sim>
     verify_readonly(memory,memory,capture.writable);
     if(pte)pte->observe(memory,capture);
     uint64_t read_fault_line=0;
-    std::function<void()> submit;
+    std::function<unsigned()> submit;
     if constexpr(CaptureType::geometry_completion) {
       require(bool(capture.companion)==bool(first.companion),"geometry session mixed single and paired records");
       if(capture.companion)submit=[&] {
-        submit_geometry_pair(sim,agent,bus,capture,session,stem,n,response_timeout);
+        return submit_geometry_pair(sim,agent,bus,capture,session,stem,n,response_timeout);
       };
     }
     if constexpr(CaptureType::joint_completion) {
@@ -787,7 +797,7 @@ std::pair<uint64_t,uint64_t> active_records(Sim &sim,Agent &agent,ReplayBus<Sim>
     const auto retirement=Retirement::read((session/(stem+".retire")).string(),
         CaptureType::joint_completion,CaptureType::geometry_completion);
     const auto result=retire_record(sim,agent,bus,memory,capture,held,&retirement);
-    completed_read_faults+=result.physical_read_faults;
+    completed_read_faults+=result.physical_read_faults+held.companion_read_faults;
     completed_write_faults+=result.physical_write_faults;
     memory.write((output/(stem+".memory")).string());
     atomic_json(session/(stem+".retired.json"),[&](auto &out){report_record(result,n,capture.command_id,bus.cycles,out);});
