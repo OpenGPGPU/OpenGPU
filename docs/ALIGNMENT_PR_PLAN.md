@@ -335,6 +335,11 @@
    两种布局的双 Sv32 上下文各通过 18 笔全容量 GJP4 回放，覆盖三域的同 TES 读 VA、
    不同物理行、取消、物理读故障、健康复用和两个 ASID 的清理确认。
    [双上下文结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#tes-patch-replay-across-two-sv32-contexts)。
+   同 Sv32 上下文的双 owner 回放通过 36 笔，原 Mesa geometry fence 在 compute 的
+   参数读应答挂起时先退役。放行后，compute 分别按正常结果和单次物理读故障退役。
+   两种满容量 TES 布局也通过六场普通 Gallium 4× MSAA 三域回放。
+   [并发退役与故障](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#geometry-retirement-during-a-held-compute-argument-read)
+   · [普通 Gallium 满容量绘制](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#complete-tes-patch-layouts-with-four-samples)。
    其余联合配置及 VGA60 产品资格仍待验收。[读响应并发结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-replay-during-an-original-shader-read)
 3. **P16 最后闭合**：P16 的直接依赖补为 P17、P39、P40；只有联合验收及实际
    protected submit/retirement 完成后才计为完成。P16 不是独立串行终点。
