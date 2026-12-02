@@ -1062,6 +1062,53 @@ for layout in full mixed; do
 done
 ```
 
+#### TES spacing, winding and point mode
+
+Gallium translates the TES spacing property when serializing the protected GNT
+sequence. The GNT encodings for equal, fractional-even and fractional-odd are
+0, 1 and 2. Gallium assigns 2 to equal and 0 to fractional-odd.
+
+The full-capacity dual-CU GJP4 DUT passed 24 ordinary Gallium draws across both
+complete TES layouts, all three domains, and the four configurations below.
+Each draw used 32 original indexed inputs, all 16 vertex attributes and four
+4×4 attachments at 4× MSAA. Outer level index 1 was 1.25 for equal,
+fractional-odd and point mode, and 2.25 for fractional-even. All other levels
+were 1.0. Fractional-odd used clockwise winding in triangles and quads. The
+other triangle and quad cases used counterclockwise winding.
+
+| Configuration | Isoline GS primitives | Triangle GS primitives | Quad GS primitives |
+| --- | ---: | ---: | ---: |
+| Equal | 2 | 4 | 5 |
+| Fractional-even | 4 | 8 | 10 |
+| Fractional-odd | 3 | 9 | 12 |
+| Equal with point mode | 3 | 5 | 6 |
+
+The verifier checked the original protected spacing, winding and point mode
+fields and the GS input shape. The independent primitive totals matched the
+published, received and admitted GNZ3 counts. The final masked samples matched
+the pixel oracle, including the last forwarded primitive ID. All allocation
+guards, application fences and mapping cleanup passed. Six level-one
+regressions, four Linux ASan/UBSan preflights and 42 geometry-oracle tests also
+passed. Exact ordered tessellation coordinates, the remaining level matrix
+and joint owner fault combinations remain pending.
+
+```sh
+python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
+for layout in full mixed; do
+  for domain in isoline triangle quad; do
+    python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+      --ordinary-attribute-capacity "$domain" --ordinary-patch-layout "$layout" \
+      --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+    for mode in equal fractional-even fractional-odd point; do
+      python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+        --ordinary-attribute-capacity "$domain" --ordinary-patch-layout "$layout" \
+        --tessellation-mode "$mode" \
+        --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+    done
+  done
+done
+```
+
 ### Joint GS transform feedback
 
 The optional joint geometry pipeline sends original GS output through the
