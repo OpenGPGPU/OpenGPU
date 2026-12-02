@@ -937,10 +937,10 @@ class JointGeometryLiveOracle(unittest.TestCase):
     def test_patch_endpoint_pixels_and_tes_executable_change_independently(self):
         offset = IMAGE_OFFSET + POINT_Y * FRAME_PITCH + POINT_X * 16
         expected = {
-            'full': ((0x4c498941, 0x73c9897e, 0x4c49897f, 0x73c9897c),
-                     (0x4c4989e0, 0x73c989e1, 0x4c4989e2, 0x73c989e3)),
-            'mixed': ((0x4c498925, 0x4c49897e, 0x4c49897f, 0x4c498afb),
-                      (0x4c498984, 0x4c4989e1, 0x4c4989e2, 0x4c4989e3)),
+            'full': ((0x4c498888, 0x73c98889, 0x4c498886, 0x73c98887),
+                     (0x4c4989d7, 0x73c989d8, 0x4c4989d9, 0x73c989da)),
+            'mixed': ((0x4c4988ec, 0x4c498889, 0x4c498886, 0x4c498b00),
+                      (0x4c4989b3, 0x4c4989d8, 0x4c4989d9, 0x4c498939)),
         }
         for recipe, (high, low) in expected.items():
             mutated = (*high[:2], high[2] ^ 0x5a5a5a5a, high[3])

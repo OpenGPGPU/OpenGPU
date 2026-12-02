@@ -52,6 +52,9 @@ def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=Fals
     patch_in = 'patch in uvec4 patchWords[30];\n' if mixed else ''
     patch_writes = ('        patchWords[0].x = 100u;\n'
                     '        patchWords[29].w = 903u;\n') if mixed else ''
+    if mixed and endpoints:
+        patch_writes += '        patchWords[0].w = 227u;\n'
+    input_vertex = 31 if endpoints else 0
     control.write_text(control_header + f'''layout(vertices=32) out;
 layout(location=15) in uvec4 payload[];
 out mat{a_columns}x4 a[];
@@ -66,7 +69,7 @@ out mat4 d[];
     b[gl_InvocationID][3] = uintBitsToFloat(uvec4(0x3f810040u + id));
     c[gl_InvocationID][3] = uintBitsToFloat(uvec4(0x3f820040u + id));
     d[gl_InvocationID][3] = uintBitsToFloat(uvec4(0x3f840000u,
-        0x3f840001u, 0x3f840002u, 0x3f840003u) + uvec4((signature ^ payload[0].x) & 0xffu) + uvec4(id));
+        0x3f840001u, 0x3f840002u, 0x3f840003u) + uvec4((signature ^ payload[{input_vertex}].x) & 0xffu) + uvec4(id));
     if (gl_InvocationID == 0) {{
 {patch_writes}        gl_TessLevelOuter[0]=1.0; gl_TessLevelOuter[1]=1.0;
         gl_TessLevelOuter[2]=1.0; gl_TessLevelOuter[3]=1.0;
@@ -142,6 +145,10 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
             vertex = (directory / f'{name}.vert').read_text()
             assert vertex.count(anchor) == 1
             (directory / f'{name}-mutated.vert').write_text(vertex.replace(anchor, 'payload=uvec4(sum^0x5aa55aa5u);'))
+        if patch_endpoints:
+            vertex = directory / f'{name}.vert'
+            vertex.write_text(vertex.read_text().replace(
+                'payload=uvec4(sum);', 'payload=uvec4(sum^floatBitsToUint(position.x));'))
         fragment = directory / f'{name}.frag'
         output = ('gl_SampleMask[0]=gl_SampleMaskIn[0]&5;' if pixel_mask else
                   'color0^=uvec4(floatBitsToUint(gl_PointCoord.x)^floatBitsToUint(gl_PointCoord.y));')

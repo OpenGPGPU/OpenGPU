@@ -245,16 +245,26 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     draw = words(source[24], 512)
     attribute_capacity = row.get('attributeCapacity', False)
     gallium_inputs = row.get('galliumInputs', False)
-    first_index, index_bytes, index_offset = (
-        (0, bytes((255, 3)), 3) if gallium_inputs else (1, bytes((4, 255, 3, 0)), 2))
+    patch_endpoints = 'patchEndpoint' in row
+    input_vertices = 32 if patch_endpoints else 2
+    if gallium_inputs:
+        first_index, index_bytes, index_offset = 0, bytes((255, *range(3, input_vertices + 2))), 3
+    else:
+        first_index, index_bytes, index_offset = 1, bytes((4, 255, 3, 0)), 2
     require(draw[0] == 0x474e4401 and draw[180:182] == (7, 0xffffffff) and
-            draw[307] == divisor and draw[310:313] == (16, 2, first_index) and draw[317] == 1 and
+            draw[307] == divisor and draw[310:313] == (16, input_vertices, first_index) and draw[317] == 1 and
             draw[325:328] == (instances, 0, 2), 'published GND lost its original indexed PATCHES draw')
     require(read(draw[322], len(index_bytes)) == index_bytes and
             physical(memory, satp, draw[322], len(index_bytes), 3) % 4096 == index_offset and
             read(draw[306] + 254 * 16, 16) == struct.pack('<4f', center, center, 0, 1) and
             read(draw[306] + 2 * 16, 16) == struct.pack('<4f', -0.75, -0.75, 0, 1),
             'published GND changed the original UINT8 indices or vertex attribute data')
+    if patch_endpoints:
+        vertices = tuple(word for x in range(0x3f00001a, 0x3f000038)
+                         for word in (x, bits(-0.75), 0, bits(1.0)))
+        require(gallium_inputs and source[40] == input_vertices and
+                words(draw[306] + 3 * 16, len(vertices)) == vertices,
+                'published GVS changed the full original input patch')
     if instance_divisor:
         positions = (-0.375, -0.375, 0, 1, 0.125, -0.375, 0, 1, 0.625, -0.375, 0, 1)
         require(read(draw[306] + 7 * 16, 48) == struct.pack('<12f', *positions),
@@ -331,7 +341,8 @@ def patch_channels(recipe, endpoint=None):
         return functools.reduce(operator.xor, first_ubo_words, first_default ^ last_default)
 
     vertex = 0 if low else 31
-    last_d = 0x3f840000 + vertex + ((uniform_signature(1) ^ STAGE_SUMS[0]) & 0xff)
+    vertex_payload = STAGE_SUMS[0] ^ (0x3f000037 if endpoint else 0)
+    last_d = 0x3f840000 + vertex + ((uniform_signature(1) ^ vertex_payload) & 0xff)
     # Only the a column moves between its endpoints. Default word one
     # selects column three of the other arrays for either selected vertex.
     a = (0x3f800020 if low else 0x3f800080) + vertex
@@ -340,7 +351,7 @@ def patch_channels(recipe, endpoint=None):
         a, b, c, 0 if endpoint else 0x3f800020,
         uniform_signature(2), STAGE_SUMS[3], STAGE_SUMS[4], bits(0.75), bits(0.25),
     ))
-    words = (100, 0, 0, 0 if low else 903) if recipe == 'mixed' else (0,) * 4
+    words = (100, 0, 0, 227 if low else 903) if recipe == 'mixed' else (0,) * 4
     channels = [common ^ (last_d + channel) ^ extra for channel, extra in enumerate(words)]
     if endpoint is not None:
         if recipe == 'full':
