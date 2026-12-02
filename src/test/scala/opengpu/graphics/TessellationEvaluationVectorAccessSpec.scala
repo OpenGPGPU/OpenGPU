@@ -109,17 +109,19 @@ class TessellationEvaluationVectorAccessSpec extends AnyFlatSpec {
         issue(v, a); until(d.io.commit.valid.peek().litToBoolean); d.io.request.valid.expect(false.B); commit(1)
       }
       issue(32, 1); d.io.cancel.poke(true.B); commit(1); d.io.cancel.poke(false.B)
-      issue(31, 59 * 8 + 1); until(d.io.request.valid.peek().litToBoolean)
-      val held = d.io.request.bits.peek().litValue; d.io.cancel.poke(true.B)
-      for (_ <- 0 until 4) {
-        d.clock.step(); d.io.request.valid.expect(true.B); assert(d.io.request.bits.peek().litValue == held)
+      for ((replyStatus, status) <- Seq((0, 2), (1, 1))) {
+        issue(31, 59 * 8 + 1); until(d.io.request.valid.peek().litToBoolean)
+        val held = d.io.request.bits.peek().litValue; d.io.cancel.poke(true.B)
+        for (_ <- 0 until 4) {
+          d.clock.step(); d.io.request.valid.expect(true.B); assert(d.io.request.bits.peek().litValue == held)
+        }
+        d.io.request.ready.poke(true.B); d.clock.step(); d.io.request.ready.poke(false.B)
+        for (_ <- 0 until 4) { d.clock.step(); d.io.commit.valid.expect(false.B); d.io.busy.expect(true.B) }
+        zero(d.io.result.bits); d.io.result.bits.warp.poke(3.U); d.io.result.bits.retired.poke(1.U)
+        d.io.result.bits.status.poke(replyStatus.U); d.io.result.valid.poke(true.B)
+        until(d.io.result.ready.peek().litToBoolean); d.clock.step(); d.io.result.valid.poke(false.B)
+        commit(status); d.io.cancel.poke(false.B)
       }
-      d.io.request.ready.poke(true.B); d.clock.step(); d.io.request.ready.poke(false.B)
-      for (_ <- 0 until 4) { d.clock.step(); d.io.commit.valid.expect(false.B); d.io.busy.expect(true.B) }
-      zero(d.io.result.bits); d.io.result.bits.warp.poke(3.U); d.io.result.bits.retired.poke(1.U)
-      d.io.result.valid.poke(true.B); until(d.io.result.ready.peek().litToBoolean); d.clock.step();
-      d.io.result.valid.poke(false.B)
-      commit(2); d.io.cancel.poke(false.B)
       d.io.end.poke(true.B); d.clock.step(); d.io.end.poke(false.B); d.io.enabled.expect(false.B)
       bind(); issue(0, 1); until(d.io.request.valid.peek().litToBoolean)
       d.io.request.ready.poke(true.B); d.clock.step(); d.io.request.ready.poke(false.B)

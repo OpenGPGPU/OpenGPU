@@ -75,11 +75,13 @@ class TessellationEvaluationPatchProvider(config: GpuConfig, idWidth: Int, cus: 
   when(io.reply.fire) {
     val bit = UIntToOH(lane, config.lanes); val next = pending & ~bit
     result.retired := result.retired | bit; result.data(lane) := io.reply.bits.result.data
-    when(io.reply.bits.source =/= 2.U || io.reply.bits.invocation =/= 0.U) {
+    // PatchContext checks inspection reads during cancellation as well.
+    val failed = io.reply.bits.source =/= 2.U || io.reply.bits.invocation =/= 0.U ||
+      io.reply.bits.result.status =/= 0.U
+    when(failed) {
       result.status := 1.U; state := State.result
     }
       .elsewhen(stop) { result.status := 2.U; state := State.result }
-      .elsewhen(io.reply.bits.result.status =/= 0.U) { result.status := 1.U; state := State.result }
       .elsewhen(!next.orR) { state := State.result }
       .otherwise { pending := next; lane := PriorityEncoder(next); state := State.offer }
   }
