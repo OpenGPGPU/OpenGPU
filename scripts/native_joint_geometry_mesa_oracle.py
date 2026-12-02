@@ -216,9 +216,16 @@ def uniform_graph(read, roots, identity, *, rebound=False, upper_geometry_bindin
     return lines
 
 
-def vertex_attribute_row(vertex):
-    return tuple(tuple((0x11111111 * component) ^ (vertex * (1 << 20)) ^ (slot * 0x10203)
+def vertex_attribute_row(vertex, *, full_patch=False):
+    vertex_pattern = (vertex << 20) | (vertex if full_patch else 0)
+    return tuple(tuple((0x11111111 * component) ^ vertex_pattern ^ (slot * 0x10203)
                        for component in range(1, 5)) for slot in range(1, WIDE_ATTRIBUTES))
+
+
+def fold_vertex_attributes(signature, vertex, *, full_patch=False):
+    for index, words in enumerate(vertex_attribute_row(vertex, full_patch=full_patch)):
+        signature = ((signature * 33) ^ words[index % 4]) & 0xffffffff
+    return signature
 
 
 def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
@@ -305,8 +312,10 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             descriptor = 36 + slot * 9
             require(draw[descriptor:descriptor + 9] == (14, 4, 0, 0, 0, 0, 1, 1, (slot - 1) * 16),
                     f'published GND changed original attribute slot {slot}')
-        for vertex in (2, 254):
-            values = tuple(word for attribute in vertex_attribute_row(vertex) for word in attribute)
+        vertices = (254, *range(2, 33)) if patch_endpoints else (2, 254)
+        for vertex in vertices:
+            values = tuple(word for attribute in vertex_attribute_row(vertex, full_patch=patch_endpoints)
+                           for word in attribute)
             require(words(base + vertex * ATTRIBUTE_ROW_BYTES, len(values)) == values,
                     f'published GND changed the original attributes for vertex {vertex}')
     directory = words(job[37], 16)
@@ -374,7 +383,7 @@ def verify_patch_variant_code(original, observed, variant):
                 observed[2] != original[2], 'the TES source mutation must change only the TES executable')
 
 
-def patch_channels(recipe, endpoint=None, *, pixel_mask=False):
+def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacity=False):
     low = endpoint == 'low'
 
     def uniform_signature(stage):
@@ -384,7 +393,11 @@ def patch_channels(recipe, endpoint=None, *, pixel_mask=False):
         return functools.reduce(operator.xor, first_ubo_words, first_default ^ last_default)
 
     vertex = 0 if low else 31
-    vertex_payload = STAGE_SUMS[0] ^ (0x3f000037 if endpoint else 0)
+    vertex_payload = STAGE_SUMS[0]
+    if attribute_capacity:
+        vertex_payload = fold_vertex_attributes(vertex_payload, 32 if endpoint else 254, full_patch=bool(endpoint))
+    if endpoint:
+        vertex_payload ^= 0x3f000037
     last_d = 0x3f840000 + vertex + ((uniform_signature(1) ^ vertex_payload) & 0xff)
     # Only the a column moves between its endpoints. Default word one
     # selects column three of the other arrays for either selected vertex.
@@ -427,12 +440,12 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
     signature = sums[0]
     if attribute_capacity:
-        for index, words in enumerate(vertex_attribute_row(254)):
-            signature = ((signature * 33) ^ words[index % 4]) & 0xffffffff
+        signature = fold_vertex_attributes(signature, 254)
     color = functools.reduce(operator.xor, sums[1:], signature ^ vertex_xor)
     if not pixel_mask:
         color ^= bits(0.75) ^ bits(0.25)
-    point = patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask) if patch_recipe else (color,) * 4
+    point = (patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask, attribute_capacity=attribute_capacity)
+             if patch_recipe else (color,) * 4)
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)
     samples = 4 if pixel_mask else 1
     pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH

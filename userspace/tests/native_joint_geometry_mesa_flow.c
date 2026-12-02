@@ -544,18 +544,19 @@ static void feedback_capture_live(struct pipe_context *pipe, const struct pipe_d
     printf("ORIGINAL_MESA_JOINT_FEEDBACK_DUT_CLEANUP records=%u\n", peer.submits);
 }
 
-static struct opengpu_native_joint_view extra_vertex_attributes(struct pipe_screen *screen)
+static struct opengpu_native_joint_view extra_vertex_attributes(struct pipe_screen *screen, unsigned input_vertices)
 {
     struct opengpu_native_joint_view extra = view(screen, 256 * AUX_VERTEX_BYTES, 64);
     uint32_t *words = map_view(&extra);
-    const unsigned indices[] = {254, 2};
-    for (unsigned i = 0; i < ARRAY_SIZE(indices); ++i) {
-        const unsigned vertex = indices[i];
+    for (unsigned i = 0; i < input_vertices; ++i) {
+        const unsigned vertex = i ? i + 1 : 254;
         uint32_t *row = words + vertex * AUX_VERTEX_BYTES / sizeof(*words);
+        /* Keep the original vertex observable in the patch payload's low byte. */
+        const uint32_t vertex_pattern = (vertex << 20) | (input_vertices > 2 ? vertex : 0);
         for (unsigned slot = 1; slot < WIDE_ATTRIBUTES; ++slot)
             for (unsigned channel = 0; channel < 4; ++channel)
                 row[(slot - 1) * 4 + channel] =
-                    (0x11111111u * (channel + 1)) ^ (vertex << 20) ^ (slot * 0x10203u);
+                    (0x11111111u * (channel + 1)) ^ vertex_pattern ^ (slot * 0x10203u);
     }
     return extra;
 }
@@ -704,7 +705,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                                           .buffer.resource = vertices.resource};
     struct opengpu_native_joint_view extra = {0};
     if (attribute_capacity)
-        extra = extra_vertex_attributes(screen);
+        extra = extra_vertex_attributes(screen, input_vertices);
     pipe->set_vertex_buffers(pipe, 15, 1, 0, false, &vb);
     void *elements = bind_draw_attributes(pipe, attribute_capacity ? &extra : NULL, 0);
     struct pipe_resource *transferred_index = NULL;
@@ -869,7 +870,7 @@ static void submit_domain(struct pipe_context *pipe,
     }
     struct opengpu_native_joint_view extra = {0};
     if (attribute_capacity)
-        extra = extra_vertex_attributes(screen);
+        extra = extra_vertex_attributes(screen, input_vertices);
     struct opengpu_native_joint_catalog_draw draw =
         capture_draw(pipe, &vertices, &indices, extra.resource ? &extra : NULL, input_vertices, instances,
             instance_divisor ? 2 : 0);
@@ -970,8 +971,13 @@ int main(int argc, char **argv)
     const bool cross_full = !strcmp(option, "--cross-context-full-patch-endpoints");
     const bool cross_mixed = !strcmp(option, "--cross-context-mixed-patch-endpoints");
     const bool cross_context = cross_full || cross_mixed;
-    const int ordinary_full = draw_option_domain(option, "--ordinary-full-patch-");
-    const int ordinary_mixed = draw_option_domain(option, "--ordinary-mixed-patch-");
+    int ordinary_full = draw_option_domain(option, "--ordinary-full-patch-attributes-");
+    int ordinary_mixed = draw_option_domain(option, "--ordinary-mixed-patch-attributes-");
+    const bool patch_attributes = ordinary_full >= 0 || ordinary_mixed >= 0;
+    if (!patch_attributes) {
+        ordinary_full = draw_option_domain(option, "--ordinary-full-patch-");
+        ordinary_mixed = draw_option_domain(option, "--ordinary-mixed-patch-");
+    }
     const bool full_patch_endpoints = !strcmp(option, "--full-patch-endpoints") || paired_full_endpoints ||
         cross_full || ordinary_full >= 0;
     const bool mixed_patch_endpoints = !strcmp(option, "--mixed-patch-endpoints") || paired_mixed_endpoints ||
@@ -1005,7 +1011,7 @@ int main(int argc, char **argv)
     const bool paired = !strcmp(option, "--paired") || paired_full_patch || paired_mixed_patch ||
         paired_full_endpoints || paired_mixed_endpoints;
     const bool instance_divisor = !strcmp(option, "--instance-divisor");
-    const bool attribute_capacity = attribute_domain >= 0 || !strcmp(option, "--attribute-capacity");
+    const bool attribute_capacity = patch_attributes || attribute_domain >= 0 || !strcmp(option, "--attribute-capacity");
     if (geometry_first && !paired)
         return 2;
     if (paired) recipe = geometry_first ? JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST : JOINT_GEOMETRY_LIVE_MESA_PAIRED;
@@ -1020,6 +1026,7 @@ int main(int argc, char **argv)
               "--cross-context-full-patch-endpoints|--cross-context-mixed-patch-endpoints|"
               "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
               "--ordinary-full-patch-N|--ordinary-mixed-patch-N|"
+              "--ordinary-full-patch-attributes-N|--ordinary-mixed-patch-attributes-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N] "
               "[--gjp3-profile|--gjp4-profile] [--hold-companion-read]\n",
               stderr);

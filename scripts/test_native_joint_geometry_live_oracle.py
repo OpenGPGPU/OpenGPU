@@ -681,6 +681,12 @@ class JointGeometryLiveOracle(unittest.TestCase):
                               patch_draw[-1])
                 self.assertTrue(patch_draw[-1].endswith(f'--ordinary-{recipe}-patch-{domain} --gjp4-profile'))
                 self.assertNotIn(f' --{recipe}-patch-endpoints ', patch_draw[-1])
+                wide_patch = controller.docker_command(Path('/joint-out'), 'geometry-draw-wide-patch', 30,
+                    mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=domain, gjp4_profile=True,
+                    patch_recipe=recipe, patch_endpoints=True, attribute_capacity=True)
+                self.assertIn('--geometry-pixel-mask --geometry-attribute-capacity', wide_patch[-1])
+                self.assertTrue(wide_patch[-1].endswith(
+                    f'--ordinary-{recipe}-patch-attributes-{domain} --gjp4-profile'))
             wide_draw = controller.docker_command(Path('/joint-out'), 'geometry-draw-attributes', 30,
                 mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=domain, gjp4_profile=True,
                 attribute_capacity=True)
@@ -1084,8 +1090,10 @@ class JointGeometryLiveOracle(unittest.TestCase):
 
     def test_original_pixel_mask_image_has_interleaved_sample_stores_and_guards(self):
         patch_colors = {
-            'full': (0x4d898888, 0x72098889, 0x4d898886, 0x72098887),
-            'mixed': (0x4d8988ec, 0x4d898889, 0x4d898886, 0x4d898b00),
+            (False, 'full'): (0x4d898888, 0x72098889, 0x4d898886, 0x72098887),
+            (False, 'mixed'): (0x4d8988ec, 0x4d898889, 0x4d898886, 0x4d898b00),
+            (True, 'full'): (0x4d8989bc, 0x720989bd, 0x4d8989ba, 0x720989bb),
+            (True, 'mixed'): (0x4d8989d8, 0x4d8989bd, 0x4d8989ba, 0x4d898a3c),
         }
         for attachment in range(4):
             image = expected_image(attachment, pixel_mask=True)
@@ -1102,9 +1110,9 @@ class JointGeometryLiveOracle(unittest.TestCase):
             self.assertEqual(initial[:1024], clear * 64)
             self.assertEqual(ordinary[320:384], (shaded + clear) * 2)
             self.assertEqual(ordinary[1024:], b'\xa5' * (4096 - 1024))
-            for recipe, words in patch_colors.items():
+            for (wide, recipe), words in patch_colors.items():
                 patch = expected_image(attachment, pixel_mask=True, ordinary=True,
-                                       patch_recipe=recipe, patch_endpoint='high')
+                                       patch_recipe=recipe, patch_endpoint='high', attribute_capacity=wide)
                 self.assertEqual(patch[320:384], (struct.pack('<4I', *words) + clear) * 2)
                 self.assertEqual(patch[:320] + patch[384:], initial[:320] + initial[384:])
 

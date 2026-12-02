@@ -282,8 +282,8 @@ def main():
         ap.error('--geometry-uniform-rebind requires --joint-geometry-producer')
     if a.geometry_attribute_capacity and not a.joint_geometry_producer:
         ap.error('--geometry-attribute-capacity requires --joint-geometry-producer')
-    if a.geometry_attribute_capacity and (a.geometry_vertex_mutation or a.geometry_full_patch or a.geometry_mixed_patch):
-        ap.error('--geometry-attribute-capacity conflicts with the vertex mutation and patch capacity recipes')
+    if a.geometry_attribute_capacity and a.geometry_vertex_mutation:
+        ap.error('--geometry-attribute-capacity conflicts with --geometry-vertex-mutation')
     if a.geometry_feedback and not a.joint_geometry_producer:
         ap.error('--geometry-feedback requires --joint-geometry-producer')
     if a.five_chain_handoff:a.five_chain_only=True
