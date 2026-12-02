@@ -13,7 +13,7 @@ struct joint_drm_inputs {
 };
 
 static void joint_drm_inputs_init(struct native_kernel_session *s, struct joint_drm_inputs *inputs,
-    u32 domain, u32 code, u32 defaults)
+    u32 context_id, u32 domain, u32 code, u32 defaults)
 {
     const struct opengpu_native_binned_host_caps caps = {{
         0x474e4303, 8, 0x474e4a01, 0x08000200, 0xc2100800, 0x08000800, 0xe4908000, 0x902,
@@ -21,7 +21,7 @@ static void joint_drm_inputs_init(struct native_kernel_session *s, struct joint_
     const u32 scratch = 94u * 128u * 4u;
     struct opengpu_native_frame_request frame = {
         .caps = &caps, .width = 4, .height = 4, .samples = 1,
-        .color_mask = 1, .context = s->context.id, .pass = 8, .generation = 9,
+        .color_mask = 1, .context = context_id, .pass = 8, .generation = 9,
         .state_count = 1, .scratch_stride = scratch,
     };
     const struct jt_layout *layout = &jt_layouts[domain];
@@ -49,7 +49,7 @@ static void joint_drm_inputs_init(struct native_kernel_session *s, struct joint_
     memcpy(inputs->job, job_header, sizeof(job_header));
     inputs->job[17] = inputs->job[31] = inputs->job[34] = inputs->job[35] = 1;
     inputs->job[20] = 2048;
-    inputs->job[24] = s->context.id;
+    inputs->job[24] = context_id;
     inputs->job[25] = 9;
     inputs->job[26] = 8;
     inputs->job[27] = 2;
@@ -58,7 +58,7 @@ static void joint_drm_inputs_init(struct native_kernel_session *s, struct joint_
     memcpy(inputs->draw, draw_header, sizeof(draw_header));
     inputs->draw[31] = 1;
     inputs->draw[311] = 4;
-    inputs->draw[314] = s->context.id;
+    inputs->draw[314] = context_id;
     inputs->draw[315] = 9;
     inputs->draw[316] = 8;
     inputs->draw[325] = 3;
@@ -99,7 +99,7 @@ static void joint_drm_inputs_init(struct native_kernel_session *s, struct joint_
     seq[16] = 6;
     seq[37] = seq[38] = 4;
     seq[39] = 1;
-    seq[184] = s->context.id;
+    seq[184] = context_id;
     seq[185] = 9;
     seq[186] = 8;
     seq[layout->input_vertices] = 2;
@@ -121,20 +121,20 @@ static void joint_drm_inputs_init(struct native_kernel_session *s, struct joint_
     state[1] = 512;
     state[2] = 1;
     state[3] = 4;
-    state[4] = s->context.id;
+    state[4] = context_id;
     state[5] = 8;
     state[6] = 9;
     state[27] = 1;
     state[28] = 4;
     state[30] = state[31] = 1;
-    state[36] = s->context.id;
+    state[36] = context_id;
     state[37] = 9;
     state[38] = 8;
     state[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VARYINGSLOTS_WORD] = 1;
     state[56] = 8;
     state[93] = state[94] = 1;
     inputs->request = (struct drm_opengpu_submit_tessellation_joint) {
-        .version = 1, .context_id = s->context.id, .out_syncobj = 2,
+        .version = 1, .context_id = context_id, .out_syncobj = 2,
         .draw_count = 1, .invocation_count = 1, .range_count = 1, .state_count = 1,
         .resource_count = inputs->encoded.resource_count, .job = (uintptr_t)inputs->job,
         .frame = (uintptr_t)&inputs->encoded.frame, .sequences = (uintptr_t)seq,
@@ -154,7 +154,7 @@ struct joint_geometry_drm_inputs {
     u32 geometry_code;
 };
 static void joint_geometry_drm_inputs_init(struct native_kernel_session *s,
-    struct joint_geometry_drm_inputs *inputs,u32 domain,u32 code,u32 defaults)
+    struct joint_geometry_drm_inputs *inputs,u32 context_id,u32 domain,u32 code,u32 defaults)
 {
     static const u32 control_program[26]={
         0x0104f057,0x3f800537,0x5e0541d7,0x5e003157,0x00700293,
@@ -172,7 +172,7 @@ static void joint_geometry_drm_inputs_init(struct native_kernel_session *s,
         0x20430313,0x02036127,OPENGPU_SHADER_CEASE,
     };
     memset(inputs,0,sizeof(*inputs));
-    joint_drm_inputs_init(s,&inputs->base,domain,code,defaults);
+    joint_drm_inputs_init(s,&inputs->base,context_id,domain,code,defaults);
     u32 *job=inputs->base.job,*sequence=inputs->base.sequence;
     const struct jt_layout *layout=&jt_layouts[domain];
     job[0]=0x474e5107u+domain;job[2]=3;job[36]=1;job[40]=1;job[41]=1024;job[42]=1088;
@@ -214,7 +214,7 @@ static void joint_geometry_drm_inputs_init(struct native_kernel_session *s,
     g->program=(struct drm_opengpu_native_program_view){.handle=inputs->geometry_code,.offset=64,
         .bytes=sizeof(point_program),.entry_offset=0};
     u32 *n=g->gng;
-    n[0]=0x474e4701u;n[1]=1024;n[2]=1;n[3]=s->context.id;n[4]=8;n[5]=9;
+    n[0]=0x474e4701u;n[1]=1024;n[2]=1;n[3]=context_id;n[4]=8;n[5]=9;
     n[6]=domain?3:2;n[7]=1;n[8]=0;n[9]=1;n[10]=0;n[11]=4;n[12]=0;n[13]=1;n[14]=1;n[15]=1;
     n[96]=1;n[97]=0;n[98]=1;n[99]=1;n[100]=1;n[101]=2;n[102]=1;n[103]=3;
     inputs->request=(struct drm_opengpu_submit_tessellation_joint_geometry){

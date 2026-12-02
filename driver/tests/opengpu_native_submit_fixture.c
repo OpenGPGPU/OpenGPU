@@ -1080,7 +1080,7 @@ static void test_joint_geometry_submit(void)
         word(original_handle(s,code)->gem.vaddr,0,0x30500073);
         word(original_handle(s,defaults)->gem.vaddr,4,0x11223344);
         struct joint_geometry_drm_inputs inputs;
-        joint_geometry_drm_inputs_init(s,&inputs,domain,code,defaults);
+        joint_geometry_drm_inputs_init(s,&inputs,s->context.id,domain,code,defaults);
         assert(native_kernel_submit_joint_geometry(s,(void *)(uintptr_t)1,NULL,NULL)==-EOPNOTSUPP);
         s->joint_geometry_profile=inputs.profile;s->context.vm.reserve_joint_lds=true;
         struct drm_opengpu_submit_tessellation_joint_geometry *request=&inputs.request;

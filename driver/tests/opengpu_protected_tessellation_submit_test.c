@@ -100,7 +100,7 @@ static void test_joint_drm(void)
         struct native_original *source = original_handle(s, code);
         word(source->gem.vaddr, 0, 0x30500073);
         word(original_handle(s, defaults)->gem.vaddr, 4, 0x12345678);
-        joint_drm_inputs_init(s, &inputs, domain, code, defaults);
+        joint_drm_inputs_init(s, &inputs, s->context.id, domain, code, defaults);
         assert(joint_drm_submit(s, (void *)(uintptr_t)1) == -EOPNOTSUPP);
         s->joint_profile = (struct opengpu_protected_tessellation_joint_profile) {
             .version = 1, .domains = 7, .compute_units = 2, .lanes = 16, .warps = 8,
