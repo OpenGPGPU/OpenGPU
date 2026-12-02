@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import chisel3.reflect.DataMirror
 import opengpu.config.GpuConfig
+import opengpu.core.trap.TrapCause
 import opengpu.dispatch.KernelCommandStatus
 import opengpu.graphics._
 import opengpu.graphics.tessellation._
@@ -36,7 +37,9 @@ private class DynamicPatchSystemHarness extends Module {
     val task = Flipped(Decoupled(new TessellationCuIsolineSystemTask(config, 8)))
     val opened = Decoupled(UInt(2.W)); val seal = Flipped(Decoupled(Bool()))
     val out = Decoupled(new EvaluatedIsolinePrimitive); val completion = Decoupled(new TessellationCuIsolineCompletion)
-    val cancel = Input(Bool()); val holdReadResult = Input(Bool()); val heldRead = Output(Bool())
+    val cancel = Input(Bool()); val holdReadResult = Input(Bool())
+    val patchReadRequest = Output(Bool())
+    val heldRead = Output(Valid(new TessellationWarpPatchResult(config.warps, config.lanes)))
     val busy = Output(Bool()); val trap = Decoupled(new TaggedGraphicsTrap(config, 8, 2))
     val graphicsOwned = Output(UInt(2.W))
   })
@@ -53,7 +56,9 @@ private class DynamicPatchSystemHarness extends Module {
   io.busy := client.io.busy; io.trap <> client.io.trap
   io.graphicsOwned := gpu.io.graphicsKernels.get.owned
   val ports = client.io.shared.evaluationPatch.get; val peers = gpu.io.graphicsKernels.get.evaluationPatch.get
-  io.heldRead := ports.map(_.result.valid).reduce(_ || _) && io.holdReadResult
+  io.patchReadRequest := peers.map(_.request.valid).reduce(_ || _)
+  io.heldRead.valid := ports.map(_.result.valid).reduce(_ || _) && io.holdReadResult
+  io.heldRead.bits := Mux1H(ports.map(port => port.result.valid -> port.result.bits))
   for (i <- 0 until 2) {
     peers(i).result.valid := ports(i).result.valid && !io.holdReadResult
     ports(i).result.ready := peers(i).result.ready && !io.holdReadResult
@@ -107,7 +112,7 @@ class TessellationDynamicPatchSystemSpec extends AnyFlatSpec {
     geo(36),
     BigInt("30500073", 16)
   )
-  it should "read and reuse a real TCS patch on CU1 while an unrelated CU0 command awaits memory" in {
+  it should "drain real TES patch reads and reject invalid selectors before reuse while CU0 awaits memory" in {
     simulate(new DynamicPatchSystemHarness) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(2); d.reset.poke(false.B)
       d.io.system.graphicsDrained.poke(true.B); d.io.system.graphicsShaderL1Invalidate.ready.poke(true.B);
@@ -123,17 +128,55 @@ class TessellationDynamicPatchSystemSpec extends AnyFlatSpec {
       val originalControlPc = 0x1000
       val evaluationPc = 0x2000
       val reusedControlPc = 0x5000
+      case class RejectedInstruction(
+          label: String,
+          pc: Int,
+          code: Vector[BigInt],
+          cause: Int,
+          outputComponents: Int = 64,
+          patchComponents: Int = 0
+      )
+      def patchProgram(vertex: Int, selector: Int, instruction: BigInt): Vector[BigInt] =
+        Vector(BigInt("0104f057", 16)) ++ splat(2, vertex) ++ splat(4, selector) ++
+          Vector(instruction, BigInt("30500073", 16))
+      val invalidReads = Seq(
+        ("vertex 32", 32, (3 << 3) | 1, 64, 0),
+        ("vertex component 64", 0, (64 << 3) | 1, 64, 0),
+        ("per-patch component 120", 0, (120 << 3) | 3, 60, 120),
+        ("level 6", 0, (6 << 3) | 7, 64, 0),
+        ("input selector", 0, 0, 64, 0),
+        ("reserved selector bit", 0, (1 << 10) | 1, 64, 0)
+      ).zipWithIndex.map { case ((label, vertex, selector, outputComponents, patchComponents), index) =>
+        val pc = 0x6000 + index * 0x1000
+        RejectedInstruction(
+          label,
+          pc,
+          patchProgram(vertex, selector, custom(33, 5, 2, 4)),
+          TrapCause.loadAccessFault,
+          outputComponents,
+          patchComponents
+        )
+      }
+      val rejected = invalidReads :+ RejectedInstruction(
+        "TES patch write",
+        0x6000 + invalidReads.size * 0x1000,
+        patchProgram(0, 1, custom(22, 0, 2, 4)),
+        TrapCause.illegalInstruction
+      )
       val programs = Seq(
         originalControlPc -> control(0x1000),
         evaluationPc -> evaluation,
         reusedControlPc -> control(0x2000)
-      )
+      ) ++ rejected.map(test => test.pc -> test.code)
       for ((pc, code) <- programs; (word, i) <- code.zipWithIndex)
         memory.putWord(pc + 4 * i, word)
       val compute = new HeldComputeRead(memory)
       val sys = d.io.system
       var cancel = false
       var outputs = 0
+      var traps = 0
+      var expectedRejection = Option.empty[RejectedInstruction]
+      var sawPatchRead = false
       var expectedVertexBase = 0x1000
       def tick(): Unit = {
         memory.drive(); memory.capture()
@@ -142,7 +185,22 @@ class TessellationDynamicPatchSystemSpec extends AnyFlatSpec {
           assert(!d.io.graphicsOwned.peek().litValue.testBit(0), "graphics acquired the held compute CU")
           sys.commandCompletion.valid.expect(false.B)
         }
-        if (d.io.trap.valid.peek().litToBoolean) assert(cancel, "unexpected actual CU trap")
+        if (d.io.patchReadRequest.peek().litToBoolean) {
+          assert(expectedRejection.isEmpty, "rejected TES instruction offered a patch read")
+          sawPatchRead = true
+        }
+        if (d.io.trap.valid.peek().litToBoolean) {
+          expectedRejection match {
+            case Some(test) =>
+              d.io.trap.bits.taskId.expect(7.U)
+              d.io.trap.bits.cu.expect(1.U)
+              d.io.trap.bits.event.pc.expect((test.pc + (test.code.size - 2) * 4).U)
+              d.io.trap.bits.event.cause.expect(test.cause.U)
+              d.io.trap.bits.event.laneFaultMask.expect(1.U)
+              traps += 1
+            case None => assert(cancel, "unexpected actual CU trap")
+          }
+        }
         if (d.io.out.valid.peek().litToBoolean && d.io.out.ready.peek().litToBoolean) {
           d.io.out.bits.vertices(0)(0).expect((expectedVertexBase + 3).U)
           d.io.out.bits.vertices(1)(0).expect((expectedVertexBase + 0x103).U)
@@ -153,15 +211,23 @@ class TessellationDynamicPatchSystemSpec extends AnyFlatSpec {
       def until(p: => Boolean): Unit = {
         var n = 0; while (!p && n < 80000) { tick(); n += 1 }; assert(p, s"dynamic patch stalled $n")
       }
-      def start(controlPc: Int): Unit = {
+      def start(
+          controlPc: Int,
+          tesPc: Int = evaluationPc,
+          outputVertices: Int = 2,
+          outputComponents: Int = 4,
+          patchComponents: Int = 0
+      ): Unit = {
         zero(d.io.task.bits); val t = d.io.task.bits.patch
         t.commandId.poke(7.U); val c = t.control
         c.patch.context.taskId.poke(19.U); c.patch.context.layout.inputVertices.poke(2.U)
-        c.patch.context.layout.outputVertices.poke(2.U); c.patch.context.layout.outputComponents.poke(4.U)
-        c.kernel.kernelPc.poke(controlPc.U); t.evaluationKernel.kernelPc.poke(evaluationPc.U);
-        t.outputComponents.poke(4.U)
+        c.patch.context.layout.outputVertices.poke(outputVertices.U)
+        c.patch.context.layout.outputComponents.poke(outputComponents.U)
+        c.patch.context.layout.patchComponents.poke(patchComponents.U)
+        c.kernel.kernelPc.poke(controlPc.U); t.evaluationKernel.kernelPc.poke(tesPc.U);
+        t.outputComponents.poke(outputComponents.U)
         for (i <- 0 until 3) {
-          c.kernel.gridSize(i).poke(1.U); c.kernel.localSize(i).poke((if (i == 0) 2 else 1).U)
+          c.kernel.gridSize(i).poke(1.U); c.kernel.localSize(i).poke((if (i == 0) outputVertices else 1).U)
           t.evaluationKernel.gridSize(i).poke(1.U); t.evaluationKernel.localSize(i).poke(1.U)
         }
         for (w <- 0 until 8) c.bases(w).poke((if (w < 2) w * 16 else 0).U)
@@ -190,6 +256,7 @@ class TessellationDynamicPatchSystemSpec extends AnyFlatSpec {
       start(originalControlPc)
       done(0)
       assert(outputs == 1)
+      assert(sawPatchRead, "healthy TES did not use the patch request port")
 
       compute.prepare(sys.command.bits, 7) // Same numeric tag as the patch, on the compute command interface.
       sys.command.valid.poke(true.B)
@@ -203,7 +270,9 @@ class TessellationDynamicPatchSystemSpec extends AnyFlatSpec {
 
       d.io.holdReadResult.poke(true.B)
       start(originalControlPc)
-      until(d.io.heldRead.peek().litToBoolean)
+      until(d.io.heldRead.valid.peek().litToBoolean)
+      d.io.heldRead.bits.status.expect(0.U)
+      val heldSuccess = d.io.heldRead.bits.peek().litValue
       sys.busyComputeUnits.expect(3.U)
       d.io.graphicsOwned.expect(2.U)
       assert(sys.activeWarps(1).peek().litValue != 0)
@@ -212,7 +281,8 @@ class TessellationDynamicPatchSystemSpec extends AnyFlatSpec {
       d.io.cancel.poke(true.B)
       for (_ <- 0 until 6) {
         tick()
-        d.io.heldRead.expect(true.B)
+        d.io.heldRead.valid.expect(true.B)
+        assert(d.io.heldRead.bits.peek().litValue == heldSuccess)
         d.io.completion.valid.expect(false.B)
         d.io.busy.expect(true.B)
         expectHeldCompute()
@@ -223,6 +293,19 @@ class TessellationDynamicPatchSystemSpec extends AnyFlatSpec {
       cancel = false
       assert(outputs == 1)
       expectHeldCompute()
+
+      for (test <- rejected) {
+        withClue(s"${test.label}: ") {
+          expectedRejection = Some(test)
+          traps = 0
+          start(originalControlPc, test.pc, 32, test.outputComponents, test.patchComponents)
+          done(3)
+          assert(traps == 1, s"expected one TES trap, got $traps")
+          assert(outputs == 1)
+          expectHeldCompute()
+          expectedRejection = None
+        }
+      }
 
       expectedVertexBase = 0x2000
       start(reusedControlPc)

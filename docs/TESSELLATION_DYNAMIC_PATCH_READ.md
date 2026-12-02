@@ -171,6 +171,25 @@ sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator -Dope
   'testOnly opengpu.system.TessellationDynamicPatchSystemSpec'
 ```
 
+### TES instruction guards with a held compute owner
+
+The compact two-CU Verilator test ran real TCS and TES instructions with the
+32×64 and 32×60 + 120 patch layouts. CU1 reported one load-access trap at the
+original TES instruction for vertex 32, vertex component 64, per-patch
+component 120, level 6, the input selector and a reserved selector bit. A TCS
+patch write opcode in TES reported an illegal-instruction trap. Each case
+retired the original graphics tag with evaluator failure, issued zero shared
+TES patch requests and published zero primitives.
+
+A legal TES reply held its complete payload through cancellation. Graphics
+retired after the reply drained and reused the same task and command IDs
+without a reset. The unrelated CU0 read stayed outstanding throughout and
+the compute command retired with its expected store after release. This
+test uses the isoline owner and a literal instruction fixture. The original
+Mesa, protected three-domain fault and product gates are tracked separately.
+
+Reproduce with the focused `TessellationDynamicPatchSystemSpec` command above.
+
 ### Standalone patch store
 
 For routine patch storage development, the two standalone PatchStore suites
