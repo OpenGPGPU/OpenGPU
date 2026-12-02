@@ -583,17 +583,62 @@ static void *bind_draw_attributes(struct pipe_context *pipe, const struct opengp
     return state;
 }
 
+static void check_patch_layout(const struct opengpu_native_five_description *shader,
+    unsigned domain, enum patch_recipe patch, unsigned input_vertices)
+{
+    if (patch == PATCH_DEFAULT)
+        return;
+    const struct opengpu_native_tess_layout *tcs = &shader->tess[0].layout, *tes = &shader->tess[1].layout;
+    const unsigned vertex_components = patch == PATCH_MIXED ? 60 : 64;
+    const unsigned patch_components = patch == PATCH_MIXED ? 120 : 0;
+    assert(tcs->input_vertices == input_vertices && tcs->output_vertices == 32 &&
+        tcs->output_components == vertex_components && tcs->patch_components == patch_components);
+    assert(tes->owned_patch_reads == 1 && tes->input_components == vertex_components &&
+        tes->tes_patch_layout.output_vertices == 32 &&
+        tes->tes_patch_layout.output_components == vertex_components &&
+        tes->tes_patch_layout.patch_components == patch_components);
+    assert(shader->tess[1].words && shader->tess[1].words <= 512);
+    printf("Original Mesa %s patch domain=%u vertices=32 components=%u TES words=%u\n",
+        patch == PATCH_MIXED ? "mixed" : "full", domain, vertex_components, shader->tess[1].words);
+}
+
+static void make_indexed_patch_inputs(struct pipe_screen *screen, unsigned input_vertices, bool pixel_mask,
+    struct opengpu_native_joint_view *vertices, struct opengpu_native_joint_view *indices)
+{
+    *vertices = view(screen, 256 * 16, 64);
+    char *positions = map_view(vertices);
+    float center = pixel_mask ? -0.25f : -0.375f;
+    const float first[4] = {center, center, 0, 1}, second[4] = {-0.75f, -0.75f, 0, 1};
+    memcpy(positions + 254 * 16, first, sizeof(first));
+    memcpy(positions + 2 * 16, second, sizeof(second));
+    /* Payload from the last indexed vertex affects the TCS result. */
+    for (unsigned vertex = 3; vertex <= input_vertices; vertex++) {
+        const uint32_t position[] = {0x3f000000u + 0x17u + vertex, 0xbf400000u, 0u, 0x3f800000u};
+        memcpy(positions + vertex * 16, position, sizeof(position));
+    }
+    *indices = view(screen, input_vertices + 2, 2);
+    uint8_t *index_data = map_view(indices);
+    index_data[0] = 4;
+    index_data[1] = 255;
+    for (unsigned vertex = 2; vertex <= input_vertices; vertex++)
+        index_data[vertex] = vertex + 1;
+    index_data[input_vertices + 1] = 0;
+}
+
 static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources, const char *directory,
                                  unsigned context, unsigned domain, bool cpu_preflight, bool attribute_capacity,
-                                 const struct feedback_link_case *feedback, bool feedback_append)
+                                 enum patch_recipe patch, const struct feedback_link_case *feedback,
+                                 bool feedback_append)
 {
+    const unsigned input_vertices = patch == PATCH_DEFAULT ? 2 : PATCH_CONTROL_POINTS;
     void *shaders[5];
     struct opengpu_native_five_source *source =
-        compile_sources(pipe, sources, domain, 2, MUTATE_NONE, false, shaders, feedback, NULL);
+        compile_sources(pipe, sources, domain, input_vertices, MUTATE_NONE, false, shaders, feedback, NULL);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
     assert(shader.fragment.metadata.writes_sample_mask &&
         shader.vertex_layout.attributes == (attribute_capacity ? WIDE_ATTRIBUTES : 1));
+    check_patch_layout(&shader, domain, patch, input_vertices);
     write_code(&shader, 0, directory);
     opengpu_native_five_source_destroy(source);
 
@@ -653,12 +698,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     const struct pipe_scissor_state scissor = {.minx = 1, .miny = 1, .maxx = 3, .maxy = 3};
     pipe->set_scissor_states(pipe, 0, 1, &scissor);
 
-    struct opengpu_native_joint_view vertices = view(screen, 256 * 16, 64);
-    float first[4] = {-0.25f, -0.25f, 0, 1}, second[4] = {-0.75f, -0.75f, 0, 1};
-    memcpy((char *)map_view(&vertices) + 254 * 16, first, sizeof(first));
-    memcpy((char *)map_view(&vertices) + 2 * 16, second, sizeof(second));
-    struct opengpu_native_joint_view indices = view(screen, 4, 2);
-    memcpy(map_view(&indices), (unsigned char[]){4, 255, 3, 0}, 4);
+    struct opengpu_native_joint_view vertices, indices;
+    make_indexed_patch_inputs(screen, input_vertices, true, &vertices, &indices);
     const struct pipe_vertex_buffer vb = {.stride = 16, .buffer_offset = vertices.offset,
                                           .buffer.resource = vertices.resource};
     struct opengpu_native_joint_view extra = {0};
@@ -671,7 +712,9 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     const struct pipe_draw_info info = {.mode = PIPE_PRIM_PATCHES, .index_size = 1,
         .primitive_restart = true, .restart_index = 255, .index.resource = transferred_index,
         .start_instance = 7, .instance_count = 1, .take_index_buffer_ownership = true};
-    const struct pipe_draw_start_count_bias draw = {.start = 3, .count = 2, .index_bias = -1};
+    const struct pipe_draw_start_count_bias draw = {
+        .start = indices.offset + 1, .count = input_vertices, .index_bias = -1,
+    };
     if (feedback) {
         if (cpu_preflight)
             feedback_capture_draw(pipe, &info, &draw, shaders[4], rast_state, &framebuffer, &image_templ, &shader);
@@ -811,34 +854,12 @@ static void submit_domain(struct pipe_context *pipe,
     assert(shader.fragment.metadata.abi_version == fragment_abi &&
         shader.fragment.metadata.writes_sample_mask == pixel_mask &&
         shader.fragment.metadata.color_slots == 4);
-    if (patch != PATCH_DEFAULT) {
-        const struct opengpu_native_tess_layout *tcs = &shader.tess[0].layout, *tes = &shader.tess[1].layout;
-        const unsigned vertex_components = patch == PATCH_MIXED ? 60 : 64;
-        const unsigned patch_components = patch == PATCH_MIXED ? 120 : 0;
-        assert(tcs->input_vertices == input_vertices && tcs->output_vertices == 32 &&
-            tcs->output_components == vertex_components &&
-            tcs->patch_components == patch_components);
-        assert(tes->owned_patch_reads == 1 && tes->input_components == vertex_components &&
-            tes->tes_patch_layout.output_vertices == 32 &&
-            tes->tes_patch_layout.output_components == vertex_components &&
-            tes->tes_patch_layout.patch_components == patch_components);
-        assert(shader.tess[1].words && shader.tess[1].words <= 512);
-        printf("Original Mesa %s patch domain=%u vertices=32 components=%u TES words=%u\n",
-            patch == PATCH_MIXED ? "mixed" : "full", domain, vertex_components, shader.tess[1].words);
-    }
+    check_patch_layout(&shader, domain, patch, input_vertices);
     write_code(&shader, record, directory);
 
     struct pipe_screen *screen = pipe->screen;
-    struct opengpu_native_joint_view vertices = view(screen, 256 * 16, 64);
-    float center = pixel_mask ? -0.25f : -0.375f;
-    float first[4] = {center, center, 0, 1}, second[4] = {-0.75f, -0.75f, 0, 1};
-    memcpy((char *)map_view(&vertices) + 254 * 16, first, sizeof(first));
-    memcpy((char *)map_view(&vertices) + 2 * 16, second, sizeof(second));
-    /* Payload from the last indexed vertex affects the TCS result. */
-    for (unsigned vertex = 3; vertex <= input_vertices; vertex++) {
-        const uint32_t position[] = {0x3f000000u + 0x17u + vertex, 0xbf400000u, 0u, 0x3f800000u};
-        memcpy((char *)map_view(&vertices) + vertex * 16, position, sizeof(position));
-    }
+    struct opengpu_native_joint_view vertices, indices;
+    make_indexed_patch_inputs(screen, input_vertices, pixel_mask, &vertices, &indices);
     const unsigned instances = instance_divisor ? 5 : 1;
     if (instance_divisor) {
         const float positions[][4] = {
@@ -846,13 +867,6 @@ static void submit_domain(struct pipe_context *pipe,
         };
         memcpy((char *)map_view(&vertices) + 7 * 16, positions, sizeof(positions));
     }
-    struct opengpu_native_joint_view indices = view(screen, input_vertices + 2, 2);
-    uint8_t *index_data = map_view(&indices);
-    index_data[0] = 4;
-    index_data[1] = 255;
-    for (unsigned vertex = 2; vertex <= input_vertices; vertex++)
-        index_data[vertex] = vertex + 1;
-    index_data[input_vertices + 1] = 0;
     struct opengpu_native_joint_view extra = {0};
     if (attribute_capacity)
         extra = extra_vertex_attributes(screen);
@@ -956,14 +970,20 @@ int main(int argc, char **argv)
     const bool cross_full = !strcmp(option, "--cross-context-full-patch-endpoints");
     const bool cross_mixed = !strcmp(option, "--cross-context-mixed-patch-endpoints");
     const bool cross_context = cross_full || cross_mixed;
+    const int ordinary_full = draw_option_domain(option, "--ordinary-full-patch-");
+    const int ordinary_mixed = draw_option_domain(option, "--ordinary-mixed-patch-");
     const bool full_patch_endpoints = !strcmp(option, "--full-patch-endpoints") || paired_full_endpoints ||
-        cross_full;
+        cross_full || ordinary_full >= 0;
     const bool mixed_patch_endpoints = !strcmp(option, "--mixed-patch-endpoints") || paired_mixed_endpoints ||
-        cross_mixed;
+        cross_mixed || ordinary_mixed >= 0;
     const bool patch_endpoints = full_patch_endpoints || mixed_patch_endpoints;
     const bool full_patch_run = !strcmp(option, "--full-patch") || paired_full_patch || full_patch_endpoints;
     const bool mixed_patch_run = !strcmp(option, "--mixed-patch") || paired_mixed_patch || mixed_patch_endpoints;
     int ordinary_domain = draw_option_domain(option, "--ordinary-draw-");
+    if (ordinary_full >= 0)
+        ordinary_domain = ordinary_full;
+    if (ordinary_mixed >= 0)
+        ordinary_domain = ordinary_mixed;
     const int attribute_domain = draw_option_domain(option, "--ordinary-attribute-capacity-");
     if (attribute_domain >= 0)
         ordinary_domain = attribute_domain;
@@ -999,6 +1019,7 @@ int main(int argc, char **argv)
               "--full-patch-endpoints|--mixed-patch-endpoints|--paired-full-patch-endpoints|--paired-mixed-patch-endpoints|"
               "--cross-context-full-patch-endpoints|--cross-context-mixed-patch-endpoints|"
               "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
+              "--ordinary-full-patch-N|--ordinary-mixed-patch-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N] "
               "[--gjp3-profile|--gjp4-profile] [--hold-companion-read]\n",
               stderr);
@@ -1046,7 +1067,7 @@ int main(int argc, char **argv)
             check_feedback_link(pipe, argv[1]);
         else
             submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight, attribute_capacity,
-                feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append);
+                patch, feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append);
         pipe->destroy(pipe);
         screen->destroy(screen);
         assert(!native_kernel_session_destroy(session));

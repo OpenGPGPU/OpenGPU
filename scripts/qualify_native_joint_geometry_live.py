@@ -120,7 +120,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         recipe += ' --vertex-mutation'
     if cross_context:
         recipe += f' --cross-context-{patch_recipe}-patch-endpoints'
-    elif patch_recipe:
+    elif patch_recipe and ordinary_domain is None:
         recipe += f' --{"paired-" if paired else ""}{patch_recipe}-patch'
         if patch_endpoints:
             recipe += '-endpoints'
@@ -133,6 +133,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
     if ordinary_domain is not None:
         if feedback_capture:
             operation = 'feedback-append' if feedback_append else 'feedback-live'
+        elif patch_recipe:
+            operation = f'ordinary-{patch_recipe}-patch'
         else:
             operation = 'ordinary-attribute-capacity' if attribute_capacity else 'ordinary-draw'
         recipe += f' --{operation}-{ordinary_domain}'
@@ -473,7 +475,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             'patch capacity requires the original Mesa recipe')
     require(not patch_endpoints or (gjp4_profile and patch_recipe and not uniform_rebind),
             'TES endpoints require an original GJP4 patch capacity recipe')
-    require(not cross_context or (gjp4_profile and patch_recipe in PATCH_LAYOUTS and patch_endpoints and not paired),
+    require(not cross_context or (gjp4_profile and patch_recipe in PATCH_LAYOUTS and patch_endpoints and
+            not paired and ordinary_domain is None),
             'context switching requires unpaired original GJP4 patch endpoints')
     require(not vertex_mutation or (mesa and not uniform_recovery and not recovery),
             'vertex mutation requires original Mesa draw pairs')
@@ -481,7 +484,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     require(not uniform_rebind or (gjp4_profile and original_draw and not
             (paired or patch_recipe or instance_divisor or pixel_mask or attribute_capacity or feedback_capture)),
             'uniform rebinding requires the original GJP4 draw recipe')
-    require(not pixel_mask or (original_draw and not (paired or instance_divisor or patch_recipe)),
+    require(not pixel_mask or (original_draw and not (paired or instance_divisor) and
+            (patch_recipe is None or (ordinary_domain is not None and patch_endpoints and not feedback_capture))),
             'GS pixel-mask replay requires the original four-sample Mesa recipe')
     require(ordinary_domain is None or (pixel_mask and ordinary_domain in range(RECORDS)),
             'ordinary Gallium draw requires a four-sample Mesa domain')
@@ -498,9 +502,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         count, success = UNIFORM_REBIND_RECORDS, MESA_REBIND_SUCCESS
     elif vertex_mutation:
         count, success = VERTEX_MUTATION_RECORDS, MESA_MUTATION_SUCCESS
-    elif patch_endpoints:
+    elif patch_endpoints and ordinary_domain is None:
         count, success = PATCH_ENDPOINT_RECORDS, MESA_PATCH_ENDPOINT_SUCCESS
-    elif patch_recipe:
+    elif patch_recipe and ordinary_domain is None:
         count, success = RECORDS, MESA_PATCH_SUCCESS[patch_recipe]
     elif paired:
         count, success = RECORDS, MESA_PAIR_SUCCESS
@@ -680,6 +684,8 @@ def main():
                          help='execute the original three-domain 32-by-60 plus 120 per-patch component programs')
     parser.add_argument('--patch-endpoints', action='store_true',
                         help='compare high and low TES selectors and a TES-only mutation in all three domains')
+    parser.add_argument('--ordinary-patch-layout', choices=tuple(PATCH_LAYOUTS),
+                        help='use all 32 indexed inputs and a complete TES layout with --ordinary-draw')
     parser.add_argument('--cross-context', action='store_true',
                         help='alternate two context roots through patch draws, a TES fault and a reset')
     parser.add_argument('--with-companion', action='store_true',
@@ -703,6 +709,13 @@ def main():
         parser.error('--reuse-shared-model requires --build-only and --shared-model')
     if args.shard_cache is not None and not args.build_only:
         parser.error('--shard-cache requires --build-only')
+    if args.ordinary_patch_layout:
+        if args.ordinary_draw is None or not args.gjp4_profile or args.build_only:
+            parser.error('--ordinary-patch-layout requires --ordinary-draw and --gjp4-profile')
+        if args.cross_context or args.with_companion:
+            parser.error('--ordinary-patch-layout accepts one ordinary Gallium draw')
+        args.patch_recipe = args.ordinary_patch_layout
+        args.patch_endpoints = True
     if args.uniform_stage and not args.original_uniform_recovery:
         parser.error('--uniform-stage requires --original-uniform-recovery')
     if args.original_uniform_rebind and (not args.gjp4_profile or args.build_only):
@@ -773,6 +786,9 @@ def main():
     elif args.original_vertex_mutation:
         print('Original Mesa geometry DUT passed six VS mutation records with independently checked MRT4 changes, '
               'physical guards, actual GNZ3 retirement and acknowledged cleanup')
+    elif args.ordinary_patch_layout:
+        print(f'Original Gallium {args.ordinary_draw} PATCHES draw passed the {args.patch_recipe} TES layout '
+              'with all 32 indexed inputs, four 4× MSAA attachments, independent image checks and acknowledged cleanup')
     elif args.patch_endpoints:
         companion = 'independent compute retirement, ' if paired else ''
         print(f'Original Mesa geometry DUT passed nine {args.patch_recipe} patch endpoint records with '

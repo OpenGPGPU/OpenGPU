@@ -673,6 +673,14 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=domain)
             self.assertIn('--geometry-pixel-mask', draw[-1])
             self.assertTrue(draw[-1].endswith(f'--ordinary-draw-{domain}'))
+            for recipe in ('full', 'mixed'):
+                patch_draw = controller.docker_command(Path('/joint-out'), 'geometry-draw-patch', 30,
+                    mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=domain, gjp4_profile=True,
+                    patch_recipe=recipe, patch_endpoints=True)
+                self.assertIn(f'--geometry-{recipe}-patch --geometry-patch-endpoints --geometry-pixel-mask',
+                              patch_draw[-1])
+                self.assertTrue(patch_draw[-1].endswith(f'--ordinary-{recipe}-patch-{domain} --gjp4-profile'))
+                self.assertNotIn(f' --{recipe}-patch-endpoints ', patch_draw[-1])
             wide_draw = controller.docker_command(Path('/joint-out'), 'geometry-draw-attributes', 30,
                 mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=domain, gjp4_profile=True,
                 attribute_capacity=True)
@@ -1075,6 +1083,10 @@ class JointGeometryLiveOracle(unittest.TestCase):
             verify_patch_variant_code(code, variant, 'mutation')
 
     def test_original_pixel_mask_image_has_interleaved_sample_stores_and_guards(self):
+        patch_colors = {
+            'full': (0x4d898888, 0x72098889, 0x4d898886, 0x72098887),
+            'mixed': (0x4d8988ec, 0x4d898889, 0x4d898886, 0x4d898b00),
+        }
         for attachment in range(4):
             image = expected_image(attachment, pixel_mask=True)
             clear = struct.pack('<4I', *FRAME_CLEAR[attachment])
@@ -1090,6 +1102,11 @@ class JointGeometryLiveOracle(unittest.TestCase):
             self.assertEqual(initial[:1024], clear * 64)
             self.assertEqual(ordinary[320:384], (shaded + clear) * 2)
             self.assertEqual(ordinary[1024:], b'\xa5' * (4096 - 1024))
+            for recipe, words in patch_colors.items():
+                patch = expected_image(attachment, pixel_mask=True, ordinary=True,
+                                       patch_recipe=recipe, patch_endpoint='high')
+                self.assertEqual(patch[320:384], (struct.pack('<4I', *words) + clear) * 2)
+                self.assertEqual(patch[:320] + patch[384:], initial[:320] + initial[384:])
 
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []
