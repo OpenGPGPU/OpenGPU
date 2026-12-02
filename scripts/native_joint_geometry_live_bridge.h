@@ -21,6 +21,7 @@ enum joint_geometry_live_recipe {
     JOINT_GEOMETRY_LIVE_MESA_VERTEX_RECOVERY,
     JOINT_GEOMETRY_LIVE_MESA_FRAGMENT_RECOVERY,
     JOINT_GEOMETRY_LIVE_MESA_PAIRED,
+    JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST,
     JOINT_GEOMETRY_LIVE_MESA_CONTEXT_SWITCH,
 };
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired);

@@ -328,6 +328,13 @@ public:
   uint64_t held_read_cycles() const { return read_hold_cycles; }
   uint64_t held_write_cycles() const { return write_hold_cycles; }
   uint64_t held_companion_cycles() const { return response_hold ? response_hold->companion_cycles : 0; }
+  uint64_t sole_held_read_cycles(uint64_t line) const {
+    if (!gated(ResponseChannel::read, line) || response_hold->begin != line ||
+        response_hold->end != line + 64 || reads.size() != 1 || reads.front().base != line ||
+        reads.front().beat || presented_read || !acks.empty() || have_aw || have_last || write_beats)
+      return 0;
+    return read_hold_cycles - response_hold->cycles_at_arm;
+  }
 
   Responses drive(uint64_t cycle) const {
     Responses out;

@@ -1,6 +1,7 @@
 /* Test OS boundary only; implementation invokes the real native ioctl/owner. */
 #ifndef OPENGPU_NATIVE_SUBMIT_FIXTURE_H
 #define OPENGPU_NATIVE_SUBMIT_FIXTURE_H
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "../opengpu_drm.h"
@@ -62,7 +63,7 @@ struct native_kernel_reset_receipt {
 };
 int native_kernel_export_memory(struct native_kernel_session *,const char *path);
 /* Private same-VM compute companion for a prepared geometry record. */
-int native_kernel_prepare_geometry_pair(struct native_kernel_session *,unsigned record);
+int native_kernel_prepare_geometry_pair(struct native_kernel_session *,unsigned record,bool geometry_first);
 struct native_kernel_companion_receipt {
     uint32_t record_index, completion, legacy_status, status, irq, irq_asserted;
     uint64_t bytes;

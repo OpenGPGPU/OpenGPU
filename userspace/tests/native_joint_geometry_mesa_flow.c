@@ -934,6 +934,9 @@ static int draw_option_domain(const char *option, const char *prefix)
 
 int main(int argc, char **argv)
 {
+    const bool geometry_first = argc > 4 && !strcmp(argv[argc - 1], "--hold-companion-read");
+    if (geometry_first)
+        --argc;
     const bool gjp3_profile = argc > 4 && !strcmp(argv[argc - 1], "--gjp3-profile");
     const bool gjp4_profile = argc > 4 && !strcmp(argv[argc - 1], "--gjp4-profile");
     if (gjp3_profile || gjp4_profile)
@@ -983,7 +986,9 @@ int main(int argc, char **argv)
         paired_full_endpoints || paired_mixed_endpoints;
     const bool instance_divisor = !strcmp(option, "--instance-divisor");
     const bool attribute_capacity = attribute_domain >= 0 || !strcmp(option, "--attribute-capacity");
-    if (paired) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED;
+    if (geometry_first && !paired)
+        return 2;
+    if (paired) recipe = geometry_first ? JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST : JOINT_GEOMETRY_LIVE_MESA_PAIRED;
     if (cross_context) recipe = JOINT_GEOMETRY_LIVE_MESA_CONTEXT_SWITCH;
     if (argc != 4 && (argc != 5 ||
         (!uniform_recovery && !uniform_rebind && !vertex_mutation && !full_patch_run && !mixed_patch_run &&
@@ -995,7 +1000,7 @@ int main(int argc, char **argv)
               "--cross-context-full-patch-endpoints|--cross-context-mixed-patch-endpoints|"
               "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N] "
-              "[--gjp3-profile|--gjp4-profile]\n",
+              "[--gjp3-profile|--gjp4-profile] [--hold-companion-read]\n",
               stderr);
         return 2;
     }
@@ -1088,7 +1093,7 @@ int main(int argc, char **argv)
 
     if (paired)
         for (unsigned record = 0; record < count; ++record)
-            assert(!native_kernel_prepare_geometry_pair(session, record));
+            assert(!native_kernel_prepare_geometry_pair(session, record, geometry_first));
     joint_geometry_live_export(session, argv[3]);
     joint_geometry_live_run(session, count, cpu_preflight, recipe);
     assert(!native_kernel_session_destroy(session));

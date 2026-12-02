@@ -287,8 +287,12 @@ int main(int argc, char **argv) {
       rejects([&] { agent.release_response_hold(); });
       tick(agent, 42); // Before the accepted request's response is due.
       rejects([&] { agent.release_response_hold(); });
+      require(!agent.sole_held_read_cycles(0x2000), "a future read was reported as held");
       tick(agent, 43); // The master may wait for VALID before asserting READY.
+      require(agent.sole_held_read_cycles(0x2000) == 1 && !agent.sole_held_read_cycles(0x1000),
+        "the sole due held response lost its physical line or cycle baseline");
       agent.release_response_hold();
+      require(!agent.sole_held_read_cycles(0x2000), "a released read was reported as held");
       require(agent.drive(44).rvalid, "release incorrectly waited for master READY");
       r = {}; r.rready = true; tick(agent, 45, r);
       require(agent.drained() && agent.held_read_cycles() == 33, "rearmed hold cleared or reused old ready cycles");
@@ -306,7 +310,8 @@ int main(int argc, char **argv) {
       require(!tick(agent, 4).rvalid, "a later read bypassed an older response under the same AXI ID");
       const auto bypass = tick(agent, 5);
       require(bypass.rvalid && bypass.rid == 9 && !bypass.rlast && bypass.rdata[0] == 0x45 &&
-        agent.held_read_cycles() == 2 && !agent.drained(), "independent read did not bypass the held response");
+        agent.held_read_cycles() == 2 && !agent.drained() && !agent.sole_held_read_cycles(0x1000),
+        "independent read did not bypass the held response or was missed by the drain check");
       agent.release_response_hold();
       const auto stalled = tick(agent, 6);
       require(stalled.rvalid && stalled.rid == 9 && stalled.rdata == bypass.rdata,
