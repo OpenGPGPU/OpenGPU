@@ -469,8 +469,8 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --bu
 
 #### Paired replay during an original shader read
 
-The read-hold recipe selects the last default-uniform line from the original
-VS or TES mapping. The independent compute owner shares the draw's Sv32
+The read-hold recipe selects the last default-uniform line from one of the five
+original graphics stage mappings. The independent compute owner shares the draw's Sv32
 root. The runner waits for the selected geometry read response to be held
 before ringing the compute doorbell. It waits for the compute argument
 response to reach its own hold, then releases that response and requires
@@ -499,8 +499,23 @@ owner retired after 281, 281 and 295 cycles of held VS default-uniform
 response for the 32×64 patch layout, and after 271, 286 and 288 cycles of held
 TES default-uniform response for the 32×60 + 120 layout. Both recipes checked
 all four MRT images, physical guards, actual GNZ3 retirement and acknowledged
-mapping cleanup. Full-capacity shader-read overlap and VGA60 product
-qualification remain pending.
+mapping cleanup.
+
+The assertion-enabled 128 KiB GJP4 model passed 15 original Mesa records.
+The independent compute fence retired while the selected shader response
+remained held in each domain. VS, TCS, GS and FS used the 32×64 layout.
+TES used the 32×60 + 120 layout. The oracle checked four MRTs at 4×4,
+physical guards, actual GNZ3 retirement and acknowledged mapping cleanup.
+
+| Held shader read | Isoline cycles | Triangle cycles | Quad cycles |
+| --- | ---: | ---: | ---: |
+| VS | 281 | 281 | 295 |
+| TCS | 263 | 263 | 284 |
+| TES | 271 | 286 | 288 |
+| GS | 273 | 292 | 276 |
+| FS | 282 | 291 | 280 |
+
+The VGA60 product qualification remains pending.
 
 Generate the compact model with
 `PrepareProtectedJointOwnerHost --compact-joint-geometry-feedback`.
@@ -515,6 +530,20 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile \
 python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile \
   --original-mixed-patch --with-companion --companion-read-stage tes \
   --executor-build "$GJP4_OUT/executor" --dut-dir "$GJP4_OUT/resharded"
+```
+
+Use the full-capacity model for the five-stage replay.
+
+```sh
+for stage in vs tcs tes gs fs; do
+  recipe=--original-full-patch
+  if test "$stage" = tes; then
+    recipe=--original-mixed-patch
+  fi
+  python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+    "$recipe" --with-companion --companion-read-stage "$stage" \
+    --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+done
 ```
 
 ### Original base-instance and divisor replay
@@ -537,8 +566,9 @@ row padding, physical guards and acknowledged mapping and context cleanup.
 | Triangle | 316,060 |
 | Quad | 448,456 |
 
-The full resource and configuration matrix, public Gallium/DRM submission,
-and the two-CU VGA60 product gate remain pending.
+The 128 KiB GJP4 model passed the same five-instance replay in 283,930, 316,094, 448,456
+service cycles for isoline, triangle and quad. The remaining resource and
+configuration matrix and the two-CU VGA60 product gate remain pending.
 
 Use the compact assertion-enabled model and executor from the preceding
 replay instructions.
@@ -546,6 +576,8 @@ replay instructions.
 ```sh
 python3 -B scripts/qualify_native_joint_geometry_live.py --original-instance-divisor --timeout 900 \
   --executor-build /path/to/native-build --dut-dir /path/to/prepared-dut
+python3 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+  --original-instance-divisor --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded"
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 ```
 
@@ -561,7 +593,9 @@ and the expected color on each of the four attachments.
 Linux ASan/UBSan CPU preflight compiled the 488-word VS and prepared the
 protected draw in isoline, triangle and quad. A separate walk of the first
 Sv32 graph checked all 16 descriptors and both original attribute rows.
-This preflight ends with a pending fence. Live execution remains pending.
+This preflight ends with a pending fence. The full-capacity GJP4 replay
+passed the four-MRT image, physical guard, GNZ3 retirement and cleanup
+checks for all three domains.
 
 With the pinned Mesa compiler inputs, build the original producer and run the
 same preflight.
@@ -589,8 +623,16 @@ preflight with the 488-word VS in each domain. The independent Sv32 walk of
 all three submissions checked the 16 attribute descriptors, both actual
 indexed vertex rows, the original UINT8 index view, all 65 uniform views and
 four RGBA32UI attachments at 4× MSAA. The fixture checks that a pending
-application fence blocks a buffer map. Live image and fence retirement on
-the full-capacity model remain pending.
+application fence blocks a buffer map. The full-capacity GJP4 model also
+passed the original Gallium draw in each domain. Independent checks covered
+colored and masked samples on four 4× MSAA attachments, physical guards,
+the application fence, GNZ3 retirement and mapping cleanup.
+
+| Domain | Protected draw service cycles | Ordinary Gallium service cycles |
+| --- | ---: | ---: |
+| Isoline | 86,009 | 86,601 |
+| Triangle | 91,626 | 93,265 |
+| Quad | 117,806 | 119,445 |
 
 ```sh
 out="$PWD/.artifacts/gjp4-ordinary-attribute-capacity"
@@ -876,7 +918,8 @@ fence retired while the draw's first external image write response remained
 held for 263–294 cycles. Both recipes passed the four-MRT byte oracle,
 physical guards, actual GNZ3 retirement and acknowledged mapping cleanup.
 The [shader-read overlap recipes](#paired-replay-during-an-original-shader-read)
-passed on the compact GJP4 DUT. Their full-capacity run remains pending.
+passed for all five graphics stages on an updated full-capacity DUT with
+two uncached read slots per L2 bank.
 
 The full-capacity executor passed 135 uniform recovery records across VS,
 TCS, TES, GS and FS, with 27 records per stage. Each stage covered six
