@@ -312,8 +312,13 @@ def uniform_graph(read, roots, identity, *, rebound=False, upper_geometry_bindin
     return lines
 
 
+def last_patch_vertex(input_vertices, index_size):
+    return input_vertices + {1: 0, 2: 256, 4: 65536}[index_size]
+
+
 def vertex_attribute_row(vertex, *, full_patch=False):
-    vertex_pattern = (vertex << 20) | (vertex if full_patch else 0)
+    folded_vertex = vertex ^ (vertex >> 8) ^ (vertex >> 16)
+    vertex_pattern = ((vertex << 20) | (folded_vertex if full_patch else 0)) & 0xffffffff
     return tuple(tuple((0x11111111 * component) ^ vertex_pattern ^ (slot * 0x10203)
                        for component in range(1, 5)) for slot in range(1, WIDE_ATTRIBUTES))
 
@@ -395,7 +400,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     input_vertices = 32 if patch_endpoints else 2
     index_size = row.get('indexBytes', 1)
     index_type, index_format = {1: ('B', 1), 2: ('H', 2), 4: ('I', 3)}[index_size]
-    last_vertex = input_vertices + {1: 0, 2: 256, 4: 65536}[index_size]
+    last_vertex = last_patch_vertex(input_vertices, index_size)
     if gallium_inputs:
         first_index, index_offset = 0, 3 * index_size
         index_bytes = struct.pack(f'<{input_vertices}{index_type}', 255, *range(3, input_vertices + 1),
@@ -449,12 +454,16 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             descriptor = 36 + slot * 9
             require(draw[descriptor:descriptor + 9] == (14, 4, 0, 0, 0, 0, 1, 1, (slot - 1) * 16),
                     f'published GND changed original attribute slot {slot}')
-        vertices = (254, *range(2, 33)) if patch_endpoints else (2, 254)
+        vertices = (254, *range(2, input_vertices), last_vertex) if patch_endpoints else (2, 254)
         for vertex in vertices:
             values = tuple(word for attribute in vertex_attribute_row(vertex, full_patch=patch_endpoints)
                            for word in attribute)
             require(words(base + vertex * ATTRIBUTE_ROW_BYTES, len(values)) == values,
                     f'published GND changed the original attributes for vertex {vertex}')
+        if index_size != 1:
+            require(read(base + input_vertices * ATTRIBUTE_ROW_BYTES, ATTRIBUTE_ROW_BYTES) ==
+                    bytes([0xa5]) * ATTRIBUTE_ROW_BYTES,
+                    'truncated index could still access original auxiliary data')
     directory = words(job[37], 16)
     require(directory[:8] == (0x47474101, 1088, 1, 1024, 1, *identity), 'published GGA directory changed')
     geometry = words(job[37] + 64, 256)
@@ -526,7 +535,7 @@ def verify_patch_variant_code(original, observed, variant):
                 observed[2] != original[2], 'the TES source mutation must change only the TES executable')
 
 
-def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacity=False, inner_level=1.0, second_patch=False):
+def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacity=False, inner_level=1.0, second_patch=False, index_size=1):
     low = endpoint == 'low'
 
     def uniform_signature(stage):
@@ -538,7 +547,8 @@ def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacit
     vertex = 0 if low else 31
     vertex_payload = STAGE_SUMS[0]
     if attribute_capacity:
-        vertex_payload = fold_vertex_attributes(vertex_payload, 32 if endpoint else 254, full_patch=bool(endpoint))
+        last_vertex = last_patch_vertex(32, index_size) if endpoint else 254
+        vertex_payload = fold_vertex_attributes(vertex_payload, last_vertex, full_patch=bool(endpoint))
     if endpoint:
         vertex_payload ^= 0x3f000033 if second_patch else 0x3f000037
     last_d = 0x3f840000 + vertex + ((uniform_signature(1) ^ vertex_payload) & 0xff)
@@ -666,7 +676,7 @@ def tessellation_coordinate_words(domain, mode):
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
-                   primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False, instanced_patches=False):
+                   primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False, instanced_patches=False, index_size=1):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -678,7 +688,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
         color ^= bits(0.75) ^ bits(0.25)
     inner_level = 3.0 if tessellation_mode in FRACTIONAL_ODD_COORDINATE_MODES else 1.0
     point = (patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask,
-                            attribute_capacity=attribute_capacity, inner_level=inner_level)
+                            attribute_capacity=attribute_capacity, inner_level=inner_level, index_size=index_size)
              if patch_recipe else (color,) * 4)
     # Each GS output covers the same pixel. The FS includes the forwarded
     # primitive ID, so the final samples must contain the last primitive's ID.
@@ -741,7 +751,7 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            primitive_id=row.get('tessellationPrimitives', 1) - 1,
                                            tessellation_domain=row['domain'], tessellation_mode=row.get('tessellationMode'),
                                            ordinary_two_patches=row.get('ordinaryTwoPatches', False),
-                                           instanced_patches=row.get('instancedPatches', False)))
+                                           instanced_patches=row.get('instancedPatches', False), index_size=row.get('indexBytes', 1)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')
