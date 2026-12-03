@@ -358,6 +358,9 @@
    点模式在同一全容量双 CU 模型上通过 24 场普通 Gallium 回放，核对两种布局下
    三角形和四边形在顺逆绕序配置中的逐点 X/Y/Z 输出。
    [点模式结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#ordered-point-output-on-subdivided-triangles-and-quads)。
+   `fractional-even` 和 `fractional-odd` 各通过 24 场全容量普通 Gallium 回放，
+   核对三角形和四边形在两种布局、顺逆绕序下逐图元的 X/Y/Z 输出。
+   [分数间距结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#ordered-fractional-even-coordinates)。
    其余联合配置及 VGA60 产品资格仍待验收。[读响应并发结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-replay-during-an-original-shader-read)
 3. **P16 最后闭合**：P16 的直接依赖补为 P17、P39、P40；只有联合验收及实际
    protected submit/retirement 完成后才计为完成。P16 不是独立串行终点。
