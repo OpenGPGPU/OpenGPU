@@ -345,13 +345,16 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     require(job[:3] == (0x474e5107 + domain, 512, 3) and job[24:27] ==
             (context, row['generation'], row['pass']) and all(job[i] == 1 for i in (17, 31, 34, 35, 36, 40)),
             'published GNQ lost its original Mesa identity or domain')
+    two_patches = row.get('ordinaryTwoPatches', False)
+    patches_per_instance = 2 if two_patches else 1
+    patch_count = patches_per_instance * instances
     entry = words(job[28] + 64, 16)
     invocation = (row['pass'], 0) if ordinary else (row['record'] + 3, 1)
-    require(entry[:5] == (0, 0, *invocation, 3) and entry[6:10] == (0, instances, 0, 1) and
-            entry[11] == instances,
+    require(entry[:5] == (0, 0, *invocation, 3) and entry[6:10] == (0, instances, 0, patches_per_instance) and
+            entry[11] == patch_count,
             'published GVM lost the original instance/patch ordinal')
     sequence = words(job[16], 512)
-    require(sequence[:3] == (0x474e5407 + domain, 2048, 7 + domain) and sequence[16] == instances and
+    require(sequence[:3] == (0x474e5407 + domain, 2048, 7 + domain) and sequence[16] == patch_count and
             sequence[509] == entry[12] and sequence[499] == sequence[504] == 3,
             'published GNT lost its original patch range or TCS/TES roots')
     require(sequence[501:504] == sequence[506:509] == (0, 0, 0),
@@ -380,7 +383,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         require(sequence[patch_layout:patch_layout + 3] == PATCH_LAYOUTS[patch_recipe],
                 f'published GNT lost the original {patch_recipe} patch layout')
     source = words(entry[12], 64)
-    require(source[0] == 0x47565301 and source[22] == instances and source[32:37] == (1, 0, 1, 0, instances),
+    require(source[0] == 0x47565301 and source[22] == patch_count and
+            source[32:37] == (1, 0, patches_per_instance, 0, instances),
             'published GVS lost the original patch slice')
     draw = words(source[24], 512)
     attribute_capacity = row.get('attributeCapacity', False)
@@ -396,8 +400,16 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
                                   last_vertex + 1)
     else:
         first_index, index_bytes, index_offset = 1, bytes((4, 255, 3, 0)), 2
+    draw_count = input_vertices * patches_per_instance
+    if two_patches:
+        require(ordinary and gallium_inputs and patch_endpoints and index_size == 1,
+                'invalid ordinary two-patch source')
+        index_bytes += bytes((2, *range(3, input_vertices + 1), last_vertex + 2))
+        require(words(draw[306] + 16, 4) == (bits(0.25), bits(center), 0, bits(1.0)) and
+                words(draw[306] + (last_vertex + 1) * 16, 4) == (0x3f000033, bits(-0.75), 0, bits(1.0)),
+                'published GND changed distinct second-patch endpoints')
     require(draw[0] == 0x474e4401 and draw[180:182] == (7, 0xffffffff) and
-            draw[307] == divisor and draw[310:313] == (16, input_vertices, first_index) and
+            draw[307] == divisor and draw[310:313] == (16, draw_count, first_index) and
             draw[317] == index_format and
             draw[325:328] == (instances, 0, 2), 'published GND lost its original indexed PATCHES draw')
     require(read(draw[322], len(index_bytes)) == index_bytes and
@@ -506,7 +518,7 @@ def verify_patch_variant_code(original, observed, variant):
                 observed[2] != original[2], 'the TES source mutation must change only the TES executable')
 
 
-def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacity=False, inner_level=1.0):
+def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacity=False, inner_level=1.0, second_patch=False):
     low = endpoint == 'low'
 
     def uniform_signature(stage):
@@ -520,7 +532,7 @@ def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacit
     if attribute_capacity:
         vertex_payload = fold_vertex_attributes(vertex_payload, 32 if endpoint else 254, full_patch=bool(endpoint))
     if endpoint:
-        vertex_payload ^= 0x3f000037
+        vertex_payload ^= 0x3f000033 if second_patch else 0x3f000037
     last_d = 0x3f840000 + vertex + ((uniform_signature(1) ^ vertex_payload) & 0xff)
     # Only the a column moves between its endpoints. Default word one
     # selects column three of the other arrays for either selected vertex.
@@ -530,6 +542,8 @@ def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacit
         a, b, c, 0 if endpoint else 0x3f800020,
         uniform_signature(2), STAGE_SUMS[3], STAGE_SUMS[4],
     ))
+    if second_patch:
+        common ^= 1
     if not pixel_mask:
         common ^= bits(0.75) ^ bits(0.25)
     words = (100, 0, 0, 227 if low else 903) if recipe == 'mixed' else (0,) * 4
@@ -644,7 +658,7 @@ def tessellation_coordinate_words(domain, mode):
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
-                   primitive_id=0, tessellation_domain=None, tessellation_mode=None):
+                   primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -662,6 +676,13 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     # primitive ID, so the final samples must contain the last primitive's ID.
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)
     colors = {(x, POINT_Y): tuple(channel ^ primitive_id for channel in point) for x in point_x}
+    if ordinary_two_patches:
+        primitives = (1, 1, 2)[tessellation_domain]
+        second = patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask, second_patch=True)
+        colors = {
+            (POINT_X, POINT_Y): tuple(word ^ (primitives - 1) for word in point),
+            (POINT_X + 1, POINT_Y): tuple(word ^ (2 * primitives - 1) for word in second),
+        }
     coordinate_words = tessellation_coordinate_words(tessellation_domain, tessellation_mode)
     if coordinate_words:
         pixels = ((1, 1), (2, 1), (1, 2), (2, 2))
@@ -706,7 +727,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            uniform_rebound=row.get('uniformRebound', False),
                                            upper_geometry_bindings='uniformRebound' in row and row['domain'] == 2,
                                            primitive_id=row.get('tessellationPrimitives', 1) - 1,
-                                           tessellation_domain=row['domain'], tessellation_mode=row.get('tessellationMode')))
+                                           tessellation_domain=row['domain'], tessellation_mode=row.get('tessellationMode'),
+                                           ordinary_two_patches=row.get('ordinaryTwoPatches', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

@@ -48,7 +48,7 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
 
 
 def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=False, outer_level_1=1.0,
-                             isoline_coordinates=False, corner_axis=None, inner_level=1.0):
+                             isoline_coordinates=False, corner_axis=None, inner_level=1.0, two_patches=False):
     control_header = control.read_text().split('layout(vertices=', 1)[0]
     evaluation_header = evaluation.read_text().split('layout(location=7)', 1)[0]
     signature = '    uint signature = defaults[0].x ^ defaults[255].w;\n'
@@ -89,6 +89,8 @@ out mat4 d[];
         floatBitsToUint(c[vertex][col].w) ^ signature;
     uvec4 shade = uvec4(commonWord) ^ floatBitsToUint(d[vertex][col]);
 '''
+        if two_patches:
+            values = values.replace(' ^ signature;', ' ^ signature ^ uint(gl_PrimitiveID);')
         if mixed:
             values += '    shade ^= uvec4(patchWords[0].x, 0u, 0u, patchWords[29u * (select ^ 1u)].w);\n'
         else:
@@ -137,6 +139,7 @@ in mat4 d[];
 def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False,
                            pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False,
                            patch_endpoints=False, tessellation_mode=None):
+    two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     fractional_even = tessellation_mode in FRACTIONAL_EVEN_COORDINATE_MODES
     fractional_odd = tessellation_mode in FRACTIONAL_ODD_COORDINATE_MODES
     outer_level_1 = 1.0
@@ -194,7 +197,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                                 'capture_only=values[0]^uvec4(1u,3u,5u,7u);gl_PrimitiveID=gl_PrimitiveIDIn;')
         if index:
             text = text.replace('layout(lines) in;', 'layout(triangles) in;')
-            if tessellation_mode is None:
+            if tessellation_mode is None and not two_patches:
                 text = text.replace('EmitVertex();EndPrimitive();',
                                     'if(gl_PrimitiveIDIn==0){EmitVertex();EndPrimitive();}')
             control = directory / f'{name}.tesc'
@@ -252,7 +255,7 @@ gl_Position = position;
             write_full_patch_sources(directory / f'{name}.tesc', directory / f'{name}.tese', mixed=mixed_patch,
                                      endpoints=patch_endpoints, outer_level_1=outer_level_1,
                                      isoline_coordinates=isoline_coordinates, corner_axis=corner_axis,
-                                     inner_level=3.0 if fractional_odd else 1.0)
+                                     inner_level=3.0 if fractional_odd else 1.0, two_patches=two_patches)
 
 def check_geometry_handoff(prefix):
     """Strict test artifact reader; exported compiler data grants no permission."""
