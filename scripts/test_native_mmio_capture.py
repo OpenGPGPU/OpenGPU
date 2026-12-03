@@ -218,6 +218,25 @@ static void joint_geometry_capture(const std::filesystem::path &base) {
   for(const auto &action:fault_retirement.actions)if(action.address==GPU_REG_UCMD_COMPLETION)
     require(action.value==failure,"paired driver trace lost the failed kernel completion");
   Retirement::read((base/"joint-geometry-paired-fault.retire").string(),true,true);
+  for(const uint32_t status:{1u,2u,4u}) {
+    const auto stem=base/("joint-geometry-paired-patch-"+std::to_string(status));
+    auto patch=JointGeometryCapture::read(stem.string()+".capture");
+    require(patch.companion.has_value() && patch.patch_status==status,
+      "patch failure capture lost the compute owner or expected status");
+    Retirement::read(stem.string()+".companion",false,false,true);
+    const auto geometry=Retirement::read(stem.string()+".retire",true,true);
+    bool saw_status=false;
+    for(const auto &action:geometry.actions) {
+      if(action.kind==Kind::check && action.address==joint_geometry_detail_address(1)) {
+        require(action.value==(0x80u|(status==4 ? 0 : joint_range_fault_stage<<3)|status),
+          "patch failure retirement changed the GNZ3 status or stage");
+        saw_status=true;
+      }
+    }
+    require(saw_status,"patch failure retirement omitted the GNZ3 status");
+    patch.patch_status=status==4 ? 1 : 4;
+    rejects([&]{patch.validate();});
+  }
   auto invalid_pair=pair;
   invalid_pair.companion->trace[4].address=GPU_REG_UCMD_VECTOR_SATP;
   rejects([&]{invalid_pair.validate();});
