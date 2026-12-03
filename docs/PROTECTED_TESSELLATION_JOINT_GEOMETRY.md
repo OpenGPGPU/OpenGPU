@@ -1169,8 +1169,8 @@ After rebasing over the paired recovery changes, all 45 host oracle tests
 passed. The full-layout triangle CCW X and mixed-layout quad CW Z also
 passed a fresh native driver build and hardware replay with the same RTL.
 
-The matrix covers equal spacing with all levels set to one. Ordered
-triangle and quad coordinates at non-unit levels remain pending.
+The matrix covers equal spacing with all levels set to one. The next
+section covers an asymmetric subdivision at non-unit levels.
 
 ```sh
 python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
@@ -1181,6 +1181,45 @@ for layout in full mixed; do
         python3.13 -B scripts/qualify_native_joint_geometry_live.py \
           --gjp4-profile --full-capacity --ordinary-attribute-capacity "$domain" \
           --ordinary-patch-layout "$layout" --tessellation-mode "level-one-$winding-$axis" \
+          --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+      done
+    done
+  done
+done
+```
+
+#### Ordered coordinates on subdivided triangles and quads
+
+The full-capacity two-CU GJP4 model passed 24 ordinary Gallium PATCHES
+draws across triangle and quad, both patch layouts, both winding orders,
+and all three `gl_TessCoord` components. The original Mesa draws used
+32 indexed inputs, all 16 vertex attributes, and four 4×4 MRT attachments
+with four samples each.
+
+With equal spacing, outer level 1 set to 1.25 and the other levels set
+to one, four triangles share a barycentric center and the quad produces
+five triangles around its center. The independent image oracle checks
+the ordered slots of every primitive, including the split edge midpoint,
+the triangle center rounded to Q0.24, and zero quad Z. The GS assigns
+each primitive a separate pixel. The quad fixture uses the full-frame
+Gallium scissor to retain the fifth pixel. The replay checks primitive
+counts, application fences, attachment guards, and acknowledged mapping
+and context cleanup. All 24 Mesa CPU preflights and 47 host oracle tests
+passed.
+
+This matrix covers a single asymmetric equal-spacing level selection.
+Ordered non-unit fractional spacing and point output in these domains
+remain pending.
+
+```sh
+python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
+for layout in full mixed; do
+  for domain in triangle quad; do
+    for winding in ccw cw; do
+      for axis in x y z; do
+        python3.13 -B scripts/qualify_native_joint_geometry_live.py \
+          --gjp4-profile --full-capacity --ordinary-attribute-capacity "$domain" \
+          --ordinary-patch-layout "$layout" --tessellation-mode "$domain-fan-$winding-$axis" \
           --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
       done
     done
