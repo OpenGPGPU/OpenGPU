@@ -119,10 +119,22 @@ class TessellationPatchContext(zeroOnBegin: Boolean) extends Module {
   private val inspectAllowed = io.inspect.bits.output && !io.inspect.bits.write
   private val allowed =
     Mux(loadOffer, !aborting && loadAllowed, Mux(controlOffer, !aborting && controlAllowed, inspectAllowed))
+  io.reply.bits.source := replySource
+  io.reply.bits.invocation := replyInvocation
+  io.reply.bits.result := store.io.reply.bits
+  private val replyAvailable = outstanding && store.io.reply.valid
+  private val qualification = TessellationPatchReplyQualification.attach(
+    loadOffer,
+    inspectOffer,
+    replyAvailable,
+    io.reply,
+    io.sealInput.fire
+  )
+  private val holdReply = qualification.map(_.holdReply).getOrElse(false.B)
   store.io.access.valid := loadOffer || controlOffer || inspectOffer
   store.io.access.bits := Mux(loadOffer, io.load.bits, Mux(controlOffer, control, io.inspect.bits))
   // Convert prohibited operations to a checked invalid store request.
-  when(!allowed) {
+  when(!allowed || qualification.map(_.rejectRequest).getOrElse(false.B)) {
     store.io.access.bits.output := false.B; store.io.access.bits.perPatch := true.B;
     store.io.access.bits.tessLevel := false.B; store.io.access.bits.write := false.B
   }
@@ -133,9 +145,8 @@ class TessellationPatchContext(zeroOnBegin: Boolean) extends Module {
     outstanding := true.B; replySource := Mux(loadOffer, 0.U, Mux(controlOffer, 1.U, 2.U))
     replyInvocation := Mux(controlOffer, invocation, 0.U)
   }
-  io.reply.valid := outstanding && store.io.reply.valid; io.reply.bits.source := replySource
-  io.reply.bits.invocation := replyInvocation; io.reply.bits.result := store.io.reply.bits
-  store.io.reply.ready := outstanding && io.reply.ready
+  io.reply.valid := replyAvailable && !holdReply
+  store.io.reply.ready := outstanding && !holdReply && io.reply.ready
   when(io.reply.fire) { outstanding := false.B }
   store.io.end.valid := state === State.inspection && !outstanding && io.close.valid
   store.io.end.bits := io.close.bits; io.close.ready := state === State.inspection && !outstanding && store.io.end.ready
