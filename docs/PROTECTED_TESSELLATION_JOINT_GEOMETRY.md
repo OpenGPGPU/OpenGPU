@@ -1260,6 +1260,34 @@ for layout in full mixed; do
 done
 ```
 
+#### Ordered fractional-even coordinates
+
+The full-capacity two-CU GJP4 FlashSim model passed 24 ordinary Gallium
+PATCHES draws with fractional-even spacing. This matrix covers triangle
+and quad, both patch layouts, both winding orders, and all three
+`gl_TessCoord` components. Outer level 1 is 2.25, and the other levels
+clamp from one to two. The independent image oracle checks each slot of
+all eight triangle-domain and ten quad-domain primitives, including the
+short edge gaps and interior center. Every draw checks GS counts, four
+4×4 attachments with four samples each, image guards, the original fence,
+and acknowledged mapping and context cleanup. All 24 original Mesa CPU
+preflights also passed.
+
+```sh
+for layout in full mixed; do
+  for domain in triangle quad; do
+    for winding in ccw cw; do
+      for axis in x y z; do
+        python3.13 -B scripts/qualify_native_joint_geometry_live.py \
+          --gjp4-profile --full-capacity --ordinary-attribute-capacity "$domain" \
+          --ordinary-patch-layout "$layout" --tessellation-mode "fractional-even-$winding-$axis" \
+          --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+      done
+    done
+  done
+done
+```
+
 ### Joint GS transform feedback
 
 The optional joint geometry pipeline sends original GS output through the
