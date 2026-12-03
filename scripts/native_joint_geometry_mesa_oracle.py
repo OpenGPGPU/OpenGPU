@@ -9,7 +9,9 @@ import struct
 from compute_owner_protocol import required_flags, uint
 from five_stage_frame_oracle import bits
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, NAMES, STAGES, STAGE_SUMS, require
-from native_joint_geometry_live_oracle import READ_FAULT_MODES, RECORDS, VERTEX_READ_FAULT, physical, verify_guards
+from native_joint_geometry_live_oracle import (
+    PATCH_REPLY_FAILURES, READ_FAULT_MODES, RECORDS, VERTEX_READ_FAULT, physical, verify_guards,
+)
 
 IMAGE_OFFSET = 64
 IMAGE_WIDTH = 4
@@ -674,7 +676,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
 
 def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
     verify_guards(before, after, rows, row, writable, mode=mode)
-    preserve = mode in (*READ_FAULT_MODES, 'cancel') or row.get('rasterDiscard', False)
+    preserve = mode in (*READ_FAULT_MODES, 'cancel', *PATCH_REPLY_FAILURES) or row.get('rasterDiscard', False)
     for record in rows:
         for index, image in enumerate(record['images']):
             start = image['allocation']

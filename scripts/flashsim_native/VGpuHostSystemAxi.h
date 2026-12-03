@@ -45,6 +45,17 @@ public:
     dut.eval_io_performance_fragmentOutputBlockedCycles();
     dut.eval_io_performance_payloadSpills();
   }
+  template<class T = GpuHostSystemAxiDut>
+  auto sample_joint_patch_reply() -> decltype(static_cast<T *>(nullptr)->eval_io_jointPatchReplies_reply_valid(), void()) {
+    auto &dut = static_cast<T &>(*this);
+    dut.eval_io_jointPatchReplies_reply_valid();
+    dut.eval_io_jointPatchReplies_reply_bits_source();
+    dut.eval_io_jointPatchReplies_reply_bits_invocation();
+    dut.eval_io_jointPatchReplies_reply_bits_result_status();
+    dut.eval_io_jointPatchReplies_reply_bits_result_data();
+    dut.eval_io_jointPatchReplies_replyAccepted();
+    dut.eval_io_jointPatchReplies_inputSealed();
+  }
   void eval() {
     static_assert(sizeof(GpuHostSystemAxiDut::io_m_axi_rdata) == 32, "H6 read width");
     static_assert(sizeof(GpuHostSystemAxiDut::io_m_axi_wdata) == 32, "H6 write width");

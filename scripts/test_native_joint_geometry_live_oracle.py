@@ -578,6 +578,19 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 reverse.held_response(companion)
             reverse.check_retired(dict(record=0, commandId=6, satp=0x80400011, status=1, irq=1,
                                        geometryPending=False))
+        for source, selector in (('input-write', 1), ('evaluation-read', 2)):
+            with self.subTest(patch_reply=source):
+                pair_with_patch = pair.with_companion_hold(result[2], patch_reply=source)
+                self.assertTrue(pair_with_patch.geometry_first)
+                self.assertEqual(pair_with_patch.plan(), struct.pack('<8sIQ', b'OGJPG003', selector, 0x14000))
+                with self.assertRaises(ValueError):
+                    pair.with_companion_hold(result[2], companion_fault=True, patch_reply=source)
+        with self.assertRaises(ValueError):
+            pair.with_companion_hold(result[2], patch_reply='control-write')
+        late = pair.with_companion_hold(result[2], patch_reply='evaluation-read', patch_recovery='reject-during-cancel')
+        self.assertEqual(late.plan(), struct.pack('<8sIQ', b'OGJPG003', 14, 0x14000))
+        with self.assertRaises(ValueError):
+            pair.with_companion_hold(result[2], patch_reply='input-write', patch_recovery='reject-during-cancel')
         for line in (0, 0x103f, 0x1080, 0x14000, 1 << 32):
             with self.subTest(line=line), self.assertRaisesRegex(ValueError, 'read-only line'):
                 pair.with_read_hold(line, result[2])
@@ -811,6 +824,26 @@ class JointGeometryLiveOracle(unittest.TestCase):
             paired_recovery=True)
         self.assertTrue(command[-1].endswith(
             '--paired-full-patch-endpoints --gjp4-profile --hold-companion-read --paired-recovery'))
+
+    def test_controller_holds_only_a_patch_reply_from_an_original_paired_endpoint_draw(self):
+        import qualify_native_joint_geometry_live as controller
+
+        args = ['geometry-live', '--executor-build', str(ROOT), '--dut-dir', str(ROOT), '--gjp4-profile',
+                '--original-full-patch', '--with-companion', '--hold-patch-reply', 'input-write']
+        required = ['--patch-endpoints', '--hold-companion-read']
+        with (patch.object(sys, 'argv', args + required), patch('builtins.print'),
+              patch.object(controller, 'run') as run):
+            controller.main()
+            self.assertEqual(run.call_args.kwargs['hold_patch_reply'], 'input-write')
+        with (patch.object(sys, 'argv', args + required + ['--patch-reply-recovery', 'cancel']),
+              patch('builtins.print'), patch.object(controller, 'run') as run):
+            controller.main()
+            self.assertEqual(run.call_args.kwargs['patch_reply_recovery'], 'cancel')
+        for options in (required[:1], required[1:], required + ['--companion-read-fault'],
+                        required + ['--paired-recovery'], required + ['--patch-reply-recovery', 'reject-during-cancel']):
+            with self.subTest(options=options), patch.object(sys, 'argv', args + options), patch('sys.stderr'):
+                with self.assertRaises(SystemExit):
+                    controller.main()
 
     def test_uniform_rebind_selects_the_original_gjp4_namespace(self):
         import qualify_native_joint_geometry_live as controller

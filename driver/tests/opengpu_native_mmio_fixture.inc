@@ -577,6 +577,8 @@ enum {
 };
 static u32 native_mmio_joint_status(const struct native_kernel_record *record)
 {
+    if(record->joint_patch_status)
+        return record->joint_patch_status==4 ? 4 : (NATIVE_JOINT_RANGE_FAULT_STAGE<<3)|record->joint_patch_status;
     if(record->joint_write_fault_address || record->joint_uniform_read_fault==NATIVE_JOINT_UNIFORM_FRAGMENT)
         return (NATIVE_JOINT_FRAME_FAULT_STAGE<<3)|NATIVE_JOINT_FRAME_FAULT_STATUS;
     if(record->joint_uniform_read_fault)
@@ -586,6 +588,7 @@ static u32 native_mmio_joint_status(const struct native_kernel_record *record)
 }
 static u32 native_mmio_joint_retired_ranges(const struct native_kernel_record *record)
 {
+    if(record->joint_patch_status)return 0;
     if(record->joint_uniform_read_fault && record->joint_uniform_read_fault!=NATIVE_JOINT_UNIFORM_FRAGMENT)
         return 0;
     return record->joint_directory_count;
@@ -664,6 +667,7 @@ static int native_mmio_joint_image_line(const struct opengpu_sched_job *job,u32 
 enum native_joint_replay {
     NATIVE_JOINT_RENDER,NATIVE_JOINT_WRITE_FAULT,NATIVE_JOINT_CANCEL,
     NATIVE_JOINT_UNIFORM_READ_FAULT,NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT,NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT,
+    NATIVE_JOINT_PATCH_EVALUATOR_FAULT,NATIVE_JOINT_PATCH_VERTEX_FAULT,NATIVE_JOINT_PATCH_CANCEL,
 };
 static int native_mmio_capture(struct native_kernel_session *s,unsigned index,const char *path,
     u64 budget,u32 hold,enum native_joint_replay replay)
@@ -674,8 +678,11 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
     bool geometry=job->type==OPENGPU_SCHED_PROTECTED_TESSELLATION &&
         job->joint_report_kind==OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3;
     bool paired=r->companion_owner!=NULL;
+    const u32 patch_status=replay==NATIVE_JOINT_PATCH_EVALUATOR_FAULT?1:
+        replay==NATIVE_JOINT_PATCH_VERTEX_FAULT?2:replay==NATIVE_JOINT_PATCH_CANCEL?4:0;
     const bool paired_recovery=r->geometry_first && (replay==NATIVE_JOINT_CANCEL ||
-        replay==NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT || replay==NATIVE_JOINT_UNIFORM_READ_FAULT);
+        replay==NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT || replay==NATIVE_JOINT_UNIFORM_READ_FAULT || patch_status);
+    if(patch_status && !(geometry && paired && r->geometry_first))return -EINVAL;
     if(r->captured || (paired && (!geometry || (replay!=NATIVE_JOINT_RENDER && !paired_recovery))))return -EINVAL;
     enum native_joint_uniform_source uniform_source=NATIVE_JOINT_UNIFORM_NONE;
     switch(replay) {
@@ -751,6 +758,7 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
     r->joint_write_fault_address=fault_address;
     r->joint_source_cancel=replay==NATIVE_JOINT_CANCEL;
     r->joint_uniform_read_fault=uniform_source;
+    r->joint_patch_status=patch_status;
     const char *magic=OPENGPU_NATIVE_CAPTURE_MAGIC;
     if(joint) {
         magic=geometry?"OGCAP007":"OGCAP003";
@@ -771,8 +779,10 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
         if(r->joint_source_cancel)magic="OGCAP016";
         else if(uniform_source==NATIVE_JOINT_UNIFORM_VERTEX)magic="OGCAP015";
         else if(uniform_source==NATIVE_JOINT_UNIFORM_RANGE)magic="OGCAP014";
+        else if(patch_status)magic="OGCAP017";
     }
     fwrite(magic,1,8,f);
+    if(patch_status)native_mmio_le(f,patch_status,4);
     size_t geometry_end=m->count;
     if(paired) {
         geometry_end=m->pair_geometry_end;
@@ -838,6 +848,16 @@ int native_kernel_capture_joint_cancel(struct native_kernel_session *s,unsigned 
 {
     return native_mmio_capture(s,index,path,budget,hold,NATIVE_JOINT_CANCEL);
 }
+int native_kernel_capture_joint_patch_failure(struct native_kernel_session *s,unsigned index,
+    const char *path,u64 budget,u32 hold,u32 status)
+{
+    switch(status) {
+    case 1: return native_mmio_capture(s,index,path,budget,hold,NATIVE_JOINT_PATCH_EVALUATOR_FAULT);
+    case 2: return native_mmio_capture(s,index,path,budget,hold,NATIVE_JOINT_PATCH_VERTEX_FAULT);
+    case 4: return native_mmio_capture(s,index,path,budget,hold,NATIVE_JOINT_PATCH_CANCEL);
+    default: return -EINVAL;
+    }
+}
 static bool native_mmio_companion_pending(struct native_kernel_session *s,const struct native_kernel_record *r)
 {
     return native_mmio_state(&s->gpu)->compute_waiting && r->companion_hardware &&
@@ -859,7 +879,7 @@ int native_kernel_drain_held(struct native_kernel_session *s,unsigned index,
     if(geometry) {
         if(s->gpu.hw.joint_geometry_pending_completion!=r->job->joint_geometry_report ||
             held->gnz3[1]!=(0x80u|(native_mmio_joint_status(r)&0x7fu)) || held->gnz3[2]!=0 ||
-            (r->joint_uniform_read_fault && held->gnz3[7]!=native_mmio_joint_retired_ranges(r)) ||
+            ((r->joint_uniform_read_fault || r->joint_patch_status) && held->gnz3[7]!=native_mmio_joint_retired_ranges(r)) ||
             (held->append_read_bytes&63u) ||
             !opengpu_decode_tessellation_joint_geometry_completion(held->gnz3,
                 OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS,native_mmio_joint_status(r)&7u,

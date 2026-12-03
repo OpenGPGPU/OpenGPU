@@ -371,7 +371,9 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
 {
     char name[96],path[4096];
     const bool pair_recovery=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED_RECOVERY;
-    const bool geometry_first=recipe==JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST || pair_recovery;
+    const unsigned patch_failure=recipe==JOINT_GEOMETRY_LIVE_MESA_PATCH_EVALUATOR_FAULT?1:
+        recipe==JOINT_GEOMETRY_LIVE_MESA_PATCH_VERTEX_FAULT?2:recipe==JOINT_GEOMETRY_LIVE_MESA_PATCH_CANCEL?4:0;
+    const bool geometry_first=recipe==JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST || pair_recovery || patch_failure;
     const bool paired=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED || geometry_first;
     if(cpu_preflight) {
         live_path(path,"record-0.capture");
@@ -407,6 +409,8 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
         live_path(path,name);
         int error;
         if(cancel)error=native_kernel_capture_joint_cancel(session,i,path,100000000,32);
+        else if(patch_failure && i%JOINT_GEOMETRY_MESA_PATCH_ENDPOINTS_PER_DOMAIN==1)
+            error=native_kernel_capture_joint_patch_failure(session,i,path,1000000,32,patch_failure);
         else if(pair_recovery && pair_position==1)
             error=native_kernel_capture_joint_vertex_uniform_read_fault(session,i,path,100000000,32);
         else if(pair_recovery && pair_position==3)

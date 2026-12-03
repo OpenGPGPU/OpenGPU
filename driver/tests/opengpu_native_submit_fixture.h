@@ -83,6 +83,8 @@ int native_kernel_capture_joint_fragment_uniform_read_fault(struct native_kernel
     const char *path,uint64_t budget,uint32_t hold);
 int native_kernel_capture_joint_cancel(struct native_kernel_session *,unsigned record,
     const char *path,uint64_t cycle_budget,uint32_t hold_cycles);
+int native_kernel_capture_joint_patch_failure(struct native_kernel_session *,unsigned record,
+    const char *path,uint64_t cycle_budget,uint32_t hold_cycles,uint32_t status);
 int native_kernel_cancel_joint(struct native_kernel_session *,
     const struct native_kernel_reset_receipt *,const char *request_trace);
 int native_kernel_drain_joint_reset(struct native_kernel_session *,
