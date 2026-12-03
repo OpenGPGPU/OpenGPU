@@ -17,7 +17,8 @@ import runpy
 import shutil
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
 from native_joint_geometry_mesa_oracle import (
-    FRACTIONAL_EVEN_COORDINATE_MODES, FULL_COORDINATE_SCISSOR_MODES, LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES, POINT_COORDINATE_MODES, POINT_MODES,
+    FRACTIONAL_COORDINATE_MODES, FRACTIONAL_EVEN_COORDINATE_MODES, FRACTIONAL_ODD_COORDINATE_MODES,
+    FULL_COORDINATE_SCISSOR_MODES, LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES, POINT_COORDINATE_MODES, POINT_MODES,
     QUAD_FAN_MODES, TESSELLATION_SPACING, TRIANGLE_FAN_MODES,
 )
 from native_sample_graphics_inputs import snapshot
@@ -47,7 +48,7 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
 
 
 def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=False, outer_level_1=1.0,
-                             isoline_coordinates=False, corner_axis=None):
+                             isoline_coordinates=False, corner_axis=None, inner_level=1.0):
     control_header = control.read_text().split('layout(vertices=', 1)[0]
     evaluation_header = evaluation.read_text().split('layout(location=7)', 1)[0]
     signature = '    uint signature = defaults[0].x ^ defaults[255].w;\n'
@@ -78,7 +79,7 @@ out mat4 d[];
     if (gl_InvocationID == 0) {{
 {patch_writes}        gl_TessLevelOuter[0]=1.0; gl_TessLevelOuter[1]={outer_level_1};
         gl_TessLevelOuter[2]=1.0; gl_TessLevelOuter[3]=1.0;
-        gl_TessLevelInner[0]=1.0; gl_TessLevelInner[1]=1.0;
+        gl_TessLevelInner[0]={inner_level}; gl_TessLevelInner[1]={inner_level};
     }}
     barrier();
 }}
@@ -137,6 +138,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False,
                            patch_endpoints=False, tessellation_mode=None):
     fractional_even = tessellation_mode in FRACTIONAL_EVEN_COORDINATE_MODES
+    fractional_odd = tessellation_mode in FRACTIONAL_ODD_COORDINATE_MODES
     outer_level_1 = 1.0
     if tessellation_mode and tessellation_mode not in LEVEL_ONE_MODES:
         outer_level_1 = 2.25 if fractional_even or tessellation_mode == 'fractional-even' else 1.25
@@ -147,7 +149,8 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
         quad_fan = index == 2 and tessellation_mode in QUAD_FAN_MODES
         ordered = (index != 0 and tessellation_mode in LEVEL_ONE_MODES or
                    index == 1 and tessellation_mode in TRIANGLE_FAN_MODES or quad_fan or
-                   index != 0 and (fractional_even or tessellation_mode in POINT_COORDINATE_MODES))
+                   index != 0 and (tessellation_mode in FRACTIONAL_COORDINATE_MODES or
+                                   tessellation_mode in POINT_COORDINATE_MODES))
         corner_axis = axis if ordered else None
         name = f'domain-{index}'
         write_sources(directory, name, False)
@@ -209,6 +212,8 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                        else tessellation_mode.replace('-', '_'))
             if fractional_even:
                 spacing = 'fractional_even'
+            elif fractional_odd:
+                spacing = 'fractional_odd'
             winding_qualifier = ',cw' if clockwise else ',ccw'
             modifiers = (winding_qualifier if index else '') + (',point_mode' if point else '')
             evaluation = directory / f'{name}.tese'
@@ -221,7 +226,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 # Primitive IDs 0–3 use the inner 2×2 pixels; IDs 4–5 use the top row.
                 x_bits = '((primitive & 1u) << 31u)'
                 y_bits = '((primitive & 2u) << 30u)'
-                if fractional_even:
+                if fractional_even or fractional_odd:
                     x_bits += ' ^ ((primitive & 8u) << 19u) ^ ((primitive & 8u) << 20u) ^ ((primitive & 8u) << 21u)'
                 if tessellation_mode in FULL_COORDINATE_SCISSOR_MODES:
                     y_bits += ' ^ ((primitive & 4u) << 20u) ^ ((primitive & 4u) << 21u) ^ ((primitive & 4u) << 22u)'
@@ -246,7 +251,8 @@ gl_Position = position;
         if full_patch or mixed_patch:
             write_full_patch_sources(directory / f'{name}.tesc', directory / f'{name}.tese', mixed=mixed_patch,
                                      endpoints=patch_endpoints, outer_level_1=outer_level_1,
-                                     isoline_coordinates=isoline_coordinates, corner_axis=corner_axis)
+                                     isoline_coordinates=isoline_coordinates, corner_axis=corner_axis,
+                                     inner_level=3.0 if fractional_odd else 1.0)
 
 def check_geometry_handoff(prefix):
     """Strict test artifact reader; exported compiler data grants no permission."""
