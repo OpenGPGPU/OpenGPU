@@ -1251,6 +1251,27 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     )
                     self.assertEqual(tessellation_coordinate_words(1, f'triangle-fan-{winding}-{axis}'), expected)
 
+    def test_quad_fan_preserves_all_five_primitives_in_distinct_pixels(self):
+        one, half = 0x3f800000, 0x3f000000
+        boundary = {'x': (0, half, one, one, 0, 0), 'y': (0, 0, 0, one, one, 0), 'z': (0,) * 6}
+        options = dict(pixel_mask=True, ordinary=True, patch_recipe='mixed',
+                       patch_endpoint='high', attribute_capacity=True)
+        color = struct.unpack_from('<4I', expected_image(0, **options), 320)
+        clear = struct.pack('<4I', *FRAME_CLEAR[0])
+        for axis, values in boundary.items():
+            center = 0 if axis == 'z' else half
+            for winding in ('ccw', 'cw'):
+                expected = bytearray(expected_image(0, pixel_mask=True, ordinary=True, rendered=False))
+                for index, (a, b) in enumerate(zip(values, values[1:])):
+                    pixel = (320, 384, 576, 640, 64)[index]
+                    words = (a, b, center, 0) if winding == 'ccw' else (a, center, b, 0)
+                    sample = struct.pack('<4I', *(value ^ index ^ word for value, word in zip(color, words)))
+                    expected[pixel:pixel + 64] = (sample + clear) * 2
+                with self.subTest(axis=axis, winding=winding):
+                    self.assertEqual(expected_image(0, tessellation_domain=2,
+                                                    tessellation_mode=f'quad-fan-{winding}-{axis}', **options),
+                                     bytes(expected))
+
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []
         for record in range(RECORDS):

@@ -42,7 +42,11 @@ TRIANGLE_FAN_MODES = {
     f'triangle-fan-{winding}-{axis}': (winding, axis)
     for winding in ('ccw', 'cw') for axis in 'xyz'
 }
-ORDERED_COORDINATE_MODES = LEVEL_ONE_MODES | TRIANGLE_FAN_MODES
+QUAD_FAN_MODES = {
+    f'quad-fan-{winding}-{axis}': (winding, axis)
+    for winding in ('ccw', 'cw') for axis in 'xyz'
+}
+ORDERED_COORDINATE_MODES = LEVEL_ONE_MODES | TRIANGLE_FAN_MODES | QUAD_FAN_MODES
 TESSELLATION_SPACING = {
     'equal': 0, 'fractional-even': 1, 'fractional-odd': 2, 'point': 0, **dict.fromkeys(ORDERED_COORDINATE_MODES, 0),
 }
@@ -56,7 +60,7 @@ TESSELLATION_PRIMITIVES = {
     'fractional-odd': (3, 9, 12),
     'point': (3, 5, 6),
     **dict.fromkeys(LEVEL_ONE_MODES, (1, 1, 2)),
-    **dict.fromkeys(TRIANGLE_FAN_MODES, (2, 4, 5)),
+    **dict.fromkeys(TRIANGLE_FAN_MODES | QUAD_FAN_MODES, (2, 4, 5)),
 }
 # The one-line fixture's edge positions at the configured level. Fractional
 # spacing keeps the short segments at the ends and spaces all inner edges
@@ -109,6 +113,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                 tessellation_mode in TESSELLATION_SPACING, 'tessellation mode requires an ordinary patch draw')
     if tessellation_mode in TRIANGLE_FAN_MODES:
         require(ordinary_domain == 1, 'triangle-fan coordinates require a triangle draw')
+    if tessellation_mode in QUAD_FAN_MODES:
+        require(ordinary_domain == 2, 'quad-fan coordinates require a quad draw')
     fields = {'context', 'cpuPreflight', 'records'}
     if 'galliumInputs' in value:
         required_flags(value, {'galliumInputs': True})
@@ -331,7 +337,9 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     if ordinary:
         viewport = 484 if domain == 0 else 485
         discard = row.get('rasterDiscard', False)
-        scissor = (0, 0, 0, 0, 0) if discard else (1, 3, 3, 1, 1)
+        scissor = (1, 4, 4, 0, 0) if tessellation_mode in QUAD_FAN_MODES else (1, 3, 3, 1, 1)
+        if discard:
+            scissor = (0, 0, 0, 0, 0)
         depth = (bits(1.0), 0) if discard else (bits(0.75), bits(0.25))
         require(sequence[32:37] == scissor and
                 sequence[viewport:viewport + 7] == (4, 4, *depth, 1, 0, 0),
@@ -523,6 +531,13 @@ def tessellation_coordinate_words(domain, mode):
         center = (round(Fraction(scale, 3)) / scale,) * 3
         boundary = (a, b, c, midpoint, a)
         triangles = tuple((start, end, center) for start, end in zip(boundary, boundary[1:]))
+    elif mode in QUAD_FAN_MODES:
+        # Outer level 1 splits the bottom edge. Each boundary segment
+        # connects to the center of the unit square.
+        a, b, c, d = (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)
+        midpoint, center = (0.5, 0, 0), (0.5, 0.5, 0)
+        boundary = (a, midpoint, b, c, d, a)
+        triangles = tuple((start, end, center) for start, end in zip(boundary, boundary[1:]))
     elif domain == 1:
         triangles = (((1, 0, 0), (0, 1, 0), (0, 0, 1)),)
     else:
@@ -558,9 +573,12 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     colors = {(x, POINT_Y): tuple(channel ^ primitive_id for channel in point) for x in point_x}
     coordinate_words = tessellation_coordinate_words(tessellation_domain, tessellation_mode)
     if coordinate_words:
-        colors = {(1 + (index & 1), 1 + (index >> 1)):
+        pixels = ((1, 1), (2, 1), (1, 2), (2, 2))
+        if tessellation_mode in QUAD_FAN_MODES:
+            pixels += ((1, 0),)
+        colors = {pixel:
                   tuple(channel ^ index ^ word for channel, word in zip(point, words))
-                  for index, words in enumerate(coordinate_words)}
+                  for index, (pixel, words) in enumerate(zip(pixels, coordinate_words))}
     samples = 4 if pixel_mask else 1
     pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
     offset = 0 if ordinary else IMAGE_OFFSET

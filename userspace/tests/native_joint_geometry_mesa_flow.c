@@ -696,7 +696,12 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         .translate = {WIDTH / 2.0f, HEIGHT / 2.0f, 0.5f},
     };
     pipe->set_viewport_states(pipe, 0, 1, &viewport);
-    const struct pipe_scissor_state scissor = {.minx = 1, .miny = 1, .maxx = 3, .maxy = 3};
+    const char *coordinate_scissor = getenv("OPENGPU_TEST_FULL_COORDINATE_SCISSOR");
+    const bool full_scissor = coordinate_scissor && !strcmp(coordinate_scissor, "1");
+    assert(!full_scissor || domain == 2);
+    const struct pipe_scissor_state scissor = full_scissor
+        ? (struct pipe_scissor_state){.minx = 0, .miny = 0, .maxx = WIDTH, .maxy = HEIGHT}
+        : (struct pipe_scissor_state){.minx = 1, .miny = 1, .maxx = 3, .maxy = 3};
     pipe->set_scissor_states(pipe, 0, 1, &scissor);
 
     struct opengpu_native_joint_view vertices, indices;
