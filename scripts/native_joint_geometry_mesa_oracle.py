@@ -387,18 +387,22 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     gallium_inputs = row.get('galliumInputs', False)
     patch_endpoints = 'patchEndpoint' in row
     input_vertices = 32 if patch_endpoints else 2
+    index_size = row.get('indexBytes', 1)
+    index_type, index_format = {1: ('B', 1), 2: ('H', 2), 4: ('I', 3)}[index_size]
     if gallium_inputs:
-        first_index, index_bytes, index_offset = 0, bytes((255, *range(3, input_vertices + 2))), 3
+        first_index, index_offset = 0, 3 * index_size
+        index_bytes = struct.pack(f'<{input_vertices}{index_type}', 255, *range(3, input_vertices + 2))
     else:
         first_index, index_bytes, index_offset = 1, bytes((4, 255, 3, 0)), 2
     require(draw[0] == 0x474e4401 and draw[180:182] == (7, 0xffffffff) and
-            draw[307] == divisor and draw[310:313] == (16, input_vertices, first_index) and draw[317] == 1 and
+            draw[307] == divisor and draw[310:313] == (16, input_vertices, first_index) and
+            draw[317] == index_format and
             draw[325:328] == (instances, 0, 2), 'published GND lost its original indexed PATCHES draw')
     require(read(draw[322], len(index_bytes)) == index_bytes and
             physical(memory, satp, draw[322], len(index_bytes), 3) % 4096 == index_offset and
             read(draw[306] + 254 * 16, 16) == struct.pack('<4f', center, center, 0, 1) and
             read(draw[306] + 2 * 16, 16) == struct.pack('<4f', -0.75, -0.75, 0, 1),
-            'published GND changed the original UINT8 indices or vertex attribute data')
+            'published GND changed the original indices or vertex attribute data')
     if patch_endpoints:
         vertices = tuple(word for x in range(0x3f00001a, 0x3f000038)
                          for word in (x, bits(-0.75), 0, bits(1.0)))

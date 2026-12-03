@@ -77,7 +77,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    instance_divisor=False, pixel_mask=False, gjp3_profile=False, gjp4_profile=False,
                    ordinary_domain=None, feedback_capture=False, feedback_append=False, attribute_capacity=False,
                    uniform_rebind=False, patch_endpoints=False, cross_context=False, hold_companion_read=False,
-                   tessellation_mode=None, paired_recovery=False, patch_failure=None):
+                   tessellation_mode=None, paired_recovery=False, patch_failure=None, ordinary_index_bytes=1):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
@@ -89,6 +89,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                        UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
     if tessellation_mode in FULL_COORDINATE_SCISSOR_MODES:
         environment['OPENGPU_TEST_FULL_COORDINATE_SCISSOR'] = '1'
+    if ordinary_index_bytes != 1:
+        environment['OPENGPU_TEST_PATCH_INDEX_BYTES'] = str(ordinary_index_bytes)
     if mesa_root is not None:
         dependencies = mesa_root / 'depends'
         mesa, build, sdk = (dependencies / path for path in ('mesa', 'mesa-build', 'aarch64-root'))
@@ -215,7 +217,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              instance_divisor=False, pixel_mask=False, abi10_profile=False, ordinary_domain=None,
              companion_read_stage=None, companion_read_fault=False, attribute_capacity=False, uniform_rebind=False,
              patch_endpoints=False, cross_context=False, hold_companion_read=False, tessellation_mode=None,
-             paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None, patch_compute_first=False):
+             paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None, patch_compute_first=False,
+             ordinary_index_bytes=1):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -304,6 +307,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 owned_writable(rows, row, writable)
                 commands.update(tags)
                 if mesa:
+                    if ordinary_index_bytes != 1:
+                        row['indexBytes'] = ordinary_index_bytes
                     code = []
                     for stage in range(5):
                         path = regular(session / f'{stem}-stage-{stage}.words')
@@ -491,8 +496,11 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         full_capacity=False, companion_read_stage=None, companion_read_fault=False, attribute_capacity=False,
         uniform_rebind=False, patch_endpoints=False, cross_context=False, hold_companion_read=False,
         tessellation_mode=None, paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None,
-        patch_compute_first=False):
+        patch_compute_first=False, ordinary_index_bytes=1):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
+    require(ordinary_index_bytes == 1 or (ordinary_index_bytes in (2, 4) and ordinary_domain is not None and
+            patch_recipe in PATCH_LAYOUTS and gjp4_profile and not feedback_capture),
+            'wide indices require an ordinary GJP4 patch draw')
     require(not gjp4_profile or (not gjp3_profile and mesa),
             'GJP4 profile selection requires an original Mesa recipe')
     original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation)
@@ -625,7 +633,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     patch_endpoints=patch_endpoints, cross_context=cross_context,
                     hold_companion_read=hold_companion_read and not patch_compute_first,
                     tessellation_mode=tessellation_mode, paired_recovery=paired_recovery,
-                    patch_failure=patch_failure_mode(hold_patch_reply, patch_reply_recovery) if patch_reply_recovery else None)
+                    patch_failure=patch_failure_mode(hold_patch_reply, patch_reply_recovery) if patch_reply_recovery else None,
+                    ordinary_index_bytes=ordinary_index_bytes)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -653,7 +662,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        cross_context=cross_context, hold_companion_read=hold_companion_read,
                                        tessellation_mode=tessellation_mode, paired_recovery=paired_recovery,
                                        hold_patch_reply=hold_patch_reply, patch_reply_recovery=patch_reply_recovery,
-                                       patch_compute_first=patch_compute_first)
+                                       patch_compute_first=patch_compute_first, ordinary_index_bytes=ordinary_index_bytes)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -744,6 +753,8 @@ def main():
                         help='compare high and low TES selectors and a TES-only mutation in all three domains')
     parser.add_argument('--ordinary-patch-layout', choices=tuple(PATCH_LAYOUTS),
                         help='use all 32 indexed inputs and a complete TES layout with an ordinary draw')
+    parser.add_argument('--ordinary-index-bytes', type=int, choices=(1, 2, 4), default=1,
+                        help='select 8-, 16- or 32-bit indices for an ordinary GJP4 patch draw')
     parser.add_argument('--tessellation-mode', choices=tuple(TESSELLATION_SPACING),
                         help='qualify non-integer levels or ordered unit corners on an ordinary patch draw')
     parser.add_argument('--cross-context', action='store_true',
@@ -787,6 +798,8 @@ def main():
         args.patch_endpoints = True
     if args.tessellation_mode and not args.ordinary_patch_layout:
         parser.error('--tessellation-mode requires --ordinary-patch-layout')
+    if args.ordinary_index_bytes != 1 and not args.ordinary_patch_layout:
+        parser.error('--ordinary-index-bytes requires --ordinary-patch-layout for wide indices')
     if args.tessellation_mode in TRIANGLE_FAN_MODES and ordinary_draw != 'triangle':
         parser.error('triangle-fan coordinate modes require an ordinary triangle draw')
     if args.tessellation_mode in QUAD_FAN_MODES and ordinary_draw != 'quad':
@@ -857,7 +870,7 @@ def main():
         cross_context=args.cross_context, hold_companion_read=args.hold_companion_read,
         tessellation_mode=args.tessellation_mode, paired_recovery=args.paired_recovery,
         hold_patch_reply=args.hold_patch_reply, patch_reply_recovery=args.patch_reply_recovery,
-        patch_compute_first=args.patch_compute_first)
+        patch_compute_first=args.patch_compute_first, ordinary_index_bytes=args.ordinary_index_bytes)
     if args.patch_reply_recovery:
         print(f'Original Mesa geometry DUT exercised {args.patch_reply_recovery} for held {args.hold_patch_reply} '
               'replies across all three domains with independent compute retirement, healthy replay without reset, '
