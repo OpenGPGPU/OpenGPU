@@ -22,7 +22,8 @@ from native_joint_geometry_live_oracle import (
     RECOVERY_RECORDS, TAIL_BASE,
     VERTEX_READ_FAULT, WORDS,
     address, capture, cleanup_checked, decode, detail_prefix, geometry_read_line, original_records,
-    WRITE_FAULT_OFFSET, owned_writable, paired_capture, physical, profile_words, receipt_words, record_mode, reset_receipt,
+    WRITE_FAULT_OFFSET, owned_writable, paired_capture, patch_failure_mode, physical, profile_words, receipt_words,
+    record_mode, reset_receipt,
     retired_receipt, verify_guards,
 )
 
@@ -589,6 +590,8 @@ class JointGeometryLiveOracle(unittest.TestCase):
             pair.with_companion_hold(result[2], patch_reply='control-write')
         late = pair.with_companion_hold(result[2], patch_reply='evaluation-read', patch_recovery='reject-during-cancel')
         self.assertEqual(late.plan(), struct.pack('<8sIQ', b'OGJPG003', 14, 0x14000))
+        self.assertEqual(patch_failure_mode('evaluation-read', 'reject-during-cancel'), 'patch-cancel')
+        self.assertEqual(patch_failure_mode('evaluation-read', 'reject'), 'patch-evaluator-fault')
         with self.assertRaises(ValueError):
             pair.with_companion_hold(result[2], patch_reply='input-write', patch_recovery='reject-during-cancel')
         for line in (0, 0x103f, 0x1080, 0x14000, 1 << 32):

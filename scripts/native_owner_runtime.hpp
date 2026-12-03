@@ -716,8 +716,8 @@ inline GeometryPairPlan read_geometry_pair_plan(const std::filesystem::path &pat
         "VS rejection and cancellation require separate patch cases");
     }
     const auto line=joint_read_line(plan,capture);
-    const unsigned status=reject_patch_access?
-      (patch_reply==GeometryPairPlan::PatchReply::input_write ? 2 : 1) : cancel_patch_owner ? 4 : 0;
+    const unsigned status=cancel_patch_owner ? 4 : reject_patch_access ?
+      (patch_reply==GeometryPairPlan::PatchReply::input_write ? 2 : 1) : 0;
     require(capture.patch_status==status,"paired plan changed the captured patch outcome");
     return {line,line+64,line,false,true,format=="OGJPG002",patch_reply,cancel_patch_owner,reject_patch_access};
   }
