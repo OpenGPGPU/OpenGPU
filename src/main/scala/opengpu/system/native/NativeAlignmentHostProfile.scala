@@ -228,7 +228,8 @@ object NativeAlignmentHostProfile {
 class NativeAlignmentHostSystemAxi(
     profile: NativeAlignmentHostConfig,
     useBlackBoxes: Boolean = false,
-    exposePerformance: Boolean = false
+    exposePerformance: Boolean = false,
+    exposeJointPatchReplies: Boolean = false
 ) extends GpuHostSystemAxi(
       profile.graphics,
       profile.execution,
@@ -264,5 +265,6 @@ class NativeAlignmentHostSystemAxi(
       jointTessellationNative = profile.jointTessellationNative,
       jointTessellationGeometryNative = profile.jointTessellationGeometryNative,
       jointGeometryMaskControl = profile.jointGeometryMaskControl,
-      jointGeometryFeedback = profile.jointGeometryFeedback
+      jointGeometryFeedback = profile.jointGeometryFeedback,
+      exposeJointPatchReplies = exposeJointPatchReplies
     )

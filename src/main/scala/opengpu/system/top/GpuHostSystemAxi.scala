@@ -26,6 +26,7 @@ import opengpu.graphics.{
   TessellationJointGeometryHostProtocol,
   TessellationJointHostProtocol
 }
+import opengpu.graphics.tessellation.{TessellationPatchReplyQualification, TessellationPatchReplyTestIO}
 
 /** Optional simulation counters; the default product port list is unchanged. */
 class GpuHostPerformanceCounters extends Bundle {
@@ -146,7 +147,8 @@ class GpuHostSystemAxi(
     jointTessellationNative: Boolean = false,
     jointTessellationGeometryNative: Boolean = false,
     jointGeometryMaskControl: Boolean = false,
-    jointGeometryFeedback: Boolean = false
+    jointGeometryFeedback: Boolean = false,
+    exposeJointPatchReplies: Boolean = false
 ) extends RawModule {
   require(
     !(jointTessellationNative && jointTessellationGeometryNative),
@@ -157,6 +159,7 @@ class GpuHostSystemAxi(
       (tessellationNative && tessellationUniforms && nativeProtectedSources),
     "joint geometry requires the protected native source and checked tessellation uniform routes"
   )
+  require(!exposeJointPatchReplies || jointTessellationGeometryNative)
   require(
     !jointTessellationNative || (tessellationNative && tessellationUniforms && nativeProtectedSources),
     "joint tessellation requires the protected native source and checked tessellation uniform routes"
@@ -526,6 +529,7 @@ class GpuHostSystemAxi(
       else None
     val jointTessellationGeometryInvalidateDone =
       if (jointTessellationGeometryNative) Some(Decoupled(new CacheLineInvalidate(gpuConfig))) else None
+    val jointPatchReplies = Option.when(exposeJointPatchReplies)(new TessellationPatchReplyTestIO)
   })
 
   withClockAndReset(io.s_axi_aclk, !io.s_axi_aresetn) {
@@ -738,7 +742,7 @@ class GpuHostSystemAxi(
     }
     val jointGeometryTessellation = Option.when(jointTessellationGeometryNative) {
       val n = nativeBinnedGraphics.get
-      Module(
+      TessellationPatchReplyQualification.withPort(io.jointPatchReplies)(Module(
         new TessellationJointThreeDomainGeometryJobImage(
           gpuConfig,
           n.vertex,
@@ -761,7 +765,7 @@ class GpuHostSystemAxi(
           geometryMaskControl = jointGeometryMaskControl,
           transformFeedback = jointGeometryFeedback
         )
-      )
+      ))
     }
     val tessellationPorts = tessellation
       .map[TessellationHostPhysicalPorts](_.io)
@@ -849,7 +853,9 @@ class GpuHostSystemAxi(
     tessellationPorts.foreach { t =>
       val memory = tessellationMemory.get
       memory.io.tessellationRequest <> t.memoryRequest; t.memoryResponse <> memory.io.tessellationResponse
-      t.satp := host.io.vectorSatp; t.flush := host.io.tlbFlush; t.cancel := host.io.tessellationCancel.get
+      t.satp := host.io.vectorSatp
+      t.flush := host.io.tlbFlush
+      t.cancel := host.io.tessellationCancel.get || io.jointPatchReplies.map(_.cancelGeometry).getOrElse(false.B)
       t.out.foreach(_.ready := true.B)
     }
     jointGeometryTessellation.foreach { t =>

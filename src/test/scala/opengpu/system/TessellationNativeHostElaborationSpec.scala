@@ -49,18 +49,21 @@ object PrepareProtectedJointOwnerHost {
     val compactGeometry = args.length == 2 && args(1) == "--compact-joint-geometry"
     val compactGeometryPixelMask = args.length == 2 && args(1) == "--compact-joint-geometry-pixel-mask"
     val compactGeometryFeedback = args.length == 2 && args(1) == "--compact-joint-geometry-feedback"
-    val fullCapacity = fullFactory || jointGeometry || jointGeometryFeedback
+    val jointPatchReplies = args.length == 2 && args(1) == "--joint-patch-replies"
+    val compactPatchReplies = args.length == 2 && args(1) == "--compact-joint-patch-replies"
+    val fullCapacity = fullFactory || jointGeometry || jointGeometryFeedback || jointPatchReplies
     require(
-      args.length == 1 || fullCapacity || compactGeometry || compactGeometryPixelMask || compactGeometryFeedback,
+      args.length == 1 || fullCapacity || compactGeometry || compactGeometryPixelMask || compactGeometryFeedback ||
+        compactPatchReplies,
       "pass a new protected joint FIRRTL path and an optional protected profile flag"
     )
     val output = Paths.get(args(0))
     require(!Files.exists(output), "protected joint FIRRTL output already exists")
     val config =
-      if (compactGeometryFeedback) geometryFeedbackProfile
+      if (compactGeometryFeedback || compactPatchReplies) geometryFeedbackProfile
       else if (compactGeometryPixelMask) geometryProfile.copy(jointGeometryMaskControl = true)
       else if (compactGeometry) geometryProfile
-      else if (jointGeometryFeedback) NativeAlignmentHostProfile.protectedJointGeometryFeedbackTarget
+      else if (jointGeometryFeedback || jointPatchReplies) NativeAlignmentHostProfile.protectedJointGeometryFeedbackTarget
       else if (jointGeometry) NativeAlignmentHostProfile.protectedJointGeometryTarget
       else if (fullFactory) NativeAlignmentHostProfile.protectedTessellationTarget
       else profile
@@ -68,7 +71,8 @@ object PrepareProtectedJointOwnerHost {
       new NativeAlignmentHostSystemAxi(
         config,
         useBlackBoxes = fullCapacity,
-        exposePerformance = fullCapacity
+        exposePerformance = fullCapacity,
+        exposeJointPatchReplies = jointPatchReplies || compactPatchReplies
       ),
       output
     )
@@ -491,6 +495,7 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
     assert(geometryBody.contains(s"transactionId : UInt<${log2Ceil(geometryTransactions)}>"))
     assert(topPort.contains("flip jointTessellationGeometryInvalidate :"))
     assert(topPort.contains("jointTessellationGeometryInvalidateDone :"))
+    assert(!topPort.contains("jointPatchReplies"))
     assert(invalidateConnected)
     assert(doneBitsConnected)
     assert(doneValidConnected)
