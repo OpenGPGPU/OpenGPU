@@ -54,17 +54,23 @@ FRACTIONAL_EVEN_COORDINATE_MODES = {
     f'fractional-even-{winding}-{axis}': (winding, axis)
     for winding in ('ccw', 'cw') for axis in 'xyz'
 }
+FRACTIONAL_ODD_COORDINATE_MODES = {
+    f'fractional-odd-{winding}-{axis}': (winding, axis)
+    for winding in ('ccw', 'cw') for axis in 'xyz'
+}
+FRACTIONAL_COORDINATE_MODES = FRACTIONAL_EVEN_COORDINATE_MODES | FRACTIONAL_ODD_COORDINATE_MODES
 ORDERED_COORDINATE_MODES = (
     LEVEL_ONE_MODES | TRIANGLE_FAN_MODES | QUAD_FAN_MODES | POINT_COORDINATE_MODES
-    | FRACTIONAL_EVEN_COORDINATE_MODES
+    | FRACTIONAL_COORDINATE_MODES
 )
 POINT_MODES = {'point', *POINT_COORDINATE_MODES}
 FULL_COORDINATE_SCISSOR_MODES = (
-    QUAD_FAN_MODES.keys() | POINT_COORDINATE_MODES.keys() | FRACTIONAL_EVEN_COORDINATE_MODES.keys()
+    QUAD_FAN_MODES.keys() | POINT_COORDINATE_MODES.keys() | FRACTIONAL_COORDINATE_MODES.keys()
 )
 TESSELLATION_SPACING = {
     'equal': 0, 'fractional-even': 1, 'fractional-odd': 2, 'point': 0, **dict.fromkeys(ORDERED_COORDINATE_MODES, 0),
     **dict.fromkeys(FRACTIONAL_EVEN_COORDINATE_MODES, 1),
+    **dict.fromkeys(FRACTIONAL_ODD_COORDINATE_MODES, 2),
 }
 # Outer level one uses 1.25 (2 equal or 3 odd segments) or 2.25 (4 even
 # segments). The other levels are 1.0. Isolines have one line, triangles
@@ -79,6 +85,7 @@ TESSELLATION_PRIMITIVES = {
     **dict.fromkeys(TRIANGLE_FAN_MODES | QUAD_FAN_MODES, (2, 4, 5)),
     **dict.fromkeys(POINT_COORDINATE_MODES, (3, 5, 6)),
     **dict.fromkeys(FRACTIONAL_EVEN_COORDINATE_MODES, (4, 8, 10)),
+    **dict.fromkeys(FRACTIONAL_ODD_COORDINATE_MODES, (3, 9, 12)),
 }
 # The one-line fixture's edge positions at the configured level. Fractional
 # spacing keeps the short segments at the ends and spaces all inner edges
@@ -135,8 +142,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         require(ordinary_domain == 2, 'quad-fan coordinates require a quad draw')
     if tessellation_mode in POINT_COORDINATE_MODES:
         require(ordinary_domain in (1, 2), 'ordered point coordinates require a triangle or quad draw')
-    if tessellation_mode in FRACTIONAL_EVEN_COORDINATE_MODES:
-        require(ordinary_domain in (1, 2), 'fractional-even coordinates require a triangle or quad draw')
+    if tessellation_mode in FRACTIONAL_COORDINATE_MODES:
+        require(ordinary_domain in (1, 2), 'fractional coordinates require a triangle or quad draw')
     fields = {'context', 'cpuPreflight', 'records'}
     if 'galliumInputs' in value:
         required_flags(value, {'galliumInputs': True})
@@ -487,7 +494,7 @@ def verify_patch_variant_code(original, observed, variant):
                 observed[2] != original[2], 'the TES source mutation must change only the TES executable')
 
 
-def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacity=False):
+def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacity=False, inner_level=1.0):
     low = endpoint == 'low'
 
     def uniform_signature(stage):
@@ -518,7 +525,7 @@ def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacit
     if endpoint is not None:
         if recipe == 'full':
             channels[1] ^= bits(1.0)
-            channels[3] ^= bits(1.0)
+            channels[3] ^= bits(inner_level)
         if endpoint == 'mutation':
             channels[2] ^= TES_MUTATION_XOR
     return tuple(channels)
@@ -548,7 +555,35 @@ def tessellation_coordinate_words(domain, mode):
     winding, axis = ORDERED_COORDINATE_MODES[mode]
     component = 'xyz'.index(axis)
     points = mode in POINT_COORDINATE_MODES
-    if mode in FRACTIONAL_EVEN_COORDINATE_MODES:
+    if mode in FRACTIONAL_ODD_COORDINATE_MODES:
+        scale = 1 << 24
+        near = round(Fraction(scale, 10)) / scale
+        far = 1 - near
+        if domain == 1:
+            # A side of the inner triangle is inset by 2/9 of the
+            # barycentric range, from the perpendicular projection of 1/3.
+            inset = round(Fraction(scale * 2, 9)) / scale
+            apex = 1 - 2 * inset
+            a, b, c = (1, 0, 0), (0, 1, 0), (0, 0, 1)
+            outer = ((a, b), (b, c), (c, (near, 0, far), (far, 0, near), a))
+            inner = ((apex, inset, inset), (inset, apex, inset), (inset, inset, apex))
+            core = (inner,)
+        else:
+            low = round(Fraction(scale, 3)) / scale
+            high = 1 - low
+            a, b, c, d = (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)
+            outer = ((a, (near, 0, 0), (far, 0, 0), b), (b, c), (c, d), (d, a))
+            inner = ((low, low, 0), (high, low, 0), (high, high, 0), (low, high, 0))
+            core = ((inner[0], inner[1], inner[3]), (inner[1], inner[2], inner[3]))
+        # A side's single inner segment closes the strip after its last
+        # outer segment. The square's two interior triangles precede its strips.
+        strips = []
+        for index, side in enumerate(outer):
+            start, end = inner[index], inner[(index + 1) % len(inner)]
+            strips.extend((a, b, start) for a, b in zip(side, side[1:]))
+            strips.append((side[-1], end, start))
+        triangles = tuple(strips) + core if domain == 1 else core + tuple(strips)
+    elif mode in FRACTIONAL_EVEN_COORDINATE_MODES:
         # Level 2.25 produces four segments with two outer gaps of 1/18.
         # All other edges clamp to level two, and the interior is one point.
         scale = 1 << 24
@@ -607,7 +642,9 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     color = functools.reduce(operator.xor, sums[1:], signature ^ vertex_xor)
     if not pixel_mask:
         color ^= bits(0.75) ^ bits(0.25)
-    point = (patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask, attribute_capacity=attribute_capacity)
+    inner_level = 3.0 if tessellation_mode in FRACTIONAL_ODD_COORDINATE_MODES else 1.0
+    point = (patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask,
+                            attribute_capacity=attribute_capacity, inner_level=inner_level)
              if patch_recipe else (color,) * 4)
     # Each GS output covers the same pixel. The FS includes the forwarded
     # primitive ID, so the final samples must contain the last primitive's ID.
@@ -617,7 +654,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     if coordinate_words:
         pixels = ((1, 1), (2, 1), (1, 2), (2, 2))
         if tessellation_mode in FULL_COORDINATE_SCISSOR_MODES:
-            pixels += ((1, 0), (2, 0), (1, 3), (2, 3), (0, 1), (3, 1))
+            pixels += ((1, 0), (2, 0), (1, 3), (2, 3), (0, 1), (3, 1), (0, 2), (3, 2))
+        require(len(coordinate_words) <= len(pixels), 'coordinate oracle exceeds available pixels')
         colors = {pixel:
                   tuple(channel ^ index ^ word for channel, word in zip(point, words))
                   for index, (pixel, words) in enumerate(zip(pixels, coordinate_words))}

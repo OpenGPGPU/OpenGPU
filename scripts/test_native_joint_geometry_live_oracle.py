@@ -1307,6 +1307,25 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     expected = tuple((a, b, center, 0) if winding == 'ccw' else (a, center, b, 0) for a, b in rows)
                     self.assertEqual(tessellation_coordinate_words(domain, f'fractional-even-{winding}-x'), expected)
 
+    def test_fractional_odd_orders_inner_and_outer_primitives(self):
+        near, far, one = 0x3dccccd0, 0x3f666666, 0x3f800000
+        inset, apex = 0x3e638e38, 0x3f0e38e4
+        low, high = 0x3eaaaaaa, 0x3f2aaaab
+        triangle = (
+            (one, 0, apex), (0, inset, apex), (0, 0, inset), (0, inset, inset),
+            (0, near, inset), (near, far, inset), (far, one, inset), (one, apex, inset), (apex, inset, inset),
+        )
+        quad = (
+            (low, high, low), (high, high, low), (0, near, low), (near, far, low), (far, one, low),
+            (one, high, low), (one, one, high), (one, high, high), (one, 0, high),
+            (0, low, high), (0, 0, low), (0, low, low),
+        )
+        for domain, primitives in ((1, triangle), (2, quad)):
+            for winding in ('ccw', 'cw'):
+                with self.subTest(domain=domain, winding=winding):
+                    words = tuple((a, b, c, 0) if winding == 'ccw' else (a, c, b, 0) for a, b, c in primitives)
+                    self.assertEqual(tessellation_coordinate_words(domain, f'fractional-odd-{winding}-x'), words)
+
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []
         for record in range(RECORDS):
