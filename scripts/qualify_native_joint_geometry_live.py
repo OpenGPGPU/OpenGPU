@@ -215,7 +215,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              instance_divisor=False, pixel_mask=False, abi10_profile=False, ordinary_domain=None,
              companion_read_stage=None, companion_read_fault=False, attribute_capacity=False, uniform_rebind=False,
              patch_endpoints=False, cross_context=False, hold_companion_read=False, tessellation_mode=None,
-             paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None):
+             paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None, patch_compute_first=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -253,10 +253,14 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
         trace = regular(session / (stem + '.companion.retire'))
         identities.update({path: digest(path) for path in (companion_retired, trace)})
         outcome = 'retired with one physical read fault' if pair.companion_fault else 'retired'
-        timing = (f'after geometry retired during {geometry_hold_cycles} held compute read cycles'
-                  if pair.geometry_first else
-                  f'after {held_companion[f"held{pair.hold_channel.capitalize()}Cycles"]} '
-                  f'held geometry {pair.hold_channel} cycles')
+        if pair.geometry_first:
+            timing = f'after geometry retired during {geometry_hold_cycles} held compute read cycles'
+        elif pair.patch_reply:
+            timing = (f'while the {pair.patch_reply} patch response was still held '
+                      f'after {held_companion["heldPatchCycles"]} cycles')
+        else:
+            timing = (f'after {held_companion[f"held{pair.hold_channel.capitalize()}Cycles"]} '
+                      f'held geometry {pair.hold_channel} cycles')
         print(f'Original Mesa geometry record {pair.record}: compute {pair.command} {outcome} {timing}', flush=True)
 
     commands, retired_records = set(), []
@@ -334,9 +338,10 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     read_line = uniform_lines[read_stage][uniform] if mesa else geometry_read_line(initial, regs, row)
                 result = results / (stem + '.memory')
                 if pair:
-                    if hold_companion_read:
+                    if hold_companion_read and (patch_reply or not patch_compute_first):
                         pair = pair.with_companion_hold(writable, companion_fault=companion_read_fault,
-                                                        patch_reply=patch_reply, patch_recovery=patch_recovery)
+                                                        patch_reply=patch_reply, patch_recovery=patch_recovery,
+                                                        patch_compute_first=patch_compute_first)
                     elif companion_read_stage:
                         pair = pair.with_read_hold(uniform_lines[companion_read_stage]['default'], writable,
                                                    companion_fault=companion_read_fault)
@@ -485,7 +490,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         gjp3_profile=False, gjp4_profile=False, ordinary_domain=None, feedback_capture=False, feedback_append=False,
         full_capacity=False, companion_read_stage=None, companion_read_fault=False, attribute_capacity=False,
         uniform_rebind=False, patch_endpoints=False, cross_context=False, hold_companion_read=False,
-        tessellation_mode=None, paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None):
+        tessellation_mode=None, paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None,
+        patch_compute_first=False):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(not gjp4_profile or (not gjp3_profile and mesa),
             'GJP4 profile selection requires an original Mesa recipe')
@@ -506,6 +512,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     require(patch_reply_recovery is None or (hold_patch_reply and patch_reply_recovery in PATCH_REPLY_RECOVERY and
             (patch_reply_recovery != 'reject-during-cancel' or hold_patch_reply == 'evaluation-read')),
             'patch reply recovery requires a held reply and late rejection requires a TES read')
+    require(not patch_compute_first or hold_patch_reply, 'compute-first retirement requires a held patch response')
     require(not instance_divisor or (original_draw and not (paired or pixel_mask or patch_recipe)),
             'instance divisor replay requires the original Mesa draw recipe')
     require(not attribute_capacity or (original_draw and not (paired or instance_divisor or feedback_capture)
@@ -615,7 +622,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     instance_divisor=instance_divisor, pixel_mask=pixel_mask, gjp3_profile=gjp3_profile,
                     gjp4_profile=gjp4_profile, ordinary_domain=ordinary_domain, feedback_capture=feedback_capture,
                     feedback_append=feedback_append, attribute_capacity=attribute_capacity, uniform_rebind=uniform_rebind,
-                    patch_endpoints=patch_endpoints, cross_context=cross_context, hold_companion_read=hold_companion_read,
+                    patch_endpoints=patch_endpoints, cross_context=cross_context,
+                    hold_companion_read=hold_companion_read and not patch_compute_first,
                     tessellation_mode=tessellation_mode, paired_recovery=paired_recovery,
                     patch_failure=patch_failure_mode(hold_patch_reply, patch_reply_recovery) if patch_reply_recovery else None)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -644,7 +652,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        uniform_rebind=uniform_rebind, patch_endpoints=patch_endpoints,
                                        cross_context=cross_context, hold_companion_read=hold_companion_read,
                                        tessellation_mode=tessellation_mode, paired_recovery=paired_recovery,
-                                       hold_patch_reply=hold_patch_reply, patch_reply_recovery=patch_reply_recovery)
+                                       hold_patch_reply=hold_patch_reply, patch_reply_recovery=patch_reply_recovery,
+                                       patch_compute_first=patch_compute_first)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -749,6 +758,8 @@ def main():
                         help='hold a real patch SRAM reply until the independent compute read is held')
     parser.add_argument('--patch-reply-recovery', choices=tuple(PATCH_REPLY_RECOVERY),
                         help='cancel or reject a held patch request and replay a healthy draw without resetting')
+    parser.add_argument('--patch-compute-first', action='store_true',
+                        help='retire compute while the selected geometry patch reply remains held')
     parser.add_argument('--companion-read-fault', action='store_true',
                         help='return one physical AXI read error to the companion argument load')
     parser.add_argument('--paired-recovery', action='store_true',
@@ -809,6 +820,8 @@ def main():
     if args.patch_reply_recovery and (not args.hold_patch_reply or
             (args.patch_reply_recovery == 'reject-during-cancel' and args.hold_patch_reply != 'evaluation-read')):
         parser.error('--patch-reply-recovery requires a held patch reply; reject-during-cancel requires a TES read')
+    if args.patch_compute_first and not args.hold_patch_reply:
+        parser.error('--patch-compute-first requires --hold-patch-reply')
     feedback_append = args.original_feedback_append is not None
     feedback_capture = args.original_feedback is not None or feedback_append
     selected_domain = ordinary_draw or args.original_feedback or args.original_feedback_append
@@ -843,11 +856,15 @@ def main():
         uniform_rebind=args.original_uniform_rebind, patch_endpoints=args.patch_endpoints,
         cross_context=args.cross_context, hold_companion_read=args.hold_companion_read,
         tessellation_mode=args.tessellation_mode, paired_recovery=args.paired_recovery,
-        hold_patch_reply=args.hold_patch_reply, patch_reply_recovery=args.patch_reply_recovery)
+        hold_patch_reply=args.hold_patch_reply, patch_reply_recovery=args.patch_reply_recovery,
+        patch_compute_first=args.patch_compute_first)
     if args.patch_reply_recovery:
         print(f'Original Mesa geometry DUT exercised {args.patch_reply_recovery} for held {args.hold_patch_reply} '
               'replies across all three domains with independent compute retirement, healthy replay without reset, '
               'MRT4 checks and acknowledged cleanup.')
+    elif args.patch_compute_first:
+        print(f'Original Mesa geometry DUT retired compute while the {args.hold_patch_reply} patch SRAM replies '
+              'were still held in all three domains. MRT4, guards and acknowledged cleanup passed.')
     elif args.hold_patch_reply:
         print(f'Original Mesa geometry DUT held and drained {args.hold_patch_reply} patch SRAM replies in all '
               'three domains. The geometry fences retired while the independent compute reads were held. '

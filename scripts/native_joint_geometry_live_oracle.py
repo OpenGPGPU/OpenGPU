@@ -490,7 +490,8 @@ class GeometryPair:
         return replace(self, hold_first=line, hold_end=line + 64, hold_channel='read',
                        companion_fault=companion_fault)
 
-    def with_companion_hold(self, writable, *, companion_fault=False, patch_reply=None, patch_recovery=None):
+    def with_companion_hold(self, writable, *, companion_fault=False, patch_reply=None, patch_recovery=None,
+                            patch_compute_first=False):
         line = self.companion_line
         require(0 < line <= (1 << 32) - 64 and not line & 63 and
                 all(line + 64 <= first or end <= line for first, end in writable),
@@ -500,14 +501,17 @@ class GeometryPair:
         require(patch_recovery is None or (patch_reply and patch_recovery in PATCH_REPLY_RECOVERY and
                 (patch_recovery != 'reject-during-cancel' or patch_reply == 'evaluation-read')),
                 'patch reply recovery requires a held patch response')
-        return replace(self, geometry_first=True, companion_fault=companion_fault,
+        require(not patch_compute_first or patch_reply, 'compute-first retirement requires a held patch response')
+        return replace(self, geometry_first=not patch_compute_first, companion_fault=companion_fault,
                        patch_reply=patch_reply, patch_recovery=patch_recovery)
 
     def plan(self):
+        if self.patch_reply:
+            control = PATCH_REPLY_SOURCES[self.patch_reply] | PATCH_REPLY_RECOVERY.get(self.patch_recovery, 0)
+            if not self.geometry_first:
+                control |= 16
+            return struct.pack('<8sIQ', b'OGJPG003', control, self.companion_line)
         if self.geometry_first:
-            if self.patch_reply:
-                control = PATCH_REPLY_SOURCES[self.patch_reply] | PATCH_REPLY_RECOVERY.get(self.patch_recovery, 0)
-                return struct.pack('<8sIQ', b'OGJPG003', control, self.companion_line)
             magic = b'OGJPG002' if self.companion_fault else b'OGJPG001'
             return struct.pack('<8sQ', magic, self.companion_line)
         if self.hold_channel == 'read':
@@ -519,7 +523,7 @@ class GeometryPair:
         required_flags(receipt, {'companionReadLine': self.companion_line})
         cycles = uint(receipt.get('companionHeldReadCycles'), 64)
         require(cycles > self.hold_cycles and cycles >= since,
-                'geometry retirement lost its continuously held companion read')
+                'companion read was not continuously held for the required interval')
         return cycles
 
     def held_response(self, held, *, geometry_hold_cycles=0):
@@ -534,6 +538,14 @@ class GeometryPair:
                     'companion completed without an earlier held-read geometry retirement')
             self.check_companion_hold(held, since=geometry_hold_cycles)
             require(status in (0x22, 0x23), 'invalid compute completion status after geometry')
+        elif self.patch_reply:
+            required_flags(held, {'geometryPatchSource': self.patch_reply, 'companionReadFaults': 0,
+                                  'geometryPatchStatus': int(self.patch_recovery in ('reject', 'reject-during-cancel'))})
+            if self.patch_reply == 'input-write':
+                required_flags(held, {'patchInputSealed': False})
+            self.check_companion_hold(held)
+            require(status in (0x22, 0x23) and uint(held.get('heldPatchCycles'), 64) > self.hold_cycles,
+                    'compute did not finish with a live geometry patch response')
         else:
             channel = self.hold_channel.capitalize()
             required_flags(held, {f'geometry{channel}First': self.hold_first, f'geometry{channel}End': self.hold_end})

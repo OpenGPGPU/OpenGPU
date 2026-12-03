@@ -584,6 +584,20 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 pair_with_patch = pair.with_companion_hold(result[2], patch_reply=source)
                 self.assertTrue(pair_with_patch.geometry_first)
                 self.assertEqual(pair_with_patch.plan(), struct.pack('<8sIQ', b'OGJPG003', selector, 0x14000))
+                compute_first = pair.with_companion_hold(result[2], patch_reply=source, patch_compute_first=True)
+                self.assertFalse(compute_first.geometry_first)
+                self.assertEqual(compute_first.plan(), struct.pack('<8sIQ', b'OGJPG003', selector | 16, 0x14000))
+                pending_patch = dict(held, status=0x23, geometryPatchSource=source, geometryPatchStatus=0,
+                                     companionReadLine=0x14000, companionHeldReadCycles=108,
+                                     companionReadFaults=0, heldPatchCycles=109, patchInputSealed=False)
+                self.assertTrue(compute_first.held_response(pending_patch).startswith(b'OGJPH001'))
+                for changes in (dict(geometryPatchStatus=1), dict(heldPatchCycles=0),
+                                dict(geometryPatchSource='control-write'), dict(companionHeldReadCycles=0)):
+                    with self.subTest(changes=changes), self.assertRaises(ValueError):
+                        compute_first.held_response(dict(pending_patch, **changes))
+                if source == 'input-write':
+                    with self.assertRaises(ValueError):
+                        compute_first.held_response(dict(pending_patch, patchInputSealed=True))
                 with self.assertRaises(ValueError):
                     pair.with_companion_hold(result[2], companion_fault=True, patch_reply=source)
         with self.assertRaises(ValueError):

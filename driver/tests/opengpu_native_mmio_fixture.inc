@@ -680,9 +680,9 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
     bool paired=r->companion_owner!=NULL;
     const u32 patch_status=replay==NATIVE_JOINT_PATCH_EVALUATOR_FAULT?1:
         replay==NATIVE_JOINT_PATCH_VERTEX_FAULT?2:replay==NATIVE_JOINT_PATCH_CANCEL?4:0;
-    const bool paired_recovery=r->geometry_first && (replay==NATIVE_JOINT_CANCEL ||
-        replay==NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT || replay==NATIVE_JOINT_UNIFORM_READ_FAULT || patch_status);
-    if(patch_status && !(geometry && paired && r->geometry_first))return -EINVAL;
+    const bool paired_recovery=patch_status || (r->geometry_first && (replay==NATIVE_JOINT_CANCEL ||
+        replay==NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT || replay==NATIVE_JOINT_UNIFORM_READ_FAULT));
+    if(patch_status && !(geometry && paired))return -EINVAL;
     if(r->captured || (paired && (!geometry || (replay!=NATIVE_JOINT_RENDER && !paired_recovery))))return -EINVAL;
     enum native_joint_uniform_source uniform_source=NATIVE_JOINT_UNIFORM_NONE;
     switch(replay) {

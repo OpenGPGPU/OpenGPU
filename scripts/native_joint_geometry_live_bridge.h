@@ -23,7 +23,6 @@ enum joint_geometry_live_recipe {
     JOINT_GEOMETRY_LIVE_MESA_VERTEX_RECOVERY,
     JOINT_GEOMETRY_LIVE_MESA_FRAGMENT_RECOVERY,
     JOINT_GEOMETRY_LIVE_MESA_PAIRED,
-    JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST,
     JOINT_GEOMETRY_LIVE_MESA_CONTEXT_SWITCH,
     JOINT_GEOMETRY_LIVE_MESA_PAIRED_RECOVERY,
     JOINT_GEOMETRY_LIVE_MESA_PATCH_EVALUATOR_FAULT,
@@ -39,5 +38,5 @@ void joint_geometry_feedback_live_run(struct native_kernel_session *, unsigned s
 void joint_geometry_feedback_live_cleanup(struct native_kernel_session *);
 void joint_geometry_live_export(struct native_kernel_session *,const char *directory);
 void joint_geometry_live_run(struct native_kernel_session *,unsigned count,bool cpu_preflight,
-    enum joint_geometry_live_recipe);
+    enum joint_geometry_live_recipe,bool geometry_first);
 #endif
