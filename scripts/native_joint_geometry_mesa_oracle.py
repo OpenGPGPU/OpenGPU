@@ -38,8 +38,13 @@ LEVEL_ONE_MODES = {
     f'level-one-{winding}-{axis}': (winding, axis)
     for winding in ('ccw', 'cw') for axis in 'xyz'
 }
+TRIANGLE_FAN_MODES = {
+    f'triangle-fan-{winding}-{axis}': (winding, axis)
+    for winding in ('ccw', 'cw') for axis in 'xyz'
+}
+ORDERED_COORDINATE_MODES = LEVEL_ONE_MODES | TRIANGLE_FAN_MODES
 TESSELLATION_SPACING = {
-    'equal': 0, 'fractional-even': 1, 'fractional-odd': 2, 'point': 0, **dict.fromkeys(LEVEL_ONE_MODES, 0),
+    'equal': 0, 'fractional-even': 1, 'fractional-odd': 2, 'point': 0, **dict.fromkeys(ORDERED_COORDINATE_MODES, 0),
 }
 # Outer level one uses 1.25 (2 equal or 3 odd segments) or 2.25 (4 even
 # segments). The other levels are 1.0. Isolines have one line, triangles
@@ -51,6 +56,7 @@ TESSELLATION_PRIMITIVES = {
     'fractional-odd': (3, 9, 12),
     'point': (3, 5, 6),
     **dict.fromkeys(LEVEL_ONE_MODES, (1, 1, 2)),
+    **dict.fromkeys(TRIANGLE_FAN_MODES, (2, 4, 5)),
 }
 # The one-line fixture's edge positions at the configured level. Fractional
 # spacing keeps the short segments at the ends and spaces all inner edges
@@ -101,6 +107,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
     if tessellation_mode is not None:
         require(ordinary and patch_recipe in PATCH_LAYOUTS and patch_endpoints and
                 tessellation_mode in TESSELLATION_SPACING, 'tessellation mode requires an ordinary patch draw')
+    if tessellation_mode in TRIANGLE_FAN_MODES:
+        require(ordinary_domain == 1, 'triangle-fan coordinates require a triangle draw')
     fields = {'context', 'cpuPreflight', 'records'}
     if 'galliumInputs' in value:
         required_flags(value, {'galliumInputs': True})
@@ -318,7 +326,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             'published GNT changed the original TES point mode or spacing')
     if domain:
         require(sequence[214] == int(tessellation_mode == 'fractional-odd' or
-                                     LEVEL_ONE_MODES.get(tessellation_mode, (None, None))[0] == 'cw'),
+                                     ORDERED_COORDINATE_MODES.get(tessellation_mode, (None, None))[0] == 'cw'),
                 'published GNT changed the original TES winding')
     if ordinary:
         viewport = 484 if domain == 0 else 485
@@ -505,15 +513,23 @@ def tessellation_coordinate_words(domain, mode):
         scale = 1 << 24
         words = [bits(round(coordinate * scale) / scale) for coordinate in ISOLINE_EDGE_COORDINATES[mode]]
         return tuple((0, 0, left, right) for left, right in zip(words, words if mode == 'point' else words[1:]))
-    if mode not in LEVEL_ONE_MODES:
+    if mode not in ORDERED_COORDINATE_MODES:
         return ()
-    if domain == 1:
+    if mode in TRIANGLE_FAN_MODES:
+        # Outer level 1 splits the v=0 edge; the promoted inner level
+        # contributes one barycentric center, shared by all four triangles.
+        a, b, c, midpoint = (1, 0, 0), (0, 1, 0), (0, 0, 1), (0.5, 0, 0.5)
+        scale = 1 << 24
+        center = (round(Fraction(scale, 3)) / scale,) * 3
+        boundary = (a, b, c, midpoint, a)
+        triangles = tuple((start, end, center) for start, end in zip(boundary, boundary[1:]))
+    elif domain == 1:
         triangles = (((1, 0, 0), (0, 1, 0), (0, 0, 1)),)
     else:
         # The unit square is split along its lower-left to upper-right diagonal.
         a, b, c, d = (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)
         triangles = ((a, b, c), (a, c, d))
-    winding, axis = LEVEL_ONE_MODES[mode]
+    winding, axis = ORDERED_COORDINATE_MODES[mode]
     if winding == 'cw':
         triangles = tuple((a, c, b) for a, b, c in triangles)
     component = 'xyz'.index(axis)

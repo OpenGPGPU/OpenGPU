@@ -24,7 +24,7 @@ from native_joint_geometry_live_oracle import (
 from native_joint_geometry_mesa_oracle import (
     CONTEXT_SWITCH_RECORDS, PAIRED_RECOVERY_CASES, PAIRED_RECOVERY_RECORDS, PATCH_ENDPOINT_RECORDS, PATCH_LAYOUTS,
     UNIFORM_REBIND_RECORDS, UNIFORM_RECOVERY_RECORDS,
-    TESSELLATION_SPACING, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS, mesa_case, mesa_records,
+    TESSELLATION_SPACING, TRIANGLE_FAN_MODES, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS, mesa_case, mesa_records,
     observe_context_mapping, protected_graph,
     verify_feedback_capture, verify_mesa_images, verify_patch_variant_code,
 )
@@ -748,6 +748,8 @@ def main():
         args.patch_endpoints = True
     if args.tessellation_mode and not args.ordinary_patch_layout:
         parser.error('--tessellation-mode requires --ordinary-patch-layout')
+    if args.tessellation_mode in TRIANGLE_FAN_MODES and ordinary_draw != 'triangle':
+        parser.error('triangle-fan coordinate modes require an ordinary triangle draw')
     if args.uniform_stage and not args.original_uniform_recovery:
         parser.error('--uniform-stage requires --original-uniform-recovery')
     if args.original_uniform_rebind and (not args.gjp4_profile or args.build_only):
