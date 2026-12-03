@@ -604,7 +604,7 @@ static void check_patch_layout(const struct opengpu_native_five_description *sha
 }
 
 static void make_indexed_patch_inputs(struct pipe_screen *screen, unsigned input_vertices, bool pixel_mask,
-    unsigned index_size,
+    unsigned index_size, bool two_patches,
     struct opengpu_native_joint_view *vertices, struct opengpu_native_joint_view *indices)
 {
     const unsigned last_vertex = input_vertices + (index_size == 4 ? 65536u : index_size == 2 ? 256u : 0u);
@@ -620,15 +620,26 @@ static void make_indexed_patch_inputs(struct pipe_screen *screen, unsigned input
         const unsigned slot = vertex == input_vertices ? last_vertex : vertex;
         memcpy(positions + slot * 16, position, sizeof(position));
     }
-    *indices = view(screen, (input_vertices + 2) * index_size, 2 * index_size);
+    const unsigned index_count = (two_patches ? 2 : 1) * input_vertices + 2;
+    *indices = view(screen, index_count * index_size, 2 * index_size);
     uint8_t *index_data = map_view(indices);
-    memset(index_data, 0, (input_vertices + 2) * index_size);
+    memset(index_data, 0, index_count * index_size);
     index_data[0] = 4;
     index_data[index_size] = 255;
     for (unsigned vertex = 2; vertex <= input_vertices; vertex++) {
         const unsigned index = (vertex == input_vertices ? last_vertex : vertex) + 1;
         for (unsigned byte = 0; byte < index_size; ++byte)
             index_data[vertex * index_size + byte] = index >> (8 * byte);
+    }
+    if (two_patches) {
+        assert(input_vertices == PATCH_CONTROL_POINTS && index_size == 1);
+        const float second_patch_first[4] = {0.25f, center, 0, 1};
+        const uint32_t second_patch_last[4] = {0x3f000033u, 0xbf400000u, 0u, 0x3f800000u};
+        memcpy(positions + 16, second_patch_first, sizeof(second_patch_first));
+        memcpy(positions + (last_vertex + 1) * 16, second_patch_last, sizeof(second_patch_last));
+        memcpy(index_data + 1 + input_vertices, index_data + 1, input_vertices);
+        index_data[1 + input_vertices] = 2;
+        index_data[2 * input_vertices] = last_vertex + 2;
     }
 }
 
@@ -717,7 +728,10 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         assert(!strcmp(index_size_option, "2") || !strcmp(index_size_option, "4"));
         index_size = (unsigned)(index_size_option[0] - '0');
     }
-    make_indexed_patch_inputs(screen, input_vertices, true, index_size, &vertices, &indices);
+    const bool two_patches = getenv("OPENGPU_TEST_ORDINARY_TWO_PATCHES") != NULL;
+    assert(!two_patches || (patch != PATCH_DEFAULT && index_size == 1 &&
+        !feedback && !attribute_capacity && !full_scissor));
+    make_indexed_patch_inputs(screen, input_vertices, true, index_size, two_patches, &vertices, &indices);
     const struct pipe_vertex_buffer vb = {.stride = 16, .buffer_offset = vertices.offset,
                                           .buffer.resource = vertices.resource};
     struct opengpu_native_joint_view extra = {0};
@@ -731,7 +745,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         .primitive_restart = true, .restart_index = 255, .index.resource = transferred_index,
         .start_instance = 7, .instance_count = 1, .take_index_buffer_ownership = true};
     const struct pipe_draw_start_count_bias draw = {
-        .start = indices.offset / index_size + 1, .count = input_vertices, .index_bias = -1,
+        .start = indices.offset / index_size + 1, .count = input_vertices * (two_patches ? 2 : 1), .index_bias = -1,
     };
     if (feedback) {
         if (cpu_preflight)
@@ -877,7 +891,7 @@ static void submit_domain(struct pipe_context *pipe,
 
     struct pipe_screen *screen = pipe->screen;
     struct opengpu_native_joint_view vertices, indices;
-    make_indexed_patch_inputs(screen, input_vertices, pixel_mask, 1, &vertices, &indices);
+    make_indexed_patch_inputs(screen, input_vertices, pixel_mask, 1, false, &vertices, &indices);
     const unsigned instances = instance_divisor ? 5 : 1;
     if (instance_divisor) {
         const float positions[][4] = {
