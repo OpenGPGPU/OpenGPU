@@ -63,7 +63,8 @@ object PrepareProtectedJointOwnerHost {
       if (compactGeometryFeedback || compactPatchReplies) geometryFeedbackProfile
       else if (compactGeometryPixelMask) geometryProfile.copy(jointGeometryMaskControl = true)
       else if (compactGeometry) geometryProfile
-      else if (jointGeometryFeedback || jointPatchReplies) NativeAlignmentHostProfile.protectedJointGeometryFeedbackTarget
+      else if (jointGeometryFeedback || jointPatchReplies)
+        NativeAlignmentHostProfile.protectedJointGeometryFeedbackTarget
       else if (jointGeometry) NativeAlignmentHostProfile.protectedJointGeometryTarget
       else if (fullFactory) NativeAlignmentHostProfile.protectedTessellationTarget
       else profile
