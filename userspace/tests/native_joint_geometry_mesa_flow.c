@@ -607,7 +607,8 @@ static void make_indexed_patch_inputs(struct pipe_screen *screen, unsigned input
     unsigned index_size,
     struct opengpu_native_joint_view *vertices, struct opengpu_native_joint_view *indices)
 {
-    *vertices = view(screen, 256 * 16, 64);
+    const unsigned last_vertex = input_vertices + (index_size == 4 ? 65536u : index_size == 2 ? 256u : 0u);
+    *vertices = view(screen, (index_size == 1 ? 256 : last_vertex + 1) * 16, 64);
     char *positions = map_view(vertices);
     float center = pixel_mask ? -0.25f : -0.375f;
     const float first[4] = {center, center, 0, 1}, second[4] = {-0.75f, -0.75f, 0, 1};
@@ -616,15 +617,19 @@ static void make_indexed_patch_inputs(struct pipe_screen *screen, unsigned input
     /* Payload from the last indexed vertex affects the TCS result. */
     for (unsigned vertex = 3; vertex <= input_vertices; vertex++) {
         const uint32_t position[] = {0x3f000000u + 0x17u + vertex, 0xbf400000u, 0u, 0x3f800000u};
-        memcpy(positions + vertex * 16, position, sizeof(position));
+        const unsigned slot = vertex == input_vertices ? last_vertex : vertex;
+        memcpy(positions + slot * 16, position, sizeof(position));
     }
     *indices = view(screen, (input_vertices + 2) * index_size, 2 * index_size);
     uint8_t *index_data = map_view(indices);
     memset(index_data, 0, (input_vertices + 2) * index_size);
     index_data[0] = 4;
     index_data[index_size] = 255;
-    for (unsigned vertex = 2; vertex <= input_vertices; vertex++)
-        index_data[vertex * index_size] = vertex + 1;
+    for (unsigned vertex = 2; vertex <= input_vertices; vertex++) {
+        const unsigned index = (vertex == input_vertices ? last_vertex : vertex) + 1;
+        for (unsigned byte = 0; byte < index_size; ++byte)
+            index_data[vertex * index_size + byte] = index >> (8 * byte);
+    }
 }
 
 static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources, const char *directory,

@@ -389,9 +389,11 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     input_vertices = 32 if patch_endpoints else 2
     index_size = row.get('indexBytes', 1)
     index_type, index_format = {1: ('B', 1), 2: ('H', 2), 4: ('I', 3)}[index_size]
+    last_vertex = input_vertices + {1: 0, 2: 256, 4: 65536}[index_size]
     if gallium_inputs:
         first_index, index_offset = 0, 3 * index_size
-        index_bytes = struct.pack(f'<{input_vertices}{index_type}', 255, *range(3, input_vertices + 2))
+        index_bytes = struct.pack(f'<{input_vertices}{index_type}', 255, *range(3, input_vertices + 1),
+                                  last_vertex + 1)
     else:
         first_index, index_bytes, index_offset = 1, bytes((4, 255, 3, 0)), 2
     require(draw[0] == 0x474e4401 and draw[180:182] == (7, 0xffffffff) and
@@ -407,8 +409,12 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         vertices = tuple(word for x in range(0x3f00001a, 0x3f000038)
                          for word in (x, bits(-0.75), 0, bits(1.0)))
         require(gallium_inputs and source[40] == input_vertices and
-                words(draw[306] + 3 * 16, len(vertices)) == vertices,
+                words(draw[306] + 3 * 16, len(vertices) - 4) == vertices[:-4] and
+                words(draw[306] + last_vertex * 16, 4) == vertices[-4:],
                 'published GVS changed the full original input patch')
+        if index_size != 1:
+            require(words(draw[306] + input_vertices * 16, 4) == (0xa5a5a5a5,) * 4,
+                    'truncated original index would still see a valid patch payload')
     if instance_divisor:
         positions = (-0.375, -0.375, 0, 1, 0.125, -0.375, 0, 1, 0.625, -0.375, 0, 1)
         require(read(draw[306] + 7 * 16, 48) == struct.pack('<12f', *positions),
