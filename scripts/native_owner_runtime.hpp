@@ -704,14 +704,15 @@ inline GeometryPairPlan read_geometry_pair_plan(const std::filesystem::path &pat
   plan.read(format.data(),format.size());
   if(format=="OGJPG001" || format=="OGJPG002" || format=="OGJPG003") {
     auto patch_reply=GeometryPairPlan::PatchReply::none;
-    bool cancel_patch_owner=false,reject_patch_access=false;
+    bool geometry_first=true,cancel_patch_owner=false,reject_patch_access=false;
     if(format=="OGJPG003") {
       const auto control=read_le(plan,4),reply=control&3u;
-      require(!(control&~15u),"invalid patch reply control");
+      require(!(control&~31u),"invalid patch reply control");
       require(reply==1 || reply==2,"invalid patch reply selector");
       patch_reply=static_cast<GeometryPairPlan::PatchReply>(reply);
       cancel_patch_owner=control&4u;
       reject_patch_access=control&8u;
+      geometry_first=!(control&16u);
       require(!(reply==1 && cancel_patch_owner && reject_patch_access),
         "VS rejection and cancellation require separate patch cases");
     }
@@ -719,7 +720,7 @@ inline GeometryPairPlan read_geometry_pair_plan(const std::filesystem::path &pat
     const unsigned status=cancel_patch_owner ? 4 : reject_patch_access ?
       (patch_reply==GeometryPairPlan::PatchReply::input_write ? 2 : 1) : 0;
     require(capture.patch_status==status,"paired plan changed the captured patch outcome");
-    return {line,line+64,line,false,true,format=="OGJPG002",patch_reply,cancel_patch_owner,reject_patch_access};
+    return {line,line+64,line,false,geometry_first,format=="OGJPG002",patch_reply,cancel_patch_owner,reject_patch_access};
   }
   require(!capture.patch_status,"patch failure capture requires a patch hold plan");
   const bool companion_fault=format=="OGJPF001";
@@ -743,6 +744,52 @@ template<class Sim>
 void verify_paired_vm(ReplayBus<Sim> &bus,uint32_t satp) {
   require((satp&GPU_SATP_ENABLE) && bus.read(GPU_REG_UCMD_VECTOR_SATP)==satp &&
     bus.read(GPU_REG_UCMD_INSTRUCTION_SATP)==satp,"paired replay changed the original Sv32 root");
+}
+template<class Sim,class GeometryHeld,class DescribeHold>
+unsigned retire_compute_with_held_geometry(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
+    const JointGeometryCapture &capture,const GeometryPairPlan &plan,const std::filesystem::path &session,
+    const std::string &stem,uint64_t index,std::chrono::milliseconds timeout,uint32_t satp,
+    const Traffic &before,uint64_t injected_before,GeometryHeld geometry_held,DescribeHold describe_hold) {
+  while(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION)) {
+    require(geometry_held(),"geometry response was consumed before the compute completion");
+    bus.wait_before_status_poll(32);
+  }
+  const auto status=bus.read(GPU_REG_UCMD_STATUS),irq=bus.read(GPU_REG_IRQ);
+  const auto legacy=bus.read(GPU_REG_STATUS),completion=bus.read(GPU_REG_UCMD_COMPLETION);
+  const auto lo=bus.read(GPU_REG_UCMD_COMPLETION_BYTES_LO),hi=bus.read(GPU_REG_UCMD_COMPLETION_BYTES_HI);
+  const auto command=capture.companion->command_id;
+  const auto expected_completion=(plan.companion_fault ? GPU_UCMD_KERNEL_EXECUTION_FAILED<<11 : 0x8000u) |
+    (GPU_UCMD_OP_KERNEL<<8) | command;
+  const auto read_faults=agent.traffic.read_faults-before.read_faults;
+  require((status&~GPU_UCMD_STATUS_READY)==(GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY) &&
+    irq==(GPU_IRQ_ENABLE|GPU_IRQ_PENDING) && sim.model->io_m_irq && !legacy && !lo && !hi &&
+    completion==expected_completion && geometry_held() &&
+    agent.traffic.read_bus_bytes>before.read_bus_bytes && read_faults==unsigned(plan.companion_fault) &&
+    agent.injected_read_faults()==injected_before+read_faults &&
+    agent.traffic.write_faults==before.write_faults,
+    "compute completion did not arrive with the geometry response still held");
+  verify_paired_vm(bus,satp);
+  atomic_json(session/(stem+".companion.held.json"),[&](auto &out) {
+    out<<"{\"record\":"<<index<<",\"commandId\":"<<command<<",\"completion\":"<<completion
+      <<",\"status\":"<<status<<",\"irq\":"<<irq<<",\"irqAsserted\":true,\"legacyStatus\":"<<legacy
+      <<",\"bytes\":0,\"satp\":"<<satp
+      <<",\"readBusBytes\":"<<agent.traffic.read_bus_bytes-before.read_bus_bytes;
+    describe_hold(out,read_faults);
+    out<<"}\n";
+  });
+  const auto trace=session/(stem+".companion.retire");
+  wait_input(trace,session,timeout);
+  for(const auto &action:Retirement::read(trace.string(),false,false,true).actions)bus.action(action);
+  verify_paired_vm(bus,satp);
+  constexpr uint32_t live=GPU_UCMD_STATUS_READY|GPU_UCMD_STATUS_VM_BUSY;
+  const auto retired_status=bus.read(GPU_REG_UCMD_STATUS),retired_irq=bus.read(GPU_REG_IRQ);
+  require(retired_status==live && retired_irq==GPU_IRQ_ENABLE && !sim.model->io_m_irq && geometry_held(),
+    "compute IRQ retirement also consumed or released geometry ownership");
+  atomic_json(session/(stem+".companion.retired.json"),[&](auto &out) {
+    out<<"{\"record\":"<<index<<",\"commandId\":"<<command<<",\"satp\":"<<satp
+      <<",\"status\":"<<retired_status<<",\"irq\":"<<retired_irq<<",\"geometryPending\":true}\n";
+  });
+  return unsigned(read_faults);
 }
 template<class Sim>
 unsigned submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
@@ -788,47 +835,19 @@ unsigned submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
     }
     agent.release_companion_response_hold();
   }
-  while(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION))bus.wait_before_status_poll(32);
-  const auto status=bus.read(GPU_REG_UCMD_STATUS),irq=bus.read(GPU_REG_IRQ);
-  const auto legacy=bus.read(GPU_REG_STATUS),completion=bus.read(GPU_REG_UCMD_COMPLETION);
-  const auto lo=bus.read(GPU_REG_UCMD_COMPLETION_BYTES_LO),hi=bus.read(GPU_REG_UCMD_COMPLETION_BYTES_HI);
-  const auto expected_completion=(companion_fault ? GPU_UCMD_KERNEL_EXECUTION_FAILED<<11 : 0x8000u) |
-    (GPU_UCMD_OP_KERNEL<<8) | companion.command_id;
-  const auto read_faults=agent.traffic.read_faults-before.read_faults;
-  require((status&~GPU_UCMD_STATUS_READY)==(GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY) &&
-    irq==(GPU_IRQ_ENABLE|GPU_IRQ_PENDING) && sim.model->io_m_irq && !legacy && !lo && !hi &&
-    completion==expected_completion &&
-    !agent.drained() && held_cycles()>holds+capture.hold_cycles &&
-    agent.traffic.read_bus_bytes>before.read_bus_bytes && read_faults==unsigned(companion_fault) &&
-    agent.injected_read_faults()==injected_before+read_faults &&
-    agent.traffic.write_faults==before.write_faults,
-    "compute completion did not arrive with geometry's physical response still held");
-  verify_paired_vm(bus,satp);
-  atomic_json(session/(stem+".companion.held.json"),[&](auto &out) {
-    const char *channel=hold_read ? "Read" : "Write";
-    out<<"{\"record\":"<<index<<",\"commandId\":"<<companion.command_id<<",\"completion\":"<<completion
-      <<",\"status\":"<<status<<",\"irq\":"<<irq<<",\"irqAsserted\":true,\"legacyStatus\":"<<legacy
-      <<",\"bytes\":0,\"geometry"<<channel<<"First\":"<<first<<",\"geometry"<<channel<<"End\":"<<end<<",\"satp\":"<<satp
-      <<",\"held"<<channel<<"Cycles\":"<<held_cycles()-holds
-      <<",\"readBusBytes\":"<<agent.traffic.read_bus_bytes-before.read_bus_bytes;
-    if(hold_read)out<<",\"companionReadLine\":"<<companion_line
-      <<",\"companionHeldReadCycles\":"<<agent.held_companion_cycles()
-      <<",\"companionReadFaults\":"<<read_faults;
-    out<<"}\n";
-  });
-  const auto trace=session/(stem+".companion.retire");
-  wait_input(trace,session,timeout);
-  for(const auto &action:Retirement::read(trace.string(),false,false,true).actions)bus.action(action);
-  verify_paired_vm(bus,satp);
-  const auto retired_status=bus.read(GPU_REG_UCMD_STATUS),retired_irq=bus.read(GPU_REG_IRQ);
-  require(retired_status==live && retired_irq==GPU_IRQ_ENABLE && !sim.model->io_m_irq && !agent.drained(),
-    "compute IRQ retirement also consumed or released geometry ownership");
-  atomic_json(session/(stem+".companion.retired.json"),[&](auto &out) {
-    out<<"{\"record\":"<<index<<",\"commandId\":"<<companion.command_id<<",\"satp\":"<<satp
-      <<",\"status\":"<<retired_status<<",\"irq\":"<<retired_irq<<",\"geometryPending\":true}\n";
-  });
+  const auto read_faults=retire_compute_with_held_geometry(sim,agent,bus,capture,plan,session,stem,index,timeout,
+    satp,before,injected_before,[&] { return !agent.drained(); },[&](auto &out,uint64_t faults) {
+      const auto cycles=held_cycles()-holds;
+      require(cycles>capture.hold_cycles,"compute completed before the geometry AXI response was held long enough");
+      const char *channel=hold_read ? "Read" : "Write";
+      out<<",\"geometry"<<channel<<"First\":"<<first<<",\"geometry"<<channel<<"End\":"<<end
+        <<",\"held"<<channel<<"Cycles\":"<<cycles;
+      if(hold_read)out<<",\"companionReadLine\":"<<companion_line
+        <<",\"companionHeldReadCycles\":"<<agent.held_companion_cycles()
+        <<",\"companionReadFaults\":"<<faults;
+    });
   agent.release_response_hold();
-  return unsigned(read_faults);
+  return read_faults;
 }
 
 template<class Model>
@@ -840,7 +859,8 @@ void sample_patch_reply(Model &,long) {}
 
 template<class Sim>
 auto submit_pair_with_held_patch_reply(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
-    const JointGeometryCapture &capture,const GeometryPairPlan &plan,int)
+    const JointGeometryCapture &capture,const GeometryPairPlan &plan,const std::filesystem::path &session,
+    const std::string &stem,uint64_t index,std::chrono::milliseconds timeout,int)
     -> decltype(sim.model->io_jointPatchReplies_holdInputWrite=0,unsigned{}) {
   using PatchReply=GeometryPairPlan::PatchReply;
   auto &model=*sim.model;
@@ -865,14 +885,20 @@ auto submit_pair_with_held_patch_reply(Sim &sim,Agent &agent,ReplayBus<Sim> &bus
   }
   const auto held=contents();
   require(held[0]==0 && held[1]==unsigned(plan.reject_patch_access),"unexpected status of the original patch access");
+  const auto satp=bus.read(GPU_REG_UCMD_VECTOR_SATP);
+  verify_paired_vm(bus,satp);
+  const auto before=agent.traffic;
+  const auto injected_before=agent.injected_read_faults();
   const auto start=bus.cycles;
   const auto initial_holds=agent.held_read_cycles();
   agent.arm_response_hold(ResponseChannel::read,plan.first,plan.end,true);
   for(const auto &action:capture.companion->trace)bus.action(action);
+  auto patch_pending=[&] {
+    return available() && contents()==held && !model.io_jointPatchReplies_replyAccepted &&
+      (!input || !model.io_jointPatchReplies_inputSealed);
+  };
   auto check_pending=[&] {
-    require(available() && contents()==held && !model.io_jointPatchReplies_replyAccepted,
-      "held patch SRAM reply changed or was consumed early");
-    require(!input || !model.io_jointPatchReplies_inputSealed,"input sealed before the VS write reply drained");
+    require(patch_pending(),"held patch SRAM reply changed, was consumed or allowed VS input to seal");
     require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
       "a paired owner completed before the patch reply drained");
   };
@@ -887,6 +913,18 @@ auto submit_pair_with_held_patch_reply(Sim &sim,Agent &agent,ReplayBus<Sim> &bus
     model.io_jointPatchReplies_cancelGeometry=0;
     for(unsigned cycle=0;cycle<capture.hold_cycles;++cycle)check_pending();
   }
+  if(!plan.geometry_first) {
+    const auto companion_held=agent.held_read_cycles()-initial_holds;
+    agent.release_response_hold();
+    retire_compute_with_held_geometry(sim,agent,bus,capture,plan,session,stem,index,timeout,
+      satp,before,injected_before,patch_pending,[&](auto &out,uint64_t faults) {
+        out<<",\"geometryPatchSource\":\""<<(input?"input-write":"evaluation-read")<<"\""
+          <<",\"geometryPatchStatus\":"<<held[1]<<",\"heldPatchCycles\":"<<bus.cycles-start
+          <<",\"companionReadLine\":"<<plan.companion_line<<",\"companionHeldReadCycles\":"<<companion_held
+          <<",\"companionReadFaults\":"<<faults;
+        if(input)out<<",\"patchInputSealed\":false";
+      });
+  }
   model.io_jointPatchReplies_holdInputWrite=0;
   model.io_jointPatchReplies_holdEvaluationRead=0;
   model.io_jointPatchReplies_rejectHeldAccess=0;
@@ -895,14 +933,15 @@ auto submit_pair_with_held_patch_reply(Sim &sim,Agent &agent,ReplayBus<Sim> &bus
     accepted=available() && contents()==held && dut.io_jointPatchReplies_replyAccepted;
   });
   require(accepted,"the selected SRAM reply did not transfer after release");
-  std::cout<<"Original "<<(input?"VS patch write":"TES patch read")
-    <<" reply drained after "<<bus.cycles-start<<" held cycles while compute awaited memory\n";
+  std::cout<<"Original "<<(input?"VS patch write":"TES patch read")<<" reply drained after "<<bus.cycles-start
+    <<" held cycles "<<(plan.geometry_first?"while compute awaited memory":"after compute retired")<<"\n";
   return 0;
 }
 
 template<class Sim>
 unsigned submit_pair_with_held_patch_reply(Sim &,Agent &,ReplayBus<Sim> &,
-    const JointGeometryCapture &,const GeometryPairPlan &,long) {
+    const JointGeometryCapture &,const GeometryPairPlan &,const std::filesystem::path &,const std::string &,
+    uint64_t,std::chrono::milliseconds,long) {
   throw std::runtime_error("selected GJP4 simulation lacks the joint patch reply qualification ports");
 }
 
@@ -1029,7 +1068,7 @@ std::pair<uint64_t,uint64_t> active_records(Sim &sim,Agent &agent,ReplayBus<Sim>
           "patch reply holds require an original draw without AXI fault injection");
         submit=[&] {
           if(pair->patch_reply!=GeometryPairPlan::PatchReply::none)
-            return submit_pair_with_held_patch_reply(sim,agent,bus,capture,*pair,0);
+            return submit_pair_with_held_patch_reply(sim,agent,bus,capture,*pair,session,stem,n,response_timeout,0);
           if(pair->geometry_first)return submit_pair_with_held_compute(agent,bus,capture,*pair,read_fault_line);
           return submit_geometry_pair(sim,agent,bus,capture,*pair,session,stem,n,response_timeout);
         };

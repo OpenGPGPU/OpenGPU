@@ -107,7 +107,7 @@ static int ordinary_wait(unsigned handle, int *status)
     if (ordinary_preflight)
         return -ETIME;
     joint_geometry_live_export(session, ordinary_session);
-    joint_geometry_live_run(session, 1, false, JOINT_GEOMETRY_LIVE_NORMAL);
+    joint_geometry_live_run(session, 1, false, JOINT_GEOMETRY_LIVE_NORMAL, false);
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     return 0;
@@ -744,7 +744,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                 native_kernel_syncobj_status(session, ordinary_syncobj) == 0);
             screen->fence_reference(screen, &fence, NULL);
             joint_geometry_live_export(session, directory);
-            joint_geometry_live_run(session, 1, true, JOINT_GEOMETRY_LIVE_NORMAL);
+            joint_geometry_live_run(session, 1, true, JOINT_GEOMETRY_LIVE_NORMAL, false);
         }
         assert(screen->fence_finish(screen, pipe, fence, 0));
         screen->fence_reference(screen, &fence, NULL);
@@ -1033,9 +1033,9 @@ int main(int argc, char **argv)
         return 2;
     if (pair_recovery && !(geometry_first && patch_endpoints && gjp4_profile))
         return 2;
-    if (patch_failure != JOINT_GEOMETRY_LIVE_NORMAL && !(geometry_first && patch_endpoints && gjp4_profile && !pair_recovery))
+    if (patch_failure != JOINT_GEOMETRY_LIVE_NORMAL && !(paired && patch_endpoints && gjp4_profile && !pair_recovery))
         return 2;
-    if (paired) recipe = geometry_first ? JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST : JOINT_GEOMETRY_LIVE_MESA_PAIRED;
+    if (paired) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED;
     if (cross_context) recipe = JOINT_GEOMETRY_LIVE_MESA_CONTEXT_SWITCH;
     if (pair_recovery) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED_RECOVERY;
     if (patch_failure != JOINT_GEOMETRY_LIVE_NORMAL) recipe = patch_failure;
@@ -1149,7 +1149,7 @@ int main(int argc, char **argv)
         for (unsigned record = 0; record < count; ++record)
             assert(!native_kernel_prepare_geometry_pair(session, record, geometry_first));
     joint_geometry_live_export(session, argv[3]);
-    joint_geometry_live_run(session, count, cpu_preflight, recipe);
+    joint_geometry_live_run(session, count, cpu_preflight, recipe, geometry_first);
     assert(!native_kernel_session_destroy(session));
     if (alternate) alternate->destroy(alternate);
     pipe->destroy(pipe);

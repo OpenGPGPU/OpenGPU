@@ -367,14 +367,14 @@ static void joint_geometry_live_drain_companion(struct native_kernel_session *se
 }
 
 void joint_geometry_live_run(struct native_kernel_session *session,unsigned count,bool cpu_preflight,
-    enum joint_geometry_live_recipe recipe)
+    enum joint_geometry_live_recipe recipe,bool geometry_first)
 {
     char name[96],path[4096];
     const bool pair_recovery=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED_RECOVERY;
     const unsigned patch_failure=recipe==JOINT_GEOMETRY_LIVE_MESA_PATCH_EVALUATOR_FAULT?1:
         recipe==JOINT_GEOMETRY_LIVE_MESA_PATCH_VERTEX_FAULT?2:recipe==JOINT_GEOMETRY_LIVE_MESA_PATCH_CANCEL?4:0;
-    const bool geometry_first=recipe==JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST || pair_recovery || patch_failure;
-    const bool paired=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED || geometry_first;
+    const bool paired=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED || pair_recovery || patch_failure;
+    live_require(!geometry_first || paired,"geometry-first retirement requires a paired recipe");
     if(cpu_preflight) {
         live_path(path,"record-0.capture");
         live_require(!native_kernel_capture(session,0,path,100000000,32),"joint geometry preflight capture");

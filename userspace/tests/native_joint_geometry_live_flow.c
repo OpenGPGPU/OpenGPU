@@ -62,7 +62,7 @@ int main(int argc, char **argv)
     live_require(!native_mmio_close(layout, path, temporary), "synthetic inputs publication");
     joint_geometry_live_export(session, argv[2]);
     joint_geometry_live_run(session, count, cpu_preflight,
-        recovery || recovery_preflight ? JOINT_GEOMETRY_LIVE_RECOVERY : JOINT_GEOMETRY_LIVE_NORMAL);
+        recovery || recovery_preflight ? JOINT_GEOMETRY_LIVE_RECOVERY : JOINT_GEOMETRY_LIVE_NORMAL, false);
     live_require(!native_kernel_session_destroy(session) && !live_allocations && !fixture_buffers,
                  "synthetic geometry acknowledged session cleanup");
     native_kernel_profile_destroy(profile);
