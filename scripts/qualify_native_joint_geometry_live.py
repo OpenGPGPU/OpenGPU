@@ -918,8 +918,9 @@ def main():
     elif args.ordinary_patch_layout:
         attributes = ' and all 16 vertex attributes' if attribute_capacity else ''
         topology = f', {args.tessellation_mode} tessellation and verified GS primitive counts' if args.tessellation_mode else ''
+        inputs = 'both patches with 32 indexed inputs each' if args.ordinary_two_patches else 'all 32 indexed inputs'
         print(f'Original Gallium {ordinary_draw} PATCHES draw passed the {args.patch_recipe} TES layout '
-              f'with all 32 indexed inputs{attributes}{topology}, four 4× MSAA attachments, independent image checks '
+              f'with {inputs}{attributes}{topology}, four 4× MSAA attachments, independent image checks '
               'and acknowledged cleanup')
     elif args.patch_endpoints:
         companion = 'independent compute retirement, ' if paired else ''
