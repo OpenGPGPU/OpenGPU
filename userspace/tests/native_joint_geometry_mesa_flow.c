@@ -544,15 +544,24 @@ static void feedback_capture_live(struct pipe_context *pipe, const struct pipe_d
     printf("ORIGINAL_MESA_JOINT_FEEDBACK_DUT_CLEANUP records=%u\n", peer.submits);
 }
 
-static struct opengpu_native_joint_view extra_vertex_attributes(struct pipe_screen *screen, unsigned input_vertices)
+static unsigned last_patch_vertex(unsigned input_vertices, unsigned index_size)
 {
-    struct opengpu_native_joint_view extra = view(screen, 256 * AUX_VERTEX_BYTES, 64);
+    return input_vertices + (index_size == 4 ? 65536u : index_size == 2 ? 256u : 0u);
+}
+
+static struct opengpu_native_joint_view extra_vertex_attributes(struct pipe_screen *screen, unsigned input_vertices,
+                                                                unsigned index_size)
+{
+    const unsigned last = last_patch_vertex(input_vertices, index_size);
+    const unsigned rows = index_size == 1 ? 256 : last + 1;
+    struct opengpu_native_joint_view extra = view(screen, rows * AUX_VERTEX_BYTES, 64);
     uint32_t *words = map_view(&extra);
     for (unsigned i = 0; i < input_vertices; ++i) {
-        const unsigned vertex = i ? i + 1 : 254;
+        const unsigned vertex = i == 0 ? 254 : i + 1 == input_vertices ? last : i + 1;
         uint32_t *row = words + vertex * AUX_VERTEX_BYTES / sizeof(*words);
         /* Keep the original vertex observable in the patch payload's low byte. */
-        const uint32_t vertex_pattern = (vertex << 20) | (input_vertices > 2 ? vertex : 0);
+        const uint32_t folded_vertex = vertex ^ (vertex >> 8) ^ (vertex >> 16);
+        const uint32_t vertex_pattern = (vertex << 20) | (input_vertices > 2 ? folded_vertex : 0);
         for (unsigned slot = 1; slot < WIDE_ATTRIBUTES; ++slot)
             for (unsigned channel = 0; channel < 4; ++channel)
                 row[(slot - 1) * 4 + channel] =
@@ -607,7 +616,7 @@ static void make_indexed_patch_inputs(struct pipe_screen *screen, unsigned input
     unsigned index_size, bool two_patches,
     struct opengpu_native_joint_view *vertices, struct opengpu_native_joint_view *indices)
 {
-    const unsigned last_vertex = input_vertices + (index_size == 4 ? 65536u : index_size == 2 ? 256u : 0u);
+    const unsigned last_vertex = last_patch_vertex(input_vertices, index_size);
     *vertices = view(screen, (index_size == 1 ? 256 : last_vertex + 1) * 16, 64);
     char *positions = map_view(vertices);
     float center = pixel_mask ? -0.25f : -0.375f;
@@ -739,7 +748,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                                           .buffer.resource = vertices.resource};
     struct opengpu_native_joint_view extra = {0};
     if (attribute_capacity)
-        extra = extra_vertex_attributes(screen, input_vertices);
+        extra = extra_vertex_attributes(screen, input_vertices, index_size);
     pipe->set_vertex_buffers(pipe, 15, 1, 0, false, &vb);
     void *elements;
     if (instanced_patches) {
@@ -922,7 +931,7 @@ static void submit_domain(struct pipe_context *pipe,
     }
     struct opengpu_native_joint_view extra = {0};
     if (attribute_capacity)
-        extra = extra_vertex_attributes(screen, input_vertices);
+        extra = extra_vertex_attributes(screen, input_vertices, 1);
     struct opengpu_native_joint_catalog_draw draw =
         capture_draw(pipe, &vertices, &indices, extra.resource ? &extra : NULL, input_vertices, instances,
             instance_divisor ? 2 : 0);
