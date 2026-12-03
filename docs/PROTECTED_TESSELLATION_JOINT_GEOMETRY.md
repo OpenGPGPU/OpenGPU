@@ -872,6 +872,54 @@ python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --ful
   --timeout 900 --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded"
 ```
 
+#### Held VS patch writes and TES reads
+
+The assertion-enabled full-capacity GJP4 factory passed all 14 scenarios
+and 126 original Mesa replay records across the 32×64 and 32×60 + 120
+TES layouts. The verifier checked independent compute retirement, four
+4×4 images, physical guards and acknowledged cleanup. This qualification
+covers patch-reply behavior in simulation. The VGA60 product result is
+still pending.
+
+The qualification ports can hold the actual VS input-patch write reply or
+TES evaluation-patch read reply in the full two-CU GJP4 simulation.
+The replay checks that the invocation, status and data stay stable until
+the selected reply transfers. It also checks that VS cannot seal the
+input patch while its write reply is held. An independent compute command
+stays active with its argument read held while the geometry fence retires.
+The same DUT and RAM remain in use for healthy replay after cancellation
+or rejection. When cancellation is accepted before a rejected TES reply
+transfers, the geometry fence reports cancellation after the reply drains.
+
+Prepare the assertion-enabled full factory using the
+[FlashSim model instructions](TESSELLATION_DYNAMIC_PATCH_READ.md#full-patch-geometry-dut-replay).
+Pass `--joint-patch-replies` to `PrepareProtectedJointOwnerHost` and use the
+same reshard and shared-model executor settings as the full GJP4 replay
+above. The commands use four 4×4 attachments and exercise both complete
+TES layouts in isoline, triangle and quad.
+
+```sh
+run_held_patch_reply() {
+  layout=$1
+  reply=$2
+  shift 2
+  python3.13 -B scripts/qualify_native_joint_geometry_live.py \
+    --gjp4-profile --full-capacity "--original-$layout-patch" --patch-endpoints \
+    --with-companion --hold-companion-read --hold-patch-reply "$reply" \
+    --timeout 900 --executor-build "$GJP4_FULL_OUT/executor" \
+    --dut-dir "$GJP4_FULL_OUT/resharded" "$@"
+}
+for layout in full mixed; do
+  for reply in input-write evaluation-read; do
+    run_held_patch_reply "$layout" "$reply" || exit
+    for outcome in cancel reject; do
+      run_held_patch_reply "$layout" "$reply" --patch-reply-recovery "$outcome" || exit
+    done
+  done
+  run_held_patch_reply "$layout" evaluation-read --patch-reply-recovery reject-during-cancel || exit
+done
+```
+
 ### Typed DRM submission and discovery
 
 The render-node ioctl `DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY`
