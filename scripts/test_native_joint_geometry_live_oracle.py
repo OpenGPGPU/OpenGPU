@@ -1272,6 +1272,29 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                                     tessellation_mode=f'quad-fan-{winding}-{axis}', **options),
                                      bytes(expected))
 
+    def test_ordered_points_cover_boundary_then_center_independent_of_winding(self):
+        one, half, third = 0x3f800000, 0x3f000000, 0x3eaaaaaa
+        points = {
+            1: {'x': (one, 0, 0, half, third), 'y': (0, one, 0, 0, third), 'z': (0, 0, one, half, third)},
+            2: {'x': (0, half, one, one, 0, half), 'y': (0, 0, 0, one, one, half), 'z': (0,) * 6},
+        }
+        options = dict(pixel_mask=True, ordinary=True, patch_recipe='mixed',
+                       patch_endpoint='high', attribute_capacity=True)
+        color = struct.unpack_from('<4I', expected_image(0, **options), 320)
+        clear = struct.pack('<4I', *FRAME_CLEAR[0])
+        pixels = (320, 384, 576, 640, 64, 128)
+        for domain, axes in points.items():
+            for axis, words in axes.items():
+                expected = bytearray(expected_image(0, pixel_mask=True, ordinary=True, rendered=False))
+                for index, (pixel, word) in enumerate(zip(pixels, words)):
+                    sample = struct.pack('<4I', color[0] ^ index ^ word, *(value ^ index for value in color[1:]))
+                    expected[pixel:pixel + 64] = (sample + clear) * 2
+                for winding in ('ccw', 'cw'):
+                    with self.subTest(domain=domain, axis=axis, winding=winding):
+                        self.assertEqual(expected_image(0, tessellation_domain=domain,
+                                                        tessellation_mode=f'point-{winding}-{axis}', **options),
+                                         bytes(expected))
+
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []
         for record in range(RECORDS):
