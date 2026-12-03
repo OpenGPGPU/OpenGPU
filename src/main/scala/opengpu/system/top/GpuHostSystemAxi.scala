@@ -742,30 +742,32 @@ class GpuHostSystemAxi(
     }
     val jointGeometryTessellation = Option.when(jointTessellationGeometryNative) {
       val n = nativeBinnedGraphics.get
-      TessellationPatchReplyQualification.withPort(io.jointPatchReplies)(Module(
-        new TessellationJointThreeDomainGeometryJobImage(
-          gpuConfig,
-          n.vertex,
-          n.fragment,
-          sharedShader.get,
-          n.renderGraphics(graphicsConfig),
-          engines = n.engines,
-          pageBytes = n.pageBytes,
-          writeCredits = n.writeCredits,
-          tileSlots = n.tileSlots,
-          pagedCapacity = n.pagedCapacity,
-          storage = n.storage,
-          useSramBlackBoxes = useBlackBoxes,
-          payload = localPayload,
-          fragmentImageAvailable = tessellationFragmentImages,
-          sampleShading = tessellationSampleShading,
-          tessellationUniforms = tessellationUniforms,
-          primitiveIdInput = true,
-          enabled = true,
-          geometryMaskControl = jointGeometryMaskControl,
-          transformFeedback = jointGeometryFeedback
+      TessellationPatchReplyQualification.withPort(io.jointPatchReplies)(
+        Module(
+          new TessellationJointThreeDomainGeometryJobImage(
+            gpuConfig,
+            n.vertex,
+            n.fragment,
+            sharedShader.get,
+            n.renderGraphics(graphicsConfig),
+            engines = n.engines,
+            pageBytes = n.pageBytes,
+            writeCredits = n.writeCredits,
+            tileSlots = n.tileSlots,
+            pagedCapacity = n.pagedCapacity,
+            storage = n.storage,
+            useSramBlackBoxes = useBlackBoxes,
+            payload = localPayload,
+            fragmentImageAvailable = tessellationFragmentImages,
+            sampleShading = tessellationSampleShading,
+            tessellationUniforms = tessellationUniforms,
+            primitiveIdInput = true,
+            enabled = true,
+            geometryMaskControl = jointGeometryMaskControl,
+            transformFeedback = jointGeometryFeedback
+          )
         )
-      ))
+      )
     }
     val tessellationPorts = tessellation
       .map[TessellationHostPhysicalPorts](_.io)
