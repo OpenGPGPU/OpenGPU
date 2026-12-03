@@ -1241,8 +1241,7 @@ guards and acknowledged mapping and context cleanup. All 24 original
 Mesa CPU preflights and 48 host oracle tests passed.
 
 The point matrix uses equal spacing with outer level 1 set to 1.25 and
-all other levels set to one. Ordered fractional spacing is a separate
-qualification.
+all other levels set to one.
 
 ```sh
 python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
@@ -1273,15 +1272,32 @@ short edge gaps and interior center. Every draw checks GS counts, four
 and acknowledged mapping and context cleanup. All 24 original Mesa CPU
 preflights also passed.
 
+#### Ordered fractional-odd coordinates
+
+The same model passed 24 ordinary Gallium PATCHES draws with
+fractional-odd spacing across the same domains, layouts, winding orders
+and coordinates. Outer level 1 is 1.25 and the inner levels are 3.0.
+The oracle checks the ordered slots of all nine triangle-domain and
+twelve quad-domain primitives, including the short edge gaps and
+interior edges. Each fractional draw uses all 32 indexed inputs and all
+16 vertex attributes. The four 4×4 four-sample attachments, GS counts,
+image guards, application fences and acknowledged cleanup passed.
+All 24 fractional-odd Mesa CPU preflights and 50 host oracle tests passed.
+
+Reproduce both fractional matrices with the full-capacity GJP4 model.
+
 ```sh
-for layout in full mixed; do
-  for domain in triangle quad; do
-    for winding in ccw cw; do
-      for axis in x y z; do
-        python3.13 -B scripts/qualify_native_joint_geometry_live.py \
-          --gjp4-profile --full-capacity --ordinary-attribute-capacity "$domain" \
-          --ordinary-patch-layout "$layout" --tessellation-mode "fractional-even-$winding-$axis" \
-          --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
+for spacing in fractional-even fractional-odd; do
+  for layout in full mixed; do
+    for domain in triangle quad; do
+      for winding in ccw cw; do
+        for axis in x y z; do
+          python3.13 -B scripts/qualify_native_joint_geometry_live.py \
+            --gjp4-profile --full-capacity --ordinary-attribute-capacity "$domain" \
+            --ordinary-patch-layout "$layout" --tessellation-mode "$spacing-$winding-$axis" \
+            --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+        done
       done
     done
   done
