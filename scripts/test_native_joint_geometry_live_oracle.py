@@ -13,7 +13,7 @@ from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
     CONTEXT_SWITCH_RECORDS, IMAGE_OFFSET, ORDINARY_MASK_PITCH, POINT_X, POINT_Y, UNIFORM_RECOVERY_RECORDS,
     expected_image, feedback_step, mesa_case, mesa_records, observe_context_mapping, uniform_graph,
-    verify_mesa_images, verify_patch_variant_code,
+    tessellation_coordinate_words, verify_mesa_images, verify_patch_variant_code,
 )
 
 from native_graphics_uniform_oracle import SparseMemory
@@ -1237,6 +1237,19 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     self.assertEqual(expected_image(0, tessellation_domain=domain,
                                                     tessellation_mode=f'{mode}-{axis}', **options),
                                      bytes(expected))
+
+    def test_triangle_fan_reports_midpoint_center_and_all_boundary_slots(self):
+        one, half, third = 0x3f800000, 0x3f000000, 0x3eaaaaaa
+        boundary = {'x': (one, 0, 0, half, one), 'y': (0, one, 0, 0, 0),
+                    'z': (0, 0, one, half, 0)}
+        for axis, values in boundary.items():
+            for winding in ('ccw', 'cw'):
+                with self.subTest(axis=axis, winding=winding):
+                    expected = tuple(
+                        (a, b, third, 0) if winding == 'ccw' else (a, third, b, 0)
+                        for a, b in zip(values, values[1:])
+                    )
+                    self.assertEqual(tessellation_coordinate_words(1, f'triangle-fan-{winding}-{axis}'), expected)
 
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []

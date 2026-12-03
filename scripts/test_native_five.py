@@ -16,7 +16,7 @@ import re
 import runpy
 import shutil
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
-from native_joint_geometry_mesa_oracle import LEVEL_ONE_MODES, TESSELLATION_SPACING
+from native_joint_geometry_mesa_oracle import LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES, TESSELLATION_SPACING
 from native_sample_graphics_inputs import snapshot
 from owner_process_lifetime import stop_group
 ROOT=Path(__file__).resolve().parents[1]
@@ -136,11 +136,11 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
     outer_level_1 = 1.0
     if tessellation_mode and tessellation_mode not in LEVEL_ONE_MODES:
         outer_level_1 = 2.25 if tessellation_mode == 'fractional-even' else 1.25
-    winding, axis = LEVEL_ONE_MODES.get(tessellation_mode, (None, None))
+    winding, axis = ORDERED_COORDINATE_MODES.get(tessellation_mode, (None, None))
     clockwise = tessellation_mode == 'fractional-odd' or winding == 'cw'
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
         isoline_coordinates = index == 0 and tessellation_mode is not None
-        corner_axis = axis if index else None
+        corner_axis = axis if index and (index == 1 or tessellation_mode in LEVEL_ONE_MODES) else None
         name = f'domain-{index}'
         write_sources(directory, name, False)
         if attribute_capacity:
@@ -197,7 +197,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 'gl_in[0].gl_Position+vec4(gl_TessCoord.x,0.,0.,0.)', 'gl_in[0].gl_Position'))
         if tessellation_mode is not None:
             point = tessellation_mode == 'point'
-            spacing = ('equal' if point or tessellation_mode in LEVEL_ONE_MODES
+            spacing = ('equal' if point or tessellation_mode in ORDERED_COORDINATE_MODES
                        else tessellation_mode.replace('-', '_'))
             winding_qualifier = ',cw' if clockwise else ',ccw'
             modifiers = (winding_qualifier if index else '') + (',point_mode' if point else '')
