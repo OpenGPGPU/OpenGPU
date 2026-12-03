@@ -1211,6 +1211,29 @@ for layout in full mixed; do
 done
 ```
 
+#### Instanced patches with a divisor binding
+
+The full-capacity assertion-enabled two-CU GJP4 DUT passed six ordinary
+Gallium replays covering both TES layouts and all three domains. Each draw
+used base instance seven, three instances, and two 32-control-point patches
+per instance. An original vertex attribute with divisor two selected the
+same row for the first two instances and advanced to the next row for the
+third. The independent verifier checked the original binding and input data,
+both rows of output pixels including patch and primitive IDs, all six patch
+retirements and all GS primitives, and the final fence and mapping cleanup.
+The four 4×4 attachments used 4× MSAA. The 640×480 at 60 FPS product
+qualification remains pending.
+
+```sh
+for layout in full mixed; do
+  for domain in isoline triangle quad; do
+    python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+      --ordinary-draw "$domain" --ordinary-patch-layout "$layout" --ordinary-instanced-patches \
+      --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+  done
+done
+```
+
 #### Complete TES layouts with all vertex attributes
 
 The same full-capacity GJP4 DUT passed six ordinary Gallium PATCHES draws
