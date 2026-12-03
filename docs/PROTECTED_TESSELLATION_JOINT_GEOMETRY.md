@@ -837,6 +837,41 @@ for layout in full mixed; do
 done
 ```
 
+#### Geometry recovery during a held compute argument read
+
+The assertion-enabled, two-CU GJP4 factory with 128 KiB L2 passed 42
+original Mesa paired recovery records. Each TES layout, 32×64 or
+32×60 + 120, ran seven records in each of isoline, triangle and quad. Each
+sequence included a normal draw, one physical VS position read fault, one
+physical TES default-uniform read fault, and cancellation during a held
+TES default-uniform response. A healthy draw followed every fault or
+cancellation on the same DUT and RAM.
+
+For each draw fault, the geometry fence retired with the expected stage
+failure while the unrelated compute response remained held. Compute
+retired successfully after release. During cancellation, the reset
+stayed busy for another 96 held cycles after the geometry response
+drained. It acknowledged only after the compute response drained. The
+verifier checked four 4×4 attachments, physical guards, the shared Sv32
+root and acknowledged mapping and context cleanup for both layouts.
+
+The companion fault regression also passed across all three domains with
+the 32×64 layout. Each geometry fence retired with the argument response
+still held. After release, compute retired with exactly one physical
+argument read fault, and the four attachments, guards and cleanup passed.
+
+```sh
+for layout in full mixed; do
+  python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+    "--original-$layout-patch" --patch-endpoints --with-companion --hold-companion-read \
+    --paired-recovery --timeout 900 --executor-build "$GJP4_FULL_OUT/executor" \
+    --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+done
+python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+  --original-full-patch --with-companion --hold-companion-read --companion-read-fault \
+  --timeout 900 --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded"
+```
+
 ### Typed DRM submission and discovery
 
 The render-node ioctl `DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY`
