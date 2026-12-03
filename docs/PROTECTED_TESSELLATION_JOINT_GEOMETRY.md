@@ -1165,6 +1165,30 @@ for layout in full mixed; do
 done
 ```
 
+#### Ordinary patch index widths
+
+The assertion-enabled full-capacity two-CU GJP4 DUT passed all 18 ordinary
+Gallium PATCHES replays across UINT8, UINT16 and UINT32 indices, both TES
+layouts and all three domains. Each draw used 32 indexed control points and
+four 4×4 attachments at 4× MSAA. The wide-index cases placed the last
+control point above the corresponding 8-bit or 16-bit range and filled its
+truncated slot with invalid data. The independent verifier checked the
+protected index format, offsets, index bytes and vertex payload, and the
+DUT replay verified the sample images, fence retirement and acknowledged
+cleanup. The 640×480 at 60 FPS product qualification remains pending.
+
+```sh
+for layout in full mixed; do
+  for domain in isoline triangle quad; do
+    for width in 1 2 4; do
+      python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+        --ordinary-draw "$domain" --ordinary-patch-layout "$layout" --ordinary-index-bytes "$width" \
+        --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+    done
+  done
+done
+```
+
 #### Complete TES layouts with all vertex attributes
 
 The same full-capacity GJP4 DUT passed six ordinary Gallium PATCHES draws

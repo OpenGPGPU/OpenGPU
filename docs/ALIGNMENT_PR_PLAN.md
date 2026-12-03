@@ -367,6 +367,9 @@
    全容量双 CU GJP4 的反向退役顺序由 [#1027](https://github.com/OpenGPGPU/OpenGPU/pull/1027)
    验证。14 个场景共 126 条记录，其中 66 条在 patch 回复仍持有时先退役 compute，
    其余 60 条验证同一 DUT 和 RAM 的健康复用。两种 TES 布局均覆盖三域。
+   普通 Gallium PATCHES 在全容量双 CU GJP4 上通过 18 项回放，覆盖 UINT8、
+   UINT16、UINT32 索引、两种 TES 布局及三域，宽索引用例验证高位参与顶点寻址。
+   [索引宽度结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#ordinary-patch-index-widths)。
    其余联合配置及 VGA60 产品资格仍待验收。[读响应并发结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-replay-during-an-original-shader-read)
 3. **P16 最后闭合**：P16 的直接依赖补为 P17、P39、P40；只有联合验收及实际
    protected submit/retirement 完成后才计为完成。P16 不是独立串行终点。
