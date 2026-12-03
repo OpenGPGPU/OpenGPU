@@ -460,7 +460,7 @@ PATCH_REPLY_RECOVERY = {'cancel': 4, 'reject': 8, 'reject-during-cancel': 12}
 
 
 def patch_failure_mode(source, recovery):
-    if recovery == 'cancel':
+    if recovery in ('cancel', 'reject-during-cancel'):
         return 'patch-cancel'
     return 'patch-vertex-fault' if source == 'input-write' else 'patch-evaluator-fault'
 
