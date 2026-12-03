@@ -604,6 +604,7 @@ static void check_patch_layout(const struct opengpu_native_five_description *sha
 }
 
 static void make_indexed_patch_inputs(struct pipe_screen *screen, unsigned input_vertices, bool pixel_mask,
+    unsigned index_size,
     struct opengpu_native_joint_view *vertices, struct opengpu_native_joint_view *indices)
 {
     *vertices = view(screen, 256 * 16, 64);
@@ -617,13 +618,13 @@ static void make_indexed_patch_inputs(struct pipe_screen *screen, unsigned input
         const uint32_t position[] = {0x3f000000u + 0x17u + vertex, 0xbf400000u, 0u, 0x3f800000u};
         memcpy(positions + vertex * 16, position, sizeof(position));
     }
-    *indices = view(screen, input_vertices + 2, 2);
+    *indices = view(screen, (input_vertices + 2) * index_size, 2 * index_size);
     uint8_t *index_data = map_view(indices);
+    memset(index_data, 0, (input_vertices + 2) * index_size);
     index_data[0] = 4;
-    index_data[1] = 255;
+    index_data[index_size] = 255;
     for (unsigned vertex = 2; vertex <= input_vertices; vertex++)
-        index_data[vertex] = vertex + 1;
-    index_data[input_vertices + 1] = 0;
+        index_data[vertex * index_size] = vertex + 1;
 }
 
 static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources, const char *directory,
@@ -705,7 +706,13 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     pipe->set_scissor_states(pipe, 0, 1, &scissor);
 
     struct opengpu_native_joint_view vertices, indices;
-    make_indexed_patch_inputs(screen, input_vertices, true, &vertices, &indices);
+    const char *index_size_option = getenv("OPENGPU_TEST_PATCH_INDEX_BYTES");
+    unsigned index_size = 1;
+    if (index_size_option) {
+        assert(!strcmp(index_size_option, "2") || !strcmp(index_size_option, "4"));
+        index_size = (unsigned)(index_size_option[0] - '0');
+    }
+    make_indexed_patch_inputs(screen, input_vertices, true, index_size, &vertices, &indices);
     const struct pipe_vertex_buffer vb = {.stride = 16, .buffer_offset = vertices.offset,
                                           .buffer.resource = vertices.resource};
     struct opengpu_native_joint_view extra = {0};
@@ -715,11 +722,11 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     void *elements = bind_draw_attributes(pipe, attribute_capacity ? &extra : NULL, 0);
     struct pipe_resource *transferred_index = NULL;
     pipe_resource_reference(&transferred_index, indices.resource);
-    const struct pipe_draw_info info = {.mode = PIPE_PRIM_PATCHES, .index_size = 1,
+    const struct pipe_draw_info info = {.mode = PIPE_PRIM_PATCHES, .index_size = index_size,
         .primitive_restart = true, .restart_index = 255, .index.resource = transferred_index,
         .start_instance = 7, .instance_count = 1, .take_index_buffer_ownership = true};
     const struct pipe_draw_start_count_bias draw = {
-        .start = indices.offset + 1, .count = input_vertices, .index_bias = -1,
+        .start = indices.offset / index_size + 1, .count = input_vertices, .index_bias = -1,
     };
     if (feedback) {
         if (cpu_preflight)
@@ -865,7 +872,7 @@ static void submit_domain(struct pipe_context *pipe,
 
     struct pipe_screen *screen = pipe->screen;
     struct opengpu_native_joint_view vertices, indices;
-    make_indexed_patch_inputs(screen, input_vertices, pixel_mask, &vertices, &indices);
+    make_indexed_patch_inputs(screen, input_vertices, pixel_mask, 1, &vertices, &indices);
     const unsigned instances = instance_divisor ? 5 : 1;
     if (instance_divisor) {
         const float positions[][4] = {
