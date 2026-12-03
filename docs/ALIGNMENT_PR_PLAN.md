@@ -370,6 +370,9 @@
    普通 Gallium PATCHES 在全容量双 CU GJP4 上通过 18 项回放，覆盖 UINT8、
    UINT16、UINT32 索引、两种 TES 布局及三域，宽索引用例验证高位参与顶点寻址。
    [索引宽度结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#ordinary-patch-index-widths)。
+   全容量双 CU GJP4 的单次双 patch 绘制通过六项回放，覆盖两种 TES 布局和三域。
+   每次绘制核对 64 个索引、两个 patch 的独立像素、全部 GS 图元退役和清理确认。
+   [双 patch 结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#two-patches-in-one-ordinary-gallium-draw)。
    其余联合配置及 VGA60 产品资格仍待验收。[读响应并发结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-replay-during-an-original-shader-read)
 3. **P16 最后闭合**：P16 的直接依赖补为 P17、P39、P40；只有联合验收及实际
    protected submit/retirement 完成后才计为完成。P16 不是独立串行终点。

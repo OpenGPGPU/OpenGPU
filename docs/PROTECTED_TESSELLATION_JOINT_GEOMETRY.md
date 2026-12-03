@@ -1189,6 +1189,28 @@ for layout in full mixed; do
 done
 ```
 
+#### Two patches in one ordinary Gallium draw
+
+The assertion-enabled full-capacity two-CU GJP4 DUT passed all six ordinary
+Gallium PATCHES replays spanning both complete TES layouts and all three
+domains. Each call submitted two 32-control-point patches. The protected
+graph preserved all 64 index entries and both sets of endpoint data. The
+original TES incorporated its patch ID into the output, and the independent
+oracle checked distinct pixels for the two patches in all four 4×4, 4× MSAA
+attachments. The retirement receipt accounted for both patches and all GS
+primitives. Each replay confirmed the application fence and mapping cleanup.
+The 640×480 at 60 FPS product qualification remains pending.
+
+```sh
+for layout in full mixed; do
+  for domain in isoline triangle quad; do
+    python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+      --ordinary-draw "$domain" --ordinary-patch-layout "$layout" --ordinary-two-patches \
+      --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+  done
+done
+```
+
 #### Complete TES layouts with all vertex attributes
 
 The same full-capacity GJP4 DUT passed six ordinary Gallium PATCHES draws
