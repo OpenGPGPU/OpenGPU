@@ -50,11 +50,21 @@ POINT_COORDINATE_MODES = {
     f'point-{winding}-{axis}': (winding, axis)
     for winding in ('ccw', 'cw') for axis in 'xyz'
 }
-ORDERED_COORDINATE_MODES = LEVEL_ONE_MODES | TRIANGLE_FAN_MODES | QUAD_FAN_MODES | POINT_COORDINATE_MODES
+FRACTIONAL_EVEN_COORDINATE_MODES = {
+    f'fractional-even-{winding}-{axis}': (winding, axis)
+    for winding in ('ccw', 'cw') for axis in 'xyz'
+}
+ORDERED_COORDINATE_MODES = (
+    LEVEL_ONE_MODES | TRIANGLE_FAN_MODES | QUAD_FAN_MODES | POINT_COORDINATE_MODES
+    | FRACTIONAL_EVEN_COORDINATE_MODES
+)
 POINT_MODES = {'point', *POINT_COORDINATE_MODES}
-FULL_COORDINATE_SCISSOR_MODES = QUAD_FAN_MODES.keys() | POINT_COORDINATE_MODES.keys()
+FULL_COORDINATE_SCISSOR_MODES = (
+    QUAD_FAN_MODES.keys() | POINT_COORDINATE_MODES.keys() | FRACTIONAL_EVEN_COORDINATE_MODES.keys()
+)
 TESSELLATION_SPACING = {
     'equal': 0, 'fractional-even': 1, 'fractional-odd': 2, 'point': 0, **dict.fromkeys(ORDERED_COORDINATE_MODES, 0),
+    **dict.fromkeys(FRACTIONAL_EVEN_COORDINATE_MODES, 1),
 }
 # Outer level one uses 1.25 (2 equal or 3 odd segments) or 2.25 (4 even
 # segments). The other levels are 1.0. Isolines have one line, triangles
@@ -68,6 +78,7 @@ TESSELLATION_PRIMITIVES = {
     **dict.fromkeys(LEVEL_ONE_MODES, (1, 1, 2)),
     **dict.fromkeys(TRIANGLE_FAN_MODES | QUAD_FAN_MODES, (2, 4, 5)),
     **dict.fromkeys(POINT_COORDINATE_MODES, (3, 5, 6)),
+    **dict.fromkeys(FRACTIONAL_EVEN_COORDINATE_MODES, (4, 8, 10)),
 }
 # The one-line fixture's edge positions at the configured level. Fractional
 # spacing keeps the short segments at the ends and spaces all inner edges
@@ -124,6 +135,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         require(ordinary_domain == 2, 'quad-fan coordinates require a quad draw')
     if tessellation_mode in POINT_COORDINATE_MODES:
         require(ordinary_domain in (1, 2), 'ordered point coordinates require a triangle or quad draw')
+    if tessellation_mode in FRACTIONAL_EVEN_COORDINATE_MODES:
+        require(ordinary_domain in (1, 2), 'fractional-even coordinates require a triangle or quad draw')
     fields = {'context', 'cpuPreflight', 'records'}
     if 'galliumInputs' in value:
         required_flags(value, {'galliumInputs': True})
@@ -535,7 +548,22 @@ def tessellation_coordinate_words(domain, mode):
     winding, axis = ORDERED_COORDINATE_MODES[mode]
     component = 'xyz'.index(axis)
     points = mode in POINT_COORDINATE_MODES
-    if mode in TRIANGLE_FAN_MODES or (points and domain == 1):
+    if mode in FRACTIONAL_EVEN_COORDINATE_MODES:
+        # Level 2.25 produces four segments with two outer gaps of 1/18.
+        # All other edges clamp to level two, and the interior is one point.
+        scale = 1 << 24
+        near = round(Fraction(scale, 18)) / scale
+        far = 1 - near
+        if domain == 1:
+            center = (round(Fraction(scale, 3)) / scale,) * 3
+            boundary = ((1, 0, 0), (0.5, 0.5, 0), (0, 1, 0), (0, 0.5, 0.5),
+                        (0, 0, 1), (near, 0, far), (0.5, 0, 0.5), (far, 0, near), (1, 0, 0))
+        else:
+            center = (0.5, 0.5, 0)
+            boundary = ((0, 0, 0), (near, 0, 0), (0.5, 0, 0), (far, 0, 0), (1, 0, 0),
+                        (1, 0.5, 0), (1, 1, 0), (0.5, 1, 0), (0, 1, 0), (0, 0.5, 0), (0, 0, 0))
+        triangles = tuple((start, end, center) for start, end in zip(boundary, boundary[1:]))
+    elif mode in TRIANGLE_FAN_MODES or (points and domain == 1):
         # Outer level 1 splits the v=0 edge; the promoted inner level
         # contributes one barycentric center, shared by all four triangles.
         a, b, c, midpoint = (1, 0, 0), (0, 1, 0), (0, 0, 1), (0.5, 0, 0.5)
@@ -589,7 +617,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     if coordinate_words:
         pixels = ((1, 1), (2, 1), (1, 2), (2, 2))
         if tessellation_mode in FULL_COORDINATE_SCISSOR_MODES:
-            pixels += ((1, 0), (2, 0))
+            pixels += ((1, 0), (2, 0), (1, 3), (2, 3), (0, 1), (3, 1))
         colors = {pixel:
                   tuple(channel ^ index ^ word for channel, word in zip(point, words))
                   for index, (pixel, words) in enumerate(zip(pixels, coordinate_words))}

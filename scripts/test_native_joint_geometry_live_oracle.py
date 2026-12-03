@@ -1295,6 +1295,18 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                                         tessellation_mode=f'point-{winding}-{axis}', **options),
                                          bytes(expected))
 
+    def test_fractional_even_orders_short_edge_gaps_before_the_center(self):
+        near, half, far, one, third = 0x3d638e40, 0x3f000000, 0x3f71c71c, 0x3f800000, 0x3eaaaaaa
+        for domain, center, boundary in (
+            (1, third, (one, half, 0, 0, 0, near, half, far, one)),
+            (2, half, (0, near, half, far, one, one, one, half, 0, 0, 0)),
+        ):
+            rows = tuple(zip(boundary, boundary[1:]))
+            for winding in ('ccw', 'cw'):
+                with self.subTest(domain=domain, winding=winding):
+                    expected = tuple((a, b, center, 0) if winding == 'ccw' else (a, center, b, 0) for a, b in rows)
+                    self.assertEqual(tessellation_coordinate_words(domain, f'fractional-even-{winding}-x'), expected)
+
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []
         for record in range(RECORDS):
