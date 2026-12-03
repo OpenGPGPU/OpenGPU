@@ -16,7 +16,7 @@ import re
 import runpy
 import shutil
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
-from native_joint_geometry_mesa_oracle import TESSELLATION_SPACING
+from native_joint_geometry_mesa_oracle import LEVEL_ONE_MODES, TESSELLATION_SPACING
 from native_sample_graphics_inputs import snapshot
 from owner_process_lifetime import stop_group
 ROOT=Path(__file__).resolve().parents[1]
@@ -44,7 +44,7 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
 
 
 def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=False, outer_level_1=1.0,
-                             isoline_coordinates=False):
+                             isoline_coordinates=False, corner_axis=None):
     control_header = control.read_text().split('layout(vertices=', 1)[0]
     evaluation_header = evaluation.read_text().split('layout(location=7)', 1)[0]
     signature = '    uint signature = defaults[0].x ^ defaults[255].w;\n'
@@ -107,12 +107,13 @@ out mat4 d[];
     vertex = '31u * (select ^ 1u)' if endpoints else '31u ^ select'
     a_column = f'{a_columns - 1}u * (select ^ 1u)' if endpoints else f'{a_columns - 1}u ^ select'
     column = 'defaults[0].y & 3u' if endpoints else '3u ^ select'
+    corner_shader = 'layout(location=14) flat out uint coordinate;\n' if corner_axis else ''
     source = evaluation_header + f'''in mat{a_columns}x4 a[];
 in mat4 b[];
 in mat4 c[];
 in mat4 d[];
 {patch_in}layout(location=13) flat out uvec4 values;
-void main() {{
+{corner_shader}void main() {{
 ''' + signature + f'''    uint select = defaults[0].x & 1u;
     uint vertex = {vertex};
     uint a_col = {a_column};
@@ -121,6 +122,8 @@ void main() {{
 ''' + values
     if isoline_coordinates:
         source += '    shade.zw ^= uvec2(floatBitsToUint(gl_TessCoord.x));\n'
+    if corner_axis:
+        source += f'    coordinate = floatBitsToUint(gl_TessCoord.{corner_axis});\n'
     evaluation.write_text(source + ('    values = shade;\n}\n' if endpoints else '}\n'))
     if endpoints:
         variant = evaluation.with_name(evaluation.stem + '-mutated.tese')
@@ -131,10 +134,13 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False,
                            patch_endpoints=False, tessellation_mode=None):
     outer_level_1 = 1.0
-    if tessellation_mode:
+    if tessellation_mode and tessellation_mode not in LEVEL_ONE_MODES:
         outer_level_1 = 2.25 if tessellation_mode == 'fractional-even' else 1.25
+    winding, axis = LEVEL_ONE_MODES.get(tessellation_mode, (None, None))
+    clockwise = tessellation_mode == 'fractional-odd' or winding == 'cw'
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
         isoline_coordinates = index == 0 and tessellation_mode is not None
+        corner_axis = axis if index else None
         name = f'domain-{index}'
         write_sources(directory, name, False)
         if attribute_capacity:
@@ -191,16 +197,17 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 'gl_in[0].gl_Position+vec4(gl_TessCoord.x,0.,0.,0.)', 'gl_in[0].gl_Position'))
         if tessellation_mode is not None:
             point = tessellation_mode == 'point'
-            spacing = 'equal' if point else tessellation_mode.replace('-', '_')
-            winding = ',cw' if tessellation_mode == 'fractional-odd' else ',ccw'
-            modifiers = (winding if index else '') + (',point_mode' if point else '')
+            spacing = ('equal' if point or tessellation_mode in LEVEL_ONE_MODES
+                       else tessellation_mode.replace('-', '_'))
+            winding_qualifier = ',cw' if clockwise else ',ccw'
+            modifiers = (winding_qualifier if index else '') + (',point_mode' if point else '')
             evaluation = directory / f'{name}.tese'
             old_layout = f'layout({domain},equal_spacing{",ccw" if index else ""}) in;'
             evaluation.write_text(evaluation.read_text().replace(
                 old_layout, f'layout({domain},{spacing}_spacing{modifiers}) in;'))
             if point:
                 text = text.replace('layout(triangles) in;' if index else 'layout(lines) in;', 'layout(points) in;')
-            if isoline_coordinates:
+            if isoline_coordinates or corner_axis:
                 # Use one pixel per GS primitive ID inside the 2-by-2 scissor.
                 text = text.replace('gl_Position=gl_in[0].gl_Position;', '''vec4 position = gl_in[0].gl_Position;
 uint primitive = uint(gl_PrimitiveIDIn);
@@ -208,14 +215,21 @@ position.x = uintBitsToFloat(floatBitsToUint(position.x) ^ ((primitive & 1u) << 
 position.y = uintBitsToFloat(floatBitsToUint(position.y) ^ ((primitive & 2u) << 30u));
 gl_Position = position;
 ''')
-                if not point:
+                if isoline_coordinates and not point:
                     text = text.replace('forwarded=values[0]^uvec4(sum);',
                                         'forwarded=values[0]^uvec4(sum);forwarded.w=values[1].w^sum;')
+                if corner_axis:
+                    text = text.replace('layout(location=13) flat in uvec4 values[];',
+                                        'layout(location=13) flat in uvec4 values[];\n'
+                                        'layout(location=14) flat in uint coordinate[];')
+                    text = text.replace('forwarded=values[0]^uvec4(sum);',
+                                        'forwarded=values[0]^uvec4(sum);\n'
+                                        'forwarded.xyz ^= uvec3(coordinate[0], coordinate[1], coordinate[2]);\n')
         geometry.write_text(text)
         if full_patch or mixed_patch:
             write_full_patch_sources(directory / f'{name}.tesc', directory / f'{name}.tese', mixed=mixed_patch,
                                      endpoints=patch_endpoints, outer_level_1=outer_level_1,
-                                     isoline_coordinates=isoline_coordinates)
+                                     isoline_coordinates=isoline_coordinates, corner_axis=corner_axis)
 
 def check_geometry_handoff(prefix):
     """Strict test artifact reader; exported compiler data grants no permission."""
@@ -295,7 +309,7 @@ def main():
     ap.add_argument('--geometry-patch-endpoints', action='store_true',
                     help='generate the original TES endpoint and source mutation shaders')
     ap.add_argument('--geometry-tessellation-mode', choices=tuple(TESSELLATION_SPACING),
-                    help='generate a fractional-level TES fixture with the specified layout')
+                    help='generate a non-integer level or ordered unit-corner TES fixture')
     ap.add_argument('--five-chain-handoff',action='store_true',help='export and bind the original five-stage description, geometry handoff and all 65 uniform views')
 
     ap.add_argument('--reuse-objects',action='store_true',help='reuse only private objects with exact argv/object/MMD-input SHA receipts from an earlier active build');ap.add_argument('--sanitize',action='store_true');ap.add_argument('--negative-controls',action='store_true');a=ap.parse_args()

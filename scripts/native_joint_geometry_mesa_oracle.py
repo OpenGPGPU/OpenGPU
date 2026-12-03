@@ -34,7 +34,13 @@ VERTEX_MUTATION_XOR = 0x5aa55aa5
 UNIFORM_REBIND_RECORDS = 2 * RECORDS
 REBOUND_WINDOWS = {35: 23, 71: 72}
 PATCH_LAYOUTS = {'full': (64, 32, 0), 'mixed': (60, 32, 120)}
-TESSELLATION_SPACING = {'equal': 0, 'fractional-even': 1, 'fractional-odd': 2, 'point': 0}
+LEVEL_ONE_MODES = {
+    f'level-one-{winding}-{axis}': (winding, axis)
+    for winding in ('ccw', 'cw') for axis in 'xyz'
+}
+TESSELLATION_SPACING = {
+    'equal': 0, 'fractional-even': 1, 'fractional-odd': 2, 'point': 0, **dict.fromkeys(LEVEL_ONE_MODES, 0),
+}
 # Outer level one uses 1.25 (2 equal or 3 odd segments) or 2.25 (4 even
 # segments). The other levels are 1.0. Isolines have one line, triangles
 # have a center or a three-vertex inner ring, and quads have 1 or 4 interior
@@ -44,6 +50,7 @@ TESSELLATION_PRIMITIVES = {
     'fractional-even': (4, 8, 10),
     'fractional-odd': (3, 9, 12),
     'point': (3, 5, 6),
+    **dict.fromkeys(LEVEL_ONE_MODES, (1, 1, 2)),
 }
 # The one-line fixture's edge positions at the configured level. Fractional
 # spacing keeps the short segments at the ends and spaces all inner edges
@@ -53,6 +60,7 @@ ISOLINE_EDGE_COORDINATES = {
     'fractional-even': (0, Fraction(1, 18), Fraction(1, 2), Fraction(17, 18), 1),
     'fractional-odd': (0, Fraction(1, 10), Fraction(9, 10), 1),
     'point': (0, Fraction(1, 2), 1),
+    **dict.fromkeys(LEVEL_ONE_MODES, (0, 1)),
 }
 PATCH_ENDPOINT_VARIANTS = ('high', 'low', 'mutation')
 PATCH_ENDPOINT_RECORDS = RECORDS * len(PATCH_ENDPOINT_VARIANTS)
@@ -309,7 +317,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     require(sequence[point_word:point_word + 2] == (int(point), TESSELLATION_SPACING[tessellation_mode]),
             'published GNT changed the original TES point mode or spacing')
     if domain:
-        require(sequence[214] == int(tessellation_mode == 'fractional-odd'),
+        require(sequence[214] == int(tessellation_mode == 'fractional-odd' or
+                                     LEVEL_ONE_MODES.get(tessellation_mode, (None, None))[0] == 'cw'),
                 'published GNT changed the original TES winding')
     if ordinary:
         viewport = 484 if domain == 0 else 485
@@ -489,10 +498,33 @@ def uniform_stage_sums(rebound, upper_geometry_bindings):
     return sums
 
 
+def tessellation_coordinate_words(domain, mode):
+    if mode is None:
+        return ()
+    if domain == 0:
+        scale = 1 << 24
+        words = [bits(round(coordinate * scale) / scale) for coordinate in ISOLINE_EDGE_COORDINATES[mode]]
+        return tuple((0, 0, left, right) for left, right in zip(words, words if mode == 'point' else words[1:]))
+    if mode not in LEVEL_ONE_MODES:
+        return ()
+    if domain == 1:
+        triangles = (((1, 0, 0), (0, 1, 0), (0, 0, 1)),)
+    else:
+        # The unit square is split along its lower-left to upper-right diagonal.
+        a, b, c, d = (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)
+        triangles = ((a, b, c), (a, c, d))
+    winding, axis = LEVEL_ONE_MODES[mode]
+    if winding == 'cw':
+        triangles = tuple((a, c, b) for a, b, c in triangles)
+    component = 'xyz'.index(axis)
+    return tuple(tuple(bits(vertex[component]) for vertex in triangle) + (0,)
+                 for triangle in triangles)
+
+
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
-                   primitive_id=0, isoline_mode=None):
+                   primitive_id=0, tessellation_domain=None, tessellation_mode=None):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -508,13 +540,11 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     # primitive ID, so the final samples must contain the last primitive's ID.
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)
     colors = {(x, POINT_Y): tuple(channel ^ primitive_id for channel in point) for x in point_x}
-    if isoline_mode is not None:
-        scale = 1 << 24
-        words = [bits(round(coordinate * scale) / scale) for coordinate in ISOLINE_EDGE_COORDINATES[isoline_mode]]
-        pairs = zip(words, words if isoline_mode == 'point' else words[1:])
+    coordinate_words = tessellation_coordinate_words(tessellation_domain, tessellation_mode)
+    if coordinate_words:
         colors = {(1 + (index & 1), 1 + (index >> 1)):
-                  (point[0] ^ index, point[1] ^ index, point[2] ^ index ^ left, point[3] ^ index ^ right)
-                  for index, (left, right) in enumerate(pairs)}
+                  tuple(channel ^ index ^ word for channel, word in zip(point, words))
+                  for index, words in enumerate(coordinate_words)}
     samples = 4 if pixel_mask else 1
     pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
     offset = 0 if ordinary else IMAGE_OFFSET
@@ -550,7 +580,7 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            uniform_rebound=row.get('uniformRebound', False),
                                            upper_geometry_bindings='uniformRebound' in row and row['domain'] == 2,
                                            primitive_id=row.get('tessellationPrimitives', 1) - 1,
-                                           isoline_mode=row.get('tessellationMode') if row['domain'] == 0 else None))
+                                           tessellation_domain=row['domain'], tessellation_mode=row.get('tessellationMode')))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

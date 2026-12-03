@@ -1209,7 +1209,34 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                      color[2] ^ index ^ left, color[3] ^ index ^ right)
                 initialized[pixel:pixel + 64] = (sample + clear) * 2
             with self.subTest(mode=mode):
-                self.assertEqual(expected_image(0, isoline_mode=mode, **options), bytes(initialized))
+                self.assertEqual(expected_image(0, tessellation_domain=0, tessellation_mode=mode, **options),
+                                 bytes(initialized))
+
+    def test_unit_triangle_and_quad_coordinates_distinguish_vertex_order_and_winding(self):
+        corners = {
+            (1, 'level-one-ccw'): (0x421,),
+            (1, 'level-one-cw'): (0x241,),
+            (2, 'level-one-ccw'): (0x310, 0x230),
+            (2, 'level-one-cw'): (0x130, 0x320),
+        }
+        options = dict(pixel_mask=True, ordinary=True, patch_recipe='mixed',
+                       patch_endpoint='high', attribute_capacity=True)
+        color = struct.unpack_from('<4I', expected_image(0, **options), 320)
+        clear = struct.pack('<4I', *FRAME_CLEAR[0])
+        for (domain, mode), primitives in corners.items():
+            expected = bytearray(expected_image(0, pixel_mask=True, ordinary=True, rendered=False))
+            for axis, bit in zip('xyz', (1, 2, 4)):
+                for index, corner in enumerate(primitives):
+                    pixel = 320 + 64 * index
+                    words = [0x3f800000 if corner & (bit << (4 * vertex)) else 0
+                             for vertex in range(3)]
+                    sample = struct.pack('<4I', *(value ^ index ^ word
+                                                   for value, word in zip(color, (*words, 0))))
+                    expected[pixel:pixel + 64] = (sample + clear) * 2
+                with self.subTest(domain=domain, mode=mode, axis=axis):
+                    self.assertEqual(expected_image(0, tessellation_domain=domain,
+                                                    tessellation_mode=f'{mode}-{axis}', **options),
+                                     bytes(expected))
 
     def test_original_mesa_gates_all_mrt_bytes_and_foreign_views(self):
         rows = []

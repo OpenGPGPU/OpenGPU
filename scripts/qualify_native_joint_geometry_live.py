@@ -712,7 +712,7 @@ def main():
     parser.add_argument('--ordinary-patch-layout', choices=tuple(PATCH_LAYOUTS),
                         help='use all 32 indexed inputs and a complete TES layout with an ordinary draw')
     parser.add_argument('--tessellation-mode', choices=tuple(TESSELLATION_SPACING),
-                        help='qualify a specified TES layout at a non-integer level on an ordinary patch draw')
+                        help='qualify non-integer levels or ordered unit corners on an ordinary patch draw')
     parser.add_argument('--cross-context', action='store_true',
                         help='alternate two context roots through patch draws, a TES fault and a reset')
     parser.add_argument('--with-companion', action='store_true',
