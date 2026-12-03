@@ -954,6 +954,15 @@ static int draw_option_domain(const char *option, const char *prefix)
 
 int main(int argc, char **argv)
 {
+    enum joint_geometry_live_recipe patch_failure = JOINT_GEOMETRY_LIVE_NORMAL;
+    if (argc > 4) {
+        const char *last = argv[argc - 1];
+        if (!strcmp(last, "--patch-evaluator-fault")) patch_failure = JOINT_GEOMETRY_LIVE_MESA_PATCH_EVALUATOR_FAULT;
+        if (!strcmp(last, "--patch-vertex-fault")) patch_failure = JOINT_GEOMETRY_LIVE_MESA_PATCH_VERTEX_FAULT;
+        if (!strcmp(last, "--patch-cancel")) patch_failure = JOINT_GEOMETRY_LIVE_MESA_PATCH_CANCEL;
+    }
+    if (patch_failure != JOINT_GEOMETRY_LIVE_NORMAL)
+        --argc;
     const bool pair_recovery = argc > 4 && !strcmp(argv[argc - 1], "--paired-recovery");
     if (pair_recovery)
         --argc;
@@ -1024,9 +1033,12 @@ int main(int argc, char **argv)
         return 2;
     if (pair_recovery && !(geometry_first && patch_endpoints && gjp4_profile))
         return 2;
+    if (patch_failure != JOINT_GEOMETRY_LIVE_NORMAL && !(geometry_first && patch_endpoints && gjp4_profile && !pair_recovery))
+        return 2;
     if (paired) recipe = geometry_first ? JOINT_GEOMETRY_LIVE_MESA_GEOMETRY_FIRST : JOINT_GEOMETRY_LIVE_MESA_PAIRED;
     if (cross_context) recipe = JOINT_GEOMETRY_LIVE_MESA_CONTEXT_SWITCH;
     if (pair_recovery) recipe = JOINT_GEOMETRY_LIVE_MESA_PAIRED_RECOVERY;
+    if (patch_failure != JOINT_GEOMETRY_LIVE_NORMAL) recipe = patch_failure;
     if (argc != 4 && (argc != 5 ||
         (!uniform_recovery && !uniform_rebind && !vertex_mutation && !full_patch_run && !mixed_patch_run &&
          !paired && !instance_divisor && !pixel_mask && !attribute_capacity))) {
@@ -1105,7 +1117,7 @@ int main(int argc, char **argv)
     const unsigned per_domain = cross_context ? JOINT_GEOMETRY_MESA_CONTEXT_PER_DOMAIN :
         pair_recovery ? JOINT_GEOMETRY_MESA_PAIRED_RECOVERY_PER_DOMAIN :
         uniform_recovery ? JOINT_GEOMETRY_MESA_RECOVERY_PER_DOMAIN :
-        patch_endpoints ? 3 : vertex_mutation || uniform_rebind ? 2 : 1;
+        patch_endpoints ? JOINT_GEOMETRY_MESA_PATCH_ENDPOINTS_PER_DOMAIN : vertex_mutation || uniform_rebind ? 2 : 1;
     const unsigned count = per_domain * JOINT_GEOMETRY_LIVE_RECORDS;
     const unsigned fragment_abi = abi10 ? 10 : 5;
     const unsigned input_vertices = patch_endpoints ? PATCH_CONTROL_POINTS : 2;

@@ -13,9 +13,13 @@ MODES = ('normal', 'write-fault', 'read-fault', 'cancel', 'normal-healthy')
 VERTEX_READ_FAULT = 'vertex-read-fault'
 FRAGMENT_READ_FAULT = 'fragment-read-fault'
 READ_FAULT_MODES = ('read-fault', VERTEX_READ_FAULT, FRAGMENT_READ_FAULT)
-GEOMETRY_MODES = (*MODES, VERTEX_READ_FAULT, FRAGMENT_READ_FAULT)
+PATCH_REPLY_FAILURES = {
+    'patch-evaluator-fault': (1, 5), 'patch-vertex-fault': (2, 5), 'patch-cancel': (4, 0),
+}
+GEOMETRY_MODES = (*MODES, VERTEX_READ_FAULT, FRAGMENT_READ_FAULT, *PATCH_REPLY_FAILURES)
 FAULT_STATUS = {
     'write-fault': (3, 6), 'read-fault': (1, 5), VERTEX_READ_FAULT: (2, 5), FRAGMENT_READ_FAULT: (3, 6),
+    **PATCH_REPLY_FAILURES,
 }
 IMAGE_BYTES = 1024
 WRITE_FAULT_OFFSET = 64
@@ -60,7 +64,7 @@ def detail_prefix(mode, context, row):
     status, stage = FAULT_STATUS.get(mode, (0, 0))
     clear_only = 0x40 if not status and row.get('clearOnly', False) else 0
     flags = 0x80 | clear_only | stage << 3 | status
-    retired = 0 if mode in ('read-fault', VERTEX_READ_FAULT) else row.get('retiredRanges', 1)
+    retired = 0 if mode in ('read-fault', VERTEX_READ_FAULT, *PATCH_REPLY_FAILURES) else row.get('retiredRanges', 1)
     return (MAGIC, flags, 0, context, row['pass'], row['generation'],
             row.get('capturedEntries', 1), retired)
 
@@ -256,8 +260,8 @@ def receipt_words(value, phase, command, context, row, *, mode='normal', read_fa
     require(detail[:8] == detail_prefix(mode, context, row) and
             read and not read & 63 and status & 2 and not status & ~0x23,
             'GNZ3 does not describe the expected joint geometry retirement')
-    if mode == VERTEX_READ_FAULT:
-        require(not any(detail[8:16]), 'vertex read fault published patch or frame output')
+    if mode in (VERTEX_READ_FAULT, *PATCH_REPLY_FAILURES):
+        require(not any(detail[8:16]), 'failed geometry published patch or frame output')
     if mode == FRAGMENT_READ_FAULT:
         require(detail[8:10] == (1, 0) and not any(detail[12:16]),
                 'fragment read fault must retire one patch without image stores or resolves')
@@ -283,7 +287,8 @@ def retired_receipt(value, held, command, context, row, *, mode='normal', read_f
                             read_fault_line=read_fault_line)
     require(payload == held, 'retired DUT receipt changed held GNZ3 ownership or counters')
     require(uint(value.get('serviceCycles'), 64) > 0 and
-            (mode in (*READ_FAULT_MODES, 'write-fault') or uint(value.get('writeBusBytes'), 64) > 0),
+            (mode in (*READ_FAULT_MODES, 'write-fault', *PATCH_REPLY_FAILURES) or
+             uint(value.get('writeBusBytes'), 64) > 0),
             'no observed service or required writes for the geometry record')
     return b'OGJR0001' + payload + struct.pack('<4I', status, 1, 0, int(not companion_pending))
 
@@ -392,7 +397,8 @@ def capture(data, discovery, context, row, *, recovery=False, mode=None):
     require(mode in GEOMETRY_MODES, 'invalid protected geometry capture mode')
     magic = {'normal': b'OGCAP007', 'write-fault': b'OGCAP008', 'cancel': b'OGCAP009',
              'normal-healthy': b'OGCAP007', 'read-fault': b'OGCAP010',
-             VERTEX_READ_FAULT: b'OGCAP012', FRAGMENT_READ_FAULT: b'OGCAP011'}[mode]
+             VERTEX_READ_FAULT: b'OGCAP012', FRAGMENT_READ_FAULT: b'OGCAP011',
+             **dict.fromkeys(PATCH_REPLY_FAILURES, b'OGCAP007')}[mode]
     require(data[:8] == magic, 'wrong protected joint geometry capture format')
     cursor = 8
 
@@ -449,6 +455,16 @@ def capture(data, discovery, context, row, *, recovery=False, mode=None):
     return command, regs, writable, fault
 
 
+PATCH_REPLY_SOURCES = {'input-write': 1, 'evaluation-read': 2}
+PATCH_REPLY_RECOVERY = {'cancel': 4, 'reject': 8, 'reject-during-cancel': 12}
+
+
+def patch_failure_mode(source, recovery):
+    if recovery == 'cancel':
+        return 'patch-cancel'
+    return 'patch-vertex-fault' if source == 'input-write' else 'patch-evaluator-fault'
+
+
 @dataclass(frozen=True)
 class GeometryPair:
     record: int
@@ -461,6 +477,8 @@ class GeometryPair:
     hold_channel: str = 'write'
     companion_fault: bool = False
     geometry_first: bool = False
+    patch_reply: str | None = None
+    patch_recovery: str | None = None
 
     def with_read_hold(self, line, writable, *, companion_fault=False):
         require(0 < line <= (1 << 32) - 64 and not line & 63 and
@@ -472,15 +490,24 @@ class GeometryPair:
         return replace(self, hold_first=line, hold_end=line + 64, hold_channel='read',
                        companion_fault=companion_fault)
 
-    def with_companion_hold(self, writable, *, companion_fault=False):
+    def with_companion_hold(self, writable, *, companion_fault=False, patch_reply=None, patch_recovery=None):
         line = self.companion_line
         require(0 < line <= (1 << 32) - 64 and not line & 63 and
                 all(line + 64 <= first or end <= line for first, end in writable),
                 'held companion read requires its independent read-only physical line')
-        return replace(self, geometry_first=True, companion_fault=companion_fault)
+        require(patch_reply is None or (patch_reply in PATCH_REPLY_SOURCES and not companion_fault),
+                'patch reply hold requires a known source and a healthy companion')
+        require(patch_recovery is None or (patch_reply and patch_recovery in PATCH_REPLY_RECOVERY and
+                (patch_recovery != 'reject-during-cancel' or patch_reply == 'evaluation-read')),
+                'patch reply recovery requires a held patch response')
+        return replace(self, geometry_first=True, companion_fault=companion_fault,
+                       patch_reply=patch_reply, patch_recovery=patch_recovery)
 
     def plan(self):
         if self.geometry_first:
+            if self.patch_reply:
+                control = PATCH_REPLY_SOURCES[self.patch_reply] | PATCH_REPLY_RECOVERY.get(self.patch_recovery, 0)
+                return struct.pack('<8sIQ', b'OGJPG003', control, self.companion_line)
             magic = b'OGJPG002' if self.companion_fault else b'OGJPG001'
             return struct.pack('<8sQ', magic, self.companion_line)
         if self.hold_channel == 'read':
@@ -536,14 +563,21 @@ def paired_capture(data, discovery, context, row, memory, *, mode='normal'):
         'read-fault': (b'OGCAP014', b'OGCAP010'),
         VERTEX_READ_FAULT: (b'OGCAP015', b'OGCAP012'),
         'cancel': (b'OGCAP016', b'OGCAP009'),
+        **dict.fromkeys(PATCH_REPLY_FAILURES, (b'OGCAP017', b'OGCAP007')),
     }
     require(mode in formats and len(data) >= 16 and data[:8] == formats[mode][0],
             'original paired replay requires the paired capture wire')
-    companion, count = struct.unpack_from('<2I', data, 8)
-    end = 16 + count * 16
+    offset = 8
+    if mode in PATCH_REPLY_FAILURES:
+        require(len(data) >= 20 and struct.unpack_from('<I', data, offset)[0] == PATCH_REPLY_FAILURES[mode][0],
+                'paired patch capture changed its expected completion status')
+        offset += 4
+    companion, count = struct.unpack_from('<2I', data, offset)
+    start = offset + 8
+    end = start + count * 16
     require(count == 24 and companion < 256 and end + 16 <= len(data),
             'paired kernel enqueue is incomplete')
-    actions = list(struct.iter_unpack('<4I', data[16:end]))
+    actions = list(struct.iter_unpack('<4I', data[start:end]))
     pc, args = actions[3][2], actions[4][2]
     writes = [(0xc4, companion), (0xc8, 0), (0xcc, pc), (0xd0, args)]
     writes.extend((address, 1) for address in range(0xd4, 0xec, 4))

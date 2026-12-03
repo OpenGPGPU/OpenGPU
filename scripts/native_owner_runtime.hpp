@@ -694,15 +694,34 @@ void cancel_joint_read(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
 struct GeometryPairPlan {
   uint64_t first,end,companion_line;
   bool hold_geometry_read,geometry_first,companion_fault;
+  enum class PatchReply { none, input_write, evaluation_read };
+  PatchReply patch_reply=PatchReply::none;
+  bool cancel_patch_owner=false, reject_patch_access=false;
 };
 inline GeometryPairPlan read_geometry_pair_plan(const std::filesystem::path &path,const JointGeometryCapture &capture) {
   std::ifstream plan(path,std::ios::binary);
   std::string format(8, '\0');
   plan.read(format.data(),format.size());
-  if(format=="OGJPG001" || format=="OGJPG002") {
+  if(format=="OGJPG001" || format=="OGJPG002" || format=="OGJPG003") {
+    auto patch_reply=GeometryPairPlan::PatchReply::none;
+    bool cancel_patch_owner=false,reject_patch_access=false;
+    if(format=="OGJPG003") {
+      const auto control=read_le(plan,4),reply=control&3u;
+      require(!(control&~15u),"invalid patch reply control");
+      require(reply==1 || reply==2,"invalid patch reply selector");
+      patch_reply=static_cast<GeometryPairPlan::PatchReply>(reply);
+      cancel_patch_owner=control&4u;
+      reject_patch_access=control&8u;
+      require(!(reply==1 && cancel_patch_owner && reject_patch_access),
+        "VS rejection and cancellation require separate patch cases");
+    }
     const auto line=joint_read_line(plan,capture);
-    return {line,line+64,line,false,true,format=="OGJPG002"};
+    const unsigned status=reject_patch_access?
+      (patch_reply==GeometryPairPlan::PatchReply::input_write ? 2 : 1) : cancel_patch_owner ? 4 : 0;
+    require(capture.patch_status==status,"paired plan changed the captured patch outcome");
+    return {line,line+64,line,false,true,format=="OGJPG002",patch_reply,cancel_patch_owner,reject_patch_access};
   }
+  require(!capture.patch_status,"patch failure capture requires a patch hold plan");
   const bool companion_fault=format=="OGJPF001";
   const bool hold_read=companion_fault || format=="OGJPR002";
   require(bool(plan) && (hold_read || format=="OGJPP001"),"unknown geometry pair plan");
@@ -810,6 +829,81 @@ unsigned submit_geometry_pair(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   });
   agent.release_response_hold();
   return unsigned(read_faults);
+}
+
+template<class Model>
+auto sample_patch_reply(Model &model,int) -> decltype(model.sample_joint_patch_reply(),void()) {
+  model.sample_joint_patch_reply();
+}
+template<class Model>
+void sample_patch_reply(Model &,long) {}
+
+template<class Sim>
+auto submit_pair_with_held_patch_reply(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
+    const JointGeometryCapture &capture,const GeometryPairPlan &plan,int)
+    -> decltype(sim.model->io_jointPatchReplies_holdInputWrite=0,unsigned{}) {
+  using PatchReply=GeometryPairPlan::PatchReply;
+  auto &model=*sim.model;
+  const bool input=plan.patch_reply==PatchReply::input_write;
+  const auto source=input ? 0u : 2u;
+  model.io_jointPatchReplies_holdInputWrite=input;
+  model.io_jointPatchReplies_holdEvaluationRead=!input;
+  model.io_jointPatchReplies_rejectHeldAccess=plan.reject_patch_access;
+  bus.action(capture.trace.back());
+  auto available=[&] {
+    sample_patch_reply(model,0);
+    return model.io_jointPatchReplies_reply_valid && model.io_jointPatchReplies_reply_bits_source==source;
+  };
+  auto contents=[&] {
+    return std::array<uint32_t,3>{model.io_jointPatchReplies_reply_bits_invocation,
+      model.io_jointPatchReplies_reply_bits_result_status,model.io_jointPatchReplies_reply_bits_result_data};
+  };
+  while(!available()) {
+    require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
+      "geometry completed before the selected SRAM reply was available");
+    bus.wait_before_status_poll(32);
+  }
+  const auto held=contents();
+  require(held[0]==0 && held[1]==unsigned(plan.reject_patch_access),"unexpected status of the original patch access");
+  const auto start=bus.cycles;
+  const auto initial_holds=agent.held_read_cycles();
+  agent.arm_response_hold(ResponseChannel::read,plan.first,plan.end,true);
+  for(const auto &action:capture.companion->trace)bus.action(action);
+  auto check_pending=[&] {
+    require(available() && contents()==held && !model.io_jointPatchReplies_replyAccepted,
+      "held patch SRAM reply changed or was consumed early");
+    require(!input || !model.io_jointPatchReplies_inputSealed,"input sealed before the VS write reply drained");
+    require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
+      "a paired owner completed before the patch reply drained");
+  };
+  while(agent.held_read_cycles()-initial_holds<=capture.hold_cycles) {
+    check_pending();
+    bus.wait_before_status_poll(32);
+  }
+  check_pending();
+  if(plan.cancel_patch_owner) {
+    model.io_jointPatchReplies_cancelGeometry=1;
+    bus.step();
+    model.io_jointPatchReplies_cancelGeometry=0;
+    for(unsigned cycle=0;cycle<capture.hold_cycles;++cycle)check_pending();
+  }
+  model.io_jointPatchReplies_holdInputWrite=0;
+  model.io_jointPatchReplies_holdEvaluationRead=0;
+  model.io_jointPatchReplies_rejectHeldAccess=0;
+  bool accepted=false;
+  bus.step([&](auto &dut) {
+    accepted=available() && contents()==held && dut.io_jointPatchReplies_replyAccepted;
+  });
+  require(accepted,"the selected SRAM reply did not transfer after release");
+  std::cout<<"Original "<<(input?"VS patch write":"TES patch read")
+    <<" reply drained after "<<bus.cycles-start<<" held cycles while compute awaited memory\n";
+  return 0;
+}
+
+template<class Sim>
+unsigned submit_pair_with_held_patch_reply(Sim &,Agent &,ReplayBus<Sim> &,
+    const JointGeometryCapture &,const GeometryPairPlan &,long) {
+  throw std::runtime_error("selected GJP4 simulation lacks the joint patch reply qualification ports");
 }
 
 template<class Sim>
@@ -930,7 +1024,12 @@ std::pair<uint64_t,uint64_t> active_records(Sim &sim,Agent &agent,ReplayBus<Sim>
         if(capture.cancel_read || capture.uniform_read_fault!=JointUniformReadFault::none)
           require(pair->geometry_first && !pair->companion_fault,
             "paired geometry fault or cancellation requires a held healthy compute read");
+        require(pair->patch_reply==GeometryPairPlan::PatchReply::none ||
+          (!capture.cancel_read && capture.uniform_read_fault==JointUniformReadFault::none),
+          "patch reply holds require an original draw without AXI fault injection");
         submit=[&] {
+          if(pair->patch_reply!=GeometryPairPlan::PatchReply::none)
+            return submit_pair_with_held_patch_reply(sim,agent,bus,capture,*pair,0);
           if(pair->geometry_first)return submit_pair_with_held_compute(agent,bus,capture,*pair,read_fault_line);
           return submit_geometry_pair(sim,agent,bus,capture,*pair,session,stem,n,response_timeout);
         };
