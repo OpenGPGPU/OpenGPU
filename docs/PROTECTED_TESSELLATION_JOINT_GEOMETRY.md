@@ -1208,8 +1208,7 @@ and context cleanup. All 24 Mesa CPU preflights and 47 host oracle tests
 passed.
 
 This matrix covers a single asymmetric equal-spacing level selection.
-Ordered non-unit fractional spacing and point output in these domains
-remain pending.
+The following section covers ordered point output at the same levels.
 
 ```sh
 python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
@@ -1220,6 +1219,40 @@ for layout in full mixed; do
         python3.13 -B scripts/qualify_native_joint_geometry_live.py \
           --gjp4-profile --full-capacity --ordinary-attribute-capacity "$domain" \
           --ordinary-patch-layout "$layout" --tessellation-mode "$domain-fan-$winding-$axis" \
+          --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+      done
+    done
+  done
+done
+```
+
+#### Ordered point output on subdivided triangles and quads
+
+The full-capacity two-CU GJP4 FlashSim model passed 24 ordinary Gallium
+PATCHES draws across both patch layouts, triangle and quad, both winding
+qualifiers, and all three `gl_TessCoord` components. The original
+point-mode TES emits five triangle-domain points or six quad-domain
+points. The independent image oracle checks their boundary order,
+the split-edge midpoint and the interior point. Both winding qualifiers
+yield the same point order. Each draw uses 32 indexed inputs, all 16
+vertex attributes and four 4×4 MRT attachments with four samples each.
+The replay checks all GS primitive counts, the application fence, image
+guards and acknowledged mapping and context cleanup. All 24 original
+Mesa CPU preflights and 48 host oracle tests passed.
+
+The point matrix uses equal spacing with outer level 1 set to 1.25 and
+all other levels set to one. Ordered fractional spacing is a separate
+qualification.
+
+```sh
+python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
+for layout in full mixed; do
+  for domain in triangle quad; do
+    for winding in ccw cw; do
+      for axis in x y z; do
+        python3.13 -B scripts/qualify_native_joint_geometry_live.py \
+          --gjp4-profile --full-capacity --ordinary-attribute-capacity "$domain" \
+          --ordinary-patch-layout "$layout" --tessellation-mode "point-$winding-$axis" \
           --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
       done
     done
