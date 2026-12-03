@@ -16,7 +16,7 @@ import re
 import runpy
 import shutil
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
-from native_joint_geometry_mesa_oracle import LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES, TESSELLATION_SPACING
+from native_joint_geometry_mesa_oracle import LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES, QUAD_FAN_MODES, TESSELLATION_SPACING, TRIANGLE_FAN_MODES
 from native_sample_graphics_inputs import snapshot
 from owner_process_lifetime import stop_group
 ROOT=Path(__file__).resolve().parents[1]
@@ -140,7 +140,10 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
     clockwise = tessellation_mode == 'fractional-odd' or winding == 'cw'
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
         isoline_coordinates = index == 0 and tessellation_mode is not None
-        corner_axis = axis if index and (index == 1 or tessellation_mode in LEVEL_ONE_MODES) else None
+        quad_fan = index == 2 and tessellation_mode in QUAD_FAN_MODES
+        ordered = (index != 0 and tessellation_mode in LEVEL_ONE_MODES or
+                   index == 1 and tessellation_mode in TRIANGLE_FAN_MODES or quad_fan)
+        corner_axis = axis if ordered else None
         name = f'domain-{index}'
         write_sources(directory, name, False)
         if attribute_capacity:
@@ -208,13 +211,18 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
             if point:
                 text = text.replace('layout(triangles) in;' if index else 'layout(lines) in;', 'layout(points) in;')
             if isoline_coordinates or corner_axis:
-                # Use one pixel per GS primitive ID inside the 2-by-2 scissor.
-                text = text.replace('gl_Position=gl_in[0].gl_Position;', '''vec4 position = gl_in[0].gl_Position;
+                # Primitive IDs 0–3 use the inner 2×2 pixels. The fifth
+                # quad fan primitive uses the pixel directly above ID 0.
+                y_bits = '((primitive & 2u) << 30u)'
+                if quad_fan:
+                    y_bits += ' ^ ((primitive & 4u) << 20u) ^ ((primitive & 4u) << 21u) ^ ((primitive & 4u) << 22u)'
+                text = text.replace('gl_Position=gl_in[0].gl_Position;', f'''vec4 position = gl_in[0].gl_Position;
 uint primitive = uint(gl_PrimitiveIDIn);
 position.x = uintBitsToFloat(floatBitsToUint(position.x) ^ ((primitive & 1u) << 31u));
-position.y = uintBitsToFloat(floatBitsToUint(position.y) ^ ((primitive & 2u) << 30u));
+position.y = uintBitsToFloat(floatBitsToUint(position.y) ^ {y_bits});
 gl_Position = position;
 ''')
+            if isoline_coordinates or corner_axis:
                 if isoline_coordinates and not point:
                     text = text.replace('forwarded=values[0]^uvec4(sum);',
                                         'forwarded=values[0]^uvec4(sum);forwarded.w=values[1].w^sum;')

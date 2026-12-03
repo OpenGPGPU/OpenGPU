@@ -22,7 +22,7 @@ from native_joint_geometry_live_oracle import (
     reset_receipt, retired_receipt, verify_guards,
 )
 from native_joint_geometry_mesa_oracle import (
-    CONTEXT_SWITCH_RECORDS, PAIRED_RECOVERY_CASES, PAIRED_RECOVERY_RECORDS, PATCH_ENDPOINT_RECORDS, PATCH_LAYOUTS,
+    CONTEXT_SWITCH_RECORDS, PAIRED_RECOVERY_CASES, PAIRED_RECOVERY_RECORDS, PATCH_ENDPOINT_RECORDS, PATCH_LAYOUTS, QUAD_FAN_MODES,
     UNIFORM_REBIND_RECORDS, UNIFORM_RECOVERY_RECORDS,
     TESSELLATION_SPACING, TRIANGLE_FAN_MODES, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS, mesa_case, mesa_records,
     observe_context_mapping, protected_graph,
@@ -85,6 +85,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                        OPENGPU_NATIVE_HOST_TIMEOUT=str(timeout),
                        ASAN_OPTIONS='detect_leaks=0:halt_on_error=1',
                        UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
+    if tessellation_mode in QUAD_FAN_MODES:
+        environment['OPENGPU_TEST_FULL_COORDINATE_SCISSOR'] = '1'
     if mesa_root is not None:
         dependencies = mesa_root / 'depends'
         mesa, build, sdk = (dependencies / path for path in ('mesa', 'mesa-build', 'aarch64-root'))
@@ -750,6 +752,8 @@ def main():
         parser.error('--tessellation-mode requires --ordinary-patch-layout')
     if args.tessellation_mode in TRIANGLE_FAN_MODES and ordinary_draw != 'triangle':
         parser.error('triangle-fan coordinate modes require an ordinary triangle draw')
+    if args.tessellation_mode in QUAD_FAN_MODES and ordinary_draw != 'quad':
+        parser.error('quad-fan coordinate modes require an ordinary quad draw')
     if args.uniform_stage and not args.original_uniform_recovery:
         parser.error('--uniform-stage requires --original-uniform-recovery')
     if args.original_uniform_rebind and (not args.gjp4_profile or args.build_only):
