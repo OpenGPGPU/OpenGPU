@@ -46,7 +46,13 @@ QUAD_FAN_MODES = {
     f'quad-fan-{winding}-{axis}': (winding, axis)
     for winding in ('ccw', 'cw') for axis in 'xyz'
 }
-ORDERED_COORDINATE_MODES = LEVEL_ONE_MODES | TRIANGLE_FAN_MODES | QUAD_FAN_MODES
+POINT_COORDINATE_MODES = {
+    f'point-{winding}-{axis}': (winding, axis)
+    for winding in ('ccw', 'cw') for axis in 'xyz'
+}
+ORDERED_COORDINATE_MODES = LEVEL_ONE_MODES | TRIANGLE_FAN_MODES | QUAD_FAN_MODES | POINT_COORDINATE_MODES
+POINT_MODES = {'point', *POINT_COORDINATE_MODES}
+FULL_COORDINATE_SCISSOR_MODES = QUAD_FAN_MODES.keys() | POINT_COORDINATE_MODES.keys()
 TESSELLATION_SPACING = {
     'equal': 0, 'fractional-even': 1, 'fractional-odd': 2, 'point': 0, **dict.fromkeys(ORDERED_COORDINATE_MODES, 0),
 }
@@ -61,6 +67,7 @@ TESSELLATION_PRIMITIVES = {
     'point': (3, 5, 6),
     **dict.fromkeys(LEVEL_ONE_MODES, (1, 1, 2)),
     **dict.fromkeys(TRIANGLE_FAN_MODES | QUAD_FAN_MODES, (2, 4, 5)),
+    **dict.fromkeys(POINT_COORDINATE_MODES, (3, 5, 6)),
 }
 # The one-line fixture's edge positions at the configured level. Fractional
 # spacing keeps the short segments at the ends and spaces all inner edges
@@ -115,6 +122,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         require(ordinary_domain == 1, 'triangle-fan coordinates require a triangle draw')
     if tessellation_mode in QUAD_FAN_MODES:
         require(ordinary_domain == 2, 'quad-fan coordinates require a quad draw')
+    if tessellation_mode in POINT_COORDINATE_MODES:
+        require(ordinary_domain in (1, 2), 'ordered point coordinates require a triangle or quad draw')
     fields = {'context', 'cpuPreflight', 'records'}
     if 'galliumInputs' in value:
         required_flags(value, {'galliumInputs': True})
@@ -326,7 +335,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     require(sequence[501:504] == sequence[506:509] == (0, 0, 0),
             'published GNT treats read-only uniforms as writable scratch')
     tessellation_mode = row.get('tessellationMode', 'equal')
-    point = tessellation_mode == 'point'
+    point = tessellation_mode in POINT_MODES
     point_word = 221 if domain else 220
     require(sequence[point_word:point_word + 2] == (int(point), TESSELLATION_SPACING[tessellation_mode]),
             'published GNT changed the original TES point mode or spacing')
@@ -337,7 +346,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     if ordinary:
         viewport = 484 if domain == 0 else 485
         discard = row.get('rasterDiscard', False)
-        scissor = (1, 4, 4, 0, 0) if tessellation_mode in QUAD_FAN_MODES else (1, 3, 3, 1, 1)
+        scissor = (1, 4, 4, 0, 0) if tessellation_mode in FULL_COORDINATE_SCISSOR_MODES else (1, 3, 3, 1, 1)
         if discard:
             scissor = (0, 0, 0, 0, 0)
         depth = (bits(1.0), 0) if discard else (bits(0.75), bits(0.25))
@@ -523,7 +532,10 @@ def tessellation_coordinate_words(domain, mode):
         return tuple((0, 0, left, right) for left, right in zip(words, words if mode == 'point' else words[1:]))
     if mode not in ORDERED_COORDINATE_MODES:
         return ()
-    if mode in TRIANGLE_FAN_MODES:
+    winding, axis = ORDERED_COORDINATE_MODES[mode]
+    component = 'xyz'.index(axis)
+    points = mode in POINT_COORDINATE_MODES
+    if mode in TRIANGLE_FAN_MODES or (points and domain == 1):
         # Outer level 1 splits the v=0 edge; the promoted inner level
         # contributes one barycentric center, shared by all four triangles.
         a, b, c, midpoint = (1, 0, 0), (0, 1, 0), (0, 0, 1), (0.5, 0, 0.5)
@@ -531,7 +543,7 @@ def tessellation_coordinate_words(domain, mode):
         center = (round(Fraction(scale, 3)) / scale,) * 3
         boundary = (a, b, c, midpoint, a)
         triangles = tuple((start, end, center) for start, end in zip(boundary, boundary[1:]))
-    elif mode in QUAD_FAN_MODES:
+    elif mode in QUAD_FAN_MODES or points:
         # Outer level 1 splits the bottom edge. Each boundary segment
         # connects to the center of the unit square.
         a, b, c, d = (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)
@@ -544,10 +556,12 @@ def tessellation_coordinate_words(domain, mode):
         # The unit square is split along its lower-left to upper-right diagonal.
         a, b, c, d = (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)
         triangles = ((a, b, c), (a, c, d))
-    winding, axis = ORDERED_COORDINATE_MODES[mode]
+    if points:
+        # Point output walks the directed boundary and then visits the
+        # interior once, independently of the triangle winding qualifier.
+        return tuple((bits(vertex[component]), 0, 0, 0) for vertex in (*boundary[:-1], center))
     if winding == 'cw':
         triangles = tuple((a, c, b) for a, b, c in triangles)
-    component = 'xyz'.index(axis)
     return tuple(tuple(bits(vertex[component]) for vertex in triangle) + (0,)
                  for triangle in triangles)
 
@@ -574,8 +588,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     coordinate_words = tessellation_coordinate_words(tessellation_domain, tessellation_mode)
     if coordinate_words:
         pixels = ((1, 1), (2, 1), (1, 2), (2, 2))
-        if tessellation_mode in QUAD_FAN_MODES:
-            pixels += ((1, 0),)
+        if tessellation_mode in FULL_COORDINATE_SCISSOR_MODES:
+            pixels += ((1, 0), (2, 0))
         colors = {pixel:
                   tuple(channel ^ index ^ word for channel, word in zip(point, words))
                   for index, (pixel, words) in enumerate(zip(pixels, coordinate_words))}

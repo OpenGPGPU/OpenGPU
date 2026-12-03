@@ -16,7 +16,10 @@ import re
 import runpy
 import shutil
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
-from native_joint_geometry_mesa_oracle import LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES, QUAD_FAN_MODES, TESSELLATION_SPACING, TRIANGLE_FAN_MODES
+from native_joint_geometry_mesa_oracle import (
+    FULL_COORDINATE_SCISSOR_MODES, LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES, POINT_COORDINATE_MODES, POINT_MODES,
+    QUAD_FAN_MODES, TESSELLATION_SPACING, TRIANGLE_FAN_MODES,
+)
 from native_sample_graphics_inputs import snapshot
 from owner_process_lifetime import stop_group
 ROOT=Path(__file__).resolve().parents[1]
@@ -142,7 +145,8 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
         isoline_coordinates = index == 0 and tessellation_mode is not None
         quad_fan = index == 2 and tessellation_mode in QUAD_FAN_MODES
         ordered = (index != 0 and tessellation_mode in LEVEL_ONE_MODES or
-                   index == 1 and tessellation_mode in TRIANGLE_FAN_MODES or quad_fan)
+                   index == 1 and tessellation_mode in TRIANGLE_FAN_MODES or quad_fan or
+                   index != 0 and tessellation_mode in POINT_COORDINATE_MODES)
         corner_axis = axis if ordered else None
         name = f'domain-{index}'
         write_sources(directory, name, False)
@@ -199,7 +203,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 'layout(isolines,equal_spacing)', f'layout({domain},equal_spacing,ccw)').replace(
                 'gl_in[0].gl_Position+vec4(gl_TessCoord.x,0.,0.,0.)', 'gl_in[0].gl_Position'))
         if tessellation_mode is not None:
-            point = tessellation_mode == 'point'
+            point = tessellation_mode in POINT_MODES
             spacing = ('equal' if point or tessellation_mode in ORDERED_COORDINATE_MODES
                        else tessellation_mode.replace('-', '_'))
             winding_qualifier = ',cw' if clockwise else ',ccw'
@@ -211,10 +215,9 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
             if point:
                 text = text.replace('layout(triangles) in;' if index else 'layout(lines) in;', 'layout(points) in;')
             if isoline_coordinates or corner_axis:
-                # Primitive IDs 0–3 use the inner 2×2 pixels. The fifth
-                # quad fan primitive uses the pixel directly above ID 0.
+                # Primitive IDs 0–3 use the inner 2×2 pixels; IDs 4–5 use the top row.
                 y_bits = '((primitive & 2u) << 30u)'
-                if quad_fan:
+                if tessellation_mode in FULL_COORDINATE_SCISSOR_MODES:
                     y_bits += ' ^ ((primitive & 4u) << 20u) ^ ((primitive & 4u) << 21u) ^ ((primitive & 4u) << 22u)'
                 text = text.replace('gl_Position=gl_in[0].gl_Position;', f'''vec4 position = gl_in[0].gl_Position;
 uint primitive = uint(gl_PrimitiveIDIn);
@@ -230,9 +233,9 @@ gl_Position = position;
                     text = text.replace('layout(location=13) flat in uvec4 values[];',
                                         'layout(location=13) flat in uvec4 values[];\n'
                                         'layout(location=14) flat in uint coordinate[];')
-                    text = text.replace('forwarded=values[0]^uvec4(sum);',
-                                        'forwarded=values[0]^uvec4(sum);\n'
-                                        'forwarded.xyz ^= uvec3(coordinate[0], coordinate[1], coordinate[2]);\n')
+                    export = ('forwarded.x ^= coordinate[0];' if point else
+                              'forwarded.xyz ^= uvec3(coordinate[0], coordinate[1], coordinate[2]);')
+                    text = text.replace('forwarded=values[0]^uvec4(sum);', f'forwarded=values[0]^uvec4(sum);\n{export}\n')
         geometry.write_text(text)
         if full_patch or mixed_patch:
             write_full_patch_sources(directory / f'{name}.tesc', directory / f'{name}.tese', mixed=mixed_patch,

@@ -698,7 +698,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     pipe->set_viewport_states(pipe, 0, 1, &viewport);
     const char *coordinate_scissor = getenv("OPENGPU_TEST_FULL_COORDINATE_SCISSOR");
     const bool full_scissor = coordinate_scissor && !strcmp(coordinate_scissor, "1");
-    assert(!full_scissor || domain == 2);
+    assert(!full_scissor || domain == 1 || domain == 2);
     const struct pipe_scissor_state scissor = full_scissor
         ? (struct pipe_scissor_state){.minx = 0, .miny = 0, .maxx = WIDTH, .maxy = HEIGHT}
         : (struct pipe_scissor_state){.minx = 1, .miny = 1, .maxx = 3, .maxy = 3};
