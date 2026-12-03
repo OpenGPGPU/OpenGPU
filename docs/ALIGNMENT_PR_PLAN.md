@@ -340,6 +340,9 @@
    两种满容量 TES 布局也通过六场普通 Gallium 4× MSAA 三域回放。
    [并发退役与故障](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#geometry-retirement-during-a-held-compute-argument-read)
    · [普通 Gallium 满容量绘制](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#complete-tes-patch-layouts-with-four-samples)。
+   两种满容量布局在三域通过 42 笔并发恢复回放，覆盖 compute 参数读响应挂起时的
+   VS 输入读故障、TES uniform 读故障、两路响应排空后复位确认、健康复用和映射清理。
+   [并发恢复结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#geometry-recovery-during-a-held-compute-argument-read)。
    两种满容量 TES 布局再启用全部 16 个顶点属性和 32 个索引输入，通过六场普通
    Gallium 4× MSAA 回放。[顶点属性组合验证](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#complete-tes-layouts-with-all-vertex-attributes)。
    Gallium 修正了 TES 间距编码。两种完整布局在三域通过 24 场等距、fractional-even、
