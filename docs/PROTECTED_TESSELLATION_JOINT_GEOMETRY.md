@@ -920,6 +920,46 @@ for layout in full mixed; do
 done
 ```
 
+For compute-first retirement, add `--patch-compute-first` to the
+`run_held_patch_reply` command and use the same matrix. The executor
+releases the compute argument read and verifies compute completion, IRQ
+and POP while the patch reply stays stable. It releases the patch reply
+after compute retires, then verifies the geometry completion and fence.
+In each recovery scenario, the low endpoint in every domain exercises
+the held-reply fault or cancellation. The other endpoints cover healthy
+draws on the same DUT and RAM.
+
+The four normal compute-first scenarios passed 36 original Mesa records.
+Both TES layouts exercised both reply sources in all three domains. In
+every record, compute completed while the patch reply was still held
+after 295 service cycles. All geometry fences, image checks and cleanup
+acknowledgments passed after the reply was released.
+
+The ten recovery scenarios passed another 90 records. Compute retired
+with a patch reply still held in all 30 failure records, at 295 cycles
+for rejection and 360 cycles for cancellation. A rejected TES reply
+released after cancellation produced the cancellation status. The other
+60 records passed healthy replay without a reset. All 14 scenarios
+passed the geometry fences, four 4×4 image checks, physical guards and
+acknowledged cleanup. VGA60 product qualification remains pending.
+
+Two earlier compute-first AXI recipes also passed on the same full-capacity
+factory. Three original Mesa draws in each recipe verified compute retirement
+during a held image write or a held VS default-uniform read. The VS read recipe
+injected one physical compute argument read fault per draw. Both passed
+MRT4, physical guard, GNZ3 retirement and acknowledged cleanup checks.
+
+```sh
+replay_paired_axi() {
+  python3.13 -B scripts/qualify_native_joint_geometry_live.py \
+    --gjp4-profile --full-capacity --original-full-patch --with-companion \
+    --timeout 900 --executor-build "$GJP4_FULL_OUT/executor" \
+    --dut-dir "$GJP4_FULL_OUT/resharded" "$@"
+}
+replay_paired_axi
+replay_paired_axi --companion-read-stage vs --companion-read-fault
+```
+
 ### Typed DRM submission and discovery
 
 The render-node ioctl `DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY`
