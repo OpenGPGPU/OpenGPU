@@ -364,6 +364,9 @@
    全容量双 CU GJP4 通过 14 个场景、126 条原 Mesa 回放，覆盖两种 TES 布局和三域
    的 VS 写回复与 TES 读回复排空、取消、拒绝及取消后的健康复用。
    [结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#held-vs-patch-writes-and-tes-reads)。
+   全容量双 CU GJP4 的反向退役顺序由 [#1027](https://github.com/OpenGPGPU/OpenGPU/pull/1027)
+   验证。14 个场景共 126 条记录，其中 66 条在 patch 回复仍持有时先退役 compute，
+   其余 60 条验证同一 DUT 和 RAM 的健康复用。两种 TES 布局均覆盖三域。
    其余联合配置及 VGA60 产品资格仍待验收。[读响应并发结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-replay-during-an-original-shader-read)
 3. **P16 最后闭合**：P16 的直接依赖补为 P17、P39、P40；只有联合验收及实际
    protected submit/retirement 完成后才计为完成。P16 不是独立串行终点。
