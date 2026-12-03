@@ -17,7 +17,7 @@ import runpy
 import shutil
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
 from native_joint_geometry_mesa_oracle import (
-    FULL_COORDINATE_SCISSOR_MODES, LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES, POINT_COORDINATE_MODES, POINT_MODES,
+    FRACTIONAL_EVEN_COORDINATE_MODES, FULL_COORDINATE_SCISSOR_MODES, LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES, POINT_COORDINATE_MODES, POINT_MODES,
     QUAD_FAN_MODES, TESSELLATION_SPACING, TRIANGLE_FAN_MODES,
 )
 from native_sample_graphics_inputs import snapshot
@@ -136,9 +136,10 @@ in mat4 d[];
 def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False,
                            pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False,
                            patch_endpoints=False, tessellation_mode=None):
+    fractional_even = tessellation_mode in FRACTIONAL_EVEN_COORDINATE_MODES
     outer_level_1 = 1.0
     if tessellation_mode and tessellation_mode not in LEVEL_ONE_MODES:
-        outer_level_1 = 2.25 if tessellation_mode == 'fractional-even' else 1.25
+        outer_level_1 = 2.25 if fractional_even or tessellation_mode == 'fractional-even' else 1.25
     winding, axis = ORDERED_COORDINATE_MODES.get(tessellation_mode, (None, None))
     clockwise = tessellation_mode == 'fractional-odd' or winding == 'cw'
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
@@ -146,7 +147,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
         quad_fan = index == 2 and tessellation_mode in QUAD_FAN_MODES
         ordered = (index != 0 and tessellation_mode in LEVEL_ONE_MODES or
                    index == 1 and tessellation_mode in TRIANGLE_FAN_MODES or quad_fan or
-                   index != 0 and tessellation_mode in POINT_COORDINATE_MODES)
+                   index != 0 and (fractional_even or tessellation_mode in POINT_COORDINATE_MODES))
         corner_axis = axis if ordered else None
         name = f'domain-{index}'
         write_sources(directory, name, False)
@@ -206,6 +207,8 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
             point = tessellation_mode in POINT_MODES
             spacing = ('equal' if point or tessellation_mode in ORDERED_COORDINATE_MODES
                        else tessellation_mode.replace('-', '_'))
+            if fractional_even:
+                spacing = 'fractional_even'
             winding_qualifier = ',cw' if clockwise else ',ccw'
             modifiers = (winding_qualifier if index else '') + (',point_mode' if point else '')
             evaluation = directory / f'{name}.tese'
@@ -216,12 +219,15 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 text = text.replace('layout(triangles) in;' if index else 'layout(lines) in;', 'layout(points) in;')
             if isoline_coordinates or corner_axis:
                 # Primitive IDs 0–3 use the inner 2×2 pixels; IDs 4–5 use the top row.
+                x_bits = '((primitive & 1u) << 31u)'
                 y_bits = '((primitive & 2u) << 30u)'
+                if fractional_even:
+                    x_bits += ' ^ ((primitive & 8u) << 19u) ^ ((primitive & 8u) << 20u) ^ ((primitive & 8u) << 21u)'
                 if tessellation_mode in FULL_COORDINATE_SCISSOR_MODES:
                     y_bits += ' ^ ((primitive & 4u) << 20u) ^ ((primitive & 4u) << 21u) ^ ((primitive & 4u) << 22u)'
                 text = text.replace('gl_Position=gl_in[0].gl_Position;', f'''vec4 position = gl_in[0].gl_Position;
 uint primitive = uint(gl_PrimitiveIDIn);
-position.x = uintBitsToFloat(floatBitsToUint(position.x) ^ ((primitive & 1u) << 31u));
+position.x = uintBitsToFloat(floatBitsToUint(position.x) ^ {x_bits});
 position.y = uintBitsToFloat(floatBitsToUint(position.y) ^ {y_bits});
 gl_Position = position;
 ''')

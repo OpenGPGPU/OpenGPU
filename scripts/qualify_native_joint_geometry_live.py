@@ -22,9 +22,9 @@ from native_joint_geometry_live_oracle import (
     reset_receipt, retired_receipt, verify_guards,
 )
 from native_joint_geometry_mesa_oracle import (
-    CONTEXT_SWITCH_RECORDS, FULL_COORDINATE_SCISSOR_MODES, PAIRED_RECOVERY_CASES, PAIRED_RECOVERY_RECORDS, PATCH_ENDPOINT_RECORDS, PATCH_LAYOUTS,
-    POINT_COORDINATE_MODES, QUAD_FAN_MODES,
-    UNIFORM_REBIND_RECORDS, UNIFORM_RECOVERY_RECORDS,
+    CONTEXT_SWITCH_RECORDS, FRACTIONAL_EVEN_COORDINATE_MODES, FULL_COORDINATE_SCISSOR_MODES,
+    PAIRED_RECOVERY_CASES, PAIRED_RECOVERY_RECORDS, PATCH_ENDPOINT_RECORDS, PATCH_LAYOUTS, POINT_COORDINATE_MODES,
+    QUAD_FAN_MODES, UNIFORM_REBIND_RECORDS, UNIFORM_RECOVERY_RECORDS,
     TESSELLATION_SPACING, TRIANGLE_FAN_MODES, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS, mesa_case, mesa_records,
     observe_context_mapping, protected_graph,
     verify_feedback_capture, verify_mesa_images, verify_patch_variant_code,
@@ -757,6 +757,8 @@ def main():
         parser.error('quad-fan coordinate modes require an ordinary quad draw')
     if args.tessellation_mode in POINT_COORDINATE_MODES and ordinary_draw not in ('triangle', 'quad'):
         parser.error('ordered point coordinates require an ordinary triangle or quad draw')
+    if args.tessellation_mode in FRACTIONAL_EVEN_COORDINATE_MODES and ordinary_draw not in ('triangle', 'quad'):
+        parser.error('fractional-even coordinates require an ordinary triangle or quad draw')
     if args.uniform_stage and not args.original_uniform_recovery:
         parser.error('--uniform-stage requires --original-uniform-recovery')
     if args.original_uniform_rebind and (not args.gjp4_profile or args.build_only):
