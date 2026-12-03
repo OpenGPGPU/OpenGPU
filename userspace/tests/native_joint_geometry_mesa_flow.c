@@ -648,6 +648,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                                  enum patch_recipe patch, const struct feedback_link_case *feedback,
                                  bool feedback_append)
 {
+    const bool instanced_patches = getenv("OPENGPU_TEST_INSTANCED_PATCHES") != NULL;
+    const unsigned attributes = attribute_capacity ? WIDE_ATTRIBUTES : instanced_patches ? 2 : 1;
     const unsigned input_vertices = patch == PATCH_DEFAULT ? 2 : PATCH_CONTROL_POINTS;
     void *shaders[5];
     struct opengpu_native_five_source *source =
@@ -655,7 +657,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
     assert(shader.fragment.metadata.writes_sample_mask &&
-        shader.vertex_layout.attributes == (attribute_capacity ? WIDE_ATTRIBUTES : 1));
+        shader.vertex_layout.attributes == attributes);
     check_patch_layout(&shader, domain, patch, input_vertices);
     write_code(&shader, 0, directory);
     opengpu_native_five_source_destroy(source);
@@ -731,6 +733,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     const bool two_patches = getenv("OPENGPU_TEST_ORDINARY_TWO_PATCHES") != NULL;
     assert(!two_patches || (patch != PATCH_DEFAULT && index_size == 1 &&
         !feedback && !attribute_capacity && !full_scissor));
+    assert(!instanced_patches || two_patches);
     make_indexed_patch_inputs(screen, input_vertices, true, index_size, two_patches, &vertices, &indices);
     const struct pipe_vertex_buffer vb = {.stride = 16, .buffer_offset = vertices.offset,
                                           .buffer.resource = vertices.resource};
@@ -738,12 +741,30 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     if (attribute_capacity)
         extra = extra_vertex_attributes(screen, input_vertices);
     pipe->set_vertex_buffers(pipe, 15, 1, 0, false, &vb);
-    void *elements = bind_draw_attributes(pipe, attribute_capacity ? &extra : NULL, 0);
+    void *elements;
+    if (instanced_patches) {
+        extra = view(screen, 9 * 16, 64);
+        const float offsets[][4] = {{0, 0, 0, 0}, {0, 0.5f, 0, 0}};
+        memcpy((char *)map_view(&extra) + 7 * 16, offsets, sizeof(offsets));
+        const struct pipe_vertex_buffer instance_buffer = {
+            .stride = 16, .buffer_offset = extra.offset, .buffer.resource = extra.resource,
+        };
+        const struct pipe_vertex_element attributes[] = {
+            {.vertex_buffer_index = 15, .src_format = PIPE_FORMAT_R32G32B32A32_FLOAT},
+            {.vertex_buffer_index = 14, .src_format = PIPE_FORMAT_R32G32B32A32_FLOAT, .instance_divisor = 2},
+        };
+        pipe->set_vertex_buffers(pipe, 14, 1, 0, false, &instance_buffer);
+        elements = pipe->create_vertex_elements_state(pipe, ARRAY_SIZE(attributes), attributes);
+        assert(elements);
+        pipe->bind_vertex_elements_state(pipe, elements);
+    } else {
+        elements = bind_draw_attributes(pipe, attribute_capacity ? &extra : NULL, 0);
+    }
     struct pipe_resource *transferred_index = NULL;
     pipe_resource_reference(&transferred_index, indices.resource);
     const struct pipe_draw_info info = {.mode = PIPE_PRIM_PATCHES, .index_size = index_size,
         .primitive_restart = true, .restart_index = 255, .index.resource = transferred_index,
-        .start_instance = 7, .instance_count = 1, .take_index_buffer_ownership = true};
+        .start_instance = 7, .instance_count = instanced_patches ? 3 : 1, .take_index_buffer_ownership = true};
     const struct pipe_draw_start_count_bias draw = {
         .start = indices.offset / index_size + 1, .count = input_vertices * (two_patches ? 2 : 1), .index_bias = -1,
     };
