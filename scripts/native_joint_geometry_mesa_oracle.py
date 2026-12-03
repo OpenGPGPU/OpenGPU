@@ -330,7 +330,9 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     domain = row['domain']
     identity = (context, row['pass'], row['generation'])
     instance_divisor = row.get('instanceDivisor', False)
-    instances, divisor = (5, 2) if instance_divisor else (1, 0)
+    instanced_patches = row.get('instancedPatches', False)
+    instances = 3 if instanced_patches else 5 if instance_divisor else 1
+    divisor = 2 if instance_divisor else 0
     pixel_mask = row.get('pixelMask', False)
     ordinary = row.get('ordinaryDraw', False)
     center = -0.25 if pixel_mask else -0.375
@@ -431,6 +433,12 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         positions = (-0.375, -0.375, 0, 1, 0.125, -0.375, 0, 1, 0.625, -0.375, 0, 1)
         require(read(draw[306] + 7 * 16, 48) == struct.pack('<12f', *positions),
                 'published GND changed the original base-instance attribute rows')
+    if instanced_patches:
+        base = draw[298]
+        require(two_patches and draw[35] == 2 and base and draw[299] == 2 and draw[302] == 16 and
+                draw[36:54] == (15, 4, 0, 0, 0, 0, 1, 0, 0, 14, 4, 0, 0, 0, 0, 1, 0, 0) and
+                words(base + 7 * 16, 8) == (0, 0, 0, 0, 0, bits(0.5), 0, 0),
+                'published GND changed the original divisor, bindings or base-instance rows')
     if attribute_capacity:
         base = draw[298]
         require(draw[35] == WIDE_ATTRIBUTES and base and not draw[299] and draw[302] == ATTRIBUTE_ROW_BYTES,
@@ -658,7 +666,7 @@ def tessellation_coordinate_words(domain, mode):
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
-                   primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False):
+                   primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False, instanced_patches=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -683,6 +691,10 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
             (POINT_X, POINT_Y): tuple(word ^ (primitives - 1) for word in point),
             (POINT_X + 1, POINT_Y): tuple(word ^ (2 * primitives - 1) for word in second),
         }
+    if instanced_patches:
+        # Primitive IDs restart per original instance. The third instance
+        # selects the next divisor row and moves both outputs down one pixel.
+        colors.update({(x, y + 1): words for (x, y), words in tuple(colors.items())})
     coordinate_words = tessellation_coordinate_words(tessellation_domain, tessellation_mode)
     if coordinate_words:
         pixels = ((1, 1), (2, 1), (1, 2), (2, 2))
@@ -728,7 +740,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            upper_geometry_bindings='uniformRebound' in row and row['domain'] == 2,
                                            primitive_id=row.get('tessellationPrimitives', 1) - 1,
                                            tessellation_domain=row['domain'], tessellation_mode=row.get('tessellationMode'),
-                                           ordinary_two_patches=row.get('ordinaryTwoPatches', False)))
+                                           ordinary_two_patches=row.get('ordinaryTwoPatches', False),
+                                           instanced_patches=row.get('instancedPatches', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

@@ -77,7 +77,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    instance_divisor=False, pixel_mask=False, gjp3_profile=False, gjp4_profile=False,
                    ordinary_domain=None, feedback_capture=False, feedback_append=False, attribute_capacity=False,
                    uniform_rebind=False, patch_endpoints=False, cross_context=False, hold_companion_read=False,
-                   tessellation_mode=None, paired_recovery=False, patch_failure=None, ordinary_index_bytes=1, ordinary_two_patches=False):
+                   tessellation_mode=None, paired_recovery=False, patch_failure=None, ordinary_index_bytes=1,
+                   ordinary_two_patches=False, instanced_patches=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
@@ -89,6 +90,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                        UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
     if tessellation_mode in FULL_COORDINATE_SCISSOR_MODES:
         environment['OPENGPU_TEST_FULL_COORDINATE_SCISSOR'] = '1'
+    if instanced_patches:
+        environment['OPENGPU_TEST_INSTANCED_PATCHES'] = '1'
     if ordinary_two_patches:
         environment['OPENGPU_TEST_ORDINARY_TWO_PATCHES'] = '1'
     if ordinary_index_bytes != 1:
@@ -220,7 +223,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              companion_read_stage=None, companion_read_fault=False, attribute_capacity=False, uniform_rebind=False,
              patch_endpoints=False, cross_context=False, hold_companion_read=False, tessellation_mode=None,
              paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None, patch_compute_first=False,
-             ordinary_index_bytes=1, ordinary_two_patches=False):
+             ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -309,6 +312,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 owned_writable(rows, row, writable)
                 commands.update(tags)
                 if mesa:
+                    if instanced_patches:
+                        row['instancedPatches'] = True
                     if ordinary_two_patches:
                         row['ordinaryTwoPatches'] = True
                     if ordinary_index_bytes != 1:
@@ -500,7 +505,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         full_capacity=False, companion_read_stage=None, companion_read_fault=False, attribute_capacity=False,
         uniform_rebind=False, patch_endpoints=False, cross_context=False, hold_companion_read=False,
         tessellation_mode=None, paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None,
-        patch_compute_first=False, ordinary_index_bytes=1, ordinary_two_patches=False):
+        patch_compute_first=False, ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(ordinary_index_bytes == 1 or (ordinary_index_bytes in (2, 4) and ordinary_domain is not None and
             patch_recipe in PATCH_LAYOUTS and gjp4_profile and not feedback_capture),
@@ -638,7 +643,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     hold_companion_read=hold_companion_read and not patch_compute_first,
                     tessellation_mode=tessellation_mode, paired_recovery=paired_recovery,
                     patch_failure=patch_failure_mode(hold_patch_reply, patch_reply_recovery) if patch_reply_recovery else None,
-                    ordinary_index_bytes=ordinary_index_bytes, ordinary_two_patches=ordinary_two_patches)
+                    ordinary_index_bytes=ordinary_index_bytes, ordinary_two_patches=ordinary_two_patches,
+                    instanced_patches=instanced_patches)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -666,7 +672,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        cross_context=cross_context, hold_companion_read=hold_companion_read,
                                        tessellation_mode=tessellation_mode, paired_recovery=paired_recovery,
                                        hold_patch_reply=hold_patch_reply, patch_reply_recovery=patch_reply_recovery,
-                                       patch_compute_first=patch_compute_first, ordinary_index_bytes=ordinary_index_bytes, ordinary_two_patches=ordinary_two_patches)
+                                       patch_compute_first=patch_compute_first, ordinary_index_bytes=ordinary_index_bytes,
+                                       ordinary_two_patches=ordinary_two_patches, instanced_patches=instanced_patches)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -761,6 +768,8 @@ def main():
                         help='select 8-, 16- or 32-bit indices for an ordinary GJP4 patch draw')
     parser.add_argument('--ordinary-two-patches', action='store_true',
                         help='submit two distinct control-point sets in one ordinary GJP4 PATCHES draw')
+    parser.add_argument('--ordinary-instanced-patches', action='store_true',
+                        help='submit two patches per instance with an original divisor binding')
     parser.add_argument('--tessellation-mode', choices=tuple(TESSELLATION_SPACING),
                         help='qualify non-integer levels or ordered unit corners on an ordinary patch draw')
     parser.add_argument('--cross-context', action='store_true',
@@ -806,6 +815,8 @@ def main():
         parser.error('--tessellation-mode requires --ordinary-patch-layout')
     if args.ordinary_index_bytes != 1 and not args.ordinary_patch_layout:
         parser.error('--ordinary-index-bytes requires --ordinary-patch-layout for wide indices')
+    if args.ordinary_instanced_patches:
+        args.ordinary_two_patches = True
     if args.ordinary_two_patches and (not args.ordinary_patch_layout or args.ordinary_index_bytes != 1 or
                                       args.tessellation_mode is not None or args.ordinary_attribute_capacity is not None):
         parser.error('--ordinary-two-patches requires an ordinary full or mixed patch draw with 8-bit indices')
@@ -880,7 +891,7 @@ def main():
         tessellation_mode=args.tessellation_mode, paired_recovery=args.paired_recovery,
         hold_patch_reply=args.hold_patch_reply, patch_reply_recovery=args.patch_reply_recovery,
         patch_compute_first=args.patch_compute_first, ordinary_index_bytes=args.ordinary_index_bytes,
-        ordinary_two_patches=args.ordinary_two_patches)
+        ordinary_two_patches=args.ordinary_two_patches, instanced_patches=args.ordinary_instanced_patches)
     if args.patch_reply_recovery:
         print(f'Original Mesa geometry DUT exercised {args.patch_reply_recovery} for held {args.hold_patch_reply} '
               'replies across all three domains with independent compute retirement, healthy replay without reset, '
@@ -919,6 +930,8 @@ def main():
         attributes = ' and all 16 vertex attributes' if attribute_capacity else ''
         topology = f', {args.tessellation_mode} tessellation and verified GS primitive counts' if args.tessellation_mode else ''
         inputs = 'both patches with 32 indexed inputs each' if args.ordinary_two_patches else 'all 32 indexed inputs'
+        if args.ordinary_instanced_patches:
+            inputs += ' across three instances with divisor two'
         print(f'Original Gallium {ordinary_draw} PATCHES draw passed the {args.patch_recipe} TES layout '
               f'with {inputs}{attributes}{topology}, four 4× MSAA attachments, independent image checks '
               'and acknowledged cleanup')

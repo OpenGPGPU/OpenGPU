@@ -168,6 +168,10 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 signature.append(f'sum=(sum*33u)^{attr}.{component};\n')
             text = vertex.read_text().replace('void main()', ''.join(declarations) + 'void main()', 1)
             vertex.write_text(text.replace('gl_Position=position;', ''.join(signature) + 'gl_Position=position;', 1))
+        if os.getenv('OPENGPU_TEST_INSTANCED_PATCHES') == '1':
+            vertex = directory / f'{name}.vert'
+            text = vertex.read_text().replace('void main()', 'layout(location=1) in vec4 instanceOffset;\nvoid main()', 1)
+            vertex.write_text(text.replace('gl_Position=position;', 'gl_Position=position+instanceOffset;', 1))
         if vertex_mutation:
             anchor = 'payload=uvec4(sum);'
             vertex = (directory / f'{name}.vert').read_text()
