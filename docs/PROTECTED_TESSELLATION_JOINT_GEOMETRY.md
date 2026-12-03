@@ -1151,6 +1151,43 @@ for layout in full mixed; do
 done
 ```
 
+#### Ordered level-one triangle and quad corners
+
+The full-capacity two-CU GJP4 FlashSim model passed 24 ordinary Gallium
+PATCHES draws. The matrix covers triangle and quad, both winding orders,
+all three `gl_TessCoord` components, and both patch layouts (32×64 and
+32×60 plus 120 per-patch components). Every draw uses 32 indexed inputs
+and all 16 vertex attributes. The original TES exports one coordinate
+component per run, and the original GS writes the ordered vertex values
+to a separate pixel for each primitive. An independent FP32 oracle
+checks the three triangle corners and the two quad triangles, including
+the quad's diagonal and zero Z. Each draw also checks emitted primitive
+counts, four 4×4 MRT images with four samples each, guards, the Gallium
+fence, and acknowledged mapping and context cleanup.
+
+After rebasing over the paired recovery changes, all 45 host oracle tests
+passed. The full-layout triangle CCW X and mixed-layout quad CW Z also
+passed a fresh native driver build and hardware replay with the same RTL.
+
+The matrix covers equal spacing with all levels set to one. Ordered
+triangle and quad coordinates at non-unit levels remain pending.
+
+```sh
+python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
+for layout in full mixed; do
+  for domain in triangle quad; do
+    for winding in ccw cw; do
+      for axis in x y z; do
+        python3.13 -B scripts/qualify_native_joint_geometry_live.py \
+          --gjp4-profile --full-capacity --ordinary-attribute-capacity "$domain" \
+          --ordinary-patch-layout "$layout" --tessellation-mode "level-one-$winding-$axis" \
+          --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+      done
+    done
+  done
+done
+```
+
 ### Joint GS transform feedback
 
 The optional joint geometry pipeline sends original GS output through the

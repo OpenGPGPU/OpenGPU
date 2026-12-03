@@ -349,6 +349,9 @@
    fractional-odd 和点模式回放，核对绕序字段、实际图元计数和四个 MSAA 附件。
    两种布局另外通过八场单 isoline 回放，逐个核对线段两端及点的 X 坐标与图元顺序。
    [配置结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#tes-spacing-winding-and-point-mode)。
+   全容量双 CU GJP4 通过 24 场普通 Gallium 回放，逐项核对两种布局、顺逆绕序下
+   单位级别三角形和四边形的 X/Y/Z 角点输出与图元顺序。
+   [角点结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#ordered-level-one-triangle-and-quad-corners)。
    其余联合配置及 VGA60 产品资格仍待验收。[读响应并发结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-replay-during-an-original-shader-read)
 3. **P16 最后闭合**：P16 的直接依赖补为 P17、P39、P40；只有联合验收及实际
    protected submit/retirement 完成后才计为完成。P16 不是独立串行终点。
