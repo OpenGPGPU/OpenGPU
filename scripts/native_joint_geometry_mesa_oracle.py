@@ -366,6 +366,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
     domain = row['domain']
     layered = row.get('layeredTextures', False)
     multisample = row.get('multisampleTextures', False)
+    border = row.get('borderTextures', False)
     sample_count = 4 if domain == 2 else 2
     ms_layers = 2 if domain else 1
     stride = 192 if layered and domain != 1 else 64
@@ -439,6 +440,19 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                                              red, 70 + ramp, 130 + ramp, 255)
                 sampler = words(resource[14] + binding[9] * 64, 16)
                 require(sampler[7:] == (0,) * 9, f'checked multisample stage {stage} inherited sampler state')
+            elif unit == 95 and border:
+                if domain == 1:
+                    kind, format_id = 1, 22
+                expected = struct.pack('<I', color)
+                handle = 2 * slot
+                sampler = words(resource[14] + handle * 64, 32)
+                filter_mode = int(domain == 2)
+                float_color = tuple(map(bits, (1 if stage == 4 else 0.25, 0.5, 0.75, 1)))
+                integer_color = (1 if stage == 4 else 16 + stage, 300 + stage, 130 + stage, 0xabc)
+                require(binding[9] == handle and resource[16:18] == (resource[14] + 16 * 128, 0) and
+                        sampler == (0x47585302, 128, 1, *identity, handle, filter_mode, filter_mode, 3, 1, 0,
+                                    0, 0, 0, 0, *float_color, *integer_color, *(0,) * 8),
+                        f'checked stage {stage} changed the retained border sampler')
             else:
                 expected = struct.pack('<I', color if unit == 95 else 0xff000000) + b'\xa5' * 60
             length = len(expected)
@@ -878,6 +892,17 @@ def verify_multisample_programs(code, domain):
                 f'original texture program emitted the wrong multisample operations for stage {stage}')
 
 
+def verify_border_programs(code, domain):
+    require(len(code) == 5 and domain in range(3), 'incomplete linked border texture program set')
+    for stage, program in enumerate(code):
+        function = 28 if domain == 1 and stage in (0, 2) else 4
+        expected = [(function, component) for component in range(4)]
+        if stage == 3:
+            expected.extend((6, component) for component in range(2))
+        require(texture_program_outputs(program, stage, (4, 5, 6, 28, 29)) == expected,
+                f'original texture program emitted the wrong border operations for stage {stage}')
+
+
 def gather_texel_value(domain, stage, tap, channel):
     footprint = ((0, 1), (1, 1), (1, 0), (0, 0))
     if domain == 2:
@@ -898,7 +923,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
                    primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False,
                    instanced_patches=False, index_size=1, full_input_patch=False, checked_textures=False,
-                   buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False):
+                   buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False,
+                   border_textures=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -937,6 +963,20 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
             fs = 70 + 6 * (first_plane + last_sample) + 5 + 1
             texture_values = (bits(tes / 255), bits(gs / 255), 2 if tessellation_domain else 3, bits(vs / 255))
             fragment_gather = bits(fs / 255)
+        elif border_textures:
+            require(tessellation_domain in range(3), 'border oracle requires the original three-domain recipe')
+            if tessellation_domain == 1:
+                # The VS gather selects the left border and the TES gather selects the interior.
+                texture_values = (255, 133, 1, 16)
+                fragment_gather = 255  # The unsigned green border color clamps to RGBA8UI.
+            else:
+                # At s=0 on a 1-wide texture the linear footprint gives half weight to each side.
+                normalized = [byte / 255 for byte in (64, 128, 191)]
+                if tessellation_domain == 2:
+                    normalized = [(1 + component) / 2 for component in normalized]
+                red, green, blue = map(bits, normalized)
+                texture_values = (green, blue, 1, red)
+                fragment_gather = green
         elif layered_textures:
             require(tessellation_domain in range(3), 'layered oracle requires the original three-domain recipe')
             if tessellation_domain == 1:
@@ -1032,7 +1072,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            buffer_textures=row.get('bufferTextures', False),
                                            gather_textures=row.get('gatherTextures', False),
                                            layered_textures=row.get('layeredTextures', False),
-                                           multisample_textures=row.get('multisampleTextures', False)))
+                                           multisample_textures=row.get('multisampleTextures', False),
+                                           border_textures=row.get('borderTextures', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

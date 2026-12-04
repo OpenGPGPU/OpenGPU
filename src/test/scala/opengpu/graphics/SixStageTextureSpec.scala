@@ -361,6 +361,76 @@ class SixStageTextureSpec extends AnyFlatSpec {
       }
     }
   }
+  it should "execute checked border sampling and gather from the retained color record" in {
+    val config = GpuConfig(lanes = 4, warps = 2)
+    simulate(new NativeShaderTextureUnit(config, stage = 1, sixStageTexture = true)) { d =>
+      val t = new Driver(d, 1); t.install()
+      val handle = 34
+      val sampler = samplers + handle * 64
+      t.put(bindings + 17 * 64 + 9 * 4, handle)
+      t.put(root + 16 * 4, sampler + 128)
+      t.put(images + 8 * 4, TextureImageFormat.id("RGBA8UI"))
+      t.put(allocation + 60, BigInt(0x55443322))
+      t.words(
+        sampler,
+        Seq[BigInt](
+          0x47585302,
+          128,
+          1,
+          7,
+          11,
+          13,
+          handle,
+          0,
+          0,
+          3,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0x3e800000,
+          0x3f000000,
+          0x3f400000,
+          0x3f800000,
+          260,
+          17,
+          26,
+          255
+        ),
+        32
+      )
+
+      def coordinates(s: BigInt): Unit =
+        t.parameters(Seq[BigInt](s, 0x3f000000) ++ Seq.fill[BigInt](14)(0))
+
+      t.clear(); coordinates(BigInt(0xbf400000L)); val nearestStart = t.memory.seen.size
+      t.issue(4, 95, 1); t.finish(255)
+      val nearestReads = t.memory.seen.drop(nearestStart).map(_.address)
+      assert(nearestReads.filter(a => a >= samplers && a < allocation).distinct == Seq(sampler, sampler + 64))
+      assert(nearestReads.forall(_ < allocation))
+
+      coordinates(0)
+      for ((red, tap) <- Seq(255, 34, 34, 255).zipWithIndex) {
+        t.issue(28, 95, 0, tap); t.finish(red)
+      }
+
+      t.put(bindings + 17 * 64 + 10 * 4, 0)
+      t.put(images + 8 * 4, TextureImageFormat.id("RGBA8"))
+      t.put(allocation + 60, BigInt(0xff))
+      t.put(sampler + 7 * 4, 1); t.put(sampler + 8 * 4, 1)
+      d.io.invalidate.poke(true.B); t.tick(); d.io.invalidate.poke(false.B)
+      t.clear(); coordinates(0); val linearStart = t.memory.seen.size
+      t.issue(4, 95, 1); t.finish(BigInt(0x3f202020))
+      assert(t.memory.seen.drop(linearStart).filter(_.address >= allocation).map(_.address).distinct == Seq(allocation))
+
+      t.put(root + 16 * 4, sampler + 64)
+      t.clear(); coordinates(0); val truncatedStart = t.memory.seen.size
+      t.issue(4, 95, 1); t.finish(0, success = false, hardFault = true)
+      assert(t.memory.seen.drop(truncatedStart).forall(r => r.address != sampler + 64 && r.address < allocation))
+    }
+  }
   it should "execute checked compute API unit 95 with a protected root and reuse the legacy dialect" in {
     val config = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
     simulate(

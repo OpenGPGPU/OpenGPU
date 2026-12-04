@@ -103,6 +103,36 @@ the `(0,0,0,1)` defaults. Comparison samplers compare the converted first
 component. `docs/abi/texture-sampler-v2.json` and the generated C header carry
 the complete field map.
 
+## Checked graphics submission
+
+Version 2 of the private joint texture binding list carries optional raw
+floating-point and integer border colors. The kernel copies the colors with
+the sampler state and publishes them in a read-only GXS2 record. A stage that
+uses a color record reserves 128 bytes per sampler slot. Handles still count
+64-byte lines, so every handle is even and an ordinary GXS1 record occupies
+the first line of its slot. Tables without color records use 64-byte slots.
+
+The original Mesa five-stage programs passed sanitized DRM and Sv32 preflight
+for nearest normalized sampling on isolines, unsigned sampling and gather
+on triangles, and linear edge sampling on quads. The checked RTL exercised
+both sampler lines, rejected a truncated record, and returned the four
+ordered integer gather components and the half-weight normalized edge
+sample. An outside nearest sample issued no texel read. Composed GJP5 replay,
+shared-exponent border conversion and public GLES qualification remain pending.
+[OpenGL ES texture border clamp](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_border_clamp.txt)
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
+  --geometry-border-textures --sanitize --build "$BORDER_OUT"
+mkdir "$BORDER_OUT/session"
+"$BORDER_OUT/native-five-geometry" "$BORDER_OUT/sources" --cpu-preflight "$BORDER_OUT/session" --border-textures
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_submit.py
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "checked border sampling"'
+python3 -B scripts/qualify_native_joint_geometry_live.py --border-textures \
+  --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+```
+
 ## Gather footprint
 
 The mip-level sampler implements the three GLSL ES 3.2 gather forms:

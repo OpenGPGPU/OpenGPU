@@ -16,6 +16,7 @@ static void live_feedback_control_irq(struct opengpu_device *);
 #include "native_joint_geometry_live_bridge.h"
 #include "../driver/opengpu_texture_image_binding_abi.h"
 #include "../driver/opengpu_texture_image_level_abi.h"
+#include "../driver/opengpu_texture_sampler_abi.h"
 
 static struct {
     struct native_kernel_record *record;
@@ -363,6 +364,8 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
         const u32 bindings = test_read_va(session, root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_BINDINGSBASE_WORD);
         const u32 images = test_read_va(session, root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_IMAGESBASE_WORD);
         const u32 samplers = test_read_va(session, root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSBASE_WORD);
+        if (recipe == JOINT_GEOMETRY_TEXTURE_BORDER)
+            assert(test_read_va(session, root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSLIMIT_WORD) == samplers + 16 * 128);
         for (u32 slot = 0; slot < 16; ++slot) {
             const u32 binding = bindings + slot * OPENGPU_SIX_STAGE_TEXTURE_BINDING_BYTES;
             const u32 unit = slot == 15 ? 95 : slot;
@@ -376,6 +379,7 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
             const bool buffer = recipe == JOINT_GEOMETRY_TEXTURE_BUFFER && slot == 15;
             const bool layered = recipe == JOINT_GEOMETRY_TEXTURE_LAYERED && slot == 15;
             const bool multisample = recipe == JOINT_GEOMETRY_TEXTURE_MULTISAMPLE && slot == 15;
+            const bool border = recipe == JOINT_GEOMETRY_TEXTURE_BORDER && slot == 15;
             const bool stencil = layered && record == 1;
             u32 target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
             if (buffer) target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER;
@@ -459,6 +463,25 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
                     }
                     assert(test_read_va(session, texels + 4 * word) == expected);
                 }
+            } else if (border) {
+                const u32 handle = test_read_va(session, binding + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_SAMPLERHANDLE_WORD);
+                const u32 sampler = samplers + 64 * handle;
+                const bool control = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS;
+                const u32 float_bits[] = {control ? 0x3f800000 : 0x3e800000, 0x3f000000, 0x3f400000, 0x3f800000};
+                const u32 int_bits[] = {control ? 1 : 16 + stage, 300 + stage, 130 + stage, 0xabc};
+                assert(handle == 30 && test_read_va(session, sampler) == OPENGPU_TEXTURE_SAMPLER_COLOR_MAGIC);
+                assert(test_read_va(session, sampler + 4) == 128 && test_read_va(session, sampler + 6 * 4) == handle);
+                assert(test_read_va(session, sampler + 9 * 4) == OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER);
+                for (u32 i = 0; i < 4; ++i) {
+                    assert(test_read_va(session, sampler + (16 + i) * 4) == float_bits[i]);
+                    assert(test_read_va(session, sampler + (20 + i) * 4) == int_bits[i]);
+                }
+                for (u32 i = 24; i < 32; ++i)
+                    assert(!test_read_va(session, sampler + i * 4));
+                assert(test_read_va(session, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_FORMAT_WORD) ==
+                    (record == 1 ? OPENGPU_TEXTURE_FORMAT_RGBA8UI : OPENGPU_TEXTURE_FORMAT_RGBA8));
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_ALLOCATIONLIMIT_WORD) == texels + 4);
+                assert(test_read_va(session, texels) == expected_texels[stage]);
             } else {
                 assert(test_read_va(session, texels) == (slot == 15 ? expected_texels[stage] : 0xff000000));
             }
@@ -466,9 +489,10 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
             assert(leaf && (((const u32 *)leaf->cpu)[(texels % MMU_SUPERPAGE_SIZE) / 4096] & 15) == 3);
         }
     }
-    printf("Original Mesa checked texture BUILD record=%u stagePairs=96 API95 all original RO texel words verified buffer=%u gather=%u layered=%u multisample=%u\n",
+    printf("Original Mesa checked texture BUILD record=%u stagePairs=96 API95 all original RO texel words verified buffer=%u gather=%u layered=%u multisample=%u border=%u\n",
         record, recipe == JOINT_GEOMETRY_TEXTURE_BUFFER, recipe == JOINT_GEOMETRY_TEXTURE_GATHER,
-        recipe == JOINT_GEOMETRY_TEXTURE_LAYERED, recipe == JOINT_GEOMETRY_TEXTURE_MULTISAMPLE);
+        recipe == JOINT_GEOMETRY_TEXTURE_LAYERED, recipe == JOINT_GEOMETRY_TEXTURE_MULTISAMPLE,
+        recipe == JOINT_GEOMETRY_TEXTURE_BORDER);
 }
 
 static void joint_geometry_live_drain_companion(struct native_kernel_session *session,unsigned index)

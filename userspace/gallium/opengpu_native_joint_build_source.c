@@ -37,8 +37,8 @@ struct opengpu_native_joint_build_source {
     bool driver_profile;
     unsigned feedback_id;
     bool feedback_discard;
-    struct drm_opengpu_joint_texture_binding *textures;
-    unsigned texture_count;
+    void *textures;
+    unsigned texture_count, texture_version;
 };
 static uint32_t fp32(float f){uint32_t u;memcpy(&u,&f,4);return u;}
 static void envelope(uint32_t *w,uint32_t magic,unsigned bytes)
@@ -399,6 +399,7 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_encode_source(
     struct opengpu_native_joint_catalog_draw *draws=NULL;
     struct opengpu_native_joint_range_request *ranges=NULL;
     struct opengpu_native_joint_texture_binding *textures = NULL;
+    size_t texture_stride = sizeof(struct drm_opengpu_joint_texture_binding);
     struct opengpu_native_joint_build_source *s=NULL;
     if ((!r.feedback_id && r.feedback_discard) ||
         (r.feedback_id && (!driver_profile || !geometry || !r.range_count)) ||
@@ -423,8 +424,17 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_encode_source(
     ALLOC(s->ranges,r.range_count);ALLOC(s->plans,r.range_count);ALLOC(s->state_plans,r.state_count);
     if (r.texture_count) {
         ALLOC(textures, r.texture_count);
-        ALLOC(s->textures, r.texture_count);
         memcpy(textures, r.textures, r.texture_count * sizeof(*textures));
+        for (unsigned i = 0; i < r.texture_count; ++i) {
+            if (textures[i].has_border_color) {
+                s->texture_version = OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION;
+                texture_stride = sizeof(struct drm_opengpu_joint_texture_binding_v2);
+                break;
+            }
+        }
+        s->textures = calloc(r.texture_count, texture_stride);
+        if (!s->textures)
+            goto fail;
     }
 #undef ALLOC
     if(!s->holds)goto fail;
@@ -448,9 +458,17 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_encode_source(
         s->geometry = *geometry;
         s->d.geometry = &s->geometry;
     }
-    for (unsigned i = 0; i < r.texture_count; ++i)
-        if (hold_texture(s, &textures[i], &s->textures[i]))
+    for (unsigned i = 0; i < r.texture_count; ++i) {
+        void *entry = (unsigned char *)s->textures + i * texture_stride;
+        if (hold_texture(s, &textures[i], entry))
             goto fail;
+        if (textures[i].has_border_color) {
+            struct drm_opengpu_joint_texture_binding_v2 *color = entry;
+            color->border_flags = OPENGPU_JOINT_TEXTURE_HAS_BORDER_COLOR;
+            memcpy(color->border_float, textures[i].border_float, sizeof(color->border_float));
+            memcpy(color->border_int, textures[i].border_int, sizeof(color->border_int));
+        }
+    }
     s->texture_count = r.texture_count;
     if(frame(s,&r.frame,runtime))goto fail;
     for(unsigned i=0;i<r.state_count;i++)state(s,i,runtime->engines);
@@ -585,7 +603,7 @@ int opengpu_native_joint_build_source_submit(const struct opengpu_native_joint_b
     int fd=pipe_opengpu_screen_fd(opengpu_screen_gpu(s->context->screen));
     if(d->geometry){
         const struct drm_opengpu_joint_texture_bindings textures = {
-            .bindings = (uintptr_t)s->textures, .count = s->texture_count,
+            .bindings = (uintptr_t)s->textures, .count = s->texture_count, .version = s->texture_version,
         };
         struct drm_opengpu_submit_tessellation_joint_geometry geometry={
             .joint=submit,.geometry_plans=(uintptr_t)geometry_plans,
