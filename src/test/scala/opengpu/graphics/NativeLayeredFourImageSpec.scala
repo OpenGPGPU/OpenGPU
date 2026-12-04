@@ -113,6 +113,8 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
     def address(layer: Int, x: Int, sample: Int): BigInt =
       base + layer * 4096 + (x * samples + sample) * sizes(location)
   }
+  private case class PayloadReservation(owner: Int, handle: BigInt, generation: BigInt, context: BigInt)
+
   private class Driver(val d: NativeLayeredFourImageHarness) {
     zero(d.io); d.reset.poke(true.B); d.clock.step(2); d.reset.poke(false.B)
     val memory = new Memory(
@@ -131,6 +133,7 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
     private val writable = mutable.ArrayBuffer.empty[(BigInt, BigInt)]
     private val stateFields = TypedFragmentStateLayout.fields(new TypedFragmentState(d.fragments))
     private val held = mutable.Map.empty[String, BigInt]
+    private val payloadBindings = mutable.Map.empty[PayloadReservation, mutable.Set[BigInt]]
     private val primitiveTuples = mutable.Set.empty[(Int, Int)]
     private val pixelTuples = mutable.Set.empty[(Int, Int)]
     private val pixelCounts = mutable.Map.empty[(Int, Int), Int].withDefaultValue(0)
@@ -143,6 +146,13 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
     private def identity(i: GraphicsWorkIdentity): Unit = {
       i.context.poke(7.U); i.pass.poke(8.U); i.generation.poke(9.U)
     }
+    private def payloadReservation(owner: Int, lease: ShaderPayloadLease): PayloadReservation =
+      PayloadReservation(
+        owner,
+        lease.handle.peek().litValue,
+        lease.generation.peek().litValue,
+        lease.context.peek().litValue
+      )
     private def checkIdentity(i: GraphicsWorkIdentity): Unit = {
       i.context.expect(7.U); i.pass.expect(8.U); i.generation.expect(9.U)
     }
@@ -303,17 +313,31 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
         }
       }
       for (i <- 0 until 5) {
+        val reply = d.io.payloadReply(i)
+        if (reply.valid.peek().litToBoolean && !reply.bits.fault.peek().litToBoolean) {
+          val reservation = payloadReservation(i, reply.bits)
+          reply.bits.operation.peek().litValue.toInt match {
+            case ShaderPayloadControl.allocate if reply.bits.resident.peek().litToBoolean =>
+              payloadBindings.getOrElseUpdate(reservation, mutable.Set.empty[BigInt])
+            case ShaderPayloadControl.release => payloadBindings.remove(reservation)
+            case _                            => ()
+          }
+        }
         val task = d.io.task(i)
         if (task.valid.peek().litToBoolean) {
           task.bits.owner.expect(i.U); task.bits.context.expect(7.U)
           assert(task.bits.handle.peek().litValue < d.native.payload.get.slots)
+          payloadBindings.get(payloadReservation(i, task.bits)).foreach(_ += task.bits.peek().litValue)
         }
       }
       if (d.io.launch.valid.peek().litToBoolean && d.io.launchPayload.valid.peek().litToBoolean) {
-        val binding = d.io.launchPayload.bits.peek().litValue
+        val binding = d.io.launchPayload.bits
+        // The producer can clear its offer while the shared router still owns
+        // the queued task. Compare with its binding within the live pool lease.
+        val reservation = payloadReservation(binding.owner.peek().litValue.toInt, binding)
         assert(
-          d.io.task.exists(t => t.valid.peek().litToBoolean && t.bits.peek().litValue == binding),
-          "shared-CU launch lost the live producer payload lease"
+          payloadBindings.get(reservation).exists(_.contains(binding.peek().litValue)),
+          s"shared-CU launch lost the live producer payload lease $reservation at cycle ${memory.cycle}"
         )
       }
       if (d.io.launch.valid.peek().litToBoolean) {
@@ -471,6 +495,7 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
       val r = d.io.completion.bits; r.status.expect(status.U)
       assert(memory.pending.isEmpty && memory.reply.isEmpty)
       d.io.reservedBytes.expect(0.U); d.io.poolDrained.expect(true.B); d.io.owners.expect(0.U)
+      assert(payloadBindings.isEmpty, "pool drain left an observed payload lease")
       if (status == 0) {
         r.draws.expect(2.U); r.admittedParts.expect(8.U); r.submittedGeometryPrimitives.expect(4.U)
         r.completedGeometryInvocations.expect(4.U); r.emittedGeometryPrimitives.expect(4.U)
@@ -479,9 +504,10 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
         assert(layerTuples.toSet == (for (tile <- 0 until 4; layer <- 0 until 2) yield (tile, layer)).toSet)
         assert(pixelTuples.toSet == (for (engine <- 0 until 4; layer <- 0 until 2) yield (engine, layer)).toSet)
         if (samplePlaneQualification) for (engine <- 0 until 4; layer <- 0 until 2) {
+          val expectedTested = if (alphaToCoverage(layer)) 1 else 2
           assert(
-            pixelCounts((engine, layer)) == 4 && testedCounts((engine, layer)) == 2,
-            "missing or duplicated sample-plane or shader-mask effect"
+            pixelCounts((engine, layer)) == 4 && testedCounts((engine, layer)) == expectedTested,
+            "missing or duplicated sample-plane, shader-mask or alpha-to-coverage effect"
           )
         }
         assert(primitiveTuples.toSet == (0 until 8).map(sequence => (sequence % 4, sequence)).toSet)
