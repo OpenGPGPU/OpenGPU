@@ -143,6 +143,9 @@ SAMPLE_CHECKERS = (
     'scripts/test_native_submit.py', 'scripts/test_native_mmio_capture.py',
     'scripts/test_native_sample_essl.py', 'scripts/native_fs_cpu_oracle.py',
     'userspace/gallium/opengpu_native_fs_emit.c', 'userspace/gallium/opengpu_native_fs_emit.h',
+    'userspace/gallium/opengpu_native_uniform_emit.c', 'userspace/gallium/opengpu_native_uniform_emit.h',
+    'userspace/gallium/opengpu_native_tess_uniform_emit.h', 'userspace/gallium/opengpu_native_texture_tgsi.h',
+    'userspace/gallium/opengpu_native_fragment_emit_internal.h',
     'userspace/gallium/opengpu_native_fragment_v2.c', 'userspace/gallium/opengpu_native_fragment_v2.h',
     'userspace/gallium/opengpu_native_fragment_reflection_v2.h',
     'userspace/tests/native_fragment_reflection_v2.h',
@@ -150,7 +153,7 @@ SAMPLE_CHECKERS = (
     'userspace/tests/native_fs_compile.c',
     *(f'userspace/tests/native_sample_essl/{name}.frag' for name in
       ('sample', 'mask-depth', 'mask-depth-keep', 'mrt', 'varying', 'signedness', 'truncation',
-       'sample-qualifier', 'alpha-to-coverage')))
+       'sample-qualifier', 'alpha-to-coverage', 'explicit-interpolation')))
 # These generated includes are fully determined by the registered fixture
 # generators and original production bodies below. No missing arbitrary include
 # or required consumer is silently ignored.

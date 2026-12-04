@@ -18,7 +18,7 @@ import uuid
 
 from native_sample_compiler_inputs import snapshot, check_dependencies, sha256
 from native_sample_owner_protocol import strict_json
-from native_sample_owner_oracle import CASES, program, case_owner_profile
+from native_sample_owner_oracle import CASES, INTERPOLATION_CASE, program, case_owner_profile
 from owner_resource_contract import SAMPLE_PROFILE, SAMPLE_FACTORY_CONTRACTS
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 
@@ -118,7 +118,7 @@ def compiled_outputs(cpu):
     paths = [cpu/'live/native-sample-live-producer']
     require(os.access(regular(paths[0]),os.X_OK), 'actual Linux sample producer is not executable')
     for case in CASES:
-        for version in (6,7):
+        for version in ((6,) if case == INTERPOLATION_CASE else (6,7)):
             path = regular(cpu/'programs'/f'{case}-abi{version}.ognsf')
             if version == 6:
                 program(path.read_bytes(),case)
@@ -176,7 +176,7 @@ def main():
     parser.add_argument('--library-directory',type=Path,default=gpu/'depends/aarch64-root/lib')
     parser.add_argument('--compiler-image',default='gpu-gtk-ci-check:latest')
     parser.add_argument('--case',choices=('all',*CASES),default='all',
-        help='all selects the GSS1 cases; alpha-to-coverage selects the GSS2 owner')
+        help='all selects GSS1; alpha-to-coverage selects GSS2; explicit-interpolation selects GSS3')
     parser.add_argument('--samples',choices=('all','1','2','4'),default='all')
     parser.add_argument('--timeout',type=int,default=3600)
     args = parser.parse_args()

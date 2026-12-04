@@ -127,7 +127,14 @@ protected instruction validator with runtime sample and offset operands.
 The offset instruction used an even register pair. The draw selected GFS1
 program version 1 when the code used the new instructions. GSS1 and GSS2
 accepted their original centroid encoding and rejected the new queries.
-Full protected replay of the original ESSL programs remains pending.
+
+At 1×, 2× and 4× the Linux preflight captured an original Mesa ABI6 shader
+and a triangle with nonconstant varyings. The independent checker matched
+the retained vertex bytes, private RX mapping, compiled words and full
+draw, state and frame descriptors. The expected image separates center,
+centroid, sample and offset values, including unshaded samples on the
+triangle edge. Returned images, GNY2 and device retirement remain pending
+on the full GSS3 executor.
 
 ```sh
 sbt -batch -Dopengpu.simBackend=verilator \
@@ -144,4 +151,9 @@ sbt -batch -J-Xmx14G -Dopengpu.fullHostQualification=1 \
 python3 -B scripts/prepare_native_owner_flashsim.py --stage prepare \
   --sample-interpolation --inline-assertions --java-heap 14G \
   --output "$PWD/.artifacts/gss3-owner"
+python3 -B scripts/qualify_native_sample_owner.py \
+  --executor "$EXECUTOR" --executor-qualification "$QUALIFICATION" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$CHECKER_PYTHON" \
+  --case explicit-interpolation --samples all
 ```
