@@ -931,10 +931,12 @@ static int joint_texture_binding(const struct drm_opengpu_joint_texture_binding 
 {
     const struct drm_opengpu_compute_texture_view *view = &input->view;
     bool buffer = view->target == OPENGPU_TEXTURE_BUFFER_TARGET;
+    bool multisample = opengpu_compute_texture_target_multisample(view->target);
 
     if (!input->texels.handle || !input->texels.bytes || view->slot || view->pad ||
         !view->level_count || view->level_count > OPENGPU_COMPUTE_TEXTURE_LEVEL_SLOTS ||
-        (!buffer && view->compare_enable > 1) || (buffer && view->level_count != 1))
+        (!buffer && !multisample && view->compare_enable > 1) ||
+        ((buffer || multisample) && view->level_count != 1))
         return -EINVAL;
     *binding = (struct opengpu_six_stage_texture_binding_source) {
         .texels = input->texels,
@@ -957,15 +959,19 @@ static int joint_texture_binding(const struct drm_opengpu_joint_texture_binding 
     for (u32 i = 0; i < view->level_count; ++i) {
         const struct drm_opengpu_compute_texture_level *level = &view->levels[i];
 
-        if (level->offset > 0xffffffffu || level->pad ||
+        if (level->offset > 0xffffffffu ||
+            (multisample ? level->sample_pitch > 0xffffffffu : level->pad != 0) ||
             (level->flags & ~OPENGPU_COMPUTE_TEXTURE_LEVEL_BLOCK_4X4))
             return -EINVAL;
         levels[i] = (struct opengpu_compute_texture_level_config) {
             .target = view->target, .level = level->level, .base = (u32)level->offset,
             .width = buffer ? 1u : level->width, .height = level->height,
             .layers = level->layers, .depth = level->depth,
-            .row_pitch = buffer ? 0 : level->row_pitch, .slice_pitch = level->slice_pitch,
+            .row_pitch = buffer ? 0 : level->row_pitch,
+            .slice_pitch = multisample ? 0 : level->slice_pitch,
             .layer_pitch = level->layer_pitch, .block_bytes = level->block_bytes,
+            .samples = multisample ? level->samples : 0,
+            .sample_pitch = multisample ? (u32)level->sample_pitch : 0,
             .block_4x4 = !!(level->flags & OPENGPU_COMPUTE_TEXTURE_LEVEL_BLOCK_4X4),
             .buffer_texels = buffer ? level->buffer_texels : 0,
             .buffer_bytes = buffer ? level->buffer_bytes : 0,

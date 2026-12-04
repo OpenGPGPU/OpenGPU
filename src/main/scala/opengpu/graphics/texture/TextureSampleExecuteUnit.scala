@@ -267,7 +267,8 @@ class TextureSampleExecuteUnit(
       val illegal = valid(warp)(lane) =/= "hffff".U ||
         Mux(
           msFetch,
-          control.orR || msWord(31, 3).orR || words.slice(7, 13).map(_.orR).reduce(_ || _),
+          control.orR || words(5).orR || msWord(31, 3).orR || words(13).orR ||
+            words.slice(7, 13).map(_.orR).reduce(_ || _),
           Mux(
             integer,
             control.orR || words.slice(6, 13).map(_.orR).reduce(_ || _),
@@ -287,6 +288,7 @@ class TextureSampleExecuteUnit(
           plannedFetch.identity := identity; plannedFetch.stage := stage.U
           plannedFetch.unit := left(lane); plannedFetch.component := component; plannedFetch.tag := lane
           plannedFetch.sample := Mux(msFetch, words(6)(2, 0), 0.U)
+          plannedFetch.multisample.get := msFetch
           val iq = plannedFetch.coordinates.get; iq.identity := identity; iq.x := words(0); iq.y := words(1);
           iq.z := words(2)
           iq.layer := words(3); iq.face := words(4); iq.level := words(5)

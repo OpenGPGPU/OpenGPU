@@ -419,7 +419,7 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
 {
     const struct tgsi_dst_register *dest=&in->Dst[0].Register;
     const struct tgsi_full_src_register *coord=&in->Src[0];
-    const unsigned op=in->Instruction.Opcode, function=opengpu_checked_texture_function(op);
+    const unsigned op=in->Instruction.Opcode, function=opengpu_checked_texture_emit_function(op,in->Texture.Texture);
     const bool gather=function==OPENGPU_CHECKED_GATHER;
     const struct tgsi_src_register *sampler=&in->Src[opengpu_checked_texture_sources(op)-1].Register;
     unsigned slot=(unsigned)sampler->Index, control=0;
@@ -429,8 +429,10 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
         slot>=OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE||
         !(b->samplers&b->texture->samplers&(UINT32_C(1)<<slot))||!dest->WriteMask)return -1;
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
+    const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
     const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY;
-    const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY;
+    const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY ||
+        in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY_MSAA;
     if (!opengpu_checked_texture_view_matches(&b->texture_views, slot, in->Texture.Texture))
         return -1;
     if(gather){
@@ -438,7 +440,7 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
         control=27;
     }else if(function==6){
         if(dest->WriteMask&~opengpu_checked_texture_size_mask(in->Texture.Texture))return -1;
-        if(!buffer){
+        if(!buffer&&!multisample){
             if(source(b,coord,0,27,&unused))return -1;
             control=27;
         }
@@ -451,12 +453,14 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
         put(b,geo(3,0,cube_array ? 26 : 0,array ? 27 : 0)|(1u<<12));
         const bool separate_lod = op == TGSI_OPCODE_TXL2;
         const bool sample_lod = op == TGSI_OPCODE_TXL || separate_lod;
-        if(!buffer&&(sample_lod||op==TGSI_OPCODE_TXF)){
+        if(!buffer&&!multisample&&(sample_lod||op==TGSI_OPCODE_TXF)){
             if(source(b,coord+separate_lod,separate_lod ? 0 : 3,27,&unused))return -1;
             lod=27;
         }
         put(b,geo(3,0,0,lod)|(2u<<12));
-        for(unsigned pair=3;pair<8;++pair)put(b,geo(3,0,0,0)|(pair<<12));
+        if(multisample&&source(b,coord,3,26,&unused))return -1;
+        put(b,geo(3,0,multisample ? 26 : 0,0)|(3u<<12));
+        for(unsigned pair=4;pair<8;++pair)put(b,geo(3,0,0,0)|(pair<<12));
         if(sample_lod){constant(b,27,1);control=27;}
     }
     constant(b,26,b->texture->units[slot]);

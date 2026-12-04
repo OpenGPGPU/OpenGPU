@@ -175,8 +175,7 @@ class ShaderTextureSizeUnit(
           malformed || binding.identity.asUInt =/= request.identity.asUInt || binding.stage =/= stage.U || binding.unit =/= request.unit
         ) { fail(7.U, 2.U); phase := State.finish }
         .elsewhen(
-          binding.expectedType > 2.U ||
-            (binding.target > TextureImageTarget.cubeArray.U && binding.target =/= TextureImageTarget.buffer.U)
+          binding.expectedType > 2.U || binding.target > TextureImageTarget.array2DMS.U
         ) { fail(1.U, 2.U); phase := State.finish }
         .otherwise { phase := State.offerImage }
     }
@@ -218,7 +217,9 @@ class ShaderTextureSizeUnit(
               0.U -> image.view.texWidth,
               1.U -> image.view.texHeight,
               2.U -> Mux(
-                image.view.target === TextureImageTarget.array2D.U || image.view.target === TextureImageTarget.cubeArray.U,
+                image.view.target === TextureImageTarget.array2D.U ||
+                  image.view.target === TextureImageTarget.cubeArray.U ||
+                  image.view.target === TextureImageTarget.array2DMS.U,
                 image.view.layers,
                 Mux(image.view.target === TextureImageTarget.image3D.U, image.view.texDepth, 0.U)
               )

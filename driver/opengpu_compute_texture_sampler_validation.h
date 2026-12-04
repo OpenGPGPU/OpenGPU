@@ -26,7 +26,7 @@ static inline bool opengpu_validate_compute_texture_sampler(
     format = &opengpu_compute_texture_formats[image->format];
     if (binding->expected_type != format->kind)
         return false;
-    if (image->target == OPENGPU_TEXTURE_BUFFER_TARGET)
+    if (image->target == OPENGPU_TEXTURE_BUFFER_TARGET || opengpu_compute_texture_target_multisample(image->target))
         return !sampling && !shadow;
     if (!sampler || !opengpu_encode_compute_texture_sampler(words, sampler) ||
         binding->context != sampler->context || binding->pass != sampler->pass ||

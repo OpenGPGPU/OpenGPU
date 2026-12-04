@@ -21,8 +21,10 @@ static inline bool opengpu_compute_texture_bound_view(
     struct opengpu_compute_texture_sampler_config sampler;
     unsigned long long limit = (unsigned long long)binding_base + binding_size;
     u32 scratch[OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS], seen = 0;
+    const bool multisample = image_in && opengpu_compute_texture_target_multisample(image_in->target);
 
-    if (!out || !image_in || (!sampler_in && image_in->target != OPENGPU_TEXTURE_BUFFER_TARGET) || !binding_size ||
+    if (!out || !image_in || (!sampler_in && image_in->target != OPENGPU_TEXTURE_BUFFER_TARGET && !multisample) ||
+        (multisample && level_count != 1) || !binding_size ||
         binding_size > (1ULL << 32) || limit > (1ULL << 32) ||
         level_count > OPENGPU_COMPUTE_TEXTURE_LEVEL_SLOTS || level_count > level_capacity ||
         (level_count && (!levels_in || !out_levels)))
@@ -33,7 +35,8 @@ static inline bool opengpu_compute_texture_bound_view(
     image.levels_base=0; image.levels_limit=OPENGPU_COMPUTE_TEXTURE_LEVEL_TABLE_BYTES;
     image.first_level_handle=0;
     sampler = (struct opengpu_compute_texture_sampler_config) {0};
-    if (image.target != OPENGPU_TEXTURE_BUFFER_TARGET) sampler = *sampler_in;
+    if (image.target != OPENGPU_TEXTURE_BUFFER_TARGET && !multisample)
+        sampler = *sampler_in;
     sampler.context=0; sampler.pass=0; sampler.generation=0; sampler.handle=0;
     if (!opengpu_encode_compute_texture_image(scratch, &image) ||
         (image.target != OPENGPU_TEXTURE_BUFFER_TARGET &&

@@ -2207,10 +2207,10 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                     unit >= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
                     !(checked_texture_units[unit / 32u] & (1u << (unit % 32u))))
                     return false;
-                if (funct7 == 4u || funct7 == 5u || funct7 == 28u) {
+                if (funct7 == 4u || funct7 == 5u || funct7 == 28u || funct7 == 29u) {
                     if ((rs2 && rhs.kind != OPENGPU_SHADER_VALUE_CONSTANT) ||
                         (funct7 == 4u && (control >= 8u || (control & 3u) == 3u)) ||
-                        (funct7 == 5u && control != 0u) ||
+                        ((funct7 == 5u || funct7 == 29u) && control != 0u) ||
                         (funct7 == 28u && !opengpu_shader_gather_control_valid(control)))
                         return false;
                 } else if (funct7 != 6u) {
@@ -2443,7 +2443,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                     return false;
                 /* Vector units are resolved per lane against the immutable
                  * stage map. The checked route has no legacy address op. */
-                if (checked_texture && (!rd || (function != 28u && (function < 4u || function > 6u))))
+                if (checked_texture && (!rd || (function != 28u && function != 29u && (function < 4u || function > 6u))))
                     return false;
             } else if ((insn & 0xfe0ff07fu) == 0x3200002bu ||
                        (insn & 0xfe0ff07fu) == 0x3600002bu) {

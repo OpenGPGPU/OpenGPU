@@ -194,6 +194,8 @@ static inline bool opengpu_validate_compute_texture_levels(
               (planes - 1u) * level->layer_pitch;
         if (image->target == OPENGPU_TEXTURE_BUFFER_TARGET)
             end = (unsigned long long)level->base + level->buffer_bytes;
+        if (level->samples)
+            end += (unsigned long long)(level->samples - 1u) * level->sample_pitch;
         for (u32 j = 0; j < i; ++j)
             if (level->base < ends[j] && end > starts[j]) return false;
         starts[i] = level->base; ends[i] = end;

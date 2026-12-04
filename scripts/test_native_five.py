@@ -183,7 +183,8 @@ in mat4 d[];
 def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False,
                            pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False,
                            patch_endpoints=False, tessellation_mode=None, full_input_patch=False,
-                           checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False):
+                           checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
+                           multisample_textures=False):
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     dynamic_levels = tessellation_mode in DYNAMIC_LEVEL_MODES
     amplification_level = AMPLIFICATION_LEVELS.get(tessellation_mode)
@@ -325,7 +326,7 @@ gl_Position = position;
                                      dynamic_level_domain=index if dynamic_levels else None,
                                      full_input_patch=full_input_patch, amplification_level=amplification_level,
                                      bounding_box=bounding_box)
-        if checked_textures or buffer_textures or gather_textures or layered_textures:
+        if checked_textures or buffer_textures or gather_textures or layered_textures or multisample_textures:
             vertex = directory / f'{name}.vert'
             control = directory / f'{name}.tesc'
             evaluation = directory / f'{name}.tese'
@@ -334,6 +335,8 @@ gl_Position = position;
             target = 'samplerBuffer' if buffer_textures else 'sampler2D'
             if layered_textures:
                 target = 'usampler2DArray' if stencil else 'samplerCubeArray'
+            if multisample_textures:
+                target = 'sampler2DMSArray' if index else 'sampler2DMS'
             declaration = f'layout(binding=95) uniform highp {target} stage_image;\n'
             fetch = ('texelFetch(stage_image,1)' if buffer_textures
                      else 'texelFetch(stage_image,ivec2(0),0)')
@@ -346,6 +349,7 @@ gl_Position = position;
                 ('textureGatherOffsets', ',ivec2[4](ivec2(-8,7),ivec2(2,-3),ivec2(3,2),ivec2(7,-8))'),
             )[index]
             fragment_sample = sample
+            evaluation_fetch = control_sample = None
             if stencil:
                 fetch = sample = fragment_sample = 'texelFetch(stage_image,ivec3(1,0,1),0)'
                 size = 'textureSize(stage_image,0).z'
@@ -355,6 +359,14 @@ gl_Position = position;
                 sample = f'textureLod(stage_image,{direction},0.0)'
                 fragment_sample = f'texture(stage_image,{direction})'
                 size = 'textureSize(stage_image,0).z'
+            elif multisample_textures:
+                coordinates = 'ivec3(2,1,1)' if index else 'ivec2(2,1)'
+                mask = 3 if index == 2 else 1
+                fetch, control_sample, evaluation_fetch, sample, fragment_sample = (
+                    f'texelFetch(stage_image,{coordinates},int(defaults[0].{component} & {mask}u))'
+                    for component in ('x', 'y', 'z', 'w', 'y')
+                )
+                size = 'textureSize(stage_image).' + ('z' if index else 'x')
 
             def texel(value, channel, tap):
                 if cube_array and value == fetch:
@@ -373,13 +385,13 @@ gl_Position = position;
             control_text = control.read_text().replace('void main()', declaration + 'void main()', 1)
             assignment = 'gl_TessLevelOuter[gl_InvocationID]=1.;' if not index else 'gl_TessLevelOuter[0]=1.;'
             assert control_text.count(assignment) == 1
-            level = texel(sample, "r", "x")
+            level = texel(control_sample or sample, "r", "x")
             if stencil:
                 level = f'float({level})'
             control.write_text(control_text.replace(assignment, assignment.replace('1.;', f'{level};')))
             evaluation_text = evaluation.read_text().replace('void main()', declaration + 'void main()', 1)
             evaluation.write_text(evaluation_text[:-2] +
-                f'values.x ^= {texel_bits(fetch, "r" if stencil else "g", "y")};}}\n')
+                f'values.x ^= {texel_bits(evaluation_fetch or fetch, "r" if stencil else "g", "y")};}}\n')
             geometry_text = geometry.read_text().replace('void main()', declaration + 'void main()', 1)
             geometry.write_text(geometry_text.replace('gl_PrimitiveID=gl_PrimitiveIDIn;',
                 f'forwarded.y ^= {texel_bits(sample, "r" if stencil else "b", "z")};'
@@ -472,6 +484,8 @@ def main():
                                    help='generate linked five-stage gather forms at API unit 95')
     geometry_textures.add_argument('--geometry-layered-textures', action='store_true',
                                    help='generate linked cube-array and stencil array operations at API unit 95')
+    geometry_textures.add_argument('--geometry-multisample-textures', action='store_true',
+                                   help='generate linked 2D multisample and array operations at API unit 95')
     ap.add_argument('--geometry-patch-endpoints', action='store_true',
                     help='generate the original TES endpoint and source mutation shaders')
     ap.add_argument('--geometry-full-input-patch', action='store_true',
@@ -508,7 +522,7 @@ def main():
     if a.geometry_feedback and not a.joint_geometry_producer:
         ap.error('--geometry-feedback requires --joint-geometry-producer')
     if (a.geometry_checked_textures or a.geometry_buffer_textures or a.geometry_gather_textures or
-        a.geometry_layered_textures) and (
+        a.geometry_layered_textures or a.geometry_multisample_textures) and (
             not a.joint_geometry_producer or not a.geometry_pixel_mask or
             a.geometry_feedback or a.geometry_full_patch or a.geometry_mixed_patch or a.geometry_uniform_rebind or
             a.geometry_vertex_mutation or a.geometry_attribute_capacity):
@@ -657,7 +671,8 @@ def main():
                                patch_endpoints=a.geometry_patch_endpoints,
                                tessellation_mode=a.geometry_tessellation_mode, full_input_patch=a.geometry_full_input_patch,
                                checked_textures=a.geometry_checked_textures, buffer_textures=a.geometry_buffer_textures,
-                               gather_textures=a.geometry_gather_textures, layered_textures=a.geometry_layered_textures)
+                               gather_textures=a.geometry_gather_textures, layered_textures=a.geometry_layered_textures,
+                               multisample_textures=a.geometry_multisample_textures)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,

@@ -544,6 +544,8 @@ class TextureSampleExecuteUnitSpec extends AnyFlatSpec {
         t.parameters(Seq[BigInt](1, 1, 0, 0, 0, 0, s) ++ Seq.fill(9)(BigInt(0)))
         t.issue(false, false, 0, Seq.fill(4)(BigInt(0)), Seq.fill(4)(BigInt(0)), integer = false, ms = true)
         t.retire(false, false, Seq(value))
+        t.issue(true, false, 0, Seq.fill(4)(BigInt(0)), Seq.fill(4)(BigInt(0)), mask = 5, ms = true)
+        t.retire(true, false, Seq(value, previous(1), value, previous(3)))
       }
       info(s"NATIVE_MULTISAMPLE_FETCH stage=$stage samples=${values.size} samplePitch=64 componentSelector=true")
     }

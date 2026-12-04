@@ -3,6 +3,7 @@
 #define OPENGPU_COMPUTE_TEXTURE_RECORDS_H
 #include "opengpu_compute_features.h"
 #include "opengpu_texture_image_format_abi.h"
+#include "opengpu_texture_image_level_abi.h"
 
 /* GXR1/GXB1 use the graphics word offsets but decode a two-bit stage in
  * compute. The generated graphics-only ABI describes a one-bit stage. */
@@ -58,19 +59,26 @@ struct opengpu_compute_texture_level_config {
     u32 width, height, depth, layers, block_bytes;
     unsigned long long allocation_limit, row_pitch, slice_pitch, layer_pitch;
     bool block_4x4;
-    u32 buffer_texels;
+    u32 buffer_texels, samples, sample_pitch;
     unsigned long long buffer_bytes;
 };
 
 static inline bool opengpu_compute_texture_target_valid(u32 target)
 {
-    return target <= OPENGPU_COMPUTE_TEXTURE_CUBE_ARRAY_TARGET || target == OPENGPU_TEXTURE_BUFFER_TARGET;
+    return target <= OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY;
+}
+
+static inline bool opengpu_compute_texture_target_multisample(u32 target)
+{
+    return target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS ||
+           target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY;
 }
 
 static inline unsigned long long opengpu_compute_texture_plane_count(u32 target, u32 layers)
 {
     switch (target) {
-    case 1u: return layers;
+    case 1u:
+    case OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY: return layers;
     case 2u: return OPENGPU_COMPUTE_TEXTURE_CUBE_FACES;
     case OPENGPU_COMPUTE_TEXTURE_CUBE_ARRAY_TARGET:
         return (unsigned long long)layers * OPENGPU_COMPUTE_TEXTURE_CUBE_FACES;
@@ -194,7 +202,7 @@ static inline bool opengpu_encode_compute_texture_image(
 {
     u32 result[OPENGPU_COMPUTE_TEXTURE_IMAGE_WORDS] = {0};
     unsigned long long first, end;
-    bool volume, array, cube, cube_array, buffer;
+    bool volume, array, cube, cube_array, buffer, multisample;
     if (!words || !image || !opengpu_compute_texture_target_valid(image->target) ||
         image->format > OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 ||
         (image->format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 && image->target > 1u) ||
@@ -202,9 +210,13 @@ static inline bool opengpu_encode_compute_texture_image(
         image->max_level < image->base_level || image->swizzle_version > 1u)
         return false;
     cube_array = image->target == OPENGPU_COMPUTE_TEXTURE_CUBE_ARRAY_TARGET;
-    volume = image->target == 3u; array = image->target == 1u || cube_array;
+    volume = image->target == 3u;
+    array = image->target == 1u || cube_array || image->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY;
     cube = image->target == 2u || cube_array;
     buffer = image->target == OPENGPU_TEXTURE_BUFFER_TARGET;
+    multisample = opengpu_compute_texture_target_multisample(image->target);
+    if (multisample && (image->base_level || image->max_level || image->format >= OPENGPU_TEXTURE_FORMAT_RGB8_ETC2))
+        return false;
     if (buffer ? (!opengpu_texture_buffer_format_bytes(image->format) ||
             image->width != 1u || image->height != 1u || image->depth != 1u || image->layers != 1u ||
             image->base_level || image->max_level || !image->buffer_texels ||
@@ -253,7 +265,7 @@ static inline bool opengpu_encode_compute_texture_level(
 {
     u32 result[OPENGPU_COMPUTE_TEXTURE_LEVEL_WORDS] = {0};
     unsigned long long columns, rows, planes, slices, row_bytes, plane_span, end;
-    bool array, cube, cube_array, volume, packed_bytes, buffer;
+    bool array, cube, cube_array, volume, packed_bytes, buffer, multisample;
     if (!words || !level || !opengpu_compute_texture_target_valid(level->target) || level->level > 15u ||
         !level->width || !level->height || !level->depth || !level->layers ||
         level->width > 16383u || level->height > 16383u || level->depth > 16383u ||
@@ -262,9 +274,15 @@ static inline bool opengpu_encode_compute_texture_level(
         level->layer_pitch >= (1ULL << 33))
         return false;
     cube_array = level->target == OPENGPU_COMPUTE_TEXTURE_CUBE_ARRAY_TARGET;
-    array = level->target == 1u || cube_array; cube = level->target == 2u || cube_array;
+    array = level->target == 1u || cube_array || level->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY;
+    cube = level->target == 2u || cube_array;
     volume = level->target == 3u;
     buffer = level->target == OPENGPU_TEXTURE_BUFFER_TARGET;
+    multisample = opengpu_compute_texture_target_multisample(level->target);
+    if (multisample ? ((level->samples != 2u && level->samples != 4u) ||
+                      !level->sample_pitch || level->level || level->block_4x4)
+                    : (level->samples || level->sample_pitch))
+        return false;
     packed_bytes = level->block_bytes == 1u || level->block_bytes == 2u ||
         level->block_bytes == 3u || level->block_bytes == 4u || level->block_bytes == 6u ||
         level->block_bytes == 8u || level->block_bytes == 12u || level->block_bytes == 16u;
@@ -298,10 +316,14 @@ static inline bool opengpu_encode_compute_texture_level(
         row_bytes = columns * level->block_bytes;
         plane_span = (rows - 1u) * level->row_pitch + row_bytes;
         if (level->row_pitch < row_bytes ||
-            ((volume || array || cube) && (volume ? level->slice_pitch : level->layer_pitch) < plane_span))
+            ((volume || array || cube) && (volume ? level->slice_pitch : level->layer_pitch) < plane_span) ||
+            (multisample && (level->sample_pitch < plane_span ||
+                (array && level->layer_pitch < (unsigned long long)level->samples * level->sample_pitch))))
             return false;
         end = (unsigned long long)level->base + plane_span +
               (slices - 1u) * level->slice_pitch + (planes - 1u) * level->layer_pitch;
+        if (multisample)
+            end += (unsigned long long)(level->samples - 1u) * level->sample_pitch;
         if (end > level->allocation_limit)
             return false;
     }
@@ -317,6 +339,8 @@ static inline bool opengpu_encode_compute_texture_level(
     result[23] = level->block_4x4 ? 1u : 0u; result[24] = level->block_bytes;
     result[25] = level->buffer_texels; result[26] = (u32)level->buffer_bytes;
     result[27] = (u32)(level->buffer_bytes >> 32);
+    result[OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_SAMPLES_WORD] = level->samples;
+    result[OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_SAMPLEPITCH_WORD] = level->sample_pitch;
     for (unsigned i = 0; i < OPENGPU_COMPUTE_TEXTURE_LEVEL_WORDS; ++i) words[i] = result[i];
     return true;
 }

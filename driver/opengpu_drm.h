@@ -580,10 +580,12 @@ struct drm_opengpu_compute {
 struct drm_opengpu_compute_texture_level {
     __aligned_u64 offset;
     union { __aligned_u64 row_pitch; __aligned_u64 buffer_bytes; };
-    __aligned_u64 slice_pitch, layer_pitch;
+    union { __aligned_u64 slice_pitch; __aligned_u64 sample_pitch; };
+    __aligned_u64 layer_pitch;
     __u32 level;
     union { __u32 width; __u32 buffer_texels; };
-    __u32 height, depth, layers, block_bytes, flags, pad;
+    __u32 height, depth, layers, block_bytes, flags;
+    union { __u32 pad; __u32 samples; };
 };
 struct drm_opengpu_compute_texture_view {
     __u32 slot, target, format;
@@ -859,7 +861,10 @@ struct opengpu_joint_geometry_plan {
 /* The stage numbers are VS=0, FS=1, CS=2, GS=3, TCS=4 and TES=5.
  * Each entry binds an API unit 0..95. The kernel chooses its private slot.
  * Texture levels are relative to texels.offset. view.slot and view.pad are
- * reserved zero. Clients exclude CPU writes to retained texels until the
+ * reserved zero. Targets 6 and 7 have one level, where sample_pitch and
+ * samples replace slice_pitch and pad. The array layer pitch spans its
+ * sample planes. Sampler parameters do not participate for these targets.
+ * Clients exclude CPU writes to retained texels until the
  * submission fence completes. The texture descriptions are copied at entry. */
 struct drm_opengpu_joint_texture_binding {
     __u32 stage, unit;

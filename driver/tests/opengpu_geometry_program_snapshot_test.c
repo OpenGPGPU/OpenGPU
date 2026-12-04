@@ -151,6 +151,13 @@ static void test_gs_checked_textures(void)
         words[9]=gs_addi(15,0,invalid_controls[i]);
         assert(!opengpu_geometry_shader_validate_words_checked(words,13,1,true,false,true,profile.texture_units));
     }
+    words[10]=gs_op(29,13,11,0)|(3u<<12);
+    assert(opengpu_geometry_shader_validate_words_checked(words,13,1,true,false,true,profile.texture_units));
+    words[10]=gs_op(29,13,11,15)|(3u<<12);
+    assert(!opengpu_geometry_shader_validate_words_checked(words,13,1,true,false,true,profile.texture_units));
+    words[10]=gs_op(29,13,11,0)|(4u<<12);
+    assert(!opengpu_geometry_shader_validate_words_checked(words,13,1,true,false,true,profile.texture_units));
+    words[10]=gs_op(28,13,11,15)|(3u<<12);
     words[9]=gs_addi(15,0,0x70);
     struct opengpu_device gpu={0};struct opengpu_render_context ctx={.gpu=&gpu,.references=1,.id=7};
     gpu.hw.capabilities=GPU_CAP_UNIFIED_COMMANDS;

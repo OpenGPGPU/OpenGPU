@@ -588,11 +588,12 @@ static int gather_parameters(struct builder *b, const struct tgsi_full_instructi
 }
 
 static int texture_instruction(struct builder *b, const struct tgsi_full_instruction *in,
-    unsigned function, unsigned mask)
+    unsigned mask)
 {
-    const bool gather = function == OPENGPU_CHECKED_GATHER;
     const struct tgsi_full_src_register *coordinate = &in->Src[0];
     unsigned operation = in->Instruction.Opcode;
+    const unsigned function = opengpu_checked_texture_emit_function(operation, in->Texture.Texture);
+    const bool gather = function == OPENGPU_CHECKED_GATHER;
     const struct tgsi_src_register *sampler = &in->Src[opengpu_checked_texture_sources(operation) - 1].Register;
     unsigned slot = (unsigned)sampler->Index;
 
@@ -601,8 +602,10 @@ static int texture_instruction(struct builder *b, const struct tgsi_full_instruc
         !(b->samplers & b->texture->samplers & (UINT32_C(1) << slot)))
         return -1;
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
+    const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
     const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY;
-    const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY;
+    const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY ||
+        in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY_MSAA;
     if (!opengpu_checked_texture_view_matches(&b->texture_views, slot, in->Texture.Texture))
         return -1;
     if (gather) {
@@ -611,7 +614,7 @@ static int texture_instruction(struct builder *b, const struct tgsi_full_instruc
     } else if (function == 6) {
         if (mask & ~opengpu_checked_texture_size_mask(in->Texture.Texture))
             return -1;
-        if (buffer) splat(b, 27, 0);
+        if (buffer || multisample) splat(b, 27, 0);
         else if (source(b, coordinate, 0, 27)) return -1;
     } else {
         if (source(b, coordinate, 0, 26) || (!buffer && source(b, coordinate, 1, 27)))
@@ -631,13 +634,16 @@ static int texture_instruction(struct builder *b, const struct tgsi_full_instruc
         unsigned lod = 27;
         const bool separate_lod = operation == TGSI_OPCODE_TXL2;
         const bool sample_lod = operation == TGSI_OPCODE_TXL || separate_lod;
-        if (!buffer && (sample_lod || operation == TGSI_OPCODE_TXF)) {
+        if (!buffer && !multisample && (sample_lod || operation == TGSI_OPCODE_TXF)) {
             if (source(b, coordinate + separate_lod, separate_lod ? 0 : 3, 26))
                 return -1;
             lod = 26;
         }
         texture_word(b, 3, 2, 0, 27, lod);
-        for (unsigned pair = 3; pair < 8; ++pair)
+        if (multisample && source(b, coordinate, 3, 26))
+            return -1;
+        texture_word(b, 3, 3, 0, multisample ? 26 : 27, 27);
+        for (unsigned pair = 4; pair < 8; ++pair)
             texture_word(b, 3, pair, 0, 27, 27);
         if (sample_lod)
             splat(b, 27, 1);
@@ -728,7 +734,7 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
      * UCMP also stages its false value before reading the comparison operands. */
     const unsigned direct_temp=b->compact_sources&&d->File==TGSI_FILE_TEMPORARY&&
         !(mask&(mask-1))&&op!=TGSI_OPCODE_UCMP&&!texture;
-    if(texture&&texture_instruction(b,in,texture,mask))return -1;
+    if(texture&&texture_instruction(b,in,mask))return -1;
     for(unsigned c=0;!texture&&c<4;c++)if(mask&(1u<<c)){
         unsigned lhs=26,rhs=27;
         if(operand(b,&in->Src[0],c,&lhs))return -1;
