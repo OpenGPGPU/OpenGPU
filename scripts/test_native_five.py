@@ -184,7 +184,8 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False,
                            patch_endpoints=False, tessellation_mode=None, full_input_patch=False,
                            checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
-                           multisample_textures=False, border_textures=False, sampler_arrays=False):
+                           multisample_textures=False, border_textures=False, sampler_arrays=False,
+                           shadow_gather_textures=False):
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     dynamic_levels = tessellation_mode in DYNAMIC_LEVEL_MODES
     amplification_level = AMPLIFICATION_LEVELS.get(tessellation_mode)
@@ -327,7 +328,7 @@ gl_Position = position;
                                      full_input_patch=full_input_patch, amplification_level=amplification_level,
                                      bounding_box=bounding_box)
         if (checked_textures or buffer_textures or gather_textures or layered_textures or multisample_textures or
-                border_textures or sampler_arrays):
+                border_textures or sampler_arrays or shadow_gather_textures):
             vertex = directory / f'{name}.vert'
             control = directory / f'{name}.tesc'
             evaluation = directory / f'{name}.tese'
@@ -341,6 +342,8 @@ gl_Position = position;
                 target = 'sampler2DMSArray' if index else 'sampler2DMS'
             if integer_border:
                 target = 'usampler2D'
+            if shadow_gather_textures:
+                target = ('sampler2DShadow', 'sampler2DArrayShadow', 'samplerCubeArrayShadow')[index]
             declaration = f'layout(binding=95) uniform highp {target} stage_image;\n'
             if sampler_arrays:
                 declaration = 'layout(binding=80) uniform highp sampler2D stage_image[16];\n'
@@ -349,14 +352,22 @@ gl_Position = position;
             sample = fetch if buffer_textures else 'textureLod(stage_image,vec2(0.5),0.0)'
             size = 'textureSize(stage_image)' if buffer_textures else 'textureSize(stage_image,0).x'
             # The three domains carry plain, runtime-offset and independent-offset gather.
-            gather, offsets = (
+            gather_forms = (
                 ('textureGather', ''),
                 ('textureGatherOffset', ',ivec2(int(defaults[0].y & 3u),-1)'),
                 ('textureGatherOffsets', ',ivec2[4](ivec2(-8,7),ivec2(2,-3),ivec2(3,2),ivec2(7,-8))'),
-            )[index]
+            )
+            gather, offsets = gather_forms[index]
             fragment_sample = sample
             evaluation_fetch = control_sample = None
-            if stencil:
+            if shadow_gather_textures:
+                directions = ('vec2(0.5)', 'vec3(0.5,0.5,1.)', 'vec4(0.,0.,1.,1.)')
+                reference = 'uintBitsToFloat(0x3f000000u | (defaults[0].x & 1u))'
+                # Cube gathers have no offset forms.
+                call, shadow_offsets = (gather_forms[1], gather_forms[2], gather_forms[0])[index]
+                fetch = sample = fragment_sample = f'{call}(stage_image,{directions[index]},{reference}{shadow_offsets})'
+                size = 'textureSize(stage_image,0).' + ('z' if index else 'x')
+            elif stencil:
                 fetch = sample = fragment_sample = 'texelFetch(stage_image,ivec3(1,0,1),0)'
                 size = 'textureSize(stage_image,0).z'
             elif cube_array:
@@ -380,6 +391,8 @@ gl_Position = position;
                 fetch = 'textureGather(stage_image,vec2(0.,0.5),{component})' if integer_border else sample
 
             def texel(value, channel, tap):
+                if shadow_gather_textures:
+                    return f'{value}.{tap}'
                 if (cube_array or integer_border) and value == fetch:
                     return value.format(component="rgba".index(channel)) + '.' + tap
                 if gather_textures:
@@ -505,6 +518,8 @@ def main():
                                    help='generate linked float and integer border sampling at API unit 95')
     geometry_textures.add_argument('--geometry-sampler-arrays', action='store_true',
                                    help='generate a sixteen-entry sampler array rooted at API unit 80')
+    geometry_textures.add_argument('--geometry-shadow-gather-textures', action='store_true',
+                                   help='generate linked five-stage depth comparisons through shadow gather')
     ap.add_argument('--geometry-patch-endpoints', action='store_true',
                     help='generate the original TES endpoint and source mutation shaders')
     ap.add_argument('--geometry-full-input-patch', action='store_true',
@@ -541,7 +556,8 @@ def main():
     if a.geometry_feedback and not a.joint_geometry_producer:
         ap.error('--geometry-feedback requires --joint-geometry-producer')
     if (a.geometry_checked_textures or a.geometry_buffer_textures or a.geometry_gather_textures or
-        a.geometry_layered_textures or a.geometry_multisample_textures or a.geometry_border_textures or a.geometry_sampler_arrays) and (
+        a.geometry_layered_textures or a.geometry_multisample_textures or a.geometry_border_textures or
+        a.geometry_sampler_arrays or a.geometry_shadow_gather_textures) and (
             not a.joint_geometry_producer or not a.geometry_pixel_mask or
             a.geometry_feedback or a.geometry_full_patch or a.geometry_mixed_patch or a.geometry_uniform_rebind or
             a.geometry_vertex_mutation or a.geometry_attribute_capacity):
@@ -692,7 +708,8 @@ def main():
                                checked_textures=a.geometry_checked_textures, buffer_textures=a.geometry_buffer_textures,
                                gather_textures=a.geometry_gather_textures, layered_textures=a.geometry_layered_textures,
                                multisample_textures=a.geometry_multisample_textures, border_textures=a.geometry_border_textures,
-                               sampler_arrays=a.geometry_sampler_arrays)
+                               sampler_arrays=a.geometry_sampler_arrays,
+                               shadow_gather_textures=a.geometry_shadow_gather_textures)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,

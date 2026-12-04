@@ -38,6 +38,7 @@ enum joint_geometry_texture_recipe {
     JOINT_GEOMETRY_TEXTURE_MULTISAMPLE,
     JOINT_GEOMETRY_TEXTURE_BORDER,
     JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT,
+    JOINT_GEOMETRY_TEXTURE_SHADOW_GATHER,
 };
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired);
 void joint_geometry_live_check_textures(struct native_kernel_session *, unsigned record,
