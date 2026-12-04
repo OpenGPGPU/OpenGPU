@@ -386,7 +386,11 @@
    全容量双 CU GJP4 通过六项普通 Gallium 多实例回放，覆盖两种 TES 布局和三域。
    每次绘制验证非零 base instance、divisor 为 2 的实例属性、六个 patch 的图像与退役，
    以及所有 GS 图元和映射清理确认。
+   两种布局和三域的另外六笔回放通过原 VS 的 `gl_VertexID` 和 `gl_InstanceID` 验证，
+   图像分别核对应用索引偏移后的顶点编号，以及原始实例编号。
    [多实例结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#instanced-patches-with-a-divisor-binding)。
+   32×64 输入 patch 的组件级写入、ACK 和排空已验证，原 Mesa VS 写入及 TCS 读取该输入上限的
+   三域完整路径仍待验收。[组件结果与复现](TESSELLATION_INPUT_REPLY_ROUTING.md)。
    其余联合配置及 VGA60 产品资格仍待验收。[读响应并发结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-replay-during-an-original-shader-read)
 3. **P16 最后闭合**：P16 的直接依赖补为 P17、P39、P40；只有联合验收及实际
    protected submit/retirement 完成后才计为完成。P16 不是独立串行终点。
