@@ -21,7 +21,8 @@ import prepare_native_owner_flashsim as owner
 import qualify_native_product_compiled as common
 import qualify_native_product_flashsim as flash
 from owner_resource_contract import (COMPUTE_STAGE, FULL_COMPUTE_CONTRACTS, PROFILE as FULL_PROFILE,
-    SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_COVERAGE_STAGE, IMAGE_FLOAT_PROFILE, SAMPLE_FACTORY_CONTRACTS,
+    SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_COVERAGE_STAGE, SAMPLE_INTERPOLATION_PROFILE,
+    SAMPLE_INTERPOLATION_STAGE, IMAGE_FLOAT_PROFILE, SAMPLE_FACTORY_CONTRACTS,
     TESSELLATION_UNIFORM_PROFILE, TESSELLATION_UNIFORM_STAGE)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -229,6 +230,10 @@ def profile_contract(profile, kind):
         require(kind == 'native-sample', 'alpha-to-coverage requires the native sample probe')
         return dict(profile=profile, ownerResourceVersion=2, ownerResourceStage=SAMPLE_COVERAGE_STAGE,
                     fullResourceQualification=False)
+    if profile == SAMPLE_INTERPOLATION_PROFILE:
+        require(kind == 'native-sample', 'explicit interpolation requires the native sample probe')
+        return dict(profile=profile, ownerResourceVersion=2, ownerResourceStage=SAMPLE_INTERPOLATION_STAGE,
+                    fullResourceQualification=False)
     if profile == TESSELLATION_UNIFORM_PROFILE:
         require(kind == 'native-sample', 'checked tessellation uniforms require the native sample probe')
         return dict(profile=profile, ownerResourceVersion=2, ownerResourceStage=TESSELLATION_UNIFORM_STAGE,
@@ -280,7 +285,8 @@ def driver_files(kind, profile=owner.PROFILE):
         float_probe = profile in (IMAGE_FLOAT_PROFILE, TESSELLATION_UNIFORM_PROFILE)
         geometry = ['scripts/image_float_native_sample_owner_driver.cpp', 'scripts/native_geometry_feedback_runtime.hpp']
         coverage = ['scripts/sample_coverage_native_sample_owner_driver.cpp'] if profile==SAMPLE_COVERAGE_PROFILE else []
-        return (geometry if float_probe else coverage) + [
+        interpolation = ['scripts/sample_interpolation_native_sample_owner_driver.cpp'] if profile==SAMPLE_INTERPOLATION_PROFILE else []
+        return (geometry if float_probe else coverage + interpolation) + [
             'scripts/native_sample_owner_driver.cpp', 'scripts/native_sample_owner_runtime.hpp',
             'scripts/native_sample_owner_capture.hpp', *SHARED]
     if profile == COMPUTE_STAGE or profile in FULL_COMPUTE_CONTRACTS:

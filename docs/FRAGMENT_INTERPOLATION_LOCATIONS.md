@@ -98,10 +98,38 @@ the returned active lanes into the previous destination. The prepared 4×4,
 An independent raster reference checked each returned color component and
 coverage mask. A subsequent draw with no interpolation binding trapped before
 producing pixels. Separate cases checked masked register writeback, physical
-warp-slot reuse, bounds, cancellation and request/reply stalls. The original
-Mesa lowering and protected host transport for this instruction remain pending.
+warp-slot reuse, bounds, cancellation and request/reply stalls.
+
+## Protected native transport
+
+The GSS3 factory adds program-version word 117 to the 512-byte GFS1 state.
+Zero selects the original shader profile. Version 1 authorizes explicit
+interpolation on a checked prepared fragment draw. The driver verifies the
+version and shader instruction operands while snapshotting the immutable
+program. The layered descriptor reader and replay reader both check the
+version before the tagged fragment task reaches the shared CUs.
+
+The CPU checks for the version-2 Linux ioctl verified the GSS3 gate on
+ABI6 and ABI7 and checked rejection of absent binding, an unknown version
+and an odd offset register pair. An elaboration of the complete two-CU
+640×480 GSS3 host verified the layered preflight, replay and CU modules.
+The 16×8 typed image replay exercised both CUs with center and centroid
+queries, two GFS1 states and 4× MSAA. Its independent oracle matched the
+backing color and depth images, resolves, and cache reuse across the two
+tile engines.
+Original Mesa lowering and full protected replay of the explicit calls remain
+pending.
 
 ```sh
 sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.FragmentInterpolationBatchSpec opengpu.graphics.FragmentInterpolationVectorAccessSpec opengpu.graphics.PreparedGeometryFragmentPipelineSpec opengpu.graphics.SharedShaderTaskRouterSpec'
+python3 -B scripts/test_native_sample_transport.py
+python3 -B scripts/test_native_layered_submit.py
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.TypedReplayTileImagePipelineSpec -- -z "bind explicit interpolation from typed state"'
+sbt -batch -J-Xmx14G -Dopengpu.fullHostQualification=1 \
+  'Test / runMain opengpu.system.PrepareOwnerResourceSampleHost --fragment-interpolation --check-connections'
+python3 -B scripts/prepare_native_owner_flashsim.py --stage prepare \
+  --sample-interpolation --inline-assertions --java-heap 14G \
+  --output "$PWD/.artifacts/gss3-owner"
 ```

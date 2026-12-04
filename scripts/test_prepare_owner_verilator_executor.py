@@ -10,14 +10,16 @@ from unittest.mock import patch
 
 import prepare_owner_executor as owner
 import prepare_owner_verilator_executor as verilator
+from owner_resource_contract import NATIVE_SAMPLE_FACTORY_CONTRACTS
 
 
 class VerilatorExecutorInputsTest(unittest.TestCase):
     def setUp(self):
         original = owner.ROOT
         names = set(verilator.CHECKERS)
-        for profile in owner.SAMPLE_FACTORY_CONTRACTS:
-            kinds = ('native-sample',) if profile == owner.SAMPLE_COVERAGE_PROFILE else verilator.KINDS
+        for profile in NATIVE_SAMPLE_FACTORY_CONTRACTS:
+            sample_only = profile in (owner.SAMPLE_COVERAGE_PROFILE, owner.SAMPLE_INTERPOLATION_PROFILE)
+            kinds = ('native-sample',) if sample_only else verilator.KINDS
             for kind in kinds:
                 if kind == owner.INDIRECT_KIND and profile != owner.IMAGE_FLOAT_PROFILE:
                     continue
@@ -147,15 +149,21 @@ class VerilatorExecutorInputsTest(unittest.TestCase):
                     with self.subTest(changed=changed),self.assertRaises(RuntimeError):
                         owner.verify_qualification(self.path,kind=kind)
 
-    def test_sample_coverage_factory_binds_only_the_native_sample_executor(self):
-        record, built = self.fixture(profile=owner.SAMPLE_COVERAGE_PROFILE)
-        self.assertEqual(Path(built['context']['driver']).name, 'sample_coverage_native_sample_owner_driver.cpp')
-        self.assertEqual(record['ownerResourceStage'], owner.SAMPLE_COVERAGE_STAGE)
-        self.assertFalse(record['gpuExecution'])
-        for kind in verilator.KINDS:
-            if kind != 'native-sample':
-                with self.subTest(kind=kind), self.assertRaisesRegex(RuntimeError, 'requires the native sample probe'):
-                    verilator.context(self.out, kind)
+    def test_extended_sample_factories_bind_only_the_native_sample_executor(self):
+        for profile, stage, wrapper in (
+            (owner.SAMPLE_COVERAGE_PROFILE, owner.SAMPLE_COVERAGE_STAGE, 'sample_coverage_native_sample_owner_driver.cpp'),
+            (owner.SAMPLE_INTERPOLATION_PROFILE, owner.SAMPLE_INTERPOLATION_STAGE,
+             'sample_interpolation_native_sample_owner_driver.cpp'),
+        ):
+            with self.subTest(profile=profile):
+                record, built = self.fixture(profile=profile)
+                self.assertEqual(Path(built['context']['driver']).name, wrapper)
+                self.assertEqual(record['ownerResourceStage'], stage)
+                self.assertFalse(record['gpuExecution'])
+                for kind in verilator.KINDS:
+                    if kind != 'native-sample':
+                        with self.subTest(kind=kind), self.assertRaisesRegex(RuntimeError, 'requires the native sample probe'):
+                            verilator.context(self.out, kind)
 
     def test_relabelled_scope_unknown_backend_and_stale_model_are_rejected(self):
         record, built = self.fixture()
