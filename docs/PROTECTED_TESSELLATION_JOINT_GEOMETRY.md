@@ -1603,10 +1603,12 @@ layout, 16 vertex attributes and four 4×4 MSAA attachments at 4× sampling. The
 independent oracle checked the exact GS count, the surviving point, every
 attachment and fence cleanup.
 
-The full-capacity level 64 isoline and triangle draws emitted 4,096 and 6,144
-GS points and retired in 90,696,333 and 185,591,795 service cycles, respectively.
-The independent oracle checked the single surviving point, all four attachments,
-device retirement and context cleanup. Level 64 quad replay remains pending.
+The full-capacity two-CU GJP4 factory at `a96314701` also passed the original
+Mesa level 64 replays in all three domains. Isoline emitted 4,096 GS points
+in 90,696,333 service cycles, triangle emitted 6,144 in 185,591,795 cycles,
+and quad emitted 8,192 in 245,243,095 cycles. The independent oracle checked
+the exact GS counts, the single surviving point, all four attachments,
+device retirement and context cleanup in each replay.
 
 ```sh
 python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
