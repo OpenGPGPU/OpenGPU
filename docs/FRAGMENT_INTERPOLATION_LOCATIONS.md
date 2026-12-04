@@ -13,8 +13,7 @@
 
 The unit masks coverage above the active sample count before choosing the
 centroid sample, and reports an arithmetic status when the offset add produces
-a malformed or out-of-range result. Varying evaluation at the returned location
-and the shader/ISA entry points remain outside this block.
+a malformed or out-of-range result.
 
 One directed case covers center, sample, centroid, offset, invalid sample
 indices, empty coverage and held results:
@@ -25,3 +24,29 @@ sbt 'testOnly opengpu.graphics.FragmentInterpolationLocationUnitSpec'
 
 `INTERP_LOCATION center=true sample=true centroid=true offsetAdd=true
 invalidMasked=true`
+
+## Evaluating a retained quad
+
+`FragmentInterpolationQueryUnit` binds a window primitive and its original
+raster quad. Each query selects a lane and a varying component and carries the
+runtime sample index or offset. Coverage controls centroid selection. A valid
+sample index can select any programmed location at 2× or 4×. At 1× an explicit
+sample query selects the pixel center. An uncovered centroid query also uses
+the center.
+
+Offsets from −0.5 to +0.5 pixels use the raster subpixel grid. The query keeps
+the edge adjustment in signed wide arithmetic through rounding, then uses the
+existing perspective weights and component evaluator. Point values and flat
+components retain their original bits. The owner drains accepted arithmetic on
+cancellation and holds an offered reply through backpressure. [GLSL ES 3.20,
+§8.14](https://registry.khronos.org/OpenGL/specs/es/3.2/GLSL_ES_Specification_3.20.pdf#page=173)
+
+Three Verilator cases cover center, centroid, sample and offset at 1×, 2× and
+4×, both triangle orientations, projected lines, points, component 63,
+invalid operands, extrapolation past signed64 edges, cancellation and rebinding.
+The shader instruction, task routing and original Mesa execution are pending.
+
+```sh
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.FragmentInterpolationQueryUnitSpec opengpu.graphics.FragmentInterpolationLocationUnitSpec opengpu.graphics.Fp32FragmentInterpolatorSpec'
+```
