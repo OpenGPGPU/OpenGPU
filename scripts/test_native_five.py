@@ -17,7 +17,7 @@ import runpy
 import shutil
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
 from native_joint_geometry_mesa_oracle import (
-    FRACTIONAL_COORDINATE_MODES, FRACTIONAL_EVEN_COORDINATE_MODES, FRACTIONAL_ODD_COORDINATE_MODES,
+    DYNAMIC_LEVEL_MODES, FRACTIONAL_COORDINATE_MODES, FRACTIONAL_EVEN_COORDINATE_MODES, FRACTIONAL_ODD_COORDINATE_MODES,
     FULL_COORDINATE_SCISSOR_MODES, LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES, POINT_COORDINATE_MODES, POINT_MODES,
     QUAD_FAN_MODES, TESSELLATION_SPACING, TRIANGLE_FAN_MODES,
 )
@@ -48,7 +48,8 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
 
 
 def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=False, outer_level_1=1.0,
-                             isoline_coordinates=False, corner_axis=None, inner_level=1.0, two_patches=False):
+                             isoline_coordinates=False, corner_axis=None, inner_level=1.0, two_patches=False,
+                             dynamic_level_domain=None):
     control_header = control.read_text().split('layout(vertices=', 1)[0]
     evaluation_header = evaluation.read_text().split('layout(location=7)', 1)[0]
     signature = '    uint signature = defaults[0].x ^ defaults[255].w;\n'
@@ -60,6 +61,14 @@ def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=Fals
                     '        patchWords[29].w = 903u;\n') if mixed else ''
     if mixed and endpoints:
         patch_writes += '        patchWords[0].w = 227u;\n'
+    if dynamic_level_domain is None:
+        outer_levels = (1.0, outer_level_1, 1.0, 1.0)
+        inner_levels = (inner_level, inner_level)
+    else:
+        # Equal spacing clamps these positive levels to one. The TES still
+        # observes their distinct, unclamped bit patterns.
+        outer_levels = (0.25, 0.5, 0.75, 0.875)
+        inner_levels = (0.375, 0.625)
     input_vertex = 31 if endpoints else 0
     control.write_text(control_header + f'''layout(vertices=32) out;
 layout(location=15) in uvec4 payload[];
@@ -77,9 +86,9 @@ out mat4 d[];
     d[gl_InvocationID][3] = uintBitsToFloat(uvec4(0x3f840000u,
         0x3f840001u, 0x3f840002u, 0x3f840003u) + uvec4((signature ^ payload[{input_vertex}].x) & 0xffu) + uvec4(id));
     if (gl_InvocationID == 0) {{
-{patch_writes}        gl_TessLevelOuter[0]=1.0; gl_TessLevelOuter[1]={outer_level_1};
-        gl_TessLevelOuter[2]=1.0; gl_TessLevelOuter[3]=1.0;
-        gl_TessLevelInner[0]={inner_level}; gl_TessLevelInner[1]={inner_level};
+{patch_writes}        gl_TessLevelOuter[0]={outer_levels[0]}; gl_TessLevelOuter[1]={outer_levels[1]};
+        gl_TessLevelOuter[2]={outer_levels[2]}; gl_TessLevelOuter[3]={outer_levels[3]};
+        gl_TessLevelInner[0]={inner_levels[0]}; gl_TessLevelInner[1]={inner_levels[1]};
     }}
     barrier();
 }}
@@ -93,10 +102,16 @@ out mat4 d[];
             values = values.replace(' ^ signature;', ' ^ signature ^ uint(gl_PrimitiveID);')
         if mixed:
             values += '    shade ^= uvec4(patchWords[0].x, 0u, 0u, patchWords[29u * (select ^ 1u)].w);\n'
-        else:
+        elif dynamic_level_domain is None:
             values += '''    shade.y ^= floatBitsToUint(gl_TessLevelOuter[0]);
     shade.w ^= floatBitsToUint(gl_TessLevelInner[1]);
 '''
+        if dynamic_level_domain is not None:
+            values += '    shade.y ^= floatBitsToUint(gl_TessLevelOuter[defaults[0].z & 3u]);\n'
+            if dynamic_level_domain == 1:
+                values += '    shade.w ^= floatBitsToUint(gl_TessLevelInner[0]);\n'
+            elif dynamic_level_domain == 2:
+                values += '    shade.w ^= floatBitsToUint(gl_TessLevelInner[defaults[0].z & 1u]);\n'
     elif mixed:
         # Share the scalar reads across channels to leave room for both
         # per-patch endpoints in the same 512-word TES program.
@@ -140,15 +155,16 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False,
                            patch_endpoints=False, tessellation_mode=None):
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
+    dynamic_levels = tessellation_mode in DYNAMIC_LEVEL_MODES
     fractional_even = tessellation_mode in FRACTIONAL_EVEN_COORDINATE_MODES
     fractional_odd = tessellation_mode in FRACTIONAL_ODD_COORDINATE_MODES
     outer_level_1 = 1.0
-    if tessellation_mode and tessellation_mode not in LEVEL_ONE_MODES:
+    if tessellation_mode and tessellation_mode not in LEVEL_ONE_MODES and not dynamic_levels:
         outer_level_1 = 2.25 if fractional_even or tessellation_mode == 'fractional-even' else 1.25
     winding, axis = ORDERED_COORDINATE_MODES.get(tessellation_mode, (None, None))
     clockwise = tessellation_mode == 'fractional-odd' or winding == 'cw'
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
-        isoline_coordinates = index == 0 and tessellation_mode is not None
+        isoline_coordinates = index == 0 and tessellation_mode is not None and not dynamic_levels
         quad_fan = index == 2 and tessellation_mode in QUAD_FAN_MODES
         ordered = (index != 0 and tessellation_mode in LEVEL_ONE_MODES or
                    index == 1 and tessellation_mode in TRIANGLE_FAN_MODES or quad_fan or
@@ -215,7 +231,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 'gl_in[0].gl_Position+vec4(gl_TessCoord.x,0.,0.,0.)', 'gl_in[0].gl_Position'))
         if tessellation_mode is not None:
             point = tessellation_mode in POINT_MODES
-            spacing = ('equal' if point or tessellation_mode in ORDERED_COORDINATE_MODES
+            spacing = ('equal' if point or tessellation_mode in ORDERED_COORDINATE_MODES or dynamic_levels
                        else tessellation_mode.replace('-', '_'))
             if fractional_even:
                 spacing = 'fractional_even'
@@ -259,7 +275,8 @@ gl_Position = position;
             write_full_patch_sources(directory / f'{name}.tesc', directory / f'{name}.tese', mixed=mixed_patch,
                                      endpoints=patch_endpoints, outer_level_1=outer_level_1,
                                      isoline_coordinates=isoline_coordinates, corner_axis=corner_axis,
-                                     inner_level=3.0 if fractional_odd else 1.0, two_patches=two_patches)
+                                     inner_level=3.0 if fractional_odd else 1.0, two_patches=two_patches,
+                                     dynamic_level_domain=index if dynamic_levels else None)
 
 def check_geometry_handoff(prefix):
     """Strict test artifact reader; exported compiler data grants no permission."""

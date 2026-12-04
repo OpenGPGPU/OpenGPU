@@ -23,7 +23,8 @@ from native_joint_geometry_live_oracle import (
     reset_receipt, retired_receipt, verify_guards,
 )
 from native_joint_geometry_mesa_oracle import (
-    CONTEXT_SWITCH_RECORDS, FRACTIONAL_COORDINATE_MODES, FULL_COORDINATE_SCISSOR_MODES,
+    CONTEXT_SWITCH_RECORDS, DEFINED_OUTER_LEVEL_COUNTS, DYNAMIC_LEVEL_MODES,
+    FRACTIONAL_COORDINATE_MODES, FULL_COORDINATE_SCISSOR_MODES,
     PAIRED_RECOVERY_CASES, PAIRED_RECOVERY_RECORDS, PATCH_ENDPOINT_RECORDS, PATCH_LAYOUTS, POINT_COORDINATE_MODES,
     QUAD_FAN_MODES, UNIFORM_REBIND_RECORDS, UNIFORM_RECOVERY_RECORDS,
     TESSELLATION_SPACING, TRIANGLE_FAN_MODES, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS, mesa_case, mesa_records,
@@ -90,6 +91,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                        UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
     if tessellation_mode in FULL_COORDINATE_SCISSOR_MODES:
         environment['OPENGPU_TEST_FULL_COORDINATE_SCISSOR'] = '1'
+    if tessellation_mode in DYNAMIC_LEVEL_MODES:
+        environment['OPENGPU_TEST_TESS_LEVEL_INDEX'] = str(DYNAMIC_LEVEL_MODES[tessellation_mode])
     if instanced_patches:
         environment['OPENGPU_TEST_INSTANCED_PATCHES'] = '1'
     if ordinary_two_patches:
@@ -813,6 +816,10 @@ def main():
         args.patch_endpoints = True
     if args.tessellation_mode and not args.ordinary_patch_layout:
         parser.error('--tessellation-mode requires --ordinary-patch-layout')
+    if args.tessellation_mode in DYNAMIC_LEVEL_MODES:
+        level_index = DYNAMIC_LEVEL_MODES[args.tessellation_mode]
+        if level_index >= DEFINED_OUTER_LEVEL_COUNTS[MESA_DOMAINS.index(ordinary_draw)]:
+            parser.error('outer tessellation level is undefined for the draw domain')
     if args.ordinary_index_bytes != 1 and not args.ordinary_patch_layout:
         parser.error('--ordinary-index-bytes requires --ordinary-patch-layout for wide indices')
     if args.ordinary_instanced_patches:

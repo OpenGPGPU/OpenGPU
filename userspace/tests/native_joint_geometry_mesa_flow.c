@@ -181,7 +181,7 @@ enum shader_mutation { MUTATE_VERTEX = 0, MUTATE_EVALUATION = 2, MUTATE_NONE = 5
 
 static struct opengpu_native_five_source *compile_sources(struct pipe_context *pipe, const char *directory,
     unsigned domain, unsigned input_vertices, enum shader_mutation mutation, bool low_patch_endpoint,
-    void *bound_shaders[5], const struct feedback_link_case *feedback,
+    int level_index, void *bound_shaders[5], const struct feedback_link_case *feedback,
     struct opengpu_native_five_source **rebound_source)
 {
     static const char *const suffixes[] = {"vert", "tesc", "tese", "geom", "frag"};
@@ -243,8 +243,12 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
         uint32_t defaults[DEFAULT_WORDS];
         for (unsigned i = 0; i < DEFAULT_WORDS; i++)
             defaults[i] = 0x76543210u - i - s * 4096;
-        if (low_patch_endpoint && pipe_stages[s] == PIPE_SHADER_TESS_EVAL)
-            defaults[0] ^= 1u;
+        if (pipe_stages[s] == PIPE_SHADER_TESS_EVAL) {
+            if (low_patch_endpoint)
+                defaults[0] ^= 1u;
+            if (level_index >= 0)
+                defaults[2] = (defaults[2] & ~3u) | (unsigned)level_index;
+        }
         assert(!opengpu_native_five_bind_defaults(link, pipe, stages[s], defaults, DEFAULT_WORDS));
         for (unsigned slot = 0; slot < 12; slot++) {
             unsigned binding = opengpu_native_five_binding(link, stages[s], slot);
@@ -321,7 +325,7 @@ static void check_feedback_link(struct pipe_context *pipe, const char *sources)
     for (unsigned domain = 0; domain < 3; domain++) {
         const struct feedback_link_case *link = &feedback_links[domain];
         struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, 2, MUTATE_NONE, false,
-            NULL, link, NULL);
+            -1, NULL, link, NULL);
         struct opengpu_native_five_description shader;
         assert(!opengpu_native_five_source_describe(source, &shader));
         assert(shader.fragment.metadata.abi_version == 10);
@@ -660,9 +664,17 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     const bool instanced_patches = getenv("OPENGPU_TEST_INSTANCED_PATCHES") != NULL;
     const unsigned attributes = attribute_capacity ? WIDE_ATTRIBUTES : instanced_patches ? 2 : 1;
     const unsigned input_vertices = patch == PATCH_DEFAULT ? 2 : PATCH_CONTROL_POINTS;
+    const char *level_option = getenv("OPENGPU_TEST_TESS_LEVEL_INDEX");
+    int level_index = -1;
+    if (level_option) {
+        assert(patch != PATCH_DEFAULT && !feedback && level_option[0] >= '0' && level_option[0] <= '3' &&
+            !level_option[1]);
+        level_index = level_option[0] - '0';
+        assert((unsigned)level_index < domain + 2);
+    }
     void *shaders[5];
     struct opengpu_native_five_source *source =
-        compile_sources(pipe, sources, domain, input_vertices, MUTATE_NONE, false, shaders, feedback, NULL);
+        compile_sources(pipe, sources, domain, input_vertices, MUTATE_NONE, false, level_index, shaders, feedback, NULL);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
     assert(shader.fragment.metadata.writes_sample_mask &&
@@ -1192,7 +1204,7 @@ int main(int argc, char **argv)
             const enum shader_mutation mutation = vertex_mutation && variant != 0 ? MUTATE_VERTEX :
                 mutate_endpoint ? MUTATE_EVALUATION : MUTATE_NONE;
             source = compile_sources(row_pipe, argv[1], domain, input_vertices, mutation, low_endpoint,
-                NULL, NULL, uniform_rebind ? &rebound_source : NULL);
+                -1, NULL, NULL, uniform_rebind ? &rebound_source : NULL);
         }
         submit_domain(row_pipe, source, argv[3], record, domain, patch, input_vertices, instance_divisor, pixel_mask,
             attribute_capacity, fragment_abi, cross_context, layout);
