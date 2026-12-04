@@ -218,6 +218,10 @@ class GpuHostSystemAxi(
   )
   require(!nativeSampleAlphaToCoverage || nativeSampleTransport, "GSS2 requires the protected sample-plane pipeline")
   require(
+    !nativeBinnedGraphics.exists(_.fragmentInterpolation) || nativeSampleAlphaToCoverage,
+    "GSS3 requires the GSS2 services"
+  )
+  require(
     !nativeProtectedSources || (nativeBinnedGraphics.exists(n =>
       n.descriptorPreflight &&
         n.translateImageViews
@@ -598,6 +602,7 @@ class GpuHostSystemAxi(
         nativeGeometryTransport = nativeGeometryTransport,
         nativeSampleTransport = nativeSampleTransport,
         nativeSampleAlphaToCoverage = nativeSampleAlphaToCoverage,
+        nativeSampleFragmentInterpolation = nativeBinnedGraphics.exists(_.fragmentInterpolation),
         imageFloatExchangeAvailable = imageFloatExchangeAvailable,
         nativeAdvancedDraws = typedGraphics.exists(_.storage.nativeAdvancedDraws) || nativeBinnedGraphics.exists(
           _.storage.nativeAdvancedDraws
@@ -648,7 +653,8 @@ class GpuHostSystemAxi(
         storageAtomicAvailable = storageAtomicAvailable,
         evaluationPatchAvailable = jointTessellationNative || jointTessellationGeometryNative,
         tessellationInfoAvailable = jointTessellationNative || jointTessellationGeometryNative,
-        checkedComputeTextures = jointGeometryCheckedTextures && computeTextureAvailable
+        checkedComputeTextures = jointGeometryCheckedTextures && computeTextureAvailable,
+        fragmentInterpolationAvailable = nativeBinnedGraphics.exists(_.fragmentInterpolation)
       )
     )
     if (nativeExecutionLimits) system.io.graphicsInstructionLimit.get := host.io.shaderInstructionLimit.get
@@ -806,7 +812,8 @@ class GpuHostSystemAxi(
               legacyGeometry = nativeBinnedGraphics.exists(_.nativeGeometry),
               tessellationImageAvailable = tessellationFragmentImages,
               evaluationPatchAvailable = jointTessellationNative || jointTessellationGeometryNative,
-              tessellationInfoAvailable = jointTessellationNative || jointTessellationGeometryNative
+              tessellationInfoAvailable = jointTessellationNative || jointTessellationGeometryNative,
+              fragmentInterpolationAvailable = nativeBinnedGraphics.exists(_.fragmentInterpolation)
             )
           )
         )

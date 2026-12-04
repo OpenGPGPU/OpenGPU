@@ -19,7 +19,8 @@ class TessellationHostShaderRouter(
     legacyGeometry: Boolean = false,
     tessellationImageAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor with the language service disabled.
   def this(
@@ -55,7 +56,8 @@ class TessellationHostShaderRouter(
       taskIdWidth,
       numComputeUnits,
       geometryAvailable = legacyGeometry,
-      imageAvailable = imageAvailable
+      imageAvailable = imageAvailable,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
     val tessellation = new SharedCuGraphicsPort(
       config,
@@ -76,7 +78,8 @@ class TessellationHostShaderRouter(
         tessellationAvailable = true,
         imageAvailable = imageAvailable,
         evaluationPatchAvailable = evaluationPatchAvailable,
-        tessellationInfoAvailable = tessellationInfoAvailable
+        tessellationInfoAvailable = tessellationInfoAvailable,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
     val clientPayload = payload.map(p => Input(Vec(2, Valid(new ShaderPayloadBinding(config, p)))))
@@ -96,7 +99,8 @@ class TessellationHostShaderRouter(
       tessellationAvailable = true,
       imageAvailable = imageAvailable,
       evaluationPatchAvailable = evaluationPatchAvailable,
-      tessellationInfoAvailable = tessellationInfoAvailable
+      tessellationInfoAvailable = tessellationInfoAvailable,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   private val legacy = router.io.clients(0)
@@ -108,6 +112,10 @@ class TessellationHostShaderRouter(
   legacy.invalidate <> io.legacy.invalidate; io.legacy.invalidateDone <> legacy.invalidateDone
   legacy.nativeResources := io.legacy.nativeResources; legacy.uniformResources := io.legacy.uniformResources
   if (imageAvailable) legacy.imageTask.get := io.legacy.imageTask.get
+  if (fragmentInterpolationAvailable) {
+    legacy.fragmentInterpolationVersion.get := io.legacy.fragmentInterpolationVersion.get
+    io.legacy.fragmentInterpolation.get <> legacy.fragmentInterpolation.get
+  }
   if (legacyGeometry) {
     legacy.geometryTask.get := io.legacy.geometryTask.get
     io.legacy.geometryEvent.get <> legacy.geometryEvent.get
@@ -141,6 +149,7 @@ class TessellationHostShaderRouter(
     }
   }
   private val tessellation = router.io.clients(1)
+  if (fragmentInterpolationAvailable) SharedCuGraphicsPort.disableFragmentInterpolation(tessellation)
   tessellation.launch <> io.tessellation.launch
   io.tessellation.completion <> tessellation.completion
   io.tessellation.trap <> tessellation.trap

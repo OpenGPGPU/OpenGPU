@@ -10,6 +10,7 @@ import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse}
   */
 class TypedFragmentState(f: FragmentShaderConfig) extends Bundle {
   val version = UInt(8.W); val engineCount = UInt(3.W)
+  val interpolationProgramVersion = UInt(8.W)
   val fragment = new FragmentShaderDraw(f); val tests = new TypedLateTestState; val blend = new TypedBlendState
   val scratch = Vec(3, new VertexInputView)
   val image = new ShaderImagePublication
@@ -30,9 +31,10 @@ object TypedFragmentStateLayout {
     val legacy = WindowPrimitiveRecordLayout
       .leaves(d)
       .filterNot(x =>
-        x._1 == "fragment.centroidMask" || x._1 == "fragment.earlyDepthSafe" || x._1.startsWith(
-          "fragment.resources."
-        ) || x._1.startsWith("fragment.uniforms.") || x._1.startsWith("image.") || x._1
+        x._1 == "fragment.centroidMask" || x._1 == "fragment.earlyDepthSafe" || x._1 == "interpolationProgramVersion" || x._1
+          .startsWith(
+            "fragment.resources."
+          ) || x._1.startsWith("fragment.uniforms.") || x._1.startsWith("image.") || x._1
           .startsWith("blend.buffers[") || policyWords.contains(x._1)
       )
       .map { case (n, x) =>
@@ -40,7 +42,7 @@ object TypedFragmentStateLayout {
         if (word % 16 + count > 16) word = (word + 15) / 16 * 16
         val field = NativeTypedGraphicsLayout.Field(n, word, x); word += count; field
       }
-    require(word <= 118, "legacy fragment-state fields must not overlap resource extensions")
+    require(word <= 117, "legacy fragment-state fields must not overlap resource extensions")
     val indexed = d.blend.buffers.zipWithIndex.map { case (value, i) =>
       NativeTypedGraphicsLayout.Field(s"blend.buffers[$i]", 8 + i, value)
     }
@@ -48,6 +50,7 @@ object TypedFragmentStateLayout {
       NativeTypedGraphicsLayout.Field("fragment.earlyDepthSafe", 12, d.fragment.earlyDepthSafe),
       NativeTypedGraphicsLayout.Field("image.version", 13, d.image.version),
       NativeTypedGraphicsLayout.Field("image.address", 14, d.image.address),
+      NativeTypedGraphicsLayout.Field("interpolationProgramVersion", 117, d.interpolationProgramVersion),
       NativeTypedGraphicsLayout.Field("fragment.sampler.policyVersion", 120, d.fragment.sampler.policyVersion),
       NativeTypedGraphicsLayout.Field("fragment.sampler.wrapU", 121, d.fragment.sampler.wrapU),
       NativeTypedGraphicsLayout.Field("fragment.sampler.wrapV", 122, d.fragment.sampler.wrapV),
@@ -155,7 +158,8 @@ class TypedFragmentStateReader(
     geometryInput: Boolean = false,
     sampleShading: Boolean = false,
     primitiveIdInput: Boolean = false,
-    geometryMaskControl: Boolean = false
+    geometryMaskControl: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -283,9 +287,11 @@ class TypedFragmentStateReader(
       )
       val legacyPadding = snapshot.version === 1.U && snapshot.blend.buffers.asUInt.orR
       val unsupportedImage = !imageAvailable.B && snapshot.image.asUInt.orR
+      val unsupportedInterpolation =
+        !FragmentInterpolationProgram.supports(snapshot.interpolationProgramVersion, fragmentInterpolationAvailable)
       when(!stop) {
         when(
-          badEncoding || legacyPadding || unsupportedImage || header.capacity =/= TypedFragmentStateLayout.engines.U || header.identity.asUInt =/= descriptor.arena.identity.asUInt || header.handle =/= descriptor.handle
+          badEncoding || legacyPadding || unsupportedImage || unsupportedInterpolation || header.capacity =/= TypedFragmentStateLayout.engines.U || header.identity.asUInt =/= descriptor.arena.identity.asUInt || header.handle =/= descriptor.handle
         ) { status := 7.U }
           .elsewhen(invalid) { status := 1.U }
           .elsewhen(bounds) { status := 2.U }

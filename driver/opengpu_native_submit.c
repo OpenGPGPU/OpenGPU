@@ -485,7 +485,9 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         .advanced_blend=gpu->hw.native_advanced_blend_transport,
         .sample_inputs=gpu->hw.native_sample_transport,
         .alpha_to_coverage=gpu->hw.native_sample_transport &&
-            opengpu_native_sample_alpha_to_coverage(&gpu->hw.native_sources)};
+            opengpu_native_sample_alpha_to_coverage(&gpu->hw.native_sources),
+        .fragment_interpolation=gpu->hw.native_sample_transport &&
+            opengpu_native_sample_fragment_interpolation(&gpu->hw.native_sources)};
     if(layered)source.completion=((const struct drm_opengpu_native_completion_view *)records[6])->view;
     /* These identities are checked against every copied record by the builder. */
     source.pass=opengpu_native_advanced_blend_word(records[0],OPENGPU_NATIVE_BINNED_JOB_JOB_IDENTITY_PASS_WORD);

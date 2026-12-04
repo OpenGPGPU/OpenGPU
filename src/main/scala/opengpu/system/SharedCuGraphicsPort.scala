@@ -196,3 +196,28 @@ class SharedCuGraphicsPort(
   val invalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
   val invalidateDone = Decoupled(new CacheLineInvalidate(config))
 }
+
+object SharedCuGraphicsPort {
+  def disableFragmentInterpolation(port: SharedCuGraphicsPort): Unit = {
+    port.fragmentInterpolationVersion.get := 0.U
+    port.fragmentInterpolation.get.foreach { cu =>
+      cu.request.ready := false.B
+      cu.reply.valid := false.B
+      cu.reply.bits := 0.U.asTypeOf(cu.reply.bits)
+      cu.cancel := false.B
+      assert(!cu.request.valid, "interpolation request requires a prepared fragment task")
+    }
+  }
+
+  def connectWithoutFragmentInterpolation(destination: SharedCuGraphicsPort, source: SharedCuGraphicsPort): Unit = {
+    require(destination.fragmentInterpolation.nonEmpty && source.fragmentInterpolation.isEmpty)
+    require(
+      destination.elements.keySet -- Set(
+        "fragmentInterpolation",
+        "fragmentInterpolationVersion"
+      ) == source.elements.keySet
+    )
+    source.elements.foreach { case (name, data) => destination.elements(name) <> data }
+    disableFragmentInterpolation(destination)
+  }
+}

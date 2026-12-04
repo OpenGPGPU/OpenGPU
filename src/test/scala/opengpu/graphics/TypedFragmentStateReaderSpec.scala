@@ -345,6 +345,7 @@ class TypedFragmentStateReaderSpec extends AnyFlatSpec {
       val t = new Driver(d)
       val bias = t.fields.find(_.name == "fragment.sampler.bias").get.word
       val version = t.fields.find(_.name == "fragment.version").get.word
+      val interpolation = t.fields.find(_.name == "interpolationProgramVersion").get.word
       for (
         (word, bits) <- Seq(
           0 -> BigInt(0),
@@ -354,6 +355,7 @@ class TypedFragmentStateReaderSpec extends AnyFlatSpec {
           7 -> BigInt(1),
           8 -> BigInt(1),
           126 -> BigInt(4),
+          interpolation -> BigInt(FragmentInterpolationProgram.version),
           bias -> BigInt(27),
           version -> BigInt(0x102)
         )
@@ -361,6 +363,23 @@ class TypedFragmentStateReaderSpec extends AnyFlatSpec {
       t.install(); t.lookup(); t.result(0)
       t.install(values = t.contents ++ Map("image.version" -> BigInt(1), "image.address" -> BigInt(0x5000)))
       t.invalidate(); t.lookup(); t.result(7)
+    }
+  }
+  it should "retain the interpolation program version in an admitted state and reject malformed versions" in {
+    simulate(new TypedFragmentStateReader(cfg, f, g, fragmentInterpolationAvailable = true)) { d =>
+      val t = new Driver(d)
+      val name = "interpolationProgramVersion"
+      val bound = t.contents.updated(name, BigInt(FragmentInterpolationProgram.version))
+      t.install(values = bound); t.lookup()
+      t.until(d.io.result.valid.peek().litToBoolean); t.check(bound); t.result(0)
+      for (bad <- Seq(2, 257)) {
+        t.install(values = t.contents.updated(name, BigInt(bad))); t.lookup()
+        t.until(d.io.result.valid.peek().litToBoolean); t.check(bound); t.result(0, hit = true)
+        t.invalidate(); t.lookup(); t.result(7)
+        t.install(values = bound); t.lookup(); t.result(0)
+      }
+      t.invalidate(); t.install(); t.lookup()
+      t.until(d.io.result.valid.peek().litToBoolean); t.check(); t.result(0)
     }
   }
   it should "validate every active engine scratch view and reject aliasing inactive garbage and shader bounds" in {

@@ -17,6 +17,8 @@ object FragmentInterpolationOpcode {
 
 object FragmentInterpolationProgram {
   val version = 1
+  def supports(offered: UInt, available: Boolean): Bool =
+    !offered.orR || (available.B && offered === version.U)
   def legal(config: GpuConfig, offered: UInt, launch: KernelLaunch): Bool =
     offered === version.U && launch.gridSize.map(_ === 1.U).reduce(_ && _) &&
       launch.localSize(0) >= 4.U && launch.localSize(0) <= (config.lanes * config.warps).U &&

@@ -43,7 +43,8 @@ class MemoryNativeLayeredGraphicsPipeline(
       nativeGeometry = true,
       nativeLayered = true,
       preserveChildFaultAfterCancel = native.transformFeedback || native.sampleShading,
-      sampleShading = native.sampleShading
+      sampleShading = native.sampleShading,
+      fragmentInterpolationAvailable = native.fragmentInterpolation
     )
   )
   private val renderer = Module(
@@ -65,7 +66,8 @@ class MemoryNativeLayeredGraphicsPipeline(
       native.groupedTexture,
       fragmentImageAvailable,
       transformFeedback = native.transformFeedback,
-      sampleShading = native.sampleShading
+      sampleShading = native.sampleShading,
+      fragmentInterpolationAvailable = native.fragmentInterpolation
     )
   )
   if (native.transformFeedback) {

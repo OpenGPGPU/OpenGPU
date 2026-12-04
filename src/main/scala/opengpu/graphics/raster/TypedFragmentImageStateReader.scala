@@ -29,7 +29,8 @@ class TypedFragmentImageStateReader(
     geometryInput: Boolean = false,
     sampleShading: Boolean = false,
     primitiveIdInput: Boolean = false,
-    geometryMaskControl: Boolean = false
+    geometryMaskControl: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -76,7 +77,8 @@ class TypedFragmentImageStateReader(
       geometryInput = geometryInput,
       sampleShading = sampleShading,
       primitiveIdInput = primitiveIdInput,
-      geometryMaskControl = geometryMaskControl
+      geometryMaskControl = geometryMaskControl,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   private val imageReader = Module(new ShaderImagePublicationReader(config))

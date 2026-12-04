@@ -1344,7 +1344,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
     opengpu_shader_u32 shared_bytes, opengpu_shader_u32 shared_lanes,
     bool buffer_image_size_enabled, bool shared_atomics_enabled,
     bool native_graphics_profile, bool geometry_profile, struct opengpu_shared_own_proof *proofs,
-    const opengpu_shader_u32 *checked_texture_units)
+    const opengpu_shader_u32 *checked_texture_units, bool fragment_interpolation)
 {
     opengpu_shader_u64 stride, output_start, output_end;
     struct opengpu_shader_state state = { 0 };
@@ -1376,6 +1376,8 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
 
     /* The advertised fragment batch capacity occupies eight ABI bits. */
     if (!words || !word_count || !batch_capacity || batch_capacity > 255)
+        return false;
+    if (fragment_interpolation && (!native_graphics_profile || geometry_profile))
         return false;
     /* Geometry has a single scalar invocation. It cannot inherit SoA
      * pointer/range permissions from the VS/FS validator. */
@@ -2410,7 +2412,13 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                 /* No vector destination: preserve v0 provenance/definition. */
                 break;
             }
-            if (texture_result && unmasked) {
+            if (function == 34u) { /* private fragment interpolation */
+                if (!fragment_interpolation || funct3 > 3u || !state.vector_length ||
+                    !vector_defined[rs1] || (!unmasked && (!vector_defined[0] || !vector_defined[rd])) ||
+                    (funct3 >= 2u && !vector_defined[rs2]) ||
+                    (funct3 == 3u && ((rs2 & 1u) || !vector_defined[rs2 + 1u])))
+                    return false;
+            } else if (texture_result && unmasked) {
                 if ((!texture_enabled && !checked_texture) || !state.vector_length ||
                     !vector_defined[rs1] || !vector_defined[rs2] ||
                     (function == 2u &&
@@ -2567,7 +2575,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_resources_check
         texture_backings_disjoint, storage_enabled, image_enabled,
         image_atomics_enabled, storage_atomics_enabled, counter_enabled,
         uniform_enabled, shared_base, shared_bytes, shared_lanes,
-        buffer_image_size_enabled, shared_atomics_enabled, false, false, proofs, checked_texture_units);
+        buffer_image_size_enabled, shared_atomics_enabled, false, false, proofs, checked_texture_units, false);
     /* Discovered shared resources must not replace the legacy storage SIMT
      * dialect's launch-sized lane proof. Retry the complete program with
      * shared instructions closed, so an invalid shared access or shared SIMT
@@ -2583,7 +2591,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_resources_check
             texture_backings_disjoint, storage_enabled, image_enabled,
             image_atomics_enabled, storage_atomics_enabled, counter_enabled,
             uniform_enabled, 0, 0, 0, buffer_image_size_enabled,
-            false, false, false, NULL, checked_texture_units);
+            false, false, false, NULL, checked_texture_units, false);
 #ifdef __KERNEL__
     kfree(proofs);
 #else
@@ -2634,7 +2642,7 @@ static inline bool opengpu_geometry_shader_validate_words_checked(
         words, word_count, 4u, 1u, 0u, 1u, false, false, false,
         scalar_fpu_enabled, 0u, (opengpu_shader_u32 *)0, (opengpu_shader_u32 *)0,
         false, false, false, false, false, false, false, owned_uniforms,
-        0u, 0u, 0u, false, false, true, true, NULL, checked_texture_units);
+        0u, 0u, 0u, false, false, true, true, NULL, checked_texture_units, false);
 }
 
 static inline bool opengpu_geometry_shader_validate_words(
@@ -2676,21 +2684,21 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
  * task views: input flags/built-ins and any tail staging remain read-only.
  * FS depth and output-control arrays belong to the writable output prefix.
  * Sample inputs require their separately discovered GSS1 contract. */
-static inline bool opengpu_native_shader_validate_words_sample_inputs_checked(
+static inline bool opengpu_native_shader_validate_words_sample_inputs_profile(
     const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
     opengpu_shader_u64 kernarg_size, opengpu_shader_u32 capacity,
     opengpu_shader_u32 stage, opengpu_shader_u32 version,
     opengpu_shader_u32 attributes, opengpu_shader_u32 varyings,
     opengpu_shader_u32 colors, bool scalar_fpu_enabled,
     bool owned_uniforms, bool geometry_inputs_enabled, bool sample_inputs_enabled,
-    const opengpu_shader_u32 *checked_texture_units)
+    const opengpu_shader_u32 *checked_texture_units, bool fragment_interpolation)
 {
     opengpu_shader_u32 start, end;
     if (stage > 1 || attributes > 16 || varyings > 16 || colors > 4 ||
         !word_count || word_count > OPENGPU_SHADER_MAX_INSTRUCTIONS)
         return false;
     if (!stage) {
-        if ((version != 1 && version != 2) || colors || sample_inputs_enabled)
+        if ((version != 1 && version != 2) || colors || sample_inputs_enabled || fragment_interpolation)
             return false;
         start = 4u * attributes + 3u;
         end = start + 4u + 4u * varyings + (version == 2);
@@ -2710,7 +2718,21 @@ static inline bool opengpu_native_shader_validate_words_sample_inputs_checked(
         false, false, false, scalar_fpu_enabled, capacity,
         (opengpu_shader_u32 *)0, (opengpu_shader_u32 *)0,
         false, false, false, false, false, false, false,
-        owned_uniforms, 0, 0, 0, false, false, true, false, NULL, checked_texture_units);
+        owned_uniforms, 0, 0, 0, false, false, true, false, NULL, checked_texture_units, fragment_interpolation);
+}
+
+static inline bool opengpu_native_shader_validate_words_sample_inputs_checked(
+    const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
+    opengpu_shader_u64 kernarg_size, opengpu_shader_u32 capacity,
+    opengpu_shader_u32 stage, opengpu_shader_u32 version,
+    opengpu_shader_u32 attributes, opengpu_shader_u32 varyings,
+    opengpu_shader_u32 colors, bool scalar_fpu_enabled,
+    bool owned_uniforms, bool geometry_inputs_enabled, bool sample_inputs_enabled,
+    const opengpu_shader_u32 *checked_texture_units)
+{
+    return opengpu_native_shader_validate_words_sample_inputs_profile(words,word_count,
+        kernarg_size,capacity,stage,version,attributes,varyings,colors,scalar_fpu_enabled,
+        owned_uniforms,geometry_inputs_enabled,sample_inputs_enabled,checked_texture_units,false);
 }
 
 static inline bool opengpu_native_shader_validate_words_sample_inputs(
@@ -2732,20 +2754,20 @@ static inline bool opengpu_native_shader_validate_words_sample_inputs(
  * require the separately verified sample permission for9. No layer array or
  * geometry instructions are introduced. Metadata is read-only, and only the
  * actual color/depth/control prefix may be written. */
-static inline bool opengpu_native_shader_validate_words_primitive_inputs(
+static inline bool opengpu_native_shader_validate_words_primitive_inputs_profile(
     const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
     opengpu_shader_u64 kernarg_size, opengpu_shader_u32 capacity,
     opengpu_shader_u32 stage, opengpu_shader_u32 version,
     opengpu_shader_u32 attributes, opengpu_shader_u32 varyings,
     opengpu_shader_u32 colors, bool scalar_fpu_enabled,
     bool owned_uniforms, bool geometry_inputs_enabled, bool sample_inputs_enabled,
-    bool primitive_inputs_enabled)
+    bool primitive_inputs_enabled, bool fragment_interpolation)
 {
     if(version<8){
         if(primitive_inputs_enabled)return false;
-        return opengpu_native_shader_validate_words_sample_inputs(words,word_count,
+        return opengpu_native_shader_validate_words_sample_inputs_profile(words,word_count,
             kernarg_size,capacity,stage,version,attributes,varyings,colors,
-            scalar_fpu_enabled,owned_uniforms,geometry_inputs_enabled,sample_inputs_enabled);
+            scalar_fpu_enabled,owned_uniforms,geometry_inputs_enabled,sample_inputs_enabled,NULL,fragment_interpolation);
     }
     if(stage!=1 || (version!=8 && version!=9) || attributes || varyings>16 || colors>4 ||
         !word_count || word_count>OPENGPU_SHADER_MAX_INSTRUCTIONS ||
@@ -2758,14 +2780,27 @@ static inline bool opengpu_native_shader_validate_words_primitive_inputs(
         false,false,false,scalar_fpu_enabled,capacity,
         (opengpu_shader_u32 *)0,(opengpu_shader_u32 *)0,
         false,false,false,false,false,false,false,
-        owned_uniforms,0,0,0,false,false,true,false,NULL,NULL);
+        owned_uniforms,0,0,0,false,false,true,false,NULL,NULL,fragment_interpolation);
+}
+
+static inline bool opengpu_native_shader_validate_words_primitive_inputs(
+    const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
+    opengpu_shader_u64 kernarg_size, opengpu_shader_u32 capacity,
+    opengpu_shader_u32 stage, opengpu_shader_u32 version,
+    opengpu_shader_u32 attributes, opengpu_shader_u32 varyings,
+    opengpu_shader_u32 colors, bool scalar_fpu_enabled,
+    bool owned_uniforms, bool geometry_inputs_enabled, bool sample_inputs_enabled, bool primitive_inputs_enabled)
+{
+    return opengpu_native_shader_validate_words_primitive_inputs_profile(words, word_count, kernarg_size,
+        capacity, stage, version, attributes, varyings, colors, scalar_fpu_enabled, owned_uniforms,
+        geometry_inputs_enabled, sample_inputs_enabled, primitive_inputs_enabled, false);
 }
 
 /* Pixel-rate GS mask-control transport. A separately verified owner is needed
  * in addition to GS provenance. Its SoA inputs are exactly geometry ABI5:
  * primitive/layer are read-only and no SampleID/Position planes are present.
  * All earlier entry points still reject version10. */
-static inline bool opengpu_native_shader_validate_words_geometry_pixel_mask_checked(
+static inline bool opengpu_native_shader_validate_words_interpolation_checked(
     const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
     opengpu_shader_u64 kernarg_size, opengpu_shader_u32 capacity,
     opengpu_shader_u32 stage, opengpu_shader_u32 version,
@@ -2773,20 +2808,20 @@ static inline bool opengpu_native_shader_validate_words_geometry_pixel_mask_chec
     opengpu_shader_u32 colors, bool scalar_fpu_enabled,
     bool owned_uniforms, bool geometry_inputs_enabled, bool sample_inputs_enabled,
     bool primitive_inputs_enabled, bool geometry_pixel_mask_enabled,
-    const opengpu_shader_u32 *checked_texture_units)
+    const opengpu_shader_u32 *checked_texture_units, bool fragment_interpolation)
 {
     if (version != 10u) {
         if (geometry_pixel_mask_enabled) return false;
         if (checked_texture_units)
             return !primitive_inputs_enabled &&
-                opengpu_native_shader_validate_words_sample_inputs_checked(words,
+                opengpu_native_shader_validate_words_sample_inputs_profile(words,
                     word_count,kernarg_size,capacity,stage,version,attributes,varyings,colors,
                     scalar_fpu_enabled,owned_uniforms,geometry_inputs_enabled,sample_inputs_enabled,
-                    checked_texture_units);
-        return opengpu_native_shader_validate_words_primitive_inputs(words,
+                    checked_texture_units,fragment_interpolation);
+        return opengpu_native_shader_validate_words_primitive_inputs_profile(words,
             word_count,kernarg_size,capacity,stage,version,attributes,varyings,
             colors,scalar_fpu_enabled,owned_uniforms,geometry_inputs_enabled,
-            sample_inputs_enabled,primitive_inputs_enabled);
+            sample_inputs_enabled,primitive_inputs_enabled,fragment_interpolation);
     }
     if (!geometry_pixel_mask_enabled || !geometry_inputs_enabled || primitive_inputs_enabled ||
         stage != 1u || attributes || varyings > 16u || colors > 4u ||
@@ -2799,7 +2834,23 @@ static inline bool opengpu_native_shader_validate_words_geometry_pixel_mask_chec
         false,false,false,scalar_fpu_enabled,capacity,
         (opengpu_shader_u32 *)0,(opengpu_shader_u32 *)0,
         false,false,false,false,false,false,false,
-        owned_uniforms,0,0,0,false,false,true,false,NULL,checked_texture_units);
+        owned_uniforms,0,0,0,false,false,true,false,NULL,checked_texture_units,fragment_interpolation);
+}
+
+static inline bool opengpu_native_shader_validate_words_geometry_pixel_mask_checked(
+    const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
+    opengpu_shader_u64 kernarg_size, opengpu_shader_u32 capacity,
+    opengpu_shader_u32 stage, opengpu_shader_u32 version,
+    opengpu_shader_u32 attributes, opengpu_shader_u32 varyings,
+    opengpu_shader_u32 colors, bool scalar_fpu_enabled,
+    bool owned_uniforms, bool geometry_inputs_enabled, bool sample_inputs_enabled,
+    bool primitive_inputs_enabled, bool geometry_pixel_mask_enabled,
+    const opengpu_shader_u32 *checked_texture_units)
+{
+    return opengpu_native_shader_validate_words_interpolation_checked(words,word_count,kernarg_size,
+        capacity,stage,version,attributes,varyings,colors,scalar_fpu_enabled,owned_uniforms,
+        geometry_inputs_enabled,sample_inputs_enabled,primitive_inputs_enabled,geometry_pixel_mask_enabled,
+        checked_texture_units,false);
 }
 
 static inline bool opengpu_native_shader_validate_words_geometry_pixel_mask(

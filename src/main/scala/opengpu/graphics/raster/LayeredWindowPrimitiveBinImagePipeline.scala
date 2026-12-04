@@ -49,7 +49,8 @@ class LayeredWindowPrimitiveBinImagePipeline(
     payloadOwner: Int = 0,
     groupedTexture: Boolean = false,
     fragmentImageAvailable: Boolean = false,
-    sampleShading: Boolean = false
+    sampleShading: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   require(engines >= 1 && engines <= 4 && p.varyings == f.varyings && f.colors == 4)
   private val sharedConfig = shared; private val payloadConfig = payload
@@ -69,7 +70,8 @@ class LayeredWindowPrimitiveBinImagePipeline(
         config,
         sharedConfig.taskIdWidth,
         sharedConfig.numComputeUnits,
-        imageAvailable = fragmentImageAvailable
+        imageAvailable = fragmentImageAvailable,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
     val grouped =
@@ -106,7 +108,8 @@ class LayeredWindowPrimitiveBinImagePipeline(
         payloadOwner + e,
         groupedTexture,
         fragmentImageAvailable,
-        sampleShading = sampleShading
+        sampleShading = sampleShading,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
   )
@@ -117,7 +120,8 @@ class LayeredWindowPrimitiveBinImagePipeline(
       engines,
       shared.taskIdWidth,
       shaderPayload = payload,
-      imageAvailable = fragmentImageAvailable
+      imageAvailable = fragmentImageAvailable,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   private object State extends ChiselEnum { val idle, validate, admit, start, run, closing, finish, complete = Value }

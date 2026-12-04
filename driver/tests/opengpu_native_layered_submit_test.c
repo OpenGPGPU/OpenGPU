@@ -10,7 +10,7 @@ static bool in_compat_syscall(void){return layered_compat;}
 #include "opengpu_geometry_submit_fixture.h"
 static void sample_submit_gate(void)
 {
-    for(u32 version=6;version<=7;version++){
+    for(u32 version=6;version<=7;version++)for(u32 interpolation=0;interpolation<=1;interpolation++){
         struct native_kernel_session *s=native_kernel_session_create(7);assert(s);
         test_next_handle=2;
         u32 *code=native_kernel_original_allocate(s,1,4096);assert(code);code[0]=OPENGPU_SHADER_CEASE;
@@ -46,20 +46,45 @@ static void sample_submit_gate(void)
         r->state[93]=2;
         const u32 gss1[]={0x47535301u,8,1,31,192,0x4d041004u,0x7ff,7};
         const u32 gss2[]={0x47535302u,8,2,63,192,0x4d041004u,0x7ff,7};
+        const u32 gss3[]={0x47535303u,8,3,127,192,0x4d041004u,0x7ff,7};
         memcpy(s->gpu.hw.native_sources.sample_words,gss1,sizeof(gss1));
         assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
         memcpy(s->gpu.hw.native_sources.sample_words,gss2,sizeof(gss2));
+        if(interpolation){
+            u32 *fragment=native_kernel_original_allocate(s,999,4096);assert(fragment);
+            const u32 query=34u<<26|1u<<25|2u<<15|3u<<7|0x2bu;
+            fragment[0]=0x01007557u; /* VLMAX, e32 */
+            fragment[1]=0x5e003157u; /* vmv.v.i v2, 0 */
+            fragment[2]=0x5e003257u; /* vmv.v.i v4, 0 */
+            fragment[3]=0x5e0032d7u; /* vmv.v.i v5, 0 */
+            for(u32 mode=0;mode<4;mode++)
+                fragment[4+mode]=query|(mode>=2?4u<<20:0)|mode<<12;
+            fragment[8]=OPENGPU_SHADER_CEASE;
+            p->draw.fragment_program.handle=999;p->draw.fragment_program.bytes=36;
+            r->state[117]=1;
+            assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
+            memcpy(s->gpu.hw.native_sources.sample_words,gss3,sizeof(gss3));
+            for(u32 program_version=0;program_version<=2;program_version+=2){
+                r->state[117]=program_version;
+                assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
+            }
+            r->state[117]=1;
+            fragment[7]=query|5u<<20|3u<<12;
+            assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
+            fragment[7]=query|4u<<20|3u<<12;
+        }
         assert(!native_kernel_submit(s,&r->submit,NULL,NULL) && s->count==1);
         struct opengpu_sched_job *job=native_record(s,0);u32 va;
         assert(job && !opengpu_private_snapshot_native_layered_job_address(job->native_owner,job->native_job_segment,&va));
         u32 frame=test_read_va(s,va+21*4),states=test_read_va(s,frame+292*4);
         assert(test_read_va(s,states+56*4)==version && test_read_va(s,states+93*4)==2 &&
+            test_read_va(s,states+117*4)==interpolation &&
             test_read_va(s,frame+291*4)==10240);
         assert(!native_kernel_run(s,0) && !native_kernel_retire(s,0,0));
         assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
         free(p);free(r);
     }
-    puts("sample submit: actual ioctl ABI6/7 gate, GSS1 rejection and GSS2 publication of alpha-to-coverage PASS (CPU only)");
+    puts("sample submit: ABI6/7, GSS2 alpha-to-coverage and GSS3 fragment interpolation snapshot gates PASS (CPU only)");
 }
 static void compiled_geometry_submit(const char *const paths[4])
 {

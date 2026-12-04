@@ -67,6 +67,10 @@ object OwnerResourceProfile {
   val sampleCoverageStageId = id + "-sample-coverage-stage"
   val sampleCoverageStageName = sampleStageName + "-coverage"
   val sampleCoverageStage: NativeAlignmentHostConfig = sampleStage.copy(nativeSampleAlphaToCoverage = true)
+  val sampleInterpolationStageId = id + "-sample-interpolation-stage"
+  val sampleInterpolationStageName = sampleStageName + "-interpolation"
+  val sampleInterpolationStage: NativeAlignmentHostConfig =
+    sampleCoverageStage.copy(native = sampleCoverageStage.native.copy(fragmentInterpolation = true))
 
   val imageFloatStageId = id + "-image-float-stage"
   val imageFloatStageName = "geometry-compute-sample-image-float"

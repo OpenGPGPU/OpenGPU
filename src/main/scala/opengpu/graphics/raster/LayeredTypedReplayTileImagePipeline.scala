@@ -47,7 +47,8 @@ class LayeredTypedReplayTileImagePipeline(
     groupedTexture: Boolean = false,
     fragmentImageAvailable: Boolean = false,
     sampleShading: Boolean = false,
-    geometryMaskControl: Boolean = false
+    geometryMaskControl: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -95,7 +96,8 @@ class LayeredTypedReplayTileImagePipeline(
         config,
         sharedConfig.taskIdWidth,
         sharedConfig.numComputeUnits,
-        imageAvailable = fragmentImageAvailable
+        imageAvailable = fragmentImageAvailable,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
     val grouped =
@@ -126,7 +128,8 @@ class LayeredTypedReplayTileImagePipeline(
       fragmentImageAvailable,
       geometryInput = true,
       sampleShading = sampleShading,
-      geometryMaskControl = geometryMaskControl
+      geometryMaskControl = geometryMaskControl,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   private object State extends ChiselEnum { val idle, validate, admit, run, closing, finish, complete = Value }

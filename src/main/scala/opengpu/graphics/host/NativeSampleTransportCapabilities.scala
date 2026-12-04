@@ -1,7 +1,7 @@
 package opengpu.graphics
 
 /** GSS1 describes the raw full-plane native shader transport. GSS2 adds protected alpha-to-coverage state for layered
-  * draws. These records describe native execution services.
+  * draws. GSS3 adds the protected explicit-interpolation program for those draws.
   */
 object NativeSampleTransportCapabilities {
   val base = 0x520; val wordCount = 8; val end = base + 4 * wordCount
@@ -12,6 +12,9 @@ object NativeSampleTransportCapabilities {
   val coverageMagic = BigInt("47535302", 16)
   val coverageVersion = 2
   val coverageFeatures = features | (1 << 5)
+  val interpolationMagic = BigInt("47535303", 16)
+  val interpolationVersion = 3
+  val interpolationFeatures = coverageFeatures | (1 << 6)
   val inputVersions = (1 << 6) | (1 << 7)
   // Exact maxima, one byte each: samples, varying slots, MRTs, input arrays.
   val limits = BigInt("4d041004", 16)
@@ -29,7 +32,14 @@ object NativeSampleTransportCapabilities {
     BigInt(sampleModes)
   )
   def wordsFor(alphaToCoverage: Boolean): Seq[BigInt] =
-    if (alphaToCoverage)
+    wordsFor(alphaToCoverage, fragmentInterpolation = false)
+  def wordsFor(alphaToCoverage: Boolean, fragmentInterpolation: Boolean): Seq[BigInt] =
+    if (fragmentInterpolation)
+      words
+        .updated(0, interpolationMagic)
+        .updated(2, BigInt(interpolationVersion))
+        .updated(3, BigInt(interpolationFeatures))
+    else if (alphaToCoverage)
       words.updated(0, coverageMagic).updated(2, BigInt(coverageVersion)).updated(3, BigInt(coverageFeatures))
     else words
 
@@ -43,7 +53,11 @@ object NativeSampleTransportCapabilities {
         "PRESENCE" -> BigInt(presence),
         "COVERAGE_MAGIC" -> coverageMagic,
         "COVERAGE_VERSION" -> BigInt(coverageVersion),
-        "COVERAGE_FEATURES" -> BigInt(coverageFeatures)
+        "COVERAGE_FEATURES" -> BigInt(coverageFeatures),
+        "INTERPOLATION_MAGIC" -> interpolationMagic,
+        "INTERPOLATION_VERSION" -> BigInt(interpolationVersion),
+        "INTERPOLATION_FEATURES" -> BigInt(interpolationFeatures),
+        "INTERPOLATION_PROGRAM_VERSION" -> BigInt(FragmentInterpolationProgram.version)
       ).map { case (n, v) =>
         s"#define $p$n 0x${v.toString(16)}u\n"
       }.mkString +
