@@ -55,6 +55,9 @@ static inline bool opengpu_build_compute_image_descriptor(
          (bytes == 4 && opengpu_compute_image_r32(d->storage_format) != opengpu_compute_image_r32(d->image_format)))))
         return false;
     view = d->view;
+    /* GIU1 storage images support 2D, array, cube, 3D and buffer layouts. */
+    if (view.target > OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_3D && view.target != OPENGPU_TEXTURE_BUFFER_TARGET)
+        return false;
     if (view.target == OPENGPU_TEXTURE_BUFFER_TARGET &&
         (d->level || d->base_level || d->max_level || d->layered || d->layer))
         return false;
