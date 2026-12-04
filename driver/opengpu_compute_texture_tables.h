@@ -19,12 +19,35 @@ struct opengpu_compute_texture_table_entry {
     u32 level_count;
 };
 
-static inline unsigned long long opengpu_compute_texture_table_bytes(u32 count)
+static inline unsigned long long opengpu_texture_table_bytes(u32 count, u32 sampler_stride)
 {
     if (!count || count > OPENGPU_COMPUTE_TEXTURE_MAX_BINDINGS)
         return 0;
-    return 128ULL + (64ULL + 128ULL + 64ULL +
+    return 128ULL + (64ULL + 128ULL + sampler_stride +
                      OPENGPU_COMPUTE_TEXTURE_LEVEL_TABLE_BYTES) * count;
+}
+
+static inline unsigned long long opengpu_compute_texture_table_bytes(u32 count)
+{
+    return opengpu_texture_table_bytes(count, OPENGPU_TEXTURE_SAMPLER_BYTES);
+}
+
+static inline u32 opengpu_six_stage_texture_sampler_stride(
+    const struct opengpu_compute_texture_table_entry *entries, u32 count)
+{
+    for (u32 i = 0; i < count; ++i)
+        if (entries[i].present && entries[i].sampler.has_border_color)
+            return OPENGPU_TEXTURE_SAMPLER_COLOR_BYTES;
+    return OPENGPU_TEXTURE_SAMPLER_BYTES;
+}
+
+static inline unsigned long long opengpu_six_stage_texture_table_bytes(
+    const struct opengpu_compute_texture_table_entry *entries, u32 count)
+{
+    const unsigned long long bytes = opengpu_compute_texture_table_bytes(count);
+    if (!entries || !bytes)
+        return 0;
+    return opengpu_texture_table_bytes(count, opengpu_six_stage_texture_sampler_stride(entries, count));
 }
 
 static inline void opengpu_compute_texture_store_words(unsigned char *dst,
@@ -47,17 +70,23 @@ static inline bool opengpu_build_texture_tables(unsigned char *dst,
     u32 generation, const struct opengpu_compute_texture_table_entry *entries,
     u32 count, u32 stage, const struct opengpu_six_stage_texture_map *map)
 {
-    unsigned long long bytes = opengpu_compute_texture_table_bytes(count);
     unsigned long long binding_off = 128, image_off, sampler_off, level_off;
     struct opengpu_compute_texture_root_config root;
     u32 words[OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS], root_words[OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS];
 
-    if (!dst || !entries || !bytes || capacity < bytes || (gpu_base & 63u) ||
+    if (!dst || !entries || !count || count > OPENGPU_COMPUTE_TEXTURE_MAX_BINDINGS)
+        return false;
+    /* Reserve a two-line slot for each sampler in a stage with border colors.
+     * Handles stay in 64-byte units and never alias a color payload. */
+    const u32 sampler_stride = map ? opengpu_six_stage_texture_sampler_stride(entries, count) :
+                                    OPENGPU_TEXTURE_SAMPLER_BYTES;
+    const unsigned long long bytes = opengpu_texture_table_bytes(count, sampler_stride);
+    if (capacity < bytes || (gpu_base & 63u) ||
         (unsigned long long)gpu_base + bytes > (1ULL << 32))
         return false;
     image_off = binding_off + 64ULL * count;
     sampler_off = image_off + 128ULL * count;
-    level_off = sampler_off + 64ULL * count;
+    level_off = sampler_off + (unsigned long long)sampler_stride * count;
     root = (struct opengpu_compute_texture_root_config) {
         .context=context, .pass=pass, .generation=generation, .count=count,
         .bindings_base=(u32)(gpu_base + binding_off), .bindings_limit=gpu_base + image_off,
@@ -89,10 +118,11 @@ static inline bool opengpu_build_texture_tables(unsigned char *dst,
         image.levels_limit=(unsigned long long)image.levels_base + OPENGPU_COMPUTE_TEXTURE_LEVEL_TABLE_BYTES;
         image.first_level_handle=0;
         sampler=entries[i].sampler;
-        sampler.context=context; sampler.pass=pass; sampler.generation=generation; sampler.handle=i;
+        sampler.context=context; sampler.pass=pass; sampler.generation=generation;
+        sampler.handle = i * (sampler_stride / OPENGPU_TEXTURE_SAMPLER_BYTES);
         if (!opengpu_encode_compute_texture_image(words, &image) ||
             (image.target != OPENGPU_TEXTURE_BUFFER_TARGET &&
-             !opengpu_encode_compute_texture_sampler(words, &sampler))) return false;
+             !opengpu_encode_texture_sampler(words, sampler_stride / sizeof(u32), &sampler))) return false;
         for (u32 j = 0; j < entries[i].level_count; ++j) {
             struct opengpu_compute_texture_level_config level=entries[i].levels[j];
             if (level.level >= OPENGPU_COMPUTE_TEXTURE_LEVEL_SLOTS ||
@@ -118,10 +148,11 @@ static inline bool opengpu_build_texture_tables(unsigned char *dst,
         image.levels_limit=(unsigned long long)image.levels_base + OPENGPU_COMPUTE_TEXTURE_LEVEL_TABLE_BYTES;
         image.first_level_handle=0;
         sampler=entries[i].sampler;
-        sampler.context=context; sampler.pass=pass; sampler.generation=generation; sampler.handle=i;
+        sampler.context=context; sampler.pass=pass; sampler.generation=generation;
+        sampler.handle = i * (sampler_stride / OPENGPU_TEXTURE_SAMPLER_BYTES);
         binding=(struct opengpu_compute_texture_binding_config) {
             .context=context, .pass=pass, .generation=generation, .unit=map ? map->units[i] : i,
-            .image_handle=i, .sampler_handle=i,
+            .image_handle=i, .sampler_handle=sampler.handle,
             .expected_type=opengpu_compute_texture_formats[image.format].kind, .target=image.target,
         };
         if (map)
@@ -132,8 +163,9 @@ static inline bool opengpu_build_texture_tables(unsigned char *dst,
         (void)opengpu_encode_compute_texture_image(words, &image);
         opengpu_compute_texture_store_words(dst + image_off + 128ULL*i, words, OPENGPU_COMPUTE_TEXTURE_IMAGE_WORDS);
         if (image.target != OPENGPU_TEXTURE_BUFFER_TARGET) {
-            (void)opengpu_encode_compute_texture_sampler(words, &sampler);
-            opengpu_compute_texture_store_words(dst + sampler_off + 64ULL*i, words, OPENGPU_COMPUTE_TEXTURE_SAMPLER_WORDS);
+            (void)opengpu_encode_texture_sampler(words, sampler_stride / sizeof(u32), &sampler);
+            opengpu_compute_texture_store_words(dst + sampler_off + (unsigned long long)sampler_stride * i,
+                words, sampler.has_border_color ? OPENGPU_TEXTURE_SAMPLER_COLOR_WORDS : OPENGPU_TEXTURE_SAMPLER_WORDS);
         }
         for (u32 j = 0; j < entries[i].level_count; ++j) {
             struct opengpu_compute_texture_level_config level=entries[i].levels[j];

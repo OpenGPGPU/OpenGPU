@@ -67,6 +67,42 @@ static void check_six_stage_records(unsigned char *dst, unsigned char *saved,
     assert(!memcmp(saved, dst, (size_t)bytes));
 }
 
+static void check_six_stage_border_records(const struct opengpu_compute_texture_table_entry *entry, u32 base)
+{
+    struct opengpu_compute_texture_table_entry entries[] = {*entry, *entry, *entry};
+    const struct opengpu_six_stage_texture_map map = {.active_mask = 7, .units = {0, 26, 95}};
+    entries[1].sampler.wrap_r = entries[2].sampler.wrap_s = OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER;
+    entries[1].sampler.has_border_color = entries[2].sampler.has_border_color = true;
+    entries[1].sampler.border_int[1] = 0xffffffffu;
+    entries[2].sampler.border_float[2] = 0x3f400000u;
+    const unsigned long long bytes = opengpu_six_stage_texture_table_bytes(entries, 3);
+    assert(bytes == opengpu_compute_texture_table_bytes(3) + 3 * 64);
+    unsigned char *dst = malloc((size_t)bytes), *saved = malloc((size_t)bytes);
+    assert(dst && saved);
+    assert(opengpu_build_six_stage_texture_tables(dst, bytes, base, 7, 11, 13, entries, 3, 3, &map));
+    const u32 sampler_base = get(dst, OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSBASE_WORD);
+    const u32 sampler_limit = get(dst, OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSLIMIT_WORD);
+    const unsigned char *samplers = dst + (sampler_base - base);
+    assert(sampler_limit == sampler_base + 3 * 128);
+    assert(get(dst + 128 + 64, OPENGPU_SIX_STAGE_TEXTURE_BINDING_SAMPLERHANDLE_WORD) == 2);
+    assert(get(dst + 128 + 128, OPENGPU_SIX_STAGE_TEXTURE_BINDING_SAMPLERHANDLE_WORD) == 4);
+    assert(get(samplers, 0) == OPENGPU_TEXTURE_SAMPLER_MAGIC && !get(samplers, 16));
+    assert(get(samplers + 128, 0) == OPENGPU_TEXTURE_SAMPLER_COLOR_MAGIC);
+    assert(get(samplers + 128, 6) == 2 && get(samplers + 128, 21) == 0xffffffffu);
+    assert(get(samplers + 256, 0) == OPENGPU_TEXTURE_SAMPLER_COLOR_MAGIC);
+    assert(get(samplers + 256, 6) == 4 && get(samplers + 256, 18) == 0x3f400000u);
+    for (u32 word = 24; word < 32; ++word)
+        assert(!get(samplers + 128, word) && !get(samplers + 256, word));
+    memcpy(saved, dst, (size_t)bytes);
+    assert(!opengpu_build_six_stage_texture_tables(dst, bytes - 1, base, 7, 11, 13, entries, 3, 3, &map));
+    assert(!opengpu_build_compute_texture_tables(dst, bytes, base, 7, 11, 13, entries, 3));
+    entries[2].sampler.wrap_s = 4;
+    assert(!opengpu_build_six_stage_texture_tables(dst, bytes, base, 7, 11, 13, entries, 3, 3, &map));
+    assert(!memcmp(dst, saved, (size_t)bytes));
+    free(saved);
+    free(dst);
+}
+
 int main(void)
 {
     const u32 count = 32, base = 0x10000;
@@ -92,6 +128,7 @@ int main(void)
     entries[31]=entries[0];
     check_six_stage_namespace();
     check_six_stage_records(dst, saved, bytes, base, entries);
+    check_six_stage_border_records(&entries[0], base);
     memset(dst, 0xaa, (size_t)bytes);
     assert(opengpu_build_compute_texture_tables(dst, bytes, base, 7, 11, 13, entries, count));
     assert(get(dst,0)==0x47585201u && get(dst,3)==7 && get(dst,4)==11 && get(dst,5)==13);

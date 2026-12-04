@@ -217,7 +217,7 @@ int opengpu_six_stage_texture_snapshot_append(struct opengpu_private_snapshot *o
             if (ret)
                 goto done;
         }
-        size_t bytes = (size_t)opengpu_compute_texture_table_bytes(count);
+        size_t bytes = (size_t)opengpu_six_stage_texture_table_bytes(description->entries, count);
         u8 *data = kvzalloc(bytes, GFP_KERNEL);
         if (!data) {
             ret = -ENOMEM;
