@@ -91,12 +91,21 @@ memory request, cancellation, delayed memory faults and healthy reuse.
 The legacy suite covers the earlier native texture paths.
 
 These component tests supply instructions and memory replies through peers.
-P19 still requires the protected producer, compiler dispatch, grouped texture
-service and end-to-end CU execution.
+The isoline system fixture also runs actual TCS and TES vector sample
+instructions on a two-CU model with four lanes and two warps per CU. The TCS
+sample changes the segment count to two and the TES sample supplies an exact
+vertex export. Both stages use API 95 with distinct slots and memory credits.
+Cancellation holds completion until the texel reply drains, distinguishes a
+late physical read fault, and permits healthy reuse without a reset.
+
+P19 still requires original compiler dispatch, protected resource admission,
+grouped texture service and full-host replay.
 
 ```sh
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.SixStageTextureSpec opengpu.graphics.NativeShaderTextureUnitSpec opengpu.system.TessellationNativeRecordKernelAbiSpec'
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.system.TessellationCuIsolineSystemClientSpec -- -z "route real TCS and TES samples"'
 ```
 
 Run the table fixture with sanitizers on Linux.
