@@ -1189,6 +1189,38 @@ for layout in full mixed; do
 done
 ```
 
+#### Runtime selection of tessellation levels
+
+The assertion-enabled full-capacity two-CU GJP4 DUT passed 18 original
+Gallium PATCHES draws across both TES layouts. A TES uniform selected all
+defined outer levels in each domain and both inner levels in the quad
+domain. The triangle cases also read the defined inner level. Each draw
+checked the unclamped level values through the four 4×4 MSAA attachments,
+the GS primitive counts, fence retirement, and acknowledged cleanup.
+Changing the selector preserved the emitted program for each domain and
+layout in the CPU preflight. The largest TES program occupied 465 of the
+512 instruction words. Both patch layouts retained their full capacity.
+
+This exercises runtime indexing in original ESSL after Mesa lowers compact
+array accesses. The 640×480 at 60 FPS product qualification remains pending.
+
+```sh
+for layout in full mixed; do
+  for domain in isoline triangle quad; do
+    case "$domain" in
+      isoline) levels="0 1" ;;
+      triangle) levels="0 1 2" ;;
+      quad) levels="0 1 2 3" ;;
+    esac
+    for level in $levels; do
+      python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+        --ordinary-draw "$domain" --ordinary-patch-layout "$layout" --tessellation-mode "dynamic-level-$level" \
+        --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+    done
+  done
+done
+```
+
 #### Wide patch indices with all sixteen vertex attributes
 
 The assertion-enabled full-capacity two-CU GJP4 DUT passed all 12 original
