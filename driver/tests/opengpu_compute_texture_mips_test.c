@@ -1,6 +1,10 @@
 #include <assert.h>
 #include <stddef.h>
 #include "../opengpu_compute_texture_mips.h"
+#include "../opengpu_texture_image_level_abi.h"
+
+_Static_assert(OPENGPU_COMPUTE_TEXTURE_CUBE_ARRAY_TARGET == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY,
+               "cube-array target encoding");
 
 int main(void)
 {
@@ -53,6 +57,38 @@ int main(void)
         }
         assert(opengpu_validate_compute_texture_levels(&image, levels, 3, 1, true));
     }
+    image.target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
+    image.depth = 1;
+    image.layers = 2;
+    u32 offset = image.allocation_base;
+    for (u32 i = 0; i < 3; ++i) {
+        levels[i].target = image.target;
+        levels[i].depth = 1;
+        levels[i].layers = image.layers;
+        levels[i].base = offset;
+        levels[i].slice_pitch = 0;
+        levels[i].layer_pitch = levels[i].row_pitch * levels[i].height;
+        offset += 12u * levels[i].layer_pitch;
+    }
+    assert(opengpu_validate_compute_texture_levels(&image, levels, 3, 1, true));
+    u32 saved_base = levels[1].base;
+    levels[1].base = levels[0].base + 6u * levels[0].layer_pitch;
+    assert(!opengpu_validate_compute_texture_levels(&image, levels, 3, 1, true));
+    levels[1].base = saved_base;
+    struct opengpu_compute_texture_level_config last = levels[2];
+    last.allocation_limit = offset;
+    u32 words[OPENGPU_COMPUTE_TEXTURE_LEVEL_WORDS];
+    assert(opengpu_encode_compute_texture_level(words, &last));
+    last.allocation_limit--;
+    assert(!opengpu_encode_compute_texture_level(words, &last));
+    last.allocation_limit = 0x00110000;
+    last.layers = image.layers = OPENGPU_COMPUTE_TEXTURE_MAX_CUBE_ARRAY_LAYERS;
+    assert(opengpu_encode_compute_texture_image(words, &image));
+    assert(opengpu_encode_compute_texture_level(words, &last));
+    ++last.layers; ++image.layers;
+    assert(!opengpu_encode_compute_texture_image(words, &image));
+    assert(!opengpu_encode_compute_texture_level(words, &last));
+
     image.target = 0; image.width = 8; image.height = 4; image.depth = 1;
     image.layers = 1; image.base_level = 1; image.max_level = 3; image.levels_limit = 0x8200;
     for (u32 i = 0; i < 3; ++i) {

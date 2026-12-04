@@ -15,6 +15,9 @@
 #define OPENGPU_COMPUTE_TEXTURE_SAMPLER_WORDS 16u
 #define OPENGPU_COMPUTE_TEXTURE_IMAGE_WORDS 32u
 #define OPENGPU_COMPUTE_TEXTURE_LEVEL_WORDS 32u
+#define OPENGPU_COMPUTE_TEXTURE_CUBE_ARRAY_TARGET 4u
+#define OPENGPU_COMPUTE_TEXTURE_CUBE_FACES 6u
+#define OPENGPU_COMPUTE_TEXTURE_MAX_CUBE_ARRAY_LAYERS (65535u / OPENGPU_COMPUTE_TEXTURE_CUBE_FACES)
 
 struct opengpu_compute_texture_root_config {
     u32 context, pass, generation, count;
@@ -59,6 +62,22 @@ struct opengpu_compute_texture_level_config {
     unsigned long long buffer_bytes;
 };
 
+static inline bool opengpu_compute_texture_target_valid(u32 target)
+{
+    return target <= OPENGPU_COMPUTE_TEXTURE_CUBE_ARRAY_TARGET || target == OPENGPU_TEXTURE_BUFFER_TARGET;
+}
+
+static inline unsigned long long opengpu_compute_texture_plane_count(u32 target, u32 layers)
+{
+    switch (target) {
+    case 1u: return layers;
+    case 2u: return OPENGPU_COMPUTE_TEXTURE_CUBE_FACES;
+    case OPENGPU_COMPUTE_TEXTURE_CUBE_ARRAY_TARGET:
+        return (unsigned long long)layers * OPENGPU_COMPUTE_TEXTURE_CUBE_FACES;
+    default: return 1;
+    }
+}
+
 static inline bool opengpu_compute_texture_table_valid(u32 base,
     unsigned long long limit, u32 stride)
 {
@@ -101,7 +120,7 @@ static inline bool opengpu_encode_texture_binding_record(
 {
     u32 result[OPENGPU_COMPUTE_TEXTURE_BINDING_WORDS] = {0};
     if (!words || !b || b->unit >= unit_limit ||
-        b->expected_type > 2u || (b->target > 3u && b->target != OPENGPU_TEXTURE_BUFFER_TARGET))
+        b->expected_type > 2u || !opengpu_compute_texture_target_valid(b->target))
         return false;
     result[0] = magic; result[1] = 64; result[2] = 1;
     result[3] = b->context; result[4] = b->pass; result[5] = b->generation;
@@ -175,12 +194,14 @@ static inline bool opengpu_encode_compute_texture_image(
 {
     u32 result[OPENGPU_COMPUTE_TEXTURE_IMAGE_WORDS] = {0};
     unsigned long long first, end;
-    bool volume, array, cube, buffer;
-    if (!words || !image || (image->target > 3u && image->target != OPENGPU_TEXTURE_BUFFER_TARGET) || image->format > 63u ||
+    bool volume, array, cube, cube_array, buffer;
+    if (!words || !image || !opengpu_compute_texture_target_valid(image->target) || image->format > 63u ||
         image->base_level > 15u || image->max_level > 15u ||
         image->max_level < image->base_level || image->swizzle_version > 1u)
         return false;
-    volume = image->target == 3u; array = image->target == 1u; cube = image->target == 2u;
+    cube_array = image->target == OPENGPU_COMPUTE_TEXTURE_CUBE_ARRAY_TARGET;
+    volume = image->target == 3u; array = image->target == 1u || cube_array;
+    cube = image->target == 2u || cube_array;
     buffer = image->target == OPENGPU_TEXTURE_BUFFER_TARGET;
     if (buffer ? (!opengpu_texture_buffer_format_bytes(image->format) ||
             image->width != 1u || image->height != 1u || image->depth != 1u || image->layers != 1u ||
@@ -195,6 +216,7 @@ static inline bool opengpu_encode_compute_texture_image(
         image->height > 16383u || image->depth > 16383u ||
         (!volume && image->depth != 1u) || (array ? image->layers > 65535u : image->layers != 1u) ||
         (cube && image->width != image->height) ||
+        (cube_array && image->layers > OPENGPU_COMPUTE_TEXTURE_MAX_CUBE_ARRAY_LAYERS) ||
         image->allocation_limit <= image->allocation_base || image->allocation_limit > (1ULL << 32) ||
         !opengpu_compute_texture_table_valid(image->levels_base, image->levels_limit, 128))
         return false;
@@ -230,21 +252,24 @@ static inline bool opengpu_encode_compute_texture_level(
 {
     u32 result[OPENGPU_COMPUTE_TEXTURE_LEVEL_WORDS] = {0};
     unsigned long long columns, rows, planes, slices, row_bytes, plane_span, end;
-    bool array, cube, volume, packed_bytes, buffer;
-    if (!words || !level || (level->target > 3u && level->target != OPENGPU_TEXTURE_BUFFER_TARGET) || level->level > 15u ||
+    bool array, cube, cube_array, volume, packed_bytes, buffer;
+    if (!words || !level || !opengpu_compute_texture_target_valid(level->target) || level->level > 15u ||
         !level->width || !level->height || !level->depth || !level->layers ||
         level->width > 16383u || level->height > 16383u || level->depth > 16383u ||
         level->layers > 65535u || level->allocation_limit > (1ULL << 32) ||
         level->row_pitch >= (1ULL << 33) || level->slice_pitch >= (1ULL << 33) ||
         level->layer_pitch >= (1ULL << 33))
         return false;
-    array = level->target == 1u; cube = level->target == 2u; volume = level->target == 3u;
+    cube_array = level->target == OPENGPU_COMPUTE_TEXTURE_CUBE_ARRAY_TARGET;
+    array = level->target == 1u || cube_array; cube = level->target == 2u || cube_array;
+    volume = level->target == 3u;
     buffer = level->target == OPENGPU_TEXTURE_BUFFER_TARGET;
     packed_bytes = level->block_bytes == 1u || level->block_bytes == 2u ||
         level->block_bytes == 3u || level->block_bytes == 4u || level->block_bytes == 6u ||
         level->block_bytes == 8u || level->block_bytes == 12u || level->block_bytes == 16u;
     if ((!volume && level->depth != 1u) || (!array && level->layers != 1u) ||
         (cube && level->width != level->height) || (!volume && level->slice_pitch) ||
+        (cube_array && level->layers > OPENGPU_COMPUTE_TEXTURE_MAX_CUBE_ARRAY_LAYERS) ||
         (!(array || cube) && level->layer_pitch) ||
         (level->block_4x4 ? (level->block_bytes != 8u && level->block_bytes != 16u) : !packed_bytes) ||
         level->allocation_limit <= level->allocation_base || level->base < level->allocation_base)
@@ -267,7 +292,7 @@ static inline bool opengpu_encode_compute_texture_level(
         if (level->buffer_texels || level->buffer_bytes) return false;
         columns = level->block_4x4 ? (level->width + 3u) / 4u : level->width;
         rows = level->block_4x4 ? (level->height + 3u) / 4u : level->height;
-        planes = cube ? 6u : (array ? level->layers : 1u);
+        planes = opengpu_compute_texture_plane_count(level->target, level->layers);
         slices = volume ? level->depth : 1u;
         row_bytes = columns * level->block_bytes;
         plane_span = (rows - 1u) * level->row_pitch + row_bytes;

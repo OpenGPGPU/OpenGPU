@@ -188,7 +188,7 @@ static inline bool opengpu_validate_compute_texture_levels(
             return false;
         columns = level->block_4x4 ? (level->width + 3u) / 4u : level->width;
         rows = level->block_4x4 ? (level->height + 3u) / 4u : level->height;
-        planes = level->target == 2u ? 6u : (level->target == 1u ? level->layers : 1u);
+        planes = opengpu_compute_texture_plane_count(level->target, level->layers);
         end = (unsigned long long)level->base + (rows - 1u) * level->row_pitch +
               columns * level->block_bytes + (level->depth - 1u) * level->slice_pitch +
               (planes - 1u) * level->layer_pitch;

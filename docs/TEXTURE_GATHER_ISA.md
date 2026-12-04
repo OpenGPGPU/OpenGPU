@@ -56,7 +56,14 @@ distinct texels in a 4×4 read-only view. The original Mesa compiler and
 protected DRM/Sv32 preflight run under ASan and UBSan. The replay oracle
 checks the four native tap instructions in each immutable program and the
 sample words in all four color attachments. Full GJP5 replay, cube-array
-descriptor admission and public GLES exposure remain pending.
+sampling from original programs and public GLES exposure remain pending.
+
+Cube-array descriptors store the number of cubes and the pitch of one face.
+The driver validates six faces per cube and permits up to 10,922 cubes.
+Sanitized tests checked two cubes with both mip levels, a last face truncated
+by one byte, overlap with the second cube of the preceding mip and the
+maximum layer count. The checked stage snapshot preserved the face pitches
+and the read-only backing at API unit 95.
 
 ```sh
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
@@ -65,6 +72,7 @@ mkdir "$JOINT_OUT/session"
 "$JOINT_OUT/native-five-geometry" "$JOINT_OUT/sources" --cpu-preflight "$JOINT_OUT/session" --gather-textures
 python3 -B scripts/qualify_native_joint_geometry_live.py --gather-textures \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_private_snapshot.py
 ```
 
 ## Directed hardware tests
