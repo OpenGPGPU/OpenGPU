@@ -131,10 +131,15 @@ accepted their original centroid encoding and rejected the new queries.
 At 1×, 2× and 4× the Linux preflight captured an original Mesa ABI6 shader
 and a triangle with nonconstant varyings. The independent checker matched
 the retained vertex bytes, private RX mapping, compiled words and full
-draw, state and frame descriptors. The expected image separates center,
-centroid, sample and offset values, including unshaded samples on the
-triangle edge. Returned images, GNY2 and device retirement remain pending
-on the full GSS3 executor.
+draw, state and frame descriptors.
+
+The assertion-enabled, two-CU GSS3 Verilator owner at `63c441f3c` passed
+all three original Mesa replays. The owner was configured for 640×480 and
+the triangle rendered into 4×4 attachments. Independent checks matched
+center, centroid, sample and offset output, uncovered samples on the
+triangle edge, the complete GNY2 result, physical guards and context
+cleanup after retirement. Clock and VGA60 throughput qualification remain
+pending.
 
 ```sh
 sbt -batch -Dopengpu.simBackend=verilator \
@@ -148,11 +153,18 @@ sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.TypedReplayTileImagePipelineSpec -- -z "bind explicit interpolation from typed state"'
 sbt -batch -J-Xmx14G -Dopengpu.fullHostQualification=1 \
   'Test / runMain opengpu.system.PrepareOwnerResourceSampleHost --fragment-interpolation --check-connections'
+gss3_owner="$PWD/.artifacts/gss3-owner"
 python3 -B scripts/prepare_native_owner_flashsim.py --stage prepare \
   --sample-interpolation --inline-assertions --java-heap 14G \
-  --output "$PWD/.artifacts/gss3-owner"
+  --output "$gss3_owner"
+python3 -B scripts/generate_owner_verilator.py --owner-output "$gss3_owner"
+python3 -B scripts/build_owner_verilator.py --owner-output "$gss3_owner" \
+  --jobs 8 --memory-mib 24576
+python3 -B scripts/prepare_owner_executor.py --stage build --kind native-sample \
+  --backend verilator --owner-output "$gss3_owner"
 python3 -B scripts/qualify_native_sample_owner.py \
-  --executor "$EXECUTOR" --executor-qualification "$QUALIFICATION" \
+  --executor "$gss3_owner/executors/native-sample/executor" \
+  --executor-qualification "$gss3_owner/executors/native-sample/qualification.json" \
   --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
   --executor-checker-python "$CHECKER_PYTHON" \
   --case explicit-interpolation --samples all
