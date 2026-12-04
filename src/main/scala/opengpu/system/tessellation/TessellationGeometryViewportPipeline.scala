@@ -167,7 +167,9 @@ class TessellationGeometryViewportPipeline(
     viewport: Fp32ViewportConfig = Fp32ViewportConfig(),
     useSramBlackBoxes: Boolean = false,
     exclusiveGsSequence: Boolean = false,
-    transformFeedback: Boolean = false
+    transformFeedback: Boolean = false,
+    checkedTextures: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -180,15 +182,18 @@ class TessellationGeometryViewportPipeline(
   ) =
     this(config, p, w, numComputeUnits, domain, viewport, useSramBlackBoxes, false)
   require(domain >= 0 && domain <= 2)
+  private val credits = TessellationGeometryTextureCredits.geometry(checkedTextures)
   val io = IO(new Bundle {
+    val textureScope = Option.when(checkedTextures)(Input(new SixStageTextureTaskResources))
+    val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(numComputeUnits, 1))
     val task = Flipped(Decoupled(new TessellationGeometryViewportTask(p, w)))
     val out = Decoupled(new GeometryWindowPrimitive(p))
     val outProvenance = Valid(new TessellationGeometryViewportProvenance(w))
     val completion = Decoupled(new TessellationGeometryViewportCompletion(w))
     val nextSequenceExclusive = if (exclusiveGsSequence) Some(Output(UInt(65.W))) else None
     val shared = Flipped(new SharedCuGraphicsPort(config, w, numComputeUnits, geometryAvailable = true))
-    val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 1))
-    val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
+    val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, credits))
+    val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, credits)))
     val invalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val invalidateDone = Decoupled(new CacheLineInvalidate(config))
     val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
@@ -197,7 +202,16 @@ class TessellationGeometryViewportPipeline(
   })
   private val owner = Module(new TessellationGeometryViewportControl(p, w))
   private val source = Module(
-    new TessellationGeometryPrimitivePipeline(config, p, w, numComputeUnits, domain, exclusiveGsSequence)
+    new TessellationGeometryPrimitivePipeline(
+      config,
+      p,
+      w,
+      numComputeUnits,
+      domain,
+      exclusiveGsSequence,
+      checkedTextures,
+      groupedTexture
+    )
   )
   private val feedback = Option.when(transformFeedback)(Module(new GeometryTransformFeedbackStage(config, p)))
   private val clip = Module(new PrimitiveClipStage(p, useSramBlackBoxes))
@@ -210,6 +224,8 @@ class TessellationGeometryViewportPipeline(
   owner.io.task.bits := io.task.bits
   io.task.ready := owner.io.task.ready && !feedbackCommand
   io.completion <> owner.io.completion
+  if (checkedTextures) source.io.textureScope.get := RegEnable(io.textureScope.get, io.task.fire)
+  if (groupedTexture) io.textureGroups.get <> source.io.textureGroups.get
   source.io.task <> owner.io.sourceTask; owner.io.sourceCompletion <> source.io.completion
   if (exclusiveGsSequence) io.nextSequenceExclusive.get := source.io.nextSequenceExclusive.get
   source.io.cancel := owner.io.sourceCancel; owner.io.sourceDrained := source.io.drained

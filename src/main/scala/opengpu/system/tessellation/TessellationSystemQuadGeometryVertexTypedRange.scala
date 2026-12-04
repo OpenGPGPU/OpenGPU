@@ -12,25 +12,32 @@ class TessellationSystemQuadGeometryVertexTypedRange(
     w: Int,
     tessellationUniforms: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    checkedTextures: Boolean = false
 ) extends Module {
   val io = IO(new Bundle {
-    val begin = Flipped(Decoupled(new TessellationSystemQuadGeometryVertexTypedRangeBegin(config, p, w)))
+    val begin =
+      Flipped(Decoupled(new TessellationSystemQuadGeometryVertexTypedRangeBegin(config, p, w, checkedTextures)))
     val cursor = Input(new TessellationJointGeometryCursor)
-    val task = Decoupled(new TessellationSystemQuadGeometryVertexInputImageTask(config, p, w))
+    val task = Decoupled(new TessellationSystemQuadGeometryVertexInputImageTask(config, p, w, checkedTextures))
     val taskCompletion =
-      Flipped(Decoupled(new TessellationSystemQuadGeometryVertexInputImageTaskCompletion(config, p, w)))
+      Flipped(
+        Decoupled(new TessellationSystemQuadGeometryVertexInputImageTaskCompletion(config, p, w, checkedTextures))
+      )
     val nextGsSequenceExclusive = Input(UInt(65.W))
     val taskDrained = Input(Bool()); val cancel = Input(Bool()); val cancelChild = Output(Bool())
-    val completion = Decoupled(new TessellationSystemQuadGeometryVertexTypedRangeCompletion(config, p, w))
+    val completion =
+      Decoupled(new TessellationSystemQuadGeometryVertexTypedRangeCompletion(config, p, w, checkedTextures))
     val nextCursor = Output(new TessellationJointGeometryCursor)
     val busy = Output(Bool()); val drained = Output(Bool())
   })
   private val core = Module(new TessellationGeometryVertexRangeControl(p))
-  private val template = Reg(new TessellationSystemQuadGeometryBinTask(config, p, w))
+  private val template = Reg(new TessellationSystemQuadGeometryBinTask(config, p, w, checkedTextures))
   private val lastValid = RegInit(false.B)
-  private val last = Reg(new TessellationSystemQuadGeometryVertexInputImageTaskCompletion(config, p, w))
-  private val expected = Reg(new TessellationSystemQuadGeometryVertexInputImageTask(config, p, w))
+  private val last = Reg(
+    new TessellationSystemQuadGeometryVertexInputImageTaskCompletion(config, p, w, checkedTextures)
+  )
+  private val expected = Reg(new TessellationSystemQuadGeometryVertexInputImageTask(config, p, w, checkedTextures))
   private val b = io.begin.bits; private val c = b.capture; private val g = b.gnt; private val a = b.attachment
   private val v = TessellationVertexTypedRangeBinding.descriptor(p, c)
   private val old = g.sequence.template.source; private val t = old.viewport; private val s = t.system
@@ -76,6 +83,7 @@ class TessellationSystemQuadGeometryVertexTypedRange(
     template := 0.U.asTypeOf(template); template.viewport := old.viewport
     template.raster := old.raster; template.state := old.state; template.token := old.token
     template.geometryCommandId := captured.commandId
+    if (checkedTextures) template.textures.get := captured.textures.get
     template.geometryLink.version := 1.U; template.geometryLink.domain := 2.U
     template.geometryLink.identity := captured.identity; template.geometryLink.program := captured.program
     template.geometryLink.tesOutputComponents := s.patch.outputComponents

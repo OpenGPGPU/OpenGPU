@@ -33,12 +33,22 @@ object TessellationSystemIsolineImagePipeline {
       tessellationUniforms: Boolean,
       nativeGeometryAvailable: Boolean
   ): Int =
+    memoryTransactions(engines, writeCredits, pagedCapacity, tessellationUniforms, nativeGeometryAvailable, false)
+  def memoryTransactions(
+      engines: Int,
+      writeCredits: Int,
+      pagedCapacity: Int,
+      tessellationUniforms: Boolean,
+      nativeGeometryAvailable: Boolean,
+      checkedTextures: Boolean
+  ): Int =
     1 << log2Ceil(
       VertexBinPipeline.binTransactions(
         engines,
         writeCredits,
         pagedCapacity
-      ) + 32 * engines + (if (tessellationUniforms) 2 else 0) + (if (nativeGeometryAvailable) 1 else 0)
+      ) + 32 * engines + TessellationGeometryTextureCredits.patch(tessellationUniforms, checkedTextures) +
+        (if (nativeGeometryAvailable) TessellationGeometryTextureCredits.geometry(checkedTextures) else 0)
     )
   def payloadPins(engines: Int, ownedVertexSource: Boolean = false): Int =
     payloadPins(engines, ownedVertexSource, false)
@@ -79,7 +89,9 @@ class TessellationSystemIsolineImagePipeline(
     primitiveIdInput: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
     nativeGeometryAvailable: Boolean = false,
-    allowEmptyStates: Boolean = false
+    allowEmptyStates: Boolean = false,
+    checkedTextures: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
   // Preserve the complete previous JVM constructor with native GS disabled.
   // Retain the GS-topic constructor with independent empty-state admission off.
@@ -307,15 +319,19 @@ class TessellationSystemIsolineImagePipeline(
   private val sharedConfig = shared; private val payloadConfig = payload
   private val idWidth = shared.taskIdWidth; private val cus = shared.numComputeUnits
   private val binSlots = VertexBinPipeline.binTransactions(engines, writeCredits, pagedCapacity)
+  private val sourceCredits = TessellationGeometryTextureCredits.patch(tessellationUniforms, checkedTextures)
+  private val geometryCredits = TessellationGeometryTextureCredits.geometry(checkedTextures)
   val memoryTransactions = TessellationSystemIsolineImagePipeline.memoryTransactions(
     engines,
     writeCredits,
     pagedCapacity,
     tessellationUniforms,
-    nativeGeometryAvailable
+    nativeGeometryAvailable,
+    checkedTextures
   )
   private val replaySharedConfig = shared
   val io = IO(new Bundle {
+    val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(cus, 3))
     val inputPatchBinding =
       if (tessellationInfoAvailable) Some(Input(Valid(new TessellationInputPatchBinding))) else None
     val images =
@@ -365,11 +381,11 @@ class TessellationSystemIsolineImagePipeline(
     /** Independent scalar GS logical client; it has no payload or TCS/TES permissions. */
     val geometryTask =
       if (nativeGeometryAvailable)
-        Some(Flipped(Decoupled(new TessellationSystemIsolineGeometryBinTask(config, p, idWidth))))
+        Some(Flipped(Decoupled(new TessellationSystemIsolineGeometryBinTask(config, p, idWidth, checkedTextures))))
       else None
     val geometryTaskCompletion =
       if (nativeGeometryAvailable)
-        Some(Decoupled(new TessellationSystemIsolineGeometryBinTaskCompletion(config, p, idWidth)))
+        Some(Decoupled(new TessellationSystemIsolineGeometryBinTaskCompletion(config, p, idWidth, checkedTextures)))
       else None
     val geometryCompletion =
       if (nativeGeometryAvailable)
@@ -426,9 +442,12 @@ class TessellationSystemIsolineImagePipeline(
       tessellationUniforms = tessellationUniforms,
       evaluationPatchAvailable = evaluationPatchAvailable,
       tessellationInfoAvailable = tessellationInfoAvailable,
-      nativeGeometryAvailable = nativeGeometryAvailable
+      nativeGeometryAvailable = nativeGeometryAvailable,
+      checkedTextures = checkedTextures,
+      groupedTexture = groupedTexture
     )
   )
+  if (groupedTexture) io.textureGroups.get <> source.io.textureGroups.get
   val recordBytes = source.recordBytes
   private val images: Seq[TypedReplayTileImagePipelineIO] =
     if (externalImages) io.images.get.toSeq
@@ -536,7 +555,8 @@ class TessellationSystemIsolineImagePipeline(
   private val sourceResult = Reg(new TessellationSystemIsolineBinCompletion(p));
   private val result = Reg(new TessellationSystemIsolineImageCompletion(p))
   private val localGeometryTask =
-    if (nativeGeometryAvailable) Some(Reg(new TessellationSystemIsolineGeometryBinTaskCompletion(config, p, idWidth)))
+    if (nativeGeometryAvailable)
+      Some(Reg(new TessellationSystemIsolineGeometryBinTaskCompletion(config, p, idWidth, checkedTextures)))
     else None
   private val geometryResult = Reg(new TessellationGeometryImageResult(new TessellationSystemIsolineImageCompletion(p)))
   private val gsPublished = RegInit(0.U(158.W)); private val gsReceived = RegInit(0.U(161.W));
@@ -881,7 +901,8 @@ class TessellationSystemIsolineImagePipeline(
     port.valid := request.valid; port.bits := request.bits;
     port.bits.transactionId := request.bits.transactionId +& base.U
     request.ready := port.ready
-    val selected = io.memoryResponse.bits.transactionId >= base.U && io.memoryResponse.bits.transactionId < (base + 2).U
+    val selected =
+      io.memoryResponse.bits.transactionId >= base.U && io.memoryResponse.bits.transactionId < (base + sourceCredits).U
     val reply = source.io.uniformMemoryResponse.get
     reply.valid := io.memoryResponse.valid && selected; reply.bits := io.memoryResponse.bits
     reply.bits.transactionId := io.memoryResponse.bits.transactionId - base.U
@@ -892,11 +913,11 @@ class TessellationSystemIsolineImagePipeline(
   when(source.io.shared.completion.fire) { patchLaunchPending := false.B }
   when(source.io.shared.invalidate.fire) { patchInvalidatePending := true.B }
   when(source.io.shared.invalidateDone.fire) { patchInvalidatePending := false.B }
-  private val uniformPending = RegInit(0.U(2.W))
+  private val uniformPending = RegInit(0.U(math.max(1, sourceCredits).W))
   if (tessellationUniforms) {
     val request = source.io.uniformMemoryRequest.get; val response = source.io.uniformMemoryResponse.get
-    val add = Mux(request.fire, UIntToOH(request.bits.transactionId, 2), 0.U(2.W))
-    val remove = Mux(response.fire, UIntToOH(response.bits.transactionId, 2), 0.U(2.W))
+    val add = Mux(request.fire, UIntToOH(request.bits.transactionId, sourceCredits), 0.U(sourceCredits.W))
+    val remove = Mux(response.fire, UIntToOH(response.bits.transactionId, sourceCredits), 0.U(sourceCredits.W))
     uniformPending := (uniformPending & ~remove) | add
   }
   source.io.sourceTransportDrained := !patchLaunchPending && !patchInvalidatePending && !uniformPending.orR &&
@@ -912,21 +933,23 @@ class TessellationSystemIsolineImagePipeline(
   private val geometryReply = WireDefault(false.B)
   if (nativeGeometryAvailable) {
     val gs = source.io.geometryShared.get
-    val transport = Module(new TessellationGeometryClientTransport(config))
+    val transport = Module(new TessellationGeometryClientTransport(config, geometryCredits))
     transport.io.launchAccepted := gs.launch.fire; transport.io.completionAccepted := gs.completion.fire
     transport.io.invalidateAccepted := gs.invalidate.fire; transport.io.invalidateDoneAccepted := gs.invalidateDone.fire
     transport.io.memoryRequest.valid := source.io.geometryMemoryRequest.get.valid
     transport.io.memoryRequest.bits := source.io.geometryMemoryRequest.get.bits
     source.io.geometryMemoryRequest.get.ready := transport.io.memoryRequest.ready
     source.io.geometryMemoryResponse.get <> transport.io.memoryResponse
-    val base = binSlots + 32 * engines + (if (tessellationUniforms) 2 else 0)
+    val base = binSlots + 32 * engines + sourceCredits
     val port = arbiter.io.in(engines + 1 + (if (tessellationUniforms) 1 else 0))
     val request = transport.io.request; val reply = transport.io.response
-    port.valid := request.valid; port.bits := request.bits; port.bits.transactionId := base.U
+    port.valid := request.valid; port.bits := request.bits;
+    port.bits.transactionId := request.bits.transactionId +& base.U
     request.ready := port.ready
-    val selected = io.memoryResponse.bits.transactionId === base.U
+    val selected =
+      io.memoryResponse.bits.transactionId >= base.U && io.memoryResponse.bits.transactionId < (base + geometryCredits).U
     reply.valid := io.memoryResponse.valid && selected; reply.bits := io.memoryResponse.bits;
-    reply.bits.transactionId := 0.U
+    reply.bits.transactionId := io.memoryResponse.bits.transactionId - base.U
     geometryReply := selected && reply.ready
     val requestsLive = gs.texture
       .map(t => t.scalar.valid || t.vector.valid || t.scalarWriteback.valid || t.vectorWriteback.valid)

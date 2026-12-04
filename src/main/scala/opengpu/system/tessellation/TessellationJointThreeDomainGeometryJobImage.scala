@@ -42,7 +42,8 @@ object TessellationJointThreeDomainGeometryJobImage {
       engines: Int,
       writeCredits: Int,
       pagedCapacity: Int,
-      tessellationUniforms: Boolean = false
+      tessellationUniforms: Boolean = false,
+      checkedTextures: Boolean = false
   ): Int = {
     require(domain >= 0 && domain < 3)
     val renderIds = domain match {
@@ -52,7 +53,8 @@ object TessellationJointThreeDomainGeometryJobImage {
           writeCredits,
           pagedCapacity,
           tessellationUniforms,
-          nativeGeometryAvailable = true
+          nativeGeometryAvailable = true,
+          checkedTextures = checkedTextures
         )
       case 1 =>
         TessellationSystemTriangleImagePipeline.memoryTransactions(
@@ -60,7 +62,8 @@ object TessellationJointThreeDomainGeometryJobImage {
           writeCredits,
           pagedCapacity,
           tessellationUniforms,
-          nativeGeometryAvailable = true
+          nativeGeometryAvailable = true,
+          checkedTextures = checkedTextures
         )
       case 2 =>
         TessellationSystemQuadImagePipeline.memoryTransactions(
@@ -68,14 +71,23 @@ object TessellationJointThreeDomainGeometryJobImage {
           writeCredits,
           pagedCapacity,
           tessellationUniforms,
-          nativeGeometryAvailable = true
+          nativeGeometryAvailable = true,
+          checkedTextures = checkedTextures
         )
     }
     TessellationInputMemoryFabric.transactions(renderIds)
   }
 
-  def transactions(engines: Int, writeCredits: Int, pagedCapacity: Int, tessellationUniforms: Boolean = false): Int = {
-    val ids = (0 until 3).map(domainTransactions(_, engines, writeCredits, pagedCapacity, tessellationUniforms))
+  def transactions(
+      engines: Int,
+      writeCredits: Int,
+      pagedCapacity: Int,
+      tessellationUniforms: Boolean = false,
+      checkedTextures: Boolean = false
+  ): Int = {
+    val ids = (0 until 3).map(
+      domainTransactions(_, engines, writeCredits, pagedCapacity, tessellationUniforms, checkedTextures)
+    )
     require(ids.distinct.size == 1, "joint geometry domains must have equal memory capacity")
     TessellationThreeDomainMemoryFabric.transactions(ids(0), ids(1), ids(2))
   }
@@ -109,23 +121,28 @@ class TessellationJointThreeDomainGeometryJobImage(
     primitiveIdInput: Boolean = false,
     enabled: Boolean = false,
     geometryMaskControl: Boolean = false,
-    transformFeedback: Boolean = false
+    transformFeedback: Boolean = false,
+    checkedTextures: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
   import TessellationJointThreeDomainGeometryJobImage._
 
   require(engines >= 1 && engines <= 4)
   require(payload.forall(_.owners == engines + 1))
   require(!geometryMaskControl || enabled)
+  require(!checkedTextures || (tessellationUniforms && enabled))
+  require(!groupedTexture || checkedTextures)
   private val idWidth = shared.taskIdWidth
   private val cus = shared.numComputeUnits
   private val tasks = math.max(2, engines + 1)
   private val domainIds =
-    (0 until 3).map(domainTransactions(_, engines, writeCredits, pagedCapacity, tessellationUniforms))
+    (0 until 3).map(domainTransactions(_, engines, writeCredits, pagedCapacity, tessellationUniforms, checkedTextures))
   require(domainIds.distinct.size == 1, "joint geometry domains must have equal memory capacity")
   private val ids = domainIds(0)
-  private val slots = transactions(engines, writeCredits, pagedCapacity, tessellationUniforms)
+  private val slots = transactions(engines, writeCredits, pagedCapacity, tessellationUniforms, checkedTextures)
   private val payloadConfig = payload
   val io = IO(new Bundle with TessellationHostPhysicalPorts {
+    val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(cus, 9))
     val submit = Flipped(Decoupled(new TessellationJointGeometryJobRequest(idWidth)))
     val completion = Decoupled(new TessellationJointGeometryNativeCompletion(idWidth))
     val out = Vec(engines, Decoupled(new TypedTilePixelQuadCompletion))
@@ -182,7 +199,9 @@ class TessellationJointThreeDomainGeometryJobImage(
       tessellationUniforms = tessellationUniforms,
       primitiveIdInput = primitiveIdInput,
       enabled = enabled,
-      transformFeedback = transformFeedback
+      transformFeedback = transformFeedback,
+      checkedTextures = checkedTextures,
+      groupedTexture = groupedTexture
     )
   )
   private val triangle = Module(
@@ -208,7 +227,9 @@ class TessellationJointThreeDomainGeometryJobImage(
       tessellationUniforms = tessellationUniforms,
       primitiveIdInput = primitiveIdInput,
       enabled = enabled,
-      transformFeedback = transformFeedback
+      transformFeedback = transformFeedback,
+      checkedTextures = checkedTextures,
+      groupedTexture = groupedTexture
     )
   )
   private val quad = Module(
@@ -234,12 +255,21 @@ class TessellationJointThreeDomainGeometryJobImage(
       tessellationUniforms = tessellationUniforms,
       primitiveIdInput = primitiveIdInput,
       enabled = enabled,
-      transformFeedback = transformFeedback
+      transformFeedback = transformFeedback,
+      checkedTextures = checkedTextures,
+      groupedTexture = groupedTexture
     )
   )
   require(Seq(isoline.memoryTransactions, triangle.memoryTransactions, quad.memoryTransactions).forall(_ == ids))
   require((0 until 3).map(domainPayloadPins(_, engines)).distinct.size == 1)
   private val domains = Seq(isoline.io, triangle.io, quad.io)
+  io.textureGroups.foreach { groups =>
+    for ((domain, index) <- domains.zipWithIndex; stage <- 0 until 3) {
+      val port = domain.textureGroups.get
+      groups.client(index * 3 + stage) <> port.client(stage)
+      groups.cuMask(index * 3 + stage) := port.cuMask(stage)
+    }
+  }
 
   private val imageOwner = Module(new TessellationImageBankOwner)
   private val imageMux = Module(

@@ -28,7 +28,9 @@ class TessellationSystemQuadJointGeometryVertexImage(
     tessellationUniforms: Boolean = false,
     primitiveIdInput: Boolean = false,
     enabled: Boolean = false,
-    transformFeedback: Boolean = false
+    transformFeedback: Boolean = false,
+    checkedTextures: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
   require(config.lanes == 16 && config.warps == 8 && config.xLen == 32 && shared.numComputeUnits == 2)
   require(p.input.attributes == 16 && p.input.bindings == 16 && p.varyings == 16 && f.varyings == 16 && f.colors == 4)
@@ -38,7 +40,8 @@ class TessellationSystemQuadJointGeometryVertexImage(
     writeCredits,
     pagedCapacity,
     tessellationUniforms,
-    nativeGeometryAvailable = true
+    nativeGeometryAvailable = true,
+    checkedTextures = checkedTextures
   )
   val memoryTransactions = TessellationInputMemoryFabric.transactions(renderIds)
   val io = IO(
@@ -53,7 +56,8 @@ class TessellationSystemQuadJointGeometryVertexImage(
         .payloadPins(engines, ownedVertexSource = true, nativeGeometryAvailable = true),
       externalImages,
       fragmentImageAvailable,
-      transformFeedback
+      transformFeedback,
+      groupedTexture
     )
   )
   private val owner = Module(
@@ -65,7 +69,8 @@ class TessellationSystemQuadJointGeometryVertexImage(
       new TessellationQuadPatchSequenceDescriptor(config, p, idWidth),
       engines,
       pagedCapacity,
-      enabled
+      enabled,
+      checkedTextures
     )
   )
   private val range = Module(
@@ -75,7 +80,8 @@ class TessellationSystemQuadJointGeometryVertexImage(
       idWidth,
       tessellationUniforms,
       evaluationPatchAvailable = true,
-      tessellationInfoAvailable = true
+      tessellationInfoAvailable = true,
+      checkedTextures = checkedTextures
     )
   )
   private val rangeGate = Module(
@@ -84,7 +90,8 @@ class TessellationSystemQuadJointGeometryVertexImage(
       new TessellationJointGeometryRangeExecution(
         new TessellationQuadPatchSequenceDescriptor(config, p, idWidth),
         p,
-        idWidth
+        idWidth,
+        checkedTextures
       )
     )
   )
@@ -114,9 +121,12 @@ class TessellationSystemQuadJointGeometryVertexImage(
       tessellationInfoAvailable = true,
       primitiveIdInput = primitiveIdInput,
       nativeGeometryAvailable = true,
-      allowEmptyStates = true
+      allowEmptyStates = true,
+      checkedTextures = checkedTextures,
+      groupedTexture = groupedTexture
     )
   )
+  if (groupedTexture) io.textureGroups.get <> image.io.textureGroups.get
   private val memory = Module(new TessellationInputMemoryFabric(config, renderIds, ownedVertexSource = true))
   private val geometryCompletion = image.io.geometryCompletion.get
   private val geometryTaskCompletion = image.io.geometryTaskCompletion.get

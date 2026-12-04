@@ -128,6 +128,12 @@ three domains. It verifies stage-root relocation, matching maps, physical
 read/write alias rejection across distinct GEM handles, and command
 admission only with the corresponding profile.
 
+In the checked three-domain renderer, the captured GGA2 scope is retained
+with the range and reaches the TCS, TES and GS clients. The renderer
+elaboration verifies the nine grouped client connections. The GS transport
+fixture checks both physical reply tags under stalls, with fault status held
+until response retirement.
+
 P19 still requires protected resource admission and full-host routing and
 replay.
 
@@ -138,6 +144,9 @@ sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.system.TessellationCuIsolineSystemClientSpec -- -z "route real TCS and TES samples"'
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.system.TessellationJointGeometryAttachmentReaderSpec opengpu.system.TessellationJointGeometryJobCaptureReaderSpec'
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.system.TessellationJointThreeDomainGeometrySpec -- -z "elaborate GGA2"' \
+  'testOnly opengpu.graphics.TessellationGeometryClientTransportSpec opengpu.system.TessellationGeometryVertexTypedRangeTagSpec'
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_private_snapshot.py
 python3 -B scripts/test_protected_tessellation_joint.py --negative-controls
 ```

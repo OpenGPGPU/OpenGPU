@@ -16,47 +16,68 @@ class TessellationJointGeometryRangeSummary extends Bundle {
   val nextCursor = new TessellationJointGeometryCursor
 }
 
-class TessellationSystemIsolineGeometryVertexTypedRangeBegin(config: GpuConfig, p: VertexShaderStageConfig, w: Int)
-    extends Bundle {
+class TessellationSystemIsolineGeometryVertexTypedRangeBegin(
+    config: GpuConfig,
+    p: VertexShaderStageConfig,
+    w: Int,
+    checkedTextures: Boolean = false
+) extends Bundle {
   val gnt = new TessellationVertexSequenceCompletion(new TessellationPatchSequenceDescriptor(config, p, w), w)
   val capture = new TessellationVertexCaptureCompletion(p)
-  val attachment = new TessellationJointGeometryAttachmentCompletion(p, w)
+  val attachment = new TessellationJointGeometryAttachmentCompletion(p, w, checkedTextures)
 }
-class TessellationSystemIsolineGeometryVertexTypedRangeCompletion(config: GpuConfig, p: VertexShaderStageConfig, w: Int)
-    extends Bundle {
+class TessellationSystemIsolineGeometryVertexTypedRangeCompletion(
+    config: GpuConfig,
+    p: VertexShaderStageConfig,
+    w: Int,
+    checkedTextures: Boolean = false
+) extends Bundle {
   val result = new TessellationVertexTypedRangeResult
   val lastTaskValid = Bool();
-  val lastTask = new TessellationSystemIsolineGeometryVertexInputImageTaskCompletion(config, p, w)
+  val lastTask = new TessellationSystemIsolineGeometryVertexInputImageTaskCompletion(config, p, w, checkedTextures)
   val geometry = new TessellationJointGeometryRangeSummary
 }
 
-class TessellationSystemTriangleGeometryVertexTypedRangeBegin(config: GpuConfig, p: VertexShaderStageConfig, w: Int)
-    extends Bundle {
+class TessellationSystemTriangleGeometryVertexTypedRangeBegin(
+    config: GpuConfig,
+    p: VertexShaderStageConfig,
+    w: Int,
+    checkedTextures: Boolean = false
+) extends Bundle {
   val gnt = new TessellationVertexSequenceCompletion(new TessellationTrianglePatchSequenceDescriptor(config, p, w), w)
   val capture = new TessellationVertexCaptureCompletion(p)
-  val attachment = new TessellationJointGeometryAttachmentCompletion(p, w)
+  val attachment = new TessellationJointGeometryAttachmentCompletion(p, w, checkedTextures)
 }
 class TessellationSystemTriangleGeometryVertexTypedRangeCompletion(
     config: GpuConfig,
     p: VertexShaderStageConfig,
-    w: Int
+    w: Int,
+    checkedTextures: Boolean = false
 ) extends Bundle {
   val result = new TessellationVertexTypedRangeResult
   val lastTaskValid = Bool();
-  val lastTask = new TessellationSystemTriangleGeometryVertexInputImageTaskCompletion(config, p, w)
+  val lastTask = new TessellationSystemTriangleGeometryVertexInputImageTaskCompletion(config, p, w, checkedTextures)
   val geometry = new TessellationJointGeometryRangeSummary
 }
 
-class TessellationSystemQuadGeometryVertexTypedRangeBegin(config: GpuConfig, p: VertexShaderStageConfig, w: Int)
-    extends Bundle {
+class TessellationSystemQuadGeometryVertexTypedRangeBegin(
+    config: GpuConfig,
+    p: VertexShaderStageConfig,
+    w: Int,
+    checkedTextures: Boolean = false
+) extends Bundle {
   val gnt = new TessellationVertexSequenceCompletion(new TessellationQuadPatchSequenceDescriptor(config, p, w), w)
   val capture = new TessellationVertexCaptureCompletion(p)
-  val attachment = new TessellationJointGeometryAttachmentCompletion(p, w)
+  val attachment = new TessellationJointGeometryAttachmentCompletion(p, w, checkedTextures)
 }
-class TessellationSystemQuadGeometryVertexTypedRangeCompletion(config: GpuConfig, p: VertexShaderStageConfig, w: Int)
-    extends Bundle {
+class TessellationSystemQuadGeometryVertexTypedRangeCompletion(
+    config: GpuConfig,
+    p: VertexShaderStageConfig,
+    w: Int,
+    checkedTextures: Boolean = false
+) extends Bundle {
   val result = new TessellationVertexTypedRangeResult
   val lastTaskValid = Bool();
-  val lastTask = new TessellationSystemQuadGeometryVertexInputImageTaskCompletion(config, p, w)
+  val lastTask = new TessellationSystemQuadGeometryVertexInputImageTaskCompletion(config, p, w, checkedTextures)
   val geometry = new TessellationJointGeometryRangeSummary
 }
