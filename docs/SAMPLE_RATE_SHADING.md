@@ -225,6 +225,15 @@ encodes its consumed components in the GFS centroid mask. Both Linux discovery
 fixtures pass the state encoding and protected code validation. Full-owner
 image replay of that shader remains pending.
 
+The ordinary ABI4 compiler also lowers Mesa's `INTERP_CENTROID` to the
+centroid mask for the components the shader reads. The original
+`explicit-centroid` shader reads `xy` of slot 14 at the centroid and `zw` at
+the default location. The GSS1 and GSS2 CPU tests verify the exact GFS mask
+and protected fragment code. They also reject an original shader that reads
+the same components at both locations because ABI4 supplies one value per
+component. Full-owner image replay remains pending.
+[Khronos sample interpolation specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_shader_multisample_interpolation.txt)
+
 The private Gallium context captures `set_min_samples`. A minimum above one
 on a multisampled draw selects ABI6 and invokes every covered sample. The
 ordinary pixel variant stays selected at 1x and when the minimum returns to

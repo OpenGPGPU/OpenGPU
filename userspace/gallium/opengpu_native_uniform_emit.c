@@ -19,6 +19,7 @@ struct build {
     const struct opengpu_native_tess_texture_link *texture;
     uint32_t samplers;
     uint64_t sample_varyings;
+    uint64_t default_varyings, explicit_centroid_varyings;
     bool geometry_vertex, tessellation_vertex;
     unsigned input_kind[32], output_kind[32], system_decl[32], system_array[32][4], system_kind[32];
     unsigned depth, sample_mask;
@@ -67,6 +68,7 @@ static int sources(unsigned op, bool v2, bool tessellation_vertex, bool geometry
     switch (op) {
     case TGSI_OPCODE_END: return 0;
     case TGSI_OPCODE_MOV: return 1;
+    case TGSI_OPCODE_INTERP_CENTROID: return v2 ? 1 : -1;
     case TGSI_OPCODE_ADD: return v2 || tessellation_vertex || geometry_vertex ? 2 : -1;
     case TGSI_OPCODE_UADD: case TGSI_OPCODE_UMUL: case TGSI_OPCODE_XOR:
     case TGSI_OPCODE_AND: case TGSI_OPCODE_OR: case TGSI_OPCODE_SHL: case TGSI_OPCODE_USHR: return 2;
@@ -299,16 +301,23 @@ static int declaration(struct build *b, const struct tgsi_full_declaration *d)
     default: return -1;
     }
 }
-static int source_v2(struct build *b,unsigned file,unsigned i,unsigned c,unsigned to)
+static int source_v2(struct build *b,unsigned file,unsigned i,unsigned c,unsigned to,bool centroid)
 {
     if(i>=32)return -1;
     unsigned kind=file==TGSI_FILE_SYSTEM_VALUE?b->system_kind[i]:b->input_kind[i];
     unsigned decl=file==TGSI_FILE_SYSTEM_VALUE?b->system_decl[i]:b->input_decl[i];
     unsigned array=file==TGSI_FILE_SYSTEM_VALUE?b->system_array[i][c]:b->input[i][c];
-    if(!(decl&(1u<<c)))return -1;
+    if(!(decl&(1u<<c))||(centroid&&kind!=TGSI_SEMANTIC_GENERIC))return -1;
     uint32_t bit=0;
     switch(kind){
-    case TGSI_SEMANTIC_GENERIC:bit=OPENGPU_FRAGMENT_VARYING;b->p.varying_mask|=UINT64_C(1)<<(array-6);break;
+    case TGSI_SEMANTIC_GENERIC: {
+        const uint64_t component=UINT64_C(1)<<(array-6);
+        bit=OPENGPU_FRAGMENT_VARYING;
+        b->p.varying_mask|=component;
+        if(centroid)b->explicit_centroid_varyings|=component&~b->v2->flat_mask;
+        else b->default_varyings|=component;
+        break;
+    }
     case TGSI_SEMANTIC_POSITION:bit=OPENGPU_FRAGMENT_FRAG_COORD;break;
     case TGSI_SEMANTIC_SAMPLEID:if(c)return -1;bit=OPENGPU_FRAGMENT_SAMPLE_ID;break;
     case TGSI_SEMANTIC_SAMPLEPOS:if(c>1)return -1;bit=OPENGPU_FRAGMENT_SAMPLE_POSITION;break;
@@ -327,13 +336,13 @@ static int source_v2(struct build *b,unsigned file,unsigned i,unsigned c,unsigne
     }else load(b,to,array);
     return 0;
 }
-static int source(struct build *b, const struct tgsi_full_src_register *s, unsigned channel, unsigned to)
+static int source(struct build *b, const struct tgsi_full_src_register *s, unsigned channel, unsigned to, bool centroid)
 {
     unsigned swizzle[] = {s->Register.SwizzleX, s->Register.SwizzleY, s->Register.SwizzleZ, s->Register.SwizzleW};
     unsigned c = swizzle[channel]; int i = s->Register.Index;
     if (i < 0) return -1;
     if(b->v2&&(s->Register.File==TGSI_FILE_INPUT||s->Register.File==TGSI_FILE_SYSTEM_VALUE))
-        return source_v2(b,s->Register.File,(unsigned)i,c,to);
+        return source_v2(b,s->Register.File,(unsigned)i,c,to,centroid);
     switch (s->Register.File) {
     case TGSI_FILE_CONSTANT: {
         unsigned slot = s->Dimension.Index, bytes = (unsigned)i * 16 + c * 4 + 4;
@@ -379,16 +388,16 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         !(b->samplers & (UINT32_C(1) << slot)))
         return -1;
     if (function == 6) {
-        if ((mask & ~3u) || source(b, coord, 0, 27))
+        if ((mask & ~3u) || source(b, coord, 0, 27, false))
             return -1;
     } else {
-        if (source(b, coord, 0, 26) || source(b, coord, 1, 27))
+        if (source(b, coord, 0, 26, false) || source(b, coord, 1, 27, false))
             return -1;
         texture_word(b, 3, 0, 0, 26, 27);
         splat(b, 27, 0);
         texture_word(b, 3, 1, 0, 27, 27);
         const bool explicit_lod = operation == TGSI_OPCODE_TXL || operation == TGSI_OPCODE_TXF;
-        if (explicit_lod && source(b, coord, 3, 26))
+        if (explicit_lod && source(b, coord, 3, 26, false))
             return -1;
         texture_word(b, 3, 2, 0, 27, explicit_lod ? 26 : 27);
         for (unsigned pair = 3; pair < 8; ++pair)
@@ -421,6 +430,10 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
             return -1;
         break;
     case TGSI_OPCODE_MOV: break;
+    case TGSI_OPCODE_INTERP_CENTROID:
+        if(!b->v2 || b->v2->abi_version!=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD ||
+           in->Src[0].Register.File!=TGSI_FILE_INPUT)return -1;
+        break;
     case TGSI_OPCODE_ADD:
         if (!b->v2 && !b->geometry_vertex && !b->tessellation_vertex) return -1;
         f3 = 1;
@@ -452,23 +465,24 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
            (b->output_kind[i]==TGSI_SEMANTIC_SAMPLEMASK&&mask!=1))return -1;
     }
     /* Read all source channels before committing any destination channel. */
+    const bool centroid=op==TGSI_OPCODE_INTERP_CENTROID;
     for (unsigned c = 0; !in->Instruction.Texture && c < 4; c++) if (mask & (1u << c)) {
         if (b->geometry_vertex && op == TGSI_OPCODE_MOV) {
-            if (source(b, &in->Src[0], c, 22 + c)) return -1;
+            if (source(b, &in->Src[0], c, 22 + c, false)) return -1;
             continue;
         }
-        if (source(b, &in->Src[0], c, 26)) return -1;
-        if (op == TGSI_OPCODE_MOV) copy(b, 22 + c, 26);
+        if (source(b, &in->Src[0], c, 26, centroid)) return -1;
+        if (op == TGSI_OPCODE_MOV || centroid) copy(b, 22 + c, 26);
         else if(op==TGSI_OPCODE_UCMP){
-            if(source(b,&in->Src[1],c,27)||source(b,&in->Src[2],c,28))return -1;
+            if(source(b,&in->Src[1],c,27,false)||source(b,&in->Src[2],c,28,false))return -1;
             copy(b,22+c,28);word(b,vec(0x19,3,0,0,26));word(b,vec(23,0,22+c,27,28)&~(1u<<25));
         }else if(op==TGSI_OPCODE_MAD){
-            if(source(b,&in->Src[1],c,27)||source(b,&in->Src[2],c,28))return -1;
+            if(source(b,&in->Src[1],c,27,false)||source(b,&in->Src[2],c,28,false))return -1;
             word(b,vec(0x24,1,22+c,27,26));
             word(b,vec(0,1,22+c,28,22+c));
         }else if(convert!=99)word(b,vec(0x12,1,22+c,convert,26));
         else {
-            if (source(b, &in->Src[1], c, 27)) return -1;
+            if (source(b, &in->Src[1], c, 27, false)) return -1;
             word(b, vec(fn, f3, 22 + c, 27, 26));
         }
     }
@@ -532,6 +546,9 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     }
     tgsi_parse_free(&parse);
     if(v2){
+        /* ABI4 supplies one interpolation location per varying component. */
+        if(b.default_varyings&b.explicit_centroid_varyings&~v2->centroid_mask)return -1;
+        v2->centroid_mask|=b.explicit_centroid_varyings;
         for(unsigned i=0;i<32;i++)if(b.output_decl[i]&&b.output_kind[i]==TGSI_SEMANTIC_COLOR&&b.written[i]&&b.written[i]!=15)b.failed=1;
         unsigned control=1u|(b.depth<<1)|(b.p.color_mask<<2);
         if(b.sample_mask){word(&b,vec(9,3,30,15,30));word(&b,vec(0x25,3,30,7,30));
