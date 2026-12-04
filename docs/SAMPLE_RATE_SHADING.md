@@ -212,7 +212,24 @@ python3 -B scripts/test_prepare_native_sample_owner.py
 Fresh preparation from the complete sample factory passed with the two-CU
 640×480 profile and all 112 discovery words. The two older three-domain
 renderers connect the shared image bank's idle assertion to their actual image
-engine drain signal. The complete sample factory's native replay remains pending.
+engine drain signal. The compact protected joint host also lowered to
+assertion-enabled SystemVerilog. Eleven focused cases passed across image bank
+ownership, both legacy host configurations and native job admission.
+
+```sh
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.system.TessellationImageBankOwnerSpec opengpu.system.TessellationNativeThreeDomainJobImageElaborationSpec opengpu.system.TessellationJointThreeDomainElaborationSpec opengpu.system.TessellationNativeThreeDomainJobImageAdmissionSpec'
+legacy_joint_out=$(mktemp -d "$PWD/.artifacts/legacy-joint.XXXXXX")
+sbt -batch -Dopengpu.productQualification=0 \
+  "Test / runMain opengpu.system.PrepareProtectedJointOwnerHost $legacy_joint_out/owner.fir"
+mkdir "$legacy_joint_out/rtl"
+"$FIRTOOL" --format=fir --split-verilog --disable-all-randomization \
+  --enable-layers=Verification,Verification.Assert \
+  --lowering-options=disallowLocalVariables,disallowPackedArrays \
+  -o "$legacy_joint_out/rtl" "$legacy_joint_out/owner.fir"
+```
+
+The complete sample factory's native replay remains pending.
 
 ```sh
 python3 -B scripts/prepare_native_owner_flashsim.py --stage prepare \
