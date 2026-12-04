@@ -50,20 +50,21 @@ static inline bool opengpu_gallium_sampled_multisample_layout(const struct pipe_
     return true;
 }
 
-static inline bool opengpu_gallium_sampled_layered_format(enum pipe_format format,
+static inline bool opengpu_gallium_sampled_mip_format(enum pipe_format format,
     enum pipe_texture_target target, unsigned samples, unsigned storage_samples, unsigned bindings)
 {
     if (samples > 1 || storage_samples > 1 || !(bindings & PIPE_BIND_SAMPLER_VIEW) ||
         (bindings & ~(PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR)))
         return false;
     return (target == PIPE_TEXTURE_CUBE_ARRAY && format == PIPE_FORMAT_R8G8B8A8_UNORM) ||
+        (target == PIPE_TEXTURE_2D && format == PIPE_FORMAT_R8G8B8A8_UINT) ||
         ((target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) && format == PIPE_FORMAT_S8_UINT);
 }
 
-static inline bool opengpu_gallium_sampled_layered_layout(const struct pipe_resource *r,
+static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource *r,
     struct opengpu_image_layout *out)
 {
-    if (!opengpu_gallium_sampled_layered_format(r->format, r->target, r->nr_samples, r->nr_storage_samples, r->bind) ||
+    if (!opengpu_gallium_sampled_mip_format(r->format, r->target, r->nr_samples, r->nr_storage_samples, r->bind) ||
         !r->width0 || r->width0 > 2048 || !r->height0 || r->height0 > 2048 || r->depth0 != 1 ||
         !r->array_size || r->array_size > 256 || r->last_level >= 16)
         return false;
@@ -74,9 +75,10 @@ static inline bool opengpu_gallium_sampled_layered_layout(const struct pipe_reso
     const unsigned target = cube ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY :
         r->target == PIPE_TEXTURE_2D_ARRAY ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY :
         OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
-    const unsigned texel_bytes = cube ? OPENGPU_TEXTURE_FORMAT_RGBA8_BYTES : OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8_BYTES;
+    const unsigned texel_bytes = r->format == PIPE_FORMAT_S8_UINT ? OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8_BYTES :
+        OPENGPU_TEXTURE_FORMAT_RGBA8_BYTES;
     struct opengpu_image_layout layout = {
-        .format = cube ? OPENGPU_TEXTURE_FORMAT_RGBA8 : OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8,
+        .format = opengpu_buffer_sampler_format(r->format),
         .texel_bytes = texel_bytes, .target = target, .levels = r->last_level + 1,
     };
     for (unsigned i = 0; i < layout.levels; ++i) {

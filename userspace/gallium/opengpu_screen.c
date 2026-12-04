@@ -330,7 +330,7 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
         opengpu_gallium_sampled_multisample_format(format, target, sample_count, storage_sample_count, bindings))
         return sample_count <= opengpu_screen_joint_frame_limits(screen)->samples;
     if (opengpu_screen_joint_textures(screen) &&
-        opengpu_gallium_sampled_layered_format(format, target, sample_count, storage_sample_count, bindings))
+        opengpu_gallium_sampled_mip_format(format, target, sample_count, storage_sample_count, bindings))
         return true;
     if (format == PIPE_FORMAT_R32G32B32A32_UINT && (bindings & PIPE_BIND_RENDER_TARGET)) {
         const struct opengpu_native_frame_limits *limits = opengpu_screen_joint_frame_limits(screen);
@@ -455,9 +455,9 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
             !opengpu_gallium_sampled_multisample_layout(templ, &image))
             return NULL;
         bytes = image.bytes;
-    } else if (opengpu_gallium_sampled_layered_format(templ->format, templ->target, templ->nr_samples,
+    } else if (opengpu_gallium_sampled_mip_format(templ->format, templ->target, templ->nr_samples,
                    templ->nr_storage_samples, templ->bind)) {
-        if (!opengpu_screen_joint_textures(screen) || !opengpu_gallium_sampled_layered_layout(templ, &image))
+        if (!opengpu_screen_joint_textures(screen) || !opengpu_gallium_sampled_mip_layout(templ, &image))
             return NULL;
         bytes = image.bytes;
     } else
