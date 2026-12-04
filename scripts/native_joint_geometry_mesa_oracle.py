@@ -18,6 +18,7 @@ IMAGE_WIDTH = 4
 IMAGE_HEIGHT = 4
 IMAGE_BYTES = IMAGE_HEIGHT * FRAME_PITCH
 WIDE_ATTRIBUTES = 16
+PATCH_ARRAY_FIRST_VERTEX = 256
 ATTRIBUTE_ROW_BYTES = (WIDE_ATTRIBUTES - 1) * 16
 PIXEL_MASK_PITCH = 320
 ORDINARY_MASK_PITCH = IMAGE_WIDTH * 4 * 16
@@ -324,6 +325,8 @@ def uniform_graph(read, roots, identity, *, rebound=False, upper_geometry_bindin
 
 
 def last_patch_vertex(input_vertices, index_size):
+    if not index_size:
+        return PATCH_ARRAY_FIRST_VERTEX + input_vertices - 1
     return input_vertices + {1: 0, 2: 256, 4: 65536}[index_size]
 
 
@@ -410,9 +413,13 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     patch_endpoints = 'patchEndpoint' in row
     input_vertices = 32 if patch_endpoints else 2
     index_size = row.get('indexBytes', 1)
-    index_type, index_format = {1: ('B', 1), 2: ('H', 2), 4: ('I', 3)}[index_size]
+    index_type, index_format = {0: (None, 0), 1: ('B', 1), 2: ('H', 2), 4: ('I', 3)}[index_size]
     last_vertex = last_patch_vertex(input_vertices, index_size)
-    if gallium_inputs:
+    first_vertex = 254 if index_size else PATCH_ARRAY_FIRST_VERTEX
+    second_vertex = 2 if index_size else first_vertex + 1
+    if not index_size:
+        first_index = 0
+    elif gallium_inputs:
         first_index, index_offset = 0, 3 * index_size
         index_bytes = struct.pack(f'<{input_vertices}{index_type}', 255, *range(3, input_vertices + 1),
                                   last_vertex + 1)
@@ -426,23 +433,29 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         require(words(draw[306] + 16, 4) == (bits(0.25), bits(center), 0, bits(1.0)) and
                 words(draw[306] + (last_vertex + 1) * 16, 4) == (0x3f000033, bits(-0.75), 0, bits(1.0)),
                 'published GND changed distinct second-patch endpoints')
-    require(draw[0] == 0x474e4401 and draw[180:182] == (7, 0xffffffff) and
+    require(draw[0] == 0x474e4401 and draw[180:182] == (7, 0xffffffff if index_size else 0) and
             draw[307] == divisor and draw[310:313] == (16, draw_count, first_index) and
-            draw[317] == index_format and
-            draw[325:328] == (instances, 0, 2), 'published GND lost its original indexed PATCHES draw')
-    require(read(draw[322], len(index_bytes)) == index_bytes and
-            physical(memory, satp, draw[322], len(index_bytes), 3) % 4096 == index_offset and
-            read(draw[306] + 254 * 16, 16) == struct.pack('<4f', center, center, 0, 1) and
-            read(draw[306] + 2 * 16, 16) == struct.pack('<4f', -0.75, -0.75, 0, 1),
-            'published GND changed the original indices or vertex attribute data')
+            draw[313] == (0 if index_size else first_vertex) and draw[317] == index_format and
+            draw[325:328] == (instances, 0, 2), 'published GND lost its original PATCHES draw')
+    if index_size:
+        require(read(draw[322], len(index_bytes)) == index_bytes and
+                physical(memory, satp, draw[322], len(index_bytes), 3) % 4096 == index_offset,
+                'published GND changed the original indices')
+    else:
+        require(not draw[322] and all(read(draw[306] + vertex * 16, 16) == b'\xa5' * 16
+                                     for vertex in (0, first_vertex - 1, last_vertex + 1)),
+                'array draw published an index pointer or changed the position guards')
+    require(read(draw[306] + first_vertex * 16, 16) == struct.pack('<4f', center, center, 0, 1) and
+            read(draw[306] + second_vertex * 16, 16) == struct.pack('<4f', -0.75, -0.75, 0, 1),
+            'published GND changed the original vertex positions')
     if patch_endpoints:
         vertices = tuple(word for x in range(0x3f00001a, 0x3f000038)
                          for word in (x, bits(-0.75), 0, bits(1.0)))
         require(gallium_inputs and source[40] == input_vertices and
-                words(draw[306] + 3 * 16, len(vertices) - 4) == vertices[:-4] and
+                words(draw[306] + (second_vertex + 1) * 16, len(vertices) - 4) == vertices[:-4] and
                 words(draw[306] + last_vertex * 16, 4) == vertices[-4:],
                 'published GVS changed the full original input patch')
-        if index_size != 1:
+        if index_size in (2, 4):
             require(words(draw[306] + input_vertices * 16, 4) == (0xa5a5a5a5,) * 4,
                     'truncated original index would still see a valid patch payload')
     if instance_divisor:
@@ -465,14 +478,16 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             descriptor = 36 + slot * 9
             require(draw[descriptor:descriptor + 9] == (14, 4, 0, 0, 0, 0, 1, 1, (slot - 1) * 16),
                     f'published GND changed original attribute slot {slot}')
-        vertices = (254, *range(2, input_vertices), last_vertex) if patch_endpoints else (2, 254)
+        vertices = (first_vertex, *range(second_vertex, second_vertex + input_vertices - 2), last_vertex
+                    ) if patch_endpoints else (second_vertex, first_vertex)
         for vertex in vertices:
             values = tuple(word for attribute in vertex_attribute_row(vertex, full_patch=patch_endpoints)
                            for word in attribute)
             require(words(base + vertex * ATTRIBUTE_ROW_BYTES, len(values)) == values,
                     f'published GND changed the original attributes for vertex {vertex}')
         if index_size != 1:
-            require(read(base + input_vertices * ATTRIBUTE_ROW_BYTES, ATTRIBUTE_ROW_BYTES) ==
+            guard_vertex = input_vertices if index_size else 0
+            require(read(base + guard_vertex * ATTRIBUTE_ROW_BYTES, ATTRIBUTE_ROW_BYTES) ==
                     bytes([0xa5]) * ATTRIBUTE_ROW_BYTES,
                     'truncated index could still access original auxiliary data')
     directory = words(job[37], 16)
