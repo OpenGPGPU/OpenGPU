@@ -369,21 +369,34 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
     multisample = row.get('multisampleTextures', False)
     border = row.get('borderTextures', False)
     sampler_arrays = row.get('samplerArrays', False)
+    buffers = row.get('bufferTextures', False)
+    ordinary = row.get('ordinaryDraw', False)
+    if ordinary:
+        require(sampler_arrays != buffers, 'unexpected ordinary texture fixture')
+        units = (0, 1) if sampler_arrays else (0,)
+    else:
+        units = (*range(14), 94, 95) if sampler_arrays else (*range(15), 95)
+    selected_unit = units[-1]
+    first_array_unit = units[-2] if sampler_arrays else None
+    active_bits = (1 << len(units)) - 1
+    expected_map = tuple(sum(unit << (7 * offset) for offset, unit in enumerate(units[start:start + 4]))
+                         for start in range(0, 32, 4))
     sample_count = 4 if domain == 2 else 2
     ms_layers = 2 if domain else 1
     stride = 192 if layered and domain != 1 else 64
     if multisample:
         stride = 32 * ms_layers * sample_count
     original_page = None
+    ordinary_pages = set()
     for stage, color in enumerate(colors):
         first = (181 + 10 * stage) if stage < 3 else (226 + 10 * (stage - 3))
         root, active, *mapping = geometry[first:first + 10]
-        units = (*range(14), 94, 95) if sampler_arrays else (*range(15), 95)
-        expected_map = tuple(sum(unit << (7 * offset) for offset, unit in enumerate(units[start:start + 4]))
-                             for start in range(0, 32, 4))
-        require(active == 0xffff and tuple(mapping) == expected_map, f'checked stage {stage} changed its API map')
+        if ordinary and stage == 2:
+            require(root == active == 0 and not any(mapping), 'ordinary graphics draw acquired compute textures')
+            continue
+        require(active == active_bits and tuple(mapping) == expected_map, f'checked stage {stage} changed its API map')
         resource = words(root, 32)
-        require(resource[:8] == (0x47585202, 128, 1, *identity, stage, 16) and
+        require(resource[:8] == (0x47585202, 128, 1, *identity, stage, len(units)) and
                 resource[18:27] == (active, *mapping), f'checked stage {stage} changed its root')
         for slot, unit in enumerate(units):
             binding = words(resource[8] + slot * 64, 16)
@@ -395,11 +408,13 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
             pitch, plane_pitch, texel_bytes = 4, 0, 4
             encoded_buffer = (0, 0, 0)
             encoded_multisample = (0, 0)
-            if unit == 95 and row.get('bufferTextures', False):
+            if unit == selected_unit and buffers:
                 target, pitch = 5, 0
                 encoded_buffer = (2, 8, 0)
                 expected = struct.pack('<2I', 0xff000000, color)
-                require(words(resource[14] + binding[9] * 64, 16) == (0,) * 16,
+                empty_sampler = (resource[14:18] == (0,) * 4 if ordinary else
+                                 words(resource[14] + binding[9] * 64, 16) == (0,) * 16)
+                require(empty_sampler,
                         f'checked buffer stage {stage} acquired a sampler')
             elif unit == 95 and row.get('gatherTextures', False):
                 width = height = 4
@@ -455,9 +470,11 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                         sampler == (0x47585302, 128, 1, *identity, handle, filter_mode, filter_mode, 3, 1, 0,
                                     0, 0, 0, 0, *float_color, *integer_color, *(0,) * 8),
                         f'checked stage {stage} changed the retained border sampler')
-            elif unit == 94 and sampler_arrays:
+            elif unit == first_array_unit:
                 width, pitch = 2, 8
                 expected = struct.pack('<2I', first_array_colors[stage], first_array_colors[stage])
+            elif ordinary:
+                expected = struct.pack('<I', color)
             else:
                 expected = struct.pack('<I', color if unit == 95 else 0xff000000) + b'\xa5' * 60
             length = len(expected)
@@ -472,6 +489,17 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     level[30:32] == encoded_multisample,
                     f'checked stage {stage} changed the view for unit {unit}')
             address = physical(memory, satp, level[12], length, 3)
+            if ordinary:
+                require(image[23:28] == (1, 0, 1, 2, 3) and address % 4096 == (64 if buffers else 0) and
+                        address >> 12 not in ordinary_pages and memory.read(address, length) == expected,
+                        f'ordinary stage {stage} changed the original view or texels for slot {unit}')
+                ordinary_pages.add(address >> 12)
+                if sampler_arrays:
+                    sampler = words(resource[14] + binding[9] * 64, 16)
+                    require(sampler == (0x47585301, 64, 1, *identity, binding[9], 1, 1, 1, 1, 0,
+                                        0, bits(4.0), 0, 0),
+                            f'ordinary stage {stage} changed its bound sampler state')
+                continue
             original_offset = 64 + stride * (1 + stage) if unit == 95 else 64
             if unit == 94 and sampler_arrays:
                 original_offset += stride * (1 + len(colors) + stage)

@@ -56,3 +56,42 @@ sbt -batch -Dopengpu.simBackend=verilator \
 python3 -B scripts/qualify_native_joint_geometry_live.py --sampler-arrays \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
 ```
+
+## Gallium draw bindings
+
+On a verified GJP5 screen, the ordinary PATCHES draw uses the sampler slots
+and array lengths from the linked NIR. Gallium binds the actual view for
+each stage slot after resolving the application's texture units. The
+protected build retains each original RGBA8 2D allocation and its sampler
+state. Buffer sampler views retain their exact byte range and use no sampler
+table when the stage has only buffers.
+
+The original Mesa sampler-array and buffer programs passed sanitized
+ordinary `draw_vbo` DRM and Sv32 preflight in all three domains. An
+independent walk verified all five stage maps, different original textures
+for each array element and stage, the eight-byte buffer windows at offset
+64, and their read-only mappings. All texture bindings were released by
+Gallium while the original draw fence was pending. The protected owner
+still held the original texels and sampler state. Three untextured draws
+also passed preflight. Full GJP5 replay and public GLES qualification
+remain pending.
+
+In the pinned Mesa build environment, run each ordinary domain for the
+sampler-array sources above and build the buffer sources in a separate
+directory.
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
+  --geometry-buffer-textures --sanitize --build "$BUFFER_OUT"
+for domain in 0 1 2; do
+  mkdir "$SAMPLER_OUT/draw-$domain" "$BUFFER_OUT/draw-$domain"
+  "$SAMPLER_OUT/native-five-geometry" "$SAMPLER_OUT/sources" \
+    --cpu-preflight "$SAMPLER_OUT/draw-$domain" "--ordinary-sampler-arrays-$domain"
+  "$BUFFER_OUT/native-five-geometry" "$BUFFER_OUT/sources" \
+    --cpu-preflight "$BUFFER_OUT/draw-$domain" "--ordinary-buffer-textures-$domain"
+done
+python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-sampler-arrays triangle \
+  --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-buffer-textures triangle \
+  --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+```

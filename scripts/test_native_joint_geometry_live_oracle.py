@@ -829,6 +829,13 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                              mesa_root=Path('/gpu'), pixel_mask=True, sampler_arrays=True)
         self.assertIn('--geometry-sampler-arrays', samplers[-1])
         self.assertTrue(samplers[-1].endswith('--sampler-arrays'))
+        for option, settings in (
+            ('sampler-arrays', {'sampler_arrays': True}), ('buffer-textures', {'buffer_textures': True})
+        ):
+            ordinary = controller.docker_command(Path('/joint-out'), f'geometry-ordinary-{option}', 30,
+                                                 mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=1, **settings)
+            self.assertIn(f'--geometry-{option}', ordinary[-1])
+            self.assertTrue(ordinary[-1].endswith(f'--ordinary-{option}-1'))
         cancelling = controller.docker_command(Path('/joint-out'), 'geometry-mesa-reset', 30,
                                                mesa_root=Path('/gpu'), uniform_recovery=True)
         self.assertTrue(cancelling[-1].endswith('--uniform-recovery'))
