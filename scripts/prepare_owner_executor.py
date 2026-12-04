@@ -32,7 +32,8 @@ SAMPLE_KINDS = ('native-sample', 'native-sample-graphics')
 SAMPLE_FACTORY_KINDS = (*SAMPLE_KINDS, BLIT_KIND)
 SHARED = ('scripts/native_owner_runtime.hpp', 'scripts/native_owner_capture.hpp',
           'scripts/owner_factory.hpp',
-          'driver/gpu_abi.h', 'driver/opengpu_formats.h', 'driver/opengpu_shader_resources.h',
+          'driver/gpu_abi.h', 'driver/opengpu_compute_resource_abi.h', 'driver/opengpu_formats.h',
+          'driver/opengpu_shader_resources.h',
           'driver/opengpu_native_binned_host_abi.h', 'driver/opengpu_protected_tessellation_joint_abi.h',
           'driver/opengpu_protected_tessellation_joint_geometry_abi.h',
           'driver/opengpu_transform_feedback_abi.h')
