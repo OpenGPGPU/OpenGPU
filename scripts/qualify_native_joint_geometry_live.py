@@ -510,9 +510,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         tessellation_mode=None, paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None,
         patch_compute_first=False, ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
-    require(ordinary_index_bytes == 1 or (ordinary_index_bytes in (2, 4) and ordinary_domain is not None and
+    require(ordinary_index_bytes == 1 or (ordinary_index_bytes in (0, 2, 4) and ordinary_domain is not None and
             patch_recipe in PATCH_LAYOUTS and gjp4_profile and not feedback_capture),
-            'wide indices require an ordinary GJP4 patch draw')
+            'array draws and wide indices require an ordinary GJP4 patch draw')
     require(not gjp4_profile or (not gjp3_profile and mesa),
             'GJP4 profile selection requires an original Mesa recipe')
     original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation)
@@ -767,8 +767,8 @@ def main():
                         help='compare high and low TES selectors and a TES-only mutation in all three domains')
     parser.add_argument('--ordinary-patch-layout', choices=tuple(PATCH_LAYOUTS),
                         help='use all 32 indexed inputs and a complete TES layout with an ordinary draw')
-    parser.add_argument('--ordinary-index-bytes', type=int, choices=(1, 2, 4), default=1,
-                        help='select 8-, 16- or 32-bit indices for an ordinary GJP4 patch draw')
+    parser.add_argument('--ordinary-index-bytes', type=int, choices=(0, 1, 2, 4), default=1,
+                        help='select arrays (0) or 8-, 16- or 32-bit indices for an ordinary GJP4 patch draw')
     parser.add_argument('--ordinary-two-patches', action='store_true',
                         help='submit two distinct control-point sets in one ordinary GJP4 PATCHES draw')
     parser.add_argument('--ordinary-instanced-patches', action='store_true',
@@ -821,7 +821,7 @@ def main():
         if level_index >= DEFINED_OUTER_LEVEL_COUNTS[MESA_DOMAINS.index(ordinary_draw)]:
             parser.error('outer tessellation level is undefined for the draw domain')
     if args.ordinary_index_bytes != 1 and not args.ordinary_patch_layout:
-        parser.error('--ordinary-index-bytes requires --ordinary-patch-layout for wide indices')
+        parser.error('--ordinary-index-bytes requires --ordinary-patch-layout for array draws or wide indices')
     if args.ordinary_instanced_patches:
         args.ordinary_two_patches = True
     if args.ordinary_two_patches and (not args.ordinary_patch_layout or args.ordinary_index_bytes != 1 or
@@ -936,7 +936,8 @@ def main():
     elif args.ordinary_patch_layout:
         attributes = ' and all 16 vertex attributes' if attribute_capacity else ''
         topology = f', {args.tessellation_mode} tessellation and verified GS primitive counts' if args.tessellation_mode else ''
-        inputs = 'both patches with 32 indexed inputs each' if args.ordinary_two_patches else 'all 32 indexed inputs'
+        inputs = 'both patches with 32 indexed inputs each' if args.ordinary_two_patches else (
+            'all 32 indexed inputs' if args.ordinary_index_bytes else 'all 32 consecutive array vertices')
         if args.ordinary_instanced_patches:
             inputs += ' across three instances with divisor two'
         print(f'Original Gallium {ordinary_draw} PATCHES draw passed the {args.patch_recipe} TES layout '
