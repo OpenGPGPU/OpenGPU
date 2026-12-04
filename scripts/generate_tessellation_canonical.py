@@ -82,6 +82,12 @@ def generate():
             fields = {field['name']: field for field in data['fields']}
             if data['version'] != 1 or data['engines'] != 4 or len(fields) != len(data['fields']):
                 raise ValueError('unexpected fragment state layout')
+            # The protected tessellation transport uses the zero version of
+            # the GSS3 program word in this shared fragment-state layout.
+            interpolation = fields['interpolationProgramVersion']
+            if interpolation['bits'] != 8 or interpolation['signed']:
+                raise ValueError('unexpected fragment interpolation program version field')
+            rules[interpolation['word']] = 0
             for suffix, field_name in STATE_FIELDS.items():
                 field = fields[field_name]
                 width = 33 if suffix.endswith('LIMIT') else 3 if suffix == 'ENGINE_COUNT' else \
