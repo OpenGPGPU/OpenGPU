@@ -1245,6 +1245,30 @@ for layout in full mixed; do
 done
 ```
 
+#### Array patches from a nonzero first vertex
+
+The assertion-enabled full-capacity two-CU GJP4 DUT passed six ordinary
+Gallium PATCHES array draws across both TES layouts and all three domains.
+Each draw submitted 33 vertices starting at vertex 256 and used all sixteen
+vertex attributes. The protected capture preserved the first vertex and count,
+with a zero index pointer. The verifier checked the original vertex payload,
+physical guards and every sample of the four 4×4 MSAA attachments. Exactly
+one 32-control-point patch retired. The application fence signaled, and the
+DUT acknowledged owner and context cleanup.
+
+Prepare the full model with `--joint-patch-replies`.
+[Model preparation](#held-vs-patch-writes-and-tes-reads)
+
+```sh
+for layout in full mixed; do
+  for domain in isoline triangle quad; do
+    python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+      --ordinary-attribute-capacity "$domain" --ordinary-patch-layout "$layout" --ordinary-index-bytes 0 \
+      --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+  done
+done
+```
+
 #### Two patches in one ordinary Gallium draw
 
 The assertion-enabled full-capacity two-CU GJP4 DUT passed all six ordinary
