@@ -2,12 +2,11 @@
 #ifndef OPENGPU_NATIVE_GRAPHICS_INTERNAL_H
 #define OPENGPU_NATIVE_GRAPHICS_INTERNAL_H
 #include "opengpu_native_draw.h"
-struct opengpu_native_fs_program;
 /* Checked builders share original compiler/view logic. Versioned callers own
  * discovery and context identity; these are not public runtime admissions. */
 struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_checked(
     struct pipe_context *,const void *,const void *,const struct opengpu_native_runtime *,
-    const struct opengpu_native_fs_program *);
+    const struct opengpu_native_fragment_program_v2 *);
 int opengpu_native_graphics_program_sources_checked(struct pipe_context *,
     const struct opengpu_native_graphics_program *,const struct opengpu_native_runtime *,
     int (*)(struct pipe_context *,const unsigned [2][13],struct drm_opengpu_native_uniform_stage [2]),

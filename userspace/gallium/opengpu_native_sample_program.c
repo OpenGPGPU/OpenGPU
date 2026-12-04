@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_sample_program.h"
 #include "opengpu_native_graphics_internal.h"
-#include "opengpu_native_fs_emit.h"
 #include "opengpu_internal.h"
 #include "pipe/p_context.h"
 #include "tgsi/tgsi_parse.h"
@@ -34,17 +33,14 @@ struct opengpu_native_graphics_program *opengpu_native_sample_program_create(str
     struct opengpu_native_sample_runtime r;unsigned id;
     if(opengpu_native_sample_context_runtime(pipe,&r,&id))return NULL;
     struct opengpu_native_runtime c=compiler_runtime(&r);
-    const struct opengpu_native_fs_config config={
-        .abi_version=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,.thread_capacity=c.shader.capacity,
-        .varying_slots=c.shader.varyings,.color_slots=c.shader.colors,.sample_transport=1};
-    const unsigned static_sample=OPENGPU_NATIVE_FS_SAMPLE_ID | OPENGPU_NATIVE_FS_SAMPLE_POSITION |
-        OPENGPU_NATIVE_FS_SAMPLE_QUALIFIER;
-    struct opengpu_native_fs_program compiled;
-    const struct opengpu_native_fs_program *sample_fragment=NULL;
-    if(fs && !opengpu_native_fs_emit(fs,tgsi_num_tokens(fs),&config,&compiled) &&
-        (compiled.metadata.used_sysvals&static_sample)){
+    const unsigned sample_builtins=OPENGPU_FRAGMENT_SAMPLE_ID|OPENGPU_FRAGMENT_SAMPLE_POSITION;
+    struct opengpu_native_fragment_program_v2 compiled;
+    const struct opengpu_native_fragment_program_v2 *sample_fragment=NULL;
+    uint64_t sample_varyings;
+    if(fs && !opengpu_native_fragment_uniform_compile_sample(fs,tgsi_num_tokens(fs),&compiled,&sample_varyings) &&
+        (sample_varyings||(compiled.metadata.used_sysvals&sample_builtins))){
         /* ABI6 evaluates every smooth varying at the selected sample. */
-        if(compiled.varying_mask!=compiled.sample_varying_mask){errno=ENOTSUP;return NULL;}
+        if(compiled.metadata.varying_mask&~(sample_varyings|compiled.metadata.flat_mask)){errno=ENOTSUP;return NULL;}
         sample_fragment=&compiled;
     }
     return opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,sample_fragment);

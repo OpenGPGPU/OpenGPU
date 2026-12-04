@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_graphics.h"
 #include "opengpu_native_graphics_internal.h"
-#include "opengpu_native_fs_emit.h"
 #include "opengpu_internal.h"
 #include "pipe/p_context.h"
 #include <errno.h>
@@ -14,6 +13,7 @@ struct opengpu_native_graphics_program {
     struct opengpu_native_uniform_layout layout[2];
     struct opengpu_native_uniform_program shader[2];
     struct pipe_opengpu_resource *code[2];
+    uint64_t fragment_flat_mask;
     unsigned fragment_version, fragment_writes_depth;
 };
 
@@ -28,7 +28,7 @@ void opengpu_native_graphics_program_destroy(struct opengpu_native_graphics_prog
 
 struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_checked(
     struct pipe_context *pipe, const void *vertex_tokens, const void *fragment_tokens,
-    const struct opengpu_native_runtime *runtime, const struct opengpu_native_fs_program *sample_fragment)
+    const struct opengpu_native_runtime *runtime, const struct opengpu_native_fragment_program_v2 *sample_fragment)
 {
     if (!pipe || !vertex_tokens || !fragment_tokens || !runtime) { errno=EINVAL;return NULL; }
     if (sample_fragment && (!(runtime->shader.fragment_versions & (1u<<OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE)) ||
@@ -44,12 +44,13 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_c
     program->fragment_version=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTER;
     for (unsigned stage=0;stage<2;stage++) {
         if (stage==1 && sample_fragment) {
-            const struct opengpu_native_fs_metadata *metadata=&sample_fragment->metadata;
+            const struct opengpu_native_fragment_metadata_v2 *metadata=&sample_fragment->metadata;
             program->layout[1]=(struct opengpu_native_uniform_layout){.stage=1,.capacity=metadata->thread_capacity,
                 .varyings=metadata->varying_slots,.colors=metadata->color_slots};
             program->shader[1].words=sample_fragment->words;
             memcpy(program->shader[1].code,sample_fragment->code,sample_fragment->words*sizeof(uint32_t));
-            program->shader[1].varying_mask=sample_fragment->varying_mask;
+            memcpy(program->shader[1].constant_bytes,metadata->constant_bytes,sizeof(metadata->constant_bytes));
+            program->shader[1].varying_mask=metadata->varying_mask;
             program->shader[1].color_mask=metadata->output_color_mask;
             program->fragment_version=metadata->abi_version;
             program->fragment_writes_depth=metadata->writes_depth;
@@ -72,6 +73,7 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_c
     }
     /* The producer must supply each varying component the fragment program reads. */
     if (program->shader[1].varying_mask & ~program->shader[0].varying_mask) { errno=EINVAL;goto fail; }
+    program->fragment_flat_mask=sample_fragment?sample_fragment->metadata.flat_mask:program->shader[1].varying_mask;
     for (unsigned stage=0;stage<2;stage++) {
         unsigned bytes=program->shader[stage].words*4;
         program->code[stage]=pipe_opengpu_resource_create(screen,bytes);
@@ -103,6 +105,7 @@ int opengpu_native_graphics_program_sources_checked(struct pipe_context *pipe,
         result.varying_mask[stage]=program->shader[stage].varying_mask;
     }
     result.color_mask=program->shader[1].color_mask;
+    result.fragment_flat_mask=program->fragment_flat_mask;
     result.fragment_version=program->fragment_version;
     result.fragment_writes_depth=program->fragment_writes_depth;
     if (uniforms(pipe,required,result.uniforms)) return -1;

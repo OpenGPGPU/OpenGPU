@@ -71,6 +71,7 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
         vs->attributes>actual.shader.attributes || fs->attributes || vs->colors ||
         vs->varyings!=fs->varyings || vs->varyings>actual.shader.varyings || fs->colors>actual.shader.colors ||
         (s->varying_mask[1]&~s->varying_mask[0]) ||
+        (s->fragment_flat_mask&~s->varying_mask[1]) || (!sampled && s->fragment_flat_mask!=s->varying_mask[1]) ||
         (s->color_mask>>fs->colors) || !s->color_mask ||
         r->width>C(&actual.frame,FRAME_WIDTH) || r->height>C(&actual.frame,FRAME_HEIGHT) ||
         (1u<<r->sample_mode)>C(&actual.frame,SAMPLES)) { errno=EINVAL;return -1; }
@@ -84,10 +85,8 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
     d[D(RASTER_LINEWIDTH)]=fp32(1);d[D(RASTER_POINTSIZE)]=fp32(1);
     d[D(RASTER_SAMPLEMODE)]=r->sample_mode;d[D(RASTER_SCREENW)]=r->width;d[D(RASTER_SCREENH)]=r->height;
     d[D(VERTEX_GEOMETRY_TOPOLOGY)]=r->topology;
-    if (!sampled) {
-        d[D(VERTEX_GEOMETRY_FLATMASK)]=(uint32_t)s->varying_mask[1];
-        d[D(VERTEX_GEOMETRY_FLATMASK)+1]=(uint32_t)(s->varying_mask[1]>>32);
-    }
+    d[D(VERTEX_GEOMETRY_FLATMASK)]=(uint32_t)s->fragment_flat_mask;
+    d[D(VERTEX_GEOMETRY_FLATMASK)+1]=(uint32_t)(s->fragment_flat_mask>>32);
     d[D(VERTEX_GEOMETRY_VERTEX_ATTRIBUTESLOTS)]=vs->attributes;
     d[D(VERTEX_GEOMETRY_VERTEX_VARYINGSLOTS)]=vs->varyings;
     d[D(VERTEX_GEOMETRY_VERTEX_VARYINGMASK)]=(uint32_t)s->varying_mask[0];

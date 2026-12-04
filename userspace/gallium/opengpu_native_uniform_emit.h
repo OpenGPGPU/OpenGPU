@@ -33,4 +33,8 @@ int opengpu_native_vertex_geometry_compile(const void *tokens, unsigned token_wo
 int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token_words,
     const struct opengpu_native_fragment_reflection_v2 *,const struct opengpu_native_fragment_config_v2 *,
     struct opengpu_native_fragment_program_v2 *);
+/* In-memory ordinary ABI6 with checked uniforms. The sample transport has
+ * the full 128/16/4 layout. Return the consumed sample-qualified components. */
+int opengpu_native_fragment_uniform_compile_sample(const void *tokens,unsigned token_words,
+    struct opengpu_native_fragment_program_v2 *,uint64_t *sample_varyings);
 #endif

@@ -21,7 +21,7 @@ GPU_UNITS=(
  'userspace/gallium/opengpu_native_fragment_v2.c','userspace/gallium/opengpu_native_uniform_emit.c',
  'userspace/gallium/opengpu_native_graphics.c','userspace/gallium/opengpu_native_draw.c',
  'userspace/gallium/opengpu_native_graphics_v2.c','userspace/gallium/opengpu_native_draw_v2.c',
- 'userspace/gallium/opengpu_native_sample_program.c','userspace/gallium/opengpu_native_fs_emit.c',
+ 'userspace/gallium/opengpu_native_sample_program.c',
  'userspace/opengpu_native_sample_graphics.c',
  'userspace/opengpu_native_runtime.c','driver/opengpu_native_frame.c',
  'userspace/gallium/opengpu_context.c','userspace/gallium/opengpu_screen.c',
