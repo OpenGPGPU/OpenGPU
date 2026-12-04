@@ -11,13 +11,18 @@ import struct
 from compute_owner_oracle import SparseMemory
 from compute_owner_protocol import required_flags, uint
 from native_sample_owner_protocol import profile_bytes
-from owner_resource_contract import SAMPLE_PROFILE
+from owner_resource_contract import SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE
 
 ROOT = Path(__file__).resolve().parents[1]
+ALPHA_COVERAGE_CASE = 'alpha-to-coverage'
 CASES = {'sample': (7, 1, 0, 0), 'mask-depth': (7, 1, 1, 1),
          'mask-depth-keep': (7, 1, 1, 1), 'mrt': (3, 15, 0, 0),
          'varying': (18, 8, 0, 0), 'signedness': (5, 1, 0, 0),
-         'truncation': (3, 1, 0, 0)}
+         'truncation': (3, 1, 0, 0), ALPHA_COVERAGE_CASE: (7, 3, 1, 1)}
+
+
+def case_owner_profile(case):
+    return SAMPLE_COVERAGE_PROFILE if case == ALPHA_COVERAGE_CASE else SAMPLE_PROFILE
 
 
 def require(value, message):
@@ -144,6 +149,16 @@ def field(data, catalog, name):
 def sample_value(case, slot, sample, samples):
     px = .5 if samples == 1 else .75 if sample & 1 else .25
     py = .5 if samples == 1 else .75 if (sample & 1 if samples == 2 else sample & 2) else .25
+    if case == ALPHA_COVERAGE_CASE:
+        # At 4x the shader removes sample 1 and half-alpha removes samples 2
+        # and 3. At 2x the shader keeps both and half-alpha removes sample 1.
+        if slot == 4:
+            return (.5 if sample == 0 else 1.0,)
+        if sample == 0 and slot == 0:
+            return px, py, .25, .5
+        if sample == 0 and slot == 1:
+            return py, px, 0.0, .75
+        return (.25,) * 4
     if slot == 4:
         return (1.0 if case == 'mask-depth' else .5 if case == 'mask-depth-keep' else .25,)
     if case == 'mask-depth':
@@ -200,7 +215,7 @@ def verify(initial, returned, description, program_data, capture_data, observed_
     require(returned is None or initial.ranges == returned.ranges, 'returned memory replaced original physical allocations')
     allocations = sorted((uint(r['first']), uint(r['end'])) for r in description.get('allocations', []))
     require(allocations == [(a, b) for a, b, _ in initial.ranges], 'original allocations differ from live driver')
-    command, registers, _ = capture(capture_data, observed_profile)
+    command, registers, _ = capture(capture_data, observed_profile, owner_profile=case_owner_profile(case))
     require(registers.get(0xf4) == description.get('jobVA') and
             registers.get(0x14c) == registers.get(0x150), 'capture did not bind the exact job/address space')
     space = AddressSpace(initial, description, registers.get(0x14c, 0))

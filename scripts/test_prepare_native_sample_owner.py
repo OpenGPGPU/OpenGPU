@@ -9,10 +9,28 @@ from unittest.mock import patch
 
 import prepare_native_owner_flashsim as owner
 from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_STAGE, SAMPLE_WORDS,
+    SAMPLE_COVERAGE_PROFILE, SAMPLE_COVERAGE_STAGE, SAMPLE_COVERAGE_WORDS,
     PROFILE, FULL_STAGE, FULL_WORDS)
 
 
 class SampleOwnerManifestTests(unittest.TestCase):
+    def test_sample_coverage_factory_has_exact_gss2_words_and_executor(self):
+        import prepare_owner_executor as executor
+        valid=dict(self.manifest(), profile=SAMPLE_COVERAGE_PROFILE, ownerResourceStage=SAMPLE_COVERAGE_STAGE,
+                   requiredDiscovery=copy.deepcopy(SAMPLE_COVERAGE_WORDS), nativeSampleAlphaToCoverage=True,
+                   assertionMode='inline')
+        owner.check_manifest(valid)
+        self.assertEqual(valid['requiredDiscovery'][-8:], [dict(address=0x520+4*i,value=value)
+            for i,value in enumerate((0x47535302,8,2,63,192,0x4d041004,0x7ff,7))])
+        self.assertEqual(valid['requiredDiscovery'][:-8], SAMPLE_WORDS[:-8])
+        for bad in (dict(valid,requiredDiscovery=SAMPLE_WORDS), dict(valid,nativeSampleAlphaToCoverage=1),
+                    dict(self.manifest(),nativeSampleAlphaToCoverage=True)):
+            with self.assertRaises(RuntimeError): owner.check_manifest(bad)
+        for kind in ('compute','native-sample-graphics',executor.BLIT_KIND):
+            with self.assertRaises(RuntimeError): executor.profile_contract(SAMPLE_COVERAGE_PROFILE,kind)
+        self.assertEqual(executor.driver_files('native-sample',SAMPLE_COVERAGE_PROFILE)[0],
+                         'scripts/sample_coverage_native_sample_owner_driver.cpp')
+
     def test_float_exchange_factory_preserves_resources_and_rejects_relabelled_words(self):
         from owner_resource_contract import IMAGE_FLOAT_PROFILE, IMAGE_FLOAT_STAGE, IMAGE_FLOAT_WORDS
         valid=self.manifest()

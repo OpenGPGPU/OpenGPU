@@ -11,24 +11,21 @@
 
 #include "native_sample_live_transport.h"
 
-static void live_profile(struct native_kernel_session *s,const char *path)
+static void live_profile(struct native_kernel_session *s,const char *path,bool coverage)
 {
     struct native_kernel_profile_word words[117];
-    live_profile_words(path,sample_expected_profile,words);
+    live_profile_words(path,coverage?sample_coverage_expected_profile:sample_expected_profile,words);
     struct bridge_profile p={words,117};struct opengpu_native_source_limits limits={0};bool layered=false,sample=false;
     u32 id=profile_read(&p,GPU_REG_ID),caps=profile_read(&p,GPU_REG_CAPABILITIES);
     live_require((id&0xffff0000u)==0x47550000u && profile_read(&p,0x320)==1048576 &&
         opengpu_read_native_sample_transport_limits(id,profile_read(&p,0x368),caps,0x1000,&p,profile_read,&limits,&layered,&sample) &&
-        layered && sample,"actual profile cache validation");
+        layered && sample && coverage==opengpu_native_sample_alpha_to_coverage(&limits),"actual profile cache validation");
     struct opengpu_native_sample_word observed[117];
     for(unsigned i=0;i<117;i++)observed[i]=(struct opengpu_native_sample_word){words[i].address,words[i].value};
     live_require(!opengpu_native_sample_runtime_decode(observed,117,&sample_runtime),"private112 runtime discovery");
     s->profile=calloc(1,sizeof(*s->profile));live_require(s->profile!=NULL,"profile allocation");
     memcpy(s->profile->words,words,sizeof(words));s->profile->limits=limits;s->profile->capabilities=caps;
-    s->gpu.hw.capabilities=caps;s->gpu.hw.native_sources.available=sample_runtime.limits.available;
-    s->gpu.hw.native_sources.capacity=sample_runtime.limits.capacity;
-    s->gpu.hw.native_sources.engines=sample_runtime.limits.engines;
-    s->gpu.hw.native_sources.frame=sample_runtime.limits.frame;
+    s->gpu.hw.capabilities=caps;s->gpu.hw.native_sources=limits;
     s->gpu.hw.native_layered_transport=true;s->gpu.hw.native_sample_transport=true;
 }
 static u32 vertex_addi(unsigned rd,unsigned rs,int value)
@@ -142,13 +139,17 @@ int main(int argc,char **argv)
     live_require(!strcmp(argv[4],"1") || !strcmp(argv[4],"2") || !strcmp(argv[4],"4"),"sample count");
     live_require(*argv[5]!=0,"case ID");for(const char *q=argv[5];*q;q++)live_require((*q>='a'&&*q<='z')||(*q>='0'&&*q<='9')||*q=='-'||*q=='_',"case ID characters");
     struct sample_program p={0};live_require(read_program(argv[1],&p) && valid_program(&p),"ordinary ABI6 compiler contract");
-    struct native_kernel_session *s=native_kernel_session_create(7);live_require(s!=NULL,"session create");live_profile(s,argv[2]);
+    const bool coverage=!strcmp(argv[5],"alpha-to-coverage");
+    struct native_kernel_session *s=native_kernel_session_create(7);live_require(s!=NULL,"session create");
+    live_profile(s,argv[2],coverage);
     unsigned samples=(unsigned)strtoul(argv[4],NULL,10);test_next_handle=3;
     u32 *vs=native_kernel_original_allocate(s,1,4096);live_require(vs!=NULL,"VS GEM");unsigned vs_words=live_vertex(vs);
     live_require(native_kernel_original_allocate(s,2,4096)!=NULL,"defaults GEM");
     void *fs=native_kernel_original_allocate(s,3,4096);live_require(fs!=NULL,"FS GEM");memcpy(fs,p.bytes,p.meta[14]*4);
     struct native_test_record *r=calloc(1,sizeof(*r));struct drm_opengpu_native_layered_draw_plan *plan=calloc(1,sizeof(*plan));live_require(r&&plan,"record allocation");
     make_record(s,r,plan,&p,samples);live_draw(r,plan,vs_words);
+    if(coverage && samples>1)
+        r->state[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD]=OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE;
     live_require(opengpu_native_shader_validate_words_sample_inputs(vs,vs_words,40960,128,0,1,1,16,0,true,false,false,false),"vertex shader validation");
     live_require(!native_kernel_submit(s,&r->submit,NULL,NULL),"protected ioctl");
     struct opengpu_sched_job *job=native_record(s,0);u32 va=0;live_require(job && !opengpu_private_snapshot_native_layered_job_address(job->native_owner,job->native_job_segment,&va),"private GNJ2");

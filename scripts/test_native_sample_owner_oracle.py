@@ -44,7 +44,11 @@ class SampleByteOracleTests(unittest.TestCase):
         packet = b'OGNSF001' + struct.pack('<16I', 1, 6, 75, 512, 93 * 512,
             *oracle.CASES[case], 1, 0, 128, 16, 4, 1, 0x30500073)
         path = directory / 'unit.ognsf'; path.write_bytes(packet)
-        process = subprocess.Popen([self.binary, path, self.wire, directory, str(samples), case],
+        owner_profile = oracle.case_owner_profile(case)
+        observed = profile(owner_profile)
+        wire = directory / 'profile.bin'
+        wire.write_bytes(profile_bytes(observed, owner_profile=owner_profile))
+        process = subprocess.Popen([self.binary, path, wire, directory, str(samples), case],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ, OPENGPU_NATIVE_HOST_TIMEOUT='15'))
         try:
             deadline = time.monotonic() + 15
@@ -54,7 +58,7 @@ class SampleByteOracleTests(unittest.TestCase):
             description = json.loads((directory / 'sample-inputs.json').read_text())
             captured = (directory / 'record-0.capture').read_bytes()
             with oracle.SparseMemory(directory / 'union.memory') as initial:
-                oracle.verify(initial, None, description, packet, captured, self.observed)
+                oracle.verify(initial, None, description, packet, captured, observed)
             # End the pending owner by a foreign receipt. Never invent actual
             # held/retired/ACK success to finish this CPU fixture.
             (directory / 'record-0.held.response').write_bytes(b'OGCMH001')
@@ -92,6 +96,12 @@ class SampleByteOracleTests(unittest.TestCase):
             ('mask-depth-keep', 0, 1, 2, (.75, .75, .25, 1)),
             ('truncation', 0, 1, 2, (2, 3, .75, .75)),
             ('signedness', 0, 3, 4, (2147483656, -2147483640, 3, 1)),
+            ('alpha-to-coverage', 0, 0, 1, (.5, .5, .25, .5)),
+            ('alpha-to-coverage', 1, 0, 2, (.25, .25, 0, .75)),
+            ('alpha-to-coverage', 1, 1, 2, (.25,) * 4),
+            ('alpha-to-coverage', 0, 1, 4, (.25,) * 4),
+            ('alpha-to-coverage', 4, 0, 4, (.5,)),
+            ('alpha-to-coverage', 4, 2, 4, (1,)),
         ]
         for case, slot, sample, samples, expected in cases:
             self.assertEqual(oracle.sample_value(case, slot, sample, samples), expected)

@@ -181,6 +181,16 @@ synthetic discovery record. The bound blend state leaves a single-sample draw
 at version 1. At two samples GSS1 rejects the enabled state and GSS2 encodes
 version 2.
 
+The original `alpha-to-coverage.frag` writes two FP32 colors and depth. At 2×
+the shader keeps both samples and half-alpha removes sample 1. At 4× the
+shader removes sample 1 and half-alpha removes samples 2 and 3. The protected
+case binds the ordered GSS2 discovery words, exact late-test state and original
+Mesa shader. Its independent oracle checks four color images, depth, GNY2,
+physical guards and context retirement. The Linux ASan/UBSan run passed 16
+original ABI6/7 programs and 48 CPU oracle cases. The four directed RTL
+sample-readback tests also passed for resident and external scratch with
+ordinary and GS inputs. The complete GSS2 model replay is pending.
+
 ```sh
 sbt -batch 'runMain opengpu.elaboration.EmitNativeSampleTransportAbi --check' \
   'runMain opengpu.elaboration.EmitTypedFragmentStateAbi --check' \
@@ -192,6 +202,21 @@ python3 -B scripts/test_native_layered_snapshot.py
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   -Dopengpu.nativeLayeredAlphaToCoverageQualification=1 \
   'Test / runMain org.scalatest.tools.Runner -oD -s opengpu.graphics.NativeLayeredAlphaToCoverageSpec'
+```
+
+```sh
+coverage_owner="$PWD/.artifacts/sample-coverage-owner"
+python3 -B scripts/prepare_native_owner_flashsim.py --stage prepare \
+  --sample-coverage --inline-assertions --java-heap 10G --output "$coverage_owner"
+python3 -B scripts/generate_owner_verilator.py --owner-output "$coverage_owner"
+python3 -B scripts/build_owner_verilator.py --owner-output "$coverage_owner" --jobs 3
+python3 -B scripts/prepare_owner_executor.py --stage build --kind native-sample \
+  --backend verilator --owner-output "$coverage_owner"
+python3 -B scripts/qualify_native_sample_owner.py --case alpha-to-coverage --samples all \
+  --executor "$coverage_owner/executors/native-sample/executor" \
+  --executor-qualification "$coverage_owner/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)"
 ```
 
 ## Complete owner sample transport source

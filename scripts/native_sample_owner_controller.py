@@ -19,7 +19,7 @@ import time
 
 from native_sample_owner_protocol import (strict_json, profile_bytes, held_bytes,
     retired_bytes, cleanup_authorization, final_authorization, checked_cleanup)
-from native_sample_owner_oracle import SparseMemory, verify, program, capture
+from native_sample_owner_oracle import CASES, SparseMemory, verify, program, capture, case_owner_profile
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 from owner_resource_contract import SAMPLE_PROFILE
 
@@ -234,19 +234,24 @@ def main():
     parser.add_argument('--bridge-command', type=Path, required=True, help='argv JSON, {ipc} placeholder, no shell')
     parser.add_argument('--bridge-container-name', help='exact owned Docker --name; exit is proved before deleting IPC')
     parser.add_argument('--program', required=True, help='original OGNSF file; may contain {ipc} for a live compiler')
-    parser.add_argument('--case', choices=('sample', 'mask-depth', 'mask-depth-keep', 'mrt', 'varying', 'signedness', 'truncation'), required=True)
+    parser.add_argument('--case', choices=CASES, required=True)
+    parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
+
+    owner_profile=case_owner_profile(args.case)
 
     def verify_case(initial, returned, description, packets, capture_data, observed):
         original, = packets
         program(original, args.case)
         require(description.get('caseId') == args.case, 'live driver changed source case identity')
-        command_id, _, _ = capture(capture_data, observed)
+        require(args.samples is None or description.get('samples') == args.samples,
+                'live driver changed the requested sample count')
+        command_id, _, _ = capture(capture_data, observed, owner_profile=owner_profile)
         verify(initial, returned, description, original, capture_data, observed)
         return command_id
 
-    run(args, owner_profile=SAMPLE_PROFILE, input_name='sample-inputs.json',
+    run(args, owner_profile=owner_profile, input_name='sample-inputs.json',
         source_paths=(args.program,), verify_case=verify_case, context=(7, 8, 9))
     print('actual sample packet returned images, full GNY2, physical guards and observed context cleanup: PASS')
 

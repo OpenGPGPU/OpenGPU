@@ -11,7 +11,8 @@ import tempfile
 import unittest
 
 import native_sample_owner_protocol as protocol
-from owner_resource_contract import SAMPLE_PROFILE, IMAGE_FLOAT_PROFILE, SAMPLE_FACTORY_CONTRACTS
+from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, IMAGE_FLOAT_PROFILE,
+    SAMPLE_FACTORY_CONTRACTS)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,7 +52,9 @@ class SampleProtocolTests(unittest.TestCase):
         floating=profile(IMAGE_FLOAT_PROFILE)
         with self.assertRaises(ValueError):protocol.profile_bytes(floating)
         self.assertNotEqual(protocol.profile_bytes(floating,owner_profile=IMAGE_FLOAT_PROFILE),wire)
-        for original,other in ((good,floating),(floating,good)):
+        coverage=profile(SAMPLE_COVERAGE_PROFILE)
+        self.assertNotEqual(protocol.profile_bytes(coverage,owner_profile=SAMPLE_COVERAGE_PROFILE),wire)
+        for original,other in ((good,floating),(floating,good),(good,coverage),(coverage,good)):
             bad=copy.deepcopy(original)
             bad.update(ownerProfile=other['ownerProfile'],ownerResourceStage=other['ownerResourceStage'])
             with self.assertRaises(ValueError):protocol.profile_bytes(bad,owner_profile=original['ownerProfile'])
@@ -61,6 +64,7 @@ class SampleProtocolTests(unittest.TestCase):
     def test_cpp_actual_mmio_observation_and_wire_interoperation(self):
         self.check_cpp_actual_mmio_observation([],SAMPLE_PROFILE)
         self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_IMAGE_FLOAT_STAGE=1'],IMAGE_FLOAT_PROFILE)
+        self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_SAMPLE_COVERAGE_STAGE=1'],SAMPLE_COVERAGE_PROFILE)
 
     def check_cpp_actual_mmio_observation(self,selection,owner_profile):
         parent = ROOT / '.artifacts'; parent.mkdir(exist_ok=True)

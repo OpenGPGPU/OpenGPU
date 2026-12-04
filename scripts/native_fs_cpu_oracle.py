@@ -132,15 +132,22 @@ def verify(path, name, samples):
             colors = {0: (value, signed(value), sample, 1)}
         elif name == 'truncation':
             colors = {0: (int(px * 3), int(py * 3) + sample, px, py)}
+        elif name == 'alpha-to-coverage':
+            colors = {0: (px, py, .25, .5), 1: (py, px, sample, .75)}
         else:
             raise AssertionError(name)
         for mrt, components in colors.items():
             for c, component in enumerate(components):
                 put(expected, first + 4 * mrt + c, lane, bits(float(component)))
         control = 1 | (sum(1 << mrt for mrt in colors) << 2)
-        if name in ('mask-depth', 'mask-depth-keep'):
+        if name in ('mask-depth', 'mask-depth-keep', 'alpha-to-coverage'):
             put(expected, first + 16, lane, bits(.5))
-            shader_mask = (mask & 15) ^ (1 << sample) if name == 'mask-depth' else mask & (1 << sample)
+            if name == 'alpha-to-coverage':
+                shader_mask = mask & (13 | int(py * 3))
+            elif name == 'mask-depth':
+                shader_mask = (mask & 15) ^ (1 << sample)
+            else:
+                shader_mask = mask & (1 << sample)
             control |= 2 | 64 | ((shader_mask & 15) << 7)
         put(expected, first + 17, lane, control)
     for base in range(0, 128, 16):

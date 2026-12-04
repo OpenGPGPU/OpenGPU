@@ -30,6 +30,10 @@ SAMPLE_STAGE = 'geometry-compute-sample'
 SAMPLE_WORDS = [dict(word, value=0x1fffff if word['address'] == 0x368 else word['value'])
     for word in FULL_WORDS] + [dict(address=0x520+4*i, value=value) for i,value in enumerate(
         (0x47535301, 8, 1, 31, 0xc0, 0x4d041004, 0x7ff, 7))]
+SAMPLE_COVERAGE_PROFILE = PROFILE + '-sample-coverage-stage'
+SAMPLE_COVERAGE_STAGE = SAMPLE_STAGE + '-coverage'
+SAMPLE_COVERAGE_WORDS = [dict(word, value={0x520: 0x47535302, 0x528: 2, 0x52c: 63}.get(
+    word['address'], word['value'])) for word in SAMPLE_WORDS]
 IMAGE_FLOAT_PROFILE = PROFILE + '-image-float-stage'
 IMAGE_FLOAT_STAGE = 'geometry-compute-sample-image-float'
 IMAGE_FLOAT_WORDS = [dict(word, value=0x3fffff if word['address'] == 0x368 else word['value'])
@@ -38,9 +42,11 @@ TESSELLATION_UNIFORM_PROFILE = PROFILE + '-tessellation-uniform-stage'
 TESSELLATION_UNIFORM_STAGE = IMAGE_FLOAT_STAGE + '-tessellation-uniform'
 SAMPLE_FACTORY_CONTRACTS = {
     SAMPLE_PROFILE: (SAMPLE_STAGE, SAMPLE_WORDS),
+    SAMPLE_COVERAGE_PROFILE: (SAMPLE_COVERAGE_STAGE, SAMPLE_COVERAGE_WORDS),
     IMAGE_FLOAT_PROFILE: (IMAGE_FLOAT_STAGE, IMAGE_FLOAT_WORDS),
 }
 FULL_COMPUTE_CONTRACTS = {
     PROFILE: (FULL_STAGE, FULL_WORDS),
-    **SAMPLE_FACTORY_CONTRACTS,
+    SAMPLE_PROFILE: (SAMPLE_STAGE, SAMPLE_WORDS),
+    IMAGE_FLOAT_PROFILE: (IMAGE_FLOAT_STAGE, IMAGE_FLOAT_WORDS),
 }
