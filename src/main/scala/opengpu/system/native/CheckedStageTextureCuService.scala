@@ -10,7 +10,13 @@ import opengpu.graphics._
   * Stage/tag/namespace stay frozen until all physical CU, instruction, request and writeback credits retire. This is a
   * task service, not a shader-execution peer or public factory.
   */
-class CheckedStageTextureCuService(config: GpuConfig, idWidth: Int, cus: Int, stages: Seq[Int]) extends Module {
+class CheckedStageTextureCuService(
+    config: GpuConfig,
+    idWidth: Int,
+    cus: Int,
+    stages: Seq[Int],
+    groupedTexture: Boolean = false
+) extends Module {
   require(
     cus > 0 && stages.nonEmpty && stages.distinct == stages &&
       stages.forall(s => s >= 0 && s < SixStageTextureResources.stages)
@@ -18,6 +24,7 @@ class CheckedStageTextureCuService(config: GpuConfig, idWidth: Int, cus: Int, st
   private val ids = 1 << log2Ceil(2 * stages.size)
   val io = IO(new Bundle {
     val texture = Flipped(Vec(cus, new SharedCuTexturePort(config)))
+    val grouped = if (groupedTexture) Some(new NativeRgba8TextureRendererPorts(cus, stages.size)) else None
     val namespace = Input(new SixStageTextureTaskResources)
     val uniforms = Input(Vec(stages.size, new TessellationUniformStageResources))
     val selectedStage = Input(UInt(math.max(1, log2Ceil(stages.size)).W))
@@ -29,8 +36,17 @@ class CheckedStageTextureCuService(config: GpuConfig, idWidth: Int, cus: Int, st
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, ids)))
     val busy = Output(Bool()); val fault = Output(Bool())
   })
-  private val engines =
-    stages.map(s => Module(new NativeShaderTextureUnit(config, s, uniformAvailable = true, sixStageTexture = true)))
+  private val engines = stages.map(s =>
+    Module(
+      new NativeShaderTextureUnit(
+        config,
+        s,
+        groupedTexture = groupedTexture,
+        uniformAvailable = true,
+        sixStageTexture = true
+      )
+    )
+  )
   private val selected = VecInit((0 until cus).map(i => io.active && io.owned(i) && io.taskIds(i) === io.commandId))
   assert(PopCount(selected) <= 1.U, "checked stage texture owner must select one physical CU")
   private val client = Reg(UInt(math.max(1, log2Ceil(cus)).W))
@@ -68,6 +84,11 @@ class CheckedStageTextureCuService(config: GpuConfig, idWidth: Int, cus: Int, st
     u.io.memoryResponse.valid := io.memoryResponse.valid && (io.memoryResponse.bits.transactionId >> 1) === index.U
     u.io.memoryResponse.bits := io.memoryResponse.bits;
     u.io.memoryResponse.bits.transactionId := io.memoryResponse.bits.transactionId(0)
+    if (groupedTexture) {
+      io.grouped.get.client(index) <> u.io.grouped.get
+      // The group can outlive physical CU retirement during cancellation.
+      io.grouped.get.cuMask(index) := Mux(u.io.busy, UIntToOH(client, cus), 0.U)
+    }
   }
   for (i <- 0 until cus) {
     val p = io.texture(i)

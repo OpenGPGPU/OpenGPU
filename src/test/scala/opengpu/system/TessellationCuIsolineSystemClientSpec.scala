@@ -18,7 +18,8 @@ private class TessellationSystemHarness(
     tessellationUniforms: Boolean = false,
     cus: Int = 1,
     sixStageTexture: Boolean = false,
-    evaluationPatch: Boolean = false
+    evaluationPatch: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
   val gpu = Module(
     new GpuSystem(
@@ -43,7 +44,8 @@ private class TessellationSystemHarness(
       cus,
       tessellationUniforms,
       evaluationPatchAvailable = evaluationPatch,
-      sixStageTexture = sixStageTexture
+      sixStageTexture = sixStageTexture,
+      groupedTexture = groupedTexture
     )
   )
   val io = IO(new Bundle {
@@ -60,6 +62,11 @@ private class TessellationSystemHarness(
       if (sixStageTexture) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 4)))) else None
     val load = if (evaluationPatch) Some(Flipped(Decoupled(new TessellationPatchAccess))) else None
     val reply = if (evaluationPatch) Some(Decoupled(new TessellationContextReply)) else None
+    val groupMemoryRequest = if (groupedTexture) Some(Decoupled(new ComputeMemoryRequest(config, 64, 16))) else None
+    val groupMemoryResponse =
+      if (groupedTexture) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 16)))) else None
+    val groupResults = if (groupedTexture) Some(Output(Vec(2, Valid(new NativeRgba8TextureResult)))) else None
+    val groupBusy = if (groupedTexture) Some(Output(Bool())) else None
     val evaluationOwned = Output(Bool())
   })
   private def tie(d: Data): Unit = d match {
@@ -84,6 +91,21 @@ private class TessellationSystemHarness(
   if (evaluationPatch) {
     client.io.load <> io.load.get
     io.reply.get <> client.io.reply
+  }
+  if (groupedTexture) {
+    val pool = Module(new NativeRgba8TexturePool(config, cus, clients = 2, sharedOutstandingRows = 16))
+    tie(pool.io)
+    val grouped = client.io.samplerGrouped.get
+    pool.io.client <> grouped.client
+    pool.io.cuMask := grouped.cuMask
+    io.groupMemoryRequest.get <> pool.io.memoryRequest(0)
+    pool.io.memoryResponse(0) <> io.groupMemoryResponse.get
+    assert(!pool.io.pageWalk(0).valid)
+    for (i <- 0 until 2) {
+      io.groupResults.get(i).valid := pool.io.client(i).response.fire
+      io.groupResults.get(i).bits := pool.io.client(i).response.bits
+    }
+    io.groupBusy.get := pool.io.busy
   }
   val evaluation = RegInit(false.B)
   when(client.io.shared.launch.fire) { evaluation := client.io.shared.geometryTask.get.valid }
@@ -110,6 +132,7 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
     val config = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
     val original = sys.props.get("opengpu.tessellationTexturePrograms").map(Paths.get(_))
     val linked = original.nonEmpty
+    val grouped = sys.props.get("opengpu.tessellationGroupedTexture").contains("1")
     original.foreach { dir =>
       assert(Files.readString(dir.resolve("layout.args")).trim == "2 4 2 4 0 5")
     }
@@ -119,7 +142,8 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
         tessellationUniforms = true,
         cus = 2,
         sixStageTexture = true,
-        evaluationPatch = linked
+        evaluationPatch = linked,
+        groupedTexture = grouped
       )
     ) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(2); d.reset.poke(false.B)
@@ -142,6 +166,18 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
         d.io.samplerMemoryResponse.get.valid,
         d.io.samplerMemoryResponse.get.ready
       )
+      val groupMemory = d.io.groupMemoryRequest.map { request =>
+        val response = d.io.groupMemoryResponse.get
+        new WindowRecordTest.Memory(
+          request.bits,
+          response.bits,
+          request.valid,
+          request.ready,
+          response.valid,
+          response.ready
+        )
+      }
+      val texelMemory = groupMemory.getOrElse(sampler)
 
       def addi(rd: Int, value: Int): BigInt = (BigInt(value) << 20) | (BigInt(rd) << 7) | 0x13
       val samplePrefix = Vector(
@@ -198,11 +234,11 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
         val map = Vector.tabulate(8)(i => if (i == slot / 4) BigInt(95) << (7 * (slot % 4)) else BigInt(0))
       }
       val stages = Seq(
-        Stage(4, 17, 0x10000, BigInt("40000000", 16)),
-        Stage(5, 31, 0x20000, BigInt(if (linked) "3fc00000" else "41500000", 16))
+        Stage(4, 17, 0x10000, BigInt(if (grouped) "ff0000ff" else "40000000", 16)),
+        Stage(5, 31, 0x20000, BigInt(if (grouped) "ff000080" else if (linked) "3fc00000" else "41500000", 16))
       )
-      val format = TextureImageFormat.id(if (linked) "R32F" else "R32UI")
-      val resultType = if (linked) 0 else 1
+      val format = TextureImageFormat.id(if (grouped) "RGBA8" else if (linked) "R32F" else "R32UI")
+      val resultType = if (linked || grouped) 0 else 1
       val identity = Seq[BigInt](7, 11, 13)
       def words(address: Int, values: Seq[BigInt]): Unit =
         values.zipWithIndex.foreach { case (value, index) => sampler.putWord(address + 4 * index, value) }
@@ -278,9 +314,10 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
         words(
           s.samplerState,
           Seq[BigInt](BigInt("47585301", 16), 64, 1) ++ identity ++
-            Seq[BigInt](0, 0, 0, 0, 0, 0, 0, 0x41700000, 0, 3)
+            Seq[BigInt](0, if (grouped) 1 else 0, if (grouped) 1 else 0, 0, 0, 0, 0, 0x41700000, 0, 3)
         )
         sampler.putWord(s.texels, s.value)
+        groupMemory.foreach(_.putWord(s.texels, s.value))
       }
 
       val t = d.io.task.bits.patch
@@ -299,28 +336,44 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
       t.commandId.poke(3.U); t.evaluationKernel.kernelPc.poke(0x2000.U);
       t.outputComponents.poke((if (linked) 5 else 2).U)
 
-      val endpoints = Seq(BigInt(0), BigInt("3f000000", 16), BigInt("3f800000", 16))
+      val segments = if (grouped) 1 else 2
+      val endpoints =
+        if (grouped) Seq(BigInt(0), BigInt("3f800000", 16))
+        else Seq(BigInt(0), BigInt("3f000000", 16), BigInt("3f800000", 16))
+      val normalized = 128.0f / 255.0f
+      val expectedSample = if (grouped) BigInt(java.lang.Float.floatToRawIntBits(normalized)) else stages.last.value
+      val expectedExport = java.lang.Float.floatToRawIntBits(if (grouped) normalized + normalized + 1.0f else 4.0f)
       val inputPosition = Seq(BigInt("3e800000", 16), BigInt(0), BigInt(0), BigInt("3f800000", 16))
       var outputs = 0
       var allowTrap = false
+      val groupedResults = Array.fill(2)(0)
       def tick(): Unit = {
         program.drive(); sampler.drive()
+        groupMemory.foreach(_.drive())
         program.capture(); sampler.capture()
+        groupMemory.foreach(_.capture())
         d.io.uniformMemoryRequest.get.valid.expect(false.B)
+        d.io.groupResults.foreach(_.zipWithIndex.foreach { case (event, stage) =>
+          if (event.valid.peek().litToBoolean && event.bits.status.peek().litValue == 0) {
+            event.bits.fallback.expect(false.B)
+            event.bits.identity.generation.expect(13.U)
+            groupedResults(stage) += 1
+          }
+        })
         if (d.io.trap.valid.peek().litToBoolean) {
           assert(allowTrap, s"unexpected trap ${d.io.trap.bits.peek()}")
           d.io.trap.bits.taskId.expect(3.U)
         }
         if (d.io.out.valid.peek().litToBoolean) {
-          val segment = outputs % 2
+          val segment = outputs % segments
           for (i <- 0 until 2) {
             val vertex = d.io.out.bits.vertices(i)
             if (linked) {
               inputPosition.zipWithIndex.foreach { case (value, component) => vertex(component).expect(value.U) }
-              vertex(4).expect("h40800000".U) // sample + fetch + width = 1.5 + 1.5 + 1
+              vertex(4).expect(expectedExport.U)
             } else {
               vertex(0).expect(endpoints(segment + i).U)
-              vertex(1).expect(stages.last.value.U)
+              vertex(1).expect(expectedSample.U)
             }
           }
           outputs += 1
@@ -366,35 +419,41 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
       def finish(status: Int, count: Int): Unit = {
         until("completion")(d.io.completion.valid.peek().litToBoolean)
         d.io.completion.bits.status.expect(status.U)
-        d.io.completion.bits.published.expect((if (status == 0) 2 else 0).U)
+        d.io.completion.bits.published.expect((if (status == 0) segments else 0).U)
         d.io.evaluationOwned.expect(false.B)
         assert(outputs == count && sampler.pending.isEmpty && sampler.reply.isEmpty)
+        groupMemory.foreach(m => assert(m.pending.isEmpty && m.reply.isEmpty))
+        d.io.groupBusy.foreach(_.expect(false.B))
         d.io.completion.ready.poke(true.B); tick(); d.io.completion.ready.poke(false.B)
       }
-      start(); finish(0, 2)
+      start(); finish(0, segments)
       for (s <- stages) {
         val stageReads = sampler.seen.filter(r => (r.tag.toInt >> 1) == s.id - 4)
         assert(stageReads.forall(!_.write))
         assert(
-          Set(s.root, s.root + 64, s.selected, s.image, s.level, s.texels)
+          Set(s.root, s.root + 64, s.selected, s.image, s.level)
             .subsetOf(stageReads.map(_.address.toInt).toSet)
         )
+        assert(texelMemory.seen.exists(r => r.address == s.texels && !r.write))
       }
+      if (grouped) assert(groupedResults.forall(_ > 0))
       val heldTexel = BigInt(stages.last.texels)
       for (lateFault <- Seq(false, true)) {
-        sampler.holdResponseAt = Set(heldTexel)
+        texelMemory.holdResponseAt = Set(heldTexel)
         start()
-        until("held TES texel")(sampler.pending.exists(r => r.address == heldTexel && (r.tag.toInt >> 1) == 1))
+        until("held TES texel")(
+          texelMemory.pending.exists(r => r.address == heldTexel && (grouped || (r.tag.toInt >> 1) == 1))
+        )
         allowTrap = true
         d.io.cancel.poke(true.B); tick(); d.io.cancel.poke(false.B)
         for (_ <- 0 until 8) { tick(); d.io.completion.valid.expect(false.B) }
-        if (lateFault) sampler.faultAt = Set(heldTexel)
-        sampler.holdResponseAt = Set.empty
-        finish(if (lateFault) 2 else 4, 2)
-        sampler.faultAt = Set.empty
+        if (lateFault) texelMemory.faultAt = Set(heldTexel)
+        texelMemory.holdResponseAt = Set.empty
+        finish(if (lateFault) 2 else 4, segments)
+        texelMemory.faultAt = Set.empty
         allowTrap = false
       }
-      start(); finish(0, 4)
+      start(); finish(0, 2 * segments)
     }
   }
 

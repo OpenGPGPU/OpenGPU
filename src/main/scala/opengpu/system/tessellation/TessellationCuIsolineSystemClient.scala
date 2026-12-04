@@ -26,7 +26,8 @@ class TessellationCuIsolineSystemClient(
     tessellationUniforms: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
-    sixStageTexture: Boolean = false
+    sixStageTexture: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -46,6 +47,7 @@ class TessellationCuIsolineSystemClient(
       false
     )
   require(!sixStageTexture || tessellationUniforms, "six-stage texture retains checked tessellation uniforms")
+  require(!groupedTexture || sixStageTexture)
   // Preserve the previous full JVM constructor with the language service disabled.
   def this(
       config: GpuConfig,
@@ -59,6 +61,7 @@ class TessellationCuIsolineSystemClient(
   require(numComputeUnits > 0)
   val io = IO(new Bundle {
     val samplerMemoryRequest = if (sixStageTexture) Some(Decoupled(new ComputeMemoryRequest(config, 64, 4))) else None
+    val samplerGrouped = if (groupedTexture) Some(new NativeRgba8TextureRendererPorts(numComputeUnits, 2)) else None
     val samplerMemoryResponse =
       if (sixStageTexture) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 4)))) else None
     val inputPatchBinding =
@@ -102,7 +105,8 @@ class TessellationCuIsolineSystemClient(
   private val scope = Reg(new TessellationUniformTaskResources)
   private val textureScope = if (sixStageTexture) Some(Reg(new SixStageTextureTaskResources)) else None
   private val sampler =
-    if (sixStageTexture) Some(Module(new CheckedStageTextureCuService(config, idWidth, numComputeUnits, Seq(4, 5))))
+    if (sixStageTexture)
+      Some(Module(new CheckedStageTextureCuService(config, idWidth, numComputeUnits, Seq(4, 5), groupedTexture)))
     else None
   private val service =
     if (tessellationUniforms && !sixStageTexture)
@@ -263,6 +267,7 @@ class TessellationCuIsolineSystemClient(
     case None if sixStageTexture =>
       val u = sampler.get
       u.io.texture <> io.shared.texture; u.io.namespace := textureScope.get
+      if (groupedTexture) io.samplerGrouped.get <> u.io.grouped.get
       u.io.uniforms(0) := scope.control; u.io.uniforms(1) := scope.evaluation
       u.io.selectedStage := Mux(controlOffer || controlLive, 0.U, 1.U)
       u.io.commandId := tag; u.io.owned := io.shared.owned; u.io.taskIds := io.shared.taskIds
