@@ -88,6 +88,20 @@ class TessellationIsolineGeneratorSpec extends AnyFlatSpec {
       val segments = collect(d); assert(segments.size == 64 && segments.head._1 == 0 && segments.last._3 == one)
       assert(segments.zipWithIndex.forall { case (x, i) => x._1 == one * i / 64 && x._3 == one * (i + 1) / 64 });
       finish(d, 0)
+      for (points <- Seq(false, true)) {
+        begin(d, fp64, fp64, TessellationSpacing.equal, points)
+        val subdivisions = 64
+        val perLine = subdivisions + (if (points) 1 else 0)
+        val emitted = collect(d)
+        assert(emitted.size == subdivisions * perLine)
+        assert(emitted.zipWithIndex.forall { case ((start, y0, end, y1, point), index) =>
+          val y = one * (index / perLine) / subdivisions
+          val x = index % perLine
+          start == one * x / subdivisions && end == one * (x + (if (points) 0 else 1)) / subdivisions &&
+          y0 == y && y1 == y && point == points
+        })
+        finish(d, 0)
+      }
     }
   }
   it should "match independent coordinates across line counts and spacing modes" in {

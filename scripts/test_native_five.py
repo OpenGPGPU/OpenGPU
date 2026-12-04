@@ -17,9 +17,9 @@ import runpy
 import shutil
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
 from native_joint_geometry_mesa_oracle import (
-    DYNAMIC_LEVEL_MODES, FRACTIONAL_COORDINATE_MODES, FRACTIONAL_EVEN_COORDINATE_MODES, FRACTIONAL_ODD_COORDINATE_MODES,
-    FULL_COORDINATE_SCISSOR_MODES, LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES, POINT_COORDINATE_MODES, POINT_MODES,
-    QUAD_FAN_MODES, TESSELLATION_SPACING, TRIANGLE_FAN_MODES,
+    AMPLIFICATION_LEVELS, DYNAMIC_LEVEL_MODES, FRACTIONAL_COORDINATE_MODES, FRACTIONAL_EVEN_COORDINATE_MODES,
+    FRACTIONAL_ODD_COORDINATE_MODES, FULL_COORDINATE_SCISSOR_MODES, LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES,
+    POINT_COORDINATE_MODES, POINT_MODES, QUAD_FAN_MODES, TESSELLATION_SPACING, TRIANGLE_FAN_MODES, amplified_primitives,
 )
 from native_sample_graphics_inputs import snapshot
 from owner_process_lifetime import stop_group
@@ -49,7 +49,7 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
 
 def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=False, outer_level_1=1.0,
                              isoline_coordinates=False, corner_axis=None, inner_level=1.0, two_patches=False,
-                             dynamic_level_domain=None, full_input_patch=False):
+                             dynamic_level_domain=None, full_input_patch=False, amplification_level=None):
     control_header = control.read_text().split('layout(vertices=', 1)[0]
     evaluation_header = evaluation.read_text().split('layout(location=7)', 1)[0]
     signature = '    uint signature = defaults[0].x ^ defaults[255].w;\n'
@@ -61,7 +61,10 @@ def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=Fals
                     '        patchWords[29].w = 903u;\n') if mixed else ''
     if mixed and endpoints:
         patch_writes += '        patchWords[0].w = 227u;\n'
-    if dynamic_level_domain is None:
+    if amplification_level is not None:
+        outer_levels = (float(amplification_level),) * 4
+        inner_levels = (float(amplification_level),) * 2
+    elif dynamic_level_domain is None:
         outer_levels = (1.0, outer_level_1, 1.0, 1.0)
         inner_levels = (inner_level, inner_level)
     else:
@@ -167,6 +170,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            checked_textures=False):
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     dynamic_levels = tessellation_mode in DYNAMIC_LEVEL_MODES
+    amplification_level = AMPLIFICATION_LEVELS.get(tessellation_mode)
     fractional_even = tessellation_mode in FRACTIONAL_EVEN_COORDINATE_MODES
     fractional_odd = tessellation_mode in FRACTIONAL_ODD_COORDINATE_MODES
     outer_level_1 = 1.0
@@ -175,7 +179,8 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
     winding, axis = ORDERED_COORDINATE_MODES.get(tessellation_mode, (None, None))
     clockwise = tessellation_mode == 'fractional-odd' or winding == 'cw'
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
-        isoline_coordinates = index == 0 and tessellation_mode is not None and not dynamic_levels
+        isoline_coordinates = (index == 0 and tessellation_mode is not None and
+                               not dynamic_levels and amplification_level is None)
         quad_fan = index == 2 and tessellation_mode in QUAD_FAN_MODES
         ordered = (index != 0 and tessellation_mode in LEVEL_ONE_MODES or
                    index == 1 and tessellation_mode in TRIANGLE_FAN_MODES or quad_fan or
@@ -246,7 +251,8 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 'gl_in[0].gl_Position+vec4(gl_TessCoord.x,0.,0.,0.)', 'gl_in[0].gl_Position'))
         if tessellation_mode is not None:
             point = tessellation_mode in POINT_MODES
-            spacing = ('equal' if point or tessellation_mode in ORDERED_COORDINATE_MODES or dynamic_levels
+            spacing = ('equal' if point or tessellation_mode in ORDERED_COORDINATE_MODES or
+                       dynamic_levels or amplification_level is not None
                        else tessellation_mode.replace('-', '_'))
             if fractional_even:
                 spacing = 'fractional_even'
@@ -260,6 +266,14 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 old_layout, f'layout({domain},{spacing}_spacing{modifiers}) in;'))
             if point:
                 text = text.replace('layout(triangles) in;' if index else 'layout(lines) in;', 'layout(points) in;')
+            if amplification_level is not None:
+                # Publish all GS outputs for the retirement counters. Only the
+                # last primitive enters the bin arena and shades the target.
+                last = amplified_primitives(index, amplification_level) - 1
+                text = text.replace('gl_Position=gl_in[0].gl_Position;', f'''vec4 position=gl_in[0].gl_Position;
+position.z = gl_PrimitiveIDIn == {last} ? position.z : -2.0;
+gl_Position=position;
+''')
             if isoline_coordinates or corner_axis:
                 # Primitive IDs 0–3 use the inner 2×2 pixels; IDs 4–5 use the top row.
                 x_bits = '((primitive & 1u) << 31u)'
@@ -292,7 +306,7 @@ gl_Position = position;
                                      isoline_coordinates=isoline_coordinates, corner_axis=corner_axis,
                                      inner_level=3.0 if fractional_odd else 1.0, two_patches=two_patches,
                                      dynamic_level_domain=index if dynamic_levels else None,
-                                     full_input_patch=full_input_patch)
+                                     full_input_patch=full_input_patch, amplification_level=amplification_level)
         if checked_textures:
             vertex = directory / f'{name}.vert'
             control = directory / f'{name}.tesc'

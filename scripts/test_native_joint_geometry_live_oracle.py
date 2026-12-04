@@ -12,7 +12,7 @@ from unittest.mock import patch
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
     CONTEXT_SWITCH_RECORDS, IMAGE_OFFSET, ORDINARY_MASK_PITCH, POINT_X, POINT_Y, UNIFORM_RECOVERY_RECORDS,
-    expected_image, feedback_step, mesa_case, mesa_records, observe_context_mapping, uniform_graph,
+    amplified_primitives, expected_image, feedback_step, mesa_case, mesa_records, observe_context_mapping, uniform_graph,
     tessellation_coordinate_words, verify_mesa_images, verify_patch_variant_code,
 )
 
@@ -281,6 +281,21 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 wrong[index] += 1 if index == 27 else -1
             with self.assertRaisesRegex(ValueError, 'expected 20 GS primitives'):
                 receipt_words(dict(value, gnz3=wrong), 'held', 5, 7, row)
+
+    def test_tessellation_amplification_checks_gs_publication_before_clipping(self):
+        for level, counts in ((8, (64, 96, 128)), (64, (4096, 6144, 8192))):
+            for domain, count in enumerate(counts):
+                with self.subTest(level=level, domain=domain):
+                    self.assertEqual(amplified_primitives(domain, level), count)
+                    row = dict(self.row, domain=domain, tessellationPrimitives=1, tessellationClipped=count - 1)
+                    value = held(row)
+                    for word in (8, 21, 33):
+                        value['gnz3'][word] = 1
+                    value['gnz3'][16] = count
+                    self.assertEqual(len(receipt_words(value, 'held', 5, 7, row)), 220)
+                    value['gnz3'][16] -= 1
+                    with self.assertRaisesRegex(ValueError, f'expected {count} GS primitives'):
+                        receipt_words(value, 'held', 5, 7, row)
 
     def test_recovery_schedule_and_exact_mode_receipts(self):
         rows = synthetic_rows()

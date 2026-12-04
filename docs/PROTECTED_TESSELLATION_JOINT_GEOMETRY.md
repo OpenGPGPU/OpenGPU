@@ -1578,6 +1578,41 @@ for spacing in fractional-even fractional-odd; do
 done
 ```
 
+#### Tessellation amplification and clipping
+
+The amplification fixture submits ordinary Gallium PATCHES with all relevant
+levels set to 8 or 64 and equal spacing. The original GS emits one point per
+tessellated primitive and sets a near-plane rejection for every point except
+the final one. The GNZ3 oracle checks the published total and the single point
+that reaches the bin. The four 4×4 MSAA images encode the final primitive ID.
+
+| Level | Isoline primitives | Triangle primitives | Quad primitives |
+| ---: | ---: | ---: | ---: |
+| 8 | 64 | 96 | 128 |
+| 64 | 4096 | 6144 | 8192 |
+
+Linux ASan/UBSan preflight passed all 12 domain, level and patch-layout
+combinations. The Sv32 walk checked the original five programs, GNT layout
+and image owner. All 53 Python oracles and 19 focused Verilator checks passed.
+The component checks covered 4160 isoline points, 3169 triangle points,
+maximum quad subdivision and per-domain primitive ID and sequence overflow.
+The full-capacity DUT replay is pending.
+
+```sh
+python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.tessellation.TessellationIsolineGeneratorSpec opengpu.graphics.tessellation.TessellationTriangleGeneratorSpec opengpu.graphics.tessellation.TessellationQuadGeneratorSpec opengpu.system.TessellationViewportPublicationEndpointSpec'
+for level in 8 64; do
+  for domain in isoline triangle quad; do
+    python3.13 -B scripts/qualify_native_joint_geometry_live.py \
+      --gjp4-profile --full-capacity --ordinary-draw "$domain" \
+      --ordinary-patch-layout mixed --tessellation-mode "amplification-$level" \
+      --timeout 3600 --executor-build "$GJP4_FULL_OUT/executor" \
+      --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+  done
+done
+```
+
 ### Joint GS transform feedback
 
 The optional joint geometry pipeline sends original GS output through the
