@@ -499,6 +499,10 @@ extern "C" opengpu_native_five_link *opengpu_native_five_link_create_nir(const c
 {
     return static_cast<opengpu_native_five_link *>(compile(files, nullptr, 2, true));
 }
+extern "C" opengpu_native_five_link *opengpu_native_five_link_create_nir_textures(const char *const files[5])
+{
+    return static_cast<opengpu_native_five_link *>(compile(files, nullptr, 2, true, nullptr, true));
+}
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 extern "C" opengpu_native_five_link *opengpu_native_five_link_create_nir_feedback(
     const char *const files[5], const char *const varyings[], unsigned count,

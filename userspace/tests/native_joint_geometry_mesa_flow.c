@@ -30,6 +30,12 @@ enum { WIDTH = 4, HEIGHT = 4, IMAGE_PITCH = 192,
 static const unsigned stages[] = {0, 4, 5, 3, 1};
 static const enum pipe_shader_type pipe_stages[] = {PIPE_SHADER_VERTEX, PIPE_SHADER_TESS_CTRL,
     PIPE_SHADER_TESS_EVAL, PIPE_SHADER_GEOMETRY, PIPE_SHADER_FRAGMENT};
+static const uint32_t texture_colors[] = {
+    0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00,
+};
+static const uint32_t first_array_colors[] = {
+    0x11000080, 0x22008000, 0x33000044, 0x44550000, 0x550000ff, 0x66006000,
+};
 static struct native_kernel_session *session;
 static struct native_kernel_profile *profile;
 static const char *ordinary_session;
@@ -203,11 +209,16 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
         files[i] = filenames[i];
     }
     struct pipe_stream_output_info stream_output = {0};
-    assert(!checked_textures || (!bound_shaders && !feedback && !rebound_source));
-    struct opengpu_native_five_link *link = checked_textures ? opengpu_tess_frontend_texture_compile(files, NULL) : feedback ?
-        opengpu_native_five_link_create_nir_feedback(files, feedback->varyings, 3, feedback->interleaved,
-            &stream_output) :
-        opengpu_native_five_link_create_nir(files);
+    assert(!checked_textures || (!feedback && !rebound_source));
+    struct opengpu_native_five_link *link;
+    if (checked_textures)
+        link = bound_shaders ? opengpu_native_five_link_create_nir_textures(files) :
+            opengpu_tess_frontend_texture_compile(files, NULL);
+    else if (feedback)
+        link = opengpu_native_five_link_create_nir_feedback(files, feedback->varyings, 3, feedback->interleaved,
+            &stream_output);
+    else
+        link = opengpu_native_five_link_create_nir(files);
     assert(link);
     const struct {
         void *(*create)(struct pipe_context *, const struct pipe_shader_state *);
@@ -223,7 +234,7 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     void *shaders[5];
     assert(pipe->set_patch_vertices);
     pipe->set_patch_vertices(pipe, input_vertices);
-    for (unsigned s = 0; s < 5 && !checked_textures; s++) {
+    for (unsigned s = 0; s < 5 && (!checked_textures || bound_shaders); s++) {
         assert(callbacks[s].create && callbacks[s].bind && callbacks[s].destroy);
         struct pipe_shader_state state = {.type = PIPE_SHADER_IR_NIR};
         if (pipe_stages[s] == PIPE_SHADER_GEOMETRY)
@@ -272,7 +283,7 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
         }
     }
     assert(buffers[71] && rebound_slot && !opengpu_native_five_bind_ubos(link, pipe, buffers, offsets, sizes));
-    if (checked_textures) {
+    if (checked_textures && !bound_shaders) {
         for (unsigned s = 0; s < 5; ++s) {
             struct opengpu_native_tess_texture_link sampler;
             assert(!opengpu_tess_frontend_texture_stage_link(link, stages[s], &sampler));
@@ -699,10 +710,70 @@ static void make_patch_inputs(struct pipe_screen *screen, unsigned input_vertice
     }
 }
 
+static unsigned bind_ordinary_textures(struct pipe_context *pipe, enum joint_geometry_texture_recipe recipe)
+{
+    if (!recipe)
+        return 0;
+    const bool buffer = recipe == JOINT_GEOMETRY_TEXTURE_BUFFER;
+    assert(buffer || recipe == JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT);
+    const unsigned count = buffer ? 1 : 2;
+    const struct pipe_sampler_state sampler = {
+        .wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE, .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+        .min_img_filter = PIPE_TEX_FILTER_LINEAR, .mag_img_filter = PIPE_TEX_FILTER_LINEAR,
+        .min_mip_filter = PIPE_TEX_MIPFILTER_NONE, .max_lod = 4.0f,
+    };
+    void *state = buffer ? NULL : pipe->create_sampler_state(pipe, &sampler);
+    assert(buffer || state);
+    for (unsigned stage = 0; stage < ARRAY_SIZE(pipe_stages); ++stage) {
+        struct pipe_sampler_view *views[2] = {0};
+        for (unsigned slot = 0; slot < count; ++slot) {
+            const unsigned format = PIPE_FORMAT_R8G8B8A8_UNORM;
+            const unsigned target = buffer ? PIPE_BUFFER : PIPE_TEXTURE_2D;
+            const unsigned width = buffer ? 72 : (slot == 0 ? 2 : 1);
+            const struct pipe_resource templ = {.target = target, .format = format,
+                .width0 = width, .height0 = 1, .depth0 = 1, .array_size = 1, .bind = PIPE_BIND_SAMPLER_VIEW};
+            assert(pipe->screen->is_format_supported(pipe->screen, format, target, 1, 1, templ.bind));
+            struct pipe_resource *texture = pipe->screen->resource_create(pipe->screen, &templ);
+            assert(texture);
+            struct pipe_sampler_view view_template = {.format = format, .target = target,
+                .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_Y,
+                .swizzle_b = PIPE_SWIZZLE_Z, .swizzle_a = PIPE_SWIZZLE_W};
+            uint32_t *words = (uint32_t *)bos[handle_of(texture)].data;
+            if (buffer) {
+                view_template.u.buf.offset = 64;
+                view_template.u.buf.size = 8;
+                words[16] = 0xff000000;
+                words[17] = texture_colors[stages[stage]];
+            } else {
+                words[0] = slot == 0 ? first_array_colors[stages[stage]] : texture_colors[stages[stage]];
+                if (slot == 0)
+                    words[1] = words[0];
+            }
+            views[slot] = pipe->create_sampler_view(pipe, texture, &view_template);
+            assert(views[slot]);
+            pipe_resource_reference(&texture, NULL);
+        }
+        void *samplers[2] = {state, state};
+        pipe->bind_sampler_states(pipe, pipe_stages[stage], 0, count, samplers);
+        pipe->set_sampler_views(pipe, pipe_stages[stage], 0, count, 0, true, views);
+    }
+    if (state)
+        pipe->delete_sampler_state(pipe, state);
+    return count;
+}
+
+static void unbind_ordinary_textures(struct pipe_context *pipe, unsigned count)
+{
+    for (unsigned stage = 0; count && stage < ARRAY_SIZE(pipe_stages); ++stage) {
+        pipe->set_sampler_views(pipe, pipe_stages[stage], 0, 0, count, false, NULL);
+        pipe->bind_sampler_states(pipe, pipe_stages[stage], 0, count, NULL);
+    }
+}
+
 static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources, const char *directory,
                                  unsigned context, unsigned domain, bool cpu_preflight, bool attribute_capacity,
                                  enum patch_recipe patch, const struct feedback_link_case *feedback,
-                                 bool feedback_append)
+                                 bool feedback_append, enum joint_geometry_texture_recipe texture_recipe)
 {
     const bool instanced_patches = getenv("OPENGPU_TEST_INSTANCED_PATCHES") != NULL;
     const unsigned attributes = attribute_capacity ? WIDE_ATTRIBUTES : instanced_patches ? 2 : 1;
@@ -718,7 +789,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     void *shaders[5];
     struct opengpu_native_five_source *source =
         compile_sources(pipe, sources, domain, input_vertices, MUTATE_NONE, false, level_index,
-                        shaders, feedback, JOINT_GEOMETRY_TEXTURE_NONE, NULL);
+                        shaders, feedback, texture_recipe, NULL);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
     assert(shader.fragment.metadata.writes_sample_mask &&
@@ -726,6 +797,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     check_patch_layout(&shader, domain, patch, input_vertices);
     write_code(&shader, 0, directory);
     opengpu_native_five_source_destroy(source);
+    unsigned sampler_views = bind_ordinary_textures(pipe, texture_recipe);
 
     struct pipe_screen *screen = pipe->screen;
     const struct pipe_resource image_templ = {.target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_R32G32B32A32_UINT,
@@ -857,12 +929,15 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
             assert(!transfer && errno == ETIME && ordinary_waits == 3 &&
                 native_kernel_syncobj_status(session, ordinary_syncobj) == 0);
             screen->fence_reference(screen, &fence, NULL);
+            unbind_ordinary_textures(pipe, sampler_views);
+            sampler_views = 0;
             joint_geometry_live_export(session, directory);
             joint_geometry_live_run(session, 1, true, JOINT_GEOMETRY_LIVE_NORMAL, false);
         }
         assert(screen->fence_finish(screen, pipe, fence, 0));
         screen->fence_reference(screen, &fence, NULL);
     }
+    unbind_ordinary_textures(pipe, sampler_views);
     pipe->bind_vertex_elements_state(pipe, NULL);
     pipe->delete_vertex_elements_state(pipe, elements);
     pipe->bind_blend_state(pipe, NULL);
@@ -962,12 +1037,6 @@ static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context
 static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen *screen,
     struct opengpu_native_joint_texture_binding *bindings, unsigned domain, enum joint_geometry_texture_recipe recipe)
 {
-    static const uint32_t colors[] = {
-        0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00,
-    };
-    static const uint32_t first_array_colors[] = {
-        0x11000080, 0x22008000, 0x33000044, 0x44550000, 0x550000ff, 0x66006000,
-    };
     const unsigned stages = OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT;
     const unsigned per_stage = OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS / stages;
     const bool stencil = recipe == JOINT_GEOMETRY_TEXTURE_LAYERED && domain == 1;
@@ -984,13 +1053,13 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
     texels[0] = 0xff000000;
     for (unsigned stage = 0; stage < stages; ++stage) {
         uint32_t *selected_texels = texels + (stage + 1) * stride / sizeof(*texels);
-        selected_texels[0] = buffer ? texels[0] : colors[stage];
+        selected_texels[0] = buffer ? texels[0] : texture_colors[stage];
         if (sampler_array) {
             uint32_t *first = selected_texels + stages * stride / sizeof(*texels);
             first[0] = first[1] = first_array_colors[stage];
         }
         if (buffer)
-            selected_texels[1] = colors[stage];
+            selected_texels[1] = texture_colors[stage];
         if (recipe == JOINT_GEOMETRY_TEXTURE_GATHER) {
             /* Nonzero TCS level at exactly the expected tap for each domain. */
             const unsigned control_tap[] = {9, 4, 1};
@@ -1255,6 +1324,10 @@ int main(int argc, char **argv)
     if (!strcmp(option, "--multisample-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
     if (!strcmp(option, "--border-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_BORDER;
     if (!strcmp(option, "--sampler-arrays")) texture_recipe = JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
+    const int ordinary_arrays = draw_option_domain(option, "--ordinary-sampler-arrays-");
+    const int ordinary_buffer = draw_option_domain(option, "--ordinary-buffer-textures-");
+    if (ordinary_arrays >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
+    if (ordinary_buffer >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_BUFFER;
     const bool checked_textures = texture_recipe != JOINT_GEOMETRY_TEXTURE_NONE;
     enum joint_geometry_live_recipe recipe = JOINT_GEOMETRY_LIVE_NORMAL;
     if (!strcmp(option, "--uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_RECOVERY;
@@ -1285,6 +1358,10 @@ int main(int argc, char **argv)
     const bool full_patch_run = !strcmp(option, "--full-patch") || paired_full_patch || full_patch_endpoints;
     const bool mixed_patch_run = !strcmp(option, "--mixed-patch") || paired_mixed_patch || mixed_patch_endpoints;
     int ordinary_domain = draw_option_domain(option, "--ordinary-draw-");
+    if (ordinary_arrays >= 0)
+        ordinary_domain = ordinary_arrays;
+    if (ordinary_buffer >= 0)
+        ordinary_domain = ordinary_buffer;
     if (ordinary_full >= 0)
         ordinary_domain = ordinary_full;
     if (ordinary_mixed >= 0)
@@ -1332,6 +1409,7 @@ int main(int argc, char **argv)
               "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
               "--ordinary-full-patch-N|--ordinary-mixed-patch-N|"
               "--ordinary-full-patch-attributes-N|--ordinary-mixed-patch-attributes-N|"
+              "--ordinary-sampler-arrays-N|--ordinary-buffer-textures-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N|"
               "--checked-textures|--buffer-textures|--gather-textures|--layered-textures|--multisample-textures|--border-textures|--sampler-arrays] "
               "[--gjp3-profile|--gjp4-profile] [--hold-companion-read [--paired-recovery]]\n",
@@ -1382,7 +1460,7 @@ int main(int argc, char **argv)
             check_feedback_link(pipe, argv[1]);
         else
             submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight, attribute_capacity,
-                patch, feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append);
+                patch, feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append, texture_recipe);
         pipe->destroy(pipe);
         screen->destroy(screen);
         assert(!native_kernel_session_destroy(session));
