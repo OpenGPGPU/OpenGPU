@@ -8,6 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 import re
 import struct
+from native_sample_owner_oracle import INTERPOLATION_CASE
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -75,7 +76,7 @@ def vector_memory(store, base, vector):
     return 1 << 25 | base << 15 | 6 << 12 | vector << 7 | (0x27 if store else 7)
 
 
-def vertex_program():
+def vertex_program(interpolation=False):
     """RV32/SoA native VS: position attribute + 64 distinct FP32 constants."""
     code = [rv_i(0x13, 7, 1, 8, 2), rv_add(7, 1, 7), rv_i(0x57, 10, 7, 0, 16)]
 
@@ -92,21 +93,25 @@ def vertex_program():
         code.append(vector_memory(True, 6, 1))
     for slot in range(16):
         for component in range(4):
-            value = (4 * slot + component + 1) / 16
-            bits, = struct.unpack('<I', struct.pack('<f', value))
-            high = (bits + 2048) & 0xfffff000
-            code.append(high | 12 << 7 | 0x37)  # LUI x12: exact float bits.
-            if bits & 4095:
-                code.append(rv_i(0x13, 12, 0, 12, bits & 4095))
-            code.append(0x17 << 26 | 1 << 25 | 12 << 15 | 4 << 12 | 1 << 7 | 0x57)  # vmv.v.x v1,x12
+            if interpolation and slot == 15:
+                address(5, component)
+                code.append(vector_memory(False, 5, 1))
+            else:
+                value = (4 * slot + component + 1) / 16
+                bits, = struct.unpack('<I', struct.pack('<f', value))
+                high = (bits + 2048) & 0xfffff000
+                code.append(high | 12 << 7 | 0x37)  # LUI x12: exact float bits.
+                if bits & 4095:
+                    code.append(rv_i(0x13, 12, 0, 12, bits & 4095))
+                code.append(0x17 << 26 | 1 << 25 | 12 << 15 | 4 << 12 | 1 << 7 | 0x57)  # vmv.v.x v1,x12
             address(6, 11 + 4 * slot + component)
             code.append(vector_memory(True, 6, 1))
     code.append(0x30500073)  # CEASE after every output store.
-    require(len(code) == 420, 'independent VS length')
-    return struct.pack('<420I', *code)
+    require(len(code) == (428 if interpolation else 420), 'independent VS length')
+    return struct.pack('<%dI' % len(code), *code)
 
 
-def original_view(space, description, view, size):
+def original_view(space, description, view, size, *, writable=True):
     """Bind plan handle -> original GEM -> exact physical view -> real PTE."""
     require(type(view) is dict, 'missing original plan view')
     handle, offset = number(view.get('handle')), number(view.get('offset'), 64)
@@ -122,19 +127,21 @@ def original_view(space, description, view, size):
     require((pa, pa + allocation) in [(r['first'], r['end']) for r in description.get('allocations', [])],
             'original GEM outside actual allocation inventory')
     va = number(view.get('viewVA'))
-    require(va % 4096 == 0 and space.physical(va, size, writable=True) == pa,
+    require(va % 4096 == 0 and space.physical(va, size, writable=writable) == pa,
             'plan view does not match actual owner mapping/PTE')
     return va
 
 
 def records(space, description, meta, code):
     """Construct canonical bytes without reading the records under test."""
+    interpolation = description.get('caseId') == INTERPOLATION_CASE
     require(len(meta) == 15 and tuple(meta[:5]) == (1, 6, 75, 512, 47616) and
             tuple(meta[9:14]) == (1, 0, 128, 16, 4) and meta[7] in (0, 1) and
             type(code) is bytes and len(code) == meta[14] * 4,
             'wrong ordinary compiler layout')
     require((description.get('width'), description.get('height'), description.get('context'),
-             description.get('pass'), description.get('generation'), description.get('vertexWords')) == (4, 4, 7, 8, 9, 420),
+             description.get('pass'), description.get('generation'), description.get('vertexWords')) ==
+            (4, 4, 7, 8, 9, 428 if interpolation else 420),
             'wrong fixed geometry or identity')
     samples = number(description.get('samples'))
     require(samples in (1, 2, 4), 'unsupported sample count')
@@ -159,6 +166,13 @@ def records(space, description, meta, code):
     completion = dict(description.get('completionOriginal', {}), viewVA=description.get('completionVA'))
     require(completion.get('handle') not in handles | {vs.get('handle')}, 'aliased completion handle')
     completion_va = original_view(space, description, completion, 16384)
+    if interpolation:
+        vertex = description.get('vertexInput', {})
+        require(vertex.get('handle') not in handles | {vs.get('handle'), completion.get('handle')},
+                'aliased interpolation input handle')
+        vertex_va = original_view(space, description, vertex, 48, writable=False)
+        triangle = struct.pack('<12f', -1, -1, -.5, 1, 1, -1, -.5, 1, -1, 0, -.5, 1)
+        require(space.read(vertex_va, 48) == triangle, 'interpolation triangle input differs')
     images = {i.get('slot'): i for i in description.get('images', [])}
     require(len(images) == 5, 'wrong attachment inventory')
     for index in range(5):
@@ -168,7 +182,7 @@ def records(space, description, meta, code):
     job_va, frame_va, draw_va, state_va, fs_pc, vs_pc = [number(description.get(k)) for k in
         ('jobVA', 'frameVA', 'drawVA', 'stateVA', 'fragmentPC', 'vertexPC')]
     require(len({job_va, frame_va, draw_va, state_va, fs_pc, vs_pc}) == 6, 'aliased private records/code')
-    vs_code = vertex_program()
+    vs_code = vertex_program(interpolation)
     require(space.memory.read(space.physical(vs_pc, len(vs_code), executable=True), len(vs_code)) == vs_code,
             'VS RX differs from independent fixed native program')
     require(space.memory.read(space.physical(fs_pc, len(code), executable=True), len(code)) == code,
@@ -235,6 +249,16 @@ def records(space, description, meta, code):
                         342: vs_pc, 343: 0xffffffff, 344: 0xffffffff, 345: 16, 346: 1,
                         347: 4, 348: 4, 349: 0x3f800000, 351: 1}.items():
         draw.put(word, value, 33 if word in (337, 340) else 32)
+    if interpolation:
+        draw.put(40, 0)
+        draw.put(41, 0)
+        draw.set(DRAW_VERTEX_GEOMETRY_TOPOLOGY=4, DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_COUNT=3,
+                 DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_ATTRIBUTES0_ENABLED=1,
+                 DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_BINDINGS0_ALLOCATIONBASE=vertex_va,
+                 DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_BINDINGS0_ALLOCATIONLIMIT=vertex_va + 64,
+                 DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_BINDINGS0_BASE=vertex_va,
+                 DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_BINDINGS0_LIMIT=vertex_va + 48,
+                 DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_BINDINGS0_STRIDE=16)
     state = Record(128, 'opengpu_typed_fragment_state_abi.h', 'OPENGPU_TYPED_FRAGMENT_STATE_',
                    [0x47465301, 512, 1, 4, 7, 8, 9])
     tests_version = 2 if description.get('caseId') == 'alpha-to-coverage' and samples > 1 else 1
@@ -242,6 +266,8 @@ def records(space, description, meta, code):
                         39: mode, 46: 1, 47: 1, 54: fs_pc, 55: 16, 56: 6,
                         82: 1, 83: 6, 84: 1, 93: tests_version, 94: 1}.items():
         state.put(word, value)
+    if interpolation:
+        state.set(INTERPOLATIONPROGRAMVERSION=1)
     for engine, start in enumerate((48, 57, 63, 69)):
         base = resources[6, engine]
         # GFS scratch view order: allocationBase, allocationLimit(33), base,

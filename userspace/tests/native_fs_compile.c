@@ -3,20 +3,53 @@
 #include "opengpu_native_fs_emit.h"
 #include "opengpu_shader_validator.h"
 #include "opengpu_native_sample_transport_abi.h"
+#include "opengpu_native_uniform_emit.h"
 #include "tgsi/tgsi_parse.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static int compile_interpolation(const void *tokens,unsigned count,const char *path)
+{
+    struct opengpu_native_ordinary_fragment compiled;
+    if(opengpu_native_fragment_uniform_compile_ordinary(tokens,count,6,true,&compiled) ||
+        compiled.interpolation_version!=OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION)
+        return 4;
+    const struct opengpu_native_fragment_program_v2 *program=&compiled.program;
+    const struct opengpu_native_fragment_metadata_v2 *m=&program->metadata;
+    assert(m->varying_mask==(UINT64_C(3)<<60) && !m->flat_mask && !m->centroid_mask);
+    assert(!m->requires_uniform_owner && !compiled.sample_varyings);
+    assert(opengpu_native_shader_validate_words_primitive_inputs_profile(program->code,program->words,
+        m->prefix_bytes,128,1,6,0,16,4,true,false,false,true,false,true));
+    assert(!opengpu_native_shader_validate_words_primitive_inputs_profile(program->code,program->words,
+        m->prefix_bytes,128,1,6,0,16,4,true,false,false,true,false,false));
+    struct opengpu_native_fs_program packet={.metadata={
+        .abi_version=m->abi_version,.input_arrays=m->input_arrays,.array_stride=m->array_stride,
+        .prefix_bytes=m->prefix_bytes,.used_sysvals=m->used_sysvals,.output_color_mask=m->output_color_mask,
+        .writes_depth=m->writes_depth,.writes_sample_mask=m->writes_sample_mask,
+        .requires_sample_owner=m->requires_sample_owner,.requires_geometry_owner=m->requires_geometry_owner,
+        .thread_capacity=m->thread_capacity,.varying_slots=m->varying_slots,.color_slots=m->color_slots},
+        .varying_mask=m->varying_mask,.words=program->words};
+    memcpy(packet.code,program->code,program->words*sizeof(program->code[0]));
+    return opengpu_native_fs_write(path,&packet)?5:0;
+}
+
 int main(int argc,char **argv)
 {
-    if(argc!=4){fprintf(stderr,"usage: native-fs-compile source.frag output.ognsf 6|7\n");return 2;}
+    if(argc!=4){fprintf(stderr,"usage: native-fs-compile source.frag output.ognsf 6|7|gss3\n");return 2;}
+    const bool interpolation=!strcmp(argv[3],"gss3");
     unsigned version=!strcmp(argv[3],"6")?6:!strcmp(argv[3],"7")?7:0;
-    if(!version)return 2;
+    if(!version&&!interpolation)return 2;
     void *f=native_fs_frontend_compile(argv[1],argv[2]);if(!f)return 3;
+    const void *tokens=native_fs_frontend_tokens(f);unsigned count=native_fs_frontend_token_words(f);
+    if(interpolation){
+        const int status=compile_interpolation(tokens,count,argv[2]);
+        native_fs_frontend_destroy(f);
+        return status;
+    }
     struct opengpu_native_fs_config c={version,128,16,4,1,version==7};
     struct opengpu_native_fs_program p;
-    const void *tokens=native_fs_frontend_tokens(f);unsigned count=native_fs_frontend_token_words(f);
     if(opengpu_native_fs_emit(tokens,count,&c,&p)){native_fs_frontend_destroy(f);return 4;}
     /* Cross-check the public capability's max input arrays, varying/MRT/sample
      * fields. The consumer must separately check actual MMIO and owner gates. */

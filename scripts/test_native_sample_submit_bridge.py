@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import unittest
 
-from owner_resource_contract import FULL_WORDS, SAMPLE_COVERAGE_WORDS, SAMPLE_WORDS, V1_WORDS
+from owner_resource_contract import FULL_WORDS, SAMPLE_COVERAGE_WORDS, SAMPLE_INTERPOLATION_WORDS, SAMPLE_WORDS, V1_WORDS
 from test_native_submit import write_bodies
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +30,8 @@ def build_bridge(out: Path, sanitize: bool = False, live: bool = False) -> Path:
     tables = []
     profiles = [('sample', SAMPLE_WORDS), ('layered', FULL_WORDS), ('legacy', V1_WORDS)]
     if live:
-        profiles.append(('sample_coverage', SAMPLE_COVERAGE_WORDS))
+        profiles.extend((('sample_coverage', SAMPLE_COVERAGE_WORDS),
+                         ('sample_interpolation', SAMPLE_INTERPOLATION_WORDS)))
     for name, source in profiles:
         words = [(w['address'], w['value']) for w in source] + auxiliary
         body = ',\n'.join('{%#xu,%s}' % (a, v if isinstance(v, str) else '%#xu' % v) for a, v in words)

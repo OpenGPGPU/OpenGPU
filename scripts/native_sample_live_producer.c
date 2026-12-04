@@ -11,15 +11,17 @@
 
 #include "native_sample_live_transport.h"
 
-static void live_profile(struct native_kernel_session *s,const char *path,bool coverage)
+static void live_profile(struct native_kernel_session *s,const char *path,bool coverage,bool interpolation)
 {
     struct native_kernel_profile_word words[117];
-    live_profile_words(path,coverage?sample_coverage_expected_profile:sample_expected_profile,words);
+    live_profile_words(path,interpolation?sample_interpolation_expected_profile:
+        coverage?sample_coverage_expected_profile:sample_expected_profile,words);
     struct bridge_profile p={words,117};struct opengpu_native_source_limits limits={0};bool layered=false,sample=false;
     u32 id=profile_read(&p,GPU_REG_ID),caps=profile_read(&p,GPU_REG_CAPABILITIES);
     live_require((id&0xffff0000u)==0x47550000u && profile_read(&p,0x320)==1048576 &&
         opengpu_read_native_sample_transport_limits(id,profile_read(&p,0x368),caps,0x1000,&p,profile_read,&limits,&layered,&sample) &&
-        layered && sample && coverage==opengpu_native_sample_alpha_to_coverage(&limits),"actual profile cache validation");
+        layered && sample && (coverage||interpolation)==opengpu_native_sample_alpha_to_coverage(&limits) &&
+        interpolation==opengpu_native_sample_fragment_interpolation(&limits),"actual profile cache validation");
     struct opengpu_native_sample_word observed[117];
     for(unsigned i=0;i<117;i++)observed[i]=(struct opengpu_native_sample_word){words[i].address,words[i].value};
     live_require(!opengpu_native_sample_runtime_decode(observed,117,&sample_runtime),"private112 runtime discovery");
@@ -38,7 +40,7 @@ static unsigned vertex_address(u32 *code,unsigned n,unsigned rd,unsigned base,un
     code[n++]=10u<<20|base<<15|rd<<7|0x33;
     return n;
 }
-static unsigned live_vertex(u32 *code)
+static unsigned live_vertex(u32 *code,bool interpolation)
 {
     /* Same real vector/SoA ISA as NativeProductShaderPrograms: x1 kernarg,
      * x8 localLinearBase*4, 128-lane arrays. ABI1 has no shader-written valid
@@ -51,12 +53,18 @@ static unsigned live_vertex(u32 *code)
         code[n++]=(1u<<25)|(6u<<15)|(6u<<12)|(1u<<7)|0x27;
     }
     for(unsigned component=0;component<64;component++){
-        /* Exact FP32 (component+1)/16, all slots/components distinct. */
-        unsigned value=component+1,top=0;while((1u<<(top+1))<=value)++top;
-        u32 bits=(top+123u)<<23|((value<<(23-top))&0x7fffff);
-        unsigned high=(bits+2048)>>12;int low=(int)bits-(int)(high<<12);
-        code[n++]=high<<12|12u<<7|0x37;if(low)code[n++]=vertex_addi(12,12,low);
-        code[n++]=(0x17u<<26)|(1u<<25)|(12u<<15)|(4u<<12)|(1u<<7)|0x57;
+        if(interpolation && component>=60){
+            /* The interpolation case copies position into generic slot 15. */
+            n=vertex_address(code,n,5,7,512*(component-60));
+            code[n++]=(1u<<25)|(5u<<15)|(6u<<12)|(1u<<7)|7;
+        }else{
+            /* Exact FP32 (component+1)/16, all slots/components distinct. */
+            unsigned value=component+1,top=0;while((1u<<(top+1))<=value)++top;
+            u32 bits=(top+123u)<<23|((value<<(23-top))&0x7fffff);
+            unsigned high=(bits+2048)>>12;int low=(int)bits-(int)(high<<12);
+            code[n++]=high<<12|12u<<7|0x37;if(low)code[n++]=vertex_addi(12,12,low);
+            code[n++]=(0x17u<<26)|(1u<<25)|(12u<<15)|(4u<<12)|(1u<<7)|0x57;
+        }
         n=vertex_address(code,n,6,7,(11+component)*512);
         code[n++]=(1u<<25)|(6u<<15)|(6u<<12)|(1u<<7)|0x27;
     }
@@ -72,6 +80,23 @@ static void live_draw(struct native_test_record *r,struct drm_opengpu_native_lay
     r->state[46]=r->state[47]=1;
     memset(&plan->draw.vertex_uniforms,0,sizeof(plan->draw.vertex_uniforms));
     plan->draw.vertex_program.bytes=vs_words*4;
+}
+static void live_interpolation_triangle(struct native_kernel_session *s,struct native_test_record *r,
+    struct drm_opengpu_native_layered_draw_plan *plan)
+{
+    const float triangle[]={-1,-1,-.5,1, 1,-1,-.5,1, -1,0,-.5,1};
+    const unsigned handle=++test_next_handle;
+    void *input=native_kernel_original_allocate(s,handle,4096);
+    live_require(input!=NULL,"interpolation vertex input GEM");
+    memcpy(input,triangle,sizeof(triangle));
+    plan->draw.bindings[0]=(struct drm_opengpu_compute_uniform_view){.handle=handle,.bytes=sizeof(triangle)};
+    r->draw[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_TOPOLOGY_WORD]=4;
+    r->draw[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_COUNT_WORD]=3;
+    r->draw[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_ATTRIBUTES0_ENABLED_WORD]=1;
+    r->draw[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_BINDINGS0_STRIDE_WORD]=16;
+    r->draw[40]=r->draw[41]=0;
+    r->state[OPENGPU_TYPED_FRAGMENT_STATE_INTERPOLATIONPROGRAMVERSION_WORD]=
+        OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION;
 }
 static u32 live_resource_va(const struct opengpu_private_snapshot *owner,u64 physical,u64 bytes)
 {
@@ -129,6 +154,13 @@ static void live_inputs(struct native_kernel_session *s,struct native_test_recor
     fprintf(f,"],\"vertexScratch\":{\"handle\":%u,\"offset\":%llu,\"viewBytes\":%llu,\"viewVA\":%u,\"allocationPhysical\":%llu,\"allocationBytes\":%llu}",
         scratch->handle,(unsigned long long)scratch->offset,(unsigned long long)scratch->bytes,live_resource_va(owner,pa+scratch->offset,scratch->bytes),
         (unsigned long long)pa,(unsigned long long)bytes);
+    const struct drm_opengpu_compute_uniform_view *vertex=&plan->draw.bindings[0];
+    if(vertex->handle){
+        live_require(!native_kernel_original_physical(s,vertex->handle,&pa,&bytes),"vertex input original backing");
+        fprintf(f,",\"vertexInput\":{\"handle\":%u,\"offset\":%llu,\"viewBytes\":%llu,\"viewVA\":%u,\"allocationPhysical\":%llu,\"allocationBytes\":%llu}",
+            vertex->handle,(unsigned long long)vertex->offset,(unsigned long long)vertex->bytes,
+            live_resource_va(owner,pa+vertex->offset,vertex->bytes),(unsigned long long)pa,(unsigned long long)bytes);
+    }
     live_maps_json(f,s,owner);
     fputs("}\n",f);live_require(!native_mmio_close(f,path,temporary),"inputs publication");
 }
@@ -140,14 +172,16 @@ int main(int argc,char **argv)
     live_require(*argv[5]!=0,"case ID");for(const char *q=argv[5];*q;q++)live_require((*q>='a'&&*q<='z')||(*q>='0'&&*q<='9')||*q=='-'||*q=='_',"case ID characters");
     struct sample_program p={0};live_require(read_program(argv[1],&p) && valid_program(&p),"ordinary ABI6 compiler contract");
     const bool coverage=!strcmp(argv[5],"alpha-to-coverage");
+    const bool interpolation=!strcmp(argv[5],"explicit-interpolation");
     struct native_kernel_session *s=native_kernel_session_create(7);live_require(s!=NULL,"session create");
-    live_profile(s,argv[2],coverage);
+    live_profile(s,argv[2],coverage,interpolation);
     unsigned samples=(unsigned)strtoul(argv[4],NULL,10);test_next_handle=3;
-    u32 *vs=native_kernel_original_allocate(s,1,4096);live_require(vs!=NULL,"VS GEM");unsigned vs_words=live_vertex(vs);
+    u32 *vs=native_kernel_original_allocate(s,1,4096);live_require(vs!=NULL,"VS GEM");unsigned vs_words=live_vertex(vs,interpolation);
     live_require(native_kernel_original_allocate(s,2,4096)!=NULL,"defaults GEM");
     void *fs=native_kernel_original_allocate(s,3,4096);live_require(fs!=NULL,"FS GEM");memcpy(fs,p.bytes,p.meta[14]*4);
     struct native_test_record *r=calloc(1,sizeof(*r));struct drm_opengpu_native_layered_draw_plan *plan=calloc(1,sizeof(*plan));live_require(r&&plan,"record allocation");
     make_record(s,r,plan,&p,samples);live_draw(r,plan,vs_words);
+    if(interpolation)live_interpolation_triangle(s,r,plan);
     if(coverage && samples>1)
         r->state[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD]=OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE;
     live_require(opengpu_native_shader_validate_words_sample_inputs(vs,vs_words,40960,128,0,1,1,16,0,true,false,false,false),"vertex shader validation");

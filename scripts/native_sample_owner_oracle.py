@@ -1,6 +1,6 @@
 """Independent sample images/GNY2 and exact original physical byte guards.
 
-This checks the fixed fresh 4x4 point recipe, not arbitrary native draws. It
+This checks the fixed fresh 4x4 point and interpolation triangle recipes. It
 never interprets shader instructions. A supplied OGNSF packet is byte-bound to
 private RX; its original ESSL compilation provenance is a separate obligation.
 """
@@ -11,19 +11,21 @@ import struct
 from compute_owner_oracle import SparseMemory
 from compute_owner_protocol import required_flags, uint
 from native_sample_owner_protocol import profile_bytes
-from owner_resource_contract import SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE
+from owner_resource_contract import SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE
 
 ROOT = Path(__file__).resolve().parents[1]
 ALPHA_COVERAGE_CASE = 'alpha-to-coverage'
+INTERPOLATION_CASE = 'explicit-interpolation'
 CASES = {'sample': (7, 1, 0, 0), 'mask-depth': (7, 1, 1, 1),
          'mask-depth-keep': (7, 1, 1, 1), 'mrt': (3, 15, 0, 0),
          'varying': (18, 8, 0, 0), 'signedness': (5, 1, 0, 0),
          'truncation': (3, 1, 0, 0), 'sample-qualifier': (84, 1, 0, 0),
-         ALPHA_COVERAGE_CASE: (7, 3, 1, 1)}
+         ALPHA_COVERAGE_CASE: (7, 3, 1, 1), INTERPOLATION_CASE: (19, 1, 0, 0)}
 
 
 def case_owner_profile(case):
-    return SAMPLE_COVERAGE_PROFILE if case == ALPHA_COVERAGE_CASE else SAMPLE_PROFILE
+    return {ALPHA_COVERAGE_CASE: SAMPLE_COVERAGE_PROFILE,
+            INTERPOLATION_CASE: SAMPLE_INTERPOLATION_PROFILE}.get(case, SAMPLE_PROFILE)
 
 
 def require(value, message):
@@ -184,6 +186,24 @@ def sample_value(case, slot, sample, samples):
     return (.25,) * 4
 
 
+def interpolation_value(x, y, slot, sample, samples):
+    # The vertices cover x + 2*y < 4 in window space. All sample positions
+    # have a fractional edge distance, so no top-left tie affects coverage.
+    locations = {1: ((.5, .5),), 2: ((.25, .25), (.75, .75)),
+                 4: ((.25, .25), (.75, .25), (.25, .75), (.75, .75))}[samples]
+    covered = tuple(x + dx + 2 * (y + dy) < 4 for dx, dy in locations)
+    if slot == 4:
+        return (.25 if covered[sample] else 1.0,)
+    if slot or not covered[sample]:
+        return (.25,) * 4
+    dx, dy = locations[sample]
+    centroid_x = locations[covered.index(True)][0]
+    # Varying XY simply copies clip-space XY with W=1. The viewport maps
+    # window position back by x/2-1 and y/2-1 at any interpolation location.
+    return ((x + .5) / 2 - 1, (x + centroid_x) / 2 - 1,
+            (x + dx) / 2 - 1, (y + .5 + dy / 4) / 2 - 1)
+
+
 def verify_guards(initial, returned, allowed):
     allowed = sorted(allowed)
     require(all(a[1] <= b[0] for a, b in zip(allowed, allowed[1:])), 'overlapping output/work views')
@@ -202,9 +222,10 @@ def verify_guards(initial, returned, allowed):
 
 
 def verify(initial, returned, description, program_data, capture_data, observed_profile):
+    interpolation = description.get('caseId') == INTERPOLATION_CASE
     required_flags(description, dict(schema='opengpu-native-sample-inputs-v1', gpuExecuted=False,
         width=4, height=4, context=7, **{'pass': 8}, generation=9,
-        origin='lower-left-half-integer', vertexWords=420, completionBytes=16384))
+        origin='lower-left-half-integer', vertexWords=428 if interpolation else 420, completionBytes=16384))
     case, samples = description.get('caseId'), uint(description.get('samples'))
     require(samples in (1, 2, 4), 'unsupported sample count')
     meta, code = program(program_data, case)
@@ -274,8 +295,10 @@ def verify(initial, returned, description, program_data, capture_data, observed_
         require(pa == uint(image['allocationPhysical']) + uint(image['offset']) and
                 (image['allocationPhysical'], image['allocationPhysical'] + image['allocationBytes']) in allocations,
                 'image is not its exact original GEM view')
-        expected = b''.join(struct.pack('<%df' % (bpp // 4), *sample_value(case, slot, sample, samples))
-                            for _y in range(4) for _x in range(4) for sample in range(samples))
+        expected = b''.join(struct.pack('<%df' % (bpp // 4),
+                            *(interpolation_value(x, y, slot, sample, samples) if interpolation else
+                              sample_value(case, slot, sample, samples)))
+                            for y in range(4) for x in range(4) for sample in range(samples))
         require(returned is None or returned.read(pa, size) == expected, 'returned original sample image differs: slot %d' % slot)
         outputs.append((pa, pa + size))
     # Only actual source-owned work areas may change, never whole GEM/PTE/RX

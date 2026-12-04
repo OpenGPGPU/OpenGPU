@@ -106,6 +106,12 @@ class SampleByteOracleTests(unittest.TestCase):
         ]
         for case, slot, sample, samples, expected in cases:
             self.assertEqual(oracle.sample_value(case, slot, sample, samples), expected)
+
+    def test_interpolation_images_distinguish_locations_and_uncovered_samples(self):
+        self.assertEqual(oracle.interpolation_value(0, 0, 0, 0, 1), (-.75, -.75, -.75, -.6875))
+        self.assertEqual(oracle.interpolation_value(2, 0, 0, 0, 2), (.25, .125, .125, -.71875))
+        self.assertEqual(oracle.interpolation_value(2, 0, 4, 1, 2), (1.0,))
+        self.assertEqual(oracle.interpolation_value(1, 0, 0, 3, 4), (-.25, -.375, -.125, -.65625))
         unsigned, signed, *_ = oracle.sample_value('signedness', 0, 3, 4)
         self.assertEqual(struct.unpack('<2I', struct.pack('<2f', unsigned, signed)), (0x4f000000, 0xcf000000))
 

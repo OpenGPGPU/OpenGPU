@@ -11,7 +11,7 @@ from pathlib import Path
 import shlex
 import struct
 import subprocess
-from native_sample_compiler_inputs import MESA_LIBRARIES, MESA_UNITS
+from native_sample_compiler_inputs import MESA_LIBRARIES, MESA_UNITS, NATIVE_FS_UNITS
 from native_sample_owner_oracle import CASES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,8 +83,7 @@ def main():
     inc = ['-I' + str(p) for p in (ROOT / 'userspace/tests', ROOT / 'userspace/gallium', ROOT / 'driver',
         mesa / 'src/gallium/include', mesa / 'src/gallium/auxiliary', mesa / 'src', mesa / 'include',
         mesa / 'src/compiler/nir', mb / 'src/compiler/nir')]
-    for relative in ('userspace/tests/fs_glsl_frontend.cpp', 'userspace/tests/native_fs_compile.c',
-                     'userspace/gallium/opengpu_native_fs_emit.c','userspace/gallium/opengpu_native_fragment_v2.c'):
+    for relative in NATIVE_FS_UNITS:
         obj = out / (Path(relative).stem + '.o')
         opts = flags('compiler/glsl/standalone.cpp') if relative.endswith('.cpp') else ['-std=c11', '-O1', '-DHAVE_ENDIAN_H', '-D_POSIX_C_SOURCE=200809L']
         run((cxx if relative.endswith('.cpp') else cc) + opts + ['-UNDEBUG', '-Wall', '-Wextra', '-Werror',
@@ -96,7 +95,14 @@ def main():
     run(cxx + san + ['-Wl,--gc-sections'] + objects + ['-Wl,--start-group'] + libraries + ['-Wl,--end-group'] +
         shlex.split(os.environ.get('OPENGPU_MESA_LINK_LIBS', '-lz -lexpat')) + ['-ldl', '-lm', '-pthread', '-o', binary], 'link')
     prefix = '#version 310 es\n#extension GL_OES_sample_variables : require\nprecision highp float;\nprecision highp int;\n'
+    gss3_source = ROOT / 'userspace/tests/native_sample_essl/explicit-interpolation.frag'
+    gss3_program = artifacts / 'explicit-interpolation-abi6.ognsf'
+    run([binary, gss3_source, gss3_program, 'gss3'], 'explicit-interpolation-abi6')
+    from native_sample_owner_oracle import program
+    program(gss3_program.read_bytes(), 'explicit-interpolation')
     for name, metadata in CASES.items():
+        if name == 'explicit-interpolation':
+            continue
         source = ROOT / 'userspace/tests/native_sample_essl' / (name + '.frag')
         for version in (6, 7):
             output = artifacts / (name + '-abi' + str(version) + '.ognsf')
@@ -125,8 +131,9 @@ def main():
         output = artifacts / (name + '.ognsf')
         run([binary, source, output, 6], 'reject-' + name, 4 if name in ('flow', 'flat', 'over-budget') else 3)
         assert not output.exists()
-    print(f'NATIVE_SAMPLE_ESSL_CPU PASS actualMesa=22.3.6 programs={2 * len(CASES)} ABI=6,7 '
-          f'oracleCases={6 * len(CASES)} capacities=128/16/4 gpuExecution=false')
+    legacy = len(CASES) - 1
+    print(f'NATIVE_SAMPLE_ESSL_CPU PASS actualMesa=22.3.6 programs={2 * legacy + 1} ABI=6,7 '
+          f'oracleCases={6 * legacy} capacities=128/16/4 gpuExecution=false')
 
 
 if __name__ == '__main__':

@@ -15,6 +15,11 @@ MESA_UNITS = ('compiler/glsl/standalone.cpp', 'compiler/glsl/standalone_scaffold
     'compiler/glsl/ir_builder_print_visitor.cpp', 'compiler/glsl/glcpp/pp_standalone_scaffolding.c',
     'mesa/main/extensions_table.c', 'mesa/program/prog_parameter.c',
     'mesa/program/symbol_table.c', 'mesa/program/dummy_errors.c')
+NATIVE_FS_UNITS = ('userspace/tests/fs_glsl_frontend.cpp', 'userspace/tests/native_fs_compile.c',
+    'userspace/gallium/opengpu_native_fs_emit.c', 'userspace/gallium/opengpu_native_fragment_v2.c',
+    'userspace/gallium/opengpu_native_uniform_emit.c')
+# The live bridge also compiles the original producer, frame codec and sample codec.
+SAMPLE_DEPENDENCY_COUNT = len(MESA_UNITS) + len(NATIVE_FS_UNITS) + 3
 
 
 def require(value, message):
@@ -63,7 +68,7 @@ def snapshot(mesa, build, libraries, gpu):
     return result
 
 
-def check_dependencies(cpu, source, bound, qualified_sources=None, *, expected_count=len(MESA_UNITS)+7):
+def check_dependencies(cpu, source, bound, qualified_sources=None, *, expected_count=SAMPLE_DEPENDENCY_COUNT):
     """Actual compiler-generated make dependencies must have been bound.
 
     -MMD excludes immutable image system headers. Fresh private scaffold and
