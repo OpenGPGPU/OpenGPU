@@ -262,12 +262,70 @@ static void producer_programs(const char *directory,const char **metadata,bool d
 }
 #include "opengpu_tessellation_dynamic_program_test.inc"
 #include "opengpu_tessellation_info_program_test.inc"
+static void texture_program_tests(void)
+{
+    for (u32 stage = 4; stage <= 5; ++stage) {
+        struct opengpu_tessellation_program_profile profile = info_policy(stage);
+        u32 words[20], count = 0;
+        words[count++] = 0x0104f057;
+        words[count++] = ti(10, 0, 95);
+        words[count++] = tv(23, 4, 2, 10, 0, true);
+        words[count++] = tv(23, 3, 3, 0, 0, true);
+        const u32 parameters = count;
+        for (u32 pair = 0; pair < 8; ++pair)
+            words[count++] = tp(3, 0, 3, 3, true) | (pair << 12);
+        const u32 operation = count;
+        words[count++] = tp(4, 4, 2, 3, true);
+        if (stage == 5) {
+            words[count++] = tg(35, 0, 0, 0);
+            words[count++] = tg(36, 0, 0, 0);
+        }
+        words[count++] = OPENGPU_SHADER_CEASE;
+
+#define CHECK_SAMPLE(expected) \
+    assert(opengpu_tessellation_shader_validate_words(words, count, &profile) == (expected))
+        CHECK_SAMPLE(false);
+        profile.texture_units[0] = 1u << 31;
+        CHECK_SAMPLE(false); /* API 95 must never narrow to slot 31. */
+        profile.texture_units[2] = 1u << 31;
+        CHECK_SAMPLE(true);
+        words[1] = ti(10, 0, 96);
+        CHECK_SAMPLE(false);
+        words[1] = ti(10, 0, 95);
+        words[parameters] = 0x13;
+        CHECK_SAMPLE(false);
+        words[parameters] = tp(3, 0, 3, 3, true);
+        words[parameters + 3] = 0x13;
+        CHECK_SAMPLE(false);
+        words[parameters + 3] = tp(3, 0, 3, 3, true) | (3u << 12);
+        words[operation] = tp(4, 4, 2, 3, false);
+        CHECK_SAMPLE(false);
+        words[operation] = tp(4, 4, 1, 3, true);
+        CHECK_SAMPLE(false);
+        words[operation] = tp(4, 4, 2, 3, true) | (4u << 12);
+        CHECK_SAMPLE(false);
+        words[operation] = tp(5, 4, 2, 3, true) | (3u << 12);
+        CHECK_SAMPLE(true);
+        words[3] = tv(23, 3, 3, 1, 0, true);
+        CHECK_SAMPLE(false);
+        words[operation] = tp(6, 4, 2, 3, true) | (2u << 12);
+        CHECK_SAMPLE(true);
+        words[operation] = tp(6, 4, 2, 3, true) | (3u << 12);
+        CHECK_SAMPLE(false);
+        profile.version = stage == 4 ? 1 : 2;
+        profile.owned_tessellation_info = false;
+        assert(!opengpu_tessellation_program_profile_valid(&profile));
+#undef CHECK_SAMPLE
+    }
+}
+
 int main(int argc,const char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"--info-only")){
         info_program_tests();info_snapshot_tests();puts("version3 info validator/RX fixtures PASS (CPU only)");return 0;
     }
     assert(argc==1 || argc==9 || argc==15 || argc==17);program_tests();dynamic_program_tests();snapshot_tests();dynamic_snapshot_tests();info_program_tests();info_snapshot_tests();
+    texture_program_tests();
     if(argc!=1)producer_programs(argv[1],argv+2,argc==15 || argc==17,argc==17);
     puts("TCS v1/v3 / TES v1-v3 validator + exact RX snapshot: definedness/branch/patch/mask/barrier/single-point/entry/lease tests PASS (CPU only; no protected submit)");return 0;
 }
