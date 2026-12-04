@@ -11,7 +11,7 @@ import sys
 
 import prepare_native_owner_flashsim as owner
 import qualify_native_product_compiled as common
-from owner_resource_contract import SAMPLE_FACTORY_CONTRACTS
+from owner_resource_contract import NATIVE_SAMPLE_FACTORY_CONTRACTS
 from run_owner_bounded import run_bounded
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +39,7 @@ def output(directory):
 def context(directory):
     prepared = owner.prepared(directory)
     manifest = json.loads((directory / 'owner-manifest.json').read_text())
-    require(manifest['profile'] in SAMPLE_FACTORY_CONTRACTS and manifest.get('assertionMode') == 'inline',
+    require(manifest['profile'] in NATIVE_SAMPLE_FACTORY_CONTRACTS and manifest.get('assertionMode') == 'inline',
             'Hierarchical owner compilation requires the complete inline sample factory')
     verilator = Path(shutil.which('verilator')).resolve(strict=True)
     kit = Path(subprocess.check_output(

@@ -10,6 +10,7 @@ from unittest.mock import patch
 import prepare_native_owner_flashsim as owner
 from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_STAGE, SAMPLE_WORDS,
     SAMPLE_COVERAGE_PROFILE, SAMPLE_COVERAGE_STAGE, SAMPLE_COVERAGE_WORDS,
+    SAMPLE_INTERPOLATION_PROFILE, SAMPLE_INTERPOLATION_STAGE, SAMPLE_INTERPOLATION_WORDS,
     PROFILE, FULL_STAGE, FULL_WORDS)
 
 
@@ -30,6 +31,18 @@ class SampleOwnerManifestTests(unittest.TestCase):
             with self.assertRaises(RuntimeError): executor.profile_contract(SAMPLE_COVERAGE_PROFILE,kind)
         self.assertEqual(executor.driver_files('native-sample',SAMPLE_COVERAGE_PROFILE)[0],
                          'scripts/sample_coverage_native_sample_owner_driver.cpp')
+
+    def test_explicit_interpolation_requires_the_exact_gss3_factory(self):
+        valid = dict(self.manifest(), profile=SAMPLE_INTERPOLATION_PROFILE,
+                     ownerResourceStage=SAMPLE_INTERPOLATION_STAGE, requiredDiscovery=SAMPLE_INTERPOLATION_WORDS,
+                     nativeSampleAlphaToCoverage=True, nativeFragmentInterpolation=True, assertionMode='inline')
+        owner.check_manifest(valid)
+        self.assertEqual(valid['requiredDiscovery'][-8:], [dict(address=0x520+4*i, value=value)
+            for i, value in enumerate((0x47535303, 8, 3, 127, 192, 0x4d041004, 0x7ff, 7))])
+        self.assertEqual(valid['requiredDiscovery'][:-8], SAMPLE_WORDS[:-8])
+        for bad in (dict(valid, requiredDiscovery=SAMPLE_COVERAGE_WORDS), dict(valid, nativeFragmentInterpolation=False),
+                    dict(valid, nativeSampleAlphaToCoverage=False), dict(self.manifest(), nativeFragmentInterpolation=True)):
+            with self.assertRaises(RuntimeError): owner.check_manifest(bad)
 
     def test_float_exchange_factory_preserves_resources_and_rejects_relabelled_words(self):
         from owner_resource_contract import IMAGE_FLOAT_PROFILE, IMAGE_FLOAT_STAGE, IMAGE_FLOAT_WORDS

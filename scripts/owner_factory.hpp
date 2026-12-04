@@ -2,10 +2,12 @@
 #include "native_owner_capture.hpp"
 
 namespace native_owner {
-enum class OwnerFactory { v1, compute_stage, geometry_compute, geometry_compute_sample, image_float_stage, sample_coverage };
+enum class OwnerFactory {
+  v1, compute_stage, geometry_compute, geometry_compute_sample, image_float_stage, sample_coverage, sample_interpolation
+};
 inline constexpr bool owner_factory_has_sample(OwnerFactory factory) {
   return factory==OwnerFactory::geometry_compute_sample || factory==OwnerFactory::image_float_stage ||
-    factory==OwnerFactory::sample_coverage;
+    factory==OwnerFactory::sample_coverage || factory==OwnerFactory::sample_interpolation;
 }
 inline const char *owner_factory_id(OwnerFactory factory) {
   require(factory==OwnerFactory::v1 || factory==OwnerFactory::compute_stage ||
@@ -15,6 +17,7 @@ inline const char *owner_factory_id(OwnerFactory factory) {
     factory==OwnerFactory::geometry_compute ? "two-cu-vga60-owner-v2" :
     factory==OwnerFactory::geometry_compute_sample ? "two-cu-vga60-owner-v2-sample-stage" :
     factory==OwnerFactory::sample_coverage ? "two-cu-vga60-owner-v2-sample-coverage-stage" :
+    factory==OwnerFactory::sample_interpolation ? "two-cu-vga60-owner-v2-sample-interpolation-stage" :
       "two-cu-vga60-owner-v2-image-float-stage";
 }
 inline const char *owner_factory_stage(OwnerFactory factory) {
@@ -23,6 +26,7 @@ inline const char *owner_factory_stage(OwnerFactory factory) {
     factory==OwnerFactory::geometry_compute ? "geometry-compute" :
     factory==OwnerFactory::geometry_compute_sample ? "geometry-compute-sample" :
     factory==OwnerFactory::sample_coverage ? "geometry-compute-sample-coverage" :
+    factory==OwnerFactory::sample_interpolation ? "geometry-compute-sample-interpolation" :
       "geometry-compute-sample-image-float";
 }
 inline std::vector<Command> owner_factory_words(OwnerFactory factory) {
@@ -49,8 +53,10 @@ inline std::vector<Command> owner_factory_words(OwnerFactory factory) {
     for(auto &word:words)if(word.address==0x368)word.value=0x1fffff;
     uint32_t address=0x520;
     const bool coverage=factory==OwnerFactory::sample_coverage;
-    for(uint32_t value:{coverage?0x47535302u:0x47535301u,8u,coverage?2u:1u,
-                        coverage?63u:31u,0xc0u,0x4d041004u,0x7ffu,7u}) {
+    const bool interpolation=factory==OwnerFactory::sample_interpolation;
+    const uint32_t version=interpolation?3u:coverage?2u:1u;
+    const uint32_t features=interpolation?127u:coverage?63u:31u;
+    for(uint32_t value:{0x47535300u+version,8u,version,features,0xc0u,0x4d041004u,0x7ffu,7u}) {
       words.push_back({address,value});address+=4;
     }
   }
@@ -61,10 +67,13 @@ inline std::vector<Command> owner_factory_words(OwnerFactory factory) {
 // Each executable has exactly one source-selected factory. Runtime discovery
 // must match it; a v1 binary never accepts a shared-enabled model or capture.
 inline constexpr OwnerFactory compute_owner_factory() {
-#if (defined(OPENGPU_OWNER_SAMPLE_COVERAGE_STAGE) + defined(OPENGPU_OWNER_IMAGE_FLOAT_STAGE) + defined(OPENGPU_OWNER_GEOMETRY_COMPUTE_SAMPLE) + defined(OPENGPU_OWNER_GEOMETRY_COMPUTE) + defined(OPENGPU_OWNER_COMPUTE_STAGE)) > 1
+#if (defined(OPENGPU_OWNER_SAMPLE_INTERPOLATION_STAGE) + defined(OPENGPU_OWNER_SAMPLE_COVERAGE_STAGE) + defined(OPENGPU_OWNER_IMAGE_FLOAT_STAGE) + defined(OPENGPU_OWNER_GEOMETRY_COMPUTE_SAMPLE) + defined(OPENGPU_OWNER_GEOMETRY_COMPUTE) + defined(OPENGPU_OWNER_COMPUTE_STAGE)) > 1
 #error owner factory selections are mutually exclusive
 #endif
-#if defined(OPENGPU_OWNER_SAMPLE_COVERAGE_STAGE)
+#if defined(OPENGPU_OWNER_SAMPLE_INTERPOLATION_STAGE)
+  static_assert(OPENGPU_OWNER_SAMPLE_INTERPOLATION_STAGE==1,"invalid sample-interpolation-stage selection");
+  return OwnerFactory::sample_interpolation;
+#elif defined(OPENGPU_OWNER_SAMPLE_COVERAGE_STAGE)
   static_assert(OPENGPU_OWNER_SAMPLE_COVERAGE_STAGE==1,"invalid sample-coverage-stage selection");
   return OwnerFactory::sample_coverage;
 #elif defined(OPENGPU_OWNER_IMAGE_FLOAT_STAGE)

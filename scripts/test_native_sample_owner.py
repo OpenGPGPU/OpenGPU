@@ -11,8 +11,8 @@ import tempfile
 import unittest
 
 import native_sample_owner_protocol as protocol
-from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, IMAGE_FLOAT_PROFILE,
-    SAMPLE_FACTORY_CONTRACTS)
+from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE,
+    IMAGE_FLOAT_PROFILE, NATIVE_SAMPLE_FACTORY_CONTRACTS)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def profile(owner_profile=SAMPLE_PROFILE):
     """Explicit CPU fixture. Never passed off as a live DUT probe."""
     caps = sum(1 << bit for bit in (6, 22, 23, 25, 29)) | 128 << 8
-    stage,words=SAMPLE_FACTORY_CONTRACTS[owner_profile]
+    stage,words=NATIVE_SAMPLE_FACTORY_CONTRACTS[owner_profile]
     return dict(schema=protocol.SCHEMA, ownerProfile=owner_profile,
         ownerResourceStage=stage, ownerResourceVersion=2, fullResourceQualification=False,
         resetCount=1, sourceQualificationRequired=True, gpuExecution=False,
@@ -54,7 +54,11 @@ class SampleProtocolTests(unittest.TestCase):
         self.assertNotEqual(protocol.profile_bytes(floating,owner_profile=IMAGE_FLOAT_PROFILE),wire)
         coverage=profile(SAMPLE_COVERAGE_PROFILE)
         self.assertNotEqual(protocol.profile_bytes(coverage,owner_profile=SAMPLE_COVERAGE_PROFILE),wire)
-        for original,other in ((good,floating),(floating,good),(good,coverage),(coverage,good)):
+        interpolation=profile(SAMPLE_INTERPOLATION_PROFILE)
+        self.assertNotEqual(protocol.profile_bytes(interpolation,owner_profile=SAMPLE_INTERPOLATION_PROFILE),
+                            protocol.profile_bytes(coverage,owner_profile=SAMPLE_COVERAGE_PROFILE))
+        for original,other in ((good,floating),(floating,good),(good,coverage),(coverage,good),
+                               (coverage,interpolation),(interpolation,coverage)):
             bad=copy.deepcopy(original)
             bad.update(ownerProfile=other['ownerProfile'],ownerResourceStage=other['ownerResourceStage'])
             with self.assertRaises(ValueError):protocol.profile_bytes(bad,owner_profile=original['ownerProfile'])
@@ -65,6 +69,7 @@ class SampleProtocolTests(unittest.TestCase):
         self.check_cpp_actual_mmio_observation([],SAMPLE_PROFILE)
         self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_IMAGE_FLOAT_STAGE=1'],IMAGE_FLOAT_PROFILE)
         self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_SAMPLE_COVERAGE_STAGE=1'],SAMPLE_COVERAGE_PROFILE)
+        self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_SAMPLE_INTERPOLATION_STAGE=1'],SAMPLE_INTERPOLATION_PROFILE)
 
     def check_cpp_actual_mmio_observation(self,selection,owner_profile):
         parent = ROOT / '.artifacts'; parent.mkdir(exist_ok=True)
