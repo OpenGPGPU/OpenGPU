@@ -7,14 +7,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from five_stage_frame_oracle import bits
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
     CONTEXT_SWITCH_RECORDS, IMAGE_OFFSET, ORDINARY_MASK_PITCH, PIXEL_MASK_PITCH, POINT_X, POINT_Y,
     UNIFORM_RECOVERY_RECORDS,
-    amplified_primitives, expected_image, feedback_step, mesa_case, mesa_records, observe_context_mapping, uniform_graph,
+    amplified_primitives, checked_texture_graph, expected_image, feedback_step, mesa_case, mesa_records,
+    observe_context_mapping, uniform_graph,
     tessellation_coordinate_words, verify_mesa_images, verify_patch_variant_code,
 )
 
@@ -123,6 +124,70 @@ class JointGeometryLiveOracle(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         (ROOT / '.artifacts').mkdir(exist_ok=True)
+
+    def test_checked_texture_graph_reads_each_selected_exact_view(self):
+        identity = (1, 11, 41)
+        colors = (0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00)
+        units = (*range(15), 95)
+        mapping = tuple(sum(unit << (7 * offset) for offset, unit in enumerate(units[start:start + 4]))
+                        for start in range(0, 32, 4))
+        for buffer in (True, False):
+            with self.subTest(buffer=buffer):
+                metadata, payloads = {}, {}
+                geometry = [0] * 256
+                for stage, color in enumerate(colors):
+                    root = 0x10000 + stage * 0x4000
+                    first = 181 + stage * 10 if stage < 3 else 226 + (stage - 3) * 10
+                    geometry[first:first + 10] = (root, 0xffff, *mapping)
+                    bindings, images, samplers, levels = (root + offset for offset in (0x200, 0x1000, 0x2000, 0x3000))
+                    metadata[root] = (0x47585202, 128, 1, *identity, stage, 16, bindings, 0, 0, images, 0, 0,
+                                      samplers, 0, 0, 0, 0xffff, *mapping, 0, 0, 0, 0, 0)
+                    for slot, unit in enumerate(units):
+                        address = 0x300040 if unit < 95 else 0x300080 + stage * 64
+                        target, size, pitch, tail = 0, 1, 4, (0, 0, 0)
+                        if unit < 95:
+                            payload = b'\x00\x00\x00\xff' + b'\xa5' * 60
+                        elif buffer:
+                            target, pitch, tail = 5, 0, (2, 8, 0)
+                            payload = struct.pack('<2I', 0xff000000, color)
+                            metadata[samplers + slot * 64] = (0,) * 16
+                        else:
+                            size, pitch = 4, 16
+                            payload = bytes(component for texel in range(16) for component in (
+                                255 * (texel == 1) if stage == 4 else 16 + 3 * texel + stage,
+                                70 + 3 * texel + stage, 130 + 3 * texel + stage, 255))
+                        payloads[address] = payload
+                        extent = (address, address + len(payload), 0)
+                        metadata[bindings + 64 * slot] = (
+                            0x47584202, 64, 1, *identity, stage, unit, slot, slot, 0, target, 0, 0, 0, 0)
+                        metadata[images + 128 * slot] = (
+                            0x47584901, 128, 1, *identity, slot, target, 3, 0, 0, size, size, 1, 1, *extent,
+                            1, levels, 0, 0, slot, 0, 0, 0, 0, 0, *tail, 0)
+                        metadata[levels + 128 * slot] = (
+                            0x47584c01, 128, 1, *identity, slot, target, 0, *extent, address,
+                            size, size, 1, 1, pitch, 0, 0, 0, 0, 0, 0, 4, *tail, 0, 0, 0, 0)
+
+                def words(address, count):
+                    result = metadata[address]
+                    self.assertEqual(len(result), count)
+                    return result
+
+                def read(address, count):
+                    result = payloads[address]
+                    self.assertEqual(len(result), count)
+                    return result
+
+                memory = Mock()
+                memory.read.side_effect = read
+                row = dict(domain=2, bufferTextures=buffer, gatherTextures=not buffer)
+                with patch('native_joint_geometry_mesa_oracle.physical', side_effect=lambda *args: args[2]) as walk:
+                    checked_texture_graph(memory, 0, identity, geometry, words, row)
+                    self.assertEqual(walk.call_count, 96)
+                    walk.assert_any_call(memory, 0, 0x300080, 8 if buffer else 64, 3)
+                    payload = payloads[0x300080]
+                    payloads[0x300080] = payload[:-1] + bytes((payload[-1] ^ 1,))
+                    with self.assertRaisesRegex(ValueError, 'changed the original texels'):
+                        checked_texture_graph(memory, 0, identity, geometry, words, row)
 
     def test_exact_profile_and_ognp0004_wire(self):
         value = profile_words(profile())

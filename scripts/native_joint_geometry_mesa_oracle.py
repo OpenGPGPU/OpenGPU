@@ -361,7 +361,7 @@ def fold_vertex_attributes(signature, vertex, *, full_patch=False):
     return signature
 
 
-def checked_texture_graph(memory, satp, identity, geometry, words):
+def checked_texture_graph(memory, satp, identity, geometry, words, row):
     colors = (0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00)
     original_page = None
     for stage, color in enumerate(colors):
@@ -379,14 +379,40 @@ def checked_texture_graph(memory, satp, identity, geometry, words):
             require(binding[:8] == (0x47584202, 64, 1, *identity, stage, unit),
                     f'checked stage {stage} changed binding {unit}')
             image = words(resource[11] + binding[8] * 128, 32)
-            level = words(image[19], 32)
-            address = physical(memory, satp, level[12], 64, 3)
+            level = words(image[19] + image[22] * 128, 32)
+            target, width, pitch = 0, 1, 4
+            encoded_buffer = (0, 0, 0)
+            if unit == 95 and row.get('bufferTextures', False):
+                target, pitch = 5, 0
+                encoded_buffer = (2, 8, 0)
+                expected = struct.pack('<2I', 0xff000000, color)
+                require(words(resource[14] + binding[9] * 64, 16) == (0,) * 16,
+                        f'checked buffer stage {stage} acquired a sampler')
+            elif unit == 95 and row.get('gatherTextures', False):
+                width, pitch = 4, 16
+                texels = []
+                for texel in range(16):
+                    ramp = 3 * texel + stage
+                    red = 16 + ramp if stage != 4 else 255 * (texel == (9, 4, 1)[row['domain']])
+                    texels.extend((red, 70 + ramp, 130 + ramp, 255))
+                expected = bytes(texels)
+            else:
+                expected = struct.pack('<I', color if unit == 95 else 0xff000000) + b'\xa5' * 60
+            length = len(expected)
+            extent = (level[12], level[12] + length, 0)
+            require(binding[10:12] == (0, target) and
+                    image[:15] == (0x47584901, 128, 1, *identity, binding[8], target, 3, 0, 0, width, width, 1, 1) and
+                    image[15:18] == extent and image[28:31] == encoded_buffer and
+                    level[:9] == (0x47584c01, 128, 1, *identity, image[22], target, 0) and
+                    level[9:12] == extent and level[13:28] == (
+                        width, width, 1, 1, pitch, 0, 0, 0, 0, 0, 0, 4, *encoded_buffer),
+                    f'checked stage {stage} changed the view for unit {unit}')
+            address = physical(memory, satp, level[12], length, 3)
             require(address % 4096 == (128 + 64 * stage if unit == 95 else 64),
                     f'checked stage {stage} changed the original window for unit {unit}')
             if original_page is None:
                 original_page = address & ~4095
-            expected = struct.pack('<I', color if unit == 95 else 0xff000000) + b'\xa5' * 60
-            require(address & ~4095 == original_page and memory.read(address, 64) == expected,
+            require(address & ~4095 == original_page and memory.read(address, length) == expected,
                     f'checked stage {stage} changed the original texels for unit {unit}')
 
 
@@ -550,7 +576,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     geometry = words(job[37] + 64, 256)
     require(geometry[:8] == (0, 0, domain, 0, *identity, 0), 'wrong geometry attachment for original invocation')
     if attachment_version == 2:
-        checked_texture_graph(memory, satp, identity, geometry, words)
+        checked_texture_graph(memory, satp, identity, geometry, words, row)
     gng = words(geometry[12], 256)
     require(gng[:6] == (0x474e4701, 1024, 1, *identity) and
             gng[6:10] == (1 if point else 3 if domain else 2, 1, 0, 2) and

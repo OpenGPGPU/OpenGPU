@@ -55,7 +55,10 @@ stages gather from the selected API unit 95. Each selected texture has
 distinct texels in a 4×4 read-only view. The original Mesa compiler and
 protected DRM/Sv32 preflight run under ASan and UBSan. The replay oracle
 checks the four native tap instructions in each immutable program and the
-sample words in all four color attachments. Full GJP5 replay, cube-array
+sample words in all four color attachments. Its Sv32 walker checks the exact
+eight-byte buffer with an empty sampler record and all sixteen gather texels.
+The walker accepted the original protected command and RX program bytes from
+the 2D, buffer and gather preflights. Full GJP5 replay, cube-array
 sampling from original programs and public GLES exposure remain pending.
 
 Cube-array descriptors store the number of cubes and the pitch of one face.
@@ -79,6 +82,7 @@ mkdir "$JOINT_OUT/session"
 python3 -B scripts/qualify_native_joint_geometry_live.py --gather-textures \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_private_snapshot.py
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
 ```
 
 ## Directed hardware tests
