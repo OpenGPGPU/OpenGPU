@@ -11,6 +11,8 @@ struct semantic {unsigned mask,name,index;
 struct builder {
     struct opengpu_native_tess_program p;
     const struct opengpu_native_tess_packing *packing[2];
+    const struct opengpu_native_tess_texture_link *texture;
+    uint32_t samplers;
     struct semantic input[2][SEMANTICS],output[2][SEMANTICS],sys[REGS];
     unsigned temp[REGS],reg[REGS][4],defined[REGS],next,addr_decl,addr_defined;
     unsigned last_temp_use[REGS][4],instruction_index;
@@ -46,10 +48,22 @@ static uint32_t patch(unsigned f,unsigned d,unsigned a,unsigned z){return f<<26|
 }
 static unsigned swizzle(const struct tgsi_src_register *r,unsigned c){return c==0?r->SwizzleX:c==1?r->SwizzleY:c==2?r->SwizzleZ:r->SwizzleW;
 }
-/* Validate lengths before invoking any optional token parser. No texture,
- * memory or nested dimensions. Indirect file offsets require an explicit
+static unsigned texture_function(unsigned op)
+{
+    switch (op) {
+    case TGSI_OPCODE_TEX:
+    case TGSI_OPCODE_TXL: return 4;
+    case TGSI_OPCODE_TXF:
+    case TGSI_OPCODE_TXF_LZ: return 5;
+    case TGSI_OPCODE_TXQ: return 6;
+    default: return 0;
+    }
+}
+/* Validate lengths before invoking any optional token parser. Texture tokens
+ * require the explicit linked texture mode. Indirect file offsets require a
  * dynamic-input or linked-TCS-output contract, never a legacy entry point. */
-static int packets(const struct tgsi_token *t,unsigned n,unsigned stage,unsigned dynamic,unsigned linked_store){
+static int packets(const struct tgsi_token *t,unsigned n,unsigned stage,unsigned dynamic,unsigned linked_store,
+    unsigned checked_texture){
     struct tgsi_header h;
     struct tgsi_processor p;
     if(!t||n<3||n>4098)return -1;
@@ -61,7 +75,10 @@ static int packets(const struct tgsi_token *t,unsigned n,unsigned stage,unsigned
     unsigned size=tok.NrTokens;
         if(tok.Type==TGSI_TOKEN_TYPE_DECLARATION){struct tgsi_declaration d;
         memcpy(&d,t+at,4);
-            if(d.Atomic||d.MemType||d.Padding||d.Interpolate||d.Array||d.Local||size!=2u+d.Dimension+d.Semantic)return -1;
+            unsigned sampler_view=d.File==TGSI_FILE_SAMPLER_VIEW;
+            if(d.Atomic||d.MemType||d.Padding||d.Interpolate||d.Array||d.Local||
+                size!=2u+d.Dimension+d.Semantic+sampler_view||
+                (!checked_texture&&(sampler_view||d.File==TGSI_FILE_SAMPLER)))return -1;
         }else if(tok.Type==TGSI_TOKEN_TYPE_IMMEDIATE){struct tgsi_immediate i;
         memcpy(&i,t+at,4);
         size=i.NrTokens;
@@ -72,10 +89,19 @@ static int packets(const struct tgsi_token *t,unsigned n,unsigned stage,unsigned
         }else if(tok.Type==TGSI_TOKEN_TYPE_INSTRUCTION){struct tgsi_instruction i;
         memcpy(&i,t+at,4);
         size=i.NrTokens+1;
-            if(i.Texture||i.Memory||i.Saturate||i.Padding||i.NumDstRegs>1||
+            if(i.Memory||i.Saturate||i.Padding||i.NumDstRegs>1||
                 i.NumSrcRegs>(dynamic&&i.Opcode==TGSI_OPCODE_UCMP?3u:2u)||size>n-at||
                 (i.Label&&i.Opcode!=TGSI_OPCODE_UIF&&i.Opcode!=TGSI_OPCODE_ELSE))return -1;
             unsigned pos=at+1+i.Label;
+            if(i.Texture){
+                struct tgsi_instruction_texture texture;
+                if(!checked_texture||!texture_function(i.Opcode)||i.Label||pos>=at+size||
+                    i.NumDstRegs!=1||i.NumSrcRegs!=2)return -1;
+                memcpy(&texture,t+pos++,4);
+                if(texture.Texture!=TGSI_TEXTURE_2D||texture.NumOffsets||texture.Padding||
+                    (texture.ReturnType!=TGSI_RETURN_TYPE_FLOAT&&texture.ReturnType!=TGSI_RETURN_TYPE_UINT&&
+                     texture.ReturnType!=TGSI_RETURN_TYPE_SINT))return -1;
+            }
             for(unsigned k=0;k<(unsigned)i.NumDstRegs+i.NumSrcRegs;k++){
                 unsigned dim;
                 if(pos>=at+size)return -1;
@@ -112,6 +138,17 @@ static int packets(const struct tgsi_token *t,unsigned n,unsigned stage,unsigned
 static int declaration(struct builder *b,const struct tgsi_full_declaration *d){
     unsigned f=d->Range.First,l=d->Range.Last,m=d->Declaration.UsageMask,dim=d->Declaration.Dimension;
     if(!m||f>l)return -1;
+    if(d->Declaration.File==TGSI_FILE_SAMPLER||d->Declaration.File==TGSI_FILE_SAMPLER_VIEW){
+        if(!b->texture||dim||d->Declaration.Semantic||l>=OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE)
+            return -1;
+        if(d->Declaration.File==TGSI_FILE_SAMPLER_VIEW)
+            return d->SamplerView.Resource==TGSI_TEXTURE_2D ? 0 : -1;
+        for(unsigned i=f;i<=l;i++){
+            if(b->samplers&(UINT32_C(1)<<i))return -1;
+            b->samplers|=UINT32_C(1)<<i;
+        }
+        return 0;
+    }
     if(d->Declaration.File==TGSI_FILE_CONSTANT){unsigned slot=d->Dim.Index2D;
         if(!dim||d->Dim.Padding||slot>12||b->constants[slot]||l>=(slot?1024u:256u))return -1;
         b->constants[slot]=m;
@@ -510,11 +547,56 @@ static unsigned temp_register(struct builder *b,unsigned index,unsigned channel)
     if(!*reg)*reg=reserve_temp_register(b);
     return *reg;
 }
+static void texture_word(struct builder *b, unsigned function, unsigned field, unsigned dest,
+    unsigned left, unsigned right)
+{
+    word(b, patch(function, dest, left, right) | (field << 12));
+}
+static int texture_instruction(struct builder *b, const struct tgsi_full_instruction *in,
+    unsigned function, unsigned mask)
+{
+    const struct tgsi_src_register *sampler = &in->Src[1].Register;
+    const struct tgsi_full_src_register *coordinate = &in->Src[0];
+    unsigned slot = (unsigned)sampler->Index;
+    unsigned operation = in->Instruction.Opcode;
+
+    if (!b->texture || !in->Instruction.Texture || sampler->File != TGSI_FILE_SAMPLER ||
+        sampler->Dimension || sampler->Indirect || slot >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE ||
+        !(b->samplers & b->texture->samplers & (UINT32_C(1) << slot)))
+        return -1;
+    if (function == 6) {
+        if ((mask & ~3u) || source(b, coordinate, 0, 27))
+            return -1;
+    } else {
+        if (source(b, coordinate, 0, 26) || source(b, coordinate, 1, 27))
+            return -1;
+        texture_word(b, 3, 0, 0, 26, 27);
+        splat(b, 27, 0);
+        texture_word(b, 3, 1, 0, 27, 27);
+        unsigned lod = 27;
+        if (operation == TGSI_OPCODE_TXL || operation == TGSI_OPCODE_TXF) {
+            if (source(b, coordinate, 3, 26))
+                return -1;
+            lod = 26;
+        }
+        texture_word(b, 3, 2, 0, 27, lod);
+        for (unsigned pair = 3; pair < 8; ++pair)
+            texture_word(b, 3, pair, 0, 27, 27);
+        if (operation == TGSI_OPCODE_TXL)
+            splat(b, 27, 1);
+    }
+    splat(b, 26, b->texture->units[slot]);
+    for (unsigned component = 0; component < 4; ++component)
+        if (mask & (1u << component))
+            texture_word(b, function, component, 22 + component, 26, 27);
+    return 0;
+}
 static int instruction(struct builder *b,const struct tgsi_full_instruction *in){
     /* The compact TES retry can keep the checked v28 across instructions.
      * An address-register update or a UCMP scratch write invalidates it. */
     if(!b->compact_sources)b->vertex_cached=0;
     unsigned op=in->Instruction.Opcode;
+    unsigned texture=texture_function(op);
     if(op==TGSI_OPCODE_BARRIER){if(b->p.layout.stage!=4||b->depth||in->Instruction.NumSrcRegs||in->Instruction.NumDstRegs)return -1;
         word(b,0x0b);
         b->p.barriers++;
@@ -522,6 +604,8 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
         }
     unsigned count=1,fn=0,f3=0,compare=0,convert=99;
     switch(op){case TGSI_OPCODE_MOV:case TGSI_OPCODE_UARL:break;
+    case TGSI_OPCODE_TEX:case TGSI_OPCODE_TXL:case TGSI_OPCODE_TXF:case TGSI_OPCODE_TXF_LZ:
+    case TGSI_OPCODE_TXQ:count=2;break;
     case TGSI_OPCODE_U2F:case TGSI_OPCODE_I2F:case TGSI_OPCODE_F2U:case TGSI_OPCODE_F2I:
         /* Explicit linked dialect only; old entry-point acceptance is frozen. */
         if(!b->packing[0]||!b->packing[1])return -1;
@@ -586,8 +670,9 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
      * instructions must read every original component before overwriting any.
      * UCMP also stages its false value before reading the comparison operands. */
     const unsigned direct_temp=b->compact_sources&&d->File==TGSI_FILE_TEMPORARY&&
-        !(mask&(mask-1))&&op!=TGSI_OPCODE_UCMP;
-    for(unsigned c=0;c<4;c++)if(mask&(1u<<c)){
+        !(mask&(mask-1))&&op!=TGSI_OPCODE_UCMP&&!texture;
+    if(texture&&texture_instruction(b,in,texture,mask))return -1;
+    for(unsigned c=0;!texture&&c<4;c++)if(mask&(1u<<c)){
         unsigned lhs=26,rhs=27;
         if(operand(b,&in->Src[0],c,&lhs))return -1;
         const unsigned dest=direct_temp?temp_register(b,i,c):22+c;
@@ -694,15 +779,16 @@ static int span(struct builder *b,const struct node *nodes,unsigned start,unsign
 static int emit_attempt(const void *tokens,unsigned n,const struct opengpu_native_tess_layout *layout,
     const struct opengpu_native_tess_input_map *map,const struct opengpu_native_tess_packing *pin,
     const struct opengpu_native_tess_packing *pout,struct opengpu_native_tess_program *out,unsigned next_stage,
-    unsigned compact_sources){
+    unsigned compact_sources,const struct opengpu_native_tess_texture_link *texture){
     if(!layout||!out||(layout->version!=1&&layout->version!=2&&layout->version!=3)||(layout->stage!=4&&layout->stage!=5)||!layout->capacity||layout->capacity>128||
         !layout->input_vertices||layout->input_vertices>32||!layout->output_vertices||layout->output_vertices>32||
         layout->output_vertices>layout->capacity||layout->input_components>64||layout->output_components>64||
         layout->input_position>1||layout->output_position>1||(layout->stage==5&&!layout->output_position)||layout->patch_components>120||((layout->version==1||layout->stage==4)&&layout->output_vertices*layout->output_components+layout->patch_components>2048)||
-        packets(tokens,n,layout->stage,layout->stage==5&&(layout->version==2||layout->version==3),layout->stage==4&&layout->version==3&&pin&&pout&&map))return -1;
+        packets(tokens,n,layout->stage,layout->stage==5&&(layout->version==2||layout->version==3),
+            layout->stage==4&&layout->version==3&&pin&&pout&&map,texture!=NULL))return -1;
     struct builder b={0};
     b.p.layout=*layout;b.packing[0]=pin;b.packing[1]=pout;
-    b.compact_sources=compact_sources;
+    b.compact_sources=compact_sources;b.texture=texture;
     if(map){if(layout->stage==5)b.p.input_map=*map;else b.p.output_map=*map;}
     b.next=2;
     struct tgsi_parse_context parse;
@@ -800,27 +886,30 @@ static int emit_attempt(const void *tokens,unsigned n,const struct opengpu_nativ
 }
 static int emit_mode(const void *tokens,unsigned n,const struct opengpu_native_tess_layout *layout,
     const struct opengpu_native_tess_input_map *map,const struct opengpu_native_tess_packing *pin,
-    const struct opengpu_native_tess_packing *pout,struct opengpu_native_tess_program *out,unsigned next_stage){
-    int result=emit_attempt(tokens,n,layout,map,pin,pout,out,next_stage,0);
+    const struct opengpu_native_tess_packing *pout,struct opengpu_native_tess_program *out,unsigned next_stage,
+    const struct opengpu_native_tess_texture_link *texture){
+    int result=emit_attempt(tokens,n,layout,map,pin,pout,out,next_stage,0,texture);
     if(result==EMIT_LENGTH_OVERFLOW&&(layout->stage==5||layout->version==3))
-        result=emit_attempt(tokens,n,layout,map,pin,pout,out,next_stage,1);
+        result=emit_attempt(tokens,n,layout,map,pin,pout,out,next_stage,1,texture);
     return result? -1 : 0;
 }
 
 static int emit(const void *tokens,unsigned n,const struct opengpu_native_tess_layout *layout,
-    const struct opengpu_native_tess_input_map *map,struct opengpu_native_tess_program *out){return emit_mode(tokens,n,layout,map,NULL,NULL,out,PIPE_SHADER_FRAGMENT);}
+    const struct opengpu_native_tess_input_map *map,struct opengpu_native_tess_program *out){return emit_mode(tokens,n,layout,map,NULL,NULL,out,PIPE_SHADER_FRAGMENT,NULL);}
 
 /* Reflection is bounded independently of emission. Pair construction owns the
  * linked TCS-output -> TES-input map; this never grants task permissions. */
 static int reflect(const void *tokens,unsigned n,unsigned stage,unsigned capacity,unsigned dynamic,
     unsigned patch_vertices,unsigned language,const struct opengpu_native_tess_packing *pin,
-    const struct opengpu_native_tess_packing *pout,struct opengpu_native_tess_layout *out,unsigned next_stage)
+    const struct opengpu_native_tess_packing *pout,struct opengpu_native_tess_layout *out,unsigned next_stage,
+    unsigned checked_texture)
 {
     struct opengpu_native_tess_layout l={.version=1,.stage=stage,.capacity=capacity,
         .input_vertices=patch_vertices,.output_vertices=1};
     struct tgsi_parse_context p;
     unsigned properties=0;
-    if(!out||(stage!=4&&stage!=5)||!capacity||capacity>128||!patch_vertices||patch_vertices>32||packets(tokens,n,stage,dynamic,stage==4&&language&&pin&&pout))return -1;
+    if(!out||(stage!=4&&stage!=5)||!capacity||capacity>128||!patch_vertices||patch_vertices>32||
+        packets(tokens,n,stage,dynamic,stage==4&&language&&pin&&pout,checked_texture))return -1;
     /* Position presence changes the generic packing base, independent of
      * declaration order. Count applicable builtins inside the64 components. */
     if(tgsi_parse_init(&p,tokens)!=TGSI_PARSE_OK)return -1;
@@ -925,13 +1014,13 @@ int opengpu_native_tess_dynamic_emit(const void *tokens,unsigned n,const struct 
 }
 int opengpu_native_tess_uniform_reflect(const void *tokens,unsigned n,unsigned stage,unsigned capacity,
     unsigned patch_vertices,struct opengpu_native_tess_layout *out){
-    return reflect(tokens,n,stage,capacity,0,patch_vertices,0,NULL,NULL,out,PIPE_SHADER_FRAGMENT);
+    return reflect(tokens,n,stage,capacity,0,patch_vertices,0,NULL,NULL,out,PIPE_SHADER_FRAGMENT,0);
 }
 int opengpu_native_tess_dynamic_reflect(const void *tokens,unsigned n,unsigned capacity,
     const struct opengpu_native_tess_layout *control,struct opengpu_native_tess_layout *out){
     struct opengpu_native_tess_layout l;
     if(!control||!out||control->version!=1||control->stage!=4||!no_dynamic_layout(control)||
-        control->capacity!=capacity||reflect(tokens,n,5,capacity,1,control->input_vertices,0,NULL,NULL,&l,PIPE_SHADER_FRAGMENT))return -1;
+        control->capacity!=capacity||reflect(tokens,n,5,capacity,1,control->input_vertices,0,NULL,NULL,&l,PIPE_SHADER_FRAGMENT,0))return -1;
     struct opengpu_native_tess_patch_layout p={control->input_vertices,control->input_components,
         control->output_vertices,control->output_components,control->patch_components};
     if(!patch_layout_valid(&p)||(l.input_position&&!control->output_position)||l.input_components>p.output_components||
@@ -951,7 +1040,7 @@ int opengpu_native_tess_control_emit(const void *tokens,unsigned n,const struct 
 int opengpu_native_tess_language_control_reflect(const void *tokens,unsigned n,unsigned capacity,
     unsigned patch_vertices,struct opengpu_native_tess_layout *out){
     struct opengpu_native_tess_layout l;
-    if(!out||reflect(tokens,n,4,capacity,0,patch_vertices,1,NULL,NULL,&l,PIPE_SHADER_FRAGMENT))return -1;
+    if(!out||reflect(tokens,n,4,capacity,0,patch_vertices,1,NULL,NULL,&l,PIPE_SHADER_FRAGMENT,0))return -1;
     l.version=3;l.owned_tessellation_info=1;*out=l;return 0;
 }
 int opengpu_native_tess_language_evaluation_reflect(const void *tokens,unsigned n,unsigned capacity,
@@ -960,7 +1049,7 @@ int opengpu_native_tess_language_evaluation_reflect(const void *tokens,unsigned 
     const struct opengpu_native_tess_patch_layout zero={0};
     if(!control||!out||control->version!=3||control->stage!=4||control->owned_tessellation_info!=1||
         control->owned_patch_reads||memcmp(&control->tes_patch_layout,&zero,sizeof(zero))||
-        control->capacity!=capacity||reflect(tokens,n,5,capacity,1,control->input_vertices,1,NULL,NULL,&l,PIPE_SHADER_FRAGMENT))return -1;
+        control->capacity!=capacity||reflect(tokens,n,5,capacity,1,control->input_vertices,1,NULL,NULL,&l,PIPE_SHADER_FRAGMENT,0))return -1;
     struct opengpu_native_tess_patch_layout p={control->input_vertices,control->input_components,
         control->output_vertices,control->output_components,control->patch_components};
     if(!patch_layout_valid(&p)||(l.input_position&&!control->output_position)||
@@ -989,9 +1078,11 @@ int opengpu_native_tess_language_emit(const void *tokens,unsigned n,
 }
 
 static int linked_reflect_next(const void *tokens,unsigned n,unsigned stage,unsigned capacity,unsigned vertices,
-    const struct opengpu_native_tess_packing *pin,const struct opengpu_native_tess_packing *pout,struct opengpu_native_tess_layout *out,unsigned next_stage){
+    const struct opengpu_native_tess_packing *pin,const struct opengpu_native_tess_packing *pout,
+    struct opengpu_native_tess_layout *out,unsigned next_stage,unsigned checked_texture){
     struct opengpu_native_tess_layout l;
-    if(!packing_valid(pin)||!packing_valid(pout)||!out||reflect(tokens,n,stage,capacity,stage==5,vertices,1,pin,pout,&l,next_stage))return -1;
+    if(!packing_valid(pin)||!packing_valid(pout)||!out||
+       reflect(tokens,n,stage,capacity,stage==5,vertices,1,pin,pout,&l,next_stage,checked_texture))return -1;
     l.version=3;l.owned_tessellation_info=1;
     l.input_components=pin->vertex_components;l.output_components=pout->vertex_components;
     l.patch_components=stage==4?pout->patch_components:pin->patch_components;
@@ -1001,7 +1092,8 @@ static int linked_reflect_next(const void *tokens,unsigned n,unsigned stage,unsi
 }
 static int linked_emit_next(const void *tokens,unsigned n,const struct opengpu_native_tess_layout *l,
     const struct opengpu_native_tess_input_map *proof,const struct opengpu_native_tess_packing *pin,
-    const struct opengpu_native_tess_packing *pout,struct opengpu_native_tess_program *out,unsigned next_stage){
+    const struct opengpu_native_tess_packing *pout,struct opengpu_native_tess_program *out,unsigned next_stage,
+    const struct opengpu_native_tess_texture_link *texture){
     struct opengpu_native_tess_packing checked;
     if(!l||!proof||!packing_valid(pin)||!packing_valid(pout)||opengpu_native_tess_pack(proof,&checked)||l->version!=3||l->owned_tessellation_info!=1||
        l->input_components!=pin->vertex_components||l->output_components!=pout->vertex_components||
@@ -1011,23 +1103,52 @@ static int linked_emit_next(const void *tokens,unsigned n,const struct opengpu_n
         !patch_layout_valid(&l->tes_patch_layout)||l->tes_patch_layout.output_components!=pin->vertex_components||
         l->tes_patch_layout.patch_components!=pin->patch_components)return -1;}
     else return -1;
-    return emit_mode(tokens,n,l,proof,pin,pout,out,next_stage);
+    return emit_mode(tokens,n,l,proof,pin,pout,out,next_stage,texture);
 }
 
 int opengpu_native_tess_linked_reflect(const void *t,unsigned n,unsigned stage,unsigned capacity,unsigned vertices,
  const struct opengpu_native_tess_packing *in,const struct opengpu_native_tess_packing *out,struct opengpu_native_tess_layout *l){
- return linked_reflect_next(t,n,stage,capacity,vertices,in,out,l,PIPE_SHADER_FRAGMENT);
+ return linked_reflect_next(t,n,stage,capacity,vertices,in,out,l,PIPE_SHADER_FRAGMENT,0);
 }
 int opengpu_native_tess_linked_emit(const void *t,unsigned n,const struct opengpu_native_tess_layout *l,
  const struct opengpu_native_tess_input_map *proof,const struct opengpu_native_tess_packing *in,const struct opengpu_native_tess_packing *out,struct opengpu_native_tess_program *p){
- return linked_emit_next(t,n,l,proof,in,out,p,PIPE_SHADER_FRAGMENT);
+ return linked_emit_next(t,n,l,proof,in,out,p,PIPE_SHADER_FRAGMENT,NULL);
 }
 int opengpu_native_tess_geometry_reflect(const void *t,unsigned n,unsigned capacity,unsigned vertices,
  const struct opengpu_native_tess_packing *in,const struct opengpu_native_tess_packing *out,struct opengpu_native_tess_layout *l){
- return linked_reflect_next(t,n,5,capacity,vertices,in,out,l,PIPE_SHADER_GEOMETRY);
+ return linked_reflect_next(t,n,5,capacity,vertices,in,out,l,PIPE_SHADER_GEOMETRY,0);
 }
 int opengpu_native_tess_geometry_emit(const void *t,unsigned n,const struct opengpu_native_tess_layout *l,
  const struct opengpu_native_tess_input_map *proof,const struct opengpu_native_tess_packing *in,const struct opengpu_native_tess_packing *out,struct opengpu_native_tess_program *p){
  if(!l||l->stage!=5)return -1;
- return linked_emit_next(t,n,l,proof,in,out,p,PIPE_SHADER_GEOMETRY);
+ return linked_emit_next(t,n,l,proof,in,out,p,PIPE_SHADER_GEOMETRY,NULL);
+}
+
+int opengpu_native_tess_texture_reflect(const void *tokens, unsigned count, unsigned stage,
+    unsigned capacity, unsigned vertices, const struct opengpu_native_tess_packing *input,
+    const struct opengpu_native_tess_packing *output, unsigned next_stage,
+    struct opengpu_native_tess_layout *layout)
+{
+    if (next_stage != PIPE_SHADER_FRAGMENT && next_stage != PIPE_SHADER_GEOMETRY)
+        return -1;
+    return linked_reflect_next(tokens, count, stage, capacity, vertices, input, output,
+                                layout, next_stage, 1);
+}
+
+int opengpu_native_tess_texture_emit(const void *tokens, unsigned count,
+    const struct opengpu_native_tess_layout *layout, const struct opengpu_native_tess_input_map *proof,
+    const struct opengpu_native_tess_packing *input, const struct opengpu_native_tess_packing *output,
+    unsigned next_stage, const struct opengpu_native_tess_texture_link *texture,
+    struct opengpu_native_tess_program *program)
+{
+    if (!texture || (next_stage != PIPE_SHADER_FRAGMENT && next_stage != PIPE_SHADER_GEOMETRY))
+        return -1;
+    for (unsigned slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot) {
+        unsigned limit = texture->samplers & (UINT32_C(1) << slot) ?
+            OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS : 1u;
+        if (texture->units[slot] >= limit)
+            return -1;
+    }
+    return linked_emit_next(tokens, count, layout, proof, input, output, program,
+                            next_stage, texture);
 }

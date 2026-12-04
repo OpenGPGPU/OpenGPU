@@ -98,13 +98,33 @@ vertex export. Both stages use API 95 with distinct slots and memory credits.
 Cancellation holds completion until the texel reply drains, distinguishes a
 late physical read fault, and permits healthy reuse without a reset.
 
-P19 still requires original compiler dispatch, protected resource admission,
-grouped texture service and full-host replay.
+Mesa 22.3.6 also linked original ESSL TCS and TES shaders using API unit 95
+in both stages. The compiler emitted 120 TCS words and 127 TES words, which
+passed the Linux ASan/UBSan RX snapshot fixture. The same words ran on the
+two-CU isoline fixture. The TCS sample generated two segments. Both TES
+vertices exported the original patch position and the exact floating-point
+sum of sample, fetch and size results. The fixture supplied the input patch
+and external memory replies.
+
+P19 still requires protected resource admission, grouped texture service and
+full-host replay.
 
 ```sh
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.SixStageTextureSpec opengpu.graphics.NativeShaderTextureUnitSpec opengpu.system.TessellationNativeRecordKernelAbiSpec'
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.system.TessellationCuIsolineSystemClientSpec -- -z "route real TCS and TES samples"'
+```
+
+With the configured Mesa and DRM compiler inputs, build and replay the
+original linked programs.
+
+```sh
+texture_out="$PWD/.artifacts/checked-texture-essl"
+python3 -B scripts/test_tessellation_uniform_frontend.py --texture --sanitize \
+  --build "$texture_out"
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  -Dopengpu.tessellationTexturePrograms="$texture_out/programs/texture" \
   'testOnly opengpu.system.TessellationCuIsolineSystemClientSpec -- -z "route real TCS and TES samples"'
 ```
 

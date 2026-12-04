@@ -4,6 +4,8 @@ import opengpu.graphics.tessellation._
 import chisel3._
 import chisel3.util._
 import chisel3.reflect.DataMirror
+import java.nio.{ByteBuffer, ByteOrder}
+import java.nio.file.{Files, Paths}
 import opengpu.config.GpuConfig
 import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse}
 import opengpu.graphics._
@@ -15,7 +17,8 @@ private class TessellationSystemHarness(
     config: GpuConfig,
     tessellationUniforms: Boolean = false,
     cus: Int = 1,
-    sixStageTexture: Boolean = false
+    sixStageTexture: Boolean = false,
+    evaluationPatch: Boolean = false
 ) extends Module {
   val gpu = Module(
     new GpuSystem(
@@ -26,6 +29,7 @@ private class TessellationSystemHarness(
       enableGraphicsKernels = true,
       geometryAvailable = true,
       tessellationAvailable = true,
+      evaluationPatchAvailable = evaluationPatch,
       instructionCacheSets = 4,
       instructionCacheWays = 1,
       vectorCacheSets = 4,
@@ -33,7 +37,14 @@ private class TessellationSystemHarness(
     )
   )
   val client = Module(
-    new TessellationCuIsolineSystemClient(config, 4, cus, tessellationUniforms, sixStageTexture = sixStageTexture)
+    new TessellationCuIsolineSystemClient(
+      config,
+      4,
+      cus,
+      tessellationUniforms,
+      evaluationPatchAvailable = evaluationPatch,
+      sixStageTexture = sixStageTexture
+    )
   )
   val io = IO(new Bundle {
     val system = chiselTypeOf(gpu.io); val task = Flipped(Decoupled(chiselTypeOf(client.io.task.bits)))
@@ -47,6 +58,8 @@ private class TessellationSystemHarness(
     val samplerMemoryRequest = if (sixStageTexture) Some(Decoupled(new ComputeMemoryRequest(config, 64, 4))) else None
     val samplerMemoryResponse =
       if (sixStageTexture) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 4)))) else None
+    val load = if (evaluationPatch) Some(Flipped(Decoupled(new TessellationPatchAccess))) else None
+    val reply = if (evaluationPatch) Some(Decoupled(new TessellationContextReply)) else None
     val evaluationOwned = Output(Bool())
   })
   private def tie(d: Data): Unit = d match {
@@ -67,6 +80,10 @@ private class TessellationSystemHarness(
   if (sixStageTexture) {
     io.samplerMemoryRequest.get <> client.io.samplerMemoryRequest.get
     client.io.samplerMemoryResponse.get <> io.samplerMemoryResponse.get
+  }
+  if (evaluationPatch) {
+    client.io.load <> io.load.get
+    io.reply.get <> client.io.reply
   }
   val evaluation = RegInit(false.B)
   when(client.io.shared.launch.fire) { evaluation := client.io.shared.geometryTask.get.valid }
@@ -91,7 +108,20 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
 
   it should "route real TCS and TES samples through their retained texture stages and drain late replies" in {
     val config = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
-    simulate(new TessellationSystemHarness(config, tessellationUniforms = true, cus = 2, sixStageTexture = true)) { d =>
+    val original = sys.props.get("opengpu.tessellationTexturePrograms").map(Paths.get(_))
+    val linked = original.nonEmpty
+    original.foreach { dir =>
+      assert(Files.readString(dir.resolve("layout.args")).trim == "2 4 2 4 0 5")
+    }
+    simulate(
+      new TessellationSystemHarness(
+        config,
+        tessellationUniforms = true,
+        cus = 2,
+        sixStageTexture = true,
+        evaluationPatch = linked
+      )
+    ) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(2); d.reset.poke(false.B)
       val sys = d.io.system
       sys.graphicsDrained.poke(true.B); sys.graphicsShaderL1Invalidate.ready.poke(true.B)
@@ -147,8 +177,15 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
         geo(36),
         BigInt("30500073", 16)
       )
-      for ((pc, code) <- Seq(0x1000 -> control, 0x2000 -> evaluation); (word, index) <- code.zipWithIndex)
-        program.putWord(pc + index * 4, word)
+      for ((pc, name, manual) <- Seq((0x1000, "tcs", control), (0x2000, "tes", evaluation))) {
+        val code = original.fold(manual) { dir =>
+          val bytes = Files.readAllBytes(dir.resolve(s"native-$name.words"))
+          assert(bytes.nonEmpty && bytes.length <= 2048 && bytes.length % 4 == 0)
+          val words = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+          Vector.fill(bytes.length / 4)(BigInt(Integer.toUnsignedLong(words.getInt())))
+        }
+        code.zipWithIndex.foreach { case (word, index) => program.putWord(pc + index * 4, word) }
+      }
 
       case class Stage(id: Int, slot: Int, root: Int, value: BigInt) {
         val bindings = root + 0x1000
@@ -160,7 +197,12 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
         val active = BigInt(1) << slot
         val map = Vector.tabulate(8)(i => if (i == slot / 4) BigInt(95) << (7 * (slot % 4)) else BigInt(0))
       }
-      val stages = Seq(Stage(4, 17, 0x10000, BigInt("40000000", 16)), Stage(5, 31, 0x20000, BigInt("41500000", 16)))
+      val stages = Seq(
+        Stage(4, 17, 0x10000, BigInt("40000000", 16)),
+        Stage(5, 31, 0x20000, BigInt(if (linked) "3fc00000" else "41500000", 16))
+      )
+      val format = TextureImageFormat.id(if (linked) "R32F" else "R32UI")
+      val resultType = if (linked) 0 else 1
       val identity = Seq[BigInt](7, 11, 13)
       def words(address: Int, values: Seq[BigInt]): Unit =
         values.zipWithIndex.foreach { case (value, index) => sampler.putWord(address + 4 * index, value) }
@@ -186,14 +228,14 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
         words(
           s.selected,
           Seq[BigInt](SixStageTextureResources.bindingMagic, 64, 1) ++ identity ++
-            Seq[BigInt](s.id, 95, 0, 0, 1, 0)
+            Seq[BigInt](s.id, 95, 0, 0, resultType, 0)
         )
         words(
           s.image,
           Seq[BigInt](BigInt("47584901", 16), 128, 1) ++ identity ++ Seq[BigInt](
             0,
             0,
-            TextureImageFormat.id("R32UI"),
+            format,
             0,
             0,
             1,
@@ -244,15 +286,21 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
       val t = d.io.task.bits.patch
       val ctl = t.control
       ctl.patch.context.taskId.poke(31.U)
-      ctl.patch.context.layout.inputVertices.poke(1.U); ctl.patch.context.layout.outputVertices.poke(4.U)
+      val vertices = if (linked) 2 else 4
+      ctl.patch.context.layout.inputVertices.poke((if (linked) vertices else 1).U)
+      ctl.patch.context.layout.inputComponents.poke((if (linked) 4 else 0).U)
+      ctl.patch.context.layout.outputVertices.poke(vertices.U)
+      ctl.patch.context.layout.outputComponents.poke((if (linked) 4 else 0).U)
       ctl.kernel.kernelPc.poke(0x1000.U)
       for (i <- 0 until 3) {
-        ctl.kernel.gridSize(i).poke(1.U); ctl.kernel.localSize(i).poke((if (i == 0) 4 else 1).U)
+        ctl.kernel.gridSize(i).poke(1.U); ctl.kernel.localSize(i).poke((if (i == 0) vertices else 1).U)
       }
       ctl.bases(1).poke(config.lanes.U)
-      t.commandId.poke(3.U); t.evaluationKernel.kernelPc.poke(0x2000.U); t.outputComponents.poke(2.U)
+      t.commandId.poke(3.U); t.evaluationKernel.kernelPc.poke(0x2000.U);
+      t.outputComponents.poke((if (linked) 5 else 2).U)
 
       val endpoints = Seq(BigInt(0), BigInt("3f000000", 16), BigInt("3f800000", 16))
+      val inputPosition = Seq(BigInt("3e800000", 16), BigInt(0), BigInt(0), BigInt("3f800000", 16))
       var outputs = 0
       var allowTrap = false
       def tick(): Unit = {
@@ -266,8 +314,14 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
         if (d.io.out.valid.peek().litToBoolean) {
           val segment = outputs % 2
           for (i <- 0 until 2) {
-            d.io.out.bits.vertices(i)(0).expect(endpoints(segment + i).U)
-            d.io.out.bits.vertices(i)(1).expect(stages.last.value.U)
+            val vertex = d.io.out.bits.vertices(i)
+            if (linked) {
+              inputPosition.zipWithIndex.foreach { case (value, component) => vertex(component).expect(value.U) }
+              vertex(4).expect("h40800000".U) // sample + fetch + width = 1.5 + 1.5 + 1
+            } else {
+              vertex(0).expect(endpoints(segment + i).U)
+              vertex(1).expect(stages.last.value.U)
+            }
           }
           outputs += 1
         }
@@ -293,6 +347,19 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
         d.io.task.valid.poke(false.B); zero(capture)
         d.io.opened.ready.poke(true.B); until("patch open")(d.io.opened.valid.peek().litToBoolean); tick()
         d.io.opened.ready.poke(false.B)
+        if (linked) {
+          val load = d.io.load.get
+          val reply = d.io.reply.get
+          load.bits.write.poke(true.B)
+          for (vertex <- 0 until vertices; (value, component) <- inputPosition.zipWithIndex) {
+            load.bits.vertex.poke(vertex.U); load.bits.component.poke(component.U); load.bits.data.poke(value.U)
+            load.valid.poke(true.B); until("patch input write")(load.ready.peek().litToBoolean); tick()
+            load.valid.poke(false.B)
+            until("patch input reply")(reply.valid.peek().litToBoolean)
+            reply.bits.result.status.expect(0.U)
+            reply.ready.poke(true.B); tick(); reply.ready.poke(false.B)
+          }
+        }
         d.io.seal.valid.poke(true.B); until("input seal")(d.io.seal.ready.peek().litToBoolean); tick()
         d.io.seal.valid.poke(false.B)
       }

@@ -220,7 +220,8 @@ static void snapshot_tests(void)
 }
 /* Optional independent producer byte input. No shader interpreter or expected
  * shader result is involved: this follows the production validator/RX path. */
-static void producer_programs(const char *directory,const char **metadata,bool dynamic,bool info_metadata)
+static void producer_programs(const char *directory,const char **metadata,bool dynamic,bool info_metadata,
+    bool texture_metadata)
 {
     struct opengpu_device gpu={0};struct opengpu_render_context ctx={.gpu=&gpu,.references=1,.id=7};
     gpu.hw.capabilities=GPU_CAP_UNIFIED_COMMANDS;assert(!opengpu_mmu_init(&gpu) && !opengpu_mmu_vm_create(&gpu,&ctx.vm));copy_gpu=&gpu;
@@ -247,6 +248,11 @@ static void producer_programs(const char *directory,const char **metadata,bool d
             assert(owner_permission<=1);
             if(stage==4)p.version=(u32)strtoul(metadata[13],NULL,10);
             p.owned_tessellation_info=p.version==3 && owner_permission;
+        }
+        if (texture_metadata) {
+            u32 unit = (u32)strtoul(metadata[15 + stage - 4], NULL, 10);
+            assert(unit < OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS);
+            p.texture_units[unit / 32u] = 1u << (unit % 32u);
         }
         struct drm_opengpu_native_program_view view={.handle=71,.bytes=bytes+4,.entry_offset=4};
         struct opengpu_native_program_snapshot output;struct opengpu_private_snapshot *owner=opengpu_private_snapshot_create(&gpu,&ctx);assert(!IS_ERR(owner));
@@ -324,8 +330,9 @@ int main(int argc,const char **argv)
     if(argc==2 && !strcmp(argv[1],"--info-only")){
         info_program_tests();info_snapshot_tests();puts("version3 info validator/RX fixtures PASS (CPU only)");return 0;
     }
-    assert(argc==1 || argc==9 || argc==15 || argc==17);program_tests();dynamic_program_tests();snapshot_tests();dynamic_snapshot_tests();info_program_tests();info_snapshot_tests();
+    assert(argc==1 || argc==9 || argc==15 || argc==17 || argc==19);
+    program_tests();dynamic_program_tests();snapshot_tests();dynamic_snapshot_tests();info_program_tests();info_snapshot_tests();
     texture_program_tests();
-    if(argc!=1)producer_programs(argv[1],argv+2,argc==15 || argc==17,argc==17);
+    if(argc!=1)producer_programs(argv[1],argv+2,argc>=15,argc>=17,argc==19);
     puts("TCS v1/v3 / TES v1-v3 validator + exact RX snapshot: definedness/branch/patch/mask/barrier/single-point/entry/lease tests PASS (CPU only; no protected submit)");return 0;
 }

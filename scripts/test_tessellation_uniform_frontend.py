@@ -4,7 +4,7 @@
 Link configured, immutable Mesa libraries; compile only private scaffolding
 and GPU frontend/tests. Use a fresh --build directory; delete ended outputs.
 """
-import argparse, json, os, shlex, struct, subprocess
+import argparse, json, os, shlex, struct, subprocess, sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 LIBS=("src/compiler/glsl/libglsl.a","src/compiler/nir/libnir.a","src/compiler/libcompiler.a",
@@ -93,7 +93,9 @@ def verify_geometry_fragment(path):
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--build',type=Path,required=True)
-    ap.add_argument('--sanitize',action='store_true');ap.add_argument('--baseline-source',type=Path,help='explicit original v2 production emitter for old-byte comparison, never a replacement runtime');ap.add_argument('--regressions',action='store_true',help='with --language or --scalar-geometry, reuse this immutable build for old v1/v2 ESSL suites');mode=ap.add_mutually_exclusive_group();mode.add_argument('--geometry',action='store_true',help='linked VS/GS/FS and native GS/ABI7 CPU compiler case');mode.add_argument('--scalar-geometry',action='store_true',help='private actual linked scalar GS compiler cases; CPU only');mode.add_argument('--dynamic',action='store_true',help='private TES v2 CPU compiler cases');mode.add_argument('--language',action='store_true',help='private TCS/TES v3 language input-patch ID CPU cases');a=ap.parse_args()
+    ap.add_argument('--sanitize',action='store_true');ap.add_argument('--baseline-source',type=Path,help='explicit original v2 production emitter for old-byte comparison, never a replacement runtime');ap.add_argument('--regressions',action='store_true',help='with --language or --scalar-geometry, reuse this immutable build for old v1/v2 ESSL suites');mode=ap.add_mutually_exclusive_group();mode.add_argument('--geometry',action='store_true',help='linked VS/GS/FS and native GS/ABI7 CPU compiler case');mode.add_argument('--scalar-geometry',action='store_true',help='private actual linked scalar GS compiler cases; CPU only');mode.add_argument('--dynamic',action='store_true',help='private TES v2 CPU compiler cases');mode.add_argument('--language',action='store_true',help='private TCS/TES v3 language input-patch ID CPU cases')
+    mode.add_argument('--texture', action='store_true', help='original TCS/TES checked texture compiler and RX snapshot case')
+    a=ap.parse_args()
     if a.regressions and not (a.language or a.scalar_geometry):ap.error('--regressions requires --language or --scalar-geometry')
     if a.baseline_source and not a.regressions:ap.error('--baseline-source requires --regressions')
     out=a.build.resolve();out.mkdir(parents=True,exist_ok=False)
@@ -135,6 +137,7 @@ def main():
         mesa/'src/gallium/auxiliary',ROOT/'userspace/tests',Path(os.environ.get('OPENGPU_DRM_INCLUDE',ROOT/'depends/aarch64-root/include')),mesa/'src/compiler/nir',mb/'src/compiler/nir',mesa/'src',mesa/'include')]
     test_source = ('geometry_link_frontend_test.cpp' if a.geometry else
                    'native_geometry_frontend_test.cpp' if a.scalar_geometry else
+                   'tessellation_texture_frontend_test.cpp' if a.texture else
                    'tessellation_language_frontend_test.cpp' if a.language else
                    'tessellation_dynamic_frontend_test.cpp' if a.dynamic else
                    'tessellation_uniform_frontend_test.cpp')
@@ -189,6 +192,19 @@ def main():
         run([binary, ROOT/'userspace/tests/geometry_essl', out/'geometry'], 'actual-geometry-ESSL320')
         verify_geometry_vertex(out/'geometry.native-vs-code.bin')
         verify_geometry_fragment(out/'geometry.native-fs-code.bin')
+        return
+    if a.texture:
+        programs = out / 'programs'
+        case = programs / 'texture'
+        case.mkdir(parents=True)
+        run([binary, ROOT / 'userspace/tests/tess_uniform_essl', programs], 'actual-ESSL320-texture')
+        *patch, exports = (case / 'layout.args').read_text().split()
+        assert len(patch) == 5
+        run([sys.executable, '-B', ROOT / 'scripts/test_tessellation_program_snapshot.py',
+             '--programs', case, '--tcs-layout', *patch, '--tes-layout', '0', exports,
+             '--tes-patch-layout', *patch, '--tcs-program-version', '3', '--tes-program-version', '3',
+             '--owned-tessellation-info', '--texture-api-units', '95', '95']
+            + (['--sanitize'] if a.sanitize else []), 'actual-ESSL320-texture-rx-snapshot')
         return
     for name in (('geometry','geometry-runtime','geometry-invocation','geometry-conditional','geometry-matrix') if a.scalar_geometry else ('language','language-conditional','language-full') if a.language else ('dynamic','adjacent','capacity','edge','component') if a.dynamic else ('uniform','full','conditional')):(out/'programs'/name).mkdir(parents=True)
     run([binary,ROOT/'userspace/tests/tess_uniform_essl',out/'programs'],'actual-ESSL320')
