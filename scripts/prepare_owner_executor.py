@@ -813,8 +813,13 @@ def build_executor(directory, flashsim, kind, *, shards=32, jobs=1,
     built = json.loads(snapshot.read_text())
     checked_builder(built, native_model, kind, options, compiler, compiled_dut=str(dut))
     executable = build / 'native_product_driver'
-    require(built.get('executable_sha256') == common.sha(executable), 'owner executable differs from builder')
-    shutil.copy2(executable, target / 'executor')
+    # macOS may retain the code signature of an executable already run from
+    # this path. Publish a new inode so each binary has its own signing state.
+    with tempfile.TemporaryDirectory(prefix='publish-', dir=target) as publish:
+        candidate = Path(publish) / 'executor'
+        shutil.copy2(executable, candidate)
+        require(built.get('executable_sha256') == common.sha(candidate), 'owner executable differs from builder')
+        candidate.replace(target / 'executor')
     shutil.copyfile(snapshot, target / 'builder.json')
     qualification = dict(schema='opengpu-owner-executor-v1', version=1, kind=kind,
         **contract, executorBuildVerified=True, sourceQualificationRequired=True,
