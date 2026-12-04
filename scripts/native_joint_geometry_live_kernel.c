@@ -375,10 +375,14 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
             const u32 texels = test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BASE_WORD);
             const bool buffer = recipe == JOINT_GEOMETRY_TEXTURE_BUFFER && slot == 15;
             const bool layered = recipe == JOINT_GEOMETRY_TEXTURE_LAYERED && slot == 15;
+            const bool multisample = recipe == JOINT_GEOMETRY_TEXTURE_MULTISAMPLE && slot == 15;
             const bool stencil = layered && record == 1;
-            const u32 target = buffer ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER : layered ?
-                (stencil ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY : OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY) :
-                OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
+            u32 target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
+            if (buffer) target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER;
+            else if (layered) target = stencil ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY :
+                OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
+            else if (multisample) target = record == 0 ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS :
+                OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY;
             assert(test_read_va(session, binding + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_TARGET_WORD) == target);
             if (buffer) {
                 assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BUFFERTEXELS_WORD) == 2);
@@ -425,6 +429,36 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
                             (0xff000000u | ((130 + ramp) << 16) | ((70 + ramp) << 8) | red));
                     }
                 }
+            } else if (multisample) {
+                const u32 samples = record == 2 ? 4 : 2;
+                const u32 layers = record == 0 ? 1 : 2;
+                const u32 planes = samples * layers;
+                assert(test_read_va(session, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_FORMAT_WORD) ==
+                    OPENGPU_TEXTURE_FORMAT_RGBA8);
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_TARGET_WORD) == target);
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_TEXWIDTH_WORD) == 3);
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_TEXHEIGHT_WORD) == 2);
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_LAYERS_WORD) == layers);
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_ROWPITCH_WORD) == 16);
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_LAYERPITCH_WORD) ==
+                    (record == 0 ? 0u : samples * 32));
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_SAMPLES_WORD) == samples);
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_SAMPLEPITCH_WORD) == 32);
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_ALLOCATIONLIMIT_WORD) ==
+                    texels + planes * 32 - 4);
+                const u32 sampler = test_read_va(session, binding + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_SAMPLERHANDLE_WORD);
+                for (u32 word = 7; word < 16; ++word)
+                    assert(test_read_va(session, samplers + sampler * 64 + word * 4) == 0);
+                for (u32 word = 0; word < planes * 8 - 1; ++word) {
+                    u32 expected = 0xa5a5a5a5u;
+                    if ((word % 4) != 3) {
+                        const u32 ramp = 6 * (word / 8) + 3 * (word / 4 % 2) + word % 4 + stage;
+                        const u32 red = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS
+                            ? (word == planes * 8 - 2 ? 255 : 0) : 16 + ramp;
+                        expected = 0xff000000u | ((130 + ramp) << 16) | ((70 + ramp) << 8) | red;
+                    }
+                    assert(test_read_va(session, texels + 4 * word) == expected);
+                }
             } else {
                 assert(test_read_va(session, texels) == (slot == 15 ? expected_texels[stage] : 0xff000000));
             }
@@ -432,9 +466,9 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
             assert(leaf && (((const u32 *)leaf->cpu)[(texels % MMU_SUPERPAGE_SIZE) / 4096] & 15) == 3);
         }
     }
-    printf("Original Mesa checked texture BUILD record=%u stagePairs=96 API95 all original RO texel words verified buffer=%u gather=%u layered=%u\n",
+    printf("Original Mesa checked texture BUILD record=%u stagePairs=96 API95 all original RO texel words verified buffer=%u gather=%u layered=%u multisample=%u\n",
         record, recipe == JOINT_GEOMETRY_TEXTURE_BUFFER, recipe == JOINT_GEOMETRY_TEXTURE_GATHER,
-        recipe == JOINT_GEOMETRY_TEXTURE_LAYERED);
+        recipe == JOINT_GEOMETRY_TEXTURE_LAYERED, recipe == JOINT_GEOMETRY_TEXTURE_MULTISAMPLE);
 }
 
 static void joint_geometry_live_drain_companion(struct native_kernel_session *session,unsigned index)

@@ -817,6 +817,10 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                              mesa_root=Path('/gpu'), pixel_mask=True, layered_textures=True)
         self.assertIn('--geometry-layered-textures', layered[-1])
         self.assertTrue(layered[-1].endswith('--layered-textures'))
+        multisample = controller.docker_command(Path('/joint-out'), 'geometry-multisample-textures', 30,
+                                                mesa_root=Path('/gpu'), pixel_mask=True, multisample_textures=True)
+        self.assertIn('--geometry-multisample-textures', multisample[-1])
+        self.assertTrue(multisample[-1].endswith('--multisample-textures'))
         cancelling = controller.docker_command(Path('/joint-out'), 'geometry-mesa-reset', 30,
                                                mesa_root=Path('/gpu'), uniform_recovery=True)
         self.assertTrue(cancelling[-1].endswith('--uniform-recovery'))
@@ -1284,6 +1288,22 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     struct.pack_into('<4I', expected, address, *(a ^ b for a, b in zip(original, masks)))
                 self.assertEqual(expected, expected_image(attachment, pixel_mask=True, tessellation_domain=domain,
                                                           checked_textures=True, layered_textures=True))
+
+    def test_multisample_textures_use_the_original_sample_and_layer(self):
+        offset = IMAGE_OFFSET + POINT_Y * PIXEL_MASK_PITCH + POINT_X * 4 * 16
+        for domain, (tes, gs, size, vs, fs) in enumerate(((80, 144, 3, 21, 82), (92, 156, 2, 33, 94),
+                                                           (116, 168, 2, 45, 118))):
+            for attachment in range(4):
+                baseline = expected_image(attachment, pixel_mask=True, tessellation_domain=domain)
+                expected = bytearray(baseline)
+                masks = (bits(tes / 255) ^ (bits(fs / 255) if attachment == 3 else 0),
+                         bits(gs / 255), size, bits(vs / 255))
+                for sample in (0, 2):
+                    address = offset + sample * 16
+                    original = struct.unpack_from('<4I', baseline, address)
+                    struct.pack_into('<4I', expected, address, *(a ^ b for a, b in zip(original, masks)))
+                self.assertEqual(expected, expected_image(attachment, pixel_mask=True, tessellation_domain=domain,
+                                                          checked_textures=True, multisample_textures=True))
 
     def test_original_instance_divisor_requires_all_three_points_on_each_attachment(self):
         for attachment in range(4):

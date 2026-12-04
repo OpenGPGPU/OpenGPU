@@ -87,6 +87,26 @@ count queries. All three domains passed sanitized DRM and Sv32 preflight
 with the selected API unit 95. The replay checks four color attachments and
 retirement on the updated GJP5 model. That composed replay remains pending.
 
+## Checked multisample textures
+
+The checked compiler lowers original `texelFetch` on 2D multisample and
+multisample-array textures to `tex.fetchms` or `vtex.fetchms` with the explicit
+sample in tuple word 6. The array layer is carried separately. `textureSize`
+returns width, height and, for an array, the number of layers.
+[GLSL ES 3.20 texture functions](https://registry.khronos.org/OpenGL/specs/es/3.2/GLSL_ES_Specification_3.20.html#texture-functions)
+
+The private joint view describes a single level with two or four sample
+planes. The protected owner validates row, sample and layer pitches against
+the exact retained byte range. The native fetch checks that its opcode
+matches the bound target and validates layer and sample before issuing a
+texel read. The size operation reads only metadata.
+
+Original Mesa five-stage programs passed sanitized DRM and Sv32 preflight
+on all three geometry domains. The directed RTL tests fetched all four sample
+planes, distinguished two layers, checked scalar and vector operands and
+rejected out-of-range indices and opcode/target mismatches. Composed GJP5
+replay and public API qualification remain pending.
+
 ```sh
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
   --geometry-gather-textures --sanitize --build "$JOINT_OUT"
@@ -100,10 +120,19 @@ mkdir "$LAYERED_OUT/session"
 "$LAYERED_OUT/native-five-geometry" "$LAYERED_OUT/sources" --cpu-preflight "$LAYERED_OUT/session" --layered-textures
 python3 -B scripts/qualify_native_joint_geometry_live.py --layered-textures \
   --executor-build "$GJP5_LAYERED_EXECUTOR_BUILD" --dut-dir "$GJP5_LAYERED_DUT" --timeout 14400
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
+  --geometry-multisample-textures --sanitize --build "$MS_OUT"
+mkdir "$MS_OUT/session"
+"$MS_OUT/native-five-geometry" "$MS_OUT/sources" --cpu-preflight "$MS_OUT/session" --multisample-textures
+python3 -B scripts/qualify_native_joint_geometry_live.py --multisample-textures \
+  --executor-build "$GJP5_MS_EXECUTOR_BUILD" --dut-dir "$GJP5_MS_DUT" --timeout 14400
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_private_snapshot.py
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.SixStageTextureSpec -- -z "checked cube arrays"'
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "checked multisample array"' \
+  'testOnly opengpu.graphics.TextureSampleExecuteUnitSpec -- -z "fetch explicit multisample texels"'
 ```
 
 ## Directed hardware tests

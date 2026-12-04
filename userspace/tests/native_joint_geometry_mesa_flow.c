@@ -963,7 +963,11 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
     const bool stencil = recipe == JOINT_GEOMETRY_TEXTURE_LAYERED && domain == 1;
     const bool cube_array = recipe == JOINT_GEOMETRY_TEXTURE_LAYERED && !stencil;
     const bool buffer = recipe == JOINT_GEOMETRY_TEXTURE_BUFFER;
-    const unsigned stride = cube_array ? 192 : 64;
+    const bool multisample = recipe == JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
+    const unsigned sample_count = domain == 2 ? 4 : 2;
+    const unsigned ms_layers = domain == 0 ? 1 : 2;
+    const unsigned sample_pitch = 32;
+    const unsigned stride = multisample ? ms_layers * sample_count * sample_pitch : cube_array ? 192 : 64;
     struct opengpu_native_joint_view original = view(screen, (stages + 1) * stride, 64);
     uint32_t *texels = map_view(&original);
     texels[0] = 0xff000000;
@@ -993,6 +997,21 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
             uint8_t *bytes = (uint8_t *)selected_texels;
             for (unsigned i = 0; i < 8; ++i)
                 bytes[i] = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS ? (i == 5) : (31 + 8 * stage + i);
+        } else if (multisample) {
+            /* 3x2 RGBA8 at a 16-byte row pitch and a 32-byte sample pitch. */
+            const unsigned plane_count = ms_layers * sample_count;
+            for (unsigned plane = 0; plane < plane_count; ++plane) {
+                for (unsigned y = 0; y < 2; ++y) {
+                    for (unsigned x = 0; x < 3; ++x) {
+                        const unsigned ramp = 6 * plane + 3 * y + x + stage;
+                        const unsigned red = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS
+                            ? (plane == plane_count - 1 && x == 2 && y == 1 ? 255 : 0)
+                            : 16 + ramp;
+                        selected_texels[8 * plane + 4 * y + x] =
+                            0xff000000u | ((130 + ramp) << 16) | ((70 + ramp) << 8) | red;
+                    }
+                }
+            }
         }
         for (unsigned slot = 0; slot < per_stage; ++slot) {
             const bool selected = slot == per_stage - 1;
@@ -1028,6 +1047,18 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
                 binding->view.levels[0] = (struct drm_opengpu_compute_texture_level){
                     .width = 2, .height = 2, .depth = 1, .layers = 2, .row_pitch = 2 * texel_bytes,
                     .layer_pitch = 4 * texel_bytes, .block_bytes = texel_bytes,
+                };
+            } else if (multisample) {
+                binding->texels.bytes = stride - sizeof(*texels); /* Ends at the final texel, before row padding. */
+                binding->view.target = domain == 0 ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS :
+                    OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY;
+                binding->view.width = 3;
+                binding->view.height = 2;
+                binding->view.layers = ms_layers;
+                binding->view.levels[0] = (struct drm_opengpu_compute_texture_level){
+                    .width = 3, .height = 2, .depth = 1, .layers = ms_layers, .row_pitch = 16,
+                    .layer_pitch = domain != 0 ? sample_pitch * sample_count : 0,
+                    .block_bytes = 4, .samples = sample_count, .sample_pitch = sample_pitch,
                 };
             }
         }
@@ -1187,6 +1218,7 @@ int main(int argc, char **argv)
     if (!strcmp(option, "--buffer-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_BUFFER;
     if (!strcmp(option, "--gather-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_GATHER;
     if (!strcmp(option, "--layered-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_LAYERED;
+    if (!strcmp(option, "--multisample-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
     const bool checked_textures = texture_recipe != JOINT_GEOMETRY_TEXTURE_NONE;
     enum joint_geometry_live_recipe recipe = JOINT_GEOMETRY_LIVE_NORMAL;
     if (!strcmp(option, "--uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_RECOVERY;
@@ -1265,7 +1297,7 @@ int main(int argc, char **argv)
               "--ordinary-full-patch-N|--ordinary-mixed-patch-N|"
               "--ordinary-full-patch-attributes-N|--ordinary-mixed-patch-attributes-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N|"
-              "--checked-textures|--buffer-textures|--gather-textures|--layered-textures] "
+              "--checked-textures|--buffer-textures|--gather-textures|--layered-textures|--multisample-textures] "
               "[--gjp3-profile|--gjp4-profile] [--hold-companion-read [--paired-recovery]]\n",
               stderr);
         return 2;
@@ -1400,6 +1432,8 @@ int main(int argc, char **argv)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_BUFFER_TEXTURE_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else if (texture_recipe == JOINT_GEOMETRY_TEXTURE_LAYERED)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_LAYERED_TEXTURE_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
+    else if (texture_recipe == JOINT_GEOMETRY_TEXTURE_MULTISAMPLE)
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_MULTISAMPLE_TEXTURE_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else if (checked_textures)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_CHECKED_TEXTURE_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else if (pixel_mask)

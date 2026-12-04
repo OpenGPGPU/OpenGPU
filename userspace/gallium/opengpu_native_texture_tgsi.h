@@ -6,7 +6,7 @@
 #include "opengpu_native_tess_uniform_emit.h"
 #include "tgsi/tgsi_parse.h"
 
-enum { OPENGPU_CHECKED_GATHER = 28, OPENGPU_TEXTURE_UNUSED_CHANNEL = 4 };
+enum { OPENGPU_CHECKED_GATHER = 28, OPENGPU_CHECKED_FETCH_MS = 29, OPENGPU_TEXTURE_UNUSED_CHANNEL = 4 };
 
 static inline unsigned opengpu_checked_texture_function(unsigned opcode)
 {
@@ -48,12 +48,25 @@ static inline unsigned opengpu_checked_texture_sources(unsigned opcode)
     return opcode == TGSI_OPCODE_TG4 || opcode == TGSI_OPCODE_TXL2 ? 3u : 2u;
 }
 
+static inline bool opengpu_checked_texture_multisample(unsigned target)
+{
+    return target == TGSI_TEXTURE_2D_MSAA || target == TGSI_TEXTURE_2D_ARRAY_MSAA;
+}
+
+static inline unsigned opengpu_checked_texture_emit_function(unsigned opcode, unsigned target)
+{
+    return opcode == TGSI_OPCODE_TXF && opengpu_checked_texture_multisample(target)
+        ? OPENGPU_CHECKED_FETCH_MS : opengpu_checked_texture_function(opcode);
+}
+
 static inline unsigned opengpu_checked_texture_size_mask(unsigned target)
 {
     switch (target) {
     case TGSI_TEXTURE_BUFFER: return 1u;
-    case TGSI_TEXTURE_2D: return 3u;
+    case TGSI_TEXTURE_2D:
+    case TGSI_TEXTURE_2D_MSAA: return 3u;
     case TGSI_TEXTURE_2D_ARRAY:
+    case TGSI_TEXTURE_2D_ARRAY_MSAA:
     case TGSI_TEXTURE_CUBE_ARRAY: return 7u;
     default: return 0;
     }
@@ -76,6 +89,8 @@ static inline bool opengpu_checked_texture_token(unsigned opcode, const struct t
         return false;
     if (function == 6)
         return opengpu_checked_texture_size_mask(texture->Texture) != 0;
+    if (opengpu_checked_texture_multisample(texture->Texture))
+        return opcode == TGSI_OPCODE_TXF;
     if (opcode == TGSI_OPCODE_TXL2)
         return texture->Texture == TGSI_TEXTURE_CUBE_ARRAY;
     if (texture->Texture == TGSI_TEXTURE_CUBE_ARRAY)
@@ -167,7 +182,8 @@ static inline int opengpu_checked_texture_view(struct opengpu_checked_texture_vi
 {
     struct opengpu_checked_gather_shape shape;
     if (first > last || last >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE ||
-        (target != TGSI_TEXTURE_BUFFER && !opengpu_checked_gather_decode_shape(target, &shape)))
+        (target != TGSI_TEXTURE_BUFFER && !opengpu_checked_texture_multisample(target) &&
+         !opengpu_checked_gather_decode_shape(target, &shape)))
         return -1;
     const uint32_t mask = (UINT32_MAX << first) & (UINT32_MAX >> (31u - last));
     if (views->declared & mask)

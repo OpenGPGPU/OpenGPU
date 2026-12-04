@@ -9,6 +9,7 @@ class ShaderTextureFetchRequest(capturedCoordinates: Boolean = false, stageWidth
   val resources = new ShaderTextureResources; val identity = new GraphicsWorkIdentity; val stage = UInt(stageWidth.W)
   val unit = UInt(32.W); val packet = UInt(32.W); val component = UInt(2.W); val tag = UInt(32.W)
   val sample = UInt(3.W)
+  val multisample = if (capturedCoordinates) Some(Bool()) else None
   val coordinates = if (capturedCoordinates) Some(new ShaderTextureCoordinateRecord) else None
   val offsets = if (capturedCoordinates) Some(Vec(3, SInt(5.W))) else None
 }
@@ -228,11 +229,14 @@ class ShaderTextureFetchUnit(
       }
     }
     is(State.verifyBinding) {
+      val multisample = binding.target === TextureImageTarget.image2DMS.U ||
+        binding.target === TextureImageTarget.array2DMS.U
+      val modeMismatch = if (capturedCoordinates) request.multisample.get =/= multisample else false.B
       when(stop) { phase := State.finish }
         .elsewhen(
           malformed || binding.identity.asUInt =/= request.identity.asUInt || binding.stage =/= request.stage || binding.unit =/= request.unit
         ) { fail(7.U, 2.U); phase := State.finish }
-        .elsewhen(binding.expectedType > 2.U || binding.target > TextureImageTarget.array2DMS.U) {
+        .elsewhen(binding.expectedType > 2.U || binding.target > TextureImageTarget.array2DMS.U || modeMismatch) {
           fail(1.U, 2.U); phase := State.finish
         }
         .elsewhen(

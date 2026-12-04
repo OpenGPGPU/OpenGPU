@@ -469,7 +469,7 @@ static int gather_parameters(struct build *b, const struct tgsi_full_instruction
 static int texture_instruction(struct build *b, const struct tgsi_full_instruction *in, unsigned mask)
 {
     const unsigned operation = in->Instruction.Opcode;
-    const unsigned function = opengpu_checked_texture_function(operation);
+    const unsigned function = opengpu_checked_texture_emit_function(operation, in->Texture.Texture);
     const bool gather = function == OPENGPU_CHECKED_GATHER;
     const struct tgsi_src_register *sampler = &in->Src[opengpu_checked_texture_sources(operation) - 1].Register;
     const struct tgsi_full_src_register *coord = &in->Src[0];
@@ -479,8 +479,10 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         !(b->samplers & (UINT32_C(1) << slot)))
         return -1;
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
+    const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
     const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY;
-    const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY;
+    const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY ||
+        in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY_MSAA;
     if (!opengpu_checked_texture_view_matches(&b->texture_views, slot, in->Texture.Texture))
         return -1;
     if (gather) {
@@ -489,7 +491,7 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     } else if (function == 6) {
         if (mask & ~opengpu_checked_texture_size_mask(in->Texture.Texture))
             return -1;
-        if (buffer) splat(b, 27, 0);
+        if (buffer || multisample) splat(b, 27, 0);
         else if (source(b, coord, 0, 27, false)) return -1;
     } else {
         if (source(b, coord, 0, 26, false) || (!buffer && source(b, coord, 1, 27, false)))
@@ -508,11 +510,14 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         if (array) splat(b, 27, 0);
         const bool separate_lod = operation == TGSI_OPCODE_TXL2;
         const bool sample_lod = operation == TGSI_OPCODE_TXL || separate_lod;
-        const bool explicit_lod = !buffer && (sample_lod || operation == TGSI_OPCODE_TXF);
+        const bool explicit_lod = !buffer && !multisample && (sample_lod || operation == TGSI_OPCODE_TXF);
         if (explicit_lod && source(b, coord + separate_lod, separate_lod ? 0 : 3, 26, false))
             return -1;
         custom1_vector(b, 3, 2, 0, 27, explicit_lod ? 26 : 27);
-        for (unsigned pair = 3; pair < 8; ++pair)
+        if (multisample && source(b, coord, 3, 26, false))
+            return -1;
+        custom1_vector(b, 3, 3, 0, multisample ? 26 : 27, 27);
+        for (unsigned pair = 4; pair < 8; ++pair)
             custom1_vector(b, 3, pair, 0, 27, 27);
         if (sample_lod)
             splat(b, 27, 1);

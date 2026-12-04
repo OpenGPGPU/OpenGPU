@@ -287,6 +287,80 @@ class SixStageTextureSpec extends AnyFlatSpec {
       t.issue(4, 95, 0); t.finish(512 + face * 8)
     }
   }
+  it should "fetch a checked multisample array by layer and explicit sample and query its size" in {
+    val config = GpuConfig(lanes = 4, warps = 2)
+    simulate(new NativeShaderTextureUnit(config, stage = 1, sixStageTexture = true)) { d =>
+      val t = new Driver(d, 1); t.install(); t.clear()
+      val target = TextureImageTarget.array2DMS
+      val samples = 4
+      val layers = 2
+      val samplePitch = 64
+      val layerPitch = samples * samplePitch
+      val base = allocation + 64
+      val end = base + layerPitch + 3 * samplePitch + 20
+      t.put(bindings + 17 * 64 + 11 * 4, target)
+      for ((word, data) <- Seq[(Int, BigInt)](7 -> target, 11 -> 2, 12 -> 2, 14 -> layers, 16 -> end))
+        t.put(images + word * 4, data)
+      t.words(
+        levels,
+        Seq[BigInt](
+          0x47584c01,
+          128,
+          1,
+          7,
+          11,
+          13,
+          0,
+          target,
+          0,
+          allocation,
+          end,
+          0,
+          base,
+          2,
+          2,
+          1,
+          layers,
+          12,
+          0,
+          0,
+          0,
+          layerPitch,
+          0,
+          0,
+          4,
+          0,
+          0,
+          0,
+          0,
+          0,
+          samples,
+          samplePitch
+        ),
+        32
+      )
+      for (layer <- 0 until layers; sample <- 0 until samples) {
+        val plane = base + layer * layerPitch + sample * samplePitch
+        val color = BigInt(0x5000 + layer * 256 + sample)
+        t.put(plane + 16, color)
+        t.parameters(Seq[BigInt](1, 1, 0, layer, 0, 0, sample) ++ Seq.fill[BigInt](9)(0))
+        val before = t.memory.seen.size
+        t.issue(29, 95, 0); t.finish(color)
+        assert(t.memory.seen.drop(before).filter(_.address >= allocation).map(_.address).distinct == Seq(plane))
+      }
+      for (component <- 0 to 2) {
+        val before = t.memory.seen.size
+        t.issue(6, 95, 0, component); t.finish(2)
+        assert(t.memory.seen.drop(before).forall(_.address < allocation))
+      }
+      for ((layer, sample, op, unit) <- Seq((1, 4, 29, 95), (2, 0, 29, 95), (1, 0, 5, 95), (0, 0, 29, 17))) {
+        t.parameters(Seq[BigInt](1, 1, 0, layer, 0, 0, sample) ++ Seq.fill[BigInt](9)(0))
+        val before = t.memory.seen.size
+        t.issue(op, unit, 0); t.finish(0, success = false, hardFault = true)
+        assert(t.memory.seen.drop(before).forall(_.address < allocation))
+      }
+    }
+  }
   it should "execute checked compute API unit 95 with a protected root and reuse the legacy dialect" in {
     val config = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
     simulate(
