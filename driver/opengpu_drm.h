@@ -864,14 +864,12 @@ struct drm_opengpu_joint_texture_bindings {
  * An empty clear has no GS plans. The version-2 tail is zero in version 1.
  * Version 2 captures through an active object in joint.context_id. Success
  * returns joint.fence_seqno for both the draw and its checkpoint commit.
- * Version 3 captures the texture binding list. */
+ * Version 3 captures the texture binding list. The last two words carry
+ * the low and high 32 bits of its userspace pointer, respectively. */
 struct drm_opengpu_submit_tessellation_joint_geometry {
     struct drm_opengpu_submit_tessellation_joint joint;
     __aligned_u64 geometry_plans;
-    union {
-        struct { __u32 feedback_id, feedback_flags; };
-        __aligned_u64 texture_bindings;
-    };
+    __u32 feedback_id, feedback_flags;
 };
 
 #define OPENGPU_JOINT_FEEDBACK_VERSION 1u
