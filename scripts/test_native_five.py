@@ -578,6 +578,9 @@ def main():
             extra += ['-DOPENGPU_MESA_JOINT_GEOMETRY=1', '-I' + str(ROOT / 'driver/tests')]
             extra += ['-I' + str(ROOT / 'driver/tests' / directory)
                       for directory in ('private_snapshot_stubs', 'mmu_stubs', 'compute_submit_stubs')]
+            if AMPLIFICATION_LEVELS.get(a.geometry_tessellation_mode) == 64:
+                # The quad recipe publishes 8192 GS primitives before clipping.
+                extra += ['-DOPENGPU_TEST_GEOMETRY_DRAW_CYCLES=1000000000']
         if (a.geometry_handoff or a.five_chain_handoff) and unit=='userspace/tests/native_five_resources.c':extra+=['-DOPENGPU_TEST_GEOMETRY_HANDOFF=1']
         if a.five_chain_handoff and unit=='userspace/tests/native_five_resources.c':extra+=['-DOPENGPU_TEST_FIVE_CHAIN_HANDOFF=1']
         compiler_flags = common

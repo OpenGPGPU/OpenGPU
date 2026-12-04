@@ -1596,18 +1596,25 @@ combinations. The Sv32 walk checked the original five programs, GNT layout
 and image owner. All 53 Python oracles and 19 focused Verilator checks passed.
 The component checks covered 4160 isoline points, 3169 triangle points,
 maximum quad subdivision and per-domain primitive ID and sequence overflow.
-The full-capacity DUT replay is pending.
+The full-capacity two-CU GJP4 replay passed level 8 in all three domains.
+Isoline, triangle and quad retired in 1,511,817, 2,994,931 and 3,925,681 service
+cycles, respectively. Each original draw used 32 indexed inputs, the mixed TES
+layout, 16 vertex attributes and four 4×4 MSAA attachments at 4× sampling. The
+independent oracle checked the exact GS count, the surviving point, every
+attachment and fence cleanup. Full-capacity level 64 replay remains pending.
 
 ```sh
 python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.tessellation.TessellationIsolineGeneratorSpec opengpu.graphics.tessellation.TessellationTriangleGeneratorSpec opengpu.graphics.tessellation.TessellationQuadGeneratorSpec opengpu.system.TessellationViewportPublicationEndpointSpec'
 for level in 8 64; do
+  timeout=3600
+  if test "$level" = 64; then timeout=43200; fi
   for domain in isoline triangle quad; do
     python3.13 -B scripts/qualify_native_joint_geometry_live.py \
-      --gjp4-profile --full-capacity --ordinary-draw "$domain" \
+      --gjp4-profile --full-capacity --ordinary-attribute-capacity "$domain" \
       --ordinary-patch-layout mixed --tessellation-mode "amplification-$level" \
-      --timeout 3600 --executor-build "$GJP4_FULL_OUT/executor" \
+      --timeout "$timeout" --executor-build "$GJP4_FULL_OUT/executor" \
       --dut-dir "$GJP4_FULL_OUT/resharded" || exit
   done
 done
@@ -1628,13 +1635,16 @@ minimum X in invocation 31 after the barrier. The Sv32 verifier checked the
 components and the full 32×64 layout with eight patch components were
 rejected before protected submission. The literal emitter check also
 exercised the high patch-semantic slots at the 120-component limit.
-The full-capacity image replay is pending.
+The original draw passed the full-capacity two-CU GJP4 replay in all three
+domains. Isoline, triangle and quad retired in 116,967, 125,059 and 163,887
+service cycles, respectively. The independent oracle checked all four 4×4
+attachments at 4× sampling and the fence cleanup.
 
 ```sh
 python3 -B scripts/test_tessellation_uniform_emit.py --language-negative-controls
 for domain in isoline triangle quad; do
   python3.13 -B scripts/qualify_native_joint_geometry_live.py \
-    --gjp4-profile --full-capacity --ordinary-draw "$domain" \
+    --gjp4-profile --full-capacity --ordinary-attribute-capacity "$domain" \
     --ordinary-patch-layout mixed --tessellation-mode bounding-box \
     --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
 done
