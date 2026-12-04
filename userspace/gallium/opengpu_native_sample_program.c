@@ -5,7 +5,19 @@
 #include "pipe/p_context.h"
 #include "tgsi/tgsi_parse.h"
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
+
+struct opengpu_native_sample_variant {
+    struct opengpu_native_fragment_program_v2 fragment;
+    struct tgsi_token vertex_tokens[];
+};
+
+struct opengpu_native_sample_program {
+    struct pipe_context *context;
+    struct opengpu_native_graphics_program *pixel, *sample;
+    struct opengpu_native_sample_variant *pending_sample;
+};
 static struct opengpu_native_runtime compiler_runtime(const struct opengpu_native_sample_runtime *r)
 {
     return (struct opengpu_native_runtime){.frame=r->limits.frame,.shader={
@@ -28,42 +40,98 @@ int opengpu_native_sample_context_runtime(struct pipe_context *pipe,struct openg
     if(!context || opengpu_native_sample_runtime_validate(&value)){errno=EPROTO;return -1;}
     *out=value;*id=context;return 0;
 }
-struct opengpu_native_graphics_program *opengpu_native_sample_program_create(struct pipe_context *pipe,const void *vs,const void *fs)
+void opengpu_native_sample_program_destroy(struct opengpu_native_sample_program *program)
+{
+    if(!program)return;
+    opengpu_native_graphics_program_destroy(program->pixel);
+    opengpu_native_graphics_program_destroy(program->sample);
+    free(program->pending_sample);
+    free(program);
+}
+
+struct opengpu_native_sample_program *opengpu_native_sample_program_create(struct pipe_context *pipe,const void *vs,const void *fs)
 {
     struct opengpu_native_sample_runtime r;unsigned id;
+    if(!vs||!fs){errno=EINVAL;return NULL;}
     if(opengpu_native_sample_context_runtime(pipe,&r,&id))return NULL;
     struct opengpu_native_runtime c=compiler_runtime(&r);
     const unsigned sample_builtins=OPENGPU_FRAGMENT_SAMPLE_ID|OPENGPU_FRAGMENT_SAMPLE_POSITION;
-    struct opengpu_native_fragment_program_v2 compiled;
+    const unsigned fs_words=tgsi_num_tokens(fs);
+    struct opengpu_native_fragment_program_v2 sampled;
     uint64_t sample_varyings;
-    if(fs && !opengpu_native_fragment_uniform_compile_ordinary(fs,tgsi_num_tokens(fs),
-        OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,&compiled,&sample_varyings) &&
-        (sample_varyings||(compiled.metadata.used_sysvals&sample_builtins))){
+    const bool can_sample=!opengpu_native_fragment_uniform_compile_ordinary(fs,fs_words,
+        OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,&sampled,&sample_varyings);
+    const bool static_sample=can_sample&&(sample_varyings||(sampled.metadata.used_sysvals&sample_builtins));
+    struct opengpu_native_sample_program *program=calloc(1,sizeof(*program));
+    if(!program)return NULL;
+    program->context=pipe;
+    if(static_sample){
         /* ABI6 evaluates every smooth varying at the selected sample. */
-        if(compiled.metadata.varying_mask&~(sample_varyings|compiled.metadata.flat_mask)){errno=ENOTSUP;return NULL;}
-        return opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&compiled);
+        if(sampled.metadata.varying_mask&~(sample_varyings|sampled.metadata.flat_mask)){errno=ENOTSUP;goto fail;}
+        program->sample=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&sampled);
+        if(!program->sample)goto fail;
+        return program;
     }
-    struct opengpu_native_graphics_program *legacy=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,NULL);
-    if(legacy||errno!=ENOTSUP)return legacy;
-    if(opengpu_native_fragment_uniform_compile_ordinary(fs,tgsi_num_tokens(fs),
-        OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,&compiled,&sample_varyings)){
-        errno=ENOTSUP;return NULL;
+    program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,NULL);
+    if(!program->pixel&&errno==ENOTSUP){
+        struct opengpu_native_fragment_program_v2 pixel;
+        if(!opengpu_native_fragment_uniform_compile_ordinary(fs,fs_words,
+            OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,&pixel,&sample_varyings))
+            program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&pixel);
     }
-    return opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&compiled);
+    if(!program->pixel)goto fail;
+    if(can_sample){
+        /* Retain the linked VS for lazy publication of the ABI6 variant. */
+        size_t bytes=tgsi_num_tokens(vs)*sizeof(struct tgsi_token);
+        struct opengpu_native_sample_variant *variant=malloc(sizeof(*variant)+bytes);
+        if(!variant)goto fail;
+        variant->fragment=sampled;
+        memcpy(variant->vertex_tokens,vs,bytes);
+        program->pending_sample=variant;
+    }
+    return program;
+fail:
+    { int saved=errno;opengpu_native_sample_program_destroy(program);errno=saved;return NULL; }
 }
-int opengpu_native_sample_program_sources(struct pipe_context *pipe,const struct opengpu_native_graphics_program *program,
-    struct opengpu_native_graphics_sources *out)
+
+static bool dynamic_sample_rate(struct pipe_context *pipe,unsigned sample_mode)
+{
+    return sample_mode && opengpu_native_sample_min_samples(pipe)>1;
+}
+
+int opengpu_native_sample_program_sources(struct pipe_context *pipe,struct opengpu_native_sample_program *program,
+    unsigned sample_mode,struct opengpu_native_graphics_sources *out)
 {
     struct opengpu_native_sample_runtime r;unsigned id;
+    if(!program||pipe!=program->context||sample_mode>2||!out){errno=EINVAL;return -1;}
     if(opengpu_native_sample_context_runtime(pipe,&r,&id))return -1;
     struct opengpu_native_runtime c=compiler_runtime(&r);
-    return opengpu_native_graphics_program_sources_checked(pipe,program,&c,opengpu_native_sample_uniform_sources,out);
+    const bool dynamic=program->pixel&&dynamic_sample_rate(pipe,sample_mode);
+    if(dynamic&&!program->sample){
+        struct opengpu_native_sample_variant *variant=program->pending_sample;
+        if(!variant){errno=ENOTSUP;return -1;}
+        program->sample=opengpu_native_graphics_program_create_checked(pipe,
+            variant->vertex_tokens,NULL,&c,&variant->fragment);
+        if(!program->sample)return -1;
+        free(variant);
+        program->pending_sample=NULL;
+    }
+    const struct opengpu_native_graphics_program *selected=dynamic||!program->pixel?program->sample:program->pixel;
+    if(opengpu_native_graphics_program_sources_checked(pipe,selected,&c,opengpu_native_sample_uniform_sources,out))return -1;
+    out->dynamic_sample_rate=dynamic;
+    return 0;
 }
 int opengpu_native_sample_draw_encode(const struct opengpu_native_draw_request *request,struct opengpu_native_draw_encoding *out)
 {
     struct opengpu_native_sample_runtime r;unsigned id;
-    if(!request){errno=EINVAL;return -1;}
+    if(!request||!request->sources||request->sample_mode>2){errno=EINVAL;return -1;}
     if(opengpu_native_sample_context_runtime(request->context,&r,&id))return -1;
+    const struct opengpu_native_graphics_sources *source=request->sources;
+    const bool sampled=source->fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE;
+    if(source->dynamic_sample_rate>1||(!sampled&&source->dynamic_sample_rate)){errno=EINVAL;return -1;}
+    if((!sampled||source->dynamic_sample_rate)&&sampled!=dynamic_sample_rate(request->context,request->sample_mode)){
+        errno=EAGAIN;return -1;
+    }
     const bool alpha_to_coverage=request->sample_mode &&
         opengpu_native_sample_alpha_to_coverage_enabled(request->context);
     if(alpha_to_coverage && !opengpu_native_sample_alpha_to_coverage(&r.limits)){errno=ENOTSUP;return -1;}

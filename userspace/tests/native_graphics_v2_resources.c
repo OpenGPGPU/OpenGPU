@@ -188,12 +188,12 @@ void native_graphics_v2_legacy_test(void *frontend)
     struct pipe_context *pipe=screen->context_create(screen,NULL,0);assert(pipe);
     struct opengpu_native_sample_runtime runtime;assert(!opengpu_native_sample_runtime_decode(cpu_profile,117,&runtime));
     assert(!opengpu_native_sample_context_bootstrap(pipe,&runtime));
-    struct opengpu_native_graphics_program *p=opengpu_native_sample_program_create(pipe,
+    struct opengpu_native_sample_program *p=opengpu_native_sample_program_create(pipe,
         graphics_uniform_tokens(frontend,0),graphics_uniform_tokens(frontend,1));assert(p);
     struct pipe_resource *resources[36]={0};unsigned offsets[36]={0},sizes[36]={0};
     sparse_next=1;struct pipe_resource *original=buffer(screen,24*16448+64);assert(original);
     source_buffers(pipe,frontend,original,resources,offsets,sizes);
-    struct opengpu_native_graphics_sources source;assert(!opengpu_native_sample_program_sources(pipe,p,&source));
+    struct opengpu_native_graphics_sources source;assert(!opengpu_native_sample_program_sources(pipe,p,0,&source));
     for(unsigned stage=0;stage<2;stage++){
         struct opengpu_native_uniform_layout layout;struct opengpu_native_uniform_program reference;
         assert(!reference_uniform_compile(graphics_uniform_tokens(frontend,stage),stage,128,&layout,&reference));
@@ -203,7 +203,7 @@ void native_graphics_v2_legacy_test(void *frontend)
     }
     struct opengpu_native_fragment_reflection_v2 reflection;
     assert(graphics_uniform_reflection_v2(frontend,&reflection)); /* ESSL310 is not v2 reflection */
-    opengpu_native_graphics_program_destroy(p);
+    opengpu_native_sample_program_destroy(p);
     for(unsigned i=0;i<36;i++)pipe_resource_reference(&resources[i],NULL);
     pipe_resource_reference(&original,NULL);pipe->destroy(pipe);screen->destroy(screen);
     for(unsigned i=1;i<next_bo;i++)assert(!bos[i].handle&&!bos[i].maps&&!bos[i].jobs);

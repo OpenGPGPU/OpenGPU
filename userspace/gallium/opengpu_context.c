@@ -191,6 +191,7 @@ struct opengpu_context {
     bool native_layout_valid;
     void *native_sample_cache;
     size_t native_sample_cache_bytes;
+    unsigned native_min_samples;
     struct opengpu_native_joint_runtime native_joint_runtime;
     bool native_joint_geometry;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
@@ -5536,6 +5537,11 @@ static void set_sample_mask(struct pipe_context *pipe, unsigned mask)
 #endif
 }
 
+static void set_native_min_samples(struct pipe_context *pipe, unsigned min_samples)
+{
+    octx(pipe)->native_min_samples = min_samples;
+}
+
 /* Query command submission and result ownership are not connected to this
  * renderer yet. Refuse query creation rather than manufacture zero results. */
 static struct pipe_query *create_query(struct pipe_context *pipe,
@@ -5705,7 +5711,10 @@ int opengpu_native_sample_cache_install(struct pipe_context *pipe,const void *ca
     if(ctx->native_layout_valid || ctx->native_sample_cache || ctx->native_joint_runtime.engines){errno=EBUSY;return -1;}
     void *copy=malloc(bytes);if(!copy)return -1;
     memcpy(copy,cache,bytes);ctx->native_sample_cache=copy;ctx->native_sample_cache_bytes=bytes;
-    ctx->native_layout=*layout;return 0;
+    ctx->native_layout=*layout;
+    ctx->native_min_samples=1;
+    pipe->set_min_samples=set_native_min_samples;
+    return 0;
 }
 int opengpu_native_sample_cache_read(struct pipe_context *pipe,void *cache,size_t bytes,unsigned *context)
 {
@@ -5717,6 +5726,10 @@ int opengpu_native_sample_cache_read(struct pipe_context *pipe,void *cache,size_
 bool opengpu_native_sample_alpha_to_coverage_enabled(struct pipe_context *pipe)
 {
     return octx(pipe)->blend.alpha_to_coverage;
+}
+unsigned opengpu_native_sample_min_samples(struct pipe_context *pipe)
+{
+    return octx(pipe)->native_min_samples;
 }
 int opengpu_native_joint_cache_install(struct pipe_context *pipe,const struct opengpu_native_joint_runtime *runtime)
 {

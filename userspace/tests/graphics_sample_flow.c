@@ -19,11 +19,11 @@ static void check_static_sample_qualifier(struct pipe_context *pipe,const char *
     assert(snprintf(fs,sizeof(fs),"%s/sample-qualifier.frag",directory)>0);
     assert(snprintf(prefix,sizeof(prefix),"%s/sample-qualifier",output)>0);
     void *linked=graphics_uniform_compile(vs,fs,prefix);assert(linked);
-    struct opengpu_native_graphics_program *program=opengpu_native_sample_program_create(
+    struct opengpu_native_sample_program *program=opengpu_native_sample_program_create(
         pipe,graphics_uniform_tokens(linked,0),graphics_uniform_tokens(linked,1));
     assert(program);
     struct opengpu_native_graphics_sources source;
-    assert(!opengpu_native_sample_program_sources(pipe,program,&source));
+    assert(!opengpu_native_sample_program_sources(pipe,program,2,&source));
     assert(source.fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE);
     assert(source.layout[0].varyings==16 && source.layout[1].varyings==16);
     assert(source.varying_mask[1]==(UINT64_C(7)<<60));
@@ -47,7 +47,7 @@ static void check_static_sample_qualifier(struct pipe_context *pipe,const char *
     assert(!encoded.draw.words[flat] && !encoded.draw.words[flat+1]);
     pipe_opengpu_resource_destroy(screen,positions);
     pipe_opengpu_resource_destroy(screen,scratch);
-    opengpu_native_graphics_program_destroy(program);
+    opengpu_native_sample_program_destroy(program);
     graphics_uniform_destroy(linked);
 
     assert(snprintf(fs,sizeof(fs),"%s/sample-qualifier-mixed.frag",directory)>0);
@@ -82,11 +82,11 @@ static void check_sample_qualifier_uniforms(struct pipe_context *pipe,const char
     const unsigned bias[]={0x3f800000,0x40000000,0x40400000,0x40800000};
     graphics_uniform_defaults(linked,pipe,1,bias,4);
 
-    struct opengpu_native_graphics_program *program=opengpu_native_sample_program_create(
+    struct opengpu_native_sample_program *program=opengpu_native_sample_program_create(
         pipe,graphics_uniform_tokens(linked,0),graphics_uniform_tokens(linked,1));
     assert(program);
     struct opengpu_native_graphics_sources source;
-    assert(!opengpu_native_sample_program_sources(pipe,program,&source));
+    assert(!opengpu_native_sample_program_sources(pipe,program,2,&source));
     assert(source.fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE);
     assert(source.fragment_flat_mask==(UINT64_C(0xf)<<52));
     assert(source.varying_mask[1]==((UINT64_C(0xf)<<60)|source.fragment_flat_mask));
@@ -102,7 +102,7 @@ static void check_sample_qualifier_uniforms(struct pipe_context *pipe,const char
     assert(!opengpu_native_shader_validate_words_sample_inputs(code,view->bytes/4,93*512,128,1,6,0,16,4,
         true,false,false,true));
 
-    opengpu_native_graphics_program_destroy(program);
+    opengpu_native_sample_program_destroy(program);
     pipe->set_constant_buffer(pipe,PIPE_SHADER_FRAGMENT,1,false,NULL);
     pipe->set_constant_buffer(pipe,PIPE_SHADER_FRAGMENT,0,false,NULL);
     pipe_resource_reference(&resources[2],NULL);
@@ -116,10 +116,10 @@ static void check_pixel_sample_mask(struct pipe_context *pipe,const char *direct
     assert(snprintf(fs,sizeof(fs),"%s/pixel-sample-mask.frag",directory)>0);
     assert(snprintf(prefix,sizeof(prefix),"%s/pixel-sample-mask",output)>0);
     void *linked=graphics_uniform_compile(vs,fs,prefix);assert(linked);
-    struct opengpu_native_graphics_program *program=opengpu_native_sample_program_create(
+    struct opengpu_native_sample_program *program=opengpu_native_sample_program_create(
         pipe,graphics_uniform_tokens(linked,0),graphics_uniform_tokens(linked,1));assert(program);
     struct opengpu_native_graphics_sources source;
-    assert(!opengpu_native_sample_program_sources(pipe,program,&source));
+    assert(!opengpu_native_sample_program_sources(pipe,program,2,&source));
     assert(source.fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD);
     assert(source.varying_mask[1]==(UINT64_C(7)<<56));
     assert(source.fragment_centroid_mask==source.varying_mask[1] && !source.fragment_flat_mask);
@@ -147,8 +147,63 @@ static void check_pixel_sample_mask(struct pipe_context *pipe,const char *direct
     assert(!draw.state.words[centroid] && draw.state.words[centroid+1]==(7u<<24));
     pipe_opengpu_resource_destroy(screen,positions);
     pipe_opengpu_resource_destroy(screen,scratch);
-    opengpu_native_graphics_program_destroy(program);
+    opengpu_native_sample_program_destroy(program);
     graphics_uniform_destroy(linked);
+}
+
+static void check_minimum_sample_rate(struct pipe_context *pipe,const char *directory,const char *output)
+{
+    char vs[4096],fs[4096],prefix[4096];
+    assert(snprintf(vs,sizeof(vs),"%s/sample-qualifier.vert",directory)>0);
+    assert(snprintf(fs,sizeof(fs),"%s/minimum-sample-rate.frag",directory)>0);
+    assert(snprintf(prefix,sizeof(prefix),"%s/minimum-sample-rate",output)>0);
+    void *linked=graphics_uniform_compile(vs,fs,prefix);assert(linked);
+    struct opengpu_native_sample_program *program=opengpu_native_sample_program_create(
+        pipe,graphics_uniform_tokens(linked,0),graphics_uniform_tokens(linked,1));assert(program);
+    graphics_uniform_destroy(linked);
+
+    struct opengpu_native_graphics_sources pixel,sampled,current;
+    assert(!opengpu_native_sample_program_sources(pipe,program,2,&pixel));
+    assert(pixel.fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD);
+    assert(!pixel.dynamic_sample_rate && !pixel.fragment_centroid_mask);
+
+    struct pipe_opengpu_screen *screen=opengpu_screen_gpu(pipe->screen);
+    const unsigned scratch_bytes=75*128*4;
+    struct pipe_opengpu_resource *scratch=pipe_opengpu_resource_create(screen,scratch_bytes);
+    struct pipe_opengpu_resource *positions=pipe_opengpu_resource_create(screen,48);
+    assert(scratch&&positions);
+    struct opengpu_native_draw_request request={.context=pipe,.sources=&pixel,.pass=11,.generation=13,
+        .state_count=1,.width=4,.height=4,.topology=4,.sample_mode=2,.count=3,.instances=1,
+        .vertex_scratch={scratch,0,scratch_bytes}};
+    request.attributes[0]=(struct opengpu_native_draw_attribute){.enabled=1,.components=4};
+    request.bindings[0]=(struct opengpu_native_draw_binding){.view={positions,0,48},.stride=16};
+    struct opengpu_native_draw_encoding draw,before;
+    assert(!opengpu_native_sample_draw_encode(&request,&draw));before=draw;
+    assert(pipe->set_min_samples);
+    pipe->set_min_samples(pipe,2);
+    assert(opengpu_native_sample_draw_encode(&request,&draw)<0 && errno==EAGAIN &&
+        !memcmp(&before,&draw,sizeof(draw)));
+    assert(!opengpu_native_sample_program_sources(pipe,program,2,&sampled));
+    assert(sampled.fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE);
+    assert(sampled.dynamic_sample_rate && !sampled.fragment_centroid_mask);
+    assert(sampled.programs[1].handle!=pixel.programs[1].handle);
+    request.sources=&sampled;
+    assert(!opengpu_native_sample_draw_encode(&request,&draw));
+
+    pipe->set_min_samples(pipe,3);
+    assert(!opengpu_native_sample_program_sources(pipe,program,2,&current));
+    assert(!memcmp(current.programs,sampled.programs,sizeof(current.programs)));
+    assert(!opengpu_native_sample_program_sources(pipe,program,0,&current));
+    assert(!memcmp(current.programs,pixel.programs,sizeof(current.programs)));
+    pipe->set_min_samples(pipe,1);
+    before=draw;
+    assert(opengpu_native_sample_draw_encode(&request,&draw)<0 && errno==EAGAIN &&
+        !memcmp(&before,&draw,sizeof(draw)));
+    assert(!opengpu_native_sample_program_sources(pipe,program,2,&current));
+    assert(!memcmp(current.programs,pixel.programs,sizeof(current.programs)));
+    pipe_opengpu_resource_destroy(screen,positions);
+    pipe_opengpu_resource_destroy(screen,scratch);
+    opengpu_native_sample_program_destroy(program);
 }
 #endif
 /* Separate compiler observation, written before private-plan construction.
@@ -285,6 +340,7 @@ int main(int argc,char **argv)
     check_static_sample_qualifier(pipe,entry.sources,entry.output);
     check_sample_qualifier_uniforms(pipe,entry.sources,entry.output);
     check_pixel_sample_mask(pipe,entry.sources,entry.output);
+    check_minimum_sample_rate(pipe,entry.sources,entry.output);
 #endif
     struct pipe_resource *resources[36];unsigned offsets[36],sizes[36];
     for(unsigned binding=0;binding<36;binding++){
@@ -300,7 +356,7 @@ int main(int argc,char **argv)
         graphics_uniform_defaults(linked,pipe,stage,defaults,1024);memset(defaults,0x77,sizeof(defaults));
     }
     assert(!opengpu_native_graphics_program_create(pipe,graphics_uniform_tokens(linked,0),graphics_uniform_tokens(linked,1)));
-    struct opengpu_native_graphics_program *program=opengpu_native_sample_program_create(pipe,
+    struct opengpu_native_sample_program *program=opengpu_native_sample_program_create(pipe,
         graphics_uniform_tokens(linked,0),graphics_uniform_tokens(linked,1));assert(program);
     struct opengpu_native_graphics_sources sources,first;
     struct native_graphics_source_record observations[2];
@@ -316,7 +372,7 @@ int main(int argc,char **argv)
             defaults[0]^=0xfedc1234;
             graphics_uniform_defaults(linked,pipe,0,defaults,1024);memset(defaults,0x77,sizeof(defaults));
         }
-        assert(!opengpu_native_sample_program_sources(pipe,program,&sources));
+        assert(!opengpu_native_sample_program_sources(pipe,program,0,&sources));
         assert(sources.programs[0].bytes==308*4 && sources.programs[1].bytes==301*4);
         if(!index)first=sources;else assert(!memcmp(first.programs,sources.programs,sizeof(first.programs)));
         for(unsigned stage=0;stage<2;stage++){
@@ -329,7 +385,7 @@ int main(int argc,char **argv)
     }
     assert(native_kernel_records==2);
     unsigned codes[2]={sources.programs[0].handle,sources.programs[1].handle};
-    opengpu_native_graphics_program_destroy(program);pipe->destroy(pipe);
+    opengpu_native_sample_program_destroy(program);pipe->destroy(pipe);
     for(unsigned binding=0;binding<36;binding++)pipe_resource_reference(&resources[binding],NULL);
     screen->destroy(screen);features=oldfeatures;
     assert(native_original_references(codes[0])==2 && native_original_references(codes[1])==2);
