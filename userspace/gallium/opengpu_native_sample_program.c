@@ -42,7 +42,11 @@ struct opengpu_native_graphics_program *opengpu_native_sample_program_create(str
     struct opengpu_native_fs_program compiled;
     const struct opengpu_native_fs_program *sample_fragment=NULL;
     if(fs && !opengpu_native_fs_emit(fs,tgsi_num_tokens(fs),&config,&compiled) &&
-        (compiled.metadata.used_sysvals&static_sample))sample_fragment=&compiled;
+        (compiled.metadata.used_sysvals&static_sample)){
+        /* ABI6 evaluates every smooth varying at the selected sample. */
+        if(compiled.varying_mask!=compiled.sample_varying_mask){errno=ENOTSUP;return NULL;}
+        sample_fragment=&compiled;
+    }
     return opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,sample_fragment);
 }
 int opengpu_native_sample_program_sources(struct pipe_context *pipe,const struct opengpu_native_graphics_program *program,

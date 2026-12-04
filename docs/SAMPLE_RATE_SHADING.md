@@ -199,8 +199,16 @@ and publishes a smooth draw with ABI6 in the protected GFS source. Linux
 ASan/UBSan encoding checks pass against the GSS1 and GSS2 discovery records.
 The original ABI6 program also passed the protected Linux CPU submission
 bridge at 1x, 2x and 4x, verifying all 47 compiled RX words. The full-owner case
-checks the mask at each stored sample. That live replay and dynamic API
-minimum-rate state remain pending.
+checks the mask at each stored sample. ABI6 evaluates every smooth varying at
+the corresponding sample. The private linker rejects shaders that also read
+unqualified smooth varyings until per-input interpolation is available. An
+original linked Mesa shader with both declarations verified this rejection
+under ASan/UBSan on GSS1 and GSS2. The two-CU Verilator fragment-stage suite
+passed 112 executions of the eight
+original Mesa shaders across ABI6 and ABI7. It checked all sample IDs at 1x,
+2x and 4x, including held exports, sample masks, depth and the expected MRT
+words. The full-owner image replay and dynamic API minimum-rate state remain
+pending.
 [Khronos sample interpolation specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_shader_multisample_interpolation.txt)
 
 ```sh

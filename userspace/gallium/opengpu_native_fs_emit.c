@@ -8,7 +8,7 @@
 
 #define LIMIT 4096u
 #define REGS 64u
-struct semantic { unsigned declared, mask, name, index, flat; };
+struct semantic { unsigned declared, mask, name, index, flat, sample; };
 struct builder {
     struct opengpu_native_fs_program p;
     struct opengpu_native_fragment_metadata_v2 *v2;
@@ -150,6 +150,7 @@ static int source(struct builder *b,const struct tgsi_full_src_register *s,unsig
         if(s->Register.File==TGSI_FILE_INPUT && input->name==TGSI_SEMANTIC_GENERIC){
             const uint64_t component=UINT64_C(1)<<(4*input->index+c);
             b->p.varying_mask|=component;
+            if(input->sample)b->p.sample_varying_mask|=component;
             if(b->v2)b->v2->varying_mask|=component;
             if(input->flat)b->geometry_flat_mask|=component;
         }
@@ -297,7 +298,10 @@ static int emit_internal(const void *tokens,unsigned token_words,
                                 if (!d->Declaration.Interpolate || d->Interp.Padding ||
                                     (d->Interp.Location != TGSI_INTERPOLATE_LOC_CENTER && !sample_location) ||
                                     d->Interp.Interpolate != mode) goto done;
-                                if(sample_location)b.p.metadata.used_sysvals|=OPENGPU_NATIVE_FS_SAMPLE_QUALIFIER;
+                                if(sample_location){
+                                    s->sample=1;
+                                    b.p.metadata.used_sysvals|=OPENGPU_NATIVE_FS_SAMPLE_QUALIFIER;
+                                }
                             }
                         }else if(s->name==TGSI_SEMANTIC_GENERIC||s->name==TGSI_SEMANTIC_POSITION||
                             (v2&&(s->name==TGSI_SEMANTIC_PRIMID||s->name==TGSI_SEMANTIC_LAYER)))goto done;

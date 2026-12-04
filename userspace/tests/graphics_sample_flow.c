@@ -4,9 +4,11 @@
 #define OPENGPU_GRAPHICS_UNIFORM_ENTRY unused_original_graphics_flow_main
 #include "graphics_uniform_flow.c"
 #undef OPENGPU_GRAPHICS_UNIFORM_ENTRY
+#include "opengpu_native_fs_emit.h"
 #include "opengpu_native_sample_program.h"
 #include "graphics_sample_kernel.h"
 #include "graphics_sample_entry.h"
+#include "tgsi/tgsi_parse.h"
 static struct opengpu_native_sample_runtime sample_cache;
 #ifndef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
 static void check_static_sample_qualifier(struct pipe_context *pipe,const char *directory,const char *output)
@@ -45,6 +47,20 @@ static void check_static_sample_qualifier(struct pipe_context *pipe,const char *
     pipe_opengpu_resource_destroy(screen,positions);
     pipe_opengpu_resource_destroy(screen,scratch);
     opengpu_native_graphics_program_destroy(program);
+    graphics_uniform_destroy(linked);
+
+    assert(snprintf(fs,sizeof(fs),"%s/sample-qualifier-mixed.frag",directory)>0);
+    assert(snprintf(prefix,sizeof(prefix),"%s/sample-qualifier-mixed",output)>0);
+    linked=graphics_uniform_compile(vs,fs,prefix);assert(linked);
+    const void *fragment=graphics_uniform_tokens(linked,1);
+    const struct opengpu_native_fs_config config={.abi_version=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,
+        .thread_capacity=128,.varying_slots=16,.color_slots=4,.sample_transport=1};
+    struct opengpu_native_fs_program compiled;
+    assert(!opengpu_native_fs_emit(fragment,tgsi_num_tokens(fragment),&config,&compiled));
+    assert(compiled.varying_mask==(UINT64_C(0xff)<<56) && compiled.sample_varying_mask==(UINT64_C(0xf)<<60));
+    errno=0;
+    assert(!opengpu_native_sample_program_create(pipe,graphics_uniform_tokens(linked,0),fragment));
+    assert(errno==ENOTSUP);
     graphics_uniform_destroy(linked);
 }
 #endif

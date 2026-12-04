@@ -551,7 +551,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         from test_gallium_graphics_uniforms import write_sources
         write_sources(sources)
         if sample_graphics and args.cpu_capture_only:
-            for name in ('sample-qualifier.vert', 'sample-qualifier.frag'):
+            for name in ('sample-qualifier.vert', 'sample-qualifier.frag', 'sample-qualifier-mixed.frag'):
                 (sources / name).write_bytes((ROOT / 'userspace/tests/native_sample_essl' / name).read_bytes())
     elif indirect_compute:
         from test_gallium_compute_indirect import write_sources
