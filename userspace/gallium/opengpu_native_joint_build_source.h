@@ -49,6 +49,11 @@ struct opengpu_native_joint_frame {
     struct opengpu_native_joint_attachment attachments[6];
     struct opengpu_native_joint_view primitives,directory,pool[9],scratch[4];
 };
+struct opengpu_native_joint_texture_binding {
+    unsigned stage, unit;
+    struct opengpu_native_joint_view texels;
+    struct drm_opengpu_compute_texture_view view;
+};
 struct opengpu_native_joint_build_request {
     struct pipe_context *context;struct opengpu_native_joint_source *source;
     unsigned pass,generation,state_count;
@@ -58,6 +63,8 @@ struct opengpu_native_joint_build_request {
     struct opengpu_native_joint_frame frame;
     unsigned feedback_id;
     bool feedback_discard;
+    const struct opengpu_native_joint_texture_binding *textures;
+    unsigned texture_count;
 };
 struct opengpu_native_joint_build_plan {
     unsigned sequence_index,state_handle;

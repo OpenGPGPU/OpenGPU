@@ -14,6 +14,8 @@ static void live_feedback_control_irq(struct opengpu_device *);
 #undef OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN
 #include "native_sample_live_transport.h"
 #include "native_joint_geometry_live_bridge.h"
+#include "../driver/opengpu_texture_image_binding_abi.h"
+#include "../driver/opengpu_texture_image_level_abi.h"
 
 static struct {
     struct native_kernel_record *record;
@@ -41,7 +43,7 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         live_end(f);
     }else {
         native_test_joint_geometry_profile_words(words,registers);
-        if(paired || version==OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION)
+        if(paired || version>=OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION)
             registers[1].value|=GPU_CAP_UNIFIED_RESET;
         for(unsigned i=0;i<OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS;++i)
             words[96+i].value=opengpu_tessellation_joint_geometry_profile_word(version,i);
@@ -339,6 +341,41 @@ void joint_geometry_live_export(struct native_kernel_session *session,const char
     live_set_directory(directory);
     live_path(path,"union.memory");
     live_require(!native_kernel_export_memory(session,path),"joint geometry union export");
+}
+
+void joint_geometry_live_check_textures(struct native_kernel_session *session, unsigned record)
+{
+    static const u32 expected_texels[] = {
+        0xff000001, 0xff000002, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00,
+    };
+    const struct opengpu_sched_job *job = native_record(session, record);
+    assert(job && job->native_owner->joint_geometry_request.requires_checked_textures);
+    const u32 table = test_read_va(session, job->native_owner->joint_geometry_request.job_base + 37 * 4);
+    assert(test_read_va(session, table) == OPENGPU_SIX_STAGE_TEXTURE_ATTACHMENT_MAGIC);
+    for (u32 stage = 0; stage < OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT; ++stage) {
+        const u32 entry = table + 64 + 4 * opengpu_six_stage_texture_attachment_word(stage);
+        const u32 root = test_read_va(session, entry);
+        assert(test_read_va(session, root) == OPENGPU_SIX_STAGE_TEXTURE_ROOT_MAGIC);
+        assert(test_read_va(session, entry + 4) == 0xffff);
+        const u32 bindings = test_read_va(session, root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_BINDINGSBASE_WORD);
+        const u32 images = test_read_va(session, root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_IMAGESBASE_WORD);
+        for (u32 slot = 0; slot < 16; ++slot) {
+            const u32 binding = bindings + slot * OPENGPU_SIX_STAGE_TEXTURE_BINDING_BYTES;
+            const u32 unit = slot == 15 ? 95 : slot;
+            assert(test_read_va(session, binding) == OPENGPU_SIX_STAGE_TEXTURE_BINDING_MAGIC);
+            assert(test_read_va(session, binding + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_STAGE_WORD) == stage);
+            assert(test_read_va(session, binding + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_UNIT_WORD) == unit);
+            const u32 image_handle = test_read_va(session, binding + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_IMAGEHANDLE_WORD);
+            const u32 image = images + image_handle * OPENGPU_TEXTURE_IMAGE_BINDING_BYTES;
+            const u32 level = test_read_va(session, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_LEVELSBASE_WORD);
+            const u32 texels = test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BASE_WORD);
+            assert(test_read_va(session, texels) == (slot == 15 ? expected_texels[stage] : 0xff000000));
+            const struct opengpu_buffer *leaf = vm_live_l1(&session->context.vm, texels / MMU_SUPERPAGE_SIZE);
+            assert(leaf && (((const u32 *)leaf->cpu)[(texels % MMU_SUPERPAGE_SIZE) / 4096] & 15) == 3);
+        }
+    }
+    printf("Original Mesa checked texture BUILD record=%u stagePairs=96 API95 all original RO texel words verified\n",
+        record);
 }
 
 static void joint_geometry_live_drain_companion(struct native_kernel_session *session,unsigned index)

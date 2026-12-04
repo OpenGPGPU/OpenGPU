@@ -88,7 +88,8 @@ int opengpu_native_joint_geometry_runtime_query(int fd, struct opengpu_native_jo
         return -1;
     }
     result.geometry_pixel_mask = version >= OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION;
-    result.transform_feedback = version == OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION;
+    result.transform_feedback = version >= OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION;
+    result.checked_textures = version == OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION;
     *output = result;
     return 0;
 }

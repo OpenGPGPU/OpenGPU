@@ -194,6 +194,11 @@ static void *compile(const char *const files[5], const char *prefix,unsigned fam
                 return nullptr;
             }
             NIR_PASS_V(nir, gl_nir_lower_samplers, program);
+            if (five && opengpu_tess_frontend_texture_stage_link(f, gpu_stages[i],
+                    &f->captured_five.textures[i])) {
+                opengpu_tess_frontend_destroy(f);
+                return nullptr;
+            }
         }
         nir_foreach_uniform_variable(var, nir) {
             if (checked_texture && glsl_type_is_sampler(glsl_without_array(var->type)))
