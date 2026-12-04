@@ -205,6 +205,7 @@ opengpu.core.GpuComputeUnitSharedAtomicSpec
 opengpu.graphics.NativeLayeredFourImageSpec
 # Explicit opt-in sample-plane rendering; complete protected profile remains open.
 opengpu.graphics.NativeLayeredSamplePlaneSpec
+opengpu.graphics.NativeLayeredAlphaToCoverageSpec
 
 # Full-capacity joint image and composed GNQ clear/store/resolve qualification.
 opengpu.graphics.TypedReplayEmptyStateSpec

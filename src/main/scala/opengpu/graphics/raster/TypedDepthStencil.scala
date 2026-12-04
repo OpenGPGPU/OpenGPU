@@ -107,6 +107,14 @@ class TypedStencilFace extends Bundle {
   val function = UInt(3.W); val reference = UInt(8.W); val readMask = UInt(8.W); val writeMask = UInt(8.W)
   val fail = UInt(3.W); val depthFail = UInt(3.W); val depthPass = UInt(3.W)
 }
+object TypedLateTestState {
+  val baseVersion = 1
+  // Sample-enabled draw admission consumes this version before the pixel backend.
+  val alphaToCoverageVersion = 2
+
+  def legalDrawVersion(version: UInt, sampleShading: Boolean): Bool =
+    version === baseVersion.U || (sampleShading.B && version === alphaToCoverageVersion.U)
+}
 class TypedLateTestState extends Bundle {
   val version = UInt(8.W); val depthEnable = Bool(); val depthWrite = Bool(); val depthFunction = UInt(3.W)
   val stencilEnable = Bool(); val front = new TypedStencilFace; val back = new TypedStencilFace
