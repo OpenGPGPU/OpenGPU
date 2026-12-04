@@ -1115,7 +1115,8 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
             return -EOPNOTSUPP;
         if (!captured.range_count)
             return -EINVAL;
-        ret = joint_capture_textures(geometry_args->texture_bindings, &textures);
+        u64 texture_list = (u64)geometry_args->feedback_id | ((u64)geometry_args->feedback_flags << 32);
+        ret = joint_capture_textures(texture_list, &textures);
         if (ret)
             return ret;
         captured.version = OPENGPU_TESSELLATION_JOINT_SUBMIT_VERSION;

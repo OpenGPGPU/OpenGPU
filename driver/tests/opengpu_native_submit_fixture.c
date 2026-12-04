@@ -1153,7 +1153,8 @@ static void test_joint_geometry_texture_submit(void)
     code=test_gem(session,4096).handle;defaults=test_gem(session,4096).handle;texels=test_gem(session,4096).handle;
     word(original_handle(session,code)->gem.vaddr,0,OPENGPU_SHADER_CEASE);
     joint_geometry_drm_inputs_init(session,&inputs,session->context.id,0,code,defaults);
-    _Static_assert(offsetof(struct drm_opengpu_submit_tessellation_joint_geometry,texture_bindings)==160,
+    _Static_assert(offsetof(struct drm_opengpu_submit_tessellation_joint_geometry,feedback_id)==160 &&
+        offsetof(struct drm_opengpu_submit_tessellation_joint_geometry,feedback_flags)==164,
         "checked texture tail replaces the versioned feedback tail");
     for(u32 i=0;i<96;++i) {
         bindings[i]=(struct drm_opengpu_joint_texture_binding){
@@ -1174,12 +1175,14 @@ static void test_joint_geometry_texture_submit(void)
     list.count=1;bindings[0].stage=4;bindings[0].unit=95;
 
     request->joint.version=OPENGPU_TESS_JOINT_GEOMETRY_TEXTURE_VERSION;
-    request->texture_bindings=1;
+    request->feedback_id=1;
     request->joint.out_syncobj=1;
     session->joint_geometry_profile=inputs.profile;
     session->context.vm.reserve_joint_lds=true;
     assert(native_kernel_submit_joint_geometry(session,request,NULL,NULL)==-EOPNOTSUPP);
-    request->texture_bindings=(uintptr_t)&list;
+    const u64 list_pointer = (uintptr_t)&list;
+    request->feedback_id = (u32)list_pointer;
+    request->feedback_flags = (u32)(list_pointer >> 32);
     session->joint_geometry_profile.version=OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION;
     session->joint_geometry_profile.geometry_pixel_mask=true;
     session->joint_geometry_profile.transform_feedback=true;
