@@ -211,6 +211,15 @@ words. The full-owner image replay and dynamic API minimum-rate state remain
 pending.
 [Khronos sample interpolation specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_shader_multisample_interpolation.txt)
 
+The private ABI6 Gallium compiler shares the checked GUR1/GUB1 uniform emitter.
+An original Mesa shader uses a sample-qualified varying at slot 15, a flat
+varying at slot 13, a default vec4 and a UBO at API binding 2. Linux ASan/UBSan
+tests on GSS1 and GSS2 verify the consumed components, logical binding,
+original GEM offset and default bytes. The protected instruction validator
+accepts those ABI6 words with owned uniform views and rejects the same words
+without that ownership. These checks cover compilation and source capture.
+Actual combined uniform and sample-plane execution remains pending.
+
 ```sh
 sbt -batch 'runMain opengpu.elaboration.EmitNativeSampleTransportAbi --check' \
   'runMain opengpu.elaboration.EmitTypedFragmentStateAbi --check' \

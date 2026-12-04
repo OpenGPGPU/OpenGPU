@@ -8,6 +8,7 @@
 #include "opengpu_native_sample_program.h"
 #include "graphics_sample_kernel.h"
 #include "graphics_sample_entry.h"
+#include "opengpu_shader_validator.h"
 #include "tgsi/tgsi_parse.h"
 static struct opengpu_native_sample_runtime sample_cache;
 #ifndef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
@@ -61,6 +62,50 @@ static void check_static_sample_qualifier(struct pipe_context *pipe,const char *
     errno=0;
     assert(!opengpu_native_sample_program_create(pipe,graphics_uniform_tokens(linked,0),fragment));
     assert(errno==ENOTSUP);
+    graphics_uniform_destroy(linked);
+}
+
+static void check_sample_qualifier_uniforms(struct pipe_context *pipe,const char *directory,const char *output)
+{
+    char vs[4096],fs[4096],prefix[4096];
+    assert(snprintf(vs,sizeof(vs),"%s/sample-qualifier.vert",directory)>0);
+    assert(snprintf(fs,sizeof(fs),"%s/sample-qualifier-uniform.frag",directory)>0);
+    assert(snprintf(prefix,sizeof(prefix),"%s/sample-qualifier-uniform",output)>0);
+    void *linked=graphics_uniform_compile(vs,fs,prefix);assert(linked);
+    assert(graphics_uniform_blocks(linked,1)==1 && graphics_uniform_binding(linked,1,0)==2);
+    assert(graphics_uniform_components(linked,1)==4);
+    struct pipe_resource *resources[36]={0};
+    unsigned offsets[36]={0},sizes[36]={0};
+    resources[2]=buffer(pipe->screen,64);assert(resources[2]);
+    offsets[2]=16;sizes[2]=16;
+    graphics_uniform_ubos(linked,pipe,resources,offsets,sizes);
+    const unsigned bias[]={0x3f800000,0x40000000,0x40400000,0x40800000};
+    graphics_uniform_defaults(linked,pipe,1,bias,4);
+
+    struct opengpu_native_graphics_program *program=opengpu_native_sample_program_create(
+        pipe,graphics_uniform_tokens(linked,0),graphics_uniform_tokens(linked,1));
+    assert(program);
+    struct opengpu_native_graphics_sources source;
+    assert(!opengpu_native_sample_program_sources(pipe,program,&source));
+    assert(source.fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE);
+    assert(source.fragment_flat_mask==(UINT64_C(0xf)<<52));
+    assert(source.varying_mask[1]==((UINT64_C(0xf)<<60)|source.fragment_flat_mask));
+    const struct drm_opengpu_native_uniform_stage *uniforms=&source.uniforms[1];
+    assert(uniforms->active_mask==1 && uniforms->defaults.bytes==sizeof(bias));
+    assert(uniforms->blocks[0].handle==pipe_opengpu_resource_handle(opengpu_resource(resources[2])->gpu));
+    assert(uniforms->blocks[0].offset==16 && uniforms->blocks[0].bytes==16);
+    assert(!memcmp(bos[uniforms->defaults.handle].data+uniforms->defaults.offset,bias,sizeof(bias)));
+    const struct drm_opengpu_native_program_view *view=&source.programs[1];
+    const uint32_t *code=(const void *)(bos[view->handle].data+view->offset);
+    assert(opengpu_native_shader_validate_words_sample_inputs(code,view->bytes/4,93*512,128,1,6,0,16,4,
+        true,true,false,true));
+    assert(!opengpu_native_shader_validate_words_sample_inputs(code,view->bytes/4,93*512,128,1,6,0,16,4,
+        true,false,false,true));
+
+    opengpu_native_graphics_program_destroy(program);
+    pipe->set_constant_buffer(pipe,PIPE_SHADER_FRAGMENT,1,false,NULL);
+    pipe->set_constant_buffer(pipe,PIPE_SHADER_FRAGMENT,0,false,NULL);
+    pipe_resource_reference(&resources[2],NULL);
     graphics_uniform_destroy(linked);
 }
 #endif
@@ -196,6 +241,7 @@ int main(int argc,char **argv)
     native_original_allocate=native_allocate_original;native_original_close=native_close_original;native_original_refcount=native_original_references;
 #ifndef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
     check_static_sample_qualifier(pipe,entry.sources,entry.output);
+    check_sample_qualifier_uniforms(pipe,entry.sources,entry.output);
 #endif
     struct pipe_resource *resources[36];unsigned offsets[36],sizes[36];
     for(unsigned binding=0;binding<36;binding++){
