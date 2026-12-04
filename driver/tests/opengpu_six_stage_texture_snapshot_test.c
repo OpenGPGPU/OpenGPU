@@ -27,13 +27,14 @@ static int resolve_texture(void *opaque, const struct drm_opengpu_compute_unifor
 }
 
 static void verify_texture_stage(struct opengpu_private_snapshot *owner,
-    const struct opengpu_render_context *context, u32 id, u32 stage, u32 slot, u64 physical, u32 target)
+    const struct opengpu_render_context *context, u32 id, u32 stage, u32 slot, u64 physical, u32 target, u32 format)
 {
     u32 root, bindings, images, image, levels, texels, base;
     u32 *leaves, pte, index;
     const struct snapshot_segment *segment = snapshot_segment_find(owner, id);
     const bool buffer = target == OPENGPU_TEXTURE_BUFFER_TARGET;
     const bool cube_array = target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
+    const bool stencil = format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8;
 
     assert(!opengpu_private_snapshot_address(owner, id, &root));
     assert(!verify_snapshot(context->gpu, &context->vm, root, segment->backing.dma, segment->bytes));
@@ -50,17 +51,22 @@ static void verify_texture_stage(struct opengpu_private_snapshot *owner,
     assert(read_word(owner, id, bindings + slot * 64 + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_TARGET_WORD) == target);
     assert(!read_word(owner, id, bindings));
     image = images + slot * 128;
+    assert(read_word(owner, id, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_FORMAT_WORD) == format);
     levels = read_word(owner, id, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_LEVELSBASE_WORD) - root;
     assert(levels < segment->bytes && levels == images + 32 * (128 + 64) + slot * 2048);
     texels = read_word(owner, id, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_ALLOCATIONBASE_WORD);
     assert(read_word(owner, id, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_ALLOCATIONLIMIT_WORD) ==
-           texels + (buffer ? 8u : cube_array ? 1216u : 512u));
+           texels + (buffer || stencil ? 8u : cube_array ? 1216u : 512u));
     assert(read_word(owner, id, levels + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BASE_WORD) == texels);
     if (buffer) {
         assert(!read_word(owner, id, 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSBASE_WORD));
         assert(!read_word(owner, id, 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSLIMIT_WORD));
         assert(read_word(owner, id, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_BUFFERTEXELS_WORD) == 2);
         assert(read_word(owner, id, levels + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BUFFERBYTES_WORD) == 8);
+    } else if (stencil) {
+        assert(read_word(owner, id, levels + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_LAYERS_WORD) == 2);
+        assert(read_word(owner, id, levels + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_LAYERPITCH_WORD) == 4);
+        assert(read_word(owner, id, levels + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BLOCKBYTES_WORD) == 1);
     } else {
         assert(read_word(owner, id, levels + 128 + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BASE_WORD) ==
                texels + (cube_array ? 1024u : 256u));
@@ -122,12 +128,13 @@ int main(void)
     stages[tcs] = (struct opengpu_six_stage_texture_stage_source) {control, 32};
     stages[tes] = (struct opengpu_six_stage_texture_stage_source) {evaluation, 32};
     const struct opengpu_six_stage_texture_binding_source ordinary_evaluation = evaluation[31];
-    for (u32 attempt = 0; attempt < 9; ++attempt) {
+    for (u32 attempt = 0; attempt < 10; ++attempt) {
         struct opengpu_private_snapshot *owner = opengpu_private_snapshot_create(&gpu, &context);
         const struct opengpu_six_stage_texture_snapshot_roots sentinel = {.stage_mask = 0xdeadbeef};
         int expected = attempt < 3 || attempt == 7 ? -EINVAL : 0;
         const bool cube_array = attempt == 6 || attempt == 7;
         const bool buffer = attempt == 8;
+        const bool stencil = attempt == 9;
         u32 previous_resolves = fixture.resolves;
         assert(!IS_ERR(owner));
         roots = sentinel;
@@ -162,6 +169,18 @@ int main(void)
                 .block_bytes = 4, .buffer_texels = 2, .buffer_bytes = 8
             };
             evaluation[31].level_count = 1;
+        } else if (stencil) {
+            evaluation[31].texels.bytes = 8;
+            evaluation[31].image = (struct opengpu_compute_texture_image_config) {
+                .target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY, .format = OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8,
+                .width = 2, .height = 2, .depth = 1, .layers = 2,
+            };
+            evaluation[31].sampler = (struct opengpu_compute_texture_sampler_config){0};
+            evaluation_levels[0] = (struct opengpu_compute_texture_level_config) {
+                .target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY, .width = 2, .height = 2, .depth = 1,
+                .layers = 2, .row_pitch = 2, .layer_pitch = 4, .block_bytes = 1,
+            };
+            evaluation[31].level_count = 1;
         }
         assert(opengpu_six_stage_texture_snapshot_append(owner, maps, stages, 7, 11, 13,
             resolve_texture, &fixture, &roots) == expected);
@@ -185,9 +204,9 @@ int main(void)
             assert(!opengpu_private_snapshot_verify_locked(owner, &gpu, &context));
             mutex_unlock(&gpu.hw.submit_lock);
             verify_texture_stage(owner, &context, roots.segments[tcs], tcs, 17,
-                                 fixture.original[0].dma + MMU_PAGE_SIZE + 128, 0);
+                                 fixture.original[0].dma + MMU_PAGE_SIZE + 128, 0, OPENGPU_TEXTURE_FORMAT_RGBA8);
             verify_texture_stage(owner, &context, roots.segments[tes], tes, 31,
-                                 fixture.original[1].dma + 64, evaluation[31].image.target);
+                                 fixture.original[1].dma + 64, evaluation[31].image.target, evaluation[31].image.format);
         }
         assert(!opengpu_private_snapshot_retire(owner));
         assert(context.references == 1 && !context.vm.reservations && !gpu.mmu.snapshot_leases);
@@ -199,6 +218,6 @@ int main(void)
     }
     assert(!opengpu_mmu_vm_destroy(&gpu, &context.vm));
     assert(!opengpu_mmu_fini(&gpu) && !live_allocations);
-    puts("six-stage texture owner: sparse API 95, RO/NX mip, cube-array and samplerless backing, rollback/reuse PASS");
+    puts("six-stage texture owner: sparse API 95, RO/NX mip, cube-array, stencil and samplerless backing, rollback/reuse PASS");
     return 0;
 }

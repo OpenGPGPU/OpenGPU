@@ -48,6 +48,21 @@ int main(void)
             assert(!opengpu_compute_texture_bound_view(&out,out_levels,2,&im,&sampler,&level,1,0x10000,767));
         }
     }
+    struct opengpu_compute_texture_image_config stencil_image = {
+        .format=OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8, .target=OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY,
+        .width=2, .height=2, .depth=1, .layers=2,
+    };
+    struct opengpu_compute_texture_level_config stencil_level = {
+        .target=OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY,
+        .width=2, .height=2, .depth=1, .layers=2, .block_bytes=1, .row_pitch=2, .layer_pitch=4,
+    };
+    assert(opengpu_compute_texture_bound_view(&out,out_levels,2,&stencil_image,&sampler,&stencil_level,1,0x10000,8));
+    assert(opengpu_build_compute_texture_tables(table,sizeof(table),0x8000,7,11,13,&out,1));
+    assert(!opengpu_compute_texture_bound_view(&out,out_levels,2,&stencil_image,&sampler,&stencil_level,1,0x10000,7));
+    stencil_image.target=stencil_level.target=OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE;
+    stencil_image.layers=stencil_level.layers=1;
+    assert(!opengpu_compute_texture_bound_view(&out,out_levels,2,&stencil_image,&sampler,&stencil_level,1,0x10000,64));
+
     assert(opengpu_compute_texture_bound_view(&out,NULL,0,&image,&sampler,NULL,0,0x10000,1024));
     assert(out.present && out.level_count==0);
     image.target=OPENGPU_TEXTURE_BUFFER_TARGET; image.max_level=0;

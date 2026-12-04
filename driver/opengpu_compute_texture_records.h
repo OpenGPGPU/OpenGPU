@@ -195,7 +195,9 @@ static inline bool opengpu_encode_compute_texture_image(
     u32 result[OPENGPU_COMPUTE_TEXTURE_IMAGE_WORDS] = {0};
     unsigned long long first, end;
     bool volume, array, cube, cube_array, buffer;
-    if (!words || !image || !opengpu_compute_texture_target_valid(image->target) || image->format > 63u ||
+    if (!words || !image || !opengpu_compute_texture_target_valid(image->target) ||
+        image->format > OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 ||
+        (image->format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 && image->target > 1u) ||
         image->base_level > 15u || image->max_level > 15u ||
         image->max_level < image->base_level || image->swizzle_version > 1u)
         return false;
@@ -209,8 +211,7 @@ static inline bool opengpu_encode_compute_texture_image(
             image->buffer_texels > OPENGPU_TEXTURE_BUFFER_MAX_TEXELS || !image->buffer_bytes ||
             image->buffer_bytes > (1ULL << 32)) : (image->buffer_texels || image->buffer_bytes))
         return false;
-    /* The current image ABI places depth and compressed formats at 49..63;
-     * neither class admits a 3D target. */
+    /* Depth and the compressed formats admitted here use 2D image planes. */
     if ((volume && image->format >= 49u) || !image->width || !image->height ||
         !image->depth || !image->layers || image->width > 16383u ||
         image->height > 16383u || image->depth > 16383u ||
