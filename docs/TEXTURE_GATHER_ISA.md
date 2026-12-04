@@ -192,6 +192,35 @@ sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.TextureSampleExecuteUnitSpec -- -z "fetch explicit multisample texels"'
 ```
 
+## Ordinary shadow gather
+
+The checked Gallium draw accepts sampler-only `Z16_UNORM` views for 2D,
+2D-array and cube-array shadow gather. Linked NIR identifies the shadow
+sampler slots, and the captured GXS1 record carries the bound comparison
+function. The original 16-bit depth allocation is retained through draw
+retirement. Array and cube-array views preserve the selected layer range
+and its exact final texel.
+
+Original Mesa shaders passed sanitized ordinary `draw_vbo`, DRM and Sv32
+preflight in all three domains. The independent walk checked the original
+RX programs in all five stages, the shadow flag, the depth comparison state,
+and the retained read-only depth texels after Gallium unbound the views.
+The fixtures cover a runtime offset on 2D, four independent offsets on a
+2D array and an unshifted footprint on a cube array. Composed GJP5 replay
+and public GLES qualification remain pending.
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
+  --geometry-shadow-gather-textures --sanitize --build "$SHADOW_OUT"
+for domain in 0 1 2; do
+  mkdir "$SHADOW_OUT/draw-$domain"
+  "$SHADOW_OUT/native-five-geometry" "$SHADOW_OUT/sources" \
+    --cpu-preflight "$SHADOW_OUT/draw-$domain" "--ordinary-shadow-gather-textures-$domain"
+done
+python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-shadow-gather-textures quad \
+  --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+```
+
 ## Directed hardware tests
 
 The native execute-unit test covers both instruction forms, all three offset

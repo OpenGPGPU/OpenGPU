@@ -371,9 +371,10 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
     sampler_arrays = row.get('samplerArrays', False)
     buffers = row.get('bufferTextures', False)
     gather = row.get('gatherTextures', False)
+    shadow = row.get('shadowGatherTextures', False)
     ordinary = row.get('ordinaryDraw', False)
     if ordinary:
-        require(sum((sampler_arrays, buffers, multisample, layered, gather, border)) == 1,
+        require(sum((sampler_arrays, buffers, multisample, layered, gather, border, shadow)) == 1,
                 'unexpected ordinary texture fixture')
         units = tuple(range(16)) if sampler_arrays else (0,)
     else:
@@ -429,6 +430,20 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     red = 16 + ramp if stage != 4 else 255 * (texel == (9, 4, 1)[domain])
                     texels.extend((red, 70 + ramp, 130 + ramp, 255))
                 expected = bytes(texels)
+            elif unit == selected_unit and shadow:
+                target, format_id = (0, 1, 4)[domain], 49
+                width = height = 4
+                layers = 2 if domain else 1
+                pitch, texel_bytes = 64, 2
+                plane_pitch = 4 * pitch if domain else 0
+                planes = (1, 2, 12)[domain]
+                expected = bytearray([0xa5] * ((planes - 1) * plane_pitch + 3 * pitch + 8))
+                for plane in range(planes):
+                    for y in range(height):
+                        for x in range(width):
+                            passes = stage == 4 or (x + 2 * y + stage + plane) & 2
+                            struct.pack_into('<H', expected, plane * plane_pitch + y * pitch + 2 * x,
+                                             0xc000 if passes else 0x4000)
             elif unit == selected_unit and layered:
                 width = height = layers = 2
                 stencil = domain == 1
@@ -519,6 +534,8 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
             address = physical(memory, satp, level[12], length, 3)
             if ordinary:
                 offset = 64 if buffers else sample_pitch * sample_count if multisample and domain else 0
+                if shadow:
+                    offset = (0, 1, 6)[domain] * plane_pitch
                 if mip is not None:
                     offset = first_face * plane_pitch
                     second = words(image[19] + (image[22] + 1) * 128, 32)
@@ -546,6 +563,12 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     sampler = words(resource[14] + binding[9] * 64, 16)
                     require(sampler == (0x47585301, 64, 1, *identity, binding[9], 1, 1, *(0,) * 7),
                             f'ordinary stage {stage} changed its gather sampler state')
+                if shadow:
+                    sampler = words(resource[14] + binding[9] * 64, 16)
+                    wrap = int(domain == 2)
+                    require(sampler == (0x47585301, 64, 1, *identity, binding[9], 1, 1, wrap, wrap,
+                                        0, 0, 0, 1, 1),
+                            f'ordinary stage {stage} changed its depth compare state')
                 continue
             original_offset = 64 + stride * (1 + stage) if unit == 95 else 64
             if unit == first_array_unit:
@@ -954,6 +977,30 @@ def verify_gather_programs(code):
                 'original shader did not emit the four native gather taps')
 
 
+def verify_shadow_gather_programs(code, domain):
+    require(len(code) == 5 and domain in range(3), 'incomplete linked shadow gather program set')
+    control = (12, 20, 4)[domain]
+    for stage, program in enumerate(code):
+        expected = [(28, tap) for tap in range(4)]
+        if stage == 3:
+            expected.extend((6, c) for c in range(3 if domain else 2))
+        require(texture_program_outputs(program, stage, (4, 5, 6, 28, 29)) == expected,
+                f'original shadow gather emitted the wrong operations for stage {stage}')
+        words = [word for word, in struct.iter_unpack('<I', program)]
+        scalar = stage == 3
+        opcode, shift = (0x0b, 25) if scalar else (0x2b, 26)
+        first_tap = next(i for i, word in enumerate(words) if word & 0x7f == opcode and word >> shift == 28)
+        setup = words[max(0, first_tap - 4):first_tap]
+        if scalar:
+            valid = (control << 20 | 27 << 7 | 0x13) in setup
+        else:
+            # Vector emitters can splat a signed five-bit immediate or copy x10 into v27.
+            immediate = 0x5e003dd7 | control << 15
+            scalar_load = control << 20 | 10 << 7 | 0x13
+            valid = (control < 16 and immediate in setup) or (scalar_load, 0x5e054dd7) in zip(setup, setup[1:])
+        require(valid, f'original stage {stage} lost the shadow flag or offset mode')
+
+
 def verify_layered_programs(code, domain):
     require(len(code) == 5 and domain in range(3), 'incomplete linked layered texture program set')
     for stage, program in enumerate(code):
@@ -1012,13 +1059,27 @@ def gather_texel_value(domain, stage, tap, channel):
     return bits(byte / 255)
 
 
+def shadow_gather_value(domain, stage, tap):
+    footprint = ((0, 1), (1, 1), (1, 0), (0, 0))
+    if domain == 1:
+        dx, dy = ((-8, 7), (2, -3), (3, 2), (7, -8))[tap]
+    else:
+        dx, dy = footprint[tap]
+        if domain == 0:
+            dx, dy = dx + 3, dy - 1
+    x, y = (1 + dx) % 4, (1 + dy) % 4
+    plane = (0, 1, 10)[domain]
+    depth = 0xc000 if stage == 4 or (x + 2 * y + stage + plane) & 2 else 0x4000
+    return bits(float(0.5 < depth / 65535))
+
+
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
                    primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False,
                    instanced_patches=False, index_size=1, full_input_patch=False, checked_textures=False,
                    buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False,
-                   border_textures=False, sampler_arrays=False):
+                   border_textures=False, sampler_arrays=False, shadow_gather_textures=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -1097,6 +1158,12 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                               gather_texel_value(tessellation_domain, 3, 2, 130), 4,
                               gather_texel_value(tessellation_domain, 0, 3, 16))
             fragment_gather = gather_texel_value(tessellation_domain, 1, 3, 70)
+        elif shadow_gather_textures:
+            require(tessellation_domain in range(3), 'shadow gather oracle requires the original three-domain recipe')
+            texture_values = (shadow_gather_value(tessellation_domain, 5, 1),
+                              shadow_gather_value(tessellation_domain, 3, 2), 2 if tessellation_domain else 4,
+                              shadow_gather_value(tessellation_domain, 0, 3))
+            fragment_gather = shadow_gather_value(tessellation_domain, 1, 3)
         else:
             size = 2 if buffer_textures else 1
             texture_values = (bits(1.0), bits(1.0), size, bits(1.0))
@@ -1175,6 +1242,7 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            layered_textures=row.get('layeredTextures', False),
                                            multisample_textures=row.get('multisampleTextures', False),
                                            border_textures=row.get('borderTextures', False),
+                                           shadow_gather_textures=row.get('shadowGatherTextures', False),
                                            sampler_arrays=row.get('samplerArrays', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
