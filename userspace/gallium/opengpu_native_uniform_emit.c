@@ -17,6 +17,7 @@ enum fragment_interpolation_mode {
     interpolation_sample = 2,
     interpolation_offset = 3,
 };
+enum { SAMPLER_ADDRESS_VECTOR = 31 };
 
 struct build {
     struct opengpu_native_uniform_program p;
@@ -31,6 +32,8 @@ struct build {
     bool geometry_vertex, tessellation_vertex, fragment_interpolation;
     unsigned input_kind[32], output_kind[32], system_decl[32], system_array[32][4], system_kind[32];
     unsigned depth, sample_mask;
+    uint32_t address_decl;
+    bool sampler_address_defined;
     unsigned temp_decl[32], temp[32][4], next;
     unsigned constants[13], first[13], last[13];
     unsigned input[32][4], output[32][4], input_decl[32], output_decl[32], written[32];
@@ -121,6 +124,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
             const bool system_value = d.File == TGSI_FILE_SYSTEM_VALUE && (v2 || tessellation_vertex);
             const bool sampler_view = checked_texture && d.File == TGSI_FILE_SAMPLER_VIEW;
             const bool sampler = checked_texture && d.File == TGSI_FILE_SAMPLER;
+            const bool address = checked_texture && d.File == TGSI_FILE_ADDRESS;
             if ((v2&&d.Local) || d.Array || d.Atomic || d.Padding || d.MemType ||
                 n != 2u + d.Dimension + d.Semantic + d.Interpolate + sampler_view) return -1;
             if (d.File == TGSI_FILE_CONSTANT) {
@@ -129,7 +133,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
                 memcpy(&dim, t + pos + 2, 4); if (dim.Padding || dim.Index2D > 12) return -1;
             } else if (d.Dimension || (d.Interpolate && (d.File != TGSI_FILE_INPUT || !stage)) ||
                 (d.File != TGSI_FILE_INPUT && d.File != TGSI_FILE_OUTPUT &&
-                 d.File != TGSI_FILE_TEMPORARY && !system_value && !sampler && !sampler_view)) return -1;
+                 d.File != TGSI_FILE_TEMPORARY && !system_value && !sampler && !sampler_view && !address)) return -1;
         } else if (token.Type == TGSI_TOKEN_TYPE_IMMEDIATE) {
             struct tgsi_immediate i; memcpy(&i, t + pos, 4); n = i.NrTokens;
             if (n != 5 || i.Padding || (i.DataType != TGSI_IMM_UINT32 &&
@@ -144,8 +148,9 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
             struct tgsi_instruction i;
             memcpy(&i, t + pos, 4);
             const bool texture = i.Texture && checked_texture && opengpu_checked_texture_function(i.Opcode);
-            int count = texture ? (int)opengpu_checked_texture_sources(i.Opcode) : sources(i.Opcode, v2, tessellation_vertex,
-                                !stage && next_stage == PIPE_SHADER_GEOMETRY, fragment_interpolation);
+            int count = texture ? (int)opengpu_checked_texture_sources(i.Opcode) :
+                checked_texture && i.Opcode == TGSI_OPCODE_UARL ? 1 : checked_texture && i.Opcode == TGSI_OPCODE_UMIN ? 2 :
+                sources(i.Opcode, v2, tessellation_vertex, !stage && next_stage == PIPE_SHADER_GEOMETRY, fragment_interpolation);
             n = i.NrTokens + 1;
             if (count < 0 || i.NumSrcRegs != (unsigned)count || i.NumDstRegs != (i.Opcode != TGSI_OPCODE_END) ||
                 (v2&&i.Precise) || i.Saturate || i.Label || (i.Texture && !texture) || i.Memory || i.Padding || n > end - pos)
@@ -167,7 +172,14 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
             }
             for (unsigned k = 0; k < i.NumSrcRegs; k++) {
                 struct tgsi_src_register s; if (q >= pos + n) return -1;
-                memcpy(&s, t + q++, 4); if (s.Indirect || s.Absolute || s.Negate) return -1;
+                memcpy(&s, t + q++, 4); if (s.Absolute || s.Negate) return -1;
+                if (s.Indirect) {
+                    struct tgsi_ind_register index;
+                    if (!texture || k + 1 != i.NumSrcRegs || s.File != TGSI_FILE_SAMPLER || q >= pos + n)
+                        return -1;
+                    memcpy(&index, t + q++, 4);
+                    if (!opengpu_checked_sampler_indirect(&index)) return -1;
+                }
                 if (s.File == TGSI_FILE_CONSTANT) {
                     struct tgsi_dimension d; if (!s.Dimension || q >= pos + n) return -1;
                     memcpy(&d, t + q++, 4); if (d.Indirect || d.Dimension || d.Padding || d.Index < 0 || d.Index > 12) return -1;
@@ -254,6 +266,15 @@ static int declaration(struct build *b, const struct tgsi_full_declaration *d)
     unsigned first = d->Range.First, last = d->Range.Last, mask = d->Declaration.UsageMask;
     if (!mask || first > last) return -1;
     switch (d->Declaration.File) {
+    case TGSI_FILE_ADDRESS:
+        if (!b->texture || last > OPENGPU_CHECKED_SAMPLER_ADDRESS || !(mask & 1u) ||
+            d->Declaration.Semantic || d->Declaration.Interpolate || d->Declaration.Local)
+            return -1;
+        for (unsigned i = first; i <= last; ++i) {
+            if (b->address_decl & (1u << i)) return -1;
+            b->address_decl |= 1u << i;
+        }
+        return 0;
     case TGSI_FILE_SAMPLER:
     case TGSI_FILE_SAMPLER_VIEW:
         if (!b->texture || last >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE ||
@@ -471,20 +492,17 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     const unsigned operation = in->Instruction.Opcode;
     const unsigned function = opengpu_checked_texture_emit_function(operation, in->Texture.Texture);
     const bool gather = function == OPENGPU_CHECKED_GATHER;
-    const struct tgsi_src_register *sampler = &in->Src[opengpu_checked_texture_sources(operation) - 1].Register;
+    const struct tgsi_full_src_register *sampler = &in->Src[opengpu_checked_texture_sources(operation) - 1];
     const struct tgsi_full_src_register *coord = &in->Src[0];
-    const unsigned slot = (unsigned)sampler->Index;
-    if (!b->texture || !function || sampler->File != TGSI_FILE_SAMPLER || sampler->Dimension ||
-        sampler->Indirect || slot >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE ||
-        !(b->samplers & (UINT32_C(1) << slot)))
+    unsigned unit;
+    if (!function || !opengpu_checked_texture_operand(sampler, b->texture, &b->texture_views,
+        b->samplers, in->Texture.Texture, &unit))
         return -1;
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
     const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
     const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY;
     const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY_MSAA;
-    if (!opengpu_checked_texture_view_matches(&b->texture_views, slot, in->Texture.Texture))
-        return -1;
     if (gather) {
         if (gather_parameters(b, in))
             return -1;
@@ -522,7 +540,11 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         if (sample_lod)
             splat(b, 27, 1);
     }
-    splat(b, 26, b->texture->units[slot]);
+    if (sampler->Register.Indirect) {
+        if (!b->sampler_address_defined) return -1;
+        splat(b, 29, unit);
+        texture_word(b, OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION, 0, 26, SAMPLER_ADDRESS_VECTOR, 29);
+    } else splat(b, 26, unit);
     for (unsigned c = 0; c < 4; ++c)
         if (mask & (1u << c))
             custom1_vector(b, function, c, 22 + c, 26, 27);
@@ -536,6 +558,13 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     int i = dst->Index; unsigned mask = dst->WriteMask, fn = 0, f3 = 0,convert=99;
     unsigned interpolation=0;
     if (i < 0 || i >= 32 || !mask) return -1;
+    if (op == TGSI_OPCODE_UARL) {
+        if (dst->File != TGSI_FILE_ADDRESS || i != OPENGPU_CHECKED_SAMPLER_ADDRESS || mask != 1u ||
+            !(b->address_decl & (1u << i)) || source(b, in->Src, 0, SAMPLER_ADDRESS_VECTOR))
+            return -1;
+        b->sampler_address_defined = true;
+        return 0;
+    }
     unsigned declared = dst->File == TGSI_FILE_TEMPORARY ? b->temp_decl[i] :
         dst->File == TGSI_FILE_OUTPUT ? b->output_decl[i] : 0;
     if (mask & ~declared) return -1;
@@ -565,6 +594,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         f3 = 1;
         break;
     case TGSI_OPCODE_UADD: break;
+    case TGSI_OPCODE_UMIN: if (!b->texture) return -1; fn = 0x04; break;
     case TGSI_OPCODE_UMUL: fn = 0x25; f3 = 2; break;
     case TGSI_OPCODE_XOR: fn = 11; break;
     case TGSI_OPCODE_AND: fn = 9; break;

@@ -7,6 +7,13 @@
 #include "tgsi/tgsi_parse.h"
 
 enum { OPENGPU_CHECKED_GATHER = 28, OPENGPU_CHECKED_FETCH_MS = 29, OPENGPU_TEXTURE_UNUSED_CHANNEL = 4 };
+enum { OPENGPU_CHECKED_SAMPLER_ADDRESS = 2 };
+
+static inline bool opengpu_checked_sampler_indirect(const struct tgsi_ind_register *address)
+{
+    return address->File == TGSI_FILE_ADDRESS && address->Index == OPENGPU_CHECKED_SAMPLER_ADDRESS &&
+           !address->Swizzle && !address->ArrayID;
+}
 
 static inline unsigned opengpu_checked_texture_function(unsigned opcode)
 {
@@ -200,6 +207,32 @@ static inline bool opengpu_checked_texture_view_matches(const struct opengpu_che
     /* Preserve the legacy implicit 2D view. Other targets need a declaration. */
     return (views->declared & (UINT32_C(1) << slot)) ? views->targets[slot] == target
                                                    : target == TGSI_TEXTURE_2D;
+}
+
+static inline bool opengpu_checked_texture_operand(const struct tgsi_full_src_register *source,
+    const struct opengpu_native_tess_texture_link *link, const struct opengpu_checked_texture_views *views,
+    uint32_t declared, unsigned target, unsigned *operand)
+{
+    const struct tgsi_src_register *sampler = &source->Register;
+    const unsigned slot = (unsigned)sampler->Index;
+    if (!link || sampler->File != TGSI_FILE_SAMPLER || sampler->Dimension ||
+        slot >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE)
+        return false;
+    const unsigned length = sampler->Indirect ? link->array_remaining[slot] : 1u;
+    const unsigned unit = link->units[slot];
+    if (!length || length > 16u || length > OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE - slot ||
+        unit >= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
+        (sampler->Indirect && (!opengpu_checked_sampler_indirect(&source->Indirect) ||
+                              length > OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS - unit)))
+        return false;
+    for (unsigned i = 0; i < length; ++i) {
+        const unsigned element = slot + i;
+        if (!(declared & link->samplers & (UINT32_C(1) << element)) || link->units[element] != unit + i ||
+            !opengpu_checked_texture_view_matches(views, element, target))
+            return false;
+    }
+    *operand = sampler->Indirect ? unit | (length << 7) : unit;
+    return true;
 }
 
 static inline int opengpu_checked_texture_link(const struct opengpu_native_tess_texture_link *texture)

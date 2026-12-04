@@ -363,10 +363,12 @@ def fold_vertex_attributes(signature, vertex, *, full_patch=False):
 
 def checked_texture_graph(memory, satp, identity, geometry, words, row):
     colors = (0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00)
+    first_array_colors = (0x11000080, 0x22008000, 0x33000044, 0x44550000, 0x550000ff, 0x66006000)
     domain = row['domain']
     layered = row.get('layeredTextures', False)
     multisample = row.get('multisampleTextures', False)
     border = row.get('borderTextures', False)
+    sampler_arrays = row.get('samplerArrays', False)
     sample_count = 4 if domain == 2 else 2
     ms_layers = 2 if domain else 1
     stride = 192 if layered and domain != 1 else 64
@@ -376,7 +378,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
     for stage, color in enumerate(colors):
         first = (181 + 10 * stage) if stage < 3 else (226 + 10 * (stage - 3))
         root, active, *mapping = geometry[first:first + 10]
-        units = (*range(15), 95)
+        units = (*range(14), 94, 95) if sampler_arrays else (*range(15), 95)
         expected_map = tuple(sum(unit << (7 * offset) for offset, unit in enumerate(units[start:start + 4]))
                              for start in range(0, 32, 4))
         require(active == 0xffff and tuple(mapping) == expected_map, f'checked stage {stage} changed its API map')
@@ -453,6 +455,9 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                         sampler == (0x47585302, 128, 1, *identity, handle, filter_mode, filter_mode, 3, 1, 0,
                                     0, 0, 0, 0, *float_color, *integer_color, *(0,) * 8),
                         f'checked stage {stage} changed the retained border sampler')
+            elif unit == 94 and sampler_arrays:
+                width, pitch = 2, 8
+                expected = struct.pack('<2I', first_array_colors[stage], first_array_colors[stage])
             else:
                 expected = struct.pack('<I', color if unit == 95 else 0xff000000) + b'\xa5' * 60
             length = len(expected)
@@ -467,7 +472,10 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     level[30:32] == encoded_multisample,
                     f'checked stage {stage} changed the view for unit {unit}')
             address = physical(memory, satp, level[12], length, 3)
-            require(address % 4096 == (64 + stride * (1 + stage) if unit == 95 else 64),
+            original_offset = 64 + stride * (1 + stage) if unit == 95 else 64
+            if unit == 94 and sampler_arrays:
+                original_offset += stride * (1 + len(colors) + stage)
+            require(address % 4096 == original_offset,
                     f'checked stage {stage} changed the original window for unit {unit}')
             if original_page is None:
                 original_page = address & ~4095
@@ -903,6 +911,17 @@ def verify_border_programs(code, domain):
                 f'original texture program emitted the wrong border operations for stage {stage}')
 
 
+def verify_sampler_array_programs(code):
+    require(len(code) == 5, 'incomplete linked sampler array program set')
+    for stage, program in enumerate(code):
+        function = 5 if stage in (0, 2) else 4
+        expected = [(62, 0), *((function, component) for component in range(4))]
+        if stage == 3:
+            expected.extend(((62, 0), (6, 0), (6, 1)))
+        require(texture_program_outputs(program, stage, (4, 5, 6, 28, 29, 62)) == expected,
+                f'original texture program skipped array selection for stage {stage}')
+
+
 def gather_texel_value(domain, stage, tap, channel):
     footprint = ((0, 1), (1, 1), (1, 0), (0, 0))
     if domain == 2:
@@ -924,7 +943,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False,
                    instanced_patches=False, index_size=1, full_input_patch=False, checked_textures=False,
                    buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False,
-                   border_textures=False):
+                   border_textures=False, sampler_arrays=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -962,6 +981,12 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
             gs = 130 + 6 * (first_plane + 1) + 5 + 3
             fs = 70 + 6 * (first_plane + last_sample) + 5 + 1
             texture_values = (bits(tes / 255), bits(gs / 255), 2 if tessellation_domain else 3, bits(vs / 255))
+            fragment_gather = bits(fs / 255)
+        elif sampler_arrays:
+            require(tessellation_domain in range(3), 'sampler array oracle requires the original three-domain recipe')
+            # Original uniforms choose unit 95 for GS and FS on isolines and quads. The triangle code toggles each index.
+            tes, gs, vs, fs, size = (255, 85, 255, 128, 2) if tessellation_domain == 1 else (96, 255, 128, 255, 1)
+            texture_values = (bits(tes / 255), bits(gs / 255), size, bits(vs / 255))
             fragment_gather = bits(fs / 255)
         elif border_textures:
             require(tessellation_domain in range(3), 'border oracle requires the original three-domain recipe')
@@ -1073,7 +1098,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            gather_textures=row.get('gatherTextures', False),
                                            layered_textures=row.get('layeredTextures', False),
                                            multisample_textures=row.get('multisampleTextures', False),
-                                           border_textures=row.get('borderTextures', False)))
+                                           border_textures=row.get('borderTextures', False),
+                                           sampler_arrays=row.get('samplerArrays', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

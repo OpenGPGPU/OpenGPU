@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #define LIMIT 64u
+#define ADDRESS_REGS 3u
 struct value {unsigned known;uint32_t value;};
 struct sem {unsigned name,index,mask;};
 struct build {
@@ -17,8 +18,8 @@ struct build {
     struct value values[32][4];
     unsigned output_needed[64],output_reg[64][4],output_defined[64];
     struct value output_values[64][4];
-    unsigned addr_decl[2],addr_reg[2],addr_defined[2],next;
-    struct value addr_value[2];
+    unsigned addr_decl[ADDRESS_REGS],addr_reg[ADDRESS_REGS],addr_defined[ADDRESS_REGS],next;
+    struct value addr_value[ADDRESS_REGS];
     unsigned constants[13],first[13],last[13];
     uint32_t immediate[64][4];unsigned nimm,failed,properties;
     struct tgsi_full_instruction *instructions;unsigned count;
@@ -80,7 +81,11 @@ static int packets(const struct tgsi_token *tokens,unsigned n,int checked_textur
                 if(k<i.NumDstRegs){struct tgsi_dst_register d;memcpy(&d,tokens+pos++,4);if(d.Padding||d.Indirect||d.Dimension)return -1;dim=0;}
                 else {struct tgsi_src_register s;memcpy(&s,tokens+pos++,4);if(s.Absolute||s.Negate)return -1;dim=s.Dimension;
                     if(s.Indirect){struct tgsi_ind_register x;if(pos>=at+size)return -1;memcpy(&x,tokens+pos++,4);
-                        if((s.File!=TGSI_FILE_INPUT&&s.File!=TGSI_FILE_CONSTANT)||x.File!=TGSI_FILE_ADDRESS||x.Index<0||x.Index>1||x.Swizzle||x.ArrayID)return -1;}}
+                        const bool sampler = checked_texture && i.Texture && s.File == TGSI_FILE_SAMPLER &&
+                            k + 1 == (unsigned)i.NumDstRegs + i.NumSrcRegs;
+                        if(sampler ? !opengpu_checked_sampler_indirect(&x) :
+                            ((s.File!=TGSI_FILE_INPUT&&s.File!=TGSI_FILE_CONSTANT)||x.File!=TGSI_FILE_ADDRESS||
+                             x.Index<0||x.Index>1||x.Swizzle||x.ArrayID))return -1;}}
                 if(dim){struct tgsi_dimension d;if(pos>=at+size)return -1;memcpy(&d,tokens+pos++,4);
                     if(d.Dimension||d.Padding||d.Index<0)return -1;
                     if(d.Indirect){struct tgsi_ind_register x;if(pos>=at+size)return -1;memcpy(&x,tokens+pos++,4);
@@ -149,7 +154,7 @@ static int declaration(struct build *b,const struct tgsi_full_declaration *d){
         b->constants[slot]=m;b->first[slot]=f;b->last[slot]=l;return 0;}
     if(file==TGSI_FILE_TEMPORARY){if(l>=32||d->Declaration.Dimension||d->Declaration.Semantic)return -1;
         for(unsigned i=f;i<=l;i++){if(b->declared[i])return -1;b->declared[i]=m;}return 0;}
-    if(file==TGSI_FILE_ADDRESS){if(l>1||!(m&1u)||d->Declaration.Dimension||d->Declaration.Semantic)return -1;
+    if(file==TGSI_FILE_ADDRESS){if(l>(b->texture?OPENGPU_CHECKED_SAMPLER_ADDRESS:1)||!(m&1u)||d->Declaration.Dimension||d->Declaration.Semantic)return -1;
         for(unsigned i=f;i<=l;i++){if(b->addr_decl[i])return -1;b->addr_decl[i]=1;}return 0;}
     if(file==TGSI_FILE_SYSTEM_VALUE){if(l>=32||!d->Declaration.Semantic||d->Declaration.Dimension||f!=l||!(m&1u)||d->Semantic.Index)return -1;
         if(d->Semantic.Name!=TGSI_SEMANTIC_INVOCATIONID&&d->Semantic.Name!=TGSI_SEMANTIC_PRIMID)return -1;
@@ -287,7 +292,7 @@ static int source(struct build *b,const struct tgsi_full_src_register *s,unsigne
 }
 static int assign(struct build *b,const struct tgsi_dst_register *d,unsigned c,unsigned from,struct value value){
     unsigned file=d->File;int i=d->Index;if(i<0||d->Indirect||d->Dimension)return -1;
-    if(file==TGSI_FILE_ADDRESS){if(i>1||c||!b->addr_decl[i])return -1;
+    if(file==TGSI_FILE_ADDRESS){if(i>=ADDRESS_REGS||c||!b->addr_decl[i])return -1;
         if(!b->addr_reg[i])b->addr_reg[i]=reg(b);
         move(b,b->addr_reg[i],from);
         b->addr_defined[i]=1;
@@ -315,6 +320,7 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
     if(in->Instruction.NumDstRegs!=1||!mask)return -1;
     switch(op){case TGSI_OPCODE_MOV:case TGSI_OPCODE_UARL:break;
     case TGSI_OPCODE_UCMP:n=3;break;
+    case TGSI_OPCODE_UMIN:if(!b->texture)return -1;n=2;break;
     case TGSI_OPCODE_UADD:case TGSI_OPCODE_UMUL:case TGSI_OPCODE_XOR:case TGSI_OPCODE_AND:case TGSI_OPCODE_OR:
     case TGSI_OPCODE_SHL:case TGSI_OPCODE_USHR:case TGSI_OPCODE_ISHR:case TGSI_OPCODE_ISLT:case TGSI_OPCODE_ISGE:
     case TGSI_OPCODE_USLT:case TGSI_OPCODE_USGE:case TGSI_OPCODE_USEQ:case TGSI_OPCODE_USNE:
@@ -327,6 +333,13 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
         if(n>1&&source(b,in->Src+1,c,27,&z))return -1;
         unsigned r=22+c;
         if(n==1){move(b,r,26);values[c]=a;continue;}
+        if(op==TGSI_OPCODE_UMIN){
+            move(b,r,26);
+            const unsigned skip=b->p.words;
+            put(b,0);move(b,r,27);patch_branch(b,skip,6,26,27);
+            if(a.known&&z.known)values[c]=(struct value){1,a.value<z.value?a.value:z.value};
+            continue;
+        }
         if(op==TGSI_OPCODE_UCMP){
             /* false value is initialized before a conditional overwrite. */
             if(source(b,in->Src+2,c,r,&q))return -1;
@@ -421,20 +434,17 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
     const struct tgsi_full_src_register *coord=&in->Src[0];
     const unsigned op=in->Instruction.Opcode, function=opengpu_checked_texture_emit_function(op,in->Texture.Texture);
     const bool gather=function==OPENGPU_CHECKED_GATHER;
-    const struct tgsi_src_register *sampler=&in->Src[opengpu_checked_texture_sources(op)-1].Register;
-    unsigned slot=(unsigned)sampler->Index, control=0;
+    const struct tgsi_full_src_register *sampler=&in->Src[opengpu_checked_texture_sources(op)-1];
+    unsigned unit, control=0;
     struct value unused;
 
-    if(!b->texture||!function||sampler->File!=TGSI_FILE_SAMPLER||sampler->Dimension||sampler->Indirect||
-        slot>=OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE||
-        !(b->samplers&b->texture->samplers&(UINT32_C(1)<<slot))||!dest->WriteMask)return -1;
+    if(!function||!dest->WriteMask||!opengpu_checked_texture_operand(sampler,b->texture,&b->texture_views,
+        b->samplers,in->Texture.Texture,&unit))return -1;
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
     const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
     const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY;
     const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY_MSAA;
-    if (!opengpu_checked_texture_view_matches(&b->texture_views, slot, in->Texture.Texture))
-        return -1;
     if(gather){
         if(gather_parameters(b,in))return -1;
         control=27;
@@ -463,7 +473,12 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
         for(unsigned pair=4;pair<8;++pair)put(b,geo(3,0,0,0)|(pair<<12));
         if(sample_lod){constant(b,27,1);control=27;}
     }
-    constant(b,26,b->texture->units[slot]);
+    if(sampler->Register.Indirect){
+        const unsigned address=OPENGPU_CHECKED_SAMPLER_ADDRESS;
+        if(!b->addr_defined[address])return -1;
+        constant(b,31,unit);
+        put(b,geo(OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION,26,b->addr_reg[address],31));
+    }else constant(b,26,unit);
     for(unsigned component=0;component<4;++component){
         if(!(dest->WriteMask&(1u<<component)))continue;
         put(b,geo(function,22+component,26,control)|(component<<12));
@@ -509,13 +524,13 @@ static int block(struct build *b,unsigned first,unsigned last,unsigned depth,uns
                 struct value old[32][4],old_out[64][4];unsigned defined[32],out_defined[64];
                 memcpy(old,b->values,sizeof(old));memcpy(defined,b->defined,sizeof(defined));
                 memcpy(old_out,b->output_values,sizeof(old_out));memcpy(out_defined,b->output_defined,sizeof(out_defined));
-                unsigned old_addr_defined[2];struct value old_addr_value[2];
+                unsigned old_addr_defined[ADDRESS_REGS];struct value old_addr_value[ADDRESS_REGS];
                 memcpy(old_addr_defined,b->addr_defined,sizeof(old_addr_defined));memcpy(old_addr_value,b->addr_value,sizeof(old_addr_value));
                 if(block(b,at+1,other==~0u?end:other,depth+1,0))return -1;
                 struct value then_values[32][4],then_out[64][4];unsigned then_defined[32],then_out_defined[64];
                 memcpy(then_values,b->values,sizeof(then_values));memcpy(then_defined,b->defined,sizeof(then_defined));
                 memcpy(then_out,b->output_values,sizeof(then_out));memcpy(then_out_defined,b->output_defined,sizeof(then_out_defined));
-                unsigned then_addr_defined[2];struct value then_addr_value[2];
+                unsigned then_addr_defined[ADDRESS_REGS];struct value then_addr_value[ADDRESS_REGS];
                 memcpy(then_addr_defined,b->addr_defined,sizeof(then_addr_defined));memcpy(then_addr_value,b->addr_value,sizeof(then_addr_value));
                 unsigned jump=b->p.words;put(b,0);patch_branch(b,branch_at,0,26,0);
                 memcpy(b->values,old,sizeof(old));memcpy(b->defined,defined,sizeof(defined));
@@ -530,7 +545,7 @@ static int block(struct build *b,unsigned first,unsigned last,unsigned depth,uns
                     if(!then_values[i][c].known||!b->values[i][c].known||then_values[i][c].value!=b->values[i][c].value)b->values[i][c].known=0;}
                 for(unsigned i=0;i<64;i++){b->output_defined[i]&=then_out_defined[i];for(unsigned c=0;c<4;c++)
                     if(!then_out[i][c].known||!b->output_values[i][c].known||then_out[i][c].value!=b->output_values[i][c].value)b->output_values[i][c].known=0;}
-                for(unsigned i=0;i<2;i++){
+                for(unsigned i=0;i<ADDRESS_REGS;i++){
                     b->addr_defined[i]&=then_addr_defined[i];
                     if(!then_addr_value[i].known||!b->addr_value[i].known||then_addr_value[i].value!=b->addr_value[i].value)b->addr_value[i].known=0;
                 }
