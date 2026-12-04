@@ -37,6 +37,7 @@ static void native_fixture_progress(struct opengpu_device *);
 #include "../opengpu_native_frame.h"
 #include "../opengpu_native_sources_features.h"
 #include "../opengpu_native_geometry_transport_features.h"
+#include "../opengpu_native_sample_transport_features.h"
 #include "../opengpu_tessellation_joint_host.h"
 #include "../opengpu_native_advanced_blend_features.h"
 #ifdef OPENGPU_NATIVE_MMIO

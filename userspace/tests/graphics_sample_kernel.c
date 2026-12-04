@@ -75,9 +75,7 @@ struct native_kernel_session *graphics_sample_session_create(unsigned id,const s
     s->profile=calloc(1,sizeof(*s->profile));assert(s->profile);
     for(unsigned i=0;i<117;i++)s->profile->words[i]=(struct native_kernel_profile_word){runtime->observed[i].address,runtime->observed[i].value};
     s->profile->limits=runtime->limits;s->profile->capabilities=runtime->capabilities;s->profile->advanced=true;
-    s->gpu.hw.capabilities=runtime->capabilities;s->gpu.hw.native_sources.available=runtime->limits.available;
-    s->gpu.hw.native_sources.capacity=runtime->limits.capacity;s->gpu.hw.native_sources.engines=runtime->limits.engines;
-    s->gpu.hw.native_sources.frame=runtime->limits.frame;
+    s->gpu.hw.capabilities=runtime->capabilities;s->gpu.hw.native_sources=runtime->limits;
     s->gpu.hw.native_layered_transport=true;s->gpu.hw.native_sample_transport=true;
     s->gpu.hw.native_advanced_blend_transport=true;return s;
 }

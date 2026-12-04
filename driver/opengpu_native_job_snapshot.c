@@ -78,6 +78,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         (s->layered ? !layered_header(s->job,OPENGPU_NATIVE_LAYERED_JOB_MAGIC,2,512) :
          !header(s->job,OPENGPU_NATIVE_BINNED_JOB_MAGIC,512)))return -EINVAL;
     if((s->sample_inputs && !s->layered) ||
+       (s->alpha_to_coverage && !s->sample_inputs) ||
        (s->layered && (s->plans || !s->completion.handle)) ||
        (!s->layered && (s->layered_plans || !all_zero(&s->completion,sizeof(s->completion)))))return -EINVAL;
     count=get(s->job,J(JOB_DRAWCOUNT));stride=get(s->job,J(JOB_DRAWSTRIDE));
@@ -112,6 +113,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
     }
     for(i=0;i<state_count;++i){
         unsigned char *f=states+(size_t)i*512;
+        u32 tests_version=get(f,F(TESTS_VERSION));
         if(get(f,0)!=OPENGPU_TYPED_FRAGMENT_STATE_MAGIC || get(f,1)!=512 || get(f,2)!=1 ||
             get(f,3)!=4 || get(f,F(HEADER_HANDLE))!=i ||
             !identity(f,F(HEADER_CONTEXT),F(HEADER_PASS),F(HEADER_GENERATION),s) ||
@@ -120,6 +122,8 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
             get(f,F(FRAGMENT_UNIFORMS_VERSION)) || get(f,F(FRAGMENT_UNIFORMS_ADDRESS)) ||
             get(f,F(FRAGMENT_RESOURCES_VERSION)) || get(f,F(FRAGMENT_RESOURCES_ADDRESS)) ||
             get(f,F(IMAGE_VERSION)) || get(f,F(IMAGE_ADDRESS)) ||
+            tests_version>OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE ||
+            (tests_version==OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE && !s->alpha_to_coverage) ||
             !opengpu_native_advanced_blend_gfs_precheck(s->frame,2048,f,512,s->advanced_blend))goto done;
     }
     for(i=0;i<count;++i){

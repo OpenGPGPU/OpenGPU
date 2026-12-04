@@ -48,8 +48,11 @@ int opengpu_native_sample_draw_encode(const struct opengpu_native_draw_request *
     struct opengpu_native_sample_runtime r;unsigned id;
     if(!request){errno=EINVAL;return -1;}
     if(opengpu_native_sample_context_runtime(request->context,&r,&id))return -1;
+    const bool alpha_to_coverage=request->sample_mode &&
+        opengpu_native_sample_alpha_to_coverage_enabled(request->context);
+    if(alpha_to_coverage && !opengpu_native_sample_alpha_to_coverage(&r.limits)){errno=ENOTSUP;return -1;}
     struct opengpu_native_runtime c=compiler_runtime(&r);
-    return opengpu_native_draw_encode_checked(request,&c,id,out);
+    return opengpu_native_draw_encode_checked(request,&c,id,alpha_to_coverage,out);
 }
 int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct opengpu_native_sample_submit_sources *s,uint64_t *sequence)
 {

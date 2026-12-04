@@ -64,6 +64,10 @@ object OwnerResourceProfile {
     "sample stage preserves complete owner resources"
   )
 
+  val sampleCoverageStageId = id + "-sample-coverage-stage"
+  val sampleCoverageStageName = sampleStageName + "-coverage"
+  val sampleCoverageStage: NativeAlignmentHostConfig = sampleStage.copy(nativeSampleAlphaToCoverage = true)
+
   val imageFloatStageId = id + "-image-float-stage"
   val imageFloatStageName = "geometry-compute-sample-image-float"
   // Separate source-selected factory. Existing sample discovery stays frozen.

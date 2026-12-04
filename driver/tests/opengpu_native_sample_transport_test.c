@@ -36,6 +36,7 @@ int main(void)
     struct opengpu_native_source_limits out,before;bool layered=false,sample=false;
     valid();assert(probe(2,0x1fffff,caps,0x540,&out,&layered,&sample));
     assert(layered && sample && out.available && out.capacity==128 && out.engines==4 && sample_reads==8);
+    assert(!opengpu_native_sample_alpha_to_coverage(&out));
     for(unsigned i=0;i<8;++i)assert(out.sample_words[i]==registers[0x520/4+i]);
     valid();assert(probe(2,0x3fffff,caps,0x540,&out,&layered,&sample));
     assert(layered && sample && out.available && out.capacity==128 && out.engines==4 && sample_reads==8);
@@ -43,6 +44,17 @@ int main(void)
     for(unsigned word=0;word<8;++word)for(unsigned bit=0;bit<32;++bit){
         valid();registers[0x520/4+word]^=1u<<bit;memset(&out,0x5a,sizeof(out));before=out;
         layered=false;sample=true;
+        assert(!probe(2,0x1fffff,caps,0x540,&out,&layered,&sample));
+        assert(!memcmp(&before,&out,sizeof(out)) && !layered && sample);
+    }
+    const u32 coverage[]={0x47535302,8,2,63,192,0x4d041004,0x7ff,7};
+    valid();memcpy(registers+0x520/4,coverage,sizeof(coverage));
+    assert(probe(2,0x1fffff,caps,0x540,&out,&layered,&sample) && layered && sample && sample_reads==8);
+    assert(opengpu_native_sample_alpha_to_coverage(&out));
+    assert(!memcmp(out.sample_words,coverage,sizeof(coverage)));
+    for(unsigned word=0;word<8;++word)for(unsigned bit=0;bit<32;++bit){
+        valid();memcpy(registers+0x520/4,coverage,sizeof(coverage));registers[0x520/4+word]^=1u<<bit;
+        memset(&out,0x5a,sizeof(out));before=out;layered=false;sample=true;
         assert(!probe(2,0x1fffff,caps,0x540,&out,&layered,&sample));
         assert(!memcmp(&before,&out,sizeof(out)) && !layered && sample);
     }
@@ -93,6 +105,7 @@ int main(void)
      * GGS entry still rejects the new flag; it cannot authorize ABI6/7. */
     valid();memset(registers+0x520/4,0,32);sample=true;
     assert(probe(2,0xfffff,caps,0x520,&out,&layered,&sample) && layered && !sample && !sample_reads);
+    assert(!opengpu_native_sample_alpha_to_coverage(&out));
     for(unsigned i=0;i<8;++i)assert(!out.sample_words[i]);
     valid();assert(!opengpu_read_native_geometry_transport_limits(2,0x1fffff,caps,0x540,
         registers,read_word,&out,&layered) && !reads);
@@ -121,5 +134,5 @@ int main(void)
     u32 unchanged=0xabcdef01;
     assert(!opengpu_native_sample_control_word(16,false,false,false,0,&unchanged) && unchanged==0xabcdef01);
     assert(!opengpu_native_sample_control_word(0,false,false,false,16,&unchanged) && unchanged==0xabcdef01);
-    puts("GSS1: exact discovery, safe optional reads, atomic errors, frozen GGS1 and complete sample SoA/control contract PASS");
+    puts("GSS1/GSS2: exact discovery, safe optional reads, atomic errors, frozen GGS1 and sample SoA/control contract PASS");
 }

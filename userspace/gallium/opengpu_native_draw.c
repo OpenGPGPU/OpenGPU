@@ -49,7 +49,8 @@ int opengpu_native_job_encode(unsigned context, unsigned pass, unsigned generati
 }
 
 int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request *r,
-    const struct opengpu_native_runtime *runtime,unsigned context_id,struct opengpu_native_draw_encoding *output)
+    const struct opengpu_native_runtime *runtime,unsigned context_id,bool alpha_to_coverage,
+    struct opengpu_native_draw_encoding *output)
 {
     struct opengpu_native_draw_encoding e={0};
     struct opengpu_native_runtime actual;
@@ -135,7 +136,8 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
     f[F(HEADER_MAGIC)]=OPENGPU_TYPED_FRAGMENT_STATE_MAGIC;f[F(HEADER_BYTES)]=OPENGPU_TYPED_FRAGMENT_STATE_BYTES;
     f[F(HEADER_VERSION)]=1;f[F(HEADER_CAPACITY)]=4;f[F(HEADER_CONTEXT)]=context_id;
     f[F(HEADER_PASS)]=r->pass;f[F(HEADER_GENERATION)]=r->generation;f[F(HEADER_HANDLE)]=r->state_handle;
-    f[F(VERSION)]=1;f[F(BLEND_VERSION)]=1;f[F(TESTS_VERSION)]=1;
+    f[F(VERSION)]=1;f[F(BLEND_VERSION)]=1;
+    f[F(TESTS_VERSION)]=alpha_to_coverage?OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE:1;
     f[F(ENGINECOUNT)]=C(&actual.frame,ENGINES);f[F(FRAGMENT_VERSION)]=1;
     f[F(FRAGMENT_IDENTITY_CONTEXT)]=context_id;f[F(FRAGMENT_IDENTITY_PASS)]=r->pass;
     f[F(FRAGMENT_IDENTITY_GENERATION)]=r->generation;f[F(FRAGMENT_SAMPLEMODE)]=r->sample_mode;
@@ -190,5 +192,5 @@ int opengpu_native_draw_encode(const struct opengpu_native_draw_request *r,
         r->state_handle>=r->state_count || !r->width || !r->height || r->sample_mode>2 ||
         r->topology>6 || !r->instances){errno=EINVAL;return -1;}
     if(opengpu_native_runtime_query(pipe_opengpu_screen_fd(opengpu_screen_gpu(r->context->screen)),&runtime))return -1;
-    return opengpu_native_draw_encode_checked(r,&runtime,opengpu_native_graphics_context_id(r->context),out);
+    return opengpu_native_draw_encode_checked(r,&runtime,opengpu_native_graphics_context_id(r->context),false,out);
 }

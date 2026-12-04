@@ -20,7 +20,7 @@ typedef uint64_t dma_addr_t;
 #include "../opengpu_asid.h"
 #include "../gpu_abi.h"
 #include "../opengpu_kernarg_va.h"
-#include "../opengpu_native_binned_host_abi.h"
+#include "../opengpu_native_sources_features.h"
 #define OPENGPU_MMU_MAX_TABLES 16u
 #define OPENGPU_VM_MAX_TABLES 384u
 #define OPENGPU_MMU_POLICY_CACHED 0u
@@ -70,7 +70,7 @@ struct opengpu_device {
         bool wedged;
         /* Extra hardware primitives used by the native admission composition.
          * No scheduler/MMIO behavior is modeled by the MMU regression. */
-        struct { bool available; u32 capacity,engines; struct opengpu_native_binned_host_caps frame; } native_sources;
+        struct opengpu_native_source_limits native_sources;
         bool native_advanced_blend_transport;
         bool native_descriptor_preflight;
         bool native_layered_transport;
