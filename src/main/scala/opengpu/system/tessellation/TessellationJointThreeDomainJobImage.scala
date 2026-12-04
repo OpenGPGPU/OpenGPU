@@ -219,6 +219,7 @@ class TessellationJointThreeDomainJobImage(
   imageMux.io.domain := imageOwner.io.domain
   private val imagesDrained = !images.map(_.io.busy).reduce(_ || _)
   imageOwner.io.drained := imagesDrained
+  imageOwner.io.bankDrained := imagesDrained
   imageOwner.io.retired := io.completion.fire && imageOwner.io.active
 
   private val memory = Module(new TessellationThreeDomainMemoryFabric(config, ids, ids, ids))

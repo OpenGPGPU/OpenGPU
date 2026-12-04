@@ -212,6 +212,7 @@ class TessellationNativeThreeDomainJobImage(
   private val imagesDrained = !images.map(_.io.busy).reduce(_ || _)
   imageOwner.io.offer := VecInit(Seq(domain.io.isoline.valid, domain.io.triangle.valid, domain.io.quad.valid))
   imageOwner.io.drained := imagesDrained
+  imageOwner.io.bankDrained := imagesDrained
   imageOwner.io.retired := io.completion.fire && imageOwner.io.active
   imageMux.io.active := imageOwner.io.active; imageMux.io.domain := imageOwner.io.domain
   private val memory = Module(new TessellationThreeDomainMemoryFabric(config, ids, ids, ids))
