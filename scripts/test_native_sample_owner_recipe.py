@@ -123,6 +123,7 @@ class CanonicalRecipeTests(unittest.TestCase):
                 oracle.verify(before,after,description,packet,captured,self.observed)
                 space=self.space(before,description,captured)
                 mutations=[(space.physical(description['stateVA'],512),0),
+                    (space.physical(description['stateVA'],512)+83*4,7),
                     (space.physical(description['frameVA'],2048)+74*4,0),
                     (space.physical(description['vertexPC'],420*4,executable=True),0x30500073)]
                 for address,value in mutations:

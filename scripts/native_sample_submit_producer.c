@@ -84,7 +84,9 @@ static void make_record(struct native_kernel_session *s,struct native_test_recor
     r->draw[345]=16;
     struct opengpu_native_frame_gem vs_scratch=test_gem(s,40960);
     r->plan.vertex_scratch=(struct drm_opengpu_compute_uniform_view){.handle=vs_scratch.handle,.bytes=40960};
-    r->state[82]=1;r->state[83]=7;r->state[84]=1;
+    r->state[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_DEPTHENABLE_WORD]=1;
+    r->state[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_DEPTHFUNCTION_WORD]=GPU_DEPTH_FUNC_ALWAYS;
+    r->state[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_DEPTHWRITE_WORD]=1;
     r->state[29]=p->meta[7];r->state[30]=15;r->state[31]=4;r->state[32]=0;r->state[55]=16;r->state[56]=6;
     r->plan.fragment_program=(struct drm_opengpu_native_program_view){.handle=3,.bytes=p->meta[14]*4};
     memset(&r->plan.fragment_uniforms,0,sizeof(r->plan.fragment_uniforms));
