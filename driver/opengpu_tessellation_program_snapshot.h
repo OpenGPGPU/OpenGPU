@@ -3,6 +3,7 @@
 #define OPENGPU_TESSELLATION_PROGRAM_SNAPSHOT_H
 #include <linux/types.h>
 #include "opengpu_native_program_snapshot.h"
+#include "opengpu_six_stage_texture_abi.h"
 /* Internal verified-owner profile, never caller metadata permission. Version 1
  * is the current checked-patch TCS / static-selection one-point TES dialect.
  * Version 2 is TES-only checked CUSTOM1 fn33 reads from the captured owned
@@ -19,6 +20,8 @@ struct opengpu_tessellation_program_profile {
     struct opengpu_tessellation_patch_layout tes_patch_layout;
     bool owned_patch_reads;
     bool owned_tessellation_info;
+    /* Original API units in this stage's retained texture scope. */
+    u32 texture_units[OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS / 32u];
 };
 bool opengpu_tessellation_program_profile_valid(const struct opengpu_tessellation_program_profile *profile);
 bool opengpu_tessellation_shader_validate_words(const u32 *words,u32 word_count,

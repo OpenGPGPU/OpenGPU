@@ -13,7 +13,7 @@
 struct tess_value { u32 value; bool defined,known; };
 struct tess_state {
     struct tess_value x[32],v[32];
-    u32 fp,mask_version,params;
+    u32 fp,mask_version,params,texture_params;
     bool full_vl,emitted,ended,invalid;
 };
 struct tess_branch { struct tess_state state; u32 target; bool used; };
@@ -27,6 +27,14 @@ static bool tess_evaluation_layout_valid(const struct opengpu_tessellation_patch
         l->input_components<=64 && l->output_components<=64 && l->patch_components<=120 &&
         l->input_vertices*l->input_components<=2048 && l->output_vertices*l->output_components+l->patch_components<=2048;
 }
+static bool tess_texture_scope(const struct opengpu_tessellation_program_profile *p)
+{
+    for (u32 i = 0; i < sizeof(p->texture_units) / sizeof(p->texture_units[0]); ++i)
+        if (p->texture_units[i])
+            return true;
+    return false;
+}
+
 bool opengpu_tessellation_program_profile_valid(const struct opengpu_tessellation_program_profile *p)
 {
     if(!p || !p->available || (p->version!=1 && p->version!=2 && p->version!=3) || (p->stage!=4 && p->stage!=5) ||
@@ -34,6 +42,7 @@ bool opengpu_tessellation_program_profile_valid(const struct opengpu_tessellatio
         p->warps<2 || p->warps>8 || (p->warps&(p->warps-1)))return false;
     if(p->version!=3 && p->owned_tessellation_info)return false;
     if(p->version==3 && !p->owned_tessellation_info)return false;
+    if(p->version!=3 && tess_texture_scope(p))return false;
     if(p->version==1 && (p->owned_patch_reads || !tess_layout_zero(&p->tes_patch_layout)))return false;
     if(p->version==3 && p->stage==4 &&
         (p->owned_patch_reads || !tess_layout_zero(&p->tes_patch_layout)))return false;
@@ -64,6 +73,7 @@ static void tess_merge(struct tess_state *to,const struct tess_state *from)
     if(to->mask_version!=from->mask_version)to->mask_version=0;
     if(to->params==TESS_ALL_PARAMS)to->params=from->params;
     else if(from->params!=TESS_ALL_PARAMS && to->params!=from->params)to->params=0;
+    to->texture_params &= from->texture_params;
     /* Rejoining paths must agree on their single-point publication phase. */
     if(to->emitted!=from->emitted || to->ended!=from->ended)to->invalid=true;
 }
@@ -74,6 +84,7 @@ static void tess_simt_boundary(struct tess_state *s)
 {
     s->x[10]=(struct tess_value){0};s->fp=0;
     s->v[0]=(struct tess_value){0};s->mask_version=0;s->params=0;
+    s->texture_params = 0;
 }
 static bool tess_queue(struct tess_branch *b,u32 target,const struct tess_state *s)
 {
@@ -87,6 +98,39 @@ static void tess_vector_write(struct tess_state *s,u32 rd,u32 pc,struct tess_val
 { s->v[rd]=value;if(!rd)s->mask_version=pc+1; }
 static bool tess_masked(const struct tess_state *s,u32 insn,u32 rd,bool destination)
 { return (insn&(1u<<25)) || (s->v[0].defined && (!destination || (rd!=0 && s->v[rd].defined))); }
+
+/* The checked vector sampler uses lane-local tuples. Pair zero starts a new
+ * tuple for the currently executing lanes. The stage-local scope is captured
+ * by the protected owner and indexes the original API unit without narrowing. */
+static bool tess_texture(struct tess_state *s, u32 insn, u32 pc,
+    const struct opengpu_tessellation_program_profile *p)
+{
+    u32 fn = insn >> 26, field = (insn >> 12) & 7u, rd = (insn >> 7) & 31u;
+    const struct tess_value unit = s->v[(insn >> 15) & 31u], control = s->v[(insn >> 20) & 31u];
+
+    if (!s->full_vl || !(insn & (1u << 25)) || !unit.defined || !control.defined ||
+        (p->stage == 5 && (s->invalid || s->emitted || s->ended)))
+        return false;
+    if (fn == 3) {
+        if (rd || !tess_texture_scope(p) || (field && !(s->texture_params & 1u)))
+            return false;
+        s->texture_params = field ? s->texture_params | (1u << field) : 1u;
+        return true;
+    }
+    if (!rd || !unit.known || unit.value >= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
+        !(p->texture_units[unit.value / 32u] & (1u << (unit.value % 32u))))
+        return false;
+    if (fn == 6) {
+        if (field >= 3)
+            return false;
+    } else if (field >= 4 || s->texture_params != 0xffu || !control.known ||
+               (fn == 5 ? control.value != 0 : (control.value >= 8 || (control.value & 3u) == 3u))) {
+        return false;
+    }
+    tess_vector_write(s, rd, pc, tess_unknown());
+    return true;
+}
+
 static bool tess_patch_access(const struct tess_state *s,u32 vertex,u32 address,bool store,
     const struct opengpu_tessellation_program_profile *p)
 {
@@ -338,6 +382,10 @@ bool opengpu_tessellation_shader_validate_words(const u32 *words,u32 count,
             }
         }else if(op==0x2b){
             u32 function=insn>>26;bool unmasked=insn&(1u<<25);
+            if (function >= 3 && function <= 6) {
+                TESS_REQUIRE(tess_texture(s, insn, pc, p));
+                continue;
+            }
             TESS_REQUIRE(!f && s->full_vl && tess_masked(s,insn,rd,function==7 || function==21 || function==33));
             if(function==7){TESS_REQUIRE(p->owned_uniforms && s->v[a].defined && s->v[b].defined);tess_vector_write(s,rd,pc,tess_unknown());}
             else if(function==33){
