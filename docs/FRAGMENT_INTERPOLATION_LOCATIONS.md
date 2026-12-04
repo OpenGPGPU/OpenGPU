@@ -41,12 +41,26 @@ components retain their original bits. The owner drains accepted arithmetic on
 cancellation and holds an offered reply through backpressure. [GLSL ES 3.20,
 §8.14](https://registry.khronos.org/OpenGL/specs/es/3.2/GLSL_ES_Specification_3.20.pdf#page=173)
 
-Three Verilator cases cover center, centroid, sample and offset at 1×, 2× and
-4×, both triangle orientations, projected lines, points, component 63,
+Three Verilator cases cover the four location modes, sample selection at 1×,
+2× and 4×, both triangle orientations, projected lines, points, component 63,
 invalid operands, extrapolation past signed64 edges, cancellation and rebinding.
 The shader instruction, task routing and original Mesa execution are pending.
 
 ```sh
 sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.FragmentInterpolationQueryUnitSpec opengpu.graphics.FragmentInterpolationLocationUnitSpec opengpu.graphics.Fp32FragmentInterpolatorSpec'
+```
+
+## Preserving the original raster inputs
+
+An opted-in `Fp32PrimitiveRasterEngine` publishes the original quad alongside
+each shaded result. The same FIFO that tracks interpolation retirement retains
+the center edges and full coverage masks. Each sample plane carries this context
+with its own one-sample shading mask. A 4×4 Verilator raster test compared the
+retained context against an independent coverage and edge oracle in 1×, 2× and
+4× modes. It also checked pixel-rate output and a held plane during cancellation.
+
+```sh
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.RasterInterpolationContextSpec opengpu.graphics.FragmentSamplePlaneSequencerSpec opengpu.graphics.Fp32PrimitiveRasterStageSpec'
 ```

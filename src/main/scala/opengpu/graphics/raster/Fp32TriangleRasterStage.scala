@@ -38,8 +38,10 @@ class Fp32TriangleRasterRequest(p: VertexShaderStageConfig) extends Bundle {
   val depthRoundTowardZero = Bool()
   val depthOffset = new PolygonDepthOffsetBinding
 }
-class Fp32RasterizedQuad(p: VertexShaderStageConfig, g: GraphicsConfig) extends Bundle {
+class Fp32RasterizedQuad(p: VertexShaderStageConfig, g: GraphicsConfig, retainInterpolation: Boolean = false)
+    extends Bundle {
   val values = new Fp32InterpolatedQuad(p, g); val frontFacing = Bool(); val sampleMode = UInt(2.W)
+  val interpolation = if (retainInterpolation) Some(new FragmentInterpolationQuad(p, g)) else None
 }
 class Fp32TriangleRasterCompletion extends Bundle {
   val identity = new GraphicsWorkIdentity; val sequence = UInt(64.W); val primitiveId = UInt(32.W);

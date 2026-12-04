@@ -15,7 +15,8 @@ class Fp32PrimitiveRasterStage(
     g: GraphicsConfig = GraphicsConfig(),
     trianglesOnly: Boolean = false,
     interpolationContexts: Int = 8,
-    sampleShading: Boolean = false
+    sampleShading: Boolean = false,
+    retainInterpolation: Boolean = false
 ) extends Module {
   require(interpolationContexts >= 2 && interpolationContexts <= 8 && isPow2(interpolationContexts))
   require(g.subPixelBits >= 2 && g.subPixelBits <= 16)
@@ -28,7 +29,8 @@ class Fp32PrimitiveRasterStage(
   val io = IO(new Bundle {
     val in = Flipped(Decoupled(new Fp32TriangleRasterRequest(p)))
     val perSample = if (sampleShading) Some(Input(Bool())) else None
-    val out = Decoupled(new Fp32RasterizedQuad(p, g)); val completion = Decoupled(new Fp32TriangleRasterCompletion)
+    val out = Decoupled(new Fp32RasterizedQuad(p, g, retainInterpolation))
+    val completion = Decoupled(new Fp32TriangleRasterCompletion)
     val cancel = Input(Bool()); val busy = Output(Bool())
   })
   private object State extends ChiselEnum {
@@ -75,6 +77,7 @@ class Fp32PrimitiveRasterStage(
     new Queue(
       new Bundle {
         val x = SInt(32.W); val y = SInt(32.W)
+        val originalQuad = if (retainInterpolation) Some(new RasterQuad(g)) else None
       },
       interpolationContexts
     )
@@ -151,8 +154,9 @@ class Fp32PrimitiveRasterStage(
     rasterReady := Mux(triangle, raster.io.draw.ready, !r.io.busy)
     rasterFault := phase === State.run && !triangle && r.io.fault
   }
-  private val plane = Wire(Decoupled(new FragmentSamplePlane(g)))
-  private val planes = if (sampleShading) Some(Module(new FragmentSamplePlaneSequencer(g))) else None
+  private val plane = Wire(Decoupled(new FragmentSamplePlane(g, retainInterpolation)))
+  private val planes =
+    if (sampleShading) Some(Module(new FragmentSamplePlaneSequencer(g, retainInterpolation))) else None
   planes match {
     case Some(owner) =>
       owner.io.in.valid := phase === State.run && !stop && !rasterFault && candidate.valid
@@ -163,6 +167,7 @@ class Fp32PrimitiveRasterStage(
     case None =>
       plane.valid := candidate.valid; plane.bits.quad := candidate.bits; plane.bits.perSample := false.B;
       plane.bits.sampleId := 0.U
+      plane.bits.originalCoverage.foreach(_ := VecInit(candidate.bits.lanes.map(_.coverageMask)))
       candidate.ready := phase === State.run && (stop || rasterFault || plane.ready)
   }
   interpolation.io.in.valid := phase === State.run && !stop && !rasterFault && plane.valid && interpolation.io.in.ready
@@ -181,9 +186,23 @@ class Fp32PrimitiveRasterStage(
   interpolation.io.out.ready := io.out.ready
   io.out.bits.frontFacing := Mux(triangle, (raster.io.planeArea >= 0.S) === settings.frontFaceCCW, true.B);
   io.out.bits.sampleMode := settings.sampleMode
+  io.out.bits.interpolation.foreach { context =>
+    context.primitive := descriptor.primitive
+    context.quad := coordinates.io.deq.bits.originalQuad.get
+    context.sampleMode := settings.sampleMode
+    when(io.out.valid) { assert(coordinates.io.deq.valid, "quad lost its interpolation context") }
+  }
   when(candidate.fire) { raw := raw + 1.U; when(stop || rasterFault) { discarded := discarded + 1.U } }
   coordinates.io.enq.valid := interpolation.io.in.fire
   coordinates.io.enq.bits.x := plane.bits.quad.lanes(0).x; coordinates.io.enq.bits.y := plane.bits.quad.lanes(0).y
+  coordinates.io.enq.bits.originalQuad.foreach { raw =>
+    raw := plane.bits.quad
+    for (i <- 0 until 4) {
+      val mask = plane.bits.originalCoverage.get(i)
+      raw.lanes(i).coverageMask := mask
+      raw.lanes(i).covered := mask.orR
+    }
+  }
   coordinates.io.deq.ready := interpolation.io.completion.fire
   when(interpolation.io.in.fire) { assert(coordinates.io.enq.ready, "interpolation coordinate credit overflow") }
   when(interpolation.io.completion.fire) {
