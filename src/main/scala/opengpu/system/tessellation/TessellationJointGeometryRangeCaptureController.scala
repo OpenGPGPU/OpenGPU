@@ -14,10 +14,12 @@ class TessellationJointGeometryRangeCaptureRequest(idWidth: Int) extends Bundle 
 class TessellationJointGeometryRangeCaptureCompletion[D <: Data](
     sequenceType: D,
     p: VertexShaderStageConfig,
-    idWidth: Int
+    idWidth: Int,
+    checkedTextures: Boolean = false
 ) extends Bundle {
+  def this(sequenceType: D, p: VertexShaderStageConfig, idWidth: Int) = this(sequenceType, p, idWidth, false)
   val base = new TessellationJointRangeCaptureCompletion(sequenceType, p, idWidth)
-  val attachment = new TessellationJointGeometryAttachmentCompletion(p, idWidth)
+  val attachment = new TessellationJointGeometryAttachmentCompletion(p, idWidth, checkedTextures)
 }
 
 class TessellationJointGeometryRangeCaptureController[D <: Data](
@@ -26,15 +28,26 @@ class TessellationJointGeometryRangeCaptureController[D <: Data](
     idWidth: Int,
     domain: Int,
     sequenceType: D,
-    enabled: Boolean = false
+    enabled: Boolean = false,
+    checkedTextures: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      idWidth: Int,
+      domain: Int,
+      sequenceType: D,
+      enabled: Boolean
+  ) =
+    this(config, p, idWidth, domain, sequenceType, enabled, false)
   require(
     config.xLen == 32 && config.lanes == 16 && config.warps == 8 && idWidth > 0 && idWidth <= 12 && domain >= 0 && domain < 3
   )
   require(p.input.attributes == 16 && p.input.bindings == 16 && p.varyings == 16)
   val io = IO(new Bundle {
     val submit = Flipped(Decoupled(new TessellationJointGeometryRangeCaptureRequest(idWidth)))
-    val completion = Decoupled(new TessellationJointGeometryRangeCaptureCompletion(sequenceType, p, idWidth))
+    val completion =
+      Decoupled(new TessellationJointGeometryRangeCaptureCompletion(sequenceType, p, idWidth, checkedTextures))
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 1))
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
     val cancel = Input(Bool()); val busy = Output(Bool()); val drained = Output(Bool())
@@ -42,7 +55,9 @@ class TessellationJointGeometryRangeCaptureController[D <: Data](
   private val source = Module(
     new TessellationJointRangeCaptureController(config, p, idWidth, domain, sequenceType, enabled)
   )
-  private val geometry = Module(new TessellationJointGeometryAttachmentReader(config, p, idWidth, enabled))
+  private val geometry = Module(
+    new TessellationJointGeometryAttachmentReader(config, p, idWidth, enabled, checkedTextures)
+  )
   private object State extends ChiselEnum {
     val idle, sourceStart, sourceOffer, sourceRun, sourceDrain, geometryStart, geometryOffer, geometryRun, finish,
         complete = Value
@@ -50,7 +65,9 @@ class TessellationJointGeometryRangeCaptureController[D <: Data](
   private object Owner extends ChiselEnum { val none, source, geometry = Value }
   private val state = RegInit(State.idle); private val owner = RegInit(Owner.none)
   private val q = Reg(new TessellationJointGeometryRangeCaptureRequest(idWidth))
-  private val result = Reg(new TessellationJointGeometryRangeCaptureCompletion(sequenceType, p, idWidth))
+  private val result = Reg(
+    new TessellationJointGeometryRangeCaptureCompletion(sequenceType, p, idWidth, checkedTextures)
+  )
   private val cancelled = RegInit(false.B); private val pending = RegInit(false.B)
   private val stop = cancelled || io.cancel
   private def field(d: Data, names: String*): Data = names.foldLeft(d) { case (r, n) =>
@@ -108,7 +125,7 @@ class TessellationJointGeometryRangeCaptureController[D <: Data](
       when(
         io.submit.bits.job.request.domain =/= domain.U ||
           !TessellationJointJobLayout.requestLegal(io.submit.bits.job.request) ||
-          !TessellationJointGeometryJobLayout.legal(io.submit.bits.job.job, io.submit.bits.job.request)
+          !TessellationJointGeometryJobLayout.legal(io.submit.bits.job.job, io.submit.bits.job.request, checkedTextures)
       ) {
         result.base.status := 1.U; result.base.faultStage := 4.U
         result.base.faultAddress := io.submit.bits.job.request.view.base; state := State.finish

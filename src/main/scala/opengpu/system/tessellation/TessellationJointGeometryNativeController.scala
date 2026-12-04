@@ -6,9 +6,14 @@ import opengpu.config.GpuConfig
 import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse}
 import opengpu.graphics._
 
-class TessellationJointGeometryRangeExecution[D <: Data](sequenceType: D, p: VertexShaderStageConfig, idWidth: Int)
-    extends Bundle {
-  val captured = new TessellationJointGeometryRangeCaptureCompletion(sequenceType, p, idWidth)
+class TessellationJointGeometryRangeExecution[D <: Data](
+    sequenceType: D,
+    p: VertexShaderStageConfig,
+    idWidth: Int,
+    checkedTextures: Boolean = false
+) extends Bundle {
+  def this(sequenceType: D, p: VertexShaderStageConfig, idWidth: Int) = this(sequenceType, p, idWidth, false)
+  val captured = new TessellationJointGeometryRangeCaptureCompletion(sequenceType, p, idWidth, checkedTextures)
   val directory = new TessellationJointDirectoryCapture(idWidth)
   val cursor = new TessellationJointGeometryCursor
 }
@@ -32,8 +37,20 @@ class TessellationJointGeometryNativeController[D <: Data](
     sequenceType: D,
     engines: Int = 4,
     pagedCapacity: Int = 65536,
-    enabled: Boolean = false
+    enabled: Boolean = false,
+    checkedTextures: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      idWidth: Int,
+      domain: Int,
+      sequenceType: D,
+      engines: Int,
+      pagedCapacity: Int,
+      enabled: Boolean
+  ) =
+    this(config, p, idWidth, domain, sequenceType, engines, pagedCapacity, enabled, false)
   require(config.lanes == 16 && config.warps == 8 && config.xLen == 32 && domain >= 0 && domain < 3)
   require(p.input.attributes == 16 && p.input.bindings == 16 && p.varyings == 16)
   val io = IO(new Bundle {
@@ -44,17 +61,25 @@ class TessellationJointGeometryNativeController[D <: Data](
     val end = Decoupled(Bool());
     val frameRetired = Flipped(Decoupled(new TessellationJointGeometryFrameExecutionRetirement))
     val frameBusy = Input(Bool()); val frameDrained = Input(Bool()); val cancelFrame = Output(Bool())
-    val range = Decoupled(new TessellationJointGeometryRangeExecution(sequenceType, p, idWidth))
+    val range = Decoupled(new TessellationJointGeometryRangeExecution(sequenceType, p, idWidth, checkedTextures))
     val rangeRetired = Flipped(Decoupled(new TessellationJointGeometryRangeExecutionRetirement))
     val rangeBusy = Input(Bool()); val rangeDrained = Input(Bool()); val cancelRange = Output(Bool())
     val completion = Decoupled(new TessellationJointGeometryNativeCompletion(idWidth))
     val cancel = Input(Bool()); val busy = Output(Bool()); val drained = Output(Bool())
   })
-  private val job = Module(new TessellationJointGeometryJobCaptureReader(config, idWidth, enabled))
+  private val job = Module(new TessellationJointGeometryJobCaptureReader(config, idWidth, enabled, checkedTextures))
   private val frame = Module(new TessellationJointFrameCaptureReader(config, idWidth, engines, pagedCapacity, enabled))
   private val directory = Module(new TessellationJointDirectoryCaptureReader(config, idWidth, enabled))
   private val capture = Module(
-    new TessellationJointGeometryRangeCaptureController(config, p, idWidth, domain, sequenceType, enabled)
+    new TessellationJointGeometryRangeCaptureController(
+      config,
+      p,
+      idWidth,
+      domain,
+      sequenceType,
+      enabled,
+      checkedTextures
+    )
   )
   private object State extends ChiselEnum {
     val idle, jobOffer, jobRun, jobDrain, frameOffer, frameRun, frameDrain, imageStart, imageOffer, directoryOffer,
@@ -67,8 +92,10 @@ class TessellationJointGeometryNativeController[D <: Data](
   private val accepted = Reg(new TessellationJointGeometryJobCapture(idWidth))
   private val capturedFrame = Reg(new TessellationJointFrameCaptureCompletion(idWidth))
   private val entry = Reg(new TessellationJointDirectoryCapture(idWidth))
-  private val capturedRange = Reg(new TessellationJointGeometryRangeCaptureCompletion(sequenceType, p, idWidth))
-  private val rangeOffer = Reg(new TessellationJointGeometryRangeExecution(sequenceType, p, idWidth))
+  private val capturedRange = Reg(
+    new TessellationJointGeometryRangeCaptureCompletion(sequenceType, p, idWidth, checkedTextures)
+  )
+  private val rangeOffer = Reg(new TessellationJointGeometryRangeExecution(sequenceType, p, idWidth, checkedTextures))
   private val result = Reg(new TessellationJointGeometryNativeCompletion(idWidth))
   private val pending = RegInit(false.B); private val cancelled = RegInit(false.B)
   private val frameOwned = RegInit(false.B); private val frameDone = RegInit(false.B);

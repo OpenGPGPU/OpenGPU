@@ -2,6 +2,7 @@ package opengpu.system
 
 import chisel3._
 import chisel3.util._
+import opengpu.graphics.SixStageTextureResources
 
 /** Independent GNQ7/8/9 v3. The old GNQ4/5/6 validator never admits these records. Bounds describe an already
   * authorized immutable private owner; neither this reader nor a numeric envelope grants mapping authority.
@@ -10,8 +11,17 @@ object TessellationJointGeometryJobLayout {
   import TessellationJointJobLayout.{wide, maxVA, exact, overlaps}
   val jobMagics = Seq("474e5107", "474e5108", "474e5109").map(BigInt(_, 16))
   val attachmentMagic = BigInt("47474101", 16)
+  val textureAttachmentMagic = BigInt("47474102", 16)
+  val textureAttachmentVersion = 2
   val attachmentHeaderBytes = 64
   val attachmentEntryBytes = 1024
+  val textureStageLowBaseWord = 181
+  val textureStageHighBaseWord = 226
+  val textureStageWords = 2 + SixStageTextureResources.privateSlots / 4
+  val textureStageSplit = SixStageTextureResources.stages / 2
+  private[system] def textureStageWord(stage: Int): Int =
+    if (stage < textureStageSplit) textureStageLowBaseWord + stage * textureStageWords
+    else textureStageHighBaseWord + (stage - textureStageSplit) * textureStageWords
   val header = Seq(512, 3, 16, 16, 16, 4, 4)
   def decode(w: Vec[UInt], j: TessellationJointGeometryJob): Unit = {
     TessellationJointJobLayout.decodeJob(w, j)
@@ -24,11 +34,15 @@ object TessellationJointGeometryJobLayout {
     (8 until 16).map(w(_) === 0.U).reduce(_ && _) && (43 until 128).map(w(_) === 0.U).reduce(_ && _) &&
     Seq(19, 23, 30, 39).map(i => !w(i)(31, 1).orR).reduce(_ && _)
   }
-  def legal(j: TessellationJointGeometryJob, q: TessellationJointGeometryJobRequest): Bool = {
+  def legal(j: TessellationJointGeometryJob, q: TessellationJointGeometryJobRequest): Bool =
+    legal(j, q, checkedTextures = false)
+
+  def legal(j: TessellationJointGeometryJob, q: TessellationJointGeometryJobRequest, checkedTextures: Boolean): Bool = {
     val bytes = attachmentHeaderBytes.U(65.W) + wide(j.sequenceCount) * attachmentEntryBytes.U
     val empty = j.geometryVersion === 0.U && j.geometry.asUInt === 0.U && j.geometryCount === 0.U &&
       j.geometryEntryBytes === 0.U && j.geometryBytes === 0.U
-    val populated = j.geometryVersion === 1.U && j.geometryCount === j.sequenceCount &&
+    val version = if (checkedTextures) textureAttachmentVersion else 1
+    val populated = j.geometryVersion === version.U && j.geometryCount === j.sequenceCount &&
       j.geometryEntryBytes === attachmentEntryBytes.U && bytes <= BigInt("ffffffff", 16).U &&
       wide(j.geometryBytes) === bytes && exact(j.geometry, bytes, q.owner) &&
       !overlaps(j.geometry, q.view) && !overlaps(j.geometry, j.frame) &&

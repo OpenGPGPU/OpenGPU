@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Paths}
 import java.util.Locale
 import opengpu.graphics._
+import opengpu.system.TessellationJointGeometryJobLayout._
 
 object EmitNativeTextureAbi {
   def main(args: Array[String]): Unit = {
@@ -50,7 +51,7 @@ object EmitNativeTextureAbi {
     )
     val enabled = if (sixStage) SixStageTextureResources.version else 1
     val maxBindings = if (sixStage) SixStageTextureResources.privateSlots else ShaderTextureResources.maxBindings
-    val additionalStages =
+    val textureSchema =
       if (sixStage)
         Seq(
           "STAGE_COMPUTE" -> "2u",
@@ -58,7 +59,14 @@ object EmitNativeTextureAbi {
           "STAGE_TCS" -> "4u",
           "STAGE_TES" -> "5u",
           "STAGE_COUNT" -> s"${SixStageTextureResources.stages}u",
-          "MAX_COMBINED_BINDINGS" -> s"${SixStageTextureResources.combinedUnits}u"
+          "MAX_COMBINED_BINDINGS" -> s"${SixStageTextureResources.combinedUnits}u",
+          "ATTACHMENT_MAGIC" -> s"0x${textureAttachmentMagic.toString(16)}u",
+          "ATTACHMENT_VERSION" -> s"${textureAttachmentVersion}u",
+          "ATTACHMENT_ENTRY_BYTES" -> s"${attachmentEntryBytes}u",
+          "ATTACHMENT_STAGE_LOW_BASE_WORD" -> s"${textureStageLowBaseWord}u",
+          "ATTACHMENT_STAGE_HIGH_BASE_WORD" -> s"${textureStageHighBaseWord}u",
+          "ATTACHMENT_STAGE_WORDS" -> s"${textureStageWords}u",
+          "ATTACHMENT_STAGE_SPLIT" -> s"${textureStageSplit}u"
         )
       else Seq.empty
     for (
@@ -69,7 +77,7 @@ object EmitNativeTextureAbi {
         "MAX_BINDINGS_PER_STAGE" -> s"${maxBindings}u",
         "STAGE_VERTEX" -> "0u",
         "STAGE_FRAGMENT" -> "1u"
-      ) ++ additionalStages ++ Seq(
+      ) ++ textureSchema ++ Seq(
         "TABLE_ALIGNMENT" -> "64u",
         "SCALAR_FETCH_BASE" -> "0x0400000bu",
         "VECTOR_FETCH_BASE" -> "0x0800002bu",
@@ -99,7 +107,10 @@ object EmitNativeTextureAbi {
       .mkString(",\n")
     val jsonScope =
       if (sixStage)
-        s""","referenceVersion":$enabled,"stages":${SixStageTextureResources.stages},"maxCombinedBindings":${SixStageTextureResources.combinedUnits}"""
+        s""","referenceVersion":$enabled,"stages":${SixStageTextureResources.stages},"maxCombinedBindings":${SixStageTextureResources.combinedUnits},
+           |  "geometryAttachment":{"magic":"0x${textureAttachmentMagic.toString(
+            16
+          )}","version":$textureAttachmentVersion,"entryBytes":$attachmentEntryBytes,"stageLowBaseWord":$textureStageLowBaseWord,"stageHighBaseWord":$textureStageHighBaseWord,"stageWords":$textureStageWords,"stageSplit":$textureStageSplit}""".stripMargin
       else ""
     val json =
       s"{\n  \"version\":1,\"tableAlignment\":64,\"maxBindingsPerStage\":$maxBindings$jsonScope,\n  \"layouts\":[\n$bodies\n  ]\n}\n"
