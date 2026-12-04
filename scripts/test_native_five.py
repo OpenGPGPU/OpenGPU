@@ -17,7 +17,8 @@ import runpy
 import shutil
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
 from native_joint_geometry_mesa_oracle import (
-    AMPLIFICATION_LEVELS, DYNAMIC_LEVEL_MODES, FRACTIONAL_COORDINATE_MODES, FRACTIONAL_EVEN_COORDINATE_MODES,
+    AMPLIFICATION_LEVELS, BOUNDING_BOX_MODE, DYNAMIC_LEVEL_MODES, FRACTIONAL_COORDINATE_MODES,
+    FRACTIONAL_EVEN_COORDINATE_MODES,
     FRACTIONAL_ODD_COORDINATE_MODES, FULL_COORDINATE_SCISSOR_MODES, LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES,
     POINT_COORDINATE_MODES, POINT_MODES, QUAD_FAN_MODES, TESSELLATION_SPACING, TRIANGLE_FAN_MODES, amplified_primitives,
 )
@@ -49,18 +50,34 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
 
 def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=False, outer_level_1=1.0,
                              isoline_coordinates=False, corner_axis=None, inner_level=1.0, two_patches=False,
-                             dynamic_level_domain=None, full_input_patch=False, amplification_level=None):
+                             dynamic_level_domain=None, full_input_patch=False, amplification_level=None,
+                             bounding_box=False):
     control_header = control.read_text().split('layout(vertices=', 1)[0]
     evaluation_header = evaluation.read_text().split('layout(location=7)', 1)[0]
     signature = '    uint signature = defaults[0].x ^ defaults[255].w;\n'
     signature += ''.join(f'    signature ^= block{index}.data[0].x;\n' for index in range(12))
     a_columns = 2 if mixed else 3
-    patch_out = 'patch out uvec4 patchWords[30];\n' if mixed else ''
-    patch_in = 'patch in uvec4 patchWords[30];\n' if mixed else ''
-    patch_writes = ('        patchWords[0].x = 100u;\n'
-                    '        patchWords[29].w = 903u;\n') if mixed else ''
+    patch_vectors = 28 if bounding_box else 30
+    last_patch_vector = patch_vectors - 1
+    patch_out = f'patch out uvec4 patchWords[{patch_vectors}];\n' if mixed else ''
+    patch_in = f'patch in uvec4 patchWords[{patch_vectors}];\n' if mixed else ''
+    patch_writes = ''
+    after_barrier = ''
+    if mixed:
+        if not bounding_box:
+            patch_writes += '        patchWords[0].x = 100u;\n'
+        else:
+            after_barrier = '''    if (gl_InvocationID == 31)
+        patchWords[0].x = floatBitsToUint(gl_BoundingBox[0].x);
+'''
+        patch_writes += f'        patchWords[{last_patch_vector}].w = 903u;\n'
     if mixed and endpoints:
         patch_writes += '        patchWords[0].w = 227u;\n'
+    if bounding_box:
+        patch_writes += '''        gl_BoundingBox[0] = vec4(0.75, 0.75, 0.0, 1.0);
+        gl_BoundingBox[1] = vec4(1.0);
+'''
+    patch_mix = f'uvec4(patchWords[0].x, 0u, 0u, patchWords[{last_patch_vector}u * (select ^ 1u)].w);\n'
     if amplification_level is not None:
         outer_levels = (float(amplification_level),) * 4
         inner_levels = (float(amplification_level),) * 2
@@ -80,8 +97,8 @@ def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=Fals
                                     for slot in range(1, 15))
         control_signature += ''.join(f'    signature += from_vertex{slot}[31].w;\n'
                                      for slot in range(1, 15))
-    component = '.w' if full_input_patch else ''
-    constructor = '' if full_input_patch else 'uvec4'
+    component = '.w' if full_input_patch or bounding_box else ''
+    constructor = '' if component else 'uvec4'
     payload = 'w' if full_input_patch else 'x'
     control.write_text(control_header + f'''layout(vertices=32) out;
 layout(location=15) in uvec4 payload[];
@@ -104,7 +121,7 @@ out mat4 d[];
         gl_TessLevelInner[0]={inner_levels[0]}; gl_TessLevelInner[1]={inner_levels[1]};
     }}
     barrier();
-}}
+{after_barrier}}}
 ''')
     if endpoints:
         values = '''    uint commonWord = floatBitsToUint(a[vertex][a_col].w) ^ floatBitsToUint(b[vertex][col].w) ^
@@ -114,7 +131,7 @@ out mat4 d[];
         if two_patches:
             values = values.replace(' ^ signature;', ' ^ signature ^ uint(gl_PrimitiveID);')
         if mixed:
-            values += '    shade ^= uvec4(patchWords[0].x, 0u, 0u, patchWords[29u * (select ^ 1u)].w);\n'
+            values += '    shade ^= ' + patch_mix
         elif dynamic_level_domain is None:
             values += '''    shade.y ^= floatBitsToUint(gl_TessLevelOuter[0]);
     shade.w ^= floatBitsToUint(gl_TessLevelInner[1]);
@@ -131,8 +148,7 @@ out mat4 d[];
         values = '''    uint commonWord = floatBitsToUint(a[vertex][a_col].w) ^ floatBitsToUint(b[vertex][col].w) ^
         floatBitsToUint(c[vertex][col].w) ^ floatBitsToUint(a[0][0].w) ^ signature;
     values = uvec4(commonWord) ^ floatBitsToUint(d[vertex][col]) ^
-             uvec4(patchWords[0].x, 0u, 0u, patchWords[29u * (select ^ 1u)].w);
-'''
+             ''' + patch_mix
     else:
         values = '''    values = floatBitsToUint(a[vertex][a_col]) ^ floatBitsToUint(b[vertex][col]) ^
              floatBitsToUint(c[vertex][col]) ^ floatBitsToUint(d[vertex][col]) ^
@@ -171,16 +187,17 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     dynamic_levels = tessellation_mode in DYNAMIC_LEVEL_MODES
     amplification_level = AMPLIFICATION_LEVELS.get(tessellation_mode)
+    bounding_box = tessellation_mode == BOUNDING_BOX_MODE
     fractional_even = tessellation_mode in FRACTIONAL_EVEN_COORDINATE_MODES
     fractional_odd = tessellation_mode in FRACTIONAL_ODD_COORDINATE_MODES
     outer_level_1 = 1.0
-    if tessellation_mode and tessellation_mode not in LEVEL_ONE_MODES and not dynamic_levels:
+    if tessellation_mode and tessellation_mode not in LEVEL_ONE_MODES and not dynamic_levels and not bounding_box:
         outer_level_1 = 2.25 if fractional_even or tessellation_mode == 'fractional-even' else 1.25
     winding, axis = ORDERED_COORDINATE_MODES.get(tessellation_mode, (None, None))
     clockwise = tessellation_mode == 'fractional-odd' or winding == 'cw'
     for index, domain in enumerate(('isolines', 'triangles', 'quads')):
         isoline_coordinates = (index == 0 and tessellation_mode is not None and
-                               not dynamic_levels and amplification_level is None)
+                               not dynamic_levels and amplification_level is None and not bounding_box)
         quad_fan = index == 2 and tessellation_mode in QUAD_FAN_MODES
         ordered = (index != 0 and tessellation_mode in LEVEL_ONE_MODES or
                    index == 1 and tessellation_mode in TRIANGLE_FAN_MODES or quad_fan or
@@ -252,7 +269,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
         if tessellation_mode is not None:
             point = tessellation_mode in POINT_MODES
             spacing = ('equal' if point or tessellation_mode in ORDERED_COORDINATE_MODES or
-                       dynamic_levels or amplification_level is not None
+                       dynamic_levels or amplification_level is not None or bounding_box
                        else tessellation_mode.replace('-', '_'))
             if fractional_even:
                 spacing = 'fractional_even'
@@ -306,7 +323,8 @@ gl_Position = position;
                                      isoline_coordinates=isoline_coordinates, corner_axis=corner_axis,
                                      inner_level=3.0 if fractional_odd else 1.0, two_patches=two_patches,
                                      dynamic_level_domain=index if dynamic_levels else None,
-                                     full_input_patch=full_input_patch, amplification_level=amplification_level)
+                                     full_input_patch=full_input_patch, amplification_level=amplification_level,
+                                     bounding_box=bounding_box)
         if checked_textures:
             vertex = directory / f'{name}.vert'
             control = directory / f'{name}.tesc'
@@ -413,7 +431,7 @@ def main():
     ap.add_argument('--geometry-full-input-patch', action='store_true',
                     help='generate all 64 original VS outputs per TCS input vertex')
     ap.add_argument('--geometry-tessellation-mode', choices=tuple(TESSELLATION_SPACING),
-                    help='generate a non-integer level or ordered unit-corner TES fixture')
+                    help='generate original tessellation levels, coordinates, clipping or bounds')
     ap.add_argument('--five-chain-handoff',action='store_true',help='export and bind the original five-stage description, geometry handoff and all 65 uniform views')
 
     ap.add_argument('--reuse-objects',action='store_true',help='reuse only private objects with exact argv/object/MMD-input SHA receipts from an earlier active build');ap.add_argument('--sanitize',action='store_true');ap.add_argument('--negative-controls',action='store_true');a=ap.parse_args()

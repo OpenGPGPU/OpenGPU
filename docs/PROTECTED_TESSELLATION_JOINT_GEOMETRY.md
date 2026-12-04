@@ -1582,8 +1582,8 @@ done
 
 The amplification fixture submits ordinary Gallium PATCHES with all relevant
 levels set to 8 or 64 and equal spacing. The original GS emits one point per
-tessellated primitive and sets a near-plane rejection for every point except
-the final one. The GNZ3 oracle checks the published total and the single point
+tessellated primitive and places all but the final point behind the near clip
+plane. The GNZ3 oracle checks the published total and the single point
 that reaches the bin. The four 4×4 MSAA images encode the final primitive ID.
 
 | Level | Isoline primitives | Triangle primitives | Quad primitives |
@@ -1610,6 +1610,33 @@ for level in 8 64; do
       --timeout 3600 --executor-build "$GJP4_FULL_OUT/executor" \
       --dut-dir "$GJP4_FULL_OUT/resharded" || exit
   done
+done
+```
+
+#### TCS primitive bounding box
+
+The original ESSL compiler assigns `gl_BoundingBox` two per-patch TGSI slots
+before lowering. TCS writes and reads use the owned patch service and count
+all eight components against the existing limits. The rasterizer uses its
+ordinary clip and viewport rules. [OpenGL ES 3.2, §§11.2.1.2.3 and 13.2](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf)
+
+Linux ASan/UBSan preflight passed three ordinary Gallium draws with 32×60
+per-vertex components, 112 user patch components and eight bounding-box
+components. The original TCS writes the box in invocation 0 and reads its
+minimum X in invocation 31 after the barrier. The Sv32 verifier checked the
+120-component protected GNT layout. The mixed layout with 128 patch
+components and the full 32×64 layout with eight patch components were
+rejected before protected submission. The literal emitter check also
+exercised the high patch-semantic slots at the 120-component limit.
+The full-capacity image replay is pending.
+
+```sh
+python3 -B scripts/test_tessellation_uniform_emit.py --language-negative-controls
+for domain in isoline triangle quad; do
+  python3.13 -B scripts/qualify_native_joint_geometry_live.py \
+    --gjp4-profile --full-capacity --ordinary-draw "$domain" \
+    --ordinary-patch-layout mixed --tessellation-mode bounding-box \
+    --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
 done
 ```
 

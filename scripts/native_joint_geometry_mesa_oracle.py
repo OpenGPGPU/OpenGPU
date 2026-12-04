@@ -72,6 +72,7 @@ FULL_COORDINATE_SCISSOR_MODES = (
 )
 DYNAMIC_LEVEL_MODES = {f'dynamic-level-{index}': index for index in range(4)}
 AMPLIFICATION_LEVELS = {'amplification-8': 8, 'amplification-64': 64}
+BOUNDING_BOX_MODE = 'bounding-box'
 DEFINED_OUTER_LEVEL_COUNTS = (2, 3, 4)
 TESSELLATION_SPACING = {
     'equal': 0, 'fractional-even': 1, 'fractional-odd': 2, 'point': 0, **dict.fromkeys(ORDERED_COORDINATE_MODES, 0),
@@ -79,6 +80,7 @@ TESSELLATION_SPACING = {
     **dict.fromkeys(FRACTIONAL_ODD_COORDINATE_MODES, 2),
     **dict.fromkeys(DYNAMIC_LEVEL_MODES, 0),
     **dict.fromkeys(AMPLIFICATION_LEVELS, 0),
+    BOUNDING_BOX_MODE: 0,
 }
 # Outer level one uses 1.25 (2 equal or 3 odd segments) or 2.25 (4 even
 # segments). The other levels are 1.0. Isolines have one line, triangles
@@ -96,6 +98,7 @@ TESSELLATION_PRIMITIVES = {
     **dict.fromkeys(FRACTIONAL_ODD_COORDINATE_MODES, (3, 9, 12)),
     **dict.fromkeys(DYNAMIC_LEVEL_MODES, (1, 1, 2)),
     **dict.fromkeys(AMPLIFICATION_LEVELS, (1, 1, 1)),
+    BOUNDING_BOX_MODE: (1, 1, 2),
 }
 # The one-line fixture's edge positions at the configured level. Fractional
 # spacing keeps the short segments at the ends and spaces all inner edges
@@ -618,7 +621,7 @@ def verify_patch_variant_code(original, observed, variant):
 
 def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacity=False,
                    inner_level=1.0, second_patch=False, index_size=1, selected_levels=None,
-                   instance_id=None, full_input_patch=False):
+                   instance_id=None, full_input_patch=False, first_patch_word=100):
     low = endpoint == 'low'
 
     def uniform_signature(stage):
@@ -654,7 +657,7 @@ def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacit
         common ^= 1
     if not pixel_mask:
         common ^= bits(0.75) ^ bits(0.25)
-    words = (100, 0, 0, 227 if low else 903) if recipe == 'mixed' else (0,) * 4
+    words = (first_patch_word, 0, 0, 227 if low else 903) if recipe == 'mixed' else (0,) * 4
     channels = [common ^ (last_d + channel) ^ extra for channel, extra in enumerate(words)]
     if endpoint is not None:
         if selected_levels is not None:
@@ -683,7 +686,7 @@ def uniform_stage_sums(rebound, upper_geometry_bindings):
 
 
 def tessellation_coordinate_words(domain, mode):
-    if mode is None or mode in DYNAMIC_LEVEL_MODES or mode in AMPLIFICATION_LEVELS:
+    if mode in (None, BOUNDING_BOX_MODE) or mode in DYNAMIC_LEVEL_MODES or mode in AMPLIFICATION_LEVELS:
         return ()
     if domain == 0:
         scale = 1 << 24
@@ -792,10 +795,11 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     if tessellation_mode in AMPLIFICATION_LEVELS and patch_recipe == 'full':
         level = float(AMPLIFICATION_LEVELS[tessellation_mode])
         selected_levels = level, level
+    first_patch_word = bits(0.75) if tessellation_mode == BOUNDING_BOX_MODE else 100
     point = (patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask,
                             attribute_capacity=attribute_capacity, inner_level=inner_level,
                             index_size=index_size, selected_levels=selected_levels,
-                            full_input_patch=full_input_patch)
+                            full_input_patch=full_input_patch, first_patch_word=first_patch_word)
              if patch_recipe else (color,) * 4)
     if checked_textures:
         # TES fetch updates x, GS sample and size update y/z, and VS fetch updates w.

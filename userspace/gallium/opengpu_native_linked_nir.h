@@ -7,6 +7,50 @@
 #include "opengpu_native_tess_uniform_emit.h"
 #include <string.h>
 
+/* A TCS may also read its own box writes. Use the existing per-patch store
+ * so the shader retains that behavior and the linker counts all eight
+ * components. The rasterizer treats the hint as optional. */
+static inline bool opengpu_native_linked_tcs_box(nir_shader *nir)
+{
+    if (nir->info.stage != MESA_SHADER_TESS_CTRL)
+        return true;
+
+    nir_variable *box = NULL;
+    uint64_t occupied = 0;
+    nir_foreach_shader_out_variable(var, nir) {
+        const int location = var->data.location;
+        if (location == VARYING_SLOT_BOUNDING_BOX0) {
+            if (box || !var->data.patch || !glsl_type_is_array(var->type) ||
+                glsl_get_length(var->type) != 2 ||
+                glsl_get_vector_elements(glsl_get_array_element(var->type)) != 4)
+                return false;
+            box = var;
+        } else if (location == VARYING_SLOT_BOUNDING_BOX1) {
+            return false;
+        } else if (location >= VARYING_SLOT_PATCH0) {
+            const unsigned first = location - VARYING_SLOT_PATCH0;
+            const unsigned count = glsl_count_attribute_slots(var->type, false);
+            if (!count || first >= OPENGPU_NATIVE_TESS_PATCH_SLOTS ||
+                count > OPENGPU_NATIVE_TESS_PATCH_SLOTS - first)
+                return false;
+            occupied |= ((UINT64_C(1) << count) - 1) << first;
+        }
+    }
+    if (!box)
+        return true;
+    if (nir->info.io_lowered)
+        return false;
+
+    for (unsigned slot = 0; slot + 2 <= OPENGPU_NATIVE_TESS_PATCH_SLOTS; slot++) {
+        if (!(occupied & (UINT64_C(3) << slot))) {
+            box->data.location = VARYING_SLOT_PATCH0 + slot;
+            nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Keep the linked NIR variable boundaries before TGSI emission consumes
  * them. The outer per-vertex array is separate from the attribute span. */
 static inline bool opengpu_native_linked_nir_map(nir_shader *nir, bool output,

@@ -139,6 +139,11 @@ struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_s
         errno = EINVAL;
         return NULL;
     }
+    if (!opengpu_native_linked_tcs_box(nir)) {
+        ralloc_free(nir);
+        errno = ENOTSUP;
+        return NULL;
+    }
     struct opengpu_native_five_stage *result = calloc(1, sizeof(*result));
     if (!result) {
         ralloc_free(nir);

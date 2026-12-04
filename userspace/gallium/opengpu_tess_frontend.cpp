@@ -220,6 +220,10 @@ static void *compile(const char *const files[5], const char *prefix,unsigned fam
         nir->num_uniforms = (params->NumParameterValues + 3) / 4;
         if (nir->options->lower_uniforms_to_ubo)
             NIR_PASS_V(nir, nir_lower_uniforms_to_ubo, false, false);
+        if (!opengpu_native_linked_tcs_box(nir)) {
+            opengpu_tess_frontend_destroy(f);
+            return nullptr;
+        }
         if (stage != MESA_SHADER_VERTEX || geometry || joint || five)
             nir_assign_io_var_locations(nir, nir_var_shader_in, &nir->num_inputs, stage);
         nir_assign_io_var_locations(nir, nir_var_shader_out, &nir->num_outputs, stage);

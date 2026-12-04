@@ -202,7 +202,7 @@ int opengpu_native_tess_pack(const struct opengpu_native_tess_input_map *map,str
         if(!s->slots||!s->mask||s->mask>15||s->per_vertex>1||s->compact>1)return -1;
         if(s->semantic==TGSI_SEMANTIC_POSITION){if(s->index||s->slots!=1||s->mask!=15||p.position)return -1;p.position=1;}
         else if(s->semantic==TGSI_SEMANTIC_GENERIC||s->semantic==TGSI_SEMANTIC_PATCH){
-            unsigned limit=s->semantic==TGSI_SEMANTIC_GENERIC?16:30;
+            unsigned limit=s->semantic==TGSI_SEMANTIC_GENERIC?16:OPENGPU_NATIVE_TESS_PATCH_SLOTS;
             struct opengpu_native_tess_packed_slot *t=s->semantic==TGSI_SEMANTIC_GENERIC?p.vertex:p.patch;
             if(s->compact||s->index>=limit||s->slots>limit-s->index)return -1;
             for(unsigned j=0;j<s->slots;j++){if(t[s->index+j].mask)return -1;t[s->index+j].mask=s->mask;}
@@ -213,7 +213,7 @@ int opengpu_native_tess_pack(const struct opengpu_native_tess_input_map *map,str
     }
     p.vertex_components=p.position*4;
     for(unsigned i=0;i<16;i++){p.vertex[i].base=p.vertex_components;p.vertex_components+=bits(p.vertex[i].mask);}
-    for(unsigned i=0;i<30;i++){p.patch[i].base=p.patch_components;p.patch_components+=bits(p.patch[i].mask);}
+    for(unsigned i=0;i<OPENGPU_NATIVE_TESS_PATCH_SLOTS;i++){p.patch[i].base=p.patch_components;p.patch_components+=bits(p.patch[i].mask);}
     if(p.vertex_components>64||p.patch_components>120)return -1;
     *out=p;return 0;
 }
@@ -224,7 +224,7 @@ static int packing_valid(const struct opengpu_native_tess_packing *p){
         if(p->vertex[i].mask>15||p->vertex[i].base!=vertex)return 0;
         vertex+=bits(p->vertex[i].mask);
     }
-    for(unsigned i=0;i<30;i++){
+    for(unsigned i=0;i<OPENGPU_NATIVE_TESS_PATCH_SLOTS;i++){
         if(p->patch[i].mask>15||p->patch[i].base!=patch)return 0;
         patch+=bits(p->patch[i].mask);
     }
@@ -237,7 +237,7 @@ static int declared_padding(const struct opengpu_native_tess_packing *p,struct s
     if(!p||sem.mask!=15||c>3)return 0;
     unsigned mask=0;
     if(sem.name==TGSI_SEMANTIC_GENERIC&&sem.index<16)mask=p->vertex[sem.index].mask;
-    else if(sem.name==TGSI_SEMANTIC_PATCH&&sem.index<30)mask=p->patch[sem.index].mask;
+    else if(sem.name==TGSI_SEMANTIC_PATCH&&sem.index<OPENGPU_NATIVE_TESS_PATCH_SLOTS)mask=p->patch[sem.index].mask;
     return (mask==1||mask==3||mask==7)&&!(mask&(1u<<c));
 }
 static int packed_component(const struct opengpu_native_tess_packing *p,struct semantic s,unsigned c,unsigned *off,unsigned *pp,unsigned *tl){
@@ -246,7 +246,7 @@ static int packed_component(const struct opengpu_native_tess_packing *p,struct s
     if(s.name==TGSI_SEMANTIC_POSITION&&p->position&&!s.index){*off=c;return 0;}
     const struct opengpu_native_tess_packed_slot *entry=NULL;
     if(s.name==TGSI_SEMANTIC_GENERIC&&s.index<16)entry=p->vertex+s.index;
-    else if(s.name==TGSI_SEMANTIC_PATCH&&s.index<30){entry=p->patch+s.index;*pp=1;}
+    else if(s.name==TGSI_SEMANTIC_PATCH&&s.index<OPENGPU_NATIVE_TESS_PATCH_SLOTS){entry=p->patch+s.index;*pp=1;}
     else if((s.name==TGSI_SEMANTIC_TESSOUTER||s.name==TGSI_SEMANTIC_TESSINNER)&&!s.index){
         *tl=1;*pp=1;*off=(s.name==TGSI_SEMANTIC_TESSINNER?4:0)+c;return *off<6?0:-1;
     }
