@@ -37,6 +37,7 @@ object TessellationJointGeometryHostProtocol {
   val profileMagic = BigInt("474a5002", 16)
   val pixelMaskProfileMagic = BigInt("474a5003", 16)
   val feedbackProfileMagic = BigInt("474a5004", 16)
+  val checkedTextureProfileMagic = BigInt("474a5005", 16)
   val profileBase = 0x600
   val profileEnd = 0x610
   val profileWordCount = 4
@@ -57,6 +58,7 @@ object TessellationJointGeometryHostProtocol {
   val profileGeometryUniforms = 1 << 12
   val profileSharedThreeDomainOwner = 1 << 13
   val profileGeometryPixelMask = 1 << 14
+  val profileCheckedTextures = 1 << 15
   val profileGcr1Presence = 1 << profileGcr1PresenceBit
   val profileFeatureFlags = profileOwnedVertexSource | profilePatchZeroInitialized |
     profileOwnedPatchReads | profileOwnedTessellationInfo | profileGeometryInputs |
@@ -132,7 +134,7 @@ object TessellationJointGeometryHostProtocol {
       imageProducerPins: Int,
       singleDomainTotalPins: Int
   ) {
-    require(flags >= 0 && flags.bitLength <= 15)
+    require(flags >= 0 && flags.bitLength <= 16)
     require(domainsMask >= 0 && domainsMask < 256)
     require(computeUnits >= 0 && computeUnits < 256)
     require(lanes >= 0 && lanes < 256)
@@ -149,7 +151,8 @@ object TessellationJointGeometryHostProtocol {
 
     def words: Vector[BigInt] = {
       val magic =
-        if ((flags & profileFeedback) != 0) feedbackProfileMagic
+        if ((flags & profileCheckedTextures) != 0) checkedTextureProfileMagic
+        else if ((flags & profileFeedback) != 0) feedbackProfileMagic
         else if ((flags & profileGeometryPixelMask) != 0) pixelMaskProfileMagic
         else profileMagic
       val shape = (BigInt(warps) << 24) | (BigInt(lanes) << 16) |
@@ -186,6 +189,9 @@ object TessellationJointGeometryHostProtocol {
   val pixelMaskProfileWords = pixelMaskTargetProfile.words
   val feedbackTargetProfile = pixelMaskTargetProfile.copy(flags = pixelMaskTargetProfile.flags | profileFeedback)
   val feedbackProfileWords = feedbackTargetProfile.words
+  val checkedTextureTargetProfile =
+    feedbackTargetProfile.copy(flags = feedbackTargetProfile.flags | profileCheckedTextures)
+  val checkedTextureProfileWords = checkedTextureTargetProfile.words
 
   def profileFor(
       graphics: GraphicsConfig,
@@ -195,7 +201,8 @@ object TessellationJointGeometryHostProtocol {
       scalarFpu: Boolean,
       sampleInputs: Boolean,
       geometryMaskControl: Boolean = false,
-      transformFeedback: Boolean = false
+      transformFeedback: Boolean = false,
+      checkedTextures: Boolean = false
   ): Option[Profile] =
     Option.when(
       computeUnits == targetProfile.computeUnits && gpu.lanes == targetProfile.lanes &&
@@ -210,9 +217,11 @@ object TessellationJointGeometryHostProtocol {
             q.owners == targetProfile.payloadOwners && q.ports == targetProfile.payloadPorts
         ) &&
         !native.storage.nativeAdvancedDraws && !sampleInputs && scalarFpu &&
-        (!transformFeedback || (geometryMaskControl && native.transformFeedback))
+        (!transformFeedback || (geometryMaskControl && native.transformFeedback)) &&
+        (!checkedTextures || (transformFeedback && native.groupedTexture))
     ) {
-      if (transformFeedback) feedbackTargetProfile
+      if (checkedTextures) checkedTextureTargetProfile
+      else if (transformFeedback) feedbackTargetProfile
       else if (geometryMaskControl) pixelMaskTargetProfile
       else targetProfile
     }
@@ -501,9 +510,10 @@ object TessellationJointGeometryHostProtocol {
     w.foreach(value => unsigned(value, 32, "joint geometry profile word"))
     if (w == profileWords) targetProfile
     else if (w == pixelMaskProfileWords) pixelMaskTargetProfile
+    else if (w == feedbackProfileWords) feedbackTargetProfile
     else {
-      require(w == feedbackProfileWords, "unsupported joint geometry profile")
-      feedbackTargetProfile
+      require(w == checkedTextureProfileWords, "unsupported joint geometry profile")
+      checkedTextureTargetProfile
     }
   }
 

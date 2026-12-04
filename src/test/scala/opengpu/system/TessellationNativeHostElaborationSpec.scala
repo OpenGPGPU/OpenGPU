@@ -49,18 +49,20 @@ object PrepareProtectedJointOwnerHost {
     val compactGeometry = args.length == 2 && args(1) == "--compact-joint-geometry"
     val compactGeometryPixelMask = args.length == 2 && args(1) == "--compact-joint-geometry-pixel-mask"
     val compactGeometryFeedback = args.length == 2 && args(1) == "--compact-joint-geometry-feedback"
+    val compactGeometryTextures = args.length == 2 && args(1) == "--compact-joint-geometry-checked-textures"
     val jointPatchReplies = args.length == 2 && args(1) == "--joint-patch-replies"
     val compactPatchReplies = args.length == 2 && args(1) == "--compact-joint-patch-replies"
     val fullCapacity = fullFactory || jointGeometry || jointGeometryFeedback || jointPatchReplies
     require(
       args.length == 1 || fullCapacity || compactGeometry || compactGeometryPixelMask || compactGeometryFeedback ||
-        compactPatchReplies,
+        compactPatchReplies || compactGeometryTextures,
       "pass a new protected joint FIRRTL path and an optional protected profile flag"
     )
     val output = Paths.get(args(0))
     require(!Files.exists(output), "protected joint FIRRTL output already exists")
     val config =
-      if (compactGeometryFeedback || compactPatchReplies) geometryFeedbackProfile
+      if (compactGeometryTextures) geometryFeedbackProfile.copy(jointGeometryCheckedTextures = true)
+      else if (compactGeometryFeedback || compactPatchReplies) geometryFeedbackProfile
       else if (compactGeometryPixelMask) geometryProfile.copy(jointGeometryMaskControl = true)
       else if (compactGeometry) geometryProfile
       else if (jointGeometryFeedback || jointPatchReplies)
@@ -71,7 +73,7 @@ object PrepareProtectedJointOwnerHost {
     PrepareOwnerResourceImageFloatHost.writeFirrtl(
       new NativeAlignmentHostSystemAxi(
         config,
-        useBlackBoxes = fullCapacity,
+        useBlackBoxes = fullCapacity || compactGeometryTextures,
         exposePerformance = fullCapacity,
         exposeJointPatchReplies = jointPatchReplies || compactPatchReplies
       ),
@@ -710,5 +712,29 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
       (0 until 8).map(i => registers(0x260 + 4 * i)) ==
         Seq[BigInt](0x47464301, 8, 0x1003010c, 0x47544601, 512, 0x04400408, 69, 255)
     )
+  }
+
+  it should "connect the opt-in checked joint geometry factory to the shared texture pool" in {
+    val profile = PrepareProtectedJointOwnerHost.geometryFeedbackProfile.copy(jointGeometryCheckedTextures = true)
+    val registers = profile.requiredDiscovery.toMap
+    assert(
+      (0 until 4).map(i => registers(0x600 + 4 * i)) ==
+        Seq[BigInt](0x474a5005, 0x80fcff, 0x08100207, BigInt("8ce58b2c", 16))
+    )
+    intercept[IllegalArgumentException] { profile.copy(native = profile.native.copy(groupedTexture = false)) }
+    val circuit = circt.stage.ChiselStage.elaborate(new NativeAlignmentHostSystemAxi(profile, useBlackBoxes = true))
+    val lines = circuit.lazilySerialize.iterator.flatMap(_.linesIterator)
+    var sharedPools = 0
+    val finalConnections = Vector.newBuilder[String]
+    var geometryCancel = false
+    for (line <- lines) {
+      if (line.matches("""\s*inst .+ of NativeRgba8TextureSharedPool(?:_\d+)? .*""")) sharedPools += 1
+      if (line.contains("jointGeometryTessellation.io.textureGroups.client[8]"))
+        finalConnections += line.trim
+      geometryCancel ||= line.contains("host.io.tessellationCancel")
+    }
+    val connections = finalConnections.result()
+    assert(sharedPools == 1 && geometryCancel)
+    assert(connections.exists(_.contains(".client[13]")), connections.take(4).mkString("\n"))
   }
 }

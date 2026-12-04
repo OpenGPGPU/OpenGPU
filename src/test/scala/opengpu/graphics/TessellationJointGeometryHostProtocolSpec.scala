@@ -392,8 +392,18 @@ class TessellationJointGeometryHostProtocolSpec extends AnyFlatSpec {
         Seq[BigInt](0x474a5004, 0x807cff, 0x08100207, BigInt("8ce58b2c", 16))
     )
     assert(protocol.parseProfile(protocol.feedbackProfileWords).get == protocol.feedbackTargetProfile)
+    assert(
+      protocol.checkedTextureProfileWords ==
+        Seq[BigInt](0x474a5005, 0x80fcff, 0x08100207, BigInt("8ce58b2c", 16))
+    )
+    assert(protocol.parseProfile(protocol.checkedTextureProfileWords).get == protocol.checkedTextureTargetProfile)
     for (
-      words <- Seq(protocol.profileWords, protocol.pixelMaskProfileWords, protocol.feedbackProfileWords);
+      words <- Seq(
+        protocol.profileWords,
+        protocol.pixelMaskProfileWords,
+        protocol.feedbackProfileWords,
+        protocol.checkedTextureProfileWords
+      );
       word <- words.indices;
       bit <- 0 until 32
     ) {

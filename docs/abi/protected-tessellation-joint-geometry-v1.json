@@ -318,6 +318,11 @@
       "flagBit": 10,
       "version": 3
     },
+    "checkedTextureVariant": {
+      "magic": "0x474a5005",
+      "flagBit": 15,
+      "version": 4
+    },
     "flags": [
       {
         "name": "OWNED_VERTEX_SOURCE",
