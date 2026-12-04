@@ -288,8 +288,11 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
             struct opengpu_native_tess_texture_link sampler;
             assert(!opengpu_tess_frontend_texture_stage_link(link, stages[s], &sampler));
             if (texture_recipe == JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT) {
-                assert(sampler.samplers == 3 && sampler.units[0] == 94 && sampler.units[1] == 95);
-                assert(sampler.array_remaining[0] == 2 && sampler.array_remaining[1] == 1);
+                assert(sampler.samplers == 0xffff);
+                for (unsigned slot = 0; slot < 16; ++slot) {
+                    assert(sampler.units[slot] == 80 + slot);
+                    assert(sampler.array_remaining[slot] == 16 - slot);
+                }
             } else assert(sampler.samplers == 1 && sampler.units[0] == 95);
         }
         struct opengpu_native_five_program *program = opengpu_native_five_program_create_driver(pipe, link, input_vertices);
@@ -777,7 +780,7 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
     const bool stencil = layered && domain == 1;
     const bool cube = layered && !stencil;
     assert(buffer || multisample || sampler_array || layered || gather || border);
-    const unsigned count = sampler_array ? 2 : 1;
+    const unsigned count = sampler_array ? 16 : 1;
     const unsigned samples = multisample ? (domain == 2 ? 4 : 2) : 1;
     const bool multisample_array = multisample && domain != 0;
     const bool linear = sampler_array || gather || (border && domain == 2);
@@ -802,7 +805,7 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
         }
         void *state = has_sampler ? pipe->create_sampler_state(pipe, &sampler) : NULL;
         assert(!has_sampler || state);
-        struct pipe_sampler_view *views[2] = {0};
+        struct pipe_sampler_view *views[16] = {0};
         for (unsigned slot = 0; slot < count; ++slot) {
             const unsigned format = stencil ? PIPE_FORMAT_S8_UINT : integer_border ? PIPE_FORMAT_R8G8B8A8_UINT :
                 PIPE_FORMAT_R8G8B8A8_UNORM;
@@ -872,7 +875,8 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
             } else if (border) {
                 words[0] = texture_colors[stages[stage]];
             } else {
-                words[0] = slot == 0 ? first_array_colors[stages[stage]] : texture_colors[stages[stage]];
+                words[0] = slot == 0 ? first_array_colors[stages[stage]] :
+                    slot == count - 1 ? texture_colors[stages[stage]] : 0xff000000;
                 if (slot == 0)
                     words[1] = words[0];
             }
@@ -880,7 +884,9 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
             assert(views[slot]);
             pipe_resource_reference(&texture, NULL);
         }
-        void *samplers[2] = {state, state};
+        void *samplers[16];
+        for (unsigned slot = 0; slot < count; ++slot)
+            samplers[slot] = state;
         pipe->bind_sampler_states(pipe, pipe_stages[stage], 0, count, samplers);
         pipe->set_sampler_views(pipe, pipe_stages[stage], 0, count, 0, true, views);
         if (state)
@@ -1198,10 +1204,10 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
         }
         for (unsigned slot = 0; slot < per_stage; ++slot) {
             const bool selected = slot == per_stage - 1;
-            const bool first_element = sampler_array && slot == per_stage - 2;
+            const bool first_element = sampler_array && slot == 0;
             struct opengpu_native_joint_texture_binding *binding = bindings + stage * per_stage + slot;
             *binding = (struct opengpu_native_joint_texture_binding) {
-                .stage = stage, .unit = first_element ? 94 : selected ? 95 : slot,
+                .stage = stage, .unit = sampler_array ? 80 + slot : selected ? 95 : slot,
                 .texels = {original.resource, original.offset + (selected ? (stage + 1) * stride : 0), 64},
                 .view = {.format = OPENGPU_TEXTURE_FORMAT_RGBA8, .width = 1, .height = 1, .depth = 1,
                     .layers = 1, .min_filter = 1, .mag_filter = 1, .level_count = 1,

@@ -343,7 +343,7 @@ gl_Position = position;
                 target = 'usampler2D'
             declaration = f'layout(binding=95) uniform highp {target} stage_image;\n'
             if sampler_arrays:
-                declaration = 'layout(binding=94) uniform highp sampler2D stage_image[2];\n'
+                declaration = 'layout(binding=80) uniform highp sampler2D stage_image[16];\n'
             fetch = ('texelFetch(stage_image,1)' if buffer_textures
                      else 'texelFetch(stage_image,ivec2(0),0)')
             sample = fetch if buffer_textures else 'textureLod(stage_image,vec2(0.5),0.0)'
@@ -412,7 +412,7 @@ gl_Position = position;
                 f'color3=color0^uvec4({texel_bits(fragment_sample, "r" if stencil else "g", "w")},0u,0u,0u);'))
             if sampler_arrays:
                 for shader, component in zip((vertex, control, evaluation, geometry, fragment), 'xyzwy'):
-                    index_expression = f'int((defaults[0].{component} ^ {index & 1}u) & 1u)'
+                    index_expression = f'int(15u * ((defaults[0].{component} ^ {index & 1}u) & 1u))'
                     shader.write_text(shader.read_text().replace('stage_image,', f'stage_image[{index_expression}],'))
 
 def check_geometry_handoff(prefix):
@@ -504,7 +504,7 @@ def main():
     geometry_textures.add_argument('--geometry-border-textures', action='store_true',
                                    help='generate linked float and integer border sampling at API unit 95')
     geometry_textures.add_argument('--geometry-sampler-arrays', action='store_true',
-                                   help='generate original dynamically uniform selections at API units 94 and 95')
+                                   help='generate a sixteen-entry sampler array rooted at API unit 80')
     ap.add_argument('--geometry-patch-endpoints', action='store_true',
                     help='generate the original TES endpoint and source mutation shaders')
     ap.add_argument('--geometry-full-input-patch', action='store_true',

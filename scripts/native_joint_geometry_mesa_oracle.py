@@ -375,11 +375,11 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
     if ordinary:
         require(sum((sampler_arrays, buffers, multisample, layered, gather, border)) == 1,
                 'unexpected ordinary texture fixture')
-        units = (0, 1) if sampler_arrays else (0,)
+        units = tuple(range(16)) if sampler_arrays else (0,)
     else:
-        units = (*range(14), 94, 95) if sampler_arrays else (*range(15), 95)
+        units = tuple(range(80, 96)) if sampler_arrays else (*range(15), 95)
     selected_unit = units[-1]
-    first_array_unit = units[-2] if sampler_arrays else None
+    first_array_unit = units[0] if sampler_arrays else None
     active_bits = (1 << len(units)) - 1
     expected_map = tuple(sum(unit << (7 * offset) for offset, unit in enumerate(units[start:start + 4]))
                          for start in range(0, 32, 4))
@@ -501,7 +501,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                 width, pitch = 2, 8
                 expected = struct.pack('<2I', first_array_colors[stage], first_array_colors[stage])
             elif ordinary:
-                expected = struct.pack('<I', color)
+                expected = struct.pack('<I', color if unit == selected_unit else 0xff000000)
             else:
                 expected = struct.pack('<I', color if unit == 95 else 0xff000000) + b'\xa5' * 60
             length = len(expected)
@@ -548,7 +548,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                             f'ordinary stage {stage} changed its gather sampler state')
                 continue
             original_offset = 64 + stride * (1 + stage) if unit == 95 else 64
-            if unit == 94 and sampler_arrays:
+            if unit == first_array_unit:
                 original_offset += stride * (1 + len(colors) + stage)
             require(address % 4096 == original_offset,
                     f'checked stage {stage} changed the original window for unit {unit}')
@@ -1059,7 +1059,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
             fragment_gather = bits(fs / 255)
         elif sampler_arrays:
             require(tessellation_domain in range(3), 'sampler array oracle requires the original three-domain recipe')
-            # Original uniforms choose unit 95 for GS and FS on isolines and quads. The triangle code toggles each index.
+            # Original uniforms choose the last GS and FS array entries on isolines and quads.
+            # The triangle code toggles each selection between the two endpoints.
             tes, gs, vs, fs, size = (255, 85, 255, 128, 2) if tessellation_domain == 1 else (96, 255, 128, 255, 1)
             texture_values = (bits(tes / 255), bits(gs / 255), size, bits(vs / 255))
             fragment_gather = bits(fs / 255)

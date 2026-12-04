@@ -33,13 +33,18 @@ sampler or texel memory requests.
 
 Original Mesa isoline, triangle and quad programs passed ASan/UBSan DRM and
 Sv32 preflight. All 15 original RX programs contain the expected selector
-before the texture operation. The protected graph exposed API units 94 and
-95 with different texels and widths. A directed Verilator test checked
-selection and a subsequent fetch, including inactive lanes, divergence,
-unbound slots and malformed ranges. The independent replay oracle checks
-both selected bindings and all four attachments. Composed GJP5 execution,
-noncontiguous API-unit mappings, the public GLES limits and other resource
-classes in the original compiler path remain pending.
+before the texture operation. Each graphics stage bound the full sixteen
+entries at API units 80 through 95. Dynamic indices reached entries 0 and
+15, which had different original texels and widths. The scalar geometry
+validator accepts the `lui` and `addi` that encode this descriptor while
+still rejecting a range that extends beyond unit 95. A directed Verilator
+test checked the maximum range in scalar and vector programs, a subsequent
+fetch, and divergent indices on inactive lanes. It checked that active-lane
+divergence, unbound slots and malformed ranges fail before any texture read.
+The independent replay oracle
+checks both selected bindings and all four attachments. Composed GJP5
+execution, noncontiguous API-unit mappings, the public GLES limits and
+other resource classes in the original compiler path remain pending.
 
 Use the pinned Mesa build environment described in
 [Native five-stage sources](NATIVE_FIVE_STAGE_SOURCE.md#reproduction).
@@ -68,13 +73,13 @@ table when the stage has only buffers.
 
 The original Mesa sampler-array and buffer programs passed sanitized
 ordinary `draw_vbo` DRM and Sv32 preflight in all three domains. An
-independent walk verified all five stage maps, different original textures
-for each array element and stage, the eight-byte buffer windows at offset
-64, and their read-only mappings. All texture bindings were released by
-Gallium while the original draw fence was pending. The protected owner
-still held the original texels and sampler state. Three untextured draws
-also passed preflight. Full GJP5 replay and public GLES qualification
-remain pending.
+independent walk verified 80 sampler-array slots across five stage maps,
+original textures for each element, both dynamic endpoints, and the
+eight-byte buffer windows at offset 64 with read-only mappings. Gallium
+released the texture bindings while the original draw fence was pending.
+The protected owner still held the original texels and sampler state.
+Three untextured draws also passed preflight. Full GJP5 replay and public
+GLES qualification remain pending.
 
 In the pinned Mesa build environment, run each ordinary domain for the
 sampler-array sources above and build the buffer sources in a separate
