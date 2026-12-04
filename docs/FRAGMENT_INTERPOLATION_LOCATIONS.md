@@ -117,14 +117,26 @@ The 16×8 typed image replay exercised both CUs with center and centroid
 queries, two GFS1 states and 4× MSAA. Its independent oracle matched the
 backing color and depth images, resolves, and cache reuse across the two
 tile engines.
-Original Mesa lowering and full protected replay of the explicit calls remain
-pending.
+
+Mesa 22.3.6 linked ESSL shaders exercised the Gallium lowering on Linux
+under ASan and UBSan with modeled GSS1, GSS2 and GSS3 discovery. With GSS3,
+the same varying supplied both default values and the results of
+`interpolateAtCentroid`, `interpolateAtSample` and `interpolateAtOffset`.
+The pixel-rate ABI4 and minimum-sample ABI6 variants both passed the
+protected instruction validator with runtime sample and offset operands.
+The offset instruction used an even register pair. The draw selected GFS1
+program version 1 when the code used the new instructions. GSS1 and GSS2
+accepted their original centroid encoding and rejected the new queries.
+Full protected replay of the original ESSL programs remains pending.
 
 ```sh
 sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.FragmentInterpolationBatchSpec opengpu.graphics.FragmentInterpolationVectorAccessSpec opengpu.graphics.PreparedGeometryFragmentPipelineSpec opengpu.graphics.SharedShaderTaskRouterSpec'
 python3 -B scripts/test_native_sample_transport.py
 python3 -B scripts/test_native_layered_submit.py
+python3 -B scripts/test_gallium_sample_graphics_uniforms.py \
+  --build "$OUT/build" --native-kernel-root "$PWD" \
+  --profile-wire "$GSS3_PROFILE" --sanitize --cpu-capture-only
 sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.TypedReplayTileImagePipelineSpec -- -z "bind explicit interpolation from typed state"'
 sbt -batch -J-Xmx14G -Dopengpu.fullHostQualification=1 \

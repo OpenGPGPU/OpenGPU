@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_draw.h"
 #include "opengpu_native_graphics_internal.h"
+#include "opengpu_native_sample_transport_abi.h"
 #include "opengpu_internal.h"
 #include "pipe/p_context.h"
 #include <errno.h>
@@ -50,7 +51,7 @@ int opengpu_native_job_encode(unsigned context, unsigned pass, unsigned generati
 
 int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request *r,
     const struct opengpu_native_runtime *runtime,unsigned context_id,bool alpha_to_coverage,
-    struct opengpu_native_draw_encoding *output)
+    bool fragment_interpolation,struct opengpu_native_draw_encoding *output)
 {
     struct opengpu_native_draw_encoding e={0};
     struct opengpu_native_runtime actual;
@@ -69,6 +70,12 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
     if ((!center&&!centroid&&!sampled) || !(actual.shader.fragment_versions & (1u<<version)) ||
         s->fragment_writes_depth>(unsigned)!center ||
         (!centroid&&s->fragment_centroid_mask)) { errno=EINVAL;return -1; }
+    if (s->interpolation_version) {
+        if (!fragment_interpolation) { errno=ENOTSUP;return -1; }
+        if (center || s->interpolation_version!=OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION) {
+            errno=EINVAL;return -1;
+        }
+    }
     const struct opengpu_native_uniform_layout *vs=&s->layout[0],*fs=&s->layout[1];
     if (vs->stage!=0 || fs->stage!=1 || vs->capacity!=actual.shader.capacity || fs->capacity!=vs->capacity ||
         vs->attributes>actual.shader.attributes || fs->attributes || vs->colors ||
@@ -151,6 +158,7 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
     f[F(FRAGMENT_ALLOWDEPTHOVERRIDE)]=s->fragment_writes_depth;
     f[F(FRAGMENT_CENTROIDMASK)]=(uint32_t)s->fragment_centroid_mask;
     f[F(FRAGMENT_CENTROIDMASK)+1]=(uint32_t)(s->fragment_centroid_mask>>32);
+    f[F(INTERPOLATIONPROGRAMVERSION)]=s->interpolation_version;
     f[F(FRAGMENT_IDENTITY_CONTEXT)]=context_id;f[F(FRAGMENT_IDENTITY_PASS)]=r->pass;
     f[F(FRAGMENT_IDENTITY_GENERATION)]=r->generation;f[F(FRAGMENT_SAMPLEMODE)]=r->sample_mode;
     f[F(FRAGMENT_VARYINGSLOTS)]=fs->varyings;f[F(FRAGMENT_COLORSLOTS)]=fs->colors;
@@ -204,5 +212,5 @@ int opengpu_native_draw_encode(const struct opengpu_native_draw_request *r,
         r->state_handle>=r->state_count || !r->width || !r->height || r->sample_mode>2 ||
         r->topology>6 || !r->instances){errno=EINVAL;return -1;}
     if(opengpu_native_runtime_query(pipe_opengpu_screen_fd(opengpu_screen_gpu(r->context->screen)),&runtime))return -1;
-    return opengpu_native_draw_encode_checked(r,&runtime,opengpu_native_graphics_context_id(r->context),false,out);
+    return opengpu_native_draw_encode_checked(r,&runtime,opengpu_native_graphics_context_id(r->context),false,false,out);
 }

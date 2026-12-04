@@ -9,7 +9,7 @@
 #include <string.h>
 
 struct opengpu_native_sample_variant {
-    struct opengpu_native_fragment_program_v2 fragment;
+    struct opengpu_native_ordinary_fragment fragment;
     struct tgsi_token vertex_tokens[];
 };
 
@@ -57,26 +57,29 @@ struct opengpu_native_sample_program *opengpu_native_sample_program_create(struc
     struct opengpu_native_runtime c=compiler_runtime(&r);
     const unsigned sample_builtins=OPENGPU_FRAGMENT_SAMPLE_ID|OPENGPU_FRAGMENT_SAMPLE_POSITION;
     const unsigned fs_words=tgsi_num_tokens(fs);
-    struct opengpu_native_fragment_program_v2 sampled;
-    uint64_t sample_varyings;
+    const bool interpolation=opengpu_native_sample_fragment_interpolation(&r.limits);
+    struct opengpu_native_ordinary_fragment sampled;
     const bool can_sample=!opengpu_native_fragment_uniform_compile_ordinary(fs,fs_words,
-        OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,&sampled,&sample_varyings);
-    const bool static_sample=can_sample&&(sample_varyings||(sampled.metadata.used_sysvals&sample_builtins));
+        OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,interpolation,&sampled);
+    const bool static_sample=can_sample&&
+        (sampled.sample_varyings||(sampled.program.metadata.used_sysvals&sample_builtins));
     struct opengpu_native_sample_program *program=calloc(1,sizeof(*program));
     if(!program)return NULL;
     program->context=pipe;
     if(static_sample){
-        /* ABI6 evaluates every smooth varying at the selected sample. */
-        if(sampled.metadata.varying_mask&~(sample_varyings|sampled.metadata.flat_mask)){errno=ENOTSUP;goto fail;}
+        /* Preserve the original ABI6 restriction on mixed smooth inputs.
+         * GSS3 evaluates explicit and centroid requests at their own locations. */
+        const struct opengpu_native_fragment_metadata_v2 *m=&sampled.program.metadata;
+        if(!interpolation && (m->varying_mask&~(sampled.sample_varyings|m->flat_mask))){errno=ENOTSUP;goto fail;}
         program->sample=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&sampled);
         if(!program->sample)goto fail;
         return program;
     }
     program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,NULL);
     if(!program->pixel&&errno==ENOTSUP){
-        struct opengpu_native_fragment_program_v2 pixel;
+        struct opengpu_native_ordinary_fragment pixel;
         if(!opengpu_native_fragment_uniform_compile_ordinary(fs,fs_words,
-            OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,&pixel,&sample_varyings))
+            OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,interpolation,&pixel))
             program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&pixel);
     }
     if(!program->pixel)goto fail;
@@ -136,7 +139,8 @@ int opengpu_native_sample_draw_encode(const struct opengpu_native_draw_request *
         opengpu_native_sample_alpha_to_coverage_enabled(request->context);
     if(alpha_to_coverage && !opengpu_native_sample_alpha_to_coverage(&r.limits)){errno=ENOTSUP;return -1;}
     struct opengpu_native_runtime c=compiler_runtime(&r);
-    return opengpu_native_draw_encode_checked(request,&c,id,alpha_to_coverage,out);
+    return opengpu_native_draw_encode_checked(request,&c,id,alpha_to_coverage,
+        opengpu_native_sample_fragment_interpolation(&r.limits),out);
 }
 int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct opengpu_native_sample_submit_sources *s,uint64_t *sequence)
 {

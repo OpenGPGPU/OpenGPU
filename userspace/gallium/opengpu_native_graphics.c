@@ -14,7 +14,7 @@ struct opengpu_native_graphics_program {
     struct opengpu_native_uniform_program shader[2];
     struct pipe_opengpu_resource *code[2];
     uint64_t fragment_flat_mask, fragment_centroid_mask;
-    unsigned fragment_version, fragment_writes_depth;
+    unsigned fragment_version, fragment_writes_depth, interpolation_version;
 };
 
 void opengpu_native_graphics_program_destroy(struct opengpu_native_graphics_program *program)
@@ -28,8 +28,9 @@ void opengpu_native_graphics_program_destroy(struct opengpu_native_graphics_prog
 
 struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_checked(
     struct pipe_context *pipe, const void *vertex_tokens, const void *fragment_tokens,
-    const struct opengpu_native_runtime *runtime, const struct opengpu_native_fragment_program_v2 *fragment)
+    const struct opengpu_native_runtime *runtime, const struct opengpu_native_ordinary_fragment *ordinary)
 {
+    const struct opengpu_native_fragment_program_v2 *fragment=ordinary?&ordinary->program:NULL;
     if (!pipe || !vertex_tokens || (!fragment_tokens && !fragment) || !runtime) { errno=EINVAL;return NULL; }
     if (fragment) {
         const unsigned version=fragment->metadata.abi_version;
@@ -59,6 +60,7 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_c
             program->fragment_version=metadata->abi_version;
             program->fragment_writes_depth=metadata->writes_depth;
             program->fragment_centroid_mask=metadata->centroid_mask;
+            program->interpolation_version=ordinary->interpolation_version;
         } else if (opengpu_native_uniform_compile(tokens[stage],stage,program->runtime.shader.capacity,
                 &program->layout[stage],&program->shader[stage])) { errno=ENOTSUP;goto fail; }
         const struct opengpu_native_uniform_layout *layout=&program->layout[stage];
@@ -114,6 +116,7 @@ int opengpu_native_graphics_program_sources_checked(struct pipe_context *pipe,
     result.fragment_centroid_mask=program->fragment_centroid_mask;
     result.fragment_version=program->fragment_version;
     result.fragment_writes_depth=program->fragment_writes_depth;
+    result.interpolation_version=program->interpolation_version;
     if (uniforms(pipe,required,result.uniforms)) return -1;
     *output=result;
     return 0;

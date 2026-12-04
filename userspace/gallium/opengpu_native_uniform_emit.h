@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #ifndef OPENGPU_NATIVE_UNIFORM_EMIT_H
 #define OPENGPU_NATIVE_UNIFORM_EMIT_H
+#include <stdbool.h>
 #include <stdint.h>
 #include "opengpu_native_fragment_v2.h"
 /* Internal native SoA ABI v1. This is separate from the legacy draw sandbox. */
@@ -34,7 +35,12 @@ int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token
     const struct opengpu_native_fragment_reflection_v2 *,const struct opengpu_native_fragment_config_v2 *,
     struct opengpu_native_fragment_program_v2 *);
 /* In-memory ordinary ABI4/6 with checked uniforms and the full 128/16/4
- * layout. Return the consumed sample-qualified components. */
+ * layout. Keep the GSS3 program opt-in outside the serialized FS formats. */
+struct opengpu_native_ordinary_fragment {
+    struct opengpu_native_fragment_program_v2 program;
+    uint64_t sample_varyings;
+    unsigned interpolation_version;
+};
 int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned token_words,unsigned version,
-    struct opengpu_native_fragment_program_v2 *,uint64_t *sample_varyings);
+    bool fragment_interpolation,struct opengpu_native_ordinary_fragment *);
 #endif

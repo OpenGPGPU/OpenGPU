@@ -6,13 +6,13 @@
  * discovery and context identity; these are not public runtime admissions. */
 struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_checked(
     struct pipe_context *,const void *,const void *,const struct opengpu_native_runtime *,
-    const struct opengpu_native_fragment_program_v2 *);
+    const struct opengpu_native_ordinary_fragment *);
 int opengpu_native_graphics_program_sources_checked(struct pipe_context *,
     const struct opengpu_native_graphics_program *,const struct opengpu_native_runtime *,
     int (*)(struct pipe_context *,const unsigned [2][13],struct drm_opengpu_native_uniform_stage [2]),
     struct opengpu_native_graphics_sources *);
 int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request *,
-    const struct opengpu_native_runtime *,unsigned,bool,struct opengpu_native_draw_encoding *);
+    const struct opengpu_native_runtime *,unsigned,bool,bool,struct opengpu_native_draw_encoding *);
 int opengpu_native_sample_cache_install(struct pipe_context *,const void *,size_t,
     const struct opengpu_native_shader_layout *);
 int opengpu_native_sample_cache_read(struct pipe_context *,void *,size_t,unsigned *);

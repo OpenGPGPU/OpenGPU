@@ -3,7 +3,18 @@
 import json
 from pathlib import Path
 import struct
+from owner_resource_contract import NATIVE_SAMPLE_FACTORY_CONTRACTS
 ROOT=Path(__file__).resolve().parents[1]
+
+def capture_profile(path):
+    """Report the discovery contract of an accepted CPU input."""
+    wire = path.read_bytes()
+    count, = struct.unpack_from('<I', wire, 8)
+    words = [dict(address=a, value=v) for a, v in struct.iter_unpack('<II', wire[12:12 + count * 8])]
+    for profile, (stage, expected) in NATIVE_SAMPLE_FACTORY_CONTRACTS.items():
+        if words == expected:
+            return dict(ownerProfile=profile, ownerResourceStage=stage, resourceDiscoveryWords=count)
+    raise ValueError('unrecognized CPU capture discovery contract')
 
 def validate_source_plans(directory):
     """New112-only source preflight; no GNY2/image or execution inference."""
