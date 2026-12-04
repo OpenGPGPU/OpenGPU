@@ -135,6 +135,12 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
     private val held = mutable.Map.empty[String, BigInt]
     private val payloadBindings = mutable.Map.empty[PayloadReservation, mutable.Set[BigInt]]
     private val primitiveTuples = mutable.Set.empty[(Int, Int)]
+    private val expectedPrimitiveTuples = (for {
+      sequence <- 0 until 8
+      centerPixel = 8 * (sequence % 4)
+      // A unit point centered on the first pixel in a tile also has a conservative bin in the preceding tile.
+      tile <- (centerPixel - 1).max(0) / 8 to (centerPixel + 1).min(24) / 8
+    } yield (tile, sequence)).toSet
     private val pixelTuples = mutable.Set.empty[(Int, Int)]
     private val pixelCounts = mutable.Map.empty[(Int, Int), Int].withDefaultValue(0)
     private val testedCounts = mutable.Map.empty[(Int, Int), Int].withDefaultValue(0)
@@ -265,7 +271,11 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
         val l = d.io.layerDone(e); l.ready.poke((memory.cycle % 7 != e).B); output(s"layer$e", l.valid, l.ready, l.bits)
         if (checkHealthy && p.valid.peek().litToBoolean && p.ready.peek().litToBoolean) {
           val r = p.bits; val sequence = r.source.reference.sequence.peek().litValue.toInt
-          val tile = r.source.tile.peek().litValue.toInt; assert(sequence >= 0 && sequence < 8 && tile == sequence % 4)
+          val tile = r.source.tile.peek().litValue.toInt
+          assert(
+            expectedPrimitiveTuples((tile, sequence)),
+            s"unexpected bin retirement for tile $tile and sequence $sequence"
+          )
           checkIdentity(r.source.identity); r.status.expect(0.U); r.renderStarted.expect(true.B)
           r.source.reference.primitive.expect(sequence.U); r.source.reference.state.expect((sequence / 4).U)
           r.source.reference.token.expect((200 + sequence / 4).U)
@@ -510,7 +520,7 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
             "missing or duplicated sample-plane, shader-mask or alpha-to-coverage effect"
           )
         }
-        assert(primitiveTuples.toSet == (0 until 8).map(sequence => (sequence % 4, sequence)).toSet)
+        assert(primitiveTuples.toSet == expectedPrimitiveTuples)
         checkBacking()
       }
       val held = r.peek().litValue;
