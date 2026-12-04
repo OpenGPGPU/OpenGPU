@@ -1241,7 +1241,8 @@ def changed_suites(root, changed, *, test_index=None):
     if changed & {"src/main/scala/opengpu/elaboration/EmitNativeTextureAbi.scala",
                   "driver/opengpu_native_texture_abi.h", "docs/abi/native-texture-v1.json",
                   "driver/opengpu_six_stage_texture_abi.h", "docs/abi/six-stage-texture-v2.json",
-                  "src/main/scala/opengpu/graphics/texture/SixStageTextureResources.scala"}:
+                  "src/main/scala/opengpu/graphics/texture/SixStageTextureResources.scala",
+                  "src/main/scala/opengpu/system/tessellation/TessellationJointGeometryJobLayout.scala"}:
         affected.add("src/test/scala/opengpu/system/TessellationNativeRecordKernelAbiSpec.scala")
     # The validator C fixture and kernel-header syntax check run directly in
     # the host driver suite. Avoid compiling Scala solely to invoke them again.

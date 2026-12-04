@@ -61,7 +61,9 @@ class TessellationJointGeometryJobCaptureReaderSpec extends AnyFlatSpec {
       }
       // Root v2 and every historical GNQ magic remain rejected by this reader.
       for (i <- 1 to 6) { val w = geometryJob(); w(0) = BigInt("474e5100", 16) + i; begin(w); finish(1) }
-      for ((word, value) <- Seq(36 -> BigInt(0), 40 -> BigInt(2), 41 -> BigInt(512), 42 -> BigInt(1024))) {
+      for (
+        (word, value) <- Seq(36 -> BigInt(0), 36 -> BigInt(2), 40 -> BigInt(2), 41 -> BigInt(512), 42 -> BigInt(1024))
+      ) {
         val w = geometryJob(); w(word) = value; begin(w); finish(1)
       }
       // Exact GGA table may end at 2^32; an overflowing, truncated or aliased
@@ -127,6 +129,25 @@ class TessellationJointGeometryJobCaptureReaderSpec extends AnyFlatSpec {
       request(d.io.submit.bits); d.io.submit.valid.poke(true.B); d.clock.step(); d.io.submit.valid.poke(false.B)
       d.io.memoryRequest.valid.expect(false.B); d.io.completion.valid.expect(true.B)
       d.io.completion.bits.status.expect(6.U); d.io.completion.bits.readBytes.expect(0.U)
+    }
+  }
+
+  it should "bind GGA2 only on the checked texture reader" in {
+    simulate(new TessellationJointGeometryJobCaptureReader(config, 8, enabled = true, checkedTextures = true)) { d =>
+      zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
+      val m = new Memory(d.clock, d.io.memoryRequest, d.io.memoryResponse)
+      for (domain <- 0 until 3; version <- Seq(1, 2)) {
+        val words = geometryJob(domain)
+        words(36) = version; m.clearReads(); m.put(0x1000, words)
+        request(d.io.submit.bits, domain)
+        d.io.submit.valid.poke(true.B); m.until("submit")(d.io.submit.ready.peek().litToBoolean)
+        m.tick(); d.io.submit.valid.poke(false.B)
+        m.until("completion")(d.io.completion.valid.peek().litToBoolean)
+        d.io.completion.bits.status.expect((if (version == 2) 0 else 1).U)
+        if (version == 2) d.io.completion.bits.captured.job.geometryVersion.expect(2.U)
+        assert(m.reads.size == 8)
+        d.io.completion.ready.poke(true.B); m.tick(); d.io.completion.ready.poke(false.B)
+      }
     }
   }
 }

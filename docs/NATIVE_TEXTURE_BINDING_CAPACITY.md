@@ -112,6 +112,11 @@ results with the fallback flag clear. The pool held its outstanding reply
 through cancellation and distinguished a late physical fault before reusing
 the task. This fixture used one two-CU cluster and 16 response rows.
 
+The checked joint geometry reader captures all six stage maps and roots in a
+GGA2 attachment. All three domains check the attachment version before using
+the range. Verilator checks a held 96-pair attachment, an exclusive 4 GiB
+root limit, map padding, duplicate units and overlap with another root.
+
 P19 still requires protected resource admission and full-host routing and
 replay.
 
@@ -120,6 +125,8 @@ sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.SixStageTextureSpec opengpu.graphics.NativeShaderTextureUnitSpec opengpu.system.TessellationNativeRecordKernelAbiSpec'
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.system.TessellationCuIsolineSystemClientSpec -- -z "route real TCS and TES samples"'
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.system.TessellationJointGeometryAttachmentReaderSpec opengpu.system.TessellationJointGeometryJobCaptureReaderSpec'
 ```
 
 With the configured Mesa and DRM compiler inputs, build and replay the

@@ -14,21 +14,29 @@ class TessellationJointGeometryAttachmentRequest(idWidth: Int) extends Bundle {
   val stateHandle = UInt(32.W); val tesOutputComponents = UInt(7.W)
   val inputTopology = UInt(4.W); val fragmentVaryingSlots = UInt(5.W)
 }
-class TessellationJointGeometryAttachment(p: VertexShaderStageConfig, idWidth: Int) extends Bundle {
+class TessellationJointGeometryAttachment(p: VertexShaderStageConfig, idWidth: Int, checkedTextures: Boolean = false)
+    extends Bundle {
+  def this(p: VertexShaderStageConfig, idWidth: Int) = this(p, idWidth, false)
   val sequenceIndex = UInt(32.W); val stateHandle = UInt(32.W); val domain = UInt(2.W)
   val identity = new GraphicsWorkIdentity; val commandId = UInt(idWidth.W)
   val gsTaskIdBase = UInt(32.W); val firstInputPrimitiveId = UInt(32.W)
   val inputSequence = UInt(64.W); val firstOutputSequence = UInt(64.W)
   val program = new NativeGeometryProgram; val evaluationComponents = Vec(64, new TessellationGeometryRawMap)
   val rasterDiscard = Bool()
+  val textures = if (checkedTextures) Some(new SixStageTextureTaskResources) else None
 }
-class TessellationJointGeometryAttachmentCompletion(p: VertexShaderStageConfig, idWidth: Int) extends Bundle {
+class TessellationJointGeometryAttachmentCompletion(
+    p: VertexShaderStageConfig,
+    idWidth: Int,
+    checkedTextures: Boolean = false
+) extends Bundle {
+  def this(p: VertexShaderStageConfig, idWidth: Int) = this(p, idWidth, false)
 
   /** 0 captured, 1 encoding/cross-link/bounds, 2 actual memory fault, 4 cancellation, 6 unavailable. No source or
     * shader was launched.
     */
   val commandId = UInt(idWidth.W); val status = UInt(3.W); val faultAddress = UInt(32.W)
-  val readBytes = UInt(64.W); val captured = new TessellationJointGeometryAttachment(p, idWidth)
+  val readBytes = UInt(64.W); val captured = new TessellationJointGeometryAttachment(p, idWidth, checkedTextures)
 }
 
 /** Actual immutable GGA1 header/entry and GNG1 reads, retaining one tag-zero offer/reply through cancellation. The
@@ -39,14 +47,17 @@ class TessellationJointGeometryAttachmentReader(
     config: GpuConfig,
     p: VertexShaderStageConfig,
     idWidth: Int,
-    enabled: Boolean = false
+    enabled: Boolean = false,
+    checkedTextures: Boolean = false
 ) extends Module {
+  def this(config: GpuConfig, p: VertexShaderStageConfig, idWidth: Int, enabled: Boolean) =
+    this(config, p, idWidth, enabled, false)
   require(config.xLen == 32 && config.lanes == 16 && config.warps == 8 && idWidth > 0 && idWidth <= 12)
   require(p.input.attributes == 16 && p.input.bindings == 16 && p.varyings == 16)
   import TessellationJointJobLayout.{wide, maxVA, exact, overlaps, entryLegal, requestLegal}
   val io = IO(new Bundle {
     val submit = Flipped(Decoupled(new TessellationJointGeometryAttachmentRequest(idWidth)))
-    val completion = Decoupled(new TessellationJointGeometryAttachmentCompletion(p, idWidth))
+    val completion = Decoupled(new TessellationJointGeometryAttachmentCompletion(p, idWidth, checkedTextures))
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 1))
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
     val cancel = Input(Bool()); val busy = Output(Bool()); val drained = Output(Bool())
@@ -62,7 +73,7 @@ class TessellationJointGeometryAttachmentReader(
   private val program = Reg(new NativeGeometryProgram); private val malformed = RegInit(false.B)
   private val cancelled = RegInit(false.B)
   private val claimed = RegInit(VecInit(Seq.fill(68)(false.B))); private val origin = Reg(Vec(68, UInt(6.W)))
-  private val result = Reg(new TessellationJointGeometryAttachmentCompletion(p, idWidth))
+  private val result = Reg(new TessellationJointGeometryAttachmentCompletion(p, idWidth, checkedTextures))
   private val stop = cancelled || io.cancel
   private val job = q.job.job; private val request = q.job.request; private val entry = q.directory.entry
   private val entryBase = wide(job.geometry.base) + 64.U + wide(entry.sequenceIndex) * 1024.U
@@ -72,7 +83,7 @@ class TessellationJointGeometryAttachmentReader(
     wide(job.geometry.base),
     Mux(record === Record.entry, entryBase, wide(gng.base))
   ) + (wide(line) << 6)
-  private val attachment = Wire(new TessellationJointGeometryAttachment(p, idWidth))
+  private val attachment = Wire(new TessellationJointGeometryAttachment(p, idWidth, checkedTextures))
   attachment := 0.U.asTypeOf(attachment)
   attachment.sequenceIndex := w(0); attachment.stateHandle := w(1); attachment.domain := w(2)
   attachment.identity.context := w(4); attachment.identity.pass := w(5); attachment.identity.generation := w(6)
@@ -83,15 +94,47 @@ class TessellationJointGeometryAttachmentReader(
     attachment.evaluationComponents(i).valid := w(16 + i)(7)
     attachment.evaluationComponents(i).component := w(16 + i)(6, 0)
   }
-  private val headerOK = h(0) === TessellationJointGeometryJobLayout.attachmentMagic.U &&
-    h(1) === job.geometryBytes && h(2) === 1.U && h(3) === 1024.U && h(4) === job.geometryCount &&
+  private val textureEncoding = if (checkedTextures) {
+    import TessellationJointGeometryJobLayout._
+    val scope = attachment.textures.get
+    scope.identity := attachment.identity
+    val roots = Wire(Vec(SixStageTextureResources.stages, new TessellationJointView))
+    val stageEncodings = scope.stage.zipWithIndex.map { case (stage, index) =>
+      val base = textureStageWord(index)
+      val active = w(base + 1).orR
+      stage.resources.version := Mux(active, SixStageTextureResources.version.U, 0.U)
+      stage.resources.address := w(base)
+      stage.bindingMap.activeMask := w(base + 1)
+      for (i <- stage.bindingMap.words.indices) stage.bindingMap.words(i) := w(base + 2 + i)(27, 0)
+      val root = roots(index)
+      root.base := stage.resources.address
+      root.limit := root.base.pad(33) + 128.U
+      val rootLegal = exact(root, 128.U(65.W), request.owner) &&
+        !overlaps(root, request.view) && !overlaps(root, job.frame) && !overlaps(root, job.sequence) &&
+        !overlaps(root, job.directory) && !overlaps(root, job.geometry) && !overlaps(root, entry.source) &&
+        !overlaps(root, gng)
+      (!active || rootLegal) && (2 until textureStageWords).map(i => !w(base + i)(31, 28).orR).reduce(_ && _)
+    }
+    val distinct =
+      for (i <- roots.indices; j <- 0 until i)
+        yield !scope.stage(i).bindingMap.activeMask.orR || !scope.stage(j).bindingMap.activeMask.orR ||
+          !overlaps(roots(i), roots(j))
+    SixStageTextureTaskResources.legal(scope) && stageEncodings.reduce(_ && _) && distinct.reduce(_ && _) &&
+    (textureStageLowBaseWord + textureStageSplit * textureStageWords until 224).map(w(_) === 0.U).reduce(_ && _)
+  } else (181 until 224).map(w(_) === 0.U).reduce(_ && _) && (226 until 256).map(w(_) === 0.U).reduce(_ && _)
+  private val attachmentMagic =
+    if (checkedTextures) TessellationJointGeometryJobLayout.textureAttachmentMagic
+    else TessellationJointGeometryJobLayout.attachmentMagic
+  private val attachmentVersion =
+    if (checkedTextures) TessellationJointGeometryJobLayout.textureAttachmentVersion else 1
+  private val headerOK = h(0) === attachmentMagic.U &&
+    h(1) === job.geometryBytes && h(2) === attachmentVersion.U && h(3) === 1024.U && h(4) === job.geometryCount &&
     h(5) === request.identity.context && h(6) === request.identity.pass && h(7) === request.identity.generation &&
     (8 until 16).map(h(_) === 0.U).reduce(_ && _)
   private val entryEncoding = !w(2)(31, 2).orR && w(3) === 0.U && !w(7)(31, idWidth).orR &&
     !w(14)(31, 1).orR && w(15) === 1024.U && !w(180)(31, 1).orR &&
     (16 until 80).map(i => !w(i)(31, 8).orR && (w(i)(7) || w(i) === 0.U)).reduce(_ && _) &&
-    (80 until 180).map(w(_) === 0.U).reduce(_ && _) &&
-    (181 until 224).map(w(_) === 0.U).reduce(_ && _) && (226 until 256).map(w(_) === 0.U).reduce(_ && _)
+    (80 until 180).map(w(_) === 0.U).reduce(_ && _) && textureEncoding
   private val gngOK = exact(gng, 1024.U(65.W), request.owner) &&
     !overlaps(gng, request.view) && !overlaps(gng, job.frame) && !overlaps(gng, job.sequence) &&
     !overlaps(gng, job.directory) && !overlaps(gng, job.geometry) && !overlaps(gng, entry.source)
@@ -113,7 +156,8 @@ class TessellationJointGeometryAttachmentReader(
     (!active || raw >= 68.U || !claimed(raw) || origin(raw) === mapping.component(5, 0))
   private val facts = io.submit.bits; private val j = facts.job; private val e = facts.directory.entry
   private val sequenceBase = wide(j.job.sequence.base) + wide(e.sequenceIndex) * wide(j.job.sequenceStride)
-  private val independent = requestLegal(j.request) && TessellationJointGeometryJobLayout.legal(j.job, j.request) &&
+  private val independent = requestLegal(j.request) &&
+    TessellationJointGeometryJobLayout.legal(j.job, j.request, checkedTextures) &&
     j.job.sequenceCount =/= 0.U && facts.directory.domain === j.request.domain &&
     facts.directory.commandId === j.request.commandId && facts.directory.identity.asUInt === j.request.identity.asUInt &&
     e.sequenceIndex < j.job.sequenceCount && entryLegal(e, j.job, j.request) &&

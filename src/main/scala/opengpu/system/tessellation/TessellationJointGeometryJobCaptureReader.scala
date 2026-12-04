@@ -8,8 +8,13 @@ import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse}
 /** Capture independent GNQ7/8/9 v3 metadata only. The enclosing owner supplies immutable authorized references and real
   * mappings; a scope envelope is not authority. No frame, shader, GVS or GNT is executed or admitted by this reader.
   */
-class TessellationJointGeometryJobCaptureReader(config: GpuConfig, idWidth: Int, enabled: Boolean = false)
-    extends Module {
+class TessellationJointGeometryJobCaptureReader(
+    config: GpuConfig,
+    idWidth: Int,
+    enabled: Boolean = false,
+    checkedTextures: Boolean = false
+) extends Module {
+  def this(config: GpuConfig, idWidth: Int, enabled: Boolean) = this(config, idWidth, enabled, false)
   require(config.xLen == 32 && config.lanes == 16 && config.warps == 8 && idWidth > 0 && idWidth <= 12)
   import TessellationJointJobLayout._
   val io = IO(new Bundle {
@@ -64,7 +69,7 @@ class TessellationJointGeometryJobCaptureReader(config: GpuConfig, idWidth: Int,
     when(cancelled || io.cancel) { result.status := 4.U }
       .elsewhen(
         !TessellationJointGeometryJobLayout.encoding(words, q.domain) || !TessellationJointGeometryJobLayout
-          .legal(job, q)
+          .legal(job, q, checkedTextures)
       ) { result.status := 1.U; result.faultAddress := q.view.base }
       .otherwise {
         result.captured.request := q; result.captured.job := job; result.clearOnly := job.sequenceCount === 0.U

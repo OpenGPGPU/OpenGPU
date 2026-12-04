@@ -192,4 +192,70 @@ class TessellationJointGeometryAttachmentReaderSpec extends AnyFlatSpec {
       d.io.completion.bits.status.expect(6.U); d.io.completion.bits.readBytes.expect(0.U)
     }
   }
+
+  it should "capture the GGA2 stage maps and reject invalid or overlapping texture roots" in {
+    simulate(new TessellationJointGeometryAttachmentReader(config, p, 8, enabled = true, checkedTextures = true)) { d =>
+      zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
+      val m = new Memory(d.clock, d.io.memoryRequest, d.io.memoryResponse)
+      val header = Seq[BigInt](BigInt("47474102", 16), 1088, 2, 1024, 1, 7, 8, 9).padTo(16, BigInt(0))
+      val w = attachment()
+      val offsets = Seq(181, 191, 201, 226, 236, 246)
+      for ((base, stage) <- offsets.zipWithIndex) {
+        w(base) = if (stage == 5) BigInt("ffffff80", 16) else BigInt(0x30000 + stage * 0x1000)
+        for (index <- 0 until 16) {
+          val slot = if (stage == 5 && index == 15) 31 else index
+          w(base + 1) |= BigInt(1) << slot
+          w(base + 2 + slot / 4) |= BigInt(80 + index) << (7 * (slot % 4))
+        }
+      }
+      m.put(0xc000, header.toArray)
+      m.put(0x10000, program(0))
+      def run(entry: Array[BigInt], status: Int): Unit = {
+        m.clearReads(); m.put(0xc040, entry)
+        submit(d.io.submit.bits, 0)
+        d.io.submit.bits.job.job.geometryVersion.poke(2.U)
+        d.io.submit.valid.poke(true.B)
+        m.until("texture attachment submit")(d.io.submit.ready.peek().litToBoolean); m.tick()
+        d.io.submit.valid.poke(false.B)
+        m.until("texture attachment result")(d.io.completion.valid.peek().litToBoolean)
+        val result = d.io.completion.bits
+        result.status.expect(status.U)
+        result.readBytes.expect((if (status == 0) 2112 else 1088).U)
+        if (status == 0) {
+          val scope = result.captured.textures.get
+          scope.identity.context.expect(7.U); scope.identity.pass.expect(8.U); scope.identity.generation.expect(9.U)
+          for ((base, stage) <- offsets.zipWithIndex) {
+            val recorded = scope.stage(stage)
+            recorded.resources.version.expect(2.U)
+            recorded.resources.address.expect(w(base).U)
+            recorded.bindingMap.activeMask.expect(w(base + 1).U)
+            for (i <- 0 until 8) recorded.bindingMap.words(i).expect(w(base + 2 + i).U)
+          }
+          val held = result.peek().litValue
+          m.put(0xc040, Array.fill[BigInt](256)(0)); m.tick()
+          assert(result.peek().litValue == held)
+        } else assert(result.captured.peek().litValue == 0)
+        d.io.completion.ready.poke(true.B); m.tick(); d.io.completion.ready.poke(false.B)
+        assert(m.empty)
+      }
+      run(w, 0)
+      val overLimit = w.clone()
+      overLimit(247) |= BigInt(1) << 30
+      overLimit(255) |= BigInt(1) << 14
+      run(overLimit, 1)
+      for (
+        (word, invalid) <- Seq[(Int, BigInt)](
+          246 -> BigInt("ffffffc0", 16),
+          246 -> (w(181) + 64),
+          246 -> 0x10000,
+          255 -> (BigInt(1) << 28),
+          211 -> 1,
+          183 -> ((w(183) & ~BigInt(127)) | 81)
+        )
+      ) {
+        val bad = w.clone(); bad(word) = invalid; run(bad, 1)
+      }
+      run(w, 0)
+    }
+  }
 }
