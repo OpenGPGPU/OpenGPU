@@ -194,12 +194,14 @@ class TessellationVertexPatchSource(
     shared: SharedCuShaderConfig,
     useSramBlackBoxes: Boolean = false,
     payload: Option[ShaderPayloadConfig] = None,
-    payloadOwner: Int = 0
+    payloadOwner: Int = 0,
+    checkedTextures: Boolean = false
 ) extends Module {
   private val payloadConfig = payload
   private val sharedConfig = shared
   val io = IO(new Bundle {
     val task = Flipped(Decoupled(new TessellationVertexPatchTask(p)))
+    val stageTextures = Option.when(checkedTextures)(Input(new SixStageTextureStageResources))
     val completion = Decoupled(new TessellationVertexPatchCompletion)
     val load = Decoupled(new TessellationPatchAccess); val reply = Flipped(Decoupled(new TessellationContextReply))
     val seal = Decoupled(Bool()); val cancelPatch = Output(Bool())
@@ -211,8 +213,18 @@ class TessellationVertexPatchSource(
   })
   private val publisher = Module(new TessellationVertexPatchPublisher(p))
   private val vertex = Module(
-    new VertexShaderStage(config, p, sharedConfig, useSramBlackBoxes, payload, payloadOwner, drawSlices = true)
+    new VertexShaderStage(
+      config,
+      p,
+      sharedConfig,
+      useSramBlackBoxes,
+      payload,
+      payloadOwner,
+      drawSlices = true,
+      checkedTextures = checkedTextures
+    )
   )
+  io.stageTextures.foreach(stage => vertex.io.stageTextures.get := RegEnable(stage, io.task.fire))
   publisher.io.task <> io.task; io.completion <> publisher.io.completion
   vertex.io.draw <> publisher.io.sourceDraw; vertex.io.slice.get := publisher.io.sourceSlice
   publisher.io.sourceOut <> vertex.io.out; publisher.io.sourceCompletion <> vertex.io.completion

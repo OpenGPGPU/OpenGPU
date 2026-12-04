@@ -246,11 +246,15 @@ static int jg_capture(struct jg_capture *c)
 static struct opengpu_tessellation_vertex_outer_source_v2 jg_outer(const struct jg_capture *c)
 {
     const struct opengpu_protected_tessellation_joint_geometry_source *s=&c->s;
-    return (struct opengpu_tessellation_vertex_outer_source_v2){.version=2,.context=s->context,.pass=s->pass,
+    struct opengpu_tessellation_vertex_outer_source_v2 outer={.version=2,.context=s->context,.pass=s->pass,
         .generation=s->generation,.draws=s->draws,.draws_bytes=s->draws_bytes,.plans=s->draw_plans,
         .draw_count=s->draw_count,.plan_count=s->draw_plan_count,.invocations=s->invocations,.ranges=s->ranges,
         .invocation_count=s->invocation_count,.range_count=s->range_count,
         .profile={1,2,16,8,true,s->profile.scalar_fpu,true}};
+    if (s->profile.checked_textures && s->textures)
+        opengpu_six_stage_texture_authorize_units(&s->textures->maps[OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX],
+            outer.texture_units);
+    return outer;
 }
 static int jg_indices(u32 count,u32 **output)
 {

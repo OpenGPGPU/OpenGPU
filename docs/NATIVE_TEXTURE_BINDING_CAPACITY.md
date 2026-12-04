@@ -151,16 +151,21 @@ shared texture pool exported exactly 2.25. The fixture also checked
 cancellation with a held texel reply, a physical read fault and healthy reuse
 without reset.
 
-The five-stage Mesa producer compiled original TCS, TES and GS texture
+The five-stage Mesa producer compiled original VS, TCS, TES and GS texture
 instructions into a version-3 DRM draw in each tessellation domain. Linux
 ASan/UBSan verified all 96 retained bindings from their actual read-only Sv32
 windows after the producer released its texture reference. Each stage maps
 API unit 95 to private slot 15. The independent replay oracle checks the
 placed GGA2 table and the original texel bytes, and expects the TES fetch,
-GS sample and GS size results in distinct MRT channels.
+GS sample, GS size and VS fetch results in distinct MRT channels.
 
-P19 still requires real shader replay through this factory and the checked
-protected VS, FS and compute paths.
+The two-CU vertex patch fixture executes a literal checked VS fetch at
+API unit 95 in private slot 31 and verifies the actual texel read and patch
+value. It also exercises a held reply during cancellation and healthy
+reuse while the independent compute CU awaits memory.
+
+Full original-shader replay through the factory and the protected FS and
+compute texture paths remain pending.
 
 ```sh
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
@@ -179,6 +184,8 @@ python3 -B scripts/test_protected_tessellation_joint_geometry_host.py
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.TessellationJointGeometryHostProtocolSpec' \
   'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "opt-in checked joint geometry factory"'
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.TessellationVertexPatchSourceSpec -- -z "read a checked texture"'
 ```
 
 With the configured Mesa and DRM compiler inputs, build and replay the

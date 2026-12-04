@@ -74,7 +74,7 @@ static struct opengpu_native_five_program *native_five_compile(struct pipe_conte
      * No later stage is relinked with an unrelated VS or placeholder FS. */
     struct opengpu_native_five_input captured=*input;
     for (unsigned s = 0; s < 5; ++s) {
-        if (captured.textures[s].samplers && (!checked_textures || s == 0 || s == 4)) {
+        if (captured.textures[s].samplers && (!checked_textures || s == 4)) {
             errno = ENOTSUP;
             return NULL;
         }
@@ -106,7 +106,12 @@ static struct opengpu_native_five_program *native_five_compile(struct pipe_conte
     struct opengpu_native_tess_packing a,b,c;
     if(opengpu_native_tess_pack(captured.maps+1,&a)||opengpu_native_tess_pack(captured.maps+2,&b)||
         opengpu_native_tess_pack(captured.maps+4,&c)||!c.position)goto fail;
-    if(opengpu_native_vertex_tess_compile(tokens[0],128,&p->d.vertex_layout,&p->d.vertex))goto fail;
+    const int vertex_emission = captured.textures[0].samplers
+        ? opengpu_native_vertex_tess_compile_checked_texture(tokens[0], captured.words[0], 128,
+            &captured.textures[0], &p->d.vertex_layout, &p->d.vertex)
+        : opengpu_native_vertex_tess_compile(tokens[0], 128, &p->d.vertex_layout, &p->d.vertex);
+    if (vertex_emission)
+        goto fail;
     struct opengpu_native_tess_layout layout[2];
     const bool control_texture = captured.textures[1].samplers != 0;
     const bool evaluation_texture = captured.textures[2].samplers != 0;

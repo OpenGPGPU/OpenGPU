@@ -1387,7 +1387,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
         image_atomics_enabled || storage_atomics_enabled || counter_enabled ||
         shared_base || shared_bytes || shared_lanes || buffer_image_size_enabled || shared_atomics_enabled))
         return false;
-    if (checked_texture && !geometry_profile)
+    if (checked_texture && !native_graphics_profile)
         return false;
     if (uniform_enabled && ((!all_kernarg_writable && !native_graphics_profile) || fragment_ops_enabled))
         return false;
@@ -2399,8 +2399,10 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                 break;
             }
             if (function == 3u && rd == 0u && unmasked) {
-                if (!texture_enabled || !state.vector_length ||
+                if ((!texture_enabled && !checked_texture) || !state.vector_length ||
                     !vector_defined[rs1] || !vector_defined[rs2])
+                    return false;
+                if (checked_texture && funct3 && !(state.texture_parameter_pairs & 1u))
                     return false;
                 state.texture_parameter_pairs = funct3 == 0u ? 1u :
                     state.texture_parameter_pairs | (1u << funct3);
@@ -2408,7 +2410,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                 break;
             }
             if (texture_result && unmasked) {
-                if (!texture_enabled || !state.vector_length ||
+                if ((!texture_enabled && !checked_texture) || !state.vector_length ||
                     !vector_defined[rs1] || !vector_defined[rs2] ||
                     (function == 2u &&
                      (!(state.vector_packet_valid & (1u << rs1)) ||
@@ -2421,6 +2423,10 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                            values[state.vector_packet_sources[rs1]].offset +
                            64ull * batch_capacity > kernarg_size))) ||
                     ((function == 4u || function == 5u || function == 28u || function == 29u) && state.texture_parameter_pairs != 0xffu))
+                    return false;
+                /* Vector units are resolved per lane against the immutable
+                 * stage map. The checked route has no legacy address op. */
+                if (checked_texture && (!rd || function < 4u || function > 6u))
                     return false;
             } else if ((insn & 0xfe0ff07fu) == 0x3200002bu ||
                        (insn & 0xfe0ff07fu) == 0x3600002bu) {
@@ -2643,13 +2649,14 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
  * task views: input flags/built-ins and any tail staging remain read-only.
  * FS depth and output-control arrays belong to the writable output prefix.
  * Sample inputs require their separately discovered GSS1 contract. */
-static inline bool opengpu_native_shader_validate_words_sample_inputs(
+static inline bool opengpu_native_shader_validate_words_sample_inputs_checked(
     const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
     opengpu_shader_u64 kernarg_size, opengpu_shader_u32 capacity,
     opengpu_shader_u32 stage, opengpu_shader_u32 version,
     opengpu_shader_u32 attributes, opengpu_shader_u32 varyings,
     opengpu_shader_u32 colors, bool scalar_fpu_enabled,
-    bool owned_uniforms, bool geometry_inputs_enabled, bool sample_inputs_enabled)
+    bool owned_uniforms, bool geometry_inputs_enabled, bool sample_inputs_enabled,
+    const opengpu_shader_u32 *checked_texture_units)
 {
     opengpu_shader_u32 start, end;
     if (stage > 1 || attributes > 16 || varyings > 16 || colors > 4 ||
@@ -2676,7 +2683,20 @@ static inline bool opengpu_native_shader_validate_words_sample_inputs(
         false, false, false, scalar_fpu_enabled, capacity,
         (opengpu_shader_u32 *)0, (opengpu_shader_u32 *)0,
         false, false, false, false, false, false, false,
-        owned_uniforms, 0, 0, 0, false, false, true, false, NULL, NULL);
+        owned_uniforms, 0, 0, 0, false, false, true, false, NULL, checked_texture_units);
+}
+
+static inline bool opengpu_native_shader_validate_words_sample_inputs(
+    const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
+    opengpu_shader_u64 kernarg_size, opengpu_shader_u32 capacity,
+    opengpu_shader_u32 stage, opengpu_shader_u32 version,
+    opengpu_shader_u32 attributes, opengpu_shader_u32 varyings,
+    opengpu_shader_u32 colors, bool scalar_fpu_enabled,
+    bool owned_uniforms, bool geometry_inputs_enabled, bool sample_inputs_enabled)
+{
+    return opengpu_native_shader_validate_words_sample_inputs_checked(words, word_count,
+        kernarg_size, capacity, stage, version, attributes, varyings, colors, scalar_fpu_enabled,
+        owned_uniforms, geometry_inputs_enabled, sample_inputs_enabled, NULL);
 }
 
 /* New internal ordinary PrimitiveID transport, independent of GS and GSS1.

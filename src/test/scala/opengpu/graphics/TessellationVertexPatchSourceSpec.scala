@@ -13,12 +13,13 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 
 /** Sliced VS instruction fixture with physical CUs and a patch SRAM. */
-private class TessellationVertexPatchSourceHarness extends Module {
+private class TessellationVertexPatchSourceHarness(checkedTextures: Boolean) extends Module {
   val config = GpuConfig(lanes = 16, warps = 8, l2Sets = 8, l2Ways = 2)
   val p = VertexShaderStageConfig(VertexInputFetchConfig(1, 1), 1)
   private val slots = GpuSystem.totalMemoryTransactions(2, 4, 4)
   val io = IO(new Bundle {
     val task = Flipped(Decoupled(new TessellationVertexPatchTask(p)))
+    val stageTextures = Option.when(checkedTextures)(Input(new SixStageTextureStageResources))
     val completion = Decoupled(new TessellationVertexPatchCompletion)
     val inspect = Flipped(Decoupled(new TessellationPatchAccess))
     val inspected = Decoupled(new TessellationPatchReply)
@@ -35,7 +36,9 @@ private class TessellationVertexPatchSourceHarness extends Module {
     val computeTrap = Output(Bool())
     val graphicsOwned = Output(UInt(2.W))
   })
-  private val source = Module(new TessellationVertexPatchSource(config, p, SharedCuShaderConfig(2)))
+  private val source = Module(
+    new TessellationVertexPatchSource(config, p, SharedCuShaderConfig(2), checkedTextures = checkedTextures)
+  )
   private val store = Module(new TessellationPatchStore(zeroOnBegin = true))
   private val system = Module(
     new GpuSystem(
@@ -82,6 +85,7 @@ private class TessellationVertexPatchSourceHarness extends Module {
   io.task.ready := state === State.idle && store.io.begin.ready
   store.io.beginResult.ready := state === State.opening
   source.io.task.valid := state === State.start; source.io.task.bits := task
+  io.stageTextures.foreach(stage => source.io.stageTextures.get := RegEnable(stage, io.task.fire))
   io.completion.valid := state === State.running && source.io.completion.valid
   io.completion.bits := source.io.completion.bits
   source.io.completion.ready := state === State.running && io.completion.ready
@@ -131,7 +135,7 @@ class TessellationVertexPatchSourceSpec extends AnyFlatSpec {
   }
   private def vectorMemory(base: Int, reg: Int, write: Boolean): BigInt =
     (BigInt(1) << 25) | (BigInt(base) << 15) | (BigInt(6) << 12) | (BigInt(reg) << 7) | (if (write) 0x27 else 7)
-  private def program: Seq[BigInt] = {
+  private def program(checkedTextures: Boolean): Seq[BigInt] = {
     val stride = 16 * 8 * 4
     val code = mutable.ArrayBuffer[BigInt](
       (BigInt(2) << 20) | (BigInt(8) << 15) | (BigInt(1) << 12) | (BigInt(7) << 7) | 0x13,
@@ -143,10 +147,29 @@ class TessellationVertexPatchSourceSpec extends AnyFlatSpec {
       code ++= address(5, 7, in * stride); code += vectorMemory(5, 1, false)
       code ++= address(6, 7, out * stride); code += vectorMemory(6, 1, true)
     }
+    if (checkedTextures) {
+      def splat(rd: Int, value: Int): Seq[BigInt] =
+        Seq(addi(10, 0, value), (BigInt(0x17) << 26) | (BigInt(1) << 25) | (10 << 15) | (4 << 12) | (rd << 7) | 0x57)
+      def texture(fn: Int, field: Int, rd: Int, a: Int, b: Int): BigInt =
+        (BigInt(fn) << 26) | (BigInt(1) << 25) | (b << 20) | (a << 15) | (field << 12) | (rd << 7) | 0x2b
+      code ++= splat(26, 95)
+      code ++= splat(27, 0)
+      for (pair <- 0 until 8) code += texture(3, pair, 0, 27, 27)
+      code += texture(5, 0, 1, 26, 27)
+      code ++= address(6, 7, 14 * stride)
+      code += vectorMemory(6, 1, true)
+    }
     code += BigInt("30500073", 16); code.toVector
   }
   it should "drain canceled and failed VS patch replies and then seal a reused patch while CU0 awaits memory" in {
-    simulate(new TessellationVertexPatchSourceHarness) { d =>
+    verifyPatches(checkedTextures = false)
+  }
+  it should "read a checked texture at API unit 95 before publishing the owned vertex patch" in {
+    verifyPatches(checkedTextures = true)
+  }
+
+  private def verifyPatches(checkedTextures: Boolean): Unit = {
+    simulate(new TessellationVertexPatchSourceHarness(checkedTextures)) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
       val memory = new Memory(
         d.io.memoryRequest.bits,
@@ -156,7 +179,51 @@ class TessellationVertexPatchSourceSpec extends AnyFlatSpec {
         d.io.memoryResponse.valid,
         d.io.memoryResponse.ready
       )
-      program.zipWithIndex.foreach { case (w, i) => memory.putWord(0x1000 + 4 * i, w) }
+      program(checkedTextures).zipWithIndex.foreach { case (w, i) => memory.putWord(0x1000 + 4 * i, w) }
+      val root = 0x20000; val bindings = 0x21000; val image = 0x22000
+      val level = 0x23000; val sampler = 0x24000; val texels = 0x25000
+      val active = BigInt(1) << 31; val mapped = BigInt(95) << 21
+      if (checkedTextures) {
+        val ids = Seq[BigInt](7, 11, 13)
+        val binding = bindings + 31 * 64
+        def put(base: Int, words: Seq[BigInt]): Unit =
+          words.zipWithIndex.foreach { case (word, i) => memory.putWord(base + 4 * i, word) }
+        put(
+          root,
+          Seq[BigInt](SixStageTextureResources.rootMagic, 128, 1) ++ ids ++
+            Seq[BigInt](0, 32, bindings, binding + 64, 0, image, image + 128, 0, sampler, 0, sampler + 64, 0, active) ++
+            Seq.fill(7)(BigInt(0)) :+ mapped
+        )
+        put(binding, Seq[BigInt](SixStageTextureResources.bindingMagic, 64, 1) ++ ids ++ Seq[BigInt](0, 95))
+        put(
+          image,
+          Seq[BigInt](0x47584901, 128, 1) ++ ids ++
+            Seq[BigInt](
+              0,
+              0,
+              TextureImageFormat.id("RGBA8"),
+              0,
+              0,
+              1,
+              1,
+              1,
+              1,
+              texels,
+              texels + 64,
+              0,
+              1,
+              level,
+              level + 128
+            )
+        )
+        put(
+          level,
+          Seq[BigInt](0x47584c01, 128, 1) ++ ids ++
+            Seq[BigInt](0, 0, 0, texels, texels + 64, 0, texels, 1, 1, 1, 1, 4, 0, 0, 0, 0, 0, 0, 4)
+        )
+        put(sampler, Seq[BigInt](0x47585301, 64, 1) ++ ids ++ Seq[BigInt](0, 1, 1, 0, 0, 0, 0, 0x41700000, 0, 3))
+        memory.putWord(texels, BigInt("ff0000ff", 16))
+      }
       def attr(v: Int, c: Int): BigInt = BigInt(0x3f000000L + v * 256 + c)
       for (v <- 0 until 16; c <- 0 until 4) memory.putWord(0x4000 + v * 16 + c * 4, attr(v, c))
       var compute = new HeldComputeRead(memory)
@@ -248,11 +315,18 @@ class TessellationVertexPatchSourceSpec extends AnyFlatSpec {
           t.components(c).kind.poke((if (c < 4) 0 else 1).U)
           t.components(c).component.poke((c % 4).U)
         }
+        d.io.stageTextures.foreach { stage =>
+          stage.resources.version.poke(SixStageTextureResources.version.U)
+          stage.resources.address.poke(root.U)
+          stage.bindingMap.activeMask.poke(active.U)
+          stage.bindingMap.words(7).poke(mapped.U)
+        }
         d.io.task.valid.poke(true.B)
         until(s"patch ${index + 1} acceptance")(d.io.task.ready.peek().litToBoolean)
         tick()
         d.io.task.valid.poke(false.B)
         zero(t)
+        d.io.stageTextures.foreach(zero)
         if (index > 0) {
           // The staging clear spans every L2 bank. At the final clear ACK, the only
           // remaining shader stores are in a different bank from the compute load.
@@ -308,6 +382,7 @@ class TessellationVertexPatchSourceSpec extends AnyFlatSpec {
           val expected =
             if (rejected || (canceled && (v != 0 || c != 0))) BigInt(0)
             else if (c < 4) attr(vertexId, c)
+            else if (checkedTextures && c == 7) BigInt("3f800000", 16)
             else Vector(BigInt(instance), BigInt(vertexId), BigInt(2), attr(vertexId, 0))(c - 4)
           zero(d.io.inspect.bits); d.io.inspect.bits.vertex.poke(v.U); d.io.inspect.bits.component.poke(c.U)
           d.io.inspect.valid.poke(true.B)
@@ -333,6 +408,7 @@ class TessellationVertexPatchSourceSpec extends AnyFlatSpec {
         }
       }
       assert(launches == draws.size, "VS work did not execute exactly once per patch")
+      if (checkedTextures) assert(memory.seen.exists(r => r.address == texels && !r.write))
     }
   }
 }

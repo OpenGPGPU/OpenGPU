@@ -72,6 +72,9 @@ int opengpu_native_tess_uniform_reflect(const void *,unsigned tokens_words,unsig
     unsigned patch_vertices,struct opengpu_native_tess_layout *);
 int opengpu_native_vertex_tess_compile(const void *,unsigned capacity,
     struct opengpu_native_uniform_layout *,struct opengpu_native_uniform_program *);
+int opengpu_native_vertex_tess_compile_checked_texture(const void *, unsigned token_words, unsigned capacity,
+    const struct opengpu_native_tess_texture_link *, struct opengpu_native_uniform_layout *,
+    struct opengpu_native_uniform_program *);
 int opengpu_native_tess_uniform_emit(const void *, unsigned tokens_words,
     const struct opengpu_native_tess_layout *, struct opengpu_native_tess_program *);
 int opengpu_native_tess_dynamic_reflect(const void *,unsigned tokens_words,unsigned capacity,

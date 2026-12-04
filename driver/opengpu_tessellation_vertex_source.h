@@ -27,6 +27,7 @@ struct opengpu_tessellation_vertex_source {
     struct opengpu_tessellation_vertex_component components[64];
     struct opengpu_tessellation_vertex_plan plan;
     struct opengpu_tessellation_vertex_source_profile profile;
+    u32 texture_units[3];
 };
 /* Record-only, wide canonical validation; it grants no resource/profile or
  * enqueue permission. A linked reader/outer BUILD is still required. */

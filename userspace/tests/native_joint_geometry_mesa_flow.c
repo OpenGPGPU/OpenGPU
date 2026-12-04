@@ -268,7 +268,7 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     }
     assert(buffers[71] && rebound_slot && !opengpu_native_five_bind_ubos(link, pipe, buffers, offsets, sizes));
     if (checked_textures) {
-        for (unsigned s = 1; s < 4; ++s) {
+        for (unsigned s = 0; s < 4; ++s) {
             struct opengpu_native_tess_texture_link sampler;
             assert(!opengpu_tess_frontend_texture_stage_link(link, stages[s], &sampler));
             assert(sampler.samplers == 1 && sampler.units[0] == 95);
@@ -954,7 +954,7 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
     struct opengpu_native_joint_texture_binding *bindings)
 {
     static const uint32_t colors[] = {
-        0xff000001, 0xff000002, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00,
+        0x000000ff, 0xff000002, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00,
     };
     const unsigned stages = OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT;
     const unsigned per_stage = OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS / stages;

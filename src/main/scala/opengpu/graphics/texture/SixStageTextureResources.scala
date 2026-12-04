@@ -42,6 +42,15 @@ class SixStageTextureStageResources extends Bundle {
   val resources = new ShaderTextureResources
   val bindingMap = new SixStageTextureMap
 }
+object SixStageTextureStageResources {
+  def legal(stage: SixStageTextureStageResources): Bool =
+    SixStageTextureResources.legal(stage.resources) && SixStageTextureMap.legal(stage.bindingMap) &&
+      Mux(
+        stage.bindingMap.activeMask.orR,
+        stage.resources.version === SixStageTextureResources.version.U,
+        stage.asUInt === 0.U
+      )
+}
 
 /** Trusted immutable task metadata: API bindings are captured once at actual task acceptance. Numeric fields alone
   * never grant an executable capability; the future protected BUILD must retain the actual resource refs/VM lease.
@@ -53,12 +62,7 @@ class SixStageTextureTaskResources extends Bundle {
 object SixStageTextureTaskResources {
   def legal(s: SixStageTextureTaskResources): Bool = {
     val count = s.stage.map(v => PopCount(v.bindingMap.activeMask).pad(9)).reduce(_ +& _)
-    s.stage
-      .map { v =>
-        SixStageTextureResources.legal(v.resources) && SixStageTextureMap.legal(v.bindingMap) &&
-        Mux(v.bindingMap.activeMask.orR, v.resources.version === SixStageTextureResources.version.U, v.asUInt === 0.U)
-      }
-      .reduce(_ && _) && count <= SixStageTextureResources.combinedUnits.U
+    s.stage.map(SixStageTextureStageResources.legal).reduce(_ && _) && count <= SixStageTextureResources.combinedUnits.U
   }
 }
 

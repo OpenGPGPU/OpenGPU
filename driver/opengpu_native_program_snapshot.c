@@ -22,11 +22,13 @@ int opengpu_native_program_snapshot_append(struct opengpu_private_snapshot *owne
     if(!owner || !view || !profile || !copy_source || !output)return -EINVAL;
     captured_view=*view;view=&captured_view;
     captured_profile=*profile;profile=&captured_profile;
+    bool checked_textures = profile->texture_units[0] || profile->texture_units[1] || profile->texture_units[2];
     if(!view->handle || view->pad ||
         !view->bytes || view->bytes>4u*OPENGPU_SHADER_MAX_INSTRUCTIONS ||
         ((view->offset|view->bytes|view->entry_offset)&3u) ||
         view->entry_offset>=view->bytes || view->offset>~(u64)0-view->bytes ||
         !profile->capacity || profile->capacity>255 || profile->stage>1 ||
+        (checked_textures && profile->stage != 0) ||
         profile->attributes>16 || profile->varyings>16 || profile->colors>4 ||
         !profile->staging_bytes || profile->staging_bytes>0xffffffffu ||
         (!profile->stage && ((profile->version!=1 && profile->version!=2) || profile->colors)) ||
@@ -49,7 +51,13 @@ int opengpu_native_program_snapshot_append(struct opengpu_private_snapshot *owne
     if(ret)goto done;
     for(u32 i=0;i<view->bytes/4;++i)
         words[i]=(u32)bytes[4*i]|(u32)bytes[4*i+1]<<8|(u32)bytes[4*i+2]<<16|(u32)bytes[4*i+3]<<24;
-    if(!opengpu_native_shader_validate_words_geometry_pixel_mask(words+view->entry_offset/4,
+    if (checked_textures) {
+        if (!opengpu_native_shader_validate_words_sample_inputs_checked(words + view->entry_offset / 4,
+            (view->bytes - view->entry_offset) / 4, profile->staging_bytes, profile->capacity,
+            profile->stage, profile->version, profile->attributes, profile->varyings, profile->colors,
+            profile->scalar_fpu, profile->owned_uniforms, profile->geometry_inputs, profile->sample_inputs,
+            profile->texture_units)) { ret = -EINVAL; goto done; }
+    } else if(!opengpu_native_shader_validate_words_geometry_pixel_mask(words+view->entry_offset/4,
         (view->bytes-view->entry_offset)/4,profile->staging_bytes,profile->capacity,
         profile->stage,profile->version,profile->attributes,profile->varyings,profile->colors,
         profile->scalar_fpu,profile->owned_uniforms,profile->geometry_inputs,
