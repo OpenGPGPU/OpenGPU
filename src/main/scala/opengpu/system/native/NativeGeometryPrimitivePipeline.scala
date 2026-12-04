@@ -24,7 +24,8 @@ class NativeGeometryPrimitivePipeline(
     numComputeUnits: Int,
     rawOutputs: Boolean = false,
     exclusiveGsSequence: Boolean = false,
-    sixStageTexture: Boolean = false
+    sixStageTexture: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -45,8 +46,10 @@ class NativeGeometryPrimitivePipeline(
   ) =
     this(config, p, commandIdWidth, numComputeUnits, rawOutputs, false)
   require(numComputeUnits > 0 && commandIdWidth > 0)
+  require(!groupedTexture || sixStageTexture)
   val io = IO(new Bundle {
     val stageTextures = if (sixStageTexture) Some(Input(new SixStageTextureTaskResources)) else None
+    val samplerGrouped = if (groupedTexture) Some(new NativeRgba8TextureRendererPorts(numComputeUnits, 1)) else None
     val task = Flipped(Decoupled(new NativeGeometryPrimitivePipelineTask(p, commandIdWidth)))
     val primitive = Decoupled(new GeometryMappedPrimitive(p))
     val completion = Decoupled(new GeometryPrimitivePipelineResult)
@@ -77,7 +80,8 @@ class NativeGeometryPrimitivePipeline(
       Some(Module(new ShaderUniformExecuteUnit(config, GeometryUniformResources.stage, geometryAvailable = true)))
     else None
   private val sampler =
-    if (sixStageTexture) Some(Module(new CheckedStageTextureCuService(config, commandIdWidth, numComputeUnits, Seq(3))))
+    if (sixStageTexture)
+      Some(Module(new CheckedStageTextureCuService(config, commandIdWidth, numComputeUnits, Seq(3), groupedTexture)))
     else None
   private val textureScope = if (sixStageTexture) Some(Reg(new SixStageTextureTaskResources)) else None
   private val serviceBusy = uniform.map(_.io.busy).getOrElse(false.B) || sampler.map(_.io.busy).getOrElse(false.B)
@@ -169,6 +173,7 @@ class NativeGeometryPrimitivePipeline(
   if (sixStageTexture) {
     val u = sampler.get
     u.io.texture <> io.shared.texture; u.io.namespace := textureScope.get;
+    if (groupedTexture) io.samplerGrouped.get <> u.io.grouped.get
     u.io.uniforms(0) := 0.U.asTypeOf(u.io.uniforms(0))
     u.io.uniforms(0).resources := saved.input.program.uniforms; u.io.selectedStage := 0.U
     u.io.commandId := saved.commandId; u.io.owned := io.shared.owned; u.io.taskIds := io.shared.taskIds

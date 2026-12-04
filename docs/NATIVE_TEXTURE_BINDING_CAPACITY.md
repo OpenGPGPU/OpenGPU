@@ -106,8 +106,14 @@ vertices exported the original patch position and the exact floating-point
 sum of sample, fetch and size results. The fixture supplied the input patch
 and external memory replies.
 
-P19 still requires protected resource admission, grouped texture service and
-full-host replay.
+The same Mesa programs also passed with bilinear RGBA8 through a shared
+texture pool. Both stages issued actual texel-line reads and retired grouped
+results with the fallback flag clear. The pool held its outstanding reply
+through cancellation and distinguished a late physical fault before reusing
+the task. This fixture used one two-CU cluster and 16 response rows.
+
+P19 still requires protected resource admission and full-host routing and
+replay.
 
 ```sh
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
@@ -125,6 +131,10 @@ python3 -B scripts/test_tessellation_uniform_frontend.py --texture --sanitize \
   --build "$texture_out"
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   -Dopengpu.tessellationTexturePrograms="$texture_out/programs/texture" \
+  'testOnly opengpu.system.TessellationCuIsolineSystemClientSpec -- -z "route real TCS and TES samples"'
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  -Dopengpu.tessellationTexturePrograms="$texture_out/programs/texture" \
+  -Dopengpu.tessellationGroupedTexture=1 \
   'testOnly opengpu.system.TessellationCuIsolineSystemClientSpec -- -z "route real TCS and TES samples"'
 ```
 
