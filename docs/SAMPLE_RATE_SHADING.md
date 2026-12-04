@@ -209,6 +209,19 @@ identity checks continue through `prepared()` for either explicit factory.
 python3 -B scripts/test_prepare_native_sample_owner.py
 ```
 
+Fresh preparation from the complete sample factory passed with the two-CU
+640×480 profile and all 112 discovery words. The two older three-domain
+renderers connect the shared image bank's idle assertion to their actual image
+engine drain signal. The complete sample factory's native replay remains pending.
+
+```sh
+python3 -B scripts/prepare_native_owner_flashsim.py --stage prepare \
+  --sample-resources --inline-assertions --java-heap 8G \
+  --output "$PWD/.artifacts/sample-owner"
+python3 -B scripts/prepare_native_owner_flashsim.py --stage check \
+  --output "$PWD/.artifacts/sample-owner"
+```
+
 The ordering and minimum-rate contract follow
 [OpenGL ES 3.2 §13.4.1 and §14.2](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf#page=374)
 and the [GLSL ES 3.20 fragment builtins](https://registry.khronos.org/OpenGL/specs/es/3.2/GLSL_ES_Specification_3.20.html#fragment-shader-special-variables).
