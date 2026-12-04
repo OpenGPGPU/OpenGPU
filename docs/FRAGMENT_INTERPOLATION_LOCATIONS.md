@@ -44,7 +44,6 @@ cancellation and holds an offered reply through backpressure. [GLSL ES 3.20,
 Three Verilator cases cover the four location modes, sample selection at 1×,
 2× and 4×, both triangle orientations, projected lines, points, component 63,
 invalid operands, extrapolation past signed64 edges, cancellation and rebinding.
-The shader instruction, task routing and original Mesa execution are pending.
 
 ```sh
 sbt -batch -Dopengpu.simBackend=verilator \
@@ -63,4 +62,25 @@ retained context against an independent coverage and edge oracle in 1×, 2× and
 ```sh
 sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.RasterInterpolationContextSpec opengpu.graphics.FragmentSamplePlaneSequencerSpec opengpu.graphics.Fp32PrimitiveRasterStageSpec'
+```
+
+## Queries within prepared fragment launches
+
+The prepared fragment stage records each admitted quad in launch order and
+captures the common primitive once. A CU request uses its launch-local lane base
+to find those records. CU ownership comes from the fragment task router. The
+batch returns a warp result to the originating CU, keeps it stable until the
+handshake and holds completion while an accepted request drains. Invalid or
+cancelled requests retire an empty lane mask.
+
+Verilator exercised two CU ports with 128 invocations, including queries across
+quad boundaries, component 63, an out-of-range launch index, cancellation and
+storage reuse. A prepared 4×4 draw also answered a held CU query while running a
+real fragment kernel. The query values matched the independent raster oracle.
+The private shader instruction, host transport and original Mesa execution of
+the explicit interpolation calls remain pending.
+
+```sh
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.FragmentInterpolationBatchSpec opengpu.graphics.PreparedGeometryFragmentPipelineSpec opengpu.graphics.FragmentInterpolationQueryUnitSpec opengpu.graphics.RasterInterpolationContextSpec opengpu.graphics.VertexFragmentImageAdmissionSpec'
 ```

@@ -47,8 +47,55 @@ class VertexFragmentPipeline(
     sampleShading: Boolean = false,
     primitiveIdInput: Boolean = false,
     geometryMaskControl: Boolean = false,
-    checkedFragmentTextures: Boolean = false
+    checkedFragmentTextures: Boolean = false,
+    retainFragmentInterpolation: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      f: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      viewport: Fp32ViewportConfig,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      preparedGeometry: Boolean,
+      depthFormatInput: Boolean,
+      groupedTexture: Boolean,
+      transformFeedback: Boolean,
+      earlyDepthInput: Boolean,
+      geometryInput: Boolean,
+      fragmentImageAvailable: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      geometryMaskControl: Boolean,
+      checkedFragmentTextures: Boolean
+  ) =
+    this(
+      config,
+      p,
+      f,
+      shared,
+      g,
+      viewport,
+      useSramBlackBoxes,
+      payload,
+      payloadOwner,
+      preparedGeometry,
+      depthFormatInput,
+      groupedTexture,
+      transformFeedback,
+      earlyDepthInput,
+      geometryInput,
+      fragmentImageAvailable,
+      sampleShading,
+      primitiveIdInput,
+      geometryMaskControl,
+      checkedFragmentTextures,
+      false
+    )
+
   def this(
       config: GpuConfig,
       p: VertexShaderStageConfig,
@@ -136,6 +183,7 @@ class VertexFragmentPipeline(
 
   require(!transformFeedback || !preparedGeometry, "feedback belongs to original vertex work,not prepared replay")
   require(!sampleShading || preparedGeometry, "sample planes require retained original prepared geometry")
+  require(!retainFragmentInterpolation || preparedGeometry, "interpolation queries require original prepared geometry")
   require(!geometryInput || preparedGeometry, "geometry builtins require a retained prepared primitive")
   require(p.varyings == f.varyings, "vertex and fragment interface capacities must match")
   payload.foreach(q => require(payloadOwner >= 0 && payloadOwner + 1 < q.owners))
@@ -162,6 +210,10 @@ class VertexFragmentPipeline(
     )
     val fragmentImageTask = if (fragmentImageAvailable) Some(Input(new ShaderImageTask)) else None
     val fragmentTextures = Option.when(checkedFragmentTextures)(Input(new SixStageTextureStageResources))
+    val fragmentInterpolation =
+      Option.when(retainFragmentInterpolation)(
+        Vec(shaderConfig.numComputeUnits, new FragmentInterpolationCuPort(config))
+      )
     val payload = payloadConfig.map(q => Vec(2, new FragmentPayloadPort(config, q)))
     val poolPayload = payloadConfig.map(q => Output(Valid(new ShaderPayloadBinding(config, q))))
     val payloadPins = payloadConfig.map(q => Output(Vec(4, Valid(new ShaderPayloadPin(q)))))
@@ -207,9 +259,11 @@ class VertexFragmentPipeline(
       sampleShading = sampleShading,
       primitiveIdInput = primitiveIdInput,
       geometryMaskControl = geometryMaskControl,
-      checkedTextures = checkedFragmentTextures
+      checkedTextures = checkedFragmentTextures,
+      retainInterpolation = retainFragmentInterpolation
     )
   )
+  io.fragmentInterpolation.foreach(_ <> fragment.io.interpolation.get)
   fragment.io.earlyDepth.foreach(_ := io.earlyDepth.get)
   io.fragmentTextures.foreach(stage => fragment.io.stageTextures.get := RegEnable(stage, io.draw.fire))
   private val fragmentImage = if (fragmentImageAvailable) Some(Module(new GraphicsImageDrawCapture)) else None
@@ -238,7 +292,7 @@ class VertexFragmentPipeline(
     ports.cuMask(fragmentIndex) := fragment.io.shared.owned
   }
   private val vertexDraw = Wire(Decoupled(new VertexRasterDraw(p)))
-  private val vertexOut = Wire(Decoupled(new Fp32RasterizedQuad(p, g)))
+  private val vertexOut = Wire(Decoupled(new Fp32RasterizedQuad(p, g, retainFragmentInterpolation)))
   private val vertexCompletion = Wire(Decoupled(new VertexRasterCompletion))
   private val vertexCancel = Wire(Bool()); private val vertexBusy = Wire(Bool())
   private val vertexRequest = Wire(Decoupled(new ComputeMemoryRequest(config, 64, 4)))
@@ -259,7 +313,7 @@ class VertexFragmentPipeline(
     case _                                                 => ()
   }
   if (preparedGeometry) {
-    val raster = Instantiate(new Fp32PrimitiveRasterEngine(p, g, false, 8, sampleShading))
+    val raster = Instantiate(new Fp32PrimitiveRasterEngine(p, g, false, 8, sampleShading, retainFragmentInterpolation))
     raster.io.in.valid := vertexDraw.valid; raster.io.in.bits.primitive := primitive.get;
     raster.io.in.bits.state := vertexDraw.bits.raster
     raster.io.in.bits.centroidMask := centroidMask
