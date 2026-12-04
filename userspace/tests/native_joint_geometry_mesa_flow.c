@@ -561,7 +561,7 @@ static struct opengpu_native_joint_view extra_vertex_attributes(struct pipe_scre
                                                                 unsigned index_size)
 {
     const unsigned last = last_patch_vertex(input_vertices, index_size);
-    const unsigned rows = index_size == 1 ? 256 : last + 1;
+    const unsigned rows = index_size == 1 ? 256 : last + 1 + !index_size;
     struct opengpu_native_joint_view extra = view(screen, rows * AUX_VERTEX_BYTES, 64);
     uint32_t *words = map_view(&extra);
     for (unsigned i = 0; i < input_vertices; ++i) {
@@ -626,7 +626,8 @@ static void make_patch_inputs(struct pipe_screen *screen, unsigned input_vertice
     struct opengpu_native_joint_view *vertices, struct opengpu_native_joint_view *indices)
 {
     const unsigned last_vertex = last_patch_vertex(input_vertices, index_size);
-    *vertices = view(screen, (index_size == 1 ? 256 : last_vertex + 1 + !index_size) * 16, 64);
+    /* The array draw includes one trailing vertex and a guard after it. */
+    *vertices = view(screen, (index_size == 1 ? 256 : last_vertex + 1 + 2 * !index_size) * 16, 64);
     char *positions = map_view(vertices);
     float center = pixel_mask ? -0.25f : -0.375f;
     const float first[4] = {center, center, 0, 1}, second[4] = {-0.75f, -0.75f, 0, 1};
@@ -801,7 +802,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         .start_instance = 7, .instance_count = instanced_patches ? 3 : 1, .take_index_buffer_ownership = index_size != 0};
     const struct pipe_draw_start_count_bias draw = {
         .start = index_size ? indices.offset / index_size + 1 : PATCH_ARRAY_FIRST_VERTEX,
-        .count = input_vertices * (two_patches ? 2 : 1), .index_bias = index_size ? -1 : 0,
+        .count = input_vertices * (two_patches ? 2 : 1) + !index_size, .index_bias = index_size ? -1 : 0,
     };
     if (feedback) {
         if (cpu_preflight)
