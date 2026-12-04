@@ -685,6 +685,49 @@ that crosses a read boundary.
 python3.13 -B scripts/test_build_native_flashsim.py
 ```
 
+## P16 protected admission acceptance
+
+P16 meets the protected TCS/TES program, uniform and GNQ/GNT admission
+contract. Completion takes effect after P39/P40 and this acceptance PR merge
+through protected CI. The product timing and VGA60 gates remain in the
+alignment plan. [Alignment plan](ALIGNMENT_PR_PLAN.md)
+
+- **Verified provider and original GEM ownership.** The production DRM
+  handler checks the profile and typed root before accepting variable-length
+  arrays. The Linux ASan/UBSan recheck passed the 10 ABI tests, host codec
+  checks for GJP2/GJP3/GJP4 and GNZ3, and the submit and BUILD/prepare cases.
+  Seven submit mutations, sixteen joint mutations and ten geometry mutations
+  were rejected at their expected assertions. The checks cover original GEM
+  reservations and producer waits, immutable RX code and R-NX uniform views,
+  writable aliases, rollback, retained references and driver retirement.
+  [DRM submission and actual owner graph](#protected-drm-submission)
+- **Full-factory execution and protected cleanup.** The four-engine two-CU
+  DUT passed 54 original Mesa TCS/TES uniform replays in all three domains.
+  The independent oracle used the Sv32 mappings to check the original
+  UBO/default endpoints, twelve read faults, twelve held-response
+  cancellations and thirty healthy draws. Actual driver retirement and
+  acknowledged PTE/context cleanup passed on the same DUT and RAM.
+  [Complete-factory replay](#complete-factory-uniform-fault-and-cancellation-recovery)
+- **Final protected geometry path.** The later GJP4 replays checked five
+  original executables and 65 stage-local uniform views, independent and
+  shared TCS/TES windows, and snapshots retained across rebinding. The
+  P39/P40 qualification covers owned-patch initialization and isolation,
+  then original VS/TCS/TES execution, fault drain and retirement through the
+  final protected GNQ7/8/9 route.
+  [Uniform sharing and rebinding](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-mesa-uniform-sharing-and-rebinding)
+  [Owned-patch qualification](TESSELLATION_EXECUTION_GAPS.md#joint-qualification-results)
+
+Reproduce the host checks with the pinned Linux sanitizer toolchain.
+[Compiler setup](NATIVE_JOINT_COMPILER_SOURCE.md)
+
+```sh
+export OPENGPU_TEST_SANITIZERS=1
+python3 -B scripts/test_protected_tessellation_joint_abi.py
+python3 -B scripts/test_protected_tessellation_joint_geometry_host.py
+python3 -B scripts/test_protected_tessellation_submit.py --negative-controls
+python3 -B scripts/test_protected_tessellation_joint.py --sanitize --negative-controls
+```
+
 ## Earlier CPU validation and limits
 
 Apple Clang 16 and immutable Linux GCC 13.3 passed the actual owner/MMU fixture
