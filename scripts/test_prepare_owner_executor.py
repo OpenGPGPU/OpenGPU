@@ -109,6 +109,7 @@ class ExecutorTests(unittest.TestCase):
             self.assertEqual((progress['compiled_shards'], progress['cached_shards']), (0, 1))
             self.assertFalse((build / 'dut_0.o').exists())
             self.assertEqual(subprocess.check_output([result.parent / 'executor'], text=True), '2\n')
+            installed_inode = (result.parent / 'executor').stat().st_ino
             retired = self.out / 'retired-donor'
             donor.rename(retired)
             verified = q.verify_qualification(result, kind='native')
@@ -120,6 +121,7 @@ class ExecutorTests(unittest.TestCase):
             result = q.build_executor(self.out, self.flashsim, 'native', reuse_shards_from=source, **flags)
             progress = json.loads((build / 'native-flashsim-progress.json').read_text())
             self.assertEqual((progress['compiled_shards'], progress['cached_shards']), (1, 0))
+            self.assertNotEqual((result.parent / 'executor').stat().st_ino, installed_inode)
             self.assertEqual(subprocess.check_output([result.parent / 'executor'], text=True), '2\n')
 
             donor_model = donor / 'flashsim-dut/dut_0.cpp'
