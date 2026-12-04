@@ -1038,22 +1038,57 @@ class TextureSampleExecuteUnitSpec extends AnyFlatSpec {
     }
 
   it should "return gathered taps for gather opcodes and offset modes" in {
-    simulate(new NativeShaderTextureUnit(GpuConfig(lanes = 4, warps = 2), stage = 2)) { d =>
-      val t = new Driver(d); roots(t.put, stage = 2); t.clear()
-      val raw = BigInt(0x44332211L)
-      val view = install(t.put, t.byte, 15, 3, stage = 2, raw = raw)
-      val row = 2 * 4 + 5; val bytes = 4; val data = view.address - bytes - row
-      for (y <- 0 until 2; x <- 0 until 2; n <- 0 until bytes)
-        t.byte(data + y * row + x * bytes + n, ((raw >> (8 * n)) & 255).toInt)
-      for (mode <- 0 to 2) {
-        val words = Seq(fp(0.75f), fp(0.75f)) ++ Seq.fill(11)(BigInt(0)) ++
-          Seq(BigInt(if (mode == 2) 0x00000021L else 0x11L), BigInt(if (mode == 2) 0x00000043L else 0), BigInt(0))
-        t.parameters(words)
-        val control = (mode << 3)
-        t.issue(false, false, 0, Seq.fill(4)(BigInt(15)), Seq.fill(4)(BigInt(control)), gather = true)
-        t.retire(false, false, Seq(view.expected(0)))
+    simulate(new NativeShaderTextureUnit(GpuConfig(lanes = 4, warps = 2), stage = 1)) { d =>
+      val t = new Driver(d); roots(t.put, stage = 1); t.clear()
+      val unit = 15; val format = TextureImageFormat.id("RGBA8")
+      val swizzle =
+        Seq(TextureImageSwizzle.blue, TextureImageSwizzle.one, TextureImageSwizzle.green, TextureImageSwizzle.red)
+      val palette = Seq(0x44332211L, 0x88776655L, 0xccbbaa99L, 0xffeedd80L).map(BigInt(_))
+      val view = install(t.put, t.byte, unit, format, stage = 1, swizzle = swizzle)
+      val row = 13; val data = view.address - 4 - row
+      for (y <- 0 until 2; x <- 0 until 2; n <- 0 until 4)
+        t.byte(data + y * row + x * 4 + n, ((palette(y * 2 + x) >> (8 * n)) & 255).toInt)
+
+      // A normal mipmapped lookup at clamped LOD 1 would read the other level.
+      val allocation = data - 60; val mipData = allocation + 128; val mipRecord = levels + (unit + 1) * 128
+      t.put(images + unit * 128 + 10 * 4, 1)
+      t.put(images + unit * 128 + 20 * 4, mipRecord + 128)
+      words(
+        t.put,
+        mipRecord,
+        Seq[BigInt](0x47584c01, 128, 1) ++ defaultIdentity ++
+          Seq[BigInt](1, 0, 1, allocation, allocation + 4096, 0, mipData, 1, 1, 1, 1, 4, 0, 0, 0, 0, 0, 0, 4),
+        32
+      )
+      t.put(mipData, 0xffffffffL)
+      t.put(samplers + unit * 64 + 7 * 4, 2)
+      t.put(samplers + unit * 64 + 12 * 4, fp(1.0f))
+      t.put(samplers + unit * 64 + 13 * 4, fp(1.0f))
+
+      def packet(firstOffsets: Int, lastOffsets: Int): Seq[BigInt] =
+        Seq(fp(0.5f), fp(0.5f)) ++ Seq.fill(11)(BigInt(0)) ++ Seq[BigInt](firstOffsets, lastOffsets, 0)
+      val modes = Seq(
+        (0, 0, Seq(2, 3, 1, 0)),
+        (1, 0, Seq(3, 2, 0, 1)),
+        (0xf100, 0x0f10, Seq(0, 3, 2, 1)) // Per-tap offsets (0,0), (1,-1), (0,1), (-1,0).
+      )
+      for (vector <- Seq(false, true); ((first, last, expectedTaps), mode) <- modes.zipWithIndex; component <- 0 to 1) {
+        t.parameters(packet(first, last), vector = vector)
+        val control = BigInt((mode << 3) | (component << 5))
+        for ((texel, tap) <- expectedTaps.zipWithIndex) {
+          t.issue(vector, false, tap, Seq.fill(4)(BigInt(unit)), Seq.fill(4)(control), gather = true)
+          val expected = View(data, format, palette(texel), 0, swizzle).expected(component)
+          t.retire(vector, false, Seq.fill(4)(expected))
+          assert(t.memory.seen.drop(t.before).forall(_.address != mipData))
+        }
       }
-      info("TEXTURE_GATHER_ISA modes3=true componentSelection=true offsetWords=true")
+      for ((word13, word14, mode) <- Seq((1, 0, 0), (0x100, 0, 1), (0x10000, 0, 2), (0, 0x10000, 2), (0, 0, 3))) {
+        t.parameters(packet(word13, word14), vector = false)
+        t.issue(false, false, 0, Seq.fill(4)(BigInt(unit)), Seq.fill(4)(BigInt(mode << 3)), gather = true)
+        t.retire(false, false, Seq(BigInt(0)), fault = true)
+        assert(t.memory.seen.size == t.before)
+      }
+      info("TEXTURE_GATHER_ISA modes3=true scalarVector=true componentSwizzle=true baseMip=true paddingRejected=true")
     }
   }
 }
