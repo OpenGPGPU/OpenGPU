@@ -7,15 +7,19 @@ import opengpu.config.GpuConfig
 import opengpu.graphics._
 import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
+import java.nio.{ByteBuffer, ByteOrder}
+import java.nio.file.{Files, Paths}
 import scala.collection.mutable
 
-private class NativeGeometrySharedCuHarness(config: GpuConfig, p: VertexShaderStageConfig) extends Module {
+private class NativeGeometrySharedCuHarness(config: GpuConfig, p: VertexShaderStageConfig, checked: Boolean = false)
+    extends Module {
   val gpu = Module(
     new GpuSystem(
       config,
       numComputeUnits = 2,
       commandIdWidth = 4,
       transactionsPerCu = 4,
+      enableFpuBackend = checked,
       enableGraphicsKernels = true,
       geometryAvailable = true,
       instructionCacheSets = 4,
@@ -24,7 +28,9 @@ private class NativeGeometrySharedCuHarness(config: GpuConfig, p: VertexShaderSt
       vectorCacheWays = 1
     )
   )
-  val client = Module(new NativeGeometryPrimitivePipeline(config, p, 4, 2))
+  val client = Module(
+    new NativeGeometryPrimitivePipeline(config, p, 4, 2, sixStageTexture = checked, groupedTexture = checked)
+  )
   val io = IO(new Bundle {
     val system = chiselTypeOf(gpu.io)
     val task = Flipped(Decoupled(new NativeGeometryPrimitivePipelineTask(p, 4)))
@@ -32,6 +38,10 @@ private class NativeGeometrySharedCuHarness(config: GpuConfig, p: VertexShaderSt
     val completion = Decoupled(new GeometryPrimitivePipelineResult)
     val uniformRequest = chiselTypeOf(client.io.memoryRequest)
     val uniformResponse = chiselTypeOf(client.io.memoryResponse)
+    val textureScope = Option.when(checked)(Input(new SixStageTextureTaskResources))
+    val textureRequest = Option.when(checked)(Decoupled(new opengpu.core.memory.ComputeMemoryRequest(config, 64, 16)))
+    val textureResponse =
+      Option.when(checked)(Flipped(Decoupled(new opengpu.core.memory.ComputeMemoryResponse(64, 16))))
     val cancel = Input(Bool())
     val trapObserved = Output(Valid(chiselTypeOf(client.io.shared.trap.bits.event)))
   })
@@ -42,6 +52,19 @@ private class NativeGeometrySharedCuHarness(config: GpuConfig, p: VertexShaderSt
   io.uniformRequest <> client.io.memoryRequest; client.io.memoryResponse <> io.uniformResponse
   client.io.invalidate.valid := false.B; client.io.invalidate.bits := 0.U.asTypeOf(client.io.invalidate.bits)
   client.io.invalidateDone.ready := true.B
+  if (checked) {
+    val pool = Module(new NativeRgba8TexturePool(config, numComputeUnits = 2, clients = 1, sharedOutstandingRows = 16))
+    val ports = client.io.samplerGrouped.get
+    client.io.stageTextures.get := io.textureScope.get
+    pool.io.client <> ports.client; pool.io.cuMask := ports.cuMask
+    pool.io.satp := 0.U; pool.io.flush := 0.U.asTypeOf(pool.io.flush)
+    pool.io.invalidate := io.task.fire; pool.io.cancel := io.cancel
+    io.textureRequest.get <> pool.io.memoryRequest(0); pool.io.memoryResponse(0) <> io.textureResponse.get
+    pool.io.pageWalk(0).ready := false.B
+    pool.io.pageWalkResponse(0).valid := false.B
+    pool.io.pageWalkResponse(0).bits := 0.U.asTypeOf(pool.io.pageWalkResponse(0).bits)
+    assert(!pool.io.pageWalk(0).valid)
+  }
 }
 
 class NativeGeometrySharedCuSpec extends AnyFlatSpec {
@@ -261,6 +284,182 @@ class NativeGeometrySharedCuSpec extends AnyFlatSpec {
       info(
         s"NATIVE_GS_SHARED_CU actualCUs=2 lanes=2 warps=2 ownerMask=$owners inputVertices=6 inputComponents=64 invocations=32 maxVertices=256 stage3Uniform=true noResetReuse=true"
       )
+    }
+  }
+
+  it should "execute checked GS texture instructions through the shared CU pool and drain physical replies before reuse" in {
+    val original = sys.props.get("opengpu.geometryTextureProgram").map(Paths.get(_))
+    val positions = Seq[BigInt](0x3e800000, 0, 0, 0x3f800000)
+    val manual = Vector[BigInt](0x05f00513) ++ (0 until 8).map(i => geometry(3) | (BigInt(i) << 12)) ++
+      Vector(geometry(4, 14, 10), geometry(5, 15, 10), geometry(6, 16, 10)) ++
+      (0 until 4).flatMap(i => Seq((BigInt(i) << 20) | 0x593, geometry(32, 12, 0, 11), geometry(33, 0, 11, 12))) ++
+      (4 until 7).flatMap(i => Seq((BigInt(i) << 20) | 0x593, geometry(33, 0, 11, 14 + i - 4))) ++
+      Vector(geometry(35), geometry(36), BigInt("30500073", 16))
+    val code = original.fold(manual) { file =>
+      val bytes = Files.readAllBytes(file)
+      assert(bytes.nonEmpty && bytes.length <= 2048 && bytes.length % 4 == 0)
+      val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+      Vector.fill(bytes.length / 4)(BigInt(Integer.toUnsignedLong(buffer.getInt())))
+    }
+    simulate(new NativeGeometrySharedCuHarness(config, p, checked = true)) { d =>
+      zero(d.io); d.reset.poke(true.B); d.clock.step(2); d.reset.poke(false.B)
+      val sys = d.io.system; sys.graphicsDrained.poke(true.B); sys.graphicsShaderL1Invalidate.ready.poke(true.B)
+      val codeMemory = new WindowRecordTest.Memory(
+        sys.memoryRequest.bits,
+        sys.memoryResponse.bits,
+        sys.memoryRequest.valid,
+        sys.memoryRequest.ready,
+        sys.memoryResponse.valid,
+        sys.memoryResponse.ready
+      )
+      val descriptors = new WindowRecordTest.Memory(
+        d.io.uniformRequest.bits,
+        d.io.uniformResponse.bits,
+        d.io.uniformRequest.valid,
+        d.io.uniformRequest.ready,
+        d.io.uniformResponse.valid,
+        d.io.uniformResponse.ready
+      )
+      val dataRequest = d.io.textureRequest.get; val dataResponse = d.io.textureResponse.get
+      val data = new WindowRecordTest.Memory(
+        dataRequest.bits,
+        dataResponse.bits,
+        dataRequest.valid,
+        dataRequest.ready,
+        dataResponse.valid,
+        dataResponse.ready
+      )
+      val ports = Seq(codeMemory, descriptors, data)
+      val pc = 0x900000
+      code.zipWithIndex.foreach { case (word, index) => codeMemory.putWord(pc + 4 * index, word) }
+      val root = 0x10000; val bindings = 0x11000; val image = 0x12000
+      val level = 0x13000; val sampler = 0x14000; val texels = 0x15000
+      val selected = bindings + 31 * 64
+      val mask = BigInt(1) << 31; val mapped = BigInt(95) << 21
+      val identity = Seq[BigInt](7, 8, 9)
+      def put(address: Int, words: Seq[BigInt]): Unit =
+        words.zipWithIndex.foreach { case (word, index) => descriptors.putWord(address + index * 4, word) }
+      put(
+        root,
+        Seq[BigInt](SixStageTextureResources.rootMagic, 128, 1) ++ identity ++
+          Seq[BigInt](3, 32, bindings, selected + 64, 0, image, image + 128, 0, sampler, 0, sampler + 64, 0, mask) ++
+          Seq.fill(7)(BigInt(0)) :+ mapped
+      )
+      put(
+        selected,
+        Seq[BigInt](SixStageTextureResources.bindingMagic, 64, 1) ++ identity ++ Seq[BigInt](3, 95, 0, 0, 0, 0)
+      )
+      put(
+        image,
+        Seq[BigInt](0x47584901, 128, 1) ++ identity ++
+          Seq[BigInt](
+            0,
+            0,
+            TextureImageFormat.id("RGBA8"),
+            0,
+            0,
+            1,
+            1,
+            1,
+            1,
+            texels,
+            texels + 64,
+            0,
+            1,
+            level,
+            level + 128,
+            0
+          )
+      )
+      put(
+        level,
+        Seq[BigInt](0x47584c01, 128, 1) ++ identity ++
+          Seq[BigInt](0, 0, 0, texels, texels + 64, 0, texels, 1, 1, 1, 1, 4, 0, 0, 0, 0, 0, 0, 4)
+      )
+      put(sampler, Seq[BigInt](0x47585301, 64, 1) ++ identity ++ Seq[BigInt](0, 1, 1, 0, 0, 0, 0, 0x41700000, 0, 3))
+      val rgba = BigInt("ff0000ff", 16)
+      descriptors.putWord(texels, rgba); data.putWord(texels, rgba)
+      var outputs = 0
+      var owners = BigInt(0)
+      val traps = mutable.ArrayBuffer.empty[(BigInt, BigInt, BigInt)]
+      d.io.primitive.ready.poke(true.B)
+      def tick(): Unit = {
+        ports.foreach(_.drive()); ports.foreach(_.capture())
+        owners |= sys.graphicsKernels.get.owned.peek().litValue
+        val trap = d.io.trapObserved
+        if (trap.valid.peek().litToBoolean) {
+          val e = trap.bits
+          traps += ((e.pc.peek().litValue, e.cause.peek().litValue, e.tval.peek().litValue))
+        }
+        if (d.io.primitive.valid.peek().litToBoolean) {
+          val result = d.io.primitive.bits.primitive
+          result.vertexCount.expect(1.U)
+          val vertex = result.vertices(0)
+          positions.zipWithIndex.foreach { case (value, index) => vertex.position(index).expect(value.U) }
+          if (original.nonEmpty) vertex.varyings(0)(0).expect("h40100000".U)
+          else {
+            vertex.varyings(0)(0).expect("h3f800000".U)
+            vertex.varyings(0)(1).expect("h3f800000".U)
+            vertex.varyings(0)(2).expect(1.U)
+          }
+          outputs += 1
+        }
+        d.clock.step()
+      }
+      def until(observed: => Boolean): Unit = {
+        var remaining = 5000
+        while (!observed && remaining > 0) { remaining -= 1; tick() }
+        assert(
+          observed,
+          s"GS texture path stalled cycle=${codeMemory.cycle} outputs=$outputs owners=$owners traps=$traps " +
+            s"reads=${ports.map(_.seen.map(r => (r.address.toString(16), r.tag)).distinct)} " +
+            s"pending=${ports.map(_.pending)} replies=${ports.map(_.reply)}"
+        )
+      }
+      def submit(): Unit = {
+        outputs = 0; zero(d.io.task.bits); zero(d.io.textureScope.get)
+        val t = d.io.task.bits; val q = t.input.primitive; val g = t.input.program
+        t.commandId.poke(4.U); t.firstSequence.poke(10.U); t.input.taskId.poke(19.U)
+        ids(q.identity); q.primitiveId.poke(27.U); q.topology.poke(1.U); q.kind.poke(1.U); q.vertexCount.poke(2.U)
+        for (i <- 0 until 2) {
+          ids(q.vertices(i).identity)
+          positions.zipWithIndex.foreach { case (value, index) => q.vertices(i).position(index).poke(value.U) }
+        }
+        ids(g.identity); g.inputVertices.poke(2.U); g.inputComponents.poke(4.U); g.invocations.poke(1.U)
+        val components = if (original.nonEmpty) 5 else 7
+        g.outputTopology.poke(0.U); g.maxVertices.poke(1.U); g.outputComponents.poke(components.U)
+        g.fragmentVaryingSlots.poke(1.U); g.programVersion.poke(1.U)
+        g.pc.poke(pc.U); g.code.base.poke(pc.U); g.code.limit.poke((pc + code.size * 4).U)
+        g.code.allocationBase.poke(pc.U); g.code.allocationLimit.poke((pc + ((code.size * 4 + 63) & ~63)).U)
+        for (i <- 0 until 4) g.inputSources(i).poke(i.U)
+        for (i <- 0 until components) { g.outputSources(i).valid.poke(true.B); g.outputSources(i).bits.poke(i.U) }
+        val scope = d.io.textureScope.get
+        ids(scope.identity)
+        val stage = scope.stage(3)
+        stage.resources.version.poke(2.U); stage.resources.address.poke(root.U)
+        stage.bindingMap.activeMask.poke(mask.U); stage.bindingMap.words(7).poke(mapped.U)
+        d.io.task.valid.poke(true.B); until(d.io.task.ready.peek().litToBoolean); tick(); d.io.task.valid.poke(false.B)
+        zero(d.io.task.bits); zero(scope)
+      }
+      def finish(status: Int, expected: Int): Unit = {
+        until(d.io.completion.valid.peek().litToBoolean)
+        d.io.completion.bits.status.expect(status.U); d.io.completion.bits.producedPrimitives.expect(expected.U)
+        assert(outputs == expected && ports.forall(m => m.pending.isEmpty && m.reply.isEmpty))
+        d.io.completion.ready.poke(true.B); tick(); d.io.completion.ready.poke(false.B)
+      }
+      submit(); finish(0, 1)
+      assert((descriptors.seen ++ data.seen).exists(_.address == texels))
+      val address = BigInt(texels)
+      for (m <- Seq(descriptors, data)) { m.seen.clear(); m.holdResponseAt = Set(address) }
+      submit(); until(Seq(descriptors, data).exists(_.pending.exists(_.address == address)))
+      d.io.cancel.poke(true.B); tick(); d.io.cancel.poke(false.B)
+      for (_ <- 0 until 6) { d.io.completion.valid.expect(false.B); tick() }
+      Seq(descriptors, data).foreach(_.holdResponseAt = Set.empty)
+      finish(2, 0)
+      Seq(descriptors, data).foreach(_.faultAt = Set(address))
+      submit(); finish(3, 0)
+      Seq(descriptors, data).foreach(_.faultAt = Set.empty)
+      submit(); finish(0, 1)
     }
   }
 }
