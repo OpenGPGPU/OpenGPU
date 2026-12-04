@@ -11,6 +11,8 @@ int opengpu_native_sample_context_runtime(struct pipe_context *,struct opengpu_n
 struct opengpu_native_graphics_program *opengpu_native_sample_program_create(struct pipe_context *,const void *,const void *);
 int opengpu_native_sample_program_sources(struct pipe_context *,const struct opengpu_native_graphics_program *,
     struct opengpu_native_graphics_sources *);
+/* Multisampled draws capture the bound Gallium alpha-to-coverage state.
+ * An enabled state requires GSS2. Failure leaves the encoding untouched. */
 int opengpu_native_sample_draw_encode(const struct opengpu_native_draw_request *,struct opengpu_native_draw_encoding *);
 struct opengpu_native_sample_submit_sources {
     const struct opengpu_native_sample_runtime *runtime;
