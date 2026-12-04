@@ -25,29 +25,37 @@ class ProcessRow:
         return not self.state.startswith(('Z', 'X'))
 
 
+def _read_process_rows():
+    result = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid=,pgid=,stat=,lstart='],
+        env=dict(os.environ, LC_ALL='C'), text=True, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, check=True, timeout=2)
+    rows = {}
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) != 9:
+            raise ValueError('unknown process-table row')
+        pid, parent, group = map(int, fields[:3])
+        # macOS can report '?' or '?E' while a process starts or exits.
+        # Retain it as potentially live; ownership still needs the native
+        # birth identity and session/group checks below.
+        if pid <= 0 or parent < 0 or group < 0 or not (fields[3][0].isalpha() or fields[3][0] == '?'):
+            raise ValueError('invalid process identity')
+        rows[pid] = ProcessRow(parent, group, fields[3], ' '.join(fields[4:]))
+    if not rows:
+        raise ValueError('empty process observation')
+    return rows
+
+
 def process_rows():
-    """Include unreaped leaders so short commands retain their PID identity."""
-    try:
-        result = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid=,pgid=,stat=,lstart='],
-            env=dict(os.environ, LC_ALL='C'), text=True, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, check=True, timeout=2)
-        rows = {}
-        for line in result.stdout.splitlines():
-            fields = line.split()
-            if len(fields) != 9:
-                raise ValueError('unknown process-table row')
-            pid, parent, group = map(int, fields[:3])
-            # macOS can report '?' or '?E' while a process starts or exits.
-            # Retain it as potentially live; ownership still needs the native
-            # birth identity and session/group checks below.
-            if pid <= 0 or parent < 0 or group < 0 or not (fields[3][0].isalpha() or fields[3][0] == '?'):
-                raise ValueError('invalid process identity')
-            rows[pid] = ProcessRow(parent, group, fields[3], ' '.join(fields[4:]))
-        if not rows:
-            raise ValueError('empty process observation')
-        return rows
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise CleanupIncomplete('cannot enumerate owned processes; preserve command inputs') from error
+    """Observe a complete process table, including unreaped leaders."""
+    for attempt in range(3):
+        try:
+            return _read_process_rows()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            # Re-read the complete table while children from a large build
+            # are starting or exiting. A partial table cannot authorize cleanup.
+            if attempt == 2:
+                raise CleanupIncomplete(f'cannot enumerate owned processes: {error}; preserve command inputs') from error
 
 
 class OwnedProcesses:
@@ -200,7 +208,7 @@ def run_bounded(command, memory_mib, timeout_seconds):
         try:
             while True:
                 _, owned, exited = tree.observe()
-                budget.check({pid: tree.births[pid] for pid in owned})
+                budget.check({pid: tree.native_births[pid] for pid in owned}, verify_native_birth=True)
                 if time.monotonic() - started > timeout_seconds:
                     raise TimeoutError('owner command deadline exceeded')
                 if exited:

@@ -226,6 +226,14 @@ if not {early_exit!r}:time.sleep(30)
                 self.assertEqual(row.state, state)
                 self.assertTrue(row.live)
 
+    def test_process_table_retries_an_incomplete_snapshot(self):
+        good = '42 1 42 S Mon Jan 1 00:00:00 2024\n'
+        with patch.object(bounded.subprocess, 'run', side_effect=[
+                subprocess.TimeoutExpired('/bin/ps', 2), Mock(stdout='42 1 42 ?E -\n'),
+                Mock(stdout=good)]) as run:
+            self.assertEqual(bounded.process_rows()[42].parent, 1)
+            self.assertEqual(run.call_count, 3)
+
     def test_transient_state_still_requires_native_identity_and_group_ownership(self):
         snapshot = f'42 {os.getpid()} 42 ?E Mon Jan 1 00:00:00 2024\n'
         with patch.object(bounded.subprocess, 'run', return_value=Mock(stdout=snapshot)), \
