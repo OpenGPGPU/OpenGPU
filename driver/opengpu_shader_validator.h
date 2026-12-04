@@ -3254,6 +3254,24 @@ static inline bool opengpu_compute_shader_validate_words_checked_textures(
         checked_texture_units);
 }
 
+static inline bool opengpu_compute_shader_validate_words_shared_atomics(
+    const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
+    opengpu_shader_u64 kernarg_size, opengpu_shader_u32 local_items,
+    bool scalar_fpu_enabled, bool word_atomics_enabled, bool texture_enabled,
+    bool storage_enabled, bool image_enabled, bool image_atomics_enabled,
+    bool storage_atomics_enabled, bool counter_enabled, bool uniform_enabled,
+    opengpu_shader_u32 shared_base, opengpu_shader_u32 shared_bytes,
+    opengpu_shader_u32 shared_lanes, bool buffer_image_size_enabled,
+    bool shared_atomics_enabled)
+{
+    return opengpu_compute_shader_validate_words_checked_textures(
+        words, word_count, kernarg_size, local_items, scalar_fpu_enabled,
+        word_atomics_enabled, texture_enabled, storage_enabled, image_enabled,
+        image_atomics_enabled, storage_atomics_enabled, counter_enabled,
+        uniform_enabled, shared_base, shared_bytes, shared_lanes,
+        buffer_image_size_enabled, shared_atomics_enabled, NULL);
+}
+
 /* Enable word atomics only from the ABI-v2 GCR1 WORD_ATOMICS flag. */
 static inline bool opengpu_compute_shader_validate_words_features(
     const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
