@@ -42,9 +42,9 @@ int opengpu_geometry_program_snapshot_append(struct opengpu_private_snapshot *ow
     if(ret)goto done;
     for(u32 i=0;i<view->bytes/4;++i)
         words[i]=(u32)bytes[4*i]|(u32)bytes[4*i+1]<<8|(u32)bytes[4*i+2]<<16|(u32)bytes[4*i+3]<<24;
-    if(!opengpu_geometry_shader_validate_words(words+view->entry_offset/4,
+    if(!opengpu_geometry_shader_validate_words_checked(words+view->entry_offset/4,
         (view->bytes-view->entry_offset)/4,profile->version,profile->scalar_fpu,
-        profile->owned_uniforms,profile->geometry_enabled)) {ret=-EINVAL;goto done;}
+        profile->owned_uniforms,profile->geometry_enabled,profile->texture_units)) {ret=-EINVAL;goto done;}
     ret=opengpu_private_snapshot_append_code(owner,bytes,allocation_bytes,&result.segment);
     if(!ret){result.entry_offset=view->entry_offset;*output=result;}
 done:

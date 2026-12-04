@@ -15,8 +15,10 @@ def main():
     parser.add_argument('--sanitize', action='store_true')
     parser.add_argument('--program',type=Path,help='offline original LE GS words, 1..512 words; no ISA execution')
     parser.add_argument('--owned-uniforms',action='store_true',help='explicit synthetic CPU profile permission for this program')
+    parser.add_argument('--texture-api-unit',type=int,choices=range(96),help='original API unit authorized in the offline GS profile')
     args = parser.parse_args()
     if args.owned_uniforms and not args.program:parser.error('--owned-uniforms requires --program')
+    if args.texture_api_unit is not None and not args.program:parser.error('--texture-api-unit requires --program')
     if args.program and (args.program.is_symlink() or not args.program.is_file()):parser.error('--program must be a regular nonsymlink file')
     temporary_root = ROOT / '.artifacts'
     temporary_root.mkdir(exist_ok=True)
@@ -39,6 +41,7 @@ def main():
                        check=True, env=environment)
         command=[str(out / 'test')]
         if args.program:command += [str(args.program.resolve()),'1' if args.owned_uniforms else '0']
+        if args.texture_api_unit is not None:command.append(str(args.texture_api_unit))
         subprocess.run(command, check=True, env=environment)
 
 

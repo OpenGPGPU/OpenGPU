@@ -20,6 +20,7 @@ typedef int64_t opengpu_shader_s64;
 #endif
 
 #include "opengpu_shared_own_proof.h"
+#include "opengpu_six_stage_texture_abi.h"
 
 #define OPENGPU_SHADER_MAX_INSTRUCTIONS OPENGPU_SHARED_OWN_MAX_STORES
 #define OPENGPU_SHADER_MAX_FORWARD_BRANCHES 4u
@@ -1342,7 +1343,8 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
     bool uniform_enabled, opengpu_shader_u32 shared_base,
     opengpu_shader_u32 shared_bytes, opengpu_shader_u32 shared_lanes,
     bool buffer_image_size_enabled, bool shared_atomics_enabled,
-    bool native_graphics_profile, bool geometry_profile, struct opengpu_shared_own_proof *proofs)
+    bool native_graphics_profile, bool geometry_profile, struct opengpu_shared_own_proof *proofs,
+    const opengpu_shader_u32 *checked_texture_units)
 {
     opengpu_shader_u64 stride, output_start, output_end;
     struct opengpu_shader_state state = { 0 };
@@ -1355,6 +1357,8 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
     bool divergent_exit = false;
     bool simt_program = false, scalar_branch_seen = false;
     bool simt_compatible = true, scoped_barrier = false;
+    const bool checked_texture = checked_texture_units &&
+        (checked_texture_units[0] || checked_texture_units[1] || checked_texture_units[2]);
     opengpu_shader_u32 simt_depth = 0;
     opengpu_shader_u32 i, branch, input_reads = 0, output_writes = 0;
 
@@ -1373,9 +1377,8 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
     /* The advertised fragment batch capacity occupies eight ABI bits. */
     if (!words || !word_count || !batch_capacity || batch_capacity > 255)
         return false;
-    /* The initial geometry dialect has a single scalar invocation and no
-     * ordinary memory, vector, texture or compute resource instructions. It
-     * must not inherit SoA pointer/range assumptions from the VS/FS validator. */
+    /* Geometry has a single scalar invocation. It cannot inherit SoA
+     * pointer/range permissions from the VS/FS validator. */
     if (geometry_profile && (!native_graphics_profile || batch_capacity != 1u ||
         launch_capacity || kernarg_size != 4u || output_start_slice || output_end_slice != 1u))
         return false;
@@ -1383,6 +1386,8 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
         texture_enabled || word_atomics_enabled || storage_enabled || image_enabled ||
         image_atomics_enabled || storage_atomics_enabled || counter_enabled ||
         shared_base || shared_bytes || shared_lanes || buffer_image_size_enabled || shared_atomics_enabled))
+        return false;
+    if (checked_texture && !geometry_profile)
         return false;
     if (uniform_enabled && ((!all_kernarg_writable && !native_graphics_profile) || fragment_ops_enabled))
         return false;
@@ -2171,11 +2176,13 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                 opengpu_shader_define_integer(&state, rd);
                 break;
             }
-            if (!texture_enabled || !scalar_defined[rs1] ||
+            if ((!texture_enabled && !checked_texture) || !scalar_defined[rs1] ||
                 !scalar_defined[rs2])
                 return false;
             if (funct7 == 3u && rd == 0u) {
                 /* Pair zero starts a new complete on-chip operand tuple. */
+                if (checked_texture && funct3 && !(state.texture_parameter_pairs & 1u))
+                    return false;
                 state.texture_parameter_pairs = funct3 == 0u ? 1u :
                     state.texture_parameter_pairs | (1u << funct3);
                 break;
@@ -2184,6 +2191,21 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                 (funct7 != 2u && funct7 != 4u && funct7 != 5u && funct7 != 6u && funct7 != 28u && funct7 != 29u) ||
                 ((funct7 == 4u || funct7 == 5u || funct7 == 28u || funct7 == 29u) && state.texture_parameter_pairs != 0xffu))
                 return false;
+            if (checked_texture) {
+                opengpu_shader_u32 unit = rs1 ? (opengpu_shader_u32)lhs.offset : 0;
+                opengpu_shader_u32 control = rs2 ? (opengpu_shader_u32)rhs.offset : 0;
+                if (!rd || (rs1 && lhs.kind != OPENGPU_SHADER_VALUE_CONSTANT) ||
+                    unit >= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
+                    !(checked_texture_units[unit / 32u] & (1u << (unit % 32u))))
+                    return false;
+                if (funct7 == 4u || funct7 == 5u) {
+                    if ((rs2 && rhs.kind != OPENGPU_SHADER_VALUE_CONSTANT) ||
+                        (funct7 == 5u ? control != 0u : control >= 8u || (control & 3u) == 3u))
+                        return false;
+                } else if (funct7 != 6u) {
+                    return false;
+                }
+            }
             /* A packet read must retain the existing bounded-memory sandbox.
              * Loaded/unknown addresses cannot authorize an indirect GXQ1 read.
              * The uniform tail is immutable; private local payloads are not
@@ -2537,7 +2559,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
         texture_backings_disjoint, storage_enabled, image_enabled,
         image_atomics_enabled, storage_atomics_enabled, counter_enabled,
         uniform_enabled, shared_base, shared_bytes, shared_lanes,
-        buffer_image_size_enabled, shared_atomics_enabled, false, false, proofs);
+        buffer_image_size_enabled, shared_atomics_enabled, false, false, proofs, NULL);
     /* Discovered shared resources must not replace the legacy storage SIMT
      * dialect's launch-sized lane proof. Retry the complete program with
      * shared instructions closed, so an invalid shared access or shared SIMT
@@ -2553,7 +2575,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
             texture_backings_disjoint, storage_enabled, image_enabled,
             image_atomics_enabled, storage_atomics_enabled, counter_enabled,
             uniform_enabled, 0, 0, 0, buffer_image_size_enabled,
-            false, false, false, NULL);
+            false, false, false, NULL, NULL);
 #ifdef __KERNEL__
     kfree(proofs);
 #else
@@ -2566,10 +2588,11 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
  * GLES geometry shader resource dialect. The caller must own and discover an
  * actual GS worker and GUR2 provider; default/legacy admission stays disabled.
  * Input/output built-ins use task-owned custom ops, not writable memory. */
-static inline bool opengpu_geometry_shader_validate_words(
+static inline bool opengpu_geometry_shader_validate_words_checked(
     const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
     opengpu_shader_u32 version, bool scalar_fpu_enabled,
-    bool owned_uniforms, bool geometry_enabled)
+    bool owned_uniforms, bool geometry_enabled,
+    const opengpu_shader_u32 *checked_texture_units)
 {
     if (!geometry_enabled || version != 1u || !word_count ||
         word_count > OPENGPU_SHADER_MAX_INSTRUCTIONS)
@@ -2578,7 +2601,16 @@ static inline bool opengpu_geometry_shader_validate_words(
         words, word_count, 4u, 1u, 0u, 1u, false, false, false,
         scalar_fpu_enabled, 0u, (opengpu_shader_u32 *)0, (opengpu_shader_u32 *)0,
         false, false, false, false, false, false, false, owned_uniforms,
-        0u, 0u, 0u, false, false, true, true, NULL);
+        0u, 0u, 0u, false, false, true, true, NULL, checked_texture_units);
+}
+
+static inline bool opengpu_geometry_shader_validate_words(
+    const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
+    opengpu_shader_u32 version, bool scalar_fpu_enabled,
+    bool owned_uniforms, bool geometry_enabled)
+{
+    return opengpu_geometry_shader_validate_words_checked(words, word_count, version,
+        scalar_fpu_enabled, owned_uniforms, geometry_enabled, NULL);
 }
 
 static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer_images(
@@ -2644,7 +2676,7 @@ static inline bool opengpu_native_shader_validate_words_sample_inputs(
         false, false, false, scalar_fpu_enabled, capacity,
         (opengpu_shader_u32 *)0, (opengpu_shader_u32 *)0,
         false, false, false, false, false, false, false,
-        owned_uniforms, 0, 0, 0, false, false, true, false, NULL);
+        owned_uniforms, 0, 0, 0, false, false, true, false, NULL, NULL);
 }
 
 /* New internal ordinary PrimitiveID transport, independent of GS and GSS1.
@@ -2679,7 +2711,7 @@ static inline bool opengpu_native_shader_validate_words_primitive_inputs(
         false,false,false,scalar_fpu_enabled,capacity,
         (opengpu_shader_u32 *)0,(opengpu_shader_u32 *)0,
         false,false,false,false,false,false,false,
-        owned_uniforms,0,0,0,false,false,true,false,NULL);
+        owned_uniforms,0,0,0,false,false,true,false,NULL,NULL);
 }
 
 /* Pixel-rate GS mask-control transport. A separately verified owner is needed
@@ -2713,7 +2745,7 @@ static inline bool opengpu_native_shader_validate_words_geometry_pixel_mask(
         false,false,false,scalar_fpu_enabled,capacity,
         (opengpu_shader_u32 *)0,(opengpu_shader_u32 *)0,
         false,false,false,false,false,false,false,
-        owned_uniforms,0,0,0,false,false,true,false,NULL);
+        owned_uniforms,0,0,0,false,false,true,false,NULL,NULL);
 }
 
 /* Existing callers do not authorize SampleID/Position or sample-mask output. */

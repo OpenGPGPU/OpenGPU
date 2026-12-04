@@ -206,8 +206,12 @@ def main():
              '--owned-tessellation-info', '--texture-api-units', '95', '95']
             + (['--sanitize'] if a.sanitize else []), 'actual-ESSL320-texture-rx-snapshot')
         return
-    for name in (('geometry','geometry-runtime','geometry-invocation','geometry-conditional','geometry-matrix') if a.scalar_geometry else ('language','language-conditional','language-full') if a.language else ('dynamic','adjacent','capacity','edge','component') if a.dynamic else ('uniform','full','conditional')):(out/'programs'/name).mkdir(parents=True)
+    for name in (('geometry','geometry-runtime','geometry-invocation','geometry-conditional','geometry-matrix','geometry-texture') if a.scalar_geometry else ('language','language-conditional','language-full') if a.language else ('dynamic','adjacent','capacity','edge','component') if a.dynamic else ('uniform','full','conditional')):(out/'programs'/name).mkdir(parents=True)
     run([binary,ROOT/'userspace/tests/tess_uniform_essl',out/'programs'],'actual-ESSL320')
+    if a.scalar_geometry:
+        run([sys.executable, '-B', ROOT/'scripts/test_geometry_program_snapshot.py',
+             '--program', out/'programs/geometry-texture/native-gs.words', '--texture-api-unit', '95'] +
+            (['--sanitize'] if a.sanitize else []), 'actual-ESSL320-GS-texture-rx-snapshot')
     if a.regressions:
         original_main=out/('native_geometry_frontend_test.o' if a.scalar_geometry else 'tessellation_language_frontend_test.o')
         common=[o for o in objects if o!=original_main]

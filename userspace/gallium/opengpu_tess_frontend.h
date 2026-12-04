@@ -17,6 +17,7 @@ struct opengpu_native_tess_texture_link;
 void opengpu_tess_frontend_limits(struct gl_context *);
 void *opengpu_tess_frontend_compile(const char *const filenames[5], const char *dump_prefix);
 void *opengpu_tess_frontend_texture_compile(const char *const filenames[5], const char *dump_prefix);
+int opengpu_tess_frontend_texture_stage_link(void *, unsigned gpu_stage, struct opengpu_native_tess_texture_link *);
 int opengpu_tess_frontend_texture_programs(void *, unsigned patch_vertices,
     struct opengpu_native_tess_program *control, struct opengpu_native_tess_program *evaluation,
     struct opengpu_native_tess_texture_link *control_link, struct opengpu_native_tess_texture_link *evaluation_link);

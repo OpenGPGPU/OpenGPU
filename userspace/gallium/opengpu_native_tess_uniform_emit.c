@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_tess_uniform_emit.h"
+#include "opengpu_native_texture_tgsi.h"
 #include "pipe/p_defines.h"
 #include "tgsi/tgsi_parse.h"
 #include <string.h>
@@ -48,17 +49,6 @@ static uint32_t patch(unsigned f,unsigned d,unsigned a,unsigned z){return f<<26|
 }
 static unsigned swizzle(const struct tgsi_src_register *r,unsigned c){return c==0?r->SwizzleX:c==1?r->SwizzleY:c==2?r->SwizzleZ:r->SwizzleW;
 }
-static unsigned texture_function(unsigned op)
-{
-    switch (op) {
-    case TGSI_OPCODE_TEX:
-    case TGSI_OPCODE_TXL: return 4;
-    case TGSI_OPCODE_TXF:
-    case TGSI_OPCODE_TXF_LZ: return 5;
-    case TGSI_OPCODE_TXQ: return 6;
-    default: return 0;
-    }
-}
 /* Validate lengths before invoking any optional token parser. Texture tokens
  * require the explicit linked texture mode. Indirect file offsets require a
  * dynamic-input or linked-TCS-output contract, never a legacy entry point. */
@@ -95,12 +85,10 @@ static int packets(const struct tgsi_token *t,unsigned n,unsigned stage,unsigned
             unsigned pos=at+1+i.Label;
             if(i.Texture){
                 struct tgsi_instruction_texture texture;
-                if(!checked_texture||!texture_function(i.Opcode)||i.Label||pos>=at+size||
+                if(!checked_texture||!opengpu_checked_texture_function(i.Opcode)||i.Label||pos>=at+size||
                     i.NumDstRegs!=1||i.NumSrcRegs!=2)return -1;
                 memcpy(&texture,t+pos++,4);
-                if(texture.Texture!=TGSI_TEXTURE_2D||texture.NumOffsets||texture.Padding||
-                    (texture.ReturnType!=TGSI_RETURN_TYPE_FLOAT&&texture.ReturnType!=TGSI_RETURN_TYPE_UINT&&
-                     texture.ReturnType!=TGSI_RETURN_TYPE_SINT))return -1;
+                if(!opengpu_checked_texture_token(&texture))return -1;
             }
             for(unsigned k=0;k<(unsigned)i.NumDstRegs+i.NumSrcRegs;k++){
                 unsigned dim;
@@ -596,7 +584,7 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
      * An address-register update or a UCMP scratch write invalidates it. */
     if(!b->compact_sources)b->vertex_cached=0;
     unsigned op=in->Instruction.Opcode;
-    unsigned texture=texture_function(op);
+    unsigned texture=opengpu_checked_texture_function(op);
     if(op==TGSI_OPCODE_BARRIER){if(b->p.layout.stage!=4||b->depth||in->Instruction.NumSrcRegs||in->Instruction.NumDstRegs)return -1;
         word(b,0x0b);
         b->p.barriers++;
@@ -1141,14 +1129,9 @@ int opengpu_native_tess_texture_emit(const void *tokens, unsigned count,
     unsigned next_stage, const struct opengpu_native_tess_texture_link *texture,
     struct opengpu_native_tess_program *program)
 {
-    if (!texture || (next_stage != PIPE_SHADER_FRAGMENT && next_stage != PIPE_SHADER_GEOMETRY))
+    if (!opengpu_checked_texture_link(texture) ||
+        (next_stage != PIPE_SHADER_FRAGMENT && next_stage != PIPE_SHADER_GEOMETRY))
         return -1;
-    for (unsigned slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot) {
-        unsigned limit = texture->samplers & (UINT32_C(1) << slot) ?
-            OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS : 1u;
-        if (texture->units[slot] >= limit)
-            return -1;
-    }
     return linked_emit_next(tokens, count, layout, proof, input, output, program,
                             next_stage, texture);
 }

@@ -24,6 +24,10 @@ int opengpu_native_geometry_compile(const void *tokens,unsigned token_words,
     const struct opengpu_native_tess_input_map *input,
     const struct opengpu_native_tess_input_map *output,
     struct opengpu_native_geometry_program *);
+/* The linked sampler slots carry original API units with checked owner views. */
+int opengpu_native_geometry_compile_checked_texture(const void *tokens,unsigned token_words,
+    const struct opengpu_native_tess_input_map *input,const struct opengpu_native_tess_input_map *output,
+    const struct opengpu_native_tess_texture_link *texture,struct opengpu_native_geometry_program *);
 #ifdef __cplusplus
 }
 #endif

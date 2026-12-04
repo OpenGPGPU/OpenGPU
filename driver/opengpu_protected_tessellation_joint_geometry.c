@@ -272,14 +272,8 @@ static void jg_profiles(const void *d,const struct jg_layout *l,const struct jg_
         .owned_patch_reads=true,.owned_tessellation_info=true,
         .tes_patch_layout={tc->input_vertices,tc->input_components,tc->output_vertices,tc->output_components,tc->patch_components}};
     if (c->s.textures) {
-        struct opengpu_tessellation_program_profile *profiles[] = {tc, te};
-        for (u32 i = 0; i < 2; ++i) {
-            struct opengpu_tessellation_program_profile *profile = profiles[i];
-            const struct opengpu_six_stage_texture_map *map = &c->s.textures->maps[profile->stage];
-            for (u32 slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot)
-                if (map->active_mask & (1u << slot))
-                    profile->texture_units[map->units[slot] / 32u] |= 1u << (map->units[slot] % 32u);
-        }
+        opengpu_six_stage_texture_authorize_units(&c->s.textures->maps[tc->stage],tc->texture_units);
+        opengpu_six_stage_texture_authorize_units(&c->s.textures->maps[te->stage],te->texture_units);
     }
 }
 static bool jg_nan(u32 n)
@@ -787,6 +781,9 @@ static int jg_geometry_append(struct opengpu_private_snapshot *owner,const struc
             .context=s->context,.pass=s->pass,.generation=s->generation,.topology=jg_get(g->gng,6)==1?0:domain?4:1,
             .vertex_varyings=jg_get(g->gng,13),.fragment_varyings=jg_get(g->gng,14),.geometry_enabled=s->profile.geometry_inputs,
             .scalar_fpu=s->profile.scalar_fpu};
+        if(s->textures)
+            opengpu_six_stage_texture_authorize_units(&s->textures->maps[OPENGPU_SIX_STAGE_TEXTURE_STAGE_GEOMETRY],
+                source.texture_units);
         ret=opengpu_geometry_snapshot_append(owner,&source,copy->copy,copy->context,&segment);
         if(!ret)ret=jg_reloc(owner,table,offset,12,segment,0,false);
         if(!ret)ret=jg_reloc(owner,table,offset,13,segment,1024,true);
