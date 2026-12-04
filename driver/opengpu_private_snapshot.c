@@ -79,6 +79,7 @@ struct opengpu_private_snapshot {
     struct opengpu_private_snapshot_joint_request joint_request;
     const struct snapshot_segment *joint_geometry_root;
     const struct snapshot_segment *joint_geometry_mask_root;
+    const struct snapshot_segment *joint_geometry_texture_root;
     struct opengpu_private_snapshot_joint_request joint_geometry_request;
 };
 

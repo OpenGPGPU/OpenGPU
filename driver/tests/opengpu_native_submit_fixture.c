@@ -66,6 +66,7 @@ static void native_fixture_progress(struct opengpu_device *);
 #include "../opengpu_tessellation_vertex_source.c"
 #include "../opengpu_tessellation_vertex_plan.c"
 #include "../opengpu_protected_tessellation_joint.c"
+#include "../opengpu_six_stage_texture_snapshot.c"
 #include "../opengpu_protected_tessellation_joint_geometry.c"
 #define DMA_RESV_USAGE_READ 1
 #define DMA_RESV_USAGE_WRITE 2

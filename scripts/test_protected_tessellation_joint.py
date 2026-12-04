@@ -259,8 +259,8 @@ def main():
                     'if(!opengpu_protected_tessellation_joint_geometry_profile_valid(&source->profile))return -EOPNOTSUPP;',
                     'if(!opengpu_protected_tessellation_joint_geometry_profile_valid(&source->profile) && false)return -EOPNOTSUPP;'),
                 'geometry-skip-physical-alias': (
-                    'if(!ret)ret=jg_alias(&aliases);',
-                    'if(!ret){int alias_ret=jg_alias(&aliases);ret=alias_ret==-EINVAL?0:alias_ret;}'),
+                    'if(!ret)ret=jg_alias(&aliases,owner,&texture_roots);',
+                    'if(!ret){int alias_ret=jg_alias(&aliases,owner,&texture_roots);ret=alias_ret==-EINVAL?0:alias_ret;}'),
                 'geometry-admit-abi10': (
                     'abi==10 && s->profile.geometry_pixel_mask', 'abi==10'),
                 'geometry-understate-abi5-prefix': (

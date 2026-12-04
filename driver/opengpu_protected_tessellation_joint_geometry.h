@@ -7,6 +7,7 @@
 #include "opengpu_protected_tessellation_joint_geometry_abi.h"
 #include "opengpu_tessellation_joint_host.h"
 #include "opengpu_protected_feedback.h"
+#include "opengpu_six_stage_texture_snapshot.h"
 struct opengpu_device;
 struct opengpu_private_snapshot;
 struct opengpu_render_context;
@@ -38,6 +39,7 @@ struct opengpu_protected_tessellation_joint_geometry_source {
     u32 plan_count, state_plan_count, resource_count, context, pass, generation;
     const struct opengpu_joint_geometry_plan *geometry_plans;
     const struct opengpu_joint_geometry_feedback_source *feedback;
+    const struct opengpu_six_stage_texture_source *textures;
     u32 geometry_plan_count;
     struct opengpu_protected_tessellation_joint_geometry_profile profile;
 };
@@ -63,7 +65,7 @@ int opengpu_protected_tessellation_joint_geometry_prepare(struct opengpu_private
 struct opengpu_protected_tessellation_joint_geometry_host_command {
     u32 opcode, source, destination, bytes, pattern;
     u32 width, height, source_stride, destination_stride;
-    u32 requires_geometry_pixel_mask;
+    u32 requires_geometry_pixel_mask, requires_checked_textures;
 };
 int opengpu_protected_tessellation_joint_geometry_command_locked(
     const struct opengpu_private_snapshot *owner, struct opengpu_device *gpu,

@@ -327,6 +327,96 @@ static void geometry_mask_owner(struct opengpu_device *gpu,struct opengpu_render
     geometry_case="default";
 }
 
+static void geometry_texture_owner(struct opengpu_device *gpu, struct opengpu_render_context *ctx,
+    struct opengpu_protected_tessellation_joint_geometry_source source)
+{
+    enum { tcs=OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS, tes=OPENGPU_SIX_STAGE_TEXTURE_STAGE_TES };
+    struct opengpu_six_stage_texture_source textures={0};
+    struct opengpu_six_stage_texture_binding_source tcs_bindings[32]={0}, tes_bindings[32]={0};
+    struct opengpu_compute_texture_level_config rgba={
+        .width=4,.height=4,.depth=1,.layers=1,.row_pitch=16,.block_bytes=4,
+    };
+    struct opengpu_native_frame_resource *resources=(void *)source.resources;
+    u32 writer=0;
+
+    tcs_bindings[17]=(struct opengpu_six_stage_texture_binding_source){
+        .texels={.handle=graph_alloc(gpu,4096),.offset=128,.bytes=256},
+        .image={.format=OPENGPU_TEXTURE_FORMAT_RGBA8,.width=4,.height=4,.depth=1,.layers=1},
+        .levels=&rgba,.level_count=1,
+    };
+    tes_bindings[31]=tcs_bindings[17];tes_bindings[31].texels.handle=graph_alloc(gpu,4096);
+    textures.maps[tcs].active_mask=1u<<17;textures.maps[tcs].units[17]=95;
+    textures.maps[tes].active_mask=1u<<31;textures.maps[tes].units[31]=95;
+    textures.stages[tcs]=(struct opengpu_six_stage_texture_stage_source){tcs_bindings,32};
+    textures.stages[tes]=(struct opengpu_six_stage_texture_stage_source){tes_bindings,32};
+    source.textures=&textures;
+    geometry_case="texture-legacy-profile";
+    geometry_reject(gpu,ctx,&source,-EINVAL,true);
+    source.profile.version=OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION;
+    source.profile.geometry_pixel_mask=true;source.profile.transform_feedback=true;source.profile.checked_textures=true;
+    while(writer<source.resource_count && !(resources[writer].access&OPENGPU_NATIVE_FRAME_RESOURCE_WRITE))
+        ++writer;
+    assert(writer<source.resource_count);
+    struct opengpu_native_frame_resource saved=resources[writer];
+    resources[writer].gem_handle=graph_alloc(gpu,4096);resources[writer].offset=160;resources[writer].bytes=16;
+    struct opengpu_buffer *alias=&graph_original[resources[writer].gem_handle], allocation=*alias;
+    *alias=graph_original[tcs_bindings[17].texels.handle];
+    geometry_case="texture-physical-writer-alias";
+    geometry_reject(gpu,ctx,&source,-EINVAL,true);
+    *alias=allocation;resources[writer]=saved;
+
+    for(u32 attempt=0;attempt<3;++attempt) {
+        struct opengpu_private_snapshot *owner=opengpu_private_snapshot_create(gpu,ctx);
+        u32 id, root_address, table, control, evaluation, leaf;
+        const u32 tcs_word=opengpu_six_stage_texture_attachment_word(tcs);
+        const u32 tes_word=opengpu_six_stage_texture_attachment_word(tes);
+        assert(!IS_ERR(owner));
+        assert(!opengpu_protected_tessellation_joint_geometry_build(owner,&source,&joint_callbacks,&id));
+        assert(!opengpu_private_snapshot_prepare(owner));
+        assert(!opengpu_private_snapshot_address(owner,id,&root_address));
+        table=graph_read(&ctx->vm,root_address+37*4,3);
+        assert(graph_read(&ctx->vm,root_address+36*4,3)==2 && graph_read(&ctx->vm,table,3)==0x47474102);
+        leaf=table+64;
+        control=graph_read(&ctx->vm,leaf+tcs_word*4,3);
+        evaluation=graph_read(&ctx->vm,leaf+tes_word*4,3);
+        assert(control && evaluation && control!=evaluation && graph_read(&ctx->vm,control,3)==0x47585202);
+        assert(graph_read(&ctx->vm,leaf+(tcs_word+1)*4,3)==(1u<<17));
+        assert(graph_read(&ctx->vm,leaf+(tcs_word+2+4)*4,3)==(95u<<7));
+        assert(graph_read(&ctx->vm,leaf+(tes_word+2+7)*4,3)==(95u<<21));
+        for(u32 i=1;i<3;i++)
+            assert(graph_read(&ctx->vm,leaf+i*1024+tcs_word*4,3)==control);
+        if(attempt<2) {
+            const struct snapshot_segment *attachment=snapshot_joint_target(owner,table);
+            if(!attempt)word(attachment->backing.cpu,64+tcs_word*4,evaluation);
+            else word(attachment->backing.cpu,64+(tcs_word+6)*4,94u<<7);
+            assert(opengpu_private_snapshot_check_prepared_joint_geometry(owner,id)==-EINVAL);
+            assert(opengpu_private_snapshot_publish(owner)==-EINVAL);
+        }else {
+            struct opengpu_tessellation_joint_geometry_completion completion={.valid=true};
+            struct dma_fence *fence=NULL;
+            unsigned cached=invalidations,kicks=geometry_kicks;
+            assert(!opengpu_private_snapshot_check_prepared_joint_geometry(owner,id));
+            assert(!opengpu_private_snapshot_publish(owner));
+            mutex_lock(&gpu->hw.submit_lock);
+            assert(!opengpu_protected_tessellation_joint_geometry_command_locked(owner,gpu,ctx,id,&geometry_expected_command));
+            mutex_unlock(&gpu->hw.submit_lock);
+            assert(geometry_expected_command.requires_checked_textures);
+            geometry_expected_report=&completion;
+            gpu->hw.joint_geometry=source.profile;
+            gpu->hw.joint_geometry.version=OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION;
+            gpu->hw.joint_geometry.checked_textures=false;
+            assert(opengpu_hw_protected_tessellation_joint_geometry_async(gpu,owner,ctx,id,&completion,&fence)==-EOPNOTSUPP);
+            assert(!fence && invalidations==cached && geometry_kicks==kicks);
+            gpu->hw.joint_geometry=source.profile;
+            assert(!opengpu_hw_protected_tessellation_joint_geometry_async(gpu,owner,ctx,id,&completion,&fence));
+            assert(fence==(struct dma_fence *)&geometry_fence_token && geometry_kicks==kicks+1);
+        }
+        assert(!opengpu_private_snapshot_retire(owner));
+    }
+    geometry_case="default";
+    puts("checked GNQ/GGA2 texture graph: physical writer exclusion, applied maps, prepared root crosslinks and profile gate PASS (C only)");
+}
+
 static struct opengpu_joint_geometry_plan *geometry_mutate_plans;
 static struct opengpu_protected_tessellation_joint_geometry_source *geometry_mutate_source;
 static int geometry_mutating_resolve(void *context,u32 handle,struct opengpu_native_frame_backing *out)
@@ -350,6 +440,7 @@ int main(void)
         struct opengpu_protected_tessellation_joint_geometry_profile profile=s.profile;
         geometry_negative_cases(&gpu,&ctx,&s,gs);
         if(!domain)geometry_prepared_negatives(&gpu,&ctx,&s);
+        geometry_texture_owner(&gpu,&ctx,s);
         struct opengpu_native_job_copy callbacks=joint_callbacks;
         if(domain==2){geometry_mutate_plans=gs;geometry_mutate_source=&s;callbacks.resolve=geometry_mutating_resolve;}
         struct opengpu_private_snapshot *o=opengpu_private_snapshot_create(&gpu,&ctx);u32 out=0x5aa5;

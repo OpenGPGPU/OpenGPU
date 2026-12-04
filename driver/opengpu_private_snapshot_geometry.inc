@@ -1,6 +1,7 @@
 #include "opengpu_native_geometry_abi.h"
 #include "opengpu_typed_fragment_state_abi.h"
 #include "opengpu_protected_tessellation_joint_geometry_abi.h"
+#include "opengpu_compute_texture_tables.h"
 /* Included in opengpu_private_snapshot.c to inspect the real owner graph; no address getter, policy discovery or submit is added. */
 static bool snapshot_geometry_words(const struct opengpu_private_snapshot *o,
     const struct snapshot_segment *s,size_t offset,u32 *v,u32 n)
@@ -19,19 +20,76 @@ static const struct snapshot_segment *snapshot_geometry_containing(const struct 
 struct snapshot_geometry_scratch {
     u32 attachment[256], program[256], sequence[512];
 };
+static bool snapshot_geometry_textures(const struct opengpu_private_snapshot *owner, const u32 *entry)
+{
+    struct opengpu_six_stage_texture_map maps[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT] = {0};
+    const u32 first_reserved = opengpu_six_stage_texture_attachment_word(
+        OPENGPU_SIX_STAGE_TEXTURE_ATTACHMENT_STAGE_SPLIT - 1) + OPENGPU_SIX_STAGE_TEXTURE_ATTACHMENT_STAGE_WORDS;
+
+    for (u32 word = first_reserved; word < OPENGPU_JOINT_GEOMETRY_ENTRY_INPUT_SEQUENCE_WORD; ++word)
+        if (entry[word])
+            return false;
+    for (u32 stage = 0; stage < OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT; ++stage) {
+        const u32 *attachment = entry + opengpu_six_stage_texture_attachment_word(stage);
+        const struct snapshot_segment *root;
+        struct opengpu_compute_texture_root_config config;
+        u32 words[OPENGPU_SIX_STAGE_TEXTURE_ROOT_WORDS], expected[OPENGPU_SIX_STAGE_TEXTURE_ROOT_WORDS];
+        u32 address = attachment[0];
+
+        maps[stage].active_mask = attachment[1];
+        for (u32 index = 0; index < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE / 4u; ++index) {
+            u32 packed = attachment[2 + index];
+            if (packed >> 28)
+                return false;
+            for (u32 lane = 0; lane < 4; ++lane)
+                maps[stage].units[index * 4 + lane] = (packed >> (7u * lane)) & 127u;
+        }
+        if (!maps[stage].active_mask) {
+            if (address)
+                return false;
+            continue;
+        }
+        root = snapshot_joint_target(owner, address);
+        if (!address || (address & 63u) || !root || !root->mapped || root->executable || root->feedback ||
+            !snapshot_geometry_words(owner, root, 0, words, OPENGPU_SIX_STAGE_TEXTURE_ROOT_WORDS))
+            return false;
+        u32 count = words[OPENGPU_SIX_STAGE_TEXTURE_ROOT_BINDINGCOUNT_WORD];
+        u64 size = opengpu_compute_texture_table_bytes(count);
+        u64 bindings = (u64)address + OPENGPU_SIX_STAGE_TEXTURE_ROOT_BYTES;
+        u64 images = bindings + count * 64u;
+        u64 samplers = images + count * 128u;
+        bool buffer_only = !words[OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSBASE_WORD];
+        if (!size || size != root->bytes || (u64)address + size > (1ULL << 32))
+            return false;
+        config = (struct opengpu_compute_texture_root_config) {
+            .context=entry[4], .pass=entry[5], .generation=entry[6], .count=count,
+            .bindings_base=(u32)bindings, .bindings_limit=images, .images_base=(u32)images, .images_limit=samplers,
+            .samplers_base=buffer_only ? 0 : (u32)samplers, .samplers_limit=buffer_only ? 0 : samplers + count * 64u,
+            .buffer_only=buffer_only,
+        };
+        if (!opengpu_encode_six_stage_texture_root(expected, &config, stage, &maps[stage]) ||
+            memcmp(expected, words, sizeof(words)))
+            return false;
+    }
+    return opengpu_six_stage_texture_namespace_valid(maps);
+}
+
 static bool snapshot_geometry_attachments(const struct opengpu_private_snapshot *o,const u32 root[128],
-    struct snapshot_geometry_scratch *scratch,bool mask_authorized,u32 *requires_geometry_pixel_mask)
+    struct snapshot_geometry_scratch *scratch,bool mask_authorized,bool textures_authorized,
+    u32 *requires_geometry_pixel_mask)
 {
     if(!root[17]) {
         for(u32 i=36;i<128;i++)if(root[i])return false;
         return true;
     }
-    if(root[36]!=1 || root[40]!=root[17] || root[41]!=1024 ||
+    u32 version=textures_authorized?OPENGPU_SIX_STAGE_TEXTURE_ATTACHMENT_VERSION:1u;
+    if(root[36]!=version || root[40]!=root[17] || root[41]!=1024 ||
         (u64)root[42]!=64+(u64)root[40]*1024 ||
         !snapshot_joint_view(o,root[37],root[38]|(u64)root[39]<<32,root[42]))return false;
     for(u32 i=43;i<128;i++)if(root[i])return false;
     const struct snapshot_segment *table=snapshot_joint_target(o,root[37]);u32 h[16];
-    const u32 expected[]={0x47474101u,root[42],1,1024,root[40],root[24],root[26],root[25],0,0,0,0,0,0,0,0};
+    const u32 expected[]={textures_authorized?OPENGPU_SIX_STAGE_TEXTURE_ATTACHMENT_MAGIC:OPENGPU_JOINT_GEOMETRY_MAGIC,
+        root[42],version,1024,root[40],root[24],root[26],root[25],0,0,0,0,0,0,0,0};
     if(!snapshot_geometry_words(o,table,0,h,16) || memcmp(h,expected,64))return false;
     const struct snapshot_segment *sequences=root[17]?snapshot_joint_target(o,root[16]):NULL;
     const struct snapshot_segment *frame=snapshot_joint_target(o,root[21]);u32 state_base;
@@ -43,7 +101,9 @@ static bool snapshot_geometry_attachments(const struct opengpu_private_snapshot 
         if(!snapshot_geometry_words(o,table,64+(size_t)i*1024,e,256) || e[0]!=i || e[2]!=root[0]-0x474e5107u ||
             e[3] || e[4]!=root[24] || e[5]!=root[26] || e[6]!=root[25] || e[7]>=32 || e[15]!=1024 || e[180] ||
             !snapshot_joint_view(o,e[12],e[13]|(u64)e[14]<<32,1024))return false;
-        for(u32 j=181;j<256;j++)if(j!=224 && j!=225 && e[j])return false;
+        if(textures_authorized) {
+            if(!snapshot_geometry_textures(o,e))return false;
+        }else for(u32 j=181;j<256;j++)if(j!=224 && j!=225 && e[j])return false;
         if((u64)e[1]*512>=states->bytes || !snapshot_geometry_words(o,sequences,(size_t)i*root[20],d,512) ||
             d[0]!=0x474e5407u+e[2] || d[1]!=2048 || d[2]!=7+e[2] || d[40]!=e[1])return false;
         const struct snapshot_segment *gng=snapshot_joint_target(o,e[12]);
@@ -93,6 +153,16 @@ int opengpu_private_snapshot_bind_joint_geometry_mask(struct opengpu_private_sna
     owner->joint_geometry_mask_root=root;
     return 0;
 }
+int opengpu_private_snapshot_bind_joint_geometry_textures(struct opengpu_private_snapshot *owner,u32 id)
+{
+    const struct snapshot_segment *root;
+
+    if(!owner || owner->phase!=SNAPSHOT_BUILD || owner->joint_geometry_texture_root)return -EINVAL;
+    root=snapshot_segment_find(owner,id);
+    if(!root || root->executable || root->feedback || root->bytes!=OPENGPU_JOINT_GEOMETRY_ROOT_BYTES)return -EINVAL;
+    owner->joint_geometry_texture_root=root;
+    return 0;
+}
 int opengpu_private_snapshot_check_prepared_joint_geometry(struct opengpu_private_snapshot *owner,u32 id)
 {
     struct snapshot_geometry_scratch *scratch=NULL;
@@ -105,10 +175,12 @@ int opengpu_private_snapshot_check_prepared_joint_geometry(struct opengpu_privat
         scratch=kvzalloc(sizeof(*scratch),GFP_KERNEL);
         if(!scratch){ret=-ENOMEM;goto fail;}
     }
-    if(!snapshot_geometry_attachments(owner,words,scratch,owner->joint_geometry_mask_root==root,
+    const bool checked=owner->joint_geometry_texture_root==root;
+    if(!snapshot_geometry_attachments(owner,words,scratch,owner->joint_geometry_mask_root==root,checked,
         &request.requires_geometry_pixel_mask)){
         ret=-EINVAL;goto fail;
     }
+    request.requires_checked_textures=checked;
     ret=snapshot_joint_seal(owner,root,&request,SNAPSHOT_JOINT_GNQ7);
     if(ret)goto fail;
     kvfree(scratch);

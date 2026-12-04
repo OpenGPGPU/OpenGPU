@@ -9,9 +9,11 @@ struct texture_fixture {
     u32 resolves;
 };
 
-static int resolve_texture(void *opaque, u32 handle, struct opengpu_native_frame_backing *backing)
+static int resolve_texture(void *opaque, const struct drm_opengpu_compute_uniform_view *view,
+    struct opengpu_native_frame_backing *backing)
 {
     struct texture_fixture *fixture = opaque;
+    u32 handle = view->handle;
 
     ++fixture->resolves;
     if (!handle || handle > 2)

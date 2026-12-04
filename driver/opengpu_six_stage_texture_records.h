@@ -11,6 +11,24 @@ struct opengpu_six_stage_texture_map {
     u32 units[OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
 };
 
+static inline u32 opengpu_six_stage_texture_attachment_word(u32 stage)
+{
+    const u32 split = OPENGPU_SIX_STAGE_TEXTURE_ATTACHMENT_STAGE_SPLIT;
+    const u32 stride = OPENGPU_SIX_STAGE_TEXTURE_ATTACHMENT_STAGE_WORDS;
+
+    return stage < split ? OPENGPU_SIX_STAGE_TEXTURE_ATTACHMENT_STAGE_LOW_BASE_WORD + stage * stride :
+        OPENGPU_SIX_STAGE_TEXTURE_ATTACHMENT_STAGE_HIGH_BASE_WORD + (stage - split) * stride;
+}
+
+static inline u32 opengpu_six_stage_texture_map_word(const struct opengpu_six_stage_texture_map *map, u32 index)
+{
+    u32 word = 0;
+
+    for (u32 lane = 0; lane < 4; ++lane)
+        word |= map->units[index * 4 + lane] << (lane * 7);
+    return word;
+}
+
 static inline bool opengpu_six_stage_texture_map_count(
     const struct opengpu_six_stage_texture_map *map, u32 *count)
 {
@@ -69,9 +87,9 @@ static inline bool opengpu_encode_six_stage_texture_root(
     words[0] = OPENGPU_SIX_STAGE_TEXTURE_ROOT_MAGIC;
     words[OPENGPU_SIX_STAGE_TEXTURE_ROOT_STAGE_WORD] = stage;
     words[OPENGPU_SIX_STAGE_TEXTURE_ROOT_ACTIVEMASK_WORD] = map->active_mask;
-    for (u32 slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot)
-        words[OPENGPU_SIX_STAGE_TEXTURE_ROOT_APIMAP_0_WORD + slot / 4u] |=
-            map->units[slot] << (7u * (slot % 4u));
+    for (u32 index = 0; index < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE / 4u; ++index)
+        words[OPENGPU_SIX_STAGE_TEXTURE_ROOT_APIMAP_0_WORD + index] =
+            opengpu_six_stage_texture_map_word(map, index);
     return true;
 }
 
