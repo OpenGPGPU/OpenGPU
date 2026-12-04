@@ -457,6 +457,9 @@ struct JointGeometryCapture : Capture {
       case OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC:
         flags=OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_FLAGS;
         break;
+      case OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC:
+        flags=OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_FLAGS;
+        break;
       default:
         throw std::runtime_error("unknown joint geometry discovery magic");
     }
@@ -503,7 +506,8 @@ struct JointGeometryCapture : Capture {
       found.at(GPU_REG_BIN_CAPABILITY_PTR)==GPU_REG_BIN_CAPABILITIES && found.at(0x320),
       "geometry capture lacks the required GPU discovery");
     require_owner_shader_profile(caps,found.at(GPU_REG_SHADER_CONFIG));
-    if(magic->value==OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC)
+    if(magic->value==OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC ||
+       magic->value==OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC)
       require(caps&GPU_CAP_UNIFIED_RESET,"joint geometry feedback requires safe reset");
   }
   void validate(bool prefix_only=true) const {

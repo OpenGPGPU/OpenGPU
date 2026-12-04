@@ -59,6 +59,8 @@ MESA_ATTRIBUTE_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_ATTRIBUTE_CAPACITY_DUT
                           'records=3 domains=isoline,triangle,quad')
 MESA_MASK_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_PIXEL_MASK_DUT_CLEANUP '
                      'records=3 domains=isoline,triangle,quad')
+MESA_TEXTURE_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_CHECKED_TEXTURE_DUT_CLEANUP '
+                        'records=3 domains=isoline,triangle,quad')
 MESA_ORDINARY_SUCCESS = 'ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=1'
 MESA_DOMAINS = ('isoline', 'triangle', 'quad')
 MESA_PATCH_SUCCESS = {recipe: f'ORIGINAL_MESA_PRIVATE_GEOMETRY_{recipe.upper()}_PATCH_DUT_CLEANUP '
@@ -79,7 +81,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    ordinary_domain=None, feedback_capture=False, feedback_append=False, attribute_capacity=False,
                    uniform_rebind=False, patch_endpoints=False, cross_context=False, hold_companion_read=False,
                    tessellation_mode=None, paired_recovery=False, patch_failure=None, ordinary_index_bytes=1,
-                   ordinary_two_patches=False, instanced_patches=False, full_input_patch=False):
+                   ordinary_two_patches=False, instanced_patches=False, full_input_patch=False, checked_textures=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
@@ -125,6 +127,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             build_recipe += f' --geometry-tessellation-mode {tessellation_mode}'
         if pixel_mask:
             build_recipe += ' --geometry-pixel-mask'
+        if checked_textures:
+            build_recipe += ' --geometry-checked-textures'
         if attribute_capacity:
             build_recipe += ' --geometry-attribute-capacity'
         if feedback_capture:
@@ -163,6 +167,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         else:
             operation = 'ordinary-attribute-capacity' if attribute_capacity else 'ordinary-draw'
         recipe += f' --{operation}-{ordinary_domain}'
+    elif checked_textures:
+        recipe += ' --checked-textures'
     elif pixel_mask:
         recipe += ' --pixel-mask'
     if gjp4_profile:
@@ -228,7 +234,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              companion_read_stage=None, companion_read_fault=False, attribute_capacity=False, uniform_rebind=False,
              patch_endpoints=False, cross_context=False, hold_companion_read=False, tessellation_mode=None,
              paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None, patch_compute_first=False,
-             ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False, full_input_patch=False):
+             ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
+             checked_textures=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -317,6 +324,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 owned_writable(rows, row, writable)
                 commands.update(tags)
                 if mesa:
+                    if checked_textures:
+                        row['checkedTextures'] = True
                     if instanced_patches:
                         row['instancedPatches'] = True
                     if ordinary_two_patches:
@@ -513,7 +522,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         uniform_rebind=False, patch_endpoints=False, cross_context=False, hold_companion_read=False,
         tessellation_mode=None, paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None,
         patch_compute_first=False, ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False,
-        full_input_patch=False):
+        full_input_patch=False, checked_textures=False):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(ordinary_index_bytes == 1 or (ordinary_index_bytes in (0, 2, 4) and ordinary_domain is not None and
             patch_recipe in PATCH_LAYOUTS and gjp4_profile and not feedback_capture),
@@ -524,6 +533,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             not (attribute_capacity or ordinary_two_patches or tessellation_mode or feedback_capture)),
             'the full VS input patch fixture requires an ordinary single-patch GJP4 layout')
     original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation)
+    require(not checked_textures or (original_draw and pixel_mask and ordinary_domain is None and not
+            (gjp3_profile or gjp4_profile or paired or attribute_capacity or patch_recipe or uniform_rebind)),
+            'checked textures require the original GJP5 pixel mask replay')
     require(not paired or (original_draw and not (instance_divisor or pixel_mask)),
             'paired replay requires original single-sample Mesa draws')
     require(companion_read_stage is None or (paired and companion_read_stage in UNIFORM_TARGETS),
@@ -596,6 +608,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                    if feedback_capture else MESA_ORDINARY_SUCCESS)
     elif attribute_capacity:
         count, success = RECORDS, MESA_ATTRIBUTE_SUCCESS
+    elif checked_textures:
+        count, success = RECORDS, MESA_TEXTURE_SUCCESS
     elif pixel_mask:
         count, success = RECORDS, MESA_MASK_SUCCESS
     elif mesa:
@@ -638,7 +652,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                          stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 require(probe.wait(timeout=timeout) == 0, 'protected geometry DUT discovery failed')
             discovery = profile_words(strict_json(regular(profile)), pixel_mask=pixel_mask or gjp3_profile,
-                                      feedback=gjp4_profile, full_capacity=full_capacity)
+                                      feedback=gjp4_profile, full_capacity=full_capacity, checked_textures=checked_textures)
             atomic(directory / 'profile.bin', discovery.packet())
             (directory / 'session').mkdir()
             identities.update({path: digest(path) for path in (profile, directory / 'profile.bin')})
@@ -655,7 +669,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     tessellation_mode=tessellation_mode, paired_recovery=paired_recovery,
                     patch_failure=patch_failure_mode(hold_patch_reply, patch_reply_recovery) if patch_reply_recovery else None,
                     ordinary_index_bytes=ordinary_index_bytes, ordinary_two_patches=ordinary_two_patches,
-                    instanced_patches=instanced_patches, full_input_patch=full_input_patch)
+                    instanced_patches=instanced_patches, full_input_patch=full_input_patch, checked_textures=checked_textures)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -685,7 +699,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        hold_patch_reply=hold_patch_reply, patch_reply_recovery=patch_reply_recovery,
                                        patch_compute_first=patch_compute_first, ordinary_index_bytes=ordinary_index_bytes,
                                        ordinary_two_patches=ordinary_two_patches, instanced_patches=instanced_patches,
-                                       full_input_patch=full_input_patch)
+                                       full_input_patch=full_input_patch, checked_textures=checked_textures)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -756,6 +770,8 @@ def main():
                          help='run original linked Mesa VS/TCS/TES/GS/FS with independent MRT results')
     fixture.add_argument('--original-pixel-mask', action='store_true',
                          help='prove original GS-linked ABI10 and independent raw 4x sample images on GJP3')
+    fixture.add_argument('--checked-textures', action='store_true',
+                         help='verify the six-stage namespace and original TCS, TES and GS textures on GJP5')
     fixture.add_argument('--ordinary-draw', choices=MESA_DOMAINS,
                          help='use Gallium draw_vbo and wait on its real DRM fence on GJP3')
     fixture.add_argument('--ordinary-attribute-capacity', choices=MESA_DOMAINS,
@@ -877,7 +893,7 @@ def main():
     feedback_capture = args.original_feedback is not None or feedback_append
     selected_domain = ordinary_draw or args.original_feedback or args.original_feedback_append
     ordinary_domain = MESA_DOMAINS.index(selected_domain) if selected_domain else None
-    pixel_mask = args.original_pixel_mask or ordinary_domain is not None
+    pixel_mask = args.original_pixel_mask or args.checked_textures or ordinary_domain is not None
     attribute_capacity = args.original_attribute_capacity or args.ordinary_attribute_capacity is not None
     mesa = bool(args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation or
                 args.patch_recipe or args.original_paired or args.original_instance_divisor or pixel_mask or
@@ -886,6 +902,8 @@ def main():
         parser.error('--gjp3-profile requires a single-sample original Mesa replay recipe')
     if args.gjp4_profile and (args.build_only or not mesa):
         parser.error('--gjp4-profile requires an original Mesa replay recipe')
+    if args.checked_textures and (args.build_only or args.gjp3_profile or args.gjp4_profile):
+        parser.error('--checked-textures requires GJP5 replay')
     if args.full_capacity and (args.build_only or not (args.gjp4_profile or feedback_capture)):
         parser.error('--full-capacity requires a GJP4 replay recipe')
     require(0 < args.timeout <= 86400 and args.jobs > 0, 'invalid geometry timeout or C++ job count')
@@ -910,8 +928,11 @@ def main():
         hold_patch_reply=args.hold_patch_reply, patch_reply_recovery=args.patch_reply_recovery,
         patch_compute_first=args.patch_compute_first, ordinary_index_bytes=args.ordinary_index_bytes,
         ordinary_two_patches=args.ordinary_two_patches, instanced_patches=args.ordinary_instanced_patches,
-        full_input_patch=args.ordinary_full_input_patch)
-    if args.patch_reply_recovery:
+        full_input_patch=args.ordinary_full_input_patch, checked_textures=args.checked_textures)
+    if args.checked_textures:
+        print('Original Mesa GJP5 checked 96 stage bindings, TCS, TES and GS texture outputs, '
+              'MRT4 samples and acknowledged retirement across all three domains.')
+    elif args.patch_reply_recovery:
         print(f'Original Mesa geometry DUT exercised {args.patch_reply_recovery} for held {args.hold_patch_reply} '
               'replies across all three domains with independent compute retirement, healthy replay without reset, '
               'MRT4 checks and acknowledged cleanup.')

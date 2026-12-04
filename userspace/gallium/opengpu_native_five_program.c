@@ -66,12 +66,19 @@ static int link_feedback_outputs(struct opengpu_native_five_description *program
 
 static struct opengpu_native_five_program *native_five_compile(struct pipe_context *pipe,
     const struct opengpu_native_five_input *input, unsigned vertices, unsigned context,
-    bool sample_inputs, bool geometry_pixel_mask, struct opengpu_native_five_geometry_code *geometry_code)
+    bool sample_inputs, bool geometry_pixel_mask, bool checked_textures,
+    struct opengpu_native_five_geometry_code *geometry_code)
 {
     if(!pipe||!input||!context||!vertices||vertices>32){errno=EINVAL;return NULL;}
     /* Freeze all original words and compiler metadata BEFORE any GEM callback.
      * No later stage is relinked with an unrelated VS or placeholder FS. */
     struct opengpu_native_five_input captured=*input;
+    for (unsigned s = 0; s < 5; ++s) {
+        if (captured.textures[s].samplers && (!checked_textures || s == 0 || s == 4)) {
+            errno = ENOTSUP;
+            return NULL;
+        }
+    }
     for(unsigned s=0;s<8;s++){
         const struct opengpu_native_tess_input_map *m=captured.maps+s;
         if(m->version!=1||m->count>64){errno=EINVAL;return NULL;}
@@ -101,14 +108,39 @@ static struct opengpu_native_five_program *native_five_compile(struct pipe_conte
         opengpu_native_tess_pack(captured.maps+4,&c)||!c.position)goto fail;
     if(opengpu_native_vertex_tess_compile(tokens[0],128,&p->d.vertex_layout,&p->d.vertex))goto fail;
     struct opengpu_native_tess_layout layout[2];
-    if(opengpu_native_tess_linked_reflect(tokens[1],captured.words[1],4,128,vertices,&a,&b,layout)||
-       opengpu_native_tess_geometry_reflect(tokens[2],captured.words[2],128,vertices,&b,&c,layout+1))goto fail;
+    const bool control_texture = captured.textures[1].samplers != 0;
+    const bool evaluation_texture = captured.textures[2].samplers != 0;
+    const int control_reflection = control_texture
+        ? opengpu_native_tess_texture_reflect(tokens[1], captured.words[1], 4, 128, vertices,
+            &a, &b, PIPE_SHADER_GEOMETRY, layout)
+        : opengpu_native_tess_linked_reflect(tokens[1], captured.words[1], 4, 128, vertices, &a, &b, layout);
+    const int evaluation_reflection = evaluation_texture
+        ? opengpu_native_tess_texture_reflect(tokens[2], captured.words[2], 5, 128, vertices,
+            &b, &c, PIPE_SHADER_GEOMETRY, layout + 1)
+        : opengpu_native_tess_geometry_reflect(tokens[2], captured.words[2], 128, vertices, &b, &c, layout + 1);
+    if (control_reflection || evaluation_reflection)
+        goto fail;
     layout[1].output_vertices=layout[0].output_vertices;layout[1].owned_patch_reads=1;
     layout[1].tes_patch_layout=(struct opengpu_native_tess_patch_layout){vertices,a.vertex_components,
         layout[0].output_vertices,b.vertex_components,b.patch_components};
-    if(opengpu_native_tess_linked_emit(tokens[1],captured.words[1],layout,captured.maps+2,&a,&b,p->d.tess)||
-       opengpu_native_tess_geometry_emit(tokens[2],captured.words[2],layout+1,captured.maps+3,&b,&c,p->d.tess+1))goto fail;
-    if(opengpu_native_geometry_compile(tokens[3],captured.words[3],captured.maps+5,captured.maps+6,&p->d.geometry))goto fail;
+    const int control_emission = control_texture
+        ? opengpu_native_tess_texture_emit(tokens[1], captured.words[1], layout, captured.maps + 2,
+            &a, &b, PIPE_SHADER_GEOMETRY, &captured.textures[1], p->d.tess)
+        : opengpu_native_tess_linked_emit(tokens[1], captured.words[1], layout, captured.maps + 2, &a, &b, p->d.tess);
+    const int evaluation_emission = evaluation_texture
+        ? opengpu_native_tess_texture_emit(tokens[2], captured.words[2], layout + 1, captured.maps + 3,
+            &b, &c, PIPE_SHADER_GEOMETRY, &captured.textures[2], p->d.tess + 1)
+        : opengpu_native_tess_geometry_emit(tokens[2], captured.words[2], layout + 1, captured.maps + 3,
+            &b, &c, p->d.tess + 1);
+    if (control_emission || evaluation_emission)
+        goto fail;
+    const int geometry_emission = captured.textures[3].samplers
+        ? opengpu_native_geometry_compile_checked_texture(tokens[3], captured.words[3],
+            captured.maps + 5, captured.maps + 6, &captured.textures[3], &p->d.geometry)
+        : opengpu_native_geometry_compile(tokens[3], captured.words[3], captured.maps + 5, captured.maps + 6,
+            &p->d.geometry);
+    if (geometry_emission)
+        goto fail;
     /* A tessellator produces the ordinary domain topology, never adjacency.
      * Point mode emits points; isolines emit lines; triangles/quads triangles. */
     unsigned primitive_vertices=layout[1].point_mode?1u:layout[1].domain==PIPE_PRIM_LINES?2u:3u;
@@ -203,7 +235,7 @@ struct opengpu_native_five_program *opengpu_native_five_compile_options(struct p
     if(opengpu_native_sample_context_runtime(pipe,&runtime,&context))return NULL;
     if(runtime.limits.capacity!=128){errno=ENOTSUP;return NULL;}
     return native_five_compile(pipe,input,vertices,context,!selected.geometry_pixel_mask_transport,
-        selected.geometry_pixel_mask_transport,NULL);
+        selected.geometry_pixel_mask_transport,false,NULL);
 }
 
 struct opengpu_native_five_program *opengpu_native_five_compile(struct pipe_context *pipe,const struct opengpu_native_five_input *input,unsigned vertices){
@@ -258,5 +290,6 @@ struct opengpu_native_five_program *opengpu_native_five_compile_driver(struct pi
     if (opengpu_native_joint_geometry_runtime_query(fd, &runtime))
         return NULL;
     return native_five_compile(pipe, input, vertices, context, false, runtime.geometry_pixel_mask,
+        runtime.checked_textures,
         runtime.transform_feedback && input->feedback.buffers ? geometry_code : NULL);
 }

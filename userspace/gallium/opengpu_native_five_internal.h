@@ -9,6 +9,7 @@ struct opengpu_native_five_input {
     struct opengpu_native_fragment_reflection_v3 fragment;
     struct opengpu_native_tess_input_map maps[8];
     struct opengpu_native_five_feedback feedback;
+    struct opengpu_native_tess_texture_link textures[5];
 };
 struct opengpu_native_five_geometry_code {
     struct pipe_opengpu_resource *resource;

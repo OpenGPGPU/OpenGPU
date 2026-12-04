@@ -144,6 +144,21 @@ graphics clients to one physical texture pool. The C and Scala codecs check
 the four discovery words, and host elaboration checks the connection and
 cancellation path.
 
+The linked Mesa GS emitted 106 words with sample, fetch and size instructions
+at API unit 95. The Linux ASan/UBSan fixture verified the immutable RX
+snapshot. The same words on a two-CU Verilator model with scalar FP32 and the
+shared texture pool exported exactly 2.25. The fixture also checked
+cancellation with a held texel reply, a physical read fault and healthy reuse
+without reset.
+
+The five-stage Mesa producer compiled original TCS, TES and GS texture
+instructions into a version-3 DRM draw in each tessellation domain. Linux
+ASan/UBSan verified all 96 retained bindings from their actual read-only Sv32
+windows after the producer released its texture reference. Each stage maps
+API unit 95 to private slot 15. The independent replay oracle checks the
+placed GGA2 table and the original texel bytes, and expects the TES fetch,
+GS sample and GS size results in distinct MRT channels.
+
 P19 still requires real shader replay through this factory and the checked
 protected VS, FS and compute paths.
 
@@ -180,6 +195,17 @@ sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   -Dopengpu.tessellationTexturePrograms="$texture_out/programs/texture" \
   -Dopengpu.tessellationGroupedTexture=1 \
   'testOnly opengpu.system.TessellationCuIsolineSystemClientSpec -- -z "route real TCS and TES samples"'
+gs_out="$PWD/.artifacts/checked-geometry-essl"
+python3 -B scripts/test_tessellation_uniform_frontend.py --scalar-geometry --sanitize --build "$gs_out"
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  -Dopengpu.geometryTextureProgram="$gs_out/programs/geometry-texture/native-gs.words" \
+  'testOnly opengpu.system.NativeGeometrySharedCuSpec -- -z "execute checked GS texture"'
+joint_out="$PWD/.artifacts/checked-joint-geometry"
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
+  --geometry-checked-textures --sanitize --build "$joint_out"
+mkdir "$joint_out/session"
+"$joint_out/native-five-geometry" "$joint_out/sources" --cpu-preflight \
+  "$joint_out/session" --checked-textures
 ```
 
 Run the table fixture with sanitizers on Linux.

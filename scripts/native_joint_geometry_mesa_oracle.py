@@ -343,6 +343,35 @@ def fold_vertex_attributes(signature, vertex, *, full_patch=False):
     return signature
 
 
+def checked_texture_graph(memory, satp, identity, geometry, words):
+    colors = (0xff000001, 0xff000002, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00)
+    original_page = None
+    for stage, color in enumerate(colors):
+        first = (181 + 10 * stage) if stage < 3 else (226 + 10 * (stage - 3))
+        root, active, *mapping = geometry[first:first + 10]
+        units = (*range(15), 95)
+        expected_map = tuple(sum(unit << (7 * offset) for offset, unit in enumerate(units[start:start + 4]))
+                             for start in range(0, 32, 4))
+        require(active == 0xffff and tuple(mapping) == expected_map, f'checked stage {stage} changed its API map')
+        resource = words(root, 32)
+        require(resource[:8] == (0x47585202, 128, 1, *identity, stage, 16) and
+                resource[18:27] == (active, *mapping), f'checked stage {stage} changed its root')
+        for slot, unit in enumerate(units):
+            binding = words(resource[8] + slot * 64, 16)
+            require(binding[:8] == (0x47584202, 64, 1, *identity, stage, unit),
+                    f'checked stage {stage} changed binding {unit}')
+            image = words(resource[11] + binding[8] * 128, 32)
+            level = words(image[19], 32)
+            address = physical(memory, satp, level[12], 64, 3)
+            require(address % 4096 == (128 + 64 * stage if unit == 95 else 64),
+                    f'checked stage {stage} changed the original window for unit {unit}')
+            if original_page is None:
+                original_page = address & ~4095
+            expected = struct.pack('<I', color if unit == 95 else 0xff000000) + b'\xa5' * 60
+            require(address & ~4095 == original_page and memory.read(address, 64) == expected,
+                    f'checked stage {stage} changed the original texels for unit {unit}')
+
+
 def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     """Walk the actual command, owner relocations and Sv32 permissions."""
     satp = regs[0x14c]
@@ -354,6 +383,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     divisor = 2 if instance_divisor else 0
     pixel_mask = row.get('pixelMask', False)
     ordinary = row.get('ordinaryDraw', False)
+    attachment_version = 2 if row.get('checkedTextures', False) else 1
     center = -0.25 if pixel_mask else -0.375
 
     def read(address, count, permission=3):
@@ -364,7 +394,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
 
     job = words(regs[0xf4], 128)
     require(job[:3] == (0x474e5107 + domain, 512, 3) and job[24:27] ==
-            (context, row['generation'], row['pass']) and all(job[i] == 1 for i in (17, 31, 34, 35, 36, 40)),
+            (context, row['generation'], row['pass']) and all(job[i] == 1 for i in (17, 31, 34, 35, 40)) and
+            job[36] == attachment_version,
             'published GNQ lost its original Mesa identity or domain')
     two_patches = row.get('ordinaryTwoPatches', False)
     patches_per_instance = 2 if two_patches else 1
@@ -496,9 +527,12 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
                     bytes([0xa5]) * ATTRIBUTE_ROW_BYTES,
                     'truncated index could still access original auxiliary data')
     directory = words(job[37], 16)
-    require(directory[:8] == (0x47474101, 1088, 1, 1024, 1, *identity), 'published GGA directory changed')
+    require(directory[:8] == (0x47474100 + attachment_version, 1088, attachment_version, 1024, 1, *identity),
+            'published GGA directory changed')
     geometry = words(job[37] + 64, 256)
     require(geometry[:8] == (0, 0, domain, 0, *identity, 0), 'wrong geometry attachment for original invocation')
+    if attachment_version == 2:
+        checked_texture_graph(memory, satp, identity, geometry, words)
     gng = words(geometry[12], 256)
     require(gng[:6] == (0x474e4701, 1024, 1, *identity) and
             gng[6:10] == (1 if point else 3 if domain else 2, 1, 0, 2) and
@@ -723,7 +757,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
                    primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False,
-                   instanced_patches=False, index_size=1, full_input_patch=False):
+                   instanced_patches=False, index_size=1, full_input_patch=False, checked_textures=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -745,6 +779,9 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                             index_size=index_size, selected_levels=selected_levels,
                             full_input_patch=full_input_patch)
              if patch_recipe else (color,) * 4)
+    if checked_textures:
+        # TES fetch updates x, GS sampling updates y and GS size updates z.
+        point = tuple(channel ^ texel for channel, texel in zip(point, (bits(1.0), bits(1.0), 1, 0)))
     # Each GS output covers the same pixel. The FS includes the forwarded
     # primitive ID, so the final samples must contain the last primitive's ID.
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)
@@ -808,7 +845,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            tessellation_domain=row['domain'], tessellation_mode=row.get('tessellationMode'),
                                            ordinary_two_patches=row.get('ordinaryTwoPatches', False),
                                            instanced_patches=row.get('instancedPatches', False), index_size=row.get('indexBytes', 1),
-                                           full_input_patch=row.get('fullInputPatch', False)))
+                                           full_input_patch=row.get('fullInputPatch', False),
+                                           checked_textures=row.get('checkedTextures', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')
