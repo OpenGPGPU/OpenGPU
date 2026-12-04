@@ -108,6 +108,48 @@ static void check_sample_qualifier_uniforms(struct pipe_context *pipe,const char
     pipe_resource_reference(&resources[2],NULL);
     graphics_uniform_destroy(linked);
 }
+
+static void check_pixel_sample_mask(struct pipe_context *pipe,const char *directory,const char *output)
+{
+    char vs[4096],fs[4096],prefix[4096];
+    assert(snprintf(vs,sizeof(vs),"%s/sample-qualifier.vert",directory)>0);
+    assert(snprintf(fs,sizeof(fs),"%s/pixel-sample-mask.frag",directory)>0);
+    assert(snprintf(prefix,sizeof(prefix),"%s/pixel-sample-mask",output)>0);
+    void *linked=graphics_uniform_compile(vs,fs,prefix);assert(linked);
+    struct opengpu_native_graphics_program *program=opengpu_native_sample_program_create(
+        pipe,graphics_uniform_tokens(linked,0),graphics_uniform_tokens(linked,1));assert(program);
+    struct opengpu_native_graphics_sources source;
+    assert(!opengpu_native_sample_program_sources(pipe,program,&source));
+    assert(source.fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD);
+    assert(source.varying_mask[1]==(UINT64_C(7)<<56));
+    assert(source.fragment_centroid_mask==source.varying_mask[1] && !source.fragment_flat_mask);
+    const struct drm_opengpu_native_program_view *view=&source.programs[1];
+    const uint32_t *code=(const void *)(bos[view->handle].data+view->offset);
+    assert(opengpu_native_shader_validate_words_sample_inputs(code,view->bytes/4,90*512,128,1,4,0,16,4,
+        true,false,false,false));
+
+    struct pipe_opengpu_screen *screen=opengpu_screen_gpu(pipe->screen);
+    const unsigned scratch_bytes=75*128*4;
+    struct pipe_opengpu_resource *scratch=pipe_opengpu_resource_create(screen,scratch_bytes);
+    struct pipe_opengpu_resource *positions=pipe_opengpu_resource_create(screen,48);
+    assert(scratch&&positions);
+    struct opengpu_native_draw_request request={.context=pipe,.sources=&source,.pass=11,.generation=13,
+        .state_count=1,.width=4,.height=4,.topology=4,.sample_mode=2,.count=3,.instances=1,
+        .vertex_scratch={scratch,0,scratch_bytes}};
+    request.attributes[0]=(struct opengpu_native_draw_attribute){.enabled=1,.components=4};
+    request.bindings[0]=(struct opengpu_native_draw_binding){.view={positions,0,48},.stride=16};
+    request.color_types[0]=graphics_uniform_color_type(linked,0);
+    struct opengpu_native_draw_encoding draw;
+    assert(!opengpu_native_sample_draw_encode(&request,&draw));
+    assert(draw.state.words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD]==
+        OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD);
+    const unsigned centroid=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_CENTROIDMASK_WORD;
+    assert(!draw.state.words[centroid] && draw.state.words[centroid+1]==(7u<<24));
+    pipe_opengpu_resource_destroy(screen,positions);
+    pipe_opengpu_resource_destroy(screen,scratch);
+    opengpu_native_graphics_program_destroy(program);
+    graphics_uniform_destroy(linked);
+}
 #endif
 /* Separate compiler observation, written before private-plan construction.
  * Uses the unchanged actual Mesa linked-reflection accessors. */
@@ -242,6 +284,7 @@ int main(int argc,char **argv)
 #ifndef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
     check_static_sample_qualifier(pipe,entry.sources,entry.output);
     check_sample_qualifier_uniforms(pipe,entry.sources,entry.output);
+    check_pixel_sample_mask(pipe,entry.sources,entry.output);
 #endif
     struct pipe_resource *resources[36];unsigned offsets[36],sizes[36];
     for(unsigned binding=0;binding<36;binding++){

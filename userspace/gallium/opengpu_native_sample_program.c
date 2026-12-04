@@ -35,15 +35,21 @@ struct opengpu_native_graphics_program *opengpu_native_sample_program_create(str
     struct opengpu_native_runtime c=compiler_runtime(&r);
     const unsigned sample_builtins=OPENGPU_FRAGMENT_SAMPLE_ID|OPENGPU_FRAGMENT_SAMPLE_POSITION;
     struct opengpu_native_fragment_program_v2 compiled;
-    const struct opengpu_native_fragment_program_v2 *sample_fragment=NULL;
     uint64_t sample_varyings;
-    if(fs && !opengpu_native_fragment_uniform_compile_sample(fs,tgsi_num_tokens(fs),&compiled,&sample_varyings) &&
+    if(fs && !opengpu_native_fragment_uniform_compile_ordinary(fs,tgsi_num_tokens(fs),
+        OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,&compiled,&sample_varyings) &&
         (sample_varyings||(compiled.metadata.used_sysvals&sample_builtins))){
         /* ABI6 evaluates every smooth varying at the selected sample. */
         if(compiled.metadata.varying_mask&~(sample_varyings|compiled.metadata.flat_mask)){errno=ENOTSUP;return NULL;}
-        sample_fragment=&compiled;
+        return opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&compiled);
     }
-    return opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,sample_fragment);
+    struct opengpu_native_graphics_program *legacy=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,NULL);
+    if(legacy||errno!=ENOTSUP)return legacy;
+    if(opengpu_native_fragment_uniform_compile_ordinary(fs,tgsi_num_tokens(fs),
+        OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,&compiled,&sample_varyings)){
+        errno=ENOTSUP;return NULL;
+    }
+    return opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&compiled);
 }
 int opengpu_native_sample_program_sources(struct pipe_context *pipe,const struct opengpu_native_graphics_program *program,
     struct opengpu_native_graphics_sources *out)

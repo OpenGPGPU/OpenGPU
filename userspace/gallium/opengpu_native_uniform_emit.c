@@ -157,6 +157,7 @@ static int declaration_v2(struct build *b,const struct tgsi_full_declaration *d)
 {
     unsigned first=d->Range.First,last=d->Range.Last,name=d->Semantic.Name,mask=d->Declaration.UsageMask;
     const bool ordinary_sample=b->v2->abi_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE;
+    const bool ordinary_pixel=b->v2->abi_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD;
     const bool sample_inputs=ordinary_sample||b->v2->abi_version==7||b->v2->abi_version==9;
     if(!d->Declaration.Semantic||last>=32||first>last||!mask||d->Semantic.StreamX||d->Semantic.StreamY||
        d->Semantic.StreamZ||d->Semantic.StreamW)return -1;
@@ -171,7 +172,7 @@ static int declaration_v2(struct build *b,const struct tgsi_full_declaration *d)
             unsigned array=b->v2->input_arrays;
             if(name==TGSI_SEMANTIC_COLOR&&index<b->layout.colors)array+=4*index;
             else if(name==TGSI_SEMANTIC_POSITION&&!index)array+=4*b->layout.colors-2;
-            else if(name==TGSI_SEMANTIC_SAMPLEMASK&&!index)array=~2u;
+            else if(name==TGSI_SEMANTIC_SAMPLEMASK&&!index&&!ordinary_pixel)array=~2u;
             else return -1;
             for(unsigned c=0;c<4;c++)arrays[c]=array==~2u?array:array+c;
             b->output_kind[i]=name;
@@ -195,7 +196,7 @@ static int declaration_v2(struct build *b,const struct tgsi_full_declaration *d)
                     if(!b->v2->requires_geometry_owner||index||(mask&~3u)||
                        mode!=TGSI_INTERPOLATE_PERSPECTIVE||loc!=TGSI_INTERPOLATE_LOC_CENTER)return -1;
                 }else if(name==TGSI_SEMANTIC_PRIMID||name==TGSI_SEMANTIC_LAYER){
-                    if(ordinary_sample||mode!=TGSI_INTERPOLATE_CONSTANT||loc!=TGSI_INTERPOLATE_LOC_CENTER)return -1;
+                    if(ordinary_sample||ordinary_pixel||mode!=TGSI_INTERPOLATE_CONSTANT||loc!=TGSI_INTERPOLATE_LOC_CENTER)return -1;
                 }else if(name!=TGSI_SEMANTIC_POSITION||mode!=TGSI_INTERPOLATE_LINEAR||loc!=TGSI_INTERPOLATE_LOC_CENTER)return -1;
             }else if(name==TGSI_SEMANTIC_GENERIC||name==TGSI_SEMANTIC_POSITION||name==TGSI_SEMANTIC_PRIMID||name==TGSI_SEMANTIC_LAYER)return -1;
             for(unsigned c=0;c<4;c++){
@@ -565,11 +566,13 @@ int opengpu_native_fragment_emit_metadata(const void *tokens,unsigned token_word
     return emit_mode(tokens,&layout,out,0,metadata,texture,NULL);
 }
 
-int opengpu_native_fragment_uniform_compile_sample(const void *tokens,unsigned token_words,
+int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned token_words,unsigned version,
     struct opengpu_native_fragment_program_v2 *out,uint64_t *sample_varyings)
 {
     struct tgsi_header header;
+    const bool per_sample=version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE;
     if(!tokens||!out||!sample_varyings||token_words<3||token_words>4098)return -1;
+    if(!per_sample&&version!=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD)return -1;
     memcpy(&header,tokens,sizeof(header));
     if(header.HeaderSize!=2||header.BodySize!=token_words-2)return -1;
 
@@ -577,14 +580,18 @@ int opengpu_native_fragment_uniform_compile_sample(const void *tokens,unsigned t
     struct opengpu_native_sample_shader_layout sample;
     if(!opengpu_native_sample_shader_layout(OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,
         layout.varyings,layout.colors,layout.capacity,&sample))return -1;
+    const unsigned input_arrays=per_sample?sample.input_arrays:sample.sample_id_array;
+    const unsigned array_stride=sample.capacity*4;
     struct opengpu_native_fragment_program_v2 compiled={.metadata={
-        .abi_version=sample.version,.input_arrays=sample.input_arrays,.array_stride=sample.capacity*4,
-        .prefix_bytes=sample.prefix_bytes,.requires_sample_owner=1,.thread_capacity=sample.capacity,
+        .abi_version=version,.input_arrays=input_arrays,.array_stride=array_stride,
+        .prefix_bytes=(input_arrays+4*layout.colors+2)*array_stride,
+        .requires_sample_owner=per_sample,.thread_capacity=sample.capacity,
         .varying_slots=layout.varyings,.color_slots=layout.colors}};
     struct opengpu_native_uniform_program program;
     uint64_t used_sample_varyings;
     if(emit_mode(tokens,&layout,&program,0,&compiled.metadata,NULL,&used_sample_varyings))return -1;
     compiled.metadata.flat_mask&=program.varying_mask;
+    compiled.metadata.centroid_mask&=program.varying_mask;
     memcpy(compiled.code,program.code,program.words*sizeof(program.code[0]));
     compiled.words=program.words;
     *sample_varyings=used_sample_varyings;
