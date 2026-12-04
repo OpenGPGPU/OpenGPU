@@ -26,7 +26,7 @@ static inline bool opengpu_encode_compute_texture_command_context(
     u32 words[OPENGPU_COMPUTE_TEXTURE_COMMAND_WORDS],
     const struct opengpu_compute_texture_command_context *t)
 {
-    if (!words || !t || t->version != 1 || (t->root & 63u) ||
+    if (!words || !t || (t->version != 1u && t->version != 2u) || (t->root & 63u) ||
         (unsigned long long)t->root + 128 > (1ULL << 32)) return false;
     words[0] = OPENGPU_COMPUTE_TEXTURE_COMMAND_ENABLE |
         (t->version << OPENGPU_COMPUTE_TEXTURE_COMMAND_VERSION_SHIFT);

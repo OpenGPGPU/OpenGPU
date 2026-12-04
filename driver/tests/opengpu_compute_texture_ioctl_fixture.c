@@ -223,6 +223,15 @@ static int opengpu_sched_job_submit(struct opengpu_file *rf,struct drm_file *f,s
     if (n==33) binding31_seen=readword((const u8 *)j->texture_records.cpu+128+31*64);
     assert(j->kernel.texture.root==(j->vm ? OPENGPU_COMMAND_VA_BASE + 2 * OPENGPU_COMMAND_VA_STRIDE : j->texture_records.dma));
     assert(j->kernel.texture.context==1);
+    if (j->kernel.texture.version == OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION) {
+        const u8 *root = j->texture_records.cpu;
+        assert(j->vm && root_seen == OPENGPU_SIX_STAGE_TEXTURE_ROOT_MAGIC &&
+            binding_seen == OPENGPU_SIX_STAGE_TEXTURE_BINDING_MAGIC);
+        assert(readword(root + 6*4) == OPENGPU_SIX_STAGE_TEXTURE_STAGE_COMPUTE);
+        assert(readword(root + 7*4) == 2 && readword(root + 18*4) == 3);
+        assert(readword(root + 19*4) == (95u | (17u << 7)));
+        assert(readword(root + 128 + 7*4) == 95 && readword(root + 192 + 7*4) == 17);
+    }
     dep_count_seen=n; submitted++;
     opengpu_buffer_free(j->gpu,&j->shader); opengpu_buffer_free(j->gpu,&j->texture_records); free(j); return 0;
 }
@@ -358,6 +367,60 @@ static void buffer_ioctl_checks(void)
     buffer_image_expected=0;
     free(p);
 }
+static void checked_texture_ioctl_checks(void)
+{
+    u32 code[16] = { 0x05f00493u, (6u << 25) | (9u << 15) | (5u << 7) | 0x0bu, OPENGPU_SHADER_CEASE };
+    struct dma_resv reservations[3] = {{0}, {1}, {2}};
+    struct drm_gem_object gems[3] = {
+        {.resv=&reservations[0], .vaddr=code}, {.resv=&reservations[1]}, {.resv=&reservations[2]},
+    };
+    struct opengpu_resource_binding shader = {
+        .object=&gems[0], .dma=0x40000, .size=sizeof(code), .type=OPENGPU_RESOURCE_COMPUTE_SHADER,
+    };
+    struct opengpu_resource_binding kernarg = {
+        .object=&gems[1], .dma=0x50000, .va=0x80000000, .size=4096, .type=OPENGPU_RESOURCE_COMPUTE_KERNARG,
+    };
+    struct opengpu_resource_binding texels = {
+        .object=&gems[2], .dma=0x60000, .va=0xa0000000, .size=4096, .type=OPENGPU_RESOURCE_COMPUTE_TEXTURE,
+    };
+    struct opengpu_render_context ctx = {.vm.enabled=true, .bindings={&shader, &kernarg, &texels}};
+    struct opengpu_file rf = {.context=&ctx};
+    struct opengpu_device gpu = {.hw={.compute_texture_transport=true,
+        .capabilities=GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_PROTECTED_VM_STATE, .compute_local_limits={128,128,true}}};
+    struct drm_device drm = {.dev=&gpu};
+    struct drm_file file = {.driver_priv=&rf};
+    struct drm_opengpu_compute_checked_texture_view views[2] = {
+        {.unit=95, .view={.slot=3,.format=3,.width=4,.height=4,.depth=1,.layers=1,.level_count=1}},
+        {.unit=17, .view={.slot=3,.format=3,.width=4,.height=4,.depth=1,.layers=1,.level_count=1}},
+    };
+    struct drm_opengpu_compute_textures args = {
+        .launch={.context_id=1,.shader_slot=1,.kernarg_slot=2,.grid={1,1,1},.local={1,1,1}},
+        .views=(uintptr_t)views, .view_count=2, .version=OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION,
+    };
+    for (u32 i=0; i<2; ++i)
+        views[i].view.levels[0] = (struct drm_opengpu_compute_texture_level) {
+            .offset=64*i, .width=4,.height=4,.depth=1,.layers=1,.row_pitch=16,.block_bytes=4,
+        };
+    const unsigned before = submitted;
+    assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EOPNOTSUPP);
+    gpu.hw.compute_resource_flags = OPENGPU_COMPUTE_RESOURCE_TEXTURE_COMMANDS |
+        OPENGPU_COMPUTE_RESOURCE_NATIVE_PROTECTED_SOURCES_V1 |
+        OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1;
+    assert(!opengpu_compute_textures_ioctl(&drm, &args, &file));
+    assert(submitted == before + 1 && dep_count_seen == 2 && !alloc_live);
+    code[0] = 0x05e00493u;
+    assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EINVAL);
+    code[0] = 0x05f00493u;
+    views[1].unit = 95;
+    assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EINVAL);
+    views[1].unit = 96;
+    assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EINVAL);
+    views[1].unit = 17;
+    ctx.vm.enabled = false;
+    assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EOPNOTSUPP);
+    assert(submitted == before + 1 && !alloc_live);
+}
+
 int main(void)
 {
     u32 code[32] = { (6u<<25)|(5u<<7)|0x0bu, OPENGPU_SHADER_CEASE };
@@ -1014,5 +1077,5 @@ int main(void)
         views[3].size=128ull*1024*1024+1;
         assert(opengpu_compute_prepare_storage(&storage,&local_ctx,&local_shader,&local_arg,7)==-EINVAL);
     }
-    free(p); buffer_ioctl_checks(); return 0;
+    free(p); buffer_ioctl_checks(); checked_texture_ioctl_checks(); return 0;
 }

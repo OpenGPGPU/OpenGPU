@@ -77,7 +77,8 @@ class GpuComputeUnit(
     imageAtomicAvailable: Boolean = false,
     storageAtomicAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    checkedComputeTextures: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor for frozen default-off callers.
   def this(
@@ -475,7 +476,7 @@ class GpuComputeUnit(
     io.geometryLease.get := enabled
   }
   private val computeTextureService =
-    if (computeTextureAvailable) Some(Module(new ComputeTextureCuService(config))) else None
+    if (computeTextureAvailable) Some(Module(new ComputeTextureCuService(config, checkedComputeTextures))) else None
   computeTextureService.foreach { service =>
     service.io.kernelStart := io.kernel.fire; service.io.task := io.computeTexture.get
     service.io.kernelCompletion := io.completion.valid

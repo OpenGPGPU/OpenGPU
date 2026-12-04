@@ -662,7 +662,8 @@ int opengpu_hw_init(struct opengpu_device *gpu, struct platform_device *pdev)
     gpu->hw.native_sample_transport = false;
     source_flags = gpu->hw.compute_resource_flags &
         ~(OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_V1 |
-          OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_GEOMETRY_V1);
+          OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_GEOMETRY_V1 |
+          OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1);
     if ((gpu->hw.compute_resource_flags & OPENGPU_NATIVE_SAMPLE_TRANSPORT_PRESENCE) &&
         !(gpu->hw.compute_resource_flags & OPENGPU_NATIVE_GEOMETRY_TRANSPORT_PRESENCE))
         return dev_err_probe(gpu->dev, -EINVAL,
@@ -739,6 +740,12 @@ int opengpu_hw_init(struct opengpu_device *gpu, struct platform_device *pdev)
             opengpu_mmio_read_callback, &gpu->hw.compute_texture_transport))
         return dev_err_probe(gpu->dev, -EINVAL,
                              "invalid compute texture command record\n");
+    if ((gpu->hw.compute_resource_flags & OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1) &&
+        (!gpu->hw.joint_geometry.checked_textures ||
+         !opengpu_compute_checked_textures_supported(gpu->hw.compute_resource_flags,
+             gpu->hw.capabilities, gpu->hw.compute_texture_transport)))
+        return dev_err_probe(gpu->dev, -EINVAL,
+                             "invalid checked compute texture transport\n");
     if (!opengpu_read_storage_command_support(
             gpu->hw.compute_resource_flags, gpu->hw.regs_size, gpu,
             opengpu_mmio_read_callback, &gpu->hw.compute_storage_transport))

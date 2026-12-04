@@ -11,7 +11,12 @@ import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse}
 /** Ordinary one-register scalar/vector retirement for typed component fetch. Inactive vector lanes retain oldVd. Any
   * active-lane failure suppresses the entire destination write. The first fault remains owned through completion.
   */
-class TexelFetchExecuteUnit(config: GpuConfig = GpuConfig(), stage: Int = 0, sixStageTexture: Boolean = false)
+class TexelFetchExecuteUnit(
+    config: GpuConfig = GpuConfig(),
+    stage: Int = 0,
+    sixStageTexture: Boolean = false,
+    checkedComputeRoot: Boolean = false
+)
     extends Module {
   def this(config: GpuConfig, stage: Int) = this(config, stage, false)
   require(stage >= 0 && stage <= (if (sixStageTexture) 5 else 2))
@@ -49,7 +54,8 @@ class TexelFetchExecuteUnit(config: GpuConfig = GpuConfig(), stage: Int = 0, six
     new ShaderTextureFetchUnit(
       config,
       stageWidth = if (sixStageTexture) 3 else if (stage == 2) 2 else 1,
-      sixStageTexture = sixStageTexture
+      sixStageTexture = sixStageTexture,
+      checkedComputeRoot = checkedComputeRoot
     )
   );
   io.memoryRequest <> fetch.io.memoryRequest; fetch.io.memoryResponse <> io.memoryResponse

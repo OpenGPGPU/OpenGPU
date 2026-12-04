@@ -25,7 +25,8 @@ class ShaderTextureFetchUnit(
     config: GpuConfig = GpuConfig(),
     capturedCoordinates: Boolean = false,
     stageWidth: Int = 1,
-    sixStageTexture: Boolean = false
+    sixStageTexture: Boolean = false,
+    checkedComputeRoot: Boolean = false
 ) extends Module {
   def this(config: GpuConfig, capturedCoordinates: Boolean, stageWidth: Int) =
     this(config, capturedCoordinates, stageWidth, false)
@@ -64,14 +65,9 @@ class ShaderTextureFetchUnit(
   private val readSource = Mux(phase === State.readRoot, 1.U, Mux(phase === State.readBinding, 2.U, 3.U))
   private val admission = Module(new TextureImageSamplerBindingUnit(config, relativeLevel = capturedCoordinates));
   private val fetch = Module(new TextureImageTypedFetchUnit(config))
-  private val selectedSlot =
-    if (sixStageTexture) SixStageTextureMap.slot(expectedMap.get, request.unit) else request.unit
-  private val namespaceMatches =
-    if (sixStageTexture)
-      SixStageTextureMap.legal(expectedMap.get) && root.bindingMap.get.asUInt === expectedMap.get.asUInt &&
-      SixStageTextureMap.contains(expectedMap.get, request.unit) &&
-      (root.bindingMap.get.activeMask >> root.bindingCount) === 0.U
-    else true.B
+  private val namespace = new ShaderTextureNamespace(request.resources, root, expectedMap, checkedComputeRoot)
+  private val selectedSlot = namespace.slot(request.unit)
+  private val namespaceMatches = namespace.matches(request.unit)
   io.in.ready := phase === State.idle && !io.cancel; io.out.valid := phase === State.complete; io.out.bits := result;
   io.busy := phase =/= State.idle
   admission.io.in.valid := phase === State.offerAdmission; admission.io.in.bits := 0.U.asTypeOf(admission.io.in.bits)
@@ -124,18 +120,20 @@ class ShaderTextureFetchUnit(
   NativeTypedGraphicsLayout.check(root, rootFields, 32); NativeTypedGraphicsLayout.check(binding, bindingFields, 16);
   NativeTypedGraphicsLayout.check(packet, packetFields, 16)
   private val receive = ownerFire && !io.memoryResponse.bits.fault && !stop
-  private val badRoot = NativeTypedGraphicsLayout.receive(
+  private val badRoot = namespace.receive(
     rootFields,
     32,
-    (if (sixStageTexture) SixStageTextureResources.rootMagic else ShaderTextureRootLayout.magic),
+    ShaderTextureRootLayout.magic,
+    SixStageTextureResources.rootMagic,
     readLine,
     io.memoryResponse.bits.readData,
     receive && phase === State.readRoot
   )
-  private val badBinding = NativeTypedGraphicsLayout.receive(
+  private val badBinding = namespace.receive(
     bindingFields,
     16,
-    (if (sixStageTexture) SixStageTextureResources.bindingMagic else ShaderTextureBindingLayout.magic),
+    ShaderTextureBindingLayout.magic,
+    SixStageTextureResources.bindingMagic,
     0.U,
     io.memoryResponse.bits.readData,
     receive && phase === State.readBinding
@@ -192,14 +190,9 @@ class ShaderTextureFetchUnit(
     is(State.check) {
       when(stop) { phase := State.finish }
         .elsewhen(
-          (if (sixStageTexture) request.stage > 5.U
-           else request.stage > 2.U) || request.resources.version =/= (if (sixStageTexture) 2
-                                                                       else 1).U || !(if (sixStageTexture)
-                                                                                        SixStageTextureResources
-                                                                                          .legal(request.resources)
-                                                                                      else
-                                                                                        ShaderTextureResources
-                                                                                          .legal(request.resources))
+          (if (checkedComputeRoot) request.stage =/= 2.U
+           else if (sixStageTexture) request.stage > 5.U
+           else request.stage > 2.U) || !namespace.legal
         ) {
           fail(1.U, 1.U); phase := State.finish
         }

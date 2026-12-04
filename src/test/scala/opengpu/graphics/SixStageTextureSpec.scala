@@ -1,7 +1,9 @@
 package opengpu.graphics
 
 import chisel3._
+import opengpu.command.GpuCommandOpcode
 import opengpu.config.GpuConfig
+import opengpu.system.GpuSystem
 import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -213,6 +215,112 @@ class SixStageTextureSpec extends AnyFlatSpec {
     simulate(new NativeShaderTextureUnit(GpuConfig(), stage = stage)) { d =>
       val t = new Driver(d, stage, false); t.install(); t.issue(6, 95, 0); t.finish(0, success = false)
       assert(t.memory.seen.isEmpty, "old dialect read a GXR2 root")
+    }
+  }
+  it should "execute checked compute API unit 95 with a protected root and reuse the legacy dialect" in {
+    val config = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
+    simulate(new GpuSystem(
+      config,
+      numComputeUnits = 2,
+      transactionsPerCu = 16,
+      enableUnifiedCommands = true,
+      computeTextureAvailable = true,
+      checkedComputeTextures = true,
+      instructionCacheSets = 4,
+      instructionCacheWays = 1,
+      vectorCacheSets = 4,
+      vectorCacheWays = 1
+    )) { d =>
+      zero(d.io); d.reset.poke(true.B); d.clock.step(2); d.reset.poke(false.B)
+      val memory = new Memory(d.io.memoryRequest.bits, d.io.memoryResponse.bits,
+        d.io.memoryRequest.valid, d.io.memoryRequest.ready, d.io.memoryResponse.valid, d.io.memoryResponse.ready)
+      val data = NativeTextureFetchTestData; val slot = 17
+      val pteRoot = BigInt(0x400000); val leafTable = pteRoot + 4096
+      val physicalOffset = BigInt(0x800000); val kernarg = BigInt(0x180000)
+      memory.putWord(pteRoot, (leafTable >> 12 << 10) | 1)
+      def map(at: BigInt, writable: Boolean = false): BigInt = {
+        val physical = at + physicalOffset
+        memory.putWord(leafTable + (at >> 12) * 4, (physical >> 12 << 10) | (if (writable) 0xc7 else 0x43))
+        physical
+      }
+      val put = (at: BigInt, word: BigInt) => memory.putWord(map(at), word)
+      val byte = (at: BigInt, word: Int) => memory.bytes(map(at)) = word
+      d.io.graphicsDrained.poke(true.B)
+      d.io.trap.foreach(_.ready.poke(true.B))
+      d.io.vectorSatp.poke(((BigInt(1) << 31) | (pteRoot >> 12)).U)
+      val traps = scala.collection.mutable.ArrayBuffer.empty[(BigInt, BigInt, BigInt)]
+      def tick(): Unit = {
+        memory.drive()
+        memory.capture()
+        d.io.trap.foreach { trap =>
+          if (trap.valid.peek().litToBoolean)
+            traps += ((trap.bits.cause.peek().litValue, trap.bits.pc.peek().litValue, trap.bits.tval.peek().litValue))
+        }
+        d.clock.step()
+      }
+      def until(what: String)(ready: => Boolean): Unit = {
+        val start = memory.cycle
+        while (!ready && memory.cycle - start < 15000) tick()
+        assert(ready, s"$what stalled after ${memory.cycle - start} cycles")
+      }
+      for (((version, failed), index) <- Seq((1, false), (2, false), (2, true), (1, false)).zipWithIndex) {
+        val unit = if (version == 2) 95 else slot
+        val pc = 0x1000 + index * 256
+        val offset = BigInt(index * 0x40000)
+        val address = data.root + offset
+        val argument = kernarg + index * 4096
+        val output = map(argument, writable = true)
+        data.roots(put, stage = 2, offset = offset)
+        val original = data.install(put, byte, slot, format = TextureImageFormat.id("R32UI"),
+          stage = 2, raw = value, offset = offset)
+        assert((original.address >> 12) != (argument >> 12))
+        val texelLine = (original.address + physicalOffset) & ~BigInt(63)
+        put(address, if (version == 2) SixStageTextureResources.rootMagic else ShaderTextureRootLayout.magic)
+        put(address + 18 * 4, if (version == 2) BigInt(1) << slot else BigInt(0))
+        put(address + (19 + slot / 4) * 4, if (version == 2) BigInt(unit) << (7 * (slot % 4)) else BigInt(0))
+        put(data.bindings + offset + slot * 64,
+          if (version == 2) SixStageTextureResources.bindingMagic else ShaderTextureBindingLayout.magic)
+        put(data.bindings + offset + slot * 64 + 7 * 4, unit)
+        val setup = Seq[BigInt]((unit << 20) | (9 << 7) | 0x13, 0x00100513)
+        val parameters = (0 until 8).map { pair =>
+          val coordinate = if (pair == 0) 10 else 0
+          BigInt((3 << 25) | (coordinate << 20) | (coordinate << 15) | (pair << 12) | 0x0b)
+        }
+        val read = (5 << 25) | (9 << 15) | (5 << 7) | 0x0b
+        (setup ++ parameters ++ Seq[BigInt](read, 0x0050a023, 0x30500073)).zipWithIndex.foreach { case (word, i) =>
+          memory.putWord(pc + i * 4, word)
+        }
+        memory.putWord(output, BigInt("a5a5a5a5", 16))
+        memory.faultAt = if (failed) Set(texelLine) else Set.empty
+        if (failed) memory.holdResponseAt += texelLine
+        val command = d.io.gpuCommand.bits; zero(command)
+        command.commandId.poke(7.U); command.opcode.poke(GpuCommandOpcode.kernel)
+        command.launch.kernelPc.poke(pc.U); command.launch.kernargAddress.poke(argument.U)
+        command.launch.gridSize.foreach(_.poke(1.U)); command.launch.localSize.foreach(_.poke(1.U))
+        val texture = command.computeTexture.get; texture.enabled.poke(true.B)
+        texture.resources.version.poke(version.U); texture.resources.address.poke(address.U); identity(texture.identity)
+        val oldTraps = traps.size
+        val oldRequests = memory.seen.size
+        d.io.gpuCommand.valid.poke(true.B); until("compute texture command")(d.io.gpuCommand.ready.peek().litToBoolean)
+        tick(); d.io.gpuCommand.valid.poke(false.B); zero(command)
+        if (failed) {
+          until("held physical texture read")(memory.pending.exists(_.address == texelLine))
+          for (_ <- 0 until 8) { d.io.gpuCompletion.valid.expect(false.B); tick() }
+          memory.holdResponseAt -= texelLine
+        }
+        until("compute texture completion")(d.io.gpuCompletion.valid.peek().litToBoolean)
+        val faults = traps.drop(oldTraps)
+        val expectedFaults = if (failed) Seq(BigInt(5)) else Seq.empty
+        withClue(s"version=$version failed=$failed faults=$faults argument=$argument recent=${memory.seen.takeRight(8)} ") {
+          assert(faults.map(_._1).toSeq == expectedFaults)
+          d.io.gpuCompletion.bits.success.expect((!failed).B)
+        }
+        assert(memory.seen.drop(oldRequests).exists(r => !r.write && r.address == address + physicalOffset))
+        assert(memory.seen.drop(oldRequests).exists(r => !r.write && r.address == texelLine))
+        assert(memory.word(output) == (if (failed) BigInt("a5a5a5a5", 16) else value))
+        d.io.gpuCompletion.ready.poke(true.B); tick(); d.io.gpuCompletion.ready.poke(false.B)
+        until("texture and VM retirement")(d.io.vmContextIdle.peek().litToBoolean)
+      }
     }
   }
   for (lateFault <- Seq(false, true))

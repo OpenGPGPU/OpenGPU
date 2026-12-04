@@ -43,7 +43,7 @@ class ComputeTextureFaultCause extends Module {
 /** Task-owned native texture execution with captured Sv32 translation. The enclosing CU must reject legacy
   * instructions, retain publication and VM ownership until completion, route faults, and drain accepted traffic.
   */
-class ComputeTextureCuService(config: GpuConfig = GpuConfig()) extends Module {
+class ComputeTextureCuService(config: GpuConfig = GpuConfig(), checkedTextures: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val kernelStart = Input(Bool())
     val kernelCompletion = Input(Bool())
@@ -66,7 +66,10 @@ class ComputeTextureCuService(config: GpuConfig = GpuConfig()) extends Module {
   })
   private val task = RegInit(0.U.asTypeOf(new ComputeTextureTask))
   private val satp = RegInit(0.U(32.W))
-  private val execute = Module(new NativeShaderTextureUnit(config, stage = 2))
+  private val execute = Module(
+    new NativeShaderTextureUnit(config, stage = 2, sixStageTexture = checkedTextures, checkedComputeRoot = checkedTextures)
+  )
+  execute.io.bindingMap.foreach(map => map := 0.U.asTypeOf(map))
   private val translation = Module(new TranslatedLineClient(config, 2, preserveCachePolicy = true))
   private val cause = Module(new ComputeTextureFaultCause)
   when(io.kernelStart) {

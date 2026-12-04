@@ -924,7 +924,10 @@ class GpuHostAxi(
               nativeSampleTransport,
               imageFloatExchangeAvailable,
               jointTessellationAvailable = jointTessellationProfile.nonEmpty,
-              jointTessellationGeometryAvailable = jointTessellationGeometryHost
+              jointTessellationGeometryAvailable = jointTessellationGeometryHost,
+              checkedComputeTexturesAvailable = computeTextureAvailable && jointTessellationGeometryProfile.exists(
+                p => (p.flags & TessellationJointGeometryHostProtocol.profileCheckedTextures) != 0
+              )
             )
             .map(_.U(32.W))
         )(((beatAddr - ComputeResourceCapabilities.base.U) >> 2)(3, 0))

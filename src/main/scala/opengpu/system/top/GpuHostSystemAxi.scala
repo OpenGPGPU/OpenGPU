@@ -644,7 +644,8 @@ class GpuHostSystemAxi(
         imageAtomicAvailable = imageAtomicAvailable,
         storageAtomicAvailable = storageAtomicAvailable,
         evaluationPatchAvailable = jointTessellationNative || jointTessellationGeometryNative,
-        tessellationInfoAvailable = jointTessellationNative || jointTessellationGeometryNative
+        tessellationInfoAvailable = jointTessellationNative || jointTessellationGeometryNative,
+        checkedComputeTextures = jointGeometryCheckedTextures && computeTextureAvailable
       )
     )
     if (nativeExecutionLimits) system.io.graphicsInstructionLimit.get := host.io.shaderInstructionLimit.get

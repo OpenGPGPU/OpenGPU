@@ -292,6 +292,7 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_INDIRECT_RESOURCES_V2 (1ull << 44)
 /* Verified joint geometry render-node submission and discovery. */
 #define OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY (1ull << 45)
+#define OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURES (1ull << 46)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u
@@ -602,8 +603,17 @@ struct drm_opengpu_compute_texture_view {
  * structure sizes, offsets and ioctl numbers. */
 struct drm_opengpu_compute_textures {
     struct drm_opengpu_compute launch;
-    __aligned_u64 views; /* userspace array indexed by texture unit; slot zero is unbound */
-    __u32 view_count, pad;
+    __aligned_u64 views; /* version zero: unit-indexed views with slot zero unbound */
+    __u32 view_count;
+    union { __u32 pad; __u32 version; };
+};
+/* Version 2 uses compact entries. The API unit is independent of the
+ * private table index and resource slot. The usual compute texture resource
+ * bindings remain read-only until completion. */
+#define OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION 2u
+struct drm_opengpu_compute_checked_texture_view {
+    __u32 unit, pad;
+    struct drm_opengpu_compute_texture_view view;
 };
 
 /* Four native storage bindings use COMPUTE_STORAGE resources in slots 13–16
@@ -623,7 +633,8 @@ struct drm_opengpu_compute_resources {
     struct drm_opengpu_compute launch;
     struct drm_opengpu_compute_storage_binding bindings[4];
     __aligned_u64 views;
-    __u32 view_count, pad;
+    __u32 view_count;
+    union { __u32 pad; __u32 version; };
 };
 
 /* Image units index these fixed views. Backings use COMPUTE_STORAGE slots and

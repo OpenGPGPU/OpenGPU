@@ -42,7 +42,8 @@ class ShaderTextureSampleUnit(
     stage: Int = 1,
     p: TextureImageAddressConfig = TextureImageAddressConfig(),
     groupedTexture: Boolean = false,
-    sixStageTexture: Boolean = false
+    sixStageTexture: Boolean = false,
+    checkedComputeRoot: Boolean = false
 ) extends Module {
   def this(config: GpuConfig, stage: Int, p: TextureImageAddressConfig, groupedTexture: Boolean) =
     this(config, stage, p, groupedTexture, false)
@@ -99,14 +100,9 @@ class ShaderTextureSampleUnit(
   s.bias := Mux(s.implicitLod, q.bias, 0.U)
   sample.io.out.ready := phase === State.waitSample; sample.io.cancel := started && (io.cancel || status === 4.U)
   sample.io.invalidate := io.invalidate || stop || noFill
-  private val selectedSlot =
-    if (sixStageTexture) SixStageTextureMap.slot(expectedMap.get, request.unit) else request.unit
-  private val namespaceMatches =
-    if (sixStageTexture)
-      SixStageTextureMap.legal(expectedMap.get) && root.bindingMap.get.asUInt === expectedMap.get.asUInt &&
-      SixStageTextureMap.contains(expectedMap.get, request.unit) &&
-      (root.bindingMap.get.activeMask >> root.bindingCount) === 0.U
-    else true.B
+  private val namespace = new ShaderTextureNamespace(request.resources, root, expectedMap, checkedComputeRoot)
+  private val selectedSlot = namespace.slot(request.unit)
+  private val namespaceMatches = namespace.matches(request.unit)
   io.in.ready := phase === State.idle && !io.cancel; io.out.valid := phase === State.complete; io.out.bits := result;
   io.busy := phase =/= State.idle
   private val arb = Module(new RRArbiter(new ComputeMemoryRequest(config, 64, 16), 2))
@@ -125,18 +121,20 @@ class ShaderTextureSampleUnit(
   private val bindingFields = ShaderTextureBindingLayout.fields(binding)
   NativeTypedGraphicsLayout.check(root, rootFields, 32); NativeTypedGraphicsLayout.check(binding, bindingFields, 16)
   private val receive = reply && !io.memoryResponse.bits.fault && !stop
-  private val badRoot = NativeTypedGraphicsLayout.receive(
+  private val badRoot = namespace.receive(
     rootFields,
     32,
-    (if (sixStageTexture) SixStageTextureResources.rootMagic else ShaderTextureRootLayout.magic),
+    ShaderTextureRootLayout.magic,
+    SixStageTextureResources.rootMagic,
     readLine,
     io.memoryResponse.bits.readData,
     receive && phase === State.readRoot
   )
-  private val badBinding = NativeTypedGraphicsLayout.receive(
+  private val badBinding = namespace.receive(
     bindingFields,
     16,
-    (if (sixStageTexture) SixStageTextureResources.bindingMagic else ShaderTextureBindingLayout.magic),
+    ShaderTextureBindingLayout.magic,
+    SixStageTextureResources.bindingMagic,
     0.U,
     io.memoryResponse.bits.readData,
     receive && phase === State.readBinding
@@ -181,10 +179,7 @@ class ShaderTextureSampleUnit(
       when(stop) { phase := State.finish }
         .elsewhen(params) { fail(1.U, 3.U); phase := State.finish }
         .elsewhen(
-          request.resources.version =/= (if (sixStageTexture) 2
-                                         else 1).U || !(if (sixStageTexture)
-                                                          SixStageTextureResources.legal(request.resources)
-                                                        else ShaderTextureResources.legal(request.resources))
+          !namespace.legal
         ) { fail(1.U, 1.U); phase := State.finish }
         .otherwise { beginRead(request.resources.address, 2, State.readRoot) }
     }

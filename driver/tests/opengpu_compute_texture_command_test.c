@@ -38,9 +38,11 @@ int main(void) {
         assert(writes.count == 1 && writes.address[0] == OPENGPU_COMPUTE_TEXTURE_COMMAND_REG_CONTROL);
         assert(writes.value[0] == 0);
     }
+    t.version = 2;
+    assert(opengpu_encode_compute_texture_command_context(words,&t) && words[0]==0x201);
     memcpy(saved,words,sizeof(words));
     for(unsigned i=0;i<4;++i){struct opengpu_compute_texture_command_context bad=t;
-        if(i==0)bad.version=0; else if(i==1)bad.root++; else if(i==2)bad.root=0xffffffc0u; else bad.version=2;
+        if(i==0)bad.version=0; else if(i==1)bad.root++; else if(i==2)bad.root=0xffffffc0u; else bad.version=3;
         assert(!opengpu_encode_compute_texture_command_context(words,&bad) && !memcmp(words,saved,sizeof(words)));
     }
     assert(!opengpu_encode_compute_texture_command_context(0,&t));

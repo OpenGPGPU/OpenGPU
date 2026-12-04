@@ -55,6 +55,18 @@ static inline bool opengpu_compute_buffer_images_supported(
              OPENGPU_COMPUTE_RESOURCE_BUFFER_IMAGE_SIZE_V1);
 }
 
+static inline bool opengpu_compute_checked_textures_supported(
+    u32 flags, u32 capabilities, bool texture_transport)
+{
+    const u32 required = OPENGPU_COMPUTE_RESOURCE_TEXTURE_COMMANDS |
+        OPENGPU_COMPUTE_RESOURCE_NATIVE_PROTECTED_SOURCES_V1 |
+        OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1;
+    const u32 transport = GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_PROTECTED_VM_STATE;
+
+    return texture_transport && (flags & required) == required &&
+        (capabilities & transport) == transport;
+}
+
 /* Independent image backings are a driver VA capability. Native descriptor
  * versions/units do not change; both services must share a protected VM. */
 static inline bool opengpu_compute_image_backings_supported(
