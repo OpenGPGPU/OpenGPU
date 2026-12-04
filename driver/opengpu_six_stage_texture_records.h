@@ -29,6 +29,15 @@ static inline u32 opengpu_six_stage_texture_map_word(const struct opengpu_six_st
     return word;
 }
 
+/* OR the units from a previously validated attachment map into the stage's
+ * own three-word instruction permission set. */
+static inline void opengpu_six_stage_texture_authorize_units(const struct opengpu_six_stage_texture_map *map, u32 units[3])
+{
+    for (u32 slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot)
+        if (map->active_mask & (1u << slot))
+            units[map->units[slot] / 32u] |= 1u << (map->units[slot] % 32u);
+}
+
 static inline bool opengpu_six_stage_texture_map_count(
     const struct opengpu_six_stage_texture_map *map, u32 *count)
 {

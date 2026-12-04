@@ -79,6 +79,7 @@ int opengpu_geometry_snapshot_append(struct opengpu_private_snapshot *owner,
     if(ret)return ret;
     profile=(struct opengpu_geometry_program_profile){.version=1,.geometry_enabled=true,
         .scalar_fpu=s->scalar_fpu,.owned_uniforms=uniforms.present};
+    memcpy(profile.texture_units,s->texture_units,sizeof(profile.texture_units));
     ret=opengpu_geometry_program_snapshot_append(owner,s->program,&profile,copy_source,copy_context,&code);
     if(ret)return ret;
     gng_put(metadata,GNG(UNIFORMS_VERSION),uniforms.present?2u:0u);

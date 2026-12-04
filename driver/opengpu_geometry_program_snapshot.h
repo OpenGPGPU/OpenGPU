@@ -5,6 +5,7 @@
 struct opengpu_geometry_program_profile {
     u32 version;
     bool geometry_enabled,scalar_fpu,owned_uniforms;
+    u32 texture_units[3];
 };
 /* Opt-in scalar GS program transport. This initial dialect is not the full
  * geometry stage resource/API contract. It has no writable ordinary memory;

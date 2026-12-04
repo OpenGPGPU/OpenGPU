@@ -188,7 +188,8 @@ static void *compile(const char *const files[5], const char *prefix,unsigned fam
         auto stage = stages[i]; auto *shader = program->_LinkedShaders[stage]; if(!shader)continue;
         auto *params = shader->Program->Parameters; auto *nir = shader->Program->nir;
         if (checked_texture) {
-            if (shader->Program->SamplersUsed && stage != MESA_SHADER_TESS_CTRL && stage != MESA_SHADER_TESS_EVAL) {
+            if (shader->Program->SamplersUsed && stage != MESA_SHADER_TESS_CTRL &&
+                stage != MESA_SHADER_TESS_EVAL && stage != MESA_SHADER_GEOMETRY) {
                 opengpu_tess_frontend_destroy(f);
                 return nullptr;
             }
@@ -394,6 +395,23 @@ extern "C" void *opengpu_tess_frontend_texture_compile(const char *const files[5
     return compile(files, prefix, files[3] ? 2 : 1, false, nullptr, true);
 }
 
+extern "C" int opengpu_tess_frontend_texture_stage_link(void *p, unsigned stage, opengpu_native_tess_texture_link *out)
+{
+    auto *program = static_cast<graphics_program *>(p);
+    if (!program || !program->checked_texture || !out)
+        return -1;
+    auto *original = linked(p, stage);
+    if (!original)
+        return -1;
+    opengpu_native_tess_texture_link result = {};
+    result.samplers = original->SamplersUsed;
+    for (unsigned slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot)
+        if (result.samplers & (UINT32_C(1) << slot))
+            result.units[slot] = original->SamplerUnits[slot];
+    *out = result;
+    return 0;
+}
+
 extern "C" int opengpu_tess_frontend_texture_programs(void *p, unsigned vertices,
     opengpu_native_tess_program *control, opengpu_native_tess_program *evaluation,
     opengpu_native_tess_texture_link *control_link, opengpu_native_tess_texture_link *evaluation_link)
@@ -413,16 +431,11 @@ extern "C" int opengpu_tess_frontend_texture_programs(void *p, unsigned vertices
     opengpu_native_tess_texture_link links[2] = {};
     opengpu_native_tess_program emitted[2];
     for (unsigned i = 0; i < 2; ++i) {
-        auto *original = linked(p, 4 + i);
         const auto *tokens = program->tokens[i + 1];
-        if (!original || !tokens ||
+        if (!tokens || opengpu_tess_frontend_texture_stage_link(p, 4 + i, &links[i]) ||
             opengpu_native_tess_texture_reflect(tokens, tgsi_num_tokens(tokens), 4 + i, 128, vertices,
                 &packing[i], &packing[i + 1], next, &layouts[i]))
             return -1;
-        links[i].samplers = original->SamplersUsed;
-        for (unsigned slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot)
-            if (links[i].samplers & (UINT32_C(1) << slot))
-                links[i].units[slot] = original->SamplerUnits[slot];
     }
     layouts[1].output_vertices = layouts[0].output_vertices;
     layouts[1].owned_patch_reads = 1;

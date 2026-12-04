@@ -56,4 +56,45 @@ static void run(const char *directory,const char *out,const char *name) {
     opengpu_tess_frontend_destroy(p);
 }
 
-int main(int argc,char **argv){assert(argc==3);setvbuf(stdout,nullptr,_IONBF,0);for(const char *name:{"geometry","geometry-runtime","geometry-invocation","geometry-conditional","geometry-matrix"})run(argv[1],argv[2],name);}
+static void run_texture(const char *directory, const char *out)
+{
+    const std::string base = std::string(directory) + "/texture";
+    const std::string vs = base + ".vert", tc = base + ".tesc", te = base + ".tese", fs = base + ".frag";
+    const std::string gs = std::string(directory) + "/geometry-texture.geom";
+    const std::string result = std::string(out) + "/geometry-texture";
+    const char *files[] = {vs.c_str(), tc.c_str(), te.c_str(), gs.c_str(), fs.c_str()};
+    void *program = opengpu_tess_frontend_texture_compile(files, (result + "/actual").c_str());
+    assert(program);
+    auto *tokens = static_cast<const tgsi_token *>(opengpu_tess_frontend_tokens(program, 3));
+    opengpu_native_tess_input_map input = {}, output = {};
+    opengpu_native_tess_texture_link binding = {};
+    opengpu_native_geometry_program native = {};
+    assert(tokens && !opengpu_tess_frontend_geometry_maps(program, &input, &output));
+    assert(!opengpu_tess_frontend_texture_stage_link(program, 3, &binding));
+    assert(binding.samplers == 1 && binding.units[0] == 95);
+    assert(opengpu_native_geometry_compile(tokens, tgsi_num_tokens(tokens), &input, &output, &native));
+    assert(!opengpu_native_geometry_compile_checked_texture(
+        tokens, tgsi_num_tokens(tokens), &input, &output, &binding, &native));
+    unsigned operations[7] = {};
+    for (unsigned i = 0; i < native.words; ++i) {
+        unsigned function = native.code[i] >> 25;
+        if ((native.code[i] & 127) == 0x0b && function >= 3 && function <= 6)
+            ++operations[function];
+    }
+    assert(operations[3] == 16 && operations[4] && operations[5] && operations[6]);
+    FILE *raw = fopen((result + "/native-gs.words").c_str(), "wb");
+    assert(raw);
+    for (unsigned i = 0; i < native.words; ++i)
+        for (unsigned lane = 0; lane < 4; ++lane)
+            assert(fputc((native.code[i] >> (8 * lane)) & 255, raw) != EOF);
+    assert(!fclose(raw));
+    printf("ACTUAL_NATIVE_GS_TEXTURE words=%u unit=%u\n", native.words, binding.units[0]);
+    opengpu_tess_frontend_destroy(program);
+}
+
+int main(int argc,char **argv){
+    assert(argc==3);setvbuf(stdout,nullptr,_IONBF,0);
+    for(const char *name:{"geometry","geometry-runtime","geometry-invocation","geometry-conditional","geometry-matrix"})
+        run(argv[1],argv[2],name);
+    run_texture(argv[1], argv[2]);
+}

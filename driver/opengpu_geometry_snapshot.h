@@ -11,6 +11,7 @@ struct opengpu_geometry_source {
     const struct drm_opengpu_native_uniform_stage *uniforms;
     u32 context,pass,generation,topology,vertex_varyings,fragment_varyings;
     bool geometry_enabled,scalar_fpu;
+    u32 texture_units[3];
 };
 /* Append a canonical GNG1 graph with actual private RX code and GUR2 data.
  * All raw GPU addresses (including uniform version/address) must be zero.

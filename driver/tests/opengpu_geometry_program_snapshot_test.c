@@ -117,9 +117,45 @@ static void gs_program_accept(struct opengpu_device *gpu,struct opengpu_render_c
     assert((((u32 *)l1->cpu)[base%MMU_SUPERPAGE_SIZE/MMU_PAGE_SIZE]&15)==(MMU_PTE_V|MMU_PTE_R|MMU_PTE_X));
     assert(!opengpu_private_snapshot_retire(o));
 }
+
+static void test_gs_checked_textures(void)
+{
+    struct opengpu_geometry_program_profile profile={
+        .version=1,.geometry_enabled=true,.scalar_fpu=true,.texture_units={0,0,1u<<31},
+    };
+    u32 words[13]={0};
+    words[0]=gs_addi(11,0,95);
+    for(u32 pair=0;pair<8;++pair)words[1+pair]=gs_op(3,0,0,0)|(pair<<12);
+    words[9]=gs_op(4,12,11,0);words[10]=gs_op(5,13,11,0);
+    words[11]=gs_op(6,14,11,0);words[12]=OPENGPU_SHADER_CEASE;
+    assert(opengpu_geometry_shader_validate_words_checked(words,13,1,true,false,true,profile.texture_units));
+    assert(!gs_validate(words,13,false));
+    const struct { u32 index, value; } rejected[]={
+        {0,gs_addi(11,0,94)},{0,gs_addi(11,0,223)},{0,gs_op(34,11,2,0)},
+        {1,gs_op(3,0,0,0)|(1u<<12)},{8,gs_addi(15,0,0)},
+        {9,gs_op(2,12,11,0)},{9,gs_op(4,12,11,2)},{10,gs_op(5,13,11,11)},
+        {11,gs_op(6,14,11,0)|(3u<<12)},
+    };
+    for(u32 i=0;i<sizeof(rejected)/sizeof(*rejected);++i){
+        u32 index=rejected[i].index, saved=words[index];
+        words[index]=rejected[i].value;
+        assert(!opengpu_geometry_shader_validate_words_checked(words,13,1,true,false,true,profile.texture_units));
+        words[index]=saved;
+    }
+    struct opengpu_device gpu={0};struct opengpu_render_context ctx={.gpu=&gpu,.references=1,.id=7};
+    gpu.hw.capabilities=GPU_CAP_UNIFIED_COMMANDS;
+    assert(!opengpu_mmu_init(&gpu)&&!opengpu_mmu_vm_create(&gpu,&ctx.vm));copy_gpu=&gpu;
+    struct drm_opengpu_native_program_view view={.handle=17,.offset=64,.bytes=sizeof(words)};
+    gs_code_producer=true;
+    for(u32 i=0;i<13;++i)gs_code_word(i,words[i]);
+    gs_program_accept(&gpu,&ctx,view,profile);
+    assert(!opengpu_mmu_vm_destroy(&gpu,&ctx.vm)&&!opengpu_mmu_fini(&gpu));
+    assert(ctx.references==1&&!live_allocations&&!fixture_buffers);
+    puts("GS texture instructions: checked API unit 95, sample/fetch/size and original RX words PASS (CPU only)");
+}
 /* Explicit offline producer-byte consumer. It reuses the real validator,
  * private RX owner, PTE walk and retirement above; it never executes ISA. */
-static void gs_artifact(const char *path,bool uniforms)
+static void gs_artifact(const char *path,bool uniforms,u32 texture_unit)
 {
     FILE *f=fopen(path,"rb");assert(f);u32 words[512];unsigned count=0;
     for(;;){int a=fgetc(f);if(a==EOF)break;int c[3]={fgetc(f),fgetc(f),fgetc(f)};
@@ -127,7 +163,10 @@ static void gs_artifact(const char *path,bool uniforms)
         words[count++]=(u32)a|(u32)c[0]<<8|(u32)c[1]<<16|(u32)c[2]<<24;
     }
     assert(!ferror(f)&&!fclose(f)&&count);
-    assert(gs_validate(words,count,uniforms));
+    struct opengpu_geometry_program_profile profile={.version=1,.geometry_enabled=true,.scalar_fpu=true,.owned_uniforms=uniforms};
+    if(texture_unit<OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS)
+        profile.texture_units[texture_unit/32]|=1u<<(texture_unit%32);
+    assert(opengpu_geometry_shader_validate_words_checked(words,count,1,true,uniforms,true,profile.texture_units));
     struct opengpu_device gpu={0};struct opengpu_render_context ctx={.gpu=&gpu,.references=1,.id=7};
     gpu.hw.capabilities=GPU_CAP_UNIFIED_COMMANDS;
     assert(!opengpu_mmu_init(&gpu)&&!opengpu_mmu_vm_create(&gpu,&ctx.vm));copy_gpu=&gpu;
@@ -135,11 +174,14 @@ static void gs_artifact(const char *path,bool uniforms)
     if(entry)gs_code_word(0,0xffffffffu);
     for(unsigned i=0;i<count;i++)gs_code_word(i+entry/4,words[i]);
     struct drm_opengpu_native_program_view view={.handle=17,.offset=64,.bytes=count*4+entry,.entry_offset=entry};
-    struct opengpu_geometry_program_profile profile={.version=1,.geometry_enabled=true,.scalar_fpu=true,.owned_uniforms=uniforms};
     struct opengpu_private_snapshot *owner=opengpu_private_snapshot_create(&gpu,&ctx);assert(!IS_ERR(owner));
     struct opengpu_geometry_program_profile denied=profile;denied.geometry_enabled=false;
     gs_program_reject(owner,view,denied,-EINVAL);
     if(uniforms){denied=profile;denied.owned_uniforms=false;gs_program_reject(owner,view,denied,-EINVAL);}
+    if(texture_unit<OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS){
+        denied=profile;memset(denied.texture_units,0,sizeof(denied.texture_units));
+        gs_program_reject(owner,view,denied,-EINVAL);
+    }
     assert(!opengpu_private_snapshot_retire(owner));gs_program_accept(&gpu,&ctx,view,profile);
     opengpu_mmu_vm_destroy(&gpu,&ctx.vm);opengpu_mmu_fini(&gpu);
     assert(ctx.references==1&&!live_allocations&&!fixture_buffers);
@@ -301,8 +343,18 @@ int main(int argc,char **argv)
     opengpu_mmu_vm_destroy(&gpu,&ctx.vm);opengpu_mmu_fini(&gpu);
     assert(ctx.references==1 && !live_allocations && !fixture_buffers);
     test_gs_callback_capture(0);
+    test_gs_checked_textures();
     puts("opt-in scalar GS validator/private RX owner: strict legacy isolation, source suffix/bytes, resource rejection, allocation failures/reuse PASS (CPU only)");
-    assert(argc==1||argc==3);
-    if(argc==3){assert(!strcmp(argv[2],"0")||!strcmp(argv[2],"1"));gs_artifact(argv[1],argv[2][0]=='1');}
+    assert(argc==1||argc==3||argc==4);
+    if(argc>=3){
+        u32 texture_unit=OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS;
+        assert(!strcmp(argv[2],"0")||!strcmp(argv[2],"1"));
+        if(argc==4){
+            char *end=NULL;unsigned long unit=strtoul(argv[3],&end,10);
+            assert(end!=argv[3]&&!*end&&unit<OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS);
+            texture_unit=(u32)unit;
+        }
+        gs_artifact(argv[1],argv[2][0]=='1',texture_unit);
+    }
     return 0;
 }
