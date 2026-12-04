@@ -38,8 +38,21 @@ class KernelShaderStage(
     helperInvocations: Boolean = false,
     nativeResources: Boolean = false,
     nativeUniforms: Boolean = false,
-    imageStage: Option[Int] = None
+    imageStage: Option[Int] = None,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      enableScalarFpu: Boolean,
+      sharedShader: Option[SharedCuShaderConfig],
+      helperInvocations: Boolean,
+      nativeResources: Boolean,
+      nativeUniforms: Boolean,
+      imageStage: Option[Int]
+  ) =
+    this(config, enableScalarFpu, sharedShader, helperInvocations, nativeResources, nativeUniforms, imageStage, false)
+
+  require(!fragmentInterpolationAvailable || sharedShader.nonEmpty)
   require(imageStage.isEmpty || sharedShader.nonEmpty, "graphics image tasks require a shared CU")
   require(
     imageStage.forall(stage =>
@@ -56,12 +69,22 @@ class KernelShaderStage(
   val io = IO(new Bundle {
     val shared = sharedShader.map { pool =>
       Flipped(
-        new SharedCuGraphicsPort(config, pool.taskIdWidth, pool.numComputeUnits, imageAvailable = imageStage.nonEmpty)
+        new SharedCuGraphicsPort(
+          config,
+          pool.taskIdWidth,
+          pool.numComputeUnits,
+          imageAvailable = imageStage.nonEmpty,
+          fragmentInterpolationAvailable = fragmentInterpolationAvailable
+        )
       )
     }
 
     /** Validated publication held stable with the offered graphics launch. */
     val imageTask = imageStage.map(_ => Input(new ShaderImageTask))
+    val fragmentInterpolationVersion = Option.when(fragmentInterpolationAvailable)(Input(UInt(8.W)))
+    val fragmentInterpolation = Option.when(fragmentInterpolationAvailable)(
+      Vec(sharedShader.get.numComputeUnits, Flipped(new FragmentInterpolationCuPort(config)))
+    )
     val instructionSatp = Input(UInt(32.W))
     val instructionTlbFlush = Flipped(Valid(new opengpu.core.memory.VectorTlbFlush(config)))
     val vectorSatp = Input(UInt(32.W))
@@ -168,6 +191,8 @@ class KernelShaderStage(
     val count = sharedShader.get.numComputeUnits
     val busy = RegInit(false.B)
     shared.nativeResources := nativeResources.B
+    io.fragmentInterpolationVersion.foreach(shared.fragmentInterpolationVersion.get := _)
+    io.fragmentInterpolation.foreach(shared.fragmentInterpolation.get <> _)
     shared.uniformResources := nativeUniforms.B
     imageStage.foreach { stage =>
       shared.imageTask.get := io.imageTask.get

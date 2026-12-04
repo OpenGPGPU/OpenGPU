@@ -16,6 +16,7 @@ class SingleCuKernelController(config: GpuConfig = GpuConfig(), gridSlices: Bool
     val scalarInitialize = Decoupled(new ScalarRegisterWrite(config))
     val vectorInitialize = Decoupled(new VectorRegisterWrite(config))
     val launch = Decoupled(new WarpLaunch(config))
+    val launchLocalLinearBase = Output(UInt(32.W))
     val finish = Flipped(Valid(UInt(config.warpIdWidth.W)))
     val residentWarps = Output(UInt(config.warps.W))
     val workgroupDispatchComplete = Output(Bool())
@@ -34,6 +35,7 @@ class SingleCuKernelController(config: GpuConfig = GpuConfig(), gridSlices: Bool
   io.scalarInitialize <> initialize.io.scalar
   io.vectorInitialize <> initialize.io.vector
   io.launch <> initialize.io.launch
+  io.launchLocalLinearBase := initialize.io.launchedTask.bits.localLinearBase
 
   private val finishInRange = io.finish.bits < config.warps.U
   private val finishResident =

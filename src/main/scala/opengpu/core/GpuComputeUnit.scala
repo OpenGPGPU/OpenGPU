@@ -15,6 +15,13 @@ import opengpu.core.system.{WarpSystemControl, WorkgroupBarrierController}
 import opengpu.core.trap.CoreTrapEvent
 import opengpu.dispatch.{KernelCompletion, KernelLaunch, SingleCuKernelController}
 import opengpu.core.backend.writeback.ScalarCommitRequest
+import opengpu.graphics.{
+  FragmentInterpolationCuPort,
+  FragmentInterpolationOpcode,
+  FragmentInterpolationProgram,
+  FragmentInterpolationQueryStatus,
+  FragmentInterpolationVectorAccess
+}
 
 /** Geometry kernels use exactly one work-item and one workgroup. */
 private class GeometryKernelContract extends Module {
@@ -78,7 +85,8 @@ class GpuComputeUnit(
     storageAtomicAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
-    checkedComputeTextures: Boolean = false
+    checkedComputeTextures: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor for frozen default-off callers.
   def this(
@@ -161,7 +169,14 @@ class GpuComputeUnit(
     "TES patch reads require geometry ownership and fault retirement"
   )
   require(!tessellationInfoAvailable || finishOnTrap, "tessellation language reads require fault retirement")
+  require(
+    !fragmentInterpolationAvailable || (finishOnTrap && config.enableVector),
+    "fragment interpolation requires SIMT fault retirement"
+  )
   val io = IO(new Bundle {
+    val fragmentInterpolationVersion = Option.when(fragmentInterpolationAvailable)(Input(UInt(8.W)))
+    val fragmentInterpolation =
+      Option.when(fragmentInterpolationAvailable)(Flipped(new FragmentInterpolationCuPort(config)))
     val tessellationTask =
       if (tessellationInfoAvailable) Some(Input(Valid(new TessellationShaderTaskBinding))) else None
     val tessellationInfoCancel = if (tessellationInfoAvailable) Some(Input(Bool())) else None
@@ -311,7 +326,8 @@ class GpuComputeUnit(
       imageAtomicAvailable = imageAtomicAvailable,
       storageAtomicAvailable = storageAtomicAvailable,
       evaluationPatchAvailable = evaluationPatchAvailable,
-      tessellationInfoAvailable = tessellationInfoAvailable
+      tessellationInfoAvailable = tessellationInfoAvailable,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   if (taskTextureAvailability) {
@@ -349,13 +365,13 @@ class GpuComputeUnit(
   private val evaluationService =
     if (evaluationPatchAvailable) Some(Module(new TessellationEvaluationVectorAccess(config))) else None
   private val evaluationBusy = evaluationService.map(_.io.busy).getOrElse(false.B)
-  private val evaluationRetired = controller.io.completion.valid && !core.io.active.orR
+  private val graphicsKernelRetired = controller.io.completion.valid && !core.io.active.orR
   evaluationService.foreach { service =>
     service.io.start.valid := io.kernel.fire && io.evaluationPatchBinding.get.valid
     service.io.start.bits := io.evaluationPatchBinding.get.bits
     service.io.end := io.completion.fire
     service.io.warpStart.valid := core.io.launch.fire; service.io.warpStart.bits := core.io.launch.bits.warpId
-    service.io.cancel := io.evaluationPatchCancel.get || evaluationRetired
+    service.io.cancel := io.evaluationPatchCancel.get || graphicsKernelRetired
     core.io.evaluationPatchEnabled.get := service.io.enabled
     io.evaluationPatchRequest.get <> service.io.request; service.io.result <> io.evaluationPatchResult.get
     io.evaluationPatchLease.get := service.io.enabled
@@ -364,6 +380,26 @@ class GpuComputeUnit(
     contract.io.geometry := io.geometryEnabled.get
     contract.io.single := io.kernel.bits.gridSize.map(_ === 1.U).reduce(_ && _) &&
       io.kernel.bits.localSize.map(_ === 1.U).reduce(_ && _)
+  }
+  private val interpolationService = Option.when(fragmentInterpolationAvailable)(
+    Module(new FragmentInterpolationVectorAccess(config))
+  )
+  private val interpolationBusy = interpolationService.map(_.io.busy).getOrElse(false.B)
+  interpolationService.foreach { service =>
+    service.io.start := io.kernel.fire && FragmentInterpolationProgram.legal(
+      config,
+      io.fragmentInterpolationVersion.get,
+      io.kernel.bits
+    )
+    service.io.end := io.completion.fire
+    service.io.warpStart.valid := core.io.launch.fire
+    service.io.warpStart.bits.warp := core.io.launch.bits.warpId
+    service.io.warpStart.bits.mask := core.io.launch.bits.activeMask
+    service.io.warpStart.bits.localInvocationBase := controller.io.launchLocalLinearBase
+    service.io.cancel := io.fragmentInterpolation.get.cancel || graphicsKernelRetired
+    core.io.fragmentInterpolationEnabled.get := service.io.enabled
+    io.fragmentInterpolation.get.request <> service.io.request
+    service.io.reply <> io.fragmentInterpolation.get.reply
   }
   private val tessellationControlBusy = WireDefault(false.B)
   private val tessellationService =
@@ -518,10 +554,11 @@ class GpuComputeUnit(
 
   controller.io.kernel <> io.kernel
   if (gridSlices) { controller.io.gridSlice.get := io.gridSlice.get }
-  if (evaluationPatchAvailable || tessellationInfoAvailable) {
-    io.completion.valid := controller.io.completion.valid && !evaluationBusy && !tessellationInfoBusy
+  if (evaluationPatchAvailable || tessellationInfoAvailable || fragmentInterpolationAvailable) {
+    val drained = !evaluationBusy && !tessellationInfoBusy && !interpolationBusy
+    io.completion.valid := controller.io.completion.valid && drained
     io.completion.bits := controller.io.completion.bits
-    controller.io.completion.ready := io.completion.ready && !evaluationBusy && !tessellationInfoBusy
+    controller.io.completion.ready := io.completion.ready && drained
   } else io.completion <> controller.io.completion
   controller.io.activeWarps := core.io.active
   core.io.scalarInitialize <> controller.io.scalarInitialize
@@ -614,7 +651,7 @@ class GpuComputeUnit(
     scalarCommit <> io.texWriteback
   }
   if (
-    imageAvailable || storageAvailable || computeUniformAvailable || computeTextureAvailable || atomicCounterAvailable || tessellationAvailable || evaluationPatchAvailable
+    imageAvailable || storageAvailable || computeUniformAvailable || computeTextureAvailable || atomicCounterAvailable || tessellationAvailable || evaluationPatchAvailable || fragmentInterpolationAvailable
   ) {
     val instruction = core.io.vectorTexSample.bits.issued.decode.instruction
     val imageInstruction =
@@ -639,6 +676,12 @@ class GpuComputeUnit(
       else false.B
     val evaluationInstruction =
       if (evaluationPatchAvailable) TessellationEvaluationPatchOpcode.legal(instruction) else false.B
+    val interpolationInstruction =
+      if (fragmentInterpolationAvailable) FragmentInterpolationOpcode.legal(instruction) else false.B
+    interpolationService.foreach { service =>
+      service.io.in.valid := core.io.vectorTexSample.valid && interpolationInstruction
+      service.io.in.bits := core.io.vectorTexSample.bits
+    }
     evaluationService.foreach { service =>
       service.io.in.valid := core.io.vectorTexSample.valid && evaluationInstruction
       service.io.in.bits := core.io.vectorTexSample.bits
@@ -686,7 +729,7 @@ class GpuComputeUnit(
       service.io.in.bits.executionMask := core.io.vectorTexSample.bits.executionMask
       service.io.in.bits.sideEffectMask := core.io.imageSideEffectMask.get
     }
-    io.vectorTexSample.valid := core.io.vectorTexSample.valid && !imageInstruction && !storageInstruction && !storageAtomicInstruction && !uniformInstruction && !textureInstruction && !counterInstruction && !patchInstruction && !evaluationInstruction
+    io.vectorTexSample.valid := core.io.vectorTexSample.valid && !imageInstruction && !storageInstruction && !storageAtomicInstruction && !uniformInstruction && !textureInstruction && !counterInstruction && !patchInstruction && !evaluationInstruction && !interpolationInstruction
     io.vectorTexSample.bits := core.io.vectorTexSample.bits
     val oldVectorReady = Mux(
       patchInstruction,
@@ -714,9 +757,9 @@ class GpuComputeUnit(
       )
     )
     core.io.vectorTexSample.ready := Mux(
-      evaluationInstruction,
-      evaluationService.map(_.io.in.ready).getOrElse(false.B),
-      oldVectorReady
+      interpolationInstruction,
+      interpolationService.map(_.io.in.ready).getOrElse(false.B),
+      Mux(evaluationInstruction, evaluationService.map(_.io.in.ready).getOrElse(false.B), oldVectorReady)
     )
     val commits = Module(
       new RRArbiter(
@@ -724,13 +767,20 @@ class GpuComputeUnit(
         1 + (if (imageAvailable) 1
              else 0) + (if (storageAvailable) 1
                         else 0) + (if (computeUniformAvailable) 1
-                                   else 0) + (if (computeTextureAvailable) 1
-                                              else 0) + (if (atomicCounterAvailable) 1
-                                                         else 0) + (if (storageAtomicAvailable) 1
-                                                                    else 0) + (if (tessellationAvailable) 1
-                                                                               else 0) + (if (evaluationPatchAvailable)
-                                                                                            1
-                                                                                          else 0)
+                                   else
+                                     0) + (if (computeTextureAvailable) 1
+                                           else
+                                             0) + (if (atomicCounterAvailable) 1
+                                                   else
+                                                     0) + (if (storageAtomicAvailable) 1
+                                                           else
+                                                             0) + (if (tessellationAvailable) 1
+                                                                   else
+                                                                     0) + (if (evaluationPatchAvailable)
+                                                                             1
+                                                                           else
+                                                                             0) + (if (fragmentInterpolationAvailable) 1
+                                                                                   else 0)
       )
     )
     commits.io.in(0) <> io.vectorTexWriteback
@@ -750,13 +800,32 @@ class GpuComputeUnit(
     evaluationService.foreach { service =>
       // Only proven physical kernel retirement permits orphaned VRF commit
       // discard. Accepted patch traffic itself must still drain first.
-      commits.io.in(evaluationIndex).valid := service.io.commit.valid && !evaluationRetired
+      commits.io.in(evaluationIndex).valid := service.io.commit.valid && !graphicsKernelRetired
       commits.io.in(evaluationIndex).bits := service.io.commit.bits
-      service.io.commit.ready := evaluationRetired || commits.io.in(evaluationIndex).ready
+      service.io.commit.ready := graphicsKernelRetired || commits.io.in(evaluationIndex).ready
+    }
+    val interpolationIndex = evaluationIndex + (if (evaluationPatchAvailable) 1 else 0)
+    interpolationService.foreach { service =>
+      commits.io.in(interpolationIndex).valid := service.io.commit.valid && !graphicsKernelRetired
+      commits.io.in(interpolationIndex).bits := service.io.commit.bits
+      service.io.commit.ready := graphicsKernelRetired || commits.io.in(interpolationIndex).ready
     }
     core.io.vectorTexCommit <> commits.io.out
     core.io.imageFault.get.valid := false.B
     core.io.imageFault.get.bits := 0.U.asTypeOf(core.io.imageFault.get.bits)
+    interpolationService.foreach { service =>
+      when(commits.io.chosen === interpolationIndex.U) {
+        val failed = service.io.status =/= FragmentInterpolationQueryStatus.ok.U
+        val commit = service.io.commit.bits
+        core.io.imageFault.get.valid := service.io.commit.valid && failed && commits.io.out.valid
+        core.io.imageFault.get.bits.warpId := commit.writeback.warpId
+        core.io.imageFault.get.bits.pc := commit.pc
+        core.io.imageFault.get.bits.warpActiveMask := commit.warpActiveMask
+        core.io.imageFault.get.bits.faultMask := commit.warpActiveMask
+        core.io.imageFault.get.bits.vd := commit.writeback.vd
+        core.io.imageFault.get.bits.writeVd := true.B
+      }
+    }
     evaluationService.foreach { service =>
       when(commits.io.chosen === evaluationIndex.U) {
         core.io.imageFault.get.valid := service.io.commit.valid && service.io.status =/= 0.U && commits.io.out.valid
@@ -887,6 +956,7 @@ class GpuComputeUnit(
   }
   if (tessellationAvailable) { tessellationControlBusy := patchBarrier.get.io.busy || patchFinish.get.io.busy }
   core.io.finish := warpFinish; controller.io.finish := warpFinish
+  interpolationService.foreach(_.io.warpEnd := warpFinish)
 
   private val fetchRequest = Wire(Decoupled(new InstructionFetchRequest(config)))
   private val fetchResponse = Wire(Decoupled(new InstructionFetchResponse(config)))

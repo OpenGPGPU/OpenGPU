@@ -205,15 +205,13 @@ class VertexFragmentPipeline(
         config,
         shaderConfig.taskIdWidth,
         shaderConfig.numComputeUnits,
-        imageAvailable = fragmentImageAvailable
+        imageAvailable = fragmentImageAvailable,
+        fragmentInterpolationAvailable = retainFragmentInterpolation
       )
     )
     val fragmentImageTask = if (fragmentImageAvailable) Some(Input(new ShaderImageTask)) else None
     val fragmentTextures = Option.when(checkedFragmentTextures)(Input(new SixStageTextureStageResources))
-    val fragmentInterpolation =
-      Option.when(retainFragmentInterpolation)(
-        Vec(shaderConfig.numComputeUnits, new FragmentInterpolationCuPort(config))
-      )
+    val fragmentInterpolationVersion = Option.when(retainFragmentInterpolation)(Input(UInt(8.W)))
     val payload = payloadConfig.map(q => Vec(2, new FragmentPayloadPort(config, q)))
     val poolPayload = payloadConfig.map(q => Output(Valid(new ShaderPayloadBinding(config, q))))
     val payloadPins = payloadConfig.map(q => Output(Vec(4, Valid(new ShaderPayloadPin(q)))))
@@ -263,7 +261,9 @@ class VertexFragmentPipeline(
       retainInterpolation = retainFragmentInterpolation
     )
   )
-  io.fragmentInterpolation.foreach(_ <> fragment.io.interpolation.get)
+  io.fragmentInterpolationVersion.foreach { version =>
+    fragment.io.fragmentInterpolationVersion.get := RegEnable(version, io.draw.fire)
+  }
   fragment.io.earlyDepth.foreach(_ := io.earlyDepth.get)
   io.fragmentTextures.foreach(stage => fragment.io.stageTextures.get := RegEnable(stage, io.draw.fire))
   private val fragmentImage = if (fragmentImageAvailable) Some(Module(new GraphicsImageDrawCapture)) else None
@@ -279,7 +279,8 @@ class VertexFragmentPipeline(
       2,
       shared.taskIdWidth,
       shaderPayload = payload,
-      imageAvailable = fragmentImageAvailable
+      imageAvailable = fragmentImageAvailable,
+      fragmentInterpolationAvailable = retainFragmentInterpolation
     )
   )
   router.io.clients(1) <> fragment.io.shared; io.shared <> router.io.pool

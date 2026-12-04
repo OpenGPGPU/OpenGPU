@@ -300,8 +300,7 @@ class FragmentShaderStage(
     val draw = Flipped(Decoupled(new FragmentShaderDraw(p)))
     val stageTextures = Option.when(checkedTextures)(Input(new SixStageTextureStageResources))
     val in = Flipped(Decoupled(new Fp32RasterizedQuad(p.vertices, g, retainInterpolation)))
-    val interpolation =
-      Option.when(retainInterpolation)(Vec(sharedConfig.numComputeUnits, new FragmentInterpolationCuPort(config)))
+    val fragmentInterpolationVersion = Option.when(retainInterpolation)(Input(UInt(8.W)))
     val geometry = if (geometryInput) Some(Input(Valid(UInt(32.W)))) else None;
     val inputEnd = Flipped(Decoupled(new FragmentInputCompletion))
     val out = Decoupled(new FragmentShaderQuad(p, g)); val completion = Decoupled(new FragmentShaderCompletion)
@@ -310,7 +309,8 @@ class FragmentShaderStage(
         config,
         sharedConfig.taskIdWidth,
         sharedConfig.numComputeUnits,
-        imageAvailable = imageAvailable
+        imageAvailable = imageAvailable,
+        fragmentInterpolationAvailable = retainInterpolation
       )
     )
     val imageTask = if (imageAvailable) Some(Input(new ShaderImageTask)) else None
@@ -418,7 +418,8 @@ class FragmentShaderStage(
       helperInvocations = true,
       nativeResources = true,
       nativeUniforms = true,
-      imageStage = if (imageAvailable) Some(GraphicsStage.fragment) else None
+      imageStage = if (imageAvailable) Some(GraphicsStage.fragment) else None,
+      fragmentInterpolationAvailable = retainInterpolation
     )
   )
   private val imageCapture = if (imageAvailable) Some(Module(new GraphicsImageDrawCapture)) else None
@@ -619,6 +620,7 @@ class FragmentShaderStage(
   private val interpolation = Option.when(retainInterpolation)(
     Module(new FragmentInterpolationBatch(config, p.vertices, g, shared.numComputeUnits))
   )
+  private val interpolationVersion = io.fragmentInterpolationVersion.map(version => RegEnable(version, io.draw.fire))
   private val interpolationDrained = interpolation.map(batch => !batch.io.busy).getOrElse(true.B)
   shader.io.trap.ready := true.B
   shader.io.completion.ready := kernelActive && textureDrained && interpolationDrained
@@ -628,19 +630,21 @@ class FragmentShaderStage(
   private val stop =
     status =/= 0.U || externalCancel || sourceFault || dataFault || shaderFault || textureFault || coordinateFault || allocationFault || releaseFault
   interpolation.foreach { batch =>
+    shader.io.fragmentInterpolationVersion.get := interpolationVersion.get
     batch.io.capture.valid := false.B
     batch.io.capture.bits := inputQuad.interpolation.get
     batch.io.clear := io.draw.fire
     batch.io.executing := kernelActive
     batch.io.cancel := stop
     for (cu <- 0 until shared.numComputeUnits) {
-      val external = io.interpolation.get(cu)
+      val external = shader.io.fragmentInterpolation.get(cu)
       val internal = batch.io.cu(cu)
       val owned = io.shared.owned(cu)
       internal.request.valid := external.request.valid && owned
       internal.request.bits := external.request.bits
       external.request.ready := internal.request.ready && owned
       external.reply <> internal.reply
+      external.cancel := internal.cancel
     }
   }
   // A successful reply retires at this edge. Only the input flush may prepare
@@ -979,7 +983,9 @@ class FragmentShaderStage(
           )
         val invalidTextures =
           capturedTextures.map(stage => !SixStageTextureStageResources.legal(stage)).getOrElse(false.B)
-        when(invalid || invalidTextures || imageCapture.map(_.io.invalid).getOrElse(false.B)) {
+        val invalidInterpolation =
+          interpolationVersion.map(_ > FragmentInterpolationProgram.version.U).getOrElse(false.B)
+        when(invalid || invalidTextures || invalidInterpolation || imageCapture.map(_.io.invalid).getOrElse(false.B)) {
           fail(1.U, 1.U, draw.scratch.base); phase := State.drain
         }
           .elsewhen(bounds) { fail(2.U, 1.U, draw.scratch.base); phase := State.drain }

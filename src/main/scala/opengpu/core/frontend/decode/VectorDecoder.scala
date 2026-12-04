@@ -702,17 +702,39 @@ private object VectorDecodeTable {
       writesVd = true
     )
   )
+  private val interpolationPatterns = Seq(
+    VectorPattern("vinterp_center_centroid", "100010???????????00??????0101011", 8, readsVs1 = true, writesVd = true),
+    VectorPattern(
+      "vinterp_sample",
+      "100010???????????010?????0101011",
+      8,
+      readsVs1 = true,
+      readsVs2 = true,
+      writesVd = true
+    ),
+    VectorPattern(
+      "vinterp_offset",
+      "100010?????0?????011?????0101011",
+      8,
+      readsVs1 = true,
+      readsVs2 = true,
+      readsVs2Pair = true,
+      writesVd = true
+    )
+  )
   def atomicTable(
       image: Boolean,
       storage: Boolean,
       shared: Boolean,
-      evaluationPatch: Boolean = false
+      evaluationPatch: Boolean = false,
+      fragmentInterpolation: Boolean = false
   ): DecodeTable[VectorPattern] =
     new DecodeTable(
       patterns ++ (if (image) imageAtomicPatterns else Nil) ++
         (if (storage) storageAtomicPatterns else Nil) ++ (if (shared) sharedAtomicPatterns
                                                           else Nil) ++ (if (evaluationPatch) evaluationPatchPatterns
-                                                                        else Nil),
+                                                                        else Nil) ++
+        (if (fragmentInterpolation) interpolationPatterns else Nil),
       fields
     )
   val imageAtomicTable = new DecodeTable(patterns ++ imageAtomicPatterns, fields)
@@ -725,8 +747,17 @@ class VectorDecoder(
     imageAtomicAvailable: Boolean = false,
     storageAtomicAvailable: Boolean = false,
     sharedAtomicAvailable: Boolean = false,
-    evaluationPatchAvailable: Boolean = false
+    evaluationPatchAvailable: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
+  def this(
+      imageAtomicAvailable: Boolean,
+      storageAtomicAvailable: Boolean,
+      sharedAtomicAvailable: Boolean,
+      evaluationPatchAvailable: Boolean
+  ) =
+    this(imageAtomicAvailable, storageAtomicAvailable, sharedAtomicAvailable, evaluationPatchAvailable, false)
+
   val io = IO(new Bundle {
     val instruction = Input(UInt(32.W))
     val decoded = Output(new VectorDecodeSignals)
@@ -736,8 +767,14 @@ class VectorDecoder(
   val recognized = opcode === "b1010111".U || opcode === "b0000111".U ||
     opcode === "b0100111".U || opcode === "b0101011".U || opcode === "b1011011".U
   private val table =
-    if (evaluationPatchAvailable)
-      VectorDecodeTable.atomicTable(imageAtomicAvailable, storageAtomicAvailable, sharedAtomicAvailable, true)
+    if (evaluationPatchAvailable || fragmentInterpolationAvailable)
+      VectorDecodeTable.atomicTable(
+        imageAtomicAvailable,
+        storageAtomicAvailable,
+        sharedAtomicAvailable,
+        evaluationPatchAvailable,
+        fragmentInterpolationAvailable
+      )
     else if (sharedAtomicAvailable) VectorDecodeTable.atomicTable(imageAtomicAvailable, storageAtomicAvailable, true)
     else if (imageAtomicAvailable && storageAtomicAvailable) VectorDecodeTable.allAtomicTable
     else if (imageAtomicAvailable) VectorDecodeTable.imageAtomicTable

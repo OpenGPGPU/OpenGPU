@@ -22,7 +22,8 @@ class FullInstructionDecoder(
     imageAtomicAvailable: Boolean = false,
     storageAtomicAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor for frozen default-off callers.
   def this(
@@ -71,6 +72,7 @@ class FullInstructionDecoder(
     val tessellationEnabled = if (tessellationAvailable) Some(Input(Bool())) else None
     val evaluationPatchEnabled = if (evaluationPatchAvailable) Some(Input(Bool())) else None
     val tessellationInfoEnabled = if (tessellationInfoAvailable) Some(Input(Bool())) else None
+    val fragmentInterpolationEnabled = Option.when(fragmentInterpolationAvailable)(Input(Bool()))
     val computeTextureEnabled = if (computeTextureAvailable) Some(Input(Bool())) else None
     val atomicCounterEnabled = if (atomicCounterAvailable) Some(Input(Bool())) else None
     val textureEnabled = if (taskTextureAvailability) Some(Input(Bool())) else None
@@ -87,7 +89,8 @@ class FullInstructionDecoder(
       imageAtomicAvailable,
       storageAtomicAvailable,
       config.enableSharedVectorAtomics,
-      evaluationPatchAvailable
+      evaluationPatchAvailable,
+      fragmentInterpolationAvailable
     )
   )
   scalarDecoder.io.instruction := io.instruction
@@ -186,7 +189,13 @@ class FullInstructionDecoder(
       )
     )
   )
-  private val vectorResourceAllowed = Mux(vectorEvaluationPatch, evaluationPatchAllowed, oldVectorResourceAllowed)
+  private val vectorInterpolation = opengpu.graphics.FragmentInterpolationOpcode.legal(io.instruction)
+  private val interpolationAllowed = io.fragmentInterpolationEnabled.getOrElse(false.B)
+  private val vectorResourceAllowed = Mux(
+    vectorInterpolation,
+    interpolationAllowed,
+    Mux(vectorEvaluationPatch, evaluationPatchAllowed, oldVectorResourceAllowed)
+  )
   when(
     vectorDecoder.io.decoded.valid && config.enableVector.B &&
       (scalarFpuAvailable.B || !vectorNeedsScalarFpu) &&

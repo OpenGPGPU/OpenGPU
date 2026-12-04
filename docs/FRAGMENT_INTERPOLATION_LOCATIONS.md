@@ -75,12 +75,33 @@ cancelled requests retire an empty lane mask.
 
 Verilator exercised two CU ports with 128 invocations, including queries across
 quad boundaries, component 63, an out-of-range launch index, cancellation and
-storage reuse. A prepared 4×4 draw also answered a held CU query while running a
-real fragment kernel. The query values matched the independent raster oracle.
-The private shader instruction, host transport and original Mesa execution of
-the explicit interpolation calls remain pending.
+storage reuse.
+
+## Private fragment program instruction
+
+Prepared fragment program version 1 admits `vinterp` on `custom-1` (`0x2b`)
+with `funct6=34`. `vs1` supplies a component index from 0 through 63 per lane.
+The rounding operations produce binary32 results in `vd`. `vm` uses the usual
+RVV predicate rules.
+
+| `funct3` | Location | Operand in `vs2` |
+| --- | --- | --- |
+| 0 | Pixel center | Unused |
+| 1 | Centroid | Unused |
+| 2 | Sample | Signed 32-bit sample index |
+| 3 | Offset | Even vector register for X, followed by the register for Y |
+
+The graphics task carries the program version into CU admission. The CU uses
+the dispatcher's local invocation base for each physical warp slot and merges
+the returned active lanes into the previous destination. The prepared 4×4,
+4× MSAA renderer ran all four instructions on a physical CU across two warps.
+An independent raster reference checked each returned color component and
+coverage mask. A subsequent draw with no interpolation binding trapped before
+producing pixels. Separate cases checked masked register writeback, physical
+warp-slot reuse, bounds, cancellation and request/reply stalls. The original
+Mesa lowering and protected host transport for this instruction remain pending.
 
 ```sh
 sbt -batch -Dopengpu.simBackend=verilator \
-  'testOnly opengpu.graphics.FragmentInterpolationBatchSpec opengpu.graphics.PreparedGeometryFragmentPipelineSpec opengpu.graphics.FragmentInterpolationQueryUnitSpec opengpu.graphics.RasterInterpolationContextSpec opengpu.graphics.VertexFragmentImageAdmissionSpec'
+  'testOnly opengpu.graphics.FragmentInterpolationBatchSpec opengpu.graphics.FragmentInterpolationVectorAccessSpec opengpu.graphics.PreparedGeometryFragmentPipelineSpec opengpu.graphics.SharedShaderTaskRouterSpec'
 ```

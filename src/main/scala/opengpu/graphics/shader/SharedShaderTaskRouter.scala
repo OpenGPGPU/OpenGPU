@@ -23,7 +23,8 @@ class SharedShaderTaskRouter(
     tessellationAvailable: Boolean = false,
     imageAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor for frozen default-off callers.
   def this(
@@ -70,7 +71,8 @@ class SharedShaderTaskRouter(
         tessellationAvailable,
         imageAvailable,
         evaluationPatchAvailable,
-        tessellationInfoAvailable
+        tessellationInfoAvailable,
+        fragmentInterpolationAvailable
       )
     )
     val pool = Flipped(
@@ -82,7 +84,8 @@ class SharedShaderTaskRouter(
         tessellationAvailable,
         imageAvailable,
         evaluationPatchAvailable,
-        tessellationInfoAvailable
+        tessellationInfoAvailable,
+        fragmentInterpolationAvailable
       )
     )
     val clientPayload = shaderPayload.map(p => Input(Vec(numClients, Valid(new ShaderPayloadBinding(config, p)))))
@@ -112,6 +115,7 @@ class SharedShaderTaskRouter(
     if (evaluationPatchAvailable)
       Some(Reg(Vec(slots, Valid(new opengpu.graphics.tessellation.TessellationEvaluationPatchBinding))))
     else None
+  private val interpolationVersions = Option.when(fragmentInterpolationAvailable)(Reg(Vec(slots, UInt(8.W))))
   private val tessellationBases =
     if (tessellationAvailable) Some(Reg(Vec(slots, Valid(Vec(config.warps, UInt(5.W)))))) else None
   private val payloads = shaderPayload.map(p => Reg(Vec(slots, Valid(new ShaderPayloadBinding(config, p)))))
@@ -146,6 +150,7 @@ class SharedShaderTaskRouter(
       if (imageAvailable) imageTasks.get(chosen) := port.imageTask.get
       if (tessellationInfoAvailable) tessellationTasks.get(chosen) := port.tessellationTask.get
       if (evaluationPatchAvailable) evaluationBindings.get(chosen) := port.evaluationPatchBinding.get
+      interpolationVersions.foreach(_(chosen) := port.fragmentInterpolationVersion.get)
       if (geometryAvailable) geometryTasks.get(chosen) := port.geometryTask.get
       if (tessellationAvailable) tessellationBases.get(chosen) := port.tessellationBases.get
       shaderPayload.foreach { _ => payloads.get(chosen) := io.clientPayload.get(client) }
@@ -188,6 +193,13 @@ class SharedShaderTaskRouter(
         a.request.valid := b.request.valid && owned(cu); a.request.bits := b.request.bits
         a.result.ready := b.result.ready && owned(cu)
       }
+      if (fragmentInterpolationAvailable) {
+        val clientPort = port.fragmentInterpolation.get(cu)
+        val poolPort = io.pool.fragmentInterpolation.get(cu)
+        clientPort.request.valid := poolPort.request.valid && owned(cu)
+        clientPort.request.bits := poolPort.request.bits
+        clientPort.reply.ready := poolPort.reply.ready && owned(cu)
+      }
       val texture = port.texture(cu)
       val pool = io.pool.texture(cu)
       texture.scalar.valid := pool.scalar.valid && owned(cu)
@@ -216,6 +228,9 @@ class SharedShaderTaskRouter(
   if (evaluationPatchAvailable) {
     io.pool.evaluationPatchBinding.get.valid := io.pool.launch.valid && evaluationBindings.get(providerHead).valid
     io.pool.evaluationPatchBinding.get.bits := evaluationBindings.get(providerHead).bits
+  }
+  interpolationVersions.foreach { versions =>
+    io.pool.fragmentInterpolationVersion.get := Mux(io.pool.launch.valid, versions(providerHead), 0.U)
   }
   if (geometryAvailable) {
     io.pool.geometryTask.get.valid := io.pool.launch.valid && geometryTasks.get(providerHead).valid
@@ -315,6 +330,20 @@ class SharedShaderTaskRouter(
         val b = io.clients(client).evaluationPatch.get(cu)
         a.request.ready := b.request.ready; a.result.valid := b.result.valid; a.result.bits := b.result.bits;
         a.cancel := b.cancel
+      }
+    }
+    if (fragmentInterpolationAvailable) {
+      val port = io.pool.fragmentInterpolation.get(cu)
+      port.request.ready := false.B
+      port.reply.valid := false.B
+      port.reply.bits := 0.U.asTypeOf(port.reply.bits)
+      port.cancel := false.B
+      for (client <- 0 until numClients) when(io.pool.owned(cu) && belongs(owner, client)) {
+        val selected = io.clients(client).fragmentInterpolation.get(cu)
+        port.request.ready := selected.request.ready
+        port.reply.valid := selected.reply.valid
+        port.reply.bits := selected.reply.bits
+        port.cancel := selected.cancel
       }
     }
     pool.scalar.ready := false.B

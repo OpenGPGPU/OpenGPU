@@ -133,7 +133,8 @@ class DecodePipeIO(
     atomicCounterAvailable: Boolean = false,
     tessellationAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Bundle {
   // Preserve the previous full JVM constructor for frozen default-off callers.
   def this(
@@ -169,6 +170,7 @@ class DecodePipeIO(
   val tessellationEnabled = if (tessellationAvailable) Some(Input(Bool())) else None
   val evaluationPatchEnabled = if (evaluationPatchAvailable) Some(Input(Bool())) else None
   val tessellationInfoEnabled = if (tessellationInfoAvailable) Some(Input(Bool())) else None
+  val fragmentInterpolationEnabled = Option.when(fragmentInterpolationAvailable)(Input(Bool()))
   val computeTextureEnabled = if (computeTextureAvailable) Some(Input(Bool())) else None
   val atomicCounterEnabled = if (atomicCounterAvailable) Some(Input(Bool())) else None
   val textureEnabled = if (taskTextureAvailability) Some(Input(Bool())) else None
