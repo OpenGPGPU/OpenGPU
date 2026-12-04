@@ -124,7 +124,9 @@ static bool tess_texture(struct tess_state *s, u32 insn, u32 pc,
         if (field >= 3)
             return false;
     } else if (field >= 4 || s->texture_params != 0xffu || !control.known ||
-               (fn == 5 ? control.value != 0 : (control.value >= 8 || (control.value & 3u) == 3u))) {
+               (fn == 4 && (control.value >= 8 || (control.value & 3u) == 3u)) ||
+               (fn == 5 && control.value != 0) ||
+               (fn == 28 && !opengpu_shader_gather_control_valid(control.value))) {
         return false;
     }
     tess_vector_write(s, rd, pc, tess_unknown());
@@ -382,7 +384,7 @@ bool opengpu_tessellation_shader_validate_words(const u32 *words,u32 count,
             }
         }else if(op==0x2b){
             u32 function=insn>>26;bool unmasked=insn&(1u<<25);
-            if (function >= 3 && function <= 6) {
+            if ((function >= 3 && function <= 6) || function == 28) {
                 TESS_REQUIRE(tess_texture(s, insn, pc, p));
                 continue;
             }

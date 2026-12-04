@@ -144,7 +144,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
             struct tgsi_instruction i;
             memcpy(&i, t + pos, 4);
             const bool texture = i.Texture && checked_texture && opengpu_checked_texture_function(i.Opcode);
-            int count = texture ? 2 : sources(i.Opcode, v2, tessellation_vertex,
+            int count = texture ? (int)opengpu_checked_texture_sources(i.Opcode) : sources(i.Opcode, v2, tessellation_vertex,
                                 !stage && next_stage == PIPE_SHADER_GEOMETRY, fragment_interpolation);
             n = i.NrTokens + 1;
             if (count < 0 || i.NumSrcRegs != (unsigned)count || i.NumDstRegs != (i.Opcode != TGSI_OPCODE_END) ||
@@ -156,8 +156,10 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
                 if (q >= pos + n)
                     return -1;
                 memcpy(&detail, t + q++, 4);
-                if (!opengpu_checked_texture_token(i.Opcode, &detail))
+                if (!opengpu_checked_texture_token(i.Opcode, &detail) ||
+                    !opengpu_checked_texture_offsets(t + q, pos + n - q, detail.NumOffsets))
                     return -1;
+                q += detail.NumOffsets;
             }
             if (i.NumDstRegs) {
                 struct tgsi_dst_register d; if (q >= pos + n) return -1;
@@ -422,21 +424,67 @@ static int interpolation_source(struct build *b, const struct tgsi_src_register 
     return 0;
 }
 
+static int gather_parameters(struct build *b, const struct tgsi_full_instruction *in)
+{
+    struct opengpu_checked_gather plan;
+    if (!opengpu_checked_gather_plan(in, b->immediate, b->immediates, &plan))
+        return -1;
+    /* v25 is one of the result temporaries, free until the gather writes back. */
+    splat(b, 25, 0);
+    for (unsigned pair = 0; pair < 3; ++pair) {
+        unsigned regs[2] = {25, 25};
+        for (unsigned part = 0; part < 2; ++part) {
+            const unsigned index = 2 * pair + part;
+            if (plan.channels[index] == OPENGPU_TEXTURE_UNUSED_CHANNEL)
+                continue;
+            regs[part] = 26 + part;
+            if (source(b, in->Src + (index == 4 ? plan.reference_source : 0), plan.channels[index], regs[part]))
+                return -1;
+        }
+        texture_word(b, 3, pair, 0, regs[0], regs[1]);
+    }
+    for (unsigned pair = 3; pair < 6; ++pair)
+        texture_word(b, 3, pair, 0, 25, 25);
+    unsigned offset = 25;
+    if (plan.runtime_offset.Register.File != TGSI_FILE_NULL) {
+        if (source(b, &plan.runtime_offset, 0, 26) || source(b, &plan.runtime_offset, 1, 27))
+            return -1;
+        word(b, vec(9, 3, 26, 15, 26)); /* vand.vi */
+        word(b, vec(9, 3, 27, 15, 27));
+        word(b, vec(0x25, 3, 27, 4, 27)); /* vsll.vi */
+        word(b, vec(10, 0, 27, 26, 27)); /* vor.vv */
+        offset = 27;
+    } else if (plan.offset_words[0]) {
+        splat(b, 27, plan.offset_words[0]);
+        offset = 27;
+    }
+    texture_word(b, 3, 6, 0, 25, offset);
+    if (plan.offset_words[1])
+        splat(b, 27, plan.offset_words[1]);
+    texture_word(b, 3, 7, 0, plan.offset_words[1] ? 27 : 25, 25);
+    splat(b, 27, plan.control);
+    return 0;
+}
+
 static int texture_instruction(struct build *b, const struct tgsi_full_instruction *in, unsigned mask)
 {
-    const struct tgsi_src_register *sampler = &in->Src[1].Register;
+    const unsigned function = opengpu_checked_texture_function(in->Instruction.Opcode);
+    const bool gather = function == OPENGPU_CHECKED_GATHER;
+    const struct tgsi_src_register *sampler = &in->Src[gather ? 2 : 1].Register;
     const struct tgsi_full_src_register *coord = &in->Src[0];
     const unsigned slot = (unsigned)sampler->Index;
-    const unsigned function = opengpu_checked_texture_function(in->Instruction.Opcode);
     const unsigned operation = in->Instruction.Opcode;
     if (!b->texture || !function || sampler->File != TGSI_FILE_SAMPLER || sampler->Dimension ||
         sampler->Indirect || slot >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE ||
         !(b->samplers & (UINT32_C(1) << slot)))
         return -1;
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
-    if (buffer != !!(b->texture_views.buffers & (UINT32_C(1) << slot)))
+    if (!opengpu_checked_texture_view_matches(&b->texture_views, slot, in->Texture.Texture))
         return -1;
-    if (function == 6) {
+    if (gather) {
+        if (gather_parameters(b, in))
+            return -1;
+    } else if (function == 6) {
         if (mask & ~(buffer ? 1u : 3u))
             return -1;
         if (buffer) splat(b, 27, 0);
@@ -478,7 +526,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         return -1;
     switch (op) {
     case TGSI_OPCODE_TEX: case TGSI_OPCODE_TXL: case TGSI_OPCODE_TXF:
-    case TGSI_OPCODE_TXF_LZ: case TGSI_OPCODE_TXQ:
+    case TGSI_OPCODE_TXF_LZ: case TGSI_OPCODE_TXQ: case TGSI_OPCODE_TG4:
         if (!in->Instruction.Texture)
             return -1;
         break;
