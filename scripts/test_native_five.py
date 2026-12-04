@@ -313,6 +313,9 @@ gl_Position = position;
             geometry.write_text(geometry_text.replace('gl_PrimitiveID=gl_PrimitiveIDIn;',
                 'forwarded.y ^= floatBitsToUint(textureLod(stage_image,vec2(0.5),0.0).b);'
                 'forwarded.z ^= uint(textureSize(stage_image,0).x);gl_PrimitiveID=gl_PrimitiveIDIn;'))
+            fragment_text = fragment.read_text().replace('void main()', declaration + 'void main()', 1)
+            fragment.write_text(fragment_text.replace('color3=color0;',
+                'color3=color0^uvec4(floatBitsToUint(textureLod(stage_image,vec2(0.5),0.0).g),0u,0u,0u);'))
 
 def check_geometry_handoff(prefix):
     """Strict test artifact reader; exported compiler data grants no permission."""

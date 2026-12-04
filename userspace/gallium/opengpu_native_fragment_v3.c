@@ -107,13 +107,21 @@ done:
 }
 
 #include "opengpu_native_fragment_emit_internal.h"
-int opengpu_native_fragment_uniform_compile_v3(const void *tokens,unsigned words,
+int opengpu_native_fragment_compile_checked_texture_v3(const void *tokens,unsigned words,
     const struct opengpu_native_fragment_reflection_v3 *r,const struct opengpu_native_fragment_config_v3 *c,
+    const struct opengpu_native_tess_texture_link *texture,
     struct opengpu_native_fragment_program_v3 *out)
 {
     struct opengpu_native_fragment_program_v3 p={0};struct opengpu_native_uniform_program machine;
     if(!out||opengpu_native_fragment_metadata_init_v3(r,c,&p.metadata)||
-       opengpu_native_fragment_emit_metadata(tokens,words,&p.metadata,&machine)||
+       opengpu_native_fragment_emit_metadata(tokens,words,&p.metadata,&machine,texture)||
        !opengpu_native_fragment_metadata_valid_v3(&p.metadata))return -1;
     p.words=machine.words;memcpy(p.code,machine.code,p.words*4);*out=p;return 0;
+}
+
+int opengpu_native_fragment_uniform_compile_v3(const void *tokens,unsigned words,
+    const struct opengpu_native_fragment_reflection_v3 *r,const struct opengpu_native_fragment_config_v3 *c,
+    struct opengpu_native_fragment_program_v3 *out)
+{
+    return opengpu_native_fragment_compile_checked_texture_v3(tokens,words,r,c,NULL,out);
 }

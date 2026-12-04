@@ -46,7 +46,8 @@ class VertexFragmentPipeline(
     fragmentImageAvailable: Boolean = false,
     sampleShading: Boolean = false,
     primitiveIdInput: Boolean = false,
-    geometryMaskControl: Boolean = false
+    geometryMaskControl: Boolean = false,
+    checkedFragmentTextures: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -160,6 +161,7 @@ class VertexFragmentPipeline(
       )
     )
     val fragmentImageTask = if (fragmentImageAvailable) Some(Input(new ShaderImageTask)) else None
+    val fragmentTextures = Option.when(checkedFragmentTextures)(Input(new SixStageTextureStageResources))
     val payload = payloadConfig.map(q => Vec(2, new FragmentPayloadPort(config, q)))
     val poolPayload = payloadConfig.map(q => Output(Valid(new ShaderPayloadBinding(config, q))))
     val payloadPins = payloadConfig.map(q => Output(Vec(4, Valid(new ShaderPayloadPin(q)))))
@@ -204,10 +206,12 @@ class VertexFragmentPipeline(
       imageAvailable = fragmentImageAvailable,
       sampleShading = sampleShading,
       primitiveIdInput = primitiveIdInput,
-      geometryMaskControl = geometryMaskControl
+      geometryMaskControl = geometryMaskControl,
+      checkedTextures = checkedFragmentTextures
     )
   )
   fragment.io.earlyDepth.foreach(_ := io.earlyDepth.get)
+  io.fragmentTextures.foreach(stage => fragment.io.stageTextures.get := RegEnable(stage, io.draw.fire))
   private val fragmentImage = if (fragmentImageAvailable) Some(Module(new GraphicsImageDrawCapture)) else None
   fragmentImage.foreach { c =>
     c.io.capture := io.draw.fire; c.io.task := io.fragmentImageTask.get

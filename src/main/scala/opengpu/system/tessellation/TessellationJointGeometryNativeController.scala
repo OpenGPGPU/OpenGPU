@@ -58,6 +58,7 @@ class TessellationJointGeometryNativeController[D <: Data](
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 1))
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
     val frame = Decoupled(new TessellationJointFrameExecution)
+    val fragmentTextures = Option.when(checkedTextures)(Output(new SixStageTextureStageResources))
     val end = Decoupled(Bool());
     val frameRetired = Flipped(Decoupled(new TessellationJointGeometryFrameExecutionRetirement))
     val frameBusy = Input(Bool()); val frameDrained = Input(Bool()); val cancelFrame = Output(Bool())
@@ -255,13 +256,24 @@ class TessellationJointGeometryNativeController[D <: Data](
   fault(5, io.frameRetired.fire, frameStatus, 6)
   private val attachment = capturedRange.attachment.captured
   private val first = entry.entry.flags(0)
+  // All ranges in the protected job use the same captured fragment bindings.
+  // Image replay may consume records after their geometry range has retired.
+  private val fragmentTextureScope = io.fragmentTextures.map { port =>
+    val scope = RegInit(0.U.asTypeOf(new SixStageTextureStageResources))
+    port := scope
+    when(io.submit.fire) { scope := 0.U.asTypeOf(scope) }
+    scope
+  }
+  private val fragmentTexturesLegal = fragmentTextureScope.map { scope =>
+    first || attachment.textures.get.stage(1).asUInt === scope.asUInt
+  }.getOrElse(true.B)
   private val staticSeedsLegal = Mux(
     first,
     attachment.firstInputPrimitiveId === 0.U,
     invocationSeen && attachment.gsTaskIdBase === seedTask && attachment.firstInputPrimitiveId === seedPrimitive &&
       attachment.inputSequence === seedInput && attachment.firstOutputSequence === seedOutput
   )
-  private val capturedCursorDomain = cursorLegal(candidateCursor) && staticSeedsLegal
+  private val capturedCursorDomain = cursorLegal(candidateCursor) && staticSeedsLegal && fragmentTexturesLegal
   fault(6, state === State.rangeStart && !stop && !capturedCursorDomain, 3.U, 7)
   private val progressPublished = result.base.published +& candidatePublished
   private val progressLegal = !progressPublished(64)
@@ -376,6 +388,7 @@ class TessellationJointGeometryNativeController[D <: Data](
     when(stop || !capturedCursorDomain) { state := State.releaseEntry }.otherwise {
       rangeOffer.captured := capturedRange; rangeOffer.directory := entry; rangeOffer.cursor := candidateCursor
       when(first) {
+        fragmentTextureScope.foreach(_ := attachment.textures.get.stage(1))
         invocationSeen := true.B; seedTask := attachment.gsTaskIdBase
         seedPrimitive := attachment.firstInputPrimitiveId; seedInput := attachment.inputSequence
         seedOutput := attachment.firstOutputSequence

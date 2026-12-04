@@ -954,7 +954,7 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
     struct opengpu_native_joint_texture_binding *bindings)
 {
     static const uint32_t colors[] = {
-        0x000000ff, 0xff000002, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00,
+        0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00,
     };
     const unsigned stages = OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT;
     const unsigned per_stage = OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS / stages;

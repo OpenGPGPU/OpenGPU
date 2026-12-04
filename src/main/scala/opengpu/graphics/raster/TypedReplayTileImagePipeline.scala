@@ -87,7 +87,8 @@ class TypedReplayTileImagePipeline(
     sampleShading: Boolean = false,
     primitiveIdInput: Boolean = false,
     allowEmptyStates: Boolean = false,
-    geometryMaskControl: Boolean = false
+    geometryMaskControl: Boolean = false,
+    checkedFragmentTextures: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -204,6 +205,7 @@ class TypedReplayTileImagePipeline(
 
   require(engine >= 0 && engine < 4 && p.varyings == f.varyings && f.colors == 4)
   val io = IO(new TypedReplayTileImagePipelineIO(config, p, shared, payload, groupedTexture, fragmentImageAvailable))
+  val fragmentTextures = Option.when(checkedFragmentTextures)(IO(Input(new SixStageTextureStageResources)))
   private val image = Module(
     new TypedTileImagePipeline(
       config,
@@ -221,10 +223,12 @@ class TypedReplayTileImagePipeline(
       geometryInput = geometryInput,
       sampleShading = sampleShading,
       primitiveIdInput = primitiveIdInput,
-      geometryMaskControl = geometryMaskControl
+      geometryMaskControl = geometryMaskControl,
+      checkedFragmentTextures = checkedFragmentTextures
     )
   )
   if (groupedTexture) io.grouped.get <> image.io.grouped.get
+  fragmentTextures.foreach(image.io.fragmentTextures.get := _)
   io.fragmentEvents := image.io.fragmentEvents
   private val readerLookup = Wire(Decoupled(new TypedFragmentStateLookup))
   private val readerResult = Wire(Decoupled(new TypedFragmentStateResult(f)))

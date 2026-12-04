@@ -74,7 +74,7 @@ static struct opengpu_native_five_program *native_five_compile(struct pipe_conte
      * No later stage is relinked with an unrelated VS or placeholder FS. */
     struct opengpu_native_five_input captured=*input;
     for (unsigned s = 0; s < 5; ++s) {
-        if (captured.textures[s].samplers && (!checked_textures || s == 4)) {
+        if (captured.textures[s].samplers && !checked_textures) {
             errno = ENOTSUP;
             return NULL;
         }
@@ -165,10 +165,14 @@ static struct opengpu_native_five_program *native_five_compile(struct pipe_conte
     /* Validate original FS packets before inspecting their GENERIC semantics.
      * Final re-emission uses GS->FS prefix, independent of VS->TC. */
     struct opengpu_native_fragment_config_v3 fs={128,16,4,1,sample_inputs,geometry_pixel_mask};
-    if(opengpu_native_fragment_uniform_compile_v3(tokens[4],captured.words[4],&captured.fragment,&fs,&p->d.fragment)||
+    const struct opengpu_native_tess_texture_link *fragment_texture =
+        captured.textures[4].samplers ? &captured.textures[4] : NULL;
+    if(opengpu_native_fragment_compile_checked_texture_v3(tokens[4],captured.words[4],&captured.fragment,&fs,
+           fragment_texture,&p->d.fragment)||
         masks_from_tokens(tokens[4],&fs.varying_slots,&fs.color_slots)||
         link_feedback_outputs(&p->d,&captured.feedback,&fs.varying_slots)||
-        opengpu_native_fragment_uniform_compile_v3(tokens[4],captured.words[4],&captured.fragment,&fs,&p->d.fragment))goto fail;
+        opengpu_native_fragment_compile_checked_texture_v3(tokens[4],captured.words[4],&captured.fragment,&fs,
+            fragment_texture,&p->d.fragment))goto fail;
     /* Original VS semantic word -> actual packed TCS input component. */
     for(unsigned i=0;i<4*a.position;i++){
         if(!declared(captured.maps,TGSI_SEMANTIC_POSITION,0,i))goto fail;

@@ -57,7 +57,8 @@ class TessellationSystemQuadJointGeometryVertexImage(
       externalImages,
       fragmentImageAvailable,
       transformFeedback,
-      groupedTexture
+      groupedTexture,
+      checkedTextures
     )
   )
   private val owner = Module(
@@ -127,6 +128,8 @@ class TessellationSystemQuadJointGeometryVertexImage(
     )
   )
   if (groupedTexture) io.textureGroups.get <> image.io.textureGroups.get
+  io.fragmentTextures.foreach(_ := owner.io.fragmentTextures.get)
+  image.io.fragmentTextures.foreach(_ := owner.io.fragmentTextures.get)
   private val memory = Module(new TessellationInputMemoryFabric(config, renderIds, ownedVertexSource = true))
   private val geometryCompletion = image.io.geometryCompletion.get
   private val geometryTaskCompletion = image.io.geometryTaskCompletion.get

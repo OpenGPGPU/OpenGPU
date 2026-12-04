@@ -151,21 +151,25 @@ shared texture pool exported exactly 2.25. The fixture also checked
 cancellation with a held texel reply, a physical read fault and healthy reuse
 without reset.
 
-The five-stage Mesa producer compiled original VS, TCS, TES and GS texture
+The five-stage Mesa producer compiled original VS, TCS, TES, GS and FS texture
 instructions into a version-3 DRM draw in each tessellation domain. Linux
 ASan/UBSan verified all 96 retained bindings from their actual read-only Sv32
 windows after the producer released its texture reference. Each stage maps
 API unit 95 to private slot 15. The independent replay oracle checks the
-placed GGA2 table and the original texel bytes, and expects the TES fetch,
-GS sample, GS size and VS fetch results in distinct MRT channels.
+placed GGA2 table and the original texel bytes. The TES fetch, GS sample, GS
+size and VS fetch affect distinct channels. The FS sample changes only MRT3.
 
 The two-CU vertex patch fixture executes a literal checked VS fetch at
 API unit 95 in private slot 31 and verifies the actual texel read and patch
 value. It also exercises a held reply during cancellation and healthy
 reuse while the independent compute CU awaits memory.
 
-Full original-shader replay through the factory and the protected FS and
-compute texture paths remain pending.
+The checked renderer retains the fragment map for the frame after range
+capture, including replay after the geometry range retires. A two-CU fragment
+fixture samples API unit 95, drains a delayed physical texel fault, and
+reuses the shader path successfully. The legacy sampler fixture also passes.
+Full original-shader replay through the factory and the protected compute
+texture path remain pending.
 
 ```sh
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
@@ -186,6 +190,8 @@ sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "opt-in checked joint geometry factory"'
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.TessellationVertexPatchSourceSpec -- -z "read a checked texture"'
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.FragmentShaderStageQualificationSpec -- -z "sample a retained fragment texture"'
 ```
 
 With the configured Mesa and DRM compiler inputs, build and replay the
