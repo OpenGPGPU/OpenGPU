@@ -85,6 +85,8 @@ class Qualification(unittest.TestCase):
         self.assertEqual(q.case_matrix('mask-depth-keep','4'),(('mask-depth-keep',4),))
         self.assertEqual(q.case_matrix('alpha-to-coverage','all'),
                          tuple(('alpha-to-coverage', samples) for samples in (1,2,4)))
+        self.assertEqual(q.case_matrix(q.INTERPOLATION_CASE,'all'),
+                         tuple((q.INTERPOLATION_CASE, samples) for samples in (1,2,4)))
         self.assertEqual(q.BUILD_SOURCE.count('scripts/test_native_sample_essl.py'),1)
         self.assertIn('build_bridge(out/"live",sanitize=True,live=True)',q.BUILD_SOURCE)
         gpu=q.ROOT;source=self.out/'archive';cpu=self.out/'cpu';image='sha256:'+'1'*64
@@ -115,16 +117,19 @@ class Qualification(unittest.TestCase):
             self.assertEqual(argv[argv.index('--program')+1],cpu/'programs/sample-abi6.ognsf')
         self.assertEqual(events,['group','container'])
 
-    def test_coverage_case_requires_its_exact_executor_before_cpu_work(self):
+    def test_optional_sample_cases_require_their_exact_executors_before_cpu_work(self):
         original = self.qualification()
-        self.args.case = 'alpha-to-coverage'
-        with patch.object(q.subprocess,'run'):
-            with self.assertRaisesRegex(ValueError,'wrong native sample qualification'):
+        for case in ('alpha-to-coverage', q.INTERPOLATION_CASE):
+            self.args.case = case
+            with self.subTest(case=case), patch.object(q.subprocess, 'run'):
+                self.args.executor_qualification.write_text(json.dumps(original))
+                with self.assertRaisesRegex(ValueError, 'wrong native sample qualification'):
+                    q.checked_inputs(self.args)
+                selected = q.case_owner_profile(case)
+                stage = q.NATIVE_SAMPLE_FACTORY_CONTRACTS[selected][0]
+                proper = dict(original, profile=selected, ownerResourceStage=stage)
+                self.args.executor_qualification.write_text(json.dumps(proper))
                 q.checked_inputs(self.args)
-            selected = q.case_owner_profile(self.args.case)
-            coverage = dict(original, profile=selected, ownerResourceStage=q.SAMPLE_FACTORY_CONTRACTS[selected][0])
-            self.args.executor_qualification.write_text(json.dumps(coverage))
-            q.checked_inputs(self.args)
 
     def test_build_failure_always_checks_container_after_group(self):
         process=Mock();process.wait.side_effect=subprocess.TimeoutExpired('cpu-build',30)
