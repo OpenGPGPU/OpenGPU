@@ -53,6 +53,8 @@ struct opengpu_native_joint_texture_binding {
     unsigned stage, unit;
     struct opengpu_native_joint_view texels;
     struct drm_opengpu_compute_texture_view view;
+    bool has_border_color;
+    uint32_t border_float[4], border_int[4];
 };
 struct opengpu_native_joint_build_request {
     struct pipe_context *context;struct opengpu_native_joint_source *source;

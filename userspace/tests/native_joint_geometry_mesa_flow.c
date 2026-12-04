@@ -17,6 +17,7 @@
 #include "opengpu_tess_frontend.h"
 #include "opengpu_texture_image_format_abi.h"
 #include "opengpu_texture_image_level_abi.h"
+#include "opengpu_texture_sampler_abi.h"
 #include "opengpu_buffer_texture.h"
 #include "../../scripts/native_joint_geometry_live_bridge.h"
 
@@ -1060,6 +1061,18 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
                     .layer_pitch = domain != 0 ? sample_pitch * sample_count : 0,
                     .block_bytes = 4, .samples = sample_count, .sample_pitch = sample_pitch,
                 };
+            } else if (recipe == JOINT_GEOMETRY_TEXTURE_BORDER) {
+                const bool control = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS;
+                binding->texels.bytes = sizeof(*texels);
+                binding->view.format = domain == 1 ? OPENGPU_TEXTURE_FORMAT_RGBA8UI : OPENGPU_TEXTURE_FORMAT_RGBA8;
+                binding->view.min_filter = binding->view.mag_filter = domain == 2;
+                binding->view.wrap_s = OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER;
+                binding->view.wrap_t = OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_EDGE;
+                binding->has_border_color = true;
+                const uint32_t border_float[] = {control ? 0x3f800000 : 0x3e800000, 0x3f000000, 0x3f400000, 0x3f800000};
+                const uint32_t border_int[] = {control ? 1 : 16 + stage, 300 + stage, 130 + stage, 0xabc};
+                memcpy(binding->border_float, border_float, sizeof(border_float));
+                memcpy(binding->border_int, border_int, sizeof(border_int));
             }
         }
     }
@@ -1219,6 +1232,7 @@ int main(int argc, char **argv)
     if (!strcmp(option, "--gather-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_GATHER;
     if (!strcmp(option, "--layered-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_LAYERED;
     if (!strcmp(option, "--multisample-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
+    if (!strcmp(option, "--border-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_BORDER;
     const bool checked_textures = texture_recipe != JOINT_GEOMETRY_TEXTURE_NONE;
     enum joint_geometry_live_recipe recipe = JOINT_GEOMETRY_LIVE_NORMAL;
     if (!strcmp(option, "--uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_RECOVERY;
@@ -1297,7 +1311,7 @@ int main(int argc, char **argv)
               "--ordinary-full-patch-N|--ordinary-mixed-patch-N|"
               "--ordinary-full-patch-attributes-N|--ordinary-mixed-patch-attributes-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N|"
-              "--checked-textures|--buffer-textures|--gather-textures|--layered-textures|--multisample-textures] "
+              "--checked-textures|--buffer-textures|--gather-textures|--layered-textures|--multisample-textures|--border-textures] "
               "[--gjp3-profile|--gjp4-profile] [--hold-companion-read [--paired-recovery]]\n",
               stderr);
         return 2;
@@ -1434,6 +1448,8 @@ int main(int argc, char **argv)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_LAYERED_TEXTURE_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else if (texture_recipe == JOINT_GEOMETRY_TEXTURE_MULTISAMPLE)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_MULTISAMPLE_TEXTURE_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
+    else if (texture_recipe == JOINT_GEOMETRY_TEXTURE_BORDER)
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_BORDER_TEXTURE_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else if (checked_textures)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_CHECKED_TEXTURE_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else if (pixel_mask)
