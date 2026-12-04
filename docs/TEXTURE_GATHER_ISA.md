@@ -65,6 +65,12 @@ by one byte, overlap with the second cube of the preceding mip and the
 maximum layer count. The checked stage snapshot preserved the face pitches
 and the read-only backing at API unit 95.
 
+Checked 2D and 2D-array `STENCIL_INDEX8` views use one byte per texel and
+unsigned integer sampling with nearest filtering. Sanitized validation checked
+the exact byte extent, rejected shadow comparison, and confirmed read-only,
+non-executable backing for a two-layer stage binding. Original shader sampling
+through this binding remains pending.
+
 ```sh
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
   --geometry-gather-textures --sanitize --build "$JOINT_OUT"

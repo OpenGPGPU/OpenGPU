@@ -4,7 +4,7 @@
 
 int main(void)
 {
-    static const struct opengpu_compute_texture_format_info expected[64] = {
+    static const struct opengpu_compute_texture_format_info expected[] = {
         {0, 0, 1}, /* 0: R8 */
         {0, 0, 1}, /* 1: RG8 */
         {0, 0, 1}, /* 2: RGB8 */
@@ -69,6 +69,7 @@ int main(void)
         {0, 0, 1}, /* 61: SIGNED_R11_EAC */
         {0, 0, 1}, /* 62: RG11_EAC */
         {0, 0, 1}, /* 63: SIGNED_RG11_EAC */
+        {1, 0, 0}, /* 64: STENCIL_INDEX8 */
     };
     struct opengpu_compute_texture_binding_config binding = {
         .context = 7, .pass = 11, .generation = 13, .unit = 3,
@@ -85,7 +86,7 @@ int main(void)
     assert(!opengpu_validate_compute_texture_sampler(NULL, &image, &sampler, true, false));
     assert(!opengpu_validate_compute_texture_sampler(&binding, NULL, &sampler, true, false));
     assert(!opengpu_validate_compute_texture_sampler(&binding, &image, NULL, true, false));
-    for (u32 f = 0; f < 64; ++f) {
+    for (u32 f = 0; f < sizeof(expected) / sizeof(*expected); ++f) {
         const struct opengpu_compute_texture_format_info *info = &expected[f];
         assert(opengpu_compute_texture_formats[f].kind == info->kind);
         assert(opengpu_compute_texture_formats[f].depth == info->depth);
@@ -118,7 +119,7 @@ int main(void)
         if (i == 4) b.sampler_handle++;
         if (i == 5) b.target = 1;
         if (i == 6) sa.min_lod_bits = 0x7fc00000u;
-        if (i == 7) im.format = 64;
+        if (i == 7) im.format = OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR;
         assert(!opengpu_validate_compute_texture_sampler(&b, &im, &sa, true, false));
     }
     image.target=binding.target=OPENGPU_TEXTURE_BUFFER_TARGET;
