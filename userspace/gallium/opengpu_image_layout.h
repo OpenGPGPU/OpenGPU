@@ -58,7 +58,9 @@ static inline bool opengpu_gallium_sampled_mip_format(enum pipe_format format,
         return false;
     return (target == PIPE_TEXTURE_CUBE_ARRAY && format == PIPE_FORMAT_R8G8B8A8_UNORM) ||
         (target == PIPE_TEXTURE_2D && format == PIPE_FORMAT_R8G8B8A8_UINT) ||
-        ((target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) && format == PIPE_FORMAT_S8_UINT);
+        ((target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) && format == PIPE_FORMAT_S8_UINT) ||
+        ((target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY || target == PIPE_TEXTURE_CUBE_ARRAY) &&
+            format == PIPE_FORMAT_Z16_UNORM);
 }
 
 static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource *r,
@@ -75,10 +77,12 @@ static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource
     const unsigned target = cube ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY :
         r->target == PIPE_TEXTURE_2D_ARRAY ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY :
         OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
-    const unsigned texel_bytes = r->format == PIPE_FORMAT_S8_UINT ? OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8_BYTES :
-        OPENGPU_TEXTURE_FORMAT_RGBA8_BYTES;
+    const bool depth = r->format == PIPE_FORMAT_Z16_UNORM;
+    const unsigned texel_bytes = depth ? OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16_BYTES :
+        r->format == PIPE_FORMAT_S8_UINT ? OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8_BYTES :
+            OPENGPU_TEXTURE_FORMAT_RGBA8_BYTES;
     struct opengpu_image_layout layout = {
-        .format = opengpu_buffer_sampler_format(r->format),
+        .format = depth ? OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16 : opengpu_buffer_sampler_format(r->format),
         .texel_bytes = texel_bytes, .target = target, .levels = r->last_level + 1,
     };
     for (unsigned i = 0; i < layout.levels; ++i) {

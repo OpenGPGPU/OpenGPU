@@ -141,7 +141,8 @@ static bool capture_samplers(const nir_shader *nir, struct opengpu_native_five_s
         const unsigned capacity = OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE;
         const enum glsl_sampler_dim dimension = glsl_get_sampler_dim(type);
         const bool array = glsl_sampler_type_is_array(type);
-        if (first >= capacity || !count || count > capacity - first || glsl_sampler_type_is_shadow(type))
+        const bool shadow = glsl_sampler_type_is_shadow(type);
+        if (first >= capacity || !count || count > capacity - first)
             return false;
         unsigned target;
         switch (dimension) {
@@ -171,6 +172,8 @@ static bool capture_samplers(const nir_shader *nir, struct opengpu_native_five_s
             if (stage->textures.samplers & bit)
                 return false;
             stage->textures.samplers |= bit;
+            if (shadow)
+                stage->shadow_samplers |= bit;
             stage->textures.units[slot] = slot;
             stage->textures.array_remaining[slot] = count - i;
             stage->texture_targets[slot] = target;

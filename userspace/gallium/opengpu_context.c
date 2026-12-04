@@ -4893,17 +4893,30 @@ static bool joint_sampler_swizzle(const struct pipe_sampler_view *view)
         view->swizzle_b <= PIPE_SWIZZLE_1 && view->swizzle_a <= PIPE_SWIZZLE_1;
 }
 
-static bool capture_joint_sampler(const struct pipe_sampler_state *state,
+_Static_assert(PIPE_FUNC_NEVER == OPENGPU_TEXTURE_SAMPLER_COMPARE_NEVER &&
+    PIPE_FUNC_LESS == OPENGPU_TEXTURE_SAMPLER_COMPARE_LESS &&
+    PIPE_FUNC_EQUAL == OPENGPU_TEXTURE_SAMPLER_COMPARE_EQUAL &&
+    PIPE_FUNC_LEQUAL == OPENGPU_TEXTURE_SAMPLER_COMPARE_LEQUAL &&
+    PIPE_FUNC_GREATER == OPENGPU_TEXTURE_SAMPLER_COMPARE_GREATER &&
+    PIPE_FUNC_NOTEQUAL == OPENGPU_TEXTURE_SAMPLER_COMPARE_NOTEQUAL &&
+    PIPE_FUNC_GEQUAL == OPENGPU_TEXTURE_SAMPLER_COMPARE_GEQUAL &&
+    PIPE_FUNC_ALWAYS == OPENGPU_TEXTURE_SAMPLER_COMPARE_ALWAYS,
+    "Gallium and GXS comparison functions use the same encoding");
+
+static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool shadow,
     struct opengpu_native_joint_texture_binding *binding)
 {
     const bool integer = binding->view.format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 ||
         binding->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8UI;
     const bool cube = binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
+    const bool depth = binding->view.format == OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16;
+    const bool nearest_only = integer || (depth && !shadow);
     if (state->unnormalized_coords || state->max_anisotropy > 1 || state->lod_bias ||
         state->reduction_mode != PIPE_TEX_REDUCTION_WEIGHTED_AVERAGE ||
-        state->compare_mode != PIPE_TEX_COMPARE_NONE || state->min_mip_filter > PIPE_TEX_MIPFILTER_NONE ||
+        state->compare_mode != (shadow ? PIPE_TEX_COMPARE_R_TO_TEXTURE : PIPE_TEX_COMPARE_NONE) ||
+        (shadow && !depth) || state->min_mip_filter > PIPE_TEX_MIPFILTER_NONE ||
         (cube && !state->seamless_cube_map) ||
-        (integer && (state->min_img_filter != PIPE_TEX_FILTER_NEAREST ||
+        (nearest_only && (state->min_img_filter != PIPE_TEX_FILTER_NEAREST ||
             state->mag_img_filter != PIPE_TEX_FILTER_NEAREST || state->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)))
         return false;
     const int wrap_s = joint_sampler_wrap(state->wrap_s), wrap_t = joint_sampler_wrap(state->wrap_t);
@@ -4915,6 +4928,8 @@ static bool capture_joint_sampler(const struct pipe_sampler_state *state,
     binding->view.mag_filter = state->mag_img_filter;
     binding->view.wrap_s = wrap_s;
     binding->view.wrap_t = wrap_t;
+    binding->view.compare_enable = shadow;
+    binding->view.compare_function = shadow ? state->compare_func : OPENGPU_TEXTURE_SAMPLER_COMPARE_NEVER;
     memcpy(&binding->view.min_lod_bits, &state->min_lod, sizeof(state->min_lod));
     memcpy(&binding->view.max_lod_bits, &state->max_lod, sizeof(state->max_lod));
     binding->has_border_color = wrap_s == OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER ||
@@ -5040,7 +5055,7 @@ static bool capture_joint_multisample(const struct pipe_sampler_view *view, unsi
 }
 
 static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned stage, unsigned slot,
-    unsigned unit, unsigned target, struct opengpu_native_joint_texture_binding *out)
+    unsigned unit, unsigned target, bool shadow, struct opengpu_native_joint_texture_binding *out)
 {
     static const unsigned stages[] = {
         [PIPE_SHADER_VERTEX] = OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX,
@@ -5074,7 +5089,7 @@ static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned st
         return false;
     const bool valid = opengpu_resource(texture)->image.levels ? capture_joint_mips(view, target, &binding) :
         target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D && capture_joint_simple_2d(view, &binding);
-    if (!valid || !capture_joint_sampler(&ctx->joint_samplers[stage][slot], &binding))
+    if (!valid || !capture_joint_sampler(&ctx->joint_samplers[stage][slot], shadow, &binding))
         return false;
     *out = binding;
     return true;
@@ -5105,7 +5120,8 @@ static int capture_joint_textures(const struct opengpu_context *ctx,
         while (slots) {
             const unsigned slot = u_bit_scan(&slots);
             if (!joint_texture_binding(ctx, i, slot, stage->textures.units[slot],
-                    stage->texture_targets[slot], &bindings[entry])) {
+                    stage->texture_targets[slot], (stage->shadow_samplers & (UINT32_C(1) << slot)) != 0,
+                    &bindings[entry])) {
                 free(bindings);
                 errno = EINVAL;
                 return -1;
