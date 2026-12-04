@@ -87,6 +87,20 @@ count queries. All three domains passed sanitized DRM and Sv32 preflight
 with the selected API unit 95. The replay checks four color attachments and
 retirement on the updated GJP5 model. That composed replay remains pending.
 
+The checked Gallium draw path accepts sampler-only RGBA8 cube arrays and
+STENCIL_INDEX8 2D or 2D-array views. It retains the selected mip and layer
+ranges from the original allocation. Cube-array boundaries count groups of
+six faces, and each selected mip uses its own row and face pitch.
+
+Original ordinary Gallium draws passed sanitized preflight for the cube
+array on isolines and quads and for the stencil array on triangles. The
+independent Sv32 walk checked both mips, a two-cube view starting at face 6,
+and two stencil layers starting at layer 1. It matched the exact read-only
+texel ranges, original code and bound sampler state after Gallium released
+the views. The producer rejected a partial cube and an out-of-range mip.
+Twelve ordinary multisample, sampler-array, buffer and untextured
+preflights also passed.
+
 ## Checked multisample textures
 
 The checked compiler lowers original `texelFetch` on 2D multisample and
@@ -135,6 +149,13 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixe
 mkdir "$LAYERED_OUT/session"
 "$LAYERED_OUT/native-five-geometry" "$LAYERED_OUT/sources" --cpu-preflight "$LAYERED_OUT/session" --layered-textures
 python3 -B scripts/qualify_native_joint_geometry_live.py --layered-textures \
+  --executor-build "$GJP5_LAYERED_EXECUTOR_BUILD" --dut-dir "$GJP5_LAYERED_DUT" --timeout 14400
+for domain in 0 1 2; do
+  mkdir "$LAYERED_OUT/draw-$domain"
+  "$LAYERED_OUT/native-five-geometry" "$LAYERED_OUT/sources" \
+    --cpu-preflight "$LAYERED_OUT/draw-$domain" "--ordinary-layered-textures-$domain"
+done
+python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-layered-textures triangle \
   --executor-build "$GJP5_LAYERED_EXECUTOR_BUILD" --dut-dir "$GJP5_LAYERED_DUT" --timeout 14400
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
   --geometry-multisample-textures --sanitize --build "$MS_OUT"
