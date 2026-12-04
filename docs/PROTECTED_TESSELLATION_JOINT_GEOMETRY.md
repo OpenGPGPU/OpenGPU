@@ -1322,6 +1322,35 @@ for layout in full mixed; do
 done
 ```
 
+#### Maximum VS-to-TCS input patch
+
+The assertion-enabled full-capacity two-CU GJP4 DUT passed six ordinary
+Gallium PATCHES draws across both TES layouts and all three domains. Each
+draw executed the original Mesa VS for 32 indexed control points and
+published 64 components per control point. The protected capture checked all
+64 GVS component mappings. The TCS consumed position and the final component
+of each of the fifteen linked user varyings. Its result contributed to the
+independently checked images in all four 4×4 attachments at 4× MSAA. Application
+fences, physical guards, retirement and acknowledged cleanup passed.
+
+All six original Mesa ASan/UBSan preflights passed. The original linked TCS
+emitter overflowed its 512-word code buffer for the same mixed-layout
+shader. The compact retry emitted 511 TCS words for the full TES layout and
+425 for the mixed layout. The VS used 505 words in both layouts.
+
+Prepare the full model with `--joint-patch-replies`.
+[Model preparation](#held-vs-patch-writes-and-tes-reads)
+
+```sh
+for layout in full mixed; do
+  for domain in isoline triangle quad; do
+    python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+      --ordinary-draw "$domain" --ordinary-patch-layout "$layout" --ordinary-full-input-patch \
+      --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+  done
+done
+```
+
 #### Complete TES layouts with all vertex attributes
 
 The same full-capacity GJP4 DUT passed six ordinary Gallium PATCHES draws

@@ -1,13 +1,10 @@
 # Tessellation execution work packages
 
-P39 and P40 remain incomplete in the alignment PR plan. The protected
-GNQ7/8/9 geometry path has run the original indexed five-stage Mesa programs
-and both full-capacity dynamic TES layouts on all three domains. The
-remaining joint acceptance covers the complete resource and configuration
-matrix, unrelated owners, physical faults and cancellation, acknowledged
-retirement and healthy reuse through the final protected path. The
-[geometry qualification](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md)
-records the individual results.
+P39 and P40 meet joint acceptance on the full-capacity two-CU protected
+GNQ7/8/9 geometry path. Completion takes effect when the qualification PR
+merges through the protected CI. The alignment plan tracks the P16 admission
+closeout and the product gates separately.
+[Alignment plan](ALIGNMENT_PR_PLAN.md)
 
 ## P39: execute the original vertex shader before patch publication
 
@@ -86,11 +83,45 @@ Implementation depends on P15–P17. P18, P25, P26, P32, P37 and P38 retain the
 full-patch service as an explicit dependency. Any new RTL/ABI requires a fresh
 P04 binding before target execution or product qualification is reported.
 
-## Validation scope
+## Joint qualification results
 
-These gaps follow from the production source interfaces above; this document
-records requirements, not passing RTL or product results. Reproduce the source
-inspection with:
+- **P39 original source and packing.** Three-domain original Mesa replays
+  executed the original VS, checked source mutation, and preserved positions,
+  all 16 attributes, array starts, wide indices, instancing, divisor and
+  vertex/instance IDs. The full 32×64 input patch passed with both TES output
+  layouts. The independent protected capture checked the versioned GVS
+  layout and all 64 original component mappings.
+  [Original VS mutation](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#full-capacity-original-vertex-shader-mutation)
+  [Maximum input patch](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#maximum-vs-to-tcs-input-patch)
+  [Original instance inputs](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#instanced-patches-with-a-divisor-binding)
+- **P40 dynamic TES reads.** Original Mesa programs passed the 32×64 and
+  32×60 + 120 layouts across all three domains. Runtime selectors exercised
+  vertices 0/31, the end of each layout, per-patch words 0/119 and levels 0/5.
+  Independent images verified the results and a TES-only source mutation.
+  The production LLVM pin contains the matching ISA support.
+  [TES endpoints](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#full-capacity-original-tes-patch-endpoints)
+  [Runtime levels](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#runtime-selection-of-tessellation-levels)
+  [LLVM pin](https://github.com/OpenGPGPU/OpenGPU/pull/957)
+- **Ownership, drain and reuse.** Full-capacity replays exercised both
+  retirement orders with an unrelated compute owner, held VS and TES
+  replies, cancellation, rejection, physical read faults and healthy
+  reuse of the same DUT and RAM. The tests checked that VS seal waits for
+  its write acknowledgment, along with application fences and mapping
+  cleanup. The separate two-context replays checked ASID isolation.
+  [Patch replies](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#held-vs-patch-writes-and-tes-reads)
+  [Sv32 isolation](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#tes-patch-replay-across-two-sv32-contexts)
+- **Bounds and initialization.** Compact actual-CU checks rejected bad TES
+  operands and a write opcode before issuing a shared patch request.
+  Provider and vector-access checks covered binding scope, stage/version,
+  divergent active lanes and held responses. All three protected evaluators
+  select zero-on-begin. The owned store clears reachable input/output words
+  and all six levels before acknowledging a new patch.
+  [Instruction guards](TESSELLATION_DYNAMIC_PATCH_READ.md#tes-instruction-guards-with-a-held-compute-owner)
+  [Owned store](TESSELLATION_DYNAMIC_PATCH_READ.md#standalone-patch-store)
+
+## Source inspection
+
+The commands locate the legacy and protected source paths.
 
 ```sh
 rg -n 'VertexInputView|inputDma|seal|patch.layout' \

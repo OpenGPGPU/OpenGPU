@@ -44,10 +44,9 @@
   P01 / #819、P02 / #820、P03 / #821 已完成各自的源码交付验收。
 - 当前基线共有 **40 个 PR 工作包**，包括源码交付 3 项、功能/资源/API 闭合 31 项、
   性能与最终验收 6 项。P14 随 #938 完成，P13 随 #940 完成。
-  P15 随 #941 受保护合入。P17 完成原 Mesa 五阶段 uniform 验收后，
-  验收完成 **16/40**，剩余 **24 项**。
-  清单显式包含 P39（原 VS→patch）和 P40（完整动态 TES patch read），
-  不再把两者隐含在已经存在的组件结果中；原编号保持不变。
+  P15 随 #941 受保护合入。P17 完成原 Mesa 五阶段 uniform 验收时为 **16/40**。
+  P39（原 VS→patch）和 P40（完整动态 TES patch read）在本 PR 受保护合入时结项，
+  验收完成 **18/40**，剩余 **22 项**。
 - P15 的 checked-uniform 源码和正常回放分别随 #822 与 #939 合入。完整双 CU FlashSim
   的三域收尾覆盖 24 个描述符拒绝、六次物理 AXI 读故障、六次取消排空和同一 DUT 与 RAM 的健康复用。
   九个三域读器用例覆盖旧版与 checked GNT。验收在本 PR 受保护合入后生效。
@@ -301,12 +300,11 @@
   [结果与复现](P11_L1_PUBLICATION.md)（执行源 `6a0e9039c33b9ab70cd11975b3e509f7677af8c0`）。
   P11 受保护合入时计为 **11/40**。P12 收尾合入后计为 **12/40**；P13、P14、P15
    分别随 #940、#938、#941 完成。P17 的五阶段 uniform 验收完成后计为 **16/40**。
-   当前串行目标为 P39/P40 的联合验收。P16 作为最后的依赖闭环，
-   不再作为独立串行终点。
-- P16、P39、P40 已有下表列出的限定范围源码与检查，仍待目标验收。
+   P39/P40 在本 PR 受保护合入时共同结项。下一项为 P16 的提交和退役验收。
+- P16 的源码和已完成检查见下表，目标验收待完成。
   当前112仍非完整资源资格；旧96模型不能替代P04的完整factory和原probe验收。
 
-这里的 16/40 以本清单的 40 个工作包为分母。
+完成数以本清单的 40 个工作包为分母。
 现有源码和组件证据不因列入闭合任务而被当作从零开始，也不会据此推算
 一个未经验收的总完成百分比。
 
@@ -319,8 +317,8 @@
    五个 default block、TCS/TES 共享窗口、四 MRT 图像、GNZ3 和映射清理。
    普通 Gallium draw 和应用 fence 已由 [#1008](https://github.com/OpenGPGPU/OpenGPU/pull/1008) 验收。
    [P17 结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-mesa-uniform-sharing-and-rebinding)。
-2. **P39/P40 剩余联合验收**：五阶段 owner 可用后，完成三域原 shader、完整
-   资源/配置、双 owner/无关 owner、fault/cancel/drain/retirement 和健康复用。
+2. **P39/P40 联合验收完成，本 PR 合入时结项**。三域的原 Mesa 五阶段回放覆盖
+   完整 patch 布局、双 owner、故障、取消、排空、退役和健康复用。
    全容量 GJP4 在三域通过原 Mesa 32×64 和 32×60 + 120 patch 回放，compute
    在首个图像写响应挂起期间独立退役，并通过四 MRT、物理保护区和清理验证。
    这些回放使用 4×4 附件。紧凑双 CU GJP4 也通过了两种 patch 布局的三域回放，
@@ -389,11 +387,11 @@
    两种布局和三域的另外六笔回放通过原 VS 的 `gl_VertexID` 和 `gl_InstanceID` 验证，
    图像分别核对应用索引偏移后的顶点编号，以及原始实例编号。
    [多实例结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#instanced-patches-with-a-divisor-binding)。
-   32×64 输入 patch 的组件级写入、ACK 和排空已验证，原 Mesa VS 写入及 TCS 读取该输入上限的
-   三域完整路径仍待验收。[组件结果与复现](TESSELLATION_INPUT_REPLY_ROUTING.md)。
-   其余联合配置及 VGA60 产品资格仍待验收。[读响应并发结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#paired-replay-during-an-original-shader-read)
-3. **P16 最后闭合**：P16 的直接依赖补为 P17、P39、P40；只有联合验收及实际
-   protected submit/retirement 完成后才计为完成。P16 不是独立串行终点。
+   32×64 输入 patch 的六笔原 Mesa 回放通过，覆盖两种 TES 布局和三个域。
+   回放核对 64 项 GVS 分量映射、末控制点的链接输入、四个 MSAA 附件、应用 fence 和映射清理。
+   [最大输入结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#maximum-vs-to-tcs-input-patch)
+   · [P39/P40 联合验收依据](TESSELLATION_EXECUTION_GAPS.md#joint-qualification-results)。
+3. **P16 验收**。P16 依赖已结项的 P17、P39、P40，实际 protected 提交和退役完成后结项。
 4. 上述 tessellation 链闭合后，继续 P18→P35 的依赖顺序；P36–P38 仍保留
    完整 host、六场景 2-CU 640×480/60 FPS 与最终覆盖矩阵门槛。
 
@@ -438,7 +436,7 @@ GPU 的正式交付入口是受保护的 [`main`](https://github.com/OpenGPGPU/O
 
 | 仓库 / 分支 | 用途与交付方式 |
 |---|---|
-| GPU `main` | 已通过受保护 CI 并合入的正式源码，最近基线为 #974（`ce9fb991a64b2d37697447a76f00f3ac9d3f29fd`）；无 TF 原五阶段 harness 的真实 Mesa 与 retained Verilator 两例实际 CU/frame replay 已通过，thin GNQ7/8/9 geometry parent 与共享三域 geometry owner 已合入。P15/P16/P17/P39/P40 部分源码与限定资格已合入，完整目标验收待完成。 |
+| GPU `main` | 受保护的正式源码入口。GNQ7/8/9 三域联合几何路径覆盖原 Mesa 五阶段提交，P39/P40 的最终结果见[联合验收](TESSELLATION_EXECUTION_GAPS.md#joint-qualification-results)。P16 提交与退役及后续产品继续按各自门槛验收。 |
 | GPU #828 已合入 | 联合 BUILD 与 GNQ/GVM 元数据捕获；准确 head1dba3adbd/merge346d96cfd，正常CI八job成功，临时交付树/分支已清理；完整P16仍待验收 |
 | GPU #829 已合入 | [PR #829](https://github.com/OpenGPGPU/OpenGPU/pull/829) 整合 linked TCS 间接输出存储和同一原四阶段/52引用到 joint BUILD 的源码与独立检查；已通过受保护 CI 并 rebase 合入正式 main |
 | GPU `codex/native-sample-dut-bridge` | 保留 P02/P03 的原开发源码，按本清单分批交付；不另外开放并行 PR |
@@ -529,15 +527,14 @@ P07 已通过原提交链和资源共存的实际 DUT 验收；各case分别rese
 | P21 | Advanced blend、indexed MRT 与对应原API状态 | 所需方程、独立enable/factor/equation/mask、sRGB、barrier、float附件与clear/visibility组合；原状态提交到native tile结果及guard一致 | P05、P20 | 待闭合 |
 | P22 | GLES3.2 texture builtins 与特殊 target 的整合 | 动态resource array、gather/offset、buffer texture、border、cube-array、stencil、multisample-array；原编译/driver/ISA/各stage实际取样和limits均验证 | P19 | 待闭合 |
 | P23 | ASTC及压缩/颜色格式完整原路径 | 全规定ASTC LDR footprints/modes、ETC2/EAC/sRGB等目录与decoder/采样绑定；独立格式oracle、非法块/边界/fault及目标host组合证据 | P19、P22 | 待闭合 |
-| P39 | 原 VS 输入/实例/index/restart→owned patch 的生产链 | 保留原 draw、实际原 ESSL/Mesa VS 执行与 GPU patch assembly；原 attribute/index/instance/divisor、linked component、同 patch identity/来源正确；输入逐字 ACK 后再 seal；原 code/resource authority、zero-init 隔离、fault/cancel/drain/retirement、三域实际组合验证，不用 CPU 预制 patch 关闭 | P15、P17；与P16联合验证，完整模型重做P04 | 原draw slice、VS wrapper、ACK/seal publisher、zero-init和GPU范围sequencer在#824中从#823重放15个逻辑源码提交并已合入；准确交付源9+2+5新鲜编译、10项组件RTL和152项selector检查通过，[结果/限制](P39_SOURCE_DELIVERY.md)，[源码PR #824](https://github.com/OpenGPGPU/OpenGPU/pull/824)已通过正常CI/ci-ok并合入，临时交付分支已清理；GVS1/original GND1严格reader、两者实际串行capture、GNT7–9 reader、VS路由/owner和三域typed image parent已在P40开发树实现；限定组件RTL及独立负控通过，其中capture为3绿/2精确断言红；79当前源plugin编译通过；初次128MiB elaboration OOM保留，5969a1f14的完整容量isoline parent在768MiB heap下实际CIRCT lowering通过（2CU接口、16×8、512KiB payload/64KiB单项、65536 paged、externalImages=true），发现并修复Owner/Publisher取消组合环，四项实际组件RTL和恢复原环的精确负控通过；9bc86886a已接入原始ordinal除以inputVertices的独立语言ID：三域typed range和TCS/TES launch绑定有9项实际组件/兼容RTL及2项精确原代码负控，三域全容量父级CIRCT分别19.09/19.59/19.56s通过（768MiB heap/1536MiB aggregate守卫），externalImages仍无实际CU/render实例；GNF1 和三域 GNT7/8/9→GVS1→原 GND1 的串行捕获已通过 8 项最新 FlashSim RTL 用例，含零工作量、迟到故障和复用，[结果与复现](TESSELLATION_JOINT_RANGE_CAPTURE.md)；原Mesa→受保护DRM→双CU三域的4×4 FlashSim回放已通过十笔，覆盖实际写故障、原索引读取消排空及健康复用；完整资源、配置覆盖和产品资格待验收，[结果与复现](PROTECTED_TESSELLATION_JOINT_BUILD.md#protected-drm-submission) |
-| P40 | TES 完整动态 patch read service、ISA 与原编译器 lowering | 在支持的32×64/120/2048容量内动态读取任意合法 control vertex/component、per-patch 与 tess levels；TES coords/原实例语义、实际 CU返回/writeback、越界/stage/version、仲裁及fault/cancel/drain；原 Mesa 动态索引程序与三域 protected 组合验证，ISA变化同步独立LLVM仓库 | P15、P17；与P16联合验证，完整模型重做P04 | 默认关闭的typed read/CU/provider、memory adapter及staging独立drain已有源码；后者12个case/14次限定组件仿真含RO/RW Sv32、render未退役时VS局部handoff与global flush等待、获grant前取消欠账；原Mesa5动态+3旧v1 CPU及P16原字节检查、独立LLVM候选cc37fd175的完整RISCV表生成、16MC源编译及11文件21 RUN实际MC检查通过（fn33/fn37、原object往返/featureoff/invalid/reserved），重用target-independent通用库，未构建完整LLVM；独立语言binding的实际单CU测试在f1bc7d2ef通过（16lane/8warp物理容量，TCS实际2warp/TES1warp，直接硬件binding和literal ISA，84.09s），未执行原Mesa程序或protected BUILD；5969a1f14完整容量isoline parent实际CIRCT lowering通过20.04s，768MiB heap/1536MiB aggregate guard，externalImages无实际CU/render实例；9bc86886a的独立原ordinal语言ID已贯穿三域typed range→ImagePipeline→TCS/TES launch；三域全容量父级实际CIRCT通过（19.09/19.59/19.56s），externalImages仍无实际CU/render；双 CU 4×4 FlashSim 已通过原 Mesa 三域 2040 字和四边形 2048 字端点的 protected 回放，含图像、原始驱动退役和清理。divergent active-lane、inactive-lane 越界忽略、active per-patch component 120 拒绝及精确返回/retired 计数组件检查已通过，见[PR #953](https://github.com/OpenGPGPU/OpenGPU/pull/953)；全容量 TES 源码变异已由[PR #955](https://github.com/OpenGPGPU/OpenGPU/pull/955)在 compact protected DUT 上通过：两条原 Mesa 记录均读取 2048 字边界，TES 可执行哈希不同，独立图像/guard、实际退役和清理通过；完整四引擎工厂的 `--patch-endpoints`、`--full-patch-endpoints` 和 `--full-patch-mutation` 已由[PR #956](https://github.com/OpenGPGPU/OpenGPU/pull/956)通过独立图像/guard、实际退役、drain 和清理；LLVM 生产工具已由独立仓库 PR #4 合入并由[GPU PR #957](https://github.com/OpenGPGPU/OpenGPU/pull/957)固定到 `2ba9912b9`，生产 Clang/LLVM 构建、14 项聚焦测试、GPU ISA smoke 和完整 shader/fatbin corpus 通过；完整 TCS/GS lowering、P39/P40 剩余联合验收和产品验收待完成。[结果与复现](TESSELLATION_DYNAMIC_PATCH_READ.md#protected-mesa-patch-endpoints) |
+| P39 | 原 VS 输入/实例/index/restart→owned patch 的生产链 | 保留原 draw、实际原 ESSL/Mesa VS 执行与 GPU patch assembly；原 attribute/index/instance/divisor、linked component、同 patch identity/来源正确；输入逐字 ACK 后再 seal；原 code/resource authority、zero-init 隔离、fault/cancel/drain/retirement、三域实际组合验证，不用 CPU 预制 patch 关闭 | P15、P17；与P16联合验证，完整模型重做P04 | 完成（本 PR 受保护合入生效）。原 Mesa VS→GPU owned patch→TCS/TES 三域已通过联合回放。输入组合覆盖非零数组起点、三种索引宽度、16 属性、实例和 divisor、原始 VS 系统值，以及 32×64 输入端点。写回复 ACK 后封口、故障和取消排空、并发与健康复用均通过。[P39 结果与复现](TESSELLATION_EXECUTION_GAPS.md#joint-qualification-results) |
+| P40 | TES 完整动态 patch read service、ISA 与原编译器 lowering | 在支持的32×64/120/2048容量内动态读取任意合法 control vertex/component、per-patch 与 tess levels；TES coords/原实例语义、实际 CU返回/writeback、越界/stage/version、仲裁及fault/cancel/drain；原 Mesa 动态索引程序与三域 protected 组合验证，ISA变化同步独立LLVM仓库 | P15、P17；与P16联合验证，完整模型重做P04 | 完成（本 PR 受保护合入生效）。原 Mesa 动态 TES 在三域通过 32×64 和 32×60 + 120 两种布局、顶点及分量端点、per-patch、动态级别与 TES 源码变异。紧凑实际 CU 拒绝越界/非法指令，全容量 protected 回放验证双 owner、读回复排空、故障和取消后的复用。[P40 结果与复现](TESSELLATION_EXECUTION_GAPS.md#joint-qualification-results) · [LLVM 绑定 #957](https://github.com/OpenGPGPU/OpenGPU/pull/957) |
 
 P40 的三域 source-0 load-reply 路由和限定实际 CU 检查已随[#833](https://github.com/OpenGPGPU/OpenGPU/pull/833)合入。P39 的 owned VS 路由与三域 typed parent 已随[#834](https://github.com/OpenGPGPU/OpenGPU/pull/834)合入。
 
-P39/P40 的完整边界见 [执行缺口](TESSELLATION_EXECUTION_GAPS.md)。P16/P17
-可先实现独立源码，但各项的实际联合验收不能互相借用未完成的结果。
-现有 patch SRAM/levels 的未写值为 undefined，不证明跨 owner 隔离；启用
-protected 路径前必须实际完成初始化隔离或严格的初始化证明。
+P39/P40 联合回放的范围和结果见[验收依据](TESSELLATION_EXECUTION_GAPS.md#joint-qualification-results)。
+受保护的三域 GJP4 路径在接受访问前初始化 owned patch 的可达 SRAM 字和六项细分级别。
+P16 继续核对原始程序和资源的提交、隔离、退役及清理。
 
 72 UBO binding、每 stage 12 blocks、graphics跨stage60个引用与96个combined
 texture units 是不同的合同，不能靠扩大同一个数组或复用可信 producer 关闭。
