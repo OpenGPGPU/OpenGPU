@@ -230,7 +230,8 @@ std::vector<Command> probe_joint_geometry_profile(Sim &sim,Agent &agent,ReplayBu
   const auto id=bus.read(GPU_REG_ID),caps=bus.read(GPU_REG_CAPABILITIES);
   require((id&0xffff0000u)==0x47550000u && (id&0xffffu)>=GPU_ABI_COMPUTE_RESOURCE_VERSION &&
     (caps&required_owner_caps)==required_owner_caps && bus.read(0x360)==0x47435201 &&
-    bus.read(0x364)==16 && bus.read(0x368)==JointGeometryCapture::resource_flags,
+    bus.read(0x364)==16 && bus.read(0x368)==JointGeometryCapture::resource_flags(
+      bus.read(OPENGPU_JOINT_GEOMETRY_PROFILE_BASE)),
     "actual DUT lacks the protected joint geometry discovery guarantee");
   std::vector<Command> words;
   for(const auto address:JointGeometryCapture::discovery_addresses())words.push_back({address,bus.read(address)});

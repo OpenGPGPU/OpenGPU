@@ -128,8 +128,9 @@ def profile_words(profile, *, pixel_mask=False, feedback=False, full_capacity=Fa
     expected = FEEDBACK_PROFILE if feedback else PIXEL_MASK_PROFILE if pixel_mask else PROFILE
     if checked_textures:
         expected = CHECKED_TEXTURE_PROFILE
+    resource_flags = 0x18b67ff if checked_textures else 0x8b67ff
     require(tuple(values.get(0x600 + 4 * index) for index in range(4)) == expected and
-            values.get(0x368) == 0x8b67ff and values.get(0x398) in (1024, 131072) and
+            values.get(0x368) == resource_flags and values.get(0x398) in (1024, 131072) and
             values.get(0x160) == 0x474e4305 and
             values.get(0x168) == 0x474e4a02 and values.get(0x17c) == 0x8813db02 and
             tuple(values.get(0x500 + 4 * index) for index in range(8)) ==

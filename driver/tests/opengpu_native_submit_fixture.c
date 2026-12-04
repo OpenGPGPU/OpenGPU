@@ -575,7 +575,8 @@ struct native_kernel_profile *native_kernel_joint_geometry_profile_create(
     u32 id=native_profile_read(p,GPU_REG_ID);
     u32 flags=native_profile_read(p,OPENGPU_COMPUTE_RESOURCE_REG_FLAGS);
     u32 source_flags=flags & ~(OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_V1|
-        OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_GEOMETRY_V1);
+        OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_GEOMETRY_V1|
+        OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1);
     p->capabilities=native_profile_read(p,GPU_REG_CAPABILITIES);
     bool layered=false;
     struct opengpu_compute_shared_limits shared;
@@ -584,7 +585,9 @@ struct native_kernel_profile *native_kernel_joint_geometry_profile_create(
     bool profile_ok=opengpu_read_tessellation_joint_geometry_profile(flags,p->capabilities,0x1000,&p->limits,
         false,p,native_profile_read,&p->joint_geometry);
     bool shared_ok=opengpu_read_compute_shared_limits(id,0x1000,flags,p,native_profile_read,&shared);
-    if((id&0xffff0000u)!=0x47550000u || flags!=0x8b67ffu ||
+    u32 expected_flags=0x8b67ffu | (p->joint_geometry.checked_textures ?
+        OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1 : 0u);
+    if((id&0xffff0000u)!=0x47550000u || flags!=expected_flags ||
         !geometry_ok || !layered || !profile_ok ||
         !opengpu_protected_tessellation_joint_geometry_profile_valid(&p->joint_geometry) ||
         !shared_ok || !shared.discovered || shared.base!=OPENGPU_TESS_JOINT_HOST_LDS_BASE ||

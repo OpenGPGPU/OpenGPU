@@ -18,7 +18,8 @@ from native_joint_geometry_mesa_oracle import (
 
 from native_graphics_uniform_oracle import SparseMemory
 from native_joint_geometry_live_oracle import (
-    FEEDBACK_PROFILE, FRAGMENT_READ_FAULT, GEOMETRY_BASE, GeometryPair, MAGIC, MODES, PIXEL_MASK_PROFILE, PROFILE, RECORDS,
+    CHECKED_TEXTURE_PROFILE, FEEDBACK_PROFILE, FRAGMENT_READ_FAULT, GEOMETRY_BASE, GeometryPair, MAGIC, MODES,
+    PIXEL_MASK_PROFILE, PROFILE, RECORDS,
     RECOVERY_RECORDS, TAIL_BASE,
     VERTEX_READ_FAULT, WORDS,
     address, capture, cleanup_checked, decode, detail_prefix, geometry_read_line, original_records,
@@ -175,6 +176,20 @@ class JointGeometryLiveOracle(unittest.TestCase):
         regs[0x60]['value'] |= 1 << 18
         words[0x274]['value'] -= 4
         with self.assertRaisesRegex(ValueError, 'GTF1 transport or safe reset'):
+            profile_words(source, feedback=True)
+
+    def test_checked_texture_profile_binds_the_compute_namespace_bit(self):
+        source = profile()
+        words = {word['address']: word for word in source['words']}
+        source['registers'][1]['value'] |= 1 << 18
+        words[0x600]['value'], words[0x604]['value'], *_ = CHECKED_TEXTURE_PROFILE
+        with self.assertRaisesRegex(ValueError, 'exact protected geometry profile'):
+            profile_words(source, pixel_mask=True, checked_textures=True)
+        words[0x368]['value'] |= 1 << 24
+        verified = profile_words(source, pixel_mask=True, checked_textures=True)
+        self.assertEqual(dict(verified.words)[0x368], 0x18b67ff)
+        words[0x600]['value'], words[0x604]['value'], *_ = FEEDBACK_PROFILE
+        with self.assertRaisesRegex(ValueError, 'exact protected geometry profile'):
             profile_words(source, feedback=True)
 
     def test_feedback_trace_binds_command_and_control_extent(self):

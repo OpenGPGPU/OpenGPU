@@ -1,6 +1,7 @@
 #pragma once
 #include "native_frame_fixture.hpp"
 #include "../driver/gpu_abi.h"
+#include "../driver/opengpu_compute_resource_abi.h"
 #include "../driver/opengpu_native_binned_host_abi.h"
 #include "../driver/opengpu_protected_tessellation_joint_abi.h"
 #include "../driver/opengpu_protected_tessellation_joint_geometry_abi.h"
@@ -426,7 +427,10 @@ struct JointGeometryCompanion {
 struct JointGeometryCapture : Capture {
   static constexpr bool joint_completion=true;
   static constexpr bool geometry_completion=true;
-  static constexpr uint32_t resource_flags=0x8b67ff;
+  static constexpr uint32_t resource_flags(uint32_t magic) {
+    return 0x8b67ffu | (magic==OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC ?
+      OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1 : 0u);
+  }
   static constexpr unsigned auxiliary_words=5;
   std::optional<JointImageWriteFault> write_fault;
   std::optional<JointGeometryCompanion> companion;
@@ -439,7 +443,7 @@ struct JointGeometryCapture : Capture {
       return word.address>=0x4c0 && word.address<0x4e0;
     }),words.end());
     for(auto &word:words) {
-      if(word.address==0x368)word.value=resource_flags;
+      if(word.address==0x368)word.value=resource_flags(magic);
       if(word.address==0x160)word.value=0x474e4305;
       if(word.address==0x168)word.value=0x474e4a02;
       if(word.address==0x17c)word.value=0x8813db02;
