@@ -38,7 +38,8 @@ class TypedTileImagePipeline(
     sampleShading: Boolean = false,
     primitiveIdInput: Boolean = false,
     geometryMaskControl: Boolean = false,
-    checkedFragmentTextures: Boolean = false
+    checkedFragmentTextures: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -145,11 +146,13 @@ class TypedTileImagePipeline(
         config,
         sharedConfig.taskIdWidth,
         sharedConfig.numComputeUnits,
-        imageAvailable = fragmentImageAvailable
+        imageAvailable = fragmentImageAvailable,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
     val fragmentImageTask = if (fragmentImageAvailable) Some(Input(new ShaderImageTask)) else None
     val fragmentTextures = Option.when(checkedFragmentTextures)(Input(new SixStageTextureStageResources))
+    val fragmentInterpolationVersion = Option.when(fragmentInterpolationAvailable)(Input(UInt(8.W)))
     val payload = payloadConfig.map(q => Vec(2, new FragmentPayloadPort(config, q)))
     val poolPayload = payloadConfig.map(q => Output(Valid(new ShaderPayloadBinding(config, q))))
     val payloadPins = payloadConfig.map(q => Output(Vec(4, Valid(new ShaderPayloadPin(q)))))
@@ -178,11 +181,13 @@ class TypedTileImagePipeline(
       sampleShading = sampleShading,
       primitiveIdInput = primitiveIdInput,
       geometryMaskControl = geometryMaskControl,
-      checkedFragmentTextures = checkedFragmentTextures
+      checkedFragmentTextures = checkedFragmentTextures,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   if (fragmentImageAvailable) renderer.io.fragmentImageTask.get := io.fragmentImageTask.get
   io.fragmentTextures.foreach(renderer.io.fragmentTextures.get := _)
+  io.fragmentInterpolationVersion.foreach(renderer.io.fragmentInterpolationVersion.get := _)
   if (transformFeedback) {
     val scope = Reg(new TransformFeedbackScope)
     when(io.draw.fire) { scope := io.feedback.get.scope }

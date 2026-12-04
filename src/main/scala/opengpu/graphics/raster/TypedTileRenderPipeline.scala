@@ -45,7 +45,8 @@ class TypedTileRenderPipeline(
     sampleShading: Boolean = false,
     primitiveIdInput: Boolean = false,
     geometryMaskControl: Boolean = false,
-    checkedFragmentTextures: Boolean = false
+    checkedFragmentTextures: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -133,6 +134,7 @@ class TypedTileRenderPipeline(
     "typed pixel interface requires four color locations and four sample-mask bits"
   )
   require(!geometryInput || preparedGeometry)
+  require(!fragmentInterpolationAvailable || preparedGeometry)
   private val sharedConfig = shared; private val payloadConfig = payload
   val io = IO(new Bundle {
     val feedback = if (transformFeedback) Some(new TransformFeedbackPipelineIO(config)) else None
@@ -151,11 +153,13 @@ class TypedTileRenderPipeline(
         config,
         sharedConfig.taskIdWidth,
         sharedConfig.numComputeUnits,
-        imageAvailable = fragmentImageAvailable
+        imageAvailable = fragmentImageAvailable,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
     val fragmentImageTask = if (fragmentImageAvailable) Some(Input(new ShaderImageTask)) else None
     val fragmentTextures = Option.when(checkedFragmentTextures)(Input(new SixStageTextureStageResources))
+    val fragmentInterpolationVersion = Option.when(fragmentInterpolationAvailable)(Input(UInt(8.W)))
     val payload = payloadConfig.map(q => Vec(2, new FragmentPayloadPort(config, q)))
     val poolPayload = payloadConfig.map(q => Output(Valid(new ShaderPayloadBinding(config, q))))
     val payloadPins = payloadConfig.map(q => Output(Vec(4, Valid(new ShaderPayloadPin(q)))))
@@ -189,10 +193,14 @@ class TypedTileRenderPipeline(
       sampleShading = sampleShading,
       primitiveIdInput = primitiveIdInput,
       geometryMaskControl = geometryMaskControl,
-      checkedFragmentTextures = checkedFragmentTextures
+      checkedFragmentTextures = checkedFragmentTextures,
+      retainFragmentInterpolation = fragmentInterpolationAvailable
     )
   )
   io.fragmentTextures.foreach(stage => source.io.fragmentTextures.get := RegEnable(stage, io.draw.fire))
+  io.fragmentInterpolationVersion.foreach { version =>
+    source.io.fragmentInterpolationVersion.get := RegEnable(version, io.draw.fire)
+  }
   private val fragmentImage = if (fragmentImageAvailable) Some(Module(new GraphicsImageDrawCapture)) else None
   fragmentImage.foreach { c =>
     c.io.capture := io.draw.fire; c.io.task := io.fragmentImageTask.get

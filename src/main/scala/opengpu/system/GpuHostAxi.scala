@@ -101,7 +101,8 @@ class GpuHostAxi(
     jointTessellationGeometryHost: Boolean = false,
     jointTessellationGeometryProfile: Option[TessellationJointGeometryHostProtocol.Profile] = None,
     jointGeometryFeedback: Boolean = false,
-    nativeSampleAlphaToCoverage: Boolean = false
+    nativeSampleAlphaToCoverage: Boolean = false,
+    nativeSampleFragmentInterpolation: Boolean = false
 ) extends Module {
   require(!jointGeometryFeedback || (jointTessellationGeometryHost && transformFeedback))
   require(
@@ -117,6 +118,7 @@ class GpuHostAxi(
     "sample discovery requires the protected layered geometry transport"
   )
   require(!nativeSampleAlphaToCoverage || nativeSampleTransport, "GSS2 requires the protected sample-plane pipeline")
+  require(!nativeSampleFragmentInterpolation || nativeSampleAlphaToCoverage, "GSS3 requires the GSS2 services")
   require(
     !nativeGeometryTransport || nativeProtectedSources,
     "GGS1 transport discovery requires protected source routing"
@@ -955,7 +957,12 @@ class GpuHostAxi(
       }
       if (nativeSampleTransport) when(targetNativeSample) {
         rdata := VecInit(
-          opengpu.graphics.NativeSampleTransportCapabilities.wordsFor(nativeSampleAlphaToCoverage).map(_.U(32.W))
+          opengpu.graphics.NativeSampleTransportCapabilities
+            .wordsFor(
+              nativeSampleAlphaToCoverage,
+              nativeSampleFragmentInterpolation
+            )
+            .map(_.U(32.W))
         )(
           ((beatAddr - opengpu.graphics.NativeSampleTransportCapabilities.base.U) >> 2)(2, 0)
         )

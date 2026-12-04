@@ -29,7 +29,8 @@ class GeometryFragmentShaderRouter(
     tessellationAvailable: Boolean = false,
     imageAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor with the language service disabled.
   def this(
@@ -63,7 +64,13 @@ class GeometryFragmentShaderRouter(
       evaluationPatchAvailable = evaluationPatchAvailable,
       tessellationInfoAvailable = tessellationInfoAvailable
     )
-    val fragment = new SharedCuGraphicsPort(config, taskIdWidth, numComputeUnits, imageAvailable = imageAvailable)
+    val fragment = new SharedCuGraphicsPort(
+      config,
+      taskIdWidth,
+      numComputeUnits,
+      imageAvailable = imageAvailable,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
+    )
     val pool = Flipped(
       new SharedCuGraphicsPort(
         config,
@@ -73,7 +80,8 @@ class GeometryFragmentShaderRouter(
         tessellationAvailable = tessellationAvailable,
         imageAvailable = imageAvailable,
         evaluationPatchAvailable = evaluationPatchAvailable,
-        tessellationInfoAvailable = tessellationInfoAvailable
+        tessellationInfoAvailable = tessellationInfoAvailable,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
     val clientPayload = shaderPayload.map(p => Input(Vec(2, Valid(new ShaderPayloadBinding(config, p)))))
@@ -92,15 +100,22 @@ class GeometryFragmentShaderRouter(
       tessellationAvailable = tessellationAvailable,
       imageAvailable = imageAvailable,
       evaluationPatchAvailable = evaluationPatchAvailable,
-      tessellationInfoAvailable = tessellationInfoAvailable
+      tessellationInfoAvailable = tessellationInfoAvailable,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
-  router.io.clients(0) <> io.geometry
+  if (fragmentInterpolationAvailable)
+    SharedCuGraphicsPort.connectWithoutFragmentInterpolation(router.io.clients(0), io.geometry)
+  else router.io.clients(0) <> io.geometry
   io.pool <> router.io.pool
   val fragment = router.io.clients(1)
   fragment.nativeResources := io.fragment.nativeResources
   fragment.uniformResources := io.fragment.uniformResources
   if (imageAvailable) fragment.imageTask.get := io.fragment.imageTask.get
+  if (fragmentInterpolationAvailable) {
+    fragment.fragmentInterpolationVersion.get := io.fragment.fragmentInterpolationVersion.get
+    io.fragment.fragmentInterpolation.get <> fragment.fragmentInterpolation.get
+  }
   fragment.launch <> io.fragment.launch
   io.fragment.completion <> fragment.completion
   io.fragment.trap <> fragment.trap

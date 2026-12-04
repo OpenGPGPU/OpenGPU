@@ -4,7 +4,7 @@
 #include "opengpu_native_geometry_transport_features.h"
 #include "opengpu_native_sample_transport_abi.h"
 
-/* Sample discovery composes the GGS1 contract with an exact GSS1 or GSS2
+/* Sample discovery composes the GGS1 contract with an exact GSS1, GSS2 or GSS3
  * record. Every error leaves all three caller outputs unchanged.
  */
 static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,u32 caps,
@@ -33,7 +33,10 @@ static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,
         ((caps&GPU_CAP_FRAGMENT_BATCH_MASK)>>GPU_CAP_FRAGMENT_BATCH_SHIFT)!=128 ||
         !read_reg || mmio_bytes<0x540)return false;
     words[0]=read_reg(context,OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES);
-    if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_COVERAGE_MAGIC){
+    if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_MAGIC){
+        expected[2]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_VERSION;
+        expected[3]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_FEATURES;
+    }else if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_COVERAGE_MAGIC){
         expected[2]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_COVERAGE_VERSION;
         expected[3]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_COVERAGE_FEATURES;
     }else if(words[0]!=expected[0])return false;
@@ -55,13 +58,19 @@ static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,
 /* The capability words come from the successful kernel probe above. */
 static inline bool opengpu_native_sample_alpha_to_coverage(const struct opengpu_native_source_limits *limits)
 {
-    return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_COVERAGE_MAGIC;
+    return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_COVERAGE_MAGIC ||
+           limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_MAGIC;
+}
+
+static inline bool opengpu_native_sample_fragment_interpolation(const struct opengpu_native_source_limits *limits)
+{
+    return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_MAGIC;
 }
 
 /* Shader compiler/native assembler SoA interface. Array indices, not bytes:
  * offsets are multiplied by capacity*4. ABI6/7 use all covered sample planes,
- * including 1x center. Builtins are always present; dynamic interpolation,
- * API enable/minimum state and static-use policy are separate missing services.
+ * including 1x center. Explicit interpolation uses a separate checked program
+ * version in the protected fragment state.
  */
 struct opengpu_native_sample_shader_layout {
     u32 version,capacity,input_arrays,depth_array,control_array,color_array;

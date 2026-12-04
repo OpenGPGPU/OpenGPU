@@ -28,7 +28,8 @@ case class NativeBinnedGraphicsConfig(
     renderTargetExtent: Option[(Int, Int)] = None,
     preflightDescriptors: Boolean = false,
     nativeGeometry: Boolean = false,
-    sampleShading: Boolean = false
+    sampleShading: Boolean = false,
+    fragmentInterpolation: Boolean = false
 ) {
   renderTargetExtent.foreach { case (width, height) =>
     require(
@@ -56,6 +57,7 @@ case class NativeBinnedGraphicsConfig(
     "GNJ2/GNF3 retain translated full-capacity native metadata"
   )
   require(!sampleShading || nativeGeometry, "sample shading is opt-in on the complete native layered route")
+  require(!fragmentInterpolation || sampleShading, "fragment interpolation requires the native sample renderer")
   require(engines >= 1 && engines <= 4 && vertex.varyings == fragment.varyings && fragment.colors == 4)
   payload.foreach(q => require(q.owners >= engines + 1, "vertex and fragment engines need distinct payload owners"))
 }
@@ -128,7 +130,8 @@ class NativeBinnedGraphicsPipelineIO(
       sharedConfig.taskIdWidth,
       sharedConfig.numComputeUnits,
       geometryAvailable = native.nativeGeometry,
-      imageAvailable = fragmentImageAvailable
+      imageAvailable = fragmentImageAvailable,
+      fragmentInterpolationAvailable = native.fragmentInterpolation
     )
   )
   val payload = native.payload.map(q => Vec(engines + 1, new FragmentPayloadPort(config, q)))

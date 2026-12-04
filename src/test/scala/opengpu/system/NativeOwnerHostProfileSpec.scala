@@ -80,6 +80,17 @@ class NativeOwnerHostProfileSpec extends AnyFlatSpec {
     val coverageManifest = PrepareOwnerResourceSampleHost.manifest(false, alphaToCoverage = true)
     assert(coverageManifest.contains("\"profile\":\"two-cu-vga60-owner-v2-sample-coverage-stage\""))
     assert(coverageManifest.contains("\"nativeSampleAlphaToCoverage\":true"))
+    val interpolation = OwnerResourceProfile.sampleInterpolationStage
+    assert(interpolation.copy(native = interpolation.native.copy(fragmentInterpolation = false)) == coverage)
+    assert(interpolation.requiredDiscovery.dropRight(8) == coverage.requiredDiscovery.dropRight(8))
+    assert(
+      interpolation.requiredDiscovery.takeRight(8).map(_._2) ==
+        Seq[BigInt](0x47535303, 8, 3, 127, 192, 0x4d041004, 0x7ff, 7)
+    )
+    val interpolationManifest = PrepareOwnerResourceSampleHost.manifest(false, fragmentInterpolation = true)
+    assert(interpolationManifest.contains("\"nativeFragmentInterpolation\":true"))
+    assert(interpolationManifest.contains("\"nativeSampleAlphaToCoverage\":true"))
+    intercept[IllegalArgumentException] { interpolation.copy(nativeSampleAlphaToCoverage = false) }
     intercept[IllegalArgumentException] { before.copy(nativeSampleAlphaToCoverage = true) }
     intercept[IllegalArgumentException] { sample.copy(nativeGeometryTransport = false) }
     intercept[IllegalArgumentException] { before.copy(tessellationSampleShading = true) }
@@ -239,4 +250,5 @@ class NativeOwnerHostProfileSpec extends AnyFlatSpec {
     }
     assert(found == required)
   }
+
 }

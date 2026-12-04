@@ -10,7 +10,11 @@ import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 
-private class TypedReplayImageHarness(local: Boolean = true, oneSlot: Boolean = false) extends Module {
+private class TypedReplayImageHarness(
+    local: Boolean = true,
+    oneSlot: Boolean = false,
+    val fragmentInterpolation: Boolean = false
+) extends Module {
   val cfg = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
   val p = VertexShaderStageConfig(VertexInputFetchConfig(2, 2), 2); val f = FragmentShaderConfig(2, 4)
   val g = GraphicsConfig(screenWidth = 16, screenHeight = 8)
@@ -48,11 +52,20 @@ private class TypedReplayImageHarness(local: Boolean = true, oneSlot: Boolean = 
         g = g,
         engine = e,
         payload = if (local) Some(payload) else None,
-        payloadOwner = e
+        payloadOwner = e,
+        fragmentInterpolationAvailable = fragmentInterpolation
       )
     )
   )
-  private val router = Module(new SharedShaderTaskRouter(cfg, 2, 2, shaderPayload = if (local) Some(payload) else None))
+  private val router = Module(
+    new SharedShaderTaskRouter(
+      cfg,
+      2,
+      2,
+      shaderPayload = if (local) Some(payload) else None,
+      fragmentInterpolationAvailable = fragmentInterpolation
+    )
+  )
   private val system = Module(
     new GpuSystem(
       cfg,
@@ -64,7 +77,8 @@ private class TypedReplayImageHarness(local: Boolean = true, oneSlot: Boolean = 
       vectorCacheSets = 4,
       vectorCacheWays = 1,
       shaderPayload = if (local) Some(payload) else None,
-      producerPayloadPins = if (local) 12 else 0
+      producerPayloadPins = if (local) 12 else 0,
+      fragmentInterpolationAvailable = fragmentInterpolation
     )
   )
   private def tie(d: Data): Unit = d match {
@@ -170,16 +184,27 @@ class TypedReplayTileImagePipelineSpec extends AnyFlatSpec {
     for (location <- 0 until 4; c <- 0 until 4) scalar(896 + location * 16 + c * 4, 10 + location * 4 + c)
     scalar(960, 27); scalar(964, 26); code += BigInt("30500073", 16); code.toVector
   }
-  private def centroidProgram(version: Int, depthColor: Boolean = false): Vector[BigInt] = {
+  private def centroidProgram(
+      version: Int,
+      depthColor: Boolean = false,
+      explicitMask: Option[BigInt] = None
+  ): Vector[BigInt] = {
     val inputs = if (version == 4) 12 else 10; val prefix = (inputs + 18) * 32
     val code = mutable.ArrayBuffer[BigInt](BigInt("00241393", 16), BigInt("007083b3", 16), BigInt("c1027057", 16))
-    for (location <- 0 until 4; c <- 0 until 4)
-      code ++= Seq(
-        addi(5, 7, (if (depthColor && c == 0) 2 else 6 + c) * 32),
-        vm(5, 1, false),
-        addi(6, 7, (inputs + location * 4 + c) * 32),
-        vm(6, 1, true)
-      )
+    for (location <- 0 until 4; c <- 0 until 4) {
+      explicitMask match {
+        case Some(mask) =>
+          val mode =
+            if (mask.testBit(c)) FragmentInterpolationLocationMode.centroid
+            else FragmentInterpolationLocationMode.center
+          code += (BigInt("5e003157", 16) | (BigInt(c) << 15)) // vmv.v.i v2, c
+          code += FragmentInterpolationTestCode.interpolate(mode, 1, 2, 0)
+        case None =>
+          code += addi(5, 7, (if (depthColor && c == 0) 2 else 6 + c) * 32)
+          code += vm(5, 1, false)
+      }
+      code ++= Seq(addi(6, 7, (inputs + location * 4 + c) * 32), vm(6, 1, true))
+    }
     def scalar(offset: Int, array: Int): Unit = {
       code ++= Seq(
         addi(13, 1, offset),
@@ -207,6 +232,7 @@ class TypedReplayTileImagePipelineSpec extends AnyFlatSpec {
     var centroid = false; var fragmentVersion = 3; var polygonOffset = false
     def privatePrefix: Int = if (centroid && fragmentVersion == 4) 960 else 896
     def shaderPc: Int = if (centroid) 0x6000 + fragmentVersion * 0x1000 else 0x1000
+    def stateShaderPc(state: Int): Int = shaderPc + (if (d.fragmentInterpolation) state * 1024 else 0)
     def qualifier(state: Int): BigInt = if (!centroid) 0 else if (state == 0) 5 else 3
     def offsetSign(ordinal: Int): Int = if ((ordinal & 1) == 0) 1 else -1
     def offsetValue(t: TriangleRasterReference.Triangle, kind: Int, ordinal: Int): Fp32ViewportReference.E = {
@@ -264,11 +290,12 @@ class TypedReplayTileImagePipelineSpec extends AnyFlatSpec {
         "version" -> 1,
         "engineCount" -> 2,
         "fragment.version" -> (if (centroid) fragmentVersion else 1),
-        "fragment.centroidMask" -> qualifier(handle),
+        "fragment.centroidMask" -> (if (d.fragmentInterpolation) BigInt(0) else qualifier(handle)),
+        "interpolationProgramVersion" -> (if (d.fragmentInterpolation) FragmentInterpolationProgram.version else 0),
         "fragment.identity.context" -> 7,
         "fragment.identity.pass" -> 8,
         "fragment.identity.generation" -> 9,
-        "fragment.shaderPc" -> shaderPc,
+        "fragment.shaderPc" -> stateShaderPc(handle),
         "fragment.varyingSlots" -> 1,
         "fragment.colorSlots" -> 4,
         "fragment.colorMask" -> 15,
@@ -349,8 +376,11 @@ class TypedReplayTileImagePipelineSpec extends AnyFlatSpec {
     }
     def prepare(sampleMode: Int = 0, integer: Boolean = false, engines: Set[Int] = Set(0, 1)): Unit = {
       active = engines; mode = sampleMode
-      if (centroid) centroidProgram(fragmentVersion, depthColor = polygonOffset).zipWithIndex.foreach { case (w, i) =>
-        memory.putWord(shaderPc + i * 4, w)
+      if (centroid) for (state <- 0 until (if (d.fragmentInterpolation) 2 else 1)) {
+        val mask = Option.when(d.fragmentInterpolation)(qualifier(state))
+        centroidProgram(fragmentVersion, depthColor = polygonOffset, explicitMask = mask).zipWithIndex.foreach {
+          case (w, i) => memory.putWord(stateShaderPc(state) + i * 4, w)
+        }
       }
       names =
         if (integer) Vector("RGBA8UI", "RGBA16I", "RGB10_A2UI", "RGBA32UI")
@@ -594,6 +624,23 @@ class TypedReplayTileImagePipelineSpec extends AnyFlatSpec {
     }
   }
   behavior of "TypedReplayTileImagePipeline"
+  it should "bind explicit interpolation from typed state and publish exact 4x images on both CUs" in {
+    simulate(new TypedReplayImageHarness(local = false, fragmentInterpolation = true)) { d =>
+      val t = new Driver(d)
+      t.centroid = true; t.fragmentVersion = FragmentInputAbi.centroidPointCoord
+      t.prepare(2); t.start()
+      for (e <- 0 until 2) d.io.blockLaunch(e).poke(true.B)
+      t.send(0)
+      t.until((0 until 2).forall(e => d.io.launchOffered(e).peek().litToBoolean))
+      for (e <- 0 until 2) d.io.blockLaunch(e).poke(false.B)
+      t.waitRecord(0)
+      t.send(1, state = 1); t.waitRecord(1)
+      t.send(2, state = 1); t.waitRecord(2)
+      t.end(); t.finish(); t.checkBacking()
+      assert(t.ownedMask == 3 && t.concurrentCUs && t.launches.forall(_ > 0))
+    }
+  }
+
   for (local <- Seq(true, false))
     it should s"bind polygon offsets to the depth attachment and preserve shader override through prepared replay local=$local oneSlot=false" in {
       simulate(new TypedReplayImageHarness(local)) { d =>

@@ -34,6 +34,7 @@ int opengpu_native_program_snapshot_append(struct opengpu_private_snapshot *owne
         (!profile->stage && ((profile->version!=1 && profile->version!=2) || profile->colors)) ||
         (profile->geometry_inputs && profile->stage!=1) ||
         (profile->sample_inputs && profile->stage!=1) ||
+        (profile->fragment_interpolation && (profile->stage!=1 || !profile->sample_inputs)) ||
         (profile->geometry_pixel_mask && (profile->stage!=1 || profile->version!=10u ||
             !profile->geometry_inputs || profile->primitive_inputs)) ||
         (profile->primitive_inputs && (profile->stage!=1 || profile->version<8u || profile->version>9u)) ||
@@ -51,12 +52,12 @@ int opengpu_native_program_snapshot_append(struct opengpu_private_snapshot *owne
     if(ret)goto done;
     for(u32 i=0;i<view->bytes/4;++i)
         words[i]=(u32)bytes[4*i]|(u32)bytes[4*i+1]<<8|(u32)bytes[4*i+2]<<16|(u32)bytes[4*i+3]<<24;
-    if(!opengpu_native_shader_validate_words_geometry_pixel_mask_checked(words+view->entry_offset/4,
+    if(!opengpu_native_shader_validate_words_interpolation_checked(words+view->entry_offset/4,
         (view->bytes-view->entry_offset)/4,profile->staging_bytes,profile->capacity,
         profile->stage,profile->version,profile->attributes,profile->varyings,profile->colors,
         profile->scalar_fpu,profile->owned_uniforms,profile->geometry_inputs,
         profile->sample_inputs,profile->primitive_inputs,profile->geometry_pixel_mask,
-        checked_textures ? profile->texture_units : NULL)) {ret=-EINVAL;goto done;}
+        checked_textures ? profile->texture_units : NULL,profile->fragment_interpolation)) {ret=-EINVAL;goto done;}
     ret=opengpu_private_snapshot_append_code(owner,bytes,view->bytes,&result.segment);
     if(!ret){result.entry_offset=view->entry_offset;*output=result;}
 done:

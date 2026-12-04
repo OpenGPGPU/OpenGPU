@@ -39,7 +39,8 @@ class NativeBinnedGraphicsJobReader(
     nativeGeometry: Boolean = false,
     nativeLayered: Boolean = false,
     preserveChildFaultAfterCancel: Boolean = false,
-    sampleShading: Boolean = false
+    sampleShading: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   require(config.xLen == 32 && commandIdWidth > 0 && commandIdWidth <= 12 && engines >= 1 && engines <= 4)
   require(
@@ -311,7 +312,8 @@ class NativeBinnedGraphicsJobReader(
         imageAvailable,
         nativeAdvanced,
         geometryInput = nativeGeometry,
-        sampleShading = sampleShading
+        sampleShading = sampleShading,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
     reader.io.lookup.valid := stateOffered; reader.io.lookup.bits.arena := pass.states

@@ -54,6 +54,7 @@ final case class NativeAlignmentHostConfig(
     "sample transport requires the complete protected layered host"
   )
   require(!nativeSampleAlphaToCoverage || nativeSampleTransport, "GSS2 requires the protected sample-plane pipeline")
+  require(!native.fragmentInterpolation || nativeSampleAlphaToCoverage, "GSS3 requires the GSS2 services")
 
   require(
     !tessellationSampleShading || native.sampleShading,
@@ -167,7 +168,7 @@ final case class NativeAlignmentHostConfig(
       (if (nativeSampleTransport)
          block(
            NativeSampleTransportCapabilities.base,
-           NativeSampleTransportCapabilities.wordsFor(nativeSampleAlphaToCoverage)
+           NativeSampleTransportCapabilities.wordsFor(nativeSampleAlphaToCoverage, native.fragmentInterpolation)
          )
        else Vector.empty) ++
       jointTessellationProfile.toVector.flatMap(p => block(TessellationJointHostProtocol.profileBase, p.words)) ++

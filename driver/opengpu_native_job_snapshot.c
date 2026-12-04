@@ -16,6 +16,7 @@
 #include "opengpu_native_advanced_blend_gfs.h"
 #include "opengpu_native_binned_abi.h"
 #include "opengpu_typed_fragment_state_abi.h"
+#include "opengpu_native_sample_transport_abi.h"
 #include "opengpu_private_snapshot.h"
 #define J(n) OPENGPU_NATIVE_BINNED_JOB_##n##_WORD
 #define D(n) OPENGPU_NATIVE_BINNED_DRAW_DRAW_##n##_WORD
@@ -79,6 +80,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
          !header(s->job,OPENGPU_NATIVE_BINNED_JOB_MAGIC,512)))return -EINVAL;
     if((s->sample_inputs && !s->layered) ||
        (s->alpha_to_coverage && !s->sample_inputs) ||
+       (s->fragment_interpolation && !s->alpha_to_coverage) ||
        (s->layered && (s->plans || !s->completion.handle)) ||
        (!s->layered && (s->layered_plans || !all_zero(&s->completion,sizeof(s->completion)))))return -EINVAL;
     count=get(s->job,J(JOB_DRAWCOUNT));stride=get(s->job,J(JOB_DRAWSTRIDE));
@@ -114,6 +116,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
     for(i=0;i<state_count;++i){
         unsigned char *f=states+(size_t)i*512;
         u32 tests_version=get(f,F(TESTS_VERSION));
+        u32 interpolation_version=get(f,F(INTERPOLATIONPROGRAMVERSION));
         if(get(f,0)!=OPENGPU_TYPED_FRAGMENT_STATE_MAGIC || get(f,1)!=512 || get(f,2)!=1 ||
             get(f,3)!=4 || get(f,F(HEADER_HANDLE))!=i ||
             !identity(f,F(HEADER_CONTEXT),F(HEADER_PASS),F(HEADER_GENERATION),s) ||
@@ -124,6 +127,8 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
             get(f,F(IMAGE_VERSION)) || get(f,F(IMAGE_ADDRESS)) ||
             tests_version>OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE ||
             (tests_version==OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE && !s->alpha_to_coverage) ||
+            (interpolation_version && (!s->fragment_interpolation ||
+             interpolation_version!=OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION)) ||
             !opengpu_native_advanced_blend_gfs_precheck(s->frame,2048,f,512,s->advanced_blend))goto done;
     }
     for(i=0;i<count;++i){
@@ -213,6 +218,8 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         profile.varyings=get(f,F(FRAGMENT_VARYINGSLOTS));profile.colors=get(f,F(FRAGMENT_COLORSLOTS));
         profile.staging_bytes=get(s->frame,FW(SCRATCHSTRIDE));profile.owned_uniforms=roots.present[1];profile.geometry_inputs=gs;
         profile.sample_inputs=s->sample_inputs;
+        profile.fragment_interpolation=get(f,F(INTERPOLATIONPROGRAMVERSION))==
+            OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION;
         ret=opengpu_native_program_snapshot_append(owner,&p->fragment_program,&profile,copy->copy,copy->context,&program);
         if(!ret)ret=reloc(owner,state_segment,(u64)p->state_handle*512,F(FRAGMENT_SHADERPC),program.segment,program.entry_offset,false);
         if(!ret && roots.present[1])ret=reloc(owner,state_segment,(u64)p->state_handle*512,

@@ -19,6 +19,7 @@ struct opengpu_native_program_profile {
     /* Independent verified GS pixel-rate mask-control transport. Neither the
      * old geometry/sample permission nor compiler metadata grants this flag. */
     bool geometry_pixel_mask;
+    bool fragment_interpolation;
     u32 texture_units[3];
 };
 struct opengpu_native_program_snapshot {
