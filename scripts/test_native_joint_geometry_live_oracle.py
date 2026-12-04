@@ -1262,6 +1262,25 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 self.assertEqual(expected_image(0, tessellation_domain=0, tessellation_mode=mode, **options),
                                  bytes(initialized))
 
+    def test_runtime_tessellation_levels_preserve_unclamped_words(self):
+        outer = (0x3e800000, 0x3f000000, 0x3f400000, 0x3f600000)
+        inner = (0x3ec00000, 0x3f200000)
+        for recipe in ('full', 'mixed'):
+            for domain, count in enumerate((2, 3, 4)):
+                options = dict(pixel_mask=True, ordinary=True, patch_recipe=recipe,
+                               patch_endpoint='high', tessellation_domain=domain,
+                               primitive_id=int(domain == 2))
+                base = struct.unpack_from('<4I', expected_image(0, **options), 320)
+                static = 0x3f800000 if recipe == 'full' else 0
+                for index in range(count):
+                    with self.subTest(recipe=recipe, domain=domain, index=index):
+                        image = expected_image(0, tessellation_mode=f'dynamic-level-{index}', **options)
+                        inner_word = inner[index % 2] if domain == 2 else inner[0] if domain == 1 else 0
+                        sample = (base[0], base[1] ^ static ^ outer[index],
+                                  base[2], base[3] ^ static ^ inner_word)
+                        clear = struct.pack('<4I', *FRAME_CLEAR[0])
+                        self.assertEqual(image[320:384], (struct.pack('<4I', *sample) + clear) * 2)
+
     def test_unit_triangle_and_quad_coordinates_distinguish_vertex_order_and_winding(self):
         corners = {
             (1, 'level-one-ccw'): (0x421,),

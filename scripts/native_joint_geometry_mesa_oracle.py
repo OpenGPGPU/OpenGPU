@@ -69,10 +69,13 @@ POINT_MODES = {'point', *POINT_COORDINATE_MODES}
 FULL_COORDINATE_SCISSOR_MODES = (
     QUAD_FAN_MODES.keys() | POINT_COORDINATE_MODES.keys() | FRACTIONAL_COORDINATE_MODES.keys()
 )
+DYNAMIC_LEVEL_MODES = {f'dynamic-level-{index}': index for index in range(4)}
+DEFINED_OUTER_LEVEL_COUNTS = (2, 3, 4)
 TESSELLATION_SPACING = {
     'equal': 0, 'fractional-even': 1, 'fractional-odd': 2, 'point': 0, **dict.fromkeys(ORDERED_COORDINATE_MODES, 0),
     **dict.fromkeys(FRACTIONAL_EVEN_COORDINATE_MODES, 1),
     **dict.fromkeys(FRACTIONAL_ODD_COORDINATE_MODES, 2),
+    **dict.fromkeys(DYNAMIC_LEVEL_MODES, 0),
 }
 # Outer level one uses 1.25 (2 equal or 3 odd segments) or 2.25 (4 even
 # segments). The other levels are 1.0. Isolines have one line, triangles
@@ -88,6 +91,7 @@ TESSELLATION_PRIMITIVES = {
     **dict.fromkeys(POINT_COORDINATE_MODES, (3, 5, 6)),
     **dict.fromkeys(FRACTIONAL_EVEN_COORDINATE_MODES, (4, 8, 10)),
     **dict.fromkeys(FRACTIONAL_ODD_COORDINATE_MODES, (3, 9, 12)),
+    **dict.fromkeys(DYNAMIC_LEVEL_MODES, (1, 1, 2)),
 }
 # The one-line fixture's edge positions at the configured level. Fractional
 # spacing keeps the short segments at the ends and spaces all inner edges
@@ -138,6 +142,9 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
     if tessellation_mode is not None:
         require(ordinary and patch_recipe in PATCH_LAYOUTS and patch_endpoints and
                 tessellation_mode in TESSELLATION_SPACING, 'tessellation mode requires an ordinary patch draw')
+    if tessellation_mode in DYNAMIC_LEVEL_MODES:
+        require(DYNAMIC_LEVEL_MODES[tessellation_mode] < DEFINED_OUTER_LEVEL_COUNTS[ordinary_domain],
+                'outer tessellation level is undefined for the draw domain')
     if tessellation_mode in TRIANGLE_FAN_MODES:
         require(ordinary_domain == 1, 'triangle-fan coordinates require a triangle draw')
     if tessellation_mode in QUAD_FAN_MODES:
@@ -242,8 +249,10 @@ def uniform_ubo_word(window, word):
     return 0x13579bdf + (1 + window * (16448 // 4) + word) * 33
 
 
-def uniform_default_word(index, word, rebound, *, low_tes_endpoint=False):
+def uniform_default_word(index, word, rebound, *, low_tes_endpoint=False, level_index=None):
     value = 0 if rebound and NAMES[index] == 'fs' else 0x76543210 - word - index * 4096
+    if level_index is not None and NAMES[index] == 'tes' and word == 2:
+        return (value & ~3) | level_index
     return value ^ 1 if low_tes_endpoint and NAMES[index] == 'tes' and word == 0 else value
 
 
@@ -253,7 +262,8 @@ def uniform_bindings(upper_geometry_bindings):
     return BINDINGS
 
 
-def uniform_graph(read, roots, identity, *, rebound=False, upper_geometry_bindings=False, low_tes_endpoint=False):
+def uniform_graph(read, roots, identity, *, rebound=False, upper_geometry_bindings=False,
+                  low_tes_endpoint=False, level_index=None):
     layout_versions = (1, 3, 3, 2, 1)
     reflected_bindings = uniform_bindings(upper_geometry_bindings)
     windows = REBOUND_WINDOWS if rebound else {}
@@ -276,7 +286,8 @@ def uniform_graph(read, roots, identity, *, rebound=False, upper_geometry_bindin
                 f'{NAMES[index]} changed its GUR version, stage or original layout')
         slots = [word >> shift & 31 for word in root[8:10] for shift in range(0, 30, 5)]
         require(len(set(slots)) == 12 and max(slots) < 24, 'original Mesa UBO slots are not distinct')
-        default = tuple(uniform_default_word(index, word, rebound, low_tes_endpoint=low_tes_endpoint)
+        default = tuple(uniform_default_word(index, word, rebound, low_tes_endpoint=low_tes_endpoint,
+                                             level_index=level_index)
                         for word in range(1024))
         bindings = [(root[13], 31, None, default)]
         for slot, api_binding in zip(slots, reflected):
@@ -490,7 +501,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         require(read(pc, len(expected), 11) == expected, f'private RX code differs from original {name} GEM')
     uniform_lines = uniform_graph(read, roots, identity, rebound=row.get('uniformRebound', False),
                                   upper_geometry_bindings='uniformRebound' in row and domain == 2,
-                                  low_tes_endpoint=row.get('patchEndpoint') == 'low')
+                                  low_tes_endpoint=row.get('patchEndpoint') == 'low',
+                                  level_index=DYNAMIC_LEVEL_MODES.get(tessellation_mode))
     pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
     for i, image in enumerate(row['images']):
         offset = 210 + 12 * i
@@ -535,7 +547,8 @@ def verify_patch_variant_code(original, observed, variant):
                 observed[2] != original[2], 'the TES source mutation must change only the TES executable')
 
 
-def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacity=False, inner_level=1.0, second_patch=False, index_size=1):
+def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacity=False,
+                   inner_level=1.0, second_patch=False, index_size=1, selected_levels=None):
     low = endpoint == 'low'
 
     def uniform_signature(stage):
@@ -567,7 +580,12 @@ def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacit
     words = (100, 0, 0, 227 if low else 903) if recipe == 'mixed' else (0,) * 4
     channels = [common ^ (last_d + channel) ^ extra for channel, extra in enumerate(words)]
     if endpoint is not None:
-        if recipe == 'full':
+        if selected_levels is not None:
+            outer, inner = selected_levels
+            channels[1] ^= bits(outer)
+            if inner is not None:
+                channels[3] ^= bits(inner)
+        elif recipe == 'full':
             channels[1] ^= bits(1.0)
             channels[3] ^= bits(inner_level)
         if endpoint == 'mutation':
@@ -588,7 +606,7 @@ def uniform_stage_sums(rebound, upper_geometry_bindings):
 
 
 def tessellation_coordinate_words(domain, mode):
-    if mode is None:
+    if mode is None or mode in DYNAMIC_LEVEL_MODES:
         return ()
     if domain == 0:
         scale = 1 << 24
@@ -687,8 +705,15 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     if not pixel_mask:
         color ^= bits(0.75) ^ bits(0.25)
     inner_level = 3.0 if tessellation_mode in FRACTIONAL_ODD_COORDINATE_MODES else 1.0
+    selected_levels = None
+    if (index := DYNAMIC_LEVEL_MODES.get(tessellation_mode)) is not None:
+        outer = (0.25, 0.5, 0.75, 0.875)[index]
+        inner = (0.375, 0.625)[index & 1] if tessellation_domain == 2 else (
+            0.375 if tessellation_domain == 1 else None)
+        selected_levels = outer, inner
     point = (patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask,
-                            attribute_capacity=attribute_capacity, inner_level=inner_level, index_size=index_size)
+                            attribute_capacity=attribute_capacity, inner_level=inner_level,
+                            index_size=index_size, selected_levels=selected_levels)
              if patch_recipe else (color,) * 4)
     # Each GS output covers the same pixel. The FS includes the forwarded
     # primitive ID, so the final samples must contain the last primitive's ID.
