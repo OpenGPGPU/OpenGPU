@@ -41,12 +41,16 @@ class ShaderTextureSampleUnit(
     config: GpuConfig = GpuConfig(),
     stage: Int = 1,
     p: TextureImageAddressConfig = TextureImageAddressConfig(),
-    groupedTexture: Boolean = false
+    groupedTexture: Boolean = false,
+    sixStageTexture: Boolean = false
 ) extends Module {
-  require(stage >= 0 && stage <= 2)
+  def this(config: GpuConfig, stage: Int, p: TextureImageAddressConfig, groupedTexture: Boolean) =
+    this(config, stage, p, groupedTexture, false)
+  require(stage >= 0 && stage <= (if (sixStageTexture) 5 else 2))
   val io = IO(new Bundle {
     val grouped = if (groupedTexture) Some(new NativeRgba8TextureClientIO) else None
     val laneTemplate = if (groupedTexture) Some(Valid(new NativeRgba8TextureLaneTemplate)) else None
+    val bindingMap = if (sixStageTexture) Some(Input(new SixStageTextureMap)) else None
     val in = Flipped(Decoupled(new ShaderTextureSampleRequest)); val out = Decoupled(new ShaderTextureSampleResult)
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 16));
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 16)))
@@ -56,8 +60,13 @@ class ShaderTextureSampleUnit(
     val idle, check, readRoot, verifyRoot, readBinding, verifyBinding, offerSample, waitSample, finish, complete = Value
   }
   private val phase = RegInit(State.idle); private val request = Reg(new ShaderTextureSampleRequest)
-  private val root = Reg(new ShaderTextureRootRecord(if (stage == 2) 2 else 1));
-  private val binding = Reg(new ShaderTextureBindingRecord(if (stage == 2) 2 else 1))
+  private val expectedMap = if (sixStageTexture) Some(Reg(new SixStageTextureMap)) else None
+  private val root = Reg(
+    new ShaderTextureRootRecord(if (sixStageTexture) 3 else if (stage == 2) 2 else 1, sixStageTexture)
+  );
+  private val binding = Reg(
+    new ShaderTextureBindingRecord(if (sixStageTexture) 3 else if (stage == 2) 2 else 1, sixStageTexture)
+  )
   private val sampled = Reg(new TextureImageMipSampleResult); private val result = Reg(new ShaderTextureSampleResult)
   private val status = RegInit(0.U(3.W)); private val source = RegInit(0.U(4.W));
   private val faultValid = RegInit(false.B); private val faultAddress = Reg(UInt(32.W))
@@ -90,6 +99,14 @@ class ShaderTextureSampleUnit(
   s.bias := Mux(s.implicitLod, q.bias, 0.U)
   sample.io.out.ready := phase === State.waitSample; sample.io.cancel := started && (io.cancel || status === 4.U)
   sample.io.invalidate := io.invalidate || stop || noFill
+  private val selectedSlot =
+    if (sixStageTexture) SixStageTextureMap.slot(expectedMap.get, request.unit) else request.unit
+  private val namespaceMatches =
+    if (sixStageTexture)
+      SixStageTextureMap.legal(expectedMap.get) && root.bindingMap.get.asUInt === expectedMap.get.asUInt &&
+      SixStageTextureMap.contains(expectedMap.get, request.unit) &&
+      (root.bindingMap.get.activeMask >> root.bindingCount) === 0.U
+    else true.B
   io.in.ready := phase === State.idle && !io.cancel; io.out.valid := phase === State.complete; io.out.bits := result;
   io.busy := phase =/= State.idle
   private val arb = Module(new RRArbiter(new ComputeMemoryRequest(config, 64, 16), 2))
@@ -111,7 +128,7 @@ class ShaderTextureSampleUnit(
   private val badRoot = NativeTypedGraphicsLayout.receive(
     rootFields,
     32,
-    ShaderTextureRootLayout.magic,
+    (if (sixStageTexture) SixStageTextureResources.rootMagic else ShaderTextureRootLayout.magic),
     readLine,
     io.memoryResponse.bits.readData,
     receive && phase === State.readRoot
@@ -119,7 +136,7 @@ class ShaderTextureSampleUnit(
   private val badBinding = NativeTypedGraphicsLayout.receive(
     bindingFields,
     16,
-    ShaderTextureBindingLayout.magic,
+    (if (sixStageTexture) SixStageTextureResources.bindingMagic else ShaderTextureBindingLayout.magic),
     0.U,
     io.memoryResponse.bits.readData,
     receive && phase === State.readBinding
@@ -150,8 +167,8 @@ class ShaderTextureSampleUnit(
     is(State.idle) {
       when(io.in.fire) {
         assert(!offered && !pending && !sample.io.busy, "native floating sampling abandoned ownership")
-        request := io.in.bits; root := 0.U.asTypeOf(root); binding := 0.U.asTypeOf(binding);
-        sampled := 0.U.asTypeOf(sampled)
+        request := io.in.bits; if (sixStageTexture) expectedMap.get := io.bindingMap.get; root := 0.U.asTypeOf(root);
+        binding := 0.U.asTypeOf(binding); sampled := 0.U.asTypeOf(sampled)
         status := 0.U; source := 0.U; faultValid := false.B; faultAddress := 0.U; started := false.B;
         noFill := io.invalidate; phase := State.check
       }
@@ -163,9 +180,12 @@ class ShaderTextureSampleUnit(
           ((stage == 1).B && q.mode === ShaderTextureLodMode.automatic.U && q.quadValidMask =/= 15.U)
       when(stop) { phase := State.finish }
         .elsewhen(params) { fail(1.U, 3.U); phase := State.finish }
-        .elsewhen(request.resources.version =/= 1.U || !ShaderTextureResources.legal(request.resources)) {
-          fail(1.U, 1.U); phase := State.finish
-        }
+        .elsewhen(
+          request.resources.version =/= (if (sixStageTexture) 2
+                                         else 1).U || !(if (sixStageTexture)
+                                                          SixStageTextureResources.legal(request.resources)
+                                                        else ShaderTextureResources.legal(request.resources))
+        ) { fail(1.U, 1.U); phase := State.finish }
         .otherwise { beginRead(request.resources.address, 2, State.readRoot) }
     }
     is(State.readRoot) {
@@ -178,7 +198,7 @@ class ShaderTextureSampleUnit(
           fail(7.U, 1.U); phase := State.finish
         }
         .elsewhen(
-          root.bindingCount === 0.U || root.bindingCount > ShaderTextureResources.maxBindings.U || request.unit >= root.bindingCount ||
+          root.bindingCount === 0.U || root.bindingCount > ShaderTextureResources.maxBindings.U || selectedSlot >= root.bindingCount || !namespaceMatches ||
             !legalTable(root.bindingsBase, root.bindingsLimit, 64) || end > root.bindingsLimit ||
             !legalTable(root.imagesBase, root.imagesLimit, 128) || !legalTable(
               root.samplersBase,
@@ -186,7 +206,7 @@ class ShaderTextureSampleUnit(
               64
             )
         ) { fail(1.U, 1.U); phase := State.finish }
-        .otherwise { beginRead((root.bindingsBase.pad(64) + (request.unit.pad(64) << 6))(31, 0), 1, State.readBinding) }
+        .otherwise { beginRead((root.bindingsBase.pad(64) + (selectedSlot.pad(64) << 6))(31, 0), 1, State.readBinding) }
     }
     is(State.readBinding) {
       when((stop || issued === lines) && !offered && !pending) { phase := Mux(stop, State.finish, State.verifyBinding) }

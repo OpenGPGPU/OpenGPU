@@ -21,10 +21,17 @@ class ShaderTextureFetchResult extends Bundle {
 /** Root/binding/packet reads use ID0, selected typed fetch IDs4..7, and image/ sampler admission IDs8..12. Reserved IDs
   * never alias an owned transaction. Parent pins root,descriptor publication and VM through held completion.
   */
-class ShaderTextureFetchUnit(config: GpuConfig = GpuConfig(), capturedCoordinates: Boolean = false, stageWidth: Int = 1)
-    extends Module {
-  require(stageWidth == 1 || stageWidth == 2)
+class ShaderTextureFetchUnit(
+    config: GpuConfig = GpuConfig(),
+    capturedCoordinates: Boolean = false,
+    stageWidth: Int = 1,
+    sixStageTexture: Boolean = false
+) extends Module {
+  def this(config: GpuConfig, capturedCoordinates: Boolean, stageWidth: Int) =
+    this(config, capturedCoordinates, stageWidth, false)
+  require(if (sixStageTexture) stageWidth == 3 else stageWidth == 1 || stageWidth == 2)
   val io = IO(new Bundle {
+    val bindingMap = if (sixStageTexture) Some(Input(new SixStageTextureMap)) else None
     val in = Flipped(Decoupled(new ShaderTextureFetchRequest(capturedCoordinates, stageWidth)));
     val out = Decoupled(new ShaderTextureFetchResult)
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 16))
@@ -37,8 +44,9 @@ class ShaderTextureFetchUnit(config: GpuConfig = GpuConfig(), capturedCoordinate
   }
   private val phase = RegInit(State.idle);
   private val request = Reg(new ShaderTextureFetchRequest(capturedCoordinates, stageWidth))
-  private val root = Reg(new ShaderTextureRootRecord(stageWidth));
-  private val binding = Reg(new ShaderTextureBindingRecord(stageWidth));
+  private val expectedMap = if (sixStageTexture) Some(Reg(new SixStageTextureMap)) else None
+  private val root = Reg(new ShaderTextureRootRecord(stageWidth, sixStageTexture));
+  private val binding = Reg(new ShaderTextureBindingRecord(stageWidth, sixStageTexture));
   private val packet = Reg(new ShaderTextureCoordinateRecord)
   private val admitted = Reg(new TextureImageSamplerBindingResult);
   private val fetched = Reg(new TextureImageTypedFetchResult); private val result = Reg(new ShaderTextureFetchResult)
@@ -56,6 +64,14 @@ class ShaderTextureFetchUnit(config: GpuConfig = GpuConfig(), capturedCoordinate
   private val readSource = Mux(phase === State.readRoot, 1.U, Mux(phase === State.readBinding, 2.U, 3.U))
   private val admission = Module(new TextureImageSamplerBindingUnit(config, relativeLevel = capturedCoordinates));
   private val fetch = Module(new TextureImageTypedFetchUnit(config))
+  private val selectedSlot =
+    if (sixStageTexture) SixStageTextureMap.slot(expectedMap.get, request.unit) else request.unit
+  private val namespaceMatches =
+    if (sixStageTexture)
+      SixStageTextureMap.legal(expectedMap.get) && root.bindingMap.get.asUInt === expectedMap.get.asUInt &&
+      SixStageTextureMap.contains(expectedMap.get, request.unit) &&
+      (root.bindingMap.get.activeMask >> root.bindingCount) === 0.U
+    else true.B
   io.in.ready := phase === State.idle && !io.cancel; io.out.valid := phase === State.complete; io.out.bits := result;
   io.busy := phase =/= State.idle
   admission.io.in.valid := phase === State.offerAdmission; admission.io.in.bits := 0.U.asTypeOf(admission.io.in.bits)
@@ -111,7 +127,7 @@ class ShaderTextureFetchUnit(config: GpuConfig = GpuConfig(), capturedCoordinate
   private val badRoot = NativeTypedGraphicsLayout.receive(
     rootFields,
     32,
-    ShaderTextureRootLayout.magic,
+    (if (sixStageTexture) SixStageTextureResources.rootMagic else ShaderTextureRootLayout.magic),
     readLine,
     io.memoryResponse.bits.readData,
     receive && phase === State.readRoot
@@ -119,7 +135,7 @@ class ShaderTextureFetchUnit(config: GpuConfig = GpuConfig(), capturedCoordinate
   private val badBinding = NativeTypedGraphicsLayout.receive(
     bindingFields,
     16,
-    ShaderTextureBindingLayout.magic,
+    (if (sixStageTexture) SixStageTextureResources.bindingMagic else ShaderTextureBindingLayout.magic),
     0.U,
     io.memoryResponse.bits.readData,
     receive && phase === State.readBinding
@@ -165,8 +181,8 @@ class ShaderTextureFetchUnit(config: GpuConfig = GpuConfig(), capturedCoordinate
     is(State.idle) {
       when(io.in.fire) {
         assert(!offered && !pending && !admission.io.busy && !fetch.io.busy, "typed shader fetch abandoned ownership")
-        request := io.in.bits; root := 0.U.asTypeOf(root); binding := 0.U.asTypeOf(binding);
-        packet := 0.U.asTypeOf(packet)
+        request := io.in.bits; if (sixStageTexture) expectedMap.get := io.bindingMap.get; root := 0.U.asTypeOf(root);
+        binding := 0.U.asTypeOf(binding); packet := 0.U.asTypeOf(packet)
         if (capturedCoordinates) { packet := io.in.bits.coordinates.get }
         admitted := 0.U.asTypeOf(admitted); fetched := 0.U.asTypeOf(fetched); status := 0.U; source := 0.U;
         faultValid := false.B; faultAddress := 0.U
@@ -176,7 +192,14 @@ class ShaderTextureFetchUnit(config: GpuConfig = GpuConfig(), capturedCoordinate
     is(State.check) {
       when(stop) { phase := State.finish }
         .elsewhen(
-          request.stage > 2.U || request.resources.version =/= 1.U || !ShaderTextureResources.legal(request.resources)
+          (if (sixStageTexture) request.stage > 5.U
+           else request.stage > 2.U) || request.resources.version =/= (if (sixStageTexture) 2
+                                                                       else 1).U || !(if (sixStageTexture)
+                                                                                        SixStageTextureResources
+                                                                                          .legal(request.resources)
+                                                                                      else
+                                                                                        ShaderTextureResources
+                                                                                          .legal(request.resources))
         ) {
           fail(1.U, 1.U); phase := State.finish
         }
@@ -198,13 +221,13 @@ class ShaderTextureFetchUnit(config: GpuConfig = GpuConfig(), capturedCoordinate
           fail(7.U, 1.U); phase := State.finish
         }
         .elsewhen(
-          root.bindingCount === 0.U || root.bindingCount > ShaderTextureResources.maxBindings.U || request.unit >= root.bindingCount ||
+          root.bindingCount === 0.U || root.bindingCount > ShaderTextureResources.maxBindings.U || selectedSlot >= root.bindingCount || !namespaceMatches ||
             !tableLegal(root.bindingsBase, root.bindingsLimit, 64) || end > root.bindingsLimit ||
             !tableLegal(root.imagesBase, root.imagesLimit, 128)
         ) {
           fail(1.U, 1.U); phase := State.finish
         }
-        .otherwise { beginRead((root.bindingsBase.pad(64) + (request.unit.pad(64) << 6))(31, 0), 1, State.readBinding) }
+        .otherwise { beginRead((root.bindingsBase.pad(64) + (selectedSlot.pad(64) << 6))(31, 0), 1, State.readBinding) }
     }
     is(State.readBinding) {
       when((stop || issued === lineCount) && !offered && !pending) {

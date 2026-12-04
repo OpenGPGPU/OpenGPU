@@ -8,8 +8,16 @@ import opengpu.core.backend.issue.ScalarIssuedInstruction
 import opengpu.core.backend.writeback.ScalarCommitRequest
 import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse}
 
-class NativeShaderTextureIO(config: GpuConfig, groupedTexture: Boolean = false, uniformAvailable: Boolean = false)
-    extends Bundle {
+class NativeShaderTextureIO(
+    config: GpuConfig,
+    groupedTexture: Boolean = false,
+    uniformAvailable: Boolean = false,
+    sixStageTexture: Boolean = false
+) extends Bundle {
+  def this(config: GpuConfig, groupedTexture: Boolean, uniformAvailable: Boolean) =
+    this(config, groupedTexture, uniformAvailable, false)
+  val hardFault = if (sixStageTexture) Some(Output(Bool())) else None
+  val bindingMap = if (sixStageTexture) Some(Input(new SixStageTextureMap)) else None
   val grouped = if (groupedTexture) Some(new NativeRgba8TextureClientIO) else None
   val in = Flipped(Decoupled(new ScalarIssuedInstruction(config)));
   val vectorIn = Flipped(Decoupled(new VectorTextureRequest(config)))
@@ -40,20 +48,43 @@ class NativeShaderTextureUnit(
     groupedTexture: Boolean = false,
     instructionSnapshots: Boolean = true,
     streamBurst: Boolean = true,
-    uniformAvailable: Boolean = false
+    uniformAvailable: Boolean = false,
+    sixStageTexture: Boolean = false
 ) extends Module {
-  val io = IO(new NativeShaderTextureIO(config, groupedTexture, uniformAvailable))
+  def this(
+      config: GpuConfig,
+      stage: Int,
+      groupedTexture: Boolean,
+      instructionSnapshots: Boolean,
+      streamBurst: Boolean,
+      uniformAvailable: Boolean
+  ) = this(config, stage, groupedTexture, instructionSnapshots, streamBurst, uniformAvailable, false)
+  val io = IO(new NativeShaderTextureIO(config, groupedTexture, uniformAvailable, sixStageTexture))
   private object Owner extends ChiselEnum { val idle, legacy, typed, floating, uniform = Value }
+  private val acceptedMemoryFault = if (sixStageTexture) Some(RegInit(false.B)) else None
   private val owner = RegInit(Owner.idle); private val preferVector = RegInit(true.B)
   private val legacy = Module(new TexSampleUnit(config, coordinatePolicyInput = true));
   private val bridge = Module(new OmWordToLinePort(config, maxOutstanding = 2))
   private val floating = Module(
-    new TextureSampleExecuteUnit(config, stage, groupedTexture, instructionSnapshots, streamBurst)
+    new TextureSampleExecuteUnit(config, stage, groupedTexture, instructionSnapshots, streamBurst, sixStageTexture)
   )
   if (groupedTexture) { io.grouped.get <> floating.io.grouped.get }
-  private val typed = Module(new TexelFetchExecuteUnit(config, stage));
+  private val typed = Module(new TexelFetchExecuteUnit(config, stage, sixStageTexture));
   private val credits = Module(new TextureLineCreditAdapter(config))
-  private val uniform = if (uniformAvailable) Some(Module(new ShaderUniformExecuteUnit(config, stage))) else None
+  private val uniform =
+    if (uniformAvailable)
+      Some(
+        Module(
+          new ShaderUniformExecuteUnit(
+            config,
+            stage,
+            geometryAvailable = sixStageTexture && stage == 3,
+            tessellationAvailable = sixStageTexture && (stage == 4 || stage == 5)
+          )
+        )
+      )
+    else None
+  if (sixStageTexture) { floating.io.bindingMap.get := io.bindingMap.get; typed.io.bindingMap.get := io.bindingMap.get }
   private val uniformOwner = uniformAvailable.B && owner === Owner.uniform
   private val uniformRequest = Wire(new ComputeMemoryRequest(config, 64, 16))
   uniformRequest := 0.U.asTypeOf(uniformRequest)
@@ -279,4 +310,19 @@ class NativeShaderTextureUnit(
       owner := Owner.idle
     }
   }
+  if (sixStageTexture) {
+    when(io.clearParameters || io.in.fire || io.vectorIn.fire) { acceptedMemoryFault.get := false.B }
+    when(io.memoryResponse.fire && io.memoryResponse.bits.fault) { acceptedMemoryFault.get := true.B }
+    val uniformFailure = uniformOwner && uniform
+      .map(u =>
+        (u.io.commit.valid || u.io.vectorCommit.valid) && u.io.status =/= 0.U && u.io.status =/= ShaderUniformStatus.cancelled.U
+      )
+      .getOrElse(false.B)
+    val typedFailure = owner === Owner.typed && (typed.io.commit.valid || typed.io.vectorCommit.valid) &&
+      typed.io.status =/= 0.U && typed.io.status =/= TextureImageResourceStatus.cancelled.U
+    val sampleFailure = owner === Owner.floating && (floating.io.commit.valid || floating.io.vectorCommit.valid) &&
+      floating.io.status =/= 0.U && floating.io.status =/= TextureImageResourceStatus.cancelled.U
+    io.hardFault.get := acceptedMemoryFault.get || uniformFailure || typedFailure || sampleFailure
+  }
+
 }

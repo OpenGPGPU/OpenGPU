@@ -7,7 +7,10 @@ import opengpu.config.GpuConfig
 import opengpu.core.memory.{CacheLineInvalidate, ComputeMemoryRequest, ComputeMemoryResponse}
 import opengpu.graphics._
 
-class TessellationCuIsolineSystemTask(config: GpuConfig, idWidth: Int) extends Bundle {
+class TessellationCuIsolineSystemTask(config: GpuConfig, idWidth: Int, sixStageTexture: Boolean = false)
+    extends Bundle {
+  def this(config: GpuConfig, idWidth: Int) = this(config, idWidth, false)
+  val textureTask = if (sixStageTexture) Some(new SixStageTextureTaskBinding) else None
   val patch = new TessellationCuIsolineSharedTask(config, idWidth)
   val nativeResources = Bool(); val uniformResources = Bool()
   val uniforms = new TessellationUniformTaskResources
@@ -22,8 +25,27 @@ class TessellationCuIsolineSystemClient(
     numComputeUnits: Int,
     tessellationUniforms: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    sixStageTexture: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      idWidth: Int,
+      numComputeUnits: Int,
+      tessellationUniforms: Boolean,
+      evaluationPatchAvailable: Boolean,
+      tessellationInfoAvailable: Boolean
+  ) =
+    this(
+      config,
+      idWidth,
+      numComputeUnits,
+      tessellationUniforms,
+      evaluationPatchAvailable,
+      tessellationInfoAvailable,
+      false
+    )
+  require(!sixStageTexture || tessellationUniforms, "six-stage texture retains checked tessellation uniforms")
   // Preserve the previous full JVM constructor with the language service disabled.
   def this(
       config: GpuConfig,
@@ -36,9 +58,12 @@ class TessellationCuIsolineSystemClient(
 
   require(numComputeUnits > 0)
   val io = IO(new Bundle {
+    val samplerMemoryRequest = if (sixStageTexture) Some(Decoupled(new ComputeMemoryRequest(config, 64, 4))) else None
+    val samplerMemoryResponse =
+      if (sixStageTexture) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 4)))) else None
     val inputPatchBinding =
       if (tessellationInfoAvailable) Some(Input(Valid(new TessellationInputPatchBinding))) else None
-    val task = Flipped(Decoupled(new TessellationCuIsolineSystemTask(config, idWidth)))
+    val task = Flipped(Decoupled(new TessellationCuIsolineSystemTask(config, idWidth, sixStageTexture)))
     val opened = Decoupled(UInt(2.W)); val load = Flipped(Decoupled(new TessellationPatchAccess))
     val seal = Flipped(Decoupled(Bool())); val inspect = Flipped(Decoupled(new TessellationPatchAccess))
     val reply = Decoupled(new TessellationContextReply)
@@ -75,9 +100,16 @@ class TessellationCuIsolineSystemClient(
   )
   private val tag = Reg(UInt(idWidth.W)); private val native = Reg(Bool()); private val uniform = Reg(Bool())
   private val scope = Reg(new TessellationUniformTaskResources)
+  private val textureScope = if (sixStageTexture) Some(Reg(new SixStageTextureTaskResources)) else None
+  private val sampler =
+    if (sixStageTexture) Some(Module(new CheckedStageTextureCuService(config, idWidth, numComputeUnits, Seq(4, 5))))
+    else None
   private val service =
-    if (tessellationUniforms) Some(Module(new TessellationUniformCuService(config, idWidth, numComputeUnits))) else None
-  private val serviceBusy = service.map(_.io.busy).getOrElse(false.B)
+    if (tessellationUniforms && !sixStageTexture)
+      Some(Module(new TessellationUniformCuService(config, idWidth, numComputeUnits)))
+    else None
+  private val serviceBusy = service.map(_.io.busy).getOrElse(false.B) || sampler.map(_.io.busy).getOrElse(false.B)
+  private val checkedFault = service.map(_.io.fault).getOrElse(false.B) || sampler.map(_.io.fault).getOrElse(false.B)
   private val serviceFault = RegInit(false.B)
   private val cancelled = RegInit(false.B)
   when(client.io.busy && io.cancel) { cancelled := true.B }
@@ -92,7 +124,12 @@ class TessellationCuIsolineSystemClient(
       io.task.bits.patch.patchInputCount === 0.U &&
       io.task.bits.patch.patchInputs.asUInt === 0.U
     else true.B
-  private val scopeLegal = oldScopeLegal && dynamicLegal &&
+  private val textureLegal = if (sixStageTexture)
+    SixStageTextureTaskBinding.legal(io.task.bits.textureTask.get) &&
+    (!(io.task.bits.uniforms.control.resources.version.orR || io.task.bits.uniforms.evaluation.resources.version.orR) ||
+      io.task.bits.textureTask.get.workIdentity.asUInt === io.task.bits.uniforms.identity.asUInt)
+  else true.B
+  private val scopeLegal = oldScopeLegal && textureLegal && dynamicLegal &&
     (if (tessellationInfoAvailable)
        TessellationInputPatchBinding.legal(io.inputPatchBinding.get, io.task.bits.patch.control.patch.context.taskId)
      else true.B)
@@ -101,6 +138,7 @@ class TessellationCuIsolineSystemClient(
   if (tessellationInfoAvailable) client.io.inputPatchBinding.get := io.inputPatchBinding.get
   io.task.ready := !rejected && !serviceBusy && Mux(scopeLegal, client.io.task.ready, !client.io.busy && !io.cancel)
   when(io.task.fire) {
+    if (sixStageTexture) textureScope.get := io.task.bits.textureTask.get.namespace
     scope := io.task.bits.uniforms; serviceFault := false.B; cancelled := false.B
     when(!scopeLegal) {
       rejected := true.B; rejectedResult := 0.U.asTypeOf(rejectedResult)
@@ -122,7 +160,7 @@ class TessellationCuIsolineSystemClient(
   }
   client.io.completion.ready := io.completion.ready && !rejected && !serviceBusy
   when(io.completion.fire && rejected) { rejected := false.B }
-  client.io.cancel := io.cancel || cancelled || serviceFault || service.map(_.io.fault).getOrElse(false.B)
+  client.io.cancel := io.cancel || cancelled || serviceFault || (checkedFault && client.io.busy)
   io.busy := client.io.busy || rejected || serviceBusy
   private val controlLive = RegInit(false.B)
   private val controlOffer = client.io.controlKernel.valid
@@ -212,9 +250,37 @@ class TessellationCuIsolineSystemClient(
     if (tessellationUniforms)
       Mux(controlOffer, scope.control.resources.version === 3.U, scope.evaluation.resources.version === 3.U)
     else uniform
-  io.shared.nativeResources := native || (tessellationUniforms.B && launchUniform)
+  io.shared.nativeResources := native || (tessellationUniforms.B && launchUniform) ||
+    (if (sixStageTexture)
+       Mux(
+         controlOffer,
+         textureScope.get.stage(4).resources.version === 2.U,
+         textureScope.get.stage(5).resources.version === 2.U
+       )
+     else false.B)
   io.shared.uniformResources := launchUniform
   service match {
+    case None if sixStageTexture =>
+      val u = sampler.get
+      u.io.texture <> io.shared.texture; u.io.namespace := textureScope.get
+      u.io.uniforms(0) := scope.control; u.io.uniforms(1) := scope.evaluation
+      u.io.selectedStage := Mux(controlOffer || controlLive, 0.U, 1.U)
+      u.io.commandId := tag; u.io.owned := io.shared.owned; u.io.taskIds := io.shared.taskIds
+      u.io.active := client.io.busy; u.io.retired := retired; u.io.begin := io.task.fire;
+      u.io.launch := io.shared.launch.fire
+      u.io.cancel := io.cancel || cancelled || serviceFault || u.io.fault
+      io.samplerMemoryRequest.get <> u.io.memoryRequest; u.io.memoryResponse <> io.samplerMemoryResponse.get
+      // The new sampler port owns all four real stage-tagged line slots.
+      // Keep the old uniform-only two-slot port physically quiescent.
+      io.uniformMemoryRequest.get.valid := false.B;
+      io.uniformMemoryRequest.get.bits := 0.U.asTypeOf(io.uniformMemoryRequest.get.bits)
+      io.uniformMemoryResponse.get.ready := false.B
+      when(u.io.fault && client.io.busy) { serviceFault := true.B }
+      for (p <- io.texture) {
+        p.scalar.valid := false.B; p.scalar.bits := 0.U.asTypeOf(p.scalar.bits)
+        p.vector.valid := false.B; p.vector.bits := 0.U.asTypeOf(p.vector.bits)
+        p.scalarWriteback.ready := false.B; p.vectorWriteback.ready := false.B
+      }
     case None    => io.texture <> io.shared.texture
     case Some(u) =>
       u.io.texture <> io.shared.texture; u.io.scope := scope; u.io.commandId := tag; u.io.control := controlLive

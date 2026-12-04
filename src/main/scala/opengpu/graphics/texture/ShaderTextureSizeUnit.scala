@@ -15,9 +15,12 @@ class ShaderTextureSizeRequest extends Bundle {
   * publication and VM through retirement. ID0 owns root/binding; IDs4..7 own image admission, with no alias or extra
   * physical-credit requirement.
   */
-class ShaderTextureSizeUnit(config: GpuConfig = GpuConfig(), stage: Int = 0) extends Module {
-  require(stage >= 0 && stage <= 2)
+class ShaderTextureSizeUnit(config: GpuConfig = GpuConfig(), stage: Int = 0, sixStageTexture: Boolean = false)
+    extends Module {
+  def this(config: GpuConfig, stage: Int) = this(config, stage, false)
+  require(stage >= 0 && stage <= (if (sixStageTexture) 5 else 2))
   val io = IO(new Bundle {
+    val bindingMap = if (sixStageTexture) Some(Input(new SixStageTextureMap)) else None
     val in = Flipped(Decoupled(new ShaderTextureSizeRequest)); val out = Decoupled(new ShaderTextureFetchResult)
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 16))
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 16)))
@@ -28,8 +31,13 @@ class ShaderTextureSizeUnit(config: GpuConfig = GpuConfig(), stage: Int = 0) ext
         complete = Value
   }
   private val phase = RegInit(State.idle); private val request = Reg(new ShaderTextureSizeRequest)
-  private val root = Reg(new ShaderTextureRootRecord(if (stage == 2) 2 else 1));
-  private val binding = Reg(new ShaderTextureBindingRecord(if (stage == 2) 2 else 1))
+  private val expectedMap = if (sixStageTexture) Some(Reg(new SixStageTextureMap)) else None
+  private val root = Reg(
+    new ShaderTextureRootRecord(if (sixStageTexture) 3 else if (stage == 2) 2 else 1, sixStageTexture)
+  );
+  private val binding = Reg(
+    new ShaderTextureBindingRecord(if (sixStageTexture) 3 else if (stage == 2) 2 else 1, sixStageTexture)
+  )
   private val image = Reg(new TextureImageBindingResult); private val result = Reg(new ShaderTextureFetchResult)
   private val status = RegInit(0.U(3.W)); private val source = RegInit(0.U(4.W));
   private val faultValid = RegInit(false.B); private val faultAddress = Reg(UInt(32.W))
@@ -43,6 +51,14 @@ class ShaderTextureSizeUnit(config: GpuConfig = GpuConfig(), stage: Int = 0) ext
   private val reading = phase === State.readRoot || phase === State.readBinding
   private val readSource = Mux(phase === State.readRoot, 1.U, 2.U)
   private val admission = Module(new TextureImageBindingUnit(config, relativeLevel = true))
+  private val selectedSlot =
+    if (sixStageTexture) SixStageTextureMap.slot(expectedMap.get, request.unit) else request.unit
+  private val namespaceMatches =
+    if (sixStageTexture)
+      SixStageTextureMap.legal(expectedMap.get) && root.bindingMap.get.asUInt === expectedMap.get.asUInt &&
+      SixStageTextureMap.contains(expectedMap.get, request.unit) &&
+      (root.bindingMap.get.activeMask >> root.bindingCount) === 0.U
+    else true.B
   io.in.ready := phase === State.idle && !io.cancel; io.out.valid := phase === State.complete; io.out.bits := result;
   io.busy := phase =/= State.idle
   admission.io.in.valid := phase === State.offerImage; admission.io.in.bits := 0.U.asTypeOf(admission.io.in.bits)
@@ -72,7 +88,7 @@ class ShaderTextureSizeUnit(config: GpuConfig = GpuConfig(), stage: Int = 0) ext
   private val badRoot = NativeTypedGraphicsLayout.receive(
     rootFields,
     32,
-    ShaderTextureRootLayout.magic,
+    (if (sixStageTexture) SixStageTextureResources.rootMagic else ShaderTextureRootLayout.magic),
     readLine,
     io.memoryResponse.bits.readData,
     receive && phase === State.readRoot
@@ -80,7 +96,7 @@ class ShaderTextureSizeUnit(config: GpuConfig = GpuConfig(), stage: Int = 0) ext
   private val badBinding = NativeTypedGraphicsLayout.receive(
     bindingFields,
     16,
-    ShaderTextureBindingLayout.magic,
+    (if (sixStageTexture) SixStageTextureResources.bindingMagic else ShaderTextureBindingLayout.magic),
     0.U,
     io.memoryResponse.bits.readData,
     receive && phase === State.readBinding
@@ -112,8 +128,8 @@ class ShaderTextureSizeUnit(config: GpuConfig = GpuConfig(), stage: Int = 0) ext
     is(State.idle) {
       when(io.in.fire) {
         assert(!offered && !pending && !admission.io.busy, "texture size abandoned metadata ownership")
-        request := io.in.bits; root := 0.U.asTypeOf(root); binding := 0.U.asTypeOf(binding);
-        image := 0.U.asTypeOf(image)
+        request := io.in.bits; if (sixStageTexture) expectedMap.get := io.bindingMap.get; root := 0.U.asTypeOf(root);
+        binding := 0.U.asTypeOf(binding); image := 0.U.asTypeOf(image)
         status := 0.U; source := 0.U; faultValid := false.B; faultAddress := 0.U; imageStarted := false.B;
         noFill := io.invalidate; phase := State.check
       }
@@ -121,9 +137,12 @@ class ShaderTextureSizeUnit(config: GpuConfig = GpuConfig(), stage: Int = 0) ext
     is(State.check) {
       when(stop) { phase := State.finish }
         .elsewhen(
-          request.resources.version =/= 1.U || !ShaderTextureResources.legal(
-            request.resources
-          ) || request.component >= 3.U
+          request.resources.version =/= (if (sixStageTexture) 2
+                                         else 1).U || !(if (sixStageTexture)
+                                                          SixStageTextureResources.legal(request.resources)
+                                                        else
+                                                          ShaderTextureResources
+                                                            .legal(request.resources)) || request.component >= 3.U
         ) {
           fail(1.U, 1.U); phase := State.finish
         }
@@ -141,13 +160,13 @@ class ShaderTextureSizeUnit(config: GpuConfig = GpuConfig(), stage: Int = 0) ext
           fail(7.U, 1.U); phase := State.finish
         }
         .elsewhen(
-          root.bindingCount === 0.U || root.bindingCount > ShaderTextureResources.maxBindings.U || request.unit >= root.bindingCount ||
+          root.bindingCount === 0.U || root.bindingCount > ShaderTextureResources.maxBindings.U || selectedSlot >= root.bindingCount || !namespaceMatches ||
             !tableLegal(root.bindingsBase, root.bindingsLimit, 64) || end > root.bindingsLimit ||
             !tableLegal(root.imagesBase, root.imagesLimit, 128)
         ) {
           fail(1.U, 1.U); phase := State.finish
         }
-        .otherwise { beginRead((root.bindingsBase.pad(64) + (request.unit.pad(64) << 6))(31, 0), 1, State.readBinding) }
+        .otherwise { beginRead((root.bindingsBase.pad(64) + (selectedSlot.pad(64) << 6))(31, 0), 1, State.readBinding) }
     }
     is(State.readBinding) {
       when((stop || issued === lineCount) && !offered && !pending) {
