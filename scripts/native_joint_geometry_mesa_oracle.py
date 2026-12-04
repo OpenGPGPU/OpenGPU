@@ -775,7 +775,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
                    primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False,
-                   instanced_patches=False, index_size=1, full_input_patch=False, checked_textures=False):
+                   instanced_patches=False, index_size=1, full_input_patch=False, checked_textures=False,
+                   buffer_textures=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -803,7 +804,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
              if patch_recipe else (color,) * 4)
     if checked_textures:
         # TES fetch updates x, GS sample and size update y/z, and VS fetch updates w.
-        point = tuple(channel ^ texel for channel, texel in zip(point, (bits(1.0), bits(1.0), 1, bits(1.0))))
+        size = 2 if buffer_textures else 1
+        point = tuple(channel ^ texel for channel, texel in zip(point, (bits(1.0), bits(1.0), size, bits(1.0))))
         if attachment == 3:
             point = (point[0] ^ bits(1.0), *point[1:])
     # Each GS output covers the same pixel. The FS includes the forwarded
@@ -871,7 +873,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            ordinary_two_patches=row.get('ordinaryTwoPatches', False),
                                            instanced_patches=row.get('instancedPatches', False), index_size=row.get('indexBytes', 1),
                                            full_input_patch=row.get('fullInputPatch', False),
-                                           checked_textures=row.get('checkedTextures', False)))
+                                           checked_textures=row.get('checkedTextures', False),
+                                           buffer_textures=row.get('bufferTextures', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

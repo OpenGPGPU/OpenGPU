@@ -103,6 +103,13 @@ The GS shared-CU fixture passed the original GLSL program's fetch at
 primitive index 1 and its size check. It exported 2.0, issued zero sampler
 reads and passed cancellation, read-fault and reuse checks.
 
+The original five-stage preflight passed for isolines, triangles and quads.
+VS, TCS, TES, GS and FS fetch texel 1 at API unit 95. GS also reads the
+two-texel size. Each selected buffer has an eight-byte read-only view and
+shares the table with 2D decoy bindings. The preflight checks both texel
+words, the extent, the empty sampler record and the Sv32 mapping after BUILD.
+Five-stage GPU image and retirement checks remain pending.
+
 ```sh
 python3 -B scripts/test_tessellation_uniform_frontend.py --texture --sanitize --build "$OUT"
 python3 -B scripts/test_tessellation_uniform_frontend.py --scalar-geometry --sanitize --build "$GS_OUT"
@@ -114,6 +121,12 @@ sbt -batch -Dopengpu.simBackend=verilator \
   -Dopengpu.geometryBufferTexture=1 \
   -Dopengpu.geometryTextureProgram="$GS_OUT/programs/geometry-texture-buffer/native-gs.words" \
   'testOnly opengpu.system.NativeGeometrySharedCuSpec -- -z "execute checked GS texture instructions"'
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
+  --geometry-buffer-textures --sanitize --build "$JOINT_OUT"
+mkdir "$JOINT_OUT/session"
+"$JOINT_OUT/native-five-geometry" "$JOINT_OUT/sources" --cpu-preflight "$JOINT_OUT/session" --buffer-textures
+python3 -B scripts/qualify_native_joint_geometry_live.py --buffer-textures \
+  --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
 ```
 
 Full protected five-stage rendering and public API exposure remain pending.
