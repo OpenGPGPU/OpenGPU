@@ -830,7 +830,8 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertIn('--geometry-sampler-arrays', samplers[-1])
         self.assertTrue(samplers[-1].endswith('--sampler-arrays'))
         for option, settings in (
-            ('sampler-arrays', {'sampler_arrays': True}), ('buffer-textures', {'buffer_textures': True})
+            ('sampler-arrays', {'sampler_arrays': True}), ('buffer-textures', {'buffer_textures': True}),
+            ('multisample-textures', {'multisample_textures': True}),
         ):
             ordinary = controller.docker_command(Path('/joint-out'), f'geometry-ordinary-{option}', 30,
                                                  mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=1, **settings)

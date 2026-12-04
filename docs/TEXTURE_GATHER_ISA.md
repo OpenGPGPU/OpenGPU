@@ -107,6 +107,22 @@ planes, distinguished two layers, checked scalar and vector operands and
 rejected out-of-range indices and opcode/target mismatches. Composed GJP5
 replay and public API qualification remain pending.
 
+On the verified GJP5 Gallium draw path, RGBA8 multisample sampler views
+retain the original allocation, sample count and selected layer range.
+Each layer has two or four sample planes. A view rebases its first layer
+and ends at the last visible texel of the last sample plane. Sample and
+storage counts must match. The path accepts 2D and 2D-array sampler-only
+allocations.
+
+The ordinary original Mesa `draw_vbo` fixtures passed sanitized protected
+preflight in all three domains across the five linked graphics stages.
+The independent Sv32 checks walked the exact 3×2 read-only views with 2×
+and 4× samples, including an array view starting at the second layer of its
+backing. They checked every retained sample word, padding, and the original
+RX fetch and size operations after Gallium released the views. Invalid layer
+ends and mismatched storage counts were rejected. The nine ordinary
+array-sampler, buffer and untextured preflights still passed.
+
 ```sh
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
   --geometry-gather-textures --sanitize --build "$JOINT_OUT"
@@ -125,6 +141,13 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixe
 mkdir "$MS_OUT/session"
 "$MS_OUT/native-five-geometry" "$MS_OUT/sources" --cpu-preflight "$MS_OUT/session" --multisample-textures
 python3 -B scripts/qualify_native_joint_geometry_live.py --multisample-textures \
+  --executor-build "$GJP5_MS_EXECUTOR_BUILD" --dut-dir "$GJP5_MS_DUT" --timeout 14400
+for domain in 0 1 2; do
+  mkdir "$MS_OUT/draw-$domain"
+  "$MS_OUT/native-five-geometry" "$MS_OUT/sources" \
+    --cpu-preflight "$MS_OUT/draw-$domain" "--ordinary-multisample-textures-$domain"
+done
+python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-multisample-textures triangle \
   --executor-build "$GJP5_MS_EXECUTOR_BUILD" --dut-dir "$GJP5_MS_DUT" --timeout 14400
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_private_snapshot.py
 python3 -B scripts/test_native_joint_geometry_live_oracle.py

@@ -710,40 +710,77 @@ static void make_patch_inputs(struct pipe_screen *screen, unsigned input_vertice
     }
 }
 
-static unsigned bind_ordinary_textures(struct pipe_context *pipe, enum joint_geometry_texture_recipe recipe)
+static void fill_multisample_texels(uint32_t *words, unsigned stage, unsigned planes,
+    unsigned row_words, unsigned sample_words)
+{
+    for (unsigned plane = 0; plane < planes; ++plane) {
+        for (unsigned y = 0; y < 2; ++y) {
+            for (unsigned x = 0; x < 3; ++x) {
+                const unsigned ramp = 6 * plane + 3 * y + x + stage;
+                const unsigned red = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS
+                    ? (plane + 1 == planes && y == 1 && x == 2 ? 255 : 0) : 16 + ramp;
+                words[sample_words * plane + row_words * y + x] =
+                    0xff000000u | ((130 + ramp) << 16) | ((70 + ramp) << 8) | red;
+            }
+        }
+    }
+}
+
+static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domain,
+    enum joint_geometry_texture_recipe recipe)
 {
     if (!recipe)
         return 0;
     const bool buffer = recipe == JOINT_GEOMETRY_TEXTURE_BUFFER;
-    assert(buffer || recipe == JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT);
-    const unsigned count = buffer ? 1 : 2;
+    const bool multisample = recipe == JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
+    const bool sampler_array = recipe == JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
+    assert(buffer || multisample || sampler_array);
+    const unsigned count = sampler_array ? 2 : 1;
+    const unsigned samples = multisample ? (domain == 2 ? 4 : 2) : 1;
+    const bool layered = multisample && domain != 0;
     const struct pipe_sampler_state sampler = {
         .wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE, .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
         .min_img_filter = PIPE_TEX_FILTER_LINEAR, .mag_img_filter = PIPE_TEX_FILTER_LINEAR,
         .min_mip_filter = PIPE_TEX_MIPFILTER_NONE, .max_lod = 4.0f,
     };
-    void *state = buffer ? NULL : pipe->create_sampler_state(pipe, &sampler);
-    assert(buffer || state);
+    void *state = sampler_array ? pipe->create_sampler_state(pipe, &sampler) : NULL;
+    assert(!sampler_array || state);
     for (unsigned stage = 0; stage < ARRAY_SIZE(pipe_stages); ++stage) {
         struct pipe_sampler_view *views[2] = {0};
         for (unsigned slot = 0; slot < count; ++slot) {
             const unsigned format = PIPE_FORMAT_R8G8B8A8_UNORM;
-            const unsigned target = buffer ? PIPE_BUFFER : PIPE_TEXTURE_2D;
-            const unsigned width = buffer ? 72 : (slot == 0 ? 2 : 1);
+            const unsigned target = buffer ? PIPE_BUFFER : layered ? PIPE_TEXTURE_2D_ARRAY : PIPE_TEXTURE_2D;
+            const unsigned width = buffer ? 72 : multisample ? 3 : (slot == 0 ? 2 : 1);
             const struct pipe_resource templ = {.target = target, .format = format,
-                .width0 = width, .height0 = 1, .depth0 = 1, .array_size = 1, .bind = PIPE_BIND_SAMPLER_VIEW};
-            assert(pipe->screen->is_format_supported(pipe->screen, format, target, 1, 1, templ.bind));
+                .width0 = width, .height0 = multisample ? 2 : 1, .depth0 = 1, .array_size = layered ? 3 : 1,
+                .nr_samples = samples, .nr_storage_samples = samples, .bind = PIPE_BIND_SAMPLER_VIEW};
+            assert(pipe->screen->is_format_supported(pipe->screen, format, target, samples, samples, templ.bind));
+            if (multisample)
+                assert(!pipe->screen->is_format_supported(pipe->screen, format, target, samples, 1, templ.bind));
             struct pipe_resource *texture = pipe->screen->resource_create(pipe->screen, &templ);
             assert(texture);
             struct pipe_sampler_view view_template = {.format = format, .target = target,
                 .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_Y,
                 .swizzle_b = PIPE_SWIZZLE_Z, .swizzle_a = PIPE_SWIZZLE_W};
-            uint32_t *words = (uint32_t *)bos[handle_of(texture)].data;
+            const unsigned handle = handle_of(texture);
+            uint32_t *words = (uint32_t *)bos[handle].data;
             if (buffer) {
                 view_template.u.buf.offset = 64;
                 view_template.u.buf.size = 8;
                 words[16] = 0xff000000;
                 words[17] = texture_colors[stages[stage]];
+            } else if (multisample) {
+                memset(words, 0xa5, bos[handle].size);
+                const struct opengpu_image_level *level = &opengpu_resource(texture)->image.level[0];
+                const unsigned row_words = level->row_pitch / 4;
+                const unsigned sample_words = level->plane_pitch / (4 * samples);
+                view_template.u.tex.first_layer = layered ? 1 : 0;
+                view_template.u.tex.last_layer = layered ? 2 : 0;
+                fill_multisample_texels(words + view_template.u.tex.first_layer * level->plane_pitch / 4,
+                    stages[stage], (layered ? 2 : 1) * samples, row_words, sample_words);
+                struct pipe_sampler_view invalid = view_template;
+                invalid.u.tex.last_layer = templ.array_size;
+                assert(!pipe->create_sampler_view(pipe, texture, &invalid));
             } else {
                 words[0] = slot == 0 ? first_array_colors[stages[stage]] : texture_colors[stages[stage]];
                 if (slot == 0)
@@ -797,7 +834,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     check_patch_layout(&shader, domain, patch, input_vertices);
     write_code(&shader, 0, directory);
     opengpu_native_five_source_destroy(source);
-    unsigned sampler_views = bind_ordinary_textures(pipe, texture_recipe);
+    unsigned sampler_views = bind_ordinary_textures(pipe, domain, texture_recipe);
 
     struct pipe_screen *screen = pipe->screen;
     const struct pipe_resource image_templ = {.target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_R32G32B32A32_UINT,
@@ -1083,19 +1120,7 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
                 bytes[i] = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS ? (i == 5) : (31 + 8 * stage + i);
         } else if (multisample) {
             /* 3x2 RGBA8 at a 16-byte row pitch and a 32-byte sample pitch. */
-            const unsigned plane_count = ms_layers * sample_count;
-            for (unsigned plane = 0; plane < plane_count; ++plane) {
-                for (unsigned y = 0; y < 2; ++y) {
-                    for (unsigned x = 0; x < 3; ++x) {
-                        const unsigned ramp = 6 * plane + 3 * y + x + stage;
-                        const unsigned red = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS
-                            ? (plane == plane_count - 1 && x == 2 && y == 1 ? 255 : 0)
-                            : 16 + ramp;
-                        selected_texels[8 * plane + 4 * y + x] =
-                            0xff000000u | ((130 + ramp) << 16) | ((70 + ramp) << 8) | red;
-                    }
-                }
-            }
+            fill_multisample_texels(selected_texels, stage, ms_layers * sample_count, 4, 8);
         }
         for (unsigned slot = 0; slot < per_stage; ++slot) {
             const bool selected = slot == per_stage - 1;
@@ -1326,8 +1351,10 @@ int main(int argc, char **argv)
     if (!strcmp(option, "--sampler-arrays")) texture_recipe = JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
     const int ordinary_arrays = draw_option_domain(option, "--ordinary-sampler-arrays-");
     const int ordinary_buffer = draw_option_domain(option, "--ordinary-buffer-textures-");
+    const int ordinary_ms = draw_option_domain(option, "--ordinary-multisample-textures-");
     if (ordinary_arrays >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
     if (ordinary_buffer >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_BUFFER;
+    if (ordinary_ms >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
     const bool checked_textures = texture_recipe != JOINT_GEOMETRY_TEXTURE_NONE;
     enum joint_geometry_live_recipe recipe = JOINT_GEOMETRY_LIVE_NORMAL;
     if (!strcmp(option, "--uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_RECOVERY;
@@ -1362,6 +1389,8 @@ int main(int argc, char **argv)
         ordinary_domain = ordinary_arrays;
     if (ordinary_buffer >= 0)
         ordinary_domain = ordinary_buffer;
+    if (ordinary_ms >= 0)
+        ordinary_domain = ordinary_ms;
     if (ordinary_full >= 0)
         ordinary_domain = ordinary_full;
     if (ordinary_mixed >= 0)
@@ -1409,7 +1438,7 @@ int main(int argc, char **argv)
               "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
               "--ordinary-full-patch-N|--ordinary-mixed-patch-N|"
               "--ordinary-full-patch-attributes-N|--ordinary-mixed-patch-attributes-N|"
-              "--ordinary-sampler-arrays-N|--ordinary-buffer-textures-N|"
+              "--ordinary-sampler-arrays-N|--ordinary-buffer-textures-N|--ordinary-multisample-textures-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N|"
               "--checked-textures|--buffer-textures|--gather-textures|--layered-textures|--multisample-textures|--border-textures|--sampler-arrays] "
               "[--gjp3-profile|--gjp4-profile] [--hold-companion-read [--paired-recovery]]\n",
