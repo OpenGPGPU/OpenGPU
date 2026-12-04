@@ -370,9 +370,11 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
     border = row.get('borderTextures', False)
     sampler_arrays = row.get('samplerArrays', False)
     buffers = row.get('bufferTextures', False)
+    gather = row.get('gatherTextures', False)
     ordinary = row.get('ordinaryDraw', False)
     if ordinary:
-        require(sum((sampler_arrays, buffers, multisample, layered)) == 1, 'unexpected ordinary texture fixture')
+        require(sum((sampler_arrays, buffers, multisample, layered, gather, border)) == 1,
+                'unexpected ordinary texture fixture')
         units = (0, 1) if sampler_arrays else (0,)
     else:
         units = (*range(14), 94, 95) if sampler_arrays else (*range(15), 95)
@@ -418,7 +420,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                                  words(resource[14] + binding[9] * 64, 16) == (0,) * 16)
                 require(empty_sampler,
                         f'checked buffer stage {stage} acquired a sampler')
-            elif unit == 95 and row.get('gatherTextures', False):
+            elif unit == selected_unit and gather:
                 width = height = 4
                 pitch = 16
                 texels = []
@@ -475,16 +477,23 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                                              red, 70 + ramp, 130 + ramp, 255)
                 sampler = words(resource[14] + binding[9] * 64, 16)
                 require(sampler[7:] == (0,) * 9, f'checked multisample stage {stage} inherited sampler state')
-            elif unit == 95 and border:
+            elif unit == selected_unit and border:
                 if domain == 1:
                     kind, format_id = 1, 22
+                    if ordinary:
+                        pitch = 64
                 expected = struct.pack('<I', color)
                 handle = 2 * slot
                 sampler = words(resource[14] + handle * 64, 32)
                 filter_mode = int(domain == 2)
                 float_color = tuple(map(bits, (1 if stage == 4 else 0.25, 0.5, 0.75, 1)))
                 integer_color = (1 if stage == 4 else 16 + stage, 300 + stage, 130 + stage, 0xabc)
-                require(binding[9] == handle and resource[16:18] == (resource[14] + 16 * 128, 0) and
+                if ordinary:
+                    if domain == 1:
+                        float_color = (0,) * 4
+                    else:
+                        integer_color = (0,) * 4
+                require(binding[9] == handle and resource[16:18] == (resource[14] + len(units) * 128, 0) and
                         sampler == (0x47585302, 128, 1, *identity, handle, filter_mode, filter_mode, 3, 1, 0,
                                     0, 0, 0, 0, *float_color, *integer_color, *(0,) * 8),
                         f'checked stage {stage} changed the retained border sampler')
@@ -533,6 +542,10 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     sampler = words(resource[14] + binding[9] * 64, 16)
                     require(sampler == (0x47585301, 64, 1, *identity, binding[9], 2, 0, 1, 1, 0, 0, 0, 0, 0),
                             f'ordinary stage {stage} changed its layered sampler state')
+                if gather:
+                    sampler = words(resource[14] + binding[9] * 64, 16)
+                    require(sampler == (0x47585301, 64, 1, *identity, binding[9], 1, 1, *(0,) * 7),
+                            f'ordinary stage {stage} changed its gather sampler state')
                 continue
             original_offset = 64 + stride * (1 + stage) if unit == 95 else 64
             if unit == 94 and sampler_arrays:

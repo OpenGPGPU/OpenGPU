@@ -750,6 +750,18 @@ static void fill_layered_texels(uint8_t *bytes, unsigned stage, unsigned domain,
     }
 }
 
+static void fill_gather_texels(uint32_t *words, unsigned stage, unsigned domain, unsigned row_words)
+{
+    const unsigned control_tap[] = {9, 4, 1};
+    assert(domain < ARRAY_SIZE(control_tap));
+    for (unsigned i = 0; i < 16; ++i) {
+        const unsigned ramp = 3 * i + stage;
+        const unsigned red = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS
+            ? (i == control_tap[domain] ? 255 : 0) : 16 + ramp;
+        words[(i / 4) * row_words + i % 4] = 0xff000000u | ((130 + ramp) << 16) | ((70 + ramp) << 8) | red;
+    }
+}
+
 static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domain,
     enum joint_geometry_texture_recipe recipe)
 {
@@ -759,31 +771,46 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
     const bool multisample = recipe == JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
     const bool sampler_array = recipe == JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
     const bool layered = recipe == JOINT_GEOMETRY_TEXTURE_LAYERED;
+    const bool gather = recipe == JOINT_GEOMETRY_TEXTURE_GATHER;
+    const bool border = recipe == JOINT_GEOMETRY_TEXTURE_BORDER;
+    const bool integer_border = border && domain == 1;
     const bool stencil = layered && domain == 1;
     const bool cube = layered && !stencil;
-    assert(buffer || multisample || sampler_array || layered);
+    assert(buffer || multisample || sampler_array || layered || gather || border);
     const unsigned count = sampler_array ? 2 : 1;
     const unsigned samples = multisample ? (domain == 2 ? 4 : 2) : 1;
     const bool multisample_array = multisample && domain != 0;
-    const struct pipe_sampler_state sampler = {
-        .wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE, .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
-        .min_img_filter = sampler_array ? PIPE_TEX_FILTER_LINEAR : PIPE_TEX_FILTER_NEAREST,
-        .mag_img_filter = sampler_array ? PIPE_TEX_FILTER_LINEAR : PIPE_TEX_FILTER_NEAREST,
+    const bool linear = sampler_array || gather || (border && domain == 2);
+    struct pipe_sampler_state sampler = {
+        .wrap_s = border ? PIPE_TEX_WRAP_CLAMP_TO_BORDER : gather ? PIPE_TEX_WRAP_REPEAT : PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+        .wrap_t = gather ? PIPE_TEX_WRAP_REPEAT : PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+        .min_img_filter = linear ? PIPE_TEX_FILTER_LINEAR : PIPE_TEX_FILTER_NEAREST,
+        .mag_img_filter = linear ? PIPE_TEX_FILTER_LINEAR : PIPE_TEX_FILTER_NEAREST,
         .min_mip_filter = layered ? PIPE_TEX_MIPFILTER_NEAREST : PIPE_TEX_MIPFILTER_NONE,
-        .max_lod = layered ? 0 : 4.0f, .seamless_cube_map = cube,
+        .max_lod = sampler_array ? 4.0f : 0, .seamless_cube_map = cube,
+        .border_color_is_integer = integer_border,
     };
-    const bool has_sampler = sampler_array || layered;
-    void *state = has_sampler ? pipe->create_sampler_state(pipe, &sampler) : NULL;
-    assert(!has_sampler || state);
+    const bool has_sampler = sampler_array || layered || gather || border;
     for (unsigned stage = 0; stage < ARRAY_SIZE(pipe_stages); ++stage) {
+        if (border) {
+            const bool control = stages[stage] == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS;
+            if (integer_border)
+                sampler.border_color = (union pipe_color_union){.ui = {
+                    control ? 1 : 16 + stages[stage], 300 + stages[stage], 130 + stages[stage], 0xabc}};
+            else
+                sampler.border_color = (union pipe_color_union){.f = {control ? 1.0f : 0.25f, 0.5f, 0.75f, 1.0f}};
+        }
+        void *state = has_sampler ? pipe->create_sampler_state(pipe, &sampler) : NULL;
+        assert(!has_sampler || state);
         struct pipe_sampler_view *views[2] = {0};
         for (unsigned slot = 0; slot < count; ++slot) {
-            const unsigned format = stencil ? PIPE_FORMAT_S8_UINT : PIPE_FORMAT_R8G8B8A8_UNORM;
+            const unsigned format = stencil ? PIPE_FORMAT_S8_UINT : integer_border ? PIPE_FORMAT_R8G8B8A8_UINT :
+                PIPE_FORMAT_R8G8B8A8_UNORM;
             const unsigned target = buffer ? PIPE_BUFFER : cube ? PIPE_TEXTURE_CUBE_ARRAY :
                 stencil || multisample_array ? PIPE_TEXTURE_2D_ARRAY : PIPE_TEXTURE_2D;
-            const unsigned width = buffer ? 72 : multisample ? 3 : (slot == 0 ? 2 : 1);
+            const unsigned width = buffer ? 72 : multisample ? 3 : gather ? 4 : border || slot ? 1 : 2;
             const struct pipe_resource templ = {.target = target, .format = format,
-                .width0 = width, .height0 = multisample || layered ? 2 : 1, .depth0 = 1,
+                .width0 = width, .height0 = gather ? 4 : multisample || layered ? 2 : 1, .depth0 = 1,
                 .array_size = cube ? 18 : stencil || multisample_array ? 3 : 1, .last_level = layered,
                 .nr_samples = samples, .nr_storage_samples = samples, .bind = PIPE_BIND_SAMPLER_VIEW};
             assert(pipe->screen->is_format_supported(pipe->screen, format, target, samples, samples, templ.bind));
@@ -839,6 +866,11 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
                     --invalid.u.tex.first_layer;
                     assert(!pipe->create_sampler_view(pipe, texture, &invalid));
                 }
+            } else if (gather) {
+                const unsigned pitch = pipe_opengpu_resource_pitch(opengpu_resource(texture)->gpu);
+                fill_gather_texels(words, stages[stage], domain, pitch / sizeof(*words));
+            } else if (border) {
+                words[0] = texture_colors[stages[stage]];
             } else {
                 words[0] = slot == 0 ? first_array_colors[stages[stage]] : texture_colors[stages[stage]];
                 if (slot == 0)
@@ -851,9 +883,9 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
         void *samplers[2] = {state, state};
         pipe->bind_sampler_states(pipe, pipe_stages[stage], 0, count, samplers);
         pipe->set_sampler_views(pipe, pipe_stages[stage], 0, count, 0, true, views);
+        if (state)
+            pipe->delete_sampler_state(pipe, state);
     }
-    if (state)
-        pipe->delete_sampler_state(pipe, state);
     return count;
 }
 
@@ -1156,15 +1188,7 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
         if (buffer)
             selected_texels[1] = texture_colors[stage];
         if (recipe == JOINT_GEOMETRY_TEXTURE_GATHER) {
-            /* Nonzero TCS level at exactly the expected tap for each domain. */
-            const unsigned control_tap[] = {9, 4, 1};
-            assert(domain < sizeof(control_tap) / sizeof(control_tap[0]));
-            for (unsigned i = 0; i < 16; ++i) {
-                const unsigned ramp = 3 * i + stage;
-                const unsigned red = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS
-                    ? (i == control_tap[domain] ? 255 : 0) : 16 + ramp;
-                selected_texels[i] = 0xff000000u | ((130 + ramp) << 16) | ((70 + ramp) << 8) | red;
-            }
+            fill_gather_texels(selected_texels, stage, domain, 4);
         } else if (cube_array || stencil) {
             const unsigned row_pitch = stencil ? 2 : 8;
             fill_layered_texels((uint8_t *)selected_texels, stage, domain, row_pitch, 2 * row_pitch);
@@ -1403,10 +1427,14 @@ int main(int argc, char **argv)
     const int ordinary_buffer = draw_option_domain(option, "--ordinary-buffer-textures-");
     const int ordinary_ms = draw_option_domain(option, "--ordinary-multisample-textures-");
     const int ordinary_layered = draw_option_domain(option, "--ordinary-layered-textures-");
+    const int ordinary_gather = draw_option_domain(option, "--ordinary-gather-textures-");
+    const int ordinary_border = draw_option_domain(option, "--ordinary-border-textures-");
     if (ordinary_arrays >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
     if (ordinary_buffer >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_BUFFER;
     if (ordinary_ms >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
     if (ordinary_layered >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_LAYERED;
+    if (ordinary_gather >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_GATHER;
+    if (ordinary_border >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_BORDER;
     const bool checked_textures = texture_recipe != JOINT_GEOMETRY_TEXTURE_NONE;
     enum joint_geometry_live_recipe recipe = JOINT_GEOMETRY_LIVE_NORMAL;
     if (!strcmp(option, "--uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_RECOVERY;
@@ -1445,6 +1473,10 @@ int main(int argc, char **argv)
         ordinary_domain = ordinary_ms;
     if (ordinary_layered >= 0)
         ordinary_domain = ordinary_layered;
+    if (ordinary_gather >= 0)
+        ordinary_domain = ordinary_gather;
+    if (ordinary_border >= 0)
+        ordinary_domain = ordinary_border;
     if (ordinary_full >= 0)
         ordinary_domain = ordinary_full;
     if (ordinary_mixed >= 0)
@@ -1493,7 +1525,7 @@ int main(int argc, char **argv)
               "--ordinary-full-patch-N|--ordinary-mixed-patch-N|"
               "--ordinary-full-patch-attributes-N|--ordinary-mixed-patch-attributes-N|"
               "--ordinary-sampler-arrays-N|--ordinary-buffer-textures-N|--ordinary-multisample-textures-N|"
-              "--ordinary-layered-textures-N|"
+              "--ordinary-layered-textures-N|--ordinary-gather-textures-N|--ordinary-border-textures-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N|"
               "--checked-textures|--buffer-textures|--gather-textures|--layered-textures|--multisample-textures|--border-textures|--sampler-arrays] "
               "[--gjp3-profile|--gjp4-profile] [--hold-companion-read [--paired-recovery]]\n",
