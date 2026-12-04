@@ -1139,6 +1139,73 @@ static void test_joint_geometry_submit(void)
     }
 }
 
+static void test_joint_geometry_texture_submit(void)
+{
+    struct native_kernel_session *session=native_kernel_session_create(7);
+    struct joint_geometry_drm_inputs inputs;
+    struct drm_opengpu_joint_texture_binding bindings[96];
+    struct drm_opengpu_joint_texture_bindings list={.bindings=(uintptr_t)bindings,.count=96};
+    struct joint_texture_capture *captured=NULL;
+    struct drm_opengpu_submit_tessellation_joint_geometry *request=&inputs.request;
+    u32 code,defaults,texels,table,entry,texture_root;
+
+    assert(session);test_next_handle=0;
+    code=test_gem(session,4096).handle;defaults=test_gem(session,4096).handle;texels=test_gem(session,4096).handle;
+    word(original_handle(session,code)->gem.vaddr,0,OPENGPU_SHADER_CEASE);
+    joint_geometry_drm_inputs_init(session,&inputs,session->context.id,0,code,defaults);
+    _Static_assert(offsetof(struct drm_opengpu_submit_tessellation_joint_geometry,texture_bindings)==160,
+        "checked texture tail replaces the versioned feedback tail");
+    for(u32 i=0;i<96;++i) {
+        bindings[i]=(struct drm_opengpu_joint_texture_binding){
+            .stage=i/16,.unit=i%16,
+            .texels={.handle=texels,.offset=64,.bytes=256},
+            .view={.format=OPENGPU_TEXTURE_FORMAT_RGBA8,.width=4,.height=4,.depth=1,.layers=1,.level_count=1,
+                .levels={{.row_pitch=16,.width=4,.height=4,.depth=1,.layers=1,.block_bytes=4}}},
+        };
+    }
+    assert(!joint_capture_textures((uintptr_t)&list,&captured) && captured->count==96);
+    for(u32 stage=0;stage<6;++stage)
+        assert(captured->source.maps[stage].active_mask==0xffff && captured->source.maps[stage].units[15]==15);
+    kvfree(captured);captured=NULL;
+    list.count=97;
+    assert(joint_capture_textures((uintptr_t)&list,&captured)==-EINVAL && !captured);
+    list.count=2;bindings[1].unit=0;
+    assert(joint_capture_textures((uintptr_t)&list,&captured)==-EINVAL && !captured);
+    list.count=1;bindings[0].stage=4;bindings[0].unit=95;
+
+    request->joint.version=OPENGPU_TESS_JOINT_GEOMETRY_TEXTURE_VERSION;
+    request->texture_bindings=1;
+    request->joint.out_syncobj=1;
+    session->joint_geometry_profile=inputs.profile;
+    session->context.vm.reserve_joint_lds=true;
+    assert(native_kernel_submit_joint_geometry(session,request,NULL,NULL)==-EOPNOTSUPP);
+    request->texture_bindings=(uintptr_t)&list;
+    session->joint_geometry_profile.version=OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION;
+    session->joint_geometry_profile.geometry_pixel_mask=true;
+    session->joint_geometry_profile.transform_feedback=true;
+    session->joint_geometry_profile.checked_textures=true;
+    struct native_original *image=original_handle(session,texels);
+    image->resv.write=calloc(1,sizeof(*image->resv.write));assert(image->resv.write);
+    image->resv.write->refs=1;
+    assert(native_kernel_submit_joint_geometry(session,request,NULL,NULL)==-ETIMEDOUT);
+    assert(!session->count && image->refs==1 && !session->sync[1].fence && request->joint.fence_seqno==0xfeed);
+    image->resv.write->signaled=true;
+    assert(!native_kernel_submit_joint_geometry(session,request,NULL,NULL));
+    assert(session->count==1 && image->refs==2 && session->sync[1].fence && request->joint.fence_seqno!=0xfeed);
+    const struct opengpu_sched_job *job=native_record(session,0);
+    assert(job && job->native_owner->joint_geometry_request.requires_checked_textures);
+    table=test_read_va(session,job->native_owner->joint_geometry_request.job_base+37*4);
+    entry=table+64+4*opengpu_six_stage_texture_attachment_word(4);
+    texture_root=test_read_va(session,entry);
+    assert(test_read_va(session,table)==0x47474102 && test_read_va(session,texture_root)==0x47585202);
+    assert(test_read_va(session,entry+4)==1 && test_read_va(session,entry+8)==95);
+    assert(!native_kernel_original_close(session,texels) && image->refs==1);
+    assert(!native_kernel_retire(session,0,-ECANCELED));
+    assert(!image->refs && !session->gpu.mmu.snapshot_leases && !session->context.vm.reservations);
+    assert(!native_kernel_session_destroy(session));
+    puts("checked texture ioctl: combined96, producer wait, placed GGA2, retained original and queued cancellation PASS (C only)");
+}
+
 int OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN(void)
 {
     native_test_profile();
@@ -1147,6 +1214,7 @@ int OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN(void)
     test_geometry_async_dispatch(s);
 #endif
     test_joint_geometry_submit();
+    test_joint_geometry_texture_submit();
     /* Traverse every driver-side admission allocation, including the raw
      * execution-chain node freed before drm_sched_job_arm on failure. */
     for(int gate=0;gate<4;gate++){

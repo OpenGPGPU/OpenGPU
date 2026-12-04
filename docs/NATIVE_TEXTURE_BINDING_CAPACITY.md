@@ -128,6 +128,11 @@ three domains. It verifies stage-root relocation, matching maps, physical
 read/write alias rejection across distinct GEM handles, and command
 admission only with the corresponding profile.
 
+The version-3 DRM fixture captures a 96-pair binding list, then submits a
+TCS view of the original GEM. It checks the producer fence before BUILD,
+the GGA2 placement, the reference after the file handle closes, and whole
+owner cleanup on queued cancellation.
+
 In the checked three-domain renderer, the captured GGA2 scope is retained
 with the range and reaches the TCS, TES and GS clients. The renderer
 elaboration verifies the nine grouped client connections. The GS transport
@@ -149,6 +154,7 @@ sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.TessellationGeometryClientTransportSpec opengpu.system.TessellationGeometryVertexTypedRangeTagSpec'
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_private_snapshot.py
 python3 -B scripts/test_protected_tessellation_joint.py --negative-controls
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_submit.py
 ```
 
 With the configured Mesa and DRM compiler inputs, build and replay the

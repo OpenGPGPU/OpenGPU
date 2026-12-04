@@ -844,15 +844,34 @@ struct opengpu_joint_geometry_plan {
 
 #define OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_VERSION 2u
 #define OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_DISCARD (1u << 0)
+#define OPENGPU_TESS_JOINT_GEOMETRY_TEXTURE_VERSION 3u
+/* The stage numbers are VS=0, FS=1, CS=2, GS=3, TCS=4 and TES=5.
+ * Each entry binds an API unit 0..95. The kernel chooses its private slot.
+ * Texture levels are relative to texels.offset. view.slot and view.pad are
+ * reserved zero. Clients exclude CPU writes to retained texels until the
+ * submission fence completes. The texture descriptions are copied at entry. */
+struct drm_opengpu_joint_texture_binding {
+    __u32 stage, unit;
+    struct drm_opengpu_compute_uniform_view texels;
+    struct drm_opengpu_compute_texture_view view;
+};
+struct drm_opengpu_joint_texture_bindings {
+    __aligned_u64 bindings;
+    __u32 count, pad;
+};
 /* Version 1 uses the common submission arrays with a GNQ7/8/9 root and
  * an additional immutable GS plan array of joint.range_count records.
  * An empty clear has no GS plans. The version-2 tail is zero in version 1.
  * Version 2 captures through an active object in joint.context_id. Success
- * returns joint.fence_seqno for both the draw and its checkpoint commit. */
+ * returns joint.fence_seqno for both the draw and its checkpoint commit.
+ * Version 3 captures the texture binding list. */
 struct drm_opengpu_submit_tessellation_joint_geometry {
     struct drm_opengpu_submit_tessellation_joint joint;
     __aligned_u64 geometry_plans;
-    __u32 feedback_id, feedback_flags;
+    union {
+        struct { __u32 feedback_id, feedback_flags; };
+        __aligned_u64 texture_bindings;
+    };
 };
 
 #define OPENGPU_JOINT_FEEDBACK_VERSION 1u
