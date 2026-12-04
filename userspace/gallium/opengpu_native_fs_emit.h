@@ -32,7 +32,7 @@ struct opengpu_native_fs_metadata {
 };
 struct opengpu_native_fs_program {
     struct opengpu_native_fs_metadata metadata;
-    uint64_t varying_mask;
+    uint64_t varying_mask, sample_varying_mask;
     uint32_t code[512], words;
 };
 /* Bounded original Mesa TGSI stream; unsupported instructions/resources/flow
