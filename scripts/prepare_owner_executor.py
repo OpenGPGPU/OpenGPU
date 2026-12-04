@@ -21,7 +21,7 @@ import prepare_native_owner_flashsim as owner
 import qualify_native_product_compiled as common
 import qualify_native_product_flashsim as flash
 from owner_resource_contract import (COMPUTE_STAGE, FULL_COMPUTE_CONTRACTS, PROFILE as FULL_PROFILE,
-    SAMPLE_PROFILE, IMAGE_FLOAT_PROFILE, SAMPLE_FACTORY_CONTRACTS,
+    SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_COVERAGE_STAGE, IMAGE_FLOAT_PROFILE, SAMPLE_FACTORY_CONTRACTS,
     TESSELLATION_UNIFORM_PROFILE, TESSELLATION_UNIFORM_STAGE)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -147,7 +147,7 @@ SAMPLE_CHECKERS = (
     'userspace/tests/fs_glsl_frontend.cpp', 'userspace/tests/fs_glsl_frontend.h',
     'userspace/tests/native_fs_compile.c',
     *(f'userspace/tests/native_sample_essl/{name}.frag' for name in
-      ('sample', 'mask-depth', 'mask-depth-keep', 'mrt', 'varying', 'signedness', 'truncation')))
+      ('sample', 'mask-depth', 'mask-depth-keep', 'mrt', 'varying', 'signedness', 'truncation', 'alpha-to-coverage')))
 # These generated includes are fully determined by the registered fixture
 # generators and original production bodies below. No missing arbitrary include
 # or required consumer is silently ignored.
@@ -222,6 +222,10 @@ def require(condition, message):
 
 def profile_contract(profile, kind):
     require(kind in KINDS, 'unknown owner executor kind')
+    if profile == SAMPLE_COVERAGE_PROFILE:
+        require(kind == 'native-sample', 'alpha-to-coverage requires the native sample probe')
+        return dict(profile=profile, ownerResourceVersion=2, ownerResourceStage=SAMPLE_COVERAGE_STAGE,
+                    fullResourceQualification=False)
     if profile == TESSELLATION_UNIFORM_PROFILE:
         require(kind == 'native-sample', 'checked tessellation uniforms require the native sample probe')
         return dict(profile=profile, ownerResourceVersion=2, ownerResourceStage=TESSELLATION_UNIFORM_STAGE,
@@ -272,7 +276,8 @@ def driver_files(kind, profile=owner.PROFILE):
     if kind == 'native-sample':
         float_probe = profile in (IMAGE_FLOAT_PROFILE, TESSELLATION_UNIFORM_PROFILE)
         geometry = ['scripts/image_float_native_sample_owner_driver.cpp', 'scripts/native_geometry_feedback_runtime.hpp']
-        return (geometry if float_probe else []) + [
+        coverage = ['scripts/sample_coverage_native_sample_owner_driver.cpp'] if profile==SAMPLE_COVERAGE_PROFILE else []
+        return (geometry if float_probe else coverage) + [
             'scripts/native_sample_owner_driver.cpp', 'scripts/native_sample_owner_runtime.hpp',
             'scripts/native_sample_owner_capture.hpp', *SHARED]
     if profile == COMPUTE_STAGE or profile in FULL_COMPUTE_CONTRACTS:

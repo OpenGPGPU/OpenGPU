@@ -237,9 +237,10 @@ def records(space, description, meta, code):
         draw.put(word, value, 33 if word in (337, 340) else 32)
     state = Record(128, 'opengpu_typed_fragment_state_abi.h', 'OPENGPU_TYPED_FRAGMENT_STATE_',
                    [0x47465301, 512, 1, 4, 7, 8, 9])
+    tests_version = 2 if description.get('caseId') == 'alpha-to-coverage' and samples > 1 else 1
     for word, value in {27: 1, 28: 4, 29: meta[7], 30: 15, 31: 4, 36: 7, 37: 9, 38: 8,
                         39: mode, 46: 1, 47: 1, 54: fs_pc, 55: 16, 56: 6,
-                        82: 1, 83: 7, 84: 1, 93: 1, 94: 1}.items():
+                        82: 1, 83: 7, 84: 1, 93: tests_version, 94: 1}.items():
         state.put(word, value)
     for engine, start in enumerate((48, 57, 63, 69)):
         base = resources[6, engine]

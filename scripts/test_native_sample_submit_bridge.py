@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import unittest
 
-from owner_resource_contract import FULL_WORDS, SAMPLE_WORDS, V1_WORDS
+from owner_resource_contract import FULL_WORDS, SAMPLE_COVERAGE_WORDS, SAMPLE_WORDS, V1_WORDS
 from test_native_submit import write_bodies
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +28,10 @@ def build_bridge(out: Path, sanitize: bool = False, live: bool = False) -> Path:
     auxiliary = [(0, 0x47550002), (0x60, 'GPU_CAP_UNIFIED_COMMANDS|GPU_CAP_PROTECTED_VM_STATE|GPU_CAP_COMPUTE_SCALAR_FPU|GPU_CAP_SHADER_CONFIG_INFO|GPU_CAP_NATIVE_PIXEL_FORMATS|(128u<<GPU_CAP_FRAGMENT_BATCH_SHIFT)'),
                  (0x68, 0x160), (0x320, 1048576), (0x158, 0x02020810)]
     tables = []
-    for name, source in (('sample', SAMPLE_WORDS), ('layered', FULL_WORDS), ('legacy', V1_WORDS)):
+    profiles = [('sample', SAMPLE_WORDS), ('layered', FULL_WORDS), ('legacy', V1_WORDS)]
+    if live:
+        profiles.append(('sample_coverage', SAMPLE_COVERAGE_WORDS))
+    for name, source in profiles:
         words = [(w['address'], w['value']) for w in source] + auxiliary
         body = ',\n'.join('{%#xu,%s}' % (a, v if isinstance(v, str) else '%#xu' % v) for a, v in words)
         tables.append('static const struct native_kernel_profile_word %s_expected_profile[%d]={\n%s\n};\n'

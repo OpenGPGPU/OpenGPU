@@ -12,6 +12,7 @@ import shlex
 import struct
 import subprocess
 from native_sample_compiler_inputs import MESA_LIBRARIES, MESA_UNITS
+from native_sample_owner_oracle import CASES
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -95,9 +96,7 @@ def main():
     run(cxx + san + ['-Wl,--gc-sections'] + objects + ['-Wl,--start-group'] + libraries + ['-Wl,--end-group'] +
         shlex.split(os.environ.get('OPENGPU_MESA_LINK_LIBS', '-lz -lexpat')) + ['-ldl', '-lm', '-pthread', '-o', binary], 'link')
     prefix = '#version 310 es\n#extension GL_OES_sample_variables : require\nprecision highp float;\nprecision highp int;\n'
-    expected = {'sample': (7, 1, 0, 0), 'mask-depth': (7, 1, 1, 1), 'mask-depth-keep': (7, 1, 1, 1), 'mrt': (3, 15, 0, 0),
-                'varying': (18, 8, 0, 0), 'signedness': (5, 1, 0, 0), 'truncation': (3, 1, 0, 0)}
-    for name in expected:
+    for name, metadata in CASES.items():
         source = ROOT / 'userspace/tests/native_sample_essl' / (name + '.frag')
         for version in (6, 7):
             output = artifacts / (name + '-abi' + str(version) + '.ognsf')
@@ -106,7 +105,7 @@ def main():
             assert data[:8] == b'OGNSF001'
             fields = struct.unpack_from('<15I', data, 8)
             assert fields[:5] == (1, version, 75 if version == 6 else 77, 512, (93 if version == 6 else 95) * 512)
-            assert fields[5:9] == expected[name], (name, fields)
+            assert fields[5:9] == metadata, (name, fields)
             assert fields[9:14] == (1, int(version == 7), 128, 16, 4)
             assert 0 < fields[14] <= 512 and len(data) == 68 + fields[14] * 4
             from native_fs_cpu_oracle import verify
@@ -126,7 +125,8 @@ def main():
         output = artifacts / (name + '.ognsf')
         run([binary, source, output, 6], 'reject-' + name, 4 if name in ('flow', 'flat', 'over-budget') else 3)
         assert not output.exists()
-    print('NATIVE_SAMPLE_ESSL_CPU PASS actualMesa=22.3.6 programs=14 ABI=6,7 oracleCases=42 capacities=128/16/4 gpuExecution=false')
+    print(f'NATIVE_SAMPLE_ESSL_CPU PASS actualMesa=22.3.6 programs={2 * len(CASES)} ABI=6,7 '
+          f'oracleCases={6 * len(CASES)} capacities=128/16/4 gpuExecution=false')
 
 
 if __name__ == '__main__':

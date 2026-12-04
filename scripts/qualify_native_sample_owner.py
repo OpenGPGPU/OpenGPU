@@ -18,8 +18,8 @@ import uuid
 
 from native_sample_compiler_inputs import snapshot, check_dependencies, sha256
 from native_sample_owner_protocol import strict_json
-from native_sample_owner_oracle import CASES, program
-from owner_resource_contract import SAMPLE_PROFILE
+from native_sample_owner_oracle import CASES, program, case_owner_profile
+from owner_resource_contract import SAMPLE_PROFILE, SAMPLE_FACTORY_CONTRACTS
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,8 +54,9 @@ def checked_inputs(args):
     subprocess.run([args.executor_checker_python, checker, '--stage', 'check', '--kind', 'native-sample',
         '--qualification', args.executor_qualification, '--executor', args.executor], check=True)
     record = strict_json(args.executor_qualification)
-    expected = dict(schema='opengpu-owner-executor-v1', kind='native-sample', profile=SAMPLE_PROFILE,
-        source_root=str(ROOT), ownerResourceVersion=2, ownerResourceStage='geometry-compute-sample',
+    owner_profile = case_owner_profile(args.case)
+    expected = dict(schema='opengpu-owner-executor-v1', kind='native-sample', profile=owner_profile,
+        source_root=str(ROOT), ownerResourceVersion=2, ownerResourceStage=SAMPLE_FACTORY_CONTRACTS[owner_profile][0],
         fullResourceQualification=False, executorBuildVerified=True, sourceQualificationRequired=True,
         gpuExecution=False, clockQualified=False, fpsQualified=False)
     require(all(type(record.get(k)) is type(v) and record[k] == v for k,v in expected.items()),
@@ -135,7 +136,7 @@ def producer_command(args, *, gpu, source, cpu, image, name, case, samples):
 def case_matrix(case, samples):
     require(case == 'all' or case in CASES, 'unknown original sample source')
     require(samples in ('all','1','2','4'), 'invalid sample selection')
-    selected = CASES if case == 'all' else (case,)
+    selected = (name for name in CASES if case_owner_profile(name) == SAMPLE_PROFILE) if case == 'all' else (case,)
     counts = (1,2,4) if samples == 'all' else (int(samples),)
     return tuple((name,count) for name in selected for count in counts)
 
@@ -152,7 +153,8 @@ def run_case(args, *, gpu, source, cpu, temporary, image, case, samples):
             '--executor',args.executor,'--executor-qualification',args.executor_qualification,
             '--executor-checker',args.executor_checker,'--executor-checker-python',args.executor_checker_python,
             '--bridge-command',argv_file,'--bridge-container-name',name,
-            '--program',cpu/'programs'/f'{case}-abi6.ognsf','--case',case,'--timeout',str(args.timeout)],
+            '--program',cpu/'programs'/f'{case}-abi6.ognsf','--case',case,'--samples',str(samples),
+            '--timeout',str(args.timeout)],
             start_new_session=True,env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',TMPDIR=str(temporary)))
         require(process.wait() == 0, 'actual original ESSL sample case failed: '+case+'/'+str(samples))
     finally:
@@ -173,7 +175,8 @@ def main():
     parser.add_argument('--mesa-build',type=Path,default=gpu/'depends/mesa-build')
     parser.add_argument('--library-directory',type=Path,default=gpu/'depends/aarch64-root/lib')
     parser.add_argument('--compiler-image',default='gpu-gtk-ci-check:latest')
-    parser.add_argument('--case',choices=('all',*CASES),default='all')
+    parser.add_argument('--case',choices=('all',*CASES),default='all',
+        help='all selects the GSS1 cases; alpha-to-coverage selects the GSS2 owner')
     parser.add_argument('--samples',choices=('all','1','2','4'),default='all')
     parser.add_argument('--timeout',type=int,default=3600)
     args = parser.parse_args()

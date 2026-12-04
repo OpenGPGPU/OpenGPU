@@ -30,17 +30,21 @@ def check_manifest(manifest,*,rtl_emitted=True):
     if type(manifest) is not dict:raise RuntimeError('Owner manifest must be an object')
     from owner_resource_contract import (COMPUTE_STAGE, COMPUTE_WORDS, PROFILE as FULL_PROFILE,
         FULL_STAGE, FULL_WORDS, SAMPLE_PROFILE, SAMPLE_STAGE, SAMPLE_WORDS,
+        SAMPLE_COVERAGE_PROFILE, SAMPLE_COVERAGE_STAGE, SAMPLE_COVERAGE_WORDS,
         IMAGE_FLOAT_PROFILE, IMAGE_FLOAT_STAGE, IMAGE_FLOAT_WORDS,
         TESSELLATION_UNIFORM_PROFILE, TESSELLATION_UNIFORM_STAGE)
     compute_stage = manifest.get('profile') == COMPUTE_STAGE
     full_resources = manifest.get('profile') == FULL_PROFILE
     tessellation_uniforms = manifest.get('profile') == TESSELLATION_UNIFORM_PROFILE
     float_resources = manifest.get('profile') == IMAGE_FLOAT_PROFILE or tessellation_uniforms
-    sample_resources = manifest.get('profile') == SAMPLE_PROFILE or float_resources
+    sample_coverage = manifest.get('profile') == SAMPLE_COVERAGE_PROFILE
+    sample_resources = manifest.get('profile') == SAMPLE_PROFILE or float_resources or sample_coverage
     if not tessellation_uniforms and 'tessellationUniforms' in manifest:
         raise RuntimeError('Checked tessellation uniforms require their distinct owner factory')
     if not float_resources and 'imageFloatExchange' in manifest:
         raise RuntimeError('Float exchange metadata requires its distinct owner factory')
+    if not sample_coverage and 'nativeSampleAlphaToCoverage' in manifest:
+        raise RuntimeError('Alpha-to-coverage metadata requires its distinct owner factory')
     if 'assertionMode' in manifest and (not sample_resources or
             manifest['assertionMode'] != 'inline' or not rtl_emitted):
         raise RuntimeError('Inline assertions require the emitted complete sample factory')
@@ -48,7 +52,9 @@ def check_manifest(manifest,*,rtl_emitted=True):
             ('nativeSampleShading','nativeSampleTransport','nativeFragmentVersions',
              'tessellationFragmentImages','tessellationSampleShading')):
         raise RuntimeError('Sample transport metadata requires its distinct owner factory')
-    expected_words = IMAGE_FLOAT_WORDS if float_resources else SAMPLE_WORDS if sample_resources else FULL_WORDS if full_resources else COMPUTE_WORDS if compute_stage else EXPECTED_WORDS
+    expected_words = (IMAGE_FLOAT_WORDS if float_resources else SAMPLE_COVERAGE_WORDS if sample_coverage else
+                      SAMPLE_WORDS if sample_resources else FULL_WORDS if full_resources else
+                      COMPUTE_WORDS if compute_stage else EXPECTED_WORDS)
     required={'version':1,'profile':PROFILE,'computeUnits':2,'frameWidth':640,'frameHeight':480,
         'lanes':16,'warps':8,'transactionsPerCu':16,'axiDataBytes':32,'engines':4,
         'nativeMaxWidth':2048,'nativeMaxHeight':2048,'pagedCapacity':65536,'payloadBytes':524288,
@@ -71,6 +77,9 @@ def check_manifest(manifest,*,rtl_emitted=True):
     if float_resources:
         required.update(profile=IMAGE_FLOAT_PROFILE, ownerResourceStage=IMAGE_FLOAT_STAGE,
             computeFeatureFlags=0x3fffff, imageFloatExchange=True)
+    if sample_coverage:
+        required.update(profile=SAMPLE_COVERAGE_PROFILE, ownerResourceStage=SAMPLE_COVERAGE_STAGE,
+                        nativeSampleAlphaToCoverage=True)
     if tessellation_uniforms:
         required.update(profile=TESSELLATION_UNIFORM_PROFILE, ownerResourceStage=TESSELLATION_UNIFORM_STAGE,
                         tessellationUniforms=True)
@@ -115,18 +124,19 @@ def prepared(out):
     return record
 
 def prepare(out, heap, compute_stage=False, full_resources=False, sample_resources=False,
-            inline_assertions=False, float_resources=False, tessellation_uniforms=False):
+            inline_assertions=False, float_resources=False, tessellation_uniforms=False, sample_coverage=False):
     from owner_resource_contract import (COMPUTE_STAGE, PROFILE as FULL_PROFILE, SAMPLE_PROFILE,
-        IMAGE_FLOAT_PROFILE, TESSELLATION_UNIFORM_PROFILE)
+        IMAGE_FLOAT_PROFILE, TESSELLATION_UNIFORM_PROFILE, SAMPLE_COVERAGE_PROFILE)
     selected = [(entry, profile) for enabled, entry, profile in (
         (compute_stage, 'PrepareOwnerResourceHost', COMPUTE_STAGE),
         (full_resources, 'PrepareOwnerResourceFullHost', FULL_PROFILE),
         (sample_resources, 'PrepareOwnerResourceSampleHost', SAMPLE_PROFILE),
+        (sample_coverage, 'PrepareOwnerResourceSampleHost', SAMPLE_COVERAGE_PROFILE),
         (float_resources, 'PrepareOwnerResourceImageFloatHost', IMAGE_FLOAT_PROFILE),
         (tessellation_uniforms, 'PrepareOwnerResourceTessellationUniformHost', TESSELLATION_UNIFORM_PROFILE),
     ) if enabled]
     if len(selected) > 1: raise RuntimeError('Select one exact owner factory')
-    if inline_assertions and not (sample_resources or float_resources or tessellation_uniforms):
+    if inline_assertions and not (sample_resources or sample_coverage or float_resources or tessellation_uniforms):
         raise RuntimeError('Inline assertions require the complete sample factory')
     entry, expected_profile = selected[0] if selected else ('PrepareNativeOwnerHost', PROFILE)
     if out.exists():raise RuntimeError('Owner preparation requires a new output directory')
@@ -148,7 +158,8 @@ def prepare(out, heap, compute_stage=False, full_resources=False, sample_resourc
         command=['sbt','-J-Xmx'+heap,'-J-XX:ActiveProcessorCount=2','-J-Djava.io.tmpdir='+jvm_directory,
             '-Dopengpu.fullHostQualification=1',
             'Test / runMain opengpu.system.'+entry+' '+argument+
-            (' --inline-assertions' if inline_assertions else '')]
+            (' --inline-assertions' if inline_assertions else '')+
+            (' --alpha-to-coverage' if sample_coverage else '')]
         subprocess.run(command,cwd=ROOT,env=environment,check=True)
         if staged_lowering:
             # The JVM has exited. Lower the serialized input with the same
@@ -195,6 +206,8 @@ def main():
                         help='prepare the distinct full geometry/compute/feedback owner factory')
     factories.add_argument('--sample-resources',action='store_true',
                         help='prepare the distinct complete sample-plane geometry/compute owner factory')
+    factories.add_argument('--sample-coverage',action='store_true',
+                        help='prepare the distinct GSS2 sample owner with alpha-to-coverage')
     factories.add_argument('--image-float-resources',action='store_true',
                         help='prepare the distinct complete sample owner with R32F exchange')
     factories.add_argument('--tessellation-uniforms', action='store_true',
@@ -207,16 +220,16 @@ def main():
     args=parser.parse_args();out=args.output.resolve()
     os.environ['PYTHONDONTWRITEBYTECODE']='1'
     if not out.is_relative_to(ROOT/'.artifacts'):parser.error('--output must be inside this checkout .artifacts')
-    if (args.compute_stage or args.full_resources or args.sample_resources or args.image_float_resources
+    if (args.compute_stage or args.full_resources or args.sample_resources or args.sample_coverage or args.image_float_resources
             or args.tessellation_uniforms) and args.stage!='prepare':
         parser.error('factory options select only a fresh preparation')
     if args.inline_assertions and (args.stage!='prepare' or not (
-            args.sample_resources or args.image_float_resources or args.tessellation_uniforms)):
+            args.sample_resources or args.sample_coverage or args.image_float_resources or args.tessellation_uniforms)):
         parser.error('--inline-assertions requires --stage prepare with a complete sample factory')
     if args.stage=='prepare':
         heap = args.java_heap or ('5G' if args.image_float_resources or args.tessellation_uniforms else '24G')
         prepare(out, heap, args.compute_stage, args.full_resources, args.sample_resources,
-                args.inline_assertions, args.image_float_resources, args.tessellation_uniforms)
+                args.inline_assertions, args.image_float_resources, args.tessellation_uniforms, args.sample_coverage)
     elif args.stage=='generate':
         if args.flashsim_dir is None:parser.error('--stage generate requires --flashsim-dir')
         OwnerRunner(out,args.flashsim_dir,args.shards).generate()

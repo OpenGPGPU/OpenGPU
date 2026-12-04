@@ -26,7 +26,7 @@ class Qualification(unittest.TestCase):
         self.out = Path(self.temp.name)
         self.args = argparse.Namespace(executor=self.out/'executor',executor_qualification=self.out/'qualification.json',
             executor_checker=q.ROOT/'scripts/prepare_owner_executor.py',executor_checker_python=Path(sys.executable),
-            mesa=self.out/'mesa',mesa_build=self.out/'mesa-build',library_directory=self.out/'lib',timeout=30)
+            mesa=self.out/'mesa',mesa_build=self.out/'mesa-build',library_directory=self.out/'lib',timeout=30,case='all')
 
     def qualification(self):
         self.args.executor.write_bytes(b'tiny identity fixture, never a DUT');self.args.executor.chmod(0o755)
@@ -82,6 +82,8 @@ class Qualification(unittest.TestCase):
         matrix=q.case_matrix('all','all');self.assertEqual(len(matrix),21)
         self.assertEqual(len(set(matrix)),21)
         self.assertEqual(q.case_matrix('mask-depth-keep','4'),(('mask-depth-keep',4),))
+        self.assertEqual(q.case_matrix('alpha-to-coverage','all'),
+                         tuple(('alpha-to-coverage', samples) for samples in (1,2,4)))
         self.assertEqual(q.BUILD_SOURCE.count('scripts/test_native_sample_essl.py'),1)
         self.assertIn('build_bridge(out/"live",sanitize=True,live=True)',q.BUILD_SOURCE)
         gpu=q.ROOT;source=self.out/'archive';cpu=self.out/'cpu';image='sha256:'+'1'*64
@@ -108,8 +110,20 @@ class Qualification(unittest.TestCase):
             self.assertNotIn(source/'scripts/native_sample_owner_controller.py',argv)
             self.assertIn('--bridge-container-name',argv)
             self.assertEqual(argv[argv.index('--case')+1],'sample')
+            self.assertEqual(argv[argv.index('--samples')+1],'4')
             self.assertEqual(argv[argv.index('--program')+1],cpu/'programs/sample-abi6.ognsf')
         self.assertEqual(events,['group','container'])
+
+    def test_coverage_case_requires_its_exact_executor_before_cpu_work(self):
+        original = self.qualification()
+        self.args.case = 'alpha-to-coverage'
+        with patch.object(q.subprocess,'run'):
+            with self.assertRaisesRegex(ValueError,'wrong native sample qualification'):
+                q.checked_inputs(self.args)
+            selected = q.case_owner_profile(self.args.case)
+            coverage = dict(original, profile=selected, ownerResourceStage=q.SAMPLE_FACTORY_CONTRACTS[selected][0])
+            self.args.executor_qualification.write_text(json.dumps(coverage))
+            q.checked_inputs(self.args)
 
     def test_build_failure_always_checks_container_after_group(self):
         process=Mock();process.wait.side_effect=subprocess.TimeoutExpired('cpu-build',30)
