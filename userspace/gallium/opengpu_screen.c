@@ -326,6 +326,9 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
 {
     (void)screen;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (sample_count > 1 && opengpu_screen_joint_textures(screen) &&
+        opengpu_gallium_sampled_multisample_format(format, target, sample_count, storage_sample_count, bindings))
+        return sample_count <= opengpu_screen_joint_frame_limits(screen)->samples;
     if (format == PIPE_FORMAT_R32G32B32A32_UINT && (bindings & PIPE_BIND_RENDER_TARGET)) {
         const struct opengpu_native_frame_limits *limits = opengpu_screen_joint_frame_limits(screen);
         unsigned samples = sample_count ? sample_count : 1;
@@ -442,6 +445,12 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
         if (!joint_color_layout(screen, templ, &image))
             return NULL;
         joint_color = true;
+        bytes = image.bytes;
+    } else if (templ->nr_samples > 1 && (templ->bind & PIPE_BIND_SAMPLER_VIEW)) {
+        if (!screen_is_format_supported(screen, templ->format, templ->target,
+                templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
+            !opengpu_gallium_sampled_multisample_layout(templ, &image))
+            return NULL;
         bytes = image.bytes;
     } else
 #endif
