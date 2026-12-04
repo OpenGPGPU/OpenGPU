@@ -40,12 +40,21 @@ class TextureSampleExecuteUnit(
     stage: Int = 0,
     groupedTexture: Boolean = false,
     instructionSnapshots: Boolean = true,
-    streamBurst: Boolean = true
+    streamBurst: Boolean = true,
+    sixStageTexture: Boolean = false
 ) extends Module {
-  require(stage >= 0 && stage <= 2)
+  def this(
+      config: GpuConfig,
+      stage: Int,
+      groupedTexture: Boolean,
+      instructionSnapshots: Boolean,
+      streamBurst: Boolean
+  ) = this(config, stage, groupedTexture, instructionSnapshots, streamBurst, false)
+  require(stage >= 0 && stage <= (if (sixStageTexture) 5 else 2))
   private val laneWidth = math.max(1, log2Ceil(config.lanes))
   val io = IO(new Bundle {
     val grouped = if (groupedTexture) Some(new NativeRgba8TextureClientIO) else None
+    val bindingMap = if (sixStageTexture) Some(Input(new SixStageTextureMap)) else None
     val in = Flipped(Decoupled(new ScalarIssuedInstruction(config)));
     val vectorIn = Flipped(Decoupled(new VectorTextureRequest(config)))
     val commit = Decoupled(new ScalarCommitRequest(config));
@@ -76,12 +85,21 @@ class TextureSampleExecuteUnit(
   private val data = Reg(Vec(config.lanes, UInt(32.W))); private val scalarData = Reg(UInt(32.W))
   private val status = RegInit(0.U(3.W)); private val faultValid = RegInit(false.B);
   private val faultAddress = Reg(UInt(32.W))
-  private val plannedFetch = Reg(new ShaderTextureFetchRequest(true, if (stage == 2) 2 else 1));
+  private val plannedFetch = Reg(
+    new ShaderTextureFetchRequest(true, if (sixStageTexture) 3 else if (stage == 2) 2 else 1)
+  );
   private val planned = Reg(new ShaderTextureSampleRequest); private val started = RegInit(false.B);
   private val noFill = RegInit(false.B)
-  private val sample = Module(new ShaderTextureSampleUnit(config, stage, groupedTexture = groupedTexture));
+  private val sample = Module(
+    new ShaderTextureSampleUnit(config, stage, groupedTexture = groupedTexture, sixStageTexture = sixStageTexture)
+  );
   private val fetch = Module(
-    new ShaderTextureFetchUnit(config, capturedCoordinates = true, stageWidth = if (stage == 2) 2 else 1)
+    new ShaderTextureFetchUnit(
+      config,
+      capturedCoordinates = true,
+      stageWidth = if (sixStageTexture) 3 else if (stage == 2) 2 else 1,
+      sixStageTexture = sixStageTexture
+    )
   )
   private val enterStream = WireDefault(false.B)
   private val mainCommitSelected = WireDefault(true.B)
@@ -89,8 +107,12 @@ class TextureSampleExecuteUnit(
   private val incomingVectorFree = WireDefault(true.B)
   private val resumingStream = WireDefault(false.B)
   private val snapshotHit = WireDefault(false.B)
-  private val size = Module(new ShaderTextureSizeUnit(config, stage));
+  private val size = Module(new ShaderTextureSizeUnit(config, stage, sixStageTexture));
   private val plannedSize = Reg(new ShaderTextureSizeRequest)
+  if (sixStageTexture) {
+    sample.io.bindingMap.get := io.bindingMap.get; fetch.io.bindingMap.get := io.bindingMap.get;
+    size.io.bindingMap.get := io.bindingMap.get
+  }
   io.memoryRequest.valid := Mux(
     query,
     size.io.memoryRequest.valid,

@@ -19,8 +19,10 @@ object ShaderTextureResources {
       NativeTypedGraphicsLayout.Field(prefix + "address", base + 1, r.address)
     )
 }
-class ShaderTextureRootRecord(stageWidth: Int = 1) extends Bundle {
-  require(stageWidth == 1 || stageWidth == 2)
+class ShaderTextureRootRecord(stageWidth: Int = 1, val sixStageTexture: Boolean = false) extends Bundle {
+  def this(stageWidth: Int) = this(stageWidth, false)
+  require(if (sixStageTexture) stageWidth == 3 else stageWidth == 1 || stageWidth == 2)
+  val bindingMap = if (sixStageTexture) Some(new SixStageTextureMap) else None
   val identity = new GraphicsWorkIdentity; val stage = UInt(stageWidth.W); val bindingCount = UInt(32.W)
   val bindingsBase = UInt(32.W); val bindingsLimit = UInt(33.W)
   val imagesBase = UInt(32.W); val imagesLimit = UInt(33.W)
@@ -42,11 +44,15 @@ object ShaderTextureRootLayout {
       Field("imagesLimit", 12, d.imagesLimit),
       Field("samplersBase", 14, d.samplersBase),
       Field("samplersLimit", 16, d.samplersLimit)
-    )
+    ) ++
+      d.bindingMap.toSeq.flatMap(m =>
+        Seq(Field("activeMask", 18, m.activeMask)) ++ (0 until 8).map(i => Field("apiMap." + i, 19 + i, m.words(i)))
+      )
   }
 }
-class ShaderTextureBindingRecord(stageWidth: Int = 1) extends Bundle {
-  require(stageWidth == 1 || stageWidth == 2)
+class ShaderTextureBindingRecord(stageWidth: Int = 1, sixStageTexture: Boolean = false) extends Bundle {
+  def this(stageWidth: Int) = this(stageWidth, false)
+  require(if (sixStageTexture) stageWidth == 3 else stageWidth == 1 || stageWidth == 2)
   val identity = new GraphicsWorkIdentity; val stage = UInt(stageWidth.W); val unit = UInt(32.W)
   val imageHandle = UInt(32.W); val samplerHandle = UInt(32.W); val expectedType = UInt(2.W); val target = UInt(3.W)
 }

@@ -11,9 +11,12 @@ import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse}
 /** Ordinary one-register scalar/vector retirement for typed component fetch. Inactive vector lanes retain oldVd. Any
   * active-lane failure suppresses the entire destination write. The first fault remains owned through completion.
   */
-class TexelFetchExecuteUnit(config: GpuConfig = GpuConfig(), stage: Int = 0) extends Module {
-  require(stage >= 0 && stage <= 2)
+class TexelFetchExecuteUnit(config: GpuConfig = GpuConfig(), stage: Int = 0, sixStageTexture: Boolean = false)
+    extends Module {
+  def this(config: GpuConfig, stage: Int) = this(config, stage, false)
+  require(stage >= 0 && stage <= (if (sixStageTexture) 5 else 2))
   val io = IO(new Bundle {
+    val bindingMap = if (sixStageTexture) Some(Input(new SixStageTextureMap)) else None
     val in = Flipped(Decoupled(new ScalarIssuedInstruction(config)));
     val vectorIn = Flipped(Decoupled(new VectorTextureRequest(config)))
     val commit = Decoupled(new ScalarCommitRequest(config));
@@ -42,8 +45,15 @@ class TexelFetchExecuteUnit(config: GpuConfig = GpuConfig(), stage: Int = 0) ext
   io.vectorIn.ready := phase === State.idle && !io.cancel && selectVector
   io.busy := phase =/= State.idle; io.status := status; io.faultAddressValid := faultValid;
   io.faultAddress := faultAddress
-  private val fetch = Module(new ShaderTextureFetchUnit(config, stageWidth = if (stage == 2) 2 else 1));
+  private val fetch = Module(
+    new ShaderTextureFetchUnit(
+      config,
+      stageWidth = if (sixStageTexture) 3 else if (stage == 2) 2 else 1,
+      sixStageTexture = sixStageTexture
+    )
+  );
   io.memoryRequest <> fetch.io.memoryRequest; fetch.io.memoryResponse <> io.memoryResponse
+  if (sixStageTexture) fetch.io.bindingMap.get := io.bindingMap.get
   fetch.io.in.valid := phase === State.offer; fetch.io.in.bits.resources := resources;
   fetch.io.in.bits.identity := identity; fetch.io.in.bits.stage := stage.U
   fetch.io.in.bits.unit := units(lane); fetch.io.in.bits.packet := packets(lane);

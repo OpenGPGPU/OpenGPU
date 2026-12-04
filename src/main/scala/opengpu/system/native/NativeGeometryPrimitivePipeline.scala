@@ -23,8 +23,19 @@ class NativeGeometryPrimitivePipeline(
     commandIdWidth: Int,
     numComputeUnits: Int,
     rawOutputs: Boolean = false,
-    exclusiveGsSequence: Boolean = false
+    exclusiveGsSequence: Boolean = false,
+    sixStageTexture: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      commandIdWidth: Int,
+      numComputeUnits: Int,
+      rawOutputs: Boolean,
+      exclusiveGsSequence: Boolean
+  ) =
+    this(config, p, commandIdWidth, numComputeUnits, rawOutputs, exclusiveGsSequence, false)
+  // Preserve the previous complete JVM constructor and default behavior.
   def this(
       config: GpuConfig,
       p: VertexShaderStageConfig,
@@ -35,13 +46,14 @@ class NativeGeometryPrimitivePipeline(
     this(config, p, commandIdWidth, numComputeUnits, rawOutputs, false)
   require(numComputeUnits > 0 && commandIdWidth > 0)
   val io = IO(new Bundle {
+    val stageTextures = if (sixStageTexture) Some(Input(new SixStageTextureTaskResources)) else None
     val task = Flipped(Decoupled(new NativeGeometryPrimitivePipelineTask(p, commandIdWidth)))
     val primitive = Decoupled(new GeometryMappedPrimitive(p))
     val completion = Decoupled(new GeometryPrimitivePipelineResult)
     val nextSequenceExclusive = if (exclusiveGsSequence) Some(Output(UInt(65.W))) else None
     val shared = Flipped(new SharedCuGraphicsPort(config, commandIdWidth, numComputeUnits, geometryAvailable = true))
-    val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 1))
-    val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
+    val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, if (sixStageTexture) 2 else 1))
+    val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, if (sixStageTexture) 2 else 1)))
     val invalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val invalidateDone = Decoupled(new CacheLineInvalidate(config))
     val cancel = Input(Bool()); val busy = Output(Bool())
@@ -60,16 +72,28 @@ class NativeGeometryPrimitivePipeline(
   private val input = Module(new NativeGeometryInputMapper(p))
   private val scheduler = Module(new GeometrySharedCuScheduler(config, commandIdWidth, numComputeUnits))
   private val output = Module(new GeometryPrimitiveOutput(p, flatShading = !rawOutputs))
-  private val uniform = Module(
-    new ShaderUniformExecuteUnit(config, GeometryUniformResources.stage, geometryAvailable = true)
-  )
+  private val uniform =
+    if (!sixStageTexture)
+      Some(Module(new ShaderUniformExecuteUnit(config, GeometryUniformResources.stage, geometryAvailable = true)))
+    else None
+  private val sampler =
+    if (sixStageTexture) Some(Module(new CheckedStageTextureCuService(config, commandIdWidth, numComputeUnits, Seq(3))))
+    else None
+  private val textureScope = if (sixStageTexture) Some(Reg(new SixStageTextureTaskResources)) else None
+  private val serviceBusy = uniform.map(_.io.busy).getOrElse(false.B) || sampler.map(_.io.busy).getOrElse(false.B)
   private val active = phase =/= idle && phase =/= report
   private val stopping = cancelled || io.cancel || outputFault
   io.busy := phase =/= idle
-  input.io.in.valid := phase === idle && io.task.valid && !io.cancel
+  private val textureLegal =
+    if (sixStageTexture)
+      SixStageTextureTaskResources.legal(io.stageTextures.get) &&
+      io.stageTextures.get.identity.asUInt === io.task.bits.input.program.identity.asUInt
+    else true.B
+  input.io.in.valid := phase === idle && io.task.valid && !io.cancel && textureLegal
   input.io.in.bits := io.task.bits.input
-  io.task.ready := phase === idle && !io.cancel && input.io.in.ready
+  io.task.ready := phase === idle && !io.cancel && Mux(textureLegal, input.io.in.ready, true.B)
   when(io.task.fire) {
+    if (sixStageTexture) textureScope.get := io.stageTextures.get
     saved := io.task.bits; result := 0.U.asTypeOf(result); cancelled := false.B; outputFault := false.B;
     mapperBusy := false.B; workerRetired := false.B
     sequence := io.task.bits.firstSequence; result.nextSequence := io.task.bits.firstSequence
@@ -78,6 +102,7 @@ class NativeGeometryPrimitivePipeline(
     }
     result.taskId := io.task.bits.input.taskId; result.inputPrimitiveId := io.task.bits.input.primitive.primitiveId
     phase := inputWait
+    when(!textureLegal) { result.status := GeometryInvocationStatus.invalid; phase := report }
   }
   when(active && io.cancel) { cancelled := true.B }
   scheduler.io.task.valid := phase === inputWait && input.io.task.valid && !stopping
@@ -131,7 +156,8 @@ class NativeGeometryPrimitivePipeline(
   // The decoder's captured native-uniform route requires both permissions.
   // Only the immutable scalar GS profile is admitted by the private code
   // validator; its other native texture/image/storage operations are rejected.
-  io.shared.nativeResources := saved.input.program.uniforms.version === GeometryUniformResources.version.U
+  io.shared.nativeResources := saved.input.program.uniforms.version === GeometryUniformResources.version.U ||
+    (if (sixStageTexture) textureScope.get.stage(3).resources.version === 2.U else false.B)
   io.shared.uniformResources := saved.input.program.uniforms.version === GeometryUniformResources.version.U
   io.shared.invalidate <> io.invalidate; io.invalidateDone <> io.shared.invalidateDone
 
@@ -140,42 +166,57 @@ class NativeGeometryPrimitivePipeline(
   )
   assert(PopCount(selected) <= 1.U, "one GS invocation can own only one physical CU")
   private val client = Reg(UInt(math.max(1, log2Ceil(numComputeUnits)).W))
-  uniform.io.in.valid := (0 until numComputeUnits)
-    .map(i => selected(i) && io.shared.texture(i).scalar.valid)
-    .reduce(_ || _)
-  uniform.io.in.bits := Mux1H(selected, io.shared.texture.map(_.scalar.bits))
-  uniform.io.vectorIn.valid := (0 until numComputeUnits)
-    .map(i => selected(i) && io.shared.texture(i).vector.valid)
-    .reduce(_ || _)
-  uniform.io.vectorIn.bits := Mux1H(selected, io.shared.texture.map(_.vector.bits))
-  when(uniform.io.in.fire || uniform.io.vectorIn.fire) { client := PriorityEncoder(selected) }
-  uniform.io.resources := saved.input.program.uniforms; uniform.io.identity := saved.input.program.identity
-  // This scalar GS dialect has no writable staging or ordinary memory access.
-  uniform.io.privateBase := 0.U; uniform.io.privateLimit := 0.U
-  // An issued CU instruction must transfer before cancellation reaches the
-  // service, just as held memory requests and launches must first transfer.
-  uniform.io.cancel := uniform.io.busy && stopping
-  io.memoryRequest <> uniform.io.memoryRequest; uniform.io.memoryResponse <> io.memoryResponse
-  private val matchingClient = VecInit((0 until numComputeUnits).map(i => selected(i) && client === i.U))
-  // A cancelled/faulted worker may retire its physical CU before a held
-  // instruction result drains. Its real tagged completion authorizes local
-  // discard; never send that old result to a later task using the same CU.
-  private val discard = stopping && (workerRetired || io.shared.completion.fire) && !matchingClient.asUInt.orR
-  uniform.io.commit.ready := discard || Mux1H(matchingClient, io.shared.texture.map(_.scalarWriteback.ready))
-  uniform.io.vectorCommit.ready := discard || Mux1H(matchingClient, io.shared.texture.map(_.vectorWriteback.ready))
-  for (i <- 0 until numComputeUnits) {
-    val port = io.shared.texture(i)
-    port.scalar.ready := selected(i) && uniform.io.in.ready;
-    port.vector.ready := selected(i) && uniform.io.vectorIn.ready
-    port.scalarWriteback.valid := uniform.io.commit.valid && matchingClient(i);
-    port.scalarWriteback.bits := uniform.io.commit.bits
-    port.vectorWriteback.valid := uniform.io.vectorCommit.valid && matchingClient(i);
-    port.vectorWriteback.bits := uniform.io.vectorCommit.bits
+  if (sixStageTexture) {
+    val u = sampler.get
+    u.io.texture <> io.shared.texture; u.io.namespace := textureScope.get;
+    u.io.uniforms(0) := 0.U.asTypeOf(u.io.uniforms(0))
+    u.io.uniforms(0).resources := saved.input.program.uniforms; u.io.selectedStage := 0.U
+    u.io.commandId := saved.commandId; u.io.owned := io.shared.owned; u.io.taskIds := io.shared.taskIds
+    u.io.active := active; u.io.retired := workerRetired || io.shared.completion.fire
+    u.io.begin := io.task.fire; u.io.launch := io.shared.launch.fire; u.io.cancel := stopping
+    io.memoryRequest <> u.io.memoryRequest; u.io.memoryResponse <> io.memoryResponse
+    when(u.io.fault && active) { outputFault := true.B }
+  } else {
+    uniform.get.io.in.valid := (0 until numComputeUnits)
+      .map(i => selected(i) && io.shared.texture(i).scalar.valid)
+      .reduce(_ || _)
+    uniform.get.io.in.bits := Mux1H(selected, io.shared.texture.map(_.scalar.bits))
+    uniform.get.io.vectorIn.valid := (0 until numComputeUnits)
+      .map(i => selected(i) && io.shared.texture(i).vector.valid)
+      .reduce(_ || _)
+    uniform.get.io.vectorIn.bits := Mux1H(selected, io.shared.texture.map(_.vector.bits))
+    when(uniform.get.io.in.fire || uniform.get.io.vectorIn.fire) { client := PriorityEncoder(selected) }
+    uniform.get.io.resources := saved.input.program.uniforms; uniform.get.io.identity := saved.input.program.identity
+    // This scalar GS dialect has no writable staging or ordinary memory access.
+    uniform.get.io.privateBase := 0.U; uniform.get.io.privateLimit := 0.U
+    // An issued CU instruction must transfer before cancellation reaches the
+    // service, just as held memory requests and launches must first transfer.
+    uniform.get.io.cancel := uniform.get.io.busy && stopping
+    io.memoryRequest <> uniform.get.io.memoryRequest; uniform.get.io.memoryResponse <> io.memoryResponse
+    val matchingClient = VecInit((0 until numComputeUnits).map(i => selected(i) && client === i.U))
+    // A cancelled/faulted worker may retire its physical CU before a held
+    // instruction result drains. Its real tagged completion authorizes local
+    // discard; never send that old result to a later task using the same CU.
+    val discard = stopping && (workerRetired || io.shared.completion.fire) && !matchingClient.asUInt.orR
+    uniform.get.io.commit.ready := discard || Mux1H(matchingClient, io.shared.texture.map(_.scalarWriteback.ready))
+    uniform.get.io.vectorCommit.ready := discard || Mux1H(
+      matchingClient,
+      io.shared.texture.map(_.vectorWriteback.ready)
+    )
+    for (i <- 0 until numComputeUnits) {
+      val port = io.shared.texture(i)
+      port.scalar.ready := selected(i) && uniform.get.io.in.ready;
+      port.vector.ready := selected(i) && uniform.get.io.vectorIn.ready
+      port.scalarWriteback.valid := uniform.get.io.commit.valid && matchingClient(i);
+      port.scalarWriteback.bits := uniform.get.io.commit.bits
+      port.vectorWriteback.valid := uniform.get.io.vectorCommit.valid && matchingClient(i);
+      port.vectorWriteback.bits := uniform.get.io.vectorCommit.bits
+    }
+    when(
+      (uniform.get.io.commit.valid || uniform.get.io.vectorCommit.valid) && uniform.get.io.status =/= 0.U &&
+        uniform.get.io.status =/= ShaderUniformStatus.cancelled.U
+    ) { outputFault := true.B }
   }
-  when(
-    (uniform.io.commit.valid || uniform.io.vectorCommit.valid) && uniform.io.status =/= 0.U &&
-      uniform.io.status =/= ShaderUniformStatus.cancelled.U
-  ) { outputFault := true.B }
   io.shared.trap.ready := active
   // The scalar texture backend terminates a cancelled uniform instruction
   // through its tagged load-fault path (writeRd=false). Drain that physical
@@ -209,7 +250,7 @@ class NativeGeometryPrimitivePipeline(
   }
   when(io.primitive.fire) { mapperBusy := false.B; result.producedPrimitives := result.producedPrimitives + 1.U }
   when(output.io.fault.fire) { mapperBusy := false.B; outputFault := true.B }
-  scheduler.io.completion.ready := phase === running && !mapperBusy && !output.io.in.valid && !uniform.io.busy && !io.memoryRequest.valid && !launches.io.deq.valid
+  scheduler.io.completion.ready := phase === running && !mapperBusy && !output.io.in.valid && !serviceBusy && !io.memoryRequest.valid && !launches.io.deq.valid
   when(scheduler.io.completion.fire) {
     result.completedInvocations := scheduler.io.completion.bits.completedInvocations; result.nextSequence := sequence
     if (exclusiveGsSequence) exclusiveResult.get := exclusive.get
@@ -221,5 +262,5 @@ class NativeGeometryPrimitivePipeline(
     phase := report
   }
   io.completion.valid := phase === report; io.completion.bits := result
-  when(io.completion.fire) { assert(!uniform.io.busy); phase := idle }
+  when(io.completion.fire) { assert(!serviceBusy); phase := idle }
 }
