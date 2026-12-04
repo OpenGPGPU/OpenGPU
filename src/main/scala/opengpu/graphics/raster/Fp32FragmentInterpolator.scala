@@ -5,30 +5,32 @@ import chisel3.util._
 import chisel3.experimental.hierarchy.{instantiable, public}
 import opengpu.util.BlockPrefixAdder
 
-/** RNE conversion of a signed raster edge, including the signed64 minimum. Keep its exponent separate so products do
-  * not overflow at FP32 boundaries.
+/** RNE conversion of a signed raster edge, including its signed minimum. Keep its exponent separate so products do not
+  * overflow at FP32 boundaries.
   */
-private[graphics] class FragmentEdgeRounding extends Bundle {
-  val negative = Bool(); val nonzero = Bool(); val exponent = UInt(6.W)
+private[graphics] class FragmentEdgeRounding(inputWidth: Int = 64) extends Bundle {
+  val negative = Bool(); val nonzero = Bool(); val exponent = UInt(log2Ceil(inputWidth).W)
   val significand = UInt(24.W); val increment = Bool()
 }
 private[graphics] object FragmentEdgeFloat {
   def magnitude(value: SInt): UInt = {
-    require(value.getWidth == 64)
+    val width = value.getWidth
     val bits = value.asUInt; val negative = value < 0.S
-    val negate = Module(new BlockPrefixAdder(64))
+    val negate = Module(new BlockPrefixAdder(width))
     negate.io.a := ~bits; negate.io.b := 0.U; negate.io.carryIn := true.B
-    Mux(negative, negate.io.sum(63, 0), bits)
+    Mux(negative, negate.io.sum(width - 1, 0), bits)
   }
   def prepare(magnitude: UInt, negative: Bool): FragmentEdgeRounding = {
-    require(magnitude.getWidth == 64)
+    val width = magnitude.getWidth
+    require(width >= 26)
     val leadingZeros = PriorityEncoder(Reverse(magnitude))
-    val top = 63.U - leadingZeros
-    val normalized = (magnitude << leadingZeros)(63, 0)
-    val truncated = normalized(63, 40)
-    val out = Wire(new FragmentEdgeRounding)
+    val top = (width - 1).U - leadingZeros
+    val normalized = (magnitude << leadingZeros)(width - 1, 0)
+    val truncated = normalized(width - 1, width - 24)
+    val out = Wire(new FragmentEdgeRounding(width))
     out.negative := negative; out.nonzero := magnitude.orR; out.exponent := top
-    out.significand := truncated; out.increment := normalized(39) && (normalized(38, 0).orR || truncated(0))
+    out.significand := truncated
+    out.increment := normalized(width - 25) && (normalized(width - 26, 0).orR || truncated(0))
     out
   }
   def round(value: FragmentEdgeRounding): ClipFloat = {
