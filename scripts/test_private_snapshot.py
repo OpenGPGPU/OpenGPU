@@ -19,7 +19,8 @@ with tempfile.TemporaryDirectory(prefix="opengpu-private-snapshot-", dir=tempora
     end = source.index("\n}\n", start) + 2
     (Path(temporary) / "native_enqueue_under_test.inc").write_text(source[start:end])
     environment = dict(os.environ, TMPDIR=temporary)
-    for name in ("opengpu_private_snapshot_test", "opengpu_native_frame_snapshot_test", "opengpu_native_enqueue_test"):
+    for name in ("opengpu_private_snapshot_test", "opengpu_native_frame_snapshot_test", "opengpu_native_enqueue_test",
+                 "opengpu_six_stage_texture_snapshot_test"):
         flags = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"]
         if os.environ.get("OPENGPU_TEST_SANITIZERS") == "1":
             flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
