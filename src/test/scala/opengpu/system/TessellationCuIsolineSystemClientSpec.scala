@@ -133,6 +133,8 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
     val original = sys.props.get("opengpu.tessellationTexturePrograms").map(Paths.get(_))
     val linked = original.nonEmpty
     val grouped = sys.props.get("opengpu.tessellationGroupedTexture").contains("1")
+    val buffer = sys.props.get("opengpu.tessellationBufferTexture").contains("1")
+    require(!buffer || (linked && !grouped), "buffer textures require the original linked buffer programs")
     original.foreach { dir =>
       assert(Files.readString(dir.resolve("layout.args")).trim == "2 4 2 4 0 5")
     }
@@ -239,6 +241,9 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
       )
       val format = TextureImageFormat.id(if (grouped) "RGBA8" else if (linked) "R32F" else "R32UI")
       val resultType = if (linked || grouped) 0 else 1
+      val target = if (buffer) TextureImageTarget.buffer else TextureImageTarget.image2D
+      val bufferCount = 2
+      val secondBufferTexel = 4.5f
       val identity = Seq[BigInt](7, 11, 13)
       def words(address: Int, values: Seq[BigInt]): Unit =
         values.zipWithIndex.foreach { case (value, index) => sampler.putWord(address + 4 * index, value) }
@@ -254,9 +259,9 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
             s.image,
             s.image + 128,
             0,
-            s.samplerState,
+            if (buffer) 0 else s.samplerState,
             0,
-            s.samplerState + 64,
+            if (buffer) 0 else s.samplerState + 64,
             0,
             s.active
           ) ++ s.map
@@ -264,13 +269,13 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
         words(
           s.selected,
           Seq[BigInt](SixStageTextureResources.bindingMagic, 64, 1) ++ identity ++
-            Seq[BigInt](s.id, 95, 0, 0, resultType, 0)
+            Seq[BigInt](s.id, 95, 0, 0, resultType, target)
         )
         words(
           s.image,
           Seq[BigInt](BigInt("47584901", 16), 128, 1) ++ identity ++ Seq[BigInt](
             0,
-            0,
+            target,
             format,
             0,
             0,
@@ -291,7 +296,7 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
           s.level,
           Seq[BigInt](BigInt("47584c01", 16), 128, 1) ++ identity ++ Seq[BigInt](
             0,
-            0,
+            target,
             0,
             s.texels,
             s.texels + 64,
@@ -301,7 +306,7 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
             1,
             1,
             1,
-            4,
+            if (buffer) 0 else 4,
             0,
             0,
             0,
@@ -311,11 +316,17 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
             4
           )
         )
-        words(
-          s.samplerState,
-          Seq[BigInt](BigInt("47585301", 16), 64, 1) ++ identity ++
-            Seq[BigInt](0, if (grouped) 1 else 0, if (grouped) 1 else 0, 0, 0, 0, 0, 0x41700000, 0, 3)
-        )
+        if (buffer) {
+          words(s.image + 28 * 4, Seq[BigInt](bufferCount, bufferCount * 4))
+          words(s.level + 25 * 4, Seq[BigInt](bufferCount, bufferCount * 4))
+          sampler.putWord(s.texels + 4, BigInt(java.lang.Float.floatToRawIntBits(secondBufferTexel)))
+        } else {
+          words(
+            s.samplerState,
+            Seq[BigInt](BigInt("47585301", 16), 64, 1) ++ identity ++
+              Seq[BigInt](0, if (grouped) 1 else 0, if (grouped) 1 else 0, 0, 0, 0, 0, 0x41700000, 0, 3)
+          )
+        }
         sampler.putWord(s.texels, s.value)
         groupMemory.foreach(_.putWord(s.texels, s.value))
       }
@@ -370,7 +381,11 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
             val vertex = d.io.out.bits.vertices(i)
             if (linked) {
               inputPosition.zipWithIndex.foreach { case (value, component) => vertex(component).expect(value.U) }
-              vertex(4).expect(expectedExport.U)
+              val export = if (buffer) {
+                val texel = if (segment + i == segments) secondBufferTexel else 1.5f
+                java.lang.Float.floatToRawIntBits(texel + bufferCount)
+              } else expectedExport
+              vertex(4).expect(export.U)
             } else {
               vertex(0).expect(endpoints(segment + i).U)
               vertex(1).expect(expectedSample.U)
@@ -435,6 +450,7 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
             .subsetOf(stageReads.map(_.address.toInt).toSet)
         )
         assert(texelMemory.seen.exists(r => r.address == s.texels && !r.write))
+        if (buffer) assert(!stageReads.exists(_.address == s.samplerState))
       }
       if (grouped) assert(groupedResults.forall(_ > 0))
       val heldTexel = BigInt(stages.last.texels)
@@ -454,6 +470,8 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
         allowTrap = false
       }
       start(); finish(0, 2 * segments)
+      if (buffer)
+        info("TESS_BUFFER_TEXTURE_CU originalMesa=true tcsSegments=2 tesTexelIndices=0,1 size=2 samplerReads=0")
     }
   }
 

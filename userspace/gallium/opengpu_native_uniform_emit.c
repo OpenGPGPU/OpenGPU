@@ -24,6 +24,7 @@ struct build {
     struct opengpu_native_fragment_metadata_v2 *v2;
     const struct opengpu_native_tess_texture_link *texture;
     uint32_t samplers;
+    struct opengpu_checked_texture_views texture_views;
     uint64_t sample_varyings, sampled_centroid_varyings;
     uint64_t default_varyings, explicit_centroid_varyings;
     unsigned interpolation_version;
@@ -155,7 +156,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
                 if (q >= pos + n)
                     return -1;
                 memcpy(&detail, t + q++, 4);
-                if (!opengpu_checked_texture_token(&detail))
+                if (!opengpu_checked_texture_token(i.Opcode, &detail))
                     return -1;
             }
             if (i.NumDstRegs) {
@@ -257,7 +258,7 @@ static int declaration(struct build *b, const struct tgsi_full_declaration *d)
             d->Declaration.Semantic || d->Declaration.Dimension || d->Declaration.Interpolate || d->Declaration.Local)
             return -1;
         if (d->Declaration.File == TGSI_FILE_SAMPLER_VIEW)
-            return d->SamplerView.Resource == TGSI_TEXTURE_2D ? 0 : -1;
+            return opengpu_checked_texture_view(&b->texture_views, first, last, d->SamplerView.Resource);
         for (unsigned i = first; i <= last; ++i) {
             const uint32_t bit = UINT32_C(1) << i;
             if ((b->samplers & bit) || !(b->texture->samplers & bit))
@@ -432,16 +433,22 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         sampler->Indirect || slot >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE ||
         !(b->samplers & (UINT32_C(1) << slot)))
         return -1;
+    const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
+    if (buffer != !!(b->texture_views.buffers & (UINT32_C(1) << slot)))
+        return -1;
     if (function == 6) {
-        if ((mask & ~3u) || source(b, coord, 0, 27, false))
+        if (mask & ~(buffer ? 1u : 3u))
             return -1;
+        if (buffer) splat(b, 27, 0);
+        else if (source(b, coord, 0, 27, false)) return -1;
     } else {
-        if (source(b, coord, 0, 26, false) || source(b, coord, 1, 27, false))
+        if (source(b, coord, 0, 26, false) || (!buffer && source(b, coord, 1, 27, false)))
             return -1;
+        if (buffer) splat(b, 27, 0);
         custom1_vector(b, 3, 0, 0, 26, 27);
-        splat(b, 27, 0);
+        if (!buffer) splat(b, 27, 0);
         custom1_vector(b, 3, 1, 0, 27, 27);
-        const bool explicit_lod = operation == TGSI_OPCODE_TXL || operation == TGSI_OPCODE_TXF;
+        const bool explicit_lod = !buffer && (operation == TGSI_OPCODE_TXL || operation == TGSI_OPCODE_TXF);
         if (explicit_lod && source(b, coord, 3, 26, false))
             return -1;
         custom1_vector(b, 3, 2, 0, 27, explicit_lod ? 26 : 27);

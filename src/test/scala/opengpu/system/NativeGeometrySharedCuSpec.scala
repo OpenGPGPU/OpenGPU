@@ -289,6 +289,8 @@ class NativeGeometrySharedCuSpec extends AnyFlatSpec {
 
   it should "execute checked GS texture instructions through the shared CU pool and drain physical replies before reuse" in {
     val original = sys.props.get("opengpu.geometryTextureProgram").map(Paths.get(_))
+    val bufferTexture = sys.props.get("opengpu.geometryBufferTexture").contains("1")
+    require(!bufferTexture || original.nonEmpty, "buffer textures require the original linked buffer program")
     val positions = Seq[BigInt](0x3e800000, 0, 0, 0x3f800000)
     val manual = Vector[BigInt](0x05f00513) ++ (0 until 8).map(i => geometry(3) | (BigInt(i) << 12)) ++
       Vector(geometry(4, 14, 10), geometry(5, 15, 10), geometry(6, 16, 10)) ++
@@ -334,6 +336,7 @@ class NativeGeometrySharedCuSpec extends AnyFlatSpec {
       code.zipWithIndex.foreach { case (word, index) => codeMemory.putWord(pc + 4 * index, word) }
       val root = 0x10000; val bindings = 0x11000; val image = 0x12000
       val level = 0x13000; val sampler = 0x14000; val texels = 0x15000
+      val target = if (bufferTexture) TextureImageTarget.buffer else TextureImageTarget.image2D
       val selected = bindings + 31 * 64
       val mask = BigInt(1) << 31; val mapped = BigInt(95) << 21
       val identity = Seq[BigInt](7, 8, 9)
@@ -342,20 +345,34 @@ class NativeGeometrySharedCuSpec extends AnyFlatSpec {
       put(
         root,
         Seq[BigInt](SixStageTextureResources.rootMagic, 128, 1) ++ identity ++
-          Seq[BigInt](3, 32, bindings, selected + 64, 0, image, image + 128, 0, sampler, 0, sampler + 64, 0, mask) ++
+          Seq[BigInt](
+            3,
+            32,
+            bindings,
+            selected + 64,
+            0,
+            image,
+            image + 128,
+            0,
+            if (bufferTexture) 0 else sampler,
+            0,
+            if (bufferTexture) 0 else sampler + 64,
+            0,
+            mask
+          ) ++
           Seq.fill(7)(BigInt(0)) :+ mapped
       )
       put(
         selected,
-        Seq[BigInt](SixStageTextureResources.bindingMagic, 64, 1) ++ identity ++ Seq[BigInt](3, 95, 0, 0, 0, 0)
+        Seq[BigInt](SixStageTextureResources.bindingMagic, 64, 1) ++ identity ++ Seq[BigInt](3, 95, 0, 0, 0, target)
       )
       put(
         image,
         Seq[BigInt](0x47584901, 128, 1) ++ identity ++
           Seq[BigInt](
             0,
-            0,
-            TextureImageFormat.id("RGBA8"),
+            target,
+            TextureImageFormat.id(if (bufferTexture) "R32F" else "RGBA8"),
             0,
             0,
             1,
@@ -374,11 +391,37 @@ class NativeGeometrySharedCuSpec extends AnyFlatSpec {
       put(
         level,
         Seq[BigInt](0x47584c01, 128, 1) ++ identity ++
-          Seq[BigInt](0, 0, 0, texels, texels + 64, 0, texels, 1, 1, 1, 1, 4, 0, 0, 0, 0, 0, 0, 4)
+          Seq[BigInt](
+            0,
+            target,
+            0,
+            texels,
+            texels + 64,
+            0,
+            texels,
+            1,
+            1,
+            1,
+            1,
+            if (bufferTexture) 0 else 4,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            4
+          )
       )
-      put(sampler, Seq[BigInt](0x47585301, 64, 1) ++ identity ++ Seq[BigInt](0, 1, 1, 0, 0, 0, 0, 0x41700000, 0, 3))
-      val rgba = BigInt("ff0000ff", 16)
-      descriptors.putWord(texels, rgba); data.putWord(texels, rgba)
+      if (bufferTexture) {
+        put(image + 28 * 4, Seq[BigInt](2, 8))
+        put(level + 25 * 4, Seq[BigInt](2, 8))
+        put(texels, Seq[BigInt](0x3f800000, 0x3fe00000))
+      } else {
+        put(sampler, Seq[BigInt](0x47585301, 64, 1) ++ identity ++ Seq[BigInt](0, 1, 1, 0, 0, 0, 0, 0x41700000, 0, 3))
+        val rgba = BigInt("ff0000ff", 16)
+        descriptors.putWord(texels, rgba); data.putWord(texels, rgba)
+      }
       var outputs = 0
       var owners = BigInt(0)
       val traps = mutable.ArrayBuffer.empty[(BigInt, BigInt, BigInt)]
@@ -396,7 +439,8 @@ class NativeGeometrySharedCuSpec extends AnyFlatSpec {
           result.vertexCount.expect(1.U)
           val vertex = result.vertices(0)
           positions.zipWithIndex.foreach { case (value, index) => vertex.position(index).expect(value.U) }
-          if (original.nonEmpty) vertex.varyings(0)(0).expect("h40100000".U)
+          if (bufferTexture) vertex.varyings(0)(0).expect("h40000000".U)
+          else if (original.nonEmpty) vertex.varyings(0)(0).expect("h40100000".U)
           else {
             vertex.varyings(0)(0).expect("h3f800000".U)
             vertex.varyings(0)(1).expect("h3f800000".U)
@@ -420,7 +464,8 @@ class NativeGeometrySharedCuSpec extends AnyFlatSpec {
         outputs = 0; zero(d.io.task.bits); zero(d.io.textureScope.get)
         val t = d.io.task.bits; val q = t.input.primitive; val g = t.input.program
         t.commandId.poke(4.U); t.firstSequence.poke(10.U); t.input.taskId.poke(19.U)
-        ids(q.identity); q.primitiveId.poke(27.U); q.topology.poke(1.U); q.kind.poke(1.U); q.vertexCount.poke(2.U)
+        ids(q.identity); q.primitiveId.poke((if (bufferTexture) 1 else 27).U)
+        q.topology.poke(1.U); q.kind.poke(1.U); q.vertexCount.poke(2.U)
         for (i <- 0 until 2) {
           ids(q.vertices(i).identity)
           positions.zipWithIndex.foreach { case (value, index) => q.vertices(i).position(index).poke(value.U) }
@@ -449,6 +494,7 @@ class NativeGeometrySharedCuSpec extends AnyFlatSpec {
       }
       submit(); finish(0, 1)
       assert((descriptors.seen ++ data.seen).exists(_.address == texels))
+      if (bufferTexture) assert(!descriptors.seen.exists(_.address == sampler))
       val address = BigInt(texels)
       for (m <- Seq(descriptors, data)) { m.seen.clear(); m.holdResponseAt = Set(address) }
       submit(); until(Seq(descriptors, data).exists(_.pending.exists(_.address == address)))
@@ -460,6 +506,7 @@ class NativeGeometrySharedCuSpec extends AnyFlatSpec {
       submit(); finish(3, 0)
       Seq(descriptors, data).foreach(_.faultAt = Set.empty)
       submit(); finish(0, 1)
+      if (bufferTexture) info("GS_BUFFER_TEXTURE_CU originalMesa=true texelIndex=1 size=2 export=2.0 samplerReads=0")
     }
   }
 }

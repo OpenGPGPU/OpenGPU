@@ -81,6 +81,43 @@ mapping limit, not a reduction of the native 2^27-texel count capacity.
 These copied views alone do not establish general visibility or composed
 execution. GLES buffer capabilities remain disabled.
 
+## Checked graphics compiler and tessellation
+
+The checked graphics compilers lower `texelFetch(samplerBuffer, index)`
+to a one-dimensional captured fetch and `textureSize(samplerBuffer)` to
+a scalar size result at level zero. The buffer declaration must match the
+instruction target.
+
+Original Mesa 22.3.6 TCS, TES and GS shaders passed Linux ASan/UBSan
+compilation and immutable RX checks at API unit 95. The checked snapshot
+test preserved the original read-only buffer range beside a separate
+stage's mip chain and omitted the buffer stage's sampler table.
+
+The two-CU isoline fixture ran the same compiled TCS and TES programs. The
+TCS produced two segments. The TES read distinct texels at indices 0 and 1
+and added the buffer size, yielding 3.5 and 6.5. The fixture checked zero
+sampler-record reads, cancellation with an outstanding response, a late
+read fault and healthy reuse.
+
+The GS shared-CU fixture passed the original GLSL program's fetch at
+primitive index 1 and its size check. It exported 2.0, issued zero sampler
+reads and passed cancellation, read-fault and reuse checks.
+
+```sh
+python3 -B scripts/test_tessellation_uniform_frontend.py --texture --sanitize --build "$OUT"
+python3 -B scripts/test_tessellation_uniform_frontend.py --scalar-geometry --sanitize --build "$GS_OUT"
+sbt -batch -Dopengpu.simBackend=verilator \
+  -Dopengpu.tessellationBufferTexture=1 \
+  -Dopengpu.tessellationTexturePrograms="$OUT/programs/texture-buffer" \
+  'testOnly opengpu.system.TessellationCuIsolineSystemClientSpec -- -z "route real TCS and TES samples"'
+sbt -batch -Dopengpu.simBackend=verilator \
+  -Dopengpu.geometryBufferTexture=1 \
+  -Dopengpu.geometryTextureProgram="$GS_OUT/programs/geometry-texture-buffer/native-gs.words" \
+  'testOnly opengpu.system.NativeGeometrySharedCuSpec -- -z "execute checked GS texture instructions"'
+```
+
+Full protected five-stage rendering and public API exposure remain pending.
+
 ## Native transport discovery
 
 GCR1 `FLAGS` adds two independent version flags without changing its layout:

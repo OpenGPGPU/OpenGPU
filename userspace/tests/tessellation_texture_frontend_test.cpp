@@ -15,12 +15,11 @@ static void save_program(const std::string &path, const opengpu_native_tess_prog
     assert(!fclose(file));
 }
 
-int main(int argc, char **argv)
+static void compile_case(const std::string &input, const std::string &output, bool buffer)
 {
-    assert(argc == 3);
-    const std::string source = std::string(argv[1]) + "/texture";
-    const std::string output = std::string(argv[2]) + "/texture";
-    const std::string vs = source + ".vert", tc = source + ".tesc", te = source + ".tese", fs = source + ".frag";
+    const std::string source = input + "/texture";
+    const std::string stages = source + (buffer ? "-buffer" : "");
+    const std::string vs = source + ".vert", tc = stages + ".tesc", te = stages + ".tese", fs = source + ".frag";
     const char *files[] = {vs.c_str(), tc.c_str(), te.c_str(), nullptr, fs.c_str()};
     void *link = opengpu_tess_frontend_texture_compile(files, (output + "/actual").c_str());
     assert(link);
@@ -36,8 +35,13 @@ int main(int argc, char **argv)
             if ((inst & 127) == 0x2b && function >= 3 && function <= 6)
                 ++operations[function];
         }
-        assert(operations[3] == (i ? 16u : 8u) && operations[4] == 4);
-        assert(operations[5] == 4 * i && operations[6] == 2 * i);
+        if (buffer) {
+            assert(operations[3] == 8 && operations[4] == 0);
+            assert(operations[5] == 4 && operations[6] == i);
+        } else {
+            assert(operations[3] == (i ? 16u : 8u) && operations[4] == 4);
+            assert(operations[5] == 4 * i && operations[6] == 2 * i);
+        }
         save_program(output + (i ? "/native-tes.words" : "/native-tcs.words"), programs[i]);
     }
     const auto &c = programs[0].layout;
@@ -48,5 +52,13 @@ int main(int argc, char **argv)
                    c.output_vertices, c.output_components, c.patch_components, e.output_components) > 0);
     assert(!fclose(layout));
     opengpu_tess_frontend_destroy(link);
-    puts("Original Mesa TCS/TES static API95 sample, fetch and size compile passed");
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 3);
+    const std::string output = argv[2];
+    compile_case(argv[1], output + "/texture", false);
+    compile_case(argv[1], output + "/texture-buffer", true);
+    puts("Original Mesa TCS/TES API95 2D sample/fetch/size and buffer fetch/size compile passed");
 }
