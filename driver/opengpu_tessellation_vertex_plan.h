@@ -14,6 +14,7 @@ struct opengpu_tessellation_vertex_outer_source_v2 {
     const struct opengpu_tessellation_vertex_outer_range_v2 *ranges;
     u32 invocation_count, range_count;
     struct opengpu_tessellation_vertex_source_profile profile;
+    u32 texture_units[3];
 };
 
 /* Internal BUILD result. Caller releases roots with the function below. Values

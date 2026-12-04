@@ -242,6 +242,7 @@ int opengpu_tessellation_vertex_source_append(struct opengpu_private_snapshot *o
     program=(struct opengpu_native_program_profile){.staging_bytes=c->source.plan.scratch.bytes,.capacity=128,.stage=0,
         .version=gvs_word(c->draw,346),.attributes=gvs_word(c->draw,35),.varyings=gvs_word(c->draw,345),
         .scalar_fpu=c->source.profile.scalar_fpu,.owned_uniforms=uniforms.present[0]};
+    memcpy(program.texture_units, c->source.texture_units, sizeof(program.texture_units));
     ret=opengpu_native_program_snapshot_append(owner,&c->source.plan.program,&program,gvs_copy,c,&code);
     if(ret)goto done;
     if(uniforms.present[0])gvs_put(c->draw,506,1);

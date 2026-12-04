@@ -143,7 +143,8 @@ class VertexShaderStage(
     payloadOwner: Int = 0,
     groupedTexture: Boolean = false,
     imageAvailable: Boolean = false,
-    drawSlices: Boolean = false
+    drawSlices: Boolean = false,
+    checkedTextures: Boolean = false
 ) extends Module {
   require(config.xLen == 32 && config.lanes >= 4 && config.lanes % 4 == 0)
   private val capacity = config.lanes * config.warps
@@ -159,6 +160,7 @@ class VertexShaderStage(
   val io = IO(new Bundle {
     val grouped = if (groupedTexture) Some(new NativeRgba8TextureClientIO) else None
     val draw = Flipped(Decoupled(new VertexShaderDraw(p)))
+    val stageTextures = Option.when(checkedTextures)(Input(new SixStageTextureStageResources))
     val slice = if (drawSlices) Some(Input(new VertexInputSlice)) else None
     val out = Decoupled(new ShadedVertexRecord(p))
     val completion = Decoupled(new VertexShaderCompletion)
@@ -199,8 +201,15 @@ class VertexShaderStage(
     shader.io.imageTask.get := c.io.captured
   }
   private val texture = Module(
-    new NativeShaderTextureUnit(config, stage = 0, groupedTexture = groupedTexture, uniformAvailable = true)
+    new NativeShaderTextureUnit(
+      config,
+      stage = 0,
+      groupedTexture = groupedTexture,
+      uniformAvailable = true,
+      sixStageTexture = checkedTextures
+    )
   )
+  private val capturedTextures = io.stageTextures.map(stage => RegEnable(stage, io.draw.fire))
   if (groupedTexture) { io.grouped.get <> texture.io.grouped.get }
   private val transport = payload.map(q => Module(new FragmentPayloadTransport(config, q, payloadOwner, 1)))
   private val metadata = Module(new L2SramArray(metaDepth, 128, useSramBlackBoxes))
@@ -384,10 +393,13 @@ class VertexShaderStage(
   private val textureEnds = PopCount(Seq(texture.io.commit.fire, texture.io.vectorCommit.fire))
   textureInstructions := textureInstructions + textureStarts - textureEnds
   assert(textureEnds <= textureInstructions + textureStarts, "vertex texture completion must retain its instruction")
-  texture.io.resources := draw.resources; texture.io.identity := draw.input.identity
+  texture.io.resources := capturedTextures.map(_.resources).getOrElse(draw.resources)
+  capturedTextures.foreach(stage => texture.io.bindingMap.get := stage.bindingMap)
+  texture.io.identity := draw.input.identity
   texture.io.uniforms.get := draw.uniforms; texture.io.privateBase.get := draw.scratch.base
   texture.io.privateLimit.get := draw.scratch.base +& prefixBytes
-  texture.io.clearParameters := shader.io.launch.valid && shader.io.launch.ready
+  texture.io.clearParameters := (shader.io.launch.valid && shader.io.launch.ready) ||
+    (checkedTextures.B && io.draw.fire)
   texture.io.cancel := externalCancel || status =/= 0.U; texture.io.invalidate := io.draw.fire
   texture.io.texFormat := draw.sampler.format; texture.io.texBase := draw.sampler.base
   texture.io.texWidth := draw.sampler.texWidth; texture.io.texHeight := draw.sampler.texHeight
@@ -409,7 +421,7 @@ class VertexShaderStage(
   private val shaderFault = shader.io.trap.valid || (shader.io.completion.valid && !shader.io.completion.bits.success)
   private val inputFault = input.io.completion.valid && input.io.completion.bits.status =/= 0.U
   private val dataFault = stageResponse.valid && stageResponse.bits.fault
-  private val textureFault = texture.io.responseFault
+  private val textureFault = texture.io.responseFault || texture.io.hardFault.getOrElse(false.B)
   private val stop =
     status =/= 0.U || externalCancel || inputFault || dataFault || textureFault || coordinateFault || shaderFault || allocationFault || releaseFault
   transport.foreach(_.io.pool.cancel := stop)
@@ -567,7 +579,9 @@ class VertexShaderStage(
         val s = draw.scratch
         val (invalid, bounds) =
           VertexShaderDescriptor.errors(draw, p, config, prefixEnd, imageCapture.map(_.io.invalid).getOrElse(false.B))
-        when(invalid) {
+        val invalidTextures =
+          capturedTextures.map(stage => !SixStageTextureStageResources.legal(stage)).getOrElse(false.B)
+        when(invalid || invalidTextures) {
           fail(VertexInputStatus.invalidDescriptor.U, s.base); phase := drain
         }.elsewhen(bounds) {
           fail(VertexInputStatus.bounds.U, s.base); phase := drain

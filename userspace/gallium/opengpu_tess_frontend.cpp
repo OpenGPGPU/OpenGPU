@@ -188,7 +188,7 @@ static void *compile(const char *const files[5], const char *prefix,unsigned fam
         auto stage = stages[i]; auto *shader = program->_LinkedShaders[stage]; if(!shader)continue;
         auto *params = shader->Program->Parameters; auto *nir = shader->Program->nir;
         if (checked_texture) {
-            if (shader->Program->SamplersUsed && stage != MESA_SHADER_TESS_CTRL &&
+            if (shader->Program->SamplersUsed && !(five && stage == MESA_SHADER_VERTEX) && stage != MESA_SHADER_TESS_CTRL &&
                 stage != MESA_SHADER_TESS_EVAL && stage != MESA_SHADER_GEOMETRY) {
                 opengpu_tess_frontend_destroy(f);
                 return nullptr;

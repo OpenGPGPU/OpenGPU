@@ -381,7 +381,7 @@ class TessellationSystemTriangleVertexInputImage(
   )
   if (groupedTexture) io.textureGroups.get <> image.io.textureGroups.get
   private val source = Module(
-    new TessellationVertexPatchSource(config, p, shared, useSramBlackBoxes, payload, payloadOwner)
+    new TessellationVertexPatchSource(config, p, shared, useSramBlackBoxes, payload, payloadOwner, checkedTextures)
   )
   private val control =
     if (nativeGeometryAvailable)
@@ -478,6 +478,9 @@ class TessellationSystemTriangleVertexInputImage(
      else true.B)
   control.io.tupleLegal := tupleLegal
   source.io.task <> control.io.sourceTask; control.io.sourceCompletion <> source.io.completion
+  if (checkedTextures) {
+    source.io.stageTextures.get := RegEnable(io.geometryTask.get.bits.source.textures.get.stage(0), taskFire)
+  }
   control.io.sourceBusy := source.io.busy; control.io.sourcePatchCancel := source.io.cancelPatch
   control.io.localTransportDrained := image.io.vertexRouterDrained.get && io.sourceMemoryDrained &&
     image.io.geometryTransportDrained.map(x => x).getOrElse(true.B)

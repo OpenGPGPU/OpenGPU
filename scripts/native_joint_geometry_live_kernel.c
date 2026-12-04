@@ -346,7 +346,7 @@ void joint_geometry_live_export(struct native_kernel_session *session,const char
 void joint_geometry_live_check_textures(struct native_kernel_session *session, unsigned record)
 {
     static const u32 expected_texels[] = {
-        0xff000001, 0xff000002, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00,
+        0x000000ff, 0xff000002, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00,
     };
     const struct opengpu_sched_job *job = native_record(session, record);
     assert(job && job->native_owner->joint_geometry_request.requires_checked_textures);

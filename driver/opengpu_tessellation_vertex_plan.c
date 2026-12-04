@@ -248,6 +248,7 @@ int opengpu_tessellation_vertex_outer_append_roots(struct opengpu_private_snapsh
         s.context=c->source.context;s.pass=c->source.pass;s.generation=c->source.generation;
         s.sequence_index=n;s.draw_index=r->original_draw_index;s.task_id_base=r->task_id_base;s.patch_count=r->patch_count;
         s.slice=r->slice;s.layout=r->layout;memcpy(s.components,r->components,sizeof(s.components));s.profile=c->source.profile;
+        memcpy(s.texture_units, c->source.texture_units, sizeof(s.texture_units));
         s.plan.program=p->vertex_program;s.plan.uniforms=p->vertex_uniforms;
         memcpy(s.plan.bindings,p->bindings,sizeof(s.plan.bindings));s.plan.indices=p->indices;
         s.plan.indirect=p->indirect;s.plan.scratch=p->vertex_scratch;

@@ -344,7 +344,7 @@ def fold_vertex_attributes(signature, vertex, *, full_patch=False):
 
 
 def checked_texture_graph(memory, satp, identity, geometry, words):
-    colors = (0xff000001, 0xff000002, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00)
+    colors = (0x000000ff, 0xff000002, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00)
     original_page = None
     for stage, color in enumerate(colors):
         first = (181 + 10 * stage) if stage < 3 else (226 + 10 * (stage - 3))
@@ -780,8 +780,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                             full_input_patch=full_input_patch)
              if patch_recipe else (color,) * 4)
     if checked_textures:
-        # TES fetch updates x, GS sampling updates y and GS size updates z.
-        point = tuple(channel ^ texel for channel, texel in zip(point, (bits(1.0), bits(1.0), 1, 0)))
+        # TES fetch updates x, GS sample and size update y/z, and VS fetch updates w.
+        point = tuple(channel ^ texel for channel, texel in zip(point, (bits(1.0), bits(1.0), 1, bits(1.0))))
     # Each GS output covers the same pixel. The FS includes the forwarded
     # primitive ID, so the final samples must contain the last primitive's ID.
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)

@@ -771,7 +771,7 @@ def main():
     fixture.add_argument('--original-pixel-mask', action='store_true',
                          help='prove original GS-linked ABI10 and independent raw 4x sample images on GJP3')
     fixture.add_argument('--checked-textures', action='store_true',
-                         help='verify the six-stage namespace and original TCS, TES and GS textures on GJP5')
+                         help='verify the six-stage namespace and original VS, TCS, TES and GS textures on GJP5')
     fixture.add_argument('--ordinary-draw', choices=MESA_DOMAINS,
                          help='use Gallium draw_vbo and wait on its real DRM fence on GJP3')
     fixture.add_argument('--ordinary-attribute-capacity', choices=MESA_DOMAINS,
@@ -930,7 +930,7 @@ def main():
         ordinary_two_patches=args.ordinary_two_patches, instanced_patches=args.ordinary_instanced_patches,
         full_input_patch=args.ordinary_full_input_patch, checked_textures=args.checked_textures)
     if args.checked_textures:
-        print('Original Mesa GJP5 checked 96 stage bindings, TCS, TES and GS texture outputs, '
+        print('Original Mesa GJP5 checked 96 stage bindings, VS, TCS, TES and GS texture outputs, '
               'MRT4 samples and acknowledged retirement across all three domains.')
     elif args.patch_reply_recovery:
         print(f'Original Mesa geometry DUT exercised {args.patch_reply_recovery} for held {args.hold_patch_reply} '

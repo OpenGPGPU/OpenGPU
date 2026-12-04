@@ -294,9 +294,13 @@ gl_Position = position;
                                      dynamic_level_domain=index if dynamic_levels else None,
                                      full_input_patch=full_input_patch)
         if checked_textures:
+            vertex = directory / f'{name}.vert'
             control = directory / f'{name}.tesc'
             evaluation = directory / f'{name}.tese'
             declaration = 'layout(binding=95) uniform highp sampler2D stage_image;\n'
+            vertex_text = vertex.read_text().replace('void main()', declaration + 'void main()', 1)
+            vertex.write_text(vertex_text.replace('payload=uvec4(sum);',
+                'payload=uvec4(sum);payload.w ^= floatBitsToUint(texelFetch(stage_image,ivec2(0),0).r);'))
             control_text = control.read_text().replace('void main()', declaration + 'void main()', 1)
             assignment = 'gl_TessLevelOuter[gl_InvocationID]=1.;' if not index else 'gl_TessLevelOuter[0]=1.;'
             assert control_text.count(assignment) == 1
@@ -386,7 +390,7 @@ def main():
     ap.add_argument('--geometry-feedback', action='store_true',
                     help='add a linked GS varying that only transform feedback consumes')
     ap.add_argument('--geometry-checked-textures', action='store_true',
-                    help='generate original linked TCS, TES and GS texture operations at API unit 95')
+                    help='generate original linked VS, TCS, TES and GS texture operations at API unit 95')
     ap.add_argument('--geometry-patch-endpoints', action='store_true',
                     help='generate the original TES endpoint and source mutation shaders')
     ap.add_argument('--geometry-full-input-patch', action='store_true',
