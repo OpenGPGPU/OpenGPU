@@ -6,6 +6,8 @@ extern "C" {
 #endif
 struct pipe_context; struct pipe_resource; struct gl_context;
 struct opengpu_native_tess_input_map;
+struct opengpu_native_tess_program;
+struct opengpu_native_tess_texture_link;
 /* Compiler/private-source path only. Stage arguments are GPU resource tags,
  * never Mesa enums: VS=0, FS=1, GS=3, TCS=4, TES=5. No public caps change.
  * filenames order VS,TCS,TES,GS,FS. Supply TCS and TES together, with optional
@@ -14,6 +16,10 @@ struct opengpu_native_tess_input_map;
  */
 void opengpu_tess_frontend_limits(struct gl_context *);
 void *opengpu_tess_frontend_compile(const char *const filenames[5], const char *dump_prefix);
+void *opengpu_tess_frontend_texture_compile(const char *const filenames[5], const char *dump_prefix);
+int opengpu_tess_frontend_texture_programs(void *, unsigned patch_vertices,
+    struct opengpu_native_tess_program *control, struct opengpu_native_tess_program *evaluation,
+    struct opengpu_native_tess_texture_link *control_link, struct opengpu_native_tess_texture_link *evaluation_link);
 void opengpu_tess_frontend_destroy(void *);
 const void *opengpu_tess_frontend_tokens(void *, unsigned gpu_stage);
 unsigned opengpu_tess_frontend_blocks(void *, unsigned gpu_stage);

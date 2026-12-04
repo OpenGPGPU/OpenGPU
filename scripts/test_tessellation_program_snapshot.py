@@ -22,6 +22,8 @@ def main():
     parser.add_argument('--tes-program-version', type=int, choices=(1, 2, 3), default=1)
     parser.add_argument('--tcs-program-version', type=int, choices=(1, 3), default=1)
     parser.add_argument('--owned-tessellation-info', action='store_true', help='explicit offline verified-test profile permission, never hardware discovery')
+    parser.add_argument('--texture-api-units', type=int, nargs=2, choices=range(96),
+                        metavar=('TCS_UNIT', 'TES_UNIT'), help='original API units granted to the offline TCS/TES snapshots')
     parser.add_argument('--tes-patch-layout', type=int, nargs=5, metavar=('IN_VERTS', 'IN_COMPS', 'OUT_VERTS', 'OUT_COMPS', 'PATCH_COMPS'))
     args = parser.parse_args()
     if args.programs and (args.tcs_layout is None or args.tes_layout is None):
@@ -33,6 +35,8 @@ def main():
             parser.error('version 3 requires --programs and explicit --owned-tessellation-info')
     elif args.owned_tessellation_info:
         parser.error('--owned-tessellation-info requires an explicit version 3 profile')
+    if args.texture_api_units is not None and (args.tcs_program_version != 3 or args.tes_program_version != 3):
+        parser.error('--texture-api-units requires both version 3 program profiles')
     if args.tes_program_version in (2, 3):
         if not args.programs or args.tes_patch_layout is None or args.tes_layout[0] != 0:
             parser.error('version 2/3 TES requires --programs, --tes-layout 0 OUT_COMPS and --tes-patch-layout')
@@ -65,6 +69,8 @@ def main():
             if args.owned_tessellation_info:
                 command += [str(args.tes_program_version)] + list(map(str, args.tes_patch_layout or [0]*5))
                 command += [str(args.tcs_program_version), '1']
+                if args.texture_api_units is not None:
+                    command += list(map(str, args.texture_api_units))
             elif args.tes_program_version == 2:
                 command += ['2'] + list(map(str, args.tes_patch_layout))
         subprocess.run(command, check=True, env=environment)

@@ -59,6 +59,7 @@ void opengpu_tess_frontend_limits(gl_context *ctx)
     ctx->Const.MaxUniformBufferBindings = 72;
     ctx->Const.MaxCombinedUniformBlocks = 60;
     ctx->Const.MaxUniformBlockSize = 16384;
+    ctx->Const.MaxCombinedTextureImageUnits = OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS;
     ctx->Const.NativeIntegers = true;
     ctx->Const.MaxGeometryOutputVertices = 256;
     ctx->Const.MaxGeometryTotalOutputComponents = 1024;
@@ -79,6 +80,7 @@ void opengpu_tess_frontend_limits(gl_context *ctx)
     for (auto stage : stages) {
         auto &c = ctx->Const.Program[stage];
         c.MaxUniformBlocks = 12;
+        c.MaxTextureImageUnits = 16;
         c.MaxInputComponents = 64; c.MaxOutputComponents = 64;
         c.MaxUniformComponents = 1024;
         c.MaxCombinedUniformComponents = 12u * 16384u / 4u + 1024u;
@@ -98,6 +100,7 @@ struct graphics_program {
     opengpu_native_tess_input_map evaluation_inputs,control_outputs,geometry_inputs,geometry_outputs;
     bool joint;opengpu_native_joint_input captured;
     bool five;opengpu_native_five_input captured_five;
+    bool checked_texture;
 };
 static int type_size(const glsl_type *type, bool) { return glsl_count_vec4_slots(type, false, false); }
 
@@ -109,7 +112,7 @@ struct fixture_feedback_link {
 };
 
 static void *compile(const char *const files[5], const char *prefix,unsigned family, bool keep_nir = false,
-                     const fixture_feedback_link *feedback = nullptr)
+                     const fixture_feedback_link *feedback = nullptr, bool checked_texture = false)
 {
     if (!files || !files[0] || !files[4]) return nullptr;
     bool joint=family==1,five=family==2;
@@ -119,6 +122,7 @@ static void *compile(const char *const files[5], const char *prefix,unsigned fam
     if ((family==0 && !tessellation && !geometry) ||
         (joint && (!files[1] || !files[2] || files[3]))) return nullptr;
     auto *f = new graphics_program{};
+    f->checked_texture = checked_texture;
     f->options.glsl_version = 300;
     f->options.do_link = 1; f->options.just_log = 1;
     char *filenames[5]; unsigned count=0;
@@ -183,7 +187,16 @@ static void *compile(const char *const files[5], const char *prefix,unsigned fam
     for (unsigned i = 0; i < 5; i++) {
         auto stage = stages[i]; auto *shader = program->_LinkedShaders[stage]; if(!shader)continue;
         auto *params = shader->Program->Parameters; auto *nir = shader->Program->nir;
+        if (checked_texture) {
+            if (shader->Program->SamplersUsed && stage != MESA_SHADER_TESS_CTRL && stage != MESA_SHADER_TESS_EVAL) {
+                opengpu_tess_frontend_destroy(f);
+                return nullptr;
+            }
+            NIR_PASS_V(nir, gl_nir_lower_samplers, program);
+        }
         nir_foreach_uniform_variable(var, nir) {
+            if (checked_texture && glsl_type_is_sampler(glsl_without_array(var->type)))
+                continue;
             int location = -1;
             for (unsigned p = 0; p < params->NumParameters; p++)
                 if (var->data.location >= 0 && params->Parameters[p].MainUniformStorageIndex == (unsigned)var->data.location) {
@@ -374,6 +387,60 @@ extern "C" void opengpu_tess_frontend_destroy(void *p)
 }
 
 extern "C" void *opengpu_tess_frontend_compile(const char *const files[5],const char *prefix){return compile(files,prefix,0);}
+extern "C" void *opengpu_tess_frontend_texture_compile(const char *const files[5], const char *prefix)
+{
+    if (!files || !files[1] || !files[2])
+        return nullptr;
+    return compile(files, prefix, files[3] ? 2 : 1, false, nullptr, true);
+}
+
+extern "C" int opengpu_tess_frontend_texture_programs(void *p, unsigned vertices,
+    opengpu_native_tess_program *control, opengpu_native_tess_program *evaluation,
+    opengpu_native_tess_texture_link *control_link, opengpu_native_tess_texture_link *evaluation_link)
+{
+    auto *program = static_cast<graphics_program *>(p);
+    if (!program || !program->checked_texture || !control || !evaluation || !control_link || !evaluation_link)
+        return -1;
+    const auto *maps = program->five ? program->captured_five.maps : program->captured.maps;
+    opengpu_native_tess_packing packing[3];
+    if (opengpu_native_tess_pack(&maps[1], &packing[0]) ||
+        opengpu_native_tess_pack(&maps[2], &packing[1]) ||
+        opengpu_native_tess_pack(&maps[4], &packing[2]))
+        return -1;
+
+    const unsigned next = program->five ? PIPE_SHADER_GEOMETRY : PIPE_SHADER_FRAGMENT;
+    opengpu_native_tess_layout layouts[2];
+    opengpu_native_tess_texture_link links[2] = {};
+    opengpu_native_tess_program emitted[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        auto *original = linked(p, 4 + i);
+        const auto *tokens = program->tokens[i + 1];
+        if (!original || !tokens ||
+            opengpu_native_tess_texture_reflect(tokens, tgsi_num_tokens(tokens), 4 + i, 128, vertices,
+                &packing[i], &packing[i + 1], next, &layouts[i]))
+            return -1;
+        links[i].samplers = original->SamplersUsed;
+        for (unsigned slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot)
+            if (links[i].samplers & (UINT32_C(1) << slot))
+                links[i].units[slot] = original->SamplerUnits[slot];
+    }
+    layouts[1].output_vertices = layouts[0].output_vertices;
+    layouts[1].owned_patch_reads = 1;
+    layouts[1].tes_patch_layout = {vertices, packing[0].vertex_components,
+        layouts[0].output_vertices, packing[1].vertex_components, packing[1].patch_components};
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto *tokens = program->tokens[i + 1];
+        if (opengpu_native_tess_texture_emit(tokens, tgsi_num_tokens(tokens), &layouts[i], &maps[2 + i],
+                &packing[i], &packing[i + 1], next, &links[i], &emitted[i]))
+            return -1;
+    }
+    *control = emitted[0];
+    *evaluation = emitted[1];
+    *control_link = links[0];
+    *evaluation_link = links[1];
+    return 0;
+}
+
 extern "C" opengpu_native_joint_link *opengpu_native_joint_link_create(const char *const files[4]){
     if(!files)return nullptr;
     const char *all[5]={files[0],files[1],files[2],nullptr,files[3]};

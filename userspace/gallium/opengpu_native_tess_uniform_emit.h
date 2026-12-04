@@ -7,6 +7,14 @@
 extern "C" {
 #endif
 #include "opengpu_native_uniform_emit.h"
+#include "../../driver/opengpu_six_stage_texture_abi.h"
+
+/* One linked stage's static sampler slots and the original API units selected
+ * for this compile. The protected build supplies the actual resource scope. */
+struct opengpu_native_tess_texture_link {
+    uint32_t samplers;
+    unsigned units[OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
+};
 
 struct opengpu_native_tess_patch_layout {
     unsigned input_vertices,input_components,output_vertices,output_components,patch_components;
@@ -92,6 +100,13 @@ int opengpu_native_tess_geometry_reflect(const void *,unsigned,unsigned capacity
     const struct opengpu_native_tess_packing *,const struct opengpu_native_tess_packing *,struct opengpu_native_tess_layout *);
 int opengpu_native_tess_geometry_emit(const void *,unsigned,const struct opengpu_native_tess_layout *,
     const struct opengpu_native_tess_input_map *,const struct opengpu_native_tess_packing *,const struct opengpu_native_tess_packing *,struct opengpu_native_tess_program *);
+int opengpu_native_tess_texture_reflect(const void *, unsigned, unsigned stage, unsigned capacity,
+    unsigned patch_vertices, const struct opengpu_native_tess_packing *, const struct opengpu_native_tess_packing *,
+    unsigned next_stage, struct opengpu_native_tess_layout *);
+int opengpu_native_tess_texture_emit(const void *, unsigned, const struct opengpu_native_tess_layout *,
+    const struct opengpu_native_tess_input_map *, const struct opengpu_native_tess_packing *,
+    const struct opengpu_native_tess_packing *, unsigned next_stage,
+    const struct opengpu_native_tess_texture_link *, struct opengpu_native_tess_program *);
 #ifdef __cplusplus
 }
 #endif
