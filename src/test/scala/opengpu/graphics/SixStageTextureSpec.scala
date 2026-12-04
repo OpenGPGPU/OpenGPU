@@ -219,21 +219,29 @@ class SixStageTextureSpec extends AnyFlatSpec {
   }
   it should "execute checked compute API unit 95 with a protected root and reuse the legacy dialect" in {
     val config = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
-    simulate(new GpuSystem(
-      config,
-      numComputeUnits = 2,
-      transactionsPerCu = 16,
-      enableUnifiedCommands = true,
-      computeTextureAvailable = true,
-      checkedComputeTextures = true,
-      instructionCacheSets = 4,
-      instructionCacheWays = 1,
-      vectorCacheSets = 4,
-      vectorCacheWays = 1
-    )) { d =>
+    simulate(
+      new GpuSystem(
+        config,
+        numComputeUnits = 2,
+        transactionsPerCu = 16,
+        enableUnifiedCommands = true,
+        computeTextureAvailable = true,
+        checkedComputeTextures = true,
+        instructionCacheSets = 4,
+        instructionCacheWays = 1,
+        vectorCacheSets = 4,
+        vectorCacheWays = 1
+      )
+    ) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(2); d.reset.poke(false.B)
-      val memory = new Memory(d.io.memoryRequest.bits, d.io.memoryResponse.bits,
-        d.io.memoryRequest.valid, d.io.memoryRequest.ready, d.io.memoryResponse.valid, d.io.memoryResponse.ready)
+      val memory = new Memory(
+        d.io.memoryRequest.bits,
+        d.io.memoryResponse.bits,
+        d.io.memoryRequest.valid,
+        d.io.memoryRequest.ready,
+        d.io.memoryResponse.valid,
+        d.io.memoryResponse.ready
+      )
       val data = NativeTextureFetchTestData; val slot = 17
       val pteRoot = BigInt(0x400000); val leafTable = pteRoot + 4096
       val physicalOffset = BigInt(0x800000); val kernarg = BigInt(0x180000)
@@ -271,15 +279,24 @@ class SixStageTextureSpec extends AnyFlatSpec {
         val argument = kernarg + index * 4096
         val output = map(argument, writable = true)
         data.roots(put, stage = 2, offset = offset)
-        val original = data.install(put, byte, slot, format = TextureImageFormat.id("R32UI"),
-          stage = 2, raw = value, offset = offset)
+        val original = data.install(
+          put,
+          byte,
+          slot,
+          format = TextureImageFormat.id("R32UI"),
+          stage = 2,
+          raw = value,
+          offset = offset
+        )
         assert((original.address >> 12) != (argument >> 12))
         val texelLine = (original.address + physicalOffset) & ~BigInt(63)
         put(address, if (version == 2) SixStageTextureResources.rootMagic else ShaderTextureRootLayout.magic)
         put(address + 18 * 4, if (version == 2) BigInt(1) << slot else BigInt(0))
         put(address + (19 + slot / 4) * 4, if (version == 2) BigInt(unit) << (7 * (slot % 4)) else BigInt(0))
-        put(data.bindings + offset + slot * 64,
-          if (version == 2) SixStageTextureResources.bindingMagic else ShaderTextureBindingLayout.magic)
+        put(
+          data.bindings + offset + slot * 64,
+          if (version == 2) SixStageTextureResources.bindingMagic else ShaderTextureBindingLayout.magic
+        )
         put(data.bindings + offset + slot * 64 + 7 * 4, unit)
         val setup = Seq[BigInt]((unit << 20) | (9 << 7) | 0x13, 0x00100513)
         val parameters = (0 until 8).map { pair =>
@@ -311,7 +328,9 @@ class SixStageTextureSpec extends AnyFlatSpec {
         until("compute texture completion")(d.io.gpuCompletion.valid.peek().litToBoolean)
         val faults = traps.drop(oldTraps)
         val expectedFaults = if (failed) Seq(BigInt(5)) else Seq.empty
-        withClue(s"version=$version failed=$failed faults=$faults argument=$argument recent=${memory.seen.takeRight(8)} ") {
+        withClue(
+          s"version=$version failed=$failed faults=$faults argument=$argument recent=${memory.seen.takeRight(8)} "
+        ) {
           assert(faults.map(_._1).toSeq == expectedFaults)
           d.io.gpuCompletion.bits.success.expect((!failed).B)
         }

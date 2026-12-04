@@ -20,8 +20,7 @@ class ShaderTextureSizeUnit(
     stage: Int = 0,
     sixStageTexture: Boolean = false,
     checkedComputeRoot: Boolean = false
-)
-    extends Module {
+) extends Module {
   def this(config: GpuConfig, stage: Int) = this(config, stage, false)
   require(stage >= 0 && stage <= (if (sixStageTexture) 5 else 2))
   val io = IO(new Bundle {

@@ -2312,7 +2312,8 @@ abstract class FragmentShaderStageBaseSpec(nativeTextureMatrixOnly: Boolean, rou
           t.put(data.bindings + slot * 64, SixStageTextureResources.bindingMagic)
           t.put(data.bindings + slot * 64 + 7 * 4, 95)
           val texelLine = view.address & ~BigInt(63)
-          def splat(r: Int): BigInt = (BigInt(0x17) << 26) | (BigInt(1) << 25) | (10 << 15) | (4 << 12) | (r << 7) | 0x57
+          def splat(r: Int): BigInt =
+            (BigInt(0x17) << 26) | (BigInt(1) << 25) | (10 << 15) | (4 << 12) | (r << 7) | 0x57
           def texture(fn: Int, field: Int, rd: Int, a: Int, b: Int): BigInt =
             (BigInt(fn) << 26) | (BigInt(1) << 25) | (b << 20) | (a << 15) | (field << 12) | (rd << 7) | 0x2b
           val parameters = (0 until 8).map { pair =>

@@ -143,7 +143,12 @@ object ComputeResourceCapabilities {
           0
       ) | (
         if (computeTextureAvailable)
-          textureCommands | bufferTextures | (if (checkedComputeTexturesAvailable) checkedComputeTextures else 0)
+          textureCommands | bufferTextures | (
+            if (checkedComputeTexturesAvailable)
+              checkedComputeTextures
+            else
+              0
+          )
         else
           0
       ) | (
