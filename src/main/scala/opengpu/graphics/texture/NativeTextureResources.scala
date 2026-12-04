@@ -74,8 +74,8 @@ object ShaderTextureBindingLayout {
   }
 }
 
-/** Graphics checks the map against the retained attachment. Compute can use the map in the immutable task root.
-  * A compute host with checked bindings also supports legacy roots for existing publications.
+/** Graphics checks the map against the retained attachment. Compute can use the map in the immutable task root. A
+  * compute host with checked bindings also supports legacy roots for existing publications.
   */
 private[graphics] final class ShaderTextureNamespace(
     resources: ShaderTextureResources,
@@ -89,21 +89,25 @@ private[graphics] final class ShaderTextureNamespace(
   def legal: Bool =
     if (root.sixStageTexture && checkedComputeRoot)
       (checked && SixStageTextureResources.legal(resources)) ||
-        (resources.version === 1.U && ShaderTextureResources.legal(resources))
+      (resources.version === 1.U && ShaderTextureResources.legal(resources))
     else if (root.sixStageTexture) checked && SixStageTextureResources.legal(resources)
     else resources.version === 1.U && ShaderTextureResources.legal(resources)
 
-  def slot(unit: UInt): UInt = expected.map { map =>
-    val mapped = SixStageTextureMap.slot(map, unit)
-    if (checkedComputeRoot) Mux(checked, mapped, unit) else mapped
-  }.getOrElse(unit)
+  def slot(unit: UInt): UInt = expected
+    .map { map =>
+      val mapped = SixStageTextureMap.slot(map, unit)
+      if (checkedComputeRoot) Mux(checked, mapped, unit) else mapped
+    }
+    .getOrElse(unit)
 
-  def matches(unit: UInt): Bool = expected.map { map =>
-    val rootMap = root.bindingMap.get
-    val checkedMap = SixStageTextureMap.legal(map) && rootMap.asUInt === map.asUInt &&
-      SixStageTextureMap.contains(map, unit) && (rootMap.activeMask >> root.bindingCount) === 0.U
-    if (checkedComputeRoot) Mux(checked, checkedMap, rootMap.asUInt === 0.U) else checkedMap
-  }.getOrElse(true.B)
+  def matches(unit: UInt): Bool = expected
+    .map { map =>
+      val rootMap = root.bindingMap.get
+      val checkedMap = SixStageTextureMap.legal(map) && rootMap.asUInt === map.asUInt &&
+        SixStageTextureMap.contains(map, unit) && (rootMap.activeMask >> root.bindingCount) === 0.U
+      if (checkedComputeRoot) Mux(checked, checkedMap, rootMap.asUInt === 0.U) else checkedMap
+    }
+    .getOrElse(true.B)
 
   def receive(
       fields: Seq[NativeTypedGraphicsLayout.Field],

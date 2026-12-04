@@ -264,9 +264,11 @@ class TessellationJointGeometryNativeController[D <: Data](
     when(io.submit.fire) { scope := 0.U.asTypeOf(scope) }
     scope
   }
-  private val fragmentTexturesLegal = fragmentTextureScope.map { scope =>
-    first || attachment.textures.get.stage(1).asUInt === scope.asUInt
-  }.getOrElse(true.B)
+  private val fragmentTexturesLegal = fragmentTextureScope
+    .map { scope =>
+      first || attachment.textures.get.stage(1).asUInt === scope.asUInt
+    }
+    .getOrElse(true.B)
   private val staticSeedsLegal = Mux(
     first,
     attachment.firstInputPrimitiveId === 0.U,

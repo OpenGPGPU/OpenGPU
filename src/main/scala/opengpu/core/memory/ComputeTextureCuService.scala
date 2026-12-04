@@ -67,7 +67,12 @@ class ComputeTextureCuService(config: GpuConfig = GpuConfig(), checkedTextures: 
   private val task = RegInit(0.U.asTypeOf(new ComputeTextureTask))
   private val satp = RegInit(0.U(32.W))
   private val execute = Module(
-    new NativeShaderTextureUnit(config, stage = 2, sixStageTexture = checkedTextures, checkedComputeRoot = checkedTextures)
+    new NativeShaderTextureUnit(
+      config,
+      stage = 2,
+      sixStageTexture = checkedTextures,
+      checkedComputeRoot = checkedTextures
+    )
   )
   execute.io.bindingMap.foreach(map => map := 0.U.asTypeOf(map))
   private val translation = Module(new TranslatedLineClient(config, 2, preserveCachePolicy = true))
