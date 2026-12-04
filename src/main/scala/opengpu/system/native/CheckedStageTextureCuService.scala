@@ -11,7 +11,10 @@ import opengpu.graphics._
   * task service, not a shader-execution peer or public factory.
   */
 class CheckedStageTextureCuService(config: GpuConfig, idWidth: Int, cus: Int, stages: Seq[Int]) extends Module {
-  require(cus > 0 && stages.nonEmpty && stages.distinct == stages && stages.forall(s => s >= 0 && s < 6))
+  require(
+    cus > 0 && stages.nonEmpty && stages.distinct == stages &&
+      stages.forall(s => s >= 0 && s < SixStageTextureResources.stages)
+  )
   private val ids = 1 << log2Ceil(2 * stages.size)
   val io = IO(new Bundle {
     val texture = Flipped(Vec(cus, new SharedCuTexturePort(config)))

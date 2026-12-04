@@ -65,6 +65,29 @@ done
 Keep `opengpu.simHierarchy=GpuComputeUnit`; the banked pool and its assertions
 remain together in the top model. Its fixture includes the pinned SRAM models.
 
-Each entry point checks exact selected test names/counts and rejects failed,
+Each entry point checks exact selected test names and counts and rejects failed,
 errored or skipped XML cases. Each suite is excluded from automatic discovery.
-Raw logs, XML and source/class inventories remain local under `.artifacts/`.
+Remove the temporary outputs after validation and diagnosis finish.
+
+## Six-stage checked texture namespace
+
+The internal GXR2/GXB2 records retain API units 0–95 and map them to 32 private
+slots per stage. Each active stage and unit pair counts toward the combined
+limit of 96, so six stages may use the same 16 API units. The map requires a
+unique private slot for each active API unit within a stage.
+
+The Verilator suite checks the actual native sample, fetch and size engines
+in all six stages. It verifies API unit 95 in slot 17 and API unit 17 in
+slot 31, with independent memory addresses and return values. It also checks
+the 97th active pair, a duplicate API unit, malformed map records, a held
+memory request, cancellation, delayed memory faults and healthy reuse.
+The legacy suite covers the earlier native texture paths.
+
+These component tests supply instructions and memory replies through peers.
+P19 still requires the protected producer, compiler dispatch, grouped texture
+service and end-to-end CU execution.
+
+```sh
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.SixStageTextureSpec opengpu.graphics.NativeShaderTextureUnitSpec'
+```
