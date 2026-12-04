@@ -30,7 +30,7 @@ from native_joint_geometry_mesa_oracle import (
     TESSELLATION_SPACING, TRIANGLE_FAN_MODES, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS, mesa_case, mesa_records,
     observe_context_mapping, protected_graph,
     verify_border_programs, verify_feedback_capture, verify_gather_programs, verify_layered_programs, verify_mesa_images,
-    verify_multisample_programs, verify_patch_variant_code,
+    verify_multisample_programs, verify_patch_variant_code, verify_sampler_array_programs,
 )
 from native_sample_graphics_controller import wait_cleanup
 from native_sample_owner_controller import atomic, regular, wait_file
@@ -70,6 +70,8 @@ MESA_MULTISAMPLE_TEXTURE_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_MULTISAMPLE_
                                     'records=3 domains=isoline,triangle,quad')
 MESA_BORDER_TEXTURE_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_BORDER_TEXTURE_DUT_CLEANUP '
                                'records=3 domains=isoline,triangle,quad')
+MESA_SAMPLER_ARRAY_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_SAMPLER_ARRAY_DUT_CLEANUP '
+                              'records=3 domains=isoline,triangle,quad')
 MESA_ORDINARY_SUCCESS = 'ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=1'
 MESA_DOMAINS = ('isoline', 'triangle', 'quad')
 MESA_PATCH_SUCCESS = {recipe: f'ORIGINAL_MESA_PRIVATE_GEOMETRY_{recipe.upper()}_PATCH_DUT_CLEANUP '
@@ -92,7 +94,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    tessellation_mode=None, paired_recovery=False, patch_failure=None, ordinary_index_bytes=1,
                    ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
                    checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
-                   multisample_textures=False, border_textures=False):
+                   multisample_textures=False, border_textures=False, sampler_arrays=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
@@ -148,6 +150,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             build_recipe += ' --geometry-multisample-textures'
         elif border_textures:
             build_recipe += ' --geometry-border-textures'
+        elif sampler_arrays:
+            build_recipe += ' --geometry-sampler-arrays'
         elif checked_textures:
             build_recipe += ' --geometry-checked-textures'
         if attribute_capacity:
@@ -198,6 +202,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         recipe += ' --multisample-textures'
     elif border_textures:
         recipe += ' --border-textures'
+    elif sampler_arrays:
+        recipe += ' --sampler-arrays'
     elif checked_textures:
         recipe += ' --checked-textures'
     elif pixel_mask:
@@ -267,7 +273,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None, patch_compute_first=False,
              ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
              checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
-             multisample_textures=False, border_textures=False):
+             multisample_textures=False, border_textures=False, sampler_arrays=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -363,6 +369,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         row['layeredTextures'] = layered_textures
                         row['multisampleTextures'] = multisample_textures
                         row['borderTextures'] = border_textures
+                        row['samplerArrays'] = sampler_arrays
                     if instanced_patches:
                         row['instancedPatches'] = True
                     if ordinary_two_patches:
@@ -386,6 +393,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         verify_multisample_programs(code, row['domain'])
                     if border_textures:
                         verify_border_programs(code, row['domain'])
+                    if sampler_arrays:
+                        verify_sampler_array_programs(code)
                     if cross_context:
                         observe_context_mapping(context_mappings, row_context, regs, tes_read,
                                                 uniform_lines['tes']['default'])
@@ -568,9 +577,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         tessellation_mode=None, paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None,
         patch_compute_first=False, ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False,
         full_input_patch=False, checked_textures=False, buffer_textures=False, gather_textures=False,
-        layered_textures=False, multisample_textures=False, border_textures=False):
+        layered_textures=False, multisample_textures=False, border_textures=False, sampler_arrays=False):
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
-                        multisample_textures or border_textures)
+                        multisample_textures or border_textures or sampler_arrays)
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(ordinary_index_bytes == 1 or (ordinary_index_bytes in (0, 2, 4) and ordinary_domain is not None and
             patch_recipe in PATCH_LAYOUTS and gjp4_profile and not feedback_capture),
@@ -664,6 +673,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         count, success = RECORDS, MESA_MULTISAMPLE_TEXTURE_SUCCESS
     elif border_textures:
         count, success = RECORDS, MESA_BORDER_TEXTURE_SUCCESS
+    elif sampler_arrays:
+        count, success = RECORDS, MESA_SAMPLER_ARRAY_SUCCESS
     elif checked_textures:
         count, success = RECORDS, MESA_TEXTURE_SUCCESS
     elif pixel_mask:
@@ -728,7 +739,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     instanced_patches=instanced_patches, full_input_patch=full_input_patch,
                     checked_textures=checked_textures, buffer_textures=buffer_textures, gather_textures=gather_textures,
                     layered_textures=layered_textures, multisample_textures=multisample_textures,
-                    border_textures=border_textures)
+                    border_textures=border_textures, sampler_arrays=sampler_arrays)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -761,7 +772,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        full_input_patch=full_input_patch, checked_textures=checked_textures,
                                        buffer_textures=buffer_textures, gather_textures=gather_textures,
                                        layered_textures=layered_textures, multisample_textures=multisample_textures,
-                                       border_textures=border_textures)
+                                       border_textures=border_textures, sampler_arrays=sampler_arrays)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -844,6 +855,8 @@ def main():
                          help='verify original multisample 2D and array operations across all graphics stages on GJP5')
     fixture.add_argument('--border-textures', action='store_true',
                          help='verify original float and integer border sampling across all graphics stages on GJP5')
+    fixture.add_argument('--sampler-arrays', action='store_true',
+                         help='verify original dynamically uniform sampler array selections across graphics stages')
     fixture.add_argument('--ordinary-draw', choices=MESA_DOMAINS,
                          help='use Gallium draw_vbo and wait on its real DRM fence on GJP3')
     fixture.add_argument('--ordinary-attribute-capacity', choices=MESA_DOMAINS,
@@ -968,7 +981,7 @@ def main():
     selected_domain = ordinary_draw or args.original_feedback or args.original_feedback_append
     ordinary_domain = MESA_DOMAINS.index(selected_domain) if selected_domain else None
     textures = (args.checked_textures or args.buffer_textures or args.gather_textures or args.layered_textures
-                or args.multisample_textures or args.border_textures)
+                or args.multisample_textures or args.border_textures or args.sampler_arrays)
     pixel_mask = args.original_pixel_mask or textures or ordinary_domain is not None
     attribute_capacity = args.original_attribute_capacity or args.ordinary_attribute_capacity is not None
     mesa = bool(args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation or
@@ -1006,7 +1019,8 @@ def main():
         ordinary_two_patches=args.ordinary_two_patches, instanced_patches=args.ordinary_instanced_patches,
         full_input_patch=args.ordinary_full_input_patch, checked_textures=args.checked_textures,
         buffer_textures=args.buffer_textures, gather_textures=args.gather_textures, layered_textures=args.layered_textures,
-        multisample_textures=args.multisample_textures, border_textures=args.border_textures)
+        multisample_textures=args.multisample_textures, border_textures=args.border_textures,
+        sampler_arrays=args.sampler_arrays)
     if args.buffer_textures:
         print('Original Mesa GJP5 checked five-stage buffer fetch and size, MRT4 samples and '
               'acknowledged retirement across all three domains.')
@@ -1021,6 +1035,9 @@ def main():
               'MRT4 samples and acknowledged retirement across all three domains.')
     elif args.border_textures:
         print('Original Mesa GJP5 checked nearest and linear border samples and unsigned border gathers, '
+              'MRT4 samples and acknowledged retirement across all three domains.')
+    elif args.sampler_arrays:
+        print('Original Mesa GJP5 checked the selected sampler array elements on all five linked graphics stages, '
               'MRT4 samples and acknowledged retirement across all three domains.')
     elif args.checked_textures:
         print('Original Mesa GJP5 checked 96 stage bindings, VS, TCS, TES, GS and FS texture outputs, '

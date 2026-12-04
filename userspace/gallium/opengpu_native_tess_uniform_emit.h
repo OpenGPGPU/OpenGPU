@@ -11,11 +11,12 @@ extern "C" {
 #include "opengpu_native_uniform_emit.h"
 #include "../../driver/opengpu_six_stage_texture_abi.h"
 
-/* One linked stage's static sampler slots and the original API units selected
- * for this compile. The protected build supplies the actual resource scope. */
+/* One linked stage's sampler slots, API units and array extents. The
+ * protected build supplies the actual resource scope. */
 struct opengpu_native_tess_texture_link {
     uint32_t samplers;
     unsigned units[OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
+    uint8_t array_remaining[OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
 };
 
 struct opengpu_native_tess_patch_layout {

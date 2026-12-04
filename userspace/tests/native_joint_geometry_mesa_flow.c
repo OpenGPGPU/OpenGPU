@@ -187,9 +187,11 @@ enum shader_mutation { MUTATE_VERTEX = 0, MUTATE_EVALUATION = 2, MUTATE_NONE = 5
 
 static struct opengpu_native_five_source *compile_sources(struct pipe_context *pipe, const char *directory,
     unsigned domain, unsigned input_vertices, enum shader_mutation mutation, bool low_patch_endpoint,
-    int level_index, void *bound_shaders[5], const struct feedback_link_case *feedback, bool checked_textures,
+    int level_index, void *bound_shaders[5], const struct feedback_link_case *feedback,
+    enum joint_geometry_texture_recipe texture_recipe,
     struct opengpu_native_five_source **rebound_source)
 {
+    const bool checked_textures = texture_recipe != JOINT_GEOMETRY_TEXTURE_NONE;
     static const char *const suffixes[] = {"vert", "tesc", "tese", "geom", "frag"};
     char filenames[5][4096];
     const char *files[5];
@@ -274,7 +276,10 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
         for (unsigned s = 0; s < 5; ++s) {
             struct opengpu_native_tess_texture_link sampler;
             assert(!opengpu_tess_frontend_texture_stage_link(link, stages[s], &sampler));
-            assert(sampler.samplers == 1 && sampler.units[0] == 95);
+            if (texture_recipe == JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT) {
+                assert(sampler.samplers == 3 && sampler.units[0] == 94 && sampler.units[1] == 95);
+                assert(sampler.array_remaining[0] == 2 && sampler.array_remaining[1] == 1);
+            } else assert(sampler.samplers == 1 && sampler.units[0] == 95);
         }
         struct opengpu_native_five_program *program = opengpu_native_five_program_create_driver(pipe, link, input_vertices);
         assert(program);
@@ -350,7 +355,7 @@ static void check_feedback_link(struct pipe_context *pipe, const char *sources)
     for (unsigned domain = 0; domain < 3; domain++) {
         const struct feedback_link_case *link = &feedback_links[domain];
         struct opengpu_native_five_source *source = compile_sources(pipe, sources, domain, 2, MUTATE_NONE, false,
-            -1, NULL, link, false, NULL);
+            -1, NULL, link, JOINT_GEOMETRY_TEXTURE_NONE, NULL);
         struct opengpu_native_five_description shader;
         assert(!opengpu_native_five_source_describe(source, &shader));
         assert(shader.fragment.metadata.abi_version == 10);
@@ -712,7 +717,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     }
     void *shaders[5];
     struct opengpu_native_five_source *source =
-        compile_sources(pipe, sources, domain, input_vertices, MUTATE_NONE, false, level_index, shaders, feedback, false, NULL);
+        compile_sources(pipe, sources, domain, input_vertices, MUTATE_NONE, false, level_index,
+                        shaders, feedback, JOINT_GEOMETRY_TEXTURE_NONE, NULL);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
     assert(shader.fragment.metadata.writes_sample_mask &&
@@ -959,22 +965,30 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
     static const uint32_t colors[] = {
         0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00,
     };
+    static const uint32_t first_array_colors[] = {
+        0x11000080, 0x22008000, 0x33000044, 0x44550000, 0x550000ff, 0x66006000,
+    };
     const unsigned stages = OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT;
     const unsigned per_stage = OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS / stages;
     const bool stencil = recipe == JOINT_GEOMETRY_TEXTURE_LAYERED && domain == 1;
     const bool cube_array = recipe == JOINT_GEOMETRY_TEXTURE_LAYERED && !stencil;
     const bool buffer = recipe == JOINT_GEOMETRY_TEXTURE_BUFFER;
     const bool multisample = recipe == JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
+    const bool sampler_array = recipe == JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
     const unsigned sample_count = domain == 2 ? 4 : 2;
     const unsigned ms_layers = domain == 0 ? 1 : 2;
     const unsigned sample_pitch = 32;
     const unsigned stride = multisample ? ms_layers * sample_count * sample_pitch : cube_array ? 192 : 64;
-    struct opengpu_native_joint_view original = view(screen, (stages + 1) * stride, 64);
+    struct opengpu_native_joint_view original = view(screen, (stages + 1 + (sampler_array ? stages : 0)) * stride, 64);
     uint32_t *texels = map_view(&original);
     texels[0] = 0xff000000;
     for (unsigned stage = 0; stage < stages; ++stage) {
         uint32_t *selected_texels = texels + (stage + 1) * stride / sizeof(*texels);
         selected_texels[0] = buffer ? texels[0] : colors[stage];
+        if (sampler_array) {
+            uint32_t *first = selected_texels + stages * stride / sizeof(*texels);
+            first[0] = first[1] = first_array_colors[stage];
+        }
         if (buffer)
             selected_texels[1] = colors[stage];
         if (recipe == JOINT_GEOMETRY_TEXTURE_GATHER) {
@@ -1016,15 +1030,22 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
         }
         for (unsigned slot = 0; slot < per_stage; ++slot) {
             const bool selected = slot == per_stage - 1;
+            const bool first_element = sampler_array && slot == per_stage - 2;
             struct opengpu_native_joint_texture_binding *binding = bindings + stage * per_stage + slot;
             *binding = (struct opengpu_native_joint_texture_binding) {
-                .stage = stage, .unit = selected ? 95 : slot,
+                .stage = stage, .unit = first_element ? 94 : selected ? 95 : slot,
                 .texels = {original.resource, original.offset + (selected ? (stage + 1) * stride : 0), 64},
                 .view = {.format = OPENGPU_TEXTURE_FORMAT_RGBA8, .width = 1, .height = 1, .depth = 1,
                     .layers = 1, .min_filter = 1, .mag_filter = 1, .level_count = 1,
                     .levels = {{.width = 1, .height = 1, .depth = 1, .layers = 1,
                         .row_pitch = 4, .block_bytes = 4}}},
             };
+            if (first_element) {
+                binding->texels.offset = original.offset + (stages + stage + 1) * stride;
+                binding->texels.bytes = 8;
+                binding->view.width = binding->view.levels[0].width = 2;
+                binding->view.levels[0].row_pitch = 8;
+            }
             if (!selected)
                 continue;
             if (buffer) {
@@ -1233,6 +1254,7 @@ int main(int argc, char **argv)
     if (!strcmp(option, "--layered-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_LAYERED;
     if (!strcmp(option, "--multisample-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
     if (!strcmp(option, "--border-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_BORDER;
+    if (!strcmp(option, "--sampler-arrays")) texture_recipe = JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
     const bool checked_textures = texture_recipe != JOINT_GEOMETRY_TEXTURE_NONE;
     enum joint_geometry_live_recipe recipe = JOINT_GEOMETRY_LIVE_NORMAL;
     if (!strcmp(option, "--uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_RECOVERY;
@@ -1311,7 +1333,7 @@ int main(int argc, char **argv)
               "--ordinary-full-patch-N|--ordinary-mixed-patch-N|"
               "--ordinary-full-patch-attributes-N|--ordinary-mixed-patch-attributes-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N|"
-              "--checked-textures|--buffer-textures|--gather-textures|--layered-textures|--multisample-textures|--border-textures] "
+              "--checked-textures|--buffer-textures|--gather-textures|--layered-textures|--multisample-textures|--border-textures|--sampler-arrays] "
               "[--gjp3-profile|--gjp4-profile] [--hold-companion-read [--paired-recovery]]\n",
               stderr);
         return 2;
@@ -1399,7 +1421,7 @@ int main(int argc, char **argv)
             const enum shader_mutation mutation = vertex_mutation && variant != 0 ? MUTATE_VERTEX :
                 mutate_endpoint ? MUTATE_EVALUATION : MUTATE_NONE;
             source = compile_sources(row_pipe, argv[1], domain, input_vertices, mutation, low_endpoint,
-                -1, NULL, NULL, checked_textures, uniform_rebind ? &rebound_source : NULL);
+                -1, NULL, NULL, texture_recipe, uniform_rebind ? &rebound_source : NULL);
         }
         submit_domain(row_pipe, source, argv[3], record, domain, patch, input_vertices, instance_divisor, pixel_mask,
             attribute_capacity, fragment_abi, cross_context, texture_recipe, layout);
@@ -1450,6 +1472,8 @@ int main(int argc, char **argv)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_MULTISAMPLE_TEXTURE_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else if (texture_recipe == JOINT_GEOMETRY_TEXTURE_BORDER)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_BORDER_TEXTURE_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
+    else if (texture_recipe == JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT)
+        puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_SAMPLER_ARRAY_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else if (checked_textures)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_CHECKED_TEXTURE_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     else if (pixel_mask)

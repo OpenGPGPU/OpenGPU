@@ -17,6 +17,7 @@
 #include "compiler/glsl/glsl_to_nir.h"
 #include "compiler/glsl/gl_nir.h"
 #include "compiler/glsl/gl_nir_linker.h"
+#include "compiler/glsl/ir_uniform.h"
 #include "compiler/nir/nir.h"
 #include "util/ralloc.h"
 extern "C" {
@@ -417,6 +418,21 @@ extern "C" int opengpu_tess_frontend_texture_stage_link(void *p, unsigned stage,
     for (unsigned slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot)
         if (result.samplers & (UINT32_C(1) << slot))
             result.units[slot] = original->SamplerUnits[slot];
+    const auto *linked_data = program->program->data;
+    auto mesa_stage = stages[stage_index(stage)];
+    for (unsigned i = 0; i < linked_data->NumUniformStorage; ++i) {
+        const auto &uniform = linked_data->UniformStorage[i];
+        const auto &opaque = uniform.opaque[mesa_stage];
+        if (!opaque.active || !uniform.array_elements || !glsl_type_is_sampler(uniform.type))
+            continue;
+        const unsigned first = opaque.index, count = uniform.array_elements;
+        const unsigned capacity = OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE;
+        if (first >= capacity || count > capacity - first)
+            return -1;
+        for (unsigned element = 0; element < count; ++element)
+            if (result.samplers & (UINT32_C(1) << (first + element)))
+                result.array_remaining[first + element] = count - element;
+    }
     *out = result;
     return 0;
 }
