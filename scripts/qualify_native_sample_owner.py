@@ -19,7 +19,7 @@ import uuid
 from native_sample_compiler_inputs import snapshot, check_dependencies, sha256
 from native_sample_owner_protocol import strict_json
 from native_sample_owner_oracle import CASES, INTERPOLATION_CASE, program, case_owner_profile
-from owner_resource_contract import SAMPLE_PROFILE, SAMPLE_FACTORY_CONTRACTS
+from owner_resource_contract import SAMPLE_PROFILE, NATIVE_SAMPLE_FACTORY_CONTRACTS
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,7 +56,7 @@ def checked_inputs(args):
     record = strict_json(args.executor_qualification)
     owner_profile = case_owner_profile(args.case)
     expected = dict(schema='opengpu-owner-executor-v1', kind='native-sample', profile=owner_profile,
-        source_root=str(ROOT), ownerResourceVersion=2, ownerResourceStage=SAMPLE_FACTORY_CONTRACTS[owner_profile][0],
+        source_root=str(ROOT), ownerResourceVersion=2, ownerResourceStage=NATIVE_SAMPLE_FACTORY_CONTRACTS[owner_profile][0],
         fullResourceQualification=False, executorBuildVerified=True, sourceQualificationRequired=True,
         gpuExecution=False, clockQualified=False, fpsQualified=False)
     require(all(type(record.get(k)) is type(v) and record[k] == v for k,v in expected.items()),
