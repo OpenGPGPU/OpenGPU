@@ -14,6 +14,7 @@
 #include <drm/drm_syncobj.h>
 #include "opengpu_scheduler.h"
 #include "opengpu_private_snapshot.h"
+#include "opengpu_compute_texture_tables.h"
 #include "opengpu_native_job_snapshot.h"
 #include "opengpu_native_binned_abi.h"
 #include "opengpu_native_advanced_blend_gfs.h"
@@ -911,12 +912,149 @@ static int joint_collect_sources(struct native_sources *sources,
     return ret;
 }
 
+struct joint_texture_capture {
+    struct opengpu_six_stage_texture_source source;
+    struct opengpu_six_stage_texture_binding_source bindings[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT]
+                                                           [OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
+    struct opengpu_compute_texture_level_config levels[OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS]
+                                                     [OPENGPU_COMPUTE_TEXTURE_LEVEL_SLOTS];
+    u32 count;
+};
+
+static int joint_texture_binding(const struct drm_opengpu_joint_texture_binding *input,
+    struct opengpu_six_stage_texture_binding_source *binding, struct opengpu_compute_texture_level_config *levels)
+{
+    const struct drm_opengpu_compute_texture_view *view = &input->view;
+    bool buffer = view->target == OPENGPU_TEXTURE_BUFFER_TARGET;
+
+    if (!input->texels.handle || !input->texels.bytes || view->slot || view->pad ||
+        !view->level_count || view->level_count > OPENGPU_COMPUTE_TEXTURE_LEVEL_SLOTS ||
+        (!buffer && view->compare_enable > 1) || (buffer && view->level_count != 1))
+        return -EINVAL;
+    *binding = (struct opengpu_six_stage_texture_binding_source) {
+        .texels = input->texels,
+        .image = {
+            .target = view->target, .format = view->format, .width = buffer ? 1u : view->width,
+            .height = view->height, .depth = view->depth, .layers = view->layers,
+            .base_level = view->base_level, .max_level = view->max_level, .swizzle_version = view->swizzle_version,
+            .buffer_texels = buffer ? view->buffer_texels : 0,
+            .buffer_bytes = buffer ? view->levels[0].buffer_bytes : 0,
+        },
+        .sampler = {
+            .min_filter = view->min_filter, .mag_filter = view->mag_filter,
+            .wrap_s = view->wrap_s, .wrap_t = view->wrap_t, .wrap_r = view->wrap_r,
+            .min_lod_bits = view->min_lod_bits, .max_lod_bits = view->max_lod_bits,
+            .compare_enable = !!view->compare_enable, .compare_function = view->compare_function,
+        },
+        .levels = levels, .level_count = view->level_count,
+    };
+    memcpy(binding->image.swizzle, view->swizzle, sizeof(binding->image.swizzle));
+    for (u32 i = 0; i < view->level_count; ++i) {
+        const struct drm_opengpu_compute_texture_level *level = &view->levels[i];
+
+        if (level->offset > 0xffffffffu || level->pad ||
+            (level->flags & ~OPENGPU_COMPUTE_TEXTURE_LEVEL_BLOCK_4X4))
+            return -EINVAL;
+        levels[i] = (struct opengpu_compute_texture_level_config) {
+            .target = view->target, .level = level->level, .base = (u32)level->offset,
+            .width = buffer ? 1u : level->width, .height = level->height,
+            .layers = level->layers, .depth = level->depth,
+            .row_pitch = buffer ? 0 : level->row_pitch, .slice_pitch = level->slice_pitch,
+            .layer_pitch = level->layer_pitch, .block_bytes = level->block_bytes,
+            .block_4x4 = !!(level->flags & OPENGPU_COMPUTE_TEXTURE_LEVEL_BLOCK_4X4),
+            .buffer_texels = buffer ? level->buffer_texels : 0,
+            .buffer_bytes = buffer ? level->buffer_bytes : 0,
+        };
+    }
+    return 0;
+}
+
+static int joint_capture_textures(u64 pointer, struct joint_texture_capture **out)
+{
+    struct drm_opengpu_joint_texture_bindings *list;
+    struct drm_opengpu_joint_texture_binding *bindings;
+    struct joint_texture_capture *capture;
+    u32 seen[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT][3] = {0};
+    int ret = -EINVAL;
+
+    if (!pointer || !native_pointer_valid(pointer))
+        return -EINVAL;
+    list = vmemdup_user(u64_to_user_ptr(pointer), sizeof(*list));
+    if (IS_ERR(list))
+        return PTR_ERR(list);
+    if (!list->count || list->count > OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
+        list->pad || !list->bindings || !native_pointer_valid(list->bindings))
+        goto free_list;
+    bindings = vmemdup_user(u64_to_user_ptr(list->bindings), list->count * sizeof(*bindings));
+    if (IS_ERR(bindings)) {
+        ret = PTR_ERR(bindings);
+        goto free_list;
+    }
+    capture = kvzalloc(sizeof(*capture), GFP_KERNEL);
+    if (!capture) {
+        ret = -ENOMEM;
+        goto free_bindings;
+    }
+    for (u32 i = 0; i < list->count; ++i) {
+        const struct drm_opengpu_joint_texture_binding *input = &bindings[i];
+        u32 stage = input->stage, unit = input->unit, slot, bit;
+        struct opengpu_six_stage_texture_stage_source *target;
+        struct opengpu_six_stage_texture_map *map;
+
+        if (stage >= OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT || unit >= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS) {
+            ret = -EINVAL;
+            goto free_capture;
+        }
+        target = &capture->source.stages[stage];
+        map = &capture->source.maps[stage];
+        slot = target->binding_count;
+        bit = 1u << (unit % 32u);
+        if (slot >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE || (seen[stage][unit / 32u] & bit)) {
+            ret = -EINVAL;
+            goto free_capture;
+        }
+        ret = joint_texture_binding(input, &capture->bindings[stage][slot], capture->levels[i]);
+        if (ret)
+            goto free_capture;
+        map->units[slot] = unit;
+        map->active_mask |= 1u << slot;
+        seen[stage][unit / 32u] |= bit;
+        target->bindings = capture->bindings[stage];
+        target->binding_count++;
+    }
+    capture->count = list->count;
+    *out = capture;
+    capture = NULL;
+free_capture:
+    kvfree(capture);
+free_bindings:
+    kvfree(bindings);
+free_list:
+    kvfree(list);
+    return ret;
+}
+
+static int joint_retain_textures(struct native_sources *sources, const struct joint_texture_capture *capture)
+{
+    if (!capture)
+        return 0;
+    for (u32 stage = 0; stage < OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT; ++stage) {
+        const struct opengpu_six_stage_texture_stage_source *views = &capture->source.stages[stage];
+        for (u32 slot = 0; slot < views->binding_count; ++slot) {
+            int ret = native_view(sources, &views->bindings[slot].texels, false);
+            if (ret)
+                return ret;
+        }
+    }
+    return 0;
+}
+
 static int joint_build_geometry(struct opengpu_private_snapshot *owner,
     const struct opengpu_protected_tessellation_joint_source *s,
     const struct opengpu_joint_geometry_plan *geometry_plans,
     const struct opengpu_protected_tessellation_joint_geometry_profile *profile,
     const struct opengpu_native_job_copy *copy, const struct opengpu_joint_feedback_object *feedback,
-    u32 *segment)
+    const struct joint_texture_capture *textures, u32 *segment)
 {
     const struct opengpu_protected_tessellation_joint_geometry_source source = {
         .job = s->job, .frame = s->frame, .sequences = s->sequences, .states = s->states, .draws = s->draws,
@@ -929,6 +1067,7 @@ static int joint_build_geometry(struct opengpu_private_snapshot *owner,
         .resource_count = s->resource_count, .context = s->context, .pass = s->pass, .generation = s->generation,
         .geometry_plans = geometry_plans, .geometry_plan_count = s->range_count, .profile = *profile,
         .feedback = feedback ? &feedback->source : NULL,
+        .textures = textures ? &textures->source : NULL,
     };
 
     return opengpu_protected_tessellation_joint_geometry_build(owner, &source, copy, segment);
@@ -948,6 +1087,7 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
     struct drm_syncobj *out_sync = NULL;
     struct opengpu_sched_job *job = NULL;
     struct opengpu_joint_feedback_object *feedback = NULL;
+    struct joint_texture_capture *textures = NULL;
     struct native_joint_job *joint;
     struct opengpu_device *gpu;
     struct opengpu_file *render_file;
@@ -970,7 +1110,16 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
         return -EINVAL;
     args = geometry ? &geometry_args->joint : data;
     captured = *args;
-    if (geometry && captured.version == OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_VERSION) {
+    if (geometry && captured.version == OPENGPU_TESS_JOINT_GEOMETRY_TEXTURE_VERSION) {
+        if (!geometry_profile.checked_textures)
+            return -EOPNOTSUPP;
+        if (!captured.range_count)
+            return -EINVAL;
+        ret = joint_capture_textures(geometry_args->texture_bindings, &textures);
+        if (ret)
+            return ret;
+        captured.version = OPENGPU_TESSELLATION_JOINT_SUBMIT_VERSION;
+    } else if (geometry && captured.version == OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_VERSION) {
         if (!geometry_profile.transform_feedback)
             return -EOPNOTSUPP;
         feedback_id = geometry_args->feedback_id;
@@ -984,10 +1133,12 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
     }
     max_refs = (u64)captured.draw_count * (2 * stage_refs + OPENGPU_NATIVE_VERTEX_BINDINGS + 3) +
         (u64)captured.range_count * (geometry ? 3 : 2) * stage_refs + (u64)captured.state_count * stage_refs +
-        captured.resource_count + (feedback_id ? OPENGPU_TF_BINDINGS : 0);
+        captured.resource_count + (feedback_id ? OPENGPU_TF_BINDINGS : 0) + (textures ? textures->count : 0);
     if (max_refs > (u32)-1 || max_refs > (size_t)-1 / sizeof(*sources.refs) ||
-        max_refs > (size_t)-1 / sizeof(*deps))
-        return -ERANGE;
+        max_refs > (size_t)-1 / sizeof(*deps)) {
+        ret = -ERANGE;
+        goto out;
+    }
     ret = joint_capture_request(&captured, geometry, geometry ? geometry_args->geometry_plans : 0, records, &source);
     if (ret)
         goto out;
@@ -1032,6 +1183,8 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
             goto out_file;
     }
     ret = joint_collect_sources(&sources, &source, records[JOINT_GEOMETRY_PLANS]);
+    if (!ret)
+        ret = joint_retain_textures(&sources, textures);
     if (!ret && feedback)
         ret = native_retain_feedback(&sources, feedback);
     if (ret)
@@ -1106,7 +1259,7 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
         goto out_exec;
     }
     ret = geometry ? joint_build_geometry(job->native_owner, &source, records[JOINT_GEOMETRY_PLANS],
-                       &geometry_profile, &copy, feedback, &job->native_job_segment) :
+                       &geometry_profile, &copy, feedback, textures, &job->native_job_segment) :
         opengpu_protected_tessellation_joint_build(job->native_owner, &source, &copy, &job->native_job_segment);
     if (!ret)
         ret = opengpu_admission_native_lock(gpu);
@@ -1155,6 +1308,7 @@ out_file:
 out:
     for (i = 0; i < sources.count; i++)
         drm_gem_object_put(sources.refs[i].object);
+    kvfree(textures);
     kvfree(deps);
     kvfree(sources.refs);
     for (i = 0; i < JOINT_RECORD_COUNT; i++)
