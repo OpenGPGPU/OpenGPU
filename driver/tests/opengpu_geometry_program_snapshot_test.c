@@ -142,6 +142,16 @@ static void test_gs_checked_textures(void)
         assert(!opengpu_geometry_shader_validate_words_checked(words,13,1,true,false,true,profile.texture_units));
         words[index]=saved;
     }
+    words[9]=gs_addi(15,0,0x70);
+    words[10]=gs_op(28,13,11,15)|(3u<<12);
+    assert(opengpu_geometry_shader_validate_words_checked(words,13,1,true,false,true,profile.texture_units));
+    assert(!gs_validate(words,13,false));
+    const u32 invalid_controls[]={0x18,0x71,0x80};
+    for(unsigned i=0;i<sizeof(invalid_controls)/sizeof(*invalid_controls);++i){
+        words[9]=gs_addi(15,0,invalid_controls[i]);
+        assert(!opengpu_geometry_shader_validate_words_checked(words,13,1,true,false,true,profile.texture_units));
+    }
+    words[9]=gs_addi(15,0,0x70);
     struct opengpu_device gpu={0};struct opengpu_render_context ctx={.gpu=&gpu,.references=1,.id=7};
     gpu.hw.capabilities=GPU_CAP_UNIFIED_COMMANDS;
     assert(!opengpu_mmu_init(&gpu)&&!opengpu_mmu_vm_create(&gpu,&ctx.vm));copy_gpu=&gpu;
@@ -151,7 +161,7 @@ static void test_gs_checked_textures(void)
     gs_program_accept(&gpu,&ctx,view,profile);
     assert(!opengpu_mmu_vm_destroy(&gpu,&ctx.vm)&&!opengpu_mmu_fini(&gpu));
     assert(ctx.references==1&&!live_allocations&&!fixture_buffers);
-    puts("GS texture instructions: checked API unit 95, sample/fetch/size and original RX words PASS (CPU only)");
+    puts("GS texture instructions: checked API unit 95, sample/fetch/size/gather and original RX words PASS (CPU only)");
 }
 /* Explicit offline producer-byte consumer. It reuses the real validator,
  * private RX owner, PTE walk and retirement above; it never executes ISA. */

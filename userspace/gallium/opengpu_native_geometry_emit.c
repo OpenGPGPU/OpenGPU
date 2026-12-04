@@ -67,9 +67,11 @@ static int packets(const struct tgsi_token *tokens,unsigned n,int checked_textur
             if(i.Texture){
                 struct tgsi_instruction_texture texture;
                 if(!checked_texture||!opengpu_checked_texture_function(i.Opcode)||i.Label||pos>=at+size||
-                    i.NumDstRegs!=1||i.NumSrcRegs!=2)return -1;
+                    i.NumDstRegs!=1||i.NumSrcRegs!=opengpu_checked_texture_sources(i.Opcode))return -1;
                 memcpy(&texture,tokens+pos++,4);
-                if(!opengpu_checked_texture_token(i.Opcode,&texture))return -1;
+                if(!opengpu_checked_texture_token(i.Opcode,&texture)||
+                   !opengpu_checked_texture_offsets(tokens+pos,at+size-pos,texture.NumOffsets))return -1;
+                pos+=texture.NumOffsets;
             }
             for(unsigned k=0;k<(unsigned)i.NumDstRegs+i.NumSrcRegs;k++){
                 if(pos>=at+size)return -1;
@@ -372,15 +374,54 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
     for(unsigned c=0;c<4;c++)if(mask&(1u<<c))if(assign(b,d,c,22+c,values[c]))return -1;
     return b->failed?-1:0;
 }
-/* Compile-time loop control is evaluated only when its condition is proven
- * from literal induction/ALU facts. Runtime values remain machine operations.
- * No arbitrary backedge is emitted into the existing scalar GS v1 profile. */
+static int gather_parameters(struct build *b, const struct tgsi_full_instruction *in)
+{
+    struct opengpu_checked_gather plan;
+    if (!opengpu_checked_gather_plan(in, b->immediate, b->nimm, &plan))
+        return -1;
+    struct value unused;
+    for (unsigned pair = 0; pair < 3; ++pair) {
+        unsigned regs[2] = {0};
+        for (unsigned part = 0; part < 2; ++part) {
+            const unsigned index = 2 * pair + part;
+            if (plan.channels[index] == OPENGPU_TEXTURE_UNUSED_CHANNEL)
+                continue;
+            regs[part] = 26 + part;
+            if (source(b, in->Src + (index == 4 ? plan.reference_source : 0), plan.channels[index], regs[part], &unused))
+                return -1;
+        }
+        put(b, geo(3, 0, regs[0], regs[1]) | pair << 12);
+    }
+    for (unsigned pair = 3; pair < 6; ++pair)
+        put(b, geo(3, 0, 0, 0) | pair << 12);
+    unsigned offset = 0;
+    if (plan.runtime_offset.Register.File != TGSI_FILE_NULL) {
+        if (source(b, &plan.runtime_offset, 0, 26, &unused) || source(b, &plan.runtime_offset, 1, 27, &unused))
+            return -1;
+        put(b, 15u << 20 | 26u << 15 | 7u << 12 | 26u << 7 | 0x13u); /* andi */
+        put(b, 15u << 20 | 27u << 15 | 7u << 12 | 27u << 7 | 0x13u);
+        put(b, 4u << 20 | 27u << 15 | 1u << 12 | 27u << 7 | 0x13u); /* slli */
+        put(b, alu(0, 6, 27, 26, 27)); /* or */
+        offset = 27;
+    } else if (plan.offset_words[0]) {
+        constant(b, 27, plan.offset_words[0]);
+        offset = 27;
+    }
+    put(b, geo(3, 0, 0, offset) | 6u << 12);
+    if (plan.offset_words[1])
+        constant(b, 27, plan.offset_words[1]);
+    put(b, geo(3, 0, plan.offset_words[1] ? 27 : 0, 0) | 7u << 12);
+    constant(b, 27, plan.control);
+    return 0;
+}
+
 static int checked_texture(struct build *b,const struct tgsi_full_instruction *in)
 {
-    const struct tgsi_src_register *sampler=&in->Src[1].Register;
     const struct tgsi_dst_register *dest=&in->Dst[0].Register;
     const struct tgsi_full_src_register *coord=&in->Src[0];
     const unsigned op=in->Instruction.Opcode, function=opengpu_checked_texture_function(op);
+    const bool gather=function==OPENGPU_CHECKED_GATHER;
+    const struct tgsi_src_register *sampler=&in->Src[gather?2:1].Register;
     unsigned slot=(unsigned)sampler->Index, control=0;
     struct value unused;
 
@@ -388,9 +429,12 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
         slot>=OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE||
         !(b->samplers&b->texture->samplers&(UINT32_C(1)<<slot))||!dest->WriteMask)return -1;
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
-    if (buffer != !!(b->texture_views.buffers & (UINT32_C(1) << slot)))
+    if (!opengpu_checked_texture_view_matches(&b->texture_views, slot, in->Texture.Texture))
         return -1;
-    if(function==6){
+    if(gather){
+        if(gather_parameters(b,in))return -1;
+        control=27;
+    }else if(function==6){
         if(dest->WriteMask&~(buffer?1u:3u))return -1;
         if(!buffer){
             if(source(b,coord,0,27,&unused))return -1;
@@ -418,6 +462,9 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
     return b->failed?-1:0;
 }
 
+/* Compile-time loop control is evaluated only when its condition is proven
+ * from literal induction/ALU facts. Runtime values remain machine operations.
+ * No arbitrary backedge is emitted into the existing scalar GS v1 profile. */
 static int block(struct build *b,unsigned first,unsigned last,unsigned depth,unsigned in_loop){
     if(depth>16)return -1;
     for(unsigned at=first;at<last;at++){

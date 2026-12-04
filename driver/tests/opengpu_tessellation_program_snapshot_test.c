@@ -318,6 +318,11 @@ static void texture_program_tests(void)
         CHECK_SAMPLE(true);
         words[operation] = tp(6, 4, 2, 3, true) | (3u << 12);
         CHECK_SAMPLE(false);
+        words[operation] = tp(28, 4, 2, 3, true) | (3u << 12);
+        words[3] = tv(23, 3, 3, 8, 0, true);
+        CHECK_SAMPLE(true);
+        words[3] = tv(23, 3, 3, 9, 0, true);
+        CHECK_SAMPLE(false);
         profile.version = stage == 4 ? 1 : 2;
         profile.owned_tessellation_info = false;
         assert(!opengpu_tessellation_program_profile_valid(&profile));

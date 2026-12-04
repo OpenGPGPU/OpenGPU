@@ -80,16 +80,19 @@ static int packets(const struct tgsi_token *t,unsigned n,unsigned stage,unsigned
         }else if(tok.Type==TGSI_TOKEN_TYPE_INSTRUCTION){struct tgsi_instruction i;
         memcpy(&i,t+at,4);
         size=i.NrTokens+1;
+            const bool three_sources=(dynamic&&i.Opcode==TGSI_OPCODE_UCMP)||(i.Texture&&i.Opcode==TGSI_OPCODE_TG4);
             if(i.Memory||i.Saturate||i.Padding||i.NumDstRegs>1||
-                i.NumSrcRegs>(dynamic&&i.Opcode==TGSI_OPCODE_UCMP?3u:2u)||size>n-at||
+                i.NumSrcRegs>(three_sources?3u:2u)||size>n-at||
                 (i.Label&&i.Opcode!=TGSI_OPCODE_UIF&&i.Opcode!=TGSI_OPCODE_ELSE))return -1;
             unsigned pos=at+1+i.Label;
             if(i.Texture){
                 struct tgsi_instruction_texture texture;
                 if(!checked_texture||!opengpu_checked_texture_function(i.Opcode)||i.Label||pos>=at+size||
-                    i.NumDstRegs!=1||i.NumSrcRegs!=2)return -1;
+                    i.NumDstRegs!=1||i.NumSrcRegs!=opengpu_checked_texture_sources(i.Opcode))return -1;
                 memcpy(&texture,t+pos++,4);
-                if(!opengpu_checked_texture_token(i.Opcode,&texture))return -1;
+                if(!opengpu_checked_texture_token(i.Opcode,&texture)||
+                    !opengpu_checked_texture_offsets(t+pos,at+size-pos,texture.NumOffsets))return -1;
+                pos+=texture.NumOffsets;
             }
             for(unsigned k=0;k<(unsigned)i.NumDstRegs+i.NumSrcRegs;k++){
                 unsigned dim;
@@ -541,10 +544,53 @@ static void texture_word(struct builder *b, unsigned function, unsigned field, u
 {
     word(b, patch(function, dest, left, right) | (field << 12));
 }
+static int gather_parameters(struct builder *b, const struct tgsi_full_instruction *in)
+{
+    struct opengpu_checked_gather plan;
+    if (!opengpu_checked_gather_plan(in, b->imm, b->nimm, &plan))
+        return -1;
+    /* v25 is one of the result temporaries, free until the gather writes back. */
+    splat(b, 25, 0);
+    for (unsigned pair = 0; pair < 3; ++pair) {
+        unsigned regs[2] = {25, 25};
+        for (unsigned part = 0; part < 2; ++part) {
+            const unsigned index = 2 * pair + part;
+            if (plan.channels[index] == OPENGPU_TEXTURE_UNUSED_CHANNEL)
+                continue;
+            regs[part] = 26 + part;
+            if (source(b, in->Src + (index == 4 ? plan.reference_source : 0), plan.channels[index], regs[part]))
+                return -1;
+        }
+        texture_word(b, 3, pair, 0, regs[0], regs[1]);
+    }
+    for (unsigned pair = 3; pair < 6; ++pair)
+        texture_word(b, 3, pair, 0, 25, 25);
+    unsigned offset = 25;
+    if (plan.runtime_offset.Register.File != TGSI_FILE_NULL) {
+        if (source(b, &plan.runtime_offset, 0, 26) || source(b, &plan.runtime_offset, 1, 27))
+            return -1;
+        word(b, vec(9, 3, 26, 15, 26)); /* vand.vi */
+        word(b, vec(9, 3, 27, 15, 27));
+        word(b, vec(0x25, 3, 27, 4, 27)); /* vsll.vi */
+        word(b, vec(10, 0, 27, 26, 27)); /* vor.vv */
+        offset = 27;
+    } else if (plan.offset_words[0]) {
+        splat(b, 27, plan.offset_words[0]);
+        offset = 27;
+    }
+    texture_word(b, 3, 6, 0, 25, offset);
+    if (plan.offset_words[1])
+        splat(b, 27, plan.offset_words[1]);
+    texture_word(b, 3, 7, 0, plan.offset_words[1] ? 27 : 25, 25);
+    splat(b, 27, plan.control);
+    return 0;
+}
+
 static int texture_instruction(struct builder *b, const struct tgsi_full_instruction *in,
     unsigned function, unsigned mask)
 {
-    const struct tgsi_src_register *sampler = &in->Src[1].Register;
+    const bool gather = function == OPENGPU_CHECKED_GATHER;
+    const struct tgsi_src_register *sampler = &in->Src[gather ? 2 : 1].Register;
     const struct tgsi_full_src_register *coordinate = &in->Src[0];
     unsigned slot = (unsigned)sampler->Index;
     unsigned operation = in->Instruction.Opcode;
@@ -554,9 +600,12 @@ static int texture_instruction(struct builder *b, const struct tgsi_full_instruc
         !(b->samplers & b->texture->samplers & (UINT32_C(1) << slot)))
         return -1;
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
-    if (buffer != !!(b->texture_views.buffers & (UINT32_C(1) << slot)))
+    if (!opengpu_checked_texture_view_matches(&b->texture_views, slot, in->Texture.Texture))
         return -1;
-    if (function == 6) {
+    if (gather) {
+        if (gather_parameters(b, in))
+            return -1;
+    } else if (function == 6) {
         if (mask & ~(buffer ? 1u : 3u))
             return -1;
         if (buffer) splat(b, 27, 0);
@@ -600,7 +649,7 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
     unsigned count=1,fn=0,f3=0,compare=0,convert=99;
     switch(op){case TGSI_OPCODE_MOV:case TGSI_OPCODE_UARL:break;
     case TGSI_OPCODE_TEX:case TGSI_OPCODE_TXL:case TGSI_OPCODE_TXF:case TGSI_OPCODE_TXF_LZ:
-    case TGSI_OPCODE_TXQ:count=2;break;
+    case TGSI_OPCODE_TXQ:case TGSI_OPCODE_TG4:count=opengpu_checked_texture_sources(op);break;
     case TGSI_OPCODE_U2F:case TGSI_OPCODE_I2F:case TGSI_OPCODE_F2U:case TGSI_OPCODE_F2I:
         /* Explicit linked dialect only; old entry-point acceptance is frozen. */
         if(!b->packing[0]||!b->packing[1])return -1;
@@ -728,6 +777,13 @@ static void find_last_temp_uses(struct builder *b,const struct node *nodes,unsig
             const struct tgsi_src_register *r=&in->Src[src].Register;
             if(r->File==TGSI_FILE_TEMPORARY&&(unsigned)r->Index<REGS)
                 for(unsigned c=0;c<4;c++)b->last_temp_use[r->Index][swizzle(r,c)]=index;
+        }
+        if (in->Instruction.Texture && in->Texture.NumOffsets == 1) {
+            const struct tgsi_texture_offset *offset = in->TexOffsets;
+            if (offset->File == TGSI_FILE_TEMPORARY && (unsigned)offset->Index < REGS) {
+                b->last_temp_use[offset->Index][offset->SwizzleX] = index;
+                b->last_temp_use[offset->Index][offset->SwizzleY] = index;
+            }
         }
         if(in->Instruction.NumDstRegs){
             const struct tgsi_dst_register *r=&in->Dst[0].Register;

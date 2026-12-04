@@ -2,8 +2,11 @@
 #ifndef OPENGPU_NATIVE_TEXTURE_TGSI_H
 #define OPENGPU_NATIVE_TEXTURE_TGSI_H
 #include <stdbool.h>
+#include <string.h>
 #include "opengpu_native_tess_uniform_emit.h"
-#include "pipe/p_shader_tokens.h"
+#include "tgsi/tgsi_parse.h"
+
+enum { OPENGPU_CHECKED_GATHER = 28, OPENGPU_TEXTURE_UNUSED_CHANNEL = 4 };
 
 static inline unsigned opengpu_checked_texture_function(unsigned opcode)
 {
@@ -13,37 +16,154 @@ static inline unsigned opengpu_checked_texture_function(unsigned opcode)
     case TGSI_OPCODE_TXF:
     case TGSI_OPCODE_TXF_LZ: return 5;
     case TGSI_OPCODE_TXQ: return 6;
+    case TGSI_OPCODE_TG4: return OPENGPU_CHECKED_GATHER;
     default: return 0;
     }
 }
 
-static inline int opengpu_checked_texture_token(unsigned opcode, const struct tgsi_instruction_texture *texture)
+struct opengpu_checked_gather_shape {
+    bool cube, array, shadow;
+};
+
+static inline bool opengpu_checked_gather_decode_shape(unsigned target, struct opengpu_checked_gather_shape *shape)
+{
+    *shape = (struct opengpu_checked_gather_shape){0};
+    switch (target) {
+    case TGSI_TEXTURE_2D: break;
+    case TGSI_TEXTURE_2D_ARRAY: shape->array = true; break;
+    case TGSI_TEXTURE_CUBE: shape->cube = true; break;
+    case TGSI_TEXTURE_CUBE_ARRAY: shape->cube = shape->array = true; break;
+    case TGSI_TEXTURE_SHADOW2D: shape->shadow = true; break;
+    case TGSI_TEXTURE_SHADOW2D_ARRAY: shape->shadow = shape->array = true; break;
+    case TGSI_TEXTURE_SHADOWCUBE: shape->shadow = shape->cube = true; break;
+    case TGSI_TEXTURE_SHADOWCUBE_ARRAY: shape->shadow = shape->cube = shape->array = true; break;
+    default: return false;
+    }
+    return true;
+}
+
+static inline unsigned opengpu_checked_texture_sources(unsigned opcode)
+{
+    return opcode == TGSI_OPCODE_TG4 ? 3u : 2u;
+}
+
+static inline bool opengpu_checked_texture_token(unsigned opcode, const struct tgsi_instruction_texture *texture)
 {
     const unsigned function = opengpu_checked_texture_function(opcode);
+    if (texture->Padding ||
+        (texture->ReturnType != TGSI_RETURN_TYPE_FLOAT && texture->ReturnType != TGSI_RETURN_TYPE_UINT &&
+         texture->ReturnType != TGSI_RETURN_TYPE_SINT))
+        return false;
+    if (function == OPENGPU_CHECKED_GATHER) {
+        struct opengpu_checked_gather_shape shape;
+        return opengpu_checked_gather_decode_shape(texture->Texture, &shape) &&
+            (!shape.shadow || texture->ReturnType == TGSI_RETURN_TYPE_FLOAT) &&
+            (!texture->NumOffsets || (!shape.cube && (texture->NumOffsets == 1 || texture->NumOffsets == 4)));
+    }
     const bool target = texture->Texture == TGSI_TEXTURE_2D ||
         (texture->Texture == TGSI_TEXTURE_BUFFER && (function == 5 || function == 6));
-    return target && !texture->NumOffsets && !texture->Padding &&
-        (texture->ReturnType == TGSI_RETURN_TYPE_FLOAT || texture->ReturnType == TGSI_RETURN_TYPE_UINT ||
-         texture->ReturnType == TGSI_RETURN_TYPE_SINT);
+    return function && target && !texture->NumOffsets;
+}
+
+/* Offset tokens precede the declared source and destination registers. Check
+ * them before handing the complete instruction to Mesa's parser. */
+static inline bool opengpu_checked_texture_offsets(const struct tgsi_token *tokens, unsigned available, unsigned count)
+{
+    if (count > available)
+        return false;
+    for (unsigned i = 0; i < count; ++i) {
+        struct tgsi_texture_offset offset;
+        memcpy(&offset, tokens + i, sizeof(offset));
+        if (offset.Padding || offset.Index < 0 ||
+            (offset.File != TGSI_FILE_IMMEDIATE && (count != 1 ||
+              (offset.File != TGSI_FILE_TEMPORARY && offset.File != TGSI_FILE_INPUT &&
+               offset.File != TGSI_FILE_SYSTEM_VALUE))))
+            return false;
+    }
+    return true;
+}
+
+struct opengpu_checked_gather {
+    unsigned control, channels[6], reference_source;
+    uint32_t offset_words[2];
+    struct tgsi_full_src_register runtime_offset;
+};
+
+static inline bool opengpu_checked_gather_plan(const struct tgsi_full_instruction *in,
+    const uint32_t (*immediates)[4], unsigned immediate_count, struct opengpu_checked_gather *plan)
+{
+    struct opengpu_checked_gather_shape shape;
+    if (!opengpu_checked_gather_decode_shape(in->Texture.Texture, &shape))
+        return false;
+    const bool separate_reference = shape.cube && shape.array && shape.shadow;
+    const struct tgsi_src_register *selection = &in->Src[1].Register;
+    unsigned component = 0;
+    if (!separate_reference) {
+        if (selection->File != TGSI_FILE_IMMEDIATE || selection->Indirect || selection->Dimension ||
+            (unsigned)selection->Index >= immediate_count)
+            return false;
+        component = immediates[selection->Index][selection->SwizzleX];
+        if (component > 3 || (shape.shadow && component))
+            return false;
+    }
+    const unsigned offsets = in->Texture.NumOffsets;
+    const unsigned mode = offsets == 4 ? 2 : offsets;
+    *plan = (struct opengpu_checked_gather){
+        .control = component << 5 | mode << 3 | (unsigned)shape.shadow << 2,
+        .channels = {0, 1, shape.cube ? 2 : OPENGPU_TEXTURE_UNUSED_CHANNEL,
+            shape.array ? (shape.cube ? 3 : 2) : OPENGPU_TEXTURE_UNUSED_CHANNEL,
+            shape.shadow ? (separate_reference ? 0 : (shape.cube || shape.array ? 3 : 2))
+                         : OPENGPU_TEXTURE_UNUSED_CHANNEL, OPENGPU_TEXTURE_UNUSED_CHANNEL},
+        .reference_source = separate_reference ? 1 : 0,
+    };
+    for (unsigned i = 0; i < offsets; ++i) {
+        const struct tgsi_texture_offset *offset = &in->TexOffsets[i];
+        if (offset->File != TGSI_FILE_IMMEDIATE) {
+            plan->runtime_offset.Register = (struct tgsi_src_register){
+                .File = offset->File, .Index = offset->Index,
+                .SwizzleX = offset->SwizzleX, .SwizzleY = offset->SwizzleY,
+            };
+            continue;
+        }
+        if ((unsigned)offset->Index >= immediate_count)
+            return false;
+        const uint32_t x = immediates[offset->Index][offset->SwizzleX];
+        const uint32_t y = immediates[offset->Index][offset->SwizzleY];
+        if (x + 8u > 15u || y + 8u > 15u)
+            return false;
+        const uint32_t packed = (x & 15u) | ((y & 15u) << 4);
+        plan->offset_words[i / 2] |= packed << (8 * (i % 2));
+    }
+    return true;
 }
 
 struct opengpu_checked_texture_views {
-    uint32_t declared, buffers;
+    uint32_t declared;
+    uint8_t targets[OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
 };
 
 static inline int opengpu_checked_texture_view(struct opengpu_checked_texture_views *views,
     unsigned first, unsigned last, unsigned target)
 {
+    struct opengpu_checked_gather_shape shape;
     if (first > last || last >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE ||
-        (target != TGSI_TEXTURE_2D && target != TGSI_TEXTURE_BUFFER))
+        (target != TGSI_TEXTURE_BUFFER && !opengpu_checked_gather_decode_shape(target, &shape)))
         return -1;
     const uint32_t mask = (UINT32_MAX << first) & (UINT32_MAX >> (31u - last));
     if (views->declared & mask)
         return -1;
     views->declared |= mask;
-    if (target == TGSI_TEXTURE_BUFFER)
-        views->buffers |= mask;
+    for (unsigned slot = first; slot <= last; ++slot)
+        views->targets[slot] = target;
     return 0;
+}
+
+static inline bool opengpu_checked_texture_view_matches(const struct opengpu_checked_texture_views *views,
+    unsigned slot, unsigned target)
+{
+    /* Preserve the legacy implicit 2D view. Other targets need a declaration. */
+    return (views->declared & (UINT32_C(1) << slot)) ? views->targets[slot] == target
+                                                   : target == TGSI_TEXTURE_2D;
 }
 
 static inline int opengpu_checked_texture_link(const struct opengpu_native_tess_texture_link *texture)
