@@ -12,6 +12,7 @@ object SixStageTextureResources {
   val stages = 6
   val privateSlots = 32
   val combinedUnits = 96
+  val arraySelectFunction = 62
   def legal(r: ShaderTextureResources): Bool = (r.version === 0.U && r.address === 0.U) ||
     (r.version === version.U && r.address(5, 0) === 0.U && r.address.pad(33) + 128.U <= (BigInt(1) << 32).U)
 }

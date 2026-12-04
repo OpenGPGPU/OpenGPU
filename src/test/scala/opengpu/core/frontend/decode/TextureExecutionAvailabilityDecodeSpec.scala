@@ -6,8 +6,10 @@ import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 
 class TextureExecutionAvailabilityDecodeSpec extends AnyFlatSpec {
-  private val scalar = Seq("0200050b", "0400050b", "0600000b", "0800050b", "0a00050b", "0c00050b", "0c00150b")
-  private val vector = Seq("0600052b", "0a00052b", "0e00002b", "1200052b", "1600052b", "1a00052b", "1a00152b")
+  private val scalar =
+    Seq("0200050b", "0400050b", "0600000b", "0800050b", "0a00050b", "0c00050b", "0c00150b", "7c00050b")
+  private val vector =
+    Seq("0600052b", "0a00052b", "0e00002b", "1200052b", "1600052b", "1a00052b", "1a00152b", "fa00052b")
   for (
     (available, taskPolicy, permission, nativeAvailable, nativePermission) <- Seq(
       (false, false, false, true, true),
@@ -94,7 +96,7 @@ class TextureExecutionAvailabilityDecodeSpec extends AnyFlatSpec {
           d.io.scalarOut.ready.poke(true.B); d.clock.step(); d.io.scalarOut.ready.poke(false.B)
         }
         info(
-          s"TEXTURE_EXECUTION_DECODE available=$available taskPolicy=$taskPolicy permission=$permission nativeAvailable=$nativeAvailable nativePermission=$nativePermission scalarFamilies7=true vectorFamilies7=true default16lane8warp=true heldPacketsAndPolicyChanges=true ordinaryScalarVectorFPBarrierDerivativePreserved=true"
+          s"TEXTURE_EXECUTION_DECODE available=$available taskPolicy=$taskPolicy permission=$permission nativeAvailable=$nativeAvailable nativePermission=$nativePermission scalarFamilies8=true vectorFamilies8=true default16lane8warp=true heldPacketsAndPolicyChanges=true ordinaryScalarVectorFPBarrierDerivativePreserved=true"
         )
       }
     }

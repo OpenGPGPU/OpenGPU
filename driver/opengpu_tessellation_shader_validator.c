@@ -10,7 +10,7 @@
 
 #define TESS_BRANCHES 4u
 #define TESS_ALL_PARAMS (~(u32)0)
-struct tess_value { u32 value; bool defined,known; };
+struct tess_value { u32 value; bool defined,known,texture_unit; };
 struct tess_state {
     struct tess_value x[32],v[32];
     u32 fp,mask_version,params,texture_params;
@@ -67,6 +67,7 @@ static void tess_merge(struct tess_state *to,const struct tess_state *from)
         for(u32 k=0;k<2;k++){
             a[k]->defined&=b[k]->defined;
             a[k]->known=a[k]->defined && a[k]->known && b[k]->known && a[k]->value==b[k]->value;
+            a[k]->texture_unit=a[k]->defined && a[k]->texture_unit && b[k]->texture_unit;
         }
     }
     to->fp&=from->fp;to->full_vl&=from->full_vl;to->invalid|=from->invalid;
@@ -117,8 +118,15 @@ static bool tess_texture(struct tess_state *s, u32 insn, u32 pc,
         s->texture_params = field ? s->texture_params | (1u << field) : 1u;
         return true;
     }
-    if (!rd || !unit.known || unit.value >= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
-        !(p->texture_units[unit.value / 32u] & (1u << (unit.value % 32u))))
+    if (fn == OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION) {
+        if (!rd || field || !tess_texture_scope(p) || !control.known ||
+            !opengpu_shader_texture_array_valid(control.value))
+            return false;
+        tess_vector_write(s, rd, pc, (struct tess_value){.defined=true, .texture_unit=true});
+        return true;
+    }
+    if (!rd || (!unit.texture_unit && (!unit.known || unit.value >= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
+        !(p->texture_units[unit.value / 32u] & (1u << (unit.value % 32u))))))
         return false;
     if (fn == 6) {
         if (field >= 3)
@@ -384,7 +392,8 @@ bool opengpu_tessellation_shader_validate_words(const u32 *words,u32 count,
             }
         }else if(op==0x2b){
             u32 function=insn>>26;bool unmasked=insn&(1u<<25);
-            if ((function >= 3 && function <= 6) || function == 28 || function == 29) {
+            if ((function >= 3 && function <= 6) || function == 28 || function == 29 ||
+                function == OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION) {
                 TESS_REQUIRE(tess_texture(s, insn, pc, p));
                 continue;
             }

@@ -25,10 +25,17 @@ object ShaderTextureSampleOpcode {
   /** Gather; funct3 bits1:0 select the return tap. */
   def scalarGather(i: UInt): Bool = i(6, 0) === "h0b".U && i(31, 25) === 28.U && i(14) === 0.U
   def vectorGather(i: UInt): Bool = i(6, 0) === "h2b".U && i(31, 26) === 28.U && i(14) === 0.U
+
+  def scalarSelect(i: UInt): Bool = i(6, 0) === "h0b".U &&
+    i(31, 25) === SixStageTextureResources.arraySelectFunction.U && i(14, 12) === 0.U
+  def vectorSelect(i: UInt): Bool = i(6, 0) === "h2b".U &&
+    i(31, 26) === SixStageTextureResources.arraySelectFunction.U && i(25) && i(14, 12) === 0.U
   def scalar(i: UInt): Bool =
-    scalarParameters(i) || scalarSample(i) || scalarFetch(i) || scalarFetchMS(i) || scalarSize(i) || scalarGather(i)
+    scalarParameters(i) || scalarSample(i) || scalarFetch(i) || scalarFetchMS(i) || scalarSize(i) || scalarGather(i) ||
+      scalarSelect(i)
   def vector(i: UInt): Bool =
-    vectorParameters(i) || vectorSample(i) || vectorFetch(i) || vectorFetchMS(i) || vectorSize(i) || vectorGather(i)
+    vectorParameters(i) || vectorSample(i) || vectorFetch(i) || vectorFetchMS(i) || vectorSize(i) || vectorGather(i) ||
+      vectorSelect(i)
 }
 
 /** On-chip shader operand tuples, followed by ordinary fault-atomic texture retirement. Eight parameter operations
@@ -70,6 +77,7 @@ class TextureSampleExecuteUnit(
   private object State extends ChiselEnum {
     val idle, writeParameters, nextLane, capture, offer, waitSample, commit = Value;
     val stream = if (groupedTexture) Some(Value) else None
+    val selectArray = if (sixStageTexture) Some(Value) else None
   }
   private val phase = RegInit(State.idle); private val query = RegInit(false.B); private val integer = RegInit(false.B);
   private val vector = RegInit(false.B); private val parameter = RegInit(false.B);
@@ -187,6 +195,55 @@ class TextureSampleExecuteUnit(
       lane := lane + 1.U; phase := State.nextLane
     }
   }
+  private def start(parameters: Bool, select: Bool): Unit = {
+    when(select) {
+      phase := State.selectArray.getOrElse(State.commit)
+      if (!sixStageTexture) status := TextureImageResourceStatus.view.U
+    }.otherwise { phase := Mux(parameters, State.writeParameters, State.nextLane) }
+  }
+
+  if (sixStageTexture) {
+    val selector = Module(new ShaderResourceArraySelectUnit)
+    val selecting = phase === State.selectArray.get
+    val first = PriorityEncoder(mask)
+    val index = left(first)
+    val descriptor = right(first)
+    val base = descriptor(6, 0)
+    val length = descriptor(11, 7)
+    val limit = SixStageTextureResources.combinedUnits.U
+    val canonical = !descriptor(31, 12).orR && (base +& length) <= limit && rd =/= 0.U &&
+      resources.version === SixStageTextureResources.version.U && SixStageTextureResources.legal(resources)
+    val uniform =
+      (0 until config.lanes).map(i => !mask(i) || (left(i) === index && right(i) === descriptor)).reduce(_ && _)
+    val selected = base.pad(33) + index.pad(33)
+    val bound = SixStageTextureMap.contains(io.bindingMap.get, selected)
+    selector.io.in.valid := selecting && mask.orR && canonical && status === 0.U && !io.cancel
+    selector.io.in.bits := 0.U.asTypeOf(selector.io.in.bits)
+    selector.io.in.bits.baseSlot := base
+    selector.io.in.bits.arrayLength := length
+    selector.io.in.bits.index := index
+    selector.io.in.bits.stageLimit := limit
+    // Only the requested entry participates in the bound check.
+    selector.io.in.bits.boundMask := Fill(16, bound)
+    selector.io.in.bits.indexUniform := uniform
+    selector.io.out.ready := selecting
+    when(selecting) {
+      when(selector.io.out.fire) {
+        when(status === 0.U && !io.cancel) {
+          val result = selector.io.out.bits
+          status := result.status
+          when(result.status === ShaderResourceArraySelectStatus.ok.U) {
+            scalarData := result.slot
+            for (i <- 0 until config.lanes) when(mask(i)) { data(i) := result.slot }
+          }
+        }
+        phase := State.commit
+      }.elsewhen(!selector.io.busy && (status =/= 0.U || io.cancel || !canonical || !mask.orR)) {
+        when(status === 0.U && !io.cancel && mask.orR) { status := TextureImageResourceStatus.view.U }
+        phase := State.commit
+      }
+    }
+  }
   switch(phase) {
     is(State.idle) {
       when(io.in.fire || io.vectorIn.fire) {
@@ -209,7 +266,10 @@ class TextureSampleExecuteUnit(
           warp := d.warpId; rd := d.instruction(11, 7); pc := d.pc; active := d.activeMask; mask := q.executionMask;
           lane := 0.U; component := d.instruction(13, 12)
           left := q.issued.vs1Data; right := q.issued.vs2Data; data := q.issued.oldVdData; preferVector := false.B
-          phase := Mux(ShaderTextureSampleOpcode.vectorParameters(d.instruction), State.writeParameters, State.nextLane)
+          start(
+            ShaderTextureSampleOpcode.vectorParameters(d.instruction),
+            ShaderTextureSampleOpcode.vectorSelect(d.instruction)
+          )
         }.otherwise {
           val q = io.in.bits; val d = q.decode; val first = PriorityEncoder(d.activeMask)
           assert(ShaderTextureSampleOpcode.scalar(d.instruction)); assert(d.warpId < config.warps.U)
@@ -229,7 +289,10 @@ class TextureSampleExecuteUnit(
           )
           left := VecInit(Seq.fill(config.lanes)(q.rs1Data)); right := VecInit(Seq.fill(config.lanes)(q.rs2Data));
           data := 0.U.asTypeOf(data); preferVector := true.B
-          phase := Mux(ShaderTextureSampleOpcode.scalarParameters(d.instruction), State.writeParameters, State.nextLane)
+          start(
+            ShaderTextureSampleOpcode.scalarParameters(d.instruction),
+            ShaderTextureSampleOpcode.scalarSelect(d.instruction)
+          )
         }
       }
     }

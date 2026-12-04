@@ -34,6 +34,12 @@ static inline bool opengpu_shader_gather_control_valid(opengpu_shader_u32 contro
     return !(control & ~0x7cu) && (control & 0x18u) != 0x18u;
 }
 
+static inline bool opengpu_shader_texture_array_valid(opengpu_shader_u32 descriptor)
+{
+    const opengpu_shader_u32 base = descriptor & 127u, length = descriptor >> 7;
+    return length && length <= 16u && base + length <= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS;
+}
+
 enum opengpu_shader_value_kind {
     OPENGPU_SHADER_VALUE_UNKNOWN,
     OPENGPU_SHADER_VALUE_KERNARG,
@@ -44,6 +50,7 @@ enum opengpu_shader_value_kind {
     OPENGPU_SHADER_VALUE_LOCAL_BYTES_PERMUTED,
     OPENGPU_SHADER_VALUE_SHARED_LOCAL,
     OPENGPU_SHADER_VALUE_SHARED_LOCAL_READ,
+    OPENGPU_SHADER_VALUE_TEXTURE_UNIT,
 };
 
 /* Four branch snapshots live on the kernel stack. All value kinds fit in a
@@ -2188,6 +2195,14 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
             if ((!texture_enabled && !checked_texture) || !scalar_defined[rs1] ||
                 !scalar_defined[rs2])
                 return false;
+            if (funct7 == OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION) {
+                if (!checked_texture || funct3 || rd < 2u || rhs.kind != OPENGPU_SHADER_VALUE_CONSTANT ||
+                    !opengpu_shader_texture_array_valid((opengpu_shader_u32)rhs.offset))
+                    return false;
+                opengpu_shader_define_integer(&state, rd);
+                values[rd].kind = OPENGPU_SHADER_VALUE_TEXTURE_UNIT;
+                break;
+            }
             if (funct7 == 3u && rd == 0u) {
                 /* Pair zero starts a new complete on-chip operand tuple. */
                 if (checked_texture && funct3 && !(state.texture_parameter_pairs & 1u))
@@ -2203,9 +2218,10 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
             if (checked_texture) {
                 opengpu_shader_u32 unit = rs1 ? (opengpu_shader_u32)lhs.offset : 0;
                 opengpu_shader_u32 control = rs2 ? (opengpu_shader_u32)rhs.offset : 0;
-                if (!rd || (rs1 && lhs.kind != OPENGPU_SHADER_VALUE_CONSTANT) ||
-                    unit >= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
-                    !(checked_texture_units[unit / 32u] & (1u << (unit % 32u))))
+                if (!rd || (lhs.kind != OPENGPU_SHADER_VALUE_TEXTURE_UNIT &&
+                    ((rs1 && lhs.kind != OPENGPU_SHADER_VALUE_CONSTANT) ||
+                     unit >= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
+                     !(checked_texture_units[unit / 32u] & (1u << (unit % 32u))))))
                     return false;
                 if (funct7 == 4u || funct7 == 5u || funct7 == 28u || funct7 == 29u) {
                     if ((rs2 && rhs.kind != OPENGPU_SHADER_VALUE_CONSTANT) ||
@@ -2230,12 +2246,13 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
         case 0x2b: { /* OpenGPU texture and fragment-quad operations */
             opengpu_shader_u32 function = insn >> 26;
             bool unmasked = (insn & (1u << 25)) != 0u;
+            bool array_select = checked_texture && function == OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION && !funct3;
             bool texture_result =
                 (function == 1u && funct3 == 0u) ||
                 (function == 2u && funct3 < 4u) ||
                 ((function == 4u || function == 5u) && funct3 < 4u) ||
                 (function == 6u && funct3 < 3u) ||
-                ((function == 28u || function == 29u) && funct3 < 4u);
+                ((function == 28u || function == 29u) && funct3 < 4u) || array_select;
 
             if (function == 7u) {
                 if (!uniform_enabled || !unmasked || funct3 ||
@@ -2443,7 +2460,8 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                     return false;
                 /* Vector units are resolved per lane against the immutable
                  * stage map. The checked route has no legacy address op. */
-                if (checked_texture && (!rd || (function != 28u && function != 29u && (function < 4u || function > 6u))))
+                if (checked_texture && (!rd || (!array_select && function != 28u && function != 29u &&
+                                               (function < 4u || function > 6u))))
                     return false;
             } else if ((insn & 0xfe0ff07fu) == 0x3200002bu ||
                        (insn & 0xfe0ff07fu) == 0x3600002bu) {
