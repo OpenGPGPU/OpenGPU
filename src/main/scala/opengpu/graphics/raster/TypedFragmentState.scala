@@ -122,7 +122,8 @@ object TypedFragmentStateLayout {
       d.version,
       d.blend,
       nativeAdvanced
-    ) || d.engineCount === 0.U || d.engineCount > engines.U || d.tests.version =/= 1.U ||
+    ) || d.engineCount === 0.U || d.engineCount > engines.U ||
+      !TypedLateTestState.legalDrawVersion(d.tests.version, sampleShading) ||
       TypedBlendState.invalidDraw(
         d.blend,
         nativeAdvanced

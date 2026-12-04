@@ -137,7 +137,7 @@ sbt -J-Xmx2G -J-XX:ActiveProcessorCount=2 -Dopengpu.simJobs=1 \
   clean 'Test / compile' \
   'testOnly opengpu.graphics.FragmentSamplePlaneSequencerSpec opengpu.graphics.Fp32FragmentInterpolatorSpec' \
   'testOnly opengpu.graphics.FragmentShaderStageSpec -- -z "real sample inputs"' \
-  'testOnly opengpu.graphics.NativeLayeredSamplePlaneSpec'
+  'Test / runMain org.scalatest.tools.Runner -oD -s opengpu.graphics.NativeLayeredSamplePlaneSpec'
 python3 -B scripts/test_test_selection.py
 python3 -B scripts/test_native_layered_abi.py
 ```
@@ -149,6 +149,26 @@ coverage/alpha-to-coverage API state, and original Mesa ESSL end-to-end cases.
 Dynamic `interpolateAtSample`/`interpolateAtOffset` still need a real shader
 ISA/service with retained primitive/attribute identity and dynamic operands;
 the standalone location selector does not close that requirement.
+
+The sample-enabled typed renderer accepts private `tests.version` 2 for
+alpha-to-coverage. It takes the floating-point alpha from color output zero
+and intersects the ordered mask with the raster and shader sample masks
+before depth, stencil and color updates. Integer draw buffer zero bypasses
+the alpha conversion. The pixel backend receives its existing version-1 state
+and the effective coverage. The conversion follows the multisample coverage
+rule in §15.1.1. [OpenGL ES 3.2 specification](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf#page=399).
+
+The directed layered fixture enables this state only on the GS draw. Alpha
+0.5 at four samples selects the low two sample bits, which intersect the
+shader mask `0b0101` to retain sample 0. It checks every attachment, depth,
+resolve and cancellation/reuse through physical CUs. Driver state publication
+and protected API qualification remain open.
+
+```sh
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  -Dopengpu.nativeLayeredAlphaToCoverageQualification=1 \
+  'Test / runMain org.scalatest.tools.Runner -oD -s opengpu.graphics.NativeLayeredAlphaToCoverageSpec'
+```
 
 ## Complete owner sample transport source
 

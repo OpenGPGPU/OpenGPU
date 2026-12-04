@@ -273,7 +273,20 @@ class TypedTileRenderPipeline(
   when(source.io.out.fire) {
     when(stop) { dropped := dropped + 1.U }.otherwise {
       packet.color.quad := source.io.out.bits; packet.state := draw.tests; packet.color.blend := draw.blend
+      packet.state.version := TypedLateTestState.baseVersion.U
       for (i <- 0 until 4) packet.color.samples(i) := source.io.out.bits.lanes(i).coverageMask
+      if (sampleShading) {
+        val colorZero = descriptor.colors.colors(0)
+        val alphaToCoverage = draw.tests.version === TypedLateTestState.alphaToCoverageVersion.U &&
+          (!colorZero.enabled || TypedColorFormat.kind(colorZero.format) === 0.U)
+        val sampleCount = 1.U(3.W) << source.io.out.bits.sampleMode
+        for (i <- 0 until 4) {
+          val lane = source.io.out.bits.lanes(i)
+          when(alphaToCoverage && lane.colorMask(0) && source.io.out.bits.colorTypes(0) === 0.U) {
+            packet.color.samples(i) := lane.coverageMask & FragmentAlphaToCoverage.mask(lane.colors(0)(3), sampleCount)
+          }
+        }
+      }
       queued := true.B
     }
   }
@@ -400,7 +413,7 @@ class TypedTileRenderPipeline(
             draw.version,
             draw.blend,
             storage.nativeAdvancedDraws
-          ) || draw.tests.version =/= 1.U || TypedBlendState
+          ) || !TypedLateTestState.legalDrawVersion(draw.tests.version, sampleShading) || TypedBlendState
             .invalidDraw(draw.blend, storage.nativeAdvancedDraws) || !within || !matching || !types || !advancedTypes
         ) { fail(1.U, 1.U); phase := State.closing }
         .otherwise { sourceOffered := true.B; phase := State.drawing }

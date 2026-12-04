@@ -3,6 +3,23 @@ package opengpu.graphics
 import chisel3._
 import chisel3.util._
 
+private[graphics] object FragmentAlphaToCoverage {
+  def mask(alpha: UInt, sampleCount: UInt): UInt = {
+    def thresholds(samples: Int): UInt = {
+      val enabled = (0 until samples).map { sample =>
+        val threshold = java.lang.Float.floatToRawIntBits((2 * sample + 1).toFloat / (2 * samples))
+        alpha >= threshold.U
+      }
+      VecInit(enabled.padTo(4, false.B)).asUInt
+    }
+
+    val invalidAlpha = alpha(31) || (alpha(30, 23) === "hff".U && alpha(22, 0).orR)
+    val covered =
+      MuxLookup(sampleCount, 0.U(4.W))(Seq(1.U -> thresholds(1), 2.U -> thresholds(2), 4.U -> thresholds(4)))
+    Mux(invalidAlpha, 0.U, covered)
+  }
+}
+
 /** Alpha-to-coverage conversion for 1/2/4 samples.
   *
   * Rounds clamped alpha to the sample count and enables that many low-order samples in a deterministic order,
@@ -33,18 +50,7 @@ class FragmentAlphaToCoverageUnit extends Module {
   private val lowMask = MuxLookup(q.sampleCount, 0.U(4.W))(Seq(1.U -> 1.U(4.W), 2.U -> 3.U(4.W), 4.U -> 15.U(4.W)))
   private val canonical = (q.coverage >> q.sampleCount) === 0.U
   private val legal = validCount && canonical
-  private def threshold(numerator: Int, denominator: Int): UInt =
-    java.lang.Float.floatToRawIntBits(numerator.toFloat / denominator).U
-  private val nanOrNeg = (q.alpha(30, 23) === "hff".U && q.alpha(22, 0).orR) || q.alpha(31)
-  private def countAbove(ts: Seq[UInt]) = ts.map(t => q.alpha >= t).map(_.asUInt).reduce((a, b) => a +& b)
-  private val n1 = countAbove(Seq(threshold(1, 2)))
-  private val n2 = countAbove(Seq(threshold(1, 4), threshold(3, 4)))
-  private val n4 = countAbove(Seq(threshold(1, 8), threshold(3, 8), threshold(5, 8), threshold(7, 8)))
-  private val wanted = Mux(nanOrNeg, 0.U(3.W), Mux(q.sampleCount === 1.U, n1, Mux(q.sampleCount === 2.U, n2, n4)))
-  private val lowSamples = MuxLookup(wanted, 0.U(4.W))(
-    Seq(0.U -> 0.U(4.W), 1.U -> 1.U(4.W), 2.U -> 3.U(4.W), 3.U -> 7.U(4.W), 4.U -> 15.U(4.W))
-  )
-  private val converted = q.coverage & lowSamples
+  private val converted = q.coverage & FragmentAlphaToCoverage.mask(q.alpha, q.sampleCount)
   private val effective = Mux(q.enable, converted, q.coverage & lowMask)
   when(!phase && io.in.valid) {
     result := 0.U.asTypeOf(result); result.tag := q.tag

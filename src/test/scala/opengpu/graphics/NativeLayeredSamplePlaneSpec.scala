@@ -9,3 +9,9 @@ import org.scalatest.DoNotDiscover
 class NativeLayeredSamplePlaneSpec extends NativeLayeredFourImageSpec {
   override protected def samplePlaneQualification: Boolean = true
 }
+
+/** The GS draw's float output zero removes sample 2 while the ordinary draw retains it. */
+@DoNotDiscover
+class NativeLayeredAlphaToCoverageSpec extends NativeLayeredSamplePlaneSpec {
+  override protected def alphaToCoverageQualification: Boolean = true
+}

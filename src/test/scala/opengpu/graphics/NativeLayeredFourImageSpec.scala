@@ -12,6 +12,8 @@ import scala.collection.mutable
 @DoNotDiscover
 class NativeLayeredFourImageSpec extends AnyFlatSpec {
   protected def samplePlaneQualification: Boolean = false
+  protected def alphaToCoverageQualification: Boolean = false
+  private def alphaToCoverage(layer: Int): Boolean = alphaToCoverageQualification && layer == 1
   import WindowRecordTest.{zero, Memory}
   import TypedColorReference.{fp, encode}
   private val names = Vector("RGBA32F", "RGBA32UI", "RGBA32UI", "RGBA8")
@@ -86,6 +88,7 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
       }
       code ++= Seq(addi(6, 7, (inputs + c) * 16), vm(6, 2, true))
     }
+    if (alphaToCoverage(layer)) constant(fp(0.5), inputs + 3)
     for (location <- 1 to 2; c <- 0 until 4) {
       if (samplePlaneQualification && location == 1 && c == 0) copy(sampleInput, inputs + location * 4 + c)
       else if (samplePlaneQualification && layer == 1 && location == 1 && c == 1) copy(72, inputs + location * 4 + c)
@@ -185,7 +188,8 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
           "fragment.sampleMode" -> 2,
           "fragment.sampler.texWidth" -> 1,
           "fragment.sampler.texHeight" -> 1,
-          "tests.version" -> 1,
+          "tests.version" -> (if (alphaToCoverage(h)) TypedLateTestState.alphaToCoverageVersion
+                              else TypedLateTestState.baseVersion),
           "tests.depthEnable" -> 1,
           "tests.depthWrite" -> 1,
           "tests.depthFunction" -> 1,
@@ -409,9 +413,10 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
     private def clear(i: Int): Vector[BigInt] =
       if (i == 1 || i == 2) Vector(0, 1, 2, 3).map(BigInt(_)) else Vector.fill(4)(fp(0.125))
     private def packed(i: Int, layer: Int, x: Int, sample: Int, resolve: Boolean): BigInt = {
+      def populated(s: Int): Boolean =
+        targets(x) && (!samplePlaneQualification || (s & 1) == 0) && (!alphaToCoverage(layer) || s < 2)
       def source(s: Int): Vector[BigInt] = {
-        val populated = targets(x) && (!samplePlaneQualification || (s & 1) == 0)
-        if (!populated) clear(i)
+        if (!populated(s)) clear(i)
         else
           i match {
             // Independent binary-fraction source sum plus actual shader sample
@@ -421,7 +426,9 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
                 val position = if (c % 2 == 0) { if ((s & 1) == 0) 0.25 else 0.75 }
                 else if ((s & 2) == 0) 0.25
                 else 0.75
-                fp((if (layer == 0) 17.375 else 45.0) + c * 0.46875 + (if (samplePlaneQualification) position else 0))
+                if (c == 3 && alphaToCoverage(layer)) fp(0.5)
+                else
+                  fp((if (layer == 0) 17.375 else 45.0) + c * 0.46875 + (if (samplePlaneQualification) position else 0))
               }.toVector
             case 1 =>
               if (samplePlaneQualification) Vector(s, if (layer == 0) 11 else 93, 12, 13).map(BigInt(_))
@@ -430,8 +437,7 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
             case _ => Vector(0.25, 0.5, 0.75, 1.0).map(fp)
           }
       }
-      val populated = targets(x) && (!samplePlaneQualification || (sample & 1) == 0)
-      if (i == 4) { if (populated) fp(0.5) else fp(1) }
+      if (i == 4) { if (populated(sample)) fp(0.5) else fp(1) }
       else if (i == 5) 7
       else if (resolve && i == 0) {
         val average = Vector.tabulate(4)(c => fp((0 until 4).map(s => TypedColorReference.value(source(s)(c))).sum / 4))
@@ -495,7 +501,8 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
     require(
       sys.props
         .get(
-          if (samplePlaneQualification) "opengpu.nativeLayeredSamplePlaneQualification"
+          if (alphaToCoverageQualification) "opengpu.nativeLayeredAlphaToCoverageQualification"
+          else if (samplePlaneQualification) "opengpu.nativeLayeredSamplePlaneQualification"
           else "opengpu.nativeLayeredFourImageQualification"
         )
         .contains("1"),
