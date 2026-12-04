@@ -180,9 +180,9 @@ class ProcessMemoryBudget:
     """Enforce a sampled aggregate ceiling for an already-owned process tree.
 
     Call check with {pid: caller_birth_identity} after each ancestry/ownership
-    observation. Native start IDs additionally detect reuse between polls.
-    Any failure must enter the caller's normal process cleanup path; never
-    call this guard as a prerequisite for cleanup itself.
+    observation. With verify_native_birth, those IDs must come from the
+    caller's fresh native ownership observation. Any failure must enter the
+    caller's normal process cleanup path.
     """
     def __init__(self, memory_mib):
         if type(memory_mib) is not int or memory_mib <= 0:
@@ -192,16 +192,20 @@ class ProcessMemoryBudget:
         self.peak_charged_bytes = 0
         self._births = {}
 
-    def check(self, owned):
+    def check(self, owned, *, verify_native_birth=False):
         resident = charged = 0
         for pid, caller_birth in owned.items():
             sample = process_memory(pid)
             if sample is None:
                 continue
-            birth = (caller_birth, sample.birth)
-            if pid in self._births and self._births[pid] != birth:
-                raise MemoryObservationError(f'owned PID {pid} was reused')
-            self._births[pid] = birth
+            if verify_native_birth:
+                if sample.birth != caller_birth:
+                    raise MemoryObservationError(f'owned PID {pid} was reused')
+            else:
+                birth = (caller_birth, sample.birth)
+                if pid in self._births and self._births[pid] != birth:
+                    raise MemoryObservationError(f'owned PID {pid} was reused')
+                self._births[pid] = birth
             resident += sample.resident_bytes
             charged += sample.charged_bytes
         self.peak_resident_bytes = max(self.peak_resident_bytes, resident)

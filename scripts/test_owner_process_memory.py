@@ -109,6 +109,16 @@ class MemoryTests(unittest.TestCase):
         with patch.object(memory, 'process_memory', return_value=None):
             self.assertEqual(guard.check({42: 'owned'}), (0, 0))
 
+    def test_native_accounting_accepts_a_freshly_owned_process_and_checks_its_birth(self):
+        guard = memory.ProcessMemoryBudget(1)
+        with patch.object(memory, 'process_memory', side_effect=[
+                memory.ProcessMemory(10, 1, 2), memory.ProcessMemory(11, 2, 3),
+                memory.ProcessMemory(12, 3, 4)]):
+            self.assertEqual(guard.check({42: 10}, verify_native_birth=True), (1, 2))
+            self.assertEqual(guard.check({42: 11}, verify_native_birth=True), (2, 3))
+            with self.assertRaisesRegex(memory.MemoryObservationError, 'reused'):
+                guard.check({42: 11}, verify_native_birth=True)
+
     def test_invalid_budget_pid_and_platform_are_errors(self):
         for value in (0, -1, True, 1.5, None):
             with self.subTest(value=value), self.assertRaises(ValueError):
