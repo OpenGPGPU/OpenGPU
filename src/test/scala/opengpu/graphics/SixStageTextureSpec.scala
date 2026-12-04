@@ -437,12 +437,16 @@ class SixStageTextureSpec extends AnyFlatSpec {
       val t = new Driver(d, 1); t.install()
       val fn = SixStageTextureResources.arraySelectFunction
       val group = 94 | (2 << 7)
+      val fullGroup = 80 | (16 << 7)
       t.issue(fn, 1, group); t.finish(95)
+      t.issue(fn, 15, fullGroup); t.finish(95)
       for (
         (index, descriptor) <- Seq(
           BigInt(0) -> group,
           BigInt(2) -> group,
           BigInt(0xffffffffL) -> group,
+          BigInt(16) -> fullGroup,
+          BigInt(15) -> (81 | (16 << 7)),
           BigInt(1) -> (group | (1 << 12)),
           BigInt(1) -> (95 | (2 << 7)),
           BigInt(0) -> 95
@@ -451,13 +455,13 @@ class SixStageTextureSpec extends AnyFlatSpec {
         t.issue(fn, index, descriptor); t.finish(0, success = false, hardFault = true)
       }
 
-      def vectorSelect(indices: Seq[Int], mask: Int, succeeds: Boolean): Unit = {
+      def vectorSelect(indices: Seq[Int], mask: Int, succeeds: Boolean, descriptor: Int = group): Unit = {
         t.context(); zero(d.io.vectorIn.bits); val q = d.io.vectorIn.bits
         val encoded = BigInt(fn) << 26 | BigInt(1) << 25 | BigInt(6) << 20 | BigInt(5) << 15 | BigInt(10) << 7 | 0x2b
         q.issued.decode.instruction.poke(encoded.U); q.issued.decode.warpId.poke(1.U)
         q.issued.decode.activeMask.poke(15.U); q.executionMask.poke(mask.U)
         q.issued.vs1Data.zip(indices).foreach { case (lane, index) => lane.poke(index.U) }
-        q.issued.vs2Data.foreach(_.poke(group.U))
+        q.issued.vs2Data.foreach(_.poke(descriptor.U))
         q.issued.oldVdData.foreach(_.poke(73.U))
         d.io.vectorIn.valid.poke(true.B); t.until(d.io.vectorIn.ready.peek().litToBoolean)
         t.tick(); d.io.vectorIn.valid.poke(false.B)
@@ -472,6 +476,7 @@ class SixStageTextureSpec extends AnyFlatSpec {
         d.io.busy.expect(false.B)
       }
       vectorSelect(Seq(1, 1, 1, 1), 15, succeeds = true)
+      vectorSelect(Seq(15, 15, 15, 15), 15, succeeds = true, descriptor = fullGroup)
       vectorSelect(Seq(1, 0, 1, 0), 5, succeeds = true)
       vectorSelect(Seq(1, 0, 1, 0), 15, succeeds = false)
       assert(t.memory.seen.isEmpty)

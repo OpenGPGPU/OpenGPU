@@ -371,8 +371,9 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
             assert(test_read_va(session, root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSLIMIT_WORD) == samplers + 16 * 128);
         for (u32 slot = 0; slot < 16; ++slot) {
             const u32 binding = bindings + slot * OPENGPU_SIX_STAGE_TEXTURE_BINDING_BYTES;
-            const bool first_array_element = recipe == JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT && slot == 14;
-            const u32 unit = slot == 15 ? 95 : first_array_element ? 94 : slot;
+            const bool sampler_array = recipe == JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
+            const bool first_array_element = sampler_array && slot == 0;
+            const u32 unit = sampler_array ? 80 + slot : slot == 15 ? 95 : slot;
             assert(test_read_va(session, binding) == OPENGPU_SIX_STAGE_TEXTURE_BINDING_MAGIC);
             assert(test_read_va(session, binding + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_STAGE_WORD) == stage);
             assert(test_read_va(session, binding + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_UNIT_WORD) == unit);
