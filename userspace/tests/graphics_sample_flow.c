@@ -8,6 +8,46 @@
 #include "graphics_sample_kernel.h"
 #include "graphics_sample_entry.h"
 static struct opengpu_native_sample_runtime sample_cache;
+#ifndef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
+static void check_static_sample_qualifier(struct pipe_context *pipe,const char *directory,const char *output)
+{
+    char vs[4096],fs[4096],prefix[4096];
+    assert(snprintf(vs,sizeof(vs),"%s/sample-qualifier.vert",directory)>0);
+    assert(snprintf(fs,sizeof(fs),"%s/sample-qualifier.frag",directory)>0);
+    assert(snprintf(prefix,sizeof(prefix),"%s/sample-qualifier",output)>0);
+    void *linked=graphics_uniform_compile(vs,fs,prefix);assert(linked);
+    struct opengpu_native_graphics_program *program=opengpu_native_sample_program_create(
+        pipe,graphics_uniform_tokens(linked,0),graphics_uniform_tokens(linked,1));
+    assert(program);
+    struct opengpu_native_graphics_sources source;
+    assert(!opengpu_native_sample_program_sources(pipe,program,&source));
+    assert(source.fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE);
+    assert(source.layout[0].varyings==16 && source.layout[1].varyings==16);
+    assert(source.varying_mask[1]==(UINT64_C(7)<<60));
+    assert(!source.uniforms[0].active_mask && !source.uniforms[1].active_mask);
+    struct pipe_opengpu_screen *screen=opengpu_screen_gpu(pipe->screen);
+    const unsigned scratch_bytes=(7+4*source.layout[0].attributes+4*source.layout[0].varyings)*128*4;
+    struct pipe_opengpu_resource *scratch=pipe_opengpu_resource_create(screen,scratch_bytes);
+    struct pipe_opengpu_resource *positions=pipe_opengpu_resource_create(screen,48);
+    assert(scratch && positions);
+    struct opengpu_native_draw_request request={.context=pipe,.sources=&source,.pass=11,.generation=13,
+        .state_count=1,.width=4,.height=4,.topology=4,.sample_mode=2,.count=3,.instances=1,
+        .vertex_scratch={scratch,0,scratch_bytes}};
+    request.attributes[0]=(struct opengpu_native_draw_attribute){.enabled=1,.components=4};
+    request.bindings[0]=(struct opengpu_native_draw_binding){.view={positions,0,48},.stride=16};
+    request.color_types[0]=graphics_uniform_color_type(linked,0);
+    struct opengpu_native_draw_encoding encoded;
+    assert(!opengpu_native_sample_draw_encode(&request,&encoded));
+    assert(encoded.state.words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD]==
+        OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE);
+    const unsigned flat=OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_FLATMASK_WORD;
+    assert(!encoded.draw.words[flat] && !encoded.draw.words[flat+1]);
+    pipe_opengpu_resource_destroy(screen,positions);
+    pipe_opengpu_resource_destroy(screen,scratch);
+    opengpu_native_graphics_program_destroy(program);
+    graphics_uniform_destroy(linked);
+}
+#endif
 /* Separate compiler observation, written before private-plan construction.
  * Uses the unchanged actual Mesa linked-reflection accessors. */
 static int sample_compiler_reflection(void *linked,const char *path)
@@ -138,6 +178,9 @@ int main(int argc,char **argv)
     assert(!opengpu_native_graphics_context_id(pipe)); /* private bootstrap never authorizes old route */
     native_session=graphics_sample_session_create(context,&runtime);assert(native_session);
     native_original_allocate=native_allocate_original;native_original_close=native_close_original;native_original_refcount=native_original_references;
+#ifndef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
+    check_static_sample_qualifier(pipe,entry.sources,entry.output);
+#endif
     struct pipe_resource *resources[36];unsigned offsets[36],sizes[36];
     for(unsigned binding=0;binding<36;binding++){
         resources[binding]=buffer(screen,20480);assert(resources[binding]);offsets[binding]=4+64*(binding%16);sizes[binding]=16384;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_graphics.h"
 #include "opengpu_native_graphics_internal.h"
+#include "opengpu_native_fs_emit.h"
 #include "opengpu_internal.h"
 #include "pipe/p_context.h"
 #include <errno.h>
@@ -13,6 +14,7 @@ struct opengpu_native_graphics_program {
     struct opengpu_native_uniform_layout layout[2];
     struct opengpu_native_uniform_program shader[2];
     struct pipe_opengpu_resource *code[2];
+    unsigned fragment_version, fragment_writes_depth;
 };
 
 void opengpu_native_graphics_program_destroy(struct opengpu_native_graphics_program *program)
@@ -26,17 +28,32 @@ void opengpu_native_graphics_program_destroy(struct opengpu_native_graphics_prog
 
 struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_checked(
     struct pipe_context *pipe, const void *vertex_tokens, const void *fragment_tokens,
-    const struct opengpu_native_runtime *runtime)
+    const struct opengpu_native_runtime *runtime, const struct opengpu_native_fs_program *sample_fragment)
 {
     if (!pipe || !vertex_tokens || !fragment_tokens || !runtime) { errno=EINVAL;return NULL; }
+    if (sample_fragment && (!(runtime->shader.fragment_versions & (1u<<OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE)) ||
+        sample_fragment->metadata.abi_version!=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE ||
+        sample_fragment->metadata.thread_capacity!=runtime->shader.capacity ||
+        !sample_fragment->words || sample_fragment->words>512)) { errno=ENOTSUP;return NULL; }
     struct opengpu_native_graphics_program *program=calloc(1,sizeof(*program));
     if (!program) return NULL;
     program->context=pipe;
     struct pipe_opengpu_screen *screen=opengpu_screen_gpu(pipe->screen);
     const void *tokens[2]={vertex_tokens,fragment_tokens};
     program->runtime=*runtime;
+    program->fragment_version=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTER;
     for (unsigned stage=0;stage<2;stage++) {
-        if (opengpu_native_uniform_compile(tokens[stage],stage,program->runtime.shader.capacity,
+        if (stage==1 && sample_fragment) {
+            const struct opengpu_native_fs_metadata *metadata=&sample_fragment->metadata;
+            program->layout[1]=(struct opengpu_native_uniform_layout){.stage=1,.capacity=metadata->thread_capacity,
+                .varyings=metadata->varying_slots,.colors=metadata->color_slots};
+            program->shader[1].words=sample_fragment->words;
+            memcpy(program->shader[1].code,sample_fragment->code,sample_fragment->words*sizeof(uint32_t));
+            program->shader[1].varying_mask=sample_fragment->varying_mask;
+            program->shader[1].color_mask=metadata->output_color_mask;
+            program->fragment_version=metadata->abi_version;
+            program->fragment_writes_depth=metadata->writes_depth;
+        } else if (opengpu_native_uniform_compile(tokens[stage],stage,program->runtime.shader.capacity,
                 &program->layout[stage],&program->shader[stage])) { errno=ENOTSUP;goto fail; }
         const struct opengpu_native_uniform_layout *layout=&program->layout[stage];
         if (layout->attributes>program->runtime.shader.attributes ||
@@ -53,8 +70,7 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_c
             errno=ENOTSUP;goto fail;
         }
     }
-    /* This bounded frontend consumes flat generic components. The producer
-     * cannot silently replace a missing VS definition with staging contents. */
+    /* The producer must supply each varying component the fragment program reads. */
     if (program->shader[1].varying_mask & ~program->shader[0].varying_mask) { errno=EINVAL;goto fail; }
     for (unsigned stage=0;stage<2;stage++) {
         unsigned bytes=program->shader[stage].words*4;
@@ -87,6 +103,8 @@ int opengpu_native_graphics_program_sources_checked(struct pipe_context *pipe,
         result.varying_mask[stage]=program->shader[stage].varying_mask;
     }
     result.color_mask=program->shader[1].color_mask;
+    result.fragment_version=program->fragment_version;
+    result.fragment_writes_depth=program->fragment_writes_depth;
     if (uniforms(pipe,required,result.uniforms)) return -1;
     *output=result;
     return 0;
@@ -98,7 +116,7 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create(
     struct opengpu_native_runtime runtime;
     if(!pipe || !vs || !fs){errno=EINVAL;return NULL;}
     if(opengpu_native_runtime_query(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)),&runtime))return NULL;
-    return opengpu_native_graphics_program_create_checked(pipe,vs,fs,&runtime);
+    return opengpu_native_graphics_program_create_checked(pipe,vs,fs,&runtime,NULL);
 }
 int opengpu_native_graphics_program_sources(struct pipe_context *pipe,
     const struct opengpu_native_graphics_program *program,struct opengpu_native_graphics_sources *out)

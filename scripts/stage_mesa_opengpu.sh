@@ -303,6 +303,7 @@ libopengpu_gallium = static_library(
     'opengpu_native_graphics_v2.c',
     'opengpu_native_draw_v2.c',
     'opengpu_native_sample_program.c',
+    'opengpu_native_fs_emit.c',
     'opengpu_native_sample_graphics.c',
     'opengpu_native_draw.c',
     'opengpu_native_runtime.c',

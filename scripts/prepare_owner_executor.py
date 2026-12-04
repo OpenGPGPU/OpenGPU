@@ -143,11 +143,13 @@ SAMPLE_CHECKERS = (
     'scripts/test_native_sample_essl.py', 'scripts/native_fs_cpu_oracle.py',
     'userspace/gallium/opengpu_native_fs_emit.c', 'userspace/gallium/opengpu_native_fs_emit.h',
     'userspace/gallium/opengpu_native_fragment_v2.c', 'userspace/gallium/opengpu_native_fragment_v2.h',
+    'userspace/gallium/opengpu_native_fragment_reflection_v2.h',
     'userspace/tests/native_fragment_reflection_v2.h',
     'userspace/tests/fs_glsl_frontend.cpp', 'userspace/tests/fs_glsl_frontend.h',
     'userspace/tests/native_fs_compile.c',
     *(f'userspace/tests/native_sample_essl/{name}.frag' for name in
-      ('sample', 'mask-depth', 'mask-depth-keep', 'mrt', 'varying', 'signedness', 'truncation', 'alpha-to-coverage')))
+      ('sample', 'mask-depth', 'mask-depth-keep', 'mrt', 'varying', 'signedness', 'truncation',
+       'sample-qualifier', 'alpha-to-coverage')))
 # These generated includes are fully determined by the registered fixture
 # generators and original production bodies below. No missing arbitrary include
 # or required consumer is silently ignored.
@@ -198,6 +200,7 @@ GRAPHICS_PRODUCER_ROOTS = (
     'userspace/gallium/opengpu_native_graphics_v2.c', 'userspace/gallium/opengpu_native_draw_v2.c',
     'userspace/gallium/opengpu_native_draw.c', 'userspace/opengpu_native_runtime.c',
     'userspace/gallium/opengpu_native_sample_program.c',
+    'userspace/gallium/opengpu_native_fs_emit.c',
     *SAMPLE_PRODUCER_ROOTS)
 # Explicit external Mesa headers, not a wildcard exemption for missing GPU
 # quoted includes. Actual Mesa headers/objects must be bound separately by a

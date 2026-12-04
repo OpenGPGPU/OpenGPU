@@ -1,18 +1,19 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_sample_program.h"
 #include "opengpu_native_graphics_internal.h"
+#include "opengpu_native_fs_emit.h"
 #include "opengpu_internal.h"
 #include "pipe/p_context.h"
+#include "tgsi/tgsi_parse.h"
 #include <errno.h>
 #include <string.h>
 static struct opengpu_native_runtime compiler_runtime(const struct opengpu_native_sample_runtime *r)
 {
-    /* ABI1 is an explicitly supported ordinary program in GNJ2/GNF3. Its
-     * source-layout masks remain ABI1/2/3/4, not a renamed ABI6 compiler. */
     return (struct opengpu_native_runtime){.frame=r->limits.frame,.shader={
         .capacity=r->limits.capacity,.attributes=16,.bindings=16,.varyings=16,.colors=4,
         .vertex_versions=OPENGPU_NATIVE_LAYOUT_VERTEX_VERSIONS,
-        .fragment_versions=OPENGPU_NATIVE_LAYOUT_FRAGMENT_VERSIONS}};
+        .fragment_versions=OPENGPU_NATIVE_LAYOUT_FRAGMENT_VERSIONS |
+            (1u<<OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE)}};
 }
 int opengpu_native_sample_context_bootstrap(struct pipe_context *pipe,const struct opengpu_native_sample_runtime *runtime)
 {
@@ -33,7 +34,16 @@ struct opengpu_native_graphics_program *opengpu_native_sample_program_create(str
     struct opengpu_native_sample_runtime r;unsigned id;
     if(opengpu_native_sample_context_runtime(pipe,&r,&id))return NULL;
     struct opengpu_native_runtime c=compiler_runtime(&r);
-    return opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c);
+    const struct opengpu_native_fs_config config={
+        .abi_version=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,.thread_capacity=c.shader.capacity,
+        .varying_slots=c.shader.varyings,.color_slots=c.shader.colors,.sample_transport=1};
+    const unsigned static_sample=OPENGPU_NATIVE_FS_SAMPLE_ID | OPENGPU_NATIVE_FS_SAMPLE_POSITION |
+        OPENGPU_NATIVE_FS_SAMPLE_QUALIFIER;
+    struct opengpu_native_fs_program compiled;
+    const struct opengpu_native_fs_program *sample_fragment=NULL;
+    if(fs && !opengpu_native_fs_emit(fs,tgsi_num_tokens(fs),&config,&compiled) &&
+        (compiled.metadata.used_sysvals&static_sample))sample_fragment=&compiled;
+    return opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,sample_fragment);
 }
 int opengpu_native_sample_program_sources(struct pipe_context *pipe,const struct opengpu_native_graphics_program *program,
     struct opengpu_native_graphics_sources *out)

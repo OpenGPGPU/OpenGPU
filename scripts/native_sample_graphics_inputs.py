@@ -33,6 +33,7 @@ GPU_UNITS = (
     'userspace/gallium/opengpu_native_graphics_v2.c', 'userspace/gallium/opengpu_native_draw_v2.c',
     'userspace/gallium/opengpu_native_draw.c', 'userspace/opengpu_native_runtime.c',
     'driver/opengpu_native_frame.c', 'userspace/gallium/opengpu_native_sample_program.c',
+    'userspace/gallium/opengpu_native_fs_emit.c',
     'userspace/opengpu_native_sample_graphics.c', 'userspace/tests/graphics_uniform_frontend.cpp')
 LIVE_UNITS = frozenset(('graphics_sample_kernel.c', 'graphics_sample_flow.c'))
 SCHEMAS = ('docs/abi/native-layered-graphics-v2.json', 'docs/abi/native-binned-graphics-v1.json',
@@ -126,13 +127,14 @@ def dependency_inputs(path, *, cpu, source, bound, qualified, generated):
 
 
 def check_build(cpu, source, *, mesa, mesa_build, libraries, bound, qualified, generated):
-    """Check the actual command log and exact 31-unit MMD closure."""
+    """Check the actual command log and exact MMD translation-unit closure."""
     producer = cpu/'producer'
-    commands = strict_json(regular(producer/'commands.json'))
-    require(type(commands) is list and len(commands) == 32, 'exact 31 compiles plus one link required')
     expected = {str(source/name) for name in GPU_UNITS}
     expected.update(str(mesa/'src'/name) for name in MESA_UNITS[1:])
     expected.update((str(producer/'standalone-profile.cpp'), str(cpu/'checked-nir-lower-io.c')))
+    commands = strict_json(regular(producer/'commands.json'))
+    require(type(commands) is list and len(commands) == len(expected)+1,
+            'one compile per registered unit plus one link required')
     seen, dependencies = set(), set()
     for command in commands[:-1]:
         require(type(command) is dict and command.get('cwd') == str(producer), 'wrong build command directory')
@@ -153,7 +155,7 @@ def check_build(cpu, source, *, mesa, mesa_build, libraries, bound, qualified, g
         require(dep not in dependencies, 'reused actual compiler dependency unit')
         dependencies.add(dep)
         dependency_inputs(dep,cpu=cpu,source=source,bound=bound,qualified=qualified,generated=generated)
-    require(seen == expected and dependencies == set(cpu.rglob('*.d')), 'incomplete/extraneous actual 31-unit closure')
+    require(seen == expected and dependencies == set(cpu.rglob('*.d')), 'incomplete/extraneous actual compile closure')
     link = commands[-1]
     require(type(link) is dict, 'missing actual link command')
     argv = link.get('argv')

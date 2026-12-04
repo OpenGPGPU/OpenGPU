@@ -96,6 +96,7 @@ class SampleByteOracleTests(unittest.TestCase):
             ('mask-depth-keep', 0, 1, 2, (.75, .75, .25, 1)),
             ('truncation', 0, 1, 2, (2, 3, .75, .75)),
             ('signedness', 0, 3, 4, (2147483656, -2147483640, 3, 1)),
+            ('sample-qualifier', 0, 3, 4, (3.8125, 3.875, 3.9375, 8)),
             ('alpha-to-coverage', 0, 0, 1, (.5, .5, .25, .5)),
             ('alpha-to-coverage', 1, 0, 2, (.25, .25, 0, .75)),
             ('alpha-to-coverage', 1, 1, 2, (.25,) * 4),

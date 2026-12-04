@@ -423,6 +423,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
                          "userspace/gallium/opengpu_native_graphics.c",
                          "userspace/gallium/opengpu_native_draw.c",
                          "userspace/opengpu_native_runtime.c", "driver/opengpu_native_frame.c") + (("userspace/gallium/opengpu_native_sample_program.c", "userspace/opengpu_native_sample_graphics.c",
+                          "userspace/gallium/opengpu_native_fs_emit.c",
                           "userspace/gallium/opengpu_native_graphics_v2.c", "userspace/gallium/opengpu_native_draw_v2.c") if sample_graphics else ()):
             source = ROOT / relative
             obj = out / (source.stem + ".o")
@@ -549,6 +550,9 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     elif graphics_uniforms:
         from test_gallium_graphics_uniforms import write_sources
         write_sources(sources)
+        if sample_graphics and args.cpu_capture_only:
+            for name in ('sample-qualifier.vert', 'sample-qualifier.frag'):
+                (sources / name).write_bytes((ROOT / 'userspace/tests/native_sample_essl' / name).read_bytes())
     elif indirect_compute:
         from test_gallium_compute_indirect import write_sources
         write_sources(sources)

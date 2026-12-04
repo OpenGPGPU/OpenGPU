@@ -134,6 +134,8 @@ def verify(path, name, samples):
             colors = {0: (int(px * 3), int(py * 3) + sample, px, py)}
         elif name == 'alpha-to-coverage':
             colors = {0: (px, py, .25, .5), 1: (py, px, sample, .75)}
+        elif name == 'sample-qualifier':
+            colors = {0: (lane, lane + .25, lane + .5, mask)}
         else:
             raise AssertionError(name)
         for mrt, components in colors.items():

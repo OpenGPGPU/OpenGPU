@@ -686,6 +686,7 @@ class ExecutorTests(unittest.TestCase):
                      'userspace/tests/native_sample_essl/sample.frag',
                      'userspace/gallium/opengpu_native_fs_emit.c','userspace/tests/fs_glsl_frontend.cpp',
                      'userspace/gallium/opengpu_native_fragment_v2.c','userspace/gallium/opengpu_native_fragment_v2.h',
+                     'userspace/gallium/opengpu_native_fragment_reflection_v2.h',
                      'userspace/tests/native_fragment_reflection_v2.h',
                      'scripts/native_sample_owner_runtime.hpp','scripts/native_sample_owner_capture.hpp',
                      'scripts/native_sample_owner_controller.py','scripts/native_sample_owner_oracle.py',

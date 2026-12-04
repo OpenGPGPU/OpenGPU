@@ -62,6 +62,10 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
     actual=*runtime;
     const struct opengpu_native_graphics_sources *s=r->sources;
     if (memcmp(&actual,&s->runtime,sizeof(actual))) { errno=EPROTO;return -1; }
+    const bool sampled=s->fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE;
+    if ((sampled ? !(actual.shader.fragment_versions & (1u<<OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE)) :
+                   s->fragment_version!=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTER) ||
+        s->fragment_writes_depth>(unsigned)sampled) { errno=EINVAL;return -1; }
     const struct opengpu_native_uniform_layout *vs=&s->layout[0],*fs=&s->layout[1];
     if (vs->stage!=0 || fs->stage!=1 || vs->capacity!=actual.shader.capacity || fs->capacity!=vs->capacity ||
         vs->attributes>actual.shader.attributes || fs->attributes || vs->colors ||
@@ -80,8 +84,10 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
     d[D(RASTER_LINEWIDTH)]=fp32(1);d[D(RASTER_POINTSIZE)]=fp32(1);
     d[D(RASTER_SAMPLEMODE)]=r->sample_mode;d[D(RASTER_SCREENW)]=r->width;d[D(RASTER_SCREENH)]=r->height;
     d[D(VERTEX_GEOMETRY_TOPOLOGY)]=r->topology;
-    d[D(VERTEX_GEOMETRY_FLATMASK)]=(uint32_t)s->varying_mask[1];
-    d[D(VERTEX_GEOMETRY_FLATMASK)+1]=(uint32_t)(s->varying_mask[1]>>32);
+    if (!sampled) {
+        d[D(VERTEX_GEOMETRY_FLATMASK)]=(uint32_t)s->varying_mask[1];
+        d[D(VERTEX_GEOMETRY_FLATMASK)+1]=(uint32_t)(s->varying_mask[1]>>32);
+    }
     d[D(VERTEX_GEOMETRY_VERTEX_ATTRIBUTESLOTS)]=vs->attributes;
     d[D(VERTEX_GEOMETRY_VERTEX_VARYINGSLOTS)]=vs->varyings;
     d[D(VERTEX_GEOMETRY_VERTEX_VARYINGMASK)]=(uint32_t)s->varying_mask[0];
@@ -138,7 +144,8 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
     f[F(HEADER_PASS)]=r->pass;f[F(HEADER_GENERATION)]=r->generation;f[F(HEADER_HANDLE)]=r->state_handle;
     f[F(VERSION)]=1;f[F(BLEND_VERSION)]=1;
     f[F(TESTS_VERSION)]=alpha_to_coverage?OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE:1;
-    f[F(ENGINECOUNT)]=C(&actual.frame,ENGINES);f[F(FRAGMENT_VERSION)]=1;
+    f[F(ENGINECOUNT)]=C(&actual.frame,ENGINES);f[F(FRAGMENT_VERSION)]=s->fragment_version;
+    f[F(FRAGMENT_ALLOWDEPTHOVERRIDE)]=s->fragment_writes_depth;
     f[F(FRAGMENT_IDENTITY_CONTEXT)]=context_id;f[F(FRAGMENT_IDENTITY_PASS)]=r->pass;
     f[F(FRAGMENT_IDENTITY_GENERATION)]=r->generation;f[F(FRAGMENT_SAMPLEMODE)]=r->sample_mode;
     f[F(FRAGMENT_VARYINGSLOTS)]=fs->varyings;f[F(FRAGMENT_COLORSLOTS)]=fs->colors;

@@ -149,6 +149,7 @@ static int source(struct builder *b,const struct tgsi_full_src_register *s,unsig
         }else load(b,scratch,slice);
         if(s->Register.File==TGSI_FILE_INPUT && input->name==TGSI_SEMANTIC_GENERIC){
             const uint64_t component=UINT64_C(1)<<(4*input->index+c);
+            b->p.varying_mask|=component;
             if(b->v2)b->v2->varying_mask|=component;
             if(input->flat)b->geometry_flat_mask|=component;
         }
@@ -291,9 +292,12 @@ static int emit_internal(const void *tokens,unsigned token_words,
                                     mode = TGSI_INTERPOLATE_CONSTANT;
                                 else if (s->name != TGSI_SEMANTIC_POSITION)
                                     goto done;
+                                const bool sample_location=s->name==TGSI_SEMANTIC_GENERIC && !s->flat &&
+                                    d->Interp.Location==TGSI_INTERPOLATE_LOC_SAMPLE;
                                 if (!d->Declaration.Interpolate || d->Interp.Padding ||
-                                    d->Interp.Location != TGSI_INTERPOLATE_LOC_CENTER ||
+                                    (d->Interp.Location != TGSI_INTERPOLATE_LOC_CENTER && !sample_location) ||
                                     d->Interp.Interpolate != mode) goto done;
+                                if(sample_location)b.p.metadata.used_sysvals|=OPENGPU_NATIVE_FS_SAMPLE_QUALIFIER;
                             }
                         }else if(s->name==TGSI_SEMANTIC_GENERIC||s->name==TGSI_SEMANTIC_POSITION||
                             (v2&&(s->name==TGSI_SEMANTIC_PRIMID||s->name==TGSI_SEMANTIC_LAYER)))goto done;

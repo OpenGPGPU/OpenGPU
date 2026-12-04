@@ -186,10 +186,22 @@ the shader keeps both samples and half-alpha removes sample 1. At 4× the
 shader removes sample 1 and half-alpha removes samples 2 and 3. The protected
 case binds the ordered GSS2 discovery words, exact late-test state and original
 Mesa shader. Its independent oracle checks four color images, depth, GNY2,
-physical guards and context retirement. The Linux ASan/UBSan run passed 16
-original ABI6/7 programs and 48 CPU oracle cases. The four directed RTL
+physical guards and context retirement. The Linux ASan/UBSan run passed 18
+original ABI6/7 programs and 54 CPU oracle cases. The four directed RTL
 sample-readback tests also passed for resident and external scratch with
 ordinary and GS inputs. The complete GSS2 model replay is pending.
+
+The original Mesa `sample-qualifier` shader reads a sample-qualified varying
+and `gl_SampleMaskIn`. The declaration supplies the sample-rate requirement.
+The private Gallium program compiler selects ABI6 when the linked fragment
+program requires sample-rate inputs. It retains the consumed varying components
+and publishes a smooth draw with ABI6 in the protected GFS source. Linux
+ASan/UBSan encoding checks pass against the GSS1 and GSS2 discovery records.
+The original ABI6 program also passed the protected Linux CPU submission
+bridge at 1x, 2x and 4x, verifying all 47 compiled RX words. The full-owner case
+checks the mask at each stored sample. That live replay and dynamic API
+minimum-rate state remain pending.
+[Khronos sample interpolation specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_shader_multisample_interpolation.txt)
 
 ```sh
 sbt -batch 'runMain opengpu.elaboration.EmitNativeSampleTransportAbi --check' \
@@ -202,6 +214,21 @@ python3 -B scripts/test_native_layered_snapshot.py
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   -Dopengpu.nativeLayeredAlphaToCoverageQualification=1 \
   'Test / runMain org.scalatest.tools.Runner -oD -s opengpu.graphics.NativeLayeredAlphaToCoverageSpec'
+```
+
+The source-qualified fragment-stage test uses the `programs` output of the
+original Mesa compiler check:
+
+```sh
+python3 -B scripts/test_native_sample_essl.py --sanitize \
+  --build "$OWNER_TEST_DIR/compiler" --artifacts "$OWNER_TEST_DIR/programs"
+mkdir -p "$OWNER_TEST_DIR/qualifier"
+cp "$OWNER_TEST_DIR"/programs/sample-qualifier-abi[67].ognsf "$OWNER_TEST_DIR/qualifier/"
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_sample_submit_bridge.py \
+  --compiled-directory "$OWNER_TEST_DIR/qualifier"
+sbt -batch -Dopengpu.simBackend=verilator \
+  "-Dopengpu.nativeSampleEsslPrograms=$OWNER_TEST_DIR/programs" \
+  'testOnly opengpu.graphics.FragmentShaderStageSpec -- -z "execute original Mesa sample shaders"'
 ```
 
 ```sh
