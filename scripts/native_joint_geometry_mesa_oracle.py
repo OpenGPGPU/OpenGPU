@@ -407,6 +407,11 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     require(source[0] == 0x47565301 and source[22] == patch_count and
             source[32:37] == (1, 0, patches_per_instance, 0, instances),
             'published GVS lost the original patch slice')
+    if row.get('fullInputPatch'):
+        components = tuple(component << 2 for component in range(4))
+        components += tuple((component << 2) | 1 for component in range(4, 64))
+        require(source[40:42] == (32, 64) and words(entry[12] + 256, 64) == components,
+                'published GVS lost the full original VS to TCS input layout')
     draw = words(source[24], 512)
     attribute_capacity = row.get('attributeCapacity', False)
     gallium_inputs = row.get('galliumInputs', False)
@@ -564,7 +569,7 @@ def verify_patch_variant_code(original, observed, variant):
 
 def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacity=False,
                    inner_level=1.0, second_patch=False, index_size=1, selected_levels=None,
-                   instance_id=None):
+                   instance_id=None, full_input_patch=False):
     low = endpoint == 'low'
 
     def uniform_signature(stage):
@@ -575,6 +580,10 @@ def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacit
 
     vertex = 0 if low else 31
     vertex_payload = STAGE_SUMS[0]
+    control_signature = uniform_signature(1)
+    if full_input_patch:
+        vertex_payload = uniform_signature(0)
+        control_signature = (control_signature + 14 * vertex_payload) & 0xffffffff
     if attribute_capacity:
         last_vertex = last_patch_vertex(32, index_size) if endpoint else 254
         vertex_payload = fold_vertex_attributes(vertex_payload, last_vertex, full_patch=bool(endpoint))
@@ -583,7 +592,7 @@ def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacit
     if instance_id is not None:
         vertex_id = last_patch_vertex(32, index_size) + int(second_patch)
         vertex_payload ^= vertex_id ^ (instance_id << 6)
-    last_d = 0x3f840000 + vertex + ((uniform_signature(1) ^ vertex_payload) & 0xff)
+    last_d = 0x3f840000 + vertex + ((control_signature ^ vertex_payload) & 0xff)
     # Only the a column moves between its endpoints. Default word one
     # selects column three of the other arrays for either selected vertex.
     a = (0x3f800020 if low else 0x3f800080) + vertex
@@ -713,7 +722,8 @@ def tessellation_coordinate_words(domain, mode):
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
-                   primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False, instanced_patches=False, index_size=1):
+                   primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False,
+                   instanced_patches=False, index_size=1, full_input_patch=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -732,7 +742,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
         selected_levels = outer, inner
     point = (patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask,
                             attribute_capacity=attribute_capacity, inner_level=inner_level,
-                            index_size=index_size, selected_levels=selected_levels)
+                            index_size=index_size, selected_levels=selected_levels,
+                            full_input_patch=full_input_patch)
              if patch_recipe else (color,) * 4)
     # Each GS output covers the same pixel. The FS includes the forwarded
     # primitive ID, so the final samples must contain the last primitive's ID.
@@ -796,7 +807,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            primitive_id=row.get('tessellationPrimitives', 1) - 1,
                                            tessellation_domain=row['domain'], tessellation_mode=row.get('tessellationMode'),
                                            ordinary_two_patches=row.get('ordinaryTwoPatches', False),
-                                           instanced_patches=row.get('instancedPatches', False), index_size=row.get('indexBytes', 1)))
+                                           instanced_patches=row.get('instancedPatches', False), index_size=row.get('indexBytes', 1),
+                                           full_input_patch=row.get('fullInputPatch', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

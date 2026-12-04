@@ -79,7 +79,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    ordinary_domain=None, feedback_capture=False, feedback_append=False, attribute_capacity=False,
                    uniform_rebind=False, patch_endpoints=False, cross_context=False, hold_companion_read=False,
                    tessellation_mode=None, paired_recovery=False, patch_failure=None, ordinary_index_bytes=1,
-                   ordinary_two_patches=False, instanced_patches=False):
+                   ordinary_two_patches=False, instanced_patches=False, full_input_patch=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
@@ -119,6 +119,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             build_recipe += f' --geometry-{patch_recipe}-patch'
         if patch_endpoints:
             build_recipe += ' --geometry-patch-endpoints'
+        if full_input_patch:
+            build_recipe += ' --geometry-full-input-patch'
         if tessellation_mode is not None:
             build_recipe += f' --geometry-tessellation-mode {tessellation_mode}'
         if pixel_mask:
@@ -226,7 +228,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              companion_read_stage=None, companion_read_fault=False, attribute_capacity=False, uniform_rebind=False,
              patch_endpoints=False, cross_context=False, hold_companion_read=False, tessellation_mode=None,
              paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None, patch_compute_first=False,
-             ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False):
+             ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False, full_input_patch=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -319,6 +321,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         row['instancedPatches'] = True
                     if ordinary_two_patches:
                         row['ordinaryTwoPatches'] = True
+                    if full_input_patch:
+                        row['fullInputPatch'] = True
                     if ordinary_index_bytes != 1:
                         row['indexBytes'] = ordinary_index_bytes
                     code = []
@@ -508,13 +512,17 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         full_capacity=False, companion_read_stage=None, companion_read_fault=False, attribute_capacity=False,
         uniform_rebind=False, patch_endpoints=False, cross_context=False, hold_companion_read=False,
         tessellation_mode=None, paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None,
-        patch_compute_first=False, ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False):
+        patch_compute_first=False, ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False,
+        full_input_patch=False):
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(ordinary_index_bytes == 1 or (ordinary_index_bytes in (0, 2, 4) and ordinary_domain is not None and
             patch_recipe in PATCH_LAYOUTS and gjp4_profile and not feedback_capture),
             'array draws and wide indices require an ordinary GJP4 patch draw')
     require(not gjp4_profile or (not gjp3_profile and mesa),
             'GJP4 profile selection requires an original Mesa recipe')
+    require(not full_input_patch or (ordinary_domain is not None and patch_endpoints and gjp4_profile and
+            not (attribute_capacity or ordinary_two_patches or tessellation_mode or feedback_capture)),
+            'the full VS input patch fixture requires an ordinary single-patch GJP4 layout')
     original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation)
     require(not paired or (original_draw and not (instance_divisor or pixel_mask)),
             'paired replay requires original single-sample Mesa draws')
@@ -647,7 +655,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     tessellation_mode=tessellation_mode, paired_recovery=paired_recovery,
                     patch_failure=patch_failure_mode(hold_patch_reply, patch_reply_recovery) if patch_reply_recovery else None,
                     ordinary_index_bytes=ordinary_index_bytes, ordinary_two_patches=ordinary_two_patches,
-                    instanced_patches=instanced_patches)
+                    instanced_patches=instanced_patches, full_input_patch=full_input_patch)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -676,7 +684,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        tessellation_mode=tessellation_mode, paired_recovery=paired_recovery,
                                        hold_patch_reply=hold_patch_reply, patch_reply_recovery=patch_reply_recovery,
                                        patch_compute_first=patch_compute_first, ordinary_index_bytes=ordinary_index_bytes,
-                                       ordinary_two_patches=ordinary_two_patches, instanced_patches=instanced_patches)
+                                       ordinary_two_patches=ordinary_two_patches, instanced_patches=instanced_patches,
+                                       full_input_patch=full_input_patch)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -773,6 +782,8 @@ def main():
                         help='submit two distinct control-point sets in one ordinary GJP4 PATCHES draw')
     parser.add_argument('--ordinary-instanced-patches', action='store_true',
                         help='submit two patches per instance with an original divisor binding')
+    parser.add_argument('--ordinary-full-input-patch', action='store_true',
+                        help='qualify a 32-by-64 VS-to-TCS input patch with an ordinary draw')
     parser.add_argument('--tessellation-mode', choices=tuple(TESSELLATION_SPACING),
                         help='qualify non-integer levels or ordered unit corners on an ordinary patch draw')
     parser.add_argument('--cross-context', action='store_true',
@@ -898,7 +909,8 @@ def main():
         tessellation_mode=args.tessellation_mode, paired_recovery=args.paired_recovery,
         hold_patch_reply=args.hold_patch_reply, patch_reply_recovery=args.patch_reply_recovery,
         patch_compute_first=args.patch_compute_first, ordinary_index_bytes=args.ordinary_index_bytes,
-        ordinary_two_patches=args.ordinary_two_patches, instanced_patches=args.ordinary_instanced_patches)
+        ordinary_two_patches=args.ordinary_two_patches, instanced_patches=args.ordinary_instanced_patches,
+        full_input_patch=args.ordinary_full_input_patch)
     if args.patch_reply_recovery:
         print(f'Original Mesa geometry DUT exercised {args.patch_reply_recovery} for held {args.hold_patch_reply} '
               'replies across all three domains with independent compute retirement, healthy replay without reset, '
@@ -940,6 +952,8 @@ def main():
             'all 32 indexed inputs' if args.ordinary_index_bytes else 'all 32 consecutive array vertices')
         if args.ordinary_instanced_patches:
             inputs += ' across three instances with divisor two'
+        if args.ordinary_full_input_patch:
+            inputs += ' and all 64 original VS output components per input vertex'
         print(f'Original Gallium {ordinary_draw} PATCHES draw passed the {args.patch_recipe} TES layout '
               f'with {inputs}{attributes}{topology}, four 4× MSAA attachments, independent image checks '
               'and acknowledged cleanup')

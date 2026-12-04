@@ -49,7 +49,7 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
 
 def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=False, outer_level_1=1.0,
                              isoline_coordinates=False, corner_axis=None, inner_level=1.0, two_patches=False,
-                             dynamic_level_domain=None):
+                             dynamic_level_domain=None, full_input_patch=False):
     control_header = control.read_text().split('layout(vertices=', 1)[0]
     evaluation_header = evaluation.read_text().split('layout(location=7)', 1)[0]
     signature = '    uint signature = defaults[0].x ^ defaults[255].w;\n'
@@ -70,21 +70,31 @@ def write_full_patch_sources(control, evaluation, *, mixed=False, endpoints=Fals
         outer_levels = (0.25, 0.5, 0.75, 0.875)
         inner_levels = (0.375, 0.625)
     input_vertex = 31 if endpoints else 0
+    additional_inputs = ''
+    control_signature = signature
+    if full_input_patch:
+        additional_inputs = ''.join(f'layout(location={slot}) in uvec4 from_vertex{slot}[];\n'
+                                    for slot in range(1, 15))
+        control_signature += ''.join(f'    signature += from_vertex{slot}[31].w;\n'
+                                     for slot in range(1, 15))
+    component = '.w' if full_input_patch else ''
+    constructor = '' if full_input_patch else 'uvec4'
+    payload = 'w' if full_input_patch else 'x'
     control.write_text(control_header + f'''layout(vertices=32) out;
 layout(location=15) in uvec4 payload[];
-out mat{a_columns}x4 a[];
+{additional_inputs}out mat{a_columns}x4 a[];
 out mat4 b[];
 out mat4 c[];
 out mat4 d[];
 {patch_out}void main() {{
-''' + signature + f'''    uint id = uint(gl_InvocationID);
+''' + control_signature + f'''    uint id = uint(gl_InvocationID);
     gl_out[gl_InvocationID].gl_Position = gl_in[0].gl_Position;
-    a[gl_InvocationID][0] = uintBitsToFloat(uvec4(0x3f800020u + id));
-    a[gl_InvocationID][{a_columns - 1}] = uintBitsToFloat(uvec4(0x3f800080u + id));
-    b[gl_InvocationID][3] = uintBitsToFloat(uvec4(0x3f810040u + id));
-    c[gl_InvocationID][3] = uintBitsToFloat(uvec4(0x3f820040u + id));
+    a[gl_InvocationID][0]{component} = uintBitsToFloat({constructor}(0x3f800020u + id));
+    a[gl_InvocationID][{a_columns - 1}]{component} = uintBitsToFloat({constructor}(0x3f800080u + id));
+    b[gl_InvocationID][3]{component} = uintBitsToFloat({constructor}(0x3f810040u + id));
+    c[gl_InvocationID][3]{component} = uintBitsToFloat({constructor}(0x3f820040u + id));
     d[gl_InvocationID][3] = uintBitsToFloat(uvec4(0x3f840000u,
-        0x3f840001u, 0x3f840002u, 0x3f840003u) + uvec4((signature ^ payload[{input_vertex}].x) & 0xffu) + uvec4(id));
+        0x3f840001u, 0x3f840002u, 0x3f840003u) + uvec4((signature ^ payload[{input_vertex}].{payload}) & 0xffu) + uvec4(id));
     if (gl_InvocationID == 0) {{
 {patch_writes}        gl_TessLevelOuter[0]={outer_levels[0]}; gl_TessLevelOuter[1]={outer_levels[1]};
         gl_TessLevelOuter[2]={outer_levels[2]}; gl_TessLevelOuter[3]={outer_levels[3]};
@@ -153,7 +163,7 @@ in mat4 d[];
 
 def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False,
                            pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False,
-                           patch_endpoints=False, tessellation_mode=None):
+                           patch_endpoints=False, tessellation_mode=None, full_input_patch=False):
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     dynamic_levels = tessellation_mode in DYNAMIC_LEVEL_MODES
     fractional_even = tessellation_mode in FRACTIONAL_EVEN_COORDINATE_MODES
@@ -172,7 +182,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                                    tessellation_mode in POINT_COORDINATE_MODES))
         corner_axis = axis if ordered else None
         name = f'domain-{index}'
-        write_sources(directory, name, False)
+        write_sources(directory, name, False, full_input_patch=full_input_patch)
         if attribute_capacity:
             vertex = directory / f'{name}.vert'
             declarations = []
@@ -280,7 +290,8 @@ gl_Position = position;
                                      endpoints=patch_endpoints, outer_level_1=outer_level_1,
                                      isoline_coordinates=isoline_coordinates, corner_axis=corner_axis,
                                      inner_level=3.0 if fractional_odd else 1.0, two_patches=two_patches,
-                                     dynamic_level_domain=index if dynamic_levels else None)
+                                     dynamic_level_domain=index if dynamic_levels else None,
+                                     full_input_patch=full_input_patch)
 
 def check_geometry_handoff(prefix):
     """Strict test artifact reader; exported compiler data grants no permission."""
@@ -359,6 +370,8 @@ def main():
                     help='add a linked GS varying that only transform feedback consumes')
     ap.add_argument('--geometry-patch-endpoints', action='store_true',
                     help='generate the original TES endpoint and source mutation shaders')
+    ap.add_argument('--geometry-full-input-patch', action='store_true',
+                    help='generate all 64 original VS outputs per TCS input vertex')
     ap.add_argument('--geometry-tessellation-mode', choices=tuple(TESSELLATION_SPACING),
                     help='generate a non-integer level or ordered unit-corner TES fixture')
     ap.add_argument('--five-chain-handoff',action='store_true',help='export and bind the original five-stage description, geometry handoff and all 65 uniform views')
@@ -374,6 +387,8 @@ def main():
         ap.error('--geometry-mixed-patch requires --joint-geometry-producer')
     if a.geometry_patch_endpoints and not (a.geometry_full_patch or a.geometry_mixed_patch):
         ap.error('--geometry-patch-endpoints requires a geometry patch capacity recipe')
+    if a.geometry_full_input_patch and not a.geometry_patch_endpoints:
+        ap.error('--geometry-full-input-patch requires --geometry-patch-endpoints')
     if a.geometry_tessellation_mode and not (a.geometry_patch_endpoints and a.geometry_pixel_mask):
         ap.error('--geometry-tessellation-mode requires patch endpoints and the pixel mask fixture')
     if a.geometry_pixel_mask and not a.joint_geometry_producer:
@@ -527,7 +542,7 @@ def main():
                                pixel_mask=a.geometry_pixel_mask, feedback=a.geometry_feedback,
                                attribute_capacity=a.geometry_attribute_capacity, uniform_rebind=a.geometry_uniform_rebind,
                                patch_endpoints=a.geometry_patch_endpoints,
-                               tessellation_mode=a.geometry_tessellation_mode)
+                               tessellation_mode=a.geometry_tessellation_mode, full_input_patch=a.geometry_full_input_patch)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,
@@ -611,7 +626,7 @@ def main():
     print('NATIVE_FIVE_CPU retained65refs code5 PASS; actualMMD='+str(len(dependencies))+' GPU=false submit=false',flush=True)
 
 
-def write_sources(out,name,sample):
+def write_sources(out,name,sample,*,full_input_patch=False):
     for stage,suffix in enumerate(('vert','tesc','tese','geom','frag')):
         text='#version 320 es\nprecision highp float;precision highp int;\n'
         text+='uniform uvec4 defaults[256];\n'
@@ -623,9 +638,18 @@ def write_sources(out,name,sample):
         elif stage==2:text+='layout(isolines,equal_spacing) in;layout(location=7) in uvec4 bridge[];layout(location=13) flat out uvec4 values;\n'
         elif stage==3:text+='layout(lines) in;layout(line_strip,max_vertices=2) out;layout(location=13) flat in uvec4 values[];layout(location=15) flat out uvec4 forwarded;\n'
         else:text+='layout(location=15) flat in uvec4 forwarded;layout(location=0) out uvec4 color0;layout(location=1) out uvec4 color1;layout(location=2) out uvec4 color2;layout(location=3) out uvec4 color3;\n'
+        if stage == 0 and full_input_patch:
+            text += ''.join(f'layout(location={slot}) out uvec4 from_vertex{slot};\n' for slot in range(1, 15))
         text+='void main(){uint sum=defaults[0].x^defaults[255].w;\n'
-        for i in range(12):text+=f'sum=(sum*33u)^block{i}.data[0].x^block{i}.data[1023].w;\n'
-        if stage==0:text+='gl_Position=position;payload=uvec4(sum);}'
+        for i in range(12):
+            if stage == 0 and full_input_patch:
+                text += f'sum ^= block{i}.data[0].x;\n'
+            else:
+                text += f'sum=(sum*33u)^block{i}.data[0].x^block{i}.data[1023].w;\n'
+        if stage==0:
+            if full_input_patch:
+                text += ''.join(f'from_vertex{slot}=uvec4(sum);\n' for slot in range(1, 15))
+            text += 'gl_Position=position;payload=uvec4(sum);}'
         elif stage==1:text+='gl_out[gl_InvocationID].gl_Position=gl_in[gl_InvocationID].gl_Position;bridge[gl_InvocationID]=payload[gl_InvocationID]^uvec4(sum^uint(gl_PrimitiveID));gl_TessLevelOuter[gl_InvocationID]=1.;barrier();}'
         elif stage==2:text+='gl_Position=gl_in[0].gl_Position+vec4(gl_TessCoord.x,0.,0.,0.);values=bridge[0]^uvec4(sum^uint(gl_PrimitiveID));}'
         elif stage==3:text+='gl_Position=gl_in[0].gl_Position;forwarded=values[0]^uvec4(sum);gl_PrimitiveID=gl_PrimitiveIDIn;gl_Layer=0;EmitVertex();EndPrimitive();}'
