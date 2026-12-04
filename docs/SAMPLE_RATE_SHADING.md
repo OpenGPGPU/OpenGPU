@@ -176,7 +176,10 @@ host remains pending.
 CPU checks cover both sample records, rejection of mixed records, rejection of
 version-2 state on GSS1 and publication of the exact version-2 word in a
 protected snapshot on GSS2. Both generated headers and the eight owner-host
-profile tests pass.
+profile tests pass. The original Mesa Gallium CPU test passes with each
+synthetic discovery record. The bound blend state leaves a single-sample draw
+at version 1. At two samples GSS1 rejects the enabled state and GSS2 encodes
+version 2.
 
 ```sh
 sbt -batch 'runMain opengpu.elaboration.EmitNativeSampleTransportAbi --check' \
