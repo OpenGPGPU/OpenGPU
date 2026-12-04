@@ -18,7 +18,8 @@ ALPHA_COVERAGE_CASE = 'alpha-to-coverage'
 CASES = {'sample': (7, 1, 0, 0), 'mask-depth': (7, 1, 1, 1),
          'mask-depth-keep': (7, 1, 1, 1), 'mrt': (3, 15, 0, 0),
          'varying': (18, 8, 0, 0), 'signedness': (5, 1, 0, 0),
-         'truncation': (3, 1, 0, 0), ALPHA_COVERAGE_CASE: (7, 3, 1, 1)}
+         'truncation': (3, 1, 0, 0), 'sample-qualifier': (84, 1, 0, 0),
+         ALPHA_COVERAGE_CASE: (7, 3, 1, 1)}
 
 
 def case_owner_profile(case):
@@ -171,6 +172,8 @@ def sample_value(case, slot, sample, samples):
         return (.25,) * 4
     if case == 'sample':
         return sample, px, py, 1 << sample
+    if case == 'sample-qualifier':
+        return 61 / 16, 62 / 16, 63 / 16, 1 << sample
     if case == 'mask-depth-keep':
         return px, py, .25, 1.0
     if case == 'signedness':

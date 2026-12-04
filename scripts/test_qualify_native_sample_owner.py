@@ -79,8 +79,9 @@ class Qualification(unittest.TestCase):
         with self.assertRaises(ValueError):q.compiled_outputs(cpu)
 
     def test_single_build_and_matrix_argv_keep_controller_in_original_checkout(self):
-        matrix=q.case_matrix('all','all');self.assertEqual(len(matrix),21)
-        self.assertEqual(len(set(matrix)),21)
+        matrix=q.case_matrix('all','all');self.assertEqual(len(matrix),24)
+        self.assertEqual(len(set(matrix)),24)
+        self.assertIn(('sample-qualifier',4),matrix)
         self.assertEqual(q.case_matrix('mask-depth-keep','4'),(('mask-depth-keep',4),))
         self.assertEqual(q.case_matrix('alpha-to-coverage','all'),
                          tuple(('alpha-to-coverage', samples) for samples in (1,2,4)))

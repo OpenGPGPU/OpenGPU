@@ -14,6 +14,7 @@ struct opengpu_native_graphics_sources {
     struct drm_opengpu_native_uniform_stage uniforms[2];
     uint64_t varying_mask[2];
     unsigned color_mask;
+    unsigned fragment_version, fragment_writes_depth;
 };
 
 /* Bounded native frontend, separate from legacy create_vs/fs_state/draw_vbo.

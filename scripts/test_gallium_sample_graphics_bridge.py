@@ -134,11 +134,12 @@ class PrivateMesaBridgeTests(unittest.TestCase):
              redirect_stdout(stdout):
             builder.main(graphics_uniforms=True,sample_graphics=True)
         compiled={Path(c[c.index('-c')+1]).name:c for c in commands if '-c' in c}
-        self.assertEqual(len(compiled),31)
+        self.assertEqual(len(compiled),32)
         for name in ('graphics_sample_flow.c','graphics_sample_kernel.c'):
             self.assertIn('-DOPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE=1',compiled[name])
             self.assertIn('-MMD',compiled[name]);self.assertIn('-MF',compiled[name])
         self.assertIn('opengpu_native_fragment_v2.c',compiled);self.assertIn('graphics_sample_owner_ipc.c',compiled);self.assertNotIn('graphics_native_owner_ipc.c',compiled)
+        self.assertIn('opengpu_native_fs_emit.c',compiled)
         self.assertEqual(sum('-DOPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE=1' in c for c in commands),2)
         self.assertIn(str(output/'graphics_sample_owner_ipc.o'),commands[-1])
         self.assertIn(str(output/'opengpu_native_fragment_v2.o'),commands[-1])

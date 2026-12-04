@@ -838,7 +838,8 @@ abstract class FragmentShaderStageBaseSpec(nativeTextureMatrixOnly: Boolean, rou
     for (directory <- sys.props.get("opengpu.nativeSampleEsslPrograms"); geometry <- Seq(false, true))
       it should s"execute original Mesa sample shaders at 1x 2x and 4x geometryABI=$geometry" in {
         val abi = if (geometry) 7 else 6
-        val programs = Seq("sample", "mask-depth", "mask-depth-keep", "mrt", "varying", "signedness", "truncation")
+        val programs =
+          Seq("sample", "mask-depth", "mask-depth-keep", "mrt", "varying", "signedness", "truncation", "sample-qualifier")
         simulate(
           new FragmentShaderHarness(
             lanes = 16,
@@ -911,6 +912,7 @@ abstract class FragmentShaderStageBaseSpec(nativeTextureMatrixOnly: Boolean, rou
                     Map(0 -> Vector((word.toLong & 0xffffffffL).toFloat, word.toFloat, id.toFloat, 1.0f))
                   case "truncation" =>
                     Map(0 -> Vector((sampleX * 3).toInt.toFloat, ((sampleY * 3).toInt + id).toFloat, sampleX, sampleY))
+                  case "sample-qualifier" => Map(0 -> Vector(i.toFloat, i + 0.25f, i + 0.5f, mask.toFloat))
                 }
                 withClue(s"$name ABI$abi samples=${1 << mode} sample=$id lane=$i ") {
                   assert(lane.coverage == (if (name == "mask-depth") 0 else mask))

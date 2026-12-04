@@ -18,7 +18,8 @@ enum opengpu_native_fs_sysval {
     OPENGPU_NATIVE_FS_SAMPLE_MASK_IN = 4u,
     OPENGPU_NATIVE_FS_FRAG_COORD = 8u,
     OPENGPU_NATIVE_FS_VARYING = 16u,
-    OPENGPU_NATIVE_FS_GEOMETRY = 32u
+    OPENGPU_NATIVE_FS_GEOMETRY = 32u,
+    OPENGPU_NATIVE_FS_SAMPLE_QUALIFIER = 64u
 };
 /* Raw output/control ABI is exactly abi_version (6 or 7): four raw words per
  * MRT, depth, then control (emit/depth/color/maskWritten/sampleMask). No GUR
@@ -31,12 +32,13 @@ struct opengpu_native_fs_metadata {
 };
 struct opengpu_native_fs_program {
     struct opengpu_native_fs_metadata metadata;
+    uint64_t varying_mask;
     uint32_t code[512], words;
 };
 /* Bounded original Mesa TGSI stream; unsupported instructions/resources/flow
  * fail without changing *out. Capacity is the full 128/16/4 contract. Generic
- * inputs currently require smooth/center interpolation and native coordinates
- * require lower-left/half-integer convention; no qualifier conversion occurs. */
+ * inputs support smooth center/sample declarations on the full sample-plane
+ * owner. Native coordinates use the lower-left/half-integer convention. */
 int opengpu_native_fs_emit(const void *tokens, unsigned token_words,
     const struct opengpu_native_fs_config *, struct opengpu_native_fs_program *out);
 /* Linked ABI7 geometry path. Flat inputs are reported as consumed varying
