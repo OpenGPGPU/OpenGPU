@@ -27,7 +27,7 @@ static int resolve_texture(void *opaque, const struct drm_opengpu_compute_unifor
 }
 
 static void verify_texture_stage(struct opengpu_private_snapshot *owner,
-    const struct opengpu_render_context *context, u32 id, u32 stage, u32 slot, u64 physical)
+    const struct opengpu_render_context *context, u32 id, u32 stage, u32 slot, u64 physical, bool buffer)
 {
     u32 root, bindings, images, image, levels, texels, base;
     u32 *leaves, pte, index;
@@ -50,9 +50,19 @@ static void verify_texture_stage(struct opengpu_private_snapshot *owner,
     levels = read_word(owner, id, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_LEVELSBASE_WORD) - root;
     assert(levels < segment->bytes && levels == images + 32 * (128 + 64) + slot * 2048);
     texels = read_word(owner, id, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_ALLOCATIONBASE_WORD);
-    assert(read_word(owner, id, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_ALLOCATIONLIMIT_WORD) == texels + 512);
+    assert(read_word(owner, id, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_ALLOCATIONLIMIT_WORD) ==
+           texels + (buffer ? 8u : 512u));
     assert(read_word(owner, id, levels + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BASE_WORD) == texels);
-    assert(read_word(owner, id, levels + 128 + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BASE_WORD) == texels + 256);
+    if (buffer) {
+        assert(!read_word(owner, id, 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSBASE_WORD));
+        assert(!read_word(owner, id, 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSLIMIT_WORD));
+        assert(read_word(owner, id, bindings + slot * 64 + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_TARGET_WORD) ==
+               OPENGPU_TEXTURE_BUFFER_TARGET);
+        assert(read_word(owner, id, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_BUFFERTEXELS_WORD) == 2);
+        assert(read_word(owner, id, levels + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BUFFERBYTES_WORD) == 8);
+    } else {
+        assert(read_word(owner, id, levels + 128 + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BASE_WORD) == texels + 256);
+    }
     base = texels & ~(MMU_PAGE_SIZE - 1u);
     leaves = vm_live_l1(&context->vm, base / MMU_SUPERPAGE_SIZE)->cpu;
     index = (base % MMU_SUPERPAGE_SIZE) / MMU_PAGE_SIZE;
@@ -104,10 +114,11 @@ int main(void)
     evaluation[31].levels = evaluation_levels;
     stages[tcs] = (struct opengpu_six_stage_texture_stage_source) {control, 32};
     stages[tes] = (struct opengpu_six_stage_texture_stage_source) {evaluation, 32};
-    for (u32 attempt = 0; attempt < 6; ++attempt) {
+    for (u32 attempt = 0; attempt < 7; ++attempt) {
         struct opengpu_private_snapshot *owner = opengpu_private_snapshot_create(&gpu, &context);
         const struct opengpu_six_stage_texture_snapshot_roots sentinel = {.stage_mask = 0xdeadbeef};
         int expected = attempt < 3 ? -EINVAL : 0;
+        const bool buffer = attempt == 6;
         u32 previous_resolves = fixture.resolves;
         assert(!IS_ERR(owner));
         roots = sentinel;
@@ -120,6 +131,17 @@ int main(void)
             evaluation[31].texels.offset = 2 * MMU_PAGE_SIZE;
         } else if (attempt == 2) {
             evaluation_levels[0].level = 0;
+        } else if (buffer) {
+            evaluation[31].texels.bytes = 8;
+            evaluation[31].image = (struct opengpu_compute_texture_image_config) {
+                .target = OPENGPU_TEXTURE_BUFFER_TARGET, .format = OPENGPU_TEXTURE_FORMAT_R32F,
+                .width = 1, .height = 1, .depth = 1, .layers = 1, .buffer_texels = 2, .buffer_bytes = 8
+            };
+            evaluation_levels[0] = (struct opengpu_compute_texture_level_config) {
+                .target = OPENGPU_TEXTURE_BUFFER_TARGET, .width = 1, .height = 1, .depth = 1, .layers = 1,
+                .block_bytes = 4, .buffer_texels = 2, .buffer_bytes = 8
+            };
+            evaluation[31].level_count = 1;
         }
         assert(opengpu_six_stage_texture_snapshot_append(owner, maps, stages, 7, 11, 13,
             resolve_texture, &fixture, &roots) == expected);
@@ -143,9 +165,9 @@ int main(void)
             assert(!opengpu_private_snapshot_verify_locked(owner, &gpu, &context));
             mutex_unlock(&gpu.hw.submit_lock);
             verify_texture_stage(owner, &context, roots.segments[tcs], tcs, 17,
-                                 fixture.original[0].dma + MMU_PAGE_SIZE + 128);
+                                 fixture.original[0].dma + MMU_PAGE_SIZE + 128, false);
             verify_texture_stage(owner, &context, roots.segments[tes], tes, 31,
-                                 fixture.original[1].dma + 64);
+                                 fixture.original[1].dma + 64, buffer);
         }
         assert(!opengpu_private_snapshot_retire(owner));
         assert(context.references == 1 && !context.vm.reservations && !gpu.mmu.snapshot_leases);
@@ -157,6 +179,6 @@ int main(void)
     }
     assert(!opengpu_mmu_vm_destroy(&gpu, &context.vm));
     assert(!opengpu_mmu_fini(&gpu) && !live_allocations);
-    puts("six-stage texture owner: immutable GXR2/GXB2, sparse API 95, original RO/NX backing and mip offsets, invalid inputs and rollback/reuse PASS");
+    puts("six-stage texture owner: immutable GXR2/GXB2, sparse API 95, RO/NX mip and samplerless buffer backing, rollback/reuse PASS");
     return 0;
 }

@@ -56,12 +56,13 @@ static void run(const char *directory,const char *out,const char *name) {
     opengpu_tess_frontend_destroy(p);
 }
 
-static void run_texture(const char *directory, const char *out)
+static void run_texture(const char *directory, const char *out, bool buffer)
 {
     const std::string base = std::string(directory) + "/texture";
     const std::string vs = base + ".vert", tc = base + ".tesc", te = base + ".tese", fs = base + ".frag";
-    const std::string gs = std::string(directory) + "/geometry-texture.geom";
-    const std::string result = std::string(out) + "/geometry-texture";
+    const std::string name = buffer ? "geometry-texture-buffer" : "geometry-texture";
+    const std::string gs = std::string(directory) + "/" + name + ".geom";
+    const std::string result = std::string(out) + "/" + name;
     const char *files[] = {vs.c_str(), tc.c_str(), te.c_str(), gs.c_str(), fs.c_str()};
     void *program = opengpu_tess_frontend_texture_compile(files, (result + "/actual").c_str());
     assert(program);
@@ -81,14 +82,17 @@ static void run_texture(const char *directory, const char *out)
         if ((native.code[i] & 127) == 0x0b && function >= 3 && function <= 6)
             ++operations[function];
     }
-    assert(operations[3] == 16 && operations[4] && operations[5] && operations[6]);
+    if (buffer)
+        assert(operations[3] == 8 && !operations[4] && operations[5] && operations[6] == 1);
+    else
+        assert(operations[3] == 16 && operations[4] && operations[5] && operations[6]);
     FILE *raw = fopen((result + "/native-gs.words").c_str(), "wb");
     assert(raw);
     for (unsigned i = 0; i < native.words; ++i)
         for (unsigned lane = 0; lane < 4; ++lane)
             assert(fputc((native.code[i] >> (8 * lane)) & 255, raw) != EOF);
     assert(!fclose(raw));
-    printf("ACTUAL_NATIVE_GS_TEXTURE words=%u unit=%u\n", native.words, binding.units[0]);
+    printf("ACTUAL_NATIVE_GS_TEXTURE case=%s words=%u unit=%u\n", name.c_str(), native.words, binding.units[0]);
     opengpu_tess_frontend_destroy(program);
 }
 
@@ -96,5 +100,6 @@ int main(int argc,char **argv){
     assert(argc==3);setvbuf(stdout,nullptr,_IONBF,0);
     for(const char *name:{"geometry","geometry-runtime","geometry-invocation","geometry-conditional","geometry-matrix"})
         run(argv[1],argv[2],name);
-    run_texture(argv[1], argv[2]);
+    run_texture(argv[1], argv[2], false);
+    run_texture(argv[1], argv[2], true);
 }

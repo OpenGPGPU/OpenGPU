@@ -24,6 +24,7 @@ struct build {
     struct tgsi_full_instruction *instructions;unsigned count;
     const struct opengpu_native_tess_texture_link *texture;
     uint32_t samplers;
+    struct opengpu_checked_texture_views texture_views;
 };
 static void put(struct build *b,uint32_t w){if(b->p.words==512)b->failed=1;else b->p.code[b->p.words++]=w;}
 static uint32_t alu(unsigned fn,unsigned f3,unsigned rd,unsigned a,unsigned z){return fn<<25|z<<20|a<<15|f3<<12|rd<<7|0x33u;}
@@ -68,7 +69,7 @@ static int packets(const struct tgsi_token *tokens,unsigned n,int checked_textur
                 if(!checked_texture||!opengpu_checked_texture_function(i.Opcode)||i.Label||pos>=at+size||
                     i.NumDstRegs!=1||i.NumSrcRegs!=2)return -1;
                 memcpy(&texture,tokens+pos++,4);
-                if(!opengpu_checked_texture_token(&texture))return -1;
+                if(!opengpu_checked_texture_token(i.Opcode,&texture))return -1;
             }
             for(unsigned k=0;k<(unsigned)i.NumDstRegs+i.NumSrcRegs;k++){
                 if(pos>=at+size)return -1;
@@ -133,7 +134,7 @@ static int declaration(struct build *b,const struct tgsi_full_declaration *d){
     if(file==TGSI_FILE_SAMPLER||file==TGSI_FILE_SAMPLER_VIEW){
         if(!b->texture||d->Declaration.Dimension||d->Declaration.Semantic||
             l>=OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE)return -1;
-        if(file==TGSI_FILE_SAMPLER_VIEW)return d->SamplerView.Resource==TGSI_TEXTURE_2D?0:-1;
+        if(file==TGSI_FILE_SAMPLER_VIEW)return opengpu_checked_texture_view(&b->texture_views,f,l,d->SamplerView.Resource);
         for(unsigned slot=f;slot<=l;++slot){
             uint32_t bit=UINT32_C(1)<<slot;
             if(b->samplers&bit)return -1;
@@ -386,15 +387,21 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
     if(!b->texture||!function||sampler->File!=TGSI_FILE_SAMPLER||sampler->Dimension||sampler->Indirect||
         slot>=OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE||
         !(b->samplers&b->texture->samplers&(UINT32_C(1)<<slot))||!dest->WriteMask)return -1;
+    const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
+    if (buffer != !!(b->texture_views.buffers & (UINT32_C(1) << slot)))
+        return -1;
     if(function==6){
-        if((dest->WriteMask&~3u)||source(b,coord,0,27,&unused))return -1;
-        control=27;
+        if(dest->WriteMask&~(buffer?1u:3u))return -1;
+        if(!buffer){
+            if(source(b,coord,0,27,&unused))return -1;
+            control=27;
+        }
     }else {
         unsigned lod=0;
-        if(source(b,coord,0,26,&unused)||source(b,coord,1,27,&unused))return -1;
-        put(b,geo(3,0,26,27));
+        if(source(b,coord,0,26,&unused)||(!buffer&&source(b,coord,1,27,&unused)))return -1;
+        put(b,geo(3,0,26,buffer?0:27));
         put(b,geo(3,0,0,0)|(1u<<12));
-        if(op==TGSI_OPCODE_TXL||op==TGSI_OPCODE_TXF){
+        if(!buffer&&(op==TGSI_OPCODE_TXL||op==TGSI_OPCODE_TXF)){
             if(source(b,coord,3,27,&unused))return -1;
             lod=27;
         }
