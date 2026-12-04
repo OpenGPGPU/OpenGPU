@@ -176,7 +176,7 @@ int main(void)
         struct opengpu_compute_texture_binding_config bad = binding;
         if (i == 0) bad.unit = 32;
         if (i == 1) bad.expected_type = 3;
-        if (i == 2) bad.target = 4;
+        if (i == 2) bad.target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS;
         assert(!opengpu_encode_compute_texture_binding(words, &bad));
         assert(!memcmp(words, saved, sizeof(words)));
     }
@@ -277,7 +277,7 @@ int main(void)
         memcpy(saved, words, sizeof(words));
         for (unsigned i = 0; i < 16; ++i) {
             struct opengpu_compute_texture_image_config bad = image;
-            if (i == 0) bad.target = 4;
+            if (i == 0) bad.target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS;
             if (i == 1) bad.format = 64;
             if (i == 2) { bad.target = 3; bad.format = 49; }
             if (i == 3) bad.width = 0;
@@ -322,7 +322,7 @@ int main(void)
         memcpy(saved, words, sizeof(words));
         for (unsigned i = 0; i < 17; ++i) {
             struct opengpu_compute_texture_level_config bad = level;
-            if (i == 0) bad.target = 4;
+            if (i == 0) bad.target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS;
             if (i == 1) bad.level = 16;
             if (i == 2) bad.width = 0;
             if (i == 3) bad.height = 16384;
