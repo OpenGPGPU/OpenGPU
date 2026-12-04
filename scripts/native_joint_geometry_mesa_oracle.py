@@ -493,16 +493,21 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                 sampler = words(resource[14] + binding[9] * 64, 16)
                 require(sampler[7:] == (0,) * 9, f'checked multisample stage {stage} inherited sampler state')
             elif unit == selected_unit and border:
+                shared_exponent = ordinary and domain == 0
                 if domain == 1:
                     kind, format_id = 1, 22
                     if ordinary:
                         pitch = 64
-                expected = struct.pack('<I', color)
+                if shared_exponent:
+                    format_id, pitch = 48, 64
+                expected = struct.pack('<I', 0x7e020080 if shared_exponent else color)
                 handle = 2 * slot
                 sampler = words(resource[14] + handle * 64, 32)
                 filter_mode = int(domain == 2)
                 float_color = tuple(map(bits, (1 if stage == 4 else 0.25, 0.5, 0.75, 1)))
                 integer_color = (1 if stage == 4 else 16 + stage, 300 + stage, 130 + stage, 0xabc)
+                if shared_exponent:
+                    float_color = tuple(map(bits, (1 if stage == 4 else 65536, -0.0, 0.37, 0.25)))
                 if ordinary:
                     if domain == 1:
                         float_color = (0,) * 4
@@ -1131,6 +1136,9 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                 # The VS gather selects the left border and the TES gather selects the interior.
                 texture_values = (255, 133, 1, 16)
                 fragment_gather = 255  # The unsigned green border color clamps to RGBA8UI.
+            elif ordinary and tessellation_domain == 0:
+                texture_values = (0, bits(0.37), 1, bits(65408.0))
+                fragment_gather = 0
             else:
                 # At s=0 on a 1-wide texture the linear footprint gives half weight to each side.
                 normalized = [byte / 255 for byte in (64, 128, 191)]
