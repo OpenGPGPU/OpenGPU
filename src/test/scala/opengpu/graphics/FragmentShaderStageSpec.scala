@@ -716,7 +716,8 @@ abstract class FragmentShaderStageBaseSpec(nativeTextureMatrixOnly: Boolean, rou
     def descriptor(): Unit = {
       val q = d.io.draw.bits; zero(q); q.version.poke(1.U); identity(q.identity); q.shaderPc.poke(0x1000.U)
       q.scratch.base.poke(scratch.U); q.scratch.limit.poke((scratch + prefix + 4).U)
-      q.scratch.allocationBase.poke(scratch.U); q.scratch.allocationLimit.poke((scratch + prefix + 64).U)
+      q.scratch.allocationBase.poke(scratch.U)
+      q.scratch.allocationLimit.poke((scratch + ((prefix + 63) & ~63) + 64).U)
       q.varyingSlots.poke(varyingSlots.U); q.colorSlots.poke(4.U); q.colorMask.poke(15.U)
       for (c <- 0 until 4) q.colorTypes(c).poke((c % 3).U)
       q.allowDepthOverride.poke(true.B); q.sampleMode.poke(2.U); q.sampler.texWidth.poke(1.U);
@@ -838,20 +839,24 @@ abstract class FragmentShaderStageBaseSpec(nativeTextureMatrixOnly: Boolean, rou
       it should s"execute original Mesa sample shaders at 1x 2x and 4x geometryABI=$geometry" in {
         val abi = if (geometry) 7 else 6
         val programs = Seq("sample", "mask-depth", "mask-depth-keep", "mrt", "varying", "signedness", "truncation")
-        simulate(new FragmentShaderHarness(
-          lanes = 16,
-          warps = 8,
-          fullInterface = true,
-          scalarFpu = true,
-          geometryInput = geometry,
-          sampleShading = true
-        )) { d =>
+        simulate(
+          new FragmentShaderHarness(
+            lanes = 16,
+            warps = 8,
+            fullInterface = true,
+            scalarFpu = true,
+            geometryInput = geometry,
+            sampleShading = true
+          )
+        ) { d =>
           val t = new Driver(d)
           t.expectedColorTypes = Vector.fill(4)(0)
           for ((name, program) <- programs.zipWithIndex) {
             val file = Paths.get(directory, s"$name-abi$abi.ognsf")
             val bytes = Files.readAllBytes(file)
-            assert(bytes.length >= 72 && new String(bytes.take(8), java.nio.charset.StandardCharsets.US_ASCII) == "OGNSF001")
+            assert(
+              bytes.length >= 72 && new String(bytes.take(8), java.nio.charset.StandardCharsets.US_ASCII) == "OGNSF001"
+            )
             val stream = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             stream.position(8)
             val fields = Vector.fill(15)(stream.getInt())
@@ -897,14 +902,15 @@ abstract class FragmentShaderStageBaseSpec(nativeTextureMatrixOnly: Boolean, rou
               for ((lane, i) <- t.exports.last.lanes.zipWithIndex) {
                 val mask = if (i % 2 == 0) 1 << id else 0
                 val colors = name match {
-                  case "sample" => Map(0 -> Vector(id.toFloat, sampleX, sampleY, mask.toFloat))
+                  case "sample"                         => Map(0 -> Vector(id.toFloat, sampleX, sampleY, mask.toFloat))
                   case "mask-depth" | "mask-depth-keep" => Map(0 -> Vector(sampleX, sampleY, 0.25f, 1.0f))
                   case "mrt" => (0 until 4).map(mrt => mrt -> Vector(sampleX, sampleY, (id + mrt).toFloat, 1.0f)).toMap
-                  case "varying" => Map(3 -> Vector(i + sampleX, i + 0.25f + sampleY, i + 0.5f, i + 0.75f))
+                  case "varying"    => Map(3 -> Vector(i + sampleX, i + 0.25f + sampleY, i + 0.5f, i + 0.75f))
                   case "signedness" =>
                     val word = 0x80000000 | mask
                     Map(0 -> Vector((word.toLong & 0xffffffffL).toFloat, word.toFloat, id.toFloat, 1.0f))
-                  case "truncation" => Map(0 -> Vector((sampleX * 3).toInt.toFloat, ((sampleY * 3).toInt + id).toFloat, sampleX, sampleY))
+                  case "truncation" =>
+                    Map(0 -> Vector((sampleX * 3).toInt.toFloat, ((sampleY * 3).toInt + id).toFloat, sampleX, sampleY))
                 }
                 withClue(s"$name ABI$abi samples=${1 << mode} sample=$id lane=$i ") {
                   assert(lane.coverage == (if (name == "mask-depth") 0 else mask))
