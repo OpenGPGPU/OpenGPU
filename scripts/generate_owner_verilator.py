@@ -77,7 +77,7 @@ def checked_generation(directory):
     return record
 
 
-def generate(directory):
+def generate(directory, memory_mib=24576):
     directory = Path(directory).resolve(strict=True)
     bound = context(directory)
     target = output(directory)
@@ -103,7 +103,7 @@ def generate(directory):
 
     guard()
     log = target / 'generate.log'
-    print('Generating complete full112 inline owner; 24GiB charged-tree budget; '
+    print(f'Generating complete full112 inline owner with a {memory_mib}MiB charged-tree budget; '
           'serial hierarchical compilation', flush=True)
     with log.open('w') as stream:
         sys.stdout.flush()
@@ -112,7 +112,7 @@ def generate(directory):
         try:
             os.dup2(stream.fileno(), 1)
             os.dup2(stream.fileno(), 2)
-            code = run_bounded(command, 24576, 1800)
+            code = run_bounded(command, memory_mib, 1800)
         finally:
             sys.stdout.flush()
             sys.stderr.flush()
@@ -138,8 +138,11 @@ def generate(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--owner-output', required=True, type=Path)
+    parser.add_argument('--memory-mib', type=int, default=24576)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    if args.memory_mib <= 0:
+        parser.error('--memory-mib must be positive')
     def interrupted(signum, _frame):
         raise InterruptedError('owner generation interrupted by signal ' + str(signum))
     previous = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGINT, signal.SIGTERM)}
@@ -148,7 +151,7 @@ def main():
             checked_generation(args.owner_output)
             print('Complete owner generated sources and tool/input identity PASS')
         else:
-            generate(args.owner_output)
+            generate(args.owner_output, args.memory_mib)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
