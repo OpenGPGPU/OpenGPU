@@ -431,6 +431,54 @@ class SixStageTextureSpec extends AnyFlatSpec {
       assert(t.memory.seen.drop(truncatedStart).forall(r => r.address != sampler + 64 && r.address < allocation))
     }
   }
+  it should "select checked sampler arrays before issuing any texture read" in {
+    val config = GpuConfig(lanes = 4, warps = 2)
+    simulate(new NativeShaderTextureUnit(config, stage = 1, sixStageTexture = true)) { d =>
+      val t = new Driver(d, 1); t.install()
+      val fn = SixStageTextureResources.arraySelectFunction
+      val group = 94 | (2 << 7)
+      t.issue(fn, 1, group); t.finish(95)
+      for (
+        (index, descriptor) <- Seq(
+          BigInt(0) -> group,
+          BigInt(2) -> group,
+          BigInt(0xffffffffL) -> group,
+          BigInt(1) -> (group | (1 << 12)),
+          BigInt(1) -> (95 | (2 << 7)),
+          BigInt(0) -> 95
+        )
+      ) {
+        t.issue(fn, index, descriptor); t.finish(0, success = false, hardFault = true)
+      }
+
+      def vectorSelect(indices: Seq[Int], mask: Int, succeeds: Boolean): Unit = {
+        t.context(); zero(d.io.vectorIn.bits); val q = d.io.vectorIn.bits
+        val encoded = BigInt(fn) << 26 | BigInt(1) << 25 | BigInt(6) << 20 | BigInt(5) << 15 | BigInt(10) << 7 | 0x2b
+        q.issued.decode.instruction.poke(encoded.U); q.issued.decode.warpId.poke(1.U)
+        q.issued.decode.activeMask.poke(15.U); q.executionMask.poke(mask.U)
+        q.issued.vs1Data.zip(indices).foreach { case (lane, index) => lane.poke(index.U) }
+        q.issued.vs2Data.foreach(_.poke(group.U))
+        q.issued.oldVdData.foreach(_.poke(73.U))
+        d.io.vectorIn.valid.poke(true.B); t.until(d.io.vectorIn.ready.peek().litToBoolean)
+        t.tick(); d.io.vectorIn.valid.poke(false.B)
+        t.until(d.io.vectorCommit.valid.peek().litToBoolean)
+        d.io.hardFault.get.expect((!succeeds).B)
+        d.io.vectorCommit.bits.writesVd.expect(succeeds.B)
+        for (lane <- 0 until 4) {
+          val expected = if (!succeeds) 0 else if ((mask & (1 << lane)) != 0) 95 else 73
+          d.io.vectorCommit.bits.writeback.data(lane).expect(expected.U)
+        }
+        d.io.vectorCommit.ready.poke(true.B); t.tick(); d.io.vectorCommit.ready.poke(false.B)
+        d.io.busy.expect(false.B)
+      }
+      vectorSelect(Seq(1, 1, 1, 1), 15, succeeds = true)
+      vectorSelect(Seq(1, 0, 1, 0), 5, succeeds = true)
+      vectorSelect(Seq(1, 0, 1, 0), 15, succeeds = false)
+      assert(t.memory.seen.isEmpty)
+      t.parameters(sample = false); t.issue(5, 95, 0); t.finish(value)
+      assert(t.memory.seen.exists(_.address == bindings + 17 * 64))
+    }
+  }
   it should "execute checked compute API unit 95 with a protected root and reuse the legacy dialect" in {
     val config = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
     simulate(

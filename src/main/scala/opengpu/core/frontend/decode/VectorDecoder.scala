@@ -548,6 +548,14 @@ private object VectorDecodeTable {
       writesVd = true
     ),
     VectorPattern(
+      "vtex_select",
+      "1111101??????????000?????0101011",
+      8,
+      readsVs1 = true,
+      readsVs2 = true,
+      writesVd = true
+    ),
+    VectorPattern(
       "vtex_params",
       "000011??????????????000000101011",
       8,

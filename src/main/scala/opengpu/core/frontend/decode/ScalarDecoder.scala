@@ -448,6 +448,15 @@ private object Rv32Decode {
       useRs1 = true,
       useRs2 = true
     ),
+    Rv32Pattern(
+      "opengpu.texselect",
+      "0111110??????????000?????0001011",
+      system = true,
+      texSample = true,
+      writeRd = true,
+      useRs1 = true,
+      useRs2 = true
+    ),
 
     Rv32Pattern(
       "opengpu.texparams",

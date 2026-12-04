@@ -60,6 +60,7 @@ object EmitNativeTextureAbi {
           "STAGE_TES" -> "5u",
           "STAGE_COUNT" -> s"${SixStageTextureResources.stages}u",
           "MAX_COMBINED_BINDINGS" -> s"${SixStageTextureResources.combinedUnits}u",
+          "ARRAY_SELECT_FUNCTION" -> s"${SixStageTextureResources.arraySelectFunction}u",
           "ATTACHMENT_MAGIC" -> s"0x${textureAttachmentMagic.toString(16)}u",
           "ATTACHMENT_VERSION" -> s"${textureAttachmentVersion}u",
           "ATTACHMENT_ENTRY_BYTES" -> s"${attachmentEntryBytes}u",
