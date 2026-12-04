@@ -332,6 +332,7 @@ class TessellationSystemTriangleImagePipeline(
   private val replaySharedConfig = shared
   val io = IO(new Bundle {
     val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(cus, 3))
+    val fragmentTextures = Option.when(checkedTextures && !externalImages)(Input(new SixStageTextureStageResources))
     val inputPatchBinding =
       if (tessellationInfoAvailable) Some(Input(Valid(new TessellationInputPatchBinding))) else None
     val images =
@@ -452,8 +453,8 @@ class TessellationSystemTriangleImagePipeline(
   private val images: Seq[TypedReplayTileImagePipelineIO] =
     if (externalImages) io.images.get.toSeq
     else
-      Seq.tabulate(engines)(e =>
-        Module(
+      Seq.tabulate(engines) { e =>
+        val image = Module(
           new TypedReplayTileImagePipeline(
             config,
             p,
@@ -469,10 +470,13 @@ class TessellationSystemTriangleImagePipeline(
             geometryInput = nativeGeometryAvailable,
             sampleShading = sampleShading,
             primitiveIdInput = primitiveIdInput,
-            allowEmptyStates = allowEmptyStates
+            allowEmptyStates = allowEmptyStates,
+            checkedFragmentTextures = checkedTextures
           )
-        ).io
-      )
+        )
+        io.fragmentTextures.foreach(image.fragmentTextures.get := _)
+        image.io
+      }
   for (phase <- 0 until 6)
     io.fragmentEvents.phaseWorkers(phase) :=
       images.map(_.fragmentEvents.phaseWorkers(phase)).reduce(_ +& _)

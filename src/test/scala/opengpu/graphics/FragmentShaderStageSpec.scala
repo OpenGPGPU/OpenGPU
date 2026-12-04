@@ -42,7 +42,8 @@ private class FragmentShaderHarness(
     val inputBankQualification: Boolean = false,
     val sampleShading: Boolean = false,
     val primitiveIdInput: Boolean = false,
-    val geometryMaskControl: Boolean = false
+    val geometryMaskControl: Boolean = false,
+    checkedTextures: Boolean = false
 ) extends Module {
   require(
     !guardQualification || (local && nativeProfile && fullInterface && scalarFpu && lanes == 16 && warps == 8 && !oversize)
@@ -76,6 +77,7 @@ private class FragmentShaderHarness(
   private val slots = GpuSystem.totalMemoryTransactions(2, 4, hostTransactions)
   val io = IO(new Bundle {
     val draw = Flipped(Decoupled(new FragmentShaderDraw(vp)))
+    val stageTextures = Option.when(checkedTextures)(Input(new SixStageTextureStageResources))
     val in = Flipped(Decoupled(new Fp32RasterizedQuad(vp.vertices, GraphicsConfig())))
     val geometry = if (geometryInput) Some(Input(Valid(UInt(32.W)))) else None
     val inputEnd = Flipped(Decoupled(new FragmentInputCompletion)); val cancelSource = Output(Bool())
@@ -111,7 +113,8 @@ private class FragmentShaderHarness(
       groupedTexture = inputBankQualification,
       sampleShading = sampleShading,
       primitiveIdInput = primitiveIdInput,
-      geometryMaskControl = geometryMaskControl
+      geometryMaskControl = geometryMaskControl,
+      checkedTextures = checkedTextures
     )
   )
   private val system = Module(
@@ -160,6 +163,7 @@ private class FragmentShaderHarness(
   stage.io.in <> io.in; stage.io.geometry.foreach(_ := io.geometry.get); stage.io.inputEnd <> io.inputEnd;
   io.cancelSource := stage.io.cancelSource
   stage.io.draw <> io.draw; io.out <> stage.io.out; io.completion <> stage.io.completion; stage.io.cancel := io.cancel
+  io.stageTextures.foreach(stage.io.stageTextures.get := _)
   system.io.graphicsKernels.get <> stage.io.shared
   system.io.graphicsKernels.get.launch.valid := stage.io.shared.launch.valid && !io.blockLaunch
   stage.io.shared.launch.ready := system.io.graphicsKernels.get.launch.ready && !io.blockLaunch
@@ -2283,6 +2287,71 @@ abstract class FragmentShaderStageBaseSpec(nativeTextureMatrixOnly: Boolean, rou
           info(
             "FRAGMENT_SHADER fragmentTexture=true allHelperQuad=true textureFault=true noFaultedExports=true freshTextureReuse=true"
           )
+        }
+      }
+      it should "sample a retained fragment texture at API unit 95 and retire its physical fault before reuse" in {
+        simulate(new FragmentShaderHarness(checkedTextures = true)) { d =>
+          val t = new Driver(d)
+          val data = NativeTextureFetchTestData; val slot = 15
+          val id = Seq[BigInt](7, 8, 9)
+          val active = BigInt(1) << slot
+          val mapWord = BigInt(95) << 21
+          data.roots(t.put, stage = 1, id = id)
+          val view = data.install(
+            t.put,
+            (a, b) => t.memory(a) = BigInt(b),
+            slot,
+            format = TextureImageFormat.id("RGBA8"),
+            stage = 1,
+            id = id,
+            raw = BigInt("0000ff00", 16)
+          )
+          t.put(data.root, SixStageTextureResources.rootMagic)
+          t.put(data.root + 18 * 4, active)
+          t.put(data.root + 22 * 4, mapWord)
+          t.put(data.bindings + slot * 64, SixStageTextureResources.bindingMagic)
+          t.put(data.bindings + slot * 64 + 7 * 4, 95)
+          val texelLine = view.address & ~BigInt(63)
+          def splat(r: Int): BigInt = (BigInt(0x17) << 26) | (BigInt(1) << 25) | (10 << 15) | (4 << 12) | (r << 7) | 0x57
+          def texture(fn: Int, field: Int, rd: Int, a: Int, b: Int): BigInt =
+            (BigInt(fn) << 26) | (BigInt(1) << 25) | (b << 20) | (a << 15) | (field << 12) | (rd << 7) | 0x2b
+          val parameters = (0 until 8).map { pair =>
+            val coordinate = if (pair == 0) 28 else 27
+            texture(3, pair, 0, coordinate, coordinate)
+          }
+          val code = program(4, 2).dropRight(1) ++
+            Seq(addi(10, 0, 95), splat(26), addi(10, 0, 0), splat(27), BigInt(0x3f000537), splat(28)) ++
+            parameters ++ Seq(texture(4, 1, 1, 26, 27)) ++
+            address(6, 7, (6 + 4 * t.varyingSlots + 15) * t.stride) ++ Seq(vectorMemory(6, 1, true), cease)
+          code.zipWithIndex.foreach { case (w, i) => t.put(0x3000 + 4 * i, w) }
+          d.io.out.ready.poke(true.B)
+          for (failure <- Seq(false, true, false)) {
+            var texelReads = 0
+            t.fault = (a, write) => {
+              val texel = !write && a == texelLine
+              if (texel) texelReads += 1
+              texel && failure
+            }
+            t.responseDelay = (a, write) => if (!write && a == texelLine) 12 else 0
+            t.exports.clear()
+            t.descriptor(); d.io.draw.bits.shaderPc.poke(0x3000.U)
+            val textures = d.io.stageTextures.get
+            textures.resources.version.poke(2.U); textures.resources.address.poke(data.root.U)
+            textures.bindingMap.activeMask.poke(active.U); textures.bindingMap.words(slot / 4).poke(mapWord.U)
+            t.submit()
+            zero(textures)
+            t.send(0); t.send(1, true)
+            t.until(d.io.completion.valid.peek().litToBoolean)
+            assert(texelReads > 0)
+            if (failure) {
+              d.io.completion.bits.faultSource.expect(5.U)
+              assert(t.exports.isEmpty)
+              t.complete(3)
+            } else {
+              assert(t.exports.size == 2 && t.exports.forall(_.lanes.forall(_.colors(15) == fp(1f))))
+              t.complete(0)
+            }
+          }
         }
       }
       for (local <- Seq(true, false))

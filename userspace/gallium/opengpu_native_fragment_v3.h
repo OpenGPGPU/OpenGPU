@@ -5,6 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+struct opengpu_native_tess_texture_link;
 /* A separate GS-linked compiler contract. V2 remains no-GS and rejects this
  * reflection/container. Requirements describe compilation, never permission. */
 #define OPENGPU_FRAGMENT_GEOMETRY_LAYER 128u
@@ -31,6 +32,9 @@ int opengpu_native_fragment_metadata_valid_v3(const struct opengpu_native_fragme
 int opengpu_native_fragment_uniform_compile_v3(const void *,unsigned,
     const struct opengpu_native_fragment_reflection_v3 *,const struct opengpu_native_fragment_config_v3 *,
     struct opengpu_native_fragment_program_v3 *);
+int opengpu_native_fragment_compile_checked_texture_v3(const void *,unsigned,
+    const struct opengpu_native_fragment_reflection_v3 *,const struct opengpu_native_fragment_config_v3 *,
+    const struct opengpu_native_tess_texture_link *,struct opengpu_native_fragment_program_v3 *);
 int opengpu_native_fragment_read_v3(const char *,struct opengpu_native_fragment_program_v3 *);
 int opengpu_native_fragment_write_v3(const char *,const struct opengpu_native_fragment_program_v3 *);
 #ifdef __cplusplus

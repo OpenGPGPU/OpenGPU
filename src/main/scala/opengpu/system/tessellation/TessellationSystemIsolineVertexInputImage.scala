@@ -255,6 +255,7 @@ class TessellationSystemIsolineVertexInputImage(
   )
   val io = IO(new Bundle {
     val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(cus, 3))
+    val fragmentTextures = Option.when(checkedTextures && !externalImages)(Input(new SixStageTextureStageResources))
     val images =
       if (externalImages)
         Some(
@@ -380,6 +381,7 @@ class TessellationSystemIsolineVertexInputImage(
     )
   )
   if (groupedTexture) io.textureGroups.get <> image.io.textureGroups.get
+  io.fragmentTextures.foreach(image.io.fragmentTextures.get := _)
   private val source = Module(
     new TessellationVertexPatchSource(config, p, shared, useSramBlackBoxes, payload, payloadOwner, checkedTextures)
   )

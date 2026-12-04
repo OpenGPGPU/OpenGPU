@@ -293,7 +293,8 @@ class TessellationJointThreeDomainGeometryJobImage(
         sampleShading = sampleShading,
         primitiveIdInput = primitiveIdInput,
         allowEmptyStates = true,
-        geometryMaskControl = geometryMaskControl
+        geometryMaskControl = geometryMaskControl,
+        checkedFragmentTextures = checkedTextures
       )
     )
   )
@@ -301,6 +302,10 @@ class TessellationJointThreeDomainGeometryJobImage(
   for (index <- images.indices) imageMux.io.bank(index) <> images(index).io
   imageMux.io.active := imageOwner.io.active
   imageMux.io.domain := imageOwner.io.domain
+  if (checkedTextures) {
+    val fragmentTextures = VecInit(domains.map(_.fragmentTextures.get))(imageOwner.io.domain)
+    images.foreach(_.fragmentTextures.get := fragmentTextures)
+  }
   private val imagesDrained = !images.map(_.io.busy).reduce(_ || _)
 
   private val memory = Module(new TessellationThreeDomainMemoryFabric(config, ids, ids, ids))

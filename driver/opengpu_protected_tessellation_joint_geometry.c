@@ -866,6 +866,9 @@ int opengpu_protected_tessellation_joint_geometry_build(struct opengpu_private_s
             .scalar_fpu=s->profile.scalar_fpu,.owned_uniforms=ur.present[1],
             .geometry_inputs=true,.sample_inputs=jg_get(f,JF(FRAGMENT_VERSION))==7,
             .geometry_pixel_mask=jg_get(f,JF(FRAGMENT_VERSION))==10 && s->profile.geometry_pixel_mask};
+        if (s->textures)
+            opengpu_six_stage_texture_authorize_units(&s->textures->maps[OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT],
+                profile.texture_units);
         ret=opengpu_native_program_snapshot_append(owner,&p->fragment_program,&profile,copy.copy,copy.context,&program);
         if(!ret)ret=jg_reloc(owner,states,(u64)p->state_handle*512,JF(FRAGMENT_SHADERPC),program.segment,program.entry_offset,false);
         if(!ret && ur.present[1]) {

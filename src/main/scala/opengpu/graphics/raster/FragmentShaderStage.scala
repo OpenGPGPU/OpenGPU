@@ -174,7 +174,8 @@ class FragmentShaderStage(
     inputReturnCredit: Boolean = true,
     sampleShading: Boolean = false,
     primitiveIdInput: Boolean = false,
-    geometryMaskControl: Boolean = false
+    geometryMaskControl: Boolean = false,
+    checkedTextures: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -258,6 +259,7 @@ class FragmentShaderStage(
     val performance = Output(new FragmentPerformanceEvents)
     val earlyDepth = if (earlyDepthInput) Some(Input(new FragmentEarlyDepthState)) else None
     val draw = Flipped(Decoupled(new FragmentShaderDraw(p)))
+    val stageTextures = Option.when(checkedTextures)(Input(new SixStageTextureStageResources))
     val in = Flipped(Decoupled(new Fp32RasterizedQuad(p.vertices, g)));
     val geometry = if (geometryInput) Some(Input(Valid(UInt(32.W)))) else None;
     val inputEnd = Flipped(Decoupled(new FragmentInputCompletion))
@@ -385,8 +387,15 @@ class FragmentShaderStage(
     shader.io.imageTask.get := c.io.captured
   }
   private val texture = Module(
-    new NativeShaderTextureUnit(config, stage = 1, groupedTexture = groupedTexture, uniformAvailable = true)
+    new NativeShaderTextureUnit(
+      config,
+      stage = 1,
+      groupedTexture = groupedTexture,
+      uniformAvailable = true,
+      sixStageTexture = checkedTextures
+    )
   )
+  private val capturedTextures = io.stageTextures.map(stage => RegEnable(stage, io.draw.fire))
   if (groupedTexture) { io.grouped.get <> texture.io.grouped.get }
   private val transport =
     payload.map(q => Module(new FragmentPayloadTransport(config, q, payloadOwner, 2, maxInFlight = 2)))
@@ -550,10 +559,13 @@ class FragmentShaderStage(
   private val textureEnds = PopCount(Seq(texture.io.commit.fire, texture.io.vectorCommit.fire))
   textureInstructions := textureInstructions + textureStarts - textureEnds
   assert(textureEnds <= textureInstructions + textureStarts, "fragment texture completion must retain its instruction")
-  texture.io.resources := draw.resources; texture.io.identity := draw.identity
+  texture.io.resources := capturedTextures.map(_.resources).getOrElse(draw.resources)
+  capturedTextures.foreach(stage => texture.io.bindingMap.get := stage.bindingMap)
+  texture.io.identity := draw.identity
   texture.io.uniforms.get := draw.uniforms; texture.io.privateBase.get := draw.scratch.base
   texture.io.privateLimit.get := draw.scratch.base +& prefixBytes
-  texture.io.clearParameters := shader.io.launch.valid && shader.io.launch.ready
+  texture.io.clearParameters := (shader.io.launch.valid && shader.io.launch.ready) ||
+    (checkedTextures.B && io.draw.fire)
   texture.io.cancel := externalCancel || status =/= 0.U; texture.io.invalidate := io.draw.fire
   texture.io.texFormat := draw.sampler.format; texture.io.texBase := draw.sampler.base
   texture.io.texWidth := draw.sampler.texWidth; texture.io.texHeight := draw.sampler.texHeight
@@ -566,7 +578,7 @@ class FragmentShaderStage(
   shader.io.trap.ready := true.B; shader.io.completion.ready := kernelActive && textureDrained
   private val shaderFault = shader.io.trap.valid || (shader.io.completion.valid && !shader.io.completion.bits.success)
   private val dataFault = stageResponse.valid && stageResponse.bits.fault
-  private val textureFault = texture.io.responseFault
+  private val textureFault = texture.io.responseFault || texture.io.hardFault.getOrElse(false.B)
   private val stop =
     status =/= 0.U || externalCancel || sourceFault || dataFault || shaderFault || textureFault || coordinateFault || allocationFault || releaseFault
   // A successful reply retires at this edge. Only the input flush may prepare
@@ -898,7 +910,9 @@ class FragmentShaderStage(
             primitiveIdInput,
             geometryMaskControl
           )
-        when(invalid || imageCapture.map(_.io.invalid).getOrElse(false.B)) {
+        val invalidTextures =
+          capturedTextures.map(stage => !SixStageTextureStageResources.legal(stage)).getOrElse(false.B)
+        when(invalid || invalidTextures || imageCapture.map(_.io.invalid).getOrElse(false.B)) {
           fail(1.U, 1.U, draw.scratch.base); phase := State.drain
         }
           .elsewhen(bounds) { fail(2.U, 1.U, draw.scratch.base); phase := State.drain }

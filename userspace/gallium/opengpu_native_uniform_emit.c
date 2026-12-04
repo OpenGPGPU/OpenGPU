@@ -542,13 +542,14 @@ static int emit_next(const void *tokens,const struct opengpu_native_uniform_layo
     struct opengpu_native_uniform_program *out,unsigned next_stage)
 { return emit_mode(tokens,layout,out,next_stage,NULL,NULL); }
 int opengpu_native_fragment_emit_metadata(const void *tokens,unsigned token_words,
-    struct opengpu_native_fragment_metadata_v2 *metadata,struct opengpu_native_uniform_program *out)
+    struct opengpu_native_fragment_metadata_v2 *metadata,struct opengpu_native_uniform_program *out,
+    const struct opengpu_native_tess_texture_link *texture)
 {
     struct tgsi_header h;
     if(!tokens||!metadata||!out||token_words<3||token_words>4098)return -1;
     memcpy(&h,tokens,4);if(h.HeaderSize!=2||h.BodySize!=token_words-2)return -1;
     struct opengpu_native_uniform_layout layout={1,128,0,metadata->varying_slots,metadata->color_slots};
-    return emit_mode(tokens,&layout,out,0,metadata,NULL);
+    return emit_mode(tokens,&layout,out,0,metadata,texture);
 }
 int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token_words,
     const struct opengpu_native_fragment_reflection_v2 *r,const struct opengpu_native_fragment_config_v2 *c,
