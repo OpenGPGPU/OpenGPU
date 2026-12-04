@@ -11,7 +11,8 @@ from unittest.mock import patch
 
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
-    CONTEXT_SWITCH_RECORDS, IMAGE_OFFSET, ORDINARY_MASK_PITCH, POINT_X, POINT_Y, UNIFORM_RECOVERY_RECORDS,
+    CONTEXT_SWITCH_RECORDS, IMAGE_OFFSET, ORDINARY_MASK_PITCH, PIXEL_MASK_PITCH, POINT_X, POINT_Y,
+    UNIFORM_RECOVERY_RECORDS,
     amplified_primitives, expected_image, feedback_step, mesa_case, mesa_records, observe_context_mapping, uniform_graph,
     tessellation_coordinate_words, verify_mesa_images, verify_patch_variant_code,
 )
@@ -738,6 +739,10 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertIn('OPENGPU_MESA_DIR=/gpu/depends/mesa', original)
         self.assertIn('test_native_five.py --joint-geometry-producer --sanitize', original[-1])
         self.assertFalse(original[-1].endswith('--recovery'))
+        buffers = controller.docker_command(Path('/joint-out'), 'geometry-buffer-textures', 30,
+                                            mesa_root=Path('/gpu'), pixel_mask=True, buffer_textures=True)
+        self.assertIn('--geometry-buffer-textures', buffers[-1])
+        self.assertTrue(buffers[-1].endswith('--buffer-textures'))
         cancelling = controller.docker_command(Path('/joint-out'), 'geometry-mesa-reset', 30,
                                                mesa_root=Path('/gpu'), uniform_recovery=True)
         self.assertTrue(cancelling[-1].endswith('--uniform-recovery'))
@@ -1163,6 +1168,16 @@ class JointGeometryLiveOracle(unittest.TestCase):
             self.assertEqual(struct.unpack_from('<4I', mutated, offset), tuple(word ^ 0x5aa55aa5 for word in pixel))
             self.assertEqual(original[:offset], mutated[:offset])
             self.assertEqual(original[offset + 16:], mutated[offset + 16:])
+
+    def test_buffer_size_changes_only_the_shaded_samples(self):
+        offset = IMAGE_OFFSET + POINT_Y * PIXEL_MASK_PITCH + POINT_X * 4 * 16
+        for attachment in range(4):
+            expected = bytearray(expected_image(attachment, pixel_mask=True, checked_textures=True))
+            buffers = expected_image(attachment, pixel_mask=True, checked_textures=True, buffer_textures=True)
+            for sample in (0, 2):
+                # Replacing the 2D size (1) with the buffer size (2) toggles these bits.
+                expected[offset + sample * 16 + 8] ^= 1 ^ 2
+            self.assertEqual(expected, buffers)
 
     def test_original_instance_divisor_requires_all_three_points_on_each_attachment(self):
         for attachment in range(4):

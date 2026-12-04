@@ -183,7 +183,7 @@ in mat4 d[];
 def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False,
                            pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False,
                            patch_endpoints=False, tessellation_mode=None, full_input_patch=False,
-                           checked_textures=False):
+                           checked_textures=False, buffer_textures=False):
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     dynamic_levels = tessellation_mode in DYNAMIC_LEVEL_MODES
     amplification_level = AMPLIFICATION_LEVELS.get(tessellation_mode)
@@ -325,29 +325,34 @@ gl_Position = position;
                                      dynamic_level_domain=index if dynamic_levels else None,
                                      full_input_patch=full_input_patch, amplification_level=amplification_level,
                                      bounding_box=bounding_box)
-        if checked_textures:
+        if checked_textures or buffer_textures:
             vertex = directory / f'{name}.vert'
             control = directory / f'{name}.tesc'
             evaluation = directory / f'{name}.tese'
-            declaration = 'layout(binding=95) uniform highp sampler2D stage_image;\n'
+            target = 'samplerBuffer' if buffer_textures else 'sampler2D'
+            declaration = f'layout(binding=95) uniform highp {target} stage_image;\n'
+            fetch = ('texelFetch(stage_image,1)' if buffer_textures
+                     else 'texelFetch(stage_image,ivec2(0),0)')
+            sample = fetch if buffer_textures else 'textureLod(stage_image,vec2(0.5),0.0)'
+            size = 'textureSize(stage_image)' if buffer_textures else 'textureSize(stage_image,0).x'
             vertex_text = vertex.read_text().replace('void main()', declaration + 'void main()', 1)
             vertex.write_text(vertex_text.replace('payload=uvec4(sum);',
-                'payload=uvec4(sum);payload.w ^= floatBitsToUint(texelFetch(stage_image,ivec2(0),0).r);'))
+                f'payload=uvec4(sum);payload.w ^= floatBitsToUint({fetch}.r);'))
             control_text = control.read_text().replace('void main()', declaration + 'void main()', 1)
             assignment = 'gl_TessLevelOuter[gl_InvocationID]=1.;' if not index else 'gl_TessLevelOuter[0]=1.;'
             assert control_text.count(assignment) == 1
             control.write_text(control_text.replace(assignment, assignment.replace('1.;',
-                'textureLod(stage_image,vec2(0.5),0.0).r;')))
+                f'{sample}.r;')))
             evaluation_text = evaluation.read_text().replace('void main()', declaration + 'void main()', 1)
             evaluation.write_text(evaluation_text[:-2] +
-                'values.x ^= floatBitsToUint(texelFetch(stage_image,ivec2(0),0).g);}\n')
+                f'values.x ^= floatBitsToUint({fetch}.g);}}\n')
             geometry_text = geometry.read_text().replace('void main()', declaration + 'void main()', 1)
             geometry.write_text(geometry_text.replace('gl_PrimitiveID=gl_PrimitiveIDIn;',
-                'forwarded.y ^= floatBitsToUint(textureLod(stage_image,vec2(0.5),0.0).b);'
-                'forwarded.z ^= uint(textureSize(stage_image,0).x);gl_PrimitiveID=gl_PrimitiveIDIn;'))
+                f'forwarded.y ^= floatBitsToUint({sample}.b);'
+                f'forwarded.z ^= uint({size});gl_PrimitiveID=gl_PrimitiveIDIn;'))
             fragment_text = fragment.read_text().replace('void main()', declaration + 'void main()', 1)
             fragment.write_text(fragment_text.replace('color3=color0;',
-                'color3=color0^uvec4(floatBitsToUint(textureLod(stage_image,vec2(0.5),0.0).g),0u,0u,0u);'))
+                f'color3=color0^uvec4(floatBitsToUint({sample}.g),0u,0u,0u);'))
 
 def check_geometry_handoff(prefix):
     """Strict test artifact reader; exported compiler data grants no permission."""
@@ -424,8 +429,11 @@ def main():
                     help='generate an original VS using all 16 vertex attribute slots')
     ap.add_argument('--geometry-feedback', action='store_true',
                     help='add a linked GS varying that only transform feedback consumes')
-    ap.add_argument('--geometry-checked-textures', action='store_true',
-                    help='generate original linked VS, TCS, TES and GS texture operations at API unit 95')
+    geometry_textures = ap.add_mutually_exclusive_group()
+    geometry_textures.add_argument('--geometry-checked-textures', action='store_true',
+                                   help='generate linked five-stage 2D texture operations at API unit 95')
+    geometry_textures.add_argument('--geometry-buffer-textures', action='store_true',
+                                   help='generate linked five-stage buffer texture operations at API unit 95')
     ap.add_argument('--geometry-patch-endpoints', action='store_true',
                     help='generate the original TES endpoint and source mutation shaders')
     ap.add_argument('--geometry-full-input-patch', action='store_true',
@@ -461,10 +469,11 @@ def main():
         ap.error('--geometry-attribute-capacity conflicts with --geometry-vertex-mutation')
     if a.geometry_feedback and not a.joint_geometry_producer:
         ap.error('--geometry-feedback requires --joint-geometry-producer')
-    if a.geometry_checked_textures and (not a.joint_geometry_producer or not a.geometry_pixel_mask or
+    if (a.geometry_checked_textures or a.geometry_buffer_textures) and (
+            not a.joint_geometry_producer or not a.geometry_pixel_mask or
             a.geometry_feedback or a.geometry_full_patch or a.geometry_mixed_patch or a.geometry_uniform_rebind or
             a.geometry_vertex_mutation or a.geometry_attribute_capacity):
-        ap.error('--geometry-checked-textures requires the standard joint geometry pixel mask producer')
+        ap.error('the geometry texture cases require the standard joint geometry pixel mask producer')
     if a.five_chain_handoff:a.five_chain_only=True
     out=a.build.resolve();out.mkdir(parents=True,exist_ok=a.reuse_objects)
     mesa=Path(os.environ['OPENGPU_MESA_DIR']).resolve();mb=Path(os.environ['OPENGPU_MESA_BUILD']).resolve()
@@ -608,7 +617,7 @@ def main():
                                attribute_capacity=a.geometry_attribute_capacity, uniform_rebind=a.geometry_uniform_rebind,
                                patch_endpoints=a.geometry_patch_endpoints,
                                tessellation_mode=a.geometry_tessellation_mode, full_input_patch=a.geometry_full_input_patch,
-                               checked_textures=a.geometry_checked_textures)
+                               checked_textures=a.geometry_checked_textures, buffer_textures=a.geometry_buffer_textures)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,
