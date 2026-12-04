@@ -98,13 +98,23 @@ guards for each compiled source at 1x, 2x and 4x. It is a compiler oracle only.
 Local ASan/UBSan CPU validation passed for all fourteen compiled programs (seven
 original ESSL sources at ABI6 and ABI7), all forty-two supplemental word-oracle
 cases and the rejection checks above. The sequential single-CPU container
-finished within its 512MiB memory/no-extra-swap limit, with no OOM. No larger
-compiler, JVM or model build was launched for this work.
+finished within its 512 MiB memory limit.
 
-No actual full112 DUT has executed these sources. ABI7 compilation does not
-prove a real GS owner. The protected RX consumer and any future actual DUT
-qualification must check the original source, exact container/code bytes,
-actual112 discovery and the live native owner independently. Keep integration
-qualification draft until those actual execution results exist. Delete ended
-private builds, NIR/TGSI dumps, containers and artifacts after their consumers
-finish; preserve only source, final results and reproduction commands.
+The original instructions from all fourteen containers passed the fragment
+stage check on a Verilator system with two 16-lane, eight-warp CUs. Each
+shader ran for all sample IDs at 1×, 2× and 4×, for 98 draws across both ABI
+versions. Independent checks covered sample position and coverage, all four
+MRTs, the final varying slot, signed and unsigned conversion, truncation,
+shader sample masking and a retained depth override. The export was held
+under backpressure and the stage drained between draws.
+
+```sh
+sbt -batch -J-Xmx6g -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  -Dopengpu.simJobs=2 "-Dopengpu.nativeSampleEsslPrograms=$OUT/programs" \
+  'testOnly opengpu.graphics.FragmentShaderStageSpec -- -z "execute original Mesa sample shaders"'
+```
+
+The fixture supplies interpolated quads and the ABI7 layer sideband. Original
+ESSL qualification through the complete protected 112-word host and an actual
+GS owner remains pending. Delete private compiler and simulation artifacts
+after their consumers finish.
