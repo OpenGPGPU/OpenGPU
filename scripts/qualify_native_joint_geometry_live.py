@@ -23,7 +23,7 @@ from native_joint_geometry_live_oracle import (
     reset_receipt, retired_receipt, verify_guards,
 )
 from native_joint_geometry_mesa_oracle import (
-    CONTEXT_SWITCH_RECORDS, DEFINED_OUTER_LEVEL_COUNTS, DYNAMIC_LEVEL_MODES,
+    BOUNDING_BOX_MODE, CONTEXT_SWITCH_RECORDS, DEFINED_OUTER_LEVEL_COUNTS, DYNAMIC_LEVEL_MODES,
     FRACTIONAL_COORDINATE_MODES, FULL_COORDINATE_SCISSOR_MODES,
     PAIRED_RECOVERY_CASES, PAIRED_RECOVERY_RECORDS, PATCH_ENDPOINT_RECORDS, PATCH_LAYOUTS, POINT_COORDINATE_MODES,
     QUAD_FAN_MODES, UNIFORM_REBIND_RECORDS, UNIFORM_RECOVERY_RECORDS,
@@ -801,7 +801,7 @@ def main():
     parser.add_argument('--ordinary-full-input-patch', action='store_true',
                         help='qualify a 32-by-64 VS-to-TCS input patch with an ordinary draw')
     parser.add_argument('--tessellation-mode', choices=tuple(TESSELLATION_SPACING),
-                        help='qualify non-integer levels or ordered unit corners on an ordinary patch draw')
+                        help='qualify tessellation levels, coordinates, clipping or bounds on an ordinary patch draw')
     parser.add_argument('--cross-context', action='store_true',
                         help='alternate two context roots through patch draws, a TES fault and a reset')
     parser.add_argument('--with-companion', action='store_true',
@@ -843,6 +843,8 @@ def main():
         args.patch_endpoints = True
     if args.tessellation_mode and not args.ordinary_patch_layout:
         parser.error('--tessellation-mode requires --ordinary-patch-layout')
+    if args.tessellation_mode == BOUNDING_BOX_MODE and args.ordinary_patch_layout != 'mixed':
+        parser.error('the bounding-box fixture needs --ordinary-patch-layout mixed for its eight patch components')
     if args.tessellation_mode in DYNAMIC_LEVEL_MODES:
         level_index = DYNAMIC_LEVEL_MODES[args.tessellation_mode]
         if level_index >= DEFINED_OUTER_LEVEL_COUNTS[MESA_DOMAINS.index(ordinary_draw)]:

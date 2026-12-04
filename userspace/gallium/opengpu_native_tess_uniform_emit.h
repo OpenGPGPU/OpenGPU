@@ -3,6 +3,8 @@
 #define OPENGPU_NATIVE_TESS_UNIFORM_EMIT_H
 #include <stdint.h>
 #define OPENGPU_NATIVE_TESS_EMIT_VERSION 1u
+/* Linked semantic indices are compacted into the existing 120 patch words. */
+#define OPENGPU_NATIVE_TESS_PATCH_SLOTS 32u
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -25,7 +27,7 @@ struct opengpu_native_tess_patch_layout {
 struct opengpu_native_tess_packed_slot { unsigned mask,base; };
 struct opengpu_native_tess_packing {
     unsigned position,vertex_components,patch_components;
-    struct opengpu_native_tess_packed_slot vertex[16],patch[30];
+    struct opengpu_native_tess_packed_slot vertex[16], patch[OPENGPU_NATIVE_TESS_PATCH_SLOTS];
 };
 /* Original linked NIR variable boundaries, before nir_to_tgsi erases ArrayID.
  * Per-vertex's outer vertex array is not part of slots. Matrix columns and

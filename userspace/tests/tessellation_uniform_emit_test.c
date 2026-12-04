@@ -335,10 +335,25 @@ static void check_tes_compact_operands(void){
     rejected(&b,words,layout);
     puts("TES in-place scalar temporaries and the instruction-word limit PASS (literal tokens, CPU only)");
 }
+static void check_linked_patch_slot_capacity(void)
+{
+    struct opengpu_native_tess_input_map map = {.version = 1, .count = 2, .spans = {
+        {.slots = 28, .semantic = TGSI_SEMANTIC_PATCH, .mask = 15},
+        {.slots = 2, .semantic = TGSI_SEMANTIC_PATCH, .index = 30, .mask = 15},
+    }};
+    struct opengpu_native_tess_packing packed;
+    assert(!opengpu_native_tess_pack(&map, &packed) && packed.patch_components == 120 &&
+        packed.patch[30].base == 112 && packed.patch[31].base == 116);
+    const struct opengpu_native_tess_packing saved = packed;
+    map.spans[0].slots = 29;
+    assert(opengpu_native_tess_pack(&map, &packed) && !memcmp(&packed, &saved, sizeof(packed)));
+}
+
 int main(void)
 {
     check_tes_temporary_reuse();
     check_tes_compact_operands();
+    check_linked_patch_slot_capacity();
     old_vs_isolation();dynamic_guards();language_guards();(void)first_ucmp();
     struct builder b;struct opengpu_native_tess_program out;
     for(unsigned stage=4;stage<=5;stage++){
