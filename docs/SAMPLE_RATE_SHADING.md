@@ -173,7 +173,19 @@ GFS. The protected tessellation paths use the original late-test state.
 Complete protected execution from the original API through the product
 host remains pending.
 
+CPU checks cover both sample records, rejection of mixed records, rejection of
+version-2 state on GSS1 and publication of the exact version-2 word in a
+protected snapshot on GSS2. Both generated headers and the eight owner-host
+profile tests pass.
+
 ```sh
+sbt -batch 'runMain opengpu.elaboration.EmitNativeSampleTransportAbi --check' \
+  'runMain opengpu.elaboration.EmitTypedFragmentStateAbi --check' \
+  'testOnly opengpu.system.NativeOwnerHostProfileSpec'
+python3 -B scripts/test_native_sample_graphics.py
+python3 -B scripts/test_native_layered_submit.py
+python3 -B scripts/test_native_layered_snapshot.py
+
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   -Dopengpu.nativeLayeredAlphaToCoverageQualification=1 \
   'Test / runMain org.scalatest.tools.Runner -oD -s opengpu.graphics.NativeLayeredAlphaToCoverageSpec'
