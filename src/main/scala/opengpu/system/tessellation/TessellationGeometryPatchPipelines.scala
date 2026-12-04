@@ -60,9 +60,13 @@ object TessellationGeometryPatchPipelineLink {
   }
 }
 
-class TessellationSystemIsolineGeometryViewportTask(config: GpuConfig, p: VertexShaderStageConfig, w: Int)
-    extends Bundle {
-  val source = new TessellationCuIsolineSystemTask(config, w)
+class TessellationSystemIsolineGeometryViewportTask(
+    config: GpuConfig,
+    p: VertexShaderStageConfig,
+    w: Int,
+    checkedTextures: Boolean = false
+) extends Bundle {
+  val source = new TessellationCuIsolineSystemTask(config, w, checkedTextures)
   val inputPatchBinding = Valid(new TessellationInputPatchBinding)
   val geometry = new TessellationGeometryPatchDispatchTask(p, w)
 }
@@ -89,7 +93,9 @@ class TessellationSystemIsolineGeometryViewportPipeline(
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
     exclusiveGsSequence: Boolean = false,
-    transformFeedback: Boolean = false
+    transformFeedback: Boolean = false,
+    checkedTextures: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -114,8 +120,11 @@ class TessellationSystemIsolineGeometryViewportPipeline(
       tessellationInfoAvailable,
       false
     )
+  private val sourceCredits = TessellationGeometryTextureCredits.patch(tessellationUniforms, checkedTextures)
+  private val geometryCredits = TessellationGeometryTextureCredits.geometry(checkedTextures)
   val io = IO(new Bundle {
-    val task = Flipped(Decoupled(new TessellationSystemIsolineGeometryViewportTask(config, p, w)))
+    val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(numComputeUnits, 3))
+    val task = Flipped(Decoupled(new TessellationSystemIsolineGeometryViewportTask(config, p, w, checkedTextures)))
     val opened = Decoupled(UInt(2.W)); val load = Flipped(Decoupled(new TessellationPatchAccess))
     val seal = Flipped(Decoupled(Bool())); val inspect = Flipped(Decoupled(new TessellationPatchAccess))
     val reply = Decoupled(new TessellationContextReply)
@@ -136,15 +145,15 @@ class TessellationSystemIsolineGeometryViewportPipeline(
     )
     val sourceTexture = Vec(numComputeUnits, new SharedCuTexturePort(config))
     val sourceUniformMemoryRequest =
-      if (tessellationUniforms) Some(Decoupled(new ComputeMemoryRequest(config, 64, 2))) else None
+      if (tessellationUniforms) Some(Decoupled(new ComputeMemoryRequest(config, 64, sourceCredits))) else None
     val sourceUniformMemoryResponse =
-      if (tessellationUniforms) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 2)))) else None
+      if (tessellationUniforms) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, sourceCredits)))) else None
     val sourceTrap = Decoupled(new TaggedGraphicsTrap(config, w, numComputeUnits))
     val sourceInvalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val sourceInvalidateDone = Decoupled(new CacheLineInvalidate(config))
     val geometryShared = Flipped(new SharedCuGraphicsPort(config, w, numComputeUnits, geometryAvailable = true))
-    val geometryMemoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 1))
-    val geometryMemoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
+    val geometryMemoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, geometryCredits))
+    val geometryMemoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, geometryCredits)))
     val geometryInvalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val geometryInvalidateDone = Decoupled(new CacheLineInvalidate(config))
     val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
@@ -158,7 +167,9 @@ class TessellationSystemIsolineGeometryViewportPipeline(
       numComputeUnits,
       tessellationUniforms,
       evaluationPatchAvailable,
-      tessellationInfoAvailable
+      tessellationInfoAvailable,
+      sixStageTexture = checkedTextures,
+      groupedTexture = groupedTexture
     )
   )
   private val owner = Module(new TessellationGeometryPatchDispatch(p, w, 0, exclusiveGsSequence))
@@ -172,10 +183,12 @@ class TessellationSystemIsolineGeometryViewportPipeline(
       viewport,
       useSramBlackBoxes,
       exclusiveGsSequence,
-      transformFeedback
+      transformFeedback,
+      checkedTextures,
+      groupedTexture
     )
   )
-  private val sourceTask = Reg(new TessellationCuIsolineSystemTask(config, w))
+  private val sourceTask = Reg(new TessellationCuIsolineSystemTask(config, w, checkedTextures))
   private val inputBinding = Reg(Valid(new TessellationInputPatchBinding))
   private val sourceReport = Reg(new TessellationCuIsolineCompletion)
   private val feedbackCommand = io.feedback.map(_.command.valid).getOrElse(false.B)
@@ -188,7 +201,7 @@ class TessellationSystemIsolineGeometryViewportPipeline(
     io.task.bits.source.uniforms,
     io.task.bits.inputPatchBinding,
     io.task.bits.geometry.link
-  )
+  ) && (if (checkedTextures) SixStageTextureTaskBinding.legal(io.task.bits.source.textureTask.get) else true.B)
   when(io.task.fire) {
     sourceTask := io.task.bits.source; inputBinding := io.task.bits.inputPatchBinding
     sourceReport := 0.U.asTypeOf(sourceReport)
@@ -242,18 +255,40 @@ class TessellationSystemIsolineGeometryViewportPipeline(
   io.busy := owner.io.busy; io.drained := owner.io.drained
   io.sourceShared <> source.io.shared; io.sourceTexture <> source.io.texture; io.sourceTrap <> source.io.trap
   source.io.invalidate <> io.sourceInvalidate; io.sourceInvalidateDone <> source.io.invalidateDone
-  if (tessellationUniforms) {
+  if (checkedTextures) {
+    io.sourceUniformMemoryRequest.get <> source.io.samplerMemoryRequest.get
+    source.io.samplerMemoryResponse.get <> io.sourceUniformMemoryResponse.get
+    source.io.uniformMemoryRequest.get.ready := false.B
+    source.io.uniformMemoryResponse.get.valid := false.B
+    source.io.uniformMemoryResponse.get.bits := 0.U.asTypeOf(source.io.uniformMemoryResponse.get.bits)
+    geometry.io.textureScope.get := sourceTask.textureTask.get.namespace
+  } else if (tessellationUniforms) {
     io.sourceUniformMemoryRequest.get <> source.io.uniformMemoryRequest.get
     source.io.uniformMemoryResponse.get <> io.sourceUniformMemoryResponse.get
+  }
+  if (groupedTexture) {
+    val groups = io.textureGroups.get
+    val patch = source.io.samplerGrouped.get
+    val gs = geometry.io.textureGroups.get
+    for (stage <- 0 until 2) {
+      groups.client(stage) <> patch.client(stage)
+      groups.cuMask(stage) := patch.cuMask(stage)
+    }
+    groups.client(2) <> gs.client(0)
+    groups.cuMask(2) := gs.cuMask(0)
   }
   io.geometryShared <> geometry.io.shared; io.geometryMemoryRequest <> geometry.io.memoryRequest
   geometry.io.memoryResponse <> io.geometryMemoryResponse
   geometry.io.invalidate <> io.geometryInvalidate; io.geometryInvalidateDone <> geometry.io.invalidateDone
 }
 
-class TessellationSystemTriangleGeometryViewportTask(config: GpuConfig, p: VertexShaderStageConfig, w: Int)
-    extends Bundle {
-  val source = new TessellationCuTriangleSystemTask(config, w)
+class TessellationSystemTriangleGeometryViewportTask(
+    config: GpuConfig,
+    p: VertexShaderStageConfig,
+    w: Int,
+    checkedTextures: Boolean = false
+) extends Bundle {
+  val source = new TessellationCuTriangleSystemTask(config, w, checkedTextures)
   val inputPatchBinding = Valid(new TessellationInputPatchBinding)
   val geometry = new TessellationGeometryPatchDispatchTask(p, w)
 }
@@ -280,7 +315,9 @@ class TessellationSystemTriangleGeometryViewportPipeline(
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
     exclusiveGsSequence: Boolean = false,
-    transformFeedback: Boolean = false
+    transformFeedback: Boolean = false,
+    checkedTextures: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -305,8 +342,11 @@ class TessellationSystemTriangleGeometryViewportPipeline(
       tessellationInfoAvailable,
       false
     )
+  private val sourceCredits = TessellationGeometryTextureCredits.patch(tessellationUniforms, checkedTextures)
+  private val geometryCredits = TessellationGeometryTextureCredits.geometry(checkedTextures)
   val io = IO(new Bundle {
-    val task = Flipped(Decoupled(new TessellationSystemTriangleGeometryViewportTask(config, p, w)))
+    val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(numComputeUnits, 3))
+    val task = Flipped(Decoupled(new TessellationSystemTriangleGeometryViewportTask(config, p, w, checkedTextures)))
     val opened = Decoupled(UInt(2.W)); val load = Flipped(Decoupled(new TessellationPatchAccess))
     val seal = Flipped(Decoupled(Bool())); val inspect = Flipped(Decoupled(new TessellationPatchAccess))
     val reply = Decoupled(new TessellationContextReply)
@@ -327,15 +367,15 @@ class TessellationSystemTriangleGeometryViewportPipeline(
     )
     val sourceTexture = Vec(numComputeUnits, new SharedCuTexturePort(config))
     val sourceUniformMemoryRequest =
-      if (tessellationUniforms) Some(Decoupled(new ComputeMemoryRequest(config, 64, 2))) else None
+      if (tessellationUniforms) Some(Decoupled(new ComputeMemoryRequest(config, 64, sourceCredits))) else None
     val sourceUniformMemoryResponse =
-      if (tessellationUniforms) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 2)))) else None
+      if (tessellationUniforms) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, sourceCredits)))) else None
     val sourceTrap = Decoupled(new TaggedGraphicsTrap(config, w, numComputeUnits))
     val sourceInvalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val sourceInvalidateDone = Decoupled(new CacheLineInvalidate(config))
     val geometryShared = Flipped(new SharedCuGraphicsPort(config, w, numComputeUnits, geometryAvailable = true))
-    val geometryMemoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 1))
-    val geometryMemoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
+    val geometryMemoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, geometryCredits))
+    val geometryMemoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, geometryCredits)))
     val geometryInvalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val geometryInvalidateDone = Decoupled(new CacheLineInvalidate(config))
     val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
@@ -349,7 +389,9 @@ class TessellationSystemTriangleGeometryViewportPipeline(
       numComputeUnits,
       tessellationUniforms,
       evaluationPatchAvailable,
-      tessellationInfoAvailable
+      tessellationInfoAvailable,
+      sixStageTexture = checkedTextures,
+      groupedTexture = groupedTexture
     )
   )
   private val owner = Module(new TessellationGeometryPatchDispatch(p, w, 1, exclusiveGsSequence))
@@ -363,10 +405,12 @@ class TessellationSystemTriangleGeometryViewportPipeline(
       viewport,
       useSramBlackBoxes,
       exclusiveGsSequence,
-      transformFeedback
+      transformFeedback,
+      checkedTextures,
+      groupedTexture
     )
   )
-  private val sourceTask = Reg(new TessellationCuTriangleSystemTask(config, w))
+  private val sourceTask = Reg(new TessellationCuTriangleSystemTask(config, w, checkedTextures))
   private val inputBinding = Reg(Valid(new TessellationInputPatchBinding))
   private val sourceReport = Reg(new TessellationCuTriangleCompletion)
   private val feedbackCommand = io.feedback.map(_.command.valid).getOrElse(false.B)
@@ -379,7 +423,7 @@ class TessellationSystemTriangleGeometryViewportPipeline(
     io.task.bits.source.uniforms,
     io.task.bits.inputPatchBinding,
     io.task.bits.geometry.link
-  )
+  ) && (if (checkedTextures) SixStageTextureTaskBinding.legal(io.task.bits.source.textureTask.get) else true.B)
   when(io.task.fire) {
     sourceTask := io.task.bits.source; inputBinding := io.task.bits.inputPatchBinding
     sourceReport := 0.U.asTypeOf(sourceReport)
@@ -433,17 +477,40 @@ class TessellationSystemTriangleGeometryViewportPipeline(
   io.busy := owner.io.busy; io.drained := owner.io.drained
   io.sourceShared <> source.io.shared; io.sourceTexture <> source.io.texture; io.sourceTrap <> source.io.trap
   source.io.invalidate <> io.sourceInvalidate; io.sourceInvalidateDone <> source.io.invalidateDone
-  if (tessellationUniforms) {
+  if (checkedTextures) {
+    io.sourceUniformMemoryRequest.get <> source.io.samplerMemoryRequest.get
+    source.io.samplerMemoryResponse.get <> io.sourceUniformMemoryResponse.get
+    source.io.uniformMemoryRequest.get.ready := false.B
+    source.io.uniformMemoryResponse.get.valid := false.B
+    source.io.uniformMemoryResponse.get.bits := 0.U.asTypeOf(source.io.uniformMemoryResponse.get.bits)
+    geometry.io.textureScope.get := sourceTask.textureTask.get.namespace
+  } else if (tessellationUniforms) {
     io.sourceUniformMemoryRequest.get <> source.io.uniformMemoryRequest.get
     source.io.uniformMemoryResponse.get <> io.sourceUniformMemoryResponse.get
+  }
+  if (groupedTexture) {
+    val groups = io.textureGroups.get
+    val patch = source.io.samplerGrouped.get
+    val gs = geometry.io.textureGroups.get
+    for (stage <- 0 until 2) {
+      groups.client(stage) <> patch.client(stage)
+      groups.cuMask(stage) := patch.cuMask(stage)
+    }
+    groups.client(2) <> gs.client(0)
+    groups.cuMask(2) := gs.cuMask(0)
   }
   io.geometryShared <> geometry.io.shared; io.geometryMemoryRequest <> geometry.io.memoryRequest
   geometry.io.memoryResponse <> io.geometryMemoryResponse
   geometry.io.invalidate <> io.geometryInvalidate; io.geometryInvalidateDone <> geometry.io.invalidateDone
 }
 
-class TessellationSystemQuadGeometryViewportTask(config: GpuConfig, p: VertexShaderStageConfig, w: Int) extends Bundle {
-  val source = new TessellationCuQuadSystemTask(config, w)
+class TessellationSystemQuadGeometryViewportTask(
+    config: GpuConfig,
+    p: VertexShaderStageConfig,
+    w: Int,
+    checkedTextures: Boolean = false
+) extends Bundle {
+  val source = new TessellationCuQuadSystemTask(config, w, checkedTextures)
   val inputPatchBinding = Valid(new TessellationInputPatchBinding)
   val geometry = new TessellationGeometryPatchDispatchTask(p, w)
 }
@@ -470,7 +537,9 @@ class TessellationSystemQuadGeometryViewportPipeline(
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
     exclusiveGsSequence: Boolean = false,
-    transformFeedback: Boolean = false
+    transformFeedback: Boolean = false,
+    checkedTextures: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -495,8 +564,11 @@ class TessellationSystemQuadGeometryViewportPipeline(
       tessellationInfoAvailable,
       false
     )
+  private val sourceCredits = TessellationGeometryTextureCredits.patch(tessellationUniforms, checkedTextures)
+  private val geometryCredits = TessellationGeometryTextureCredits.geometry(checkedTextures)
   val io = IO(new Bundle {
-    val task = Flipped(Decoupled(new TessellationSystemQuadGeometryViewportTask(config, p, w)))
+    val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(numComputeUnits, 3))
+    val task = Flipped(Decoupled(new TessellationSystemQuadGeometryViewportTask(config, p, w, checkedTextures)))
     val opened = Decoupled(UInt(2.W)); val load = Flipped(Decoupled(new TessellationPatchAccess))
     val seal = Flipped(Decoupled(Bool())); val inspect = Flipped(Decoupled(new TessellationPatchAccess))
     val reply = Decoupled(new TessellationContextReply)
@@ -517,15 +589,15 @@ class TessellationSystemQuadGeometryViewportPipeline(
     )
     val sourceTexture = Vec(numComputeUnits, new SharedCuTexturePort(config))
     val sourceUniformMemoryRequest =
-      if (tessellationUniforms) Some(Decoupled(new ComputeMemoryRequest(config, 64, 2))) else None
+      if (tessellationUniforms) Some(Decoupled(new ComputeMemoryRequest(config, 64, sourceCredits))) else None
     val sourceUniformMemoryResponse =
-      if (tessellationUniforms) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 2)))) else None
+      if (tessellationUniforms) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, sourceCredits)))) else None
     val sourceTrap = Decoupled(new TaggedGraphicsTrap(config, w, numComputeUnits))
     val sourceInvalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val sourceInvalidateDone = Decoupled(new CacheLineInvalidate(config))
     val geometryShared = Flipped(new SharedCuGraphicsPort(config, w, numComputeUnits, geometryAvailable = true))
-    val geometryMemoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 1))
-    val geometryMemoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
+    val geometryMemoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, geometryCredits))
+    val geometryMemoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, geometryCredits)))
     val geometryInvalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val geometryInvalidateDone = Decoupled(new CacheLineInvalidate(config))
     val feedback = Option.when(transformFeedback)(new TransformFeedbackPipelineIO(config))
@@ -539,7 +611,9 @@ class TessellationSystemQuadGeometryViewportPipeline(
       numComputeUnits,
       tessellationUniforms,
       evaluationPatchAvailable,
-      tessellationInfoAvailable
+      tessellationInfoAvailable,
+      sixStageTexture = checkedTextures,
+      groupedTexture = groupedTexture
     )
   )
   private val owner = Module(new TessellationGeometryPatchDispatch(p, w, 2, exclusiveGsSequence))
@@ -553,10 +627,12 @@ class TessellationSystemQuadGeometryViewportPipeline(
       viewport,
       useSramBlackBoxes,
       exclusiveGsSequence,
-      transformFeedback
+      transformFeedback,
+      checkedTextures,
+      groupedTexture
     )
   )
-  private val sourceTask = Reg(new TessellationCuQuadSystemTask(config, w))
+  private val sourceTask = Reg(new TessellationCuQuadSystemTask(config, w, checkedTextures))
   private val inputBinding = Reg(Valid(new TessellationInputPatchBinding))
   private val sourceReport = Reg(new TessellationCuQuadCompletion)
   private val feedbackCommand = io.feedback.map(_.command.valid).getOrElse(false.B)
@@ -569,7 +645,7 @@ class TessellationSystemQuadGeometryViewportPipeline(
     io.task.bits.source.uniforms,
     io.task.bits.inputPatchBinding,
     io.task.bits.geometry.link
-  )
+  ) && (if (checkedTextures) SixStageTextureTaskBinding.legal(io.task.bits.source.textureTask.get) else true.B)
   when(io.task.fire) {
     sourceTask := io.task.bits.source; inputBinding := io.task.bits.inputPatchBinding
     sourceReport := 0.U.asTypeOf(sourceReport)
@@ -623,9 +699,27 @@ class TessellationSystemQuadGeometryViewportPipeline(
   io.busy := owner.io.busy; io.drained := owner.io.drained
   io.sourceShared <> source.io.shared; io.sourceTexture <> source.io.texture; io.sourceTrap <> source.io.trap
   source.io.invalidate <> io.sourceInvalidate; io.sourceInvalidateDone <> source.io.invalidateDone
-  if (tessellationUniforms) {
+  if (checkedTextures) {
+    io.sourceUniformMemoryRequest.get <> source.io.samplerMemoryRequest.get
+    source.io.samplerMemoryResponse.get <> io.sourceUniformMemoryResponse.get
+    source.io.uniformMemoryRequest.get.ready := false.B
+    source.io.uniformMemoryResponse.get.valid := false.B
+    source.io.uniformMemoryResponse.get.bits := 0.U.asTypeOf(source.io.uniformMemoryResponse.get.bits)
+    geometry.io.textureScope.get := sourceTask.textureTask.get.namespace
+  } else if (tessellationUniforms) {
     io.sourceUniformMemoryRequest.get <> source.io.uniformMemoryRequest.get
     source.io.uniformMemoryResponse.get <> io.sourceUniformMemoryResponse.get
+  }
+  if (groupedTexture) {
+    val groups = io.textureGroups.get
+    val patch = source.io.samplerGrouped.get
+    val gs = geometry.io.textureGroups.get
+    for (stage <- 0 until 2) {
+      groups.client(stage) <> patch.client(stage)
+      groups.cuMask(stage) := patch.cuMask(stage)
+    }
+    groups.client(2) <> gs.client(0)
+    groups.cuMask(2) := gs.cuMask(0)
   }
   io.geometryShared <> geometry.io.shared; io.geometryMemoryRequest <> geometry.io.memoryRequest
   geometry.io.memoryResponse <> io.geometryMemoryResponse

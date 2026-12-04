@@ -18,18 +18,23 @@ class TessellationGeometryPrimitivePipeline(
     commandIdWidth: Int,
     numComputeUnits: Int,
     domain: Int,
-    exclusiveGsSequence: Boolean = false
+    exclusiveGsSequence: Boolean = false,
+    checkedTextures: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
   def this(config: GpuConfig, p: VertexShaderStageConfig, commandIdWidth: Int, numComputeUnits: Int, domain: Int) =
     this(config, p, commandIdWidth, numComputeUnits, domain, false)
+  private val credits = TessellationGeometryTextureCredits.geometry(checkedTextures)
   val io = IO(new Bundle {
+    val textureScope = Option.when(checkedTextures)(Input(new SixStageTextureTaskResources))
+    val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(numComputeUnits, 1))
     val task = Flipped(Decoupled(new TessellationGeometryPipelineTask(p, commandIdWidth)))
     val primitive = Decoupled(new GeometryMappedPrimitive(p))
     val completion = Decoupled(new TessellationGeometryPipelineResult(commandIdWidth))
     val nextSequenceExclusive = if (exclusiveGsSequence) Some(Output(UInt(65.W))) else None
     val shared = Flipped(new SharedCuGraphicsPort(config, commandIdWidth, numComputeUnits, geometryAvailable = true))
-    val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 1))
-    val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
+    val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, credits))
+    val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, credits)))
     val invalidate = Flipped(Decoupled(new CacheLineInvalidate(config)))
     val invalidateDone = Decoupled(new CacheLineInvalidate(config))
     val ownerTransportDrained = Input(Bool()); val cancel = Input(Bool())
@@ -44,10 +49,14 @@ class TessellationGeometryPrimitivePipeline(
       commandIdWidth,
       numComputeUnits,
       rawOutputs = true,
-      exclusiveGsSequence = exclusiveGsSequence
+      exclusiveGsSequence = exclusiveGsSequence,
+      sixStageTexture = checkedTextures,
+      groupedTexture = groupedTexture
     )
   )
   control.io.task <> io.task; io.completion <> control.io.completion
+  if (checkedTextures) geometry.io.stageTextures.get := RegEnable(io.textureScope.get, io.task.fire)
+  if (groupedTexture) io.textureGroups.get <> geometry.io.samplerGrouped.get
   raw.io.in <> control.io.rawIn; control.io.rawOut <> raw.io.out; control.io.rawFault <> raw.io.fault
   raw.io.cancel := control.io.rawCancel; control.io.rawBusy := raw.io.busy
   geometry.io.task <> control.io.geometryTask; control.io.geometryCompletion <> geometry.io.completion

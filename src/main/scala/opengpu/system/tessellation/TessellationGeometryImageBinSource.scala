@@ -82,18 +82,27 @@ class TessellationSystemIsolineImageBinSource(
     tessellationUniforms: Boolean,
     evaluationPatchAvailable: Boolean,
     tessellationInfoAvailable: Boolean,
-    nativeGeometryAvailable: Boolean
+    nativeGeometryAvailable: Boolean,
+    checkedTextures: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
+  require(!checkedTextures || (nativeGeometryAvailable && tessellationUniforms))
+  require(!groupedTexture || checkedTextures)
+  private val sourceCredits = TessellationGeometryTextureCredits.patch(tessellationUniforms, checkedTextures)
+  private val geometryCredits = TessellationGeometryTextureCredits.geometry(checkedTextures)
   private val slots = VertexBinPipeline.binTransactions(engines, writeCredits, pagedCapacity)
   val io = IO(new Bundle {
+    val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(cus, 3))
     val begin = Flipped(Decoupled(new WindowPrimitiveBinReplayDescriptor))
     val task = Flipped(Decoupled(new TessellationSystemIsolineBinTask(config, p, w)))
     val taskCompletion = Decoupled(new TessellationSystemIsolineBinTaskCompletion)
     val geometryTask =
-      if (nativeGeometryAvailable) Some(Flipped(Decoupled(new TessellationSystemIsolineGeometryBinTask(config, p, w))))
+      if (nativeGeometryAvailable)
+        Some(Flipped(Decoupled(new TessellationSystemIsolineGeometryBinTask(config, p, w, checkedTextures))))
       else None
     val geometryTaskCompletion =
-      if (nativeGeometryAvailable) Some(Decoupled(new TessellationSystemIsolineGeometryBinTaskCompletion(config, p, w)))
+      if (nativeGeometryAvailable)
+        Some(Decoupled(new TessellationSystemIsolineGeometryBinTaskCompletion(config, p, w, checkedTextures)))
       else None
     val end = Flipped(Decoupled(Bool())); val out = Vec(engines, Decoupled(new WindowPrimitiveReplay(p)))
     val tileDone = Decoupled(new WindowPrimitiveTileCompletion);
@@ -117,18 +126,18 @@ class TessellationSystemIsolineImageBinSource(
     val invalidate = Flipped(Decoupled(new CacheLineInvalidate(config)));
     val invalidateDone = Decoupled(new CacheLineInvalidate(config))
     val uniformMemoryRequest =
-      if (tessellationUniforms) Some(Decoupled(new ComputeMemoryRequest(config, 64, 2))) else None
+      if (tessellationUniforms) Some(Decoupled(new ComputeMemoryRequest(config, 64, sourceCredits))) else None
     val uniformMemoryResponse =
-      if (tessellationUniforms) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 2)))) else None
+      if (tessellationUniforms) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, sourceCredits)))) else None
     val inputPatchBinding =
       if (tessellationInfoAvailable) Some(Input(Valid(new TessellationInputPatchBinding))) else None
     val geometryShared =
       if (nativeGeometryAvailable) Some(Flipped(new SharedCuGraphicsPort(config, w, cus, geometryAvailable = true)))
       else None
     val geometryMemoryRequest =
-      if (nativeGeometryAvailable) Some(Decoupled(new ComputeMemoryRequest(config, 64, 1))) else None
+      if (nativeGeometryAvailable) Some(Decoupled(new ComputeMemoryRequest(config, 64, geometryCredits))) else None
     val geometryMemoryResponse =
-      if (nativeGeometryAvailable) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))) else None
+      if (nativeGeometryAvailable) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, geometryCredits)))) else None
     val geometryInvalidate =
       if (nativeGeometryAvailable) Some(Flipped(Decoupled(new CacheLineInvalidate(config)))) else None
     val geometryInvalidateDone = if (nativeGeometryAvailable) Some(Decoupled(new CacheLineInvalidate(config))) else None
@@ -158,10 +167,13 @@ class TessellationSystemIsolineImageBinSource(
         tessellationUniforms,
         evaluationPatchAvailable,
         tessellationInfoAvailable,
-        transformFeedback
+        transformFeedback,
+        checkedTextures,
+        groupedTexture
       )
     )
     source.io.task <> io.geometryTask.get; io.geometryTaskCompletion.get <> source.io.taskCompletion
+    if (groupedTexture) io.textureGroups.get <> source.io.textureGroups.get
     if (transformFeedback) io.feedback.get <> source.io.feedback.get
     io.task.ready := false.B; io.taskCompletion.valid := false.B;
     io.taskCompletion.bits := 0.U.asTypeOf(io.taskCompletion.bits)
@@ -270,19 +282,27 @@ class TessellationSystemTriangleImageBinSource(
     tessellationUniforms: Boolean,
     evaluationPatchAvailable: Boolean,
     tessellationInfoAvailable: Boolean,
-    nativeGeometryAvailable: Boolean
+    nativeGeometryAvailable: Boolean,
+    checkedTextures: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
+  require(!checkedTextures || (nativeGeometryAvailable && tessellationUniforms))
+  require(!groupedTexture || checkedTextures)
+  private val sourceCredits = TessellationGeometryTextureCredits.patch(tessellationUniforms, checkedTextures)
+  private val geometryCredits = TessellationGeometryTextureCredits.geometry(checkedTextures)
   private val slots = VertexBinPipeline.binTransactions(engines, writeCredits, pagedCapacity)
   val io = IO(new Bundle {
+    val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(cus, 3))
     val begin = Flipped(Decoupled(new WindowPrimitiveBinReplayDescriptor))
     val task = Flipped(Decoupled(new TessellationSystemTriangleBinTask(config, p, w)))
     val taskCompletion = Decoupled(new TessellationSystemTriangleBinTaskCompletion)
     val geometryTask =
-      if (nativeGeometryAvailable) Some(Flipped(Decoupled(new TessellationSystemTriangleGeometryBinTask(config, p, w))))
+      if (nativeGeometryAvailable)
+        Some(Flipped(Decoupled(new TessellationSystemTriangleGeometryBinTask(config, p, w, checkedTextures))))
       else None
     val geometryTaskCompletion =
       if (nativeGeometryAvailable)
-        Some(Decoupled(new TessellationSystemTriangleGeometryBinTaskCompletion(config, p, w)))
+        Some(Decoupled(new TessellationSystemTriangleGeometryBinTaskCompletion(config, p, w, checkedTextures)))
       else None
     val end = Flipped(Decoupled(Bool())); val out = Vec(engines, Decoupled(new WindowPrimitiveReplay(p)))
     val tileDone = Decoupled(new WindowPrimitiveTileCompletion);
@@ -306,18 +326,18 @@ class TessellationSystemTriangleImageBinSource(
     val invalidate = Flipped(Decoupled(new CacheLineInvalidate(config)));
     val invalidateDone = Decoupled(new CacheLineInvalidate(config))
     val uniformMemoryRequest =
-      if (tessellationUniforms) Some(Decoupled(new ComputeMemoryRequest(config, 64, 2))) else None
+      if (tessellationUniforms) Some(Decoupled(new ComputeMemoryRequest(config, 64, sourceCredits))) else None
     val uniformMemoryResponse =
-      if (tessellationUniforms) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 2)))) else None
+      if (tessellationUniforms) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, sourceCredits)))) else None
     val inputPatchBinding =
       if (tessellationInfoAvailable) Some(Input(Valid(new TessellationInputPatchBinding))) else None
     val geometryShared =
       if (nativeGeometryAvailable) Some(Flipped(new SharedCuGraphicsPort(config, w, cus, geometryAvailable = true)))
       else None
     val geometryMemoryRequest =
-      if (nativeGeometryAvailable) Some(Decoupled(new ComputeMemoryRequest(config, 64, 1))) else None
+      if (nativeGeometryAvailable) Some(Decoupled(new ComputeMemoryRequest(config, 64, geometryCredits))) else None
     val geometryMemoryResponse =
-      if (nativeGeometryAvailable) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))) else None
+      if (nativeGeometryAvailable) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, geometryCredits)))) else None
     val geometryInvalidate =
       if (nativeGeometryAvailable) Some(Flipped(Decoupled(new CacheLineInvalidate(config)))) else None
     val geometryInvalidateDone = if (nativeGeometryAvailable) Some(Decoupled(new CacheLineInvalidate(config))) else None
@@ -347,10 +367,13 @@ class TessellationSystemTriangleImageBinSource(
         tessellationUniforms,
         evaluationPatchAvailable,
         tessellationInfoAvailable,
-        transformFeedback
+        transformFeedback,
+        checkedTextures,
+        groupedTexture
       )
     )
     source.io.task <> io.geometryTask.get; io.geometryTaskCompletion.get <> source.io.taskCompletion
+    if (groupedTexture) io.textureGroups.get <> source.io.textureGroups.get
     if (transformFeedback) io.feedback.get <> source.io.feedback.get
     io.task.ready := false.B; io.taskCompletion.valid := false.B;
     io.taskCompletion.bits := 0.U.asTypeOf(io.taskCompletion.bits)
@@ -459,18 +482,27 @@ class TessellationSystemQuadImageBinSource(
     tessellationUniforms: Boolean,
     evaluationPatchAvailable: Boolean,
     tessellationInfoAvailable: Boolean,
-    nativeGeometryAvailable: Boolean
+    nativeGeometryAvailable: Boolean,
+    checkedTextures: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
+  require(!checkedTextures || (nativeGeometryAvailable && tessellationUniforms))
+  require(!groupedTexture || checkedTextures)
+  private val sourceCredits = TessellationGeometryTextureCredits.patch(tessellationUniforms, checkedTextures)
+  private val geometryCredits = TessellationGeometryTextureCredits.geometry(checkedTextures)
   private val slots = VertexBinPipeline.binTransactions(engines, writeCredits, pagedCapacity)
   val io = IO(new Bundle {
+    val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(cus, 3))
     val begin = Flipped(Decoupled(new WindowPrimitiveBinReplayDescriptor))
     val task = Flipped(Decoupled(new TessellationSystemQuadBinTask(config, p, w)))
     val taskCompletion = Decoupled(new TessellationSystemQuadBinTaskCompletion)
     val geometryTask =
-      if (nativeGeometryAvailable) Some(Flipped(Decoupled(new TessellationSystemQuadGeometryBinTask(config, p, w))))
+      if (nativeGeometryAvailable)
+        Some(Flipped(Decoupled(new TessellationSystemQuadGeometryBinTask(config, p, w, checkedTextures))))
       else None
     val geometryTaskCompletion =
-      if (nativeGeometryAvailable) Some(Decoupled(new TessellationSystemQuadGeometryBinTaskCompletion(config, p, w)))
+      if (nativeGeometryAvailable)
+        Some(Decoupled(new TessellationSystemQuadGeometryBinTaskCompletion(config, p, w, checkedTextures)))
       else None
     val end = Flipped(Decoupled(Bool())); val out = Vec(engines, Decoupled(new WindowPrimitiveReplay(p)))
     val tileDone = Decoupled(new WindowPrimitiveTileCompletion);
@@ -494,18 +526,18 @@ class TessellationSystemQuadImageBinSource(
     val invalidate = Flipped(Decoupled(new CacheLineInvalidate(config)));
     val invalidateDone = Decoupled(new CacheLineInvalidate(config))
     val uniformMemoryRequest =
-      if (tessellationUniforms) Some(Decoupled(new ComputeMemoryRequest(config, 64, 2))) else None
+      if (tessellationUniforms) Some(Decoupled(new ComputeMemoryRequest(config, 64, sourceCredits))) else None
     val uniformMemoryResponse =
-      if (tessellationUniforms) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 2)))) else None
+      if (tessellationUniforms) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, sourceCredits)))) else None
     val inputPatchBinding =
       if (tessellationInfoAvailable) Some(Input(Valid(new TessellationInputPatchBinding))) else None
     val geometryShared =
       if (nativeGeometryAvailable) Some(Flipped(new SharedCuGraphicsPort(config, w, cus, geometryAvailable = true)))
       else None
     val geometryMemoryRequest =
-      if (nativeGeometryAvailable) Some(Decoupled(new ComputeMemoryRequest(config, 64, 1))) else None
+      if (nativeGeometryAvailable) Some(Decoupled(new ComputeMemoryRequest(config, 64, geometryCredits))) else None
     val geometryMemoryResponse =
-      if (nativeGeometryAvailable) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))) else None
+      if (nativeGeometryAvailable) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, geometryCredits)))) else None
     val geometryInvalidate =
       if (nativeGeometryAvailable) Some(Flipped(Decoupled(new CacheLineInvalidate(config)))) else None
     val geometryInvalidateDone = if (nativeGeometryAvailable) Some(Decoupled(new CacheLineInvalidate(config))) else None
@@ -535,10 +567,13 @@ class TessellationSystemQuadImageBinSource(
         tessellationUniforms,
         evaluationPatchAvailable,
         tessellationInfoAvailable,
-        transformFeedback
+        transformFeedback,
+        checkedTextures,
+        groupedTexture
       )
     )
     source.io.task <> io.geometryTask.get; io.geometryTaskCompletion.get <> source.io.taskCompletion
+    if (groupedTexture) io.textureGroups.get <> source.io.textureGroups.get
     if (transformFeedback) io.feedback.get <> source.io.feedback.get
     io.task.ready := false.B; io.taskCompletion.valid := false.B;
     io.taskCompletion.bits := 0.U.asTypeOf(io.taskCompletion.bits)

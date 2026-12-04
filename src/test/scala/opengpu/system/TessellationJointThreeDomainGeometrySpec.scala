@@ -172,4 +172,39 @@ class TessellationJointThreeDomainGeometrySpec extends AnyFlatSpec {
       }
     }
   }
+
+  it should "elaborate GGA2 scope and retain each later-stage client on the physical texture pool interface" in {
+    val circuit = ChiselStage.elaborate(
+      new TessellationJointThreeDomainGeometryJobImage(
+        config,
+        vertex,
+        fragment,
+        shared,
+        graphics,
+        engines = 1,
+        pageBytes = 128,
+        writeCredits = 2,
+        tileSlots = 1,
+        pagedCapacity = 8,
+        useSramBlackBoxes = true,
+        tessellationUniforms = true,
+        enabled = true,
+        checkedTextures = true,
+        groupedTexture = true
+      )
+    )
+    val lines = circuit.lazilySerialize.iterator.flatMap(_.linesIterator)
+    var clients = 0
+    val routes = scala.collection.mutable.Set.empty[Int]
+    val rootToTask = scala.collection.mutable.Set.empty[String]
+    for (line <- lines) {
+      if (line.matches("""\s*inst .+ of CheckedStageTextureCuService(?:_\d+)? .*""")) clients += 1
+      for (index <- 0 until 9 if line.contains(s"connect io.textureGroups.client[$index].request.valid,"))
+        routes += index
+      if (line.contains("template.textures") && line.contains("captured.textures")) rootToTask += line.trim
+    }
+    assert(clients == 6, s"expected a patch client and a geometry client per domain, got ${clients}")
+    assert(routes.toSet == (0 until 9).toSet)
+    assert(rootToTask.nonEmpty)
+  }
 }

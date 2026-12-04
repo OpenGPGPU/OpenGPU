@@ -23,8 +23,10 @@ class TessellationJointGeometryDomainIO(
     payloadPinCount: Int,
     externalImages: Boolean,
     fragmentImageAvailable: Boolean,
-    transformFeedback: Boolean = false
+    transformFeedback: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Bundle {
+  val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(sharedConfig.numComputeUnits, 3))
   val submit = Flipped(Decoupled(new TessellationJointGeometryJobRequest(sharedConfig.taskIdWidth)))
   val completion = Decoupled(new TessellationJointGeometryNativeCompletion(sharedConfig.taskIdWidth))
   val images = Option.when(externalImages)(

@@ -22,24 +22,33 @@ class TessellationSystemQuadVertexInputImageCompletion(p: VertexShaderStageConfi
       TessellationSystemQuadImageCompletion
     ](new TessellationSystemQuadBinTaskCompletion, new TessellationSystemQuadImageCompletion(p))
 
-class TessellationSystemQuadGeometryVertexInputImageTask(config: GpuConfig, p: VertexShaderStageConfig, w: Int)
-    extends TessellationVertexInputImageTuple[TessellationSystemQuadGeometryBinTask](
+class TessellationSystemQuadGeometryVertexInputImageTask(
+    config: GpuConfig,
+    p: VertexShaderStageConfig,
+    w: Int,
+    checkedTextures: Boolean = false
+) extends TessellationVertexInputImageTuple[TessellationSystemQuadGeometryBinTask](
       p,
-      new TessellationSystemQuadGeometryBinTask(config, p, w)
+      new TessellationSystemQuadGeometryBinTask(config, p, w, checkedTextures)
     )
 class TessellationSystemQuadGeometryVertexInputImageTaskCompletion(
     config: GpuConfig,
     p: VertexShaderStageConfig,
-    w: Int
+    w: Int,
+    checkedTextures: Boolean = false
 ) extends TessellationVertexInputImageTaskResult[TessellationSystemQuadGeometryBinTaskCompletion](
-      new TessellationSystemQuadGeometryBinTaskCompletion(config, p, w)
+      new TessellationSystemQuadGeometryBinTaskCompletion(config, p, w, checkedTextures)
     )
-class TessellationSystemQuadGeometryVertexInputImageCompletion(config: GpuConfig, p: VertexShaderStageConfig, w: Int)
-    extends TessellationVertexInputImageFrameResult[
+class TessellationSystemQuadGeometryVertexInputImageCompletion(
+    config: GpuConfig,
+    p: VertexShaderStageConfig,
+    w: Int,
+    checkedTextures: Boolean = false
+) extends TessellationVertexInputImageFrameResult[
       TessellationSystemQuadGeometryBinTaskCompletion,
       TessellationGeometryImageResult[TessellationSystemQuadImageCompletion]
     ](
-      new TessellationSystemQuadGeometryBinTaskCompletion(config, p, w),
+      new TessellationSystemQuadGeometryBinTaskCompletion(config, p, w, checkedTextures),
       new TessellationGeometryImageResult(new TessellationSystemQuadImageCompletion(p))
     )
 
@@ -72,7 +81,9 @@ class TessellationSystemQuadVertexInputImage(
     tessellationInfoAvailable: Boolean = false,
     nativeGeometryAvailable: Boolean = false,
     primitiveIdInput: Boolean = false,
-    allowEmptyStates: Boolean = false
+    allowEmptyStates: Boolean = false,
+    checkedTextures: Boolean = false,
+    groupedTexture: Boolean = false
 ) extends Module {
   // Preserve the complete previous JVM constructor with native GS disabled.
   // Retain the GS-topic constructor with independent empty-state admission off.
@@ -239,9 +250,11 @@ class TessellationSystemQuadVertexInputImage(
     writeCredits,
     pagedCapacity,
     tessellationUniforms,
-    nativeGeometryAvailable
+    nativeGeometryAvailable,
+    checkedTextures
   )
   val io = IO(new Bundle {
+    val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(cus, 3))
     val images =
       if (externalImages)
         Some(
@@ -282,15 +295,25 @@ class TessellationSystemQuadVertexInputImage(
     )
     val geometryTask =
       if (nativeGeometryAvailable)
-        Some(Flipped(Decoupled(new TessellationSystemQuadGeometryVertexInputImageTask(config, p, idWidth))))
+        Some(
+          Flipped(
+            Decoupled(new TessellationSystemQuadGeometryVertexInputImageTask(config, p, idWidth, checkedTextures))
+          )
+        )
       else None
     val geometryTaskCompletion =
       if (nativeGeometryAvailable)
-        Some(Decoupled(new TessellationSystemQuadGeometryVertexInputImageTaskCompletion(config, p, idWidth)))
+        Some(
+          Decoupled(
+            new TessellationSystemQuadGeometryVertexInputImageTaskCompletion(config, p, idWidth, checkedTextures)
+          )
+        )
       else None
     val geometryCompletion =
       if (nativeGeometryAvailable)
-        Some(Decoupled(new TessellationSystemQuadGeometryVertexInputImageCompletion(config, p, idWidth)))
+        Some(
+          Decoupled(new TessellationSystemQuadGeometryVertexInputImageCompletion(config, p, idWidth, checkedTextures))
+        )
       else None
     val geometryInvalidate =
       if (nativeGeometryAvailable) Some(Flipped(Decoupled(new opengpu.core.memory.CacheLineInvalidate(config))))
@@ -349,9 +372,12 @@ class TessellationSystemQuadVertexInputImage(
       primitiveIdInput = primitiveIdInput,
       tessellationInfoAvailable = tessellationInfoAvailable,
       nativeGeometryAvailable = nativeGeometryAvailable,
-      allowEmptyStates = allowEmptyStates
+      allowEmptyStates = allowEmptyStates,
+      checkedTextures = checkedTextures,
+      groupedTexture = groupedTexture
     )
   )
+  if (groupedTexture) io.textureGroups.get <> image.io.textureGroups.get
   private val source = Module(
     new TessellationVertexPatchSource(config, p, shared, useSramBlackBoxes, payload, payloadOwner)
   )
@@ -360,8 +386,8 @@ class TessellationSystemQuadVertexInputImage(
       Module(
         new TessellationVertexInputImageControl(
           p,
-          new TessellationSystemQuadGeometryBinTask(config, p, idWidth),
-          new TessellationSystemQuadGeometryBinTaskCompletion(config, p, idWidth),
+          new TessellationSystemQuadGeometryBinTask(config, p, idWidth, checkedTextures),
+          new TessellationSystemQuadGeometryBinTaskCompletion(config, p, idWidth, checkedTextures),
           new TessellationGeometryImageResult(new TessellationSystemQuadImageCompletion(p))
         )
       )

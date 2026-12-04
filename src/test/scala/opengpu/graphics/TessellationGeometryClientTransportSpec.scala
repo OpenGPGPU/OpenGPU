@@ -8,7 +8,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 /** Production local-credit helper; no CU, shader or frame execution is implied. */
 class TessellationGeometryClientTransportSpec extends AnyFlatSpec {
-  private def dut = new TessellationGeometryClientTransport(GpuConfig(lanes = 16, warps = 8))
+  private def dut(transactions: Int = 1) =
+    new TessellationGeometryClientTransport(GpuConfig(lanes = 16, warps = 8), transactions)
   private def initialize(d: TessellationGeometryClientTransport): Unit = {
     d.io.launchAccepted.poke(false.B); d.io.completionAccepted.poke(false.B)
     d.io.invalidateAccepted.poke(false.B); d.io.invalidateDoneAccepted.poke(false.B);
@@ -24,7 +25,7 @@ class TessellationGeometryClientTransportSpec extends AnyFlatSpec {
     d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B); d.io.drained.expect(true.B)
   }
   it should "retain accepted GS credits through held offers, delayed replies and reset-free replacement" in {
-    simulateWithInlineVerification(dut) { d =>
+    simulateWithInlineVerification(dut()) { d =>
       initialize(d)
       // A logical launch is reserved before the physical pool accepts it.
       d.io.launchAccepted.poke(true.B); d.clock.step(); d.io.launchAccepted.poke(false.B)
@@ -87,6 +88,28 @@ class TessellationGeometryClientTransportSpec extends AnyFlatSpec {
       d.clock.step(); d.io.response.valid.poke(false.B); d.io.drained.expect(true.B)
     }
   }
+  it should "round-trip checked GS texture credits through a stalled physical return" in {
+    simulateWithInlineVerification(dut(2)) { d =>
+      initialize(d)
+      for (tag <- Seq(1, 0, 1)) {
+        d.io.memoryRequest.bits.transactionId.poke(tag.U)
+        d.io.memoryRequest.valid.poke(true.B); d.io.memoryRequest.ready.expect(true.B)
+        d.clock.step(); d.io.memoryRequest.valid.poke(false.B)
+        d.io.request.bits.transactionId.expect(tag.U); d.io.request.valid.expect(true.B)
+        d.io.request.ready.poke(true.B); d.clock.step(); d.io.request.ready.poke(false.B)
+        d.io.response.bits.transactionId.poke(tag.U); d.io.response.bits.fault.poke((tag == 1).B)
+        d.io.response.valid.poke(true.B)
+        for (_ <- 0 until 3) {
+          d.io.memoryResponse.valid.expect(true.B); d.io.drained.expect(false.B)
+          d.io.memoryResponse.bits.transactionId.expect(tag.U); d.io.memoryResponse.bits.fault.expect((tag == 1).B)
+          d.clock.step()
+        }
+        d.io.memoryResponse.ready.poke(true.B); d.clock.step()
+        d.io.memoryResponse.ready.poke(false.B); d.io.response.valid.poke(false.B)
+        d.io.drained.expect(true.B)
+      }
+    }
+  }
   for (
     (kind, needle) <- Seq(
       "completion" -> "GS completion without accepted launch",
@@ -96,7 +119,7 @@ class TessellationGeometryClientTransportSpec extends AnyFlatSpec {
   )
     it should s"reject an unowned $kind with its exact production assertion" in {
       val error = intercept[chisel3.simulator.Exceptions.AssertionFailed] {
-        simulateWithInlineVerification(dut) { d =>
+        simulateWithInlineVerification(dut()) { d =>
           initialize(d)
           kind match {
             case "completion" => d.io.completionAccepted.poke(true.B)
