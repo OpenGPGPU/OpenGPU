@@ -373,6 +373,10 @@
    UINT16 和 UINT32 再与全部 16 个顶点属性组合，在全容量双 CU GJP4 上通过 12 项三域回放。
    两种 TES 布局均核对了高位索引、原始位置和辅助属性、截断地址保护区、图像、退役和清理。
    [宽索引与顶点属性组合结果](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#wide-patch-indices-with-all-sixteen-vertex-attributes)。
+   全容量双 CU GJP4 通过六项普通 Gallium 数组绘制回放，覆盖两种 TES 布局和三域。
+   每次从顶点 256 提交 33 个顶点和全部 16 个属性，实际退役一个完整的 32 控制点 patch。
+   四个 MSAA 附件、保护区、应用 fence 和映射清理均通过检查。
+   [数组绘制结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#array-patches-from-a-nonzero-first-vertex)。
    全容量双 CU GJP4 的 18 项回放覆盖两种 TES 布局与三域运行时细分级别索引。
    回放核对了原始未钳制级别、四个 MSAA 附件、实际图元计数、退役及清理。
    [动态级别结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#runtime-selection-of-tessellation-levels)。
