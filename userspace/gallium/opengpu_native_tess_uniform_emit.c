@@ -582,7 +582,7 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
     if(d->File!=TGSI_FILE_TEMPORARY&&d->File!=TGSI_FILE_OUTPUT)return -1;
     unsigned declared=d->File==TGSI_FILE_TEMPORARY?b->temp[i]:b->output[d->Dimension][i].mask;
     if(mask&~declared)return -1;
-    /* The compact TES retry can write a single channel in place. Multi-channel
+    /* The compact retry can write a single channel in place. Multi-channel
      * instructions must read every original component before overwriting any.
      * UCMP also stages its false value before reading the comparison operands. */
     const unsigned direct_temp=b->compact_sources&&d->File==TGSI_FILE_TEMPORARY&&
@@ -786,7 +786,9 @@ static int emit_attempt(const void *tokens,unsigned n,const struct opengpu_nativ
     if(map&&interface_map_valid(&b,layout->stage==4))return -1;
     if(b.failed||b.properties!=(layout->stage==4?1u:62u)||!b.ended||depth)return -1;
     if(layout->stage==5)find_last_temp_uses(&b,nodes,count);
-    if(span(&b,nodes,0,count))return -1;
+    /* An overflowing TCS branch cannot finish patching its branch targets.
+     * Report buffer exhaustion so the linked emitter can retry it. */
+    if(span(&b,nodes,0,count))return b.failed ? EMIT_LENGTH_OVERFLOW : -1;
     if(layout->stage==5){if((b.p.output_mask&15)!=15)return -1;
     word(&b,geo(35,0,0,0));
     word(&b,geo(36,0,0,0));
@@ -800,7 +802,7 @@ static int emit_mode(const void *tokens,unsigned n,const struct opengpu_native_t
     const struct opengpu_native_tess_input_map *map,const struct opengpu_native_tess_packing *pin,
     const struct opengpu_native_tess_packing *pout,struct opengpu_native_tess_program *out,unsigned next_stage){
     int result=emit_attempt(tokens,n,layout,map,pin,pout,out,next_stage,0);
-    if(result==EMIT_LENGTH_OVERFLOW&&layout->stage==5)
+    if(result==EMIT_LENGTH_OVERFLOW&&(layout->stage==5||layout->version==3))
         result=emit_attempt(tokens,n,layout,map,pin,pout,out,next_stage,1);
     return result? -1 : 0;
 }
