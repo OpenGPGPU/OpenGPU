@@ -43,16 +43,23 @@ static void sample_submit_gate(void)
         assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
         /* Explicit CPU test-route cache, not an observed hardware capability. */
         s->gpu.hw.native_sample_transport=true;
+        r->state[93]=2;
+        const u32 gss1[]={0x47535301u,8,1,31,192,0x4d041004u,0x7ff,7};
+        const u32 gss2[]={0x47535302u,8,2,63,192,0x4d041004u,0x7ff,7};
+        memcpy(s->gpu.hw.native_sources.sample_words,gss1,sizeof(gss1));
+        assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
+        memcpy(s->gpu.hw.native_sources.sample_words,gss2,sizeof(gss2));
         assert(!native_kernel_submit(s,&r->submit,NULL,NULL) && s->count==1);
         struct opengpu_sched_job *job=native_record(s,0);u32 va;
         assert(job && !opengpu_private_snapshot_native_layered_job_address(job->native_owner,job->native_job_segment,&va));
         u32 frame=test_read_va(s,va+21*4),states=test_read_va(s,frame+292*4);
-        assert(test_read_va(s,states+56*4)==version && test_read_va(s,frame+291*4)==10240);
+        assert(test_read_va(s,states+56*4)==version && test_read_va(s,states+93*4)==2 &&
+            test_read_va(s,frame+291*4)==10240);
         assert(!native_kernel_run(s,0) && !native_kernel_retire(s,0,0));
         assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
         free(p);free(r);
     }
-    puts("sample submit: actual ioctl cache-to-builder ABI6/7 gate, copied RX graph and retirement PASS (CPU only; modeled hardware kick)");
+    puts("sample submit: actual ioctl ABI6/7 gate, GSS1 rejection and GSS2 publication of alpha-to-coverage PASS (CPU only)");
 }
 static void compiled_geometry_submit(const char *const paths[4])
 {

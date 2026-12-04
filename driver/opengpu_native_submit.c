@@ -16,6 +16,7 @@
 #include "opengpu_private_snapshot.h"
 #include "opengpu_compute_texture_tables.h"
 #include "opengpu_native_job_snapshot.h"
+#include "opengpu_native_sample_transport_features.h"
 #include "opengpu_native_binned_abi.h"
 #include "opengpu_native_advanced_blend_gfs.h"
 #include "opengpu_native_tessellation_sequence_abi.h"
@@ -482,7 +483,9 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         .capacity=gpu->hw.native_sources.capacity,.engines=gpu->hw.native_sources.engines,
         .scalar_fpu=!!(gpu->hw.capabilities&GPU_CAP_COMPUTE_SCALAR_FPU),
         .advanced_blend=gpu->hw.native_advanced_blend_transport,
-        .sample_inputs=gpu->hw.native_sample_transport};
+        .sample_inputs=gpu->hw.native_sample_transport,
+        .alpha_to_coverage=gpu->hw.native_sample_transport &&
+            opengpu_native_sample_alpha_to_coverage(&gpu->hw.native_sources)};
     if(layered)source.completion=((const struct drm_opengpu_native_completion_view *)records[6])->view;
     /* These identities are checked against every copied record by the builder. */
     source.pass=opengpu_native_advanced_blend_word(records[0],OPENGPU_NATIVE_BINNED_JOB_JOB_IDENTITY_PASS_WORD);

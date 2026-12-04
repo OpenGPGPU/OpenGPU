@@ -149,7 +149,8 @@ class GpuHostSystemAxi(
     jointGeometryMaskControl: Boolean = false,
     jointGeometryFeedback: Boolean = false,
     exposeJointPatchReplies: Boolean = false,
-    jointGeometryCheckedTextures: Boolean = false
+    jointGeometryCheckedTextures: Boolean = false,
+    nativeSampleAlphaToCoverage: Boolean = false
 ) extends RawModule {
   require(
     !(jointTessellationNative && jointTessellationGeometryNative),
@@ -213,8 +214,9 @@ class GpuHostSystemAxi(
   require(
     nativeSampleTransport == nativeBinnedGraphics.exists(_.sampleShading) &&
       (!nativeSampleTransport || nativeGeometryTransport),
-    "GSS1 presence must match the actual protected sample-plane pipeline"
+    "sample discovery must match the actual protected sample-plane pipeline"
   )
+  require(!nativeSampleAlphaToCoverage || nativeSampleTransport, "GSS2 requires the protected sample-plane pipeline")
   require(
     !nativeProtectedSources || (nativeBinnedGraphics.exists(n =>
       n.descriptorPreflight &&
@@ -595,6 +597,7 @@ class GpuHostSystemAxi(
         nativeProtectedSources = nativeProtectedSources,
         nativeGeometryTransport = nativeGeometryTransport,
         nativeSampleTransport = nativeSampleTransport,
+        nativeSampleAlphaToCoverage = nativeSampleAlphaToCoverage,
         imageFloatExchangeAvailable = imageFloatExchangeAvailable,
         nativeAdvancedDraws = typedGraphics.exists(_.storage.nativeAdvancedDraws) || nativeBinnedGraphics.exists(
           _.storage.nativeAdvancedDraws

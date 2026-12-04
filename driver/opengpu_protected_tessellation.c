@@ -288,6 +288,7 @@ int opengpu_protected_tessellation_build(struct opengpu_private_snapshot *owner,
    pt_get(f,PF(FRAGMENT_SAMPLER_BASE)) || pt_get(f,PF(FRAGMENT_UNIFORMS_VERSION)) || pt_get(f,PF(FRAGMENT_UNIFORMS_ADDRESS)) ||
    pt_get(f,PF(FRAGMENT_RESOURCES_VERSION)) || pt_get(f,PF(FRAGMENT_RESOURCES_ADDRESS)) ||
    pt_get(f,PF(IMAGE_VERSION)) || pt_get(f,PF(IMAGE_ADDRESS)) ||
+   pt_get(f,PF(TESTS_VERSION))==OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE ||
    !opengpu_native_advanced_blend_gfs_precheck(s->frame,2048,f,512,s->profile.advanced_blend))goto invalid;
  }
  /* Preflight every sequence before original bytes are copied or owner writes. */

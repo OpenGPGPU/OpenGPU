@@ -25,7 +25,8 @@ final case class NativeAlignmentHostConfig(
     jointTessellationGeometryNative: Boolean = false,
     jointGeometryMaskControl: Boolean = false,
     jointGeometryFeedback: Boolean = false,
-    jointGeometryCheckedTextures: Boolean = false
+    jointGeometryCheckedTextures: Boolean = false,
+    nativeSampleAlphaToCoverage: Boolean = false
 ) {
   require(
     computeUnits > 0 && transactionsPerCu >= 16,
@@ -52,6 +53,7 @@ final case class NativeAlignmentHostConfig(
     !nativeSampleTransport || nativeGeometryTransport,
     "sample transport requires the complete protected layered host"
   )
+  require(!nativeSampleAlphaToCoverage || nativeSampleTransport, "GSS2 requires the protected sample-plane pipeline")
 
   require(
     !tessellationSampleShading || native.sampleShading,
@@ -163,7 +165,10 @@ final case class NativeAlignmentHostConfig(
          block(NativeGeometryTransportCapabilities.base, NativeGeometryTransportCapabilities.words)
        else Vector.empty) ++
       (if (nativeSampleTransport)
-         block(NativeSampleTransportCapabilities.base, NativeSampleTransportCapabilities.words)
+         block(
+           NativeSampleTransportCapabilities.base,
+           NativeSampleTransportCapabilities.wordsFor(nativeSampleAlphaToCoverage)
+         )
        else Vector.empty) ++
       jointTessellationProfile.toVector.flatMap(p => block(TessellationJointHostProtocol.profileBase, p.words)) ++
       jointTessellationGeometryProfile.toVector.flatMap(p =>
@@ -263,6 +268,7 @@ class NativeAlignmentHostSystemAxi(
       nativeProtectedSources = profile.nativeProtectedSources,
       nativeGeometryTransport = profile.nativeGeometryTransport,
       nativeSampleTransport = profile.nativeSampleTransport,
+      nativeSampleAlphaToCoverage = profile.nativeSampleAlphaToCoverage,
       tessellationFragmentImages = profile.tessellationFragmentImages,
       tessellationSampleShading = profile.tessellationSampleShading,
       tessellationUniforms = profile.tessellationUniforms,

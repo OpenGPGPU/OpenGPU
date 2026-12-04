@@ -69,6 +69,18 @@ class NativeOwnerHostProfileSpec extends AnyFlatSpec {
       sample.requiredDiscovery.takeRight(8) == Seq[BigInt](0x47535301, 8, 1, 31, 192, 0x4d041004, 0x7ff, 7).zipWithIndex
         .map { case (value, index) => (0x520 + 4 * index, value) }
     )
+    val coverage = OwnerResourceProfile.sampleCoverageStage
+    assert(coverage.copy(nativeSampleAlphaToCoverage = false) == sample)
+    assert(coverage.requiredDiscovery.size == 112)
+    assert(coverage.requiredDiscovery.dropRight(8) == sample.requiredDiscovery.dropRight(8))
+    assert(
+      coverage.requiredDiscovery.takeRight(8).map(_._2) ==
+        Seq[BigInt](0x47535302, 8, 2, 63, 192, 0x4d041004, 0x7ff, 7)
+    )
+    val coverageManifest = PrepareOwnerResourceSampleHost.manifest(false, alphaToCoverage = true)
+    assert(coverageManifest.contains("\"profile\":\"two-cu-vga60-owner-v2-sample-coverage-stage\""))
+    assert(coverageManifest.contains("\"nativeSampleAlphaToCoverage\":true"))
+    intercept[IllegalArgumentException] { before.copy(nativeSampleAlphaToCoverage = true) }
     intercept[IllegalArgumentException] { sample.copy(nativeGeometryTransport = false) }
     intercept[IllegalArgumentException] { before.copy(tessellationSampleShading = true) }
     assert(

@@ -100,7 +100,8 @@ class GpuHostAxi(
     jointTessellationProfile: Option[TessellationJointHostProtocol.Profile] = None,
     jointTessellationGeometryHost: Boolean = false,
     jointTessellationGeometryProfile: Option[TessellationJointGeometryHostProtocol.Profile] = None,
-    jointGeometryFeedback: Boolean = false
+    jointGeometryFeedback: Boolean = false,
+    nativeSampleAlphaToCoverage: Boolean = false
 ) extends Module {
   require(!jointGeometryFeedback || (jointTessellationGeometryHost && transformFeedback))
   require(
@@ -113,8 +114,9 @@ class GpuHostAxi(
   )
   require(
     !nativeSampleTransport || nativeGeometryTransport,
-    "GSS1 discovery requires the protected layered geometry transport"
+    "sample discovery requires the protected layered geometry transport"
   )
+  require(!nativeSampleAlphaToCoverage || nativeSampleTransport, "GSS2 requires the protected sample-plane pipeline")
   require(
     !nativeGeometryTransport || nativeProtectedSources,
     "GGS1 transport discovery requires protected source routing"
@@ -952,7 +954,9 @@ class GpuHostAxi(
         )
       }
       if (nativeSampleTransport) when(targetNativeSample) {
-        rdata := VecInit(opengpu.graphics.NativeSampleTransportCapabilities.words.map(_.U(32.W)))(
+        rdata := VecInit(
+          opengpu.graphics.NativeSampleTransportCapabilities.wordsFor(nativeSampleAlphaToCoverage).map(_.U(32.W))
+        )(
           ((beatAddr - opengpu.graphics.NativeSampleTransportCapabilities.base.U) >> 2)(2, 0)
         )
       }

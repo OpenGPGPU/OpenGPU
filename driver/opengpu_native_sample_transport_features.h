@@ -4,16 +4,14 @@
 #include "opengpu_native_geometry_transport_features.h"
 #include "opengpu_native_sample_transport_abi.h"
 
-/* Composition of the original GGS1 contract with an independently validated
- * GSS1 record. Flags are never masked or relabelled to impersonate an old host.
- * No GSS1 word is touched without bit20 and a complete BAR. Every error leaves
- * all three caller outputs unchanged. No GLES/GLSL feature is advertised here.
+/* Sample discovery composes the GGS1 contract with an exact GSS1 or GSS2
+ * record. Every error leaves all three caller outputs unchanged.
  */
 static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,u32 caps,
     unsigned long long mmio_bytes,void *context,u32 (*read_reg)(void *,u32),
     struct opengpu_native_source_limits *limits,bool *layered,bool *sample)
 {
-    const u32 expected[]={OPENGPU_NATIVE_SAMPLE_TRANSPORT_MAGIC,OPENGPU_NATIVE_SAMPLE_TRANSPORT_WORDS,
+    u32 expected[]={OPENGPU_NATIVE_SAMPLE_TRANSPORT_MAGIC,OPENGPU_NATIVE_SAMPLE_TRANSPORT_WORDS,
         OPENGPU_NATIVE_SAMPLE_TRANSPORT_VERSION,OPENGPU_NATIVE_SAMPLE_TRANSPORT_FEATURES,
         OPENGPU_NATIVE_SAMPLE_TRANSPORT_INPUT_VERSIONS,OPENGPU_NATIVE_SAMPLE_TRANSPORT_LIMITS,
         OPENGPU_NATIVE_SAMPLE_TRANSPORT_OUTPUT_CONTROL_MASK,OPENGPU_NATIVE_SAMPLE_TRANSPORT_SAMPLE_MODES};
@@ -34,7 +32,12 @@ static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,
         (caps&required)!=required ||
         ((caps&GPU_CAP_FRAGMENT_BATCH_MASK)>>GPU_CAP_FRAGMENT_BATCH_SHIFT)!=128 ||
         !read_reg || mmio_bytes<0x540)return false;
-    for(i=0;i<8;++i){
+    words[0]=read_reg(context,OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES);
+    if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_COVERAGE_MAGIC){
+        expected[2]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_COVERAGE_VERSION;
+        expected[3]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_COVERAGE_FEATURES;
+    }else if(words[0]!=expected[0])return false;
+    for(i=1;i<8;++i){
         words[i]=read_reg(context,OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES+4*i);
         if(words[i]!=expected[i])return false;
     }
@@ -47,6 +50,12 @@ static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,
         ((shader>>16)&255u)<2 || (((shader>>16)&255u)&1))return false;
     for(i=0;i<8;++i)value.sample_words[i]=words[i];
     *limits=value;*layered=true;*sample=true;return true;
+}
+
+/* The capability words come from the successful kernel probe above. */
+static inline bool opengpu_native_sample_alpha_to_coverage(const struct opengpu_native_source_limits *limits)
+{
+    return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_COVERAGE_MAGIC;
 }
 
 /* Shader compiler/native assembler SoA interface. Array indices, not bytes:

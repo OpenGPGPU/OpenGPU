@@ -147,8 +147,14 @@ int opengpu_native_sample_runtime_decode(const struct opengpu_native_sample_word
     struct opengpu_native_sample_runtime value={0};
     bool layered=false,sample=false;
     if (!words || !out || count!=OPENGPU_NATIVE_SAMPLE_OBSERVATIONS) return -EINVAL;
-    for (unsigned i=0;i<OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS;++i)
-        if (words[i].address!=expected[i].address || words[i].value!=expected[i].value) return -EPROTO;
+    for (unsigned i=0;i<OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS;++i) {
+        const uint32_t address=expected[i].address;
+        const bool sample_bank=address>=OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES &&
+            address<=OPENGPU_NATIVE_SAMPLE_TRANSPORT_REG_SAMPLE_MODES;
+        /* The exact sample-bank version and features are checked by the shared probe. */
+        if (words[i].address!=address || (!sample_bank && words[i].value!=expected[i].value))
+            return -EPROTO;
+    }
     for (unsigned i=0;i<5;++i) if(words[112+i].address!=auxiliary[i]) return -EPROTO;
     value.id=words[112].value;value.capabilities=words[113].value;value.shader_config=words[116].value;
     if (!auxiliary_valid(value.id,value.capabilities,words[114].value,words[115].value,value.shader_config) ||

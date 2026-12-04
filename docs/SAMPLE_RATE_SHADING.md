@@ -161,8 +161,17 @@ rule in §15.1.1. [OpenGL ES 3.2 specification](https://registry.khronos.org/Ope
 The directed layered fixture enables this state only on the GS draw. Alpha
 0.5 at four samples selects the low two sample bits, which intersect the
 shader mask `0b0101` to retain sample 0. It checks every attachment, depth,
-resolve and cancellation/reuse through physical CUs. Driver state publication
-and protected API qualification remain open.
+resolve and cancellation/reuse through physical CUs.
+
+The opt-in `two-cu-vga60-owner-v2-sample-coverage-stage` factory carries the
+eight-word GSS2 record at `0x520`. Its magic is `0x47535302`, version is 2,
+and features are `0x3f`. Bit 5 enables version-2 late-test state in the
+protected layered ioctl. The private ordinary Gallium encoder reads
+`pipe_blend_state.alpha_to_coverage` for multisampled draws. The kernel
+validates the whole discovery record before allowing version 2 in a copied
+GFS. The protected tessellation paths use the original late-test state.
+Complete protected execution from the original API through the product
+host remains pending.
 
 ```sh
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \

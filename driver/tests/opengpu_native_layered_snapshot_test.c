@@ -170,6 +170,15 @@ static void layered_sample_inputs(struct graph_records *g,struct opengpu_device 
     graph_reject(gpu,context,&g->source,-EINVAL);
     g->source.sample_inputs=true;
     g->states[56]=7;graph_reject(gpu,context,&g->source,-EINVAL);g->states[56]=6;
+    const u32 coverage_state=128+93,previous_tests=g->states[coverage_state];
+    g->states[coverage_state]=2;
+    graph_reject(gpu,context,&g->source,-EINVAL);
+    g->source.sample_inputs=false;g->source.alpha_to_coverage=true;
+    graph_reject(gpu,context,&g->source,-EINVAL);
+    g->source.sample_inputs=true;
+    g->states[coverage_state]=0x102;
+    graph_reject(gpu,context,&g->source,-EINVAL);
+    g->states[coverage_state]=2;
     struct opengpu_private_snapshot *owner=opengpu_private_snapshot_create(gpu,context);
     u32 segment,job;assert(!IS_ERR(owner));
     assert(!opengpu_native_job_snapshot_build(owner,&g->source,&graph_callbacks,&segment));
@@ -177,6 +186,7 @@ static void layered_sample_inputs(struct graph_records *g,struct opengpu_device 
     assert(!opengpu_private_snapshot_address(owner,segment,&job));
     u32 frame=graph_read(&context->vm,job+21*4,3),states=graph_read(&context->vm,frame+292*4,3);
     assert(graph_read(&context->vm,frame+291*4,3)==stride);
+    assert(graph_read(&context->vm,states+coverage_state*4,3)==2);
     for(u32 state=0;state<2;state++){
         assert(graph_read(&context->vm,states+state*512+56*4,3)==6+state);
         u32 pc=graph_read(&context->vm,states+state*512+54*4,3);
@@ -190,7 +200,9 @@ static void layered_sample_inputs(struct graph_records *g,struct opengpu_device 
         }
     }
     assert(!opengpu_private_snapshot_retire(owner));graph_retired(gpu,context);
+    g->source.alpha_to_coverage=false;
     g->source.sample_inputs=false;
+    g->states[coverage_state]=previous_tests;
     g->states[56]=1;g->states[128+56]=5;g->encoded.frame.words[291]=92u*128*4;
     for(u32 r=0;r<g->source.resource_count;r++)
         if(g->encoded.resources[r].role==6)g->encoded.resources[r].bytes=GRAPH_STATES*92u*128*4;

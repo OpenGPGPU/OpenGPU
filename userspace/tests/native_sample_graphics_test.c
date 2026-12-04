@@ -21,6 +21,15 @@ static void discovery(void)
     assert(!opengpu_native_sample_runtime_decode(profile,117,&runtime));
     assert(runtime.limits.capacity==128 && runtime.limits.engines==4 && runtime.limits.lanes==16 && runtime.limits.warps==8);
     assert(runtime.limits.frame.words[0]==0x474e4305 && !opengpu_native_sample_runtime_validate(&runtime));
+    assert(!opengpu_native_sample_alpha_to_coverage(&runtime.limits));
+    memcpy(observed,profile,sizeof(observed));
+    assert(observed[104].address==0x520 && observed[106].address==0x528 && observed[107].address==0x52c);
+    observed[104].value=0x47535302;observed[106].value=2;observed[107].value=63;
+    reads=fail_read=optional=0;
+    assert(!opengpu_native_sample_runtime_read(0x540,NULL,read_word,&out));
+    assert(opengpu_native_sample_alpha_to_coverage(&out.limits) && !opengpu_native_sample_runtime_validate(&out));
+    out.limits.sample_words[0]=0x47535301;
+    assert(opengpu_native_sample_runtime_validate(&out)==-EPROTO);
     for(unsigned i=0;i<112;i++)for(unsigned bit=0;bit<32;bit++){
         memcpy(observed,profile,sizeof(observed));observed[i].value^=1u<<bit;
         memset(&out,0xa5,sizeof(out));before=out;

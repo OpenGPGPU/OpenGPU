@@ -40,6 +40,21 @@ static void sample_metadata(struct pipe_context *pipe,const struct opengpu_nativ
     request.bindings[0]=(struct opengpu_native_draw_binding){.view={opengpu_resource(input)->gpu,4,48},.stride=16};
     request.color_types[0]=color_type;
     struct opengpu_native_draw_encoding encoded,before;assert(!opengpu_native_sample_draw_encode(&request,&encoded));before=encoded;
+    const struct pipe_blend_state coverage={.alpha_to_coverage=1};
+    void *blend=pipe->create_blend_state(pipe,&coverage);assert(blend);
+    pipe->bind_blend_state(pipe,blend);
+    assert(!opengpu_native_sample_draw_encode(&request,&encoded) && !memcmp(&encoded,&before,sizeof(before)));
+    request.sample_mode=1;
+    if(opengpu_native_sample_alpha_to_coverage(&actual.limits)){
+        assert(!opengpu_native_sample_draw_encode(&request,&encoded));
+        assert(encoded.state.words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD]==
+            OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE);
+    }else{
+        assert(opengpu_native_sample_draw_encode(&request,&encoded)<0 && errno==ENOTSUP &&
+            !memcmp(&encoded,&before,sizeof(before)));
+    }
+    pipe->bind_blend_state(pipe,NULL);pipe->delete_blend_state(pipe,blend);
+    request.sample_mode=0;encoded=before;
     assert(!memcmp(&encoded.plan.vertex_uniforms,&sources->uniforms[0],sizeof(sources->uniforms[0])) &&
         !memcmp(&encoded.plan.fragment_uniforms,&sources->uniforms[1],sizeof(sources->uniforms[1])));
     struct drm_opengpu_native_layered_draw_plan plan;assert(!opengpu_native_sample_ordinary_plan(&actual,&encoded.plan,&plan));

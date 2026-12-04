@@ -5714,6 +5714,10 @@ int opengpu_native_sample_cache_read(struct pipe_context *pipe,void *cache,size_
     if(!ctx->native_sample_cache || ctx->native_sample_cache_bytes!=bytes){errno=ENOTSUP;return -1;}
     memcpy(cache,ctx->native_sample_cache,bytes);*context=pipe_opengpu_context_id(ctx->gpu);return 0;
 }
+bool opengpu_native_sample_alpha_to_coverage_enabled(struct pipe_context *pipe)
+{
+    return octx(pipe)->blend.alpha_to_coverage;
+}
 int opengpu_native_joint_cache_install(struct pipe_context *pipe,const struct opengpu_native_joint_runtime *runtime)
 {
     if(!pipe || !runtime || !runtime->engines){errno=EINVAL;return -1;}
