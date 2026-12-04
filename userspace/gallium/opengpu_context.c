@@ -4887,8 +4887,48 @@ static int joint_sampler_wrap(unsigned wrap)
     }
 }
 
+static bool joint_multisample_view(const struct pipe_resource *texture, const struct pipe_sampler_view *view)
+{
+    return view && view->target == texture->target && view->format == texture->format &&
+        texture->format == PIPE_FORMAT_R8G8B8A8_UNORM &&
+        opengpu_gallium_sampled_multisample_format(texture->format, texture->target, texture->nr_samples,
+            texture->nr_storage_samples, texture->bind) &&
+        !view->u.tex.first_level && !view->u.tex.last_level &&
+        view->u.tex.first_layer <= view->u.tex.last_layer && view->u.tex.last_layer < texture->array_size &&
+        view->swizzle_r <= PIPE_SWIZZLE_1 && view->swizzle_g <= PIPE_SWIZZLE_1 &&
+        view->swizzle_b <= PIPE_SWIZZLE_1 && view->swizzle_a <= PIPE_SWIZZLE_1;
+}
+
+static bool capture_joint_multisample(const struct pipe_sampler_view *view, unsigned target,
+    struct opengpu_native_joint_texture_binding *binding)
+{
+    struct pipe_resource *texture = view->texture;
+    const struct opengpu_image_layout *image = &opengpu_resource(texture)->image;
+    if (!joint_multisample_view(texture, view) || image->levels != 1 || image->target != target)
+        return false;
+    const struct opengpu_image_level *level = &image->level[0];
+    const unsigned samples = texture->nr_samples;
+    const unsigned layers = view->u.tex.last_layer - view->u.tex.first_layer + 1;
+    const unsigned sample_pitch = level->plane_pitch / samples;
+    const uint64_t offset = (uint64_t)view->u.tex.first_layer * level->plane_pitch;
+    const uint64_t extent = (uint64_t)(layers - 1) * level->plane_pitch +
+        (uint64_t)(samples - 1) * sample_pitch + (uint64_t)(level->height - 1) * level->row_pitch +
+        (uint64_t)level->width * image->texel_bytes;
+    binding->texels = (struct opengpu_native_joint_view){texture, offset, extent};
+    binding->view = (struct drm_opengpu_compute_texture_view){
+        .target = target, .format = image->format, .width = level->width, .height = level->height,
+        .depth = 1, .layers = layers, .swizzle_version = 1,
+        .swizzle = {view->swizzle_r, view->swizzle_g, view->swizzle_b, view->swizzle_a}, .level_count = 1,
+        .levels = {{.width = level->width, .height = level->height, .depth = 1, .layers = layers,
+            .row_pitch = level->row_pitch, .sample_pitch = sample_pitch, .samples = samples,
+            .layer_pitch = target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY ? level->plane_pitch : 0,
+            .block_bytes = image->texel_bytes}},
+    };
+    return true;
+}
+
 static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned stage, unsigned slot,
-    unsigned unit, bool buffer, struct opengpu_native_joint_texture_binding *out)
+    unsigned unit, unsigned target, struct opengpu_native_joint_texture_binding *out)
 {
     static const unsigned stages[] = {
         [PIPE_SHADER_VERTEX] = OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX,
@@ -4898,11 +4938,11 @@ static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned st
         [PIPE_SHADER_TESS_EVAL] = OPENGPU_SIX_STAGE_TEXTURE_STAGE_TES,
     };
     const struct pipe_sampler_view *view = ctx->joint_views[stage][slot];
-    if (!view || view->target != (buffer ? PIPE_BUFFER : PIPE_TEXTURE_2D))
+    if (!view)
         return false;
     struct pipe_resource *texture = view->texture;
     struct opengpu_native_joint_texture_binding binding = {.stage = stages[stage], .unit = unit};
-    if (buffer) {
+    if (target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER) {
         if (!opengpu_gallium_buffer_sampler_init(&binding.view, 1, texture, view))
             return false;
         binding.view.slot = 0;
@@ -4911,9 +4951,16 @@ static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned st
         *out = binding;
         return true;
     }
+    if (target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS || target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY) {
+        if (!capture_joint_multisample(view, target, &binding))
+            return false;
+        *out = binding;
+        return true;
+    }
 
     const struct pipe_sampler_state *state = &ctx->joint_samplers[stage][slot];
-    if (!(ctx->joint_sampler_masks[stage] & (UINT32_C(1) << slot)) ||
+    if (view->target != PIPE_TEXTURE_2D || texture->nr_samples > 1 ||
+        !(ctx->joint_sampler_masks[stage] & (UINT32_C(1) << slot)) ||
         view->format != PIPE_FORMAT_R8G8B8A8_UNORM || texture->format != view->format ||
         state->unnormalized_coords || state->max_anisotropy > 1 || state->lod_bias ||
         state->reduction_mode != PIPE_TEX_REDUCTION_WEIGHTED_AVERAGE ||
@@ -4977,8 +5024,8 @@ static int capture_joint_textures(const struct opengpu_context *ctx,
         uint32_t slots = stage->textures.samplers;
         while (slots) {
             const unsigned slot = u_bit_scan(&slots);
-            const bool buffer = (stage->buffer_samplers >> slot) & 1u;
-            if (!joint_texture_binding(ctx, i, slot, stage->textures.units[slot], buffer, &bindings[entry])) {
+            if (!joint_texture_binding(ctx, i, slot, stage->textures.units[slot],
+                    stage->texture_targets[slot], &bindings[entry])) {
                 free(bindings);
                 errno = EINVAL;
                 return -1;
@@ -5191,7 +5238,7 @@ static void *buffer_map(struct pipe_context *pipe, struct pipe_resource *resourc
         return NULL;
     res = opengpu_resource(resource);
     bytes = pipe_opengpu_resource_size(res->gpu);
-    if (res->joint_color && resource->nr_samples > 1) {
+    if (resource->nr_samples > 1) {
         errno = ENOTSUP;
         return NULL;
     }
@@ -6073,7 +6120,9 @@ static struct pipe_sampler_view *create_sampler_view(
 {
     struct pipe_sampler_view *view;
 
-    if (texture && texture->target == PIPE_BUFFER) {
+    if (!texture || !templ || texture->screen != pipe->screen)
+        return NULL;
+    if (texture->target == PIPE_BUFFER) {
         struct drm_opengpu_compute_texture_view native;
         bool supported = pipe_opengpu_screen_compute_buffer_textures(opengpu_screen_gpu(pipe->screen));
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
@@ -6082,12 +6131,17 @@ static struct pipe_sampler_view *create_sampler_view(
         if (!supported) {
             errno=ENOTSUP;return NULL;
         }
-        if (texture->screen != pipe->screen ||
-            !opengpu_gallium_buffer_sampler_init(&native,3,texture,templ)) {
+        if (!opengpu_gallium_buffer_sampler_init(&native,3,texture,templ)) {
             errno=EINVAL;return NULL;
         }
-    } else if (!texture || !templ || texture->screen != pipe->screen ||
-        texture->target != PIPE_TEXTURE_2D || templ->target != PIPE_TEXTURE_2D ||
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    } else if (texture->nr_samples > 1) {
+        if (!octx(pipe)->joint_textures || !joint_multisample_view(texture, templ)) {
+            errno = ENOTSUP;
+            return NULL;
+        }
+#endif
+    } else if (texture->target != PIPE_TEXTURE_2D || templ->target != PIPE_TEXTURE_2D ||
         opengpu_resource(texture)->image.levels ||
         opengpu_format(templ->format) < 0 ||
         templ->u.tex.first_level != 0 || templ->u.tex.last_level != 0 ||
@@ -6196,7 +6250,8 @@ static void set_joint_sampler_views(struct opengpu_context *ctx, enum pipe_shade
         pipe_sampler_view_reference(&bindings[start + num + i], NULL);
     if (shader == PIPE_SHADER_FRAGMENT && !start && (num || unbind)) {
         struct pipe_sampler_view *legacy = bindings[0];
-        pipe_sampler_view_reference(&ctx->fs_view, legacy && legacy->target == PIPE_TEXTURE_2D ? legacy : NULL);
+        pipe_sampler_view_reference(&ctx->fs_view, legacy && legacy->target == PIPE_TEXTURE_2D &&
+                                    legacy->texture->nr_samples <= 1 ? legacy : NULL);
     }
 }
 #endif

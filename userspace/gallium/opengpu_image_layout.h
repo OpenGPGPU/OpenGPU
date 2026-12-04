@@ -14,6 +14,43 @@ struct opengpu_image_layout {
     struct opengpu_image_level level[16];
 };
 
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+#include "opengpu_texture_image_level_abi.h"
+
+static inline bool opengpu_gallium_sampled_multisample_format(enum pipe_format format,
+    enum pipe_texture_target target, unsigned samples, unsigned storage_samples, unsigned bindings)
+{
+    return format == PIPE_FORMAT_R8G8B8A8_UNORM && samples == storage_samples &&
+        (samples == 2 || samples == 4) && (target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) &&
+        (bindings & PIPE_BIND_SAMPLER_VIEW) && !(bindings & ~(PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR));
+}
+
+static inline bool opengpu_gallium_sampled_multisample_layout(const struct pipe_resource *r,
+    struct opengpu_image_layout *out)
+{
+    if (!opengpu_gallium_sampled_multisample_format(r->format, r->target, r->nr_samples, r->nr_storage_samples, r->bind) ||
+        !r->width0 || r->width0 > 2048 || !r->height0 || r->height0 > 2048 ||
+        r->depth0 != 1 || r->last_level || !r->array_size ||
+        (r->target == PIPE_TEXTURE_2D ? r->array_size != 1 : r->array_size > 256))
+        return false;
+    const unsigned texel_bytes = OPENGPU_TEXTURE_FORMAT_RGBA8_BYTES;
+    const unsigned row_pitch = (r->width0 * texel_bytes + 63u) & ~63u;
+    const unsigned layer_pitch = row_pitch * r->height0 * r->nr_samples;
+    const uint64_t bytes = (uint64_t)layer_pitch * r->array_size;
+    if (bytes > 128u * 1024u * 1024u)
+        return false;
+    *out = (struct opengpu_image_layout){
+        .bytes = bytes, .format = OPENGPU_TEXTURE_FORMAT_RGBA8, .texel_bytes = texel_bytes,
+        .target = r->target == PIPE_TEXTURE_2D ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS :
+            OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY,
+        .levels = 1,
+        .level = {{.width = r->width0, .height = r->height0, .depth = 1, .layers = r->array_size,
+            .planes = r->array_size, .row_pitch = row_pitch, .plane_pitch = layer_pitch}},
+    };
+    return true;
+}
+#endif
+
 static inline int opengpu_gallium_image_layout(const struct pipe_resource *r,
     struct opengpu_image_layout *out)
 {

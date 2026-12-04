@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_five_stage.h"
 #include "opengpu_native_linked_nir.h"
+#include "opengpu_texture_image_level_abi.h"
 #include "opengpu_transform_feedback_abi.h"
 #include "nir/nir_to_tgsi.h"
 #include "tgsi/tgsi_parse.h"
@@ -138,11 +139,26 @@ static bool capture_samplers(const nir_shader *nir, struct opengpu_native_five_s
         const unsigned first = var->data.binding;
         const unsigned count = glsl_type_get_sampler_count(var->type) + glsl_type_get_texture_count(var->type);
         const unsigned capacity = OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE;
-        const enum glsl_sampler_dim target = glsl_get_sampler_dim(type);
-        if (first >= capacity || !count || count > capacity - first ||
-            (target != GLSL_SAMPLER_DIM_2D && target != GLSL_SAMPLER_DIM_BUF) ||
-            glsl_sampler_type_is_array(type) || glsl_sampler_type_is_shadow(type))
+        const enum glsl_sampler_dim dimension = glsl_get_sampler_dim(type);
+        const bool array = glsl_sampler_type_is_array(type);
+        if (first >= capacity || !count || count > capacity - first || glsl_sampler_type_is_shadow(type))
             return false;
+        unsigned target;
+        switch (dimension) {
+        case GLSL_SAMPLER_DIM_2D:
+            if (array) return false;
+            target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
+            break;
+        case GLSL_SAMPLER_DIM_BUF:
+            target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER;
+            break;
+        case GLSL_SAMPLER_DIM_MS:
+            target = array ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY :
+                OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS;
+            break;
+        default:
+            return false;
+        }
 
         /* The state tracker resolves GL texture units into Gallium stage
          * slots before bind_sampler_states and set_sampler_views. */
@@ -154,8 +170,7 @@ static bool capture_samplers(const nir_shader *nir, struct opengpu_native_five_s
             stage->textures.samplers |= bit;
             stage->textures.units[slot] = slot;
             stage->textures.array_remaining[slot] = count - i;
-            if (target == GLSL_SAMPLER_DIM_BUF)
-                stage->buffer_samplers |= bit;
+            stage->texture_targets[slot] = target;
         }
     }
     return true;
