@@ -4887,16 +4887,127 @@ static int joint_sampler_wrap(unsigned wrap)
     }
 }
 
+static bool joint_sampler_swizzle(const struct pipe_sampler_view *view)
+{
+    return view->swizzle_r <= PIPE_SWIZZLE_1 && view->swizzle_g <= PIPE_SWIZZLE_1 &&
+        view->swizzle_b <= PIPE_SWIZZLE_1 && view->swizzle_a <= PIPE_SWIZZLE_1;
+}
+
+static bool capture_joint_sampler(const struct pipe_sampler_state *state,
+    struct opengpu_native_joint_texture_binding *binding)
+{
+    const bool integer = binding->view.format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8;
+    const bool cube = binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
+    if (state->unnormalized_coords || state->max_anisotropy > 1 || state->lod_bias ||
+        state->reduction_mode != PIPE_TEX_REDUCTION_WEIGHTED_AVERAGE ||
+        state->compare_mode != PIPE_TEX_COMPARE_NONE || state->min_mip_filter > PIPE_TEX_MIPFILTER_NONE ||
+        (cube && !state->seamless_cube_map) ||
+        (integer && (state->min_img_filter != PIPE_TEX_FILTER_NEAREST ||
+            state->mag_img_filter != PIPE_TEX_FILTER_NEAREST || state->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)))
+        return false;
+    const int wrap_s = joint_sampler_wrap(state->wrap_s), wrap_t = joint_sampler_wrap(state->wrap_t);
+    if (wrap_s < 0 || wrap_t < 0)
+        return false;
+    const unsigned mip_filter = state->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ? 0 :
+        state->min_mip_filter == PIPE_TEX_MIPFILTER_NEAREST ? 2 : 4;
+    binding->view.min_filter = mip_filter + state->min_img_filter;
+    binding->view.mag_filter = state->mag_img_filter;
+    binding->view.wrap_s = wrap_s;
+    binding->view.wrap_t = wrap_t;
+    memcpy(&binding->view.min_lod_bits, &state->min_lod, sizeof(state->min_lod));
+    memcpy(&binding->view.max_lod_bits, &state->max_lod, sizeof(state->max_lod));
+    binding->has_border_color = wrap_s == OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER ||
+        wrap_t == OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER;
+    if (binding->has_border_color) {
+        if (state->border_color_is_integer != integer)
+            return false;
+        if (integer)
+            memcpy(binding->border_int, state->border_color.ui, sizeof(binding->border_int));
+        else
+            memcpy(binding->border_float, state->border_color.f, sizeof(binding->border_float));
+    }
+    return true;
+}
+
 static bool joint_multisample_view(const struct pipe_resource *texture, const struct pipe_sampler_view *view)
 {
     return view && view->target == texture->target && view->format == texture->format &&
-        texture->format == PIPE_FORMAT_R8G8B8A8_UNORM &&
         opengpu_gallium_sampled_multisample_format(texture->format, texture->target, texture->nr_samples,
             texture->nr_storage_samples, texture->bind) &&
         !view->u.tex.first_level && !view->u.tex.last_level &&
         view->u.tex.first_layer <= view->u.tex.last_layer && view->u.tex.last_layer < texture->array_size &&
-        view->swizzle_r <= PIPE_SWIZZLE_1 && view->swizzle_g <= PIPE_SWIZZLE_1 &&
-        view->swizzle_b <= PIPE_SWIZZLE_1 && view->swizzle_a <= PIPE_SWIZZLE_1;
+        joint_sampler_swizzle(view);
+}
+
+static bool joint_layered_view(struct pipe_resource *texture, const struct pipe_sampler_view *view)
+{
+    const struct opengpu_image_layout *image = &opengpu_resource(texture)->image;
+    const unsigned group = texture->target == PIPE_TEXTURE_CUBE_ARRAY ? 6 : 1;
+    return view && view->target == texture->target && view->format == texture->format &&
+        opengpu_gallium_sampled_layered_format(texture->format, texture->target, texture->nr_samples,
+            texture->nr_storage_samples, texture->bind) &&
+        view->u.tex.first_level <= view->u.tex.last_level && view->u.tex.last_level < image->levels &&
+        view->u.tex.first_layer <= view->u.tex.last_layer && view->u.tex.last_layer < texture->array_size &&
+        !(view->u.tex.first_layer % group) && !((view->u.tex.last_layer + 1u) % group) &&
+        joint_sampler_swizzle(view);
+}
+
+static bool capture_joint_layered(const struct pipe_sampler_view *view, unsigned target,
+    struct opengpu_native_joint_texture_binding *binding)
+{
+    struct pipe_resource *texture = view->texture;
+    const struct opengpu_image_layout *image = &opengpu_resource(texture)->image;
+    if (!joint_layered_view(texture, view) || image->target != target)
+        return false;
+    const unsigned first_level = view->u.tex.first_level, last_level = view->u.tex.last_level;
+    const unsigned first_layer = view->u.tex.first_layer, last_layer = view->u.tex.last_layer;
+    const unsigned planes = last_layer - first_layer + 1u;
+    const unsigned layers = target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY ? planes / 6u : planes;
+    const struct opengpu_image_level *first = &image->level[first_level], *last = &image->level[last_level];
+    const uint64_t offset = first->offset + (uint64_t)first_layer * first->plane_pitch;
+    const uint64_t end = last->offset + (uint64_t)last_layer * last->plane_pitch +
+        (uint64_t)(last->height - 1) * last->row_pitch + (uint64_t)last->width * image->texel_bytes;
+    binding->texels = (struct opengpu_native_joint_view){texture, offset, end - offset};
+    binding->view = (struct drm_opengpu_compute_texture_view){
+        .target = target, .format = image->format, .width = texture->width0, .height = texture->height0,
+        .depth = 1, .layers = layers, .base_level = first_level, .max_level = last_level,
+        .swizzle_version = 1, .swizzle = {view->swizzle_r, view->swizzle_g, view->swizzle_b, view->swizzle_a},
+        .level_count = last_level - first_level + 1,
+    };
+    for (unsigned i = first_level; i <= last_level; ++i) {
+        const struct opengpu_image_level *level = &image->level[i];
+        binding->view.levels[i - first_level] = (struct drm_opengpu_compute_texture_level){
+            .offset = level->offset + (uint64_t)first_layer * level->plane_pitch - offset,
+            .level = i, .width = level->width, .height = level->height, .depth = 1, .layers = layers,
+            .row_pitch = level->row_pitch, .block_bytes = image->texel_bytes,
+            .layer_pitch = target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D ? 0 : level->plane_pitch,
+        };
+    }
+    return true;
+}
+
+static bool capture_joint_simple_2d(const struct pipe_sampler_view *view,
+    struct opengpu_native_joint_texture_binding *binding)
+{
+    struct pipe_resource *texture = view->texture;
+    if (view->target != PIPE_TEXTURE_2D || texture->nr_samples > 1 ||
+        view->format != PIPE_FORMAT_R8G8B8A8_UNORM || texture->format != view->format)
+        return false;
+    const unsigned width = texture->width0, height = texture->height0;
+    const unsigned pitch = pipe_opengpu_resource_pitch(opengpu_resource(texture)->gpu);
+    const unsigned texel_bytes = OPENGPU_TEXTURE_FORMAT_RGBA8_BYTES;
+    if (!width || !height || (uint64_t)width * texel_bytes > pitch)
+        return false;
+    const uint64_t extent = (uint64_t)(height - 1) * pitch + (uint64_t)width * texel_bytes;
+    binding->texels = (struct opengpu_native_joint_view){texture, 0, extent};
+    binding->view = (struct drm_opengpu_compute_texture_view){
+        .target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D, .format = OPENGPU_TEXTURE_FORMAT_RGBA8,
+        .width = width, .height = height, .depth = 1, .layers = 1, .swizzle_version = 1,
+        .swizzle = {view->swizzle_r, view->swizzle_g, view->swizzle_b, view->swizzle_a}, .level_count = 1,
+        .levels = {{.width = width, .height = height, .depth = 1, .layers = 1,
+            .row_pitch = pitch, .block_bytes = texel_bytes}},
+    };
+    return true;
 }
 
 static bool capture_joint_multisample(const struct pipe_sampler_view *view, unsigned target,
@@ -4958,44 +5069,12 @@ static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned st
         return true;
     }
 
-    const struct pipe_sampler_state *state = &ctx->joint_samplers[stage][slot];
-    if (view->target != PIPE_TEXTURE_2D || texture->nr_samples > 1 ||
-        !(ctx->joint_sampler_masks[stage] & (UINT32_C(1) << slot)) ||
-        view->format != PIPE_FORMAT_R8G8B8A8_UNORM || texture->format != view->format ||
-        state->unnormalized_coords || state->max_anisotropy > 1 || state->lod_bias ||
-        state->reduction_mode != PIPE_TEX_REDUCTION_WEIGHTED_AVERAGE ||
-        state->compare_mode != PIPE_TEX_COMPARE_NONE || state->min_mip_filter > PIPE_TEX_MIPFILTER_NONE)
+    if (!(ctx->joint_sampler_masks[stage] & (UINT32_C(1) << slot)))
         return false;
-    const int wrap_s = joint_sampler_wrap(state->wrap_s), wrap_t = joint_sampler_wrap(state->wrap_t);
-    if (wrap_s < 0 || wrap_t < 0)
+    const bool valid = opengpu_resource(texture)->image.levels ? capture_joint_layered(view, target, &binding) :
+        target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D && capture_joint_simple_2d(view, &binding);
+    if (!valid || !capture_joint_sampler(&ctx->joint_samplers[stage][slot], &binding))
         return false;
-    const unsigned mip_filter = state->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ? 0 :
-        state->min_mip_filter == PIPE_TEX_MIPFILTER_NEAREST ? 2 : 4;
-    const unsigned width = texture->width0, height = texture->height0;
-    const unsigned pitch = pipe_opengpu_resource_pitch(opengpu_resource(texture)->gpu);
-    const unsigned texel_bytes = OPENGPU_TEXTURE_FORMAT_RGBA8_BYTES;
-    if (!width || !height || (uint64_t)width * texel_bytes > pitch)
-        return false;
-    const uint64_t extent = (uint64_t)(height - 1) * pitch + (uint64_t)width * texel_bytes;
-    binding.texels = (struct opengpu_native_joint_view){texture, 0, extent};
-    binding.view = (struct drm_opengpu_compute_texture_view){
-        .target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D, .format = OPENGPU_TEXTURE_FORMAT_RGBA8,
-        .width = width, .height = height, .depth = 1, .layers = 1, .swizzle_version = 1,
-        .swizzle = {view->swizzle_r, view->swizzle_g, view->swizzle_b, view->swizzle_a},
-        .min_filter = mip_filter + state->min_img_filter, .mag_filter = state->mag_img_filter,
-        .wrap_s = wrap_s, .wrap_t = wrap_t, .level_count = 1,
-        .levels = {{.width = width, .height = height, .depth = 1, .layers = 1,
-            .row_pitch = pitch, .block_bytes = texel_bytes}},
-    };
-    memcpy(&binding.view.min_lod_bits, &state->min_lod, sizeof(state->min_lod));
-    memcpy(&binding.view.max_lod_bits, &state->max_lod, sizeof(state->max_lod));
-    binding.has_border_color = wrap_s == OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER ||
-        wrap_t == OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER;
-    if (binding.has_border_color) {
-        if (state->border_color_is_integer)
-            return false;
-        memcpy(binding.border_float, state->border_color.f, sizeof(binding.border_float));
-    }
     *out = binding;
     return true;
 }
@@ -6140,6 +6219,11 @@ static struct pipe_sampler_view *create_sampler_view(
             errno = ENOTSUP;
             return NULL;
         }
+    } else if (opengpu_resource(texture)->image.levels) {
+        if (!octx(pipe)->joint_textures || !joint_layered_view(texture, templ)) {
+            errno = ENOTSUP;
+            return NULL;
+        }
 #endif
     } else if (texture->target != PIPE_TEXTURE_2D || templ->target != PIPE_TEXTURE_2D ||
         opengpu_resource(texture)->image.levels ||
@@ -6251,7 +6335,7 @@ static void set_joint_sampler_views(struct opengpu_context *ctx, enum pipe_shade
     if (shader == PIPE_SHADER_FRAGMENT && !start && (num || unbind)) {
         struct pipe_sampler_view *legacy = bindings[0];
         pipe_sampler_view_reference(&ctx->fs_view, legacy && legacy->target == PIPE_TEXTURE_2D &&
-                                    legacy->texture->nr_samples <= 1 ? legacy : NULL);
+                                    !opengpu_resource(legacy->texture)->image.levels ? legacy : NULL);
     }
 }
 #endif
