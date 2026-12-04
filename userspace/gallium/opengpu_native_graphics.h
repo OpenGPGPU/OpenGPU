@@ -17,6 +17,7 @@ struct opengpu_native_graphics_sources {
     unsigned color_mask;
     unsigned fragment_version, fragment_writes_depth;
     unsigned dynamic_sample_rate;
+    unsigned interpolation_version;
 };
 
 /* Bounded native frontend, separate from legacy create_vs/fs_state/draw_vbo.

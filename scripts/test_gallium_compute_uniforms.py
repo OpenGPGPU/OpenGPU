@@ -553,7 +553,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         if sample_graphics and args.cpu_capture_only:
             for name in ('sample-qualifier.vert', 'sample-qualifier.frag', 'sample-qualifier-mixed.frag',
                          'sample-qualifier-uniform.frag', 'pixel-sample-mask.frag', 'minimum-sample-rate.frag',
-                         'explicit-centroid.frag', 'explicit-centroid-conflict.frag'):
+                         'explicit-centroid.frag', 'explicit-centroid-conflict.frag', 'explicit-sample-offset.frag'):
                 (sources / name).write_bytes((ROOT / 'userspace/tests/native_sample_essl' / name).read_bytes())
     elif indirect_compute:
         from test_gallium_compute_indirect import write_sources
@@ -752,10 +752,13 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         manifest = "format=1\n" + "".join(p.name + ".sha256=" + hashlib.sha256(p.read_bytes()).hexdigest() + "\n"
             for p in sorted(artifacts.iterdir()))
         (artifacts / "manifest.properties").write_text(manifest)
+    sample_profile = {}
+    if sample_graphics:
+        from test_gallium_sample_graphics_uniforms import capture_profile
+        sample_profile = capture_profile(args.profile_wire)
     (out / "result.json").write_text(json.dumps({"status": "PASS", "GPU_execution": bool(active_host),
-        **({"ownerProfile": "two-cu-vga60-owner-v2-sample-stage",
-            "ownerResourceStage": "geometry-compute-sample", "resourceDiscoveryWords": 112,
-            "nativeJobVersion": 2, "nativeFrameVersion": 3, "nativeCompletionVersion": 2,
+        **sample_profile,
+        **({"nativeJobVersion": 2, "nativeFrameVersion": 3, "nativeCompletionVersion": 2,
             "shaderABI": 1, "fullResourceQualification": False, "sampleBuiltinQualification": False,
             "hardwareKick": "modeled"} if sample_graphics else {}),
         "API_compute_enabled": False, "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),

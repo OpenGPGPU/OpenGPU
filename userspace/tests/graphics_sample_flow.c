@@ -60,8 +60,14 @@ static void check_static_sample_qualifier(struct pipe_context *pipe,const char *
     assert(!opengpu_native_fs_emit(fragment,tgsi_num_tokens(fragment),&config,&compiled));
     assert(compiled.varying_mask==(UINT64_C(0xff)<<56) && compiled.sample_varying_mask==(UINT64_C(0xf)<<60));
     errno=0;
-    assert(!opengpu_native_sample_program_create(pipe,graphics_uniform_tokens(linked,0),fragment));
-    assert(errno==ENOTSUP);
+    program=opengpu_native_sample_program_create(pipe,graphics_uniform_tokens(linked,0),fragment);
+    if(opengpu_native_sample_fragment_interpolation(&sample_cache.limits)){
+        assert(program);
+        assert(!opengpu_native_sample_program_sources(pipe,program,2,&source));
+        assert(source.fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE);
+        assert(!source.interpolation_version);
+        opengpu_native_sample_program_destroy(program);
+    }else assert(!program && errno==ENOTSUP);
     graphics_uniform_destroy(linked);
 }
 
@@ -110,24 +116,34 @@ static void check_sample_qualifier_uniforms(struct pipe_context *pipe,const char
 }
 
 static void check_pixel_interpolation(struct pipe_context *pipe,const char *directory,const char *output,
-    const char *shader,unsigned varying_components,unsigned centroid_components)
+    const char *shader,unsigned varying_components,unsigned centroid_components,bool explicit_centroid,bool requires_program)
 {
+    const bool program_interpolation=explicit_centroid &&
+        opengpu_native_sample_fragment_interpolation(&sample_cache.limits);
+    if(program_interpolation)centroid_components=0;
     char vs[4096],fs[4096],prefix[4096];
     assert(snprintf(vs,sizeof(vs),"%s/sample-qualifier.vert",directory)>0);
     assert(snprintf(fs,sizeof(fs),"%s/%s.frag",directory,shader)>0);
     assert(snprintf(prefix,sizeof(prefix),"%s/%s",output,shader)>0);
     void *linked=graphics_uniform_compile(vs,fs,prefix);assert(linked);
     struct opengpu_native_sample_program *program=opengpu_native_sample_program_create(
-        pipe,graphics_uniform_tokens(linked,0),graphics_uniform_tokens(linked,1));assert(program);
+        pipe,graphics_uniform_tokens(linked,0),graphics_uniform_tokens(linked,1));
+    if(requires_program && !program_interpolation){
+        assert(!program && errno==ENOTSUP);
+        graphics_uniform_destroy(linked);
+        return;
+    }
+    assert(program);
     struct opengpu_native_graphics_sources source;
     assert(!opengpu_native_sample_program_sources(pipe,program,2,&source));
     assert(source.fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD);
     assert(source.varying_mask[1]==((uint64_t)varying_components<<56));
     assert(source.fragment_centroid_mask==((uint64_t)centroid_components<<56) && !source.fragment_flat_mask);
+    assert(source.interpolation_version==(unsigned)program_interpolation);
     const struct drm_opengpu_native_program_view *view=&source.programs[1];
     const uint32_t *code=(const void *)(bos[view->handle].data+view->offset);
-    assert(opengpu_native_shader_validate_words_sample_inputs(code,view->bytes/4,90*512,128,1,4,0,16,4,
-        true,false,false,false));
+    assert(opengpu_native_shader_validate_words_primitive_inputs_profile(code,view->bytes/4,90*512,128,1,4,0,16,4,
+        true,false,false,true,false,program_interpolation));
 
     struct pipe_opengpu_screen *screen=opengpu_screen_gpu(pipe->screen);
     const unsigned scratch_bytes=75*128*4;
@@ -146,6 +162,13 @@ static void check_pixel_interpolation(struct pipe_context *pipe,const char *dire
         OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD);
     const unsigned centroid=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_CENTROIDMASK_WORD;
     assert(!draw.state.words[centroid] && draw.state.words[centroid+1]==(centroid_components<<24));
+    assert(draw.state.words[OPENGPU_TYPED_FRAGMENT_STATE_INTERPOLATIONPROGRAMVERSION_WORD]==
+        source.interpolation_version);
+    struct opengpu_native_draw_encoding before=draw;
+    const bool has_interpolation=opengpu_native_sample_fragment_interpolation(&sample_cache.limits);
+    source.interpolation_version=has_interpolation?2:1;
+    assert(opengpu_native_sample_draw_encode(&request,&draw)<0 && errno==(has_interpolation?EINVAL:ENOTSUP));
+    assert(!memcmp(&draw,&before,sizeof(draw)));
     pipe_opengpu_resource_destroy(screen,positions);
     pipe_opengpu_resource_destroy(screen,scratch);
     opengpu_native_sample_program_destroy(program);
@@ -207,16 +230,56 @@ static void check_minimum_sample_rate(struct pipe_context *pipe,const char *dire
     opengpu_native_sample_program_destroy(program);
 }
 
-static void check_explicit_centroid_conflict(struct pipe_context *pipe,const char *directory,const char *output)
+static void check_explicit_sample_offset(struct pipe_context *pipe,const char *directory,const char *output)
 {
     char vs[4096],fs[4096],prefix[4096];
     assert(snprintf(vs,sizeof(vs),"%s/sample-qualifier.vert",directory)>0);
-    assert(snprintf(fs,sizeof(fs),"%s/explicit-centroid-conflict.frag",directory)>0);
-    assert(snprintf(prefix,sizeof(prefix),"%s/explicit-centroid-conflict",output)>0);
+    assert(snprintf(fs,sizeof(fs),"%s/explicit-sample-offset.frag",directory)>0);
+    assert(snprintf(prefix,sizeof(prefix),"%s/explicit-sample-offset",output)>0);
     void *linked=graphics_uniform_compile(vs,fs,prefix);assert(linked);
-    assert(!opengpu_native_sample_program_create(pipe,graphics_uniform_tokens(linked,0),
-        graphics_uniform_tokens(linked,1)) && errno==ENOTSUP);
+    struct opengpu_native_sample_program *program=opengpu_native_sample_program_create(
+        pipe,graphics_uniform_tokens(linked,0),graphics_uniform_tokens(linked,1));
+    if(!opengpu_native_sample_fragment_interpolation(&sample_cache.limits)){
+        assert(!program && errno==ENOTSUP);
+        graphics_uniform_destroy(linked);
+        return;
+    }
+    assert(program);
+    uint32_t defaults[16]={0};
+    unsigned count=graphics_uniform_components(linked,1);
+    assert(count>=3 && count<=16);
+    graphics_uniform_defaults(linked,pipe,1,defaults,count);
     graphics_uniform_destroy(linked);
+    for(unsigned sampled=0;sampled<=1;sampled++){
+        pipe->set_min_samples(pipe,1+sampled);
+        struct opengpu_native_graphics_sources source;
+        assert(!opengpu_native_sample_program_sources(pipe,program,2,&source));
+        const unsigned version=sampled?6:4;
+        assert(source.fragment_version==version && source.dynamic_sample_rate==sampled);
+        assert(source.varying_mask[1]==(UINT64_C(15)<<56));
+        assert(!source.fragment_centroid_mask && !source.fragment_flat_mask);
+        assert(source.interpolation_version==OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION);
+        const struct drm_opengpu_native_program_view *view=&source.programs[1];
+        const uint32_t *code=(const void *)(bos[view->handle].data+view->offset);
+        const unsigned words=view->bytes/4, bytes=(sampled?93:90)*512;
+        assert(opengpu_native_shader_validate_words_primitive_inputs_profile(code,words,bytes,128,1,version,
+            0,16,4,true,true,false,true,false,true));
+        assert(!opengpu_native_shader_validate_words_primitive_inputs_profile(code,words,bytes,128,1,version,
+            0,16,4,true,true,false,true,false,false));
+        unsigned modes[4]={0};
+        for(unsigned i=0;i<words;i++){
+            if((code[i]&0xfc00007f)!=0x8800002b)continue;
+            const unsigned mode=(code[i]>>12)&7;
+            assert(mode>=1 && mode<=3);
+            if(mode==3)assert(((code[i]>>20)&31)==28);
+            modes[mode]++;
+        }
+        /* Mesa retains xy, xyz and xyzw destination masks in these TGSI ops. */
+        assert(modes[1]==2 && modes[2]==3 && modes[3]==4);
+    }
+    pipe->set_min_samples(pipe,1);
+    pipe->set_constant_buffer(pipe,PIPE_SHADER_FRAGMENT,0,false,NULL);
+    opengpu_native_sample_program_destroy(program);
 }
 #endif
 /* Separate compiler observation, written before private-plan construction.
@@ -352,10 +415,11 @@ int main(int argc,char **argv)
 #ifndef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
     check_static_sample_qualifier(pipe,entry.sources,entry.output);
     check_sample_qualifier_uniforms(pipe,entry.sources,entry.output);
-    check_pixel_interpolation(pipe,entry.sources,entry.output,"pixel-sample-mask",7,7);
+    check_pixel_interpolation(pipe,entry.sources,entry.output,"pixel-sample-mask",7,7,false,false);
     check_minimum_sample_rate(pipe,entry.sources,entry.output);
-    check_pixel_interpolation(pipe,entry.sources,entry.output,"explicit-centroid",15,3);
-    check_explicit_centroid_conflict(pipe,entry.sources,entry.output);
+    check_pixel_interpolation(pipe,entry.sources,entry.output,"explicit-centroid",15,3,true,false);
+    check_pixel_interpolation(pipe,entry.sources,entry.output,"explicit-centroid-conflict",15,0,true,true);
+    check_explicit_sample_offset(pipe,entry.sources,entry.output);
 #endif
     struct pipe_resource *resources[36];unsigned offsets[36],sizes[36];
     for(unsigned binding=0;binding<36;binding++){
