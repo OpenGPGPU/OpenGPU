@@ -563,7 +563,8 @@ def verify_patch_variant_code(original, observed, variant):
 
 
 def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacity=False,
-                   inner_level=1.0, second_patch=False, index_size=1, selected_levels=None):
+                   inner_level=1.0, second_patch=False, index_size=1, selected_levels=None,
+                   instance_id=None):
     low = endpoint == 'low'
 
     def uniform_signature(stage):
@@ -579,6 +580,9 @@ def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacit
         vertex_payload = fold_vertex_attributes(vertex_payload, last_vertex, full_patch=bool(endpoint))
     if endpoint:
         vertex_payload ^= 0x3f000033 if second_patch else 0x3f000037
+    if instance_id is not None:
+        vertex_id = last_patch_vertex(32, index_size) + int(second_patch)
+        vertex_payload ^= vertex_id ^ (instance_id << 6)
     last_d = 0x3f840000 + vertex + ((uniform_signature(1) ^ vertex_payload) & 0xff)
     # Only the a column moves between its endpoints. Default word one
     # selects column three of the other arrays for either selected vertex.
@@ -736,15 +740,16 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     colors = {(x, POINT_Y): tuple(channel ^ primitive_id for channel in point) for x in point_x}
     if ordinary_two_patches:
         primitives = (1, 1, 2)[tessellation_domain]
-        second = patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask, second_patch=True)
-        colors = {
-            (POINT_X, POINT_Y): tuple(word ^ (primitives - 1) for word in point),
-            (POINT_X + 1, POINT_Y): tuple(word ^ (2 * primitives - 1) for word in second),
-        }
-    if instanced_patches:
-        # Primitive IDs restart per original instance. The third instance
-        # selects the next divisor row and moves both outputs down one pixel.
-        colors.update({(x, y + 1): words for (x, y), words in tuple(colors.items())})
+        # Instance 1 overwrites instance 0. Instance 2 selects the next divisor row.
+        rows = ((POINT_Y, 1), (POINT_Y + 1, 2)) if instanced_patches else ((POINT_Y, None),)
+        colors = {}
+        for y, instance_id in rows:
+            for patch_index in range(2):
+                shade = patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask,
+                                       second_patch=patch_index == 1, index_size=index_size,
+                                       instance_id=instance_id)
+                last_primitive = (patch_index + 1) * primitives - 1
+                colors[POINT_X + patch_index, y] = tuple(word ^ last_primitive for word in shade)
     coordinate_words = tessellation_coordinate_words(tessellation_domain, tessellation_mode)
     if coordinate_words:
         pixels = ((1, 1), (2, 1), (1, 2), (2, 2))

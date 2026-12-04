@@ -13,9 +13,9 @@ struct build {
     struct opengpu_native_uniform_program p;
     struct opengpu_native_uniform_layout layout;
     struct opengpu_native_fragment_metadata_v2 *v2;
-    bool geometry_vertex;
+    bool geometry_vertex, tessellation_vertex;
     unsigned input_kind[32], output_kind[32], system_decl[32], system_array[32][4], system_kind[32];
-    unsigned depth, sample_mask, vertex_fp;
+    unsigned depth, sample_mask;
     unsigned temp_decl[32], temp[32][4], next;
     unsigned constants[13], first[13], last[13];
     unsigned input[32][4], output[32][4], input_decl[32], output_decl[32], written[32];
@@ -56,16 +56,16 @@ static void load(struct build *b, unsigned to, unsigned array)
 { address(b, array); word(b, 1u << 25 | 6u << 15 | 6u << 12 | to << 7 | 7u); }
 static void store(struct build *b, unsigned from, unsigned array)
 { address(b, array); word(b, 1u << 25 | 6u << 15 | 6u << 12 | from << 7 | 0x27u); }
-static int sources(unsigned op, bool v2, bool vertex_fp, bool geometry_vertex)
+static int sources(unsigned op, bool v2, bool tessellation_vertex, bool geometry_vertex)
 {
     switch (op) {
     case TGSI_OPCODE_END: return 0;
     case TGSI_OPCODE_MOV: return 1;
-    case TGSI_OPCODE_ADD: return v2 || vertex_fp || geometry_vertex ? 2 : -1;
+    case TGSI_OPCODE_ADD: return v2 || tessellation_vertex || geometry_vertex ? 2 : -1;
     case TGSI_OPCODE_UADD: case TGSI_OPCODE_UMUL: case TGSI_OPCODE_XOR:
     case TGSI_OPCODE_AND: case TGSI_OPCODE_OR: case TGSI_OPCODE_SHL: case TGSI_OPCODE_USHR: return 2;
     default:
-        if(vertex_fp&&op==TGSI_OPCODE_MUL)return 2;
+        if (tessellation_vertex && op == TGSI_OPCODE_MUL) return 2;
         if(v2){
             if(op==TGSI_OPCODE_UCMP)return 3;
             if(op==TGSI_OPCODE_U2F||op==TGSI_OPCODE_I2F||op==TGSI_OPCODE_F2U||op==TGSI_OPCODE_F2I)return 1;
@@ -77,6 +77,7 @@ static int sources(unsigned op, bool v2, bool vertex_fp, bool geometry_vertex)
 /* Count and validate every optional token before calling Mesa's real parser. */
 static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, unsigned next_stage)
 {
+    const bool tessellation_vertex = !stage && next_stage == PIPE_SHADER_TESS_CTRL;
     struct tgsi_header h; struct tgsi_processor p;
     memcpy(&h, t, 4); memcpy(&p, t + 1, 4);
     if (h.HeaderSize != 2 || !h.BodySize || h.BodySize > 4096 || p.Padding ||
@@ -86,6 +87,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
         unsigned n = token.NrTokens;
         if (token.Type == TGSI_TOKEN_TYPE_DECLARATION) {
             struct tgsi_declaration d; memcpy(&d, t + pos, 4);
+            const bool system_value = d.File == TGSI_FILE_SYSTEM_VALUE && (v2 || tessellation_vertex);
             if ((v2&&d.Local) || d.Array || d.Atomic || d.Padding || d.MemType ||
                 n != 2u + d.Dimension + d.Semantic + d.Interpolate) return -1;
             if (d.File == TGSI_FILE_CONSTANT) {
@@ -93,7 +95,8 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
                 if (!d.Dimension || d.Semantic || d.Interpolate || n > end - pos) return -1;
                 memcpy(&dim, t + pos + 2, 4); if (dim.Padding || dim.Index2D > 12) return -1;
             } else if (d.Dimension || (d.Interpolate && (d.File != TGSI_FILE_INPUT || !stage)) ||
-                (d.File != TGSI_FILE_INPUT && d.File != TGSI_FILE_OUTPUT && d.File != TGSI_FILE_TEMPORARY && (!v2||d.File!=TGSI_FILE_SYSTEM_VALUE))) return -1;
+                (d.File != TGSI_FILE_INPUT && d.File != TGSI_FILE_OUTPUT &&
+                 d.File != TGSI_FILE_TEMPORARY && !system_value)) return -1;
         } else if (token.Type == TGSI_TOKEN_TYPE_IMMEDIATE) {
             struct tgsi_immediate i; memcpy(&i, t + pos, 4); n = i.NrTokens;
             if (n != 5 || i.Padding || (i.DataType != TGSI_IMM_UINT32 &&
@@ -107,7 +110,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
         } else if (token.Type == TGSI_TOKEN_TYPE_INSTRUCTION) {
             struct tgsi_instruction i;
             memcpy(&i, t + pos, 4);
-            int count = sources(i.Opcode, v2, !stage && next_stage == PIPE_SHADER_TESS_CTRL,
+            int count = sources(i.Opcode, v2, tessellation_vertex,
                                 !stage && next_stage == PIPE_SHADER_GEOMETRY);
             n = i.NrTokens + 1;
             if (count < 0 || i.NumSrcRegs != (unsigned)count || i.NumDstRegs != (i.Opcode != TGSI_OPCODE_END) ||
@@ -207,6 +210,22 @@ static int declaration(struct build *b, const struct tgsi_full_declaration *d)
         if (last >= 32 || d->Declaration.Semantic) return -1;
         for (unsigned i = first; i <= last; i++) { if (b->temp_decl[i]) return -1; b->temp_decl[i] = mask; }
         return 0;
+    case TGSI_FILE_SYSTEM_VALUE: {
+        if (!b->tessellation_vertex || last >= 32 || first != last || !(mask & 1u) ||
+            !d->Declaration.Semantic || d->Declaration.Local || d->Semantic.Index ||
+            d->Semantic.StreamX || d->Semantic.StreamY || d->Semantic.StreamZ ||
+            d->Semantic.StreamW || b->system_decl[first]) return -1;
+        /* The vertex payload stores the biased vertex ID and the original
+         * zero-based instance ID after the attribute arrays. */
+        unsigned array = 4 * b->layout.attributes;
+        if (d->Semantic.Name == TGSI_SEMANTIC_INSTANCEID)
+            ++array;
+        else if (d->Semantic.Name != TGSI_SEMANTIC_VERTEXID)
+            return -1;
+        b->system_array[first][0] = array;
+        b->system_decl[first] = 1;
+        return 0;
+    }
     case TGSI_FILE_INPUT: case TGSI_FILE_OUTPUT: {
         int output = d->Declaration.File == TGSI_FILE_OUTPUT;
         if (last >= 32 || (output && !d->Declaration.Semantic)) return -1;
@@ -296,6 +315,9 @@ static int source(struct build *b, const struct tgsi_full_src_register *s, unsig
         if (b->layout.stage && b->input[i][c] >= 6)
             b->p.varying_mask |= UINT64_C(1) << (b->input[i][c] - 6);
         load(b, to, b->input[i][c]); return 0;
+    case TGSI_FILE_SYSTEM_VALUE:
+        if (i >= 32 || c || !b->system_decl[i]) return -1;
+        load(b, to, b->system_array[i][0]); return 0;
     case TGSI_FILE_IMMEDIATE:
         if ((unsigned)i >= b->immediates) return -1;
         splat(b, to, b->immediate[i][c]); return 0;
@@ -314,7 +336,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     switch (op) {
     case TGSI_OPCODE_MOV: break;
     case TGSI_OPCODE_ADD:
-        if (!b->v2 && !b->geometry_vertex && !b->vertex_fp) return -1;
+        if (!b->v2 && !b->geometry_vertex && !b->tessellation_vertex) return -1;
         f3 = 1;
         break;
     case TGSI_OPCODE_UADD: break;
@@ -328,7 +350,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         /* Explicit NEXT_TCS arithmetic is separate from FS metadata. Legacy
          * VS->FS entry points keep their original integer-only acceptance. */
         if(!b->v2){
-            if(!b->vertex_fp||(op!=TGSI_OPCODE_ADD&&op!=TGSI_OPCODE_MUL))return -1;
+            if (!b->tessellation_vertex || (op != TGSI_OPCODE_ADD && op != TGSI_OPCODE_MUL)) return -1;
             f3=1;if(op==TGSI_OPCODE_MUL)fn=0x24;break;
         }
         switch(op){
@@ -390,7 +412,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         packets_mode(tokens, layout->stage, v2 != NULL, next_stage)) return -1;
     b.layout = *layout; b.next = 2;b.v2=v2;
     b.geometry_vertex = !layout->stage && next_stage == PIPE_SHADER_GEOMETRY;
-    b.vertex_fp = !layout->stage && next_stage == PIPE_SHADER_TESS_CTRL;
+    b.tessellation_vertex = !layout->stage && next_stage == PIPE_SHADER_TESS_CTRL;
     word(&b, 0x01007557u); /* e32 VLMAX; decoder retains the task active mask. */
     word(&b, 0x00241393u); word(&b, 0x007083b3u); /* x7 = kernarg + 4*local base */
     word(&b, 0x00249293u); /* x5 = 4*trusted physical task capacity */
