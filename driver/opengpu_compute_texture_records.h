@@ -4,6 +4,7 @@
 #include "opengpu_compute_features.h"
 #include "opengpu_texture_image_format_abi.h"
 #include "opengpu_texture_image_level_abi.h"
+#include "opengpu_texture_sampler_abi.h"
 
 /* GXR1/GXB1 use the graphics word offsets but decode a two-bit stage in
  * compute. The generated graphics-only ABI describes a one-bit stage. */
@@ -13,7 +14,7 @@
 #define OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS 32u
 #define OPENGPU_COMPUTE_TEXTURE_BINDING_WORDS 16u
 #define OPENGPU_COMPUTE_TEXTURE_PACKET_WORDS 16u
-#define OPENGPU_COMPUTE_TEXTURE_SAMPLER_WORDS 16u
+#define OPENGPU_COMPUTE_TEXTURE_SAMPLER_WORDS OPENGPU_TEXTURE_SAMPLER_WORDS
 #define OPENGPU_COMPUTE_TEXTURE_IMAGE_WORDS 32u
 #define OPENGPU_COMPUTE_TEXTURE_LEVEL_WORDS 32u
 #define OPENGPU_COMPUTE_TEXTURE_CUBE_ARRAY_TARGET 4u
@@ -42,7 +43,8 @@ struct opengpu_compute_texture_packet_config {
 struct opengpu_compute_texture_sampler_config {
     u32 context, pass, generation, handle, min_filter, mag_filter;
     u32 wrap_s, wrap_t, wrap_r, min_lod_bits, max_lod_bits, compare_function;
-    bool compare_enable;
+    bool compare_enable, has_border_color;
+    u32 border_float[4], border_int[4];
 };
 
 struct opengpu_compute_texture_image_config {
@@ -172,25 +174,51 @@ static inline bool opengpu_compute_texture_lod_is_nan(u32 bits)
 
 /* Infinities and reversed clamps are legal; format compatibility is checked
  * when the selected image and sampler are used together. */
+static inline bool opengpu_compute_texture_sampler_valid(
+    const struct opengpu_compute_texture_sampler_config *s)
+{
+    if (!s)
+        return false;
+    const u32 max_wrap = s->has_border_color ? OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER :
+                                             OPENGPU_TEXTURE_SAMPLER_WRAP_MIRRORED_REPEAT;
+    return s->min_filter <= 5u && s->mag_filter <= 1u &&
+        s->wrap_s <= max_wrap && s->wrap_t <= max_wrap && s->wrap_r <= max_wrap &&
+        s->compare_function <= 7u && !opengpu_compute_texture_lod_is_nan(s->min_lod_bits) &&
+        !opengpu_compute_texture_lod_is_nan(s->max_lod_bits);
+}
+
+static inline bool opengpu_encode_texture_sampler(u32 *words, u32 capacity,
+    const struct opengpu_compute_texture_sampler_config *s)
+{
+    if (!words || !opengpu_compute_texture_sampler_valid(s))
+        return false;
+    const bool color = s->has_border_color;
+    const u32 count = color ? OPENGPU_TEXTURE_SAMPLER_COLOR_WORDS : OPENGPU_TEXTURE_SAMPLER_WORDS;
+    if (capacity < count || (color && (s->handle & 1u)))
+        return false;
+    words[0] = color ? OPENGPU_TEXTURE_SAMPLER_COLOR_MAGIC : OPENGPU_TEXTURE_SAMPLER_MAGIC;
+    words[1] = 4u * count; words[2] = OPENGPU_TEXTURE_SAMPLER_VERSION;
+    words[3] = s->context; words[4] = s->pass; words[5] = s->generation;
+    words[6] = s->handle; words[7] = s->min_filter; words[8] = s->mag_filter;
+    words[9] = s->wrap_s; words[10] = s->wrap_t; words[11] = s->wrap_r;
+    words[12] = s->min_lod_bits; words[13] = s->max_lod_bits;
+    words[14] = s->compare_enable ? 1u : 0u; words[15] = s->compare_function;
+    if (color) {
+        for (u32 i = 0; i < 4; ++i) {
+            words[OPENGPU_TEXTURE_SAMPLER_BORDERFLOAT_R_WORD + i] = s->border_float[i];
+            words[OPENGPU_TEXTURE_SAMPLER_BORDERINT_R_WORD + i] = s->border_int[i];
+        }
+        for (u32 i = OPENGPU_TEXTURE_SAMPLER_BORDERINT_A_WORD + 1u; i < count; ++i)
+            words[i] = 0;
+    }
+    return true;
+}
+
 static inline bool opengpu_encode_compute_texture_sampler(
     u32 words[OPENGPU_COMPUTE_TEXTURE_SAMPLER_WORDS],
     const struct opengpu_compute_texture_sampler_config *s)
 {
-    u32 result[OPENGPU_COMPUTE_TEXTURE_SAMPLER_WORDS] = {0};
-    if (!words || !s || s->min_filter > 5u || s->mag_filter > 1u ||
-        s->wrap_s > 2u || s->wrap_t > 2u || s->wrap_r > 2u ||
-        s->compare_function > 7u || opengpu_compute_texture_lod_is_nan(s->min_lod_bits) ||
-        opengpu_compute_texture_lod_is_nan(s->max_lod_bits))
-        return false;
-    result[0] = 0x47585301u; result[1] = 64; result[2] = 1;
-    result[3] = s->context; result[4] = s->pass; result[5] = s->generation;
-    result[6] = s->handle; result[7] = s->min_filter; result[8] = s->mag_filter;
-    result[9] = s->wrap_s; result[10] = s->wrap_t; result[11] = s->wrap_r;
-    result[12] = s->min_lod_bits; result[13] = s->max_lod_bits;
-    result[14] = s->compare_enable ? 1u : 0u; result[15] = s->compare_function;
-    for (unsigned i = 0; i < OPENGPU_COMPUTE_TEXTURE_SAMPLER_WORDS; ++i)
-        words[i] = result[i];
-    return true;
+    return opengpu_encode_texture_sampler(words, OPENGPU_COMPUTE_TEXTURE_SAMPLER_WORDS, s);
 }
 
 /* This checks the fixed image header and the first selectable level record.

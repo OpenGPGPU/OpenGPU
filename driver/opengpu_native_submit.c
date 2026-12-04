@@ -927,17 +927,27 @@ struct joint_texture_capture {
 };
 
 static int joint_texture_binding(const struct drm_opengpu_joint_texture_binding *input,
+    const struct drm_opengpu_joint_texture_binding_v2 *color,
     struct opengpu_six_stage_texture_binding_source *binding, struct opengpu_compute_texture_level_config *levels)
 {
     const struct drm_opengpu_compute_texture_view *view = &input->view;
     bool buffer = view->target == OPENGPU_TEXTURE_BUFFER_TARGET;
     bool multisample = opengpu_compute_texture_target_multisample(view->target);
+    bool has_border = color && (color->border_flags & OPENGPU_JOINT_TEXTURE_HAS_BORDER_COLOR);
 
     if (!input->texels.handle || !input->texels.bytes || view->slot || view->pad ||
         !view->level_count || view->level_count > OPENGPU_COMPUTE_TEXTURE_LEVEL_SLOTS ||
         (!buffer && !multisample && view->compare_enable > 1) ||
         ((buffer || multisample) && view->level_count != 1))
         return -EINVAL;
+    if (color) {
+        if (color->pad || (color->border_flags & ~OPENGPU_JOINT_TEXTURE_HAS_BORDER_COLOR) ||
+            (has_border && (buffer || multisample)))
+            return -EINVAL;
+        for (u32 i = 0; !has_border && i < 4; ++i)
+            if (color->border_float[i] || color->border_int[i])
+                return -EINVAL;
+    }
     *binding = (struct opengpu_six_stage_texture_binding_source) {
         .texels = input->texels,
         .image = {
@@ -952,9 +962,14 @@ static int joint_texture_binding(const struct drm_opengpu_joint_texture_binding 
             .wrap_s = view->wrap_s, .wrap_t = view->wrap_t, .wrap_r = view->wrap_r,
             .min_lod_bits = view->min_lod_bits, .max_lod_bits = view->max_lod_bits,
             .compare_enable = !!view->compare_enable, .compare_function = view->compare_function,
+            .has_border_color = has_border,
         },
         .levels = levels, .level_count = view->level_count,
     };
+    if (has_border) {
+        memcpy(binding->sampler.border_float, color->border_float, sizeof(color->border_float));
+        memcpy(binding->sampler.border_int, color->border_int, sizeof(color->border_int));
+    }
     memcpy(binding->image.swizzle, view->swizzle, sizeof(binding->image.swizzle));
     for (u32 i = 0; i < view->level_count; ++i) {
         const struct drm_opengpu_compute_texture_level *level = &view->levels[i];
@@ -983,7 +998,7 @@ static int joint_texture_binding(const struct drm_opengpu_joint_texture_binding 
 static int joint_capture_textures(u64 pointer, struct joint_texture_capture **out)
 {
     struct drm_opengpu_joint_texture_bindings *list;
-    struct drm_opengpu_joint_texture_binding *bindings;
+    void *bindings;
     struct joint_texture_capture *capture;
     u32 seen[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT][3] = {0};
     int ret = -EINVAL;
@@ -994,9 +1009,13 @@ static int joint_capture_textures(u64 pointer, struct joint_texture_capture **ou
     if (IS_ERR(list))
         return PTR_ERR(list);
     if (!list->count || list->count > OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
-        list->pad || !list->bindings || !native_pointer_valid(list->bindings))
+        (list->version && list->version != OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION) ||
+        !list->bindings || !native_pointer_valid(list->bindings))
         goto free_list;
-    bindings = vmemdup_user(u64_to_user_ptr(list->bindings), list->count * sizeof(*bindings));
+    const bool extended = list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION;
+    const size_t stride = extended ? sizeof(struct drm_opengpu_joint_texture_binding_v2) :
+                                     sizeof(struct drm_opengpu_joint_texture_binding);
+    bindings = vmemdup_user(u64_to_user_ptr(list->bindings), list->count * stride);
     if (IS_ERR(bindings)) {
         ret = PTR_ERR(bindings);
         goto free_list;
@@ -1007,7 +1026,10 @@ static int joint_capture_textures(u64 pointer, struct joint_texture_capture **ou
         goto free_bindings;
     }
     for (u32 i = 0; i < list->count; ++i) {
-        const struct drm_opengpu_joint_texture_binding *input = &bindings[i];
+        const struct drm_opengpu_joint_texture_binding_v2 *color = extended ?
+            &((const struct drm_opengpu_joint_texture_binding_v2 *)bindings)[i] : NULL;
+        const struct drm_opengpu_joint_texture_binding *input = color ? &color->binding :
+            &((const struct drm_opengpu_joint_texture_binding *)bindings)[i];
         u32 stage = input->stage, unit = input->unit, slot, bit;
         struct opengpu_six_stage_texture_stage_source *target;
         struct opengpu_six_stage_texture_map *map;
@@ -1024,7 +1046,7 @@ static int joint_capture_textures(u64 pointer, struct joint_texture_capture **ou
             ret = -EINVAL;
             goto free_capture;
         }
-        ret = joint_texture_binding(input, &capture->bindings[stage][slot], capture->levels[i]);
+        ret = joint_texture_binding(input, color, &capture->bindings[stage][slot], capture->levels[i]);
         if (ret)
             goto free_capture;
         map->units[slot] = unit;

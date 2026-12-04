@@ -55,16 +55,24 @@ static bool snapshot_geometry_textures(const struct opengpu_private_snapshot *ow
             return false;
         u32 count = words[OPENGPU_SIX_STAGE_TEXTURE_ROOT_BINDINGCOUNT_WORD];
         u64 size = opengpu_compute_texture_table_bytes(count);
+        bool buffer_only = !words[OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSBASE_WORD];
+        u32 sampler_stride = OPENGPU_TEXTURE_SAMPLER_BYTES;
+        if (!size)
+            return false;
+        if (!buffer_only && root->bytes == opengpu_texture_table_bytes(count, OPENGPU_TEXTURE_SAMPLER_COLOR_BYTES)) {
+            sampler_stride = OPENGPU_TEXTURE_SAMPLER_COLOR_BYTES;
+            size = root->bytes;
+        }
+        if (size != root->bytes || (u64)address + size > (1ULL << 32))
+            return false;
         u64 bindings = (u64)address + OPENGPU_SIX_STAGE_TEXTURE_ROOT_BYTES;
         u64 images = bindings + count * 64u;
         u64 samplers = images + count * 128u;
-        bool buffer_only = !words[OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSBASE_WORD];
-        if (!size || size != root->bytes || (u64)address + size > (1ULL << 32))
-            return false;
         config = (struct opengpu_compute_texture_root_config) {
             .context=entry[4], .pass=entry[5], .generation=entry[6], .count=count,
             .bindings_base=(u32)bindings, .bindings_limit=images, .images_base=(u32)images, .images_limit=samplers,
-            .samplers_base=buffer_only ? 0 : (u32)samplers, .samplers_limit=buffer_only ? 0 : samplers + count * 64u,
+            .samplers_base=buffer_only ? 0 : (u32)samplers,
+            .samplers_limit=buffer_only ? 0 : samplers + count * sampler_stride,
             .buffer_only=buffer_only,
         };
         if (!opengpu_encode_six_stage_texture_root(expected, &config, stage, &maps[stage]) ||

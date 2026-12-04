@@ -40,7 +40,7 @@ static inline bool opengpu_compute_texture_bound_view(
     sampler.context=0; sampler.pass=0; sampler.generation=0; sampler.handle=0;
     if (!opengpu_encode_compute_texture_image(scratch, &image) ||
         (image.target != OPENGPU_TEXTURE_BUFFER_TARGET &&
-         !opengpu_encode_compute_texture_sampler(scratch, &sampler)))
+         !opengpu_compute_texture_sampler_valid(&sampler)))
         return false;
     for (u32 i = 0; i < level_count; ++i) {
         struct opengpu_compute_texture_level_config level = levels_in[i];

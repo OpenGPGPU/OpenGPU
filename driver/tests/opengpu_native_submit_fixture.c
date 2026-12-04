@@ -1197,6 +1197,20 @@ static void test_joint_geometry_texture_submit(void)
     assert(native_kernel_submit_joint_geometry(session,request,NULL,NULL)==-ETIMEDOUT);
     assert(!session->count && image->refs==1 && !session->sync[1].fence && request->joint.fence_seqno==0xfeed);
     image->resv.write->signaled=true;
+    struct drm_opengpu_joint_texture_binding_v2 colored = {
+        .binding = bindings[0], .border_float = {0x3f400000u}, .border_int = {263},
+    };
+    colored.binding.view.wrap_s = OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER;
+    list.bindings = (uintptr_t)&colored;
+    list.version = OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION;
+    assert(joint_capture_textures((uintptr_t)&list,&captured)==-EINVAL && !captured);
+    colored.border_flags = OPENGPU_JOINT_TEXTURE_HAS_BORDER_COLOR;
+    colored.pad = 1;
+    assert(joint_capture_textures((uintptr_t)&list,&captured)==-EINVAL && !captured);
+    colored.pad = 0;
+    colored.binding.view.target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS;
+    assert(joint_capture_textures((uintptr_t)&list,&captured)==-EINVAL && !captured);
+    colored.binding.view.target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
     assert(!native_kernel_submit_joint_geometry(session,request,NULL,NULL));
     assert(session->count==1 && image->refs==2 && session->sync[1].fence && request->joint.fence_seqno!=0xfeed);
     const struct opengpu_sched_job *job=native_record(session,0);
@@ -1206,11 +1220,16 @@ static void test_joint_geometry_texture_submit(void)
     texture_root=test_read_va(session,entry);
     assert(test_read_va(session,table)==0x47474102 && test_read_va(session,texture_root)==0x47585202);
     assert(test_read_va(session,entry+4)==1 && test_read_va(session,entry+8)==95);
+    u32 sampler = test_read_va(session, texture_root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSBASE_WORD);
+    assert(test_read_va(session, texture_root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSLIMIT_WORD) == sampler + 128);
+    assert(test_read_va(session, sampler) == OPENGPU_TEXTURE_SAMPLER_COLOR_MAGIC);
+    assert(test_read_va(session, sampler + 4 * OPENGPU_TEXTURE_SAMPLER_BORDERFLOAT_R_WORD) == 0x3f400000u);
+    assert(test_read_va(session, sampler + 4 * OPENGPU_TEXTURE_SAMPLER_BORDERINT_R_WORD) == 263);
     assert(!native_kernel_original_close(session,texels) && image->refs==1);
     assert(!native_kernel_retire(session,0,-ECANCELED));
     assert(!image->refs && !session->gpu.mmu.snapshot_leases && !session->context.vm.reservations);
     assert(!native_kernel_session_destroy(session));
-    puts("checked texture ioctl: combined96, producer wait, placed GGA2, retained original and queued cancellation PASS (C only)");
+    puts("checked texture ioctl: combined96, border color, producer wait, placed GGA2, retained original and queued cancellation PASS (C only)");
 }
 
 int OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN(void)

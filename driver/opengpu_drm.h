@@ -871,9 +871,20 @@ struct drm_opengpu_joint_texture_binding {
     struct drm_opengpu_compute_uniform_view texels;
     struct drm_opengpu_compute_texture_view view;
 };
+/* Version zero uses the original entry above. Version two appends optional
+ * floating-point and integer border colors to each entry. Absent colors and
+ * reserved fields are zero. Samplerless views cannot carry a color. */
+#define OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION 2u
+#define OPENGPU_JOINT_TEXTURE_HAS_BORDER_COLOR (1u << 0)
+struct drm_opengpu_joint_texture_binding_v2 {
+    struct drm_opengpu_joint_texture_binding binding;
+    __u32 border_flags, pad;
+    __u32 border_float[4], border_int[4];
+};
 struct drm_opengpu_joint_texture_bindings {
     __aligned_u64 bindings;
-    __u32 count, pad;
+    __u32 count;
+    union { __u32 pad; __u32 version; };
 };
 /* Version 1 uses the common submission arrays with a GNQ7/8/9 root and
  * an additional immutable GS plan array of joint.range_count records.
