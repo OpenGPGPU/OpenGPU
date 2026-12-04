@@ -25,7 +25,7 @@ struct opengpu_screen {
     struct pipe_opengpu_screen *gpu;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     struct opengpu_native_frame_limits joint_frame;
-    bool joint_feedback;
+    bool joint_feedback, joint_textures;
 #endif
 };
 
@@ -55,6 +55,12 @@ bool opengpu_screen_joint_feedback(struct pipe_screen *screen)
 {
     const struct opengpu_screen *gpu = oscreen(screen);
     return gpu->joint_frame.width && gpu->joint_feedback;
+}
+
+bool opengpu_screen_joint_textures(struct pipe_screen *screen)
+{
+    const struct opengpu_screen *gpu = oscreen(screen);
+    return gpu->joint_frame.width && gpu->joint_textures;
 }
 #endif
 
@@ -340,10 +346,15 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
     }
     if (target == PIPE_BUFFER && (bindings & (PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SHADER_IMAGE))) {
         struct pipe_opengpu_screen *gpu=oscreen(screen)->gpu;
-        if ((bindings & PIPE_BIND_SAMPLER_VIEW) &&
-            (!pipe_opengpu_screen_compute_buffer_textures(gpu) ||
-             opengpu_buffer_sampler_format(format)<0 ||
-             !opengpu_texture_buffer_format_bytes((unsigned)opengpu_buffer_sampler_format(format)))) return false;
+        if (bindings & PIPE_BIND_SAMPLER_VIEW) {
+            bool buffer_textures = pipe_opengpu_screen_compute_buffer_textures(gpu);
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+            buffer_textures |= opengpu_screen_joint_textures(screen);
+#endif
+            int native = opengpu_buffer_sampler_format(format);
+            if (!buffer_textures || native < 0 || !opengpu_texture_buffer_format_bytes((unsigned)native))
+                return false;
+        }
         if ((bindings & PIPE_BIND_SHADER_IMAGE) &&
             (!pipe_opengpu_screen_compute_buffer_images(gpu) ||
              opengpu_buffer_image_format(format)<0)) return false;
@@ -733,6 +744,7 @@ struct pipe_screen *opengpu_drm_screen_create(
         if (!opengpu_native_joint_geometry_runtime_query(pipe_opengpu_screen_fd(screen->gpu), &runtime)) {
             opengpu_native_frame_limits_gnc5(&runtime.frame, &screen->joint_frame);
             screen->joint_feedback = runtime.transform_feedback;
+            screen->joint_textures = runtime.checked_textures;
         }
         errno = saved;
     }

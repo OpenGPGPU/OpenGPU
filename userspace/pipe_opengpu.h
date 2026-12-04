@@ -158,6 +158,9 @@ struct pipe_opengpu_uniform_view {
  * Borrowed source only, with live same-screen membership and exact bounds. */
 int pipe_opengpu_native_source_view(struct pipe_opengpu_screen *screen,
     const struct pipe_opengpu_uniform_view *view, struct drm_opengpu_compute_uniform_view *output);
+/* Checked texture submissions can also retain typed linear 2D allocations. */
+int pipe_opengpu_native_texture_source_view(struct pipe_opengpu_screen *screen,
+    const struct pipe_opengpu_uniform_view *view, struct drm_opengpu_compute_uniform_view *output);
 /* Borrowed source views. The eventual native submission must independently
  * snapshot data after producer fences and retain its own job references. */
 struct pipe_opengpu_native_uniform_plan {

@@ -46,7 +46,7 @@ static void envelope(uint32_t *w,uint32_t magic,unsigned bytes)
 static bool empty(const struct opengpu_native_joint_view *v)
 {return !v->resource&&!v->offset&&!v->bytes;}
 static int hold_original(struct opengpu_native_joint_build_source *s,
-    const struct opengpu_native_joint_view *v, struct drm_opengpu_compute_uniform_view *out)
+    const struct opengpu_native_joint_view *v, struct drm_opengpu_compute_uniform_view *out, bool texture)
 {
     struct drm_opengpu_compute_uniform_view result={0};
     if(empty(v)){*out=result;return 0;}
@@ -56,7 +56,10 @@ static int hold_original(struct opengpu_native_joint_build_source *s,
      * caller-supplied integer handle is an original-object authority. */
     pipe_resource_reference(&s->holds[s->held],v->resource);s->held++;
     struct pipe_opengpu_uniform_view view={opengpu_resource(v->resource)->gpu,v->offset,v->bytes};
-    if(pipe_opengpu_native_source_view(opengpu_screen_gpu(s->context->screen),&view,&result))return -1;
+    struct pipe_opengpu_screen *screen = opengpu_screen_gpu(s->context->screen);
+    int ret = texture ? pipe_opengpu_native_texture_source_view(screen, &view, &result) :
+        pipe_opengpu_native_source_view(screen, &view, &result);
+    if (ret) return -1;
     *out=result;return 0;
 }
 static int hold(struct opengpu_native_joint_build_source *s,const struct opengpu_native_joint_view *v,
@@ -66,7 +69,7 @@ static int hold(struct opengpu_native_joint_build_source *s,const struct opengpu
         (v->resource->target != PIPE_BUFFER &&
          (!image || v->resource->target != PIPE_TEXTURE_2D || !opengpu_resource(v->resource)->joint_color))))
         return -1;
-    return hold_original(s, v, out);
+    return hold_original(s, v, out, false);
 }
 
 static int hold_texture(struct opengpu_native_joint_build_source *s,
@@ -84,7 +87,7 @@ static int hold_texture(struct opengpu_native_joint_build_source *s,
     *out = (struct drm_opengpu_joint_texture_binding){
         .stage = texture->stage, .unit = texture->unit, .view = texture->view
     };
-    return hold_original(s, &texture->texels, &out->texels);
+    return hold_original(s, &texture->texels, &out->texels, true);
 }
 static int gem(struct opengpu_native_joint_build_source *s,const struct opengpu_native_joint_view *v,
     struct opengpu_native_frame_gem *out)

@@ -10,6 +10,7 @@
 #include <drm/drm_mode.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1103,15 +1104,16 @@ int pipe_opengpu_screen_native_layout(struct pipe_opengpu_screen *screen,
     *out = layout; return 0;
 }
 
-int pipe_opengpu_native_source_view(struct pipe_opengpu_screen *screen,
-    const struct pipe_opengpu_uniform_view *view, struct drm_opengpu_compute_uniform_view *output)
+static int native_source_view(struct pipe_opengpu_screen *screen,
+    const struct pipe_opengpu_uniform_view *view, struct drm_opengpu_compute_uniform_view *output, bool texture)
 {
     const struct pipe_opengpu_resource *resource;
     if (!screen || !view || !output || !view->resource || !view->bytes || view->bytes>UINT32_MAX) {
         errno=EINVAL;return -1;
     }
     for (resource=screen->resources;resource && resource!=view->resource;resource=resource->next) {}
-    if (!resource || !resource->buffer.handle || resource->width || resource->height || resource->pitch ||
+    if (!resource || !resource->buffer.handle ||
+        (!texture && (resource->width || resource->height || resource->pitch)) ||
         view->offset>resource->buffer.size || view->bytes>resource->buffer.size-view->offset) {
         errno=EINVAL;return -1;
     }
@@ -1212,6 +1214,18 @@ int pipe_opengpu_uniform_view_validate(const struct pipe_opengpu_screen *screen,
         v->bytes > (slot ? 16384u : 4096u) ||
         v->offset > size || v->bytes > size - v->offset) { errno = EINVAL; return -1; }
     return 0;
+}
+
+int pipe_opengpu_native_source_view(struct pipe_opengpu_screen *screen,
+    const struct pipe_opengpu_uniform_view *view, struct drm_opengpu_compute_uniform_view *output)
+{
+    return native_source_view(screen, view, output, false);
+}
+
+int pipe_opengpu_native_texture_source_view(struct pipe_opengpu_screen *screen,
+    const struct pipe_opengpu_uniform_view *view, struct drm_opengpu_compute_uniform_view *output)
+{
+    return native_source_view(screen, view, output, true);
 }
 
 static int remember_compute_write(struct pipe_opengpu_context *ctx,
