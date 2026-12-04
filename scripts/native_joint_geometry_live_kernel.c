@@ -405,6 +405,10 @@ static void joint_geometry_live_drain_companion(struct native_kernel_session *se
     live_require(!native_kernel_drain_companion(session,index,&receipt,path),"joint geometry companion IRQ drain");
 }
 
+#ifndef OPENGPU_TEST_GEOMETRY_DRAW_CYCLES
+#define OPENGPU_TEST_GEOMETRY_DRAW_CYCLES 100000000
+#endif
+
 void joint_geometry_live_run(struct native_kernel_session *session,unsigned count,bool cpu_preflight,
     enum joint_geometry_live_recipe recipe,bool geometry_first)
 {
@@ -416,7 +420,8 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
     live_require(!geometry_first || paired,"geometry-first retirement requires a paired recipe");
     if(cpu_preflight) {
         live_path(path,"record-0.capture");
-        live_require(!native_kernel_capture(session,0,path,100000000,32),"joint geometry preflight capture");
+        live_require(!native_kernel_capture(session,0,path,OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32),
+            "joint geometry preflight capture");
 #ifdef OPENGPU_MESA_JOINT_GEOMETRY
         puts("Original Mesa private geometry DRM and Sv32 preflight PASS. DUT=false; fence=pending");
 #else
@@ -456,7 +461,7 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
             error=native_kernel_capture_joint_uniform_read_fault(session,i,path,100000000,32);
         else if(read_fault)error=capture_read_fault(session,i,path,100000000,32);
         else if(write_fault)error=native_kernel_capture_joint_write_fault(session,i,path,100000000,32);
-        else error=native_kernel_capture(session,i,path,paired?1000000:100000000,32);
+        else error=native_kernel_capture(session,i,path,paired?1000000:OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32);
         live_require(!error,"joint geometry capture enqueue");
         if(cancel) {
             joint_geometry_live_cancel(session,i);
