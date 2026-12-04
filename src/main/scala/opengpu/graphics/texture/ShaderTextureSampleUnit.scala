@@ -212,7 +212,9 @@ class ShaderTextureSampleUnit(
         .elsewhen(
           malformed || binding.identity.asUInt =/= request.identity.asUInt || binding.stage =/= stage.U || binding.unit =/= request.unit
         ) { fail(7.U, 2.U); phase := State.finish }
-        .elsewhen(binding.expectedType > 2.U || binding.target > 3.U) { fail(1.U, 2.U); phase := State.finish }
+        .elsewhen(binding.expectedType > 2.U || binding.target > TextureImageTarget.cubeArray.U) {
+          fail(1.U, 2.U); phase := State.finish
+        }
         .otherwise { phase := State.offerSample }
     }
     is(State.offerSample) { when(sample.io.in.fire) { started := true.B; phase := State.waitSample } }

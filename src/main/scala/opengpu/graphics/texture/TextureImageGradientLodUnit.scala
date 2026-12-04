@@ -63,7 +63,8 @@ class TextureImageGradientLodUnit extends Module {
     is(State.check) {
       val admitted =
         sample.image.validBinding && sample.image.status === 0.U && sample.sampler.validSampler && sample.sampler.status === 0.U &&
-          sample.image.level === sample.image.baseLevel && sample.image.view.level === sample.image.baseLevel && sample.tag === request.prepared.tag && target <= 3.U
+          sample.image.level === sample.image.baseLevel && sample.image.view.level === sample.image.baseLevel &&
+          sample.tag === request.prepared.tag && target <= TextureImageTarget.cubeArray.U
       val badGradient = !request.extended && request.gradients
         .flatMap(_.zipWithIndex.map { case (v, a) =>
           (if (a == 2) volume || cubeTarget else true.B) && v(30, 23) === 255.U

@@ -64,7 +64,10 @@ class TextureImageSampleUnit(
   private val quad = Module(new TextureQuadGradientUnit); private val bias = Module(new TextureLodBiasUnit)
   quad.io.in.valid := phase === State.offerQuad; quad.io.in.bits.coordinates := request.quadCoordinates
   quad.io.in.bits.validMask := request.quadValidMask; quad.io.in.bits.lane := request.quadLane
-  quad.io.in.bits.dimensions := Mux(request.preparation.target === 2.U || request.preparation.target === 3.U, 3.U, 2.U);
+  private def usesThirdCoordinate(target: UInt): Bool =
+    target === TextureImageTarget.cube.U || target === TextureImageTarget.image3D.U ||
+      target === TextureImageTarget.cubeArray.U
+  quad.io.in.bits.dimensions := Mux(usesThirdCoordinate(request.preparation.target), 3.U, 2.U)
   quad.io.in.bits.tag := request.preparation.tag
   quad.io.out.ready := phase === State.waitQuad; quad.io.cancel := quadStarted && (io.cancel || status === 4.U)
   bias.io.in.valid := phase === State.offerBias; bias.io.in.bits.lod := prepared.lod;
@@ -116,7 +119,7 @@ class TextureImageSampleUnit(
         biasStarted := false.B
         sampled := 0.U.asTypeOf(sampled); phase := State.offerPreparation
         val q = io.in.bits;
-        val third = q.preparation.target === 2.U || q.preparation.target === 3.U || q.preparation.target === 4.U
+        val third = usesThirdCoordinate(q.preparation.target)
         val mismatched = q.preparation.coordinates.zipWithIndex
           .map { case (v, a) => (if (a == 2) third else true.B) && v =/= q.quadCoordinates(q.quadLane)(a) }
           .reduce(_ || _)

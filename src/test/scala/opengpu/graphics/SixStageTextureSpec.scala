@@ -153,10 +153,19 @@ class SixStageTextureSpec extends AnyFlatSpec {
     def clear(): Unit = {
       d.io.busy.expect(false.B); d.io.clearParameters.poke(true.B); tick(); d.io.clearParameters.poke(false.B)
     }
-    def issue(fn: Int, left: BigInt, right: BigInt, field: Int = 0, param: Boolean = false): Unit = {
+    def issue(
+        fn: Int,
+        left: BigInt,
+        right: BigInt,
+        field: Int = 0,
+        param: Boolean = false,
+        active: Option[BigInt] = None
+    ): Unit = {
       context(); zero(d.io.in.bits); val q = d.io.in.bits
       q.decode.instruction.poke(instruction(fn, field, param).U); q.decode.warpId.poke(1.U)
-      q.decode.pc.poke(0x200.U); q.decode.activeMask.poke("hffff".U); q.rs1Data.poke(left.U); q.rs2Data.poke(right.U)
+      q.decode.pc.poke(0x200.U)
+      q.decode.activeMask.poke(active.getOrElse((BigInt(1) << q.decode.activeMask.getWidth) - 1).U)
+      q.rs1Data.poke(left.U); q.rs2Data.poke(right.U)
       d.io.in.valid.poke(true.B); until(d.io.in.ready.peek().litToBoolean); tick(); d.io.in.valid.poke(false.B)
     }
     def finish(expected: BigInt, success: Boolean = true, hardFault: Boolean = false): Unit = {
@@ -170,6 +179,9 @@ class SixStageTextureSpec extends AnyFlatSpec {
     }
     def parameters(sample: Boolean): Unit = {
       val words = Seq[BigInt](if (sample) 0x3f000000 else 0, if (sample) 0x3f000000 else 0) ++ Seq.fill[BigInt](14)(0)
+      parameters(words)
+    }
+    def parameters(words: Seq[BigInt]): Unit = {
       for (pair <- 0 until 8) {
         val before = memory.seen.size; issue(3, words(pair * 2), words(pair * 2 + 1), pair, true)
         finish(0); assert(memory.seen.size == before, "parameter operation accessed memory")
@@ -215,6 +227,64 @@ class SixStageTextureSpec extends AnyFlatSpec {
     simulate(new NativeShaderTextureUnit(GpuConfig(), stage = stage)) { d =>
       val t = new Driver(d, stage, false); t.install(); t.issue(6, 95, 0); t.finish(0, success = false)
       assert(t.memory.seen.isEmpty, "old dialect read a GXR2 root")
+    }
+  }
+  it should "sample and gather checked cube arrays and return the cube count at either mip" in {
+    val config = GpuConfig(lanes = 4, warps = 2)
+    simulate(new NativeShaderTextureUnit(config, stage = 1, sixStageTexture = true)) { d =>
+      val t = new Driver(d, 1); t.install(); t.clear()
+      val target = TextureImageTarget.cubeArray
+      val cubes = 3
+      val faces = 6 * cubes
+      val pitch = 64
+      val mip = allocation + faces * pitch
+      val end = mip + faces * pitch
+      t.put(bindings + 17 * 64 + 11 * 4, target)
+      for (
+        (word, data) <- Seq[(Int, BigInt)](
+          7 -> target,
+          10 -> 1,
+          11 -> 2,
+          12 -> 2,
+          14 -> cubes,
+          16 -> end,
+          20 -> (levels + 256)
+        )
+      ) t.put(images + word * 4, data)
+      val identityWords = Seq[BigInt](7, 11, 13)
+      for (level <- 0 to 1) {
+        val n = 2 >> level
+        val base = if (level == 0) allocation else mip
+        t.words(
+          levels + 128 * level,
+          Seq[BigInt](0x47584c01, 128, 1) ++ identityWords ++
+            Seq[BigInt](level, target, level, allocation, end, 0, base, n, n, 1, cubes, 4 * n, 0, 0, 0, pitch, 0, 0, 4),
+          32
+        )
+        for (face <- 0 until faces; texel <- 0 until n * n)
+          t.put(base + face * pitch + texel * 4, 256 * (level + 1) + face * 8 + texel)
+      }
+      t.put(samplers + 7 * 4, 2) // Nearest texel, nearest mip.
+      for (level <- 0 to 1; component <- 0 to 2) {
+        val before = t.memory.seen.size
+        t.issue(6, 95, level, component); t.finish(if (component == 2) cubes else 2 >> level)
+        assert(t.memory.seen.drop(before).forall(_.address < allocation))
+      }
+      val one = BigInt(0x3f800000)
+      t.parameters(Seq[BigInt](one, 0, 0, one) ++ Seq.fill[BigInt](12)(0))
+      val face = 6 // Cube 1, +X face.
+      for ((texel, tap) <- Seq(2, 3, 1, 0).zipWithIndex) {
+        val before = t.memory.seen.size
+        t.issue(28, 95, 0, tap); t.finish(256 + face * 8 + texel)
+        assert(
+          t.memory.seen.drop(before).filter(_.address >= allocation).map(_.address).distinct ==
+            Seq(allocation + face * pitch)
+        )
+      }
+      t.issue(4, 95, 1); t.finish(256 + face * 8 + 3)
+      // Only Z varies across the quad. Projecting its derivative onto +X gives lambda 1.
+      t.issue(3, BigInt(0x40000000), one, 1, param = true, active = Some(BigInt(10))); t.finish(0)
+      t.issue(4, 95, 0); t.finish(512 + face * 8)
     }
   }
   it should "execute checked compute API unit 95 with a protected root and reuse the legacy dialect" in {
