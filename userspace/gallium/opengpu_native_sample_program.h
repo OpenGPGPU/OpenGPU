@@ -8,9 +8,13 @@
  * screen flags and old native runtime/query methods remain unchanged. */
 int opengpu_native_sample_context_bootstrap(struct pipe_context *,const struct opengpu_native_sample_runtime *);
 int opengpu_native_sample_context_runtime(struct pipe_context *,struct opengpu_native_sample_runtime *,unsigned *);
-struct opengpu_native_graphics_program *opengpu_native_sample_program_create(struct pipe_context *,const void *,const void *);
-int opengpu_native_sample_program_sources(struct pipe_context *,const struct opengpu_native_graphics_program *,
-    struct opengpu_native_graphics_sources *);
+struct opengpu_native_sample_program;
+struct opengpu_native_sample_program *opengpu_native_sample_program_create(struct pipe_context *,const void *,const void *);
+void opengpu_native_sample_program_destroy(struct opengpu_native_sample_program *);
+/* Capture the code selected by the bound Gallium minimum for this raster
+ * sample mode. The program and context own the views through submission. */
+int opengpu_native_sample_program_sources(struct pipe_context *,struct opengpu_native_sample_program *,
+    unsigned sample_mode,struct opengpu_native_graphics_sources *);
 /* Multisampled draws capture the bound Gallium alpha-to-coverage state.
  * An enabled state requires GSS2. Failure leaves the encoding untouched. */
 int opengpu_native_sample_draw_encode(const struct opengpu_native_draw_request *,struct opengpu_native_draw_encoding *);

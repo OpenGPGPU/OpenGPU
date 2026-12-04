@@ -30,7 +30,7 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_c
     struct pipe_context *pipe, const void *vertex_tokens, const void *fragment_tokens,
     const struct opengpu_native_runtime *runtime, const struct opengpu_native_fragment_program_v2 *fragment)
 {
-    if (!pipe || !vertex_tokens || !fragment_tokens || !runtime) { errno=EINVAL;return NULL; }
+    if (!pipe || !vertex_tokens || (!fragment_tokens && !fragment) || !runtime) { errno=EINVAL;return NULL; }
     if (fragment) {
         const unsigned version=fragment->metadata.abi_version;
         if ((version!=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE &&
