@@ -57,16 +57,19 @@ class TessellationTriangleGeneratorSpec extends AnyFlatSpec {
         assert(n < 300000, "triangle generation timed out"); d.io.out.ready.poke(false.B); finish(0, out.size);
         out.toVector
       }
+      val maxOuter = Vector(64f, 64f, 64f, 1f)
       val cases = Vector(
         (Vector(1f, 1f, 1f, 1f), 1f, 0),
         (Vector(4f, 3f, 2f, 1f), 1f, 0),
         (Vector(5f, 2f, 7f, 1f), 5f, 0),
         (Vector(2.25f, 3.5f, 4.25f, 1f), 3.25f, 1),
         (Vector(2f, 1f, 3f, 1f), 2.5f, 2),
-        (Vector(64f, 1f, 1f, 1f), 64f, 0)
+        (Vector(64f, 1f, 1f, 1f), 64f, 0),
+        (maxOuter, 64f, 0)
       )
       for ((outer, inner, spacing) <- cases) {
         val points = collect(outer, inner, spacing, points = true, clockwise = false).map(_.head)
+        if (outer == maxOuter) assert(points.size == 3169)
         val boundarySegments = outer
           .take(3)
           .map { level =>
@@ -76,6 +79,7 @@ class TessellationTriangleGeneratorSpec extends AnyFlatSpec {
           .sum
         for (clockwise <- Seq(false, true)) {
           val triangles = collect(outer, inner, spacing, points = false, clockwise = clockwise)
+          if (outer == maxOuter) assert(triangles.size == 6144)
           assert(triangles.size == 2 * points.size - boundarySegments - 2, s"primitive count $outer $inner $spacing")
           val areas = triangles.map(t => cross(t(0), t(1), t(2)))
           assert(areas.forall(a => if (clockwise) a <= 0 else a >= 0), s"winding $outer $inner $spacing")

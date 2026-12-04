@@ -71,12 +71,14 @@ FULL_COORDINATE_SCISSOR_MODES = (
     QUAD_FAN_MODES.keys() | POINT_COORDINATE_MODES.keys() | FRACTIONAL_COORDINATE_MODES.keys()
 )
 DYNAMIC_LEVEL_MODES = {f'dynamic-level-{index}': index for index in range(4)}
+AMPLIFICATION_LEVELS = {'amplification-8': 8, 'amplification-64': 64}
 DEFINED_OUTER_LEVEL_COUNTS = (2, 3, 4)
 TESSELLATION_SPACING = {
     'equal': 0, 'fractional-even': 1, 'fractional-odd': 2, 'point': 0, **dict.fromkeys(ORDERED_COORDINATE_MODES, 0),
     **dict.fromkeys(FRACTIONAL_EVEN_COORDINATE_MODES, 1),
     **dict.fromkeys(FRACTIONAL_ODD_COORDINATE_MODES, 2),
     **dict.fromkeys(DYNAMIC_LEVEL_MODES, 0),
+    **dict.fromkeys(AMPLIFICATION_LEVELS, 0),
 }
 # Outer level one uses 1.25 (2 equal or 3 odd segments) or 2.25 (4 even
 # segments). The other levels are 1.0. Isolines have one line, triangles
@@ -93,6 +95,7 @@ TESSELLATION_PRIMITIVES = {
     **dict.fromkeys(FRACTIONAL_EVEN_COORDINATE_MODES, (4, 8, 10)),
     **dict.fromkeys(FRACTIONAL_ODD_COORDINATE_MODES, (3, 9, 12)),
     **dict.fromkeys(DYNAMIC_LEVEL_MODES, (1, 1, 2)),
+    **dict.fromkeys(AMPLIFICATION_LEVELS, (1, 1, 1)),
 }
 # The one-line fixture's edge positions at the configured level. Fractional
 # spacing keeps the short segments at the ends and spaces all inner edges
@@ -130,6 +133,16 @@ def mesa_case(index, uniform_recovery, cross_context=False):
     if not uniform_recovery:
         return 'normal', None
     return UNIFORM_RECOVERY_CASES[index % len(UNIFORM_RECOVERY_CASES)]
+
+
+def amplified_primitives(domain, level):
+    # Equal spacing with every relevant level set to the same even integer.
+    # Isolines have level lines of level segments. Triangle rings have edge
+    # lengths level, level-2, ..., 2, followed by one center vertex.
+    boundary = 3 * level
+    interior = 1 + 3 * sum(range(2, level, 2))
+    triangles = boundary + 2 * interior - 2
+    return (level * level, triangles, 2 * level * level)[domain]
 
 
 def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False,
@@ -243,6 +256,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         if tessellation_mode is not None:
             rows[-1].update(tessellationMode=tessellation_mode,
                             tessellationPrimitives=TESSELLATION_PRIMITIVES[tessellation_mode][domain])
+        if tessellation_mode in AMPLIFICATION_LEVELS:
+            rows[-1]['tessellationClipped'] = amplified_primitives(domain, AMPLIFICATION_LEVELS[tessellation_mode]) - 1
     return context, rows
 
 
@@ -668,7 +683,7 @@ def uniform_stage_sums(rebound, upper_geometry_bindings):
 
 
 def tessellation_coordinate_words(domain, mode):
-    if mode is None or mode in DYNAMIC_LEVEL_MODES:
+    if mode is None or mode in DYNAMIC_LEVEL_MODES or mode in AMPLIFICATION_LEVELS:
         return ()
     if domain == 0:
         scale = 1 << 24
@@ -774,6 +789,9 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
         inner = (0.375, 0.625)[index & 1] if tessellation_domain == 2 else (
             0.375 if tessellation_domain == 1 else None)
         selected_levels = outer, inner
+    if tessellation_mode in AMPLIFICATION_LEVELS and patch_recipe == 'full':
+        level = float(AMPLIFICATION_LEVELS[tessellation_mode])
+        selected_levels = level, level
     point = (patch_channels(patch_recipe, patch_endpoint, pixel_mask=pixel_mask,
                             attribute_capacity=attribute_capacity, inner_level=inner_level,
                             index_size=index_size, selected_levels=selected_levels,
@@ -825,6 +843,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
 def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
     verify_guards(before, after, rows, row, writable, mode=mode)
     preserve = mode in (*READ_FAULT_MODES, 'cancel', *PATCH_REPLY_FAILURES) or row.get('rasterDiscard', False)
+    last_primitive = row.get('tessellationPrimitives', 1) + row.get('tessellationClipped', 0) - 1
     for record in rows:
         for index, image in enumerate(record['images']):
             start = image['allocation']
@@ -843,7 +862,7 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            attribute_capacity=row.get('attributeCapacity', False),
                                            uniform_rebound=row.get('uniformRebound', False),
                                            upper_geometry_bindings='uniformRebound' in row and row['domain'] == 2,
-                                           primitive_id=row.get('tessellationPrimitives', 1) - 1,
+                                           primitive_id=last_primitive,
                                            tessellation_domain=row['domain'], tessellation_mode=row.get('tessellationMode'),
                                            ordinary_two_patches=row.get('ordinaryTwoPatches', False),
                                            instanced_patches=row.get('instancedPatches', False), index_size=row.get('indexBytes', 1),
