@@ -58,11 +58,14 @@ checks the four native tap instructions in each immutable program and the
 sample words in all four color attachments. Its Sv32 walker checks the exact
 eight-byte buffer with an empty sampler record and all sixteen gather texels.
 The walker accepted the original protected command and RX program bytes from
-the 2D, buffer and gather preflights. Full GJP5 replay, cube-array
-sampling from original programs and public GLES exposure remain pending.
+the 2D, buffer and gather preflights. Full GJP5 replay and public GLES
+exposure remain pending.
+
+## Checked cube-array and stencil views
 
 Cube-array descriptors store the number of cubes and the pitch of one face.
-The driver validates six faces per cube and permits up to 10,922 cubes.
+The wire format bounds the face index to 16 bits, allowing up to 10,922 cubes
+subject to the configured device limit.
 Sanitized tests checked two cubes with both mip levels, a last face truncated
 by one byte, overlap with the second cube of the preceding mip and the
 maximum layer count. The checked stage snapshot preserved the face pitches
@@ -71,8 +74,18 @@ and the read-only backing at API unit 95.
 Checked 2D and 2D-array `STENCIL_INDEX8` views use one byte per texel and
 unsigned integer sampling with nearest filtering. Sanitized validation checked
 the exact byte extent, rejected shadow comparison, and confirmed read-only,
-non-executable backing for a two-layer stage binding. Original shader sampling
-through this binding remains pending.
+non-executable backing for a two-layer stage binding.
+
+The native texture engine admitted checked cube-array gathers, explicit LOD
+and an implicit LOD driven only by a Z derivative. It returned the same cube
+count from both mips without reading texel data for the size queries.
+
+Original ESSL used two cube faces from different array layers on isolines and
+quads and unsigned stencil fetches on triangles. The linked stages emitted
+cube-array gather, explicit and implicit sampling, stencil fetch and layer
+count queries. All three domains passed sanitized DRM and Sv32 preflight
+with the selected API unit 95. The replay checks four color attachments and
+retirement on the updated GJP5 model. That composed replay remains pending.
 
 ```sh
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
@@ -81,8 +94,16 @@ mkdir "$JOINT_OUT/session"
 "$JOINT_OUT/native-five-geometry" "$JOINT_OUT/sources" --cpu-preflight "$JOINT_OUT/session" --gather-textures
 python3 -B scripts/qualify_native_joint_geometry_live.py --gather-textures \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
+  --geometry-layered-textures --sanitize --build "$LAYERED_OUT"
+mkdir "$LAYERED_OUT/session"
+"$LAYERED_OUT/native-five-geometry" "$LAYERED_OUT/sources" --cpu-preflight "$LAYERED_OUT/session" --layered-textures
+python3 -B scripts/qualify_native_joint_geometry_live.py --layered-textures \
+  --executor-build "$GJP5_LAYERED_EXECUTOR_BUILD" --dut-dir "$GJP5_LAYERED_DUT" --timeout 14400
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_private_snapshot.py
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "checked cube arrays"'
 ```
 
 ## Directed hardware tests

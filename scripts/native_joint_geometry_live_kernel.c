@@ -345,8 +345,8 @@ void joint_geometry_live_export(struct native_kernel_session *session,const char
     live_require(!native_kernel_export_memory(session,path),"joint geometry union export");
 }
 
-void joint_geometry_live_check_textures(struct native_kernel_session *session, unsigned record, bool buffer_textures,
-    bool gather_textures)
+void joint_geometry_live_check_textures(struct native_kernel_session *session, unsigned record,
+    enum joint_geometry_texture_recipe recipe)
 {
     static const u32 expected_texels[] = {
         0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00,
@@ -373,9 +373,13 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
             const u32 image = images + image_handle * OPENGPU_TEXTURE_IMAGE_BINDING_BYTES;
             const u32 level = test_read_va(session, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_LEVELSBASE_WORD);
             const u32 texels = test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BASE_WORD);
-            const bool buffer = buffer_textures && slot == 15;
-            assert(test_read_va(session, binding + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_TARGET_WORD) ==
-                (buffer ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER : OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D));
+            const bool buffer = recipe == JOINT_GEOMETRY_TEXTURE_BUFFER && slot == 15;
+            const bool layered = recipe == JOINT_GEOMETRY_TEXTURE_LAYERED && slot == 15;
+            const bool stencil = layered && record == 1;
+            const u32 target = buffer ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER : layered ?
+                (stencil ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY : OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY) :
+                OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
+            assert(test_read_va(session, binding + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_TARGET_WORD) == target);
             if (buffer) {
                 assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BUFFERTEXELS_WORD) == 2);
                 assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BUFFERBYTES_WORD) == 8);
@@ -383,7 +387,7 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
                 assert(test_read_va(session, texels + 4) == expected_texels[stage]);
                 const u32 sampler = test_read_va(session, binding + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_SAMPLERHANDLE_WORD);
                 assert(samplers && !test_read_va(session, samplers + sampler * 64));
-            } else if (gather_textures && slot == 15) {
+            } else if (recipe == JOINT_GEOMETRY_TEXTURE_GATHER && slot == 15) {
                 const unsigned control_tap[] = {9, 4, 1};
                 assert(record < sizeof(control_tap) / sizeof(control_tap[0]));
                 assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_ROWPITCH_WORD) == 16);
@@ -394,6 +398,33 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
                     assert(test_read_va(session, texels + 4 * i) ==
                         (0xff000000u | ((130 + ramp) << 16) | ((70 + ramp) << 8) | red));
                 }
+            } else if (layered) {
+                const u32 bytes = stencil ? 1 : 4;
+                assert(test_read_va(session, binding + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_EXPECTEDTYPE_WORD) ==
+                    (stencil ? 1u : 0u));
+                assert(test_read_va(session, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_FORMAT_WORD) ==
+                    (stencil ? OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 : OPENGPU_TEXTURE_FORMAT_RGBA8));
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_TARGET_WORD) == target);
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_LAYERS_WORD) == 2);
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_ROWPITCH_WORD) == 2 * bytes);
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_LAYERPITCH_WORD) == 4 * bytes);
+                if (stencil) {
+                    for (unsigned i = 0; i < 8; ++i) {
+                        const u32 value = test_read_va(session, texels + (i & ~3u));
+                        assert(((value >> (8 * (i & 3))) & 255u) ==
+                            (stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS ? (unsigned)(i == 5) : 31 + 8 * stage + i));
+                    }
+                } else {
+                    assert(record == 0 || record == 2);
+                    const unsigned selected_face = record == 0 ? 4 : 7;
+                    for (unsigned i = 0; i < 48; ++i) {
+                        const unsigned ramp = stage + i;
+                        const unsigned red = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS
+                            ? (i / 4 == selected_face ? 255 : 0) : 16 + ramp;
+                        assert(test_read_va(session, texels + 4 * i) ==
+                            (0xff000000u | ((130 + ramp) << 16) | ((70 + ramp) << 8) | red));
+                    }
+                }
             } else {
                 assert(test_read_va(session, texels) == (slot == 15 ? expected_texels[stage] : 0xff000000));
             }
@@ -401,8 +432,9 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
             assert(leaf && (((const u32 *)leaf->cpu)[(texels % MMU_SUPERPAGE_SIZE) / 4096] & 15) == 3);
         }
     }
-    printf("Original Mesa checked texture BUILD record=%u stagePairs=96 API95 all original RO texel words verified buffer=%u gather=%u\n",
-        record, buffer_textures, gather_textures);
+    printf("Original Mesa checked texture BUILD record=%u stagePairs=96 API95 all original RO texel words verified buffer=%u gather=%u layered=%u\n",
+        record, recipe == JOINT_GEOMETRY_TEXTURE_BUFFER, recipe == JOINT_GEOMETRY_TEXTURE_GATHER,
+        recipe == JOINT_GEOMETRY_TEXTURE_LAYERED);
 }
 
 static void joint_geometry_live_drain_companion(struct native_kernel_session *session,unsigned index)

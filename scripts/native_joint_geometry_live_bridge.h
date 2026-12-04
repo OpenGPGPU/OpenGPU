@@ -29,9 +29,16 @@ enum joint_geometry_live_recipe {
     JOINT_GEOMETRY_LIVE_MESA_PATCH_VERTEX_FAULT,
     JOINT_GEOMETRY_LIVE_MESA_PATCH_CANCEL,
 };
+enum joint_geometry_texture_recipe {
+    JOINT_GEOMETRY_TEXTURE_NONE,
+    JOINT_GEOMETRY_TEXTURE_2D,
+    JOINT_GEOMETRY_TEXTURE_BUFFER,
+    JOINT_GEOMETRY_TEXTURE_GATHER,
+    JOINT_GEOMETRY_TEXTURE_LAYERED,
+};
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired);
-void joint_geometry_live_check_textures(struct native_kernel_session *, unsigned record, bool buffer_textures,
-    bool gather_textures);
+void joint_geometry_live_check_textures(struct native_kernel_session *, unsigned record,
+    enum joint_geometry_texture_recipe);
 int joint_geometry_feedback_control(struct native_kernel_session *, struct drm_opengpu_joint_feedback *);
 int joint_geometry_feedback_cpu_complete(struct native_kernel_session *, unsigned syncobj,
     bool restore, bool discard, int error);

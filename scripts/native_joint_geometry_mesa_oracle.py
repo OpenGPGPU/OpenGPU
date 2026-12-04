@@ -363,6 +363,9 @@ def fold_vertex_attributes(signature, vertex, *, full_patch=False):
 
 def checked_texture_graph(memory, satp, identity, geometry, words, row):
     colors = (0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00)
+    domain = row['domain']
+    layered = row.get('layeredTextures', False)
+    stride = 192 if layered and domain != 1 else 64
     original_page = None
     for stage, color in enumerate(colors):
         first = (181 + 10 * stage) if stage < 3 else (226 + 10 * (stage - 3))
@@ -380,7 +383,8 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     f'checked stage {stage} changed binding {unit}')
             image = words(resource[11] + binding[8] * 128, 32)
             level = words(image[19] + image[22] * 128, 32)
-            target, width, pitch = 0, 1, 4
+            target, kind, format_id, width, layers = 0, 0, 3, 1, 1
+            pitch, plane_pitch, texel_bytes = 4, 0, 4
             encoded_buffer = (0, 0, 0)
             if unit == 95 and row.get('bufferTextures', False):
                 target, pitch = 5, 0
@@ -393,22 +397,39 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                 texels = []
                 for texel in range(16):
                     ramp = 3 * texel + stage
-                    red = 16 + ramp if stage != 4 else 255 * (texel == (9, 4, 1)[row['domain']])
+                    red = 16 + ramp if stage != 4 else 255 * (texel == (9, 4, 1)[domain])
                     texels.extend((red, 70 + ramp, 130 + ramp, 255))
                 expected = bytes(texels)
+            elif unit == 95 and layered:
+                width = layers = 2
+                if domain == 1:
+                    target, kind, format_id = 1, 1, 64
+                    pitch, plane_pitch, texel_bytes = 2, 4, 1
+                    expected = bytes(int(texel == 5) if stage == 4 else 31 + 8 * stage + texel
+                                     for texel in range(8))
+                else:
+                    target, pitch, plane_pitch = 4, 8, 16
+                    face = 4 if domain == 0 else 7
+                    texels = []
+                    for texel in range(48):
+                        ramp = texel + stage
+                        red = 16 + ramp if stage != 4 else 255 * (texel // 4 == face)
+                        texels.extend((red, 70 + ramp, 130 + ramp, 255))
+                    expected = bytes(texels)
             else:
                 expected = struct.pack('<I', color if unit == 95 else 0xff000000) + b'\xa5' * 60
             length = len(expected)
             extent = (level[12], level[12] + length, 0)
-            require(binding[10:12] == (0, target) and
-                    image[:15] == (0x47584901, 128, 1, *identity, binding[8], target, 3, 0, 0, width, width, 1, 1) and
+            require(binding[10:12] == (kind, target) and
+                    image[:15] == (0x47584901, 128, 1, *identity, binding[8], target, format_id,
+                                   0, 0, width, width, 1, layers) and
                     image[15:18] == extent and image[28:31] == encoded_buffer and
                     level[:9] == (0x47584c01, 128, 1, *identity, image[22], target, 0) and
                     level[9:12] == extent and level[13:28] == (
-                        width, width, 1, 1, pitch, 0, 0, 0, 0, 0, 0, 4, *encoded_buffer),
+                        width, width, 1, layers, pitch, 0, 0, 0, plane_pitch, 0, 0, texel_bytes, *encoded_buffer),
                     f'checked stage {stage} changed the view for unit {unit}')
             address = physical(memory, satp, level[12], length, 3)
-            require(address % 4096 == (128 + 64 * stage if unit == 95 else 64),
+            require(address % 4096 == (64 + stride * (1 + stage) if unit == 95 else 64),
                     f'checked stage {stage} changed the original window for unit {unit}')
             if original_page is None:
                 original_page = address & ~4095
@@ -797,15 +818,30 @@ def tessellation_coordinate_words(domain, mode):
                  for triangle in triangles)
 
 
+def texture_program_outputs(program, stage, functions):
+    # The GS uses scalar texture instructions. VS, TCS, TES and FS use vector texture instructions.
+    require(0 < len(program) <= 2048 and len(program) % 4 == 0, 'invalid original texture program size')
+    opcode, function_shift = (0x0b, 25) if stage == 3 else (0x2b, 26)
+    return [(word >> function_shift, (word >> 12) & 7) for word, in struct.iter_unpack('<I', program)
+            if word & 0x7f == opcode and word >> function_shift in functions]
+
+
 def verify_gather_programs(code):
     require(len(code) == 5, 'incomplete linked gather program set')
     for stage, program in enumerate(code):
-        # The GS uses scalar texture instructions. VS, TCS, TES and FS use vector texture instructions.
-        require(0 < len(program) <= 2048 and len(program) % 4 == 0, 'invalid original gather program size')
-        opcode, function_shift = (0x0b, 25) if stage == 3 else (0x2b, 26)
-        taps = [(word >> 12) & 7 for word, in struct.iter_unpack('<I', program)
-                if word & 0x7f == opcode and word >> function_shift == 28]
-        require(taps == [0, 1, 2, 3], 'original shader did not emit the four native gather taps')
+        require(texture_program_outputs(program, stage, (28,)) == [(28, tap) for tap in range(4)],
+                'original shader did not emit the four native gather taps')
+
+
+def verify_layered_programs(code, domain):
+    require(len(code) == 5 and domain in range(3), 'incomplete linked layered texture program set')
+    for stage, program in enumerate(code):
+        function = 5 if domain == 1 else (28 if stage in (0, 2) else 4)
+        expected = [(function, c) for c in range(4)]
+        if stage == 3:
+            expected.extend((6, c) for c in range(3))
+        require(texture_program_outputs(program, stage, (4, 5, 6, 28)) == expected,
+                f'original texture program emitted the wrong layered operations for stage {stage}')
 
 
 def gather_texel_value(domain, stage, tap, channel):
@@ -828,7 +864,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
                    primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False,
                    instanced_patches=False, index_size=1, full_input_patch=False, checked_textures=False,
-                   buffer_textures=False, gather_textures=False):
+                   buffer_textures=False, gather_textures=False, layered_textures=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -856,7 +892,20 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
              if patch_recipe else (color,) * 4)
     if checked_textures:
         # TES fetch updates x, GS sample and size update y/z, and VS fetch updates w.
-        if gather_textures:
+        if layered_textures:
+            require(tessellation_domain in range(3), 'layered oracle requires the original three-domain recipe')
+            if tessellation_domain == 1:
+                # Fetch the stencil byte at x=1, y=0, layer=1.
+                texture_values = (76, 60, 2, 36)
+                fragment_gather = 44
+            else:
+                # Six faces per cube. The selected face is +Z in cube 0 or -X in cube 1.
+                first = 4 * (4 if tessellation_domain == 0 else 7)
+                last = first + 3
+                texture_values = (bits((70 + last + 5) / 255), bits((130 + last + 3) / 255), 2,
+                                  bits((16 + first) / 255))
+                fragment_gather = bits((70 + last + 1) / 255)
+        elif gather_textures:
             require(tessellation_domain in range(3), 'gather oracle requires the original three-domain recipe')
             texture_values = (gather_texel_value(tessellation_domain, 5, 1, 70),
                               gather_texel_value(tessellation_domain, 3, 2, 130), 4,
@@ -936,7 +985,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            full_input_patch=row.get('fullInputPatch', False),
                                            checked_textures=row.get('checkedTextures', False),
                                            buffer_textures=row.get('bufferTextures', False),
-                                           gather_textures=row.get('gatherTextures', False)))
+                                           gather_textures=row.get('gatherTextures', False),
+                                           layered_textures=row.get('layeredTextures', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')
