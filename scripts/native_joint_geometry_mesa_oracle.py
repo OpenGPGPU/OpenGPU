@@ -372,7 +372,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
     buffers = row.get('bufferTextures', False)
     ordinary = row.get('ordinaryDraw', False)
     if ordinary:
-        require(sum((sampler_arrays, buffers, multisample)) == 1, 'unexpected ordinary texture fixture')
+        require(sum((sampler_arrays, buffers, multisample, layered)) == 1, 'unexpected ordinary texture fixture')
         units = (0, 1) if sampler_arrays else (0,)
     else:
         units = (*range(14), 94, 95) if sampler_arrays else (*range(15), 95)
@@ -409,6 +409,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
             pitch, plane_pitch, texel_bytes = 4, 0, 4
             encoded_buffer = (0, 0, 0)
             encoded_multisample = (0, 0)
+            mip = None
             if unit == selected_unit and buffers:
                 target, pitch = 5, 0
                 encoded_buffer = (2, 8, 0)
@@ -426,22 +427,38 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     red = 16 + ramp if stage != 4 else 255 * (texel == (9, 4, 1)[domain])
                     texels.extend((red, 70 + ramp, 130 + ramp, 255))
                 expected = bytes(texels)
-            elif unit == 95 and layered:
+            elif unit == selected_unit and layered:
                 width = height = layers = 2
-                if domain == 1:
+                stencil = domain == 1
+                planes = 2 if stencil else 12
+                if stencil:
                     target, kind, format_id = 1, 1, 64
                     pitch, plane_pitch, texel_bytes = 2, 4, 1
-                    expected = bytes(int(texel == 5) if stage == 4 else 31 + 8 * stage + texel
-                                     for texel in range(8))
                 else:
                     target, pitch, plane_pitch = 4, 8, 16
-                    face = 4 if domain == 0 else 7
-                    texels = []
-                    for texel in range(48):
+                if ordinary:
+                    pitch, plane_pitch = 64, 128
+                expected = bytearray([0xa5] * ((planes - 1) * plane_pitch + pitch + 2 * texel_bytes))
+                for texel in range(planes * 4):
+                    plane, coordinate = divmod(texel, 4)
+                    y, x = divmod(coordinate, 2)
+                    offset = plane * plane_pitch + y * pitch + x * texel_bytes
+                    if stencil:
+                        expected[offset] = int(texel == 5) if stage == 4 else 31 + 8 * stage + texel
+                    else:
                         ramp = texel + stage
-                        red = 16 + ramp if stage != 4 else 255 * (texel // 4 == face)
-                        texels.extend((red, 70 + ramp, 130 + ramp, 255))
-                    expected = bytes(texels)
+                        face = 4 if domain == 0 else 7
+                        red = 16 + ramp if stage != 4 else 255 * (plane == face)
+                        struct.pack_into('<4B', expected, offset, red, 70 + ramp, 130 + ramp, 255)
+                if ordinary:
+                    first_face = 1 if stencil else 6
+                    mip_offset = (first_face + planes) * plane_pitch - first_face * 64
+                    mip = bytearray([0xa5] * ((planes - 1) * 64 + texel_bytes))
+                    for plane in range(planes):
+                        face = first_face + plane
+                        mip[plane * 64] = 128 + face + stage
+                        if not stencil:
+                            mip[plane * 64 + 1:plane * 64 + 4] = bytes((16 + face, 32 + stage, 255))
             elif unit == selected_unit and multisample:
                 target = 7 if domain else 6
                 width, height, layers = 3, 2, ms_layers
@@ -479,10 +496,11 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
             else:
                 expected = struct.pack('<I', color if unit == 95 else 0xff000000) + b'\xa5' * 60
             length = len(expected)
-            extent = (level[12], level[12] + length, 0)
+            span = mip_offset + len(mip) if mip is not None else length
+            extent = (level[12], level[12] + span, 0)
             require(binding[10:12] == (kind, target) and
                     image[:15] == (0x47584901, 128, 1, *identity, binding[8], target, format_id,
-                                   0, 0, width, height, 1, layers) and
+                                   0, int(mip is not None), width, height, 1, layers) and
                     image[15:18] == extent and image[28:31] == encoded_buffer and
                     level[:9] == (0x47584c01, 128, 1, *identity, image[22], target, 0) and
                     level[9:12] == extent and level[13:28] == (
@@ -492,6 +510,16 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
             address = physical(memory, satp, level[12], length, 3)
             if ordinary:
                 offset = 64 if buffers else sample_pitch * sample_count if multisample and domain else 0
+                if mip is not None:
+                    offset = first_face * plane_pitch
+                    second = words(image[19] + (image[22] + 1) * 128, 32)
+                    require(second[:13] == (0x47584c01, 128, 1, *identity, image[22] + 1, target, 1,
+                                            *extent, level[12] + mip_offset) and
+                            second[13:28] == (1, 1, 1, layers, 64, 0, 0, 0, 64, 0, 0, texel_bytes, 0, 0, 0),
+                            f'ordinary stage {stage} changed its second mip view')
+                    second_address = physical(memory, satp, second[12], len(mip), 3)
+                    require(second_address == address + mip_offset and memory.read(second_address, len(mip)) == mip,
+                            f'ordinary stage {stage} changed second mip texels')
                 require(image[23:28] == (1, 0, 1, 2, 3) and address % 4096 == offset and
                         address >> 12 not in ordinary_pages and memory.read(address, length) == expected,
                         f'ordinary stage {stage} changed the original view or texels for slot {unit}')
@@ -501,6 +529,10 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     require(sampler == (0x47585301, 64, 1, *identity, binding[9], 1, 1, 1, 1, 0,
                                         0, bits(4.0), 0, 0),
                             f'ordinary stage {stage} changed its bound sampler state')
+                if layered:
+                    sampler = words(resource[14] + binding[9] * 64, 16)
+                    require(sampler == (0x47585301, 64, 1, *identity, binding[9], 2, 0, 1, 1, 0, 0, 0, 0, 0),
+                            f'ordinary stage {stage} changed its layered sampler state')
                 continue
             original_offset = 64 + stride * (1 + stage) if unit == 95 else 64
             if unit == 94 and sampler_arrays:

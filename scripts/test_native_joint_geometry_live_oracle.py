@@ -832,6 +832,7 @@ class JointGeometryLiveOracle(unittest.TestCase):
         for option, settings in (
             ('sampler-arrays', {'sampler_arrays': True}), ('buffer-textures', {'buffer_textures': True}),
             ('multisample-textures', {'multisample_textures': True}),
+            ('layered-textures', {'layered_textures': True}),
         ):
             ordinary = controller.docker_command(Path('/joint-out'), f'geometry-ordinary-{option}', 30,
                                                  mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=1, **settings)

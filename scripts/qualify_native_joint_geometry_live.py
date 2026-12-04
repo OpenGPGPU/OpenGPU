@@ -191,6 +191,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             operation = 'ordinary-buffer-textures'
         elif multisample_textures:
             operation = 'ordinary-multisample-textures'
+        elif layered_textures:
+            operation = 'ordinary-layered-textures'
         elif patch_recipe:
             operation = f'ordinary-{patch_recipe}-patch'
             if attribute_capacity:
@@ -597,7 +599,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             'the full VS input patch fixture requires an ordinary single-patch GJP4 layout')
     original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation)
     require(not checked_textures or (original_draw and pixel_mask and
-            (ordinary_domain is None or sampler_arrays or buffer_textures or multisample_textures) and not
+            (ordinary_domain is None or sampler_arrays or buffer_textures or multisample_textures or layered_textures)
+            and not
             (gjp3_profile or gjp4_profile or paired or attribute_capacity or patch_recipe or uniform_rebind)),
             'checked textures require the original GJP5 pixel mask replay')
     require(not paired or (original_draw and not (instance_divisor or pixel_mask)),
@@ -872,6 +875,8 @@ def main():
                          help='replay Gallium buffer sampler views on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-multisample-textures', choices=MESA_DOMAINS,
                          help='replay Gallium multisample sampler views on the checked GJP5 draw path')
+    fixture.add_argument('--ordinary-layered-textures', choices=MESA_DOMAINS,
+                         help='replay Gallium cube-array and stencil views on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-attribute-capacity', choices=MESA_DOMAINS,
                          help='use all 16 vertex attribute slots in ordinary Gallium draw_vbo')
     fixture.add_argument('--original-feedback', choices=MESA_DOMAINS,
@@ -929,10 +934,11 @@ def main():
     args = parser.parse_args()
     ordinary_draw = (args.ordinary_draw or args.ordinary_attribute_capacity or
                      args.ordinary_sampler_arrays or args.ordinary_buffer_textures or
-                     args.ordinary_multisample_textures)
+                     args.ordinary_multisample_textures or args.ordinary_layered_textures)
     sampler_arrays = args.sampler_arrays or args.ordinary_sampler_arrays is not None
     buffer_textures = args.buffer_textures or args.ordinary_buffer_textures is not None
     multisample_textures = args.multisample_textures or args.ordinary_multisample_textures is not None
+    layered_textures = args.layered_textures or args.ordinary_layered_textures is not None
     if args.reuse_shared_model and not (args.build_only and args.shared_model):
         parser.error('--reuse-shared-model requires --build-only and --shared-model')
     if args.shard_cache is not None and not args.build_only:
@@ -998,7 +1004,7 @@ def main():
     feedback_capture = args.original_feedback is not None or feedback_append
     selected_domain = ordinary_draw or args.original_feedback or args.original_feedback_append
     ordinary_domain = MESA_DOMAINS.index(selected_domain) if selected_domain else None
-    textures = (args.checked_textures or buffer_textures or args.gather_textures or args.layered_textures
+    textures = (args.checked_textures or buffer_textures or args.gather_textures or layered_textures
                 or multisample_textures or args.border_textures or sampler_arrays)
     pixel_mask = args.original_pixel_mask or textures or ordinary_domain is not None
     attribute_capacity = args.original_attribute_capacity or args.ordinary_attribute_capacity is not None
@@ -1036,10 +1042,10 @@ def main():
         patch_compute_first=args.patch_compute_first, ordinary_index_bytes=args.ordinary_index_bytes,
         ordinary_two_patches=args.ordinary_two_patches, instanced_patches=args.ordinary_instanced_patches,
         full_input_patch=args.ordinary_full_input_patch, checked_textures=args.checked_textures,
-        buffer_textures=buffer_textures, gather_textures=args.gather_textures, layered_textures=args.layered_textures,
+        buffer_textures=buffer_textures, gather_textures=args.gather_textures, layered_textures=layered_textures,
         multisample_textures=multisample_textures, border_textures=args.border_textures,
         sampler_arrays=sampler_arrays)
-    if args.ordinary_sampler_arrays or args.ordinary_buffer_textures or args.ordinary_multisample_textures:
+    if ordinary_domain is not None and textures:
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked stage texture bindings, '
               'four multisampled color attachments and acknowledged retirement on GJP5.')
     elif args.buffer_textures:
