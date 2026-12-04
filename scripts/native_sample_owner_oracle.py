@@ -243,7 +243,7 @@ def verify(initial, returned, description, program_data, capture_data, observed_
     state = space.read(state_va, 512)
     sw = struct.unpack('<128I', state)
     require(sw[29] == meta[7] and sw[30:32] == (15, 4) and sw[39] == {1: 0, 2: 1, 4: 2}[samples] and
-            sw[54:57] == (description['fragmentPC'], 16, 6) and sw[82:85] == (1, 7, 1),
+            sw[54:57] == (description['fragmentPC'], 16, 6) and sw[82:85] == (1, 6, 1),
             'rewritten GFS sample/depth/MRT policy differs')
     rx = space.physical(uint(description['fragmentPC']), len(code), executable=True)
     require(initial.read(rx, len(code)) == code, 'private RX differs from supplied compiled words')
