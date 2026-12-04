@@ -3,6 +3,8 @@ package opengpu.graphics
 import chisel3._
 import chisel3.util._
 import chisel3.reflect.DataMirror
+import java.nio.{ByteBuffer, ByteOrder}
+import java.nio.file.{Files, Paths}
 import opengpu.config.GpuConfig
 import opengpu.core.memory._
 import opengpu.system.{GpuSystem, SharedCuShaderConfig}
@@ -832,6 +834,89 @@ abstract class FragmentShaderStageBaseSpec(nativeTextureMatrixOnly: Boolean, rou
   }
 
   if (!nativeTextureMatrixOnly) {
+    for (directory <- sys.props.get("opengpu.nativeSampleEsslPrograms"); geometry <- Seq(false, true))
+      it should s"execute original Mesa sample shaders at 1x 2x and 4x geometryABI=$geometry" in {
+        val abi = if (geometry) 7 else 6
+        val programs = Seq("sample", "mask-depth", "mask-depth-keep", "mrt", "varying", "signedness", "truncation")
+        simulate(new FragmentShaderHarness(
+          lanes = 16,
+          warps = 8,
+          fullInterface = true,
+          scalarFpu = true,
+          geometryInput = geometry,
+          sampleShading = true
+        )) { d =>
+          val t = new Driver(d)
+          t.expectedColorTypes = Vector.fill(4)(0)
+          for ((name, program) <- programs.zipWithIndex) {
+            val file = Paths.get(directory, s"$name-abi$abi.ognsf")
+            val bytes = Files.readAllBytes(file)
+            assert(bytes.length >= 72 && new String(bytes.take(8), java.nio.charset.StandardCharsets.US_ASCII) == "OGNSF001")
+            val stream = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            stream.position(8)
+            val fields = Vector.fill(15)(stream.getInt())
+            assert(fields.take(5) == Vector(1, abi, if (geometry) 77 else 75, t.stride, t.prefix))
+            assert(fields.slice(9, 14) == Vector(1, if (geometry) 1 else 0, t.cap, 16, 4))
+            val colorMask = fields(6)
+            val writesDepth = fields(7) == 1
+            assert(fields(14) > 0 && fields(14) <= 512 && stream.remaining() == fields(14) * 4)
+            val pc = 0x2000 + 0x1000 * program
+            for (i <- 0 until fields(14)) t.put(pc + i * 4, BigInt(stream.getInt().toLong & 0xffffffffL))
+            for (mode <- 0 to 2; id <- 0 until (1 << mode)) {
+              val before = t.exports.size
+              val sampleX = if (mode == 0) 0.5f else if ((id & 1) == 0) 0.25f else 0.75f
+              val sampleY = if (mode == 0) 0.5f else if ((id & (if (mode == 1) 1 else 2)) == 0) 0.25f else 0.75f
+              t.descriptor()
+              val draw = d.io.draw.bits
+              draw.version.poke(abi.U); draw.shaderPc.poke(pc.U); draw.sampleMode.poke(mode.U)
+              draw.colorMask.poke(colorMask.U); draw.colorTypes.foreach(_.poke(0.U))
+              draw.allowDepthOverride.poke(writesDepth.B)
+              t.submit(); t.input(0)
+              val input = d.io.in.bits
+              input.sampleMode.poke(mode.U); input.values.perSample.poke(true.B); input.values.sampleId.poke(id.U)
+              for (i <- 0 until 4) {
+                val lane = input.values.lanes(i)
+                val live = i % 2 == 0
+                lane.covered.poke(live.B); lane.coverageMask.poke((if (live) 1 << id else 0).U)
+                lane.sampleLocationValid.poke(true.B); lane.sampleLocation.poke(id.U)
+                for (c <- 0 until 4) lane.varyings(15)(c).poke(fp(i + c / 4.0f).U)
+              }
+              d.io.geometry.foreach { layer => layer.valid.poke(true.B); layer.bits.poke(17.U) }
+              d.io.in.valid.poke(true.B)
+              t.until(d.io.in.ready.peek().litToBoolean)
+              t.tick()
+              d.io.in.valid.poke(false.B); t.end(1)
+              d.io.out.ready.poke(false.B)
+              t.until(d.io.out.valid.peek().litToBoolean)
+              val held = d.io.out.bits.peek().litValue
+              for (_ <- 0 until 4) {
+                t.tick(); d.io.out.valid.expect(true.B); assert(d.io.out.bits.peek().litValue == held)
+              }
+              d.io.out.ready.poke(true.B); t.complete(0)
+              assert(t.exports.size == before + 1)
+              for ((lane, i) <- t.exports.last.lanes.zipWithIndex) {
+                val mask = if (i % 2 == 0) 1 << id else 0
+                val colors = name match {
+                  case "sample" => Map(0 -> Vector(id.toFloat, sampleX, sampleY, mask.toFloat))
+                  case "mask-depth" | "mask-depth-keep" => Map(0 -> Vector(sampleX, sampleY, 0.25f, 1.0f))
+                  case "mrt" => (0 until 4).map(mrt => mrt -> Vector(sampleX, sampleY, (id + mrt).toFloat, 1.0f)).toMap
+                  case "varying" => Map(3 -> Vector(i + sampleX, i + 0.25f + sampleY, i + 0.5f, i + 0.75f))
+                  case "signedness" =>
+                    val word = 0x80000000 | mask
+                    Map(0 -> Vector((word.toLong & 0xffffffffL).toFloat, word.toFloat, id.toFloat, 1.0f))
+                  case "truncation" => Map(0 -> Vector((sampleX * 3).toInt.toFloat, ((sampleY * 3).toInt + id).toFloat, sampleX, sampleY))
+                }
+                withClue(s"$name ABI$abi samples=${1 << mode} sample=$id lane=$i ") {
+                  assert(lane.coverage == (if (name == "mask-depth") 0 else mask))
+                  for ((attachment, expected) <- colors)
+                    assert(lane.colors.slice(attachment * 4, attachment * 4 + 4) == expected.map(fp))
+                  if (mask != 0 && name == "mask-depth-keep") assert(lane.overrideDepth && lane.depth == fp(0.5f))
+                }
+              }
+            }
+          }
+        }
+      }
     if (sys.props.get("opengpu.nativeLayeredSamplePlaneQualification").contains("1"))
       for (local <- Seq(true, false); geometry <- Seq(false, true))
         it should s"read real sample inputs and apply shader masks after actual CU readback local=$local geometry=$geometry" in {
