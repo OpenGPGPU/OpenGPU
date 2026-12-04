@@ -486,6 +486,17 @@ class SixStageTextureSpec extends AnyFlatSpec {
       t.issue(4, 95, 1); t.finish(BigInt(0x3f202020))
       assert(t.memory.seen.drop(linearStart).filter(_.address >= allocation).map(_.address).distinct == Seq(allocation))
 
+      t.put(images + 8 * 4, TextureImageFormat.id("RGB9_E5"))
+      t.put(sampler + 7 * 4, 0); t.put(sampler + 8 * 4, 0)
+      t.put(sampler + 16 * 4, BigInt(0x47800000L)); t.put(sampler + 17 * 4, BigInt(0x80000000L))
+      t.put(sampler + 18 * 4, BigInt(0x3ebd70a4L))
+      d.io.invalidate.poke(true.B); t.tick(); d.io.invalidate.poke(false.B)
+      t.clear(); coordinates(BigInt(0xbf400000L)); val sharedExponentStart = t.memory.seen.size
+      for ((expected, component) <- Seq[BigInt](0x477f8000, 0, 0x3ebd70a4, 0x3f800000).zipWithIndex) {
+        t.issue(4, 95, 1, component); t.finish(expected)
+      }
+      assert(t.memory.seen.drop(sharedExponentStart).forall(_.address < allocation))
+
       t.put(root + 16 * 4, sampler + 64)
       t.clear(); coordinates(0); val truncatedStart = t.memory.seen.size
       t.issue(4, 95, 1); t.finish(0, success = false, hardFault = true)

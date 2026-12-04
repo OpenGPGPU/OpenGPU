@@ -223,12 +223,9 @@ class TextureImageLevelSampleUnit(
   // Seamless cube edges remap to a real face tap, so only non-cube sampling
   // substitutes the border texel.
   private val borderTap = !cube && axisOutside.reduce(_ || _)
-  private def clampUnit(value: UInt): UInt =
-    Mux(
-      Fp32ViewportState.nan(value) || (value(31) && value(30, 0).orR),
-      0.U,
-      Mux(value > "h3f800000".U, "h3f800000".U, value)
-    )
+  private def clampUnsigned(value: UInt, maximum: UInt): UInt =
+    Mux(Fp32ViewportState.nan(value) || value(31), 0.U, Mux(value > maximum, maximum, value))
+  private def clampUnit(value: UInt): UInt = clampUnsigned(value, "h3f800000".U)
   private def clampSigned(value: UInt): UInt =
     Mux(
       Fp32ViewportState.nan(value),
@@ -279,6 +276,8 @@ class TextureImageLevelSampleUnit(
         3.U -> TypedColorDecode.half(TypedColorFormat.half(f)(15, 0)),
         5.U -> srgbValue(f, c),
         6.U -> snormDecode(ShaderImageFormat.snorm8(f)),
+        // RGB9_E5 border values clamp at 511 * 2^(31 - 15 - 9) without encoding a stored texel.
+        8.U -> clampUnsigned(f, "h477f8000".U),
         9.U -> clampUnit(f),
         11.U -> TypedColorDecode.unorm(TypedColorFormat.unorm(f, 8.U), 8.U),
         12.U -> srgbValue(f, c),

@@ -92,16 +92,33 @@ both border colors; the composed image/sampler port forwards both variants.
 | 24-31 | Reserved, zero |
 
 Float border components serve float, normalized, sRGB, depth and compressed
-formats: UNORM8, SNORM8, binary16 and FP32 are encoded and decoded back
-exactly; sRGB formats run the same nearest-byte threshold search as stores and
-decode through the sRGB table, with linear alpha; UNORM8 compressed bases
-round-trip 8-bit; depth and signed compressed formats are clamped to `[0,1]`
-(or `[-1,1]`); shared-exponent formats keep the unquantized value. Integer
-border components serve integer formats and are
-clamped to each component's signed or unsigned width. Absent components keep
-the `(0,0,0,1)` defaults. Comparison samplers compare the converted first
-component. `docs/abi/texture-sampler-v2.json` and the generated C header carry
-the complete field map.
+formats. UNORM8, SNORM8, binary16 and FP32 use the corresponding encode and
+decode operations. sRGB formats use the same nearest-byte threshold search
+as stores and decode through the sRGB table, with linear alpha. Compressed
+UNORM8 bases round-trip through eight bits. Fixed-point depth clamps to
+`[0,1]` and signed compressed formats clamp to `[-1,1]`. The `RGB9_E5` border clamps each
+RGB component to `[0,65408]` and keeps the precision of in-range FP32 values.
+Integer border components clamp to each component's signed or unsigned width.
+Absent components keep the `(0,0,0,1)` defaults. Comparison samplers compare
+the converted first component. `docs/abi/texture-sampler-v2.json` and the
+generated C header carry the complete field map.
+
+The shared-exponent range follows the stored format's maximum mantissa and
+exponent, and border color uses the floating-point clamping rule in §8.14.
+[OpenGL ES 3.2 specification §§8.5.2 and 8.14](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf#page=216)
+
+Twenty directed Verilator queries covered typed border color, filtering and
+depth comparison. The `RGB9_E5` cases checked the upper bound, an in-range
+non-quantized value, a positive subnormal, positive infinity, NaN and negative zero.
+The depth comparison fixtures also checked a negative-zero border value.
+The checked native sampler loaded both GXS2 lines and returned the clamped
+RGB and default alpha without reading the original texel.
+
+```sh
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "sample configured clamp-to-border colors"' \
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "execute checked border sampling"'
+```
 
 ## Checked graphics submission
 
@@ -117,8 +134,8 @@ for nearest normalized sampling on isolines, unsigned sampling and gather
 on triangles, and linear edge sampling on quads. The checked RTL exercised
 both sampler lines, rejected a truncated record, and returned the four
 ordered integer gather components and the half-weight normalized edge
-sample. An outside nearest sample issued no texel read. Composed GJP5 replay,
-shared-exponent border conversion and public GLES qualification remain pending.
+sample. An outside nearest sample issued no texel read. Composed GJP5 replay
+and public GLES qualification remain pending.
 [OpenGL ES texture border clamp](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_border_clamp.txt)
 
 Ordinary Gallium PATCHES draws on a verified GJP5 screen also passed

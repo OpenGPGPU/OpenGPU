@@ -179,9 +179,9 @@ class TextureImageLevelSampleUnitSpec extends AnyFlatSpec {
     val x = if (v.isNaN) 0.0 else math.max(0.0, math.min(1.0, v.toDouble))
     TextureFilterReference.bits((Math.rint(x * max).toLong.toDouble / max).toFloat)
   }
-  private def clampUnitBits(value: BigInt): BigInt = {
+  private def clampUnsignedBits(value: BigInt, maximum: Float = 1.0f): BigInt = {
     val f = java.lang.Float.intBitsToFloat(value.toInt)
-    TextureFilterReference.bits((if (f.isNaN) 0.0f else math.max(0.0f, math.min(1.0f, f))))
+    TextureFilterReference.bits(if (f.isNaN) 0.0f else math.max(0.0f, math.min(maximum, f)))
   }
   private def clampSignedBits(value: BigInt): BigInt = {
     val f = java.lang.Float.intBitsToFloat(value.toInt)
@@ -225,15 +225,18 @@ class TextureImageLevelSampleUnitSpec extends AnyFlatSpec {
           val channels = matchChannels(name)
           Vector.tabulate(4) { c =>
             if (c < channels && c < 3) srgbBits(s.borderFloat(c))
-            else if (c < channels) clampUnitBits(s.borderFloat(c))
+            else if (c < channels) clampUnsignedBits(s.borderFloat(c))
             else floatDefault(c)
           }
         case n if n.endsWith("_SNORM") =>
           Vector.tabulate(4) { c => if (c < matchChannels(n)) roundSnorm8(s.borderFloat(c)) else floatDefault(c) }
+        case "RGB9_E5" =>
+          val maximum = Math.scalb(511.0f, 31 - 15 - 9)
+          s.borderFloat.take(3).map(clampUnsignedBits(_, maximum)) :+ floatDefault(3)
         case n if n.contains("32F") =>
           Vector.tabulate(4) { c => if (c < matchChannels(n)) s.borderFloat(c) else floatDefault(c) }
         case "DEPTH_COMPONENT16" | "DEPTH_COMPONENT24" | "DEPTH24_STENCIL8" =>
-          Seq(clampUnitBits(s.borderFloat(0)), BigInt(0), BigInt(0), bits(1.0f))
+          Seq(clampUnsignedBits(s.borderFloat(0)), BigInt(0), BigInt(0), bits(1.0f))
         case "DEPTH_COMPONENT32F" | "DEPTH32F_STENCIL8" => Seq(s.borderFloat(0), BigInt(0), BigInt(0), bits(1.0f))
         case _                                          => Vector.tabulate(4)(floatDefault)
       }
@@ -550,6 +553,19 @@ class TextureImageLevelSampleUnitSpec extends AnyFlatSpec {
         t.query(rgba8, Sample(u = bits(u), v = bits(v), linear = true, wraps = Seq(3, 3, 3), borderFloat = floats));
         t.check()
       }
+      val sharedExponent = Image(TextureImageFormat.id("RGB9_E5")); t.install(sharedExponent)
+      val sharedColors = Seq(
+        Seq(-0.0f, 0.37f, 70000.0f, 0.5f),
+        Seq(Float.NaN, Float.PositiveInfinity, 65408.0f, -0.5f),
+        Seq(-1.0f, java.lang.Float.MIN_VALUE, 65407.5f, 0.0f)
+      )
+      for (color <- sharedColors) {
+        t.query(
+          sharedExponent,
+          Sample(u = bits(-0.2f), v = bits(0.6f), linear = false, wraps = Seq(3, 3, 3), borderFloat = color.map(bits))
+        )
+        t.check()
+      }
       val volume = Image(TextureImageFormat.id("RGBA8"), target = 3); t.install(volume)
       for (w <- Seq(-0.2f, 1.2f)) {
         t.query(
@@ -559,7 +575,7 @@ class TextureImageLevelSampleUnitSpec extends AnyFlatSpec {
         t.check()
       }
       val depth = Image(TextureImageFormat.id("DEPTH_COMPONENT16")); t.install(depth)
-      for (function <- Seq(1, 3, 4)) {
+      for (function <- Seq(1, 3, 4); borderDepth <- Seq(0.25f, -0.0f)) {
         t.query(
           depth,
           Sample(
@@ -569,13 +585,13 @@ class TextureImageLevelSampleUnitSpec extends AnyFlatSpec {
             wraps = Seq(3, 3, 3),
             shadow = true,
             function = function,
-            borderFloat = Seq(bits(0.25f), BigInt(0), BigInt(0), bits(1.0f))
+            borderFloat = Seq(bits(borderDepth), BigInt(0), BigInt(0), bits(1.0f))
           )
         );
         t.check()
       }
       info(
-        s"LEVEL_SAMPLE_BORDER_COLOR queries=${t.checks} unorm8=true snorm8=true fp32=true srgb=true depth16=true volume=true integerClamp=true linearEdge=true comparison=true"
+        s"LEVEL_SAMPLE_BORDER_COLOR queries=${t.checks} unorm8=true snorm8=true fp32=true srgb=true depth16=true rgb9e5=true volume=true integerClamp=true linearEdge=true comparison=true"
       )
     }
   }
