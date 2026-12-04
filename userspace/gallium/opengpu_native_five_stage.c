@@ -129,6 +129,38 @@ static bool fragment_reflection(nir_shader *nir, struct opengpu_native_fragment_
     return true;
 }
 
+static bool capture_samplers(const nir_shader *nir, struct opengpu_native_five_stage *stage)
+{
+    nir_foreach_uniform_variable(var, nir) {
+        const struct glsl_type *type = glsl_without_array(var->type);
+        if (!glsl_type_is_sampler(type) && !glsl_type_is_texture(type))
+            continue;
+        const unsigned first = var->data.binding;
+        const unsigned count = glsl_type_get_sampler_count(var->type) + glsl_type_get_texture_count(var->type);
+        const unsigned capacity = OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE;
+        const enum glsl_sampler_dim target = glsl_get_sampler_dim(type);
+        if (first >= capacity || !count || count > capacity - first ||
+            (target != GLSL_SAMPLER_DIM_2D && target != GLSL_SAMPLER_DIM_BUF) ||
+            glsl_sampler_type_is_array(type) || glsl_sampler_type_is_shadow(type))
+            return false;
+
+        /* The state tracker resolves GL texture units into Gallium stage
+         * slots before bind_sampler_states and set_sampler_views. */
+        for (unsigned i = 0; i < count; ++i) {
+            const unsigned slot = first + i;
+            const uint32_t bit = UINT32_C(1) << slot;
+            if (stage->textures.samplers & bit)
+                return false;
+            stage->textures.samplers |= bit;
+            stage->textures.units[slot] = slot;
+            stage->textures.array_remaining[slot] = count - i;
+            if (target == GLSL_SAMPLER_DIM_BUF)
+                stage->buffer_samplers |= bit;
+        }
+    }
+    return true;
+}
+
 struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_screen *screen,
     const struct pipe_shader_state *state, enum pipe_shader_type stage)
 {
@@ -152,6 +184,7 @@ struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_s
     result->next = nir->info.next_stage;
     result->linked = !nir->info.separate_shader &&
         capture_feedback(nir, &state->stream_output, &result->feedback) &&
+        capture_samplers(nir, result) &&
         (stage == PIPE_SHADER_VERTEX || opengpu_native_linked_nir_map(nir, false, &result->input)) &&
         (stage == PIPE_SHADER_FRAGMENT ? fragment_reflection(nir, &result->fragment) :
             opengpu_native_linked_nir_map(nir, true, &result->output));

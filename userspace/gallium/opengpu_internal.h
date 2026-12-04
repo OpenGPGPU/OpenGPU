@@ -29,6 +29,7 @@ struct opengpu_resource {
 struct opengpu_native_frame_limits;
 const struct opengpu_native_frame_limits *opengpu_screen_joint_frame_limits(struct pipe_screen *);
 bool opengpu_screen_joint_feedback(struct pipe_screen *);
+bool opengpu_screen_joint_textures(struct pipe_screen *);
 struct pipe_fence_handle {
     struct pipe_reference reference;
     int fd;
