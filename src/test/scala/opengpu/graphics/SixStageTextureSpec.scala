@@ -361,6 +361,67 @@ class SixStageTextureSpec extends AnyFlatSpec {
       }
     }
   }
+  it should "gather and query size with a checked depth comparison binding" in {
+    val config = GpuConfig(lanes = 4, warps = 2)
+    simulate(new NativeShaderTextureUnit(config, stage = 1, sixStageTexture = true)) { d =>
+      val t = new Driver(d, 1); t.install(); t.clear()
+      val target = TextureImageTarget.array2D
+      val rowPitch = 64
+      val layerPitch = 2 * rowPitch
+      val lastLayer = allocation + layerPitch
+      val end = lastLayer + rowPitch + 4
+      val binding = bindings + 17 * 64
+      t.put(binding + 10 * 4, 0)
+      t.put(binding + 11 * 4, target)
+      for (
+        (word, data) <- Seq[(Int, BigInt)](
+          7 -> target,
+          8 -> TextureImageFormat.id("DEPTH_COMPONENT16"),
+          11 -> 2,
+          12 -> 2,
+          14 -> 2,
+          16 -> end
+        )
+      ) t.put(images + word * 4, data)
+      for (
+        (word, data) <- Seq[(Int, BigInt)](
+          7 -> target,
+          10 -> end,
+          12 -> allocation,
+          13 -> 2,
+          14 -> 2,
+          16 -> 2,
+          17 -> rowPitch,
+          21 -> layerPitch,
+          24 -> 2
+        )
+      ) t.put(levels + word * 4, data)
+      t.put(samplers + 14 * 4, 1)
+      t.put(samplers + 15 * 4, 1)
+      t.put(lastLayer, BigInt(0xc0004000L))
+      t.put(lastLayer + rowPitch, BigInt(0x4000c000L))
+      val parameters = Seq[BigInt](0x3f000000, 0x3f000000, 0, 0x3f800000, 0x3f000000) ++ Seq.fill[BigInt](11)(0)
+      t.parameters(parameters)
+
+      for ((expected, tap) <- Seq[BigInt](0x3f800000, 0, 0x3f800000, 0).zipWithIndex) {
+        val before = t.memory.seen.size
+        t.issue(28, 95, 4, tap)
+        withClue(s"depth comparison tap $tap") { t.finish(expected) }
+        val texels = t.memory.seen.drop(before).filter(_.address >= allocation).map(_.address)
+        assert(texels.nonEmpty && texels.forall(a => a == lastLayer || a == lastLayer + rowPitch))
+      }
+      val beforeSize = t.memory.seen.size
+      for (component <- 0 until 3) { t.issue(6, 95, 0, component); t.finish(2) }
+      assert(t.memory.seen.drop(beforeSize).forall(_.address < allocation))
+
+      t.put(samplers + 14 * 4, 0)
+      d.io.invalidate.poke(true.B); t.tick(); d.io.invalidate.poke(false.B)
+      t.clear(); t.parameters(parameters)
+      val beforeMismatch = t.memory.seen.size
+      t.issue(28, 95, 4, 0); t.finish(0, success = false, hardFault = true)
+      assert(t.memory.seen.drop(beforeMismatch).forall(_.address < allocation))
+    }
+  }
   it should "execute checked border sampling and gather from the retained color record" in {
     val config = GpuConfig(lanes = 4, warps = 2)
     simulate(new NativeShaderTextureUnit(config, stage = 1, sixStageTexture = true)) { d =>

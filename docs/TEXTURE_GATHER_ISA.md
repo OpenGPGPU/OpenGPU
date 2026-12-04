@@ -206,8 +206,13 @@ preflight in all three domains. The independent walk checked the original
 RX programs in all five stages, the shadow flag, the depth comparison state,
 and the retained read-only depth texels after Gallium unbound the views.
 The fixtures cover a runtime offset on 2D, four independent offsets on a
-2D array and an unshifted footprint on a cube array. Composed GJP5 replay
-and public GLES qualification remain pending.
+2D array and an unshifted footprint on a cube array. The Verilator mip-level
+sampler suite passed 5,864 queries covering all three modes, including
+comparison gathers and seamless cube-array taps. The checked native sampler
+returned four ordered comparisons from the second depth layer and its size
+without reading texels for the size query. Invalidating a changed sampler
+record exposed the disabled comparison state, which was rejected before a
+texel read. Composed GJP5 replay and public GLES qualification remain pending.
 
 ```sh
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
@@ -219,6 +224,9 @@ for domain in 0 1 2; do
 done
 python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-shadow-gather-textures quad \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "gather in textureGather"' \
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "gather and query size with a checked depth comparison binding"'
 ```
 
 ## Directed hardware tests
