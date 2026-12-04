@@ -370,6 +370,9 @@
    普通 Gallium PATCHES 在全容量双 CU GJP4 上通过 18 项回放，覆盖 UINT8、
    UINT16、UINT32 索引、两种 TES 布局及三域，宽索引用例验证高位参与顶点寻址。
    [索引宽度结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#ordinary-patch-index-widths)。
+   UINT16 和 UINT32 再与全部 16 个顶点属性组合，在全容量双 CU GJP4 上通过 12 项三域回放。
+   两种 TES 布局均核对了高位索引、原始位置和辅助属性、截断地址保护区、图像、退役和清理。
+   [宽索引与顶点属性组合结果](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#wide-patch-indices-with-all-sixteen-vertex-attributes)。
    全容量双 CU GJP4 的单次双 patch 绘制通过六项回放，覆盖两种 TES 布局和三域。
    每次绘制核对 64 个索引、两个 patch 的独立像素、全部 GS 图元退役和清理确认。
    [双 patch 结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#two-patches-in-one-ordinary-gallium-draw)。

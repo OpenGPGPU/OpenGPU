@@ -1189,6 +1189,30 @@ for layout in full mixed; do
 done
 ```
 
+#### Wide patch indices with all sixteen vertex attributes
+
+The assertion-enabled full-capacity two-CU GJP4 DUT passed all 12 original
+Gallium PATCHES draws across UINT16 and UINT32 indices, both TES layouts,
+and all three domains. Each 32-control-point draw used all sixteen vertex
+attributes. The captured graph preserved the high index bits and all
+attributes at the selected vertex. The position and auxiliary slots that
+index truncation would address retained their guard bytes. Independent
+checks passed for the four 4×4 attachments at 4× MSAA, fence retirement
+and acknowledged mapping cleanup. The 640×480 at 60 FPS product
+qualification remains pending.
+
+```sh
+for layout in full mixed; do
+  for width in 2 4; do
+    for domain in isoline triangle quad; do
+      python3.13 -B scripts/qualify_native_joint_geometry_live.py --gjp4-profile --full-capacity \
+        --ordinary-attribute-capacity "$domain" --ordinary-patch-layout "$layout" --ordinary-index-bytes "$width" \
+        --executor-build "$GJP4_FULL_OUT/executor" --dut-dir "$GJP4_FULL_OUT/resharded" || exit
+    done
+  done
+done
+```
+
 #### Two patches in one ordinary Gallium draw
 
 The assertion-enabled full-capacity two-CU GJP4 DUT passed all six ordinary
