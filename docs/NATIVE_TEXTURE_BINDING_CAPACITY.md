@@ -141,8 +141,9 @@ until response retirement.
 
 The opt-in GJP5 factory connects the later-stage clients and the native
 graphics clients to one physical texture pool. The C and Scala codecs check
-the four discovery words, and host elaboration checks the connection and
-cancellation path.
+the four discovery words. The replay probe also requires the GCR1 resource
+flags `0x18b67ff`, including checked compute texture support. Host elaboration
+checks the connection and cancellation path.
 
 The linked Mesa GS emitted 106 words with sample, fetch and size instructions
 at API unit 95. The Linux ASan/UBSan fixture verified the immutable RX

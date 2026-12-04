@@ -45,6 +45,8 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         native_test_joint_geometry_profile_words(words,registers);
         if(paired || version>=OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION)
             registers[1].value|=GPU_CAP_UNIFIED_RESET;
+        if(version==OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION)
+            words[2].value|=OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1;
         for(unsigned i=0;i<OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS;++i)
             words[96+i].value=opengpu_tessellation_joint_geometry_profile_word(version,i);
     }
