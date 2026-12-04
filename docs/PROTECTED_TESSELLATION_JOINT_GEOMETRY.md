@@ -1304,6 +1304,14 @@ retirements and all GS primitives, and the final fence and mapping cleanup.
 The four 4×4 attachments used 4× MSAA. The 640×480 at 60 FPS product
 qualification remains pending.
 
+Six further replays used an original Mesa vertex shader that reads
+`gl_VertexID` and `gl_InstanceID` from the existing vertex payload. The
+image oracle checked the final control-point IDs 32 and 33 after applying
+base vertex −1. Instance IDs 1 and 2 appeared in separate output rows,
+with base instance seven selecting the attribute rows independently. Both
+TES layouts passed across all three domains, including all six patch
+retirements per draw, image guards and acknowledged cleanup.
+
 ```sh
 for layout in full mixed; do
   for domain in isoline triangle quad; do
