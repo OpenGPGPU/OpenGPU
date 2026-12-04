@@ -204,8 +204,8 @@ the corresponding sample. The private linker rejects shaders that also read
 unqualified smooth varyings until per-input interpolation is available. An
 original linked Mesa shader with both declarations verified this rejection
 under ASan/UBSan on GSS1 and GSS2. The two-CU Verilator fragment-stage suite
-passed 112 executions of the eight
-original Mesa shaders across ABI6 and ABI7. It checked all sample IDs at 1x,
+passed 112 executions of eight original Mesa shaders across ABI6 and ABI7.
+It checked all sample IDs at 1x,
 2x and 4x, including held exports, sample masks, depth and the expected MRT
 words. The full-owner image replay and dynamic API minimum-rate state remain
 pending.
@@ -333,14 +333,27 @@ mkdir "$legacy_joint_out/rtl"
   -o "$legacy_joint_out/rtl" "$legacy_joint_out/owner.fir"
 ```
 
-The complete sample factory's native replay remains pending.
+The complete two-CU GSS1 factory passed the original Mesa `sample.frag` 1x
+protected replay at source revision `77c33acb7`. The 4×4 point returned all
+four color attachments and depth with exact bytes, a complete GNY2 result,
+physical guards and observed context cleanup. The recipe uses the typed
+`GPU_DEPTH_FUNC_ALWAYS` value (6), and its independent oracle rejects the
+never comparison (7). The wider sample matrix remains pending.
 
 ```sh
+sample_owner="$PWD/.artifacts/sample-owner"
 python3 -B scripts/prepare_native_owner_flashsim.py --stage prepare \
   --sample-resources --inline-assertions --java-heap 8G \
-  --output "$PWD/.artifacts/sample-owner"
-python3 -B scripts/prepare_native_owner_flashsim.py --stage check \
-  --output "$PWD/.artifacts/sample-owner"
+  --output "$sample_owner"
+python3 -B scripts/generate_owner_verilator.py --owner-output "$sample_owner"
+python3 -B scripts/build_owner_verilator.py --owner-output "$sample_owner" --jobs 2
+python3 -B scripts/prepare_owner_executor.py --stage build --kind native-sample \
+  --backend verilator --owner-output "$sample_owner"
+python3 -B scripts/qualify_native_sample_owner.py --case sample --samples 1 \
+  --executor "$sample_owner/executors/native-sample/executor" \
+  --executor-qualification "$sample_owner/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)"
 ```
 
 The ordering and minimum-rate contract follow
