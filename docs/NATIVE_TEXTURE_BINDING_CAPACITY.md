@@ -178,7 +178,23 @@ fixture executes a compute texture fetch through read-only Sv32 pages,
 holds and faults a physical texel response, and reuses the original v1
 texture table path on the same model.
 
-Full original-shader replay through the GJP5 factory remains pending.
+The assertion-enabled compact GJP5 Verilator host executed all three original
+Mesa draws at source revision `942bae385`. The two 16×8 CUs rendered each 4×4
+fixture. Independent checks verified all four attachments, the 96-pair GGA2
+map, original RX and read-only views, physical guards, ordered retirement and
+final context cleanup. Isoline, triangle and quad took 83,188, 87,844 and
+120,824 service cycles, respectively. The compact host uses an eight-set,
+two-way L2. Clock, throughput and VGA60 qualification are tracked separately.
+
+Emit the checked geometry fixture with the compact GJP5 factory. Run the
+protected scene recipe with a qualified GJP5 executor and its prepared DUT.
+
+```sh
+sbt -batch -Dopengpu.productQualification=0 \
+  "Test / runMain opengpu.system.PrepareProtectedJointOwnerHost $GJP5_FIRRTL --compact-joint-geometry-checked-textures"
+python3 -B scripts/qualify_native_joint_geometry_live.py --checked-textures \
+  --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+```
 
 ```sh
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
