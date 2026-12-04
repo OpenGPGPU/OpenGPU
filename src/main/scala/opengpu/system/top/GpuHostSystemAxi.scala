@@ -148,7 +148,8 @@ class GpuHostSystemAxi(
     jointTessellationGeometryNative: Boolean = false,
     jointGeometryMaskControl: Boolean = false,
     jointGeometryFeedback: Boolean = false,
-    exposeJointPatchReplies: Boolean = false
+    exposeJointPatchReplies: Boolean = false,
+    jointGeometryCheckedTextures: Boolean = false
 ) extends RawModule {
   require(
     !(jointTessellationNative && jointTessellationGeometryNative),
@@ -160,6 +161,10 @@ class GpuHostSystemAxi(
     "joint geometry requires the protected native source and checked tessellation uniform routes"
   )
   require(!exposeJointPatchReplies || jointTessellationGeometryNative)
+  require(
+    !jointGeometryCheckedTextures ||
+      (jointTessellationGeometryNative && jointGeometryFeedback && nativeBinnedGraphics.exists(_.groupedTexture))
+  )
   require(
     !jointTessellationNative || (tessellationNative && tessellationUniforms && nativeProtectedSources),
     "joint tessellation requires the protected native source and checked tessellation uniform routes"
@@ -241,7 +246,8 @@ class GpuHostSystemAxi(
         enableFpuBackend && gpuConfig.enableFpu,
         tessellationSampleShading,
         jointGeometryMaskControl,
-        jointGeometryFeedback
+        jointGeometryFeedback,
+        jointGeometryCheckedTextures
       )
     }
   require(
@@ -393,7 +399,8 @@ class GpuHostSystemAxi(
           n.engines,
           n.writeCredits,
           n.pagedCapacity,
-          tessellationUniforms
+          tessellationUniforms,
+          jointGeometryCheckedTextures
         )
       else if (jointTessellationNative)
         TessellationJointThreeDomainJobImage.transactions(
@@ -764,7 +771,9 @@ class GpuHostSystemAxi(
             primitiveIdInput = true,
             enabled = true,
             geometryMaskControl = jointGeometryMaskControl,
-            transformFeedback = jointGeometryFeedback
+            transformFeedback = jointGeometryFeedback,
+            checkedTextures = jointGeometryCheckedTextures,
+            groupedTexture = jointGeometryCheckedTextures
           )
         )
       )
@@ -904,7 +913,14 @@ class GpuHostSystemAxi(
           nativeTextureWalkEvents(n) := pool.io.pageWalk(n).fire
         }
         pool.io.satp := host.io.vectorSatp; pool.io.flush := host.io.tlbFlush
-        pool.io.cancel := host.io.binCancel.get; pool.io.invalidate := host.io.binSubmit.get.fire
+        val geometryCancel =
+          if (jointGeometryCheckedTextures)
+            host.io.tessellationCancel.get || io.jointPatchReplies.map(_.cancelGeometry).getOrElse(false.B)
+          else false.B
+        val geometrySubmit =
+          if (jointGeometryCheckedTextures) host.io.jointTessellationGeometrySubmit.get.fire else false.B
+        pool.io.cancel := host.io.binCancel.get || geometryCancel
+        pool.io.invalidate := host.io.binSubmit.get.fire || geometrySubmit
         memory.io.rendererRequest <> request; response <> memory.io.rendererResponse
         memory.io.dataRequest <> pool.io.memoryRequest; pool.io.memoryResponse <> memory.io.dataResponse
         memory.io.pageWalk <> pool.io.pageWalk; pool.io.pageWalkResponse <> memory.io.pageWalkResponse
@@ -1288,8 +1304,18 @@ class GpuHostSystemAxi(
       val n = nativeBinnedGraphics.get; val renderer = nativeBinned.get
       val fabric =
         Module(new NativeBinnedGraphicsMemoryFabric(gpuConfig, n, kernelWordTransactions, stagingTransactions))
+      val groupClients = if (jointGeometryCheckedTextures) {
+        val legacy = renderer.io.grouped.get
+        val tessellation = jointGeometryTessellation.get.io.textureGroups.get
+        val groups =
+          Wire(new NativeRgba8TextureRendererPorts(numComputeUnits, legacy.client.length + tessellation.client.length))
+        for ((port, index) <- (legacy.client.toSeq ++ tessellation.client.toSeq).zipWithIndex)
+          groups.client(index) <> port
+        groups.cuMask := VecInit(legacy.cuMask.toSeq ++ tessellation.cuMask.toSeq)
+        Some(groups)
+      } else renderer.io.grouped
       val textureDrained = attachNativeMemory(
-        renderer.io.grouped,
+        groupClients,
         fabric.io.memoryRequest,
         fabric.io.memoryResponse,
         NativeBinnedGraphicsMemoryFabric.transactions(n),
@@ -1301,12 +1327,14 @@ class GpuHostSystemAxi(
         val t = tessellationPorts.get; val router = tessellationRouter.get; val memory = tessellationMemory.get
         router.io.legacy <> renderer.io.shared; router.io.tessellation <> t.shared;
         system.io.graphicsKernels.get <> router.io.pool
-        host.io.tessellationDrained.get := !t.busy && memory.io.tessellationDrained && router.io.drained &&
-          !tessellationPayload.map(_.io.active).getOrElse(false.B) && !feedbackTransfer
-            .map(_.io.busy)
-            .getOrElse(false.B) &&
-          !feedbackAdmission.map(_.io.busy).getOrElse(false.B)
-        routeReady := router.io.drained && memory.io.tessellationDrained
+        val geometryTexturesDrained = if (jointGeometryCheckedTextures) textureDrained else true.B
+        host.io.tessellationDrained.get :=
+          !t.busy && memory.io.tessellationDrained && router.io.drained && geometryTexturesDrained &&
+            !tessellationPayload.map(_.io.active).getOrElse(false.B) && !feedbackTransfer
+              .map(_.io.busy)
+              .getOrElse(false.B) &&
+            !feedbackAdmission.map(_.io.busy).getOrElse(false.B)
+        routeReady := router.io.drained && memory.io.tessellationDrained && geometryTexturesDrained
         val legacy = Wire(Decoupled(new opengpu.graphics.TileJobDescriptorRequest(commandIdWidth)))
         feedbackAdmission match {
           case Some(admission) =>
@@ -1341,7 +1369,7 @@ class GpuHostSystemAxi(
               val selected = RegEnable(owner.io.acquire.bits, false.B, owner.io.acquire.fire)
               owner.io.end.valid := owner.io.active && router.io.drained && Mux(
                 selected,
-                completed && memory.io.tessellationDrained,
+                completed && memory.io.tessellationDrained && geometryTexturesDrained,
                 renderer.io.completion.valid && textureDrained
               )
               owner.io.end.bits := true.B

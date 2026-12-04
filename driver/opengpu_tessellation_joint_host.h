@@ -127,8 +127,6 @@ struct opengpu_protected_tessellation_joint_geometry_profile {
     bool geometry_pixel_mask, transform_feedback, checked_textures;
 };
 
-#define OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION 4u
-
 static inline u32 opengpu_tessellation_joint_geometry_profile_word(u32 version, unsigned word)
 {
     static const u32 words[][OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS] = {
@@ -138,9 +136,11 @@ static inline u32 opengpu_tessellation_joint_geometry_profile_word(u32 version, 
          OPENGPU_JOINT_GEOMETRY_PROFILE_SHAPE_WORD, OPENGPU_JOINT_GEOMETRY_PROFILE_CAPACITY_WORD},
         {OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC, OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_FLAGS,
          OPENGPU_JOINT_GEOMETRY_PROFILE_SHAPE_WORD, OPENGPU_JOINT_GEOMETRY_PROFILE_CAPACITY_WORD},
+        {OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC, OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_FLAGS,
+         OPENGPU_JOINT_GEOMETRY_PROFILE_SHAPE_WORD, OPENGPU_JOINT_GEOMETRY_PROFILE_CAPACITY_WORD},
     };
 
-    if (!version || version > OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION ||
+    if (!version || version > OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION ||
         word >= OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS)
         return 0;
     return words[version - 1][word];
@@ -151,7 +151,9 @@ static inline bool opengpu_decode_tessellation_joint_geometry_profile(
 {
     u32 kind = 1;
 
-    if (words[0] == OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC)
+    if (words[0] == OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC)
+        kind = OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION;
+    else if (words[0] == OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC)
         kind = OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION;
     else if (words[0] == OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_MAGIC)
         kind = OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION;
@@ -216,7 +218,7 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
     if (native->lanes != 16 || native->warps != 8 || native->engines != 4 ||
         !opengpu_tessellation_joint_geometry_frame_valid(&native->frame))
         return false;
-    feedback = version == OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION;
+    feedback = version >= OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION;
     if (feedback && !opengpu_read_transform_feedback_profile(capabilities, aperture, registers, read_reg))
         return false;
     *out = (struct opengpu_protected_tessellation_joint_geometry_profile) {
@@ -232,6 +234,7 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
         .whole_owner_retirement = true,
         .geometry_pixel_mask = version >= OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION,
         .transform_feedback = feedback,
+        .checked_textures = version == OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION,
     };
     return true;
 }

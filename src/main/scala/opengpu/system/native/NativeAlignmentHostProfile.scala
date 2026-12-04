@@ -24,7 +24,8 @@ final case class NativeAlignmentHostConfig(
     jointTessellationNative: Boolean = false,
     jointTessellationGeometryNative: Boolean = false,
     jointGeometryMaskControl: Boolean = false,
-    jointGeometryFeedback: Boolean = false
+    jointGeometryFeedback: Boolean = false,
+    jointGeometryCheckedTextures: Boolean = false
 ) {
   require(
     computeUnits > 0 && transactionsPerCu >= 16,
@@ -88,7 +89,8 @@ final case class NativeAlignmentHostConfig(
         execution.enableFpu,
         tessellationSampleShading,
         jointGeometryMaskControl,
-        jointGeometryFeedback
+        jointGeometryFeedback,
+        jointGeometryCheckedTextures
       )
     )
     .flatten
@@ -101,6 +103,7 @@ final case class NativeAlignmentHostConfig(
     !jointGeometryFeedback || (jointGeometryMaskControl && jointTessellationGeometryProfile.nonEmpty),
     "joint feedback requires the exact protected geometry feedback profile"
   )
+  require(!jointGeometryCheckedTextures || (jointGeometryFeedback && jointTessellationGeometryProfile.nonEmpty))
   require(
     !jointTessellationGeometryNative ||
       (nativeProtectedSources && tessellationUniforms && jointTessellationGeometryProfile.nonEmpty),
@@ -266,5 +269,6 @@ class NativeAlignmentHostSystemAxi(
       jointTessellationGeometryNative = profile.jointTessellationGeometryNative,
       jointGeometryMaskControl = profile.jointGeometryMaskControl,
       jointGeometryFeedback = profile.jointGeometryFeedback,
-      exposeJointPatchReplies = exposeJointPatchReplies
+      exposeJointPatchReplies = exposeJointPatchReplies,
+      jointGeometryCheckedTextures = profile.jointGeometryCheckedTextures
     )

@@ -139,8 +139,13 @@ elaboration verifies the nine grouped client connections. The GS transport
 fixture checks both physical reply tags under stalls, with fault status held
 until response retirement.
 
-P19 still requires protected resource admission and full-host routing and
-replay.
+The opt-in GJP5 factory connects the later-stage clients and the native
+graphics clients to one physical texture pool. The C and Scala codecs check
+the four discovery words, and host elaboration checks the connection and
+cancellation path.
+
+P19 still requires real shader replay through this factory and the checked
+protected VS, FS and compute paths.
 
 ```sh
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
@@ -155,6 +160,10 @@ sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_private_snapshot.py
 python3 -B scripts/test_protected_tessellation_joint.py --negative-controls
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_submit.py
+python3 -B scripts/test_protected_tessellation_joint_geometry_host.py
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.TessellationJointGeometryHostProtocolSpec' \
+  'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "opt-in checked joint geometry factory"'
 ```
 
 With the configured Mesa and DRM compiler inputs, build and replay the
