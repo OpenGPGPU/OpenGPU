@@ -41,13 +41,15 @@ private class PreparedGeometryFragmentGpuHarness extends Module {
       SharedCuShaderConfig(1, taskIdWidth = 4),
       g,
       preparedGeometry = true,
-      geometryInput = true
+      geometryInput = true,
+      retainFragmentInterpolation = true
     )
   )
   val io = IO(new Bundle {
     val draw = Flipped(Decoupled(new VertexFragmentDraw(p.vertices, p)));
     val primitive = Input(new WindowPrimitive(p.vertices))
     val geometry = Input(Valid(UInt(32.W))); val out = Decoupled(new FragmentShaderQuad(p, g))
+    val interpolation = new FragmentInterpolationCuPort(cfg)
     val completion = Decoupled(new VertexFragmentCompletion)
     val memoryRequest = Decoupled(new ComputeMemoryRequest(cfg, 64, GpuSystem.totalMemoryTransactions(1, 4, 8)))
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, GpuSystem.totalMemoryTransactions(1, 4, 8))))
@@ -64,6 +66,7 @@ private class PreparedGeometryFragmentGpuHarness extends Module {
   client.io.draw <> io.draw; io.out <> client.io.out; io.completion <> client.io.completion;
   client.io.cancel := io.cancel
   client.io.primitive.get := io.primitive; client.io.geometry.get := io.geometry
+  io.interpolation <> client.io.fragmentInterpolation.get(0)
   client.io.shared <> system.io.graphicsKernels.get
   system.io.graphicsHostRequest <> client.io.memoryRequest; client.io.memoryResponse <> system.io.graphicsHostResponse
   system.io.graphicsDrained := !client.io.busy; system.io.graphicsShaderL1Invalidate.ready := true.B
@@ -77,7 +80,7 @@ class PreparedGeometryFragmentPipelineSpec extends AnyFlatSpec {
   private def add(rd: Int, a: Int, b: Int): BigInt = (BigInt(b) << 20) | (BigInt(a) << 15) | (BigInt(rd) << 7) | 0x33
   private def vmem(base: Int, reg: Int, write: Boolean): BigInt =
     (BigInt(1) << 25) | (BigInt(base) << 15) | (BigInt(6) << 12) | (BigInt(reg) << 7) | (if (write) 0x27 else 7)
-  it should "shade a retained prepared primitive with its captured geometry builtins" in {
+  it should "shade a prepared primitive with its captured geometry builtins and answer a query for its live CU" in {
     simulate(new PreparedGeometryFragmentGpuHarness) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(2); d.reset.poke(false.B)
       val mem = mutable.Map.empty[BigInt, BigInt]
@@ -133,7 +136,8 @@ class PreparedGeometryFragmentPipelineSpec extends AnyFlatSpec {
       }
       val draw = d.io.draw.bits; draw.version.poke(1.U)
       primitive(d.io.primitive, base);
-      state(draw.vertex.raster, Settings(width = 4, height = 4, scissor = true, maxX = 2, maxY = 4))
+      val rasterState = Settings(width = 4, height = 4, scissor = true, maxX = 2, maxY = 4)
+      state(draw.vertex.raster, rasterState)
       d.io.geometry.valid.poke(true.B); d.io.geometry.bits.poke(9.U)
       val f = draw.fragment; f.version.poke(FragmentInputAbi.geometry.U); f.identity.context.poke(5.U);
       f.identity.pass.poke(6.U); f.identity.generation.poke(7.U)
@@ -142,9 +146,30 @@ class PreparedGeometryFragmentPipelineSpec extends AnyFlatSpec {
       f.scratch.limit.poke((0x100000 + prefix).U)
       f.scratch.allocationBase.poke(0x100000.U); f.scratch.allocationLimit.poke((0x100000 + prefix).U)
       f.sampler.texWidth.poke(1.U); f.sampler.texHeight.poke(1.U)
+      val query = d.io.interpolation.request
+      val reply = d.io.interpolation.reply
+      query.bits.mask.poke(9.U)
+      query.bits.mode.poke(FragmentInterpolationLocationMode.center.U)
+      query.bits.components(3).poke(6.U)
+      query.valid.poke(true.B)
+      query.ready.expect(false.B)
       d.io.out.ready.poke(true.B); d.io.draw.valid.poke(true.B); until("draw")(d.io.draw.ready.peek().litToBoolean);
       tick(); d.io.draw.valid.poke(false.B)
       d.io.geometry.bits.poke(99.U)
+      until("query owner")(query.ready.peek().litToBoolean)
+      tick(); query.valid.poke(false.B)
+      until("interpolation reply")(reply.valid.peek().litToBoolean)
+      val original = raster(base, rasterState, d.g).head
+      for (_ <- 0 until 4) {
+        reply.valid.expect(true.B)
+        reply.bits.status.expect(FragmentInterpolationQueryStatus.ok.U)
+        reply.bits.retired.expect(9.U)
+        reply.bits.values(0).expect(original.lanes(0).values(0).U)
+        reply.bits.values(3).expect(original.lanes(3).values(6).U)
+        d.io.completion.valid.expect(false.B)
+        tick()
+      }
+      reply.ready.poke(true.B); tick(); reply.ready.poke(false.B)
       until("completion")(d.io.completion.valid.peek().litToBoolean); d.io.completion.bits.status.expect(0.U)
       assert(covered > 0 && pending.isEmpty); d.io.completion.ready.poke(true.B); tick();
       d.io.completion.ready.poke(false.B)

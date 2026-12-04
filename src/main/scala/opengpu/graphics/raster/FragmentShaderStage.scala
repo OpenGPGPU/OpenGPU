@@ -175,8 +175,47 @@ class FragmentShaderStage(
     sampleShading: Boolean = false,
     primitiveIdInput: Boolean = false,
     geometryMaskControl: Boolean = false,
-    checkedTextures: Boolean = false
+    checkedTextures: Boolean = false,
+    retainInterpolation: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      groupedTexture: Boolean,
+      earlyDepthInput: Boolean,
+      geometryInput: Boolean,
+      imageAvailable: Boolean,
+      inputReturnCredit: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      geometryMaskControl: Boolean,
+      checkedTextures: Boolean
+  ) =
+    this(
+      config,
+      p,
+      shared,
+      g,
+      useSramBlackBoxes,
+      payload,
+      payloadOwner,
+      groupedTexture,
+      earlyDepthInput,
+      geometryInput,
+      imageAvailable,
+      inputReturnCredit,
+      sampleShading,
+      primitiveIdInput,
+      geometryMaskControl,
+      checkedTextures,
+      false
+    )
+
   def this(
       config: GpuConfig,
       p: FragmentShaderConfig,
@@ -260,7 +299,9 @@ class FragmentShaderStage(
     val earlyDepth = if (earlyDepthInput) Some(Input(new FragmentEarlyDepthState)) else None
     val draw = Flipped(Decoupled(new FragmentShaderDraw(p)))
     val stageTextures = Option.when(checkedTextures)(Input(new SixStageTextureStageResources))
-    val in = Flipped(Decoupled(new Fp32RasterizedQuad(p.vertices, g)));
+    val in = Flipped(Decoupled(new Fp32RasterizedQuad(p.vertices, g, retainInterpolation)))
+    val interpolation =
+      Option.when(retainInterpolation)(Vec(sharedConfig.numComputeUnits, new FragmentInterpolationCuPort(config)))
     val geometry = if (geometryInput) Some(Input(Valid(UInt(32.W)))) else None;
     val inputEnd = Flipped(Decoupled(new FragmentInputCompletion))
     val out = Decoupled(new FragmentShaderQuad(p, g)); val completion = Decoupled(new FragmentShaderCompletion)
@@ -286,7 +327,7 @@ class FragmentShaderStage(
   }
   private val phase = RegInit(State.idle); private val draw = Reg(new FragmentShaderDraw(p));
   private val result = Reg(new FragmentShaderCompletion)
-  private val inputQuad = Reg(new Fp32RasterizedQuad(p.vertices, g));
+  private val inputQuad = Reg(new Fp32RasterizedQuad(p.vertices, g, retainInterpolation))
   private val geometryLayer = if (geometryInput) Some(Reg(UInt(32.W))) else None;
   private val geometryValid = if (geometryInput) Some(Reg(Bool())) else None;
   private val output = Reg(new FragmentShaderQuad(p, g)); private val outputValid = RegInit(false.B)
@@ -575,12 +616,33 @@ class FragmentShaderStage(
   private val coordinateFault = texture.io.coordinateFault && (texture.io.commit.valid || texture.io.vectorCommit.valid)
   private val textureDrained = texturePending === 0.U && textureInstructions === 0.U &&
     !texture.io.memoryRequest.valid && !shader.io.texSample.valid && !shader.io.vectorTexSample.valid
-  shader.io.trap.ready := true.B; shader.io.completion.ready := kernelActive && textureDrained
+  private val interpolation = Option.when(retainInterpolation)(
+    Module(new FragmentInterpolationBatch(config, p.vertices, g, shared.numComputeUnits))
+  )
+  private val interpolationDrained = interpolation.map(batch => !batch.io.busy).getOrElse(true.B)
+  shader.io.trap.ready := true.B
+  shader.io.completion.ready := kernelActive && textureDrained && interpolationDrained
   private val shaderFault = shader.io.trap.valid || (shader.io.completion.valid && !shader.io.completion.bits.success)
   private val dataFault = stageResponse.valid && stageResponse.bits.fault
   private val textureFault = texture.io.responseFault || texture.io.hardFault.getOrElse(false.B)
   private val stop =
     status =/= 0.U || externalCancel || sourceFault || dataFault || shaderFault || textureFault || coordinateFault || allocationFault || releaseFault
+  interpolation.foreach { batch =>
+    batch.io.capture.valid := false.B
+    batch.io.capture.bits := inputQuad.interpolation.get
+    batch.io.clear := io.draw.fire
+    batch.io.executing := kernelActive
+    batch.io.cancel := stop
+    for (cu <- 0 until shared.numComputeUnits) {
+      val external = io.interpolation.get(cu)
+      val internal = batch.io.cu(cu)
+      val owned = io.shared.owned(cu)
+      internal.request.valid := external.request.valid && owned
+      internal.request.bits := external.request.bits
+      external.request.ready := internal.request.ready && owned
+      external.reply <> internal.reply
+    }
+  }
   // A successful reply retires at this edge. Only the input flush may prepare
   // that ID's next registered offer for the following clock; an existing held
   // offer and both transport FIFO boundaries retain their original ownership.
@@ -607,6 +669,9 @@ class FragmentShaderStage(
   if (payload.nonEmpty) spilledBatchesCounter.io.addend := (shaderLaunch && !resident).asUInt
   shadedCounter.io.addend := Mux(shaderLaunch, count, 0.U)
   when(shaderLaunch) {
+    interpolation.foreach(batch =>
+      assert(batch.io.invocations === count, "interpolation records differ from the launch")
+    )
     launchOffered := false.B; kernelActive := true.B; kernelDone := false.B
     when(count > maxLocalX) { maxLocalX := count }
   }
@@ -843,6 +908,7 @@ class FragmentShaderStage(
     }
   }
   private def resetBatch(): Unit = {
+    interpolation.foreach(_.io.clear := true.B)
     leaseActive := false.B; allocationStarted := false.B; allocationPrepared := false.B; finishStarted := false.B;
     resident := false.B
     count := 0.U; bufferedQuads := 0.U; groupStart := 0.U
@@ -851,7 +917,7 @@ class FragmentShaderStage(
   private val memoryDrained =
     !memOffered && !memPending.asUInt.orR && !memoryQueue.io.deq.valid && !memoryResponses.io.deq.valid && !readback.io.busy
   private val controlsDrained = !allocationOffered && (!allocationStarted || allocationPrepared) &&
-    !invalidateOffered && !invalidatePending && !launchOffered && !kernelActive && textureDrained
+    !invalidateOffered && !invalidatePending && !launchOffered && !kernelActive && textureDrained && interpolationDrained
   // Drain admits no new batch work after EOF. Observe complete quiescence
   // before changing the shared phase register, cutting sampler-ready fanout.
   private val drainQuiescent =
@@ -861,6 +927,7 @@ class FragmentShaderStage(
     assert(drainQuiescent, "fragment drain readmitted owned work after quiescence")
   }
   private def shadeInput(): Unit = {
+    interpolation.foreach(_.io.capture.valid := true.B)
     metaRow := 0.U; metadataStored := false.B
     val helperMask = VecInit(inputQuad.values.lanes.map(l => !l.covered)).asUInt
     if (quadCapacity == 1) helperQuads(0) := helperMask
