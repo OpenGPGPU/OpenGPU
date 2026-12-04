@@ -14,7 +14,7 @@ struct builder {
     struct semantic input[2][SEMANTICS],output[2][SEMANTICS],sys[REGS];
     unsigned temp[REGS],reg[REGS][4],defined[REGS],next,addr_decl,addr_defined;
     unsigned last_temp_use[REGS][4],instruction_index;
-    unsigned compact_sources;
+    unsigned compact_sources,invalid_patch_address_live;
     unsigned constants[13],first[13],last[13];
     uint32_t imm[64][4];
      unsigned nimm,failed,ended,depth,properties;
@@ -32,8 +32,13 @@ static void scalar(struct builder *b,unsigned r,uint32_t v){unsigned hi=(v+0x800
     if(hi)word(b,hi|r<<7|0x37);
     if(lo||!hi)word(b,lo<<20|(hi?r:0)<<15|r<<7|0x13);
     }
-static void splat(struct builder *b,unsigned d,uint32_t v){scalar(b,10,v);
-word(b,vec(23,4,d,10,0));
+static void splat(struct builder *b,unsigned d,uint32_t v){
+    if(b->compact_sources&&(v<=15u||v>=0xfffffff0u)){
+        word(b,vec(23,3,d,v&31u,0)); /* vmv.v.i sign-extends its five-bit immediate. */
+        return;
+    }
+    scalar(b,10,v);
+    word(b,vec(23,4,d,10,0));
 }
 static uint32_t geo(unsigned f,unsigned d,unsigned a,unsigned z){return f<<25|z<<20|a<<15|d<<7|0x0b;
 }
@@ -252,13 +257,20 @@ static int vertex(struct builder *b,unsigned has,const struct tgsi_dimension *d,
     else splat(b,to,d->Index);
     return 0;
 }
-/* V2 checks full-width source values before any shift or addition can wrap.
- * v30 is private scratch, v0 is a fresh comparison mask. TES v2 has no SIMT
- * side-effect scopes, and never relies on a prior v0 value. */
+/* Only the compact, straight-line TES retry keeps the invalid address live.
+ * v30 is reserved for it and no temporary or operand can overwrite it. */
+static void invalid_patch_address(struct builder *b){
+    if(!b->invalid_patch_address_live){
+        splat(b,30,0x80000001u);
+        b->invalid_patch_address_live=b->compact_sources;
+    }
+}
+/* Check the full-width source before any shift or addition can wrap.
+ * The comparison in v0 is always fresh. */
 static void bounded(struct builder *b,unsigned source,unsigned limit,unsigned value,unsigned to){
     scalar(b,10,limit);
     word(b,vec(0x1a,4,0,10,source)); /* vmsltu.vx v0,source,limit */
-    splat(b,30,0x80000001u);
+    invalid_patch_address(b);
     word(b,vec(23,0,to,value,30)&~(1u<<25)); /* valid ? value : sentinel */
 }
 static int dynamic_vertex(struct builder *b,const struct tgsi_full_src_register *r,unsigned to){
@@ -318,7 +330,7 @@ static void mapped_descriptor(struct builder *b,unsigned reg,unsigned width,unsi
         word(b,vec(0x25,3,29,3,29));
     }else word(b,vec(0x25,3,29,width==1?3:width==2?4:5,reg));
     scalar(b,10,base);word(b,vec(0,4,29,10,29));
-    splat(b,30,0x80000001u);
+    invalid_patch_address(b);
     word(b,vec(23,0,29,29,30)&~(1u<<25));
 }
 static int dynamic_input(struct builder *b,const struct tgsi_full_src_register *r,unsigned off,unsigned pp,unsigned tl,unsigned to){
@@ -493,10 +505,15 @@ static unsigned reserve_temp_register(struct builder *b){
         }
     return 0;
 }
+static unsigned temp_register(struct builder *b,unsigned index,unsigned channel){
+    unsigned *reg=&b->reg[index][channel];
+    if(!*reg)*reg=reserve_temp_register(b);
+    return *reg;
+}
 static int instruction(struct builder *b,const struct tgsi_full_instruction *in){
-    /* Only reuse v28 inside one TGSI instruction. ADDR writes and subsequent
-     * instructions always invalidate it; no runtime bounds check is removed. */
-    b->vertex_cached=0;
+    /* The compact TES retry can keep the checked v28 across instructions.
+     * An address-register update or a UCMP scratch write invalidates it. */
+    if(!b->compact_sources)b->vertex_cached=0;
     unsigned op=in->Instruction.Opcode;
     if(op==TGSI_OPCODE_BARRIER){if(b->p.layout.stage!=4||b->depth||in->Instruction.NumSrcRegs||in->Instruction.NumDstRegs)return -1;
         word(b,0x0b);
@@ -558,17 +575,25 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
     if(in->Instruction.NumSrcRegs!=count||in->Instruction.NumDstRegs!=1||i<0||i>=(d->File==TGSI_FILE_OUTPUT?SEMANTICS:REGS)||!mask)return -1;
     if(op==TGSI_OPCODE_UARL){if(d->File!=TGSI_FILE_ADDRESS||mask!=1||!(b->addr_decl&(1u<<i))||d->Dimension)return -1;
         if(source(b,&in->Src[0],0,20+i))return -1;
+        if(b->vertex_indirect&&b->vertex_register==(unsigned)i)b->vertex_cached=0;
         b->addr_defined|=1u<<i;
         return 0;
         }
     if(d->File!=TGSI_FILE_TEMPORARY&&d->File!=TGSI_FILE_OUTPUT)return -1;
     unsigned declared=d->File==TGSI_FILE_TEMPORARY?b->temp[i]:b->output[d->Dimension][i].mask;
     if(mask&~declared)return -1;
+    /* The compact TES retry can write a single channel in place. Multi-channel
+     * instructions must read every original component before overwriting any.
+     * UCMP also stages its false value before reading the comparison operands. */
+    const unsigned direct_temp=b->compact_sources&&d->File==TGSI_FILE_TEMPORARY&&
+        !(mask&(mask-1))&&op!=TGSI_OPCODE_UCMP;
     for(unsigned c=0;c<4;c++)if(mask&(1u<<c)){
         unsigned lhs=26,rhs=27;
         if(operand(b,&in->Src[0],c,&lhs))return -1;
-        if(op==TGSI_OPCODE_MOV)copy(b,22+c,lhs);
-        else if(convert!=99)word(b,vec(0x12,1,22+c,convert,lhs));
+        const unsigned dest=direct_temp?temp_register(b,i,c):22+c;
+        if(!dest)return -1;
+        if(op==TGSI_OPCODE_MOV){if(dest!=lhs)copy(b,dest,lhs);}
+        else if(convert!=99)word(b,vec(0x12,1,dest,convert,lhs));
         else {if(operand(b,&in->Src[1],c,&rhs))return -1;
             if(op==TGSI_OPCODE_UCMP){
                 if(source(b,&in->Src[2],c,28))return -1;
@@ -578,18 +603,17 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
                 word(b,vec(23,0,22+c,rhs,28)&~(1u<<25));
             }
             else if(compare){word(b,vec(fn,0,0,rhs,lhs));
-            splat(b,22+c,0);
-            word(b,vec(23,3,22+c,31,22+c)&~(1u<<25));
+            splat(b,dest,0);
+            word(b,vec(23,3,dest,31,dest)&~(1u<<25));
             }
-            else word(b,vec(fn,f3,22+c,rhs,lhs));
+            else word(b,vec(fn,f3,dest,rhs,lhs));
             }
     }
     for(unsigned c=0;c<4;c++)if(mask&(1u<<c)){
-        if(d->File==TGSI_FILE_TEMPORARY){if(!b->reg[i][c]){
-        b->reg[i][c]=reserve_temp_register(b);
-        if(!b->reg[i][c])return -1;
-        }
-            copy(b,b->reg[i][c],22+c);
+        if(d->File==TGSI_FILE_TEMPORARY){
+            const unsigned dest=temp_register(b,i,c);
+            if(!dest)return -1;
+            if(!direct_temp)copy(b,dest,22+c);
             b->defined[i]|=1u<<c;
         }else{unsigned off,pp,tl;
         if(b->packing[1] ? packed_component(b->packing[1],b->output[d->Dimension][i],c,&off,&pp,&tl) :

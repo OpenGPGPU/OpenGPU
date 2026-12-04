@@ -311,7 +311,8 @@ static void tes_word_pressure(struct builder *b,bool immediate){
     add.Src[0].Register.File=TGSI_FILE_TEMPORARY;
     add.Src[1].Register.File=immediate?TGSI_FILE_IMMEDIATE:TGSI_FILE_TEMPORARY;
     add.Src[1].Register.Index=immediate?0:1;
-    for(unsigned i=0;i<130;i++)APPEND(b,tgsi_build_full_instruction,add);
+    const unsigned repetitions=immediate?180:130;
+    for(unsigned i=0;i<repetitions;i++)APPEND(b,tgsi_build_full_instruction,add);
     tes_move(b,TGSI_FILE_OUTPUT,0,1,TGSI_FILE_TEMPORARY,0,0);
     tes_move(b,TGSI_FILE_OUTPUT,0,14,TGSI_FILE_IMMEDIATE,0,0);
     tes_program_end(b);
@@ -324,7 +325,7 @@ static void check_tes_compact_operands(void){
     unsigned words=b.h->HeaderSize+b.h->BodySize;
     assert(!opengpu_native_tess_uniform_reflect(b.t,words,5,128,2,&layout));
     assert(!opengpu_native_tess_uniform_emit(b.t,words,&layout,&p));
-    const uint32_t add_from_temporaries=(1u<<25)|(2u<<20)|(3u<<15)|(22u<<7)|0x57;
+    const uint32_t add_from_temporaries=(1u<<25)|(2u<<20)|(3u<<15)|(2u<<7)|0x57;
     unsigned count=0;
     for(unsigned i=0;i<p.words;i++)if(p.code[i]==add_from_temporaries)count++;
     assert(count==130);
@@ -332,7 +333,7 @@ static void check_tes_compact_operands(void){
     words=b.h->HeaderSize+b.h->BodySize;
     assert(!opengpu_native_tess_uniform_reflect(b.t,words,5,128,2,&layout));
     rejected(&b,words,layout);
-    puts("TES direct temporary operands and the instruction-word limit PASS (literal tokens, CPU only)");
+    puts("TES in-place scalar temporaries and the instruction-word limit PASS (literal tokens, CPU only)");
 }
 int main(void)
 {
