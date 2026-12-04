@@ -495,9 +495,13 @@ class TextureImageLevelSampleUnit(
     is(State.nextTap) {
 
       val last = Mux(request.gather, 3.U, Mux(request.linear, Mux(volume, 7.U, 3.U), 0.U))
-      when(stop) { phase := State.finish }.elsewhen(tap === last) { phase := State.offerFilter }.otherwise {
-        tap := tap + 1.U; phase := State.plan
-      }
+      when(stop) { phase := State.finish }
+        .elsewhen(tap === last) {
+          phase := Mux(request.gather, State.finish, State.offerFilter)
+        }
+        .otherwise {
+          tap := tap + 1.U; phase := State.plan
+        }
     }
     is(State.offerFilter) { when(filter.io.in.fire) { filterStarted := true.B; phase := State.waitFilter } }
     is(State.waitFilter) {
@@ -527,9 +531,21 @@ class TextureImageLevelSampleUnit(
         // textureGather/GatherOffset order i0j1, i1j1, i1j0, i0j0.
         // textureGatherOffsets returns i0j0 of each offset footprint in
         // offsets order.
-        val gatherComponent = Mux(request.shadow, 0.U, request.gatherComponent)
+        val swizzle = request.image.swizzle
+        val gatherSwizzle = !request.shadow && request.applySwizzle && swizzle.version === 1.U
+        val gatherComponent = Mux(
+          request.shadow,
+          0.U,
+          Mux(
+            gatherSwizzle,
+            VecInit(TextureImageSwizzle.selectors(swizzle))(request.gatherComponent),
+            request.gatherComponent
+          )
+        )
         val order = Mux(request.gatherMode === 2.U, VecInit(0.U, 1.U, 2.U, 3.U), VecInit(2.U, 3.U, 1.U, 0.U))
-        val gathered = VecInit(order.map(i => colors(i)(gatherComponent)))
+        val components =
+          VecInit(colors.take(4).map(color => TextureImageSwizzle.component(color, kind, gatherComponent)))
+        val gathered = VecInit(order.map(i => components(i)))
         result.rgba := Mux(
           request.gather,
           gathered,

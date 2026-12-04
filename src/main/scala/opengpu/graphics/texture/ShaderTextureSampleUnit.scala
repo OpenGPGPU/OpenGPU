@@ -93,9 +93,10 @@ class ShaderTextureSampleUnit(
   prep.applySwizzle := true.B; prep.tag := request.tag
   prep.gather := q.gather; prep.gatherMode := q.gatherMode; prep.gatherComponent := q.gatherComponent;
   prep.gatherOffsets := q.gatherOffsets
+  private val implicitLod = (stage == 1).B && q.mode === ShaderTextureLodMode.automatic.U && !q.gather
   s.lod := Mux(q.mode === ShaderTextureLodMode.explicit.U, q.lod, 0.U)
   s.gradient := q.mode === ShaderTextureLodMode.gradient.U; s.gradients := q.gradients; s.offsets := q.offsets
-  s.implicitLod := (stage == 1).B && q.mode === ShaderTextureLodMode.automatic.U
+  s.implicitLod := implicitLod
   s.quadCoordinates := q.quadCoordinates; s.quadLane := q.quadLane; s.quadValidMask := q.quadValidMask
   s.bias := Mux(s.implicitLod, q.bias, 0.U)
   sample.io.out.ready := phase === State.waitSample; sample.io.cancel := started && (io.cancel || status === 4.U)
@@ -174,8 +175,8 @@ class ShaderTextureSampleUnit(
     is(State.check) {
       val params =
         q.mode > ShaderTextureLodMode.gradient.U || q.offsets.map(o => o < (-8).S || o > 7.S).reduce(_ || _) ||
-          ((if (stage != 1) true.B else q.mode =/= ShaderTextureLodMode.automatic.U) && q.bias =/= 0.U) ||
-          ((stage == 1).B && q.mode === ShaderTextureLodMode.automatic.U && q.quadValidMask =/= 15.U)
+          (q.gather && q.mode =/= ShaderTextureLodMode.automatic.U) ||
+          (!implicitLod && q.bias =/= 0.U) || (implicitLod && q.quadValidMask =/= 15.U)
       when(stop) { phase := State.finish }
         .elsewhen(params) { fail(1.U, 3.U); phase := State.finish }
         .elsewhen(

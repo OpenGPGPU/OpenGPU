@@ -83,6 +83,12 @@ class TextureImageMipSampleUnit(
           (!TextureSamplerState.requiresMips(state) || image.mipChainChecked)
       when(stop) { phase := State.finish }
         .elsewhen(!admitted) { status := TextureImageResourceStatus.view.U; source := 3.U; phase := State.finish }
+        .elsewhen(request.sample.gather) {
+          selection.valid := true.B
+          selection.first := image.baseLevel
+          selection.second := image.baseLevel
+          phase := State.checkLevels
+        }
         .elsewhen(Fp32ViewportState.nan(request.lod)) {
           status := TextureImageResourceStatus.coordinate.U; source := 4.U; phase := State.finish
         }

@@ -249,10 +249,21 @@ class TextureSampleExecuteUnit(
         .otherwise { next() }
     }
     is(State.capture) {
-      val words = values(warp)(lane); val control = right(lane); val implicitMode = control(1, 0) === 0.U
+      val words = values(warp)(lane); val control = right(lane); val implicitMode = control(1, 0) === 0.U && !gather
       val msWord = words(6)
-      val gatherOffsetWordsOk = Mux(gather, Mux(control(4, 3) === 2.U, true.B, words(14) === 0.U), words(14) === 0.U)
-      val gatherControlOk = !gather || (control(31, 7).orR === false.B && control(1, 0) === 0.U)
+      val gatherMode = control(4, 3)
+      val badOffsets = Mux(
+        gather,
+        MuxLookup(gatherMode, true.B)(
+          Seq(
+            0.U -> (words(13).orR || words(14).orR),
+            1.U -> (words(13)(31, 8).orR || words(14).orR),
+            2.U -> (words(13)(31, 16).orR || words(14)(31, 16).orR)
+          )
+        ),
+        words(13)(31, 12).orR || words(14).orR
+      )
+      val badGatherControl = gather && (control(31, 7).orR || control(1, 0) =/= 0.U)
       val illegal = valid(warp)(lane) =/= "hffff".U ||
         Mux(
           msFetch,
@@ -263,7 +274,7 @@ class TextureSampleExecuteUnit(
             !gather && (control(31, 3).orR || control(1, 0) === 3.U)
           )
         ) ||
-        words(13)(31, 12).orR || !gatherOffsetWordsOk || words(15) =/= 0.U || !gatherControlOk
+        badOffsets || words(15) =/= 0.U || badGatherControl
       when(status =/= 0.U || io.cancel) { phase := State.commit }
         .elsewhen(query) {
           plannedSize := 0.U.asTypeOf(plannedSize); plannedSize.resources := resources; plannedSize.identity := identity
@@ -288,15 +299,17 @@ class TextureSampleExecuteUnit(
           q.coordinates := VecInit(words.take(3)); q.layer := words(3)
           q.reference := words(4); q.lod := words(5); q.bias := words(6)
           q.gradients(0) := VecInit(words.slice(7, 10)); q.gradients(1) := VecInit(words.slice(10, 13))
-          q.offsets.zipWithIndex.foreach { case (o, a) => o := words(13)(a * 4 + 3, a * 4).asSInt.pad(5) }
-          q.gather := gather; q.gatherMode := control(4, 3); q.gatherComponent := control(6, 5)
+          q.offsets.zipWithIndex.foreach { case (o, a) =>
+            o := Mux(gather, 0.S, words(13)(a * 4 + 3, a * 4).asSInt.pad(5))
+          }
+          q.gather := gather; q.gatherMode := gatherMode; q.gatherComponent := control(6, 5)
           q.gatherOffsets.foreach(_.foreach(_ := 0.S(5.W)))
           when(gather) {
-            when(control(4, 3) === 1.U) {
+            when(gatherMode === 1.U) {
               q.gatherOffsets(0)(0) := words(13)(3, 0).asSInt.pad(5);
               q.gatherOffsets(0)(1) := words(13)(7, 4).asSInt.pad(5)
             }
-              .elsewhen(control(4, 3) === 2.U) {
+              .elsewhen(gatherMode === 2.U) {
                 q.gatherOffsets(0)(0) := words(13)(3, 0).asSInt.pad(5);
                 q.gatherOffsets(0)(1) := words(13)(7, 4).asSInt.pad(5)
                 q.gatherOffsets(1)(0) := words(13)(11, 8).asSInt.pad(5);
