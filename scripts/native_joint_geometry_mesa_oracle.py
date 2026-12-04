@@ -425,7 +425,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
                                   last_vertex + 1)
     else:
         first_index, index_bytes, index_offset = 1, bytes((4, 255, 3, 0)), 2
-    draw_count = input_vertices * patches_per_instance
+    draw_count = input_vertices * patches_per_instance + int(not index_size)
     if two_patches:
         require(ordinary and gallium_inputs and patch_endpoints and index_size == 1,
                 'invalid ordinary two-patch source')
@@ -443,7 +443,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
                 'published GND changed the original indices')
     else:
         require(not draw[322] and all(read(draw[306] + vertex * 16, 16) == b'\xa5' * 16
-                                     for vertex in (0, first_vertex - 1, last_vertex + 1)),
+                                     for vertex in (0, first_vertex - 1, last_vertex + 1, last_vertex + 2)),
                 'array draw published an index pointer or changed the position guards')
     require(read(draw[306] + first_vertex * 16, 16) == struct.pack('<4f', center, center, 0, 1) and
             read(draw[306] + second_vertex * 16, 16) == struct.pack('<4f', -0.75, -0.75, 0, 1),

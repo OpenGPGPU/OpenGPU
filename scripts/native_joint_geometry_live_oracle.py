@@ -268,6 +268,8 @@ def receipt_words(value, phase, command, context, row, *, mode='normal', read_fa
     if row.get('instanceDivisor'):
         require(wide(detail, 8, 2) == wide(detail, 16, 5) == wide(detail, 33, 4) == 5,
                 'instanced geometry must retire five patches and admit five GS outputs')
+    if row.get('indexBytes') == 0:
+        require(wide(detail, 8, 2) == 1, 'array draw must retire only the complete patch')
     if row.get('ordinaryTwoPatches'):
         patches = 6 if row.get('instancedPatches') else 2
         expected = patches * (1, 1, 2)[row['domain']]
