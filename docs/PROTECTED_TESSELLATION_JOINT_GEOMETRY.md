@@ -1601,10 +1601,12 @@ Isoline, triangle and quad retired in 1,511,817, 2,994,931 and 3,925,681 service
 cycles, respectively. Each original draw used 32 indexed inputs, the mixed TES
 layout, 16 vertex attributes and four 4×4 MSAA attachments at 4× sampling. The
 independent oracle checked the exact GS count, the surviving point, every
-attachment and fence cleanup. The full-capacity level 64 isoline draw emitted
-4,096 GS points and retired in 90,696,333 service cycles. The independent oracle
-checked the single surviving point, all four attachments, device retirement
-and context cleanup. Level 64 triangle and quad replay remain pending.
+attachment and fence cleanup.
+
+The full-capacity level 64 isoline and triangle draws emitted 4,096 and 6,144
+GS points and retired in 90,696,333 and 185,591,795 service cycles, respectively.
+The independent oracle checked the single surviving point, all four attachments,
+device retirement and context cleanup. Level 64 quad replay remains pending.
 
 ```sh
 python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
