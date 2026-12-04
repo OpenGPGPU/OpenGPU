@@ -117,6 +117,12 @@ GGA2 attachment. All three domains check the attachment version before using
 the range. Verilator checks a held 96-pair attachment, an exclusive 4 GiB
 root limit, map padding, duplicate units and overlap with another root.
 
+The private owner fixture checks GXR2 and GXB2 built from retained original
+GEMs. TCS and TES bind API unit 95 in different slots at different byte
+offsets. The fixture reads the placed descriptor words and the actual Sv32
+leaf permissions, checks a source mutation during capture, and verifies
+rollback and reuse after a mapping failure.
+
 P19 still requires protected resource admission and full-host routing and
 replay.
 
@@ -127,6 +133,7 @@ sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.system.TessellationCuIsolineSystemClientSpec -- -z "route real TCS and TES samples"'
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.system.TessellationJointGeometryAttachmentReaderSpec opengpu.system.TessellationJointGeometryJobCaptureReaderSpec'
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_private_snapshot.py
 ```
 
 With the configured Mesa and DRM compiler inputs, build and replay the
