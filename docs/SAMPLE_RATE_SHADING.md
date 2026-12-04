@@ -391,12 +391,13 @@ mkdir "$legacy_joint_out/rtl"
   -o "$legacy_joint_out/rtl" "$legacy_joint_out/owner.fir"
 ```
 
-The complete two-CU GSS1 factory passed the original Mesa `sample.frag`
-protected replay at 1x, 2x and 4x on source revision `77c33acb7`. The 4×4
-point returned all four color attachments and depth with exact bytes, a
-complete GNY2 result, physical guards and observed context cleanup. The recipe uses the typed
-`GPU_DEPTH_FUNC_ALWAYS` value (6), and its independent oracle rejects the
-never comparison (7). The wider sample matrix remains pending.
+The complete assertion-enabled two-CU GSS1 factory at `77c33acb7` passed all
+21 protected replays of original Mesa 22.3.6 ESSL. The sample builtin,
+`mask-depth`, `mask-depth-keep`, `mrt`, `varying`, `signedness` and `truncation`
+cases each passed at 1×, 2× and 4×. The independent oracle checked all returned
+color and depth bytes, complete GNY2, physical guards and observed context
+cleanup for every 4×4 case. The recipe uses the typed `GPU_DEPTH_FUNC_ALWAYS`
+value (6), and its independent oracle rejects the never comparison (7).
 
 ```sh
 sample_owner="$PWD/.artifacts/sample-owner"
@@ -407,7 +408,7 @@ python3 -B scripts/generate_owner_verilator.py --owner-output "$sample_owner"
 python3 -B scripts/build_owner_verilator.py --owner-output "$sample_owner" --jobs 2
 python3 -B scripts/prepare_owner_executor.py --stage build --kind native-sample \
   --backend verilator --owner-output "$sample_owner"
-python3 -B scripts/qualify_native_sample_owner.py --case sample --samples all \
+python3 -B scripts/qualify_native_sample_owner.py --case all --samples all \
   --executor "$sample_owner/executors/native-sample/executor" \
   --executor-qualification "$sample_owner/executors/native-sample/qualification.json" \
   --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
