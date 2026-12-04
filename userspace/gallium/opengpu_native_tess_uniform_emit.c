@@ -80,9 +80,10 @@ static int packets(const struct tgsi_token *t,unsigned n,unsigned stage,unsigned
         }else if(tok.Type==TGSI_TOKEN_TYPE_INSTRUCTION){struct tgsi_instruction i;
         memcpy(&i,t+at,4);
         size=i.NrTokens+1;
-            const bool three_sources=(dynamic&&i.Opcode==TGSI_OPCODE_UCMP)||(i.Texture&&i.Opcode==TGSI_OPCODE_TG4);
+            const unsigned max_sources=i.Texture?opengpu_checked_texture_sources(i.Opcode):
+                (dynamic&&i.Opcode==TGSI_OPCODE_UCMP?3u:2u);
             if(i.Memory||i.Saturate||i.Padding||i.NumDstRegs>1||
-                i.NumSrcRegs>(three_sources?3u:2u)||size>n-at||
+                i.NumSrcRegs>max_sources||size>n-at||
                 (i.Label&&i.Opcode!=TGSI_OPCODE_UIF&&i.Opcode!=TGSI_OPCODE_ELSE))return -1;
             unsigned pos=at+1+i.Label;
             if(i.Texture){
@@ -590,23 +591,25 @@ static int texture_instruction(struct builder *b, const struct tgsi_full_instruc
     unsigned function, unsigned mask)
 {
     const bool gather = function == OPENGPU_CHECKED_GATHER;
-    const struct tgsi_src_register *sampler = &in->Src[gather ? 2 : 1].Register;
     const struct tgsi_full_src_register *coordinate = &in->Src[0];
-    unsigned slot = (unsigned)sampler->Index;
     unsigned operation = in->Instruction.Opcode;
+    const struct tgsi_src_register *sampler = &in->Src[opengpu_checked_texture_sources(operation) - 1].Register;
+    unsigned slot = (unsigned)sampler->Index;
 
     if (!b->texture || !in->Instruction.Texture || sampler->File != TGSI_FILE_SAMPLER ||
         sampler->Dimension || sampler->Indirect || slot >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE ||
         !(b->samplers & b->texture->samplers & (UINT32_C(1) << slot)))
         return -1;
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
+    const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY;
+    const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY;
     if (!opengpu_checked_texture_view_matches(&b->texture_views, slot, in->Texture.Texture))
         return -1;
     if (gather) {
         if (gather_parameters(b, in))
             return -1;
     } else if (function == 6) {
-        if (mask & ~(buffer ? 1u : 3u))
+        if (mask & ~opengpu_checked_texture_size_mask(in->Texture.Texture))
             return -1;
         if (buffer) splat(b, 27, 0);
         else if (source(b, coordinate, 0, 27)) return -1;
@@ -615,18 +618,28 @@ static int texture_instruction(struct builder *b, const struct tgsi_full_instruc
             return -1;
         if (buffer) splat(b, 27, 0);
         texture_word(b, 3, 0, 0, 26, 27);
-        if (!buffer) splat(b, 27, 0);
-        texture_word(b, 3, 1, 0, 27, 27);
+        unsigned z = 27;
+        if (array) {
+            z = 26;
+            if (!cube_array) splat(b, z, 0);
+            if ((cube_array && source(b, coordinate, 2, z)) ||
+                source(b, coordinate, cube_array ? 3 : 2, 27))
+                return -1;
+        } else if (!buffer) splat(b, 27, 0);
+        texture_word(b, 3, 1, 0, z, 27);
+        if (array) splat(b, 27, 0);
         unsigned lod = 27;
-        if (!buffer && (operation == TGSI_OPCODE_TXL || operation == TGSI_OPCODE_TXF)) {
-            if (source(b, coordinate, 3, 26))
+        const bool separate_lod = operation == TGSI_OPCODE_TXL2;
+        const bool sample_lod = operation == TGSI_OPCODE_TXL || separate_lod;
+        if (!buffer && (sample_lod || operation == TGSI_OPCODE_TXF)) {
+            if (source(b, coordinate + separate_lod, separate_lod ? 0 : 3, 26))
                 return -1;
             lod = 26;
         }
         texture_word(b, 3, 2, 0, 27, lod);
         for (unsigned pair = 3; pair < 8; ++pair)
             texture_word(b, 3, pair, 0, 27, 27);
-        if (operation == TGSI_OPCODE_TXL)
+        if (sample_lod)
             splat(b, 27, 1);
     }
     splat(b, 26, b->texture->units[slot]);
@@ -648,7 +661,7 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
         }
     unsigned count=1,fn=0,f3=0,compare=0,convert=99;
     switch(op){case TGSI_OPCODE_MOV:case TGSI_OPCODE_UARL:break;
-    case TGSI_OPCODE_TEX:case TGSI_OPCODE_TXL:case TGSI_OPCODE_TXF:case TGSI_OPCODE_TXF_LZ:
+    case TGSI_OPCODE_TEX:case TGSI_OPCODE_TXL:case TGSI_OPCODE_TXL2:case TGSI_OPCODE_TXF:case TGSI_OPCODE_TXF_LZ:
     case TGSI_OPCODE_TXQ:case TGSI_OPCODE_TG4:count=opengpu_checked_texture_sources(op);break;
     case TGSI_OPCODE_U2F:case TGSI_OPCODE_I2F:case TGSI_OPCODE_F2U:case TGSI_OPCODE_F2I:
         /* Explicit linked dialect only; old entry-point acceptance is frozen. */

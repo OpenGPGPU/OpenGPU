@@ -12,7 +12,8 @@ static inline unsigned opengpu_checked_texture_function(unsigned opcode)
 {
     switch (opcode) {
     case TGSI_OPCODE_TEX:
-    case TGSI_OPCODE_TXL: return 4;
+    case TGSI_OPCODE_TXL:
+    case TGSI_OPCODE_TXL2: return 4;
     case TGSI_OPCODE_TXF:
     case TGSI_OPCODE_TXF_LZ: return 5;
     case TGSI_OPCODE_TXQ: return 6;
@@ -44,7 +45,18 @@ static inline bool opengpu_checked_gather_decode_shape(unsigned target, struct o
 
 static inline unsigned opengpu_checked_texture_sources(unsigned opcode)
 {
-    return opcode == TGSI_OPCODE_TG4 ? 3u : 2u;
+    return opcode == TGSI_OPCODE_TG4 || opcode == TGSI_OPCODE_TXL2 ? 3u : 2u;
+}
+
+static inline unsigned opengpu_checked_texture_size_mask(unsigned target)
+{
+    switch (target) {
+    case TGSI_TEXTURE_BUFFER: return 1u;
+    case TGSI_TEXTURE_2D: return 3u;
+    case TGSI_TEXTURE_2D_ARRAY:
+    case TGSI_TEXTURE_CUBE_ARRAY: return 7u;
+    default: return 0;
+    }
 }
 
 static inline bool opengpu_checked_texture_token(unsigned opcode, const struct tgsi_instruction_texture *texture)
@@ -60,9 +72,17 @@ static inline bool opengpu_checked_texture_token(unsigned opcode, const struct t
             (!shape.shadow || texture->ReturnType == TGSI_RETURN_TYPE_FLOAT) &&
             (!texture->NumOffsets || (!shape.cube && (texture->NumOffsets == 1 || texture->NumOffsets == 4)));
     }
-    const bool target = texture->Texture == TGSI_TEXTURE_2D ||
-        (texture->Texture == TGSI_TEXTURE_BUFFER && (function == 5 || function == 6));
-    return function && target && !texture->NumOffsets;
+    if (texture->NumOffsets)
+        return false;
+    if (function == 6)
+        return opengpu_checked_texture_size_mask(texture->Texture) != 0;
+    if (opcode == TGSI_OPCODE_TXL2)
+        return texture->Texture == TGSI_TEXTURE_CUBE_ARRAY;
+    if (texture->Texture == TGSI_TEXTURE_CUBE_ARRAY)
+        return opcode == TGSI_OPCODE_TEX;
+    if (texture->Texture == TGSI_TEXTURE_BUFFER)
+        return function == 5;
+    return function && (texture->Texture == TGSI_TEXTURE_2D || texture->Texture == TGSI_TEXTURE_2D_ARRAY);
 }
 
 /* Offset tokens precede the declared source and destination registers. Check
