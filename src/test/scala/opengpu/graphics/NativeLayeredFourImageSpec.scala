@@ -454,15 +454,18 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
         else
           i match {
             // Independent binary-fraction source sum plus actual shader sample
-            // position (xy) and recomputed pointCoord (zw). No shader VM oracle.
+            // position (xy) and recomputed pointCoord (zw) with its upper-left Y origin.
             case 0 =>
+              val sampleX = if ((s & 1) == 0) 0.25 else 0.75
+              val sampleY = if ((s & 2) == 0) 0.25 else 0.75
+              val locations = Vector(sampleX, sampleY, sampleX, 1.0 - sampleY)
               (0 until 4).map { c =>
-                val position = if (c % 2 == 0) { if ((s & 1) == 0) 0.25 else 0.75 }
-                else if ((s & 2) == 0) 0.25
-                else 0.75
                 if (c == 3 && alphaToCoverage(layer)) fp(0.5)
                 else
-                  fp((if (layer == 0) 17.375 else 45.0) + c * 0.46875 + (if (samplePlaneQualification) position else 0))
+                  fp(
+                    (if (layer == 0) 17.375 else 45.0) + c * 0.46875 +
+                      (if (samplePlaneQualification) locations(c) else 0)
+                  )
               }.toVector
             case 1 =>
               if (samplePlaneQualification) Vector(s, if (layer == 0) 11 else 93, 12, 13).map(BigInt(_))
@@ -486,16 +489,19 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
       } else encode(names(i), source(sample))._1
     }
     private def checkBacking(): Unit = {
+      val mismatches = mutable.ArrayBuffer.empty[String]
       for (p <- planes) {
         val expected = mutable.Map.empty[BigInt, Int]
         for (layer <- 0 until 2; x <- 0 until 25; s <- 0 until p.samples; b <- 0 until sizes(p.location))
           expected(p.address(layer, x, s) + b) = ((packed(p.location, layer, x, s, p.resolve) >> (8 * b)) & 255).toInt
-        for (a <- p.allocation until p.end)
-          assert(
-            memory.bytes(a) == expected.getOrElse(a, 0xa7),
-            s"attachment mismatch location=${p.location} resolve=${p.resolve} address=0x${a.toString(16)} got=${memory.bytes(a)} expected=${expected.getOrElse(a, 0xa7)}"
-          )
+        for (a <- p.allocation until p.end) {
+          val actual = memory.bytes(a)
+          val wanted = expected.getOrElse(a, 0xa7)
+          if (actual != wanted && mismatches.size < 12)
+            mismatches += s"attachment=${p.location} resolve=${p.resolve} address=0x${a.toString(16)} got=$actual expected=$wanted"
+        }
       }
+      assert(mismatches.isEmpty, mismatches.mkString("attachment mismatches\n", "\n", ""))
       for ((a, v) <- immutable)
         assert(memory.bytes.getOrElse(a, 0) == v, s"immutable input changed 0x${a.toString(16)}")
       for ((a, v) <- guards) assert(memory.bytes(a) == v, s"shader prefix escaped 0x${a.toString(16)}")
