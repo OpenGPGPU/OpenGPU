@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from five_stage_frame_oracle import bits
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
     CONTEXT_SWITCH_RECORDS, IMAGE_OFFSET, ORDINARY_MASK_PITCH, PIXEL_MASK_PITCH, POINT_X, POINT_Y,
@@ -743,6 +744,10 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                             mesa_root=Path('/gpu'), pixel_mask=True, buffer_textures=True)
         self.assertIn('--geometry-buffer-textures', buffers[-1])
         self.assertTrue(buffers[-1].endswith('--buffer-textures'))
+        gather = controller.docker_command(Path('/joint-out'), 'geometry-gather-textures', 30,
+                                           mesa_root=Path('/gpu'), pixel_mask=True, gather_textures=True)
+        self.assertIn('--geometry-gather-textures', gather[-1])
+        self.assertTrue(gather[-1].endswith('--gather-textures'))
         cancelling = controller.docker_command(Path('/joint-out'), 'geometry-mesa-reset', 30,
                                                mesa_root=Path('/gpu'), uniform_recovery=True)
         self.assertTrue(cancelling[-1].endswith('--uniform-recovery'))
@@ -1178,6 +1183,22 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 # Replacing the 2D size (1) with the buffer size (2) toggles these bits.
                 expected[offset + sample * 16 + 8] ^= 1 ^ 2
             self.assertEqual(expected, buffers)
+
+    def test_gather_offsets_select_distinct_original_texels(self):
+        offset = IMAGE_OFFSET + POINT_Y * PIXEL_MASK_PITCH + POINT_X * 4 * 16
+        # Stage texels for each domain, calculated on the 4-by-4 fixture with repeat wrapping.
+        for domain, (tes, gs, vs, fs) in enumerate(((105, 151, 31, 86), (90, 136, 16, 71), (108, 169, 28, 83))):
+            for attachment in range(4):
+                baseline = expected_image(attachment, pixel_mask=True, tessellation_domain=domain)
+                expected = bytearray(baseline)
+                masks = (bits(tes / 255) ^ (bits(fs / 255) if attachment == 3 else 0),
+                         bits(gs / 255), 4, bits(vs / 255))
+                for sample in (0, 2):
+                    address = offset + sample * 16
+                    original = struct.unpack_from('<4I', baseline, address)
+                    struct.pack_into('<4I', expected, address, *(a ^ b for a, b in zip(original, masks)))
+                self.assertEqual(expected, expected_image(attachment, pixel_mask=True, tessellation_domain=domain,
+                                                          checked_textures=True, gather_textures=True))
 
     def test_original_instance_divisor_requires_all_three_points_on_each_attachment(self):
         for attachment in range(4):
