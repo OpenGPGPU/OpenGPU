@@ -41,7 +41,8 @@ class TextureSampleExecuteUnit(
     groupedTexture: Boolean = false,
     instructionSnapshots: Boolean = true,
     streamBurst: Boolean = true,
-    sixStageTexture: Boolean = false
+    sixStageTexture: Boolean = false,
+    checkedComputeRoot: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -91,14 +92,21 @@ class TextureSampleExecuteUnit(
   private val planned = Reg(new ShaderTextureSampleRequest); private val started = RegInit(false.B);
   private val noFill = RegInit(false.B)
   private val sample = Module(
-    new ShaderTextureSampleUnit(config, stage, groupedTexture = groupedTexture, sixStageTexture = sixStageTexture)
+    new ShaderTextureSampleUnit(
+      config,
+      stage,
+      groupedTexture = groupedTexture,
+      sixStageTexture = sixStageTexture,
+      checkedComputeRoot = checkedComputeRoot
+    )
   );
   private val fetch = Module(
     new ShaderTextureFetchUnit(
       config,
       capturedCoordinates = true,
       stageWidth = if (sixStageTexture) 3 else if (stage == 2) 2 else 1,
-      sixStageTexture = sixStageTexture
+      sixStageTexture = sixStageTexture,
+      checkedComputeRoot = checkedComputeRoot
     )
   )
   private val enterStream = WireDefault(false.B)
@@ -107,7 +115,7 @@ class TextureSampleExecuteUnit(
   private val incomingVectorFree = WireDefault(true.B)
   private val resumingStream = WireDefault(false.B)
   private val snapshotHit = WireDefault(false.B)
-  private val size = Module(new ShaderTextureSizeUnit(config, stage, sixStageTexture));
+  private val size = Module(new ShaderTextureSizeUnit(config, stage, sixStageTexture, checkedComputeRoot));
   private val plannedSize = Reg(new ShaderTextureSizeRequest)
   if (sixStageTexture) {
     sample.io.bindingMap.get := io.bindingMap.get; fetch.io.bindingMap.get := io.bindingMap.get;

@@ -137,7 +137,8 @@ final case class NativeAlignmentHostConfig(
         nativeSampleTransportAvailable = nativeSampleTransport,
         imageFloatExchangeAvailable = imageFloatExchange,
         jointTessellationAvailable = jointTessellationNative,
-        jointTessellationGeometryAvailable = jointTessellationGeometryNative
+        jointTessellationGeometryAvailable = jointTessellationGeometryNative,
+        checkedComputeTexturesAvailable = jointGeometryCheckedTextures
       )
     ) ++
       block(0x160, NativeBinnedGraphicsCapabilities.words(native, computeUnits, graphics)) ++

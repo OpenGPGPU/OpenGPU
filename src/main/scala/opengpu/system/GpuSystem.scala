@@ -93,7 +93,8 @@ class GpuSystem(
     imageAtomicAvailable: Boolean = false,
     storageAtomicAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    checkedComputeTextures: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor with the language service disabled.
   def this(
@@ -465,7 +466,8 @@ class GpuSystem(
         imageAtomicAvailable = imageAtomicAvailable,
         storageAtomicAvailable = storageAtomicAvailable,
         evaluationPatchAvailable = evaluationPatchAvailable,
-        tessellationInfoAvailable = tessellationInfoAvailable
+        tessellationInfoAvailable = tessellationInfoAvailable,
+        checkedComputeTextures = checkedComputeTextures
       )
     )
   }

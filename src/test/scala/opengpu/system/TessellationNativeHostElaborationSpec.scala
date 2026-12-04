@@ -717,6 +717,7 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
   it should "connect the opt-in checked joint geometry factory to the shared texture pool" in {
     val profile = PrepareProtectedJointOwnerHost.geometryFeedbackProfile.copy(jointGeometryCheckedTextures = true)
     val registers = profile.requiredDiscovery.toMap
+    assert((registers(ComputeResourceCapabilities.base + 8) & ComputeResourceCapabilities.checkedComputeTextures) != 0)
     assert(
       (0 until 4).map(i => registers(0x600 + 4 * i)) ==
         Seq[BigInt](0x474a5005, 0x80fcff, 0x08100207, BigInt("8ce58b2c", 16))

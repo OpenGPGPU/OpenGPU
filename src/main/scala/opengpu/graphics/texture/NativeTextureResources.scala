@@ -74,6 +74,60 @@ object ShaderTextureBindingLayout {
   }
 }
 
+/** Graphics checks the map against the retained attachment. Compute can use the map in the immutable task root.
+  * A compute host with checked bindings also supports legacy roots for existing publications.
+  */
+private[graphics] final class ShaderTextureNamespace(
+    resources: ShaderTextureResources,
+    root: ShaderTextureRootRecord,
+    capturedMap: Option[SixStageTextureMap],
+    checkedComputeRoot: Boolean
+) {
+  require(!checkedComputeRoot || root.sixStageTexture)
+  private val checked = resources.version === SixStageTextureResources.version.U
+  private val expected = root.bindingMap.map(map => if (checkedComputeRoot) map else capturedMap.get)
+  def legal: Bool =
+    if (root.sixStageTexture && checkedComputeRoot)
+      (checked && SixStageTextureResources.legal(resources)) ||
+        (resources.version === 1.U && ShaderTextureResources.legal(resources))
+    else if (root.sixStageTexture) checked && SixStageTextureResources.legal(resources)
+    else resources.version === 1.U && ShaderTextureResources.legal(resources)
+
+  def slot(unit: UInt): UInt = expected.map { map =>
+    val mapped = SixStageTextureMap.slot(map, unit)
+    if (checkedComputeRoot) Mux(checked, mapped, unit) else mapped
+  }.getOrElse(unit)
+
+  def matches(unit: UInt): Bool = expected.map { map =>
+    val rootMap = root.bindingMap.get
+    val checkedMap = SixStageTextureMap.legal(map) && rootMap.asUInt === map.asUInt &&
+      SixStageTextureMap.contains(map, unit) && (rootMap.activeMask >> root.bindingCount) === 0.U
+    if (checkedComputeRoot) Mux(checked, checkedMap, rootMap.asUInt === 0.U) else checkedMap
+  }.getOrElse(true.B)
+
+  def receive(
+      fields: Seq[NativeTypedGraphicsLayout.Field],
+      words: Int,
+      legacyMagic: BigInt,
+      checkedMagic: BigInt,
+      line: UInt,
+      data: UInt,
+      write: Bool
+  ): Bool = {
+    val malformed = NativeTypedGraphicsLayout.receive(
+      fields,
+      words,
+      if (root.sixStageTexture) checkedMagic else legacyMagic,
+      line,
+      data,
+      write,
+      alternateRecord = Option.when(checkedComputeRoot)(legacyMagic -> 1)
+    )
+    if (checkedComputeRoot) malformed || (line === 0.U && (data(31, 0) === checkedMagic.U) =/= checked)
+    else malformed
+  }
+}
+
 /** One immutable instruction coordinate packet. All coordinates and level stay full width until admission; component
   * and binding unit are instruction operands.
   */

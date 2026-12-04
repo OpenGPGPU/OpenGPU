@@ -49,7 +49,8 @@ class NativeShaderTextureUnit(
     instructionSnapshots: Boolean = true,
     streamBurst: Boolean = true,
     uniformAvailable: Boolean = false,
-    sixStageTexture: Boolean = false
+    sixStageTexture: Boolean = false,
+    checkedComputeRoot: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -59,6 +60,7 @@ class NativeShaderTextureUnit(
       streamBurst: Boolean,
       uniformAvailable: Boolean
   ) = this(config, stage, groupedTexture, instructionSnapshots, streamBurst, uniformAvailable, false)
+  require(!checkedComputeRoot || (sixStageTexture && stage == 2 && !groupedTexture))
   val io = IO(new NativeShaderTextureIO(config, groupedTexture, uniformAvailable, sixStageTexture))
   private object Owner extends ChiselEnum { val idle, legacy, typed, floating, uniform = Value }
   private val acceptedMemoryFault = if (sixStageTexture) Some(RegInit(false.B)) else None
@@ -66,10 +68,18 @@ class NativeShaderTextureUnit(
   private val legacy = Module(new TexSampleUnit(config, coordinatePolicyInput = true));
   private val bridge = Module(new OmWordToLinePort(config, maxOutstanding = 2))
   private val floating = Module(
-    new TextureSampleExecuteUnit(config, stage, groupedTexture, instructionSnapshots, streamBurst, sixStageTexture)
+    new TextureSampleExecuteUnit(
+      config,
+      stage,
+      groupedTexture,
+      instructionSnapshots,
+      streamBurst,
+      sixStageTexture,
+      checkedComputeRoot
+    )
   )
   if (groupedTexture) { io.grouped.get <> floating.io.grouped.get }
-  private val typed = Module(new TexelFetchExecuteUnit(config, stage, sixStageTexture));
+  private val typed = Module(new TexelFetchExecuteUnit(config, stage, sixStageTexture, checkedComputeRoot));
   private val credits = Module(new TextureLineCreditAdapter(config))
   private val uniform =
     if (uniformAvailable)

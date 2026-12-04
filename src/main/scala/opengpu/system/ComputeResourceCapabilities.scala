@@ -40,6 +40,7 @@ object ComputeResourceCapabilities {
   val imageFloatExchange = 1 << 21
   val jointTessellation = 1 << 22
   val jointTessellationGeometry = 1 << 23
+  val checkedComputeTextures = 1 << 24
   val flags = 7 | wordAtomics
   val fields = Seq(
     "MAGIC",
@@ -77,11 +78,13 @@ object ComputeResourceCapabilities {
       nativeSampleTransportAvailable: Boolean = false,
       imageFloatExchangeAvailable: Boolean = false,
       jointTessellationAvailable: Boolean = false,
-      jointTessellationGeometryAvailable: Boolean = false
+      jointTessellationGeometryAvailable: Boolean = false,
+      checkedComputeTexturesAvailable: Boolean = false
   ): Seq[BigInt] = {
     require(!imageAtomicAvailable || imageAvailable, "image atomics require images")
     require(!imageFloatExchangeAvailable || imageAtomicAvailable, "float image exchange requires image atomics")
     require(!storageAtomicAvailable || storageAvailable, "storage atomics require storage")
+    require(!checkedComputeTexturesAvailable || (computeTextureAvailable && nativeProtectedSourcesAvailable))
     require(!tessellationFeedbackAvailable || tessellationAvailable, "tessellation feedback requires tessellation")
     require(
       !nativeProtectedSourcesAvailable || nativeDescriptorPreflightAvailable,
@@ -140,7 +143,7 @@ object ComputeResourceCapabilities {
           0
       ) | (
         if (computeTextureAvailable)
-          textureCommands | bufferTextures
+          textureCommands | bufferTextures | (if (checkedComputeTexturesAvailable) checkedComputeTextures else 0)
         else
           0
       ) | (

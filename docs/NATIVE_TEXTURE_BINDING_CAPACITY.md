@@ -168,8 +168,16 @@ The checked renderer retains the fragment map for the frame after range
 capture, including replay after the geometry range retires. A two-CU fragment
 fixture samples API unit 95, drains a delayed physical texel fault, and
 reuses the shader path successfully. The legacy sampler fixture also passes.
-Full original-shader replay through the factory and the protected compute
-texture path remain pending.
+
+The checked compute route publishes an immutable stage-2 table from the
+version-2 texture views. The API unit and private table slot are independent.
+The DRM fixture checks the API 95 mapping, backing reference deduplication,
+unbound and duplicate units, and protected VM admission. The two-CU RTL
+fixture executes a compute texture fetch through read-only Sv32 pages,
+holds and faults a physical texel response, and reuses the original v1
+texture table path on the same model.
+
+Full original-shader replay through the GJP5 factory remains pending.
 
 ```sh
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
@@ -192,6 +200,9 @@ sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.TessellationVertexPatchSourceSpec -- -z "read a checked texture"'
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.FragmentShaderStageQualificationSpec -- -z "sample a retained fragment texture"'
+python3 -B scripts/test_compute_texture_ioctl_flow.py
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "execute checked compute API unit 95"'
 ```
 
 With the configured Mesa and DRM compiler inputs, build and replay the

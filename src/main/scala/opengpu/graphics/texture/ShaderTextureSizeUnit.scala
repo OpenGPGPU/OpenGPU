@@ -15,7 +15,12 @@ class ShaderTextureSizeRequest extends Bundle {
   * publication and VM through retirement. ID0 owns root/binding; IDs4..7 own image admission, with no alias or extra
   * physical-credit requirement.
   */
-class ShaderTextureSizeUnit(config: GpuConfig = GpuConfig(), stage: Int = 0, sixStageTexture: Boolean = false)
+class ShaderTextureSizeUnit(
+    config: GpuConfig = GpuConfig(),
+    stage: Int = 0,
+    sixStageTexture: Boolean = false,
+    checkedComputeRoot: Boolean = false
+)
     extends Module {
   def this(config: GpuConfig, stage: Int) = this(config, stage, false)
   require(stage >= 0 && stage <= (if (sixStageTexture) 5 else 2))
@@ -51,14 +56,9 @@ class ShaderTextureSizeUnit(config: GpuConfig = GpuConfig(), stage: Int = 0, six
   private val reading = phase === State.readRoot || phase === State.readBinding
   private val readSource = Mux(phase === State.readRoot, 1.U, 2.U)
   private val admission = Module(new TextureImageBindingUnit(config, relativeLevel = true))
-  private val selectedSlot =
-    if (sixStageTexture) SixStageTextureMap.slot(expectedMap.get, request.unit) else request.unit
-  private val namespaceMatches =
-    if (sixStageTexture)
-      SixStageTextureMap.legal(expectedMap.get) && root.bindingMap.get.asUInt === expectedMap.get.asUInt &&
-      SixStageTextureMap.contains(expectedMap.get, request.unit) &&
-      (root.bindingMap.get.activeMask >> root.bindingCount) === 0.U
-    else true.B
+  private val namespace = new ShaderTextureNamespace(request.resources, root, expectedMap, checkedComputeRoot)
+  private val selectedSlot = namespace.slot(request.unit)
+  private val namespaceMatches = namespace.matches(request.unit)
   io.in.ready := phase === State.idle && !io.cancel; io.out.valid := phase === State.complete; io.out.bits := result;
   io.busy := phase =/= State.idle
   admission.io.in.valid := phase === State.offerImage; admission.io.in.bits := 0.U.asTypeOf(admission.io.in.bits)
@@ -85,18 +85,20 @@ class ShaderTextureSizeUnit(config: GpuConfig = GpuConfig(), stage: Int = 0, six
   private val bindingFields = ShaderTextureBindingLayout.fields(binding)
   NativeTypedGraphicsLayout.check(root, rootFields, 32); NativeTypedGraphicsLayout.check(binding, bindingFields, 16)
   private val receive = ownerFire && !io.memoryResponse.bits.fault && !stop
-  private val badRoot = NativeTypedGraphicsLayout.receive(
+  private val badRoot = namespace.receive(
     rootFields,
     32,
-    (if (sixStageTexture) SixStageTextureResources.rootMagic else ShaderTextureRootLayout.magic),
+    ShaderTextureRootLayout.magic,
+    SixStageTextureResources.rootMagic,
     readLine,
     io.memoryResponse.bits.readData,
     receive && phase === State.readRoot
   )
-  private val badBinding = NativeTypedGraphicsLayout.receive(
+  private val badBinding = namespace.receive(
     bindingFields,
     16,
-    (if (sixStageTexture) SixStageTextureResources.bindingMagic else ShaderTextureBindingLayout.magic),
+    ShaderTextureBindingLayout.magic,
+    SixStageTextureResources.bindingMagic,
     0.U,
     io.memoryResponse.bits.readData,
     receive && phase === State.readBinding
@@ -137,12 +139,7 @@ class ShaderTextureSizeUnit(config: GpuConfig = GpuConfig(), stage: Int = 0, six
     is(State.check) {
       when(stop) { phase := State.finish }
         .elsewhen(
-          request.resources.version =/= (if (sixStageTexture) 2
-                                         else 1).U || !(if (sixStageTexture)
-                                                          SixStageTextureResources.legal(request.resources)
-                                                        else
-                                                          ShaderTextureResources
-                                                            .legal(request.resources)) || request.component >= 3.U
+          !namespace.legal || request.component >= 3.U
         ) {
           fail(1.U, 1.U); phase := State.finish
         }
