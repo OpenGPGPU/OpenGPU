@@ -63,7 +63,7 @@ static int texture_capture(struct texture_stage_capture *captured,
 }
 
 static int texture_map_binding(struct opengpu_private_snapshot *owner, struct texture_binding_capture *binding,
-    struct opengpu_compute_texture_table_entry *entry, opengpu_native_frame_resolve resolve, void *resolve_context)
+    struct opengpu_compute_texture_table_entry *entry, opengpu_six_stage_texture_resolve resolve, void *resolve_context)
 {
     const struct opengpu_six_stage_texture_binding_source *source = &binding->source;
     const struct drm_opengpu_compute_uniform_view *texels = &source->texels;
@@ -72,7 +72,7 @@ static int texture_map_binding(struct opengpu_private_snapshot *owner, struct te
     u64 page_offset = texels->offset & ~page_mask;
     u32 delta = texels->offset & page_mask;
     u64 mapped = ((u64)delta + texels->bytes + page_mask) & ~page_mask;
-    int ret = resolve(resolve_context, texels->handle, &backing);
+    int ret = resolve(resolve_context, texels, &backing);
 
     if (ret)
         return ret;
@@ -183,7 +183,7 @@ static int texture_relocate_stage(struct opengpu_private_snapshot *owner, u32 se
 int opengpu_six_stage_texture_snapshot_append(struct opengpu_private_snapshot *owner,
     const struct opengpu_six_stage_texture_map maps[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT],
     const struct opengpu_six_stage_texture_stage_source stages[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT],
-    u32 context, u32 pass, u32 generation, opengpu_native_frame_resolve resolve,
+    u32 context, u32 pass, u32 generation, opengpu_six_stage_texture_resolve resolve,
     void *resolve_context, struct opengpu_six_stage_texture_snapshot_roots *roots)
 {
     struct opengpu_six_stage_texture_map scope[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT];

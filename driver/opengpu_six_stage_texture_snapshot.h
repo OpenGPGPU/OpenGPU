@@ -19,10 +19,18 @@ struct opengpu_six_stage_texture_stage_source {
     u32 binding_count;
 };
 
+struct opengpu_six_stage_texture_source {
+    struct opengpu_six_stage_texture_map maps[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT];
+    struct opengpu_six_stage_texture_stage_source stages[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT];
+};
+
 struct opengpu_six_stage_texture_snapshot_roots {
     u32 stage_mask;
     u32 segments[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT];
 };
+
+typedef int (*opengpu_six_stage_texture_resolve)(void *context,
+    const struct drm_opengpu_compute_uniform_view *view, struct opengpu_native_frame_backing *backing);
 
 /* BUILD takes stable kernel metadata and a resolver for retained original GEMs.
  * The enclosing source lease covers physical cache-line aliases, producer
@@ -31,6 +39,6 @@ struct opengpu_six_stage_texture_snapshot_roots {
 int opengpu_six_stage_texture_snapshot_append(struct opengpu_private_snapshot *owner,
     const struct opengpu_six_stage_texture_map maps[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT],
     const struct opengpu_six_stage_texture_stage_source stages[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT],
-    u32 context, u32 pass, u32 generation, opengpu_native_frame_resolve resolve,
+    u32 context, u32 pass, u32 generation, opengpu_six_stage_texture_resolve resolve,
     void *resolve_context, struct opengpu_six_stage_texture_snapshot_roots *roots);
 #endif

@@ -2825,6 +2825,8 @@ static int opengpu_hw_protected_tessellation_joint_geometry_submit(struct opengp
         job_segment, &command);
     if (!ret && command.requires_geometry_pixel_mask && !profile.geometry_pixel_mask)
         ret = -EOPNOTSUPP;
+    if (!ret && command.requires_checked_textures && !profile.checked_textures)
+        ret = -EOPNOTSUPP;
     if (!ret && compute) {
         ret = opengpu_private_snapshot_compute_views_locked(owner, compute, gpu, context,
             &joint.companion_pc, &joint.companion_kernarg);

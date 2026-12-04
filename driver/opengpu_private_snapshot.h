@@ -83,7 +83,9 @@ int opengpu_private_snapshot_prepare(struct opengpu_private_snapshot *owner);
 int opengpu_private_snapshot_check_prepared_joint(struct opengpu_private_snapshot *owner,u32 segment);
 /* Called by BUILD after all ABI10 programs are validated and bound to this root. */
 int opengpu_private_snapshot_bind_joint_geometry_mask(struct opengpu_private_snapshot *owner,u32 segment);
-/* GNQ7..9/GGA1: prepared-owner and actual attachment/program link validation.
+/* Called by BUILD after it creates the checked GGA2 attachment and roots. */
+int opengpu_private_snapshot_bind_joint_geometry_textures(struct opengpu_private_snapshot *owner,u32 segment);
+/* GNQ7..9: prepared-owner and actual attachment/program link validation.
  * Process context; full-record scratch may sleep. ENOMEM also closes publish. */
 int opengpu_private_snapshot_check_prepared_joint_geometry(struct opengpu_private_snapshot *owner,u32 segment);
 int opengpu_private_snapshot_address(const struct opengpu_private_snapshot *owner,
@@ -136,7 +138,7 @@ struct opengpu_private_snapshot_joint_request {
     u64 job_limit, job_allocation_limit, owner_limit;
     u32 job_base, job_allocation_base, owner_base;
     u32 domain, context, pass, generation;
-    u32 requires_geometry_pixel_mask;
+    u32 requires_geometry_pixel_mask, requires_checked_textures;
 };
 /* Kernel-only, under submit_lock. The exact root must have passed the joint
  * prepare gate. Recheck every live leaf and leave request untouched on error. */

@@ -124,8 +124,10 @@ struct opengpu_protected_tessellation_joint_geometry_profile {
     bool owned_tessellation_info, geometry_inputs, sample_inputs;
     bool geometry_route, geometry_uniforms;
     bool joint_directory_route, whole_owner_retirement;
-    bool geometry_pixel_mask, transform_feedback;
+    bool geometry_pixel_mask, transform_feedback, checked_textures;
 };
+
+#define OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION 4u
 
 static inline u32 opengpu_tessellation_joint_geometry_profile_word(u32 version, unsigned word)
 {

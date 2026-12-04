@@ -148,6 +148,11 @@ bool opengpu_protected_tessellation_joint_geometry_profile_valid(
             return false;
         version = OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION;
     }
+    if (p->checked_textures) {
+        if (!p->transform_feedback)
+            return false;
+        version = OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION;
+    }
     return p->available && p->version == version &&
         !memcmp(p->provider,provider,sizeof(provider)) &&
         p->owner_resource_version==3 && p->payload_bytes==524288 && p->max_payload_bytes==69632 &&
@@ -197,7 +202,7 @@ bool opengpu_protected_tessellation_joint_geometry_job_canonical(const void *raw
 struct jg_capture {
     struct opengpu_protected_tessellation_joint_geometry_source s;
     struct opengpu_native_job_copy copy;
-    void *owned[13];
+    void *owned[14];
     u32 *geometry_index,*geometry_draw_first,*geometry_invocation_first;
     u32 *plan_index,*state_index,*draw_index,*range_index;
     bool requires_geometry_pixel_mask;
@@ -220,9 +225,9 @@ static int jg_capture(struct jg_capture *c)
         (u64)s->range_count*sizeof(*s->ranges),(u64)s->plan_count*sizeof(*s->plans),
         (u64)s->state_plan_count*sizeof(*s->state_plans),(u64)s->resource_count*sizeof(*s->resources),
         (u64)s->geometry_plan_count*sizeof(*s->geometry_plans),
-        s->feedback ? sizeof(*s->feedback) : 0};
+        s->feedback ? sizeof(*s->feedback) : 0, s->textures ? sizeof(*s->textures) : 0};
     const void *inputs[]={s->job,s->frame,s->sequences,s->states,s->draws,s->draw_plans,
-        s->invocations,s->ranges,s->plans,s->state_plans,s->resources,s->geometry_plans,s->feedback};
+        s->invocations,s->ranges,s->plans,s->state_plans,s->resources,s->geometry_plans,s->feedback,s->textures};
     for(u32 i=0;i<sizeof(c->owned)/sizeof(*c->owned);i++) {
         if(sizes[i]>(u64)~(size_t)0 || sizes[i]>(1ULL<<32))return -ERANGE;
         if(sizes[i]) {
@@ -235,7 +240,7 @@ static int jg_capture(struct jg_capture *c)
     s->job=c->owned[0];s->frame=c->owned[1];s->sequences=c->owned[2];s->states=c->owned[3];
     s->draws=c->owned[4];s->draw_plans=c->owned[5];s->invocations=c->owned[6];s->ranges=c->owned[7];
     s->plans=c->owned[8];s->state_plans=c->owned[9];s->resources=c->owned[10];s->geometry_plans=c->owned[11];
-    s->feedback=c->owned[12];
+    s->feedback=c->owned[12];s->textures=c->owned[13];
     return 0;
 }
 static struct opengpu_tessellation_vertex_outer_source_v2 jg_outer(const struct jg_capture *c)
@@ -266,6 +271,16 @@ static void jg_profiles(const void *d,const struct jg_layout *l,const struct jg_
         .output_components=jg_get(d,l->tes_outputs),.available=true,.scalar_fpu=c->s.profile.scalar_fpu,
         .owned_patch_reads=true,.owned_tessellation_info=true,
         .tes_patch_layout={tc->input_vertices,tc->input_components,tc->output_vertices,tc->output_components,tc->patch_components}};
+    if (c->s.textures) {
+        struct opengpu_tessellation_program_profile *profiles[] = {tc, te};
+        for (u32 i = 0; i < 2; ++i) {
+            struct opengpu_tessellation_program_profile *profile = profiles[i];
+            const struct opengpu_six_stage_texture_map *map = &c->s.textures->maps[profile->stage];
+            for (u32 slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot)
+                if (map->active_mask & (1u << slot))
+                    profile->texture_units[map->units[slot] / 32u] |= 1u << (map->units[slot] % 32u);
+        }
+    }
 }
 static bool jg_nan(u32 n)
 {return (n&0x7f800000u)==0x7f800000u && (n&0x7fffffu);}
@@ -389,6 +404,8 @@ static int jg_preflight(struct jg_capture *c,u32 *domain)
     const u32 header[]={0x474e4601u,2048,1,16,16,16,4,4};
     for(u32 i=0;i<8;i++)if(jg_get(s->frame,i)!=header[i])return -EINVAL;
     if(!n && (s->draw_count || s->invocation_count || s->state_plan_count || s->states_bytes))return -EINVAL;
+    if(s->textures && (!s->profile.checked_textures || !n ||
+        !opengpu_six_stage_texture_namespace_valid(s->textures->maps)))return -EINVAL;
     if(n && (!s->state_plan_count || jg_get(s->job,34)!=s->draw_count || jg_get(s->job,35)!=s->invocation_count))return -EINVAL;
     *domain=jg_get(s->job,0)-0x474e5107u;
     ret=jg_indices(n,&c->plan_index);
@@ -504,6 +521,13 @@ static int jg_span(struct jg_alias *a,u32 handle,u64 offset,u64 bytes,u32 role,b
         (b.physical+offset+bytes+63u)&~63ULL,b.physical+offset,b.physical+offset+bytes,role,write};
     return 0;
 }
+static int jg_texture_resolve(void *opaque,const struct drm_opengpu_compute_uniform_view *view,
+    struct opengpu_native_frame_backing *out)
+{
+    struct jg_alias *a=opaque;
+    int ret=jg_span(a,view->handle,view->offset,view->bytes,0,false);
+    return ret?ret:jg_resolve(a,view->handle,out);
+}
 static int jg_program_spans(struct jg_alias *a,const struct drm_opengpu_native_program_view *code,
     const struct drm_opengpu_native_uniform_stage *uniforms)
 {
@@ -529,16 +553,25 @@ static void jg_sift(struct jg_span *s,size_t root,size_t n)
         jg_swap(s+root,s+child);root=child;
     }
 }
-static int jg_alias(struct jg_alias *a)
+static int jg_alias(struct jg_alias *a,struct opengpu_private_snapshot *owner,
+    struct opengpu_six_stage_texture_snapshot_roots *texture_roots)
 {
     const struct opengpu_protected_tessellation_joint_geometry_source *s=&a->capture->s;
     int ret;
     u64 max=(u64)s->draw_count*33+(u64)s->plan_count*28+(u64)s->state_plan_count*14+s->resource_count+(u64)s->geometry_plan_count*14;
+    if(s->textures)max+=OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS;
     if(!max || max>(u64)~(size_t)0/sizeof(*a->spans) || max>(u64)~(size_t)0/sizeof(*a->backings))return -ERANGE;
     a->capacity=(size_t)max;
     a->spans=kvzalloc(a->capacity*sizeof(*a->spans),GFP_KERNEL);
     a->backings=kvzalloc(a->capacity*sizeof(*a->backings),GFP_KERNEL);
     if(!a->spans || !a->backings)return -ENOMEM;
+    /* Capture the nested bindings and levels before other original-source
+     * callbacks, then include their exact read spans in whole-graph admission. */
+    if(s->textures) {
+        ret=opengpu_six_stage_texture_snapshot_append(owner,s->textures->maps,s->textures->stages,
+            s->context,s->pass,s->generation,jg_texture_resolve,a,texture_roots);
+        if(ret)return ret;
+    }
     for(u32 i=0;i<s->draw_count;i++) {
         const struct drm_opengpu_native_draw_plan *p=&s->draw_plans[i];
         ret=jg_program_spans(a,&p->vertex_program,&p->vertex_uniforms);
@@ -715,14 +748,17 @@ static int jg_geometry_validate(const struct jg_capture *c,u32 index,u32 domain)
     return uniforms && !s->profile.geometry_uniforms?-EOPNOTSUPP:0;
 }
 static int jg_geometry_append(struct opengpu_private_snapshot *owner,const struct jg_capture *c,
-    const struct opengpu_native_job_copy *copy,u32 *output)
+    const struct opengpu_native_job_copy *copy,const struct opengpu_six_stage_texture_snapshot_roots *textures,u32 *output)
 {
     const struct opengpu_protected_tessellation_joint_geometry_source *s=&c->s;
     if(!s->geometry_plan_count)return -EINVAL;
     u64 bytes=64+(u64)s->geometry_plan_count*1024;
     if(bytes>0xffffffffu || bytes>(u64)~(size_t)0)return -ERANGE;
     u8 *raw=kvzalloc((size_t)bytes,GFP_KERNEL);if(!raw)return -ENOMEM;
-    const u32 header[]={OPENGPU_JOINT_GEOMETRY_MAGIC,(u32)bytes,1,1024,s->geometry_plan_count,s->context,s->pass,s->generation};
+    const bool checked=s->profile.checked_textures;
+    const u32 header[]={checked ? OPENGPU_SIX_STAGE_TEXTURE_ATTACHMENT_MAGIC : OPENGPU_JOINT_GEOMETRY_MAGIC,
+        (u32)bytes,checked ? OPENGPU_SIX_STAGE_TEXTURE_ATTACHMENT_VERSION : 1u,1024,
+        s->geometry_plan_count,s->context,s->pass,s->generation};
     for(u32 i=0;i<8;i++)jg_put(raw,i,header[i]);
     u32 domain=jg_get(s->job,0)-0x474e5107u;
     for(u32 i=0;i<s->geometry_plan_count;i++) {
@@ -733,6 +769,14 @@ static int jg_geometry_append(struct opengpu_private_snapshot *owner,const struc
         for(u32 j=0;j<16;j++)jg_put(e,j,fields[j]);
         for(u32 j=0;j<64;j++)jg_put(e,16+j,g->evaluation_components[j]);
         jg_put(e,180,g->raster_discard);jg_put(e,224,(u32)g->input_sequence);jg_put(e,225,(u32)(g->input_sequence>>32));
+        for(u32 stage=0;stage<OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT;stage++) {
+            if(!(textures->stage_mask&(1u<<stage)))continue;
+            const struct opengpu_six_stage_texture_map *map=&s->textures->maps[stage];
+            u32 base=opengpu_six_stage_texture_attachment_word(stage);
+            jg_put(e,base+1,map->active_mask);
+            for(u32 j=0;j<OPENGPU_SIX_STAGE_TEXTURE_ATTACHMENT_STAGE_WORDS-2;j++)
+                jg_put(e,base+2+j,opengpu_six_stage_texture_map_word(map,j));
+        }
     }
     u32 table;int ret=opengpu_private_snapshot_append(owner,raw,(size_t)bytes,&table);kvfree(raw);
     if(ret)return ret;
@@ -746,6 +790,10 @@ static int jg_geometry_append(struct opengpu_private_snapshot *owner,const struc
         ret=opengpu_geometry_snapshot_append(owner,&source,copy->copy,copy->context,&segment);
         if(!ret)ret=jg_reloc(owner,table,offset,12,segment,0,false);
         if(!ret)ret=jg_reloc(owner,table,offset,13,segment,1024,true);
+        for(u32 stage=0;!ret && stage<OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT;stage++)
+            if(textures->stage_mask&(1u<<stage))
+                ret=jg_reloc(owner,table,offset,opengpu_six_stage_texture_attachment_word(stage),
+                    textures->segments[stage],0,false);
         if(ret)return ret;
     }
     *output=table;return 0;
@@ -758,6 +806,7 @@ int opengpu_protected_tessellation_joint_geometry_build(struct opengpu_private_s
     struct jg_capture captured={0};
     struct jg_alias aliases={.capture=&captured};
     struct opengpu_tessellation_vertex_outer_roots roots={0};
+    struct opengpu_six_stage_texture_snapshot_roots texture_roots={0};
     struct opengpu_native_job_copy copy={jg_copy,jg_resolve,&aliases};
     u32 domain,states=0,sequences=0,frame=0,job=0,geometry=0;
     int ret;
@@ -768,7 +817,7 @@ int opengpu_protected_tessellation_joint_geometry_build(struct opengpu_private_s
     if(ret)return ret;
     ret=jg_capture(&captured);
     if(!ret)ret=jg_preflight(&captured,&domain);
-    if(!ret)ret=jg_alias(&aliases);
+    if(!ret)ret=jg_alias(&aliases,owner,&texture_roots);
     if(!ret && captured.s.feedback)ret=jg_feedback_check(&aliases);
     if(!ret && captured.s.feedback)ret=jg_feedback_bind(owner,captured.s.feedback);
     if(ret)goto done;
@@ -850,7 +899,7 @@ int opengpu_protected_tessellation_joint_geometry_build(struct opengpu_private_s
         if(!ret)ret=jg_reloc(owner,sequences,offset,510,roots.root_segments[n],512,true);
         if(ret)goto done;
     }
-    ret=s->range_count?jg_geometry_append(owner,&captured,&copy,&geometry):0;
+    ret=s->range_count?jg_geometry_append(owner,&captured,&copy,&texture_roots,&geometry):0;
     if(ret)goto done;
     /* Empty no-state frame publication is a distinct helper; no dummy FS. */
     if(!s->states_bytes)ret=opengpu_native_frame_snapshot_append_empty_complete(owner,s->frame,s->resources,
@@ -858,6 +907,8 @@ int opengpu_protected_tessellation_joint_geometry_build(struct opengpu_private_s
     else ret=opengpu_native_frame_snapshot_append_complete(owner,s->frame,states,s->states_bytes,s->resources,
         s->resource_count,s->profile.engines,s->context,s->pass,s->generation,copy.resolve,copy.context,&frame);
     if(ret)goto done;
+    if(s->range_count && s->profile.checked_textures)
+        jg_put((void *)s->job,36,OPENGPU_SIX_STAGE_TEXTURE_ATTACHMENT_VERSION);
     ret=opengpu_private_snapshot_append(owner,s->job,512,&job);
     if(!ret && s->range_count)ret=jg_reloc(owner,job,0,16,sequences,0,false);
     if(!ret && s->range_count)ret=jg_reloc(owner,job,0,18,sequences,s->sequences_bytes,true);
@@ -869,6 +920,8 @@ int opengpu_protected_tessellation_joint_geometry_build(struct opengpu_private_s
     if(!ret && s->range_count)ret=jg_reloc(owner,job,0,38,geometry,64+(u64)s->range_count*1024,true);
     if(!ret && captured.requires_geometry_pixel_mask)
         ret=opengpu_private_snapshot_bind_joint_geometry_mask(owner,job);
+    if(!ret && s->range_count && s->profile.checked_textures)
+        ret=opengpu_private_snapshot_bind_joint_geometry_textures(owner,job);
     if(!ret)*output=job;
 done:
     opengpu_tessellation_vertex_outer_roots_release(&roots);
@@ -919,6 +972,7 @@ int opengpu_protected_tessellation_joint_geometry_command_locked(
         .source_stride = request.pass,
         .destination_stride = request.generation,
         .requires_geometry_pixel_mask = request.requires_geometry_pixel_mask,
+        .requires_checked_textures = request.requires_checked_textures,
     };
     return 0;
 }

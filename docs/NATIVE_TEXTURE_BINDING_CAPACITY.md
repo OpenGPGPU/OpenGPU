@@ -123,6 +123,11 @@ offsets. The fixture reads the placed descriptor words and the actual Sv32
 leaf permissions, checks a source mutation during capture, and verifies
 rollback and reuse after a mapping failure.
 
+The protected joint geometry BUILD and prepare fixture covers GGA2 in all
+three domains. It verifies stage-root relocation, matching maps, physical
+read/write alias rejection across distinct GEM handles, and command
+admission only with the corresponding profile.
+
 P19 still requires protected resource admission and full-host routing and
 replay.
 
@@ -134,6 +139,7 @@ sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.system.TessellationJointGeometryAttachmentReaderSpec opengpu.system.TessellationJointGeometryJobCaptureReaderSpec'
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_private_snapshot.py
+python3 -B scripts/test_protected_tessellation_joint.py --negative-controls
 ```
 
 With the configured Mesa and DRM compiler inputs, build and replay the
