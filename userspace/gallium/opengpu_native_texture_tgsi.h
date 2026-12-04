@@ -71,9 +71,12 @@ static inline unsigned opengpu_checked_texture_size_mask(unsigned target)
     switch (target) {
     case TGSI_TEXTURE_BUFFER: return 1u;
     case TGSI_TEXTURE_2D:
+    case TGSI_TEXTURE_SHADOW2D:
     case TGSI_TEXTURE_2D_MSAA: return 3u;
     case TGSI_TEXTURE_2D_ARRAY:
+    case TGSI_TEXTURE_SHADOW2D_ARRAY:
     case TGSI_TEXTURE_2D_ARRAY_MSAA:
+    case TGSI_TEXTURE_SHADOWCUBE_ARRAY:
     case TGSI_TEXTURE_CUBE_ARRAY: return 7u;
     default: return 0;
     }
