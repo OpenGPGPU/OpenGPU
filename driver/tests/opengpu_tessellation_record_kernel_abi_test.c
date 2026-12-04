@@ -7,6 +7,7 @@
 #include "../opengpu_tessellation_job_validate.h"
 #include "../opengpu_uniform_abi.h"
 #include "../opengpu_native_texture_abi.h"
+#include "../opengpu_six_stage_texture_abi.h"
 #include "../opengpu_tessellation_job_validate.h"
 
 #define CHECK_RECORD(type, bytes) \
@@ -25,6 +26,8 @@ CHECK_RECORD(opengpu_uniform_binding, 64);
 CHECK_RECORD(opengpu_native_texture_root, 128);
 CHECK_RECORD(opengpu_native_texture_binding, 64);
 CHECK_RECORD(opengpu_native_texture_packet, 64);
+CHECK_RECORD(opengpu_six_stage_texture_root, 128);
+CHECK_RECORD(opengpu_six_stage_texture_binding, 64);
 _Static_assert(OPENGPU_NATIVE_TESSELLATION_JOB_DRAW_BYTES == OPENGPU_NATIVE_TESSELLATION_TRIANGLE_JOB_DRAW_BYTES,
                "isoline/triangle draw size");
 _Static_assert(OPENGPU_NATIVE_TESSELLATION_JOB_DRAW_BYTES == OPENGPU_NATIVE_TESSELLATION_QUAD_JOB_DRAW_BYTES,
@@ -36,5 +39,7 @@ _Static_assert(_Generic(((struct opengpu_uniform_root *)0)->words[0],
                         u32: 1, default: 0), "uniform kernel word type");
 _Static_assert(_Generic(((struct opengpu_native_texture_root *)0)->words[0],
                         u32: 1, default: 0), "texture kernel word type");
+_Static_assert(_Generic(((struct opengpu_six_stage_texture_root *)0)->words[0],
+                        u32: 1, default: 0), "checked texture kernel word type");
 #endif
 int main(void) { return 0; }

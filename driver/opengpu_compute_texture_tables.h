@@ -3,6 +3,7 @@
 #define OPENGPU_COMPUTE_TEXTURE_TABLES_H
 #include "opengpu_compute_texture_mips.h"
 #include "opengpu_compute_texture_format_info.h"
+#include "opengpu_six_stage_texture_records.h"
 
 #define OPENGPU_COMPUTE_TEXTURE_LEVEL_SLOTS 16u
 #define OPENGPU_COMPUTE_TEXTURE_LEVEL_TABLE_BYTES (128u * OPENGPU_COMPUTE_TEXTURE_LEVEL_SLOTS)
@@ -41,15 +42,15 @@ static inline void opengpu_compute_texture_store_words(unsigned char *dst,
  * complete before destination writes; table addresses are constructed here,
  * not accepted from the snapshots. Sparse slots stay zero. A valid table does
  * not establish GPU mappings, resource ownership or device-specific limits. */
-static inline bool opengpu_build_compute_texture_tables(unsigned char *dst,
+static inline bool opengpu_build_texture_tables(unsigned char *dst,
     unsigned long long capacity, u32 gpu_base, u32 context, u32 pass,
     u32 generation, const struct opengpu_compute_texture_table_entry *entries,
-    u32 count)
+    u32 count, u32 stage, const struct opengpu_six_stage_texture_map *map)
 {
     unsigned long long bytes = opengpu_compute_texture_table_bytes(count);
     unsigned long long binding_off = 128, image_off, sampler_off, level_off;
     struct opengpu_compute_texture_root_config root;
-    u32 words[OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS];
+    u32 words[OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS], root_words[OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS];
 
     if (!dst || !entries || !bytes || capacity < bytes || (gpu_base & 63u) ||
         (unsigned long long)gpu_base + bytes > (1ULL << 32))
@@ -64,11 +65,16 @@ static inline bool opengpu_build_compute_texture_tables(unsigned char *dst,
         .samplers_base=(u32)(gpu_base + sampler_off), .samplers_limit=gpu_base + level_off,
     };
     root.buffer_only=true;
-    for (u32 i = 0; i < count; ++i)
+    for (u32 i = 0; i < count; ++i) {
+        if (map && entries[i].present != ((map->active_mask >> i) & 1u))
+            return false;
         if (entries[i].present && entries[i].image.target != OPENGPU_TEXTURE_BUFFER_TARGET)
             root.buffer_only=false;
+    }
     if (root.buffer_only) root.samplers_base=0, root.samplers_limit=0;
-    if (!opengpu_encode_compute_texture_root(words, &root)) return false;
+    if (map ? !opengpu_encode_six_stage_texture_root(root_words, &root, stage, map) :
+              !opengpu_encode_compute_texture_root(root_words, &root))
+        return false;
     for (u32 i = 0; i < count; ++i) {
         struct opengpu_compute_texture_image_config image;
         struct opengpu_compute_texture_sampler_config sampler;
@@ -99,8 +105,7 @@ static inline bool opengpu_build_compute_texture_tables(unsigned char *dst,
         }
     }
     for (unsigned long long i = 0; i < bytes; ++i) dst[i] = 0;
-    (void)opengpu_encode_compute_texture_root(words, &root);
-    opengpu_compute_texture_store_words(dst, words, OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS);
+    opengpu_compute_texture_store_words(dst, root_words, OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS);
     for (u32 i = 0; i < count; ++i) {
         struct opengpu_compute_texture_image_config image;
         struct opengpu_compute_texture_sampler_config sampler;
@@ -115,11 +120,14 @@ static inline bool opengpu_build_compute_texture_tables(unsigned char *dst,
         sampler=entries[i].sampler;
         sampler.context=context; sampler.pass=pass; sampler.generation=generation; sampler.handle=i;
         binding=(struct opengpu_compute_texture_binding_config) {
-            .context=context, .pass=pass, .generation=generation, .unit=i,
+            .context=context, .pass=pass, .generation=generation, .unit=map ? map->units[i] : i,
             .image_handle=i, .sampler_handle=i,
             .expected_type=opengpu_compute_texture_formats[image.format].kind, .target=image.target,
         };
-        (void)opengpu_encode_compute_texture_binding(words, &binding);
+        if (map)
+            (void)opengpu_encode_six_stage_texture_binding(words, &binding, stage);
+        else
+            (void)opengpu_encode_compute_texture_binding(words, &binding);
         opengpu_compute_texture_store_words(dst + binding_off + 64ULL*i, words, OPENGPU_COMPUTE_TEXTURE_BINDING_WORDS);
         (void)opengpu_encode_compute_texture_image(words, &image);
         opengpu_compute_texture_store_words(dst + image_off + 128ULL*i, words, OPENGPU_COMPUTE_TEXTURE_IMAGE_WORDS);
@@ -137,5 +145,24 @@ static inline bool opengpu_build_compute_texture_tables(unsigned char *dst,
         }
     }
     return true;
+}
+
+static inline bool opengpu_build_compute_texture_tables(unsigned char *dst,
+    unsigned long long capacity, u32 gpu_base, u32 context, u32 pass,
+    u32 generation, const struct opengpu_compute_texture_table_entry *entries,
+    u32 count)
+{
+    return opengpu_build_texture_tables(dst, capacity, gpu_base, context, pass,
+                                       generation, entries, count, OPENGPU_COMPUTE_TEXTURE_STAGE, 0);
+}
+
+/* The caller checks the combined namespace before publishing any stage. */
+static inline bool opengpu_build_six_stage_texture_tables(unsigned char *dst,
+    unsigned long long capacity, u32 gpu_base, u32 context, u32 pass,
+    u32 generation, const struct opengpu_compute_texture_table_entry *entries,
+    u32 count, u32 stage, const struct opengpu_six_stage_texture_map *map)
+{
+    return map && opengpu_build_texture_tables(dst, capacity, gpu_base, context, pass,
+                                              generation, entries, count, stage, map);
 }
 #endif
