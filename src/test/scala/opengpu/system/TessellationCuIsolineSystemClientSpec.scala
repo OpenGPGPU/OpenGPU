@@ -5,13 +5,18 @@ import chisel3._
 import chisel3.util._
 import chisel3.reflect.DataMirror
 import opengpu.config.GpuConfig
+import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse}
 import opengpu.graphics._
 import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 
-private class TessellationSystemHarness(config: GpuConfig, tessellationUniforms: Boolean = false, cus: Int = 1)
-    extends Module {
+private class TessellationSystemHarness(
+    config: GpuConfig,
+    tessellationUniforms: Boolean = false,
+    cus: Int = 1,
+    sixStageTexture: Boolean = false
+) extends Module {
   val gpu = Module(
     new GpuSystem(
       config,
@@ -27,9 +32,11 @@ private class TessellationSystemHarness(config: GpuConfig, tessellationUniforms:
       vectorCacheWays = 1
     )
   )
-  val client = Module(new TessellationCuIsolineSystemClient(config, 4, cus, tessellationUniforms))
+  val client = Module(
+    new TessellationCuIsolineSystemClient(config, 4, cus, tessellationUniforms, sixStageTexture = sixStageTexture)
+  )
   val io = IO(new Bundle {
-    val system = chiselTypeOf(gpu.io); val task = Flipped(Decoupled(new TessellationCuIsolineSystemTask(config, 4)))
+    val system = chiselTypeOf(gpu.io); val task = Flipped(Decoupled(chiselTypeOf(client.io.task.bits)))
     val opened = Decoupled(UInt(2.W)); val seal = Flipped(Decoupled(Bool()))
     val out = Decoupled(new EvaluatedIsolinePrimitive); val completion = Decoupled(new TessellationCuIsolineCompletion)
     val cancel = Input(Bool()); val trap = Decoupled(new TaggedGraphicsTrap(config, 4, cus))
@@ -37,6 +44,9 @@ private class TessellationSystemHarness(config: GpuConfig, tessellationUniforms:
       if (tessellationUniforms) Some(Decoupled(new opengpu.core.memory.ComputeMemoryRequest(config, 64, 2))) else None
     val uniformMemoryResponse =
       if (tessellationUniforms) Some(Flipped(Decoupled(new opengpu.core.memory.ComputeMemoryResponse(64, 2)))) else None
+    val samplerMemoryRequest = if (sixStageTexture) Some(Decoupled(new ComputeMemoryRequest(config, 64, 4))) else None
+    val samplerMemoryResponse =
+      if (sixStageTexture) Some(Flipped(Decoupled(new ComputeMemoryResponse(64, 4)))) else None
     val evaluationOwned = Output(Bool())
   })
   private def tie(d: Data): Unit = d match {
@@ -53,6 +63,10 @@ private class TessellationSystemHarness(config: GpuConfig, tessellationUniforms:
   if (tessellationUniforms) {
     io.uniformMemoryRequest.get <> client.io.uniformMemoryRequest.get
     client.io.uniformMemoryResponse.get <> io.uniformMemoryResponse.get
+  }
+  if (sixStageTexture) {
+    io.samplerMemoryRequest.get <> client.io.samplerMemoryRequest.get
+    client.io.samplerMemoryResponse.get <> io.samplerMemoryResponse.get
   }
   val evaluation = RegInit(false.B)
   when(client.io.shared.launch.fire) { evaluation := client.io.shared.geometryTask.get.valid }
@@ -74,6 +88,249 @@ class TessellationCuIsolineSystemClientSpec extends AnyFlatSpec {
     (BigInt(fn) << 26) | (BigInt(1) << 25) | (BigInt(vs2) << 20) | (BigInt(vs1) << 15) | 0x2b
   private def geo(fn: Int, rd: Int = 0, rs1: Int = 0, rs2: Int = 0): BigInt =
     (BigInt(fn) << 25) | (BigInt(rs2) << 20) | (BigInt(rs1) << 15) | (BigInt(rd) << 7) | 0x0b
+
+  it should "route real TCS and TES samples through their retained texture stages and drain late replies" in {
+    val config = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
+    simulate(new TessellationSystemHarness(config, tessellationUniforms = true, cus = 2, sixStageTexture = true)) { d =>
+      zero(d.io); d.reset.poke(true.B); d.clock.step(2); d.reset.poke(false.B)
+      val sys = d.io.system
+      sys.graphicsDrained.poke(true.B); sys.graphicsShaderL1Invalidate.ready.poke(true.B)
+      d.io.trap.ready.poke(true.B); d.io.out.ready.poke(true.B)
+      val program = new WindowRecordTest.Memory(
+        sys.memoryRequest.bits,
+        sys.memoryResponse.bits,
+        sys.memoryRequest.valid,
+        sys.memoryRequest.ready,
+        sys.memoryResponse.valid,
+        sys.memoryResponse.ready
+      )
+      val sampler = new WindowRecordTest.Memory(
+        d.io.samplerMemoryRequest.get.bits,
+        d.io.samplerMemoryResponse.get.bits,
+        d.io.samplerMemoryRequest.get.valid,
+        d.io.samplerMemoryRequest.get.ready,
+        d.io.samplerMemoryResponse.get.valid,
+        d.io.samplerMemoryResponse.get.ready
+      )
+
+      def addi(rd: Int, value: Int): BigInt = (BigInt(value) << 20) | (BigInt(rd) << 7) | 0x13
+      val samplePrefix = Vector(
+        BigInt("0104f057", 16),
+        addi(10, 95),
+        vector(23, 4, 5, 10),
+        vector(23, 3, 6, 1),
+        vector(23, 3, 2, 0),
+        BigInt("3f000537", 16),
+        vector(23, 4, 7, 10),
+        patch(3, 7, 7)
+      ) ++ (1 until 8).map(pair => patch(3, 2, 2) | (BigInt(pair) << 12)) ++
+        Vector(patch(4, 5, 6) | (BigInt(3) << 7))
+      val control = samplePrefix ++ Vector(
+        BigInt("3f800537", 16),
+        vector(23, 4, 8, 10),
+        vector(23, 3, 4, 7),
+        patch(20, vs1 = 8),
+        patch(22, vs1 = 2, vs2 = 4),
+        vector(23, 3, 4, 15),
+        patch(20, vs1 = 3),
+        patch(22, vs1 = 2, vs2 = 4),
+        BigInt(0x0b),
+        BigInt("30500073", 16)
+      )
+      val evaluation = samplePrefix ++ Vector(
+        geo(32, 2),
+        geo(33, rs2 = 2),
+        vector(16, 2, 12, 0) | (BigInt(3) << 20),
+        addi(10, 1),
+        geo(33, rs1 = 10, rs2 = 12),
+        geo(35),
+        geo(36),
+        BigInt("30500073", 16)
+      )
+      for ((pc, code) <- Seq(0x1000 -> control, 0x2000 -> evaluation); (word, index) <- code.zipWithIndex)
+        program.putWord(pc + index * 4, word)
+
+      case class Stage(id: Int, slot: Int, root: Int, value: BigInt) {
+        val bindings = root + 0x1000
+        val selected = bindings + slot * 64
+        val image = root + 0x2000
+        val level = root + 0x3000
+        val samplerState = root + 0x4000
+        val texels = root + 0x5000
+        val active = BigInt(1) << slot
+        val map = Vector.tabulate(8)(i => if (i == slot / 4) BigInt(95) << (7 * (slot % 4)) else BigInt(0))
+      }
+      val stages = Seq(Stage(4, 17, 0x10000, BigInt("40000000", 16)), Stage(5, 31, 0x20000, BigInt("41500000", 16)))
+      val identity = Seq[BigInt](7, 11, 13)
+      def words(address: Int, values: Seq[BigInt]): Unit =
+        values.zipWithIndex.foreach { case (value, index) => sampler.putWord(address + 4 * index, value) }
+      for (s <- stages) {
+        words(
+          s.root,
+          Seq[BigInt](SixStageTextureResources.rootMagic, 128, 1) ++ identity ++ Seq[BigInt](
+            s.id,
+            s.slot + 1,
+            s.bindings,
+            s.selected + 64,
+            0,
+            s.image,
+            s.image + 128,
+            0,
+            s.samplerState,
+            0,
+            s.samplerState + 64,
+            0,
+            s.active
+          ) ++ s.map
+        )
+        words(
+          s.selected,
+          Seq[BigInt](SixStageTextureResources.bindingMagic, 64, 1) ++ identity ++
+            Seq[BigInt](s.id, 95, 0, 0, 1, 0)
+        )
+        words(
+          s.image,
+          Seq[BigInt](BigInt("47584901", 16), 128, 1) ++ identity ++ Seq[BigInt](
+            0,
+            0,
+            TextureImageFormat.id("R32UI"),
+            0,
+            0,
+            1,
+            1,
+            1,
+            1,
+            s.texels,
+            s.texels + 64,
+            0,
+            1,
+            s.level,
+            s.level + 128,
+            0
+          )
+        )
+        words(
+          s.level,
+          Seq[BigInt](BigInt("47584c01", 16), 128, 1) ++ identity ++ Seq[BigInt](
+            0,
+            0,
+            0,
+            s.texels,
+            s.texels + 64,
+            0,
+            s.texels,
+            1,
+            1,
+            1,
+            1,
+            4,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            4
+          )
+        )
+        words(
+          s.samplerState,
+          Seq[BigInt](BigInt("47585301", 16), 64, 1) ++ identity ++
+            Seq[BigInt](0, 0, 0, 0, 0, 0, 0, 0x41700000, 0, 3)
+        )
+        sampler.putWord(s.texels, s.value)
+      }
+
+      val t = d.io.task.bits.patch
+      val ctl = t.control
+      ctl.patch.context.taskId.poke(31.U)
+      ctl.patch.context.layout.inputVertices.poke(1.U); ctl.patch.context.layout.outputVertices.poke(4.U)
+      ctl.kernel.kernelPc.poke(0x1000.U)
+      for (i <- 0 until 3) {
+        ctl.kernel.gridSize(i).poke(1.U); ctl.kernel.localSize(i).poke((if (i == 0) 4 else 1).U)
+      }
+      ctl.bases(1).poke(config.lanes.U)
+      t.commandId.poke(3.U); t.evaluationKernel.kernelPc.poke(0x2000.U); t.outputComponents.poke(2.U)
+
+      val endpoints = Seq(BigInt(0), BigInt("3f000000", 16), BigInt("3f800000", 16))
+      var outputs = 0
+      var allowTrap = false
+      def tick(): Unit = {
+        program.drive(); sampler.drive()
+        program.capture(); sampler.capture()
+        d.io.uniformMemoryRequest.get.valid.expect(false.B)
+        if (d.io.trap.valid.peek().litToBoolean) {
+          assert(allowTrap, s"unexpected trap ${d.io.trap.bits.peek()}")
+          d.io.trap.bits.taskId.expect(3.U)
+        }
+        if (d.io.out.valid.peek().litToBoolean) {
+          val segment = outputs % 2
+          for (i <- 0 until 2) {
+            d.io.out.bits.vertices(i)(0).expect(endpoints(segment + i).U)
+            d.io.out.bits.vertices(i)(1).expect(stages.last.value.U)
+          }
+          outputs += 1
+        }
+        d.clock.step()
+      }
+      def until(label: String)(ready: => Boolean): Unit = {
+        var cycles = 0
+        while (!ready && cycles < 25000) { tick(); cycles += 1 }
+        assert(ready, s"$label stalled after $cycles cycles")
+      }
+      def start(): Unit = {
+        val capture = d.io.task.bits.textureTask.get
+        for (id <- Seq(capture.workIdentity, capture.namespace.identity)) {
+          id.context.poke(7.U); id.pass.poke(11.U); id.generation.poke(13.U)
+        }
+        for (s <- stages) {
+          val stage = capture.namespace.stage(s.id)
+          stage.resources.version.poke(2.U); stage.resources.address.poke(s.root.U)
+          stage.bindingMap.activeMask.poke(s.active.U)
+          stage.bindingMap.words.zip(s.map).foreach { case (word, value) => word.poke(value.U) }
+        }
+        d.io.task.valid.poke(true.B); until("task acceptance")(d.io.task.ready.peek().litToBoolean); tick()
+        d.io.task.valid.poke(false.B); zero(capture)
+        d.io.opened.ready.poke(true.B); until("patch open")(d.io.opened.valid.peek().litToBoolean); tick()
+        d.io.opened.ready.poke(false.B)
+        d.io.seal.valid.poke(true.B); until("input seal")(d.io.seal.ready.peek().litToBoolean); tick()
+        d.io.seal.valid.poke(false.B)
+      }
+      def finish(status: Int, count: Int): Unit = {
+        until("completion")(d.io.completion.valid.peek().litToBoolean)
+        d.io.completion.bits.status.expect(status.U)
+        d.io.completion.bits.published.expect((if (status == 0) 2 else 0).U)
+        d.io.evaluationOwned.expect(false.B)
+        assert(outputs == count && sampler.pending.isEmpty && sampler.reply.isEmpty)
+        d.io.completion.ready.poke(true.B); tick(); d.io.completion.ready.poke(false.B)
+      }
+      start(); finish(0, 2)
+      for (s <- stages) {
+        val stageReads = sampler.seen.filter(r => (r.tag.toInt >> 1) == s.id - 4)
+        assert(stageReads.forall(!_.write))
+        assert(
+          Set(s.root, s.root + 64, s.selected, s.image, s.level, s.texels)
+            .subsetOf(stageReads.map(_.address.toInt).toSet)
+        )
+      }
+      val heldTexel = BigInt(stages.last.texels)
+      for (lateFault <- Seq(false, true)) {
+        sampler.holdResponseAt = Set(heldTexel)
+        start()
+        until("held TES texel")(sampler.pending.exists(r => r.address == heldTexel && (r.tag.toInt >> 1) == 1))
+        allowTrap = true
+        d.io.cancel.poke(true.B); tick(); d.io.cancel.poke(false.B)
+        for (_ <- 0 until 8) { tick(); d.io.completion.valid.expect(false.B) }
+        if (lateFault) sampler.faultAt = Set(heldTexel)
+        sampler.holdResponseAt = Set.empty
+        finish(if (lateFault) 2 else 4, 2)
+        sampler.faultAt = Set.empty
+        allowTrap = false
+      }
+      start(); finish(0, 4)
+    }
+  }
+
   for (uniforms <- Seq(false, true))
     it should s"run actual shared CU control/evaluation with checked-uniform service=$uniforms" in {
       val fullCu = uniforms && sys.props.get("opengpu.tessellationUniformFullCu").contains("1")
