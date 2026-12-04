@@ -17,7 +17,8 @@ class VerilatorExecutorInputsTest(unittest.TestCase):
         original = owner.ROOT
         names = set(verilator.CHECKERS)
         for profile in owner.SAMPLE_FACTORY_CONTRACTS:
-            for kind in verilator.KINDS:
+            kinds = ('native-sample',) if profile == owner.SAMPLE_COVERAGE_PROFILE else verilator.KINDS
+            for kind in kinds:
                 if kind == owner.INDIRECT_KIND and profile != owner.IMAGE_FLOAT_PROFILE:
                     continue
                 names.update(owner.driver_files(kind, profile))
@@ -145,6 +146,16 @@ class VerilatorExecutorInputsTest(unittest.TestCase):
                     self.save(bad,built)
                     with self.subTest(changed=changed),self.assertRaises(RuntimeError):
                         owner.verify_qualification(self.path,kind=kind)
+
+    def test_sample_coverage_factory_binds_only_the_native_sample_executor(self):
+        record, built = self.fixture(profile=owner.SAMPLE_COVERAGE_PROFILE)
+        self.assertEqual(Path(built['context']['driver']).name, 'sample_coverage_native_sample_owner_driver.cpp')
+        self.assertEqual(record['ownerResourceStage'], owner.SAMPLE_COVERAGE_STAGE)
+        self.assertFalse(record['gpuExecution'])
+        for kind in verilator.KINDS:
+            if kind != 'native-sample':
+                with self.subTest(kind=kind), self.assertRaisesRegex(RuntimeError, 'requires the native sample probe'):
+                    verilator.context(self.out, kind)
 
     def test_relabelled_scope_unknown_backend_and_stale_model_are_rejected(self):
         record, built = self.fixture()
