@@ -155,6 +155,18 @@ static void test_gs_checked_textures(void)
     assert(opengpu_geometry_shader_validate_words_checked(words,13,1,true,false,true,profile.texture_units));
     words[10]=gs_op(29,13,11,15)|(3u<<12);
     assert(!opengpu_geometry_shader_validate_words_checked(words,13,1,true,false,true,profile.texture_units));
+    u32 array_words[] = {
+        gs_addi(10, 0, 15), 0x000017b7u, gs_addi(15, 15, 80u - 2048u),
+        gs_op(OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION, 11, 10, 15),
+        gs_op(6, 12, 11, 0), OPENGPU_SHADER_CEASE,
+    };
+    const unsigned array_count = sizeof(array_words) / sizeof(*array_words);
+    assert(opengpu_geometry_shader_validate_words_checked(
+        array_words, array_count, 1, true, false, true, profile.texture_units));
+    assert(!gs_validate(array_words, array_count, false));
+    array_words[2] = gs_addi(15, 15, 81u - 2048u);
+    assert(!opengpu_geometry_shader_validate_words_checked(
+        array_words, array_count, 1, true, false, true, profile.texture_units));
     words[10]=gs_op(29,13,11,0)|(4u<<12);
     assert(!opengpu_geometry_shader_validate_words_checked(words,13,1,true,false,true,profile.texture_units));
     words[10]=gs_op(28,13,11,15)|(3u<<12);
