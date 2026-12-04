@@ -220,6 +220,12 @@ accepts those ABI6 words with owned uniform views and rejects the same words
 without that ownership. These checks cover compilation and source capture.
 Actual combined uniform and sample-plane execution remains pending.
 
+The linked `pixel-sample-mask` shader reads `gl_SampleMaskIn` and a centroid
+varying at slot 14. The private Gallium path selects ABI4 on a 4x draw and
+encodes its consumed components in the GFS centroid mask. Both Linux discovery
+fixtures pass the state encoding and protected code validation. Full-owner
+image replay of that shader remains pending.
+
 ```sh
 sbt -batch 'runMain opengpu.elaboration.EmitNativeSampleTransportAbi --check' \
   'runMain opengpu.elaboration.EmitTypedFragmentStateAbi --check' \
@@ -342,10 +348,10 @@ mkdir "$legacy_joint_out/rtl"
   -o "$legacy_joint_out/rtl" "$legacy_joint_out/owner.fir"
 ```
 
-The complete two-CU GSS1 factory passed the original Mesa `sample.frag` 1x
-protected replay at source revision `77c33acb7`. The 4×4 point returned all
-four color attachments and depth with exact bytes, a complete GNY2 result,
-physical guards and observed context cleanup. The recipe uses the typed
+The complete two-CU GSS1 factory passed the original Mesa `sample.frag`
+protected replay at 1x, 2x and 4x on source revision `77c33acb7`. The 4×4
+point returned all four color attachments and depth with exact bytes, a
+complete GNY2 result, physical guards and observed context cleanup. The recipe uses the typed
 `GPU_DEPTH_FUNC_ALWAYS` value (6), and its independent oracle rejects the
 never comparison (7). The wider sample matrix remains pending.
 
@@ -358,7 +364,7 @@ python3 -B scripts/generate_owner_verilator.py --owner-output "$sample_owner"
 python3 -B scripts/build_owner_verilator.py --owner-output "$sample_owner" --jobs 2
 python3 -B scripts/prepare_owner_executor.py --stage build --kind native-sample \
   --backend verilator --owner-output "$sample_owner"
-python3 -B scripts/qualify_native_sample_owner.py --case sample --samples 1 \
+python3 -B scripts/qualify_native_sample_owner.py --case sample --samples all \
   --executor "$sample_owner/executors/native-sample/executor" \
   --executor-qualification "$sample_owner/executors/native-sample/qualification.json" \
   --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
