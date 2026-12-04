@@ -4,7 +4,7 @@ import opengpu.graphics.tessellation._
 import chisel3._
 import chisel3.util._
 import opengpu.config.GpuConfig
-import opengpu.graphics.ShaderPayloadConfig
+import opengpu.graphics.{FragmentInterpolationCuPort, ShaderPayloadConfig}
 import opengpu.core.backend.{VectorCommitRequest, VectorTextureRequest}
 import opengpu.core.backend.issue.ScalarIssuedInstruction
 import opengpu.core.backend.writeback.ScalarCommitRequest
@@ -111,8 +111,31 @@ class SharedCuGraphicsPort(
     tessellationAvailable: Boolean = false,
     imageAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Bundle {
+  def this(
+      config: GpuConfig,
+      commandIdWidth: Int,
+      numComputeUnits: Int,
+      geometryAvailable: Boolean,
+      tessellationAvailable: Boolean,
+      imageAvailable: Boolean,
+      evaluationPatchAvailable: Boolean,
+      tessellationInfoAvailable: Boolean
+  ) =
+    this(
+      config,
+      commandIdWidth,
+      numComputeUnits,
+      geometryAvailable,
+      tessellationAvailable,
+      imageAvailable,
+      evaluationPatchAvailable,
+      tessellationInfoAvailable,
+      false
+    )
+
   // Preserve the previous full JVM constructor for frozen default-off callers.
   def this(
       config: GpuConfig,
@@ -145,6 +168,9 @@ class SharedCuGraphicsPort(
     else None
   val evaluationPatch =
     if (evaluationPatchAvailable) Some(Vec(numComputeUnits, new SharedCuEvaluationPatchPort(config))) else None
+  val fragmentInterpolationVersion = Option.when(fragmentInterpolationAvailable)(Input(UInt(8.W)))
+  val fragmentInterpolation =
+    Option.when(fragmentInterpolationAvailable)(Vec(numComputeUnits, Flipped(new FragmentInterpolationCuPort(config))))
   val nativeResources = Input(Bool())
   val uniformResources = Input(Bool())
 

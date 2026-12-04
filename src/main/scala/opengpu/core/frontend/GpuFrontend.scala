@@ -31,7 +31,8 @@ class GpuFrontend(
     imageAtomicAvailable: Boolean = false,
     storageAtomicAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor for frozen default-off callers.
   def this(
@@ -82,6 +83,7 @@ class GpuFrontend(
     val tessellationEnabled = if (tessellationAvailable) Some(Input(Bool())) else None
     val evaluationPatchEnabled = if (evaluationPatchAvailable) Some(Input(Bool())) else None
     val tessellationInfoEnabled = if (tessellationInfoAvailable) Some(Input(Bool())) else None
+    val fragmentInterpolationEnabled = Option.when(fragmentInterpolationAvailable)(Input(Bool()))
     val computeTextureEnabled = if (computeTextureAvailable) Some(Input(Bool())) else None
     val atomicCounterEnabled = if (atomicCounterAvailable) Some(Input(Bool())) else None
     val textureEnabled = if (taskTextureAvailability) Some(Input(Bool())) else None
@@ -127,7 +129,8 @@ class GpuFrontend(
       imageAtomicAvailable,
       storageAtomicAvailable,
       evaluationPatchAvailable,
-      tessellationInfoAvailable
+      tessellationInfoAvailable,
+      fragmentInterpolationAvailable
     )
   )
   if (imageAvailable) { decode.io.imageEnabled.get := io.imageEnabled.get }
@@ -137,6 +140,7 @@ class GpuFrontend(
   if (tessellationAvailable) { decode.io.tessellationEnabled.get := io.tessellationEnabled.get }
   if (evaluationPatchAvailable) { decode.io.evaluationPatchEnabled.get := io.evaluationPatchEnabled.get }
   if (tessellationInfoAvailable) { decode.io.tessellationInfoEnabled.get := io.tessellationInfoEnabled.get }
+  io.fragmentInterpolationEnabled.foreach(decode.io.fragmentInterpolationEnabled.get := _)
   if (computeTextureAvailable) { decode.io.computeTextureEnabled.get := io.computeTextureEnabled.get }
   if (atomicCounterAvailable) { decode.io.atomicCounterEnabled.get := io.atomicCounterEnabled.get }
   if (taskTextureAvailability) { decode.io.textureEnabled.get := io.textureEnabled.get }

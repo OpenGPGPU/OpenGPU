@@ -25,6 +25,7 @@ class FragmentInterpolationWarpReply(config: GpuConfig) extends Bundle {
 class FragmentInterpolationCuPort(config: GpuConfig) extends Bundle {
   val request = Flipped(Decoupled(new FragmentInterpolationWarpRequest(config)))
   val reply = Decoupled(new FragmentInterpolationWarpReply(config))
+  val cancel = Output(Bool())
 }
 
 /** A prepared fragment launch shades quads from one primitive. Retain its original coverage and edge values in local
@@ -88,6 +89,7 @@ class FragmentInterpolationBatch(
 
   private val arbitration = Module(new RRArbiter(new FragmentInterpolationWarpRequest(config), computeUnits))
   for (cu <- 0 until computeUnits) {
+    io.cu(cu).cancel := io.cancel
     arbitration.io.in(cu) <> io.cu(cu).request
     io.cu(cu).reply.valid := phase === Phase.reply && owner === cu.U
     io.cu(cu).reply.bits := result

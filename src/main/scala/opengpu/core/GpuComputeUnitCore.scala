@@ -68,7 +68,8 @@ class GpuComputeUnitCore(
     imageAtomicAvailable: Boolean = false,
     storageAtomicAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor for frozen default-off callers.
   def this(
@@ -129,6 +130,7 @@ class GpuComputeUnitCore(
     val tessellationEnabled = if (tessellationAvailable) Some(Input(Bool())) else None
     val evaluationPatchEnabled = if (evaluationPatchAvailable) Some(Input(Bool())) else None
     val tessellationInfoEnabled = if (tessellationInfoAvailable) Some(Input(Bool())) else None
+    val fragmentInterpolationEnabled = Option.when(fragmentInterpolationAvailable)(Input(Bool()))
     val computeTextureEnabled = if (computeTextureAvailable) Some(Input(Bool())) else None
     val atomicCounterEnabled = if (atomicCounterAvailable) Some(Input(Bool())) else None
     val textureEnabled = if (taskTextureAvailability) Some(Input(Bool())) else None
@@ -183,11 +185,11 @@ class GpuComputeUnitCore(
     val vectorTexSample = Decoupled(new VectorTextureRequest(config))
     val vectorTexCommit = Flipped(Decoupled(new VectorCommitRequest(config)))
     val imageSideEffectMask = if (
-      imageAvailable || storageAvailable || computeUniformAvailable || computeTextureAvailable || atomicCounterAvailable || tessellationAvailable || evaluationPatchAvailable
+      imageAvailable || storageAvailable || computeUniformAvailable || computeTextureAvailable || atomicCounterAvailable || tessellationAvailable || evaluationPatchAvailable || fragmentInterpolationAvailable
     ) Some(Output(UInt(config.lanes.W)))
     else None
     val imageFault = if (
-      imageAvailable || storageAvailable || computeUniformAvailable || computeTextureAvailable || atomicCounterAvailable || tessellationAvailable || evaluationPatchAvailable
+      imageAvailable || storageAvailable || computeUniformAvailable || computeTextureAvailable || atomicCounterAvailable || tessellationAvailable || evaluationPatchAvailable || fragmentInterpolationAvailable
     ) Some(Flipped(Valid(new opengpu.core.memory.VectorMemoryFault(config))))
     else None
     val active = Output(UInt(config.warps.W))
@@ -230,7 +232,8 @@ class GpuComputeUnitCore(
       imageAtomicAvailable = imageAtomicAvailable,
       storageAtomicAvailable = storageAtomicAvailable,
       evaluationPatchAvailable = evaluationPatchAvailable,
-      tessellationInfoAvailable = tessellationInfoAvailable
+      tessellationInfoAvailable = tessellationInfoAvailable,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   if (imageAvailable) { frontend.io.imageEnabled.get := io.imageEnabled.get }
@@ -240,6 +243,7 @@ class GpuComputeUnitCore(
   if (tessellationAvailable) { frontend.io.tessellationEnabled.get := io.tessellationEnabled.get }
   if (evaluationPatchAvailable) { frontend.io.evaluationPatchEnabled.get := io.evaluationPatchEnabled.get }
   if (tessellationInfoAvailable) { frontend.io.tessellationInfoEnabled.get := io.tessellationInfoEnabled.get }
+  io.fragmentInterpolationEnabled.foreach(frontend.io.fragmentInterpolationEnabled.get := _)
   if (computeTextureAvailable) { frontend.io.computeTextureEnabled.get := io.computeTextureEnabled.get }
   if (atomicCounterAvailable) { frontend.io.atomicCounterEnabled.get := io.atomicCounterEnabled.get }
   if (taskTextureAvailability) { frontend.io.textureEnabled.get := io.textureEnabled.get }
@@ -260,7 +264,7 @@ class GpuComputeUnitCore(
       helperInvocations = true,
       instructionSimt = config.enableVector,
       imageAvailable =
-        config.enableSharedVectorAtomics || imageAvailable || storageAvailable || computeUniformAvailable || computeTextureAvailable || atomicCounterAvailable || tessellationAvailable || evaluationPatchAvailable
+        config.enableSharedVectorAtomics || imageAvailable || storageAvailable || computeUniformAvailable || computeTextureAvailable || atomicCounterAvailable || tessellationAvailable || evaluationPatchAvailable || fragmentInterpolationAvailable
     )
   )
   private val scalarVectorRead =
@@ -286,7 +290,7 @@ class GpuComputeUnitCore(
   }
   scalar.io.invocations.get := invocationPolicies; vector.io.invocations.get := invocationPolicies
   if (
-    imageAvailable || storageAvailable || computeUniformAvailable || computeTextureAvailable || atomicCounterAvailable || tessellationAvailable || evaluationPatchAvailable
+    imageAvailable || storageAvailable || computeUniformAvailable || computeTextureAvailable || atomicCounterAvailable || tessellationAvailable || evaluationPatchAvailable || fragmentInterpolationAvailable
   ) {
     val invocation = opengpu.core.memory.HelperInvocationPolicy
       .select(invocationPolicies, vector.io.texSample.bits.issued.decode.warpId)
@@ -430,7 +434,7 @@ class GpuComputeUnitCore(
       io.vectorTexSample <> vector.io.texSample
       vector.io.texCommit <> io.vectorTexCommit
       if (
-        imageAvailable || storageAvailable || computeUniformAvailable || computeTextureAvailable || atomicCounterAvailable || tessellationAvailable || evaluationPatchAvailable
+        imageAvailable || storageAvailable || computeUniformAvailable || computeTextureAvailable || atomicCounterAvailable || tessellationAvailable || evaluationPatchAvailable || fragmentInterpolationAvailable
       )
         vector.io.imageFault.get := io.imageFault.get
   }

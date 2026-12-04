@@ -22,7 +22,8 @@ class DecodePipe(
     imageAtomicAvailable: Boolean = false,
     storageAtomicAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor for frozen default-off callers.
   def this(
@@ -75,7 +76,8 @@ class DecodePipe(
       atomicCounterAvailable,
       tessellationAvailable,
       evaluationPatchAvailable,
-      tessellationInfoAvailable
+      tessellationInfoAvailable,
+      fragmentInterpolationAvailable
     )
   )
 
@@ -97,7 +99,8 @@ class DecodePipe(
       imageAtomicAvailable,
       storageAtomicAvailable,
       evaluationPatchAvailable,
-      tessellationInfoAvailable
+      tessellationInfoAvailable,
+      fragmentInterpolationAvailable
     )
   )
   if (imageAvailable) { decoder.io.imageEnabled.get := io.imageEnabled.get }
@@ -107,6 +110,7 @@ class DecodePipe(
   if (tessellationAvailable) { decoder.io.tessellationEnabled.get := io.tessellationEnabled.get }
   if (evaluationPatchAvailable) { decoder.io.evaluationPatchEnabled.get := io.evaluationPatchEnabled.get }
   if (tessellationInfoAvailable) { decoder.io.tessellationInfoEnabled.get := io.tessellationInfoEnabled.get }
+  io.fragmentInterpolationEnabled.foreach(decoder.io.fragmentInterpolationEnabled.get := _)
   if (computeTextureAvailable) { decoder.io.computeTextureEnabled.get := io.computeTextureEnabled.get }
   if (atomicCounterAvailable) { decoder.io.atomicCounterEnabled.get := io.atomicCounterEnabled.get }
   if (taskTextureAvailability) { decoder.io.textureEnabled.get := io.textureEnabled.get }

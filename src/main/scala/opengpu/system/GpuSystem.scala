@@ -94,7 +94,8 @@ class GpuSystem(
     storageAtomicAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
-    checkedComputeTextures: Boolean = false
+    checkedComputeTextures: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor with the language service disabled.
   def this(
@@ -169,6 +170,10 @@ class GpuSystem(
   require(
     !tessellationInfoAvailable || (enableGraphicsKernels && tessellationAvailable),
     "input-patch language binding requires the actual tessellation graphics owner"
+  )
+  require(
+    !fragmentInterpolationAvailable || enableGraphicsKernels,
+    "fragment interpolation requires graphics ownership"
   )
   require(
     !evaluationPatchAvailable || (geometryAvailable && enableGraphicsKernels),
@@ -258,7 +263,8 @@ class GpuSystem(
             tessellationAvailable,
             graphicsImageAvailable,
             evaluationPatchAvailable,
-            tessellationInfoAvailable
+            tessellationInfoAvailable,
+            fragmentInterpolationAvailable
           )
         )
       else None
@@ -467,7 +473,8 @@ class GpuSystem(
         storageAtomicAvailable = storageAtomicAvailable,
         evaluationPatchAvailable = evaluationPatchAvailable,
         tessellationInfoAvailable = tessellationInfoAvailable,
-        checkedComputeTextures = checkedComputeTextures
+        checkedComputeTextures = checkedComputeTextures,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
   }
@@ -1333,6 +1340,22 @@ class GpuSystem(
       when(admission && graphics.evaluationPatchBinding.get.valid) {
         assert(graphics.geometryTask.get.valid, "TES read binding requires geometry task")
       }
+    }
+    if (fragmentInterpolationAvailable) {
+      val graphics = io.graphicsKernels.get
+      val port = graphics.fragmentInterpolation.get(cu)
+      val client = unit.io.fragmentInterpolation.get
+      val admission = dispatcher.io.graphicsLaunch.fire && unit.io.kernel.fire
+      val owned = dispatcher.io.graphicsOwner(cu)
+      unit.io.fragmentInterpolationVersion.get := Mux(admission, graphics.fragmentInterpolationVersion.get, 0.U)
+      client.cancel := io.commandResetActive || (owned && port.cancel)
+      port.request.valid := owned && client.request.valid
+      port.request.bits := client.request.bits
+      client.request.ready := owned && port.request.ready
+      client.reply.valid := owned && port.reply.valid
+      client.reply.bits := port.reply.bits
+      port.reply.ready := owned && client.reply.ready
+      when(client.request.valid) { assert(owned, "fragment interpolation request lost graphics ownership") }
     }
     if (tessellationAvailable) {
       val graphics = io.graphicsKernels.get
