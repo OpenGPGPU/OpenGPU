@@ -839,7 +839,16 @@ abstract class FragmentShaderStageBaseSpec(nativeTextureMatrixOnly: Boolean, rou
       it should s"execute original Mesa sample shaders at 1x 2x and 4x geometryABI=$geometry" in {
         val abi = if (geometry) 7 else 6
         val programs =
-          Seq("sample", "mask-depth", "mask-depth-keep", "mrt", "varying", "signedness", "truncation", "sample-qualifier")
+          Seq(
+            "sample",
+            "mask-depth",
+            "mask-depth-keep",
+            "mrt",
+            "varying",
+            "signedness",
+            "truncation",
+            "sample-qualifier"
+          )
         simulate(
           new FragmentShaderHarness(
             lanes = 16,
