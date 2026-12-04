@@ -170,8 +170,7 @@ protected layered ioctl. The private ordinary Gallium encoder reads
 `pipe_blend_state.alpha_to_coverage` for multisampled draws. The kernel
 validates the whole discovery record before allowing version 2 in a copied
 GFS. The protected tessellation paths use the original late-test state.
-Complete protected execution from the original API through the product
-host remains pending.
+Public Gallium capability exposure and product timing remain pending.
 
 CPU checks cover both sample records, rejection of mixed records, rejection of
 version-2 state on GSS1 and publication of the exact version-2 word in a
@@ -189,7 +188,14 @@ Mesa shader. Its independent oracle checks four color images, depth, GNY2,
 physical guards and context retirement. The Linux ASan/UBSan run passed 18
 original ABI6/7 programs and 54 CPU oracle cases. The four directed RTL
 sample-readback tests also passed for resident and external scratch with
-ordinary and GS inputs. The complete GSS2 model replay is pending.
+ordinary and GS inputs.
+
+The assertion-enabled GSS2 Verilator owner at `ac10eadd2` passed the complete
+private protected replay of the original shader at 1x, 2x and 4x. At 1x the
+path uses base late-test state. The independent image oracle verifies the
+combined alpha and shader masks at 2x and 4x, along with four color images,
+depth, GNY2, physical guards, retirement and final context cleanup. The
+qualification uses two CUs. Clock and 640x480 at 60 FPS remain unqualified.
 
 The original Mesa `sample-qualifier` shader reads a sample-qualified varying
 and `gl_SampleMaskIn`. The declaration supplies the sample-rate requirement.
