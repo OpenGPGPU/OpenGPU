@@ -4896,7 +4896,8 @@ static bool joint_sampler_swizzle(const struct pipe_sampler_view *view)
 static bool capture_joint_sampler(const struct pipe_sampler_state *state,
     struct opengpu_native_joint_texture_binding *binding)
 {
-    const bool integer = binding->view.format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8;
+    const bool integer = binding->view.format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 ||
+        binding->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8UI;
     const bool cube = binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
     if (state->unnormalized_coords || state->max_anisotropy > 1 || state->lod_bias ||
         state->reduction_mode != PIPE_TEX_REDUCTION_WEIGHTED_AVERAGE ||
@@ -4939,12 +4940,12 @@ static bool joint_multisample_view(const struct pipe_resource *texture, const st
         joint_sampler_swizzle(view);
 }
 
-static bool joint_layered_view(struct pipe_resource *texture, const struct pipe_sampler_view *view)
+static bool joint_mip_view(struct pipe_resource *texture, const struct pipe_sampler_view *view)
 {
     const struct opengpu_image_layout *image = &opengpu_resource(texture)->image;
     const unsigned group = texture->target == PIPE_TEXTURE_CUBE_ARRAY ? 6 : 1;
     return view && view->target == texture->target && view->format == texture->format &&
-        opengpu_gallium_sampled_layered_format(texture->format, texture->target, texture->nr_samples,
+        opengpu_gallium_sampled_mip_format(texture->format, texture->target, texture->nr_samples,
             texture->nr_storage_samples, texture->bind) &&
         view->u.tex.first_level <= view->u.tex.last_level && view->u.tex.last_level < image->levels &&
         view->u.tex.first_layer <= view->u.tex.last_layer && view->u.tex.last_layer < texture->array_size &&
@@ -4952,12 +4953,12 @@ static bool joint_layered_view(struct pipe_resource *texture, const struct pipe_
         joint_sampler_swizzle(view);
 }
 
-static bool capture_joint_layered(const struct pipe_sampler_view *view, unsigned target,
+static bool capture_joint_mips(const struct pipe_sampler_view *view, unsigned target,
     struct opengpu_native_joint_texture_binding *binding)
 {
     struct pipe_resource *texture = view->texture;
     const struct opengpu_image_layout *image = &opengpu_resource(texture)->image;
-    if (!joint_layered_view(texture, view) || image->target != target)
+    if (!joint_mip_view(texture, view) || image->target != target)
         return false;
     const unsigned first_level = view->u.tex.first_level, last_level = view->u.tex.last_level;
     const unsigned first_layer = view->u.tex.first_layer, last_layer = view->u.tex.last_layer;
@@ -5071,7 +5072,7 @@ static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned st
 
     if (!(ctx->joint_sampler_masks[stage] & (UINT32_C(1) << slot)))
         return false;
-    const bool valid = opengpu_resource(texture)->image.levels ? capture_joint_layered(view, target, &binding) :
+    const bool valid = opengpu_resource(texture)->image.levels ? capture_joint_mips(view, target, &binding) :
         target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D && capture_joint_simple_2d(view, &binding);
     if (!valid || !capture_joint_sampler(&ctx->joint_samplers[stage][slot], &binding))
         return false;
@@ -6220,7 +6221,7 @@ static struct pipe_sampler_view *create_sampler_view(
             return NULL;
         }
     } else if (opengpu_resource(texture)->image.levels) {
-        if (!octx(pipe)->joint_textures || !joint_layered_view(texture, templ)) {
+        if (!octx(pipe)->joint_textures || !joint_mip_view(texture, templ)) {
             errno = ENOTSUP;
             return NULL;
         }
