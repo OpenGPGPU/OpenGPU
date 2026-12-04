@@ -94,22 +94,31 @@ static inline bool opengpu_encode_compute_texture_root(
     return true;
 }
 
-static inline bool opengpu_encode_compute_texture_binding(
+static inline bool opengpu_encode_texture_binding_record(
     u32 words[OPENGPU_COMPUTE_TEXTURE_BINDING_WORDS],
-    const struct opengpu_compute_texture_binding_config *b)
+    const struct opengpu_compute_texture_binding_config *b,
+    u32 magic, u32 stage, u32 unit_limit)
 {
     u32 result[OPENGPU_COMPUTE_TEXTURE_BINDING_WORDS] = {0};
-    if (!words || !b || b->unit >= OPENGPU_COMPUTE_TEXTURE_MAX_BINDINGS ||
+    if (!words || !b || b->unit >= unit_limit ||
         b->expected_type > 2u || (b->target > 3u && b->target != OPENGPU_TEXTURE_BUFFER_TARGET))
         return false;
-    result[0] = 0x47584201u; result[1] = 64; result[2] = 1;
+    result[0] = magic; result[1] = 64; result[2] = 1;
     result[3] = b->context; result[4] = b->pass; result[5] = b->generation;
-    result[6] = OPENGPU_COMPUTE_TEXTURE_STAGE; result[7] = b->unit;
+    result[6] = stage; result[7] = b->unit;
     result[8] = b->image_handle; result[9] = b->sampler_handle;
     result[10] = b->expected_type; result[11] = b->target;
     for (unsigned i = 0; i < OPENGPU_COMPUTE_TEXTURE_BINDING_WORDS; ++i)
         words[i] = result[i];
     return true;
+}
+
+static inline bool opengpu_encode_compute_texture_binding(
+    u32 words[OPENGPU_COMPUTE_TEXTURE_BINDING_WORDS],
+    const struct opengpu_compute_texture_binding_config *b)
+{
+    return opengpu_encode_texture_binding_record(words, b, 0x47584201u,
+        OPENGPU_COMPUTE_TEXTURE_STAGE, OPENGPU_COMPUTE_TEXTURE_MAX_BINDINGS);
 }
 
 /* Coordinates remain full-width until image/target admission in hardware. */

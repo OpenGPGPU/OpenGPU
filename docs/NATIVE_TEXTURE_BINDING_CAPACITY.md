@@ -76,6 +76,13 @@ slots per stage. Each active stage and unit pair counts toward the combined
 limit of 96, so six stages may use the same 16 API units. The map requires a
 unique private slot for each active API unit within a stage.
 
+The layouts retain version 1 at word 2 and use resource selector 2. The
+generated C records and JSON layouts use the Chisel field widths and offsets.
+The C table builder checks the active map against the supplied immutable
+entries and writes full API units into the mapped binding records. Linux
+ASan/UBSan checks covered all six stages, sparse slots, shared units, the
+96-pair boundary and rejection before writing the destination.
+
 The Verilator suite checks the actual native sample, fetch and size engines
 in all six stages. It verifies API unit 95 in slot 17 and API unit 17 in
 slot 31, with independent memory addresses and return values. It also checks
@@ -89,5 +96,17 @@ service and end-to-end CU execution.
 
 ```sh
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
-  'testOnly opengpu.graphics.SixStageTextureSpec opengpu.graphics.NativeShaderTextureUnitSpec'
+  'testOnly opengpu.graphics.SixStageTextureSpec opengpu.graphics.NativeShaderTextureUnitSpec opengpu.system.TessellationNativeRecordKernelAbiSpec'
+```
+
+Run the table fixture with sanitizers on Linux.
+
+```sh
+(
+  texture_test_bin="$(mktemp)"
+  trap 'rm "$texture_test_bin"' EXIT
+  cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -fno-sanitize-recover=all driver/tests/opengpu_compute_texture_tables_test.c \
+    -o "$texture_test_bin" && "$texture_test_bin"
+)
 ```

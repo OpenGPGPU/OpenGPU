@@ -333,7 +333,9 @@ class ChangedTestSuitesTest(unittest.TestCase):
 
     def test_texture_header_and_generator_select_existing_kernel_abi_check(self):
         for path in ("src/main/scala/opengpu/elaboration/EmitNativeTextureAbi.scala",
-                     "driver/opengpu_native_texture_abi.h", "docs/abi/native-texture-v1.json"):
+                     "driver/opengpu_native_texture_abi.h", "docs/abi/native-texture-v1.json",
+                     "driver/opengpu_six_stage_texture_abi.h", "docs/abi/six-stage-texture-v2.json",
+                     "src/main/scala/opengpu/graphics/texture/SixStageTextureResources.scala"):
             with self.subTest(path=path):
                 self.assertIn("opengpu.system.TessellationNativeRecordKernelAbiSpec",
                               changed_suites(REPO_ROOT, [path]))

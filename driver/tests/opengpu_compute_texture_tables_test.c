@@ -5,6 +5,68 @@
 #include "../opengpu_compute_texture_tables.h"
 static u32 get(const unsigned char *p, unsigned index)
 { p += 4 * index; return (u32)p[0] | (u32)p[1]<<8 | (u32)p[2]<<16 | (u32)p[3]<<24; }
+
+static void check_six_stage_namespace(void)
+{
+    struct opengpu_six_stage_texture_map maps[6] = {0};
+
+    assert(opengpu_six_stage_texture_namespace_valid(maps));
+    for (u32 stage = 0; stage < 6; ++stage) {
+        maps[stage].active_mask = 0xffffu;
+        for (u32 unit = 0; unit < 16; ++unit)
+            maps[stage].units[unit] = unit;
+    }
+    assert(opengpu_six_stage_texture_namespace_valid(maps));
+    maps[5].active_mask |= 1u << 31;
+    maps[5].units[31] = 95;
+    assert(!opengpu_six_stage_texture_namespace_valid(maps));
+    maps[4].active_mask &= ~(1u << 15);
+    maps[4].units[15] = 0;
+    assert(opengpu_six_stage_texture_namespace_valid(maps));
+    maps[5].units[31] = 0;
+    assert(!opengpu_six_stage_texture_namespace_valid(maps));
+    maps[5].units[31] = 96;
+    assert(!opengpu_six_stage_texture_namespace_valid(maps));
+    maps[5].units[31] = 95;
+    maps[5].units[16] = 5;
+    assert(!opengpu_six_stage_texture_namespace_valid(maps));
+}
+
+static void check_six_stage_records(unsigned char *dst, unsigned char *saved,
+    unsigned long long bytes, u32 base, const struct opengpu_compute_texture_table_entry *entries)
+{
+    struct opengpu_six_stage_texture_map map = {
+        .active_mask = (1u << 31) | 1u,
+        .units = {[0] = 95, [31] = 17},
+    };
+
+    for (u32 stage = 0; stage < 6; ++stage) {
+        const unsigned char *binding_0 = dst + 128;
+        const unsigned char *binding_31 = binding_0 + 31 * 64;
+
+        assert(opengpu_build_six_stage_texture_tables(dst, bytes, base, 7, 11, 13,
+                                                       entries, 32, stage, &map));
+        assert(get(dst, 0) == 0x47585202u && get(dst, 1) == 128 && get(dst, 2) == 1);
+        assert(get(dst, 3) == 7 && get(dst, 4) == 11 && get(dst, 5) == 13);
+        assert(get(dst, 6) == stage && get(dst, 7) == 32 && get(dst, 8) == base + 128);
+        assert(get(dst, 18) == 0x80000001u && get(dst, 19) == 95 && get(dst, 26) == (17u << 21));
+        for (u32 word = 20; word <= 25; ++word)
+            assert(get(dst, word) == 0);
+        for (u32 word = 27; word < 32; ++word)
+            assert(get(dst, word) == 0);
+        assert(get(binding_0, 0) == 0x47584202u && get(binding_0, 1) == 64 && get(binding_0, 2) == 1);
+        assert(get(binding_0, 6) == stage && get(binding_0, 7) == 95 && get(binding_0, 8) == 0);
+        assert(get(binding_31, 6) == stage && get(binding_31, 7) == 17 && get(binding_31, 8) == 31);
+        assert(get(binding_0 + 64, 0) == 0);
+    }
+    memcpy(saved, dst, (size_t)bytes);
+    assert(!opengpu_build_six_stage_texture_tables(dst, bytes, base, 7, 11, 13, entries, 32, 6, &map));
+    assert(!opengpu_build_six_stage_texture_tables(dst, bytes, base, 7, 11, 13, entries, 31, 4, &map));
+    map.active_mask |= 2u;
+    assert(!opengpu_build_six_stage_texture_tables(dst, bytes, base, 7, 11, 13, entries, 32, 5, &map));
+    assert(!memcmp(saved, dst, (size_t)bytes));
+}
+
 int main(void)
 {
     const u32 count = 32, base = 0x10000;
@@ -28,6 +90,8 @@ int main(void)
     };
     entries[0].levels=levels; entries[0].level_count=2;
     entries[31]=entries[0];
+    check_six_stage_namespace();
+    check_six_stage_records(dst, saved, bytes, base, entries);
     memset(dst, 0xaa, (size_t)bytes);
     assert(opengpu_build_compute_texture_tables(dst, bytes, base, 7, 11, 13, entries, count));
     assert(get(dst,0)==0x47585201u && get(dst,3)==7 && get(dst,4)==11 && get(dst,5)==13);

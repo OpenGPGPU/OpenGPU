@@ -20,6 +20,7 @@ class TessellationNativeRecordKernelAbiSpec extends AnyFlatSpec {
     EmitTessellationNativeQuadJobAbi.main(Array("--check"));
     EmitTessellationNativeQuadSequenceAbi.main(Array("--check"))
     EmitNativeTextureAbi.main(Array("--check"))
+    EmitNativeTextureAbi.main(Array("--six-stage", "--check"))
     val common = Seq("cc", "-std=c11", "-Wall", "-Wextra", "-Werror")
     val source = "driver/tests/opengpu_tessellation_record_kernel_abi_test.c"
     assert((common ++ Seq("-fsyntax-only", source)).! == 0)
