@@ -33,11 +33,41 @@ Gather selects the image view's base level and applies texture swizzle to
 the selected component from each texel. Shadow gather returns the per-tap
 depth comparisons. [GLSL ES 3.20 §8.9.4](https://registry.khronos.org/OpenGL/specs/es/3.2/GLSL_ES_Specification_3.20.html#texture-gather-functions)
 
-Cube and cube-array coordinates use the existing seamless face projection. GLES
-3.2 has no 3D gather form; the sampler rejects 3D gather requests. The driver validator admits function 28 only with
-texture enabled, an unmasked instruction, defined operands and all eight
-parameter pairs captured. GTO1 advertises gather 28 and multisample fetch 29 through mask
-`0x3000007c`.
+Cube and cube-array coordinates use seamless face projection. The driver
+admits function 28 with texture permission or a checked stage map, defined
+operands and all eight parameter pairs captured. The vector form requires an
+unmasked instruction. GTO1 advertises gather 28 and multisample fetch 29
+through mask `0x3000007c`.
+
+## Original Mesa graphics shaders
+
+The checked graphics emitters lower Mesa's TG4 into four native tap results.
+They encode the selected texture component separately from the output tap.
+The runtime offset uses two signed four-bit fields, with the supported range
+of −8 to 7. Four independent offsets must be in-range constants. Texture
+view declarations identify the target, and the stage map binds the original
+API unit to the protected descriptor. Checked GS, TCS and TES validators
+reject reserved gather control fields.
+
+The original ESSL 3.20 fixture uses plain gather on isolines, a runtime
+offset on triangles and four signed offsets on quads. All five graphics
+stages gather from the selected API unit 95. Each selected texture has
+distinct texels in a 4×4 read-only view. The original Mesa compiler and
+protected DRM/Sv32 preflight run under ASan and UBSan. The replay oracle
+checks the four native tap instructions in each immutable program and the
+sample words in all four color attachments. Full GJP5 replay, cube-array
+descriptor admission and public GLES exposure remain pending.
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
+  --geometry-gather-textures --sanitize --build "$JOINT_OUT"
+mkdir "$JOINT_OUT/session"
+"$JOINT_OUT/native-five-geometry" "$JOINT_OUT/sources" --cpu-preflight "$JOINT_OUT/session" --gather-textures
+python3 -B scripts/qualify_native_joint_geometry_live.py --gather-textures \
+  --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+```
+
+## Directed hardware tests
 
 The native execute-unit test covers both instruction forms, all three offset
 modes, distinct texels, component swizzle and a sampler that clamps ordinary

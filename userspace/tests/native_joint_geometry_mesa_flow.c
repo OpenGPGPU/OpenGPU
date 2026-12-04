@@ -952,7 +952,8 @@ static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context
 }
 
 static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen *screen,
-    struct opengpu_native_joint_texture_binding *bindings, bool buffer_textures)
+    struct opengpu_native_joint_texture_binding *bindings, unsigned domain, bool buffer_textures,
+    bool gather_textures)
 {
     static const uint32_t colors[] = {
         0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00,
@@ -967,6 +968,17 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
         selected_texels[0] = buffer_textures ? texels[0] : colors[stage];
         if (buffer_textures)
             selected_texels[1] = colors[stage];
+        if (gather_textures) {
+            /* Nonzero TCS level at exactly the expected tap for each domain. */
+            const unsigned control_tap[] = {9, 4, 1};
+            assert(domain < sizeof(control_tap) / sizeof(control_tap[0]));
+            for (unsigned i = 0; i < 16; ++i) {
+                const unsigned ramp = 3 * i + stage;
+                const unsigned red = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS
+                    ? (i == control_tap[domain] ? 255 : 0) : 16 + ramp;
+                selected_texels[i] = 0xff000000u | ((130 + ramp) << 16) | ((70 + ramp) << 8) | red;
+            }
+        }
         for (unsigned slot = 0; slot < per_stage; ++slot) {
             const bool selected = slot == per_stage - 1;
             struct opengpu_native_joint_texture_binding *binding = bindings + stage * per_stage + slot;
@@ -983,6 +995,10 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
                 assert(opengpu_buffer_texture_view_init(&binding->view, 1, OPENGPU_TEXTURE_FORMAT_RGBA8,
                     binding->texels.bytes, 0, binding->texels.bytes));
                 binding->view.slot = 0;
+            } else if (gather_textures && selected) {
+                binding->view.width = binding->view.height = 4;
+                binding->view.levels[0].width = binding->view.levels[0].height = 4;
+                binding->view.levels[0].row_pitch = 16;
             }
         }
     }
@@ -992,7 +1008,8 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
 static void submit_domain(struct pipe_context *pipe,
     struct opengpu_native_five_source *source, const char *directory, unsigned record, unsigned domain,
     enum patch_recipe patch, unsigned input_vertices, bool instance_divisor, bool pixel_mask, bool attribute_capacity,
-    unsigned fragment_abi, bool report_context, bool checked_textures, bool buffer_textures, FILE *layout)
+    unsigned fragment_abi, bool report_context, bool checked_textures, bool buffer_textures, bool gather_textures,
+    FILE *layout)
 {
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader));
@@ -1056,7 +1073,7 @@ static void submit_domain(struct pipe_context *pipe,
         request.texture_count = OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS;
         textures = calloc(request.texture_count, sizeof(*textures));
         assert(textures);
-        texels = make_texture_bindings(screen, textures, buffer_textures);
+        texels = make_texture_bindings(screen, textures, domain, buffer_textures, gather_textures);
         texture_handle = handle_of(texels.resource);
         request.textures = textures;
     }
@@ -1100,7 +1117,7 @@ static void submit_domain(struct pipe_context *pipe,
     for (unsigned i = 0; i < 5; i++) assert(references(shader.code[i].handle) > 0);
     if (checked_textures) {
         assert(references(texture_handle) > 0);
-        joint_geometry_live_check_textures(session, record, buffer_textures);
+        joint_geometry_live_check_textures(session, record, buffer_textures, gather_textures);
     }
 }
 
@@ -1136,7 +1153,8 @@ int main(int argc, char **argv)
         --argc;
     const char *option = argc == 5 ? argv[4] : "";
     const bool buffer_textures = !strcmp(option, "--buffer-textures");
-    const bool checked_textures = buffer_textures || !strcmp(option, "--checked-textures");
+    const bool gather_textures = !strcmp(option, "--gather-textures");
+    const bool checked_textures = buffer_textures || gather_textures || !strcmp(option, "--checked-textures");
     enum joint_geometry_live_recipe recipe = JOINT_GEOMETRY_LIVE_NORMAL;
     if (!strcmp(option, "--uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_RECOVERY;
     if (!strcmp(option, "--vertex-uniform-recovery")) recipe = JOINT_GEOMETRY_LIVE_MESA_VERTEX_RECOVERY;
@@ -1213,7 +1231,8 @@ int main(int argc, char **argv)
               "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
               "--ordinary-full-patch-N|--ordinary-mixed-patch-N|"
               "--ordinary-full-patch-attributes-N|--ordinary-mixed-patch-attributes-N|"
-              "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N|--checked-textures|--buffer-textures] "
+              "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N|"
+              "--checked-textures|--buffer-textures|--gather-textures] "
               "[--gjp3-profile|--gjp4-profile] [--hold-companion-read [--paired-recovery]]\n",
               stderr);
         return 2;
@@ -1304,7 +1323,7 @@ int main(int argc, char **argv)
                 -1, NULL, NULL, checked_textures, uniform_rebind ? &rebound_source : NULL);
         }
         submit_domain(row_pipe, source, argv[3], record, domain, patch, input_vertices, instance_divisor, pixel_mask,
-            attribute_capacity, fragment_abi, cross_context, checked_textures, buffer_textures, layout);
+            attribute_capacity, fragment_abi, cross_context, checked_textures, buffer_textures, gather_textures, layout);
     }
     assert(!rebound_source);
     fputs("]}\n", layout);

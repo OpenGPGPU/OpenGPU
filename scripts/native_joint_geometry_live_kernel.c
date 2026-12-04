@@ -345,7 +345,8 @@ void joint_geometry_live_export(struct native_kernel_session *session,const char
     live_require(!native_kernel_export_memory(session,path),"joint geometry union export");
 }
 
-void joint_geometry_live_check_textures(struct native_kernel_session *session, unsigned record, bool buffer_textures)
+void joint_geometry_live_check_textures(struct native_kernel_session *session, unsigned record, bool buffer_textures,
+    bool gather_textures)
 {
     static const u32 expected_texels[] = {
         0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00,
@@ -382,6 +383,17 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
                 assert(test_read_va(session, texels + 4) == expected_texels[stage]);
                 const u32 sampler = test_read_va(session, binding + 4 * OPENGPU_SIX_STAGE_TEXTURE_BINDING_SAMPLERHANDLE_WORD);
                 assert(samplers && !test_read_va(session, samplers + sampler * 64));
+            } else if (gather_textures && slot == 15) {
+                const unsigned control_tap[] = {9, 4, 1};
+                assert(record < sizeof(control_tap) / sizeof(control_tap[0]));
+                assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_ROWPITCH_WORD) == 16);
+                for (unsigned i = 0; i < 16; ++i) {
+                    const unsigned ramp = 3 * i + stage;
+                    const unsigned red = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS
+                        ? (i == control_tap[record] ? 255 : 0) : 16 + ramp;
+                    assert(test_read_va(session, texels + 4 * i) ==
+                        (0xff000000u | ((130 + ramp) << 16) | ((70 + ramp) << 8) | red));
+                }
             } else {
                 assert(test_read_va(session, texels) == (slot == 15 ? expected_texels[stage] : 0xff000000));
             }
@@ -389,8 +401,8 @@ void joint_geometry_live_check_textures(struct native_kernel_session *session, u
             assert(leaf && (((const u32 *)leaf->cpu)[(texels % MMU_SUPERPAGE_SIZE) / 4096] & 15) == 3);
         }
     }
-    printf("Original Mesa checked texture BUILD record=%u stagePairs=96 API95 all original RO texel words verified buffer=%u\n",
-        record, buffer_textures);
+    printf("Original Mesa checked texture BUILD record=%u stagePairs=96 API95 all original RO texel words verified buffer=%u gather=%u\n",
+        record, buffer_textures, gather_textures);
 }
 
 static void joint_geometry_live_drain_companion(struct native_kernel_session *session,unsigned index)

@@ -771,12 +771,38 @@ def tessellation_coordinate_words(domain, mode):
                  for triangle in triangles)
 
 
+def verify_gather_programs(code):
+    require(len(code) == 5, 'incomplete linked gather program set')
+    for stage, program in enumerate(code):
+        # The GS uses scalar texture instructions. VS, TCS, TES and FS use vector texture instructions.
+        require(0 < len(program) <= 2048 and len(program) % 4 == 0, 'invalid original gather program size')
+        opcode, function_shift = (0x0b, 25) if stage == 3 else (0x2b, 26)
+        taps = [(word >> 12) & 7 for word, in struct.iter_unpack('<I', program)
+                if word & 0x7f == opcode and word >> function_shift == 28]
+        require(taps == [0, 1, 2, 3], 'original shader did not emit the four native gather taps')
+
+
+def gather_texel_value(domain, stage, tap, channel):
+    footprint = ((0, 1), (1, 1), (1, 0), (0, 0))
+    if domain == 2:
+        # Each constant offset supplies its own footprint's lower-left texel.
+        dx, dy = ((-8, 7), (2, -3), (3, 2), (7, -8))[tap]
+    else:
+        dx, dy = footprint[tap]
+        if domain == 1:
+            # The original default uniform's low two bits select the shared X offset of three.
+            dx, dy = dx + 3, dy - 1
+    x, y = (1 + dx) % 4, (1 + dy) % 4
+    byte = channel + 3 * (4 * y + x) + stage
+    return bits(byte / 255)
+
+
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
                    primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False,
                    instanced_patches=False, index_size=1, full_input_patch=False, checked_textures=False,
-                   buffer_textures=False):
+                   buffer_textures=False, gather_textures=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -804,10 +830,19 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
              if patch_recipe else (color,) * 4)
     if checked_textures:
         # TES fetch updates x, GS sample and size update y/z, and VS fetch updates w.
-        size = 2 if buffer_textures else 1
-        point = tuple(channel ^ texel for channel, texel in zip(point, (bits(1.0), bits(1.0), size, bits(1.0))))
+        if gather_textures:
+            require(tessellation_domain in range(3), 'gather oracle requires the original three-domain recipe')
+            texture_values = (gather_texel_value(tessellation_domain, 5, 1, 70),
+                              gather_texel_value(tessellation_domain, 3, 2, 130), 4,
+                              gather_texel_value(tessellation_domain, 0, 3, 16))
+            fragment_gather = gather_texel_value(tessellation_domain, 1, 3, 70)
+        else:
+            size = 2 if buffer_textures else 1
+            texture_values = (bits(1.0), bits(1.0), size, bits(1.0))
+            fragment_gather = bits(1.0)
+        point = tuple(channel ^ texel for channel, texel in zip(point, texture_values))
         if attachment == 3:
-            point = (point[0] ^ bits(1.0), *point[1:])
+            point = (point[0] ^ fragment_gather, *point[1:])
     # Each GS output covers the same pixel. The FS includes the forwarded
     # primitive ID, so the final samples must contain the last primitive's ID.
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)
@@ -874,7 +909,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            instanced_patches=row.get('instancedPatches', False), index_size=row.get('indexBytes', 1),
                                            full_input_patch=row.get('fullInputPatch', False),
                                            checked_textures=row.get('checkedTextures', False),
-                                           buffer_textures=row.get('bufferTextures', False)))
+                                           buffer_textures=row.get('bufferTextures', False),
+                                           gather_textures=row.get('gatherTextures', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')
