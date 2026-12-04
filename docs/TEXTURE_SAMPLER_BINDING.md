@@ -121,6 +121,14 @@ sample. An outside nearest sample issued no texel read. Composed GJP5 replay,
 shared-exponent border conversion and public GLES qualification remain pending.
 [OpenGL ES texture border clamp](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_border_clamp.txt)
 
+Ordinary Gallium PATCHES draws on a verified GJP5 screen also passed
+sanitized original Mesa preflight in the three domains. The original RGBA8
+and sampler-only RGBA8UI objects reached the protected owner through their
+Gallium sampler views. The Sv32 walk checked the matching floating-point or
+unsigned color in each GXS2 record, the exact four-byte texel view and the
+original program after Gallium unbound the views. The five earlier texture
+and untextured draw recipes also passed their preflights.
+
 ```sh
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
   --geometry-border-textures --sanitize --build "$BORDER_OUT"
@@ -130,6 +138,13 @@ OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_submit.py
 sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.SixStageTextureSpec -- -z "checked border sampling"'
 python3 -B scripts/qualify_native_joint_geometry_live.py --border-textures \
+  --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+for domain in 0 1 2; do
+  mkdir "$BORDER_OUT/draw-$domain"
+  "$BORDER_OUT/native-five-geometry" "$BORDER_OUT/sources" \
+    --cpu-preflight "$BORDER_OUT/draw-$domain" "--ordinary-border-textures-$domain"
+done
+python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-border-textures triangle \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
 ```
 

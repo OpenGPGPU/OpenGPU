@@ -61,6 +61,12 @@ The walker accepted the original protected command and RX program bytes from
 the 2D, buffer and gather preflights. Full GJP5 replay and public GLES
 exposure remain pending.
 
+The ordinary GJP5 Gallium PATCHES path passed original Mesa DRM and Sv32
+preflight for plain gather, a dynamic offset, and four constant offsets.
+The independent walk checked the original 4×4 RGBA8 texels, repeat sampler
+state, ordered native taps and each stage's exact read-only allocation after
+Gallium unbound the views.
+
 ## Checked cube-array and stencil views
 
 Cube-array descriptors store the number of cubes and the pitch of one face.
@@ -143,6 +149,13 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixe
 mkdir "$JOINT_OUT/session"
 "$JOINT_OUT/native-five-geometry" "$JOINT_OUT/sources" --cpu-preflight "$JOINT_OUT/session" --gather-textures
 python3 -B scripts/qualify_native_joint_geometry_live.py --gather-textures \
+  --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+for domain in 0 1 2; do
+  mkdir "$JOINT_OUT/draw-$domain"
+  "$JOINT_OUT/native-five-geometry" "$JOINT_OUT/sources" \
+    --cpu-preflight "$JOINT_OUT/draw-$domain" "--ordinary-gather-textures-$domain"
+done
+python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-gather-textures triangle \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
   --geometry-layered-textures --sanitize --build "$LAYERED_OUT"
