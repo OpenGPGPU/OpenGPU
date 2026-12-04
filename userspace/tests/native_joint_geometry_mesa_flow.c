@@ -791,6 +791,7 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
     const bool gather = recipe == JOINT_GEOMETRY_TEXTURE_GATHER;
     const bool shadow = recipe == JOINT_GEOMETRY_TEXTURE_SHADOW_GATHER;
     const bool border = recipe == JOINT_GEOMETRY_TEXTURE_BORDER;
+    const bool shared_exponent_border = border && domain == 0;
     const bool integer_border = border && domain == 1;
     const bool stencil = layered && domain == 1;
     const bool cube = (layered && !stencil) || (shadow && domain == 2);
@@ -813,12 +814,17 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
         .border_color_is_integer = integer_border,
     };
     const bool has_sampler = sampler_array || layered || gather || border || shadow;
+    const unsigned color_format = integer_border ? PIPE_FORMAT_R8G8B8A8_UINT :
+        shared_exponent_border ? PIPE_FORMAT_R9G9B9E5_FLOAT : PIPE_FORMAT_R8G8B8A8_UNORM;
+    const unsigned format = shadow ? PIPE_FORMAT_Z16_UNORM : stencil ? PIPE_FORMAT_S8_UINT : color_format;
     for (unsigned stage = 0; stage < ARRAY_SIZE(pipe_stages); ++stage) {
         if (border) {
             const bool control = stages[stage] == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS;
             if (integer_border)
                 sampler.border_color = (union pipe_color_union){.ui = {
                     control ? 1 : 16 + stages[stage], 300 + stages[stage], 130 + stages[stage], 0xabc}};
+            else if (shared_exponent_border)
+                sampler.border_color = (union pipe_color_union){.f = {control ? 1.0f : 65536.0f, -0.0f, 0.37f, 0.25f}};
             else
                 sampler.border_color = (union pipe_color_union){.f = {control ? 1.0f : 0.25f, 0.5f, 0.75f, 1.0f}};
         }
@@ -826,8 +832,6 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
         assert(!has_sampler || state);
         struct pipe_sampler_view *views[16] = {0};
         for (unsigned slot = 0; slot < count; ++slot) {
-            const unsigned format = shadow ? PIPE_FORMAT_Z16_UNORM : stencil ? PIPE_FORMAT_S8_UINT :
-                integer_border ? PIPE_FORMAT_R8G8B8A8_UINT : PIPE_FORMAT_R8G8B8A8_UNORM;
             const unsigned target = buffer ? PIPE_BUFFER : cube ? PIPE_TEXTURE_CUBE_ARRAY :
                 stencil || multisample_array || shadow_array ? PIPE_TEXTURE_2D_ARRAY : PIPE_TEXTURE_2D;
             const unsigned width = buffer ? 72 : multisample ? 3 : gather || shadow ? 4 : border || slot ? 1 : 2;
@@ -901,7 +905,8 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
                 const unsigned pitch = pipe_opengpu_resource_pitch(opengpu_resource(texture)->gpu);
                 fill_gather_texels(words, stages[stage], domain, pitch / sizeof(*words));
             } else if (border) {
-                words[0] = texture_colors[stages[stage]];
+                // RGB9_E5 stores (0.25, 0.5, 0.75) with exponent 15.
+                words[0] = shared_exponent_border ? 0x7e020080u : texture_colors[stages[stage]];
             } else {
                 words[0] = slot == 0 ? first_array_colors[stages[stage]] :
                     slot == count - 1 ? texture_colors[stages[stage]] : 0xff000000;

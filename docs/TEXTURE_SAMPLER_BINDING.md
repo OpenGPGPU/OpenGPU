@@ -139,12 +139,12 @@ and public GLES qualification remain pending.
 [OpenGL ES texture border clamp](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_border_clamp.txt)
 
 Ordinary Gallium PATCHES draws on a verified GJP5 screen also passed
-sanitized original Mesa preflight in the three domains. The original RGBA8
-and sampler-only RGBA8UI objects reached the protected owner through their
-Gallium sampler views. The Sv32 walk checked the matching floating-point or
-unsigned color in each GXS2 record, the exact four-byte texel view and the
-original program after Gallium unbound the views. The five earlier texture
-and untextured draw recipes also passed their preflights.
+sanitized original Mesa preflight in the three domains. Isolines bind a
+sampler-only `RGB9_E5` allocation, triangles use RGBA8UI, and quads use
+RGBA8. The independent Sv32 walk checked the exact four-byte texel, the
+original program and both lines of each retained GXS2 record after Gallium
+unbound the views. The shared-exponent case preserves the original
+65536.0, negative zero and 0.37 border inputs for the sampler to convert.
 
 ```sh
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
@@ -161,7 +161,7 @@ for domain in 0 1 2; do
   "$BORDER_OUT/native-five-geometry" "$BORDER_OUT/sources" \
     --cpu-preflight "$BORDER_OUT/draw-$domain" "--ordinary-border-textures-$domain"
 done
-python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-border-textures triangle \
+python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-border-textures isoline \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
 ```
 
