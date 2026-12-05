@@ -260,7 +260,7 @@ multisampled attachments and acknowledged retirement.
 | 0 | 82,974 | 91,848 |
 | 1 | 83,042 | 91,950 |
 | 2 | 84,844 | 93,752 |
-| 3 | 86,204 | Pending |
+| 3 | 86,204 | 95,452 |
 
 Sets 4–9, public GL exposure and product timing remain pending.
 
