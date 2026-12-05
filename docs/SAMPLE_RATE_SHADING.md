@@ -588,6 +588,26 @@ pixel column, the shader mask removes sample 1, and alpha-to-coverage removes
 sample 3. The oracle checks both color targets and packed depth at the
 surviving sample 2 and verifies clear storage everywhere else.
 
+## Protected fragment fused rounding
+
+Original Mesa 22.3.6 ESSL passed the assertion-enabled two-CU GSS4
+Verilator replay at `0784e4b8c` at 1×, 2× and 4×. The independent
+oracle distinguishes fused rounding from separate multiply and add.
+For inputs `1 + 2^-13`, `1 - 2^-13` and `-1`, the fused result is
+`-2^-26` while the separately rounded result is zero. Every case
+checked the returned images, complete GNY2, allocation guards and
+observed context cleanup.
+
+Prepare the assertion-enabled GSS4 owner with `--sample-raster-mask
+--inline-assertions` and build its `native-sample` executor as above.
+
+```sh
+python3 -B scripts/qualify_native_sample_owner.py --case fused-rounding --samples all \
+  --timeout 14400 --executor "$OWNER_PREPARED/executors/native-sample/executor" \
+  --executor-qualification "$OWNER_PREPARED/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py"
+```
+
 ## Complete sample owner preparation
 
 `PrepareOwnerResourceSampleHost --describe` describes only the new factory.
