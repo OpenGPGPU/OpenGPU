@@ -100,7 +100,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
                    checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
                    multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
-                   producer_memory_mib=None):
+                   indexed_blend=False, producer_memory_mib=None):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     if producer_memory_mib is None:
@@ -149,7 +149,9 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             build_recipe += f' --geometry-tessellation-mode {tessellation_mode}'
         if pixel_mask:
             build_recipe += ' --geometry-pixel-mask'
-        if buffer_textures:
+        if indexed_blend:
+            build_recipe += ' --geometry-indexed-blend'
+        elif buffer_textures:
             build_recipe += ' --geometry-buffer-textures'
         elif gather_textures:
             build_recipe += ' --geometry-gather-textures'
@@ -196,6 +198,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
     if ordinary_domain is not None:
         if feedback_capture:
             operation = 'feedback-append' if feedback_append else 'feedback-live'
+        elif indexed_blend:
+            operation = 'ordinary-indexed-blend'
         elif sampler_arrays:
             operation = 'ordinary-sampler-arrays'
         elif buffer_textures:
@@ -270,7 +274,15 @@ def verilator_qualification(build, rtl):
     driver_inputs = {
         ROOT / name: digest(regular(ROOT / name)) for name in (*VERILATOR_DRIVER, *VERILATOR_INCLUDES)
     }
-    require(generation.get('driver_sha256') == {str(ROOT / name): driver_inputs[ROOT / name] for name in VERILATOR_DRIVER},
+    recorded_driver = generation.get('driver_sha256')
+    require(type(recorded_driver) is dict, 'missing Verilator native owner driver sources')
+    main_driver = Path(VERILATOR_DRIVER[0]).parts
+    origins = [path.parents[len(main_driver) - 1] for name in recorded_driver
+               if (path := Path(name)).is_absolute() and path.parts[-len(main_driver):] == main_driver]
+    require(len(origins) == 1, 'invalid Verilator driver source root')
+    build_drivers = {origins[0] / name: driver_inputs[ROOT / name] for name in VERILATOR_DRIVER}
+    require(recorded_driver == {str(path): expected for path, expected in build_drivers.items()} and
+            all(path.resolve() == path for path in build_drivers),
             'Verilator model used different native owner driver sources')
     require(generation.get('rtl_sha256') == tree_hashes(rtl), 'Verilator used different GJP5 RTL')
 
@@ -283,8 +295,10 @@ def verilator_qualification(build, rtl):
         require(path.is_relative_to(model) and path.resolve() == path and digest(regular(path)) == expected,
                 'generated Verilator source changed: ' + name)
 
-    inputs = driver_inputs | {receipt_path: digest(receipt_path), generation_path: receipt.get('generation_sha256'),
-                              profile_path: receipt.get('profile_sha256'), executable: receipt.get('executable_sha256')}
+    inputs = driver_inputs | build_drivers | {
+        receipt_path: digest(receipt_path), generation_path: receipt.get('generation_sha256'),
+        profile_path: receipt.get('profile_sha256'), executable: receipt.get('executable_sha256'),
+    }
     check_inputs(inputs)
     profile_words(strict_json(profile_path), checked_textures=True)
     return executable, inputs
@@ -336,7 +350,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None, patch_compute_first=False,
              ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
              checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
-             multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False):
+             multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
+             indexed_blend=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -354,7 +369,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          ordinary_domain=ordinary_domain, attribute_capacity=attribute_capacity,
                                          uniform_rebind=uniform_rebind, patch_endpoints=patch_endpoints,
                                          cross_context=cross_context, tessellation_mode=tessellation_mode,
-                                         paired_recovery=paired_recovery)
+                                         paired_recovery=paired_recovery, indexed_blend=indexed_blend)
         else:
             context, rows = original_records(inputs, initial, recovery=recovery)
     identities.update({path: digest(path) for path in (layout, memory, first)})
@@ -644,10 +659,11 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         patch_compute_first=False, ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False,
         full_input_patch=False, checked_textures=False, buffer_textures=False, gather_textures=False,
         layered_textures=False, multisample_textures=False, border_textures=False, sampler_arrays=False,
-        shadow_gather_textures=False, verilator=False, producer_memory_mib=None):
+        shadow_gather_textures=False, indexed_blend=False, verilator=False, producer_memory_mib=None):
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures)
-    require(not verilator or checked_textures, 'the Verilator executor requires a GJP5 texture recipe')
+    gjp5 = checked_textures or indexed_blend
+    require(not verilator or gjp5, 'the Verilator executor requires a GJP5 replay')
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(ordinary_index_bytes == 1 or (ordinary_index_bytes in (0, 2, 4) and ordinary_domain is not None and
             patch_recipe in PATCH_LAYOUTS and gjp4_profile and not feedback_capture),
@@ -666,6 +682,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             (ordinary_domain is None or ordinary_textures) and not
             (gjp3_profile or gjp4_profile or paired or attribute_capacity or patch_recipe or uniform_rebind)),
             'checked textures require the original GJP5 pixel mask replay')
+    require(not indexed_blend or (original_draw and pixel_mask and ordinary_domain is not None and not
+            (gjp3_profile or gjp4_profile or checked_textures or feedback_capture or paired or attribute_capacity or
+             patch_recipe or uniform_rebind)), 'indexed blend requires an original GJP5 mixed-attachment draw')
     require(not paired or (original_draw and not (instance_divisor or pixel_mask)),
             'paired replay requires original single-sample Mesa draws')
     require(companion_read_stage is None or (paired and companion_read_stage in UNIFORM_TARGETS),
@@ -794,7 +813,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                          stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 require(probe.wait(timeout=timeout) == 0, 'protected geometry DUT discovery failed')
             discovery = profile_words(strict_json(regular(profile)), pixel_mask=pixel_mask or gjp3_profile,
-                                      feedback=gjp4_profile, full_capacity=full_capacity, checked_textures=checked_textures)
+                                      feedback=gjp4_profile, full_capacity=full_capacity, checked_textures=gjp5)
             atomic(directory / 'profile.bin', discovery.packet())
             (directory / 'session').mkdir()
             identities.update({path: digest(path) for path in (profile, directory / 'profile.bin')})
@@ -815,7 +834,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     checked_textures=checked_textures, buffer_textures=buffer_textures, gather_textures=gather_textures,
                     layered_textures=layered_textures, multisample_textures=multisample_textures,
                     shadow_gather_textures=shadow_gather_textures,
-                    border_textures=border_textures, sampler_arrays=sampler_arrays,
+                    border_textures=border_textures, sampler_arrays=sampler_arrays, indexed_blend=indexed_blend,
                     producer_memory_mib=producer_memory_mib)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
@@ -850,7 +869,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        buffer_textures=buffer_textures, gather_textures=gather_textures,
                                        layered_textures=layered_textures, multisample_textures=multisample_textures,
                                        shadow_gather_textures=shadow_gather_textures,
-                                       border_textures=border_textures, sampler_arrays=sampler_arrays)
+                                       border_textures=border_textures, sampler_arrays=sampler_arrays,
+                                       indexed_blend=indexed_blend)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -900,7 +920,7 @@ def main():
                         help='producer container memory limit (default 6144 for Mesa and 768 for synthetic)')
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--verilator', action='store_true',
-                        help='use a checked Verilator executor for a GJP5 texture replay')
+                        help='use a checked Verilator executor for a GJP5 replay')
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--shard-opt', choices=('-O0', '-O1', '-O2', '-O3'), default='-O2')
     parser.add_argument('--link-flag', action='append', default=[])
@@ -941,6 +961,8 @@ def main():
                          help='verify original dynamically uniform sampler array selections across graphics stages')
     fixture.add_argument('--ordinary-draw', choices=MESA_DOMAINS,
                          help='use Gallium draw_vbo and wait on its real DRM fence on GJP3')
+    fixture.add_argument('--ordinary-indexed-blend', choices=MESA_DOMAINS,
+                         help='verify indexed blend and float, sRGB and integer MRT samples on GJP5')
     fixture.add_argument('--ordinary-sampler-arrays', choices=MESA_DOMAINS,
                          help='replay Gallium stage sampler arrays on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-buffer-textures', choices=MESA_DOMAINS,
@@ -1010,7 +1032,7 @@ def main():
     fixture.add_argument('--recovery', action='store_true',
                         help='run 15 normal/fault/cancel/healthy records instead of three Stage A records')
     args = parser.parse_args()
-    ordinary_draw = (args.ordinary_draw or args.ordinary_attribute_capacity or
+    ordinary_draw = (args.ordinary_draw or args.ordinary_attribute_capacity or args.ordinary_indexed_blend or
                      args.ordinary_sampler_arrays or args.ordinary_buffer_textures or
                      args.ordinary_multisample_textures or args.ordinary_layered_textures or
                      args.ordinary_gather_textures or args.ordinary_shadow_gather_textures or args.ordinary_border_textures)
@@ -1021,6 +1043,7 @@ def main():
     gather_textures = args.gather_textures or args.ordinary_gather_textures is not None
     shadow_gather_textures = args.ordinary_shadow_gather_textures is not None
     border_textures = args.border_textures or args.ordinary_border_textures is not None
+    indexed_blend = args.ordinary_indexed_blend is not None
     if args.reuse_shared_model and not (args.build_only and args.shared_model):
         parser.error('--reuse-shared-model requires --build-only and --shared-model')
     if args.shard_cache is not None and not args.build_only:
@@ -1088,8 +1111,8 @@ def main():
     ordinary_domain = MESA_DOMAINS.index(selected_domain) if selected_domain else None
     textures = (args.checked_textures or buffer_textures or gather_textures or layered_textures
                 or multisample_textures or border_textures or sampler_arrays or shadow_gather_textures)
-    if args.verilator and (args.build_only or not textures):
-        parser.error('--verilator requires a prepared Verilator executor and a GJP5 texture recipe')
+    if args.verilator and (args.build_only or not (textures or indexed_blend)):
+        parser.error('--verilator requires a prepared Verilator executor and a GJP5 replay')
     pixel_mask = args.original_pixel_mask or textures or ordinary_domain is not None
     attribute_capacity = args.original_attribute_capacity or args.ordinary_attribute_capacity is not None
     mesa = bool(args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation or
@@ -1099,8 +1122,8 @@ def main():
         parser.error('--gjp3-profile requires a single-sample original Mesa replay recipe')
     if args.gjp4_profile and (args.build_only or not mesa):
         parser.error('--gjp4-profile requires an original Mesa replay recipe')
-    if textures and (args.build_only or args.gjp3_profile or args.gjp4_profile):
-        parser.error('the texture recipes require GJP5 replay')
+    if (textures or indexed_blend) and (args.build_only or args.gjp3_profile or args.gjp4_profile):
+        parser.error('the texture and indexed blend fixtures require GJP5 replay')
     if args.full_capacity and (args.build_only or not (args.gjp4_profile or feedback_capture)):
         parser.error('--full-capacity requires a GJP4 replay recipe')
     require(0 < args.timeout <= 86400 and args.jobs > 0, 'invalid geometry timeout or C++ job count')
@@ -1129,8 +1152,12 @@ def main():
         buffer_textures=buffer_textures, gather_textures=gather_textures, layered_textures=layered_textures,
         multisample_textures=multisample_textures, border_textures=border_textures,
         shadow_gather_textures=shadow_gather_textures,
-        sampler_arrays=sampler_arrays, verilator=args.verilator, producer_memory_mib=args.producer_memory_mib)
-    if ordinary_domain is not None and textures:
+        sampler_arrays=sampler_arrays, indexed_blend=indexed_blend, verilator=args.verilator,
+        producer_memory_mib=args.producer_memory_mib)
+    if indexed_blend:
+        print(f'Original Gallium {ordinary_draw} PATCHES draw verified indexed blend, '
+              'four mixed-format multisampled attachments, allocation guards and acknowledged retirement on GJP5.')
+    elif ordinary_domain is not None and textures:
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked stage texture bindings, '
               'four multisampled color attachments and acknowledged retirement on GJP5.')
     elif args.buffer_textures:
