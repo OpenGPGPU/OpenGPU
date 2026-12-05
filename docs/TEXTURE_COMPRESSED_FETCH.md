@@ -194,9 +194,10 @@ The compressed read-fault recipe derives the target from the protected FS
 mip record. The sanitized producer preflight verified the final ETC2 block is
 read-only and distinct from the original FS uniforms. The live oracle checks
 one fault response at that physical line, unchanged attachments and guards,
-and DRM fence error and owner cleanup. The ordinary isoline and triangle fault
-draws passed those checks on the dual-CU GJP5 host at RTL revision
-`ba71bf952` and retired in 70,768 and 78,588 service cycles, respectively.
+and DRM fence error and owner cleanup. The ordinary isoline, triangle and quad
+fault draws passed those checks on the dual-CU GJP5 host at RTL revision
+`ba71bf952` and retired in 70,768, 78,588 and 111,636 service cycles,
+respectively.
 
 ```sh
 for domain in isoline triangle quad; do
@@ -204,7 +205,7 @@ for domain in isoline triangle quad; do
     --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
     --timeout 7200 --producer-memory-mib 6144 --ordinary-compressed-textures "$domain"
 done
-for domain in isoline triangle; do
+for domain in isoline triangle quad; do
   python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
     --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
     --timeout 7200 --producer-memory-mib 6144 --ordinary-compressed-textures "$domain" --compressed-read-fault
