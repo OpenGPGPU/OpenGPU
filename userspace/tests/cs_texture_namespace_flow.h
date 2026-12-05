@@ -36,6 +36,13 @@ static void namespace_export(const char *directory, const char *name,
         NS_FIELD("uniform.root=%u\n", records->uniform_root);
     if (records->indirect_bytes)
         NS_FIELD("indirect.root=%u\nindirect.offset=%u\n", records->indirect_base, records->indirect_offset);
+    if (records->counter_bytes) {
+        const struct drm_opengpu_compute_counter_source *source = &input->counter_source.source;
+        namespace_write(directory, name, "counters", records->counters, records->counter_bytes);
+        namespace_write(directory, name, "counter-data", bos[source->handle].data, bos[source->handle].size);
+        NS_FIELD("counter.root=%u\ncounter.offset=%llu\n",
+            records->counter_root, (unsigned long long)source->offset);
+    }
     for(unsigned i=0;i<count;i++) {
         const unsigned native = sampler_slots ? sampler_slots[i] : i;
         NS_FIELD("sampler.%u.api=%u\n",i,cs_frontend_sampler_binding(frontend,native));
@@ -492,7 +499,6 @@ static void check_combined_resource_snapshot(const struct cs_buffer_kernel_input
         assert(records->counter_root && records->counter_bytes == 64 &&
                get32(records->counters, 3) == records->context &&
                get64(records->counters, 11) == (uint64_t)get32(records->counters, 10) + 4);
-        return;
     }
     ++epoch;
     if (buffer_artifacts) {
@@ -551,6 +557,9 @@ static void checked_sampler_resource_flow(const char *directory)
     data = pipe_opengpu_resource_map(opengpu_resource(counts)->gpu);
     data[1] = 2;
     data[2] = data[3] = 1;
+    data = pipe_opengpu_resource_map(opengpu_resource(counter)->gpu);
+    memset(data, 0xa5, 64);
+    data[1] = 0x21436587u;
     const struct pipe_image_view view = {
         .resource = image, .format = PIPE_FORMAT_R32_UINT, .access = PIPE_IMAGE_ACCESS_WRITE,
         .shader_access = PIPE_IMAGE_ACCESS_WRITE, .u.buf = {.offset = 4, .size = 32},

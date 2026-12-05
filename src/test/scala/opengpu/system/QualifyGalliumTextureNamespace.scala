@@ -76,7 +76,8 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
       def bytes(suffix: String): Array[Byte] = Files.readAllBytes(directory.resolve(s"$prefix.$suffix"))
       val withImage = name == "checked-resources"
       val withUniform = withImage && epoch > 1
-      val indirect = withImage && epoch == 3
+      val withCounter = withImage && epoch >= 4
+      val indirect = withImage && (epoch == 3 || epoch == 5)
       val selected = if (epoch == 1) 8 else 23
       val api =
         if (checked) (if (epoch == 3 && !withImage) Set(8, 43) else Set(8, 23, 43)) else units(name).toSet
@@ -89,7 +90,7 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
     val inputs =
       if (checked)
         (1 to 4).map(Input("checked-arrays", _)).toVector ++
-          (if (mixed) (1 to 3).map(Input("checked-resources", _)) else Seq.empty)
+          (if (mixed) (1 to 5).map(Input("checked-resources", _)) else Seq.empty)
       else (for (name <- names; epoch <- 1 to 2) yield Input(name, epoch)).toVector
     def words(bytes: Array[Byte]): Vector[BigInt] = {
       require(bytes.nonEmpty && bytes.length % 4 == 0 && bytes.length <= 2048)
@@ -115,6 +116,7 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         checkedComputeTextures = checked,
         imageAvailable = mixed,
         computeUniformAvailable = mixed,
+        atomicCounterAvailable = mixed,
         enableIndirectCompute = mixed,
         instructionCacheSets = 4,
         instructionCacheWays = 1,
@@ -128,7 +130,7 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
       def put(at: Long, value: BigInt): Unit = for (i <- 0 until 4) memory(at + i) = ((value >> (8 * i)) & 255).toInt
       def get(at: Long, count: Int = 4): BigInt =
         (0 until count).map(i => BigInt(memory.getOrElse(at + i, 0xa5)) << (8 * i)).sum
-      var cycle = 0; var totalTraps = 0; var totalWrites = 0; var totalOutputs = 0
+      var cycle = 0; var totalTraps = 0; var totalWrites = 0; var totalOutputs = 0; var totalIncrements = 0
       case class Reply(id: BigInt, at: Long, data: BigInt, mask: BigInt, write: Boolean, fault: Boolean, due: Int)
       val pending = mutable.Queue.empty[Reply]
       val scenarios =
@@ -168,6 +170,14 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         if (input.withUniform) install(uniformRoot, input.bytes("uniforms"))
         val indirectBytes = if (input.indirect) input.bytes("indirect") else Array.empty[Byte]
         if (input.indirect) install(input.n("indirect.root"), indirectBytes)
+        val counterRoot = if (input.withCounter) input.n("counter.root") else 0L
+        val counterAddress = Option.when(input.withCounter) {
+          install(counterRoot, input.bytes("counters"))
+          val address = get(translated(counterRoot + 40)).toLong
+          require(get(translated(counterRoot + 44)) == address + 4)
+          install(address - input.n("counter.offset"), input.bytes("counter-data"), writable = true)
+          translated(address)
+        }
         val textureLines = mutable.Map.empty[Long, Int]
         for (segment <- 0 until input.n("segments").toInt) {
           val bytes = input.bytes(s"memory$segment"); require(bytes.length == input.n(s"memory.$segment.bytes"))
@@ -213,6 +223,7 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         val textureReads = mutable.Set.empty[Int]
         val success = mode == "healthy" || mode == "recover"
         var offered = Option.empty[BigInt]; var overlap = false; var writes = 0; var faultedReads = 0
+        var counterWrites = 0
         def tick(): Unit = {
           overlap ||= d.io.busyComputeUnits.peek().litValue == 3
           d.io.memoryRequest.ready.poke((cycle % 7 < 4).B)
@@ -239,12 +250,18 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
                 assert(success, "faulted texture instruction reached a younger store")
                 val byte = (0 until 64).find(mask.testBit).get
                 assert(mask == (BigInt(15) << byte) && byte % 4 == 0)
-                val output = outputs.indexWhere { case (base, _, size) =>
-                  at + byte >= base && at + byte < base + size
+                if (counterAddress.contains(at + byte)) {
+                  assert(!pending.exists(r => r.write && r.at == at), "counter RMW bypassed acknowledgement")
+                  assert(((data >> (8 * byte)) & mask32) == ((get(at + byte) + 1) & mask32))
+                  counterWrites += 1
+                } else {
+                  val output = outputs.indexWhere { case (base, _, size) =>
+                    at + byte >= base && at + byte < base + size
+                  }
+                  assert(output >= 0, "read-only compiler publication/source modified")
+                  val item = ((at + byte - outputs(output)._1) / 4).toInt
+                  assert(item < 8 && !written((output, item))); written += ((output, item)); writes += 1
                 }
-                assert(output >= 0, "read-only compiler publication/source modified")
-                val item = ((at + byte - outputs(output)._1) / 4).toInt
-                assert(item < 8 && !written((output, item))); written += ((output, item)); writes += 1
               }
               val fault = mode == "tail-fault" && !write && at == tailP
               if (fault) faultedReads += 1
@@ -308,6 +325,11 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
           uniform.resources.version.poke(1.U); uniform.resources.address.poke(uniformRoot.U)
           uniform.identity.context.poke(input.n("context").U)
         }
+        if (input.withCounter) {
+          val counter = command.atomicCounter.get; counter.enabled.poke(true.B); counter.table.version.poke(1.U)
+          counter.table.base.poke(counterRoot.U); counter.table.limit.poke((counterRoot + 64).U)
+          counter.table.identity.context.poke(input.n("context").U)
+        }
         d.io.gpuCommand.valid.poke(true.B); until("admission")(d.io.gpuCommand.ready.peek().litToBoolean)
         tick(); d.io.gpuCommand.valid.poke(false.B); zero(command)
         until("completion")(d.io.gpuCompletion.valid.peek().litToBoolean)
@@ -318,6 +340,7 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
           d.io.storageLease.get.expect(true.B); d.io.computeTextureLease.get.expect(true.B)
           if (input.withImage) d.io.imageLease.get.expect(true.B)
           if (input.withUniform) d.io.computeUniformLease.get.expect(true.B)
+          if (input.withCounter) d.io.atomicCounterLease.get.expect(true.B)
           tick()
         }
         d.io.gpuCompletion.ready.poke(true.B); tick(); d.io.gpuCompletion.ready.poke(false.B)
@@ -336,6 +359,11 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
           imageOutput.foreach { case (base, _, _) =>
             assert(get(base - 4) == BigInt("a5a5a5a5", 16) && get(base + 32) == BigInt("a5a5a5a5", 16))
           }
+          counterAddress.foreach { address =>
+            assert(counterWrites == 8 && get(address) == BigInt("2143658f", 16), s"${input.prefix} atomic counter")
+            assert(get(address - 4) == BigInt("a5a5a5a5", 16) && get(address + 4) == BigInt("a5a5a5a5", 16))
+          }
+          totalIncrements += counterWrites
           totalOutputs += outputs.size * 8
         } else {
           assert(writes == 0 && trapped.size == 2)
@@ -349,7 +377,7 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
       }
       if (mixed)
         info(
-          s"Checked arrays with direct images, uniforms and indirect dispatch passed on two CUs with $totalOutputs checked words and $totalTraps traps"
+          s"Checked arrays with images, uniforms, counters and indirect dispatch passed on two CUs with $totalOutputs checked words, $totalIncrements increments and $totalTraps traps"
         )
       else if (checked)
         info(
