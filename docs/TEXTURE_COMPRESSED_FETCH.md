@@ -137,6 +137,10 @@ Gallium fixture checks compressed mip layouts, partial edge transfers and
 capability rejection. The ioctl fixture checks the ASTC feature gate, retained
 read-only texels, exact GXL1 words and retirement. Four focused Scala suites
 passed six ASTC and ETC2/EAC sampling or decoder tests.
+The checked shader sampler also returned exact sRGB values from both mips of
+NPOT ASTC 5×4 and ETC2 RGB8 images. It rejected a mismatched footprint before
+issuing a texel read, rejected a malformed ASTC block, held completion while
+the final AXI line reply was pending, and sampled successfully after the fault.
 
 An original Mesa 22.3.6 Gallium PATCHES draw passed Linux ASan/UBSan preflight
 through DRM and Sv32. The five linked stages retained sRGB ASTC 5×4, ETC2 RGB8,
@@ -166,4 +170,6 @@ OPENGPU_TEST_COMPRESSED_GATHER=1 "$out/build/native-five-geometry" \
 
 sbt -batch -J-Xmx8g -J-XX:ActiveProcessorCount=3 -Dopengpu.productQualification=0 \
   'testOnly opengpu.graphics.AstcSamplingSpec opengpu.graphics.AstcLdrBlockDecoderSpec opengpu.graphics.AstcLdrGeneralBlockUnitSpec opengpu.graphics.TextureCompressedImageDecoderSpec'
+sbt -batch -J-Xmx8g -J-XX:ActiveProcessorCount=3 -Dopengpu.productQualification=0 \
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "sample checked compressed mips"'
 ```

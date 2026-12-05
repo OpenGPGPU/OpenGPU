@@ -287,6 +287,107 @@ class SixStageTextureSpec extends AnyFlatSpec {
       t.issue(4, 95, 0); t.finish(512 + face * 8)
     }
   }
+  it should "sample checked compressed mips at NPOT edges and drain rejected or faulting blocks" in {
+    val config = GpuConfig(lanes = 4, warps = 2)
+    simulate(new NativeShaderTextureUnit(config, stage = 1, sixStageTexture = true)) { d =>
+      val t = new Driver(d, 1)
+      t.install()
+      val target = TextureImageTarget.image2D
+      val binding = bindings + 17 * 64
+      val secondMip = allocation + 128
+      val firstLine = allocation + 64
+      val firstAstcBlock = firstLine + 32
+      val lastEtcBlock = firstLine + 16
+      val identityWords = Seq[BigInt](7, 11, 13)
+      t.put(binding + 10 * 4, 0)
+      t.put(samplers + 7 * 4, 2) // Nearest texel, nearest mip.
+
+      def fp32(value: Double): BigInt = BigInt(java.lang.Float.floatToRawIntBits(value.toFloat) & 0xffffffffL)
+      def srgb(value: Int): BigInt = {
+        val encoded = value / 255.0
+        fp32(if (encoded <= 0.04045) encoded / 12.92 else math.pow((encoded + 0.055) / 1.055, 2.4))
+      }
+      def astc(address: BigInt, red: Int): Unit =
+        Seq[BigInt](0xfffffdfcL, 0xffffffffL, red, 0xffff0000L).zipWithIndex.foreach { case (word, index) =>
+          t.put(address + 4 * index, word)
+        }
+      def image(format: Int, astcFootprint: Boolean): Unit = {
+        val blockBytes = if (astcFootprint) 16 else 8
+        val end = secondMip + (if (astcFootprint) blockBytes else 2 * blockBytes)
+        t.words(
+          images,
+          Seq[BigInt](0x47584901, 128, 1) ++ identityWords ++
+            Seq[BigInt](0, target, format, 0, 1, 11, 5, 1, 1, allocation, end, 0, 1, levels, levels + 256, 0, 0),
+          32
+        )
+        for (mip <- 0 to 1) {
+          val base = if (mip == 0) allocation else secondMip
+          t.words(
+            levels + 128 * mip,
+            Seq[BigInt](0x47584c01, 128, 1) ++ identityWords ++
+              Seq[BigInt](mip, target, mip, allocation, end, 0, base, 11 >> mip, 5 >> mip, 1, 1, 64, 0, 0, 0, 0, 0,
+                if (astcFootprint) 0 else 1, blockBytes, 0, 0, 0, if (astcFootprint) 5 else 0, if (astcFootprint) 4 else 0),
+            32
+          )
+        }
+      }
+      def invalidate(): Unit = {
+        d.io.invalidate.poke(true.B); t.tick(); d.io.invalidate.poke(false.B)
+      }
+      def parameters(lod: Int): Unit = {
+        t.clear()
+        val coords = Seq[BigInt](fp32(0.97), fp32(0.96), 0, 0, 0, fp32(lod))
+        t.parameters(coords.padTo(16, BigInt(0)))
+      }
+      def sample(expected: BigInt, line: BigInt): Unit = {
+        val before = t.memory.seen.size
+        t.issue(4, 95, 1)
+        t.finish(expected)
+        assert(t.memory.seen.drop(before).filter(_.address >= allocation).map(_.address).toSet == Set(line))
+      }
+
+      image(TextureImageFormat.id("COMPRESSED_SRGB8_ALPHA8_ASTC_5x4_KHR"), astcFootprint = true)
+      astc(firstAstcBlock, 0x8080)
+      astc(secondMip, 0x4040)
+      parameters(0)
+      sample(srgb(0x80), firstLine)
+      parameters(1)
+      sample(srgb(0x40), secondMip)
+
+      t.put(levels + 128 + 28 * 4, 4)
+      invalidate(); parameters(1)
+      val beforeInvalid = t.memory.seen.size
+      t.issue(4, 95, 1); t.finish(0, success = false, hardFault = true)
+      assert(t.memory.seen.drop(beforeInvalid).forall(_.address < allocation))
+      t.put(levels + 128 + 28 * 4, 5)
+      t.put(secondMip, 0) // Reject a malformed LDR block after reading its original line.
+      invalidate(); parameters(1)
+      val beforeMalformed = t.memory.seen.size
+      t.issue(4, 95, 1); t.finish(0, success = false, hardFault = true)
+      assert(t.memory.seen.drop(beforeMalformed).exists(_.address == secondMip))
+      astc(secondMip, 0x4040)
+
+      invalidate(); parameters(0)
+      t.memory.holdResponseAt = Set(firstLine)
+      t.memory.faultAt = Set(firstLine)
+      t.issue(4, 95, 1)
+      t.until(t.memory.pending.exists(_.address == firstLine))
+      for (_ <- 0 until 4) { t.tick(); d.io.commit.valid.expect(false.B) }
+      t.memory.holdResponseAt = Set.empty
+      t.finish(0, success = false, hardFault = true)
+      t.memory.faultAt = Set.empty
+      invalidate(); parameters(0)
+      sample(srgb(0x80), firstLine)
+
+      image(TextureImageFormat.id("SRGB8_ETC2"), astcFootprint = false)
+      t.put(lastEtcBlock, 0); t.put(lastEtcBlock + 4, 0)
+      t.put(secondMip + 8, 0); t.put(secondMip + 12, 0)
+      invalidate(); parameters(0)
+      sample(srgb(2), firstLine) // ETC individual mode, base zero, selector zero and modifier +2.
+      parameters(1)
+      sample(srgb(2), secondMip)
+    }
+  }
   it should "fetch a checked multisample array by layer and explicit sample and query its size" in {
     val config = GpuConfig(lanes = 4, warps = 2)
     simulate(new NativeShaderTextureUnit(config, stage = 1, sixStageTexture = true)) { d =>
