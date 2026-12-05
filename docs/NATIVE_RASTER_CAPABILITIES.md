@@ -133,7 +133,8 @@ at RTL revision `ba71bf952` retired in 110,115 service cycles with polygon offse
 factor 0.5 and units −262,144. The independent oracle matched the three passing
 samples at `(1, 1, 0)`, `(1, 1, 2)` and `(1, 2, 0)` in packed D24S8 and all four
 multisampled color targets. It also checked stencil preservation, allocation
-guards, retirement and acknowledged cleanup.
+guards, retirement and acknowledged cleanup. The fresh integrated GJP5 model
+at `dd25b1820` passed the same triangle with the same 110,115 service cycles.
 
 ```sh
 python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
