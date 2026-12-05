@@ -31,7 +31,7 @@ from native_joint_geometry_mesa_oracle import (
     TESSELLATION_SPACING, TRIANGLE_FAN_MODES, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS, mesa_case, mesa_records,
     observe_context_mapping, protected_graph,
     verify_blend_continuation, verify_border_programs, verify_compressed_programs, verify_feedback_capture, verify_gather_programs,
-    verify_layered_programs, verify_mesa_images,
+    verify_geometry_continuation, verify_layered_programs, verify_mesa_images,
     verify_multisample_programs, verify_patch_variant_code, verify_sampler_array_programs, verify_shadow_gather_programs,
 )
 from native_sample_graphics_controller import wait_cleanup
@@ -101,7 +101,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
                    checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
                    multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
-                   compressed_textures=False, compressed_read_fault=False,
+                   compressed_textures=False, compressed_read_fault=False, compressed_recovery=False,
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
                    producer_memory_mib=None):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
@@ -124,6 +124,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         environment['OPENGPU_TEST_INSTANCED_PATCHES'] = '1'
     if compressed_read_fault:
         environment['OPENGPU_TEST_COMPRESSED_READ_FAULT'] = '1'
+    if compressed_recovery:
+        environment['OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY'] = '1'
     if ordinary_two_patches:
         environment['OPENGPU_TEST_ORDINARY_TWO_PATCHES'] = '1'
     if ordinary_index_bytes != 1:
@@ -396,7 +398,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
              checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
              multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
-             compressed_textures=False, compressed_read_fault=False,
+             compressed_textures=False, compressed_read_fault=False, compressed_recovery=False,
              indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
@@ -415,7 +417,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          ordinary_domain=ordinary_domain, attribute_capacity=attribute_capacity,
                                          uniform_rebind=uniform_rebind, patch_endpoints=patch_endpoints,
                                          cross_context=cross_context, tessellation_mode=tessellation_mode,
-                                         paired_recovery=paired_recovery, indexed_blend=indexed_blend,
+                                         paired_recovery=paired_recovery, compressed_recovery=compressed_recovery,
+                                         indexed_blend=indexed_blend,
                                          advanced_blend=advanced_blend, advanced_srgb=advanced_srgb,
                                          advanced_barrier=advanced_barrier)
         else:
@@ -451,6 +454,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
     context_mappings = {}
     base_programs = None
     previous = memory
+    original_satp = None
     try:
         with ExitStack() as snapshots:
             initial = snapshots.enter_context(SparseMemory(memory))
@@ -460,7 +464,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 if index:
                     wait_file(packet, bridge, running, timeout)
                     identities[packet] = digest(packet)
-                if advanced_barrier and index:
+                if (advanced_barrier or compressed_recovery) and index:
                     baseline = results / (stem + '.before.memory')
                     uploads = session / (stem + '.append.memory')
                     mappings = session / (stem + '.append.ptes')
@@ -469,7 +473,10 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         identities[path] = digest(path)
                     initial = snapshots.enter_context(SparseMemory(baseline))
                     with SparseMemory(previous) as old, SparseMemory(uploads) as new:
-                        verify_blend_continuation(old, new, initial, mappings.read_bytes(), row)
+                        if advanced_barrier:
+                            verify_blend_continuation(old, new, initial, mappings.read_bytes(), row)
+                        else:
+                            verify_geometry_continuation(old, new, initial, mappings.read_bytes(), original_satp)
                     previous = baseline
                 data = packet.read_bytes()
                 row_context = row.get('context', context)
@@ -477,7 +484,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 patch_recovery = None
                 if paired_recovery:
                     _, mode, read_stage, uniform = PAIRED_RECOVERY_CASES[index % len(PAIRED_RECOVERY_CASES)]
-                elif compressed_read_fault:
+                elif compressed_read_fault or (compressed_recovery and index == 0):
                     mode, read_stage, uniform = FRAGMENT_READ_FAULT, 'fs', 'compressed'
                 else:
                     mode, uniform = (mesa_case(index, uniform_recovery, cross_context)
@@ -497,9 +504,15 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     command, regs, writable, fault = geometry
                 else:
                     command, regs, writable, fault = capture(data, discovery, row_context, row, mode=mode)
+                if compressed_recovery:
+                    if index:
+                        require(regs[0x14c] == original_satp, 'compressed recovery changed its Sv32 root or ASID')
+                    else:
+                        original_satp = regs[0x14c]
+                image_rows = (row,) if compressed_recovery else rows
                 tags = {command, pair.command} if pair else {command}
                 require(not tags & commands, 'geometry or compute command identity was reused')
-                owned_writable((row,) if advanced_barrier else rows, row, writable)
+                owned_writable((row,) if advanced_barrier else image_rows, row, writable)
                 commands.update(tags)
                 if mesa:
                     if checked_textures:
@@ -520,7 +533,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         row['fullInputPatch'] = True
                     if ordinary_index_bytes != 1:
                         row['indexBytes'] = ordinary_index_bytes
-                    if advanced_barrier and index:
+                    if (advanced_barrier or compressed_recovery) and index:
                         # Both ordinary draws use the same linked programs.
                         # Check their original bytes in each protected graph.
                         code = base_programs
@@ -549,7 +562,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     if cross_context:
                         observe_context_mapping(context_mappings, row_context, regs, tes_read,
                                                 uniform_lines['tes']['default'])
-                    if advanced_barrier and not index:
+                    if (advanced_barrier or compressed_recovery) and not index:
                         base_programs = code
                     elif patch_endpoints:
                         variant = row['patchEndpoint']
@@ -610,7 +623,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     identities[result] = digest(result)
                     with SparseMemory(previous) as before, SparseMemory(result) as after:
                         if mesa:
-                            verify_mesa_images(before, after, rows, row, writable, mode=mode)
+                            verify_mesa_images(before, after, image_rows, row, writable, mode=mode)
                         else:
                             verify_guards(before, after, rows, row, writable, mode=mode)
                     previous = result
@@ -655,7 +668,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     identities[result] = digest(result)
                     with SparseMemory(previous) as before, SparseMemory(result) as after:
                         if mesa:
-                            verify_mesa_images(before, after, rows, row, writable, mode=mode)
+                            verify_mesa_images(before, after, image_rows, row, writable, mode=mode)
                         else:
                             verify_guards(before, after, rows, row, writable, mode=mode, fault=fault)
                     previous = result
@@ -732,6 +745,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         full_input_patch=False, checked_textures=False, buffer_textures=False, gather_textures=False,
         layered_textures=False, multisample_textures=False, border_textures=False, sampler_arrays=False,
         shadow_gather_textures=False, compressed_textures=False, compressed_read_fault=False,
+        compressed_recovery=False,
         indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
         verilator=False, producer_memory_mib=None):
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
@@ -757,8 +771,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             'shadow gather requires the ordinary Gallium draw fixture')
     require(not compressed_textures or (ordinary_domain is not None and verilator),
             'compressed textures require an ordinary Gallium draw and a prepared Verilator executor')
-    require(not compressed_read_fault or compressed_textures,
+    require(not (compressed_read_fault or compressed_recovery) or compressed_textures,
             'the compressed read fault requires the original compressed texture draw')
+    require(not (compressed_read_fault and compressed_recovery), 'select one compressed read fault recipe')
     require(not checked_textures or (original_draw and pixel_mask and
             (ordinary_domain is None or ordinary_textures) and not
             (gjp3_profile or gjp4_profile or paired or attribute_capacity or patch_recipe or uniform_rebind)),
@@ -833,7 +848,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     elif instance_divisor:
         count, success = RECORDS, MESA_INSTANCE_SUCCESS
     elif ordinary_domain is not None:
-        count = 2 if feedback_append or advanced_barrier else 1
+        count = 2 if feedback_append or advanced_barrier or compressed_recovery else 1
         success = (f'ORIGINAL_MESA_JOINT_FEEDBACK_DUT_CLEANUP records={count}' if feedback_capture else
                    f'ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records={count}')
     elif attribute_capacity:
@@ -920,6 +935,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     layered_textures=layered_textures, multisample_textures=multisample_textures,
                     shadow_gather_textures=shadow_gather_textures,
                     compressed_textures=compressed_textures, compressed_read_fault=compressed_read_fault,
+                    compressed_recovery=compressed_recovery,
                     border_textures=border_textures, sampler_arrays=sampler_arrays, indexed_blend=indexed_blend,
                     advanced_blend=advanced_blend, advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
                     producer_memory_mib=producer_memory_mib)
@@ -928,7 +944,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                 def start(memory, results, session):
                     nonlocal running
                     feedback_mode = '--active-joint-feedback-append' if feedback_append else '--active-joint-feedback'
-                    geometry_mode = ('--active-joint-geometry-continuation' if advanced_barrier else
+                    geometry_mode = ('--active-joint-geometry-continuation' if advanced_barrier or compressed_recovery else
                                      '--active-joint-geometry-owner-series')
                     args = ([executable, feedback_mode, memory, results, session] if feedback_capture else
                             [executable, geometry_mode, memory, results, session, str(count)])
@@ -960,6 +976,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        shadow_gather_textures=shadow_gather_textures,
                                        compressed_textures=compressed_textures,
                                        compressed_read_fault=compressed_read_fault,
+                                       compressed_recovery=compressed_recovery,
                                        border_textures=border_textures, sampler_arrays=sampler_arrays,
                                        indexed_blend=indexed_blend, advanced_blend=advanced_blend,
                                        advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier)
@@ -1010,8 +1027,11 @@ def main():
     parser.add_argument('--timeout', type=int, default=900)
     parser.add_argument('--producer-memory-mib', type=int,
                         help='producer container memory limit (default 6144 for Mesa and 768 for synthetic)')
-    parser.add_argument('--compressed-read-fault', action='store_true',
-                        help='fault the original fragment sampler compressed-data read and verify DRM retirement')
+    compressed_faults = parser.add_mutually_exclusive_group()
+    compressed_faults.add_argument('--compressed-read-fault', action='store_true',
+                                   help='fault the original fragment sampler compressed-data read and verify DRM retirement')
+    compressed_faults.add_argument('--compressed-read-fault-recovery', action='store_true',
+                                   help='redraw after the compressed read fault on the same DUT and framebuffer')
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--verilator', action='store_true',
                         help='use a checked Verilator executor for a GJP5 replay')
@@ -1263,7 +1283,7 @@ def main():
         buffer_textures=buffer_textures, gather_textures=gather_textures, layered_textures=layered_textures,
         multisample_textures=multisample_textures, border_textures=border_textures,
         shadow_gather_textures=shadow_gather_textures, compressed_textures=compressed_textures,
-        compressed_read_fault=args.compressed_read_fault,
+        compressed_read_fault=args.compressed_read_fault, compressed_recovery=args.compressed_read_fault_recovery,
         sampler_arrays=sampler_arrays, indexed_blend=indexed_blend, advanced_blend=advanced_blend,
         advanced_srgb=args.advanced_blend_srgb, advanced_barrier=args.advanced_blend_barrier, verilator=args.verilator,
         producer_memory_mib=args.producer_memory_mib)
@@ -1278,6 +1298,9 @@ def main():
         format_name = 'sRGB' if args.advanced_blend_srgb else 'RGBA32F'
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified {advanced_blend}, '
               f'{format_name} multisampled pixels, allocation guards and acknowledged retirement on GJP5.')
+    elif args.compressed_read_fault_recovery:
+        print(f'Original Gallium {ordinary_draw} PATCHES draws verified fragment compressed read fault retirement '
+              'and healthy framebuffer reuse on one GJP5 DUT.')
     elif args.compressed_read_fault:
         print(f'Original Gallium {ordinary_draw} PATCHES draw propagated the fragment compressed read fault, '
               'preserved four multisampled attachments and acknowledged retirement on GJP5.')

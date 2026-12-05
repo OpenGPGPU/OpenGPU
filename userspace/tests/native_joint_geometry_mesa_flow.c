@@ -47,6 +47,7 @@ static unsigned ordinary_advanced_blend;
 static bool ordinary_blend_barrier;
 static unsigned ordinary_draw_index;
 static bool ordinary_compressed_fault;
+static bool ordinary_compressed_recovery;
 static unsigned ordinary_syncobj, ordinary_waits;
 static struct opengpu_native_sample_runtime sample_profile;
 static struct {
@@ -183,15 +184,18 @@ static int ordinary_wait(unsigned handle, int *status)
     ++ordinary_waits;
     if (ordinary_preflight || (ordinary_blend_barrier && ordinary_waits == 1))
         return -ETIME;
+    const bool fault = ordinary_compressed_fault || (ordinary_compressed_recovery && ordinary_waits == 1);
     if (ordinary_blend_barrier) {
-        joint_geometry_live_blend_draw(session, ordinary_session, ordinary_draw_index);
+        joint_geometry_live_continuation_draw(session, ordinary_session, ordinary_draw_index, false);
+    } else if (ordinary_compressed_recovery) {
+        joint_geometry_live_continuation_draw(session, ordinary_session, ordinary_waits - 1, fault);
     } else {
         joint_geometry_live_export(session, ordinary_session);
-        joint_geometry_live_run(session, 1, false, ordinary_compressed_fault
+        joint_geometry_live_run(session, 1, false, fault
             ? JOINT_GEOMETRY_LIVE_MESA_COMPRESSED_READ_FAULT : JOINT_GEOMETRY_LIVE_NORMAL, false);
     }
     *status = native_kernel_syncobj_status(session, handle);
-    assert(*status == (ordinary_compressed_fault ? -EIO : 1));
+    assert(*status == (fault ? -EIO : 1));
     return 0;
 }
 
@@ -1117,7 +1121,9 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     const unsigned pass = advanced_blend ? 2 : 1;
     fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"galliumInputs\":true,\"ordinaryDraw\":true,"
         "%s\"records\":[{\"record\":0,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
-        context, cpu_preflight ? "true" : "false", blend_barrier ? "\"framebufferBarrier\":true," : "", domain, pass, pass);
+        context, cpu_preflight ? "true" : "false",
+        blend_barrier ? "\"framebufferBarrier\":true," :
+        ordinary_compressed_recovery ? "\"compressedReadFaultRecovery\":true," : "", domain, pass, pass);
     for (unsigned i = 0; i < framebuffer.nr_cbufs; ++i) {
         struct pipe_resource target = image_templ;
         if (advanced_blend)
@@ -1164,6 +1170,11 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         fprintf(layout, "]},{\"record\":1,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
             domain, pass + 1, pass + 1);
         write_image(layout, 0, framebuffer.cbufs[0]->texture, 0, WIDTH * HEIGHT * 4 * (advanced_srgb ? 4 : 16));
+    } else if (ordinary_compressed_recovery) {
+        fprintf(layout, "]},{\"record\":1,\"domain\":%u,\"pass\":2,\"generation\":2,\"images\":[", domain);
+        const unsigned image_bytes = WIDTH * HEIGHT * framebuffer.samples * 4 * sizeof(uint32_t);
+        for (unsigned i = 0; i < framebuffer.nr_cbufs; ++i)
+            write_image(layout, i, framebuffer.cbufs[i]->texture, 0, image_bytes);
     }
     fputs("]}]}\n", layout);
     assert(!fclose(layout));
@@ -1323,13 +1334,26 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                 ? JOINT_GEOMETRY_LIVE_MESA_COMPRESSED_READ_FAULT : JOINT_GEOMETRY_LIVE_NORMAL, false);
         }
         assert(screen->fence_finish(screen, pipe, fence, 0));
-        if (ordinary_compressed_fault) {
+        if (ordinary_compressed_fault || ordinary_compressed_recovery) {
             const int fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(screen));
             assert(opengpu_sync_wait_success(fd, ordinary_syncobj, 0) == -1 && errno == EIO);
         }
         screen->fence_reference(screen, &fence, NULL);
         if (blend_barrier)
             joint_geometry_live_finish(session, 2);
+        else if (ordinary_compressed_recovery) {
+            const unsigned failed_syncobj = ordinary_syncobj;
+            ordinary_syncobj = 0;
+            struct pipe_draw_info repeat = info;
+            repeat.take_index_buffer_ownership = false;
+            pipe->draw_vbo(pipe, &repeat, 0, NULL, &draw, 1);
+            assert(ordinary_syncobj && ordinary_syncobj != failed_syncobj && ordinary_waits == 2 &&
+                native_kernel_syncobj_status(session, ordinary_syncobj) == 1);
+            pipe->flush(pipe, &fence, 0);
+            assert(fence && screen->fence_finish(screen, pipe, fence, 0));
+            screen->fence_reference(screen, &fence, NULL);
+            joint_geometry_live_finish(session, 2);
+        }
     }
     unbind_ordinary_textures(pipe, sampler_views);
     pipe->bind_vertex_elements_state(pipe, NULL);
@@ -1349,7 +1373,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     pipe_resource_reference(&indices.resource, NULL);
     pipe_resource_reference(&extra.resource, NULL);
     if (!feedback)
-        printf("ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=%u\n", blend_barrier ? 2 : 1);
+        printf("ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=%u\n",
+            blend_barrier || ordinary_compressed_recovery ? 2u : 1u);
 }
 
 static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context *pipe,
@@ -2295,7 +2320,9 @@ int main(int argc, char **argv)
     if (gjp5_profile && (gjp3_profile || gjp4_profile)) return 2;
     const bool cpu_preflight = full_patch_preflight || !strcmp(argv[2], "--cpu-preflight");
     ordinary_compressed_fault = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT") != NULL;
-    if (ordinary_compressed_fault && ordinary_compressed < 0)
+    ordinary_compressed_recovery = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY") != NULL;
+    if (((ordinary_compressed_fault || ordinary_compressed_recovery) && ordinary_compressed < 0) ||
+        (ordinary_compressed_recovery && (cpu_preflight || ordinary_compressed_fault)))
         return 2;
     const bool feedback = feedback_draw || feedback_live >= 0;
     if ((feedback_draw && !cpu_preflight) || (feedback_live >= 0 && cpu_preflight) || (feedback && gjp3_profile))

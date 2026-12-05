@@ -161,7 +161,8 @@ def amplified_primitives(domain, level):
 def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False,
                  patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
-                 tessellation_mode=None, paired_recovery=False, indexed_blend=False, advanced_blend=None,
+                 tessellation_mode=None, paired_recovery=False, compressed_recovery=False,
+                 indexed_blend=False, advanced_blend=None,
                  advanced_srgb=False, advanced_barrier=False):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
@@ -195,6 +196,10 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         require(advanced_blend, 'framebuffer barrier requires advanced blend')
         required_flags(value, dict(framebufferBarrier=True))
         fields.add('framebufferBarrier')
+    if compressed_recovery:
+        require(ordinary and not preflight, 'compressed recovery requires a live ordinary draw')
+        required_flags(value, dict(compressedReadFaultRecovery=True))
+        fields.add('compressedReadFaultRecovery')
     if cross_context:
         require(patch_recipe in PATCH_LAYOUTS and patch_endpoints and not (ordinary or uniform_recovery),
                 'context switching requires original patch endpoints')
@@ -221,7 +226,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         per_domain = len(PATCH_ENDPOINT_VARIANTS)
     else:
         per_domain = len(UNIFORM_RECOVERY_CASES) if uniform_recovery else 2 if vertex_mutation or uniform_rebind else 1
-    count = (2 if advanced_barrier else 1) if ordinary else RECORDS * per_domain
+    count = (2 if advanced_barrier or compressed_recovery else 1) if ordinary else RECORDS * per_domain
     require(context and type(records) is list and len(records) == count, 'invalid Mesa geometry record set')
     pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
     offset = 0 if ordinary else IMAGE_OFFSET
@@ -232,7 +237,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                 'invalid Mesa geometry record fields')
         domain = ordinary_domain if ordinary else index // per_domain
         variant = index % per_domain
-        ordinary_pass = 2 + index if advanced_blend else 1
+        ordinary_pass = (2 if advanced_blend else 1) + index
         required_flags(row, {'record': index, 'domain': domain, 'pass': ordinary_pass if ordinary else 11 + index,
                              'generation': ordinary_pass if ordinary else 41 + index})
         if cross_context:
@@ -241,9 +246,9 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         images = row['images']
         require(type(images) is list and len(images) == (1 if advanced_blend else 4),
                 'the original recipe has the wrong number of images')
-        shared = advanced_barrier and index == 1
+        shared = (advanced_barrier or compressed_recovery) and index == 1
         if shared:
-            require(images == records[0]['images'], 'framebuffer barrier changed the original color attachment')
+            require(images == records[0]['images'], 'geometry continuation changed the original framebuffer')
         for attachment, image in enumerate(images):
             require(type(image) is dict and set(image) == {'allocation', 'allocationBytes', 'imageOffset', 'imageBytes'},
                     'invalid original Mesa image view')
@@ -1550,6 +1555,35 @@ def verify_blend_continuation(previous, upload, before, ptes, row):
         for address, pte in updates.get(page, {}).items():
             struct.pack_into('<I', expected, address - page, pte)
         require(before.read(page, 4096) == expected, 'advanced blend continuation changed retired RAM or new uploads')
+
+
+def verify_geometry_continuation(previous, upload, before, ptes, satp):
+    require(previous.ranges and upload.ranges and previous.ranges[-1][1] <= upload.ranges[0][0] and
+            before.ranges == previous.ranges + upload.ranges and
+            all(not ((start | end) & 4095) for start, end, _ in upload.ranges),
+            'geometry continuation changed physical allocations')
+    require(ptes[:8] == b'OGGFPTE1' and len(ptes) > 8 and len(ptes) % 8 == 0,
+            'invalid geometry continuation PTE packet')
+    root = (satp & 0x3fffff) << 12
+    leaves = {(word >> 10) << 12 for word, in struct.iter_unpack('<I', previous.read(root, 4096))
+              if word & 15 == 1}
+    updates = {}
+    for address, entry in struct.iter_unpack('<II', ptes[8:]):
+        page = address & ~4095
+        access = entry & 15
+        valid_page = access == 1 if page == root else page in leaves and access in (3, 7, 11)
+        require(not address & 3 and not entry & 0x20 and valid_page and
+                previous.read(address, 4) == bytes(4),
+                'geometry continuation changed an existing mapping or targeted a non-PTE word')
+        words = updates.setdefault(page, {})
+        require(address not in words, 'geometry continuation repeated a PTE update')
+        words[address] = entry
+    for page in previous.pages.keys() | upload.pages.keys() | before.pages.keys() | updates.keys():
+        source = previous if page < upload.ranges[0][0] else upload
+        expected = bytearray(source.read(page, 4096))
+        for address, entry in updates.get(page, {}).items():
+            struct.pack_into('<I', expected, address - page, entry)
+        require(before.read(page, 4096) == expected, 'geometry continuation changed retired RAM or new uploads')
 
 
 def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
