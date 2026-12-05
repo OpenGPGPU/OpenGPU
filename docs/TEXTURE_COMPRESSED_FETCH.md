@@ -148,7 +148,15 @@ ASTC 12×12, signed EAC RG11 and sRGB ETC2 RGBA8 views. The protected records
 matched both mips' format, footprint and original bytes after transfer. An
 independent Sv32 walk checked all five original shader programs and the exact
 sampler views. The CPU preflight observed a pending fence. Returned pixels
-and compressed-read fault recovery on the protected full host remain pending.
+and compressed-read fault recovery are checked on the protected full host.
+
+The assertion-enabled dual-CU GJP5 execution passed the original Gallium
+isoline draw at 4×4 with 4× MSAA. The draw selected the second mip of all
+five NPOT views. The oracle verified the original protected RX, each mip's
+bytes and footprint, the four multisampled attachments and their allocation
+guards. The command retired in 78,010 service cycles and owner and context
+cleanup were acknowledged. Triangle, quad and full-host compressed read
+fault recovery are pending.
 
 Run the ASan/UBSan command on Linux with the pinned Mesa build available.
 
