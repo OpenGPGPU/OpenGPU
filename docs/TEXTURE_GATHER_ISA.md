@@ -236,9 +236,10 @@ sample and gather to fault before a texel read.
 The gather-only quad fixture passed on the assertion-enabled dual-CU GJP5
 Verilator host at RTL revision `786461d701`. The original Mesa draw retired
 in 134,926 service cycles with four independently checked multisample
-attachments. At `ba71bf952`, the same host profile executed the combined
-filtered comparison and gather draws in all three domains. Isoline, triangle
-and quad retired in 97,764, 104,292 and 145,500 service cycles, respectively.
+attachments. The combined filtered comparison and gather draws passed in all
+three domains on the same host profile at `ba71bf952` and again after rebasing
+at `0f9ea2457`. Isoline, triangle and quad retired in 97,764, 104,292 and
+145,500 service cycles, respectively, on both revisions.
 The independent oracle checked the original bindings, all four multisample
 attachments, allocation guards and acknowledged retirement. Public GLES
 qualification remains pending.
