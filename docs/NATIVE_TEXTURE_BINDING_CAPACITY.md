@@ -203,11 +203,19 @@ the `depends/asap7_sram_0p0` submodule. A linked worktree can pass the submodule
 checkout with `--sram-source`. The preparer reads the macro sources from the
 pinned commit.
 
+With the RTL at `786461d701`, an ordinary Gallium isoline PATCHES draw
+validated border sampling and four multisampled color attachments on the
+assertion-enabled dual-CU GJP5 Verilator host. The original Mesa record retired
+in 76,684 service cycles. The extended target/domain matrix and product
+throughput qualification remain pending.
+
 ```sh
 gjp5_out="$PWD/.artifacts/gjp5-verilator"
 python3 -B scripts/prepare_joint_geometry_verilator.py \
   --firtool "$FIRTOOL" --output "$gjp5_out" --jobs 4 --build-memory-mib 16384
 python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --checked-textures \
+  --executor-build "$gjp5_out/verilator" --dut-dir "$gjp5_out/rtl" --timeout 14400
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --ordinary-border-textures isoline \
   --executor-build "$gjp5_out/verilator" --dut-dir "$gjp5_out/rtl" --timeout 14400
 ```
 
