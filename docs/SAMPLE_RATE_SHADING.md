@@ -462,6 +462,45 @@ original GEMs and private RX, the original biased index view, and all samples
 in RGBA8, RGBA32F and D24S8. It checks retirement after the images and guards
 match and requires acknowledged cleanup.
 
+## Raster sample masks
+
+GSS4 enables GFS1 word 95 for the Gallium sample mask. Zero leaves raster
+coverage unchanged. Bit 4 enables the low four bits, including an empty mask.
+Linux and RTL reject encodings that select samples outside the active mode.
+The raster stage applies the mask to each quad before choosing interpolation
+locations or creating sample planes. The fragment shader therefore sees the
+surviving coverage in `gl_SampleMaskIn`. A fully masked quad skips shading and
+depth updates. The earlier profiles still require word 95 to be zero.
+
+Focused Verilator tests passed at 1×, 2× and 4× for pixel and sample
+interpolation, including empty masks, masked interpolation context and
+descriptor rejection. The complete two-CU configuration elaborated with the
+layered preflight, replay and CU interpolation paths connected.
+Linux ASan/UBSan preflight passed original Mesa draws
+through DRM and Sv32 with four-sample masks `0x5` and `0x0`. That preflight
+used modeled retirement. Full GSS4 image replay, public GL exposure and
+product timing remain pending.
+
+```sh
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.Fp32PrimitiveRasterStageSpec opengpu.graphics.TypedFragmentStateReaderSpec -- -z "raster sample mask"' \
+  'testOnly opengpu.system.NativeOwnerHostProfileSpec'
+python3 -B scripts/test_native_sample_transport.py
+python3 -B scripts/test_native_layered_submit.py
+```
+
+Use the Gallium preflight above with `SAMPLE_RASTER_MASK_WORDS` for the GSS4
+discovery input. For a device replay, prepare the full owner with
+`prepare_native_owner_flashsim.py --stage prepare --sample-raster-mask
+--inline-assertions`, and build a `native-sample` executor. Use
+`native_sample_owner_controller.py --gallium-draw-mask` with the producer
+`native-five-geometry --sample-draw-mask-live userspace/tests/native_sample_essl
+{ipc}/profile.bin {ipc}`. The oracle requires the pixel-rate shader to store
+the value 5 in the RGBA32F attachment and checks that only samples 0 and 2
+change across both color targets and packed depth.
+
+## Complete sample owner preparation
+
 `PrepareOwnerResourceSampleHost --describe` describes only the new factory.
 Fresh emission is selected explicitly with
 `prepare_native_owner_flashsim.py --stage prepare --sample-resources`; it never

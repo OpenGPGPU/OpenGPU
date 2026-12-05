@@ -50,7 +50,8 @@ class LayeredWindowPrimitiveBinImagePipeline(
     groupedTexture: Boolean = false,
     fragmentImageAvailable: Boolean = false,
     sampleShading: Boolean = false,
-    fragmentInterpolationAvailable: Boolean = false
+    fragmentInterpolationAvailable: Boolean = false,
+    rasterSampleMask: Boolean = false
 ) extends Module {
   require(engines >= 1 && engines <= 4 && p.varyings == f.varyings && f.colors == 4)
   private val sharedConfig = shared; private val payloadConfig = payload
@@ -109,7 +110,8 @@ class LayeredWindowPrimitiveBinImagePipeline(
         groupedTexture,
         fragmentImageAvailable,
         sampleShading = sampleShading,
-        fragmentInterpolationAvailable = fragmentInterpolationAvailable
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+        rasterSampleMask = rasterSampleMask
       )
     )
   )

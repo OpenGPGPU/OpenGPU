@@ -39,7 +39,8 @@ class TypedTileImagePipeline(
     primitiveIdInput: Boolean = false,
     geometryMaskControl: Boolean = false,
     checkedFragmentTextures: Boolean = false,
-    fragmentInterpolationAvailable: Boolean = false
+    fragmentInterpolationAvailable: Boolean = false,
+    rasterSampleMask: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -131,7 +132,7 @@ class TypedTileImagePipeline(
         Some(new NativeRgba8TextureRendererPorts(sharedConfig.numComputeUnits, if (preparedGeometry) 1 else 2))
       else None
     val begin = Flipped(Decoupled(new TypedTileImageDescriptor)); val end = Flipped(Decoupled(Bool()))
-    val draw = Flipped(Decoupled(new TypedTileRenderDraw(p, f)));
+    val draw = Flipped(Decoupled(new TypedTileRenderDraw(p, f, rasterSampleMask)));
     val drawCompletion = Decoupled(new TypedTileRenderDrawCompletion)
     val primitive = if (preparedGeometry) Some(Input(new WindowPrimitive(p))) else None
     val geometry = if (geometryInput) Some(Input(Valid(UInt(32.W)))) else None
@@ -182,7 +183,8 @@ class TypedTileImagePipeline(
       primitiveIdInput = primitiveIdInput,
       geometryMaskControl = geometryMaskControl,
       checkedFragmentTextures = checkedFragmentTextures,
-      fragmentInterpolationAvailable = fragmentInterpolationAvailable
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+      rasterSampleMask = rasterSampleMask
     )
   )
   if (fragmentImageAvailable) renderer.io.fragmentImageTask.get := io.fragmentImageTask.get

@@ -21,8 +21,8 @@ import prepare_native_owner_flashsim as owner
 import qualify_native_product_compiled as common
 import qualify_native_product_flashsim as flash
 from owner_resource_contract import (COMPUTE_STAGE, FULL_COMPUTE_CONTRACTS, PROFILE as FULL_PROFILE,
-    SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_COVERAGE_STAGE, SAMPLE_INTERPOLATION_PROFILE,
-    SAMPLE_INTERPOLATION_STAGE, IMAGE_FLOAT_PROFILE, SAMPLE_FACTORY_CONTRACTS,
+    SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE,
+    NATIVE_SAMPLE_FACTORY_CONTRACTS, IMAGE_FLOAT_PROFILE, SAMPLE_FACTORY_CONTRACTS, SAMPLE_RASTER_MASK_PROFILE,
     TESSELLATION_UNIFORM_PROFILE, TESSELLATION_UNIFORM_STAGE)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -236,14 +236,10 @@ def require(condition, message):
 
 def profile_contract(profile, kind):
     require(kind in KINDS, 'unknown owner executor kind')
-    if profile == SAMPLE_COVERAGE_PROFILE:
-        require(kind == 'native-sample', 'alpha-to-coverage requires the native sample probe')
-        return dict(profile=profile, ownerResourceVersion=2, ownerResourceStage=SAMPLE_COVERAGE_STAGE,
-                    fullResourceQualification=False)
-    if profile == SAMPLE_INTERPOLATION_PROFILE:
-        require(kind == 'native-sample', 'explicit interpolation requires the native sample probe')
-        return dict(profile=profile, ownerResourceVersion=2, ownerResourceStage=SAMPLE_INTERPOLATION_STAGE,
-                    fullResourceQualification=False)
+    if profile in (SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE):
+        require(kind == 'native-sample', profile + ' requires the native sample probe')
+        return dict(profile=profile, ownerResourceVersion=2,
+                    ownerResourceStage=NATIVE_SAMPLE_FACTORY_CONTRACTS[profile][0], fullResourceQualification=False)
     if profile == TESSELLATION_UNIFORM_PROFILE:
         require(kind == 'native-sample', 'checked tessellation uniforms require the native sample probe')
         return dict(profile=profile, ownerResourceVersion=2, ownerResourceStage=TESSELLATION_UNIFORM_STAGE,
@@ -294,9 +290,10 @@ def driver_files(kind, profile=owner.PROFILE):
     if kind == 'native-sample':
         float_probe = profile in (IMAGE_FLOAT_PROFILE, TESSELLATION_UNIFORM_PROFILE)
         geometry = ['scripts/image_float_native_sample_owner_driver.cpp', 'scripts/native_geometry_feedback_runtime.hpp']
-        coverage = ['scripts/sample_coverage_native_sample_owner_driver.cpp'] if profile==SAMPLE_COVERAGE_PROFILE else []
-        interpolation = ['scripts/sample_interpolation_native_sample_owner_driver.cpp'] if profile==SAMPLE_INTERPOLATION_PROFILE else []
-        return (geometry if float_probe else coverage + interpolation) + [
+        sample_wrapper = {SAMPLE_COVERAGE_PROFILE: 'sample_coverage', SAMPLE_INTERPOLATION_PROFILE: 'sample_interpolation',
+                          SAMPLE_RASTER_MASK_PROFILE: 'sample_raster_mask'}.get(profile)
+        wrapper = [f'scripts/{sample_wrapper}_native_sample_owner_driver.cpp'] if sample_wrapper else []
+        return (geometry if float_probe else wrapper) + [
             'scripts/native_sample_owner_driver.cpp', 'scripts/native_sample_owner_runtime.hpp',
             'scripts/native_sample_owner_capture.hpp', *SHARED]
     if profile == COMPUTE_STAGE or profile in FULL_COMPUTE_CONTRACTS:
@@ -450,10 +447,12 @@ def checker_files(kind, profile=None):
         return CHECKERS
     # Every fixed consumer is mandatory even before it has a valid build. A
     # partially integrated checkout cannot qualify by omitting absent files.
-    interpolation = kind == 'native-sample' and profile == SAMPLE_INTERPOLATION_PROFILE
+    interpolation = kind == 'native-sample' and profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE)
     graphics = kind == 'native-sample-graphics' or interpolation
     mandatory = (*SAMPLE_CHECKERS, *(GRAPHICS_CHECKERS if graphics else ()),
                  *(INTERPOLATION_CHECKERS if interpolation else ()))
+    if kind == 'native-sample' and profile == SAMPLE_RASTER_MASK_PROFILE:
+        mandatory += ('userspace/tests/native_sample_essl/raster-sample-mask.frag',)
     for name in mandatory:
         path = ROOT / name
         require(path.is_file(), 'missing required native sample checker: ' + name)

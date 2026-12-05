@@ -90,6 +90,17 @@ class NativeOwnerHostProfileSpec extends AnyFlatSpec {
     val interpolationManifest = PrepareOwnerResourceSampleHost.manifest(false, fragmentInterpolation = true)
     assert(interpolationManifest.contains("\"nativeFragmentInterpolation\":true"))
     assert(interpolationManifest.contains("\"nativeSampleAlphaToCoverage\":true"))
+    val masked = OwnerResourceProfile.sampleRasterMaskStage
+    assert(masked.copy(native = masked.native.copy(rasterSampleMask = false)) == interpolation)
+    assert(masked.requiredDiscovery.dropRight(8) == interpolation.requiredDiscovery.dropRight(8))
+    assert(
+      masked.requiredDiscovery.takeRight(8).map(_._2) ==
+        Seq[BigInt](0x47535304, 8, 4, 255, 192, 0x4d041004, 0x7ff, 7)
+    )
+    val maskManifest = PrepareOwnerResourceSampleHost.manifest(false, rasterSampleMask = true)
+    assert(maskManifest.contains("\"nativeRasterSampleMask\":true"))
+    assert(maskManifest.contains("\"nativeFragmentInterpolation\":true"))
+    intercept[IllegalArgumentException] { masked.native.copy(fragmentInterpolation = false) }
     intercept[IllegalArgumentException] { interpolation.copy(nativeSampleAlphaToCoverage = false) }
     intercept[IllegalArgumentException] { before.copy(nativeSampleAlphaToCoverage = true) }
     intercept[IllegalArgumentException] { sample.copy(nativeGeometryTransport = false) }

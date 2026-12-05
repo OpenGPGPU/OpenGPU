@@ -48,7 +48,8 @@ class VertexFragmentPipeline(
     primitiveIdInput: Boolean = false,
     geometryMaskControl: Boolean = false,
     checkedFragmentTextures: Boolean = false,
-    retainFragmentInterpolation: Boolean = false
+    retainFragmentInterpolation: Boolean = false,
+    rasterSampleMask: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -183,6 +184,7 @@ class VertexFragmentPipeline(
 
   require(!transformFeedback || !preparedGeometry, "feedback belongs to original vertex work,not prepared replay")
   require(!sampleShading || preparedGeometry, "sample planes require retained original prepared geometry")
+  require(!rasterSampleMask || sampleShading)
   require(!retainFragmentInterpolation || preparedGeometry, "interpolation queries require original prepared geometry")
   require(!geometryInput || preparedGeometry, "geometry builtins require a retained prepared primitive")
   require(p.varyings == f.varyings, "vertex and fragment interface capacities must match")
@@ -212,6 +214,7 @@ class VertexFragmentPipeline(
     val fragmentImageTask = if (fragmentImageAvailable) Some(Input(new ShaderImageTask)) else None
     val fragmentTextures = Option.when(checkedFragmentTextures)(Input(new SixStageTextureStageResources))
     val fragmentInterpolationVersion = Option.when(retainFragmentInterpolation)(Input(UInt(8.W)))
+    val rasterMask = Option.when(rasterSampleMask)(Input(UInt(5.W)))
     val payload = payloadConfig.map(q => Vec(2, new FragmentPayloadPort(config, q)))
     val poolPayload = payloadConfig.map(q => Output(Valid(new ShaderPayloadBinding(config, q))))
     val payloadPins = payloadConfig.map(q => Output(Vec(4, Valid(new ShaderPayloadPin(q)))))
@@ -314,11 +317,14 @@ class VertexFragmentPipeline(
     case _                                                 => ()
   }
   if (preparedGeometry) {
-    val raster = Instantiate(new Fp32PrimitiveRasterEngine(p, g, false, 8, sampleShading, retainFragmentInterpolation))
+    val raster = Instantiate(
+      new Fp32PrimitiveRasterEngine(p, g, false, 8, sampleShading, retainFragmentInterpolation, rasterSampleMask)
+    )
     raster.io.in.valid := vertexDraw.valid; raster.io.in.bits.primitive := primitive.get;
     raster.io.in.bits.state := vertexDraw.bits.raster
     raster.io.in.bits.centroidMask := centroidMask
     raster.io.perSample.foreach(_ := samplePlane)
+    raster.io.rasterMask.foreach(_ := RegEnable(io.rasterMask.get, io.draw.fire))
     val resolution = PolygonDepthResolution.evaluate(depthFormat, primitive.get.vertices.map(_.windowDepth))
     raster.io.in.bits.depthRoundTowardZero := TypedDepthFormat.floating(depthFormat)
     raster.io.in.bits.depthOffset.enabled := vertexDraw.bits.raster.polygonOffsetEnable && resolution.available

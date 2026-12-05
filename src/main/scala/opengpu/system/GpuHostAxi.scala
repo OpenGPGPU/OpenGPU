@@ -102,7 +102,8 @@ class GpuHostAxi(
     jointTessellationGeometryProfile: Option[TessellationJointGeometryHostProtocol.Profile] = None,
     jointGeometryFeedback: Boolean = false,
     nativeSampleAlphaToCoverage: Boolean = false,
-    nativeSampleFragmentInterpolation: Boolean = false
+    nativeSampleFragmentInterpolation: Boolean = false,
+    nativeRasterSampleMask: Boolean = false
 ) extends Module {
   require(!jointGeometryFeedback || (jointTessellationGeometryHost && transformFeedback))
   require(
@@ -119,6 +120,7 @@ class GpuHostAxi(
   )
   require(!nativeSampleAlphaToCoverage || nativeSampleTransport, "GSS2 requires the protected sample-plane pipeline")
   require(!nativeSampleFragmentInterpolation || nativeSampleAlphaToCoverage, "GSS3 requires the GSS2 services")
+  require(!nativeRasterSampleMask || nativeSampleFragmentInterpolation, "GSS4 requires the GSS3 services")
   require(
     !nativeGeometryTransport || nativeProtectedSources,
     "GGS1 transport discovery requires protected source routing"
@@ -961,7 +963,8 @@ class GpuHostAxi(
           opengpu.graphics.NativeSampleTransportCapabilities
             .wordsFor(
               nativeSampleAlphaToCoverage,
-              nativeSampleFragmentInterpolation
+              nativeSampleFragmentInterpolation,
+              nativeRasterSampleMask
             )
             .map(_.U(32.W))
         )(
