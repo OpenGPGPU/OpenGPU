@@ -804,15 +804,19 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
     enum joint_geometry_live_recipe recipe,bool geometry_first)
 {
     char name[96],path[4096];
+    const bool compressed_fault=recipe==JOINT_GEOMETRY_LIVE_MESA_COMPRESSED_READ_FAULT;
     const bool pair_recovery=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED_RECOVERY;
     const unsigned patch_failure=recipe==JOINT_GEOMETRY_LIVE_MESA_PATCH_EVALUATOR_FAULT?1:
         recipe==JOINT_GEOMETRY_LIVE_MESA_PATCH_VERTEX_FAULT?2:recipe==JOINT_GEOMETRY_LIVE_MESA_PATCH_CANCEL?4:0;
     const bool paired=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED || pair_recovery || patch_failure;
     live_require(!geometry_first || paired,"geometry-first retirement requires a paired recipe");
+    live_require(!compressed_fault || count==1,"compressed read fault requires one ordinary draw");
     if(cpu_preflight) {
         live_path(path,"record-0.capture");
-        live_require(!native_kernel_capture(session,0,path,OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32),
-            "joint geometry preflight capture");
+        int error=compressed_fault
+            ? native_kernel_capture_joint_fragment_uniform_read_fault(session,0,path,OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32)
+            : native_kernel_capture(session,0,path,OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32);
+        live_require(!error,"joint geometry preflight capture");
 #ifdef OPENGPU_MESA_JOINT_GEOMETRY
         puts("Original Mesa private geometry DRM and Sv32 preflight PASS. DUT=false; fence=pending");
 #else
@@ -850,6 +854,8 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
             error=native_kernel_capture_joint_vertex_uniform_read_fault(session,i,path,100000000,32);
         else if(pair_recovery && pair_position==3)
             error=native_kernel_capture_joint_uniform_read_fault(session,i,path,100000000,32);
+        else if(compressed_fault)error=native_kernel_capture_joint_fragment_uniform_read_fault(session,i,path,
+            OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32);
         else if(read_fault)error=capture_read_fault(session,i,path,100000000,32);
         else if(write_fault)error=native_kernel_capture_joint_write_fault(session,i,path,100000000,32);
         else error=native_kernel_capture(session,i,path,paired?1000000:OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32);

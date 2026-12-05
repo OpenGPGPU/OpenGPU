@@ -46,6 +46,7 @@ static bool ordinary_preflight, ordinary_indexed_blend;
 static unsigned ordinary_advanced_blend;
 static bool ordinary_blend_barrier;
 static unsigned ordinary_draw_index;
+static bool ordinary_compressed_fault;
 static unsigned ordinary_syncobj, ordinary_waits;
 static struct opengpu_native_sample_runtime sample_profile;
 static struct {
@@ -186,10 +187,11 @@ static int ordinary_wait(unsigned handle, int *status)
         joint_geometry_live_blend_draw(session, ordinary_session, ordinary_draw_index);
     } else {
         joint_geometry_live_export(session, ordinary_session);
-        joint_geometry_live_run(session, 1, false, JOINT_GEOMETRY_LIVE_NORMAL, false);
+        joint_geometry_live_run(session, 1, false, ordinary_compressed_fault
+            ? JOINT_GEOMETRY_LIVE_MESA_COMPRESSED_READ_FAULT : JOINT_GEOMETRY_LIVE_NORMAL, false);
     }
     *status = native_kernel_syncobj_status(session, handle);
-    assert(*status == 1);
+    assert(*status == (ordinary_compressed_fault ? -EIO : 1));
     return 0;
 }
 
@@ -1317,9 +1319,14 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
             unbind_ordinary_textures(pipe, sampler_views);
             sampler_views = 0;
             joint_geometry_live_export(session, directory);
-            joint_geometry_live_run(session, 1, true, JOINT_GEOMETRY_LIVE_NORMAL, false);
+            joint_geometry_live_run(session, 1, true, ordinary_compressed_fault
+                ? JOINT_GEOMETRY_LIVE_MESA_COMPRESSED_READ_FAULT : JOINT_GEOMETRY_LIVE_NORMAL, false);
         }
         assert(screen->fence_finish(screen, pipe, fence, 0));
+        if (ordinary_compressed_fault) {
+            const int fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(screen));
+            assert(opengpu_sync_wait_success(fd, ordinary_syncobj, 0) == -1 && errno == EIO);
+        }
         screen->fence_reference(screen, &fence, NULL);
         if (blend_barrier)
             joint_geometry_live_finish(session, 2);
@@ -2287,6 +2294,9 @@ int main(int argc, char **argv)
     const bool gjp5_profile = checked_textures || blend_domain >= 0 || advanced_blend;
     if (gjp5_profile && (gjp3_profile || gjp4_profile)) return 2;
     const bool cpu_preflight = full_patch_preflight || !strcmp(argv[2], "--cpu-preflight");
+    ordinary_compressed_fault = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT") != NULL;
+    if (ordinary_compressed_fault && ordinary_compressed < 0)
+        return 2;
     const bool feedback = feedback_draw || feedback_live >= 0;
     if ((feedback_draw && !cpu_preflight) || (feedback_live >= 0 && cpu_preflight) || (feedback && gjp3_profile))
         return 2;

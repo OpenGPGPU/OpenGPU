@@ -156,7 +156,7 @@ second mip of all five NPOT views. The oracle verified the original protected
 RX, each mip's bytes and footprint, the four multisampled attachments and
 their allocation guards. Isoline, triangle and quad retired in 78,010,
 85,830 and 118,776 service cycles, respectively. Owner and context cleanup
-were acknowledged. Full-host compressed read fault recovery remains pending.
+were acknowledged. Same-host healthy reuse after a compressed read fault remains pending.
 
 Run the ASan/UBSan command on Linux with the pinned Mesa build available.
 
@@ -190,10 +190,21 @@ The oracle walks both protected mip records and checks the original,
 multisampled attachments against the expected shader results. Use the pinned
 Mesa build and the prepared compact GJP5 Verilator executor under `$prepared`.
 
+The compressed read-fault recipe derives the target from the protected FS
+mip record. The sanitized producer preflight verified the final ETC2 block is
+read-only and distinct from the original FS uniforms. The live oracle checks
+one fault response at that physical line, unchanged attachments and guards,
+and DRM fence error and owner cleanup. The ordinary isoline fault draw
+retired in 70,768 service cycles and passed those checks on the dual-CU
+GJP5 host.
+
 ```sh
 for domain in isoline triangle quad; do
   python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
     --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
     --timeout 7200 --producer-memory-mib 6144 --ordinary-compressed-textures "$domain"
 done
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
+  --timeout 7200 --producer-memory-mib 6144 --ordinary-compressed-textures isoline --compressed-read-fault
 ```
