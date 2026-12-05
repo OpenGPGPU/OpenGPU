@@ -252,15 +252,16 @@ the original VS, TES, GS and FS programs against the four returned
 multisample attachments. The TCS uses a constant ETC2 control texture.
 Isolines sample mip 1 and triangles sample mip 0. On the assertion-enabled
 dual-CU GJP5 model built at `dd25b1820`, the ordinary Gallium draws for
-compressed format sets 0 and 1 verified five compressed mip views, all four
+the cases with cycle counts below verified five compressed mip views, all four
 multisampled attachments and acknowledged retirement.
 
 | Format set | Isoline service cycles | Triangle service cycles |
 | --- | ---: | ---: |
 | 0 | 82,974 | 91,848 |
 | 1 | 83,042 | 91,950 |
+| 2 | 84,844 | Pending |
 
-Sets 2–9, public GL exposure and product timing remain pending.
+Sets 3–9, public GL exposure and product timing remain pending.
 
 ```sh
 sbt -batch -Dopengpu.simBackend=verilator \
