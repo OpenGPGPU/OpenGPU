@@ -7,5 +7,5 @@ struct opengpu_native_tess_texture_link;
  * their own versioned metadata; this helper grants no provider or ABI. */
 int opengpu_native_fragment_emit_metadata(const void *,unsigned,
     struct opengpu_native_fragment_metadata_v2 *,struct opengpu_native_uniform_program *,
-    const struct opengpu_native_tess_texture_link *);
+    const struct opengpu_native_tess_texture_link *, unsigned advanced_blend_modes);
 #endif

@@ -30,7 +30,7 @@ struct opengpu_screen {
     struct opengpu_native_frame_limits joint_frame;
     struct opengpu_native_sample_runtime sample_runtime;
     struct opengpu_native_frame_limits sample_frame;
-    bool joint_feedback, joint_textures;
+    bool joint_feedback, joint_textures, joint_advanced_blend;
 #endif
 };
 
@@ -66,6 +66,12 @@ bool opengpu_screen_joint_textures(struct pipe_screen *screen)
 {
     const struct opengpu_screen *gpu = oscreen(screen);
     return gpu->joint_frame.width && gpu->joint_textures;
+}
+
+bool opengpu_screen_joint_advanced_blend(struct pipe_screen *screen)
+{
+    const struct opengpu_screen *gpu = oscreen(screen);
+    return gpu->joint_frame.width && gpu->joint_advanced_blend;
 }
 
 const struct opengpu_native_sample_runtime *opengpu_screen_sample_runtime(struct pipe_screen *screen)
@@ -841,6 +847,7 @@ struct pipe_screen *opengpu_drm_screen_create(
             opengpu_native_frame_limits_gnc5(&runtime.frame, &screen->joint_frame);
             screen->joint_feedback = runtime.transform_feedback;
             screen->joint_textures = runtime.checked_textures;
+            screen->joint_advanced_blend = runtime.advanced_blend;
         }
         errno = saved;
     }

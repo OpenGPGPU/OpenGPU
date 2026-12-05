@@ -216,14 +216,17 @@ object TessellationJointGeometryHostProtocol {
             q.maxPayloadBytes == targetProfile.maxPayloadBytes.longValue &&
             q.owners == targetProfile.payloadOwners && q.ports == targetProfile.payloadPorts
         ) &&
-        !native.storage.nativeAdvancedDraws && !sampleInputs && scalarFpu &&
+        !sampleInputs && scalarFpu &&
         (!transformFeedback || (geometryMaskControl && native.transformFeedback)) &&
         (!checkedTextures || (transformFeedback && native.groupedTexture))
     ) {
-      if (checkedTextures) checkedTextureTargetProfile
-      else if (transformFeedback) feedbackTargetProfile
-      else if (geometryMaskControl) pixelMaskTargetProfile
-      else targetProfile
+      val profile =
+        if (checkedTextures) checkedTextureTargetProfile
+        else if (transformFeedback) feedbackTargetProfile
+        else if (geometryMaskControl) pixelMaskTargetProfile
+        else targetProfile
+      if (native.storage.nativeAdvancedDraws) profile.copy(flags = profile.flags | profileAdvancedBlend)
+      else profile
     }
 
   private def unsigned(value: BigInt, bits: Int, name: String): Unit =

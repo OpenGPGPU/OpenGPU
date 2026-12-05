@@ -21,6 +21,7 @@
 #include "opengpu_texture_sampler_abi.h"
 #include "opengpu_buffer_texture.h"
 #include "opengpu_typed_fragment_state_abi.h"
+#include "compiler/shader_enums.h"
 #include "../../scripts/native_joint_geometry_live_bridge.h"
 
 enum { WIDTH = 4, HEIGHT = 4, IMAGE_PITCH = 192,
@@ -41,7 +42,7 @@ static const uint32_t first_array_colors[] = {
 static struct native_kernel_session *session;
 static struct native_kernel_profile *profile;
 static const char *ordinary_session;
-static bool ordinary_preflight, ordinary_indexed_blend;
+static bool ordinary_preflight, ordinary_indexed_blend, ordinary_advanced_blend;
 static unsigned ordinary_syncobj, ordinary_waits;
 static struct opengpu_native_sample_runtime sample_profile;
 static struct {
@@ -96,6 +97,16 @@ static void check_indexed_blend(const struct drm_opengpu_submit_tessellation_joi
 #undef GFS
 }
 
+static void check_advanced_blend(const struct drm_opengpu_submit_tessellation_joint *draw)
+{
+    const uint32_t *state = (const void *)(uintptr_t)draw->states;
+#define GFS(field) OPENGPU_TYPED_FRAGMENT_STATE_##field##_WORD
+    assert(draw->state_count == 1 && state[GFS(VERSION)] == 3 && state[GFS(BLEND_VERSION)] == 3);
+    assert(state[GFS(FRAGMENT_COLORMASK)] == 1 && state[GFS(FRAGMENT_COLORTYPES0)] == 0);
+    assert(state[GFS(BLEND_BUFFERS0)] == (1u | (15u << 23) | (1u << 27)));
+#undef GFS
+}
+
 static int submit_geometry(unsigned long request, void *argument)
 {
     if (request == DRM_IOCTL_OPENGPU_JOINT_FEEDBACK) {
@@ -133,6 +144,8 @@ static int submit_geometry(unsigned long request, void *argument)
         assert(!ordinary_syncobj && live_sync[draw->joint.out_syncobj]);
         if (ordinary_indexed_blend)
             check_indexed_blend(&draw->joint);
+        if (ordinary_advanced_blend)
+            check_advanced_blend(&draw->joint);
         assert(!native_kernel_syncobj_register(session, draw->joint.out_syncobj));
     }
     int ret = native_kernel_submit_joint_geometry(session, argument, NULL, NULL);
@@ -977,7 +990,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                                  unsigned context, unsigned domain, bool cpu_preflight, bool attribute_capacity,
                                  enum patch_recipe patch, const struct feedback_link_case *feedback,
                                  bool feedback_append, enum joint_geometry_texture_recipe texture_recipe,
-                                 bool indexed_blend)
+                                 bool indexed_blend, bool advanced_blend)
 {
     const bool instanced_patches = getenv("OPENGPU_TEST_INSTANCED_PATCHES") != NULL;
     const unsigned attributes = attribute_capacity ? WIDE_ATTRIBUTES : instanced_patches ? 2 : 1;
@@ -996,6 +1009,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                         shaders, feedback, texture_recipe, NULL);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
+    assert(shader.advanced_blend_modes == (advanced_blend ? 1u << BLEND_MULTIPLY : 0));
     assert(shader.fragment.metadata.writes_sample_mask &&
         shader.vertex_layout.attributes == attributes);
     check_patch_layout(&shader, domain, patch, input_vertices);
@@ -1016,17 +1030,22 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     assert(!screen->resource_create(screen, &mipmapped));
     const enum pipe_format blended_formats[] = {PIPE_FORMAT_R32G32B32A32_FLOAT, PIPE_FORMAT_R8G8B8A8_SRGB,
         PIPE_FORMAT_R32G32B32A32_UINT, PIPE_FORMAT_R32G32B32A32_UINT};
-    struct pipe_framebuffer_state framebuffer = {.width = WIDTH, .height = HEIGHT, .samples = 4, .nr_cbufs = 4};
+    struct pipe_framebuffer_state framebuffer = {.width = WIDTH, .height = HEIGHT, .samples = 4,
+        .nr_cbufs = advanced_blend ? 1 : 4};
     char filename[4096];
     path(filename, directory, "original-inputs.json");
     FILE *layout = fopen(filename, "wx");
     assert(layout);
+    /* The advanced blend probe rejects a mismatched first draw generation. */
+    const unsigned pass = advanced_blend ? 2 : 1;
     fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"galliumInputs\":true,\"ordinaryDraw\":true,"
-        "\"records\":[{\"record\":0,\"domain\":%u,\"pass\":1,\"generation\":1,\"images\":[",
-        context, cpu_preflight ? "true" : "false", domain);
-    for (unsigned i = 0; i < 4; ++i) {
+        "\"records\":[{\"record\":0,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
+        context, cpu_preflight ? "true" : "false", domain, pass, pass);
+    for (unsigned i = 0; i < framebuffer.nr_cbufs; ++i) {
         struct pipe_resource target = image_templ;
-        if (indexed_blend)
+        if (advanced_blend)
+            target.format = PIPE_FORMAT_R32G32B32A32_FLOAT;
+        else if (indexed_blend)
             target.format = blended_formats[i];
         const struct pipe_surface surface_templ = {.format = target.format};
         struct pipe_resource *texture = screen->resource_create(screen, &target);
@@ -1041,7 +1060,9 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         const uint8_t srgb[] = {0, 188, 255, 64};
         unsigned sample_bytes = sizeof(color);
         const void *expected = &color;
-        if (target.format == PIPE_FORMAT_R32G32B32A32_FLOAT)
+        if (advanced_blend)
+            color = (union pipe_color_union){.f = {0.125f, 0.25f, 0.375f, 0.5f}};
+        else if (target.format == PIPE_FORMAT_R32G32B32A32_FLOAT)
             color = (union pipe_color_union){.f = {0.125f, -0.25f, 0.5f, 0.375f}};
         else if (target.format == PIPE_FORMAT_R8G8B8A8_SRGB) {
             color = (union pipe_color_union){.f = {0.0f, 0.5f, 1.0f, 0.25f}};
@@ -1062,6 +1083,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     pipe->set_framebuffer_state(pipe, &framebuffer);
 
     struct pipe_blend_state blend = {.rt = {{.colormask = PIPE_MASK_RGBA}}};
+    if (advanced_blend)
+        blend.advanced_blend_func = BLEND_MULTIPLY;
     if (indexed_blend) {
         blend = (struct pipe_blend_state){.independent_blend_enable = 1, .rt = {
             {.blend_enable = 1, .rgb_func = PIPE_BLEND_REVERSE_SUBTRACT, .alpha_func = PIPE_BLEND_ADD,
@@ -1157,9 +1180,25 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         ordinary_session = directory;
         ordinary_preflight = cpu_preflight;
         ordinary_indexed_blend = indexed_blend;
+        ordinary_advanced_blend = advanced_blend;
         native_sync_wait = ordinary_wait;
+        if (advanced_blend) {
+            struct pipe_blend_state mismatched = blend;
+            mismatched.advanced_blend_func = BLEND_SCREEN;
+            void *unqualified = pipe->create_blend_state(pipe, &mismatched);
+            assert(unqualified && pipe->texture_barrier);
+            pipe->bind_blend_state(pipe, unqualified);
+            struct pipe_draw_info rejected = info;
+            rejected.take_index_buffer_ownership = false;
+            pipe->draw_vbo(pipe, &rejected, 0, NULL, &draw, 1);
+            assert(!ordinary_syncobj && !ordinary_waits);
+            pipe->bind_blend_state(pipe, blend_state);
+            pipe->delete_blend_state(pipe, unqualified);
+        }
         pipe->draw_vbo(pipe, &info, 0, NULL, &draw, 1);
         assert(ordinary_syncobj && ordinary_waits == 1 && (!index_size || indices.resource->reference.count == 1));
+        if (advanced_blend)
+            pipe->texture_barrier(pipe, PIPE_TEXTURE_BARRIER_FRAMEBUFFER);
         struct pipe_fence_handle *fence = NULL;
         pipe->flush(pipe, &fence, 0);
         assert(fence);
@@ -1168,7 +1207,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
             struct pipe_transfer *transfer = NULL;
             const struct pipe_box box = {.width = 1, .height = 1, .depth = 1};
             assert(!pipe->buffer_map(pipe, index_size ? indices.resource : vertices.resource, 0, PIPE_MAP_READ, &box, &transfer));
-            assert(!transfer && errno == ETIME && ordinary_waits == 3 &&
+            assert(!transfer && errno == ETIME && ordinary_waits == 3u + advanced_blend &&
                 native_kernel_syncobj_status(session, ordinary_syncobj) == 0);
             screen->fence_reference(screen, &fence, NULL);
             unbind_ordinary_textures(pipe, sampler_views);
@@ -1917,6 +1956,8 @@ int main(int argc, char **argv)
     const int ordinary_shadow = draw_option_domain(option, "--ordinary-shadow-gather-textures-");
     const int ordinary_border = draw_option_domain(option, "--ordinary-border-textures-");
     const int blend_domain = draw_option_domain(option, "--ordinary-indexed-blend-");
+    const int advanced_domain = draw_option_domain(option, "--ordinary-advanced-blend-");
+    const bool advanced_blend = advanced_domain >= 0;
     if (ordinary_arrays >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
     if (ordinary_buffer >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_BUFFER;
     if (ordinary_ms >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
@@ -1970,6 +2011,8 @@ int main(int argc, char **argv)
         ordinary_domain = ordinary_border;
     if (blend_domain >= 0)
         ordinary_domain = blend_domain;
+    if (advanced_blend)
+        ordinary_domain = advanced_domain;
     if (ordinary_full >= 0)
         ordinary_domain = ordinary_full;
     if (ordinary_mixed >= 0)
@@ -2020,7 +2063,7 @@ int main(int argc, char **argv)
               "--ordinary-sampler-arrays-N|--ordinary-buffer-textures-N|--ordinary-multisample-textures-N|"
               "--ordinary-layered-textures-N|--ordinary-gather-textures-N|--ordinary-shadow-gather-textures-N|"
               "--ordinary-border-textures-N|"
-              "--ordinary-indexed-blend-N|"
+              "--ordinary-indexed-blend-N|--ordinary-advanced-blend-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N|"
               "--checked-textures|--buffer-textures|--gather-textures|--layered-textures|--multisample-textures|--border-textures|--sampler-arrays] "
               "[--gjp3-profile|--gjp4-profile] [--hold-companion-read [--paired-recovery]]\n",
@@ -2029,7 +2072,8 @@ int main(int argc, char **argv)
     }
     const bool full_patch_preflight = !strcmp(argv[2], "--full-patch-preflight");
     if ((full_patch_preflight && argc != 4) || (patch_endpoints && !gjp4_profile)) return 2;
-    if (checked_textures && (gjp3_profile || gjp4_profile)) return 2;
+    const bool gjp5_profile = checked_textures || blend_domain >= 0 || advanced_blend;
+    if (gjp5_profile && (gjp3_profile || gjp4_profile)) return 2;
     const bool cpu_preflight = full_patch_preflight || !strcmp(argv[2], "--cpu-preflight");
     const bool feedback = feedback_draw || feedback_live >= 0;
     if ((feedback_draw && !cpu_preflight) || (feedback_live >= 0 && cpu_preflight) || (feedback && gjp3_profile))
@@ -2040,10 +2084,10 @@ int main(int argc, char **argv)
     else if (mixed_patch_run)
         patch = PATCH_MIXED;
     const bool abi10 = pixel_mask || gjp3_profile || gjp4_profile;
-    const unsigned version = checked_textures || blend_domain >= 0 ? OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION :
+    const unsigned version = gjp5_profile ? OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION :
         gjp4_profile || feedback ? OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION :
         abi10 ? OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION : 1;
-    profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2], version, paired);
+    profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2], version, paired, advanced_blend);
     assert(profile);
     native_parameter_query = parameter;
     struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
@@ -2071,7 +2115,8 @@ int main(int argc, char **argv)
             check_feedback_link(pipe, argv[1]);
         else
             submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight, attribute_capacity,
-                patch, feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append, texture_recipe, blend_domain >= 0);
+                patch, feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append, texture_recipe,
+                blend_domain >= 0, advanced_blend);
         pipe->destroy(pipe);
         screen->destroy(screen);
         assert(!native_kernel_session_destroy(session));

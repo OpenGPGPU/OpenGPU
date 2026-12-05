@@ -13,6 +13,7 @@ static bool native_fragment_reflect_v3(gl_shader_program *program,
     if(!program||!out||!program->IsES||program->data->Version!=320||
        !program->_LinkedShaders[MESA_SHADER_FRAGMENT]||!program->_LinkedShaders[MESA_SHADER_GEOMETRY])return false;
     opengpu_native_fragment_reflection_v3 r={};r.version=3;r.essl_version=320;r.linked_geometry=1;
+    r.advanced_blend_modes=program->_LinkedShaders[MESA_SHADER_FRAGMENT]->Program->info.fs.advanced_blend_modes;
     bool seen=false;
     for(unsigned i=0;i<program->NumShaders;i++){
         auto *shader=program->Shaders[i];if(shader->Stage!=MESA_SHADER_FRAGMENT)continue;

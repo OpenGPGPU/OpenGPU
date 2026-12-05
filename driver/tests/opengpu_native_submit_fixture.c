@@ -116,7 +116,7 @@ static struct native_kernel_session *running;
 /* Private versioned consumers may retain a larger exact discovery table.
  * The legacy constructor/query contract below remains fixed at 96+5 words. */
 #ifndef OPENGPU_NATIVE_PROFILE_STORAGE_WORDS
-#define OPENGPU_NATIVE_PROFILE_STORAGE_WORDS 105
+#define OPENGPU_NATIVE_PROFILE_STORAGE_WORDS 113
 #endif
 struct native_kernel_profile {struct native_kernel_profile_word words[OPENGPU_NATIVE_PROFILE_STORAGE_WORDS];
     struct opengpu_native_source_limits limits;u32 capabilities;bool advanced,missing;
@@ -550,6 +550,7 @@ struct native_kernel_profile *native_kernel_joint_geometry_profile_create(
 {
     static const struct {u32 base,words;} blocks[] = {
         {0x360,16},{0x160,8},{0x340,8},{0x240,8},{0x260,8},{0x280,8},{0x3a0,16},
+        {OPENGPU_NATIVE_ADVANCED_BLEND_CAPABILITIES,OPENGPU_NATIVE_ADVANCED_BLEND_WORDS},
         {OPENGPU_NATIVE_PREFLIGHT_CAPABILITIES,8},{0x300,8},
         {OPENGPU_NATIVE_GEOMETRY_TRANSPORT_CAPABILITIES,8},
         {OPENGPU_JOINT_GEOMETRY_PROFILE_BASE,OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS},
@@ -560,9 +561,12 @@ struct native_kernel_profile *native_kernel_joint_geometry_profile_create(
     size_t index=0;
     if(!words || !registers || register_count!=sizeof(extra)/sizeof(extra[0]) ||
         count>OPENGPU_NATIVE_PROFILE_STORAGE_WORDS-register_count)return NULL;
-    for(size_t block=0;block<sizeof(blocks)/sizeof(blocks[0]);++block)
+    const bool advanced_words = count == 100 + OPENGPU_NATIVE_ADVANCED_BLEND_WORDS;
+    for(size_t block=0;block<sizeof(blocks)/sizeof(blocks[0]);++block) {
+        if(!advanced_words && blocks[block].base==OPENGPU_NATIVE_ADVANCED_BLEND_CAPABILITIES)continue;
         for(u32 offset=0;offset<blocks[block].words;++offset)
             if(index>=count || words[index++].address!=blocks[block].base+4u*offset)return NULL;
+    }
     if(index!=count)return NULL;
     for(size_t i=0;i<register_count;++i)
         if(registers[i].address!=extra[i])return NULL;
@@ -583,13 +587,16 @@ struct native_kernel_profile *native_kernel_joint_geometry_profile_create(
     struct opengpu_compute_shared_limits shared;
     bool geometry_ok=opengpu_native_geometry_transport_limits_impl(id,source_flags,p->capabilities,0xfffffu,
         0x1000,p,native_profile_read,&p->limits,&layered);
+    bool advanced_ok=opengpu_read_native_advanced_blend_support(id,flags,p->capabilities,0x1000,
+        p,native_profile_read,&p->advanced) && p->advanced==advanced_words;
     bool profile_ok=opengpu_read_tessellation_joint_geometry_profile(flags,p->capabilities,0x1000,&p->limits,
-        false,p,native_profile_read,&p->joint_geometry);
+        p->advanced,false,p,native_profile_read,&p->joint_geometry);
     bool shared_ok=opengpu_read_compute_shared_limits(id,0x1000,flags,p,native_profile_read,&shared);
     u32 expected_flags=0x8b67ffu | (p->joint_geometry.checked_textures ?
-        OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1 : 0u);
+        OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1 : 0u) |
+        (p->advanced ? OPENGPU_COMPUTE_RESOURCE_NATIVE_ADVANCED_BLEND_V1 : 0u);
     if((id&0xffff0000u)!=0x47550000u || flags!=expected_flags ||
-        !geometry_ok || !layered || !profile_ok ||
+        !geometry_ok || !layered || !advanced_ok || !profile_ok ||
         !opengpu_protected_tessellation_joint_geometry_profile_valid(&p->joint_geometry) ||
         !shared_ok || !shared.discovered || shared.base!=OPENGPU_TESS_JOINT_HOST_LDS_BASE ||
         shared.bytes!=OPENGPU_TESS_JOINT_HOST_LDS_BYTES ||
@@ -638,7 +645,7 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
     else if(param>=OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE &&
         param<OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE+OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_WORDS)
         value=p->joint_geometry.available ?
-            opengpu_tessellation_joint_geometry_profile_word(p->joint_geometry.version,
+            opengpu_tessellation_joint_geometry_profile_word(p->joint_geometry.version, p->joint_geometry.advanced_blend,
                 param-OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE):0;
     else if(param>=OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE &&
         param<OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE+OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_WORDS)

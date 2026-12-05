@@ -82,6 +82,7 @@ static bool fragment_reflection(nir_shader *nir, struct opengpu_native_fragment_
      * normalized fragment interface in the v3 compiler's ESSL 3.20 contract. */
     struct opengpu_native_fragment_reflection_v3 result = {
         .version = 3, .essl_version = 320, .linked_geometry = 1,
+        .advanced_blend_modes = nir->info.fs.advanced_blend_modes,
     };
     static const struct {
         gl_system_value system_value;

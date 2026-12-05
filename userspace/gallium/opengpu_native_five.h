@@ -28,6 +28,7 @@ struct opengpu_native_five_description {
     struct opengpu_native_tess_program tess[2];
     struct opengpu_native_geometry_program geometry;
     struct opengpu_native_fragment_program_v3 fragment;
+    uint32_t advanced_blend_modes;
     struct drm_opengpu_native_program_view code[5];
     struct drm_opengpu_native_uniform_stage uniforms[5];
     struct opengpu_native_joint_component vertex_components[64];

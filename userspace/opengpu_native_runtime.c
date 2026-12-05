@@ -82,7 +82,7 @@ int opengpu_native_joint_geometry_runtime_query(int fd, struct opengpu_native_jo
         errno = ENOTSUP;
         return -1;
     }
-    if (!opengpu_decode_tessellation_joint_geometry_profile(profile, &version) ||
+    if (!opengpu_decode_tessellation_joint_geometry_profile(profile, &version, &result.advanced_blend) ||
         !opengpu_tessellation_joint_geometry_frame_valid(&result.frame)) {
         errno = EPROTO;
         return -1;

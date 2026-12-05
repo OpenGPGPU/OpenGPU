@@ -94,7 +94,6 @@ static void geometry_negative_cases(struct opengpu_device *gpu,struct opengpu_re
 {
     geometry_case="owner-version";s->profile.owner_resource_version=2;geometry_reject(gpu,ctx,s,-EOPNOTSUPP,true);s->profile.owner_resource_version=3;
     geometry_case="scalar-fpu";s->profile.scalar_fpu=false;geometry_reject(gpu,ctx,s,-EOPNOTSUPP,true);s->profile.scalar_fpu=true;
-    geometry_case="advanced-blend";s->profile.advanced_blend=true;geometry_reject(gpu,ctx,s,-EOPNOTSUPP,true);s->profile.advanced_blend=false;
     geometry_case="sample-inputs";s->profile.sample_inputs=true;geometry_reject(gpu,ctx,s,-EOPNOTSUPP,true);s->profile.sample_inputs=false;
     geometry_case="geometry-permission";
     bool permission=s->profile.geometry_inputs;s->profile.geometry_inputs=false;
@@ -294,6 +293,48 @@ static void geometry_enqueue_oracle(struct opengpu_private_snapshot *o,
     assert(!completion.valid && !completion.status && !gpu->hw.submit_lock.held);
 }
 
+static void geometry_advanced_blend_owner(struct opengpu_device *gpu, struct opengpu_render_context *ctx,
+    struct opengpu_protected_tessellation_joint_geometry_source source, unsigned domain)
+{
+    u32 *state = (u32 *)source.states;
+    const unsigned version = OPENGPU_NATIVE_ADVANCED_BLEND_GFS_PAYLOAD_VERSION_WORD;
+    const unsigned blend = OPENGPU_NATIVE_ADVANCED_BLEND_GFS_BLEND_VERSION_WORD;
+    const unsigned buffer = OPENGPU_NATIVE_ADVANCED_BLEND_GFS_BUFFER0_WORD;
+    const u32 saved[] = {state[version], state[blend], state[buffer]};
+    const u32 enable = 1u | (15u << 23) | (1u << OPENGPU_NATIVE_ADVANCED_BLEND_BUFFER_ADVANCED_SHIFT);
+    const unsigned shift = OPENGPU_NATIVE_ADVANCED_BLEND_BUFFER_EQUATION_SHIFT;
+    const u32 control = enable | (domain * 7u << shift);
+    state[version] = OPENGPU_NATIVE_ADVANCED_BLEND_FRAGMENT_STATE_PAYLOAD_VERSION;
+    state[blend] = OPENGPU_NATIVE_ADVANCED_BLEND_BLEND_STATE_VERSION;
+    state[buffer] = control;
+
+    geometry_case = "advanced-state-without-transport";
+    geometry_reject(gpu, ctx, &source, -EINVAL, true);
+    source.profile.advanced_blend = true;
+    geometry_case = "reserved-advanced-equation";
+    state[buffer] = enable | (15u << shift);
+    geometry_reject(gpu, ctx, &source, -EINVAL, true);
+    state[buffer] = control;
+
+    struct opengpu_private_snapshot *owner = opengpu_private_snapshot_create(gpu, ctx);
+    u32 id, root, frame, states;
+    assert(!IS_ERR(owner));
+    assert(!opengpu_protected_tessellation_joint_geometry_build(owner, &source, &joint_callbacks, &id));
+    assert(!opengpu_protected_tessellation_joint_geometry_prepare(owner, id));
+    assert(!opengpu_private_snapshot_address(owner, id, &root));
+    frame = graph_read(&ctx->vm, root + 21 * 4, 3);
+    states = graph_read(&ctx->vm, frame + OPENGPU_NATIVE_BINNED_FRAME_FRAME_STATES_BASE_WORD * 4, 3);
+    assert(graph_read(&ctx->vm, states + version * 4, 3) == 3);
+    assert(graph_read(&ctx->vm, states + blend * 4, 3) == 3);
+    assert(graph_read(&ctx->vm, states + buffer * 4, 3) == control);
+    assert(!opengpu_private_snapshot_retire(owner));
+
+    state[version] = saved[0];
+    state[blend] = saved[1];
+    state[buffer] = saved[2];
+    geometry_case = "default";
+}
+
 static void geometry_mask_owner(struct opengpu_device *gpu,struct opengpu_render_context *ctx,
     struct opengpu_protected_tessellation_joint_geometry_source source)
 {
@@ -439,6 +480,7 @@ int main(void)
         struct opengpu_protected_tessellation_joint_geometry_source s=geometry_source(f,gs,plans,&gpu,domain);
         struct opengpu_protected_tessellation_joint_geometry_profile profile=s.profile;
         geometry_negative_cases(&gpu,&ctx,&s,gs);
+        geometry_advanced_blend_owner(&gpu,&ctx,s,domain);
         if(!domain)geometry_prepared_negatives(&gpu,&ctx,&s);
         geometry_texture_owner(&gpu,&ctx,s);
         struct opengpu_native_job_copy callbacks=joint_callbacks;

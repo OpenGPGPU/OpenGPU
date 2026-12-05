@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_fragment_v3.h"
+#include "opengpu_native_advanced_blend_abi.h"
 #include <stdio.h>
 #include <string.h>
 #define INPUT_BITS (1u|2u|4u|8u|16u|32u|64u|128u|256u|512u)
@@ -8,7 +9,9 @@ int opengpu_native_fragment_metadata_init_v3(const struct opengpu_native_fragmen
 {
     struct opengpu_native_fragment_metadata_v2 m={0};
     if(!r||!c||!out||r->version!=3||r->essl_version!=320||r->linked_geometry!=1||
-       (r->static_inputs&~INPUT_BITS)||c->thread_capacity!=128||c->varying_slots>16||
+       (r->static_inputs&~INPUT_BITS)||
+       (r->advanced_blend_modes&~(OPENGPU_NATIVE_ADVANCED_BLEND_EQUATIONS<<1))||
+       c->thread_capacity!=128||c->varying_slots>16||
        c->color_slots>4||c->geometry_transport!=1||c->sample_transport>1||c->geometry_pixel_mask_transport>1)return -1;
     m.requires_sample_owner=!!(r->static_inputs&(1u|2u|512u));
     if((m.requires_sample_owner&&!c->sample_transport)||
@@ -114,7 +117,7 @@ int opengpu_native_fragment_compile_checked_texture_v3(const void *tokens,unsign
 {
     struct opengpu_native_fragment_program_v3 p={0};struct opengpu_native_uniform_program machine;
     if(!out||opengpu_native_fragment_metadata_init_v3(r,c,&p.metadata)||
-       opengpu_native_fragment_emit_metadata(tokens,words,&p.metadata,&machine,texture)||
+       opengpu_native_fragment_emit_metadata(tokens,words,&p.metadata,&machine,texture,r->advanced_blend_modes)||
        !opengpu_native_fragment_metadata_valid_v3(&p.metadata))return -1;
     p.words=machine.words;memcpy(p.code,machine.code,p.words*4);*out=p;return 0;
 }

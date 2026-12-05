@@ -56,8 +56,13 @@ struct opengpu_native_joint_texture_binding {
     bool has_border_color;
     uint32_t border_float[4], border_int[4];
 };
+enum opengpu_native_joint_blend_mode {
+    OPENGPU_NATIVE_JOINT_BLEND_OFF,
+    OPENGPU_NATIVE_JOINT_BLEND_INDEXED,
+    OPENGPU_NATIVE_JOINT_BLEND_ADVANCED,
+};
 struct opengpu_native_joint_blend {
-    bool indexed;
+    enum opengpu_native_joint_blend_mode mode;
     uint32_t buffers[4];
     float constant[4];
 };

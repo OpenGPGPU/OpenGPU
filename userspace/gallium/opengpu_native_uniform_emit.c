@@ -142,7 +142,8 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
             struct tgsi_property v; memcpy(&v, t + pos, 4);
             if(v.NrTokens!=2||v.Padding)return -1;
             if(v2){
-                if(v.PropertyName!=TGSI_PROPERTY_FS_COORD_ORIGIN&&v.PropertyName!=TGSI_PROPERTY_FS_COORD_PIXEL_CENTER)return -1;
+                if(v.PropertyName!=TGSI_PROPERTY_FS_COORD_ORIGIN&&v.PropertyName!=TGSI_PROPERTY_FS_COORD_PIXEL_CENTER&&
+                    v.PropertyName!=TGSI_PROPERTY_FS_BLEND_EQUATION_ADVANCED)return -1;
             }else if(stage||v.PropertyName!=TGSI_PROPERTY_NEXT_SHADER)return -1;
         } else if (token.Type == TGSI_TOKEN_TYPE_INSTRUCTION) {
             struct tgsi_instruction i;
@@ -677,9 +678,10 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     struct opengpu_native_uniform_program *out,unsigned next_stage,
     struct opengpu_native_fragment_metadata_v2 *v2,
     const struct opengpu_native_tess_texture_link *texture,bool fragment_interpolation,
-    struct opengpu_native_ordinary_fragment *ordinary)
+    struct opengpu_native_ordinary_fragment *ordinary, unsigned advanced_blend_modes)
 {
     struct build b = {0}; struct tgsi_parse_context parse; int ended = 0;
+    unsigned observed_blend_modes = 0;
     if (!tokens || !layout || !out || layout->stage > 1 || !layout->capacity ||
         layout->attributes > 16 || layout->varyings > 16 || layout->colors > 4 ||
         (layout->stage ? layout->attributes != 0 : layout->colors != 0) ||
@@ -706,7 +708,11 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         case TGSI_TOKEN_TYPE_PROPERTY:
             if(v2){
                 unsigned name=parse.FullToken.FullProperty.Property.PropertyName,value=parse.FullToken.FullProperty.u[0].Data;
-                if(value!=(name==TGSI_PROPERTY_FS_COORD_ORIGIN?TGSI_FS_COORD_ORIGIN_LOWER_LEFT:TGSI_FS_COORD_PIXEL_CENTER_HALF_INTEGER))ret=-1;
+                if(name==TGSI_PROPERTY_FS_BLEND_EQUATION_ADVANCED) {
+                    if(!value||observed_blend_modes||value!=advanced_blend_modes)ret=-1;
+                    observed_blend_modes=value;
+                }else if(value!=(name==TGSI_PROPERTY_FS_COORD_ORIGIN?TGSI_FS_COORD_ORIGIN_LOWER_LEFT:
+                            TGSI_FS_COORD_PIXEL_CENTER_HALF_INTEGER))ret=-1;
             }else if (parse.FullToken.FullProperty.u[0].Data != next_stage) ret = -1;
             break;
         case TGSI_TOKEN_TYPE_INSTRUCTION:
@@ -735,7 +741,8 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         store(&b, 26, 7 + layout->varyings * 4 + layout->colors * 4);
     } else if (!b.position || b.written[b.position - 1] != 15) b.failed = 1;
     word(&b, 0x0330000fu); word(&b, 0x30500073u);
-    if (!ended || b.failed || (layout->stage && !v2 && !b.p.color_mask)) return -1;
+    if (!ended || b.failed || observed_blend_modes != advanced_blend_modes ||
+        (layout->stage && !v2 && !b.p.color_mask)) return -1;
     if(ordinary){
         ordinary->sample_varyings=b.sample_varyings&b.p.varying_mask;
         ordinary->interpolation_version=b.interpolation_version;
@@ -745,16 +752,16 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
 
 static int emit_next(const void *tokens,const struct opengpu_native_uniform_layout *layout,
     struct opengpu_native_uniform_program *out,unsigned next_stage)
-{ return emit_mode(tokens,layout,out,next_stage,NULL,NULL,false,NULL); }
+{ return emit_mode(tokens,layout,out,next_stage,NULL,NULL,false,NULL,0); }
 int opengpu_native_fragment_emit_metadata(const void *tokens,unsigned token_words,
     struct opengpu_native_fragment_metadata_v2 *metadata,struct opengpu_native_uniform_program *out,
-    const struct opengpu_native_tess_texture_link *texture)
+    const struct opengpu_native_tess_texture_link *texture, unsigned advanced_blend_modes)
 {
     struct tgsi_header h;
     if(!tokens||!metadata||!out||token_words<3||token_words>4098)return -1;
     memcpy(&h,tokens,4);if(h.HeaderSize!=2||h.BodySize!=token_words-2)return -1;
     struct opengpu_native_uniform_layout layout={1,128,0,metadata->varying_slots,metadata->color_slots};
-    return emit_mode(tokens,&layout,out,0,metadata,texture,false,NULL);
+    return emit_mode(tokens,&layout,out,0,metadata,texture,false,NULL,advanced_blend_modes);
 }
 
 int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned token_words,unsigned version,
@@ -779,7 +786,7 @@ int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned
         .requires_sample_owner=per_sample,.thread_capacity=sample.capacity,
         .varying_slots=layout.varyings,.color_slots=layout.colors}};
     struct opengpu_native_uniform_program program;
-    if(emit_mode(tokens,&layout,&program,0,&compiled.program.metadata,NULL,fragment_interpolation,&compiled))return -1;
+    if(emit_mode(tokens,&layout,&program,0,&compiled.program.metadata,NULL,fragment_interpolation,&compiled,0))return -1;
     compiled.program.metadata.flat_mask&=program.varying_mask;
     compiled.program.metadata.centroid_mask&=program.varying_mask;
     memcpy(compiled.program.code,program.code,program.words*sizeof(program.code[0]));
@@ -797,7 +804,7 @@ int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token
     memcpy(&h,tokens,4);
     if(h.HeaderSize!=2||h.BodySize!=token_words-2)return -1;
     struct opengpu_native_uniform_layout layout={1,128,0,c->varying_slots,c->color_slots};
-    if(emit_mode(tokens,&layout,&program,0,&p.metadata,NULL,false,NULL)||!opengpu_native_fragment_metadata_valid_v2(&p.metadata))return -1;
+    if(emit_mode(tokens,&layout,&program,0,&p.metadata,NULL,false,NULL,0)||!opengpu_native_fragment_metadata_valid_v2(&p.metadata))return -1;
     p.words=program.words;memcpy(p.code,program.code,p.words*4);*out=p;return 0;
 }
 static int compile_next(const void *tokens, unsigned stage,
@@ -837,7 +844,7 @@ static int compile_next(const void *tokens, unsigned stage,
     }
     tgsi_parse_free(&parse);
     if (failed || (next_stage != PIPE_SHADER_FRAGMENT && next_count != 1) ||
-        emit_mode(tokens, &layout, &program, next_stage, NULL, texture, false, NULL)) return -1;
+        emit_mode(tokens, &layout, &program, next_stage, NULL, texture, false, NULL, 0)) return -1;
     *out_layout = layout; *out_program = program; return 0;
 }
 

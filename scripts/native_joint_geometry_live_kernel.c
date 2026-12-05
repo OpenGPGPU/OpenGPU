@@ -155,15 +155,17 @@ void native_sample_draw_live(struct native_kernel_session *session, const char *
 }
 #endif
 
-struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired)
+struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired,
+    bool advanced_blend)
 {
-    struct native_kernel_profile_word words[100],registers[5];
+    struct native_kernel_profile_word words[100 + OPENGPU_NATIVE_ADVANCED_BLEND_WORDS],registers[5];
+    unsigned count=100 + (advanced_blend ? OPENGPU_NATIVE_ADVANCED_BLEND_WORDS : 0);
     if(path) {
         FILE *f=fopen(path,"rb");
         live_require(f!=NULL,"joint geometry profile open");
         live_magic(f,"OGNP0004");
-        live_require(live_u32(f)==100,"joint geometry discovery count");
-        for(unsigned i=0;i<100;++i) {
+        live_require(live_u32(f)==count,"joint geometry discovery count");
+        for(unsigned i=0;i<count;++i) {
             words[i].address=live_u32(f);
             words[i].value=live_u32(f);
         }
@@ -179,11 +181,19 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
             registers[1].value|=GPU_CAP_UNIFIED_RESET;
         if(version==OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION)
             words[2].value|=OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1;
+        if(advanced_blend) {
+            struct native_kernel_profile_word base[96], unused_registers[5];
+            native_test_profile_words(base,unused_registers);
+            memmove(words+80,words+72,28*sizeof(words[0]));
+            memcpy(words+72,base+72,8*sizeof(words[0]));
+            words[2].value|=OPENGPU_COMPUTE_RESOURCE_NATIVE_ADVANCED_BLEND_V1;
+        }
         for(unsigned i=0;i<OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS;++i)
-            words[96+i].value=opengpu_tessellation_joint_geometry_profile_word(version,i);
+            words[count-4+i].value=opengpu_tessellation_joint_geometry_profile_word(version,advanced_blend,i);
     }
-    struct native_kernel_profile *profile=native_kernel_joint_geometry_profile_create(words,100,registers,5);
-    live_require(profile!=NULL && profile->joint_geometry.version==version,
+    struct native_kernel_profile *profile=native_kernel_joint_geometry_profile_create(words,count,registers,5);
+    live_require(profile!=NULL && profile->joint_geometry.version==version &&
+        profile->joint_geometry.advanced_blend==advanced_blend,
         "joint geometry production profile rejected");
     if(paired)live_require(profile->capabilities&GPU_CAP_UNIFIED_RESET,"joint geometry pair requires unified reset");
     return profile;

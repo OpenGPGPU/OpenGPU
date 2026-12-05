@@ -12,6 +12,7 @@ struct opengpu_native_tess_texture_link;
 #define OPENGPU_FRAGMENT_POINT_COORD 32u
 struct opengpu_native_fragment_reflection_v3 {
     uint32_t version,essl_version,linked_geometry,static_inputs,color_types[4];
+    uint32_t advanced_blend_modes;
 };
 struct opengpu_native_fragment_config_v3 {
     uint32_t thread_capacity,varying_slots,color_slots;

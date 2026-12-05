@@ -103,6 +103,7 @@ static struct opengpu_native_five_program *native_five_compile(struct pipe_conte
     }
     p=calloc(1,sizeof(*p));if(!p)goto fail;p->refs=1;p->pipe=pipe;p->screen=opengpu_screen_gpu(pipe->screen);
     p->d.context_id=context;
+    p->d.advanced_blend_modes=captured.fragment.advanced_blend_modes;
     struct opengpu_native_tess_packing a,b,c;
     if(opengpu_native_tess_pack(captured.maps+1,&a)||opengpu_native_tess_pack(captured.maps+2,&b)||
         opengpu_native_tess_pack(captured.maps+4,&c)||!c.position)goto fail;
