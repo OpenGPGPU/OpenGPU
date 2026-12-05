@@ -811,6 +811,9 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         require(sequence[32:37] == scissor and
                 sequence[viewport:viewport + 7] == (4, 4, *depth, 1, 0, 0),
                 'published GNT lost Gallium scissor or viewport state')
+        if row.get('wideRasterPoint'):
+            require(sequence[24:28] == (1, 0, bits(7.0), bits(3.0)),
+                    'published GNT lost the original cull mode, front face or raster widths')
     if patch_recipe := row.get('patchRecipe'):
         patch_layout = 217 if domain else 216
         require(sequence[patch_layout:patch_layout + 3] == PATCH_LAYOUTS[patch_recipe],
@@ -1296,7 +1299,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    instanced_patches=False, index_size=1, full_input_patch=False, checked_textures=False,
                    buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False,
                    border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
-                   compressed_textures=False, compressed_format_set=None):
+                   compressed_textures=False, compressed_format_set=None, wide_raster_point=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -1407,6 +1410,9 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     # primitive ID, so the final samples must contain the last primitive's ID.
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)
     colors = {(x, POINT_Y): tuple(channel ^ primitive_id for channel in point) for x in point_x}
+    if wide_raster_point:
+        # The 3×3 window centered at (1.5, 1.5) covers the four pixels inside the original scissor.
+        colors = {(x, y): colors[(POINT_X, POINT_Y)] for x in (1, 2) for y in (1, 2)}
     if ordinary_two_patches:
         primitives = (1, 1, 2)[tessellation_domain]
         # Instance 1 overwrites instance 0. Instance 2 selects the next divisor row.
@@ -1712,7 +1718,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            multisample_textures=row.get('multisampleTextures', False),
                                            border_textures=row.get('borderTextures', False),
                                            shadow_gather_textures=row.get('shadowGatherTextures', False),
-                                           sampler_arrays=row.get('samplerArrays', False))
+                                           wide_raster_point=row.get('wideRasterPoint', False),
+                                           sampler_arrays=row.get('samplerArrays', False)))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

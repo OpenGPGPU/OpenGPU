@@ -88,3 +88,20 @@ and `python3 scripts/test_compute_feature_query.py`. With the pinned Mesa header
 run `python3 scripts/test_gallium_compute.py` on Linux to check the actual Gallium
 screen callbacks through the ioctl fixture.
 
+## Original Gallium raster-state snapshot
+
+The linked 4×4 Mesa PATCHES draw publishes the original three-pixel point
+size, seven-pixel line width, front cull, clockwise front face and scissor
+through DRM into the protected GNT sequence. The independent Sv32 walk verified
+these words in the live GJP5 fixture. The expected point coverage consists of
+samples 0 and 2 in each of the four pixels inside the scissor. The full-host
+pixel result and wide-line coverage remain pending.
+
+Use the pinned Mesa build with the prepared compact GJP5 Verilator executor.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
+  --timeout 10800 --producer-memory-mib 6144 --ordinary-gather-textures isoline --wide-raster-point
+```
+
