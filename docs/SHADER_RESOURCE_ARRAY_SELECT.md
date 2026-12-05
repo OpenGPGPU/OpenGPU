@@ -152,8 +152,16 @@ original textures for each element, both dynamic endpoints, and the
 eight-byte buffer windows at offset 64 with read-only mappings. Gallium
 released the texture bindings while the original draw fence was pending.
 The protected owner still held the original texels and sampler state.
-Three untextured draws also passed preflight. Full GJP5 replay and public
-GLES qualification remain pending.
+Three untextured draws also passed preflight.
+
+The assertion-enabled two-CU GJP5 Verilator model at `786461d701` ran all
+three original Mesa sampler-array programs through the protected draw path.
+The oracle checked the selected elements on all five stages, four
+multisampled attachments, allocation guards and acknowledged retirement.
+Isoline, triangle and quad took 83,154, 92,536 and 125,414 service cycles,
+respectively. The ordinary Gallium triangle draw took 91,503 service cycles
+and passed the same attachment and lifetime checks. Ordinary isoline and
+quad sampler-array draws and public GLES limits remain pending.
 
 In the pinned Mesa build environment, run each ordinary domain for the
 sampler-array sources above and build the buffer sources in a separate
@@ -169,7 +177,9 @@ for domain in 0 1 2; do
   "$BUFFER_OUT/native-five-geometry" "$BUFFER_OUT/sources" \
     --cpu-preflight "$BUFFER_OUT/draw-$domain" "--ordinary-buffer-textures-$domain"
 done
-python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-sampler-arrays triangle \
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --sampler-arrays \
+  --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --ordinary-sampler-arrays triangle \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
 python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-buffer-textures triangle \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
