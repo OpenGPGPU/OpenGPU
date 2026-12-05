@@ -189,6 +189,8 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            shadow_gather_textures=False, compressed_textures=False, compressed_format_matrix=False,
                            indexed_blend=False, advanced_blend=None):
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
+    wide_line = os.getenv('OPENGPU_TEST_WIDE_RASTER_SHAPE') == 'line'
+    assert not wide_line or (gather_textures and pixel_mask and not two_patches)
     dynamic_levels = tessellation_mode in DYNAMIC_LEVEL_MODES
     amplification_level = AMPLIFICATION_LEVELS.get(tessellation_mode)
     bounding_box = tessellation_mode == BOUNDING_BOX_MODE
@@ -259,7 +261,9 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 .replace('color1=color0;color2=color0;color3=color0;',
                          'color0=vec4(uintBitsToFloat(0x3e400000u|(signature.x&7u)),0.375,0.0625,0.5);'))
         geometry = directory / f'{name}.geom'
-        text = geometry.read_text().replace('layout(line_strip,max_vertices=2)', 'layout(points,max_vertices=2)')
+        text = geometry.read_text()
+        if not wide_line:
+            text = text.replace('layout(line_strip,max_vertices=2)', 'layout(points,max_vertices=2)')
         if uniform_rebind and domain == 'quads':
             text, changed = re.subn(r'(?<=binding=)(3[6-9]|4[0-7])\b',
                                     lambda match: str(int(match[0]) + 12), text)
@@ -471,6 +475,14 @@ gl_Position = position;
                 for shader, component in zip((vertex, control, evaluation, geometry, fragment), 'xyzwy'):
                     index_expression = f'int(15u * ((defaults[0].{component} ^ {index & 1}u) & 1u))'
                     shader.write_text(shader.read_text().replace('stage_image,', f'stage_image[{index_expression}],'))
+        if wide_line:
+            text = geometry.read_text()
+            emit = 'EmitVertex();EndPrimitive();'
+            assert text.count(emit) == 1
+            geometry.write_text(text.replace(emit, '''uvec4 line_payload=forwarded;
+gl_Position=vec4(-0.75,-0.25,0.0,1.0);EmitVertex();
+gl_Position=vec4(0.75,-0.25,0.0,1.0);forwarded=line_payload;
+gl_PrimitiveID=gl_PrimitiveIDIn;gl_Layer=0;EmitVertex();EndPrimitive();'''))
 
 def check_geometry_handoff(prefix):
     """Strict test artifact reader; exported compiler data grants no permission."""
