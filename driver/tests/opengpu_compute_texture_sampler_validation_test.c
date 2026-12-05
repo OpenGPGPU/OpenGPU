@@ -4,7 +4,9 @@
 
 int main(void)
 {
-    static const struct opengpu_compute_texture_format_info expected[] = {
+    static const struct sampler_expectation {
+        unsigned char kind, depth, filterable;
+    } expected[] = {
         {0, 0, 1}, /* 0: R8 */
         {0, 0, 1}, /* 1: RG8 */
         {0, 0, 1}, /* 2: RGB8 */
@@ -87,7 +89,7 @@ int main(void)
     assert(!opengpu_validate_compute_texture_sampler(&binding, NULL, &sampler, true, false));
     assert(!opengpu_validate_compute_texture_sampler(&binding, &image, NULL, true, false));
     for (u32 f = 0; f < sizeof(expected) / sizeof(*expected); ++f) {
-        const struct opengpu_compute_texture_format_info *info = &expected[f];
+        const struct sampler_expectation *info = &expected[f];
         assert(opengpu_compute_texture_formats[f].kind == info->kind);
         assert(opengpu_compute_texture_formats[f].depth == info->depth);
         assert(opengpu_compute_texture_formats[f].filterable == info->filterable);
