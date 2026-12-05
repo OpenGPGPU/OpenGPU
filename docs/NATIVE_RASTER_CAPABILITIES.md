@@ -118,7 +118,8 @@ done
 
 The linked triangle variant captures the original polygon-offset factor and
 units, depth test and 4× D24S8 attachment from the Gallium draw. Linux ASan/UBSan
-DRM and Sv32 preflight passed. The independent walk matched the raster and
+DRM and Sv32 preflight passed again on the integrated stack at `748aedc4b`.
+The CPU fixture leaves the device fence pending. The independent walk matched the raster and
 depth-test words, the original depth GEM and five original shader programs.
 The separate depth and stencil clears produced the expected packed samples
 and preserved the allocation guard. The assertion-enabled dual-CU GJP5 replay
