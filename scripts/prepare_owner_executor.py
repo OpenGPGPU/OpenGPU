@@ -218,6 +218,7 @@ GRAPHICS_PRODUCER_ROOTS = (
 GRAPHICS_MESA_INCLUDES = frozenset((
     'compiler/glsl/gl_nir.h', 'compiler/glsl/gl_nir_linker.h',
     'compiler/glsl/glsl_to_nir.h', 'compiler/glsl/ir.h', 'compiler/glsl/standalone.h', 'compiler/nir/nir.h',
+    'compiler/shader_enums.h',
     'frontend/winsys_handle.h', 'main/mtypes.h', 'nir/nir_to_tgsi.h',
     'pipe/p_context.h', 'pipe/p_defines.h', 'pipe/p_format.h', 'pipe/p_screen.h',
     'pipe/p_shader_tokens.h', 'pipe/p_state.h',
