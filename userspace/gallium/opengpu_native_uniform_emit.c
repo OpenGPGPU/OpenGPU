@@ -769,8 +769,9 @@ int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned
 {
     struct tgsi_header header;
     const bool per_sample=version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE;
+    const bool pixel_mask=version==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION;
     if(!tokens||!out||token_words<3||token_words>4098)return -1;
-    if(!per_sample&&version!=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD)return -1;
+    if(!per_sample&&!pixel_mask&&version!=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD)return -1;
     memcpy(&header,tokens,sizeof(header));
     if(header.HeaderSize!=2||header.BodySize!=token_words-2)return -1;
 
@@ -778,7 +779,7 @@ int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned
     struct opengpu_native_sample_shader_layout sample;
     if(!opengpu_native_sample_shader_layout(OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,
         layout.varyings,layout.colors,layout.capacity,&sample))return -1;
-    const unsigned input_arrays=per_sample?sample.input_arrays:sample.sample_id_array;
+    const unsigned input_arrays=per_sample?sample.input_arrays:sample.sample_id_array+pixel_mask;
     const unsigned array_stride=sample.capacity*4;
     struct opengpu_native_ordinary_fragment compiled={.program.metadata={
         .abi_version=version,.input_arrays=input_arrays,.array_stride=array_stride,

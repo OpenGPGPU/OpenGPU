@@ -1,7 +1,7 @@
 package opengpu.graphics
 
 /** GSS1 describes the raw full-plane native shader transport. GSS2 adds protected alpha-to-coverage state for layered
-  * draws. GSS3 adds explicit interpolation and GSS4 adds the pre-shader raster sample mask.
+  * draws. GSS3 adds explicit interpolation, GSS4 adds the raster sample mask, and GSS5 adds pixel-rate mask output.
   */
 object NativeSampleTransportCapabilities {
   val base = 0x520; val wordCount = 8; val end = base + 4 * wordCount
@@ -19,6 +19,10 @@ object NativeSampleTransportCapabilities {
   val rasterMaskVersion = 4
   val rasterMaskFeatures = interpolationFeatures | (1 << 7)
   val inputVersions = (1 << 6) | (1 << 7)
+  val pixelMaskMagic = BigInt("47535305", 16)
+  val pixelMaskVersion = 5
+  val pixelMaskFeatures = rasterMaskFeatures | (1 << 8)
+  val pixelMaskInputVersions = inputVersions | (1 << FragmentInputAbi.primitive)
   // Exact maxima, one byte each: samples, varying slots, MRTs, input arrays.
   val limits = BigInt("4d041004", 16)
   val outputControlMask = 0x7ff; val sampleModes = 7
@@ -39,9 +43,16 @@ object NativeSampleTransportCapabilities {
   def wordsFor(
       alphaToCoverage: Boolean,
       fragmentInterpolation: Boolean,
-      rasterSampleMask: Boolean = false
+      rasterSampleMask: Boolean = false,
+      fragmentPixelMask: Boolean = false
   ): Seq[BigInt] =
-    if (rasterSampleMask)
+    if (fragmentPixelMask)
+      words
+        .updated(0, pixelMaskMagic)
+        .updated(2, BigInt(pixelMaskVersion))
+        .updated(3, BigInt(pixelMaskFeatures))
+        .updated(4, BigInt(pixelMaskInputVersions))
+    else if (rasterSampleMask)
       words.updated(0, rasterMaskMagic).updated(2, BigInt(rasterMaskVersion)).updated(3, BigInt(rasterMaskFeatures))
     else if (fragmentInterpolation)
       words
@@ -69,6 +80,11 @@ object NativeSampleTransportCapabilities {
         "RASTER_MASK_MAGIC" -> rasterMaskMagic,
         "RASTER_MASK_VERSION" -> BigInt(rasterMaskVersion),
         "RASTER_MASK_FEATURES" -> BigInt(rasterMaskFeatures),
+        "PIXEL_MASK_MAGIC" -> pixelMaskMagic,
+        "PIXEL_MASK_VERSION" -> BigInt(pixelMaskVersion),
+        "PIXEL_MASK_FEATURES" -> BigInt(pixelMaskFeatures),
+        "PIXEL_MASK_INPUT_VERSIONS" -> BigInt(pixelMaskInputVersions),
+        "PIXEL_MASK_FRAGMENT_VERSION" -> BigInt(FragmentInputAbi.primitive),
         "INTERPOLATION_PROGRAM_VERSION" -> BigInt(FragmentInterpolationProgram.version)
       ).map { case (n, v) =>
         s"#define $p$n 0x${v.toString(16)}u\n"

@@ -154,6 +154,7 @@ class VerilatorExecutorInputsTest(unittest.TestCase):
             (owner.SAMPLE_COVERAGE_PROFILE, 'sample_coverage_native_sample_owner_driver.cpp'),
             (owner.SAMPLE_INTERPOLATION_PROFILE, 'sample_interpolation_native_sample_owner_driver.cpp'),
             (owner.SAMPLE_RASTER_MASK_PROFILE, 'sample_raster_mask_native_sample_owner_driver.cpp'),
+            (owner.SAMPLE_PIXEL_MASK_PROFILE, 'sample_pixel_mask_native_sample_owner_driver.cpp'),
         ):
             with self.subTest(profile=profile):
                 record, built = self.fixture(profile=profile)

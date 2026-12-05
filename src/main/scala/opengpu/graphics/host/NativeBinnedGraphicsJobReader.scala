@@ -41,7 +41,8 @@ class NativeBinnedGraphicsJobReader(
     preserveChildFaultAfterCancel: Boolean = false,
     sampleShading: Boolean = false,
     fragmentInterpolationAvailable: Boolean = false,
-    rasterSampleMask: Boolean = false
+    rasterSampleMask: Boolean = false,
+    fragmentPixelMask: Boolean = false
 ) extends Module {
   require(config.xLen == 32 && commandIdWidth > 0 && commandIdWidth <= 12 && engines >= 1 && engines <= 4)
   require(
@@ -314,6 +315,7 @@ class NativeBinnedGraphicsJobReader(
         nativeAdvanced,
         geometryInput = nativeGeometry,
         sampleShading = sampleShading,
+        primitiveIdInput = fragmentPixelMask,
         fragmentInterpolationAvailable = fragmentInterpolationAvailable,
         rasterSampleMask = rasterSampleMask
       )

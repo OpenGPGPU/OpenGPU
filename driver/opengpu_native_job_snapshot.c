@@ -82,6 +82,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
        (s->alpha_to_coverage && !s->sample_inputs) ||
        (s->fragment_interpolation && !s->alpha_to_coverage) ||
        (s->raster_sample_mask && !s->fragment_interpolation) ||
+       (s->fragment_pixel_mask && !s->raster_sample_mask) ||
        (s->layered && (s->plans || !s->completion.handle)) ||
        (!s->layered && (s->layered_plans || !all_zero(&s->completion,sizeof(s->completion)))))return -EINVAL;
     count=get(s->job,J(JOB_DRAWCOUNT));stride=get(s->job,J(JOB_DRAWSTRIDE));
@@ -118,6 +119,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         unsigned char *f=states+(size_t)i*512;
         u32 tests_version=get(f,F(TESTS_VERSION));
         u32 interpolation_version=get(f,F(INTERPOLATIONPROGRAMVERSION));
+        const bool pixel_mask=get(f,F(FRAGMENT_VERSION))==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION;
         if(get(f,0)!=OPENGPU_TYPED_FRAGMENT_STATE_MAGIC || get(f,1)!=512 || get(f,2)!=1 ||
             get(f,3)!=4 || get(f,F(HEADER_HANDLE))!=i ||
             !identity(f,F(HEADER_CONTEXT),F(HEADER_PASS),F(HEADER_GENERATION),s) ||
@@ -126,6 +128,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
             get(f,F(FRAGMENT_UNIFORMS_VERSION)) || get(f,F(FRAGMENT_UNIFORMS_ADDRESS)) ||
             get(f,F(FRAGMENT_RESOURCES_VERSION)) || get(f,F(FRAGMENT_RESOURCES_ADDRESS)) ||
             get(f,F(IMAGE_VERSION)) || get(f,F(IMAGE_ADDRESS)) ||
+            (pixel_mask && !s->fragment_pixel_mask) ||
             tests_version>OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE ||
             (tests_version==OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE && !s->alpha_to_coverage) ||
             !opengpu_native_raster_mask_legal(get(f,F(RASTERMASK)), get(f,F(FRAGMENT_SAMPLEMODE)),
@@ -140,6 +143,8 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         if(p->draw_index>=count || plans[p->draw_index] || p->state_handle>=state_count)goto done;
         plans[p->draw_index]=p;d=draws+(size_t)p->draw_index*stride;f=states+(size_t)p->state_handle*512;
         const bool gs=s->layered && get(d,0)==OPENGPU_NATIVE_GEOMETRY_DRAW_MAGIC;
+        const bool pixel_mask=get(f,F(FRAGMENT_VERSION))==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION;
+        if(gs && pixel_mask)goto done;
         if((gs ? !layered_header(d,OPENGPU_NATIVE_GEOMETRY_DRAW_MAGIC,2,2048) :
             !header(d,OPENGPU_NATIVE_BINNED_DRAW_MAGIC,2048)) || get(d,D(STATE))!=p->state_handle ||
             !identity(d,D(VERTEX_GEOMETRY_VERTEX_INPUT_IDENTITY_CONTEXT),D(VERTEX_GEOMETRY_VERTEX_INPUT_IDENTITY_PASS),
@@ -221,6 +226,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         profile.varyings=get(f,F(FRAGMENT_VARYINGSLOTS));profile.colors=get(f,F(FRAGMENT_COLORSLOTS));
         profile.staging_bytes=get(s->frame,FW(SCRATCHSTRIDE));profile.owned_uniforms=roots.present[1];profile.geometry_inputs=gs;
         profile.sample_inputs=s->sample_inputs;
+        profile.primitive_inputs=profile.version==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION;
         profile.fragment_interpolation=get(f,F(INTERPOLATIONPROGRAMVERSION))==
             OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION;
         ret=opengpu_native_program_snapshot_append(owner,&p->fragment_program,&profile,copy->copy,copy->context,&program);

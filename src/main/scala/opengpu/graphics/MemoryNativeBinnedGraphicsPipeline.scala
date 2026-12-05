@@ -30,7 +30,8 @@ case class NativeBinnedGraphicsConfig(
     nativeGeometry: Boolean = false,
     sampleShading: Boolean = false,
     fragmentInterpolation: Boolean = false,
-    rasterSampleMask: Boolean = false
+    rasterSampleMask: Boolean = false,
+    fragmentPixelMask: Boolean = false
 ) {
   renderTargetExtent.foreach { case (width, height) =>
     require(
@@ -63,6 +64,7 @@ case class NativeBinnedGraphicsConfig(
     !rasterSampleMask || fragmentInterpolation,
     "the raster sample mask requires the protected interpolation stage"
   )
+  require(!fragmentPixelMask || rasterSampleMask, "fragment pixel masks require the GSS4 services")
   require(engines >= 1 && engines <= 4 && vertex.varyings == fragment.varyings && fragment.colors == 4)
   payload.foreach(q => require(q.owners >= engines + 1, "vertex and fragment engines need distinct payload owners"))
 }
