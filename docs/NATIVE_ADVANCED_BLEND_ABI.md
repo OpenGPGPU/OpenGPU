@@ -161,6 +161,7 @@ Use the replay command below with the listed domain and equation. Omit
 | `exclusion` | triangle | RGBA32F | 69,107 |
 | `hsl_hue` | quad | sRGB | 93,281 |
 | `hsl_saturation` | isoline | RGBA32F | 60,437 |
+| `hsl_color` | triangle | sRGB | 66,557 |
 
 Use the Linux Mesa environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
