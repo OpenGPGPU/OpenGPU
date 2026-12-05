@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Build the assertion-enabled compact GJP5 replay executor from source."""
+import argparse
+import fcntl
+import json
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+from build_native_flashsim import digest
+from compute_owner_protocol import strict_json
+from generate_owner_verilator import FLAGS
+from native_graphics_uniform_oracle import require
+from native_joint_geometry_live_oracle import profile_words
+from native_sample_owner_controller import regular
+from prepare_owner_executor import DEFAULT_DEPENDENCIES, driver_files
+from qualify_native_product_compiled import TOP, hierarchy_control, hierarchy_plan, simulation_inputs, tree_hashes, write_json
+
+ROOT = Path(__file__).resolve().parents[1]
+SRAM = 'depends/asap7_sram_0p0'
+DRIVER = (*driver_files('native'), 'scripts/native_verilator_initial_time.hpp')
+INCLUDES = tuple(name for name in DEFAULT_DEPENDENCIES if not name.startswith('scripts/flashsim_native/'))
+RTL_SOURCES = ('build.sbt', 'project', 'src/main', SRAM,
+               'src/test/scala/opengpu/system/TessellationNativeHostElaborationSpec.scala',
+               'src/test/scala/opengpu/system/PrepareOwnerResourceImageFloatHost.scala',
+               'src/test/scala/opengpu/testutil/GraphicsTestResolution.scala')
+GENERATION = 'opengpu-gjp5-verilator-generation-v1'
+EXECUTOR = 'opengpu-gjp5-verilator-executor-v1'
+LOCK = '.gjp5-verilator-executor.lock'
+PREFIX = 'V' + TOP
+
+
+def git(*args, cwd=ROOT):
+    return subprocess.check_output(['git', *args], cwd=cwd)
+
+
+def check_source(revision):
+    require(isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{40}', revision), 'invalid GJP5 source revision')
+    sources = (*RTL_SOURCES, *DRIVER, *INCLUDES)
+    status = subprocess.run(['git', 'diff', '--quiet', revision, '--', *sources], cwd=ROOT)
+    require(status.returncode == 0 and not git('ls-files', '--others', '--exclude-standard', '--', *sources),
+            'GJP5 RTL or native driver sources differ from the recorded revision')
+
+
+def sram_models(repository, revision):
+    pin = git('ls-tree', revision, SRAM).split()[2].decode()
+    return b'\n\n'.join(git('show', f'{pin}:generated/verilog/srambank_64x4x{width}_6t122.v',
+                           cwd=repository).rstrip() for width in (32, 64)) + b'\n\n'
+
+
+def driver_makefile(target):
+    path = target / 'driver-time.mk'
+    name = Path(DRIVER[0]).stem
+    header = shlex.quote(str(ROOT / DRIVER[-1]))
+    # The fallback defines one external function. Verilator's global -CFLAGS
+    # also reach all generated and runtime objects.
+    path.write_text(f'{name}.o: private CPPFLAGS += -include {header}\n')
+    return path
+
+
+def bounded(command, memory_mib, timeout, log):
+    print(f'{log.stem} … {log}', flush=True)
+    with log.open('xb') as stream:
+        result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/run_owner_bounded.py'),
+                                 '--memory-mib', str(memory_mib), '--timeout-seconds', str(timeout),
+                                 '--', *command], cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT)
+    require(result.returncode == 0, f'{log.stem} failed with status {result.returncode}. See {log}')
+
+
+def prepare(out, firtool, sram, jobs, build_memory_mib):
+    require(out.is_relative_to(ROOT / '.artifacts'), 'GJP5 output must be inside this checkout’s .artifacts')
+    require(jobs > 0 and build_memory_mib > 0, 'C++ jobs and memory must be positive')
+    revision = git('rev-parse', 'HEAD').decode().strip()
+    check_source(revision)
+    sram_source = sram_models(sram, revision)
+    driver = {str(ROOT / name): digest(regular(ROOT / name)) for name in DRIVER}
+    include = {ROOT / name: digest(regular(ROOT / name)) for name in INCLUDES}
+    out.mkdir(parents=True)
+
+    firrtl, rtl = out / 'host.fir', out / 'rtl'
+    bounded(['sbt', '-batch', '-J-Xmx4g', '-J-XX:ActiveProcessorCount=4', '-Dopengpu.productQualification=0',
+             'Test / runMain opengpu.system.PrepareProtectedJointOwnerHost '
+             + json.dumps(str(firrtl)) + ' --compact-joint-geometry-checked-textures'],
+            12288, 900, out / 'elaboration.log')
+    bounded([str(firtool), str(firrtl), '-format=fir', '--mlir-disable-threading', '--split-verilog', f'-o={rtl}',
+             '--lowering-options=disallowLocalVariables,disallowPackedArrays',
+             '--enable-layers=Verification,Verification.Assert'], 10240, 900, out / 'lowering.log')
+    firrtl.unlink()
+    macro_file = rtl / 'NativeFourEngineSramModels.sv'
+    with macro_file.open('xb') as stream:
+        stream.write(sram_source)
+    with (rtl / 'filelist.f').open('a') as sources:
+        sources.write(macro_file.name + '\n')
+    inputs, directories = simulation_inputs(rtl)
+    rtl_hashes = tree_hashes(rtl)
+    target = out / 'verilator'
+    target.mkdir()
+    model = target / 'model'
+    control = target / 'hierarchy.vlt'
+    filelist = target / 'inputs.f'
+    control.write_text(hierarchy_control(hierarchy_plan(rtl_hashes, 'fp32')))
+    filelist.write_text(''.join(json.dumps(str(path)) + '\n' for path in inputs))
+
+    cxxflags = ['-I', str(ROOT / 'scripts')]
+    sdk_flags, ldflags = [], []
+    compiler = shutil.which('c++')
+    if sys.platform == 'darwin':
+        compiler = subprocess.check_output(['xcrun', '--find', 'clang++'], text=True).strip()
+        sdk_flags = ['-isysroot', subprocess.check_output(['xcrun', '--show-sdk-path'], text=True).strip()]
+        cxxflags.extend(sdk_flags)
+        ldflags = ['-LDFLAGS', shlex.join(['-Wl,-ld_classic', *sdk_flags])]
+    make = shutil.which('gmake') or shutil.which('make')
+    verilator = shutil.which('verilator')
+    require(make and compiler and verilator, 'Verilator, GNU Make and a C++ compiler are required')
+    driver_flags = driver_makefile(target)
+    inputs_hashes = {path: digest(regular(path)) for path in (filelist, control, driver_flags)}
+
+    with (target / LOCK).open('xb') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        bounded([verilator, *FLAGS, '--top-module', TOP, '--prefix', PREFIX, '--Mdir', str(model),
+                 '-F', str(filelist), str(control), '--exe', '-o', 'native_product_driver',
+                 '-CFLAGS', shlex.join(cxxflags), *ldflags, *('-I' + str(path) for path in directories),
+                 str(ROOT / DRIVER[0])], 28672, 1800, out / 'verilation.log')
+        generated = tree_hashes(model)
+        require(f'{PREFIX}.h' in generated and f'{PREFIX}.mk' in generated and
+                any(name.endswith('.cpp') for name in generated), 'Verilator did not generate a usable GJP5 model')
+        generation = target / 'generation.json'
+        write_json(generation, dict(schema=GENERATION, head=revision, top=TOP, rtl=str(rtl),
+                                    rtl_sha256=rtl_hashes, driver_sha256=driver, model_sha256=generated))
+
+        command = [make, '-C', str(model), '-f', f'{PREFIX}.mk', '-f', str(driver_flags), f'-j{jobs}',
+                   'CXX=' + compiler, 'OPT_FAST=-O1', 'OPT_SLOW=-O0', 'OPT_GLOBAL=-O1']
+        if sdk_flags:
+            command.append('CXXFLAGS=' + shlex.join(sdk_flags))
+        bounded(command, build_memory_mib, 6800, out / 'compile.log')
+        binary = regular(model / 'native_product_driver')
+        profile = target / 'profile.json'
+        bounded([str(binary), '--probe-joint-geometry-profile', str(profile)], 4096, 180, out / 'probe.log')
+        profile_words(strict_json(regular(profile)), checked_textures=True)
+        check_source(revision)
+        require(rtl_hashes == tree_hashes(rtl), 'GJP5 RTL changed during compilation')
+        identities = inputs_hashes | include | {Path(path): sha for path, sha in driver.items()} | {
+            model / name: sha for name, sha in generated.items()}
+        require(all(digest(regular(path)) == sha for path, sha in identities.items()),
+                'GJP5 Verilator build input changed during compilation')
+        write_json(target / 'executor.json', dict(schema=EXECUTOR, backend='verilator', head=revision,
+            executable=str(binary), executable_sha256=digest(binary), generation_sha256=digest(generation),
+            profile_sha256=digest(profile)))
+    print(f'Verified GJP5 discovery from {binary}', flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--firtool', type=Path, required=True)
+    parser.add_argument('--sram-source', type=Path, default=ROOT / SRAM)
+    parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--build-memory-mib', type=int, default=12288)
+    args = parser.parse_args()
+    prepare(args.output.resolve(), args.firtool.resolve(strict=True), args.sram_source.resolve(strict=True),
+            args.jobs, args.build_memory_mib)
+
+
+if __name__ == '__main__':
+    main()

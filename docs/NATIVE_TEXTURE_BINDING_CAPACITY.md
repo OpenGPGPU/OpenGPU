@@ -196,6 +196,21 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --checked-textures \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
 ```
 
+The Verilator route elaborates the same compact factory with inline assertions
+and the pinned SRAM simulation models. Use the pinned Mesa build environment
+for replay. Set `FIRTOOL` to the Chisel-pinned firtool executable and initialize
+the `depends/asap7_sram_0p0` submodule. A linked worktree can pass the submodule
+checkout with `--sram-source`. The preparer reads the macro sources from the
+pinned commit.
+
+```sh
+gjp5_out="$PWD/.artifacts/gjp5-verilator"
+python3 -B scripts/prepare_joint_geometry_verilator.py \
+  --firtool "$FIRTOOL" --output "$gjp5_out" --jobs 4 --build-memory-mib 16384
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --checked-textures \
+  --executor-build "$gjp5_out/verilator" --dut-dir "$gjp5_out/rtl" --timeout 14400
+```
+
 ```sh
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.SixStageTextureSpec opengpu.graphics.NativeShaderTextureUnitSpec opengpu.system.TessellationNativeRecordKernelAbiSpec'
