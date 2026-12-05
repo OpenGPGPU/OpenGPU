@@ -499,6 +499,43 @@ discovery input. For a device replay, prepare the full owner with
 the value 5 in the RGBA32F attachment and checks that only samples 0 and 2
 change across both color targets and packed depth.
 
+## Pixel-rate shader sample masks
+
+GSS5 admits the ordinary primitive ABI8 when an indexed fragment shader
+writes `gl_SampleMask` at pixel rate. ABI8 carries the full incoming coverage
+and uses the existing fragment output control word for the shader mask. A
+higher minimum sample rate selects the ABI6 variant of the same linked
+program. The protected submitter checks the exact GSS5 record before admitting
+ABI8.
+
+The Linux Mesa ASan/UBSan preflight passed both variants through the original
+Gallium draw, DRM snapshot and modeled retirement. The same preflight passed
+with GSS3 and GSS4 profiles. Use the Gallium preflight above with
+`SAMPLE_PIXEL_MASK_WORDS` to reproduce the ABI8 and ABI6 transition.
+The generated header matched Linux discovery. Eight owner profile checks,
+two focused state reader cases and the complete dual-CU layering connection
+check passed.
+
+```sh
+python3 -B scripts/test_native_sample_transport.py
+python3 -B scripts/test_native_layered_submit.py
+python3 -B scripts/test_prepare_native_sample_owner.py
+sbt -batch 'runMain opengpu.elaboration.EmitNativeSampleTransportAbi --check' \
+  'testOnly opengpu.system.NativeOwnerHostProfileSpec' \
+  'testOnly opengpu.graphics.TypedFragmentStateReaderSpec -- -z "admit pixel-rate"'
+sbt -J-Xmx8G -batch -Dopengpu.fullHostQualification=1 \
+  'Test / runMain opengpu.system.PrepareOwnerResourceSampleHost --fragment-pixel-mask --check-connections'
+```
+
+For the pending device replay, prepare an assertion-enabled GSS5 owner with
+`prepare_native_owner_flashsim.py --stage prepare --sample-pixel-mask
+--inline-assertions` and build its `native-sample` executor. Run
+`native_sample_owner_controller.py --gallium-draw-pixel-mask` with the
+`native-five-geometry --sample-draw-pixel-mask-live userspace/tests/native_sample_essl
+{ipc}/profile.bin {ipc}` producer. Raster coverage is `0xb`, the shader writes
+`0xa`, and alpha-to-coverage contributes `0x7`. The oracle checks both color
+targets and packed depth, with sample 1 storing the incoming coverage 11.
+
 ## Complete sample owner preparation
 
 `PrepareOwnerResourceSampleHost --describe` describes only the new factory.
