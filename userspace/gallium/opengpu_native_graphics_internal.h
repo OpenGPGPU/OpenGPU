@@ -13,6 +13,8 @@ int opengpu_native_graphics_program_sources_checked(struct pipe_context *,
     struct opengpu_native_graphics_sources *);
 int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request *,
     const struct opengpu_native_runtime *,unsigned,bool,bool,struct opengpu_native_draw_encoding *);
+void opengpu_native_fragment_state_init(struct opengpu_typed_fragment_state *, unsigned context,
+    unsigned pass, unsigned generation, unsigned handle, unsigned engines, unsigned sample_mode);
 int opengpu_native_sample_cache_install(struct pipe_context *,const void *,size_t,
     const struct opengpu_native_shader_layout *);
 int opengpu_native_sample_cache_read(struct pipe_context *,void *,size_t,unsigned *);

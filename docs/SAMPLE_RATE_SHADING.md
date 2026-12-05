@@ -404,8 +404,14 @@ and base vertex, and the accepted DRM fence in the CPU retirement fixture.
 The 4× draw uses alpha-to-coverage, shader sample positions and masks,
 RGBA8 and RGBA32F targets, and D24S8 depth. The clear check covered the raw
 RGBA8 and depth samples and guard bytes. The AArch64 kernel module linked
-against the prepared kernel. GPU image replay of this entry point, Gallium
-resolve and GL extension exposure remain pending.
+against the prepared kernel.
+
+Gallium `blit` submits same-format multisample resolves through the same
+protected owner. The CPU preflight checked 4× RGBA8 averaging, 2× RGBA32F
+sample-zero selection and 4× packed D24S8. It verified the original read-only
+source and write-only destination GEM views, exact clipped byte ranges across
+four tiles, and the retirement fence. GPU image replay of these ordinary draw
+and blit entry points and GL extension exposure remain pending.
 
 Run with the pinned Mesa and Linux compiler environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
