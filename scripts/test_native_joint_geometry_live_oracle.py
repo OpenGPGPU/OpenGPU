@@ -1772,24 +1772,25 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'MRT3 byte'):
                         verify_mesa_images(original, output, validated, first, owned)
 
-    def test_compressed_recovery_requires_two_draws_using_one_framebuffer(self):
+    def test_compressed_recovery_requires_disjoint_output_attachments(self):
         images = [{'allocation': 4096 * (index + 1), 'allocationBytes': 4096,
-                   'imageOffset': 0, 'imageBytes': ORDINARY_MASK_PITCH * 4} for index in range(4)]
-        rows = [{'record': index, 'domain': 0, 'pass': index + 1, 'generation': index + 1, 'images': images}
+                   'imageOffset': 0, 'imageBytes': ORDINARY_MASK_PITCH * 4} for index in range(8)]
+        rows = [{'record': index, 'domain': 0, 'pass': index + 1, 'generation': index + 1,
+                 'images': images[4 * index:4 * (index + 1)]}
                 for index in range(2)]
         layout = {'context': 7, 'cpuPreflight': False, 'ordinaryDraw': True, 'galliumInputs': True,
                   'compressedReadFaultRecovery': True, 'records': rows}
         options = dict(ordinary_domain=0, pixel_mask=True, compressed_recovery=True)
         with tempfile.TemporaryDirectory() as tmp:
             memory = Path(tmp) / 'original.memory'
-            sparse(memory, {image['allocation']: expected_image(i, pixel_mask=True, ordinary=True, rendered=False)
+            sparse(memory, {image['allocation']: expected_image(i % 4, pixel_mask=True, ordinary=True, rendered=False)
                             for i, image in enumerate(images)})
             with SparseMemory(memory) as before:
                 _, checked = mesa_records(layout, before, **options)
                 self.assertEqual([row['pass'] for row in checked], [1, 2])
-                self.assertEqual(checked[0]['images'], checked[1]['images'])
-                rows[1] = dict(rows[1], images=images[::-1])
-                with self.assertRaisesRegex(ValueError, 'changed the original framebuffer'):
+                self.assertEqual(checked[1]['images'], images[4:])
+                rows[1] = dict(rows[1], images=[images[0], *images[5:]])
+                with self.assertRaisesRegex(ValueError, 'aliased original Mesa image backing'):
                     mesa_records(layout, before, **options)
 
     def test_geometry_continuation_rejects_republished_old_ram(self):
