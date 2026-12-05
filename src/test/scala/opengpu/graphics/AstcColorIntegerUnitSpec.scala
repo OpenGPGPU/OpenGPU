@@ -105,9 +105,6 @@ class AstcColorIntegerUnitSpec extends AnyFlatSpec {
       Seq(14, 14, 15, 15, 15, 15, 15, 16, 16, 16, 16, 16, 16, 16, 17, 17)
     )
   ).map(_.flatten)
-  private def reverse128(v: BigInt): BigInt = {
-    var out = BigInt(0); for (i <- 0 until 128 if v.testBit(i)) out |= BigInt(1) << (127 - i); out
-  }
   private def decode(block: BigInt, count: Int, colorBits: Int, bitOffset: Int): (Int, Int, Vector[Int]) = {
     if (count < 2 || count > 18 || (count & 1) != 0 || colorBits < 0 || colorBits >= 128)
       return (1, 0, Vector.fill(18)(0))
@@ -116,9 +113,9 @@ class AstcColorIntegerUnitSpec extends AnyFlatSpec {
     val need = needed(count, q)
     if (bitOffset + need > 128) return (1, q, Vector.fill(18)(0))
     val bits = bitsPer(q); val trits = tritPer(q) != 0; val quints = quintPer(q) != 0
-    val stream = reverse128(block); var off = bitOffset; var lc = 0; var hc = 0
+    var off = bitOffset; var lc = 0; var hc = 0
     val res = Array.fill(count)(0); val tq = Array.fill(22)(0)
-    def read(n: Int): Int = { val v = ((stream >> off) & ((BigInt(1) << n) - 1)).toInt; off += n; v }
+    def read(n: Int): Int = { val v = ((block >> off) & ((BigInt(1) << n) - 1)).toInt; off += n; v }
     for (i <- 0 until count) {
       res(i) = read(bits)
       if (trits) {

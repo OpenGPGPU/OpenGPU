@@ -7,6 +7,8 @@
 #include "gpu_abi.h"
 #include "opengpu_compute_resource_abi.h"
 #include "opengpu_native_preflight_abi.h"
+#include "opengpu_native_binned_abi.h"
+#include "opengpu_texture_image_format_abi.h"
 
 /* GCR1 is guaranteed only by ABI >= 2. Its presence bit guarantees GNP1;
  * no unadvertised optional MMIO address is probed. Every GNP1 field is exact:
@@ -42,6 +44,32 @@ static inline bool opengpu_read_native_preflight_support(
         if (read_reg(context, OPENGPU_NATIVE_PREFLIGHT_CAPABILITIES + 4u * i) != expected[i])
             return false;
     *transport = true;
+    return true;
+}
+
+/* Verified GNP1 implies native input discovery and the GTF1 aperture.
+ * Older format catalogs keep their original admission policy. */
+static inline bool opengpu_native_compressed_texture_formats_supported(
+    bool native_preflight, unsigned long long mmio_bytes, void *context,
+    u32 (*read_reg)(void *, u32))
+{
+    const u32 base = OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITIES;
+    const u32 expected[] = {
+        OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_MAGIC,
+        OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS,
+        1u,
+        OPENGPU_TEXTURE_FORMAT_BITS,
+        OPENGPU_TEXTURE_FORMAT_COUNT,
+        0xffffffffu, 0xffffffffu,
+        OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAP_IMAGE_SWIZZLE |
+            OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAP_COUNT_AUTHORITATIVE
+    };
+
+    if (!native_preflight || !read_reg || mmio_bytes < base + sizeof(expected))
+        return false;
+    for (unsigned int i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i)
+        if (read_reg(context, base + 4u * i) != expected[i])
+            return false;
     return true;
 }
 #endif

@@ -3,12 +3,19 @@ package opengpu.graphics
 import chisel3._
 import chisel3.util._
 
+private[graphics] object AstcVoidExtent {
+  def legalLdr(block: UInt): Bool = {
+    val ordered = block(24, 12) < block(37, 25) && block(50, 38) < block(63, 51)
+    !block(9) && block(11, 10).andR && (block(63, 12).andR || ordered)
+  }
+}
+
 /** Bounded ASTC LDR block decoder for void-extent (single-color) blocks.
   *
   * A 2D void-extent block has block-mode bits [8:0] equal to0x1FC, bits10/11 set, a dynamic-range bit9 of zero for LDR,
   * and UNORM16 A/B/G/R components in bits127:64. This owner decodes those constant-color blocks. Non-void blocks are
   * reported as unsupported and HDR or reserved-bit violations as illegal; both return the ASTC error color (opaque
-  * magenta). Weight, partition and endpoint decoding for general LDR blocks remains open.
+  * magenta). Ordinary sampling uses the general ASTC decoder.
   */
 object AstcLdrBlockStatus { val constant = 0; val unsupported = 1; val illegal = 2 }
 
@@ -40,9 +47,7 @@ class AstcLdrBlockDecoder extends Module {
   private val constant =
     VecInit(unorm16(block(79, 64)), unorm16(block(95, 80)), unorm16(block(111, 96)), unorm16(block(127, 112)))
   private val voidExtent = block(8, 0) === "h1fc".U
-  private val ldr = !block(9)
-  private val reserved = block(11) && block(10)
-  private val legal = voidExtent && ldr && reserved
+  private val legal = voidExtent && AstcVoidExtent.legalLdr(block)
   when(io.in.fire) {
     result := 0.U.asTypeOf(result); result.tag := io.in.bits.tag
     result.status := Mux(

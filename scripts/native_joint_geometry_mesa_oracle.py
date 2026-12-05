@@ -18,6 +18,10 @@ IMAGE_OFFSET = 64
 IMAGE_WIDTH = 4
 IMAGE_HEIGHT = 4
 IMAGE_BYTES = IMAGE_HEIGHT * FRAME_PITCH
+ASTC_FOOTPRINTS = ((4, 4), (5, 4), (5, 5), (6, 5), (6, 6), (8, 5), (8, 6), (8, 8),
+                   (10, 5), (10, 6), (10, 8), (10, 10), (12, 10), (12, 12))
+COMPRESSED_FORMATS = (*range(54, 64), *range(65, 65 + 2 * len(ASTC_FOOTPRINTS)))
+COMPRESSED_FORMAT_SET_COUNT = (len(COMPRESSED_FORMATS) + 3) // 4
 WIDE_ATTRIBUTES = 16
 PATCH_ARRAY_FIRST_VERTEX = 256
 ATTRIBUTE_ROW_BYTES = (WIDE_ATTRIBUTES - 1) * 16
@@ -161,7 +165,8 @@ def amplified_primitives(domain, level):
 def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False,
                  patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
-                 tessellation_mode=None, paired_recovery=False, indexed_blend=False, advanced_blend=None,
+                 tessellation_mode=None, paired_recovery=False, compressed_recovery=False,
+                 indexed_blend=False, advanced_blend=None,
                  advanced_srgb=False, advanced_barrier=False):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
@@ -195,6 +200,10 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         require(advanced_blend, 'framebuffer barrier requires advanced blend')
         required_flags(value, dict(framebufferBarrier=True))
         fields.add('framebufferBarrier')
+    if compressed_recovery:
+        require(ordinary and not preflight, 'compressed recovery requires a live ordinary draw')
+        required_flags(value, dict(compressedReadFaultRecovery=True))
+        fields.add('compressedReadFaultRecovery')
     if cross_context:
         require(patch_recipe in PATCH_LAYOUTS and patch_endpoints and not (ordinary or uniform_recovery),
                 'context switching requires original patch endpoints')
@@ -221,7 +230,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         per_domain = len(PATCH_ENDPOINT_VARIANTS)
     else:
         per_domain = len(UNIFORM_RECOVERY_CASES) if uniform_recovery else 2 if vertex_mutation or uniform_rebind else 1
-    count = (2 if advanced_barrier else 1) if ordinary else RECORDS * per_domain
+    count = (2 if advanced_barrier or compressed_recovery else 1) if ordinary else RECORDS * per_domain
     require(context and type(records) is list and len(records) == count, 'invalid Mesa geometry record set')
     pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
     offset = 0 if ordinary else IMAGE_OFFSET
@@ -232,7 +241,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                 'invalid Mesa geometry record fields')
         domain = ordinary_domain if ordinary else index // per_domain
         variant = index % per_domain
-        ordinary_pass = 2 + index if advanced_blend else 1
+        ordinary_pass = (2 if advanced_blend else 1) + index
         required_flags(row, {'record': index, 'domain': domain, 'pass': ordinary_pass if ordinary else 11 + index,
                              'generation': ordinary_pass if ordinary else 41 + index})
         if cross_context:
@@ -398,6 +407,100 @@ def fold_vertex_attributes(signature, vertex, *, full_patch=False):
     return signature
 
 
+def astc_linear(value):
+    if value == 65535:
+        return 1.0
+    fraction = value / 65536
+    _, exponent = math.frexp(fraction)
+    half_step = math.ldexp(1.0, max(-24, exponent - 11))
+    return math.floor(fraction / half_step) * half_step
+
+
+def srgb_linear(byte):
+    encoded = byte / 255
+    return encoded / 12.92 if encoded <= 0.04045 else ((encoded + 0.055) / 1.055) ** 2.4
+
+
+def compressed_catalog_texel(stage, mip, format_set):
+    # Native stage IDs in original Gallium shader order, omitting the TCS
+    # texture that keeps the tessellation levels at one.
+    slot = (0, 5, 3, 1).index(stage)
+    require(0 <= format_set < COMPRESSED_FORMAT_SET_COUNT, 'invalid compression format set')
+    format_id = COMPRESSED_FORMATS[(4 * format_set + slot) % len(COMPRESSED_FORMATS)]
+    footprint = (0, 0)
+    if format_id >= 65:
+        footprint = ASTC_FOOTPRINTS[(format_id - 65) // 2]
+        color = ((34, 124, 186, 224), (237, 57, 97, 178))[mip]
+        endpoint_integers = bytes(byte for byte in color for _ in range(2))
+        block = (0x42 | (12 << 13) | (int.from_bytes(endpoint_integers, 'little') << 17)).to_bytes(16, 'little')
+        if format_id % 2 == 0:
+            rgba = (*(srgb_linear(byte) for byte in color[:3]), color[3] / 255)
+        else:
+            rgba = tuple(astc_linear(257 * byte) for byte in color)
+    elif format_id >= 60:
+        signed = format_id in (61, 63)
+        rg = format_id in (62, 63)
+        red, green = (((51, -80), (-64, 32)) if signed else ((192, 48), (64, 100)))[mip]
+        block = bytes([red & 255]) + bytes(7)
+        if rg:
+            block += bytes([green & 255]) + bytes(7)
+        # EAC table zero, selector zero and encoded multiplier zero.
+        denominator = 1023 if signed else 2047
+        bias = 0 if signed else 4
+        rgba = ((8 * red + bias - 3) / denominator, (8 * green + bias - 3) / denominator if rg else 0, 0, 1)
+    else:
+        if format_id in (56, 57):
+            block = bytes.fromhex(('4060800200000000', '40608000ffff0000')[mip])
+            # Five-bit differential bases with no deltas. In the second mip
+            # selector 2 is transparent for a non-opaque block.
+            colors = ((68, 101, 134, 255), (0, 0, 0, 0))[mip]
+        else:
+            r, g, b = ((4, 7, 10), (11, 5, 1))[mip]
+            alpha = (108, 155)[mip] if format_id in (58, 59) else 255
+            block = bytes([17 * r, 17 * g, 17 * b]) + bytes(5)
+            if format_id in (58, 59):
+                block = bytes([alpha]) + bytes(7) + block
+            colors = (17 * r + 2, 17 * g + 2, 17 * b + 2, alpha)
+        convert = srgb_linear if format_id in (55, 57, 59) else lambda byte: byte / 255
+        rgba = (*(convert(byte) for byte in colors[:3]), colors[3] / 255)
+    return format_id, footprint, block, rgba
+
+
+def compressed_signature(stage, mip, format_set):
+    _, _, _, rgba = compressed_catalog_texel(stage, mip, format_set)
+    signature = bits(rgba[0])
+    for value, rotation in zip(rgba[1:], (7, 13, 21)):
+        word = bits(value)
+        signature ^= ((word << rotation) | (word >> (32 - rotation))) & 0xffffffff
+    return signature
+
+
+def compressed_mip(stage, mip, format_set=None):
+    width, height = 17 >> mip, 13 >> mip
+    if format_set is not None and stage != 4:
+        format_id, footprint, block, _ = compressed_catalog_texel(stage, mip, format_set)
+    elif stage in (0, 5):
+        format_id, footprint = (68, (5, 4)) if stage == 0 else (91, (12, 12))
+        red, green = ((0x20, 0xa0), (0x80, 0x40))[mip]
+        block = bytes.fromhex('fcfdffffffffffff') + struct.pack('<4H', red * 257, green * 257, 0, 65535)
+    else:
+        footprint = (0, 0)
+        if stage == 4:
+            format_id, block = 54, b'\xff' * 3 + b'\0' * 5
+        elif stage == 3:
+            format_id = 63
+            block = bytes.fromhex(('7ff0ffffffffffff', '81f06db6db6db6db')[mip]) + b'\0' * 8
+        else:
+            require(stage == 1, 'invalid compressed graphics stage')
+            format_id, block = 59, b'\0' * 9 + bytes((mip * 0x44,)) + b'\0' * 6
+    bw, bh = footprint if footprint != (0, 0) else (4, 4)
+    row = block * ((width + bw - 1) // bw)
+    pitch = (len(row) + 63) & -64
+    rows = (height + bh - 1) // bh
+    padding = b'\xa5' * (pitch - len(row))
+    return format_id, footprint, len(block), pitch, rows * pitch, (row + padding) * (rows - 1) + row
+
+
 def checked_texture_graph(memory, satp, identity, geometry, words, row):
     colors = (0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00)
     first_array_colors = (0x11000080, 0x22008000, 0x33000044, 0x44550000, 0x550000ff, 0x66006000)
@@ -408,10 +511,11 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
     sampler_arrays = row.get('samplerArrays', False)
     buffers = row.get('bufferTextures', False)
     gather = row.get('gatherTextures', False)
+    compressed = row.get('compressedTextures', False)
     shadow = row.get('shadowGatherTextures', False)
     ordinary = row.get('ordinaryDraw', False)
     if ordinary:
-        require(sum((sampler_arrays, buffers, multisample, layered, gather, border, shadow)) == 1,
+        require(sum((sampler_arrays, buffers, multisample, layered, gather, border, shadow, compressed)) == 1,
                 'unexpected ordinary texture fixture')
         units = tuple(range(16)) if sampler_arrays else (0,)
     else:
@@ -429,6 +533,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
         stride = sample_pitch * ms_layers * sample_count
     original_page = None
     ordinary_pages = set()
+    compressed_fragment_line = None
     for stage, color in enumerate(colors):
         first = (181 + 10 * stage) if stage < 3 else (226 + 10 * (stage - 3))
         root, active, *mapping = geometry[first:first + 10]
@@ -449,6 +554,8 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
             pitch, plane_pitch, texel_bytes = 4, 0, 4
             encoded_buffer = (0, 0, 0)
             encoded_multisample = (0, 0)
+            block_4x4 = 0
+            footprint = (0, 0)
             mip = None
             if unit == selected_unit and buffers:
                 target, pitch = 5, 0
@@ -458,6 +565,12 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                                  words(resource[14] + binding[9] * 64, 16) == (0,) * 16)
                 require(empty_sampler,
                         f'checked buffer stage {stage} acquired a sampler')
+            elif unit == selected_unit and compressed:
+                width, height = 17, 13
+                format_set = row.get('compressedFormatSet')
+                format_id, footprint, texel_bytes, pitch, mip_offset, expected = compressed_mip(stage, 0, format_set)
+                _, _, _, mip_pitch, _, mip = compressed_mip(stage, 1, format_set)
+                block_4x4 = int(footprint == (0, 0))
             elif unit == selected_unit and gather:
                 width = height = 4
                 pitch = 16
@@ -570,7 +683,8 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     image[15:18] == extent and image[28:31] == encoded_buffer and
                     level[:9] == (0x47584c01, 128, 1, *identity, image[22], target, 0) and
                     level[9:12] == extent and level[13:28] == (
-                        width, height, 1, layers, pitch, 0, 0, 0, plane_pitch, 0, 0, texel_bytes, *encoded_buffer) and
+                        width, height, 1, layers, pitch, 0, 0, 0, plane_pitch, 0, block_4x4, texel_bytes,
+                        *encoded_buffer) and level[28:30] == footprint and
                     level[30:32] == encoded_multisample,
                     f'checked stage {stage} changed the view for unit {unit}')
             address = physical(memory, satp, level[12], length, 3)
@@ -579,15 +693,23 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                 if shadow:
                     offset = (0, 1, 6)[domain] * plane_pitch
                 if mip is not None:
-                    offset = first_face * plane_pitch
+                    if compressed:
+                        second_layout = (8, 6, 1, 1, mip_pitch, 0, 0, 0, 0, 0, block_4x4, texel_bytes, 0, 0, 0)
+                    else:
+                        offset = first_face * plane_pitch
+                        second_layout = (1, 1, 1, layers, 64, 0, 0, 0, 64, 0, 0, texel_bytes, 0, 0, 0)
                     second = words(image[19] + (image[22] + 1) * 128, 32)
                     require(second[:13] == (0x47584c01, 128, 1, *identity, image[22] + 1, target, 1,
                                             *extent, level[12] + mip_offset) and
-                            second[13:28] == (1, 1, 1, layers, 64, 0, 0, 0, 64, 0, 0, texel_bytes, 0, 0, 0),
+                            second[13:28] == second_layout and second[28:32] == (*footprint, 0, 0),
                             f'ordinary stage {stage} changed its second mip view')
                     second_address = physical(memory, satp, second[12], len(mip), 3)
                     require(second_address == address + mip_offset and memory.read(second_address, len(mip)) == mip,
                             f'ordinary stage {stage} changed second mip texels')
+                    if compressed and stage == 1:
+                        # The original nearest lookup is at (0.97, 0.96), in the bottom-right block.
+                        mip_address, mip_data = (address, expected) if domain == 1 else (second_address, mip)
+                        compressed_fragment_line = (mip_address + len(mip_data) - texel_bytes) & ~63
                 require(image[23:28] == (1, 0, 1, 2, 3) and address % 4096 == offset and
                         address >> 12 not in ordinary_pages and memory.read(address, length) == expected,
                         f'ordinary stage {stage} changed the original view or texels for slot {unit}')
@@ -601,6 +723,11 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     sampler = words(resource[14] + binding[9] * 64, 16)
                     require(sampler == (0x47585301, 64, 1, *identity, binding[9], 2, 0, 1, 1, 0, 0, 0, 0, 0),
                             f'ordinary stage {stage} changed its layered sampler state')
+                if compressed:
+                    sampler = words(resource[14] + binding[9] * 64, 16)
+                    require(sampler == (0x47585301, 64, 1, *identity, binding[9], 2, 0, 1, 1, 0,
+                                        0, bits(1.0), 0, 0),
+                            f'ordinary stage {stage} changed its compressed mip sampler state')
                 if gather:
                     sampler = words(resource[14] + binding[9] * 64, 16)
                     require(sampler == (0x47585301, 64, 1, *identity, binding[9], 1, 1, *(0,) * 7),
@@ -621,6 +748,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                 original_page = address & ~4095
             require(address & ~4095 == original_page and memory.read(address, length) == expected,
                     f'checked stage {stage} changed the original texels for unit {unit}')
+    return compressed_fragment_line
 
 
 def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
@@ -784,11 +912,12 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             'published GGA directory changed')
     geometry = words(job[37] + 64, 256)
     require(geometry[:8] == (0, 0, domain, 0, *identity, 0), 'wrong geometry attachment for original invocation')
+    compressed_fragment_line = None
     if indexed_blend or advanced_blend:
         require(not any(geometry[181:211]) and not any(geometry[226:256]),
                 'blend fixture acquired unexpected stage texture bindings')
     elif attachment_version == 2:
-        checked_texture_graph(memory, satp, identity, geometry, words, row)
+        compressed_fragment_line = checked_texture_graph(memory, satp, identity, geometry, words, row)
     gng = words(geometry[12], 256)
     require(gng[:6] == (0x474e4701, 1024, 1, *identity) and
             gng[6:10] == (1 if point else 3 if domain else 2, 1, 0, 2) and
@@ -839,6 +968,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     physical_lines = {name: {kind: physical(memory, satp, address, 64, 3)
                              for kind, address in uniform_lines[stage].items()}
                       for name, (stage, _) in UNIFORM_TARGETS.items()}
+    if compressed_fragment_line is not None:
+        physical_lines['fs']['compressed'] = compressed_fragment_line
     if row.get('pairedRecovery'):
         # Use the last original indexed vertex. The input graph above verified
         # all 32 positions and the signed base vertex in the captured draw.
@@ -1039,6 +1170,17 @@ def verify_gather_programs(code):
                 'original shader did not emit the four native gather taps')
 
 
+def verify_compressed_programs(code):
+    require(len(code) == 5, 'incomplete linked compressed texture program set')
+    for stage, program in enumerate(code):
+        function = 5 if stage == 2 else 4
+        expected = [(function, component) for component in range(4)]
+        if stage == 3:
+            expected.extend(((6, 0), (6, 1)))
+        require(texture_program_outputs(program, stage, (4, 5, 6, 28, 29)) == expected,
+                f'original shader emitted the wrong compressed texture operations for stage {stage}')
+
+
 def verify_shadow_gather_programs(code, domain):
     require(len(code) == 5 and domain in range(3), 'incomplete linked shadow gather program set')
     gather_control = (12, 20, 4)[domain]
@@ -1153,7 +1295,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False,
                    instanced_patches=False, index_size=1, full_input_patch=False, checked_textures=False,
                    buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False,
-                   border_textures=False, sampler_arrays=False, shadow_gather_textures=False):
+                   border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
+                   compressed_textures=False, compressed_format_set=None):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -1229,6 +1372,18 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                 texture_values = (bits((70 + last + 5) / 255), bits((130 + last + 3) / 255), 2,
                                   bits((16 + first) / 255))
                 fragment_gather = bits((70 + last + 1) / 255)
+        elif compressed_textures:
+            mip = (1, 0, 1)[tessellation_domain]
+            if compressed_format_set is not None:
+                texture_values = (compressed_signature(5, mip, compressed_format_set),
+                                  compressed_signature(3, mip, compressed_format_set), 17 >> mip,
+                                  compressed_signature(0, mip, compressed_format_set))
+                fragment_gather = compressed_signature(1, mip, compressed_format_set)
+            else:
+                # ASTC void extents, saturated signed EAC, and ETC2 individual-mode selector zero.
+                texture_values = (bits(astc_linear((0xa0a0, 0x4040)[mip])), bits((1.0, -1.0)[mip]), 17 >> mip,
+                                  bits(srgb_linear((0x20, 0x80)[mip])))
+                fragment_gather = bits(srgb_linear(68 * mip + 2))
         elif gather_textures:
             require(tessellation_domain in range(3), 'gather oracle requires the original three-domain recipe')
             texture_values = (gather_texel_value(tessellation_domain, 5, 1, 70),
@@ -1478,6 +1633,35 @@ def verify_blend_continuation(previous, upload, before, ptes, row):
         require(before.read(page, 4096) == expected, 'advanced blend continuation changed retired RAM or new uploads')
 
 
+def verify_geometry_continuation(previous, upload, before, ptes, satp):
+    require(previous.ranges and upload.ranges and previous.ranges[-1][1] <= upload.ranges[0][0] and
+            before.ranges == previous.ranges + upload.ranges and
+            all(not ((start | end) & 4095) for start, end, _ in upload.ranges),
+            'geometry continuation changed physical allocations')
+    require(ptes[:8] == b'OGGFPTE1' and len(ptes) > 8 and len(ptes) % 8 == 0,
+            'invalid geometry continuation PTE packet')
+    root = (satp & 0x3fffff) << 12
+    leaves = {(word >> 10) << 12 for word, in struct.iter_unpack('<I', previous.read(root, 4096))
+              if word & 15 == 1}
+    updates = {}
+    for address, entry in struct.iter_unpack('<II', ptes[8:]):
+        page = address & ~4095
+        access = entry & 15
+        valid_page = access == 1 if page == root else page in leaves and access in (3, 7, 11)
+        require(not address & 3 and not entry & 0x20 and valid_page and
+                previous.read(address, 4) == bytes(4),
+                'geometry continuation changed an existing mapping or targeted a non-PTE word')
+        words = updates.setdefault(page, {})
+        require(address not in words, 'geometry continuation repeated a PTE update')
+        words[address] = entry
+    for page in previous.pages.keys() | upload.pages.keys() | before.pages.keys() | updates.keys():
+        source = previous if page < upload.ranges[0][0] else upload
+        expected = bytearray(source.read(page, 4096))
+        for address, entry in updates.get(page, {}).items():
+            struct.pack_into('<I', expected, address - page, entry)
+        require(before.read(page, 4096) == expected, 'geometry continuation changed retired RAM or new uploads')
+
+
 def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
     barrier = row.get('framebufferBarrier', False)
     if barrier:
@@ -1522,6 +1706,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            checked_textures=row.get('checkedTextures', False),
                                            buffer_textures=row.get('bufferTextures', False),
                                            gather_textures=row.get('gatherTextures', False),
+                                           compressed_textures=row.get('compressedTextures', False),
+                                           compressed_format_set=row.get('compressedFormatSet'),
                                            layered_textures=row.get('layeredTextures', False),
                                            multisample_textures=row.get('multisampleTextures', False),
                                            border_textures=row.get('borderTextures', False),

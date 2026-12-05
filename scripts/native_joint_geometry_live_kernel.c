@@ -25,6 +25,7 @@ static void live_feedback_control_irq(struct opengpu_device *);
 #include "../driver/opengpu_texture_image_binding_abi.h"
 #include "../driver/opengpu_texture_image_level_abi.h"
 #include "../driver/opengpu_texture_sampler_abi.h"
+#include "../driver/opengpu_native_preflight_features.h"
 
 static struct {
     struct native_kernel_record *record;
@@ -155,11 +156,18 @@ void native_sample_draw_live(struct native_kernel_session *session, const char *
 }
 #endif
 
+static u32 live_texture_format_word(void *data, u32 address)
+{
+    const u32 *words = data;
+    return words[(address - OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITIES) / 4];
+}
+
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired,
-    bool advanced_blend)
+    bool advanced_blend, bool compressed)
 {
     struct native_kernel_profile_word words[100 + OPENGPU_NATIVE_ADVANCED_BLEND_WORDS],registers[5];
     unsigned count=100 + (advanced_blend ? OPENGPU_NATIVE_ADVANCED_BLEND_WORDS : 0);
+    u32 formats[OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS];
     if(path) {
         FILE *f=fopen(path,"rb");
         live_require(f!=NULL,"joint geometry profile open");
@@ -173,6 +181,11 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         for(unsigned i=0;i<5;++i) {
             registers[i].address=live_u32(f);
             registers[i].value=live_u32(f);
+        }
+        if (compressed) {
+            live_magic(f, "OGGTF001");
+            for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS; ++i)
+                formats[i] = live_u32(f);
         }
         live_end(f);
     }else {
@@ -196,7 +209,59 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         profile->joint_geometry.advanced_blend==advanced_blend,
         "joint geometry production profile rejected");
     if(paired)live_require(profile->capabilities&GPU_CAP_UNIFIED_RESET,"joint geometry pair requires unified reset");
+    if (compressed) {
+        live_require(profile->joint_geometry.checked_textures, "compressed textures require checked geometry");
+        if (path) {
+            bool preflight = false;
+            live_require(opengpu_read_native_preflight_support(native_profile_read(profile, GPU_REG_ID),
+                native_profile_read(profile, OPENGPU_COMPUTE_RESOURCE_REG_FLAGS), profile->capabilities, 0x1000,
+                profile, native_profile_read, &preflight) && opengpu_native_compressed_texture_formats_supported(
+                    preflight, 0x1000, formats, live_texture_format_word), "live compression format discovery rejected");
+        }
+        profile->compressed_formats = true;
+    }
     return profile;
+}
+
+void joint_geometry_live_check_compressed_preflight(struct native_kernel_session *s,
+    const struct joint_compressed_view_expectation *cases, unsigned count)
+{
+    const struct opengpu_sched_job *job = native_record(s, 0);
+    live_require(job && job->native_owner->joint_geometry_request.requires_checked_textures,
+        "missing original compressed draw snapshot");
+    const u32 table = test_read_va(s, job->native_owner->joint_geometry_request.job_base + 37 * 4);
+    for (unsigned i = 0; i < count; ++i) {
+        const u32 root = test_read_va(s, table + 64 + 4 * opengpu_six_stage_texture_attachment_word(cases[i].stage));
+        const u32 image = test_read_va(s, root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_IMAGESBASE_WORD);
+        live_require(test_read_va(s, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_FORMAT_WORD) == cases[i].format &&
+            test_read_va(s, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_MAXLEVEL_WORD) == 1,
+            "original compressed image format and mip range");
+        const u32 first = test_read_va(s, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_LEVELSBASE_WORD);
+        for (unsigned mip = 0; mip < 2; ++mip) {
+            const u32 level = first + mip * 128;
+            const u32 base = test_read_va(s, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BASE_WORD);
+            const unsigned block_width = cases[i].block_width ? cases[i].block_width : 4;
+            const unsigned block_height = cases[i].block_height ? cases[i].block_height : 4;
+            const unsigned columns = ((17u >> mip) + block_width - 1) / block_width;
+            const unsigned rows = ((13u >> mip) + block_height - 1) / block_height;
+            const unsigned pitch = (columns * cases[i].block_bytes + 63u) & ~63u;
+            live_require(test_read_va(s, level + 4 * 23) == !cases[i].block_width &&
+                test_read_va(s, level + 4 * 24) == cases[i].block_bytes &&
+                test_read_va(s, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BLOCKWIDTH_WORD) == cases[i].block_width &&
+                test_read_va(s, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BLOCKHEIGHT_WORD) == cases[i].block_height &&
+                test_read_va(s, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_ROWPITCH_WORD) == pitch,
+                "original compressed mip footprint and pitch");
+            for (unsigned y = 0; y < rows; ++y)
+                for (unsigned x = 0; x < columns; ++x)
+                    for (unsigned offset = 0; offset < cases[i].block_bytes; offset += 4) {
+                        u32 expected;
+                        memcpy(&expected, &cases[i].blocks[mip][offset], sizeof(expected));
+                        live_require(test_read_va(s, base + y * pitch + x * cases[i].block_bytes + offset) == expected,
+                            "original compressed mip texels changed");
+                    }
+        }
+    }
+    puts("Original five-stage Mesa compressed sampler views and protected mip records verified.");
 }
 
 int joint_geometry_feedback_control(struct native_kernel_session *s, struct drm_opengpu_joint_feedback *command)
@@ -717,25 +782,30 @@ void joint_geometry_live_finish(struct native_kernel_session *session, unsigned 
     live_end(f);
 }
 
-void joint_geometry_live_blend_draw(struct native_kernel_session *session, const char *directory,
-    unsigned index)
+void joint_geometry_live_continuation_draw(struct native_kernel_session *session, const char *directory,
+    unsigned index, bool fragment_read_fault)
 {
     static dma_addr_t frontier;
+    live_require(index < 2 && session->record_count == index + 1 &&
+        (!fragment_read_fault || index == 0), "invalid joint geometry continuation record");
     if (index == 0) {
-        live_require(!frontier, "duplicate first advanced blend draw");
+        live_require(!frontier, "duplicate first continued geometry draw");
         joint_geometry_live_export(session, directory);
         frontier = next_dma;
     } else {
         const struct native_kernel_record *previous = native_session_record(session, 0);
         live_require(index == 1 && frontier && previous && previous->verified &&
-            !previous->freed, "advanced blend continuation requires a retired first draw");
+            !previous->freed, "joint geometry continuation requires a retired first draw");
         live_publish_append(session, frontier, "record-1.append.memory", "record-1.append.ptes");
     }
     char name[96], path[4096];
     snprintf(name, sizeof(name), "record-%u.capture", index);
     live_path(path, name);
-    live_require(!native_kernel_capture(session, index, path, OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32),
-        "advanced blend capture enqueue");
+    int error = fragment_read_fault
+        ? native_kernel_capture_joint_fragment_uniform_read_fault(session, index, path,
+            OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32)
+        : native_kernel_capture(session, index, path, OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32);
+    live_require(!error, "continued joint geometry capture enqueue");
     joint_geometry_live_observe(session, index);
 }
 
@@ -743,15 +813,19 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
     enum joint_geometry_live_recipe recipe,bool geometry_first)
 {
     char name[96],path[4096];
+    const bool compressed_fault=recipe==JOINT_GEOMETRY_LIVE_MESA_COMPRESSED_READ_FAULT;
     const bool pair_recovery=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED_RECOVERY;
     const unsigned patch_failure=recipe==JOINT_GEOMETRY_LIVE_MESA_PATCH_EVALUATOR_FAULT?1:
         recipe==JOINT_GEOMETRY_LIVE_MESA_PATCH_VERTEX_FAULT?2:recipe==JOINT_GEOMETRY_LIVE_MESA_PATCH_CANCEL?4:0;
     const bool paired=recipe==JOINT_GEOMETRY_LIVE_MESA_PAIRED || pair_recovery || patch_failure;
     live_require(!geometry_first || paired,"geometry-first retirement requires a paired recipe");
+    live_require(!compressed_fault || count==1,"compressed read fault requires one ordinary draw");
     if(cpu_preflight) {
         live_path(path,"record-0.capture");
-        live_require(!native_kernel_capture(session,0,path,OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32),
-            "joint geometry preflight capture");
+        int error=compressed_fault
+            ? native_kernel_capture_joint_fragment_uniform_read_fault(session,0,path,OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32)
+            : native_kernel_capture(session,0,path,OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32);
+        live_require(!error,"joint geometry preflight capture");
 #ifdef OPENGPU_MESA_JOINT_GEOMETRY
         puts("Original Mesa private geometry DRM and Sv32 preflight PASS. DUT=false; fence=pending");
 #else
@@ -789,6 +863,8 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
             error=native_kernel_capture_joint_vertex_uniform_read_fault(session,i,path,100000000,32);
         else if(pair_recovery && pair_position==3)
             error=native_kernel_capture_joint_uniform_read_fault(session,i,path,100000000,32);
+        else if(compressed_fault)error=native_kernel_capture_joint_fragment_uniform_read_fault(session,i,path,
+            OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32);
         else if(read_fault)error=capture_read_fault(session,i,path,100000000,32);
         else if(write_fault)error=native_kernel_capture_joint_write_fault(session,i,path,100000000,32);
         else error=native_kernel_capture(session,i,path,paired?1000000:OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32);
@@ -798,7 +874,7 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
             continue;
         }
         if(paired && !geometry_first)joint_geometry_live_drain_companion(session,i);
-        joint_geometry_live_observe(session,i);
+        joint_geometry_live_observe(session, i);
         if(geometry_first) {
             snprintf(name,sizeof(name),"record-%u.geometry.verified",i);
             live_path(path,name);
@@ -811,5 +887,5 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
             joint_geometry_live_drain_companion(session,i);
         }
     }
-    joint_geometry_live_finish(session,count);
+    joint_geometry_live_finish(session, count);
 }

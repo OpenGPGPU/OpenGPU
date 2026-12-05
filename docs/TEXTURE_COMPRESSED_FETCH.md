@@ -117,3 +117,175 @@ block +551.516/+647.030 ps, typed fetch +223.136/+416.631 ps, sampler admission
 +116.537/+167.515 ps. The block result is carried by byte-identical emitted RTL;
 the four composed screens are fresh after the address cut. The wrapper maps
 199,144 cells. These screens do not qualify a whole-host clock or frame rate.
+
+## Protected Gallium compressed resource views
+
+The Linux driver checks the full 93-format GTF1 catalog after native descriptor
+preflight. It exposes compressed sampling to a checked Gallium geometry
+context through the existing driver-feature query. A two-CU GJP5 Verilator
+model based on `ba71bf952` supplied both discovery records over AXI.
+
+Gallium allocates ETC2/EAC and all fourteen linear and sRGB ASTC LDR footprints
+in block-aligned rows and planes. Transfers expose the original compressed
+bytes at mip and layer offsets. The checked snapshot retains each original
+GEM and derives the ASTC block dimensions from the image format before
+writing GXL1. ETC2/EAC use the existing packed 4×4 flag.
+
+The bound-view fixture checks all 28 ASTC format IDs at NPOT edges, including
+exact allocation ends, short rows and mismatched footprint metadata. The
+Gallium fixture checks compressed mip layouts, partial edge transfers and
+capability rejection. The ioctl fixture checks the ASTC feature gate, retained
+read-only texels, exact GXL1 words and retirement. Four focused Scala suites
+passed six ASTC and ETC2/EAC sampling or decoder tests.
+The checked shader sampler returns exact sRGB values from both mips of NPOT
+ASTC 5×4 and ETC2 RGB8 images. It rejects a mismatched footprint before
+issuing a texel read and returns opaque magenta for a malformed block in a
+valid view. A failed physical data read holds completion until the reply
+arrives and retires with a fault. A subsequent valid request can sample again.
+
+An original Mesa 22.3.6 Gallium PATCHES draw passed Linux ASan/UBSan preflight
+through DRM and Sv32. The five linked stages retained sRGB ASTC 5×4, ETC2 RGB8,
+ASTC 12×12, signed EAC RG11 and sRGB ETC2 RGBA8 views. The protected records
+matched both mips' format, footprint and original bytes after transfer. An
+independent Sv32 walk checked all five original shader programs and the exact
+sampler views. The CPU preflight observed a pending fence. Returned pixels
+and compressed-read fault recovery are checked on the protected full host.
+
+The assertion-enabled dual-CU GJP5 execution passed the original Gallium
+isoline, triangle and quad draws at 4×4 with 4× MSAA. Each draw selected the
+second mip of all five NPOT views. The oracle verified the original protected
+RX, each mip's bytes and footprint, the four multisampled attachments and
+their allocation guards. Isoline, triangle and quad retired in 78,010,
+85,830 and 118,776 service cycles, respectively. Owner and context cleanup
+were acknowledged.
+
+Run the ASan/UBSan command on Linux with the pinned Mesa build available.
+
+```sh
+python3 -B scripts/test_gallium_resource_shapes.py
+python3 -B scripts/test_compute_feature_query.py
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_submit.py
+mkdir -p .artifacts
+out=$(mktemp -d "$PWD/.artifacts/p23-bound-view.XXXXXX")
+cc -std=c11 -Wall -Wextra -Werror -Idriver \
+  driver/tests/opengpu_compute_texture_bound_view_test.c -o "$out/texture_bound_view"
+"$out/texture_bound_view"
+
+out=$(mktemp -d "$PWD/.artifacts/p23-mesa-compressed.XXXXXX")
+mkdir "$out/session"
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+  --build "$out/build" --geometry-pixel-mask --geometry-compressed-textures
+"$out/build/native-five-geometry" "$out/build/sources" \
+  --cpu-preflight "$out/session" --ordinary-compressed-textures-0
+
+sbt -batch -J-Xmx8g -J-XX:ActiveProcessorCount=3 -Dopengpu.productQualification=0 \
+  'testOnly opengpu.graphics.AstcSamplingSpec opengpu.graphics.AstcLdrBlockDecoderSpec opengpu.graphics.AstcLdrGeneralBlockUnitSpec opengpu.graphics.TextureCompressedImageDecoderSpec'
+sbt -batch -J-Xmx8g -J-XX:ActiveProcessorCount=3 -Dopengpu.productQualification=0 \
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "sample checked compressed mips"'
+```
+
+The live recipe probes the GTF1 aperture and passes the observed words into
+the fixture's kernel-side format gate. The driver refused an altered count
+of 65 formats from the observed 93-format profile before publishing a draw.
+The oracle walks both protected mip records and checks the original,
+multisampled attachments against the expected shader results. Use the pinned
+Mesa build and the prepared compact GJP5 Verilator executor under `$prepared`.
+
+The compressed read-fault recipe derives the target from the protected FS
+mip record. The sanitized producer preflight verified the final ETC2 block is
+read-only and distinct from the original FS uniforms. The live oracle checks
+one fault response at that physical line, unchanged attachments and guards,
+and DRM fence error and owner cleanup. The ordinary isoline, triangle and quad
+fault draws passed those checks on the dual-CU GJP5 host at RTL revision
+`ba71bf952` and retired in 70,768, 78,588 and 111,636 service cycles,
+respectively.
+
+The isoline continuation used one dual-CU GJP5 instance at the same RTL
+revision. The injected ETC2 read fault retired before the second draw
+reused the same Sv32 context, original compressed GEM and five shader
+programs. The second draw retired in 77,962 service cycles. The independent
+oracle verified the new four color attachments and guards, preservation of
+the first draw's attachments, and acknowledged owner and context cleanup.
+The full format matrix and product timing remain pending.
+
+```sh
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
+    --timeout 7200 --producer-memory-mib 6144 --ordinary-compressed-textures "$domain"
+done
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
+    --timeout 7200 --producer-memory-mib 6144 --ordinary-compressed-textures "$domain" --compressed-read-fault
+done
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
+  --timeout 14400 --producer-memory-mib 6144 --ordinary-compressed-textures isoline --compressed-read-fault-recovery
+```
+
+## ASTC reconstruction and compressed format matrix
+
+Color endpoint integers start immediately after the ASTC header. The weight
+stream starts at the other end of the block. Modes 5, 9 and 13 unpack the
+transferred base bit and signed offset before endpoint addition and
+clamping. Typed fetch decodes the addressed texel and preserves the linear
+UNORM16 interpolation result until conversion to binary16 with truncation.
+sRGB applies the half-step expansion to all four components and converts
+only RGB to linear light. Invalid blocks yield opaque magenta. In a mixed
+partition block only texels using HDR endpoints receive that color.
+[Khronos ASTC format](https://registry.khronos.org/DataFormat/specs/1.4/dataformat.1.4.html#ASTC)
+
+Focused Verilator tests passed general blocks in all 28 linear and sRGB
+ASTC formats, the three signed-offset modes, linear subnormals, invalid void
+extents and mixed partitions. Linux ASan/UBSan preflight passed ten original
+Gallium draws covering all 28 ASTC and ten ETC2/EAC formats. It checked the
+private mip layout and every retained compressed block in both mips. All ten
+preflights passed again with the indexed and advanced blend paths present
+at `fdad0a809`. The CPU fixtures leave the hardware fence pending. The
+integrated branch at `dd25b1820` also passed all 15 focused ASTC Verilator
+tests and the six-stage checked compressed-mip RTL test. The latter covered
+non-power-of-two edges, block rejection and data-fault drain.
+
+The device recipe compares a signature of all four decoded components from
+the original VS, TES, GS and FS programs against the four returned
+multisample attachments. The TCS uses a constant ETC2 control texture.
+Isolines sample mip 1 and triangles sample mip 0. On the assertion-enabled
+dual-CU GJP5 model built at `dd25b1820`, the ordinary Gallium draws for
+the cases with cycle counts below verified five compressed mip views, all four
+multisampled attachments and acknowledged retirement.
+
+| Format set | Isoline service cycles | Triangle service cycles |
+| --- | ---: | ---: |
+| 0 | 82,974 | 91,848 |
+| 1 | 83,042 | 91,950 |
+| 2 | 84,844 | 93,752 |
+| 3 | 86,204 | 95,452 |
+| 4 | 86,204 | 95,452 |
+| 5 | 86,204 | 95,452 |
+| 6 | 86,204 | 95,452 |
+| 7 | 86,204 | 95,452 |
+| 8 | 86,204 | 95,452 |
+| 9 | 84,402 | Pending |
+
+Public GL exposure and product timing remain pending.
+
+```sh
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.AstcColorIntegerUnitSpec opengpu.graphics.AstcLdrEndpointUnitSpec opengpu.graphics.AstcLdrBlockDecoderSpec opengpu.graphics.AstcLdrGeneralBlockUnitSpec opengpu.graphics.AstcSamplingSpec' \
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "checked compressed mips"'
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+  --geometry-pixel-mask --geometry-compressed-textures --geometry-compressed-format-matrix --build "$out/build"
+for set in 0 1 2 3 4 5 6 7 8 9; do
+  mkdir "$out/preflight-$set"
+  OPENGPU_TEST_COMPRESSED_FORMAT_SET="$set" "$out/build/native-five-geometry" "$out/build/sources" \
+    --cpu-preflight "$out/preflight-$set" "--ordinary-compressed-textures-$((set % 3))"
+  for domain in isoline triangle; do
+    python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+      --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400 \
+      --ordinary-compressed-textures "$domain" --compressed-format-set "$set"
+  done
+done
+```

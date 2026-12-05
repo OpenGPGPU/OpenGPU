@@ -12,11 +12,12 @@ from unittest.mock import Mock, patch
 from five_stage_frame_oracle import bits
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
-    CONTEXT_SWITCH_RECORDS, IMAGE_OFFSET, ORDINARY_MASK_PITCH, PIXEL_MASK_PITCH, POINT_X, POINT_Y,
+    COMPRESSED_FORMAT_SET_COUNT, CONTEXT_SWITCH_RECORDS, IMAGE_OFFSET, ORDINARY_MASK_PITCH, PIXEL_MASK_PITCH, POINT_X, POINT_Y,
     UNIFORM_RECOVERY_RECORDS,
-    amplified_primitives, checked_texture_graph, expected_image, feedback_step, mesa_case, mesa_records,
+    amplified_primitives, checked_texture_graph, compressed_catalog_texel, compressed_signature,
+    expected_image, feedback_step, mesa_case, mesa_records,
     observe_context_mapping, uniform_graph,
-    tessellation_coordinate_words, verify_mesa_images, verify_patch_variant_code,
+    tessellation_coordinate_words, verify_geometry_continuation, verify_mesa_images, verify_patch_variant_code,
 )
 
 from native_graphics_uniform_oracle import SparseMemory
@@ -124,6 +125,18 @@ class JointGeometryLiveOracle(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         (ROOT / '.artifacts').mkdir(exist_ok=True)
+
+    def test_compressed_format_sets_cover_all_ids_and_distinguish_color_semantics(self):
+        observed = {compressed_catalog_texel(stage, mip, case)[0]
+                    for stage in (0, 5, 3, 1) for case in range(COMPRESSED_FORMAT_SET_COUNT) for mip in (0, 1)}
+        self.assertEqual(observed, set(range(54, 64)) | set(range(65, 93)))
+        format_id, footprint, _, rgba = compressed_catalog_texel(3, 0, 2)
+        self.assertEqual((format_id, footprint), (65, (4, 4)))
+        self.assertEqual(rgba, (1092 / 8192, 1991 / 4096, 1493 / 2048, 1799 / 2048))
+        self.assertNotEqual(compressed_signature(3, 0, 2), compressed_signature(1, 0, 2))
+        self.assertEqual(compressed_catalog_texel(1, 1, 1)[3], (-515 / 1023, 0, 0, 1))
+        self.assertEqual(compressed_catalog_texel(3, 0, 0)[3], (68 / 255, 101 / 255, 134 / 255, 1))
+        self.assertEqual(compressed_catalog_texel(3, 1, 0)[3], (0, 0, 0, 0))
 
     def test_checked_texture_graph_reads_each_selected_exact_view(self):
         identity = (1, 11, 41)
@@ -806,6 +819,26 @@ class JointGeometryLiveOracle(unittest.TestCase):
             for name in ('record-1.capture', 'record-3.capture', 'record-0.held.json',
                          'record-0.reset.plan', 'cleanup.begin', 'cleanup.json'):
                 self.assertFalse((recovery_session / name).exists(), name)
+
+    def test_compressed_format_set_selects_matrix_sources_for_the_original_draw(self):
+        import qualify_native_joint_geometry_live as controller
+
+        for format_set in (None, 0, COMPRESSED_FORMAT_SET_COUNT - 1):
+            with self.subTest(format_set=format_set):
+                command = controller.docker_command(
+                    Path('/joint-out'), 'geometry-compressed-formats', 30,
+                    mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=1,
+                    compressed_textures=True, compressed_format_set=format_set,
+                )
+                self.assertIn('--geometry-compressed-textures', command[-1])
+                self.assertTrue(command[-1].endswith('--ordinary-compressed-textures-1'))
+                format_variables = [arg for arg in command if arg.startswith('OPENGPU_TEST_COMPRESSED_FORMAT_SET=')]
+                if format_set is None:
+                    self.assertNotIn('--geometry-compressed-format-matrix', command[-1])
+                    self.assertEqual(format_variables, [])
+                else:
+                    self.assertIn('--geometry-compressed-format-matrix', command[-1])
+                    self.assertEqual(format_variables, [f'OPENGPU_TEST_COMPRESSED_FORMAT_SET={format_set}'])
 
     def test_controller_recipe_is_synthetic_and_has_no_mesa_mounts(self):
         import qualify_native_joint_geometry_live as controller
@@ -1771,6 +1804,55 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 with SparseMemory(after) as output:
                     with self.assertRaisesRegex(ValueError, 'MRT3 byte'):
                         verify_mesa_images(original, output, validated, first, owned)
+
+    def test_compressed_recovery_requires_disjoint_output_attachments(self):
+        images = [{'allocation': 4096 * (index + 1), 'allocationBytes': 4096,
+                   'imageOffset': 0, 'imageBytes': ORDINARY_MASK_PITCH * 4} for index in range(8)]
+        rows = [{'record': index, 'domain': 0, 'pass': index + 1, 'generation': index + 1,
+                 'images': images[4 * index:4 * (index + 1)]}
+                for index in range(2)]
+        layout = {'context': 7, 'cpuPreflight': False, 'ordinaryDraw': True, 'galliumInputs': True,
+                  'compressedReadFaultRecovery': True, 'records': rows}
+        options = dict(ordinary_domain=0, pixel_mask=True, compressed_recovery=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            memory = Path(tmp) / 'original.memory'
+            sparse(memory, {image['allocation']: expected_image(i % 4, pixel_mask=True, ordinary=True, rendered=False)
+                            for i, image in enumerate(images)})
+            with SparseMemory(memory) as before:
+                _, checked = mesa_records(layout, before, **options)
+                self.assertEqual([row['pass'] for row in checked], [1, 2])
+                self.assertEqual(checked[1]['images'], images[4:])
+                rows[1] = dict(rows[1], images=[images[0], *images[5:]])
+                with self.assertRaisesRegex(ValueError, 'aliased original Mesa image backing'):
+                    mesa_records(layout, before, **options)
+
+    def test_geometry_continuation_rejects_republished_old_ram(self):
+        root, leaf, allocation, added = (0x1000, 0x2000, 0x3000, 0x4000)
+        satp = 0x80400000 | (root >> 12)
+        root_words = bytearray(4096)
+        struct.pack_into('<I', root_words, 0, ((leaf >> 12) << 10) | 1)
+        entries = bytearray(4096)
+        entry = ((added >> 12) << 10) | 0x43
+        struct.pack_into('<I', entries, 4, entry)
+        delta = b'OGGFPTE1' + struct.pack('<II', leaf + 4, entry)
+        old = {root: root_words, leaf: bytes(4096), allocation: bytes(4096)}
+        upload = {added: b'\xab' * 4096}
+        new = {**old, **upload, leaf: entries}
+        with tempfile.TemporaryDirectory() as tmp:
+            retired, appended, before = (Path(tmp) / name for name in ('retired', 'upload', 'before'))
+            sparse(retired, old)
+            sparse(appended, upload)
+            sparse(before, new)
+            with SparseMemory(retired) as first, SparseMemory(appended) as added_memory:
+                with SparseMemory(before) as second:
+                    verify_geometry_continuation(first, added_memory, second, delta, satp)
+                    with self.assertRaisesRegex(ValueError, 'non-PTE word'):
+                        verify_geometry_continuation(first, added_memory, second,
+                                                     b'OGGFPTE1' + struct.pack('<II', allocation, entry), satp)
+                sparse(before, {**new, allocation: b'\xcd' * 4096})
+                with SparseMemory(before) as second:
+                    with self.assertRaisesRegex(ValueError, 'changed retired RAM'):
+                        verify_geometry_continuation(first, added_memory, second, delta, satp)
 
     def test_capture_requires_geometry_kind_and_complete_map(self):
         value = profile_words(profile())

@@ -4,7 +4,9 @@
 
 int main(void)
 {
-    static const struct opengpu_compute_texture_format_info expected[] = {
+    static const struct sampler_expectation {
+        unsigned char kind, depth, filterable;
+    } expected[] = {
         {0, 0, 1}, /* 0: R8 */
         {0, 0, 1}, /* 1: RG8 */
         {0, 0, 1}, /* 2: RGB8 */
@@ -86,8 +88,12 @@ int main(void)
     assert(!opengpu_validate_compute_texture_sampler(NULL, &image, &sampler, true, false));
     assert(!opengpu_validate_compute_texture_sampler(&binding, NULL, &sampler, true, false));
     assert(!opengpu_validate_compute_texture_sampler(&binding, &image, NULL, true, false));
-    for (u32 f = 0; f < sizeof(expected) / sizeof(*expected); ++f) {
-        const struct opengpu_compute_texture_format_info *info = &expected[f];
+    static const struct sampler_expectation astc = {0, 0, 1};
+    const u32 first_astc = OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR;
+    const u32 format_count = OPENGPU_TEXTURE_FORMAT_COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR + 1u;
+    assert(sizeof(expected) / sizeof(*expected) == first_astc);
+    for (u32 f = 0; f < format_count; ++f) {
+        const struct sampler_expectation *info = f < first_astc ? &expected[f] : &astc;
         assert(opengpu_compute_texture_formats[f].kind == info->kind);
         assert(opengpu_compute_texture_formats[f].depth == info->depth);
         assert(opengpu_compute_texture_formats[f].filterable == info->filterable);
@@ -119,7 +125,7 @@ int main(void)
         if (i == 4) b.sampler_handle++;
         if (i == 5) b.target = 1;
         if (i == 6) sa.min_lod_bits = 0x7fc00000u;
-        if (i == 7) im.format = OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR;
+        if (i == 7) im.format = format_count;
         assert(!opengpu_validate_compute_texture_sampler(&b, &im, &sa, true, false));
     }
     image.target=binding.target=OPENGPU_TEXTURE_BUFFER_TARGET;

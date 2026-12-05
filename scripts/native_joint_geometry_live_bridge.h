@@ -29,6 +29,7 @@ enum joint_geometry_live_recipe {
     JOINT_GEOMETRY_LIVE_MESA_RECOVERY,
     JOINT_GEOMETRY_LIVE_MESA_VERTEX_RECOVERY,
     JOINT_GEOMETRY_LIVE_MESA_FRAGMENT_RECOVERY,
+    JOINT_GEOMETRY_LIVE_MESA_COMPRESSED_READ_FAULT,
     JOINT_GEOMETRY_LIVE_MESA_PAIRED,
     JOINT_GEOMETRY_LIVE_MESA_CONTEXT_SWITCH,
     JOINT_GEOMETRY_LIVE_MESA_PAIRED_RECOVERY,
@@ -46,9 +47,16 @@ enum joint_geometry_texture_recipe {
     JOINT_GEOMETRY_TEXTURE_BORDER,
     JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT,
     JOINT_GEOMETRY_TEXTURE_SHADOW_GATHER,
+    JOINT_GEOMETRY_TEXTURE_COMPRESSED,
 };
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired,
-    bool advanced_blend);
+    bool advanced_blend, bool compressed);
+struct joint_compressed_view_expectation {
+    unsigned stage, format, block_width, block_height, block_bytes;
+    uint8_t blocks[2][16];
+};
+void joint_geometry_live_check_compressed_preflight(struct native_kernel_session *,
+    const struct joint_compressed_view_expectation *, unsigned count);
 void joint_geometry_live_check_textures(struct native_kernel_session *, unsigned record,
     enum joint_geometry_texture_recipe);
 int joint_geometry_feedback_control(struct native_kernel_session *, struct drm_opengpu_joint_feedback *);
@@ -58,7 +66,8 @@ void joint_geometry_feedback_live_run(struct native_kernel_session *, unsigned s
     bool append);
 void joint_geometry_feedback_live_cleanup(struct native_kernel_session *);
 void joint_geometry_live_export(struct native_kernel_session *,const char *directory);
-void joint_geometry_live_blend_draw(struct native_kernel_session *, const char *directory, unsigned index);
+void joint_geometry_live_continuation_draw(struct native_kernel_session *, const char *directory,
+    unsigned record, bool fragment_read_fault);
 void joint_geometry_live_finish(struct native_kernel_session *, unsigned count);
 void joint_geometry_live_run(struct native_kernel_session *,unsigned count,bool cpu_preflight,
     enum joint_geometry_live_recipe,bool geometry_first);

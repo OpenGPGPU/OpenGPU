@@ -10,11 +10,41 @@ struct opengpu_image_level {
     uint32_t offset, width, height, depth, layers, planes, row_pitch, plane_pitch;
 };
 struct opengpu_image_layout {
-    uint32_t bytes, format, texel_bytes, target, levels;
+    uint32_t bytes, format, block_bytes, target, levels;
+    uint32_t block_width, block_height;
+    bool block_4x4;
     struct opengpu_image_level level[16];
 };
 
+static inline uint32_t opengpu_gallium_block_count(uint32_t texels, uint32_t footprint)
+{
+    return footprint ? (texels + footprint - 1u) / footprint : texels;
+}
+
+/* Transfers use texel coordinates. Interior edges align to complete blocks,
+ * and the outer edges may include the last partial block. */
+static inline bool opengpu_gallium_image_region(const struct opengpu_image_layout *image,
+    const struct opengpu_image_level *level, const struct pipe_box *box, uint64_t *offset, uint64_t *end)
+{
+    const unsigned bw = image->block_width ? image->block_width : 1u;
+    const unsigned bh = image->block_height ? image->block_height : 1u;
+    const uint64_t right = (uint64_t)box->x + box->width;
+    const uint64_t bottom = (uint64_t)box->y + box->height;
+    if (right > level->width || bottom > level->height || (uint64_t)box->z + box->depth > level->planes ||
+        box->x % bw || box->y % bh || (box->width % bw && right != level->width) ||
+        (box->height % bh && bottom != level->height))
+        return false;
+    const unsigned columns = opengpu_gallium_block_count(box->width, bw);
+    const unsigned rows = opengpu_gallium_block_count(box->height, bh);
+    *offset = level->offset + (uint64_t)box->z * level->plane_pitch + (uint64_t)(box->y / bh) * level->row_pitch +
+        (uint64_t)(box->x / bw) * image->block_bytes;
+    *end = *offset + (uint64_t)(box->depth - 1) * level->plane_pitch +
+        (uint64_t)(rows - 1) * level->row_pitch + (uint64_t)columns * image->block_bytes;
+    return true;
+}
+
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+#include "opengpu_compute_texture_format_info.h"
 #include "opengpu_texture_image_level_abi.h"
 
 static inline bool opengpu_gallium_sampled_multisample_format(enum pipe_format format,
@@ -40,7 +70,7 @@ static inline bool opengpu_gallium_sampled_multisample_layout(const struct pipe_
     if (bytes > 128u * 1024u * 1024u)
         return false;
     *out = (struct opengpu_image_layout){
-        .bytes = bytes, .format = OPENGPU_TEXTURE_FORMAT_RGBA8, .texel_bytes = texel_bytes,
+        .bytes = bytes, .format = OPENGPU_TEXTURE_FORMAT_RGBA8, .block_bytes = texel_bytes,
         .target = r->target == PIPE_TEXTURE_2D ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS :
             OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY,
         .levels = 1,
@@ -50,12 +80,50 @@ static inline bool opengpu_gallium_sampled_multisample_layout(const struct pipe_
     return true;
 }
 
+static inline int opengpu_gallium_compressed_sampler_format(enum pipe_format format)
+{
+    switch (format) {
+    case PIPE_FORMAT_ETC2_RGB8: return OPENGPU_TEXTURE_FORMAT_RGB8_ETC2;
+    case PIPE_FORMAT_ETC2_SRGB8: return OPENGPU_TEXTURE_FORMAT_SRGB8_ETC2;
+    case PIPE_FORMAT_ETC2_RGB8A1: return OPENGPU_TEXTURE_FORMAT_RGB8_PUNCHTHROUGH_ALPHA1_ETC2;
+    case PIPE_FORMAT_ETC2_SRGB8A1: return OPENGPU_TEXTURE_FORMAT_SRGB8_PUNCHTHROUGH_ALPHA1_ETC2;
+    case PIPE_FORMAT_ETC2_RGBA8: return OPENGPU_TEXTURE_FORMAT_RGBA8_ETC2_EAC;
+    case PIPE_FORMAT_ETC2_SRGBA8: return OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8_ETC2_EAC;
+    case PIPE_FORMAT_ETC2_R11_UNORM: return OPENGPU_TEXTURE_FORMAT_R11_EAC;
+    case PIPE_FORMAT_ETC2_R11_SNORM: return OPENGPU_TEXTURE_FORMAT_SIGNED_R11_EAC;
+    case PIPE_FORMAT_ETC2_RG11_UNORM: return OPENGPU_TEXTURE_FORMAT_RG11_EAC;
+    case PIPE_FORMAT_ETC2_RG11_SNORM: return OPENGPU_TEXTURE_FORMAT_SIGNED_RG11_EAC;
+#define ASTC_FORMAT(size) \
+    case PIPE_FORMAT_ASTC_##size: return OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_##size##_KHR; \
+    case PIPE_FORMAT_ASTC_##size##_SRGB: return OPENGPU_TEXTURE_FORMAT_COMPRESSED_SRGB8_ALPHA8_ASTC_##size##_KHR
+    ASTC_FORMAT(4x4);
+    ASTC_FORMAT(5x4);
+    ASTC_FORMAT(5x5);
+    ASTC_FORMAT(6x5);
+    ASTC_FORMAT(6x6);
+    ASTC_FORMAT(8x5);
+    ASTC_FORMAT(8x6);
+    ASTC_FORMAT(8x8);
+    ASTC_FORMAT(10x5);
+    ASTC_FORMAT(10x6);
+    ASTC_FORMAT(10x8);
+    ASTC_FORMAT(10x10);
+    ASTC_FORMAT(12x10);
+    ASTC_FORMAT(12x12);
+#undef ASTC_FORMAT
+    default: return -1;
+    }
+}
+
 static inline bool opengpu_gallium_sampled_mip_format(enum pipe_format format,
     enum pipe_texture_target target, unsigned samples, unsigned storage_samples, unsigned bindings)
 {
     if (samples > 1 || storage_samples > 1 || !(bindings & PIPE_BIND_SAMPLER_VIEW) ||
         (bindings & ~(PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR)))
         return false;
+    if (opengpu_gallium_compressed_sampler_format(format) >= 0)
+        return target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY ||
+            target == PIPE_TEXTURE_CUBE || target == PIPE_TEXTURE_CUBE_ARRAY;
     return (target == PIPE_TEXTURE_CUBE_ARRAY && format == PIPE_FORMAT_R8G8B8A8_UNORM) ||
         (target == PIPE_TEXTURE_2D && (format == PIPE_FORMAT_R8G8B8A8_UINT || format == PIPE_FORMAT_R9G9B9E5_FLOAT)) ||
         ((target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) && format == PIPE_FORMAT_S8_UINT) ||
@@ -70,20 +138,28 @@ static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource
         !r->width0 || r->width0 > 2048 || !r->height0 || r->height0 > 2048 || r->depth0 != 1 ||
         !r->array_size || r->array_size > 256 || r->last_level >= 16)
         return false;
-    const bool cube = r->target == PIPE_TEXTURE_CUBE_ARRAY;
+    const bool cube = r->target == PIPE_TEXTURE_CUBE;
+    const bool cube_array = r->target == PIPE_TEXTURE_CUBE_ARRAY;
     if ((r->target == PIPE_TEXTURE_2D && r->array_size != 1) ||
-        (cube && (r->width0 != r->height0 || r->array_size % 6)))
+        (cube && r->array_size != 6) ||
+        ((cube || cube_array) && (r->width0 != r->height0 || r->array_size % 6)))
         return false;
-    const unsigned target = cube ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY :
+    const unsigned target = cube ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE :
+        cube_array ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY :
         r->target == PIPE_TEXTURE_2D_ARRAY ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY :
         OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
-    const bool depth = r->format == PIPE_FORMAT_Z16_UNORM;
-    const unsigned texel_bytes = depth ? OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16_BYTES :
-        r->format == PIPE_FORMAT_S8_UINT ? OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8_BYTES :
-            OPENGPU_TEXTURE_FORMAT_RGBA8_BYTES;
+    int format = opengpu_gallium_compressed_sampler_format(r->format);
+    if (format < 0)
+        format = r->format == PIPE_FORMAT_Z16_UNORM ? (int)OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16 :
+            opengpu_buffer_sampler_format(r->format);
+    if (format < 0 || (unsigned)format >= OPENGPU_TEXTURE_FORMAT_COUNT)
+        return false;
+    const struct opengpu_compute_texture_format_info *storage = &opengpu_compute_texture_formats[format];
     struct opengpu_image_layout layout = {
-        .format = depth ? OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16 : opengpu_buffer_sampler_format(r->format),
-        .texel_bytes = texel_bytes, .target = target, .levels = r->last_level + 1,
+        .format = format, .block_bytes = storage->block_bytes, .block_4x4 = storage->block_4x4,
+        .block_width = storage->block_4x4 ? 4 : storage->block_width,
+        .block_height = storage->block_4x4 ? 4 : storage->block_height,
+        .target = target, .levels = r->last_level + 1,
     };
     for (unsigned i = 0; i < layout.levels; ++i) {
         unsigned width = r->width0 >> i, height = r->height0 >> i;
@@ -91,14 +167,16 @@ static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource
             return false;
         if (!width) width = 1;
         if (!height) height = 1;
-        const unsigned row = (width * texel_bytes + 63u) & ~63u;
-        const unsigned plane = row * height;
+        const unsigned columns = opengpu_gallium_block_count(width, layout.block_width);
+        const unsigned rows = opengpu_gallium_block_count(height, layout.block_height);
+        const unsigned row = (columns * layout.block_bytes + 63u) & ~63u;
+        const unsigned plane = row * rows;
         const uint64_t bytes = (uint64_t)plane * r->array_size;
         if (bytes > 128u * 1024u * 1024u - layout.bytes)
             return false;
         layout.level[i] = (struct opengpu_image_level){
             .offset = layout.bytes, .width = width, .height = height, .depth = 1,
-            .layers = cube ? r->array_size / 6u : r->array_size, .planes = r->array_size,
+            .layers = (cube || cube_array) ? r->array_size / 6u : r->array_size, .planes = r->array_size,
             .row_pitch = row, .plane_pitch = plane,
         };
         layout.bytes += bytes;
@@ -136,7 +214,7 @@ static inline int opengpu_gallium_image_layout(const struct pipe_resource *r,
     while (maximum > 1) { maximum >>= 1; ++last; }
     if (r->last_level > last) return 0;
     layout.format = (uint32_t)format;
-    layout.texel_bytes = opengpu_compute_image_format_bytes((unsigned)format);
+    layout.block_bytes = opengpu_compute_image_format_bytes((unsigned)format);
     layout.target = target; layout.levels = r->last_level + 1;
     for (unsigned i = 0; i < layout.levels; ++i) {
         uint32_t w = r->width0 >> i, h = r->height0 >> i, d = r->depth0 >> i;
@@ -145,7 +223,7 @@ static inline int opengpu_gallium_image_layout(const struct pipe_resource *r,
         if (!h) h = 1;
         if (!d) d = 1;
         uint32_t planes = target == 2 ? 6 : target == 1 ? layers : target == 3 ? d : 1;
-        uint64_t row = ((uint64_t)w * layout.texel_bytes + 63) & ~UINT64_C(63);
+        uint64_t row = ((uint64_t)w * layout.block_bytes + 63) & ~UINT64_C(63);
         uint64_t plane = row * h, bytes = plane * planes;
         if (bytes > 128u * 1024u * 1024u - cursor) return 0;
         layout.level[i] = (struct opengpu_image_level){(uint32_t)cursor, w, h, d, layers, planes,

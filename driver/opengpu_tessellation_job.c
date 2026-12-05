@@ -470,12 +470,13 @@ static u64 tess_texture_level_end(const struct opengpu_compute_texture_level_con
 {
     if (v->target == OPENGPU_TEXTURE_BUFFER_TARGET)
         return (u64)v->base + v->buffer_bytes;
-    u64 columns = v->block_4x4 ? (v->width + 3u) / 4u : v->width;
-    u64 rows = v->block_4x4 ? (v->height + 3u) / 4u : v->height;
-    u64 planes = v->target == 2u ? 6u : (v->target == 1u ? v->layers : 1u);
+    u64 columns = opengpu_compute_texture_level_columns(v);
+    u64 rows = opengpu_compute_texture_level_rows(v);
+    u64 planes = opengpu_compute_texture_plane_count(v->target, v->layers);
     /* Call only after the canonical encoder checked all widths and pitches. */
     return (u64)v->base + (rows - 1u) * v->row_pitch + columns * v->block_bytes +
-        (v->depth - 1u) * v->slice_pitch + (planes - 1u) * v->layer_pitch;
+        (v->depth - 1u) * v->slice_pitch + (planes - 1u) * v->layer_pitch +
+        (v->samples ? (u64)(v->samples - 1u) * v->sample_pitch : 0);
 }
 
 static int tess_texture_read_check(struct opengpu_sched_job *job,
@@ -520,6 +521,8 @@ static int tess_texture_binding_encode(struct opengpu_sched_job *job,
     u32 words[OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS], mask = 0, i, j;
     int ret = -EINVAL;
 
+    if (opengpu_compute_texture_astc_format(image.format) && !job->gpu->hw.native_compressed_texture_formats)
+        return -EOPNOTSUPP;
     if (tess_texture_allocation(context, &input->data, &binding, &base, &end))
         return -EINVAL;
     image.context = view->context; image.pass = view->pass; image.generation = view->generation;
@@ -549,6 +552,8 @@ static int tess_texture_binding_encode(struct opengpu_sched_job *job,
         level->context = view->context; level->pass = view->pass; level->generation = view->generation;
         level->handle = level->level; level->allocation_base = (u32)base; level->allocation_limit = end;
         level->base = (u32)(base + source->offset);
+        level->block_width = opengpu_compute_texture_formats[image.format].block_width;
+        level->block_height = opengpu_compute_texture_formats[image.format].block_height;
         if (!opengpu_validate_compute_texture_levels(&image, level, 1, level->level, false)) goto out;
         starts[i] = level->base; ends[i] = tess_texture_level_end(level);
         for (j = 0; j < i; ++j)

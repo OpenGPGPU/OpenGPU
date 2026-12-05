@@ -24,13 +24,14 @@ from native_joint_geometry_live_oracle import (
     reset_receipt, retired_receipt, verify_guards,
 )
 from native_joint_geometry_mesa_oracle import (
-    ADVANCED_BLEND_EQUATIONS, BOUNDING_BOX_MODE, CONTEXT_SWITCH_RECORDS, DEFINED_OUTER_LEVEL_COUNTS, DYNAMIC_LEVEL_MODES,
+    ADVANCED_BLEND_EQUATIONS, BOUNDING_BOX_MODE, COMPRESSED_FORMAT_SET_COUNT, CONTEXT_SWITCH_RECORDS, DEFINED_OUTER_LEVEL_COUNTS, DYNAMIC_LEVEL_MODES,
     FRACTIONAL_COORDINATE_MODES, FULL_COORDINATE_SCISSOR_MODES,
     PAIRED_RECOVERY_CASES, PAIRED_RECOVERY_RECORDS, PATCH_ENDPOINT_RECORDS, PATCH_LAYOUTS, POINT_COORDINATE_MODES,
     QUAD_FAN_MODES, UNIFORM_REBIND_RECORDS, UNIFORM_RECOVERY_RECORDS,
     TESSELLATION_SPACING, TRIANGLE_FAN_MODES, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS, mesa_case, mesa_records,
     observe_context_mapping, protected_graph,
-    verify_blend_continuation, verify_border_programs, verify_feedback_capture, verify_gather_programs, verify_layered_programs, verify_mesa_images,
+    verify_blend_continuation, verify_border_programs, verify_compressed_programs, verify_feedback_capture, verify_gather_programs,
+    verify_geometry_continuation, verify_layered_programs, verify_mesa_images,
     verify_multisample_programs, verify_patch_variant_code, verify_sampler_array_programs, verify_shadow_gather_programs,
 )
 from native_sample_graphics_controller import wait_cleanup
@@ -38,7 +39,7 @@ from native_sample_owner_controller import atomic, regular, wait_file
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
 from prepare_joint_geometry_verilator import (
     DRIVER as VERILATOR_DRIVER, EXECUTOR as VERILATOR_EXECUTOR, GENERATION as VERILATOR_GENERATION,
-    INCLUDES as VERILATOR_INCLUDES, LOCK as VERILATOR_LOCK, PREFIX, TOP, check_source,
+    INCLUDES as VERILATOR_INCLUDES, LOCK as VERILATOR_LOCK, PREFIX, TOP, bounded, check_source,
 )
 from qualify_native_joint_live import build_executor, driver_qualification
 from qualify_native_product_compiled import tree_hashes
@@ -100,6 +101,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
                    checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
                    multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
+                   compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
                    producer_memory_mib=None):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
@@ -120,6 +122,12 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         environment['OPENGPU_TEST_TESS_LEVEL_INDEX'] = str(DYNAMIC_LEVEL_MODES[tessellation_mode])
     if instanced_patches:
         environment['OPENGPU_TEST_INSTANCED_PATCHES'] = '1'
+    if compressed_read_fault:
+        environment['OPENGPU_TEST_COMPRESSED_READ_FAULT'] = '1'
+    if compressed_recovery:
+        environment['OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY'] = '1'
+    if compressed_format_set is not None:
+        environment['OPENGPU_TEST_COMPRESSED_FORMAT_SET'] = str(compressed_format_set)
     if ordinary_two_patches:
         environment['OPENGPU_TEST_ORDINARY_TWO_PATCHES'] = '1'
     if ordinary_index_bytes != 1:
@@ -164,6 +172,10 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             build_recipe += ' --geometry-buffer-textures'
         elif gather_textures:
             build_recipe += ' --geometry-gather-textures'
+        elif compressed_textures:
+            build_recipe += ' --geometry-compressed-textures'
+            if compressed_format_set is not None:
+                build_recipe += ' --geometry-compressed-format-matrix'
         elif shadow_gather_textures:
             build_recipe += ' --geometry-shadow-gather-textures'
         elif layered_textures:
@@ -221,6 +233,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             operation = 'ordinary-layered-textures'
         elif gather_textures:
             operation = 'ordinary-gather-textures'
+        elif compressed_textures:
+            operation = 'ordinary-compressed-textures'
         elif shadow_gather_textures:
             operation = 'ordinary-shadow-gather-textures'
         elif border_textures:
@@ -316,6 +330,31 @@ def verilator_qualification(build, rtl, *, advanced_blend=False):
     return executable, inputs
 
 
+def observe_texture_formats(build, directory, identities):
+    model = build / 'model'
+    root_lines = [line.split('=', 1)[1].strip() for line in regular(model / f'{PREFIX}.mk').read_text().splitlines()
+                  if line.startswith('VERILATOR_ROOT =')]
+    require(len(root_lines) == 1, 'missing Verilator kit path from the authenticated model')
+    include = Path(root_lines[0]) / 'include'
+    regular(include / 'verilated.h')
+    source = ROOT / 'scripts/probe_gjp5_texture_formats.cpp'
+    objects = [regular(model / name) for name in (f'{PREFIX}__ALL.a', 'verilated.o', 'verilated_dpi.o',
+                                                  'verilated_threads.o')]
+    compile_inputs = {path: digest(regular(path)) for path in (source, *objects)}
+    binary = directory / 'texture-format-probe'
+    flags = ['-Wl,-ld_classic'] if sys.platform == 'darwin' else []
+    bounded(['c++', '-std=c++17', '-O1', '-pthread', '-I', str(model), '-I', str(include), '-I',
+             str(include / 'vltstd'), str(source), *map(str, objects), *flags, '-o', str(binary)],
+            8192, 600, directory / 'texture-probe-build.log')
+    check_inputs(compile_inputs)
+    packet = directory / 'texture-formats.bin'
+    bounded([str(binary), str(packet)], 4096, 180, directory / 'texture-probe.log')
+    data = regular(packet).read_bytes()
+    require(data[:8] == b'OGGTF001' and len(data) == 40, 'invalid observed texture format packet')
+    identities.update({path: digest(regular(path)) for path in (source, binary, packet)})
+    return data
+
+
 def check_producer_build(directory, identities, *, sanitize=True, mesa=False, vertex_mutation=False,
                          patch_endpoints=False):
     receipt = strict_json(regular(directory / 'build/producer-build.json'))
@@ -363,6 +402,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
              checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
              multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
+             compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
              indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
@@ -381,7 +421,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          ordinary_domain=ordinary_domain, attribute_capacity=attribute_capacity,
                                          uniform_rebind=uniform_rebind, patch_endpoints=patch_endpoints,
                                          cross_context=cross_context, tessellation_mode=tessellation_mode,
-                                         paired_recovery=paired_recovery, indexed_blend=indexed_blend,
+                                         paired_recovery=paired_recovery, compressed_recovery=compressed_recovery,
+                                         indexed_blend=indexed_blend,
                                          advanced_blend=advanced_blend, advanced_srgb=advanced_srgb,
                                          advanced_barrier=advanced_barrier)
         else:
@@ -417,6 +458,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
     context_mappings = {}
     base_programs = None
     previous = memory
+    original_satp = None
+    original_compressed_line = None
     try:
         with ExitStack() as snapshots:
             initial = snapshots.enter_context(SparseMemory(memory))
@@ -426,7 +469,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 if index:
                     wait_file(packet, bridge, running, timeout)
                     identities[packet] = digest(packet)
-                if advanced_barrier and index:
+                if (advanced_barrier or compressed_recovery) and index:
                     baseline = results / (stem + '.before.memory')
                     uploads = session / (stem + '.append.memory')
                     mappings = session / (stem + '.append.ptes')
@@ -435,7 +478,10 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         identities[path] = digest(path)
                     initial = snapshots.enter_context(SparseMemory(baseline))
                     with SparseMemory(previous) as old, SparseMemory(uploads) as new:
-                        verify_blend_continuation(old, new, initial, mappings.read_bytes(), row)
+                        if advanced_barrier:
+                            verify_blend_continuation(old, new, initial, mappings.read_bytes(), row)
+                        else:
+                            verify_geometry_continuation(old, new, initial, mappings.read_bytes(), original_satp)
                     previous = baseline
                 data = packet.read_bytes()
                 row_context = row.get('context', context)
@@ -443,6 +489,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 patch_recovery = None
                 if paired_recovery:
                     _, mode, read_stage, uniform = PAIRED_RECOVERY_CASES[index % len(PAIRED_RECOVERY_CASES)]
+                elif compressed_read_fault or (compressed_recovery and index == 0):
+                    mode, read_stage, uniform = FRAGMENT_READ_FAULT, 'fs', 'compressed'
                 else:
                     mode, uniform = (mesa_case(index, uniform_recovery, cross_context)
                                      if mesa else (record_mode(index, recovery), None))
@@ -461,6 +509,11 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     command, regs, writable, fault = geometry
                 else:
                     command, regs, writable, fault = capture(data, discovery, row_context, row, mode=mode)
+                if compressed_recovery:
+                    if index:
+                        require(regs[0x14c] == original_satp, 'compressed recovery changed its Sv32 root or ASID')
+                    else:
+                        original_satp = regs[0x14c]
                 tags = {command, pair.command} if pair else {command}
                 require(not tags & commands, 'geometry or compute command identity was reused')
                 owned_writable((row,) if advanced_barrier else rows, row, writable)
@@ -470,6 +523,9 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         row['checkedTextures'] = True
                         row['bufferTextures'] = buffer_textures
                         row['gatherTextures'] = gather_textures
+                        row['compressedTextures'] = compressed_textures
+                        if compressed_format_set is not None:
+                            row['compressedFormatSet'] = compressed_format_set
                         row['shadowGatherTextures'] = shadow_gather_textures
                         row['layeredTextures'] = layered_textures
                         row['multisampleTextures'] = multisample_textures
@@ -483,7 +539,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         row['fullInputPatch'] = True
                     if ordinary_index_bytes != 1:
                         row['indexBytes'] = ordinary_index_bytes
-                    if advanced_barrier and index:
+                    if (advanced_barrier or compressed_recovery) and index:
                         # Both ordinary draws use the same linked programs.
                         # Check their original bytes in each protected graph.
                         code = base_programs
@@ -497,6 +553,14 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                                               abi10_profile=abi10_profile)
                     if gather_textures:
                         verify_gather_programs(code)
+                    if compressed_textures:
+                        verify_compressed_programs(code)
+                    if compressed_recovery:
+                        line = uniform_lines['fs']['compressed']
+                        if index:
+                            require(line == original_compressed_line, 'compressed recovery replaced its faulted block')
+                        else:
+                            original_compressed_line = line
                     if shadow_gather_textures:
                         verify_shadow_gather_programs(code, row['domain'])
                     if layered_textures:
@@ -510,7 +574,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     if cross_context:
                         observe_context_mapping(context_mappings, row_context, regs, tes_read,
                                                 uniform_lines['tes']['default'])
-                    if advanced_barrier and not index:
+                    if (advanced_barrier or compressed_recovery) and not index:
                         base_programs = code
                     elif patch_endpoints:
                         variant = row['patchEndpoint']
@@ -692,11 +756,13 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         patch_compute_first=False, ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False,
         full_input_patch=False, checked_textures=False, buffer_textures=False, gather_textures=False,
         layered_textures=False, multisample_textures=False, border_textures=False, sampler_arrays=False,
-        shadow_gather_textures=False, indexed_blend=False, advanced_blend=None, advanced_srgb=False,
-        advanced_barrier=False,
+        shadow_gather_textures=False, compressed_textures=False, compressed_read_fault=False,
+        compressed_recovery=False, compressed_format_set=None,
+        indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
         verilator=False, producer_memory_mib=None):
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
-                        multisample_textures or border_textures or sampler_arrays or shadow_gather_textures)
+                        multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
+                        compressed_textures)
     gjp5 = checked_textures or indexed_blend or advanced_blend is not None
     require(not advanced_barrier or advanced_blend, 'framebuffer blend barrier requires original advanced draws')
     require(not verilator or gjp5, 'the Verilator executor requires a GJP5 replay')
@@ -711,9 +777,18 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             'the full VS input patch fixture requires an ordinary single-patch GJP4 layout')
     original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation)
     ordinary_textures = (sampler_arrays or buffer_textures or multisample_textures or
-                         layered_textures or gather_textures or border_textures or shadow_gather_textures)
+                         layered_textures or gather_textures or border_textures or shadow_gather_textures or
+                         compressed_textures)
     require(not shadow_gather_textures or ordinary_domain is not None,
             'shadow gather requires the ordinary Gallium draw fixture')
+    require(not compressed_textures or (ordinary_domain is not None and verilator),
+            'compressed textures require an ordinary Gallium draw and a prepared Verilator executor')
+    require(not (compressed_read_fault or compressed_recovery) or compressed_textures,
+            'the compressed read fault requires the original compressed texture draw')
+    require(not (compressed_read_fault and compressed_recovery), 'select one compressed read fault recipe')
+    require(compressed_format_set is None or (compressed_textures and not (compressed_read_fault or compressed_recovery)
+            and type(compressed_format_set) is int and 0 <= compressed_format_set < COMPRESSED_FORMAT_SET_COUNT),
+            'select an ordinary compressed format set without fault injection')
     require(not checked_textures or (original_draw and pixel_mask and
             (ordinary_domain is None or ordinary_textures) and not
             (gjp3_profile or gjp4_profile or paired or attribute_capacity or patch_recipe or uniform_rebind)),
@@ -788,7 +863,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     elif instance_divisor:
         count, success = RECORDS, MESA_INSTANCE_SUCCESS
     elif ordinary_domain is not None:
-        count = 2 if feedback_append or advanced_barrier else 1
+        count = 2 if feedback_append or advanced_barrier or compressed_recovery else 1
         success = (f'ORIGINAL_MESA_JOINT_FEEDBACK_DUT_CLEANUP records={count}' if feedback_capture else
                    f'ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records={count}')
     elif attribute_capacity:
@@ -853,7 +928,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             discovery = profile_words(strict_json(regular(profile)), pixel_mask=pixel_mask or gjp3_profile,
                                       feedback=gjp4_profile, full_capacity=full_capacity, checked_textures=gjp5,
                                       advanced_blend=advanced_blend is not None)
-            atomic(directory / 'profile.bin', discovery.packet())
+            formats = observe_texture_formats(build, directory, identities) if compressed_textures else b''
+            atomic(directory / 'profile.bin', discovery.packet() + formats)
             (directory / 'session').mkdir()
             identities.update({path: digest(path) for path in (profile, directory / 'profile.bin')})
             with (directory / 'producer.log').open('xb') as log, \
@@ -873,6 +949,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     checked_textures=checked_textures, buffer_textures=buffer_textures, gather_textures=gather_textures,
                     layered_textures=layered_textures, multisample_textures=multisample_textures,
                     shadow_gather_textures=shadow_gather_textures,
+                    compressed_textures=compressed_textures, compressed_read_fault=compressed_read_fault,
+                    compressed_recovery=compressed_recovery, compressed_format_set=compressed_format_set,
                     border_textures=border_textures, sampler_arrays=sampler_arrays, indexed_blend=indexed_blend,
                     advanced_blend=advanced_blend, advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
                     producer_memory_mib=producer_memory_mib)
@@ -881,7 +959,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                 def start(memory, results, session):
                     nonlocal running
                     feedback_mode = '--active-joint-feedback-append' if feedback_append else '--active-joint-feedback'
-                    geometry_mode = ('--active-joint-geometry-continuation' if advanced_barrier else
+                    geometry_mode = ('--active-joint-geometry-continuation' if advanced_barrier or compressed_recovery else
                                      '--active-joint-geometry-owner-series')
                     args = ([executable, feedback_mode, memory, results, session] if feedback_capture else
                             [executable, geometry_mode, memory, results, session, str(count)])
@@ -911,6 +989,10 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        buffer_textures=buffer_textures, gather_textures=gather_textures,
                                        layered_textures=layered_textures, multisample_textures=multisample_textures,
                                        shadow_gather_textures=shadow_gather_textures,
+                                       compressed_textures=compressed_textures,
+                                       compressed_read_fault=compressed_read_fault,
+                                       compressed_recovery=compressed_recovery,
+                                       compressed_format_set=compressed_format_set,
                                        border_textures=border_textures, sampler_arrays=sampler_arrays,
                                        indexed_blend=indexed_blend, advanced_blend=advanced_blend,
                                        advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier)
@@ -961,6 +1043,13 @@ def main():
     parser.add_argument('--timeout', type=int, default=900)
     parser.add_argument('--producer-memory-mib', type=int,
                         help='producer container memory limit (default 6144 for Mesa and 768 for synthetic)')
+    compressed_faults = parser.add_mutually_exclusive_group()
+    compressed_faults.add_argument('--compressed-read-fault', action='store_true',
+                                   help='fault the original fragment sampler compressed-data read and verify DRM retirement')
+    compressed_faults.add_argument('--compressed-read-fault-recovery', action='store_true',
+                                   help='reuse the compressed source on the same DUT with fresh output attachments')
+    compressed_faults.add_argument('--compressed-format-set', type=int, choices=range(COMPRESSED_FORMAT_SET_COUNT),
+                                   help='select four formats from the original compressed mip matrix')
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--verilator', action='store_true',
                         help='use a checked Verilator executor for a GJP5 replay')
@@ -1022,6 +1111,8 @@ def main():
                          help='replay Gallium cube-array and stencil views on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-gather-textures', choices=MESA_DOMAINS,
                          help='replay Gallium 2D gather views on the checked GJP5 draw path')
+    fixture.add_argument('--ordinary-compressed-textures', choices=MESA_DOMAINS,
+                         help='replay five linked Gallium ASTC and ETC2/EAC mip views on GJP5 Verilator')
     fixture.add_argument('--ordinary-shadow-gather-textures', choices=MESA_DOMAINS,
                          help='replay Gallium depth-comparison gathers on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-border-textures', choices=MESA_DOMAINS,
@@ -1085,12 +1176,14 @@ def main():
                      args.ordinary_advanced_blend or
                      args.ordinary_sampler_arrays or args.ordinary_buffer_textures or
                      args.ordinary_multisample_textures or args.ordinary_layered_textures or
-                     args.ordinary_gather_textures or args.ordinary_shadow_gather_textures or args.ordinary_border_textures)
+                     args.ordinary_gather_textures or args.ordinary_shadow_gather_textures or
+                     args.ordinary_border_textures or args.ordinary_compressed_textures)
     sampler_arrays = args.sampler_arrays or args.ordinary_sampler_arrays is not None
     buffer_textures = args.buffer_textures or args.ordinary_buffer_textures is not None
     multisample_textures = args.multisample_textures or args.ordinary_multisample_textures is not None
     layered_textures = args.layered_textures or args.ordinary_layered_textures is not None
     gather_textures = args.gather_textures or args.ordinary_gather_textures is not None
+    compressed_textures = args.ordinary_compressed_textures is not None
     shadow_gather_textures = args.ordinary_shadow_gather_textures is not None
     border_textures = args.border_textures or args.ordinary_border_textures is not None
     indexed_blend = args.ordinary_indexed_blend is not None
@@ -1163,7 +1256,12 @@ def main():
     selected_domain = ordinary_draw or args.original_feedback or args.original_feedback_append
     ordinary_domain = MESA_DOMAINS.index(selected_domain) if selected_domain else None
     textures = (args.checked_textures or buffer_textures or gather_textures or layered_textures
-                or multisample_textures or border_textures or sampler_arrays or shadow_gather_textures)
+                or multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
+                compressed_textures)
+    if compressed_textures and not args.verilator:
+        parser.error('--ordinary-compressed-textures requires --verilator')
+    if args.compressed_format_set is not None and not compressed_textures:
+        parser.error('--compressed-format-set requires --ordinary-compressed-textures')
     if args.verilator and (args.build_only or not (textures or indexed_blend or advanced_blend)):
         parser.error('--verilator requires a prepared Verilator executor and a GJP5 replay')
     pixel_mask = args.original_pixel_mask or textures or ordinary_domain is not None
@@ -1204,7 +1302,9 @@ def main():
         full_input_patch=args.ordinary_full_input_patch, checked_textures=args.checked_textures,
         buffer_textures=buffer_textures, gather_textures=gather_textures, layered_textures=layered_textures,
         multisample_textures=multisample_textures, border_textures=border_textures,
-        shadow_gather_textures=shadow_gather_textures,
+        shadow_gather_textures=shadow_gather_textures, compressed_textures=compressed_textures,
+        compressed_read_fault=args.compressed_read_fault, compressed_recovery=args.compressed_read_fault_recovery,
+        compressed_format_set=args.compressed_format_set,
         sampler_arrays=sampler_arrays, indexed_blend=indexed_blend, advanced_blend=advanced_blend,
         advanced_srgb=args.advanced_blend_srgb, advanced_barrier=args.advanced_blend_barrier, verilator=args.verilator,
         producer_memory_mib=args.producer_memory_mib)
@@ -1219,6 +1319,15 @@ def main():
         format_name = 'sRGB' if args.advanced_blend_srgb else 'RGBA32F'
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified {advanced_blend}, '
               f'{format_name} multisampled pixels, allocation guards and acknowledged retirement on GJP5.')
+    elif args.compressed_read_fault_recovery:
+        print(f'Original Gallium {ordinary_draw} PATCHES draws verified fragment compressed read fault retirement '
+              'and healthy reuse of the compressed source on one GJP5 DUT.')
+    elif args.compressed_read_fault:
+        print(f'Original Gallium {ordinary_draw} PATCHES draw propagated the fragment compressed read fault, '
+              'preserved four multisampled attachments and acknowledged retirement on GJP5.')
+    elif compressed_textures:
+        print(f'Original Gallium {ordinary_draw} PATCHES draw verified five compressed mip views, '
+              'four multisampled color attachments and acknowledged retirement on GJP5.')
     elif ordinary_domain is not None and textures:
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked stage texture bindings, '
               'four multisampled color attachments and acknowledged retirement on GJP5.')
