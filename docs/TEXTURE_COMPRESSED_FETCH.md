@@ -240,7 +240,9 @@ Focused Verilator tests passed general blocks in all 28 linear and sRGB
 ASTC formats, the three signed-offset modes, linear subnormals, invalid void
 extents and mixed partitions. Linux ASan/UBSan preflight passed ten original
 Gallium draws covering all 28 ASTC and ten ETC2/EAC formats. It checked the
-private mip layout and every retained compressed block in both mips.
+private mip layout and every retained compressed block in both mips. All ten
+preflights passed again with the indexed and advanced blend paths present
+at `fdad0a809`. The CPU fixtures leave the hardware fence pending.
 
 The device recipe compares a signature of all four decoded components from
 the original VS, TES, GS and FS programs against the four returned
