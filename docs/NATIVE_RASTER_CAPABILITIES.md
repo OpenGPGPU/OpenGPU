@@ -136,6 +136,24 @@ multisampled color targets. It also checked stencil preservation, allocation
 guards, retirement and acknowledged cleanup. The fresh integrated GJP5 model
 at `dd25b1820` passed the same triangle with the same 110,115 service cycles.
 
+On the delivery stack at `a4e6e215c`, the point, line and polygon cases
+passed the Linux ASan/UBSan Gallium DRM preflight. The independent Sv32
+walk matched all five original shader programs and the relevant raster
+state for each capture. The fences remained pending during these CPU checks.
+
+In the pinned Mesa build environment, use a separate output directory for
+each case. Set `OPENGPU_TEST_WIDE_RASTER_SHAPE` to `point` or `line` with
+domain 0. For polygon offset, set `OPENGPU_TEST_POLYGON_OFFSET=1` with domain 1.
+Keep the selected variable set for the build and preflight.
+
+```sh
+mkdir -p "$out/session"
+python3.13 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+  --geometry-pixel-mask --geometry-gather-textures --build "$out/build"
+"$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight \
+  "$out/session" "--ordinary-gather-textures-$domain"
+```
+
 ```sh
 python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
   --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
