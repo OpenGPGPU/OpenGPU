@@ -27,6 +27,9 @@ PATCH_ARRAY_FIRST_VERTEX = 256
 ATTRIBUTE_ROW_BYTES = (WIDE_ATTRIBUTES - 1) * 16
 PIXEL_MASK_PITCH = 320
 ORDINARY_MASK_PITCH = IMAGE_WIDTH * 4 * 16
+ORDINARY_DEPTH_PITCH = IMAGE_WIDTH * 4 * 4
+POLYGON_CLEAR_DEPTH = Fraction(27, 64)
+POLYGON_STENCIL = 0x6b
 POINT_X = 1
 POINT_Y = 1
 INDEXED_BLEND_FORMATS = (35, 8, 26, 26)
@@ -167,7 +170,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
                  tessellation_mode=None, paired_recovery=False, compressed_recovery=False,
                  indexed_blend=False, advanced_blend=None,
-                 advanced_srgb=False, advanced_barrier=False):
+                 advanced_srgb=False, advanced_barrier=False, polygon_offset=False):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     if ordinary:
@@ -175,6 +178,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
     require(not indexed_blend or ordinary, 'indexed blend requires an ordinary Gallium draw')
     require(not advanced_blend or (ordinary and not indexed_blend and advanced_blend in ADVANCED_BLEND_EQUATIONS),
             'invalid advanced blend draw')
+    if polygon_offset:
+        require(ordinary_domain == 1 and tessellation_mode is None, 'polygon offset requires the ordinary triangle')
     if tessellation_mode is not None:
         require(ordinary and patch_recipe in PATCH_LAYOUTS and patch_endpoints and
                 tessellation_mode in TESSELLATION_SPACING, 'tessellation mode requires an ordinary patch draw')
@@ -217,6 +222,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
     context = uint(value['context'])
     records = value['records']
     row_fields = {'record', 'domain', 'pass', 'generation', 'images'}
+    if polygon_offset:
+        row_fields.add('depth')
     if cross_context:
         alternate = uint(value['alternateContext'])
         require(alternate and alternate != context, 'the two Gallium context IDs must be distinct')
@@ -253,19 +260,24 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         shared = advanced_barrier and index == 1
         if shared:
             require(images == records[0]['images'], 'framebuffer barrier changed the original color attachment')
-        for attachment, image in enumerate(images):
+        attachments = images + [row['depth']] if polygon_offset else images
+        for attachment, image in enumerate(attachments):
             require(type(image) is dict and set(image) == {'allocation', 'allocationBytes', 'imageOffset', 'imageBytes'},
                     'invalid original Mesa image view')
             start, size = uint(image['allocation'], 64), uint(image['allocationBytes'], 64)
             image_pitch = IMAGE_WIDTH * 4 * INDEXED_BLEND_SAMPLE_BYTES[attachment] if indexed_blend else pitch
-            if advanced_blend and advanced_srgb:
+            if attachment == 4:
+                image_pitch = ORDINARY_DEPTH_PITCH
+            elif advanced_blend and advanced_srgb:
                 image_pitch = IMAGE_WIDTH * 4 * 4
             required_flags(image, dict(imageOffset=offset, imageBytes=image_pitch * IMAGE_HEIGHT))
             require(start and not start & 4095 and size == 4096 and start + size <= 1 << 32 and
                     (start, start + size) in backing and (shared or start not in allocations),
                     'missing or aliased original Mesa image backing')
             allocations.add(start)
-            if indexed_blend:
+            if attachment == 4:
+                expected = expected_polygon_depth(rendered=False)
+            elif indexed_blend:
                 expected = indexed_blend_image(attachment, rendered=False)
             elif advanced_blend:
                 expected = (advanced_blend_clear(advanced_srgb) * 64).ljust(size, b'\xa5')
@@ -815,6 +827,9 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             line_width, point_size = (3.0, 1.0) if shape == 'line' else (7.0, 3.0)
             require(sequence[24:28] == (1, 0, bits(line_width), bits(point_size)),
                     'published GNT lost the original cull mode, front face or raster widths')
+        if 'depth' in row:
+            require(sequence[28:31] == (1, bits(0.5), bits(-262144.0)) and sequence[39] == 2,
+                    'published GNT lost the original polygon offset')
     if patch_recipe := row.get('patchRecipe'):
         patch_layout = 217 if domain else 216
         require(sequence[patch_layout:patch_layout + 3] == PATCH_LAYOUTS[patch_recipe],
@@ -923,9 +938,10 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     elif attachment_version == 2:
         compressed_fragment_line = checked_texture_graph(memory, satp, identity, geometry, words, row)
     gng = words(geometry[12], 256)
-    output_topology = int(row.get('wideRasterShape') == 'line')
+    output_topology = 2 if 'depth' in row else int(row.get('wideRasterShape') == 'line')
+    output_vertices = 3 if 'depth' in row else 2
     require(gng[:6] == (0x474e4701, 1024, 1, *identity) and
-            gng[6:10] == (1 if point else 3 if domain else 2, 1, output_topology, 2) and
+            gng[6:10] == (1 if point else 3 if domain else 2, 1, output_topology, output_vertices) and
             gng[14:16] == (16, 1) and gng[23] == 2, 'published GS program changed topology or uniform ABI')
     frame = words(job[21], 512)
     sample_mode = 2 if pixel_mask else 0
@@ -945,6 +961,12 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
                 state[8:12] == (control, 0, 0, 0), 'protected GFS lost the original advanced blend equation')
         require(frame[68] == 15 and frame[73:75] == (1, format_id) and not any(frame[i] for i in (82, 91, 100)),
                 'protected advanced blend frame lost the original target')
+    if depth_image := row.get('depth'):
+        require(frame[117:119] == (4, 0) and state[82:85] == (1, 0, 1),
+                'published GNF or GFS changed the original D24S8 load or depth test')
+        require(frame[259:261] == (4, 4) and frame[263:267] == (1, ORDINARY_DEPTH_PITCH, 1, 1) and
+                physical(memory, satp, frame[258], depth_image['imageBytes'], 7) == depth_image['allocation'],
+                'published depth view differs from the original D24S8 GEM')
     roots = (draw[507], sequence[500], sequence[505], gng[24], state[119])
     pcs = (draw[342], sequence[210], sequence[233 if domain else 232], gng[16], state[54])
     require(all(roots) and len(set(roots)) == len(set(pcs)) == 5 and len(code) == 5,
@@ -1294,6 +1316,33 @@ def shadow_lookup_signature(domain, stage, tap):
     return shadow_gather_value(domain, stage, tap) ^ bits(count / 4)
 
 
+def polygon_sample_depth(x, y, sample):
+    if sample not in (0, 2) or not (1 <= x < 3 and 1 <= y < 3):
+        return None
+    sample_x = x + Fraction(1, 4)
+    sample_y = y + Fraction(1 if sample == 0 else 3, 4)
+    # The viewport maps the right triangle's legs to the interval [15/16, 47/16].
+    if sample_x + sample_y >= Fraction(31, 8):
+        return None
+    slope = Fraction(1, 16)
+    depth = Fraction(3, 8) + (sample_x - Fraction(15, 16)) * slope
+    # The D24 implementation uses a minimum resolvable difference of 3 * 2^-25.
+    depth += slope / 2 - 262144 * Fraction(3, 1 << 25)
+    return depth if depth < POLYGON_CLEAR_DEPTH else None
+
+
+def expected_polygon_depth(*, rendered=True):
+    expected = bytearray([0xa5] * 4096)
+    for y in range(IMAGE_HEIGHT):
+        for x in range(IMAGE_WIDTH):
+            for sample in range(4):
+                updated = polygon_sample_depth(x, y, sample) if rendered else None
+                depth = POLYGON_CLEAR_DEPTH if updated is None else updated
+                packed = (POLYGON_STENCIL << 24) | round(depth * ((1 << 24) - 1))
+                struct.pack_into('<I', expected, y * ORDINARY_DEPTH_PITCH + (4 * x + sample) * 4, packed)
+    return bytes(expected)
+
+
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
@@ -1301,7 +1350,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    instanced_patches=False, index_size=1, full_input_patch=False, checked_textures=False,
                    buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False,
                    border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
-                   compressed_textures=False, compressed_format_set=None, wide_raster_shape=None):
+                   compressed_textures=False, compressed_format_set=None, wide_raster_shape=None, polygon_offset=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -1415,6 +1464,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     if wide_raster_shape:
         # The three-pixel point and horizontal line both cover every sample inside the scissor.
         colors = {(x, y): colors[(POINT_X, POINT_Y)] for x in (1, 2) for y in (1, 2)}
+    if polygon_offset:
+        colors = {(1, y): colors[(POINT_X, POINT_Y)] for y in (1, 2)}
     if ordinary_two_patches:
         primitives = (1, 1, 2)[tessellation_domain]
         # Instance 1 overwrites instance 0. Instance 2 selects the next divisor row.
@@ -1444,6 +1495,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
             for sample in range(samples):
                 # The centered 4x point covers all samples before the shader applies mask 0b0101.
                 shaded = rendered and (not pixel_mask or sample in (0, 2))
+                if polygon_offset:
+                    shaded = rendered and polygon_sample_depth(x, y, sample) is not None
                 channels = colors.get((x, y), FRAME_CLEAR[attachment]) if shaded else FRAME_CLEAR[attachment]
                 struct.pack_into('<4I', expected, offset + y * pitch + (x * samples + sample) * 16, *channels)
     return bytes(expected)
@@ -1721,7 +1774,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            border_textures=row.get('borderTextures', False),
                                            shadow_gather_textures=row.get('shadowGatherTextures', False),
                                            wide_raster_shape=row.get('wideRasterShape'),
-                                           sampler_arrays=row.get('samplerArrays', False)))
+                                           polygon_offset='depth' in row,
+                                           sampler_arrays=row.get('samplerArrays', False))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')
@@ -1730,6 +1784,20 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
             if actual != expected:
                 differing = next(i for i, (got, want) in enumerate(zip(actual, expected)) if got != want)
                 raise ValueError(f'record {row["record"]} MRT{index} byte {differing}: '
+                                 f'expected {expected[differing]:02x}, observed {actual[differing]:02x}')
+        if depth := record.get('depth'):
+            start, size = depth['allocation'], depth['allocationBytes']
+            if record is row:
+                require(any(first <= start and start + depth['imageBytes'] <= end for first, end in writable),
+                        'command does not own the original depth image')
+            else:
+                require(all(end <= start or first >= start + size for first, end in writable),
+                        'command claims a foreign depth image')
+            expected = expected_polygon_depth(rendered=record is row and not preserve)
+            actual = after.read(start, size)
+            if actual != expected:
+                differing = next(i for i, (got, want) in enumerate(zip(actual, expected)) if got != want)
+                raise ValueError(f'record {row["record"]} D24S8 byte {differing}: '
                                  f'expected {expected[differing]:02x}, observed {actual[differing]:02x}')
 
 

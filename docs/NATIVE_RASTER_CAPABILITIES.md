@@ -115,3 +115,18 @@ for shape in point line; do
 done
 ```
 
+The linked triangle variant captures the original polygon-offset factor and
+units, depth test and 4× D24S8 attachment from the Gallium draw. Linux ASan/UBSan
+DRM and Sv32 preflight passed. The independent walk matched the raster and
+depth-test words, the original depth GEM and five original shader programs.
+The separate depth and stencil clears produced the expected packed samples
+and preserved the allocation guard. The pending GJP5 replay checks exact D24
+and MRT samples, packed stencil preservation, retirement and acknowledged
+cleanup.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
+  --timeout 10800 --producer-memory-mib 6144 --ordinary-gather-textures triangle --polygon-offset
+```
+

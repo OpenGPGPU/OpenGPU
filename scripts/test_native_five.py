@@ -190,7 +190,8 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            indexed_blend=False, advanced_blend=None):
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     wide_line = os.getenv('OPENGPU_TEST_WIDE_RASTER_SHAPE') == 'line'
-    assert not wide_line or (gather_textures and pixel_mask and not two_patches)
+    polygon_offset = os.getenv('OPENGPU_TEST_POLYGON_OFFSET') == '1'
+    assert not (wide_line or polygon_offset) or (gather_textures and pixel_mask and not two_patches)
     dynamic_levels = tessellation_mode in DYNAMIC_LEVEL_MODES
     amplification_level = AMPLIFICATION_LEVELS.get(tessellation_mode)
     bounding_box = tessellation_mode == BOUNDING_BOX_MODE
@@ -263,7 +264,9 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
         geometry = directory / f'{name}.geom'
         text = geometry.read_text()
         if not wide_line:
-            text = text.replace('layout(line_strip,max_vertices=2)', 'layout(points,max_vertices=2)')
+            layout = ('layout(triangle_strip,max_vertices=3)' if polygon_offset and index == 1 else
+                      'layout(points,max_vertices=2)')
+            text = text.replace('layout(line_strip,max_vertices=2)', layout)
         if uniform_rebind and domain == 'quads':
             text, changed = re.subn(r'(?<=binding=)(3[6-9]|4[0-7])\b',
                                     lambda match: str(int(match[0]) + 12), text)
@@ -482,6 +485,16 @@ gl_Position = position;
             geometry.write_text(text.replace(emit, '''uvec4 line_payload=forwarded;
 gl_Position=vec4(-0.75,-0.25,0.0,1.0);EmitVertex();
 gl_Position=vec4(0.75,-0.25,0.0,1.0);forwarded=line_payload;
+gl_PrimitiveID=gl_PrimitiveIDIn;gl_Layer=0;EmitVertex();EndPrimitive();'''))
+        if polygon_offset and index == 1:
+            text = geometry.read_text()
+            emit = 'EmitVertex();EndPrimitive();'
+            assert text.count(emit) == 1
+            geometry.write_text(text.replace(emit, '''uvec4 triangle_payload=forwarded;
+gl_Position=vec4(-0.53125,-0.53125,-0.5,1.0);EmitVertex();
+gl_Position=vec4(0.46875,-0.53125,0.0,1.0);forwarded=triangle_payload;
+gl_PrimitiveID=gl_PrimitiveIDIn;gl_Layer=0;EmitVertex();
+gl_Position=vec4(-0.53125,0.46875,-0.5,1.0);forwarded=triangle_payload;
 gl_PrimitiveID=gl_PrimitiveIDIn;gl_Layer=0;EmitVertex();EndPrimitive();'''))
 
 def check_geometry_handoff(prefix):
