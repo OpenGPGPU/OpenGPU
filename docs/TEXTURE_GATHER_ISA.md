@@ -148,7 +148,11 @@ and 4× samples, including an array view starting at the second layer of its
 backing. They checked every retained sample word, padding, and the original
 RX fetch and size operations after Gallium released the views. Invalid layer
 ends and mismatched storage counts were rejected. The nine ordinary
-array-sampler, buffer and untextured preflights still passed.
+array-sampler, buffer and untextured preflights still passed. The original
+ordinary quad draw retired in 121,190 service cycles on the assertion-enabled
+dual-CU GJP5 model at `ba71bf952`. The independent oracle verified the
+four multisampled color attachments, allocation guards and acknowledged
+retirement. Ordinary isoline and triangle DUT replays remain pending.
 
 ```sh
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
@@ -192,7 +196,7 @@ for domain in 0 1 2; do
   "$MS_OUT/native-five-geometry" "$MS_OUT/sources" \
     --cpu-preflight "$MS_OUT/draw-$domain" "--ordinary-multisample-textures-$domain"
 done
-python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-multisample-textures triangle \
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --ordinary-multisample-textures quad \
   --executor-build "$GJP5_MS_EXECUTOR_BUILD" --dut-dir "$GJP5_MS_DUT" --timeout 14400
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_private_snapshot.py
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
