@@ -247,13 +247,16 @@ integrated branch at `dd25b1820` also passed all 15 focused ASTC Verilator
 tests and the six-stage checked compressed-mip RTL test. The latter covered
 non-power-of-two edges, block rejection and data-fault drain.
 
+The PR branch based on `1fae60306` passed the same sixteen RTL tests and all
+69 joint-geometry live oracle tests.
+
 The device recipe compares a signature of all four decoded components from
 the original VS, TES, GS and FS programs against the four returned
 multisample attachments. The TCS uses a constant ETC2 control texture.
 Isolines sample mip 1 and triangles sample mip 0. On the assertion-enabled
-dual-CU GJP5 model built at `dd25b1820`, the ordinary Gallium draws for
-the cases with cycle counts below verified five compressed mip views, all four
-multisampled attachments and acknowledged retirement.
+dual-CU GJP5 model built at `dd25b1820`, all twenty ordinary Gallium draws
+verified five compressed mip views, four multisampled attachments and
+acknowledged retirement.
 
 | Format set | Isoline service cycles | Triangle service cycles |
 | --- | ---: | ---: |
@@ -266,12 +269,12 @@ multisampled attachments and acknowledged retirement.
 | 6 | 86,204 | 95,452 |
 | 7 | 86,204 | 95,452 |
 | 8 | 86,204 | 95,452 |
-| 9 | 84,402 | Pending |
+| 9 | 84,402 | 93,650 |
 
 Public GL exposure and product timing remain pending.
 
 ```sh
-sbt -batch -Dopengpu.simBackend=verilator \
+sbt -batch -J-Xmx4G -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.AstcColorIntegerUnitSpec opengpu.graphics.AstcLdrEndpointUnitSpec opengpu.graphics.AstcLdrBlockDecoderSpec opengpu.graphics.AstcLdrGeneralBlockUnitSpec opengpu.graphics.AstcSamplingSpec' \
   'testOnly opengpu.graphics.SixStageTextureSpec -- -z "checked compressed mips"'
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
