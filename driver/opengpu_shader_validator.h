@@ -1763,9 +1763,9 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                 return false;
             values[rd].kind = OPENGPU_SHADER_VALUE_UNKNOWN;
             values[rd].offset = 0;
-            /* A sixteen-entry checked sampler descriptor does not fit in
-             * one signed ADDI immediate in the scalar geometry program. */
-            if (opcode == 0x37 && rd && (shared_bytes || (geometry_profile && checked_texture))) {
+            /* A sixteen-entry checked sampler descriptor needs more than one
+             * signed ADDI immediate. Preserve its LUI base in every checked stage. */
+            if (opcode == 0x37 && rd && (shared_bytes || checked_texture)) {
                 values[rd].kind = OPENGPU_SHADER_VALUE_CONSTANT;
                 values[rd].offset = (opengpu_shader_s32)(insn & 0xfffff000u);
             }

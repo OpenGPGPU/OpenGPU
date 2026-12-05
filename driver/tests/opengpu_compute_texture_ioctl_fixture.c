@@ -419,6 +419,31 @@ static void checked_texture_ioctl_checks(void)
     ctx.vm.enabled = false;
     assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EOPNOTSUPP);
     assert(submitted == before + 1 && !alloc_live);
+
+    /* The protected root supplies the namespace for the selected unit.
+     * API unit 95 occupies the first packed entry and array index 15. */
+    const u32 descriptor = 80u | (16u << 7);
+    const u32 array_code[] = {
+        (15u << 20) | (6u << 7) | 0x13u,
+        (1u << 12) | (7u << 7) | 0x37u,
+        (descriptor << 20) | (7u << 15) | (7u << 7) | 0x13u,
+        (OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION << 25) | (7u << 20) |
+            (6u << 15) | (9u << 7) | 0x0bu,
+        (6u << 25) | (9u << 15) | (5u << 7) | 0x0bu,
+        OPENGPU_SHADER_CEASE,
+    };
+    ctx.vm.enabled = true;
+    memcpy(code, array_code, sizeof(array_code));
+    assert(!opengpu_compute_textures_ioctl(&drm, &args, &file));
+    assert(submitted == before + 2 && dep_count_seen == 2 && !alloc_live);
+    code[2] += 1u << 27; /* Length 17 exceeds the array descriptor limit. */
+    assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EINVAL);
+    code[0] = array_code[1];
+    code[1] = (7u << 15) | (2u << 12) | (9u << 7) | 0x03u;
+    code[2] = OPENGPU_SHADER_CEASE;
+    /* A scalar load still requires validated pointer provenance. */
+    assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EINVAL);
+    assert(submitted == before + 2 && !alloc_live);
 }
 
 int main(void)

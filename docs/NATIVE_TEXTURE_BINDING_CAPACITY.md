@@ -219,7 +219,7 @@ sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.FragmentShaderStageQualificationSpec -- -z "sample a retained fragment texture"'
 python3 -B scripts/test_compute_texture_ioctl_flow.py
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
-  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "execute checked compute API unit 95"'
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "execute checked compute sampler selection"'
 ```
 
 With the configured Mesa and DRM compiler inputs, build and replay the

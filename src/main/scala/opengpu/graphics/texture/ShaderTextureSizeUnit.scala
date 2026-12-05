@@ -5,15 +5,15 @@ import chisel3.util._
 import opengpu.config.{CachePolicy, GpuConfig}
 import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse}
 
-class ShaderTextureSizeRequest extends Bundle {
+class ShaderTextureSizeRequest(checkedComputeRoot: Boolean = false) extends Bundle {
   val resources = new ShaderTextureResources; val identity = new GraphicsWorkIdentity
   val unit = UInt(32.W); val lod = UInt(32.W); val component = UInt(2.W); val tag = UInt(32.W)
+  val resolveUnit = if (checkedComputeRoot) Some(Bool()) else None
 }
 
-/** Resource-bound textureSize. Shader LOD is relative to GXI1 baseLevel. Reads root, binding and selected image/level
-  * metadata only: sampler filtering, coordinate tuples and texel data do not participate. The parent pins resource
-  * publication and VM through retirement. ID0 owns root/binding; IDs4..7 own image admission, with no alias or extra
-  * physical-credit requirement.
+/** Resource-bound textureSize, with shader LOD relative to GXI1 baseLevel. Checked compute can also resolve a unit from
+  * the task's immutable GXR2 map using the same metadata reader. The parent pins resource publication and VM through
+  * retirement. ID0 owns root/binding and IDs4..7 own image admission.
   */
 class ShaderTextureSizeUnit(
     config: GpuConfig = GpuConfig(),
@@ -25,7 +25,8 @@ class ShaderTextureSizeUnit(
   require(stage >= 0 && stage <= (if (sixStageTexture) 5 else 2))
   val io = IO(new Bundle {
     val bindingMap = if (sixStageTexture) Some(Input(new SixStageTextureMap)) else None
-    val in = Flipped(Decoupled(new ShaderTextureSizeRequest)); val out = Decoupled(new ShaderTextureFetchResult)
+    val in = Flipped(Decoupled(new ShaderTextureSizeRequest(checkedComputeRoot)))
+    val out = Decoupled(new ShaderTextureFetchResult)
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 16))
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 16)))
     val cancel = Input(Bool()); val invalidate = Input(Bool()); val busy = Output(Bool())
@@ -34,7 +35,8 @@ class ShaderTextureSizeUnit(
     val idle, check, readRoot, verifyRoot, readBinding, verifyBinding, offerImage, waitImage, checkTarget, finish,
         complete = Value
   }
-  private val phase = RegInit(State.idle); private val request = Reg(new ShaderTextureSizeRequest)
+  private val phase = RegInit(State.idle); private val request = Reg(new ShaderTextureSizeRequest(checkedComputeRoot))
+  private val resolveUnit = request.resolveUnit.getOrElse(false.B)
   private val expectedMap = if (sixStageTexture) Some(Reg(new SixStageTextureMap)) else None
   private val root = Reg(
     new ShaderTextureRootRecord(if (sixStageTexture) 3 else if (stage == 2) 2 else 1, sixStageTexture)
@@ -138,7 +140,8 @@ class ShaderTextureSizeUnit(
     is(State.check) {
       when(stop) { phase := State.finish }
         .elsewhen(
-          !namespace.legal || request.component >= 3.U
+          !namespace.legal || request.component >= 3.U ||
+            (resolveUnit && request.resources.version =/= SixStageTextureResources.version.U)
         ) {
           fail(1.U, 1.U); phase := State.finish
         }
@@ -162,6 +165,7 @@ class ShaderTextureSizeUnit(
         ) {
           fail(1.U, 1.U); phase := State.finish
         }
+        .elsewhen(resolveUnit) { phase := State.finish }
         .otherwise { beginRead((root.bindingsBase.pad(64) + (selectedSlot.pad(64) << 6))(31, 0), 1, State.readBinding) }
     }
     is(State.readBinding) {
@@ -209,7 +213,7 @@ class ShaderTextureSizeUnit(
       result.faultAddressValid := faultValid
       result.faultAddress := Mux(faultValid, faultAddress, 0.U)
       when(!stop) {
-        result.value := Mux(
+        val size = Mux(
           image.view.target === TextureImageTarget.buffer.U,
           Mux(request.component === 0.U, image.view.bufferTexels, 0.U),
           MuxLookup(request.component, 0.U)(
@@ -226,6 +230,7 @@ class ShaderTextureSizeUnit(
             )
           )
         )
+        result.value := Mux(resolveUnit, request.unit, size)
       }
       phase := State.complete
     }
