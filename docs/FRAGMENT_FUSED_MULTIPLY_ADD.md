@@ -79,3 +79,23 @@ python3 scripts/test_fragment_mad_cu.py --model-dir .artifacts/native-compiled-s
   --mesa-dir depends/mesa --drm-include depends/aarch64-root/include \
   --output .artifacts/fragment-mad-cu
 ```
+
+## Protected fragment lowering
+
+The protected fragment compiler uses the existing RVV `vfmacc.vv` encoding
+for explicit TGSI FMA and for MAD, which Mesa's NIR-to-TGSI translator uses
+for fused `ffma`. Separate precise multiply and add instructions retain
+their individual rounding steps.
+
+Linux ASan/UBSan passed 21 original Mesa ESSL programs and 60 lane-oracle
+cases. The protected ABI6 ESSL 3.20 fixture drove
+`(1 + d) * (1 - d) - 1` with eight exactly representable values of `d`.
+All 128 lanes produced `-d²` for the fused output and zero for the precise
+separate operations at 1×, 2× and 4×. The emitted words passed the protected
+shader validator. This fixture checks compiler semantics on the CPU.
+A protected RTL draw of this fixture remains pending.
+
+```sh
+python3 -B scripts/test_native_sample_essl.py --sanitize \
+  --build "$OUT/build" --artifacts "$OUT/programs"
+```

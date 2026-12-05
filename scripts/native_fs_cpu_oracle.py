@@ -3,7 +3,13 @@
 This is supplementary compiler semantics validation, never DUT execution.
 The actual kernel validator and protected RX consumer are separate checks.
 """
+import ctypes
 import struct
+
+
+fmaf = ctypes.CDLL(None).fmaf
+fmaf.argtypes = (ctypes.c_float,) * 3
+fmaf.restype = ctypes.c_float
 
 
 def bits(value):
@@ -70,6 +76,8 @@ def execute(code, memory, base, *, kernarg=0):
                     value = bits(floating(lhs) + floating(rhs))
                 elif fn == 0x24 and f3 == 1:
                     value = bits(floating(lhs) * floating(rhs))
+                elif fn == 0x2c and f3 == 1:
+                    value = bits(fmaf(floating(lhs), floating(rhs), floating(v[d][lane])))
                 elif fn == 0x12 and f3 == 1 and a in (2, 3):
                     value = bits(float(lhs if a == 2 else signed(lhs)))
                 elif fn == 0x12 and f3 == 1 and a in (6, 7):
@@ -120,6 +128,9 @@ def verify(path, name, samples):
         py = .5 if samples == 1 else .75 if (sample & 1 if samples == 2 else sample & 2) else .25
         frag_x = (lane // samples) % 4 + px
         mask = (1 << samples) - 1 if lane & 1 else 1 << sample
+        step = (lane % 8 + 1) * 2 ** -23
+        varying = (1 + step, 1 - step, -1, 0) if name == 'fused-rounding' else (
+            lane, lane + .25, lane + .5, lane + .75)
         for destination in (memory, expected):
             put(destination, 0, lane, bits(frag_x))
             put(destination, first - 3, lane, sample)
@@ -127,7 +138,7 @@ def verify(path, name, samples):
             put(destination, first - 1, lane, bits(py))
             put(destination, 5, lane, mask)
             for c in range(4):
-                put(destination, 6 + 4 * 15 + c, lane, bits(lane + c / 4))
+                put(destination, 6 + 4 * 15 + c, lane, bits(varying[c]))
         if name == 'sample':
             colors = {0: (sample, px, py, mask)}
         elif name in ('mask-depth', 'mask-depth-keep'):
@@ -145,6 +156,8 @@ def verify(path, name, samples):
             colors = {0: (px, py, .25, .5), 1: (py, px, sample, .75)}
         elif name == 'discard-depth':
             colors = {0: (.25, .25, .25, .75), 1: (px, py, sample, .75)}
+        elif name == 'fused-rounding':
+            colors = {0: (-step * step, 0, 0, 1)}
         elif name == 'sample-qualifier':
             colors = {0: (lane, lane + .25, lane + .5, mask)}
         else:

@@ -106,6 +106,11 @@ def main():
     from native_fs_cpu_oracle import verify
     for samples in (1, 2, 4):
         verify(discard_program, 'discard-depth', samples)
+    fused_source = ROOT / 'userspace/tests/native_sample_essl/fused-rounding.frag'
+    fused_program = artifacts / 'fused-rounding-abi6.ognsf'
+    run([binary, fused_source, fused_program, 'ordinary-essl320'], 'fused-rounding-abi6')
+    for samples in (1, 2, 4):
+        verify(fused_program, 'fused-rounding', samples)
     for name, metadata in SHADER_CASES.items():
         if name == 'explicit-interpolation':
             continue
@@ -137,8 +142,8 @@ def main():
         run([binary, source, output, 6], 'reject-' + name, 4 if name in ('flow', 'flat', 'over-budget') else 3)
         assert not output.exists()
     legacy = len(SHADER_CASES) - 1
-    print(f'NATIVE_SAMPLE_ESSL_CPU PASS actualMesa=22.3.6 programs={2 * legacy + 2} ABI=6,7 '
-          f'oracleCases={6 * legacy + 3} capacities=128/16/4 gpuExecution=false')
+    print(f'NATIVE_SAMPLE_ESSL_CPU PASS actualMesa=22.3.6 programs={2 * legacy + 3} ABI=6,7 '
+          f'oracleCases={6 * legacy + 6} capacities=128/16/4 gpuExecution=false')
 
 
 if __name__ == '__main__':
