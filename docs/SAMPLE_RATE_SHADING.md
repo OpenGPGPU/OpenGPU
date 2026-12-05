@@ -514,7 +514,9 @@ with GSS3 and GSS4 profiles. Use the Gallium preflight above with
 `SAMPLE_PIXEL_MASK_WORDS` to reproduce the ABI8 and ABI6 transition.
 The generated header matched Linux discovery. Eight owner profile checks,
 two focused state reader cases and the complete dual-CU layering connection
-check passed.
+check passed. The 112-word GSS5 factory emitted complete assertion-enabled
+RTL at `aebfdca97`, and the original Mesa replay producer built for that
+profile.
 
 ```sh
 python3 -B scripts/test_native_sample_transport.py
