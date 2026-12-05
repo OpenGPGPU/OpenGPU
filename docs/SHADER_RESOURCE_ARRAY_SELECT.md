@@ -62,6 +62,27 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --sampler-arrays \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
 ```
 
+## Checked compute sampler arrays
+
+The compute selector checks the index and active-lane agreement before reading
+the immutable GXR2 task root. It validates the root identity and binding map,
+then returns the selected API unit. The subsequent fetch resolves that unit
+to its private binding slot. The driver preserves the LUI and ADDI constant
+for a full sixteen-entry descriptor.
+
+The two-CU Sv32 Verilator test verified scalar selection of the first entry
+and four-lane vector selection of both endpoints. It checked rejection of an
+unbound entry and index 16, held root and texel read faults, and successful
+checked and legacy reuse after retirement. The version-2 ioctl fixture
+admitted the full descriptor and rejected length 17 and a scalar load without
+pointer provenance. The compute RTL fixture uses explicit instruction words.
+
+```sh
+python3 -B scripts/test_compute_texture_ioctl_flow.py
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "execute checked compute sampler selection"'
+```
+
 ## Gallium draw bindings
 
 On a verified GJP5 screen, the ordinary PATCHES draw uses the sampler slots

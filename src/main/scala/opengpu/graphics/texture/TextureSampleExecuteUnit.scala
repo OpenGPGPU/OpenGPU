@@ -124,7 +124,7 @@ class TextureSampleExecuteUnit(
   private val resumingStream = WireDefault(false.B)
   private val snapshotHit = WireDefault(false.B)
   private val size = Module(new ShaderTextureSizeUnit(config, stage, sixStageTexture, checkedComputeRoot));
-  private val plannedSize = Reg(new ShaderTextureSizeRequest)
+  private val plannedSize = Reg(new ShaderTextureSizeRequest(checkedComputeRoot))
   if (sixStageTexture) {
     sample.io.bindingMap.get := io.bindingMap.get; fetch.io.bindingMap.get := io.bindingMap.get;
     size.io.bindingMap.get := io.bindingMap.get
@@ -215,29 +215,38 @@ class TextureSampleExecuteUnit(
       resources.version === SixStageTextureResources.version.U && SixStageTextureResources.legal(resources)
     val uniform =
       (0 until config.lanes).map(i => !mask(i) || (left(i) === index && right(i) === descriptor)).reduce(_ && _)
-    val selected = base.pad(33) + index.pad(33)
-    val bound = SixStageTextureMap.contains(io.bindingMap.get, selected)
+    // Checked compute resolves the selected unit in its task root after the index and lane checks.
+    val bound = if (checkedComputeRoot) true.B else SixStageTextureMap.contains(io.bindingMap.get, base.pad(33) + index)
     selector.io.in.valid := selecting && mask.orR && canonical && status === 0.U && !io.cancel
     selector.io.in.bits := 0.U.asTypeOf(selector.io.in.bits)
     selector.io.in.bits.baseSlot := base
     selector.io.in.bits.arrayLength := length
     selector.io.in.bits.index := index
     selector.io.in.bits.stageLimit := limit
-    // Only the requested entry participates in the bound check.
     selector.io.in.bits.boundMask := Fill(16, bound)
     selector.io.in.bits.indexUniform := uniform
     selector.io.out.ready := selecting
     when(selecting) {
       when(selector.io.out.fire) {
+        phase := State.commit
         when(status === 0.U && !io.cancel) {
           val result = selector.io.out.bits
           status := result.status
           when(result.status === ShaderResourceArraySelectStatus.ok.U) {
-            scalarData := result.slot
-            for (i <- 0 until config.lanes) when(mask(i)) { data(i) := result.slot }
+            if (checkedComputeRoot) {
+              query := true.B
+              lane := first
+              plannedSize := 0.U.asTypeOf(plannedSize)
+              plannedSize.resources := resources; plannedSize.identity := identity
+              plannedSize.unit := result.slot; plannedSize.tag := first
+              plannedSize.resolveUnit.get := true.B
+              phase := State.offer
+            } else {
+              scalarData := result.slot
+              for (i <- 0 until config.lanes) when(mask(i)) { data(i) := result.slot }
+            }
           }
         }
-        phase := State.commit
       }.elsewhen(!selector.io.busy && (status =/= 0.U || io.cancel || !canonical || !mask.orR)) {
         when(status === 0.U && !io.cancel && mask.orR) { status := TextureImageResourceStatus.view.U }
         phase := State.commit
@@ -412,15 +421,21 @@ class TextureSampleExecuteUnit(
           r.value := sample.io.out.bits.value; r.faultAddressValid := sample.io.out.bits.faultAddressValid;
           r.faultAddress := sample.io.out.bits.faultAddress
         }
-        when(query) { r := size.io.out.bits }; assert(r.tag === lane && r.unit === left(lane)); val code = r.status
+        when(query) { r := size.io.out.bits }
+        val resolvingUnit = plannedSize.resolveUnit.map(query && _).getOrElse(false.B)
+        assert(r.tag === lane && r.unit === Mux(resolvingUnit, plannedSize.unit, left(lane)))
+        val code = r.status
         when((code =/= 0.U && code =/= 4.U) || (status === 0.U && !io.cancel)) {
           status := code
           when(code =/= 0.U) { faultValid := r.faultAddressValid; faultAddress := r.faultAddress }
         }
         when(code === 0.U && status === 0.U && !io.cancel) {
-          when(vector) { data(lane) := r.value }.otherwise { scalarData := r.value }
+          when(resolvingUnit) {
+            scalarData := r.value
+            for (i <- 0 until config.lanes) when(mask(i)) { data(i) := r.value }
+          }.elsewhen(vector) { data(lane) := r.value }.otherwise { scalarData := r.value }
         }
-        when(code =/= 0.U || status =/= 0.U || io.cancel) { phase := State.commit }.otherwise {
+        when(resolvingUnit || code =/= 0.U || status =/= 0.U || io.cancel) { phase := State.commit }.otherwise {
           if (groupedTexture) { when(enterStream) { phase := State.idle }.otherwise { next() } }
           else { next() }
         }

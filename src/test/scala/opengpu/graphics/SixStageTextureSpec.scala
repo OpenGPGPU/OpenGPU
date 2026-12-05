@@ -556,7 +556,7 @@ class SixStageTextureSpec extends AnyFlatSpec {
       assert(t.memory.seen.exists(_.address == bindings + 17 * 64))
     }
   }
-  it should "execute checked compute API unit 95 with a protected root and reuse the legacy dialect" in {
+  it should "execute checked compute sampler selection from a protected root and reuse the legacy dialect" in {
     val config = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
     simulate(
       new GpuSystem(
@@ -581,7 +581,8 @@ class SixStageTextureSpec extends AnyFlatSpec {
         d.io.memoryResponse.valid,
         d.io.memoryResponse.ready
       )
-      val data = NativeTextureFetchTestData; val slot = 17
+      val data = NativeTextureFetchTestData; val firstSlot = 4; val lastSlot = 17
+      val firstValue = BigInt("2468ace0", 16); val sentinel = BigInt("a5a5a5a5", 16)
       val pteRoot = BigInt(0x400000); val leafTable = pteRoot + 4096
       val physicalOffset = BigInt(0x800000); val kernarg = BigInt(0x180000)
       memory.putWord(pteRoot, (leafTable >> 12 << 10) | 1)
@@ -610,72 +611,138 @@ class SixStageTextureSpec extends AnyFlatSpec {
         while (!ready && memory.cycle - start < 15000) tick()
         assert(ready, s"$what stalled after ${memory.cycle - start} cycles")
       }
-      for (((version, failed), index) <- Seq((1, false), (2, false), (2, true), (1, false)).zipWithIndex) {
-        val unit = if (version == 2) 95 else slot
+      case class Kernel(
+          version: Int = 2,
+          arrayIndex: Option[Int] = None,
+          vector: Boolean = false,
+          rootFault: Boolean = false,
+          texelFault: Boolean = false
+      )
+      val kernels = Seq(
+        Kernel(version = 1),
+        Kernel(),
+        Kernel(arrayIndex = Some(0)),
+        Kernel(arrayIndex = Some(15), vector = true),
+        Kernel(arrayIndex = Some(7), vector = true),
+        Kernel(arrayIndex = Some(16)),
+        Kernel(arrayIndex = Some(0), rootFault = true),
+        Kernel(arrayIndex = Some(15), texelFault = true),
+        Kernel(arrayIndex = Some(0), vector = true),
+        Kernel(version = 1)
+      )
+      def addi(rd: Int, rs: Int, immediate: Int): BigInt =
+        BigInt(immediate & 0xfff) << 20 | BigInt(rs << 15 | rd << 7 | 0x13)
+      def splat(vd: Int, rs: Int): BigInt = BigInt(0x17) << 26 | BigInt(1 << 25 | rs << 15 | 4 << 12 | vd << 7 | 0x57)
+      def textureWord(vector: Boolean, fn: Int, rd: Int, lhs: Int, rhs: Int, field: Int = 0): BigInt =
+        (if (vector) BigInt(fn) << 26 | BigInt(1 << 25 | 0x2b) else BigInt(fn) << 25 | BigInt(0x0b)) |
+          BigInt(rhs << 20 | lhs << 15 | field << 12 | rd << 7)
+
+      for ((job, index) <- kernels.zipWithIndex) {
+        val checked = job.version == 2
+        val invalidIndex = job.arrayIndex.exists(_ >= 16)
+        val unbound = job.arrayIndex.contains(7)
+        val failed = invalidIndex || unbound || job.rootFault || job.texelFault
+        val first = job.arrayIndex.contains(0)
+        val unit = if (!checked) lastSlot else if (first) 80 else 95
         val pc = 0x1000 + index * 256
         val offset = BigInt(index * 0x40000)
         val address = data.root + offset
         val argument = kernarg + index * 4096
         val output = map(argument, writable = true)
         data.roots(put, stage = 2, offset = offset)
-        val original = data.install(
-          put,
-          byte,
-          slot,
-          format = TextureImageFormat.id("R32UI"),
-          stage = 2,
-          raw = value,
-          offset = offset
-        )
+        def bind(slot: Int, api: Int, texel: BigInt): NativeTextureFetchTestData.View = {
+          val view = data.install(
+            put,
+            byte,
+            slot,
+            format = TextureImageFormat.id("R32UI"),
+            stage = 2,
+            raw = texel,
+            offset = offset
+          )
+          if (checked) {
+            put(data.bindings + offset + slot * 64, SixStageTextureResources.bindingMagic)
+            put(data.bindings + offset + slot * 64 + 7 * 4, api)
+            put(address + (19 + slot / 4) * 4, BigInt(api) << (7 * (slot % 4)))
+          }
+          view
+        }
+        val lastView = bind(lastSlot, 95, value)
+        val firstView = if (checked) Some(bind(firstSlot, 80, firstValue)) else None
+        val original = if (first) firstView.get else lastView
         assert((original.address >> 12) != (argument >> 12))
         val texelLine = (original.address + physicalOffset) & ~BigInt(63)
-        put(address, if (version == 2) SixStageTextureResources.rootMagic else ShaderTextureRootLayout.magic)
-        put(address + 18 * 4, if (version == 2) BigInt(1) << slot else BigInt(0))
-        put(address + (19 + slot / 4) * 4, if (version == 2) BigInt(unit) << (7 * (slot % 4)) else BigInt(0))
-        put(
-          data.bindings + offset + slot * 64,
-          if (version == 2) SixStageTextureResources.bindingMagic else ShaderTextureBindingLayout.magic
-        )
-        put(data.bindings + offset + slot * 64 + 7 * 4, unit)
-        val setup = Seq[BigInt]((unit << 20) | (9 << 7) | 0x13, 0x00100513)
+        val rootLine = address + physicalOffset
+        put(address, if (checked) SixStageTextureResources.rootMagic else ShaderTextureRootLayout.magic)
+        if (checked) put(address + 18 * 4, (BigInt(1) << firstSlot) | (BigInt(1) << lastSlot))
+        val setup = job.arrayIndex
+          .map { i =>
+            val descriptor = 80 | (16 << 7)
+            val operands = Seq(addi(6, 0, i), BigInt(0x13b7), addi(7, 7, descriptor - 4096))
+            val select = textureWord(job.vector, SixStageTextureResources.arraySelectFunction, 9, 6, 7)
+            if (job.vector)
+              Seq(BigInt(0xc1027057L)) ++ operands ++ Seq(splat(6, 6), splat(7, 7), select)
+            else operands :+ select
+          }
+          .getOrElse(Seq(addi(9, 0, unit)))
+        val coordinates = Seq(addi(10, 0, 1)) ++
+          (if (job.vector) Seq(splat(10, 10), splat(7, 0)) else Seq.empty)
+        val zeroOperand = if (job.vector) 7 else 0
         val parameters = (0 until 8).map { pair =>
-          val coordinate = if (pair == 0) 10 else 0
-          BigInt((3 << 25) | (coordinate << 20) | (coordinate << 15) | (pair << 12) | 0x0b)
+          val coordinate = if (pair == 0) 10 else zeroOperand
+          textureWord(job.vector, 3, 0, coordinate, coordinate, pair)
         }
-        val read = (5 << 25) | (9 << 15) | (5 << 7) | 0x0b
-        (setup ++ parameters ++ Seq[BigInt](read, 0x0050a023, 0x30500073)).zipWithIndex.foreach { case (word, i) =>
-          memory.putWord(pc + i * 4, word)
+        val read = textureWord(job.vector, 5, 5, 9, zeroOperand)
+        val store = if (job.vector) BigInt(0x0200e2a7) else BigInt(0x0050a023)
+        (setup ++ coordinates ++ parameters ++ Seq(read, store, BigInt(0x30500073))).zipWithIndex.foreach {
+          case (word, i) => memory.putWord(pc + i * 4, word)
         }
-        memory.putWord(output, BigInt("a5a5a5a5", 16))
-        memory.faultAt = if (failed) Set(texelLine) else Set.empty
-        if (failed) memory.holdResponseAt += texelLine
+        val localItems = if (job.vector) 4 else 1
+        for (i <- 0 until localItems) memory.putWord(output + 4 * i, sentinel)
+        val faultLine = if (job.rootFault) Some(rootLine + 64) else if (job.texelFault) Some(texelLine) else None
+        memory.faultAt = faultLine.toSet
+        memory.holdResponseAt ++= faultLine
         val command = d.io.gpuCommand.bits; zero(command)
         command.commandId.poke(7.U); command.opcode.poke(GpuCommandOpcode.kernel)
         command.launch.kernelPc.poke(pc.U); command.launch.kernargAddress.poke(argument.U)
         command.launch.gridSize.foreach(_.poke(1.U)); command.launch.localSize.foreach(_.poke(1.U))
+        command.launch.localSize(0).poke(localItems.U)
         val texture = command.computeTexture.get; texture.enabled.poke(true.B)
-        texture.resources.version.poke(version.U); texture.resources.address.poke(address.U); identity(texture.identity)
+        texture.resources.version.poke(job.version.U); texture.resources.address.poke(address.U);
+        identity(texture.identity)
         val oldTraps = traps.size
         val oldRequests = memory.seen.size
         d.io.gpuCommand.valid.poke(true.B); until("compute texture command")(d.io.gpuCommand.ready.peek().litToBoolean)
         tick(); d.io.gpuCommand.valid.poke(false.B); zero(command)
-        if (failed) {
-          until("held physical texture read")(memory.pending.exists(_.address == texelLine))
+        faultLine.foreach { line =>
+          until("held physical texture read")(memory.pending.exists(_.address == line))
           for (_ <- 0 until 8) { d.io.gpuCompletion.valid.expect(false.B); tick() }
-          memory.holdResponseAt -= texelLine
+          memory.holdResponseAt -= line
         }
         until("compute texture completion")(d.io.gpuCompletion.valid.peek().litToBoolean)
         val faults = traps.drop(oldTraps)
         val expectedFaults = if (failed) Seq(BigInt(5)) else Seq.empty
         withClue(
-          s"version=$version failed=$failed faults=$faults argument=$argument recent=${memory.seen.takeRight(8)} "
+          s"$job faults=$faults argument=$argument recent=${memory.seen.takeRight(8)} "
         ) {
           assert(faults.map(_._1).toSeq == expectedFaults)
           d.io.gpuCompletion.bits.success.expect((!failed).B)
         }
-        assert(memory.seen.drop(oldRequests).exists(r => !r.write && r.address == address + physicalOffset))
-        assert(memory.seen.drop(oldRequests).exists(r => !r.write && r.address == texelLine))
-        assert(memory.word(output) == (if (failed) BigInt("a5a5a5a5", 16) else value))
+        val reads = memory.seen.drop(oldRequests).filterNot(_.write).map(_.address)
+        assert(reads.contains(rootLine) == !invalidIndex)
+        assert(reads.contains(rootLine + 64) == !invalidIndex)
+        if (unbound || invalidIndex || job.rootFault)
+          assert(
+            reads
+              .forall(a => a < data.bindings + offset + physicalOffset || a >= data.samplers + offset + physicalOffset)
+          )
+        assert(reads.contains(texelLine) == (!failed || job.texelFault))
+        if (checked) {
+          val other = if (first) lastView else firstView.get
+          assert(!reads.contains((other.address + physicalOffset) & ~BigInt(63)))
+        }
+        for (i <- 0 until localItems)
+          assert(memory.word(output + 4 * i) == (if (failed) sentinel else original.raw))
         d.io.gpuCompletion.ready.poke(true.B); tick(); d.io.gpuCompletion.ready.poke(false.B)
         until("texture and VM retirement")(d.io.vmContextIdle.peek().litToBoolean)
       }
