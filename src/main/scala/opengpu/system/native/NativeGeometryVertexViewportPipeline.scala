@@ -179,9 +179,19 @@ class NativeGeometryVertexViewportPipeline(
     clipInputId := mapped.bits.inputPrimitiveId; clipInvocation := mapped.bits.invocationId
     clipLayer := mapped.bits.layer
   }
-  prep.io.in.valid := active && !stop && clip.io.out.valid && prep.io.in.ready
+  private val maxFanParts = PrimitiveClipStage.MaxVertices - 2
+  private val fanParts = Reg(Vec(maxFanParts, new GeometryWindowPrimitive(p)))
+  private val fan = Reg(new WindowClipPolygon)
+  private val pendingParts = RegInit(0.U(maxFanParts.W))
+  private val emitFan = RegInit(false.B)
+  private val prepPartCount = Reg(UInt(4.W))
+  private val prepPartIndex = Reg(UInt(3.W))
+  private val multiPart = prepPartCount > 1.U
+  private val fanIndex = PriorityEncoder(pendingParts)
+  private val admitPart = prep.io.in.ready && !emitFan
+  prep.io.in.valid := active && !stop && clip.io.out.valid && admitPart
   prep.io.in.bits.clipped := clip.io.out.bits; prep.io.in.bits.viewport := task.viewport
-  clip.io.out.ready := active && (stop || prep.io.in.ready)
+  clip.io.out.ready := active && (stop || admitPart)
   when(clip.io.out.fire) {
     counts.clipOutputs := counts.clipOutputs + 1.U
     when(!prep.io.in.fire) { counts.droppedClipped := counts.droppedClipped + 1.U }
@@ -189,15 +199,49 @@ class NativeGeometryVertexViewportPipeline(
   when(prep.io.in.fire) {
     counts.viewportInputs := counts.viewportInputs + 1.U
     prepInputId := clipInputId; prepInvocation := clipInvocation; prepLayer := clipLayer
+    prepPartCount := clip.io.out.bits.partCount
+    prepPartIndex := clip.io.out.bits.partIndex
+    when(clip.io.out.bits.partIndex === 0.U && clip.io.out.bits.partCount > 1.U) {
+      fan := 0.U.asTypeOf(fan)
+      fan.count := clip.io.out.bits.partCount + 2.U
+    }
   }
-  io.out.valid := prep.io.out.valid; io.out.bits.window := prep.io.out.bits
-  io.out.bits.inputPrimitiveId := prepInputId; io.out.bits.invocationId := prepInvocation;
-  io.out.bits.layer := prepLayer
-  prep.io.out.ready := io.out.ready
+  private val prepared = Wire(new GeometryWindowPrimitive(p))
+  prepared.window := prep.io.out.bits
+  prepared.inputPrimitiveId := prepInputId
+  prepared.invocationId := prepInvocation
+  prepared.layer := prepLayer
+  io.out.valid := Mux(emitFan, pendingParts.orR, prep.io.out.valid && !multiPart)
+  io.out.bits := Mux(emitFan, fanParts(fanIndex), prepared)
+  when(emitFan) { io.out.bits.window.clipPolygon := fan }
+  prep.io.out.ready := Mux(multiPart, !emitFan, io.out.ready)
+  when(prep.io.out.fire && multiPart && !stop) {
+    fanParts(prepPartIndex) := prepared
+    val partBit = UIntToOH(prepPartIndex, maxFanParts)
+    pendingParts := pendingParts | partBit
+    fan.parts := fan.parts | partBit
+    val vertices = prepared.window.vertices
+    fan.points(0).x := vertices(0).screenX
+    fan.points(0).y := vertices(0).screenY
+    for (vertex <- 1 until 3) {
+      val point = fan.points(prepPartIndex +& vertex.U)
+      point.x := vertices(vertex).screenX
+      point.y := vertices(vertex).screenY
+    }
+  }
+  when(emitFan && io.out.fire) {
+    pendingParts := pendingParts & ~UIntToOH(fanIndex, maxFanParts)
+    when(PopCount(pendingParts) === 1.U) { emitFan := false.B }
+  }
+  when(stop && !emitFan) { pendingParts := 0.U }
+
   when(io.out.fire) { counts.preparedParts := counts.preparedParts + 1.U }
   prep.io.completion.ready := active
   when(prep.io.completion.fire) {
     val r = prep.io.completion.bits
+    when(multiPart && prepPartIndex +& 1.U === prepPartCount && !stop && pendingParts.orR) {
+      emitFan := true.B
+    }
     counts.arithmeticOperations := counts.arithmeticOperations + r.arithmeticOperations
     counts.arithmeticStatus := counts.arithmeticStatus | r.arithmeticStatus
     counts.packingStatus := counts.packingStatus | r.packingStatus
@@ -248,7 +292,7 @@ class NativeGeometryVertexViewportPipeline(
     }
   }
   when(
-    active && sourceDone && !offered && !source.io.busy && !clip.io.busy && !prep.io.busy &&
+    active && sourceDone && !offered && !source.io.busy && !clip.io.busy && !prep.io.busy && !emitFan &&
       !feedback.map(_.io.busy).getOrElse(false.B) && !done
   ) {
     result := counts; result.identity := task.source.draw.vertex.input.identity

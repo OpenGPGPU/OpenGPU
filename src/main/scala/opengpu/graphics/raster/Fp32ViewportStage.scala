@@ -37,9 +37,22 @@ class WindowVertex extends Bundle {
   val screenX = SInt(64.W); val screenY = SInt(64.W); val fixedValid = Bool(); val coordinateInexact = Bool()
   val reciprocalW = new ClipFloat; val windowDepth = UInt(32.W)
 }
+class WindowClipPoint extends Bundle {
+  val x = SInt(64.W)
+  val y = SInt(64.W)
+}
+
+class WindowClipPolygon extends Bundle {
+  // Zero denotes a primitive that does not need separate polygon coverage.
+  val count = UInt(4.W)
+  val parts = UInt((PrimitiveClipStage.MaxVertices - 2).W)
+  val points = Vec(PrimitiveClipStage.MaxVertices, new WindowClipPoint)
+}
+
 class WindowPrimitive(p: VertexShaderStageConfig) extends Bundle {
   val clipped = new ClippedPrimitive(p); val viewport = new Fp32ViewportState
   val vertices = Vec(3, new WindowVertex)
+  val clipPolygon = new WindowClipPolygon
 
   /** A consumer must guard-clip these coordinates before using screenX/Y. */
   val guardBandRequired = Bool()

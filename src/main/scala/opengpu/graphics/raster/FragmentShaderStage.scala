@@ -784,7 +784,11 @@ class FragmentShaderStage(
         inputQuad.frontFacing
       )
     }
-    when(selected === 5.U) { data := l.coverageMask }
+    when(selected === 5.U) {
+      data := inputQuad.interpolation.map(context =>
+        Mux(context.polygonCoverage.valid, context.polygonCoverage.bits(i), l.coverageMask)
+      ).getOrElse(l.coverageMask)
+    }
     for (v <- 0 until p.varyings; c <- 0 until 4) when(selected === (6 + 4 * v + c).U) { data := l.varyings(v)(c) }
     for (c <- 0 until 2)
       when(FragmentInputAbi.hasPointCoord(draw.version) && selected === (6.U + (draw.varyingSlots << 2) + c.U)) {
