@@ -94,6 +94,7 @@ static int compute_mmio_disable_mmu(struct opengpu_device *);
     struct opengpu_compute_shared_limits compute_shared_limits; \
     struct opengpu_protected_tessellation_joint_profile joint_tessellation; \
     struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry; \
+    u32 native_sample_discovery[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS]; \
     struct opengpu_tessellation_joint_completion *joint_pending_completion; \
     struct opengpu_tessellation_joint_geometry_completion *joint_geometry_pending_completion; \
     u32 joint_geometry_context,joint_geometry_pass,joint_geometry_generation; \
