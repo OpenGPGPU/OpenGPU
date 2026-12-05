@@ -205,6 +205,55 @@ class Fp32PrimitiveRasterStage(
     context.primitive := descriptor.primitive
     context.quad := coordinates.io.deq.bits.originalQuad.get
     context.sampleMode := settings.sampleMode
+    context.polygonCoverage := 0.U.asTypeOf(context.polygonCoverage)
+    if (rasterSampleMask) {
+      val polygon = descriptor.primitive.clipPolygon
+      val usePolygon = polygon.count >= 4.U && polygon.count <= PrimitiveClipStage.MaxVertices.U &&
+        polygon.parts.orR && !io.out.bits.values.perSample && settings.sampleMode =/= 0.U
+      context.polygonCoverage.valid := usePolygon
+      val offsets = Seq((-1, -1), (1, -1), (-1, 1), (1, 1))
+      val quarter = (BigInt(1) << (g.subPixelBits - 2)).S
+      val center = (BigInt(1) << (g.subPixelBits - 1)).S
+      val lanes = context.quad.lanes
+      val front = raster.io.planeArea > 0.S
+      val partCoverage = (0 until PrimitiveClipStage.MaxVertices - 2).map { index =>
+        val points = Seq(polygon.points(0), polygon.points(index + 1), polygon.points(index + 2))
+        val edges = points.zip(points.tail :+ points.head).map { case (from, to) =>
+          val a = from.y -& to.y
+          val b = to.x -& from.x
+          val c = (from.x * to.y) -& (to.x * from.y)
+          val topLeft = Mux(front, a < 0.S || (a === 0.S && b < 0.S),
+            a > 0.S || (a === 0.S && b > 0.S))
+          (a, b, c, topLeft)
+        }
+        lanes.map { lane =>
+          val x = (lane.x << g.subPixelBits) +& center
+          val y = (lane.y << g.subPixelBits) +& center
+          val visible = lane.x >= 0.S && lane.y >= 0.S &&
+            lane.x < settings.screenW.zext && lane.y < settings.screenH.zext &&
+            (!settings.scissorEnable ||
+              (lane.x >= settings.scissorMinX.zext && lane.x < settings.scissorMaxX.zext &&
+                lane.y >= settings.scissorMinY.zext && lane.y < settings.scissorMaxY.zext))
+          val edgeValues = edges.map { case (a, b, c, topLeft) =>
+            (((a * x) +& (b * y)) +& c, a * quarter, b * quarter, topLeft)
+          }
+          VecInit((0 until g.maxSampleCount).map { sample =>
+            val (dx, dy) = offsets(sample)
+            val inside = edgeValues.map { case (value, fx, fy, topLeft) =>
+              val addedX = if (dx < 0) value -& fx else value +& fx
+              val addedY = if (dy < 0) addedX -& fy else addedX +& fy
+              val atSample = if (sample == 1) Mux(settings.sampleMode === 1.U, addedX +& fy, addedY) else addedY
+              Mux(front, atSample > 0.S, atSample < 0.S) || (atSample === 0.S && topLeft)
+            }.reduce(_ && _)
+            polygon.parts(index) && visible && sample.U < (1.U << settings.sampleMode) && inside
+          }).asUInt
+        }
+      }
+      for (lane <- 0 until 4) {
+        val coverage = partCoverage.map(_(lane)).reduce(_ | _)
+        context.polygonCoverage.bits(lane) := Mux(rasterMask.get(4), coverage & rasterMask.get(3, 0), coverage)
+      }
+    }
     when(io.out.valid) { assert(coordinates.io.deq.valid, "quad lost its interpolation context") }
   }
   when(candidate.fire) { raw := raw + 1.U; when(stop || rasterFault || maskedOut) { discarded := discarded + 1.U } }

@@ -178,10 +178,31 @@ class Fp32PrimitiveRasterStageSpec extends AnyFlatSpec {
       assert((first | second) == 15)
       if (x + y == 3) assert(Set(first & 11, second & 11) == Set(3, 8))
     }
-    simulate(new Fp32PrimitiveRasterStage(p, g)) { dut =>
-      val driver = new Driver(dut)
+    simulate(new Fp32PrimitiveRasterStage(p, g, sampleShading = true, retainInterpolation = true,
+      rasterSampleMask = true)) { dut =>
+      val driver = new Driver(dut) {
+        override def tick(): Unit = {
+          if (dut.io.out.valid.peek().litToBoolean) {
+            val context = dut.io.out.bits.interpolation.get
+            context.polygonCoverage.valid.expect(true.B)
+            for ((lane, mask) <- context.quad.lanes.zip(context.polygonCoverage.bits)) {
+              val visible = lane.x.peek().litValue < 4 && lane.y.peek().litValue < 4
+              mask.expect((if (visible) 15 else 0).U)
+            }
+          }
+          super.tick()
+        }
+      }
       for ((triangle, index) <- parts.zipWithIndex) {
         driver.prepare(2, triangle, settings)
+        val polygon = dut.io.in.bits.primitive.clipPolygon
+        polygon.count.poke(4.U)
+        polygon.parts.poke(3.U)
+        val points = parts.head.coords :+ parts.last.coords.last
+        for ((point, (x, y)) <- polygon.points.zip(points)) {
+          point.x.poke(x.S)
+          point.y.poke(y.S)
+        }
         dut.io.in.bits.primitive.clipped.clipped.poke(true.B)
         dut.io.in.bits.primitive.clipped.partIndex.poke(index.U)
         dut.io.in.bits.primitive.clipped.partCount.poke(parts.size.U)

@@ -10,6 +10,7 @@ class FragmentInterpolationQuad(p: VertexShaderStageConfig, g: GraphicsConfig) e
   val primitive = new WindowPrimitive(p)
   val quad = new RasterQuad(g)
   val sampleMode = UInt(2.W)
+  val polygonCoverage = Valid(Vec(4, UInt(g.maxSampleCount.W)))
 }
 
 class FragmentInterpolationQuery(tagWidth: Int) extends Bundle {
