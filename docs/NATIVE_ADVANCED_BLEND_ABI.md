@@ -145,6 +145,20 @@ for domain in 0 1 2; do
 done
 ```
 
+Use an assertion-enabled [GJP5 Verilator executor](NATIVE_TEXTURE_BINDING_CAPACITY.md#reproduction)
+from matching RTL and native owner sources for device replay. The oracle checks
+all four color allocations, including masked channels, masked samples and
+padding, before it authorizes fence retirement and context cleanup.
+
+```sh
+for domain in isoline triangle quad; do
+  python3 -B scripts/run_owner_bounded.py --memory-mib 12288 --timeout-seconds 14500 -- \
+    python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --ordinary-indexed-blend "$domain" --producer-memory-mib 6144 --timeout 14400 \
+    --executor-build "$gjp5_out/verilator" --dut-dir "$gjp5_out/rtl"
+done
+```
+
 ## Reproduction
 
 ```sh

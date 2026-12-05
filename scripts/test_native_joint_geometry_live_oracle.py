@@ -791,6 +791,7 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertEqual(command[0], 'docker')
         self.assertEqual(command.count('--name'), 1)
         self.assertEqual(command.count('-v'), 2)
+        self.assertIn('--memory=768m', command)
         self.assertFalse(any(key.startswith('OPENGPU_MESA_') for key in command))
         self.assertIn('build_native_joint_geometry_live_producer.py --sanitize', command[-1])
         self.assertIn('exec /joint-out/build/native-joint-geometry /joint-out/profile.bin /joint-out/session',
@@ -802,9 +803,18 @@ class JointGeometryLiveOracle(unittest.TestCase):
 
         original = controller.docker_command(Path('/joint-out'), 'geometry-mesa-test', 30, mesa_root=Path('/gpu'))
         self.assertEqual(original.count('-v'), 5)
+        self.assertIn('--memory=4096m', original)
+        self.assertIn('--memory-swap=4096m', original)
         self.assertIn('OPENGPU_MESA_DIR=/gpu/depends/mesa', original)
         self.assertIn('test_native_five.py --joint-geometry-producer --sanitize', original[-1])
         self.assertFalse(original[-1].endswith('--recovery'))
+        blended = controller.docker_command(Path('/joint-out'), 'geometry-indexed-blend', 30,
+                                             mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=1,
+                                             indexed_blend=True, producer_memory_mib=6144)
+        self.assertIn('--memory=6144m', blended)
+        self.assertIn('--memory-swap=6144m', blended)
+        self.assertIn('--geometry-indexed-blend', blended[-1])
+        self.assertTrue(blended[-1].endswith('--ordinary-indexed-blend-1'))
         buffers = controller.docker_command(Path('/joint-out'), 'geometry-buffer-textures', 30,
                                             mesa_root=Path('/gpu'), pixel_mask=True, buffer_textures=True)
         self.assertIn('--geometry-buffer-textures', buffers[-1])
@@ -1456,6 +1466,25 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                             patch_endpoint='high', attribute_capacity=wide, primitive_id=8)
                 self.assertEqual(configured[320:384], (struct.pack('<4I', *(word ^ 8 for word in words)) + clear) * 2)
                 self.assertEqual(configured[:320] + configured[384:], initial[:320] + initial[384:])
+
+    def test_indexed_blend_samples_match_mixed_storage_and_channel_masks(self):
+        from native_joint_geometry_mesa_oracle import indexed_blend_image
+
+        shaded = (
+            struct.pack('<4f', 0, -0.25, -0.625, 0.75),
+            bytes((0, 152, 233, 128)),
+            struct.pack('<4I', 0x86990241, 0x86990241, *FRAME_CLEAR[2][2:]),
+            struct.pack('<4I', *FRAME_CLEAR[3][:2], 0x86990241, 0x86990241),
+        )
+        for attachment, pixel in enumerate(shaded):
+            width = len(pixel)
+            clear = indexed_blend_image(attachment, rendered=False)
+            actual = indexed_blend_image(attachment)
+            point = (4 + 1) * 4 * width
+            self.assertEqual(actual[point:point + 4 * width], (pixel + clear[:width]) * 2)
+            self.assertEqual(actual[:point] + actual[point + 4 * width:],
+                             clear[:point] + clear[point + 4 * width:])
+            self.assertEqual(actual[64 * width:], b'\xa5' * (4096 - 64 * width))
 
     def test_isoline_coordinates_match_both_endpoints_in_primitive_order(self):
         edge_bits = {

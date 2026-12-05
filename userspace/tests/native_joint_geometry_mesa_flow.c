@@ -2040,7 +2040,7 @@ int main(int argc, char **argv)
     else if (mixed_patch_run)
         patch = PATCH_MIXED;
     const bool abi10 = pixel_mask || gjp3_profile || gjp4_profile;
-    const unsigned version = checked_textures ? OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION :
+    const unsigned version = checked_textures || blend_domain >= 0 ? OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION :
         gjp4_profile || feedback ? OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION :
         abi10 ? OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION : 1;
     profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2], version, paired);

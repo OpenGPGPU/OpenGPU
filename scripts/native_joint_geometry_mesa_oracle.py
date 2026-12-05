@@ -24,6 +24,10 @@ PIXEL_MASK_PITCH = 320
 ORDINARY_MASK_PITCH = IMAGE_WIDTH * 4 * 16
 POINT_X = 1
 POINT_Y = 1
+INDEXED_BLEND_FORMATS = (35, 8, 26, 26)
+INDEXED_BLEND_MASKS = (13, 14, 3, 12)
+INDEXED_BLEND_SAMPLE_BYTES = (16, 4, 16, 16)
+INDEXED_BLEND_CONSTANT = (0.25, 0.5, 0.75, 0.125)
 UNIFORM_RECOVERY_CASES = (
     ('normal', None),
     ('read-fault', 'default'), ('normal-healthy', None),
@@ -151,11 +155,12 @@ def amplified_primitives(domain, level):
 def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False,
                  patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
-                 tessellation_mode=None, paired_recovery=False):
+                 tessellation_mode=None, paired_recovery=False, indexed_blend=False):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     if ordinary:
         require(ordinary_domain in range(RECORDS) and pixel_mask, 'invalid ordinary Gallium draw domain')
+    require(not indexed_blend or ordinary, 'indexed blend requires an ordinary Gallium draw')
     if tessellation_mode is not None:
         require(ordinary and patch_recipe in PATCH_LAYOUTS and patch_endpoints and
                 tessellation_mode in TESSELLATION_SPACING, 'tessellation mode requires an ordinary patch draw')
@@ -225,17 +230,23 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             require(type(image) is dict and set(image) == {'allocation', 'allocationBytes', 'imageOffset', 'imageBytes'},
                     'invalid original Mesa image view')
             start, size = uint(image['allocation'], 64), uint(image['allocationBytes'], 64)
-            required_flags(image, dict(imageOffset=offset, imageBytes=pitch * IMAGE_HEIGHT))
+            image_pitch = IMAGE_WIDTH * 4 * INDEXED_BLEND_SAMPLE_BYTES[attachment] if indexed_blend else pitch
+            required_flags(image, dict(imageOffset=offset, imageBytes=image_pitch * IMAGE_HEIGHT))
             require(start and not start & 4095 and size == 4096 and start + size <= 1 << 32 and
                     (start, start + size) in backing and start not in allocations,
                     'missing or aliased original Mesa image backing')
             allocations.add(start)
-            expected = (expected_image(attachment, pixel_mask=True, ordinary=True, rendered=False)
-                        if ordinary else b'\xa5' * size)
+            if indexed_blend:
+                expected = indexed_blend_image(attachment, rendered=False)
+            else:
+                expected = (expected_image(attachment, pixel_mask=True, ordinary=True, rendered=False)
+                            if ordinary else b'\xa5' * size)
             require(memory.read(start, size) == expected, 'original Mesa image changed before execution')
         rows.append({**row, **images[0]})
         if ordinary:
             rows[-1]['ordinaryDraw'] = True
+        if indexed_blend:
+            rows[-1]['indexedBlend'] = True
         if value.get('galliumInputs'):
             rows[-1]['galliumInputs'] = True
         if vertex_mutation and index % per_domain:
@@ -597,7 +608,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     divisor = 2 if instance_divisor else 0
     pixel_mask = row.get('pixelMask', False)
     ordinary = row.get('ordinaryDraw', False)
-    attachment_version = 2 if row.get('checkedTextures', False) else 1
+    indexed_blend = row.get('indexedBlend', False)
+    attachment_version = 2 if indexed_blend or row.get('checkedTextures', False) else 1
     center = -0.25 if pixel_mask else -0.375
 
     def read(address, count, permission=3):
@@ -745,7 +757,10 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             'published GGA directory changed')
     geometry = words(job[37] + 64, 256)
     require(geometry[:8] == (0, 0, domain, 0, *identity, 0), 'wrong geometry attachment for original invocation')
-    if attachment_version == 2:
+    if indexed_blend:
+        require(not any(geometry[181:211]) and not any(geometry[226:256]),
+                'indexed blend fixture acquired unexpected stage texture bindings')
+    elif attachment_version == 2:
         checked_texture_graph(memory, satp, identity, geometry, words, row)
     gng = words(geometry[12], 256)
     require(gng[:6] == (0x474e4701, 1024, 1, *identity) and
@@ -759,6 +774,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     state = words(frame[292], 128)
     require(state[0] == 0x47465301 and state[56] == (10 if pixel_mask or abi10_profile else 5) and
             state[39] == sample_mode and state[118] == 1, 'published GFS lost its GS-linked ABI or sample mode')
+    if indexed_blend:
+        verify_indexed_blend_state(frame, state)
     roots = (draw[507], sequence[500], sequence[505], gng[24], state[119])
     pcs = (draw[342], sequence[210], sequence[233 if domain else 232], gng[16], state[54])
     require(all(roots) and len(set(roots)) == len(set(pcs)) == 5 and len(code) == 5,
@@ -775,8 +792,11 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     for i, image in enumerate(row['images']):
         offset = 210 + 12 * i
         address = frame[offset]
-        require(frame[offset + 1:offset + 3] == (4, 4) and frame[offset + 6:offset + 9] == (pitch, 1, 1) and
-                physical(memory, satp, address, pitch * IMAGE_HEIGHT, 7) == image['allocation'] + image['imageOffset'],
+        image_pitch = IMAGE_WIDTH * 4 * INDEXED_BLEND_SAMPLE_BYTES[i] if indexed_blend else pitch
+        require(frame[offset + 1:offset + 3] == (4, 4) and
+                frame[offset + 6:offset + 9] == (image_pitch, 1, 1) and
+                physical(memory, satp, address, image_pitch * IMAGE_HEIGHT, 7) ==
+                image['allocation'] + image['imageOffset'],
                 'actual frame store is outside its original Mesa image view')
     # Each stage reads defaults[255].w and block11.data[1023].w.
     physical_lines = {name: {kind: physical(memory, satp, address, 64, 3)
@@ -1229,6 +1249,62 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     return bytes(expected)
 
 
+def verify_indexed_blend_state(frame, state):
+    buffers = (
+        1 | 11 << 1 | 1 << 5 | 1 << 9 | 2 << 17 | 13 << 23,
+        1 | 4 << 1 | 5 << 5 | 1 << 9 | 1 << 13 | 4 << 20 | 14 << 23,
+        1 | 1 << 5 | 1 << 13 | 3 << 23,
+        12 << 23,
+    )
+    require((state[94], state[27], state[30], state[32:36]) == (2, 2, 15, (0, 0, 1, 1)) and
+            state[8:12] == buffers and state[16:20] == tuple(bits(c) for c in INDEXED_BLEND_CONSTANT),
+            'protected GFS lost the original indexed blend controls, constant or output types')
+    require(frame[74:102:9] == INDEXED_BLEND_FORMATS and frame[68:96:9] == INDEXED_BLEND_MASKS,
+            'protected frame lost the typed MRT formats or write masks')
+
+
+def srgb_to_linear(byte):
+    encoded = byte / 255
+    return encoded / 12.92 if encoded <= 0.04045 else ((encoded + 0.055) / 1.055) ** 2.4
+
+
+def linear_to_srgb(value):
+    encoded = 12.92 * value if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
+    return round(255 * encoded)
+
+
+def indexed_blend_image(attachment, *, rendered=True):
+    if attachment == 0:
+        clear = (0.125, -0.25, 0.5, 0.375)
+        # Reverse subtract using the constant RGB factor; use source alpha.
+        rgba = (clear[0] - 0.5 * INDEXED_BLEND_CONSTANT[0], clear[1],
+                clear[2] - 1.5 * INDEXED_BLEND_CONSTANT[2], 0.75)
+        initial, updated = struct.pack('<4f', *clear), struct.pack('<4f', *rgba)
+    elif attachment == 1:
+        clear = (0, linear_to_srgb(0.5), 255, round(0.25 * 255))
+        # Mix RGB in linear space, preserve R and take maximum alpha.
+        rgba = (clear[0], linear_to_srgb((0.125 + srgb_to_linear(clear[1])) * 0.5),
+                linear_to_srgb((0.625 + srgb_to_linear(clear[2])) * 0.5),
+                round(max(0.5, clear[3] / 255) * 255))
+        initial, updated = bytes(clear), bytes(rgba)
+    else:
+        clear = FRAME_CLEAR[attachment]
+        signature = functools.reduce(operator.xor, STAGE_SUMS)
+        # Integer outputs bypass configured arithmetic, and still honor the mask.
+        rgba = tuple(signature if INDEXED_BLEND_MASKS[attachment] & (1 << c) else old
+                     for c, old in enumerate(clear))
+        initial, updated = struct.pack('<4I', *clear), struct.pack('<4I', *rgba)
+    samples = 4
+    sample_bytes = INDEXED_BLEND_SAMPLE_BYTES[attachment]
+    expected = bytearray(initial * (IMAGE_WIDTH * IMAGE_HEIGHT * samples))
+    if rendered:
+        pixel = (POINT_Y * IMAGE_WIDTH + POINT_X) * samples
+        for sample in (0, 2):
+            offset = (pixel + sample) * sample_bytes
+            expected[offset:offset + sample_bytes] = updated
+    return bytes(expected).ljust(4096, b'\xa5')
+
+
 def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
     verify_guards(before, after, rows, row, writable, mode=mode)
     preserve = mode in (*READ_FAULT_MODES, 'cancel', *PATCH_REPLY_FAILURES) or row.get('rasterDiscard', False)
@@ -1241,8 +1317,12 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                 offset = image['imageOffset']
                 require(any(first <= start + offset and start + offset + image['imageBytes'] <= last
                             for first, last in writable), 'command does not own every original MRT image')
-                expected = (before.read(start, end - start) if preserve else
-                            expected_image(index, vertex_xor=row.get('vertexXor', 0),
+                if preserve:
+                    expected = before.read(start, end - start)
+                elif row.get('indexedBlend', False):
+                    expected = indexed_blend_image(index)
+                else:
+                    expected = expected_image(index, vertex_xor=row.get('vertexXor', 0),
                                            patch_recipe=row.get('patchRecipe'),
                                            patch_endpoint=row.get('patchEndpoint'),
                                            instance_divisor=row.get('instanceDivisor', False),
@@ -1263,7 +1343,7 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            multisample_textures=row.get('multisampleTextures', False),
                                            border_textures=row.get('borderTextures', False),
                                            shadow_gather_textures=row.get('shadowGatherTextures', False),
-                                           sampler_arrays=row.get('samplerArrays', False)))
+                                           sampler_arrays=row.get('samplerArrays', False))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')
