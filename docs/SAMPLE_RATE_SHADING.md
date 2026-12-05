@@ -428,8 +428,12 @@ Gallium `blit` submits same-format multisample resolves through the same
 protected owner. The CPU preflight checked 4× RGBA8 averaging, 2× RGBA32F
 sample-zero selection and 4× packed D24S8. It verified the original read-only
 source and write-only destination GEM views, exact clipped byte ranges across
-four tiles, and the retirement fence. GPU image replay of these ordinary draw
-and blit entry points and GL extension exposure remain pending.
+four tiles, and the retirement fence. The assertion-enabled dual-CU GSS3
+owner also passed the original Gallium 4× RGBA8 resolve at `a98463973`.
+The four-tile replay matched all 289 resolved pixels, the source and
+destination guards, GNY2 and acknowledged context cleanup. The remaining
+resolve formats, indexed draw image replay and GL extension exposure are
+pending.
 
 Run with the pinned Mesa and Linux compiler environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
