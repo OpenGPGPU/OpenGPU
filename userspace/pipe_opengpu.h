@@ -56,6 +56,7 @@ int pipe_opengpu_screen_compute_indirect(const struct pipe_opengpu_screen *scree
 /* Versioned native transports only; these are not GL/GLES capabilities. */
 int pipe_opengpu_screen_compute_buffer_textures(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_checked_textures(const struct pipe_opengpu_screen *screen);
+int pipe_opengpu_screen_compute_checked_texture_resources(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_buffer_images(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_image_backings(const struct pipe_opengpu_screen *screen);
 uint32_t pipe_opengpu_screen_fs_bank_stride(const struct pipe_opengpu_screen *screen);
@@ -244,6 +245,14 @@ int pipe_opengpu_launch_grid_indirect_resources(struct pipe_opengpu_context *ctx
     const struct pipe_opengpu_uniform_view uniforms[13],
     const struct pipe_opengpu_counter_view counter,
     const struct pipe_opengpu_indirect_source source, uint32_t timeout_ms);
+int pipe_opengpu_launch_grid_checked_texture_resources(struct pipe_opengpu_context *ctx,
+    const uint32_t grid[3], const uint32_t local[3],
+    const struct pipe_opengpu_storage_view storage[4],
+    const struct pipe_opengpu_buffer_texture textures[32],
+    const struct pipe_opengpu_buffer_image images[4],
+    const struct pipe_opengpu_uniform_view uniforms[13],
+    const struct pipe_opengpu_counter_view counter,
+    const struct pipe_opengpu_indirect_source *indirect, uint32_t timeout_ms);
 /* Publish completed uncached compute writes with real invalidate fences.
  * Retained original BOs survive Gallium unbind until publication or teardown.
  * This is neither writeback nor permission to race CPU/cross-context writers. */

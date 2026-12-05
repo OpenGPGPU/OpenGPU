@@ -6589,8 +6589,10 @@ static void *create_compute_state(struct pipe_context *pipe,
         FREE(cs); errno = EINVAL; return NULL;
     }
     const unsigned shader_images = cs->program.image_reads | cs->program.image_writes | cs->program.image_queries;
+    const bool checked_resources = pipe_opengpu_screen_compute_checked_texture_resources(screen);
     if ((cs->program.textures && !pipe_opengpu_screen_compute_buffer_textures(screen)) ||
-        (cs->array_units && (shader_images || cs->program.counter_reads || cs->program.counter_writes)) ||
+        (cs->array_units && !checked_resources &&
+         (shader_images || cs->program.counter_reads || cs->program.counter_writes)) ||
         ((cs->program.counter_reads | cs->program.counter_writes) &&
          !pipe_opengpu_screen_compute_counter_source(screen)) ||
         (cs->program.shared_atomics && !pipe_opengpu_screen_compute_shared_atomics(screen)) ||
@@ -6600,7 +6602,7 @@ static void *create_compute_state(struct pipe_context *pipe,
         (shader_images && !pipe_opengpu_screen_compute_image_backings(screen))) {
         FREE(cs); errno = ENOTSUP; return NULL;
     }
-    if (cs->array_units || !pipe_opengpu_screen_compute_uniforms(screen)) {
+    if ((cs->array_units && !checked_resources) || !pipe_opengpu_screen_compute_uniforms(screen)) {
         for (unsigned i = 0; i < 13; i++) if (cs->program.constant_bytes[i]) {
             FREE(cs); errno = ENOTSUP; return NULL;
         }
@@ -6730,7 +6732,9 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
         ctx->cs_image_error || info->pc || info->input ||
         info->work_dim > 3) goto invalid;
     const bool checked_textures = ctx->cs->array_units != 0;
-    if (checked_textures && info->indirect) goto invalid;
+    const bool checked_resources = checked_textures && pipe_opengpu_screen_compute_checked_texture_resources(screen);
+    if (checked_textures && info->indirect &&
+        (!checked_resources || !pipe_opengpu_screen_compute_indirect(screen))) goto invalid;
     if(ctx->cs->program.shared_atomics && !pipe_opengpu_screen_compute_shared_atomics(screen)) goto invalid;
     if(ctx->cs->program.storage_atomics && !pipe_opengpu_screen_compute_storage_atomics(screen)) goto invalid;
     if (pipe_opengpu_screen_compute_limits(screen, &items, &axis)) goto fail;
@@ -6808,11 +6812,12 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
         textures[i].binding_bytes = v->texture->width0;
         buffer_views = 1;
     }
-    for (i = 0; !checked_textures && i < 4; i++) {
+    for (i = 0; i < 4; i++) {
         const struct pipe_image_view *v = &ctx->cs_image_views[i];
         unsigned read = (ctx->cs->program.image_reads >> i) & 1;
         unsigned write = (ctx->cs->program.image_writes >> i) & 1;
         unsigned needed = read | write | ((ctx->cs->program.image_queries >> i) & 1);
+        if (checked_textures && (!checked_resources || !needed)) continue;
         if (needed && !v->resource) goto invalid;
         if (!v->resource) continue;
         if (!pipe_opengpu_screen_compute_image_backings(screen) ||
@@ -6848,7 +6853,11 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
         if (pipe_opengpu_bind_cs(ctx->cs_gpu, ctx->cs->program.code,
                                 ctx->cs->program.words * sizeof(uint32_t))) goto reset;
     }
-    if (checked_textures) {
+    if (checked_resources) {
+        if (pipe_opengpu_launch_grid_checked_texture_resources(ctx->cs_gpu, grid, info->block, views,
+                textures, images, used_constants ? uniforms : NULL, counter_view,
+                indirect.resource ? &indirect : NULL, ctx->fence_timeout_ms)) goto reset;
+    } else if (checked_textures) {
         if (pipe_opengpu_launch_grid_checked_textures(ctx->cs_gpu, grid, info->block, views,
                 textures, ctx->fence_timeout_ms)) goto reset;
     } else if (indirect.resource) {

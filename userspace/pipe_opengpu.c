@@ -1082,6 +1082,12 @@ int pipe_opengpu_screen_compute_checked_textures(const struct pipe_opengpu_scree
         (screen->driver_features & need) == need;
 }
 
+int pipe_opengpu_screen_compute_checked_texture_resources(const struct pipe_opengpu_screen *screen)
+{
+    return pipe_opengpu_screen_compute_checked_textures(screen) &&
+        (screen->driver_features & OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURE_RESOURCES);
+}
+
 int pipe_opengpu_screen_compute_buffer_images(const struct pipe_opengpu_screen *screen)
 {
     const uint64_t need=OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGES |
@@ -1302,6 +1308,53 @@ static int live_buffer(const struct pipe_opengpu_screen *screen,
     return r && bytes && bytes <= r->buffer.size;
 }
 
+union compute_texture_views {
+    struct drm_opengpu_compute_texture_view legacy[32];
+    struct drm_opengpu_compute_checked_texture_view checked[32];
+};
+
+static int pack_compute_texture_views(const struct pipe_opengpu_screen *screen,
+    const struct pipe_opengpu_buffer_texture textures[32], bool checked,
+    union compute_texture_views *views, uint32_t *count)
+{
+    *count = 0;
+    for (unsigned i = 0; i < 32; i++) {
+        const struct pipe_opengpu_buffer_texture *v = &textures[i];
+        struct drm_opengpu_compute_texture_view expected;
+        if (!v->resource) {
+            static const struct drm_opengpu_compute_texture_view empty;
+            if (v->binding_bytes || memcmp(&v->view, &empty, sizeof(empty))) goto invalid;
+            continue;
+        }
+        if (!pipe_opengpu_screen_compute_buffer_textures(screen)) { errno = ENOTSUP; return -1; }
+        /* Validate the complete logical BO and the exact bounded texture view. */
+        if (!live_buffer(screen, v->resource, v->binding_bytes) ||
+            v->binding_bytes > OPENGPU_TEXTURE_VA_STRIDE ||
+            !opengpu_buffer_texture_view_init(&expected, 3 + i, v->view.format,
+                v->binding_bytes, v->view.levels[0].offset, v->view.levels[0].buffer_bytes) ||
+            v->view.swizzle_version > 1) goto invalid;
+        expected.swizzle_version = v->view.swizzle_version;
+        for (unsigned c = 0; c < 4; c++) {
+            if (v->view.swizzle[c] > (v->view.swizzle_version ? 5u : 0u)) goto invalid;
+            expected.swizzle[c] = v->view.swizzle[c];
+        }
+        if (memcmp(&expected, &v->view, sizeof(expected))) goto invalid;
+        if (checked) {
+            views->checked[*count] =
+                (struct drm_opengpu_compute_checked_texture_view){.unit = i, .view = v->view};
+            (*count)++;
+        } else {
+            views->legacy[i] = v->view;
+            *count = i + 1;
+        }
+    }
+    if (checked && !*count) goto invalid;
+    return 0;
+invalid:
+    errno = EINVAL;
+    return -1;
+}
+
 static int launch_grid_buffers(struct pipe_opengpu_context *ctx,
     const uint32_t grid[3], const uint32_t local[3],
     const struct pipe_opengpu_storage_view storage[4],
@@ -1311,10 +1364,7 @@ static int launch_grid_buffers(struct pipe_opengpu_context *ctx,
 {
     struct drm_opengpu_compute_image_resources command = {0};
     struct drm_opengpu_compute_uniform_resources gum = {0};
-    union {
-        struct drm_opengpu_compute_texture_view legacy[32];
-        struct drm_opengpu_compute_checked_texture_view checked[32];
-    } views = {0};
+    union compute_texture_views views = {0};
     struct drm_opengpu_compute *launch = uniforms ? &gum.resources.launch : &command.launch;
     uint32_t items, axis, texture_count = 0, image_mask = 0;
     uint64_t product = 1;
@@ -1351,37 +1401,10 @@ static int launch_grid_buffers(struct pipe_opengpu_context *ctx,
             !opengpu_compute_image_view_valid(&v->view,39+i,v->binding_bytes)) goto invalid;
         command.images[i] = v->view; image_mask |= 1u << i;
     }
-    for (unsigned i = 0; i < 32; i++) {
-        const struct pipe_opengpu_buffer_texture *v = &textures[i];
-        struct drm_opengpu_compute_texture_view expected;
-        if (!v->resource) {
-            static const struct drm_opengpu_compute_texture_view empty;
-            if (v->binding_bytes || memcmp(&v->view, &empty, sizeof(empty))) goto invalid;
-            continue;
-        }
-        if (!pipe_opengpu_screen_compute_buffer_textures(ctx->screen)) { errno = ENOTSUP; return -1; }
-        /* A complete logical BO must fit the existing window. Do not bind a
-         * shortened prefix or clamp a buffer view to hide this Linux limit. */
-        if (!live_buffer(ctx->screen, v->resource, v->binding_bytes) ||
-            v->binding_bytes > OPENGPU_TEXTURE_VA_STRIDE ||
-            !opengpu_buffer_texture_view_init(&expected, 3 + i, v->view.format,
-                v->binding_bytes, v->view.levels[0].offset, v->view.levels[0].buffer_bytes) ||
-            v->view.swizzle_version > 1) goto invalid;
-        expected.swizzle_version = v->view.swizzle_version;
-        for (unsigned c = 0; c < 4; c++) {
-            if (v->view.swizzle[c] > (v->view.swizzle_version ? 5u : 0u)) goto invalid;
-            expected.swizzle[c] = v->view.swizzle[c];
-        }
-        if (memcmp(&expected, &v->view, sizeof(expected))) goto invalid;
-        if (checked) {
-            views.checked[texture_count++] =
-                (struct drm_opengpu_compute_checked_texture_view){.unit = i, .view = v->view};
-        } else {
-            views.legacy[i] = v->view;
-            texture_count = i + 1;
-        }
+    if (checked && (uniforms || image_mask) && !pipe_opengpu_screen_compute_checked_texture_resources(ctx->screen)) {
+        errno = ENOTSUP; return -1;
     }
-    if (checked && !texture_count) goto invalid;
+    if (pack_compute_texture_views(ctx->screen, textures, checked, &views, &texture_count)) return -1;
     {
         uint64_t combined = image_mask ?
             (texture_count ? OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGE_STORAGE_TEXTURE :
@@ -1446,18 +1469,20 @@ static int launch_grid_buffers(struct pipe_opengpu_context *ctx,
     memcpy(launch->grid, grid, sizeof(launch->grid)); memcpy(launch->local, local, sizeof(launch->local));
     launch->out_syncobj = fence->handle;
     command.textures = texture_count ? (uintptr_t)&views : 0; command.texture_count = texture_count;
+    command.texture_version = checked ? OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION : 0;
     if (uniforms) {
         memcpy(gum.resources.bindings, command.bindings, sizeof(command.bindings));
         memcpy(gum.resources.images, command.images, sizeof(command.images));
         gum.resources.textures = command.textures; gum.resources.texture_count = texture_count;
         gum.resources.resource_flags = OPENGPU_COMPUTE_COUNTER_RESOURCE_STORAGE |
-            (image_mask ? OPENGPU_COMPUTE_COUNTER_RESOURCE_IMAGES : 0);
+            (image_mask ? OPENGPU_COMPUTE_COUNTER_RESOURCE_IMAGES : 0) |
+            (checked ? OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS : 0);
         ret = opengpu_compute_uniform_resources(ctx->screen->fd, &gum);
     } else if (image_mask) ret = opengpu_compute_image_resources(ctx->screen->fd, &command);
     else {
         struct drm_opengpu_compute_resources request = {.launch = *launch,
             .views = command.textures, .view_count = texture_count,
-            .version = checked ? OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION : 0};
+            .version = command.texture_version};
         memcpy(request.bindings, command.bindings, sizeof(request.bindings));
         ret = opengpu_compute_resources(ctx->screen->fd, &request);
     }
@@ -1515,13 +1540,14 @@ static int launch_grid_counter_resources(struct pipe_opengpu_context *ctx,
     const struct pipe_opengpu_buffer_image images[4],
     const struct pipe_opengpu_uniform_view uniforms[13],
     const struct pipe_opengpu_counter_view counter, uint32_t timeout_ms, int independent,
-    const struct pipe_opengpu_indirect_source *indirect)
+    const struct pipe_opengpu_indirect_source *indirect, bool checked)
 {
     struct drm_opengpu_compute_counter_resources command = {0};
     struct drm_opengpu_compute_uniform_resources gum = {0};
-    struct drm_opengpu_compute_texture_view views[32] = {{0}};
+    union compute_texture_views views = {0};
     struct drm_opengpu_compute *launch = uniforms || independent ? &gum.resources.launch : &command.launch;
-    uint32_t items, axis, texture_count = 0, image_mask = 0, resource_flags = 0;
+    uint32_t items, axis, texture_count = 0, image_mask = 0;
+    uint32_t resource_flags = checked ? OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS : 0;
     uint64_t product = 1;
     struct pipe_opengpu_fence *fence = NULL;
     int ret, saved, accepted = 0;
@@ -1530,6 +1556,9 @@ static int launch_grid_counter_resources(struct pipe_opengpu_context *ctx,
         errno = EINVAL; return -1;
     }
     if (ctx->cs_storage_failed) { errno = EIO; return -1; }
+    if (checked && !pipe_opengpu_screen_compute_checked_texture_resources(ctx->screen)) {
+        errno = ENOTSUP; return -1;
+    }
     if (independent && (!indirect || counter.resource) &&
         !pipe_opengpu_screen_compute_counter_source(ctx->screen)) {
         errno = ENOTSUP; return -1;
@@ -1599,28 +1628,7 @@ static int launch_grid_counter_resources(struct pipe_opengpu_context *ctx,
             !opengpu_compute_image_view_valid(&v->view,39+i,v->binding_bytes)) goto invalid;
         command.images[i] = v->view; image_mask |= 1u << i;
     }
-    for (unsigned i = 0; i < 32; i++) {
-        const struct pipe_opengpu_buffer_texture *v = &textures[i];
-        struct drm_opengpu_compute_texture_view expected;
-        if (!v->resource) {
-            static const struct drm_opengpu_compute_texture_view empty;
-            if (v->binding_bytes || memcmp(&v->view, &empty, sizeof(empty))) goto invalid;
-            continue;
-        }
-        if (!pipe_opengpu_screen_compute_buffer_textures(ctx->screen)) { errno = ENOTSUP; return -1; }
-        if (!live_buffer(ctx->screen, v->resource, v->binding_bytes) ||
-            v->binding_bytes > OPENGPU_TEXTURE_VA_STRIDE ||
-            !opengpu_buffer_texture_view_init(&expected, 3 + i, v->view.format,
-                v->binding_bytes, v->view.levels[0].offset, v->view.levels[0].buffer_bytes) ||
-            v->view.swizzle_version > 1) goto invalid;
-        expected.swizzle_version = v->view.swizzle_version;
-        for (unsigned c = 0; c < 4; c++) {
-            if (v->view.swizzle[c] > (v->view.swizzle_version ? 5u : 0u)) goto invalid;
-            expected.swizzle[c] = v->view.swizzle[c];
-        }
-        if (memcmp(&expected, &v->view, sizeof(expected))) goto invalid;
-        views[i] = v->view; texture_count = i + 1;
-    }
+    if (pack_compute_texture_views(ctx->screen, textures, checked, &views, &texture_count)) return -1;
     if (!indirect) {
         uint64_t combined = image_mask ?
             (texture_count ? OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGE_STORAGE_TEXTURE :
@@ -1692,7 +1700,7 @@ static int launch_grid_counter_resources(struct pipe_opengpu_context *ctx,
     launch->kernarg_slot = PIPE_CS_KERNARG_SLOT;
     memcpy(launch->grid, grid, sizeof(launch->grid)); memcpy(launch->local, local, sizeof(launch->local));
     launch->out_syncobj = fence->handle;
-    command.textures = texture_count ? (uintptr_t)views : 0; command.texture_count = texture_count;
+    command.textures = texture_count ? (uintptr_t)&views : 0; command.texture_count = texture_count;
     if (uniforms || independent) {
         memcpy(gum.resources.bindings, command.bindings, sizeof(command.bindings));
         memcpy(gum.resources.images, command.images, sizeof(command.images));
@@ -1750,7 +1758,7 @@ int pipe_opengpu_launch_grid_counter_resources(struct pipe_opengpu_context *ctx,
     const struct pipe_opengpu_counter_view counter, uint32_t timeout_ms)
 {
     return launch_grid_counter_resources(ctx, grid, local, storage, textures, images,
-        uniforms, counter, timeout_ms, 0, NULL);
+        uniforms, counter, timeout_ms, 0, NULL, false);
 }
 
 int pipe_opengpu_launch_grid_counter_source_resources(struct pipe_opengpu_context *ctx,
@@ -1762,7 +1770,7 @@ int pipe_opengpu_launch_grid_counter_source_resources(struct pipe_opengpu_contex
     const struct pipe_opengpu_counter_view counter, uint32_t timeout_ms)
 {
     return launch_grid_counter_resources(ctx, grid, local, storage, textures, images,
-        uniforms, counter, timeout_ms, 1, NULL);
+        uniforms, counter, timeout_ms, 1, NULL, false);
 }
 
 int pipe_opengpu_launch_grid_indirect_resources(struct pipe_opengpu_context *ctx,
@@ -1775,7 +1783,23 @@ int pipe_opengpu_launch_grid_indirect_resources(struct pipe_opengpu_context *ctx
 {
     const uint32_t grid[3] = {0};
     return launch_grid_counter_resources(ctx, grid, local, storage, textures, images,
-        uniforms, counter, timeout_ms, 1, &source);
+        uniforms, counter, timeout_ms, 1, &source, false);
+}
+
+int pipe_opengpu_launch_grid_checked_texture_resources(struct pipe_opengpu_context *ctx,
+    const uint32_t grid[3], const uint32_t local[3],
+    const struct pipe_opengpu_storage_view storage[4],
+    const struct pipe_opengpu_buffer_texture textures[32],
+    const struct pipe_opengpu_buffer_image images[4],
+    const struct pipe_opengpu_uniform_view uniforms[13],
+    const struct pipe_opengpu_counter_view counter,
+    const struct pipe_opengpu_indirect_source *indirect, uint32_t timeout_ms)
+{
+    static const uint32_t no_grid[3];
+    if (indirect || counter.resource)
+        return launch_grid_counter_resources(ctx, indirect ? no_grid : grid, local, storage, textures,
+            images, uniforms, counter, timeout_ms, 1, indirect, true);
+    return launch_grid_buffers(ctx, grid, local, storage, textures, images, uniforms, true, timeout_ms);
 }
 
 static int launch_grid_resources(struct pipe_opengpu_context *ctx,

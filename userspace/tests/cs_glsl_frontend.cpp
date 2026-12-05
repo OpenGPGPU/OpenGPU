@@ -267,10 +267,10 @@ extern "C" void *cs_frontend_compile_texture_namespace(const char *path, const c
 
 extern "C" void *cs_frontend_compile_checked_textures(const char *path, const char *dump_prefix)
 {
-    assert(!texture_namespace_profile && !buffer_profile);
-    texture_namespace_profile = buffer_profile = true;
+    assert(!texture_namespace_profile && !buffer_profile && !atomic_counter_profile);
+    texture_namespace_profile = buffer_profile = atomic_counter_profile = true;
     void *result = compile(path, dump_prefix, true);
-    texture_namespace_profile = buffer_profile = false;
+    texture_namespace_profile = buffer_profile = atomic_counter_profile = false;
     return result;
 }
 

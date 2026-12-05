@@ -6,6 +6,7 @@ import java.nio.file.{Files, Paths}
 import java.util.Properties
 import opengpu.command.GpuCommandOpcode
 import opengpu.config.GpuConfig
+import opengpu.graphics.GraphicsStage
 import opengpu.testutil.GpuSim._
 import org.scalatest.DoNotDiscover
 import org.scalatest.flatspec.AnyFlatSpec
@@ -24,6 +25,7 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
   }
   private val mask32 = (BigInt(1) << 32) - 1
   private val checked = sys.props.get("opengpu.galliumCheckedTextureArrayQualification").contains("1")
+  private val mixed = sys.props.get("opengpu.galliumCheckedTextureResourcesQualification").contains("1")
   private val names = Vector("full32", "low16", "middle16", "high16", "mixed16", "rgba")
   private def units(name: String): Vector[Int] = name match {
     case "full32"   => (16 until 48).toVector
@@ -51,6 +53,7 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
     else "execute retained global texture remapping and preserve dead-result typed fetch faults on two CUs"
 
   it should qualification in {
+    require(!mixed || checked)
     require(
       checked || sys.props.get("opengpu.galliumTextureNamespaceQualification").contains("1"),
       "explicit qualification only"
@@ -71,7 +74,12 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         .getOrElse(throw new IllegalArgumentException(s"missing $prefix $key"))
         .toLong
       def bytes(suffix: String): Array[Byte] = Files.readAllBytes(directory.resolve(s"$prefix.$suffix"))
-      val api = if (checked) (if (epoch == 3) Set(8, 43) else Set(8, 23, 43)) else units(name).toSet
+      val withImage = name == "checked-resources"
+      val withUniform = withImage && epoch > 1
+      val indirect = withImage && epoch == 3
+      val selected = if (epoch == 1) 8 else 23
+      val api =
+        if (checked) (if (epoch == 3 && !withImage) Set(8, 43) else Set(8, 23, 43)) else units(name).toSet
       require(n("active") == api.size && n("epoch") == epoch)
       require((0 until n("active").toInt).map(i => n(s"sampler.$i.api").toInt).toSet == api)
       val storageUnits = if (checked) 2 else 4
@@ -79,7 +87,9 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
       if (checked) require(n("texture.version") == 2 && n("grid.x") == 2)
     }
     val inputs =
-      if (checked) (1 to 4).map(Input("checked-arrays", _)).toVector
+      if (checked)
+        (1 to 4).map(Input("checked-arrays", _)).toVector ++
+          (if (mixed) (1 to 3).map(Input("checked-resources", _)) else Seq.empty)
       else (for (name <- names; epoch <- 1 to 2) yield Input(name, epoch)).toVector
     def words(bytes: Array[Byte]): Vector[BigInt] = {
       require(bytes.nonEmpty && bytes.length % 4 == 0 && bytes.length <= 2048)
@@ -103,6 +113,9 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         storageAvailable = true,
         computeTextureAvailable = true,
         checkedComputeTextures = checked,
+        imageAvailable = mixed,
+        computeUniformAvailable = mixed,
+        enableIndirectCompute = mixed,
         instructionCacheSets = 4,
         instructionCacheWays = 1,
         vectorCacheSets = 4,
@@ -119,7 +132,7 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
       case class Reply(id: BigInt, at: Long, data: BigInt, mask: BigInt, write: Boolean, fault: Boolean, due: Int)
       val pending = mutable.Queue.empty[Reply]
       val scenarios =
-        if (checked) inputs.map(i => (i, if (i.epoch == 3) "unbound" else "healthy"))
+        if (checked) inputs.map(i => (i, if (i.epoch == 3 && !i.withImage) "unbound" else "healthy"))
         else
           inputs.map(i => (i, "healthy")) ++ Vector(
             (inputs.find(i => i.name == "full32" && i.epoch == 1).get, "bounds"),
@@ -149,12 +162,18 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
           bytes.zipWithIndex.foreach { case (b, i) => memory(page(virtual + i, writable)) = b & 255 }
         val textureRoot = input.n("texture.root"); val storageRoot = input.n("storage.root")
         install(textureRoot, input.bytes("textures")); install(storageRoot, input.bytes("storage"))
+        val imageRoot = if (input.withImage) input.n("image.root") else 0L
+        val uniformRoot = if (input.withUniform) input.n("uniform.root") else 0L
+        if (input.withImage) install(imageRoot, input.bytes("images"))
+        if (input.withUniform) install(uniformRoot, input.bytes("uniforms"))
+        val indirectBytes = if (input.indirect) input.bytes("indirect") else Array.empty[Byte]
+        if (input.indirect) install(input.n("indirect.root"), indirectBytes)
         val textureLines = mutable.Map.empty[Long, Int]
         for (segment <- 0 until input.n("segments").toInt) {
           val bytes = input.bytes(s"memory$segment"); require(bytes.length == input.n(s"memory.$segment.bytes"))
           val slot = input.n(s"memory.$segment.slot").toInt
           val address = input.n(s"memory.$segment.va")
-          install(address, bytes, if (checked) slot == 36 else slot >= 35 && slot <= 38)
+          install(address, bytes, if (checked) slot == 36 || slot == 39 else slot >= 35 && slot <= 38)
           if (checked && slot >= 3 && slot <= 34) textureLines(translated(address) & ~63L) = slot
         }
         val code = if (mode == "bounds") bounds else if (mode == "tail-fault") dead else words(input.bytes("shader"))
@@ -167,12 +186,17 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         require(code.contains(BigInt("30500073", 16)))
         val faultInstruction = code.indexWhere(w => (w & 127) == 0x2b && (w >> 26) == (if (checked) 62 else 5))
         val outputBytes = if (checked) 64 else 1024
-        val outputs = (if (checked) Seq(1) else 0 until 4).map { native =>
+        val storageOutputs = (if (checked) Seq(1) else 0 until 4).map { native =>
           val at = storageRoot + native * 64
           val base = get(translated(at + 40)).toLong
           require(get(translated(at + 44)) == base + outputBytes)
-          (translated(base), input.n(s"storage.$native.api").toInt)
+          (translated(base), input.n(s"storage.$native.api").toInt, outputBytes)
         }.toVector
+        val imageOutput = if (input.withImage) {
+          val base = translated(get(translated(imageRoot + 100)).toLong)
+          Vector((base, 2, 32))
+        } else Vector.empty
+        val outputs = storageOutputs ++ imageOutput
         val imageTable = get(translated(textureRoot + 44)).toLong
         val level = get(translated(imageTable + 76)).toLong
         val texel = get(translated(level + 48)).toLong
@@ -212,10 +236,12 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
               if (!write) textureLines.get(at).foreach(textureReads += _)
               if (write) {
                 assert(success, "faulted texture instruction reached a younger store")
-                val output = outputs.indexWhere { case (base, _) => at >= base && at < base + outputBytes }
-                assert(output >= 0, "read-only compiler publication/source modified")
                 val byte = (0 until 64).find(mask.testBit).get
                 assert(mask == (BigInt(15) << byte) && byte % 4 == 0)
+                val output = outputs.indexWhere { case (base, _, size) =>
+                  at + byte >= base && at + byte < base + size
+                }
+                assert(output >= 0, "read-only compiler publication/source modified")
                 val item = ((at + byte - outputs(output)._1) / 4).toInt
                 assert(item < 8 && !written((output, item))); written += ((output, item)); writes += 1
               }
@@ -249,11 +275,17 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         }
         d.io.vmContextIdle.expect(true.B); d.io.vectorSatp.poke((BigInt(1) << 31 | BigInt(root >> 12)).U)
         val command = d.io.gpuCommand.bits; zero(command)
-        command.commandId.poke((phase % 16).U); command.opcode.poke(GpuCommandOpcode.kernel)
+        command.commandId.poke((phase % 16).U)
+        command.opcode.poke(if (input.indirect) GpuCommandOpcode.kernelIndirect else GpuCommandOpcode.kernel)
         command.launch.kernelPc.poke(pc.U)
         if (checked) command.launch.kernargAddress.poke(input.n("kernarg").U)
+        if (input.indirect) {
+          command.sourceAddress.poke(input.n("indirect.root").U)
+          command.bytes.poke(indirectBytes.length.U)
+          command.widthBytes.poke(input.n("indirect.offset").U)
+        }
         for (axis <- 0 until 3) {
-          command.launch.gridSize(axis).poke((if (axis == 0) 2 else 1).U)
+          command.launch.gridSize(axis).poke((if (input.indirect) 0 else if (axis == 0) 2 else 1).U)
           command.launch.localSize(axis).poke((if (axis == 0) 4 else 1).U)
         }
         val texture = command.computeTexture.get; texture.enabled.poke(true.B)
@@ -264,6 +296,17 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         storage.table.base.poke(storageRoot.U); storage.table.limit.poke((storageRoot + 256).U)
         storage.table.identity.context.poke(input.n("context").U)
         storage.table.identity.pass.poke(0.U); storage.table.identity.generation.poke(0.U)
+        if (input.withImage) {
+          val image = command.images.get; image.enabled.poke(true.B); image.stage.poke(GraphicsStage.compute.U)
+          image.table.version.poke(1.U); image.table.base.poke(imageRoot.U);
+          image.table.limit.poke((imageRoot + 1024).U)
+          image.table.identity.context.poke(input.n("context").U)
+        }
+        if (input.withUniform) {
+          val uniform = command.computeUniform.get; uniform.enabled.poke(true.B)
+          uniform.resources.version.poke(1.U); uniform.resources.address.poke(uniformRoot.U)
+          uniform.identity.context.poke(input.n("context").U)
+        }
         d.io.gpuCommand.valid.poke(true.B); until("admission")(d.io.gpuCommand.ready.peek().litToBoolean)
         tick(); d.io.gpuCommand.valid.poke(false.B); zero(command)
         until("completion")(d.io.gpuCompletion.valid.peek().litToBoolean)
@@ -271,33 +314,43 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         val held = d.io.gpuCompletion.bits.peek().litValue
         for (_ <- 0 until 9) {
           d.io.gpuCompletion.valid.expect(true.B); assert(d.io.gpuCompletion.bits.peek().litValue == held)
-          d.io.storageLease.get.expect(true.B); d.io.computeTextureLease.get.expect(true.B); tick()
+          d.io.storageLease.get.expect(true.B); d.io.computeTextureLease.get.expect(true.B)
+          if (input.withImage) d.io.imageLease.get.expect(true.B)
+          if (input.withUniform) d.io.computeUniformLease.get.expect(true.B)
+          tick()
         }
         d.io.gpuCompletion.ready.poke(true.B); tick(); d.io.gpuCompletion.ready.poke(false.B)
         until("drain")(d.io.vmContextIdle.peek().litToBoolean && pending.isEmpty)
         assert(offered.isEmpty && overlap)
         if (success) {
           assert(writes == outputs.size * 8 && trapped.isEmpty)
-          if (checked) assert(textureReads == Set(if (input.epoch == 1) 3 else 18, 19))
-          for ((base, api) <- outputs; item <- 0 until outputBytes / 4) {
+          if (checked) assert(textureReads == Set(if (input.selected == 8) 3 else 18, 19))
+          for ((base, api, size) <- outputs; item <- 0 until size / 4) {
             val oracle =
               if (item >= 8) BigInt("a5a5a5a5", 16)
-              else if (checked) (sample(1, if (input.epoch == 1) 8 else 23, 0) + 8 + sample(1, 43, 0)) & mask32
+              else if (checked) (sample(1, input.selected, 0) + 8 + sample(1, 43, 0)) & mask32
               else expected(input.name, input.epoch, api, item)
             assert(get(base + item * 4) == oracle, s"${input.prefix} $mode output api=$api item=$item")
+          }
+          imageOutput.foreach { case (base, _, _) =>
+            assert(get(base - 4) == BigInt("a5a5a5a5", 16) && get(base + 32) == BigInt("a5a5a5a5", 16))
           }
           totalOutputs += outputs.size * 8
         } else {
           assert(writes == 0 && trapped.size == 2)
           if (checked) assert(textureReads.isEmpty)
           if (mode == "tail-fault") assert(faultedReads > 0)
-          for ((base, _) <- outputs; item <- 0 until outputBytes / 4)
+          for ((base, _, size) <- outputs; item <- 0 until size / 4)
             assert(get(base + item * 4) == BigInt("a5a5a5a5", 16))
         }
         for (_ <- 0 until 12) { d.io.memoryRequest.valid.expect(false.B); tick() }
         totalTraps += trapped.size; totalWrites += writes
       }
-      if (checked)
+      if (mixed)
+        info(
+          s"Checked arrays with direct images, uniforms and indirect dispatch passed on two CUs with $totalOutputs checked words and $totalTraps traps"
+        )
+      else if (checked)
         info(
           s"Linked compute sampler arrays passed on two CUs with $totalOutputs checked words, $totalTraps traps and same-DUT recovery"
         )

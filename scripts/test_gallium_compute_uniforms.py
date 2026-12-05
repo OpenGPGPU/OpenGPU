@@ -476,7 +476,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     if not storage_tracker.is_file():
         raise RuntimeError("actual st_bind_cs_ssbos object is required")
     objects.append(storage_tracker)
-    if atomic_counters or host_execution or indirect_compute:
+    if atomic_counters or host_execution or indirect_compute or checked_arrays:
         atomic_tracker = mb / "src/mesa/libmesa.a.p/state_tracker_st_atom_atomicbuf.c.o"
         if not atomic_tracker.is_file():
             raise RuntimeError("actual st_bind_hw_atomic_buffers object is required")

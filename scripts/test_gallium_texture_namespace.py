@@ -15,17 +15,38 @@ def selections():
 
 def write_sources(out, checked_arrays=False):
     if checked_arrays:
-        (out / "checked-arrays.comp").write_text("""#version 320 es
+        declarations = """#version 320 es
 precision highp int;
 layout(local_size_x=4) in;
 layout(binding=8) uniform highp usamplerBuffer bank[16];
 layout(binding=43) uniform highp usamplerBuffer other;
 layout(std430,binding=0) readonly buffer Params { uint index; } p;
 layout(std430,binding=1) writeonly buffer Results { uint value[]; } r;
+"""
+        (out / "checked-arrays.comp").write_text(declarations + """\
 void main() {
     r.value[gl_GlobalInvocationID.x] = texelFetch(bank[p.index], 0).x +
         uint(textureSize(bank[p.index])) + texelFetch(other, 0).x;
 }
+""")
+        for mode in ("image", "mixed", "counter"):
+            bindings = "layout(r32ui,binding=2) writeonly uniform highp uimageBuffer sink;\n"
+            if mode != "image":
+                bindings += "layout(std140,binding=9) uniform Params2 { uint delta; } u;\n"
+            count_visit = ""
+            if mode == "counter":
+                bindings += "layout(binding=0,offset=0) uniform atomic_uint visits;\n"
+                count_visit = "    atomicCounterIncrement(visits);\n"
+            index = "p.index" if mode == "image" else "p.index + u.delta"
+            (out / f"checked-arrays-{mode}.comp").write_text(declarations + bindings + f"""\
+void main() {{
+    uint index = {index};
+    uint id = gl_GlobalInvocationID.x;
+    uint value = texelFetch(bank[index], 0).x + uint(textureSize(bank[index])) +
+        texelFetch(other, 0).x;
+    r.value[id] = value;
+    imageStore(sink, int(id), uvec4(value));
+{count_visit}}}
 """)
         return
     for name, units in selections().items():

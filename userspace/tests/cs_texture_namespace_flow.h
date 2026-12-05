@@ -17,6 +17,12 @@ static void namespace_export(const char *directory, const char *name,
     namespace_write(directory,name,"textures",records->textures,records->texture_bytes);
     namespace_write(directory,name,"storage",records->storage,records->storage_bytes);
     namespace_write(directory,name,"shader",records->code,records->code_bytes);
+    if (records->image_bytes)
+        namespace_write(directory, name, "images", records->images, records->image_bytes);
+    if (records->uniform_bytes)
+        namespace_write(directory, name, "uniforms", records->uniforms, records->uniform_bytes);
+    if (records->indirect_bytes)
+        namespace_write(directory, name, "indirect", records->indirect, records->indirect_bytes);
     char text[16384];unsigned used=0;
 #define NS_FIELD(...) do { int n=snprintf(text+used,sizeof(text)-used,__VA_ARGS__); \
     assert(n>0&&(unsigned)n<sizeof(text)-used);used+=(unsigned)n; } while(0)
@@ -24,6 +30,12 @@ static void namespace_export(const char *directory, const char *name,
         records->context,records->texture_root,records->storage_root,count,epoch);
     NS_FIELD("texture.version=%u\nkernarg=%llu\ngrid.x=%u\n",
         input->texture_version ? input->texture_version : 1, (unsigned long long)records->kernarg, records->grid[0]);
+    if (records->image_bytes)
+        NS_FIELD("image.root=%u\n", records->image_root);
+    if (records->uniform_bytes)
+        NS_FIELD("uniform.root=%u\n", records->uniform_root);
+    if (records->indirect_bytes)
+        NS_FIELD("indirect.root=%u\nindirect.offset=%u\n", records->indirect_base, records->indirect_offset);
     for(unsigned i=0;i<count;i++) {
         const unsigned native = sampler_slots ? sampler_slots[i] : i;
         NS_FIELD("sampler.%u.api=%u\n",i,cs_frontend_sampler_binding(frontend,native));
@@ -443,5 +455,164 @@ static void checked_sampler_array_flow(const char *directory)
     cs_frontend_destroy(front);
     no_leaks();
     puts("Checked ESSL320 array, original Mesa state tracker and Linux version-2 compute root PASS (CPU)");
+}
+
+static void check_combined_resource_snapshot(const struct cs_buffer_kernel_input *input,
+    const struct cs_buffer_kernel_result *records)
+{
+    static unsigned epoch;
+    const uint32_t *root = records->textures;
+    assert(input->texture_version == OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION &&
+           root[0] == OPENGPU_SIX_STAGE_TEXTURE_ROOT_MAGIC &&
+           root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_STAGE_WORD] == OPENGPU_SIX_STAGE_TEXTURE_STAGE_COMPUTE &&
+           root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_BINDINGCOUNT_WORD] == 3 &&
+           root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_APIMAP_0_WORD] == ((15u << 7) | (16u << 14)));
+    assert(input->bindings[3].handle && input->bindings[18].handle &&
+           input->bindings[19].handle && input->bindings[39].handle);
+    assert(records->grid[0] == 2 && records->grid[1] == 1 && records->grid[2] == 1);
+    assert(records->image_bytes == 1024 && records->image_root &&
+           get32(records->images, 0) == OPENGPU_SHADER_IMAGE_MAGIC &&
+           get32(records->images, 3) == records->context && !get32(records->images, 10) &&
+           get32(records->images, 11) && get32(records->images, 13) == OPENGPU_TEXTURE_FORMAT_R32UI &&
+           get32(records->images, 25) == records->binding_va[39] + 4);
+    if (input->uniforms) {
+        struct buffer_job job = {.records = *records};
+        struct cs_vm_view views[13] = {{0}};
+        assert(input->uniforms->resources.resource_flags & OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS);
+        assert(input->uniforms->active_mask == 1 && records->uniform_root);
+        uniform_views(&job, views);
+        assert(views[1].bytes == 16 && views[1].data[0] == 7);
+    } else {
+        assert(input->command.texture_version == OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION &&
+               !records->uniform_bytes);
+    }
+    if (input->with_counter_source) {
+        const struct drm_opengpu_compute_counter_source *counter = &input->counter_source.source;
+        assert(counter->handle && counter->offset == 4 && counter->count == 1);
+        assert(records->counter_root && records->counter_bytes == 64 &&
+               get32(records->counters, 3) == records->context &&
+               get64(records->counters, 11) == (uint64_t)get32(records->counters, 10) + 4);
+        return;
+    }
+    ++epoch;
+    if (buffer_artifacts) {
+        char name[48];
+        const unsigned slots[] = {0, 15, 16};
+        assert(snprintf(name, sizeof(name), "checked-resources-epoch%u", epoch) > 0);
+        namespace_export(buffer_artifacts, name, input, records, checked_frontend, slots, 3, 2, epoch);
+    }
+}
+
+static void checked_sampler_resource_flow(const char *directory)
+{
+    char path[4096];
+    assert(snprintf(path, sizeof(path), "%s/checked-arrays-mixed.comp", directory) > 0);
+    void *front = cs_frontend_compile_checked_textures(path, NULL);
+    assert(front);
+    struct pipe_screen *s = opengpu_drm_screen_create(7, NULL);
+    assert(s);
+    struct pipe_context *p = s->context_create(s, NULL, 0);
+    assert(p);
+    struct pipe_compute_state state = {.ir_type = PIPE_SHADER_IR_NIR, .prog = cs_frontend_take_linked_nir(front)};
+    const unsigned old_bindings = binding_attempts, old_requests = resource_request_attempts;
+    assert(state.prog && !p->create_compute_state(p, &state) && errno == ENOTSUP);
+    assert(binding_attempts == old_bindings && resource_request_attempts == old_requests);
+    cs_frontend_destroy(front);
+    p->destroy(p);
+    s->destroy(s);
+
+    features |= OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURE_RESOURCES |
+        OPENGPU_DRIVER_FEATURE_COMPUTE_INDIRECT_RESOURCES_V2 |
+        OPENGPU_DRIVER_FEATURE_COMPUTE_ATOMIC_COUNTERS | OPENGPU_DRIVER_FEATURE_COMPUTE_COUNTER_SOURCE;
+    s = opengpu_drm_screen_create(7, NULL);
+    assert(s);
+    p = s->context_create(s, NULL, 0);
+    assert(p);
+    struct pipe_resource *textures[48] = {0}, *ubos[36] = {0}, *storage[4] = {0};
+    unsigned offsets[48] = {0}, sizes[48] = {0};
+    const unsigned units[] = {8, 23, 43};
+    for (unsigned i = 0; i < 3; i++) {
+        const unsigned unit = units[i];
+        textures[unit] = new_buffer(s, 64);
+        sizes[unit] = 32;
+        uint32_t *texels = pipe_opengpu_resource_map(opengpu_resource(textures[unit])->gpu);
+        texels[0] = sample(1, unit, 0);
+    }
+    storage[0] = new_buffer(s, 64);
+    storage[1] = new_buffer(s, 64);
+    ubos[9] = new_buffer(s, 64);
+    uint32_t *data = pipe_opengpu_resource_map(opengpu_resource(ubos[9])->gpu);
+    data[4] = 7;
+    struct pipe_resource *image = new_buffer(s, 64);
+    page_pad_next = 1;
+    struct pipe_resource *counts = new_buffer(s, 64);
+    page_pad_next = 1;
+    struct pipe_resource *counter = new_buffer(s, 64);
+    data = pipe_opengpu_resource_map(opengpu_resource(counts)->gpu);
+    data[1] = 2;
+    data[2] = data[3] = 1;
+    const struct pipe_image_view view = {
+        .resource = image, .format = PIPE_FORMAT_R32_UINT, .access = PIPE_IMAGE_ACCESS_WRITE,
+        .shader_access = PIPE_IMAGE_ACCESS_WRITE, .u.buf = {.offset = 4, .size = 32},
+    };
+    const struct pipe_grid_info direct = {.work_dim = 1, .block = {4, 1, 1}, .grid = {2, 1, 1}};
+    const struct pipe_grid_info indirect = {
+        .work_dim = 1, .block = {4, 1, 1}, .indirect = counts, .indirect_offset = 4,
+    };
+    unsigned bound = 0;
+    checked_texture_observer = check_combined_resource_snapshot;
+    const char *names[] = {"checked-arrays-image", "checked-arrays-mixed", "checked-arrays-counter"};
+    for (unsigned i = 0; i < 3; i++) {
+        const bool use_ubo = i != 0, use_counter = i == 2;
+        assert(snprintf(path, sizeof(path), "%s/%s.comp", directory, names[i]) > 0);
+        front = cs_frontend_compile_checked_textures(path, NULL);
+        assert(front && cs_frontend_image_binding(front, 0) == 2);
+        state.prog = cs_frontend_take_linked_nir(front);
+        assert(state.prog);
+        void *shader = p->create_compute_state(p, &state);
+        assert(shader);
+        p->bind_compute_state(p, shader);
+        cs_frontend_storage(front, p, storage);
+        uint32_t *index = pipe_opengpu_resource_map(opengpu_resource(storage[0])->gpu);
+        *index = use_ubo ? 8 : 0;
+        memset(pipe_opengpu_resource_map(opengpu_resource(storage[1])->gpu), 0xa5, 64);
+        memset(pipe_opengpu_resource_map(opengpu_resource(image)->gpu), 0xa5, 64);
+        bound = cs_frontend_textures(front, p, textures, offsets, sizes, bound, 48);
+        assert(bound == 17);
+        if (use_ubo) {
+            reject_launch(p, &direct);
+            unsigned ubo_offsets[36] = {[9] = 16}, ubo_sizes[36] = {[9] = 16};
+            cs_frontend_ubos(front, p, ubos, ubo_offsets, ubo_sizes);
+        }
+        reject_launch(p, &direct);
+        p->set_shader_images(p, PIPE_SHADER_COMPUTE, 0, 1, 0, &view);
+        if (use_counter) {
+            reject_launch(p, &direct);
+            cs_frontend_counters(front, p, counter, 4, 4);
+        }
+        const unsigned before = buffer_submissions, indirect_before = indirect_submissions;
+        checked_frontend = front;
+        p->launch_grid(p, &direct);
+        assert(buffer_submissions == before + 1);
+        if (use_ubo) {
+            p->launch_grid(p, &indirect);
+            assert(buffer_submissions == before + 2 && indirect_submissions == indirect_before + 1);
+        }
+        p->set_shader_images(p, PIPE_SHADER_COMPUTE, 0, 0, 1, NULL);
+        p->delete_compute_state(p, shader);
+        cs_frontend_destroy(front);
+    }
+    checked_texture_observer = NULL;
+    p->destroy(p);
+    for (unsigned i = 0; i < 3; i++) pipe_resource_reference(&textures[units[i]], NULL);
+    pipe_resource_reference(&storage[0], NULL);
+    pipe_resource_reference(&storage[1], NULL);
+    pipe_resource_reference(&ubos[9], NULL);
+    pipe_resource_reference(&image, NULL);
+    pipe_resource_reference(&counts, NULL);
+    pipe_resource_reference(&counter, NULL);
+    s->destroy(s);
+    no_leaks();
+    puts("Checked compute arrays coexist with original Linux image, uniform, counter and indirect resources PASS (CPU)");
 }
 #endif
