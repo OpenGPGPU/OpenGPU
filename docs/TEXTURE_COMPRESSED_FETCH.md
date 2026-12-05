@@ -250,8 +250,11 @@ non-power-of-two edges, block rejection and data-fault drain.
 The device recipe compares a signature of all four decoded components from
 the original VS, TES, GS and FS programs against the four returned
 multisample attachments. The TCS uses a constant ETC2 control texture.
-Isolines sample mip 1 and triangles sample mip 0. The fresh GJP5 image and
-retirement replay of this matrix, public GL exposure and product timing
+Isolines sample mip 1 and triangles sample mip 0. On the assertion-enabled
+dual-CU GJP5 model built at `dd25b1820`, the ordinary Gallium isoline draw
+for compressed format set 0 verified five compressed mip views, all four
+multisampled attachments and acknowledged retirement at 82,974 service
+cycles. The other device matrix cases, public GL exposure and product timing
 remain pending.
 
 ```sh
