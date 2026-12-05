@@ -57,7 +57,7 @@ struct opengpu_sched_dep { struct drm_gem_object *object; int wait_usage, signal
 struct opengpu_command_events { u32 flags; };
 struct opengpu_buffer { void *cpu; u64 dma; size_t size; };
 struct opengpu_kernel_launch { u32 indirect_base,indirect_bytes,indirect_offset; u64 kernel_pc,kernarg; u32 grid[3],local[3]; bool texture_enabled,storage_enabled,image_enabled,counter_enabled,uniform_enabled,indirect_enabled; struct opengpu_compute_texture_command_context texture; struct opengpu_storage_command_context storage; struct opengpu_image_command_context image; struct opengpu_atomic_counter_command_context counter; struct opengpu_compute_uniform_command_context uniform; };
-struct opengpu_device { struct { bool compute_texture_transport,compute_storage_transport,compute_image_transport,compute_counter_transport,compute_uniform_transport,compute_indirect_transport; u32 capabilities,compute_resource_flags; struct opengpu_compute_local_limits compute_local_limits; struct opengpu_compute_shared_limits compute_shared_limits; } hw; };
+struct opengpu_device { struct { bool compute_texture_transport,compute_storage_transport,compute_image_transport,compute_counter_transport,compute_uniform_transport,compute_indirect_transport; bool native_compressed_texture_formats; u32 capabilities,compute_resource_flags; struct opengpu_compute_local_limits compute_local_limits; struct opengpu_compute_shared_limits compute_shared_limits; } hw; };
 struct opengpu_file { int lock; struct opengpu_render_context *context; };
 struct drm_device { struct opengpu_device *dev; };
 struct drm_file { struct opengpu_file *driver_priv; };
@@ -411,6 +411,10 @@ static void checked_texture_ioctl_checks(void)
         OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1;
     assert(!opengpu_compute_textures_ioctl(&drm, &args, &file));
     assert(submitted == before + 1 && dep_count_seen == 2 && !alloc_live);
+    views[0].view.format = OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR;
+    assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EOPNOTSUPP);
+    assert(submitted == before + 1 && !alloc_live);
+    views[0].view.format = OPENGPU_TEXTURE_FORMAT_RGBA8;
     code[0] = 0x05e00493u;
     assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EINVAL);
     code[0] = 0x05f00493u;
