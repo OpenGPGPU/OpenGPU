@@ -259,7 +259,27 @@ The checks reject stale draws, verify the draw and fragment sample modes
 and exact original program bytes in the private RX mappings, and check the
 GEM references and fence during modeled CPU release. The ABI1 compatibility
 test still verifies the original 308-word VS and 301-word FS byte for byte.
-Public minimum-rate API exposure and full-owner image replay remain pending.
+
+The sanitized Linux live producer prepared one original protected draw for
+each of 1× with minimum three, 2× with minimum three, and 4× with minima one
+and two. The source verifier checked the four canonical descriptors, the
+compiled original GEM bytes and private RX mappings, and the exact page
+permissions and command bindings. The full-owner verifier checks each stored
+RGBA32F sample against the triangle's center or sample-location interpolation,
+then checks GNY2 and physical guards before authorizing cleanup. Full-owner
+image replay and public minimum-rate API exposure remain pending.
+
+Use the protected GSS3 Verilator executor from the explicit interpolation
+reproduction. [GSS3 model preparation and build](FRAGMENT_INTERPOLATION_LOCATIONS.md#protected-native-transport)
+
+```sh
+gss3_owner="$PWD/.artifacts/gss3-owner"
+python3 -B scripts/qualify_native_sample_graphics_owner.py --minimum-rate all \
+  --executor "$gss3_owner/executors/native-sample/executor" \
+  --executor-qualification "$gss3_owner/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)"
+```
 
 Use the Linux Mesa environment in
 [NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction)

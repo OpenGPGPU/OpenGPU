@@ -8,7 +8,7 @@ struct graphics_sample_source_plan {
     struct drm_opengpu_native_draw_plan draw;
     struct drm_opengpu_native_completion_view completion;
     struct opengpu_native_frame_resource resources[OPENGPU_NATIVE_FRAME_MAX_RESOURCES];
-    unsigned resource_count, bindings[2][12], layout[2][5];
+    unsigned resource_count, bindings[2][12], layout[2][5], minimum_samples;
 };
 int graphics_sample_source_plan_write(struct native_kernel_session *,unsigned,const char *,
     const struct graphics_sample_source_plan *);
@@ -26,6 +26,7 @@ int graphics_sample_cpu_capture(struct native_kernel_session *,const char *,stru
  * cleanup acknowledgments; the controller owns independent GPU qualification. */
 int graphics_sample_graphics_host_execute(struct native_kernel_session *,const char *,
     const struct drm_opengpu_native_program_view programs[2]);
+int graphics_sample_minimum_rate_host_execute(struct native_kernel_session *,const char *);
 #endif
 int graphics_sample_private_code(struct native_kernel_session *,unsigned,const struct drm_opengpu_native_program_view [2],
     unsigned fragment_version,unsigned sample_mode);

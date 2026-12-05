@@ -24,7 +24,7 @@ class VerilatorExecutorInputsTest(unittest.TestCase):
                 if kind == owner.INDIRECT_KIND and profile != owner.IMAGE_FLOAT_PROFILE:
                     continue
                 names.update(owner.driver_files(kind, profile))
-                names.update(owner.checker_files(kind))
+                names.update(owner.checker_files(kind, profile))
         names.update(verilator.DEPENDENCIES)
         self.temporary = tempfile.TemporaryDirectory(prefix='verilator-input-test-', dir=original / '.artifacts')
         self.addCleanup(self.temporary.cleanup)

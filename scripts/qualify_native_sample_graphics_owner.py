@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Original Mesa ABI1 -> two live protected owners on a guarded ordinary112 DUT.
-
-No model generation, CPU completion peer or sample-point relabeling is
-available. The independent controller checks both images/GNY2 and cleanup.
-"""
+"""Qualify original Mesa ordinary draws on a guarded complete sample DUT."""
 import argparse
 import json
 import os
@@ -17,9 +13,12 @@ import tempfile
 import uuid
 
 import native_sample_graphics_inputs as inputs
+import native_sample_minimum_rate as minimum_rate
+from native_sample_owner_controller import run as run_single_owner
 from native_sample_owner_protocol import strict_json
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
-from owner_resource_contract import SAMPLE_PROFILE
+from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_INTERPOLATION_PROFILE,
+                                     SAMPLE_INTERPOLATION_STAGE)
 
 ROOT = Path(__file__).resolve().parents[1]
 KIND = 'native-sample-graphics'
@@ -37,7 +36,10 @@ PROVENANCE = (
     'scripts/test_native_submit.py', 'scripts/owner_process_lifetime.py',
     'userspace/tests/graphics_sample_live.inc', 'userspace/tests/graphics_sample_entry.h',
     'userspace/tests/graphics_sample_source_plan.inc', 'userspace/tests/graphics_sample_owner_ipc.h',
+    *(f'userspace/tests/native_sample_essl/{name}' for name in inputs.MINIMUM_RATE_SHADERS),
     *inputs.SCHEMAS, *inputs.GPU_UNITS)
+MINIMUM_RATE_PROVENANCE = ('scripts/native_sample_minimum_rate.py',
+    'scripts/native_sample_owner_controller.py', 'scripts/native_sample_live_transport.h')
 
 
 def require(ok, message):
@@ -65,8 +67,13 @@ def require_process_success(code, log, message):
 
 def checked_inputs(args):
     """Invalid qualification must fail before archive, Docker or compiler scans."""
+    sample_minimum = getattr(args, 'minimum_rate', None) is not None
+    kind, profile, stage = (('native-sample', SAMPLE_INTERPOLATION_PROFILE,
+                             SAMPLE_INTERPOLATION_STAGE) if sample_minimum else
+                            (KIND, SAMPLE_PROFILE, 'geometry-compute-sample'))
+    provenance = (*PROVENANCE, *MINIMUM_RATE_PROVENANCE) if sample_minimum else PROVENANCE
     require(args.executor_qualification.is_file() and not args.executor_qualification.is_symlink(),
-            'a real guarded native-sample-graphics executor qualification is required')
+            'a real guarded '+kind+' executor qualification is required')
     regular(args.executor)
     python = regular(args.executor_checker_python.resolve(strict=True))
     require(os.access(args.executor,os.X_OK) and os.access(python,os.X_OK),
@@ -74,17 +81,17 @@ def checked_inputs(args):
     checker = args.executor_checker.resolve(strict=True)
     require(checker == ROOT/'scripts/prepare_owner_executor.py', 'original ordinary112 source checker required')
     record = strict_json(args.executor_qualification)
-    expected = dict(schema='opengpu-owner-executor-v1',version=1,kind=KIND,profile=SAMPLE_PROFILE,
-        source_root=str(ROOT),ownerResourceVersion=2,ownerResourceStage='geometry-compute-sample',
+    expected = dict(schema='opengpu-owner-executor-v1',version=1,kind=kind,profile=profile,
+        source_root=str(ROOT),ownerResourceVersion=2,ownerResourceStage=stage,
         fullResourceQualification=False,executorBuildVerified=True,sourceQualificationRequired=True,
         gpuExecution=False,clockQualified=False,fpsQualified=False)
     require(all(type(record.get(k)) is type(v) and record[k] == v for k,v in expected.items()),
             'wrong exact kind/factory/source/scope; single-record and old96 contracts are separate')
     sources = record.get('source_sha256')
-    require(type(sources) is dict and all(name in sources for name in PROVENANCE),
+    require(type(sources) is dict and all(name in sources for name in provenance),
             'qualification omits mandatory ordinary112 producer/oracle/input provenance')
     check_archive(ROOT,sources)
-    subprocess.run([python,checker,'--stage','check','--kind',KIND,
+    subprocess.run([python,checker,'--stage','check','--kind',kind,
         '--qualification',args.executor_qualification,'--executor',args.executor],check=True)
     return (inputs.sha256(args.executor_qualification),inputs.sha256(args.executor),inputs.sha256(python)), sources
 
@@ -200,6 +207,26 @@ def run_controller(args, *, gpu, source, cpu, temporary, image):
         if process is not None:consumer_cleanup(cleanup,args,process.pid)
 
 
+def run_minimum_rate(args, case, *, gpu, source, cpu, temporary, image):
+    samples, minimum = minimum_rate.CASES[case]
+    name = 'opengpu-minimum-rate-' + uuid.uuid4().hex
+    argv = producer_command(args,gpu=gpu,source=source,cpu=cpu,image=image,name=name)
+    argv += ['--minimum-rate', str(samples), str(minimum)]
+    argv_file = temporary/(case+'-bridge-command.json')
+    argv_file.write_text(json.dumps(argv)+'\n')
+    controller = argparse.Namespace(executor=args.executor,executor_qualification=args.executor_qualification,
+        executor_checker=args.executor_checker,executor_checker_python=args.executor_checker_python,
+        timeout=args.timeout,bridge_command=argv_file,bridge_container_name=name)
+
+    def verify_case(initial, returned, description, programs, captured, profile):
+        return minimum_rate.verify(initial, returned, description, programs, captured, profile, case=case)
+
+    run_single_owner(controller,owner_profile=SAMPLE_INTERPOLATION_PROFILE,input_name='minimum-rate.source.json',
+        source_paths=('{ipc}/native-minimum-rate-vs.words', '{ipc}/native-minimum-rate-fs.words'),
+        verify_case=verify_case,context=minimum_rate.IDENTITY)
+    print(f'Original Mesa minimum {minimum} at {samples}x matched samples, GNY2 and observed cleanup',flush=True)
+
+
 def main():
     gpu = next(p for p in (ROOT,*ROOT.parents) if (p/'.git').is_dir())
     parser = argparse.ArgumentParser(description=__doc__)
@@ -210,6 +237,8 @@ def main():
     parser.add_argument('--drm-include',type=Path,default=gpu/'depends/aarch64-root/include')
     parser.add_argument('--library-directory',type=Path,default=gpu/'depends/aarch64-root/lib')
     parser.add_argument('--compiler-image',default='gpu-gtk-ci-check:latest')
+    parser.add_argument('--minimum-rate',choices=('all',*minimum_rate.CASES),
+                        help='qualify original minimum sample rate on the GSS3 native-sample executor')
     parser.add_argument('--timeout',type=int,default=3600)
     args = parser.parse_args()
     require(0 < args.timeout <= 86400,'timeout must be 1..86400 seconds')
@@ -252,9 +281,16 @@ def main():
             inputs.check_build(cpu,source,mesa=args.mesa,mesa_build=args.mesa_build,libraries=args.library_directory,
                 bound=compiler,qualified=qualified,generated=generated)
             require(inputs.compiled_outputs(cpu) == products,'compiled binary/ESSL/MMD/input report changed '+stage)
-        check('after build and before actual C execution')
-        run_controller(args,gpu=gpu,source=source,cpu=cpu,temporary=temporary,image=image)
-        check('after actual C execution')
+        if args.minimum_rate:
+            cases = tuple(minimum_rate.CASES) if args.minimum_rate == 'all' else (args.minimum_rate,)
+            for case in cases:
+                check('before actual minimum-rate case '+case)
+                run_minimum_rate(args,case,gpu=gpu,source=source,cpu=cpu,temporary=temporary,image=image)
+                check('after actual minimum-rate case '+case)
+        else:
+            check('after build and before actual C execution')
+            run_controller(args,gpu=gpu,source=source,cpu=cpu,temporary=temporary,image=image)
+            check('after actual C execution')
     except CleanupIncomplete:
         preserve=True
         print('Preserved inputs for possibly active ordinary112 consumers: '+str(temporary),file=sys.stderr)
@@ -263,7 +299,10 @@ def main():
         try:
             if temporary is not None and not preserve:shutil.rmtree(temporary)
         finally:signal.signal(signal.SIGTERM,previous)
-    print('Original Mesa22.3.6 ABI1 two-owner ordinary112 actual execution: PASS; clock/FPS remain unqualified')
+    if args.minimum_rate:
+        print('Original Mesa22.3.6 minimum sample rate GSS3 actual execution: PASS')
+    else:
+        print('Original Mesa22.3.6 ABI1 two-owner ordinary112 actual execution: PASS; clock/FPS remain unqualified')
 
 
 if __name__ == '__main__':main()

@@ -22,6 +22,7 @@ from native_sample_owner_protocol import strict_json
 ROOT = Path(__file__).resolve().parents[1]
 LIVE_FLAG = '-DOPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE=1'
 SANITIZERS = ['-fsanitize=address,undefined','-fno-omit-frame-pointer']
+MINIMUM_RATE_SHADERS = ('sample-qualifier.vert', 'minimum-sample-rate.frag')
 GPU_UNITS = (
     'userspace/tests/graphics_sample_kernel.c', 'userspace/tests/native_graphics_uniform_source.c',
     'userspace/tests/graphics_sample_owner_ipc.c', 'userspace/tests/graphics_sample_flow.c',
@@ -184,6 +185,11 @@ def compiled_outputs(cpu):
         require(not (producer/name).exists(), 'prepare-only build unexpectedly executed a producer')
     paths = [binary, regular(producer/'glsl/full.vert'), regular(producer/'glsl/full.frag'),
              regular(producer/'commands.json'),regular(cpu/'build-inputs.json')]
+    for name in MINIMUM_RATE_SHADERS:
+        path = regular(producer/'glsl'/name)
+        original = regular(ROOT/'userspace/tests/native_sample_essl'/name)
+        require(path.read_bytes() == original.read_bytes(), 'staged minimum-rate shader changed: '+name)
+        paths.append(path)
     paths.extend(regular(p) for p in cpu.rglob('*.d'))
     return {str(path):sha256(path) for path in paths}
 

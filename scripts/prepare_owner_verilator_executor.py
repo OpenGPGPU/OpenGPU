@@ -79,7 +79,7 @@ def context(directory, kind):
     model, kit = target / 'model', Path(generated['context']['verilator_root'])
     files = driver_inputs(kind, model, kit, profile)
     cache_headers=cache_model_headers(model,kind,profile)
-    sources = owner.hashes((*files, *owner.checker_files(kind), *CHECKERS))
+    sources = owner.hashes((*files, *owner.checker_files(kind, profile), *CHECKERS))
     flags = ['-std=c++17', '-O1', '-g0', '-faligned-new', '-pthread']
     if 'clang' in built['context']['compiler']['version'].lower():
         flags += ['-fbracket-depth=4096']

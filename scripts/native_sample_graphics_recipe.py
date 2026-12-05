@@ -1,10 +1,7 @@
-"""Canonical private112 ordinary-Mesa triangle descriptors, not an executor.
+"""Canonical private112 descriptors for the ordinary-Mesa triangle fixtures.
 
-The fixed original ABI1 recipe is separate from native96 and ABI6 sample-point
-qualification. Expected records start at zero and use only the published ABI,
-explicit original resource views and independently checked compiler/reflection
-inputs. Initial/returned descriptor bytes never supply expected field values.
-This module does not authorize hardware completion, GNY2, retirement or cleanup.
+Expected records start at zero and use the published ABI, explicit original
+resource views and independently checked compiler inputs.
 """
 import struct
 
@@ -50,33 +47,46 @@ def _view(view, size, offset=0):
     return va
 
 
-def records(description):
+def records(description, *, minimum_rate=None):
     """Build four complete expected records without reading any memory.
 
     Address observations must be bound to actual original GEM/PTE/source bytes
     by verify(), rather than using this lower-level constructor as provenance.
     """
     d = description
+    rate = minimum_rate is not None
+    samples, minimum = minimum_rate if rate else (1, 1)
+    require(uint(samples) in (1, 2, 4) and uint(minimum) in (1, 2, 3), 'wrong minimum sample count')
+    abi = (6 if samples > 1 and minimum > 1 else 4) if rate else 1
+    recipe = 'original-minimum-rate-triangle-v1' if rate else 'original-abi1-uniform-triangle-v1'
     require(d.get('schema') == 'opengpu-native-sample-graphics-source-v1' and
-            d.get('recipe') == 'original-abi1-uniform-triangle-v1' and
-            uint(d.get('shaderABI')) == 1 and uint(d.get('record')) in (0, 1) and
+            d.get('recipe') == recipe and uint(d.get('shaderABI')) == abi and
+            uint(d.get('record')) in ((0,) if rate else (0, 1)) and
             d.get('gpuExecution') is False and
             tuple(uint(d.get(k)) for k in ('width', 'height', 'samples', 'pass', 'generation')) ==
-            (4, 4, 1, 11, 13), 'wrong versioned ordinary triangle recipe')
+            (4, 4, samples, 11, 13), 'wrong versioned ordinary triangle recipe')
     context = uint(d.get('context')); require(context > 0, 'missing original context')
+    if rate:
+        require(context == 1 and uint(d.get('minimumSamples')) == minimum, 'minimum rate or context changed')
     addresses = {name: uint(d.get(name + 'VA')) for name in ('job', 'frame', 'draw', 'state')}
     require(len(set(addresses.values())) == 4 and all(v % 4096 == 0 for v in addresses.values()),
             'aliased or unaligned private descriptor segments')
-    sizes = {(1, 0): 256, (3, 0): 65536, (5, 0): 4096, (4, 0): 4096,
-             **{(6, i): 8192 for i in range(4)}}
+    mode = {1: 0, 2: 1, 4: 2}[samples]
+    scratch_stride = 49152 if rate else 8192
+    vertex_bytes = 75 * 512 if rate else 7680
+    vertex_offset = 0 if rate else 4
+    varying_slots, color_slots = (16, 4) if rate else (1, 1)
+    sizes = {(1, 0): 256 * samples, (3, 0): 4096 if rate else 65536,
+             (5, 0): 64 if rate else 4096, (4, 0): 4096,
+             **{(6, i): scratch_stride for i in range(4)}}
     resources = {}
     for view in d.get('resources', []):
         key = (uint(view.get('role')), uint(view.get('index')))
         require(key in sizes and key not in resources, 'duplicate/unknown frame resource role')
         resources[key] = _view(view, sizes[key], 64 if key == (1, 0) else 0)
     require(resources.keys() == sizes.keys(), 'missing frame resource role')
-    scratch = _view(d.get('vertexScratch'), 7680)
-    vertex = _view(d.get('vertexInput'), 48, 4)
+    scratch = _view(d.get('vertexScratch'), vertex_bytes)
+    vertex = _view(d.get('vertexInput'), 48, vertex_offset)
     completion = _view(d.get('completion'), 16384)
     views = list(d['resources']) + [d['vertexScratch'], d['vertexInput'], d['completion']]
     require(len({v['handle'] for v in views}) == len(views), 'aliased original resource handles')
@@ -84,16 +94,21 @@ def records(description):
     require(all(a[1] <= b[0] for a, b in zip(intervals, intervals[1:])), 'overlapping original resources')
     programs = d.get('programs', [])
     require(len(programs) == 2 and [p.get('layout') for p in programs] ==
-            [[0, 128, 1, 1, 0], [1, 128, 0, 1, 1]] and
+            [[0, 128, 1, varying_slots, 0], [1, 128, 0, varying_slots, color_slots]] and
             [p.get('stage') for p in programs] == [0, 1] and
-            all(p.get('entryOffset') == 0 for p in programs), 'wrong original ABI1 layouts')
+            all(p.get('entryOffset') == 0 for p in programs), 'wrong original compiler layouts')
     pcs = [uint(p.get('privateVA')) for p in programs]
     uniforms = {(u['stage'], u['slot']): u for u in d.get('uniforms', [])}
-    require(len(uniforms) == 26 and uniforms.keys() == {(s, i) for s in range(2) for i in range(13)},
-            'missing original two-stage uniform inventory')
-    roots = [uint(uniforms[s, 0].get('rootVA')) for s in range(2)]
-    require(len(set([*addresses.values(), *pcs, *roots])) == 8 and
-            all(v % 4096 == 0 for v in pcs) and roots[1] == roots[0] + 64,
+    if rate:
+        require(not uniforms, 'minimum-rate shader has unexpected uniforms')
+        roots = [0, 0]
+    else:
+        require(len(uniforms) == 26 and uniforms.keys() == {(s, i) for s in range(2) for i in range(13)},
+                'missing original two-stage uniform inventory')
+        roots = [uint(uniforms[s, 0].get('rootVA')) for s in range(2)]
+        require(roots[1] == roots[0] + 64 and roots[0] > 0, 'unreachable uniform roots')
+    reachable = [*addresses.values(), *pcs, *(roots if not rate else [])]
+    require(len(set(reachable)) == len(reachable) and all(v % 4096 == 0 for v in pcs),
             'aliased/unreachable shader or uniform roots')
     schemas = descriptor_schemas()
     require({name: s['bytes'] for name, s in schemas.items()} ==
@@ -118,13 +133,15 @@ def records(description):
         'frame.bins.bins.version': 3, 'frame.bins.bins.tileCount': 1,
         'frame.bins.bins.pool.version': 1, 'frame.bins.bins.pool.pageSizeLog2': 12,
         'frame.states.version': 1, 'frame.states.base': addresses['state'],
-        'frame.states.limit': addresses['state'] + 512, 'frame.scratchStride': 8192,
+        'frame.states.limit': addresses['state'] + 512, 'frame.scratchStride': scratch_stride,
         'frame.image.version': 1, 'frame.image.pixels.version': 1,
         'frame.image.pixels.colors.version': 1, 'frame.image.pixels.colors.tileLog2': 4,
         'frame.image.pixels.colors.tileWidth': 16, 'frame.image.pixels.colors.tileHeight': 16,
-        'frame.image.pixels.colors.colors[0].enabled': 1, 'frame.image.pixels.colors.colors[0].format': 26,
+        'frame.image.pixels.colors.sampleMode': mode,
+        'frame.image.pixels.colors.colors[0].enabled': 1,
+        'frame.image.pixels.colors.colors[0].format': 35 if rate else 26,
         'frame.image.pixels.colors.colors[0].loadOp': 1, 'frame.image.pixels.colors.colors[0].channelMask': 15,
-        'layered.version': 1, 'layered.layers': 1, 'layered.sourcePitch[0]': 256})
+        'layered.version': 1, 'layered.layers': 1, 'layered.sourcePitch[0]': 4096 if rate else 256})
     for prefix, key in [('frame.bins.producer.arena.', (3, 0)),
                         ('frame.bins.bins.directory', (5, 0)), ('frame.bins.bins.pool.', (4, 0))]:
         if prefix.endswith('directory'):
@@ -133,20 +150,23 @@ def records(description):
             frame.set(**{prefix + 'base': resources[key], prefix + 'limit': resources[key] + sizes[key]})
     frame.set(**{'frame.bins.bins.pool.initialLimit': resources[4, 0] + 4096})
     image = resources[1, 0]
-    frame.set(**{'frame.image.views[0].base': image, 'frame.image.views[0].limit': image + 256,
-        'frame.image.views[0].allocationBase': image, 'frame.image.views[0].allocationLimit': image + 256,
+    frame.set(**{'frame.image.views[0].base': image, 'frame.image.views[0].limit': image + sizes[1, 0],
+        'frame.image.views[0].allocationBase': image, 'frame.image.views[0].allocationLimit': image + sizes[1, 0],
         'frame.image.views[0].imageWidth': 4, 'frame.image.views[0].imageHeight': 4,
-        'frame.image.views[0].rowPitch': 64, 'frame.image.views[0].writable': 1, 'frame.image.views[0].store': 1})
+        'frame.image.views[0].rowPitch': 64 * samples,
+        'frame.image.views[0].writable': 1, 'frame.image.views[0].store': 1})
     for engine in range(4):
         frame.set(**{'frame.scratch[%d].base' % engine: resources[6, engine],
-                     'frame.scratch[%d].limit' % engine: resources[6, engine] + 8192})
+                     'frame.scratch[%d].limit' % engine: resources[6, engine] + scratch_stride})
     draw = r['draw']
-    draw.set(**{'draw.version': 1, 'draw.token': 0x12345678, 'draw.raster.version': 1,
+    draw.set(**{'draw.version': 1, 'draw.token': 0 if rate else 0x12345678, 'draw.raster.version': 1,
         'draw.raster.frontFaceCCW': 1, 'draw.raster.lineWidth': 0x3f800000,
         'draw.raster.pointSize': 0x3f800000, 'draw.raster.screenW': 4, 'draw.raster.screenH': 4,
-        'draw.vertex.geometry.topology': 4, 'draw.vertex.geometry.flatMask': 15,
-        'draw.vertex.geometry.vertex.attributeSlots': 1, 'draw.vertex.geometry.vertex.varyingSlots': 1,
-        'draw.vertex.geometry.vertex.varyingMask': 15, 'draw.vertex.geometry.vertex.version': 1,
+        'draw.raster.sampleMode': mode,
+        'draw.vertex.geometry.topology': 4, 'draw.vertex.geometry.flatMask': 0 if rate else 15,
+        'draw.vertex.geometry.vertex.attributeSlots': 1, 'draw.vertex.geometry.vertex.varyingSlots': varying_slots,
+        'draw.vertex.geometry.vertex.varyingMask': 15 << (14 * 4) if rate else 15,
+        'draw.vertex.geometry.vertex.version': 1,
         'draw.vertex.viewport.version': 1, 'draw.vertex.viewport.extentX': 4, 'draw.vertex.viewport.extentY': 4,
         'draw.vertex.viewport.farDepth': 0x3f800000, 'draw.vertex.geometry.vertex.input.version': 2,
         'draw.vertex.geometry.vertex.input.count': 3, 'draw.vertex.geometry.vertex.input.instances': 1,
@@ -157,31 +177,33 @@ def records(description):
         'draw.vertex.geometry.vertex.input.attributes[0].components': 4,
         'draw.vertex.geometry.vertex.input.bindings[0].base': vertex,
         'draw.vertex.geometry.vertex.input.bindings[0].limit': vertex + 48,
-        'draw.vertex.geometry.vertex.input.bindings[0].allocationBase': vertex - 4,
-        'draw.vertex.geometry.vertex.input.bindings[0].allocationLimit': vertex - 4 + 64,
+        'draw.vertex.geometry.vertex.input.bindings[0].allocationBase': vertex - vertex_offset,
+        'draw.vertex.geometry.vertex.input.bindings[0].allocationLimit': vertex - vertex_offset + 64,
         'draw.vertex.geometry.vertex.input.bindings[0].stride': 16,
         'draw.vertex.geometry.vertex.scratch.base': scratch,
-        'draw.vertex.geometry.vertex.scratch.limit': scratch + 7680,
+        'draw.vertex.geometry.vertex.scratch.limit': scratch + vertex_bytes,
         'draw.vertex.geometry.vertex.scratch.allocationBase': scratch,
-        'draw.vertex.geometry.vertex.scratch.allocationLimit': scratch + 7680,
+        'draw.vertex.geometry.vertex.scratch.allocationLimit': scratch + vertex_bytes,
         'draw.vertex.geometry.vertex.shaderPc': pcs[0],
-        'draw.vertex.geometry.vertex.uniforms.version': 1, 'draw.vertex.geometry.vertex.uniforms.address': roots[0]})
+        'draw.vertex.geometry.vertex.uniforms.version': 0 if rate else 1,
+        'draw.vertex.geometry.vertex.uniforms.address': roots[0]})
     state = r['state']
     state.set(**{'version': 1, 'blend.version': 1, 'tests.version': 1, 'engineCount': 4,
-        'fragment.version': 1, 'fragment.identity.context': context, 'fragment.identity.pass': 11,
-        'fragment.identity.generation': 13, 'fragment.varyingSlots': 1, 'fragment.colorSlots': 1,
-        'fragment.colorMask': 1, 'fragment.colorTypes[0]': 1, 'fragment.shaderPc': pcs[1],
-        'fragment.uniforms.version': 1, 'fragment.uniforms.address': roots[1]})
+        'fragment.version': abi, 'fragment.identity.context': context, 'fragment.identity.pass': 11,
+        'fragment.identity.generation': 13, 'fragment.sampleMode': mode,
+        'fragment.varyingSlots': varying_slots, 'fragment.colorSlots': color_slots,
+        'fragment.colorMask': 1, 'fragment.colorTypes[0]': 0 if rate else 1, 'fragment.shaderPc': pcs[1],
+        'fragment.uniforms.version': 0 if rate else 1, 'fragment.uniforms.address': roots[1]})
     for engine, prefix in enumerate(('fragment.scratch.', 'scratch[0].', 'scratch[1].', 'scratch[2].')):
         base = resources[6, engine]
-        state.set(**{prefix + 'base': base, prefix + 'limit': base + 8192,
-                     prefix + 'allocationBase': base, prefix + 'allocationLimit': base + 8192})
+        state.set(**{prefix + 'base': base, prefix + 'limit': base + scratch_stride,
+                     prefix + 'allocationBase': base, prefix + 'allocationLimit': base + scratch_stride})
     return {name: (addresses[name], record.bytes()) for name, record in r.items()}
 
 
-def verify_records(space, description):
+def verify_records(space, description, *, minimum_rate=None):
     """Check full descriptors/tails; source provenance still requires verify()."""
-    for name, (va, expected) in records(description).items():
+    for name, (va, expected) in records(description, minimum_rate=minimum_rate).items():
         segments = [s for s in description['privateSegments'] if s['va'] == va]
         require(len(segments) == 1 and segments[0]['bytes'] == len(expected) and
                 segments[0]['allocationBytes'] == 4096 and not segments[0]['executable'],

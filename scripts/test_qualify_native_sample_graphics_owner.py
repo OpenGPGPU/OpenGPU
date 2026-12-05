@@ -74,6 +74,26 @@ class OrdinaryQualificationTests(unittest.TestCase):
             self.assertEqual(sources,good['source_sha256']);self.assertEqual(len(identity),3)
             self.assertEqual(run.call_args.args[0][run.call_args.args[0].index('--kind')+1],q.KIND)
 
+    def test_minimum_rate_requires_gss3_and_the_live_input_oracle(self):
+        record = self.qualification()
+        self.args.minimum_rate = '4x-min2'
+        with patch.object(q.subprocess, 'run') as run:
+            with self.assertRaises(ValueError):
+                q.checked_inputs(self.args)
+            run.assert_not_called()
+            record.update(kind='native-sample', profile=q.SAMPLE_INTERPOLATION_PROFILE,
+                          ownerResourceStage=q.SAMPLE_INTERPOLATION_STAGE)
+            self.args.executor_qualification.write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, 'omits mandatory'):
+                q.checked_inputs(self.args)
+            run.assert_not_called()
+            record['source_sha256'].update(
+                (name, inputs.sha256(q.ROOT/name)) for name in q.MINIMUM_RATE_PROVENANCE)
+            self.args.executor_qualification.write_text(json.dumps(record))
+            q.checked_inputs(self.args)
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index('--kind')+1], 'native-sample')
+
     def test_aliased_or_copied_checker_and_modified_archive_are_rejected(self):
         self.qualification();copy_path=self.out/'checker.py';copy_path.write_bytes(self.args.executor_checker.read_bytes())
         self.args.executor_checker=copy_path
@@ -193,8 +213,14 @@ class OrdinaryQualificationTests(unittest.TestCase):
         binary=p/'cs_uniform_flow';header=bytearray(64);header[:6]=b'\x7fELF\x02\x01';struct.pack_into('<H',header,18,183)
         binary.write_bytes(header);binary.chmod(0o755)
         for name in ('full.vert','full.frag'):(p/'glsl'/name).write_text('synthetic source identity, never executed')
+        for name in inputs.MINIMUM_RATE_SHADERS:
+            (p/'glsl'/name).write_bytes((q.ROOT/'userspace/tests/native_sample_essl'/name).read_bytes())
         (p/'commands.json').write_text('[]');(cpu/'build-inputs.json').write_text('{}')
-        self.assertEqual(len(inputs.compiled_outputs(cpu)),5)
+        self.assertEqual(len(inputs.compiled_outputs(cpu)),7)
+        shader=p/'glsl'/inputs.MINIMUM_RATE_SHADERS[-1]
+        original=shader.read_bytes();shader.write_bytes(original+b'\n')
+        with self.assertRaisesRegex(ValueError,'staged minimum-rate shader changed'):inputs.compiled_outputs(cpu)
+        shader.write_bytes(original)
         for name in ('result.json','actual-acceptance.log','glsl/ready.json','glsl/union.memory'):
             path=p/name;path.write_text('forbidden execution output')
             with self.assertRaises(ValueError):inputs.compiled_outputs(cpu)

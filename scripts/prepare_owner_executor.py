@@ -182,6 +182,8 @@ GRAPHICS_CHECKERS = (
     'scripts/test_gallium_compute_uniforms.py', 'scripts/test_gallium_sample_graphics_uniforms.py',
     'scripts/test_gallium_graphics_uniforms.py', 'scripts/apply_mesa_uniform_index_patch.py',
     'scripts/patches/mesa-22.3.6-checked-uniform-index.patch',
+    'userspace/tests/native_sample_essl/sample-qualifier.vert',
+    'userspace/tests/native_sample_essl/minimum-sample-rate.frag',
     'docs/abi/native-layered-graphics-v2.json', 'docs/abi/native-binned-graphics-v1.json',
     'docs/abi/typed-fragment-state-v1.json')
 BLIT_CHECKERS = (
@@ -422,7 +424,7 @@ def graphics_producer_files(roots=None, generated=None):
     return tuple(sorted(str(path.relative_to(ROOT)) for path in observed))
 
 
-def checker_files(kind):
+def checker_files(kind, profile=None):
     require(kind in KINDS, 'unknown owner executor kind')
     if kind == BLIT_KIND:
         for name in BLIT_CHECKERS:
@@ -443,12 +445,15 @@ def checker_files(kind):
         return CHECKERS
     # Every fixed consumer is mandatory even before it has a valid build. A
     # partially integrated checkout cannot qualify by omitting absent files.
-    mandatory = (*SAMPLE_CHECKERS, *(GRAPHICS_CHECKERS if kind == 'native-sample-graphics' else ()))
+    minimum_rate = kind == 'native-sample' and profile == SAMPLE_INTERPOLATION_PROFILE
+    graphics = kind == 'native-sample-graphics' or minimum_rate
+    mandatory = (*SAMPLE_CHECKERS, *(GRAPHICS_CHECKERS if graphics else ()),
+                 *(('scripts/native_sample_minimum_rate.py',) if minimum_rate else ()))
     for name in mandatory:
         path = ROOT / name
         require(path.is_file(), 'missing required native sample checker: ' + name)
         require(path.resolve() == path, 'aliased native sample checker source: ' + name)
-    producer = graphics_producer_files if kind == 'native-sample-graphics' else sample_producer_files
+    producer = graphics_producer_files if graphics else sample_producer_files
     return tuple(dict.fromkeys((*CHECKERS, *mandatory, *producer())))
 
 
@@ -657,7 +662,8 @@ def verify_qualification(path, *, executor=None, kind='compute', backend=None):
     if executor is not None:
         require(Path(executor).absolute() == executable and not Path(executor).is_symlink(),
                 'controller selected an unqualified owner executable')
-    require(record.get('source_sha256') == hashes([*files, *DEFAULT_DEPENDENCIES, *checker_files(kind)]),
+    require(record.get('source_sha256') == hashes([*files, *DEFAULT_DEPENDENCIES,
+            *checker_files(kind, model['profile'])]),
             'owner executor source or checker changed')
     require(record.get('model') == model, 'owner executor no longer matches the complete model')
     compiler = compiler_identity(record['compiler']['path'])
@@ -775,7 +781,7 @@ def build_executor(directory, flashsim, kind, *, shards=32, jobs=1,
         builder.validate_driver_includes([ROOT / name for name in
             [files[0], *DEFAULT_DEPENDENCIES, *files[1:]]],
             Path(model['dut_directory']) / 'dut.h', Path(model['dut_directory']))
-    checkers = checker_files(kind)
+    checkers = checker_files(kind, model['profile'])
     sources = hashes([*files, *DEFAULT_DEPENDENCIES, *checkers])
     compiler_path = shutil.which('c++')
     require(compiler_path, 'owner executor requires c++')
@@ -819,7 +825,7 @@ def build_executor(directory, flashsim, kind, *, shards=32, jobs=1,
             raise
         require(code == 0, 'owner executor compilation failed')
     require(model == model_identity(directory, flashsim, shards, **model_args) and
-            sources == hashes([*files, *DEFAULT_DEPENDENCIES, *checker_files(kind)]) and
+            sources == hashes([*files, *DEFAULT_DEPENDENCIES, *checker_files(kind, model['profile'])]) and
             compiler == compiler_identity(compiler['path']), 'owner inputs changed during executor build')
     snapshot = build / 'native-flashsim-build.json'
     built = json.loads(snapshot.read_text())
