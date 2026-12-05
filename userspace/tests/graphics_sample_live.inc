@@ -44,7 +44,7 @@ static int sample_live_session(struct native_kernel_session *s,const struct drm_
             for(unsigned i=0;i<r->job->object_count;i++)if(r->job->objects[i]==&o->gem.base)retained=true;
             if(!retained || !o->gem.vaddr)return -EINVAL;
         }
-        e=graphics_sample_private_code(s,index,programs);if(e)return e;
+        e=graphics_sample_private_code(s,index,programs,OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTER,0);if(e)return e;
     }
     return 0;
 }

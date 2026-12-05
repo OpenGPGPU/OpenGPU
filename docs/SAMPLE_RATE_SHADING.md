@@ -248,19 +248,23 @@ upload on later draws. A draw rejects a program view captured at a stale
 minimum when the required variant changes.
 
 The linked `minimum-sample-rate` shader uses a smooth varying without sample
-qualifiers or sample builtins. Linux ASan/UBSan tests with synthetic GSS1 and
-GSS2 discovery records cover the transition to ABI6, stable code handles at
-minima two and three, selection at 1x and return to the pixel variant. The
-ABI1 compatibility test also verifies the original 308-word VS and 301-word
-FS byte for byte. Public minimum-rate API exposure and full-owner execution
-of this change remain pending.
+qualifiers or sample builtins. Linux ASan/UBSan tests passed five protected
+DRM submissions per profile with synthetic GSS1, GSS2 and GSS3 discovery
+records. A 4x draw selects ABI4 at minimum one and ABI6 at minimum two.
+At minimum three, 2x reuses the same ABI6 upload and 1x selects ABI4.
+Returning the minimum to one restores the original ABI4 upload at 4x.
+The checks reject stale draws, verify the draw and fragment sample modes
+and exact original program bytes in the private RX mappings, and check the
+GEM references and fence during modeled CPU release. The ABI1 compatibility
+test still verifies the original 308-word VS and 301-word FS byte for byte.
+Public minimum-rate API exposure and full-owner image replay remain pending.
 
 Use the Linux Mesa environment in
 [NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction)
 with a fresh `OUT` inside the topic's `.artifacts/` directory.
 
 ```sh
-for record in SAMPLE_WORDS SAMPLE_COVERAGE_WORDS; do
+for record in SAMPLE_WORDS SAMPLE_COVERAGE_WORDS SAMPLE_INTERPOLATION_WORDS; do
   PYTHONPATH=scripts python3 -B -c 'import sys; from pathlib import Path; import owner_resource_contract as records; from test_gallium_sample_graphics_bridge import profile; Path(sys.argv[2]).write_bytes(profile(getattr(records, sys.argv[1])))' \
     "$record" "$OUT/$record.ognp"
   python3 -B scripts/test_gallium_sample_graphics_uniforms.py --sanitize \

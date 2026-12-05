@@ -79,7 +79,8 @@ struct native_kernel_session *graphics_sample_session_create(unsigned id,const s
     s->gpu.hw.native_layered_transport=true;s->gpu.hw.native_sample_transport=true;
     s->gpu.hw.native_advanced_blend_transport=true;return s;
 }
-int graphics_sample_private_code(struct native_kernel_session *s,unsigned index,const struct drm_opengpu_native_program_view programs[2])
+int graphics_sample_private_code(struct native_kernel_session *s,unsigned index,
+    const struct drm_opengpu_native_program_view programs[2],unsigned version,unsigned sample_mode)
 {
     struct opengpu_sched_job *j=native_record(s,index);if(!j || !programs)return -EINVAL;
     u32 job;int error=opengpu_private_snapshot_native_layered_job_address(j->native_owner,j->native_job_segment,&job);
@@ -87,12 +88,24 @@ int graphics_sample_private_code(struct native_kernel_session *s,unsigned index,
     u32 draw=test_read_va(s,job+OPENGPU_NATIVE_BINNED_JOB_JOB_DRAWBASE_WORD*4);
     u32 frame=test_read_va(s,job+OPENGPU_NATIVE_BINNED_JOB_JOB_FRAMEBASE_WORD*4);
     u32 state=test_read_va(s,frame+OPENGPU_NATIVE_BINNED_FRAME_FRAME_STATES_BASE_WORD*4);
+    if(test_read_va(s,draw+OPENGPU_NATIVE_BINNED_DRAW_DRAW_RASTER_SAMPLEMODE_WORD*4)!=sample_mode ||
+        test_read_va(s,state+OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_SAMPLEMODE_WORD*4)!=sample_mode ||
+        test_read_va(s,state+OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD*4)!=version)return -EINVAL;
     u32 pcs[2]={test_read_va(s,draw+OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_SHADERPC_WORD*4),
         test_read_va(s,state+OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_SHADERPC_WORD*4)};
     for(unsigned stage=0;stage<2;stage++){
         struct native_original *o=original_handle(s,programs[stage].handle);if(!o)return -EINVAL;
-        for(unsigned i=0;i<programs[stage].bytes;i+=4){u32 want;memcpy(&want,(u8 *)o->gem.vaddr+programs[stage].offset+i,4);
-            if(test_read_va(s,pcs[stage]+i)!=want){fprintf(stderr,"private ABI1 code mismatch stage=%u pc=%08x offset=%u actual=%08x original=%08x\n",stage,pcs[stage],i,test_read_va(s,pcs[stage]+i),want);return -EINVAL;}}
+        for(unsigned i=0;i<programs[stage].bytes;i+=4){
+            const u32 va=pcs[stage]+i;
+            const struct opengpu_buffer *l1=vm_live_l1(&s->context.vm,va/MMU_SUPERPAGE_SIZE);
+            if(!l1)return -EINVAL;
+            const u32 leaf=((const u32 *)l1->cpu)[(va%MMU_SUPERPAGE_SIZE)/4096];
+            if((leaf&(MMU_PTE_R|MMU_PTE_X|MMU_PTE_W))!=(MMU_PTE_R|MMU_PTE_X))return -EINVAL;
+            u32 want;memcpy(&want,(u8 *)o->gem.vaddr+programs[stage].offset+i,4);
+            const u32 actual=test_read_va(s,va);
+            if(actual!=want){fprintf(stderr,"private code mismatch stage=%u pc=%08x offset=%u actual=%08x original=%08x\n",
+                stage,pcs[stage],i,actual,want);return -EINVAL;}
+        }
     }
     return 0;
 }

@@ -27,5 +27,6 @@ int graphics_sample_cpu_capture(struct native_kernel_session *,const char *,stru
 int graphics_sample_graphics_host_execute(struct native_kernel_session *,const char *,
     const struct drm_opengpu_native_program_view programs[2]);
 #endif
-int graphics_sample_private_code(struct native_kernel_session *,unsigned,const struct drm_opengpu_native_program_view [2]);
+int graphics_sample_private_code(struct native_kernel_session *,unsigned,const struct drm_opengpu_native_program_view [2],
+    unsigned fragment_version,unsigned sample_mode);
 #endif
