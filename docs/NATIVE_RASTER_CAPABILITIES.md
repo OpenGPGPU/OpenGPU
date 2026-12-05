@@ -97,7 +97,9 @@ these words in the live GJP5 fixture. The linked line-strip variant emits
 two horizontal endpoints and passed Linux ASan/UBSan DRM and Sv32 preflight
 with its original line topology and three-pixel width. The Mesa compiler
 materializes the current outputs at each `EmitVertex` so the native geometry
-stage receives a complete vertex at both endpoints.
+stage receives a complete vertex at both endpoints. Both shapes passed the
+Linux ASan/UBSan DRM and Sv32 preflight again on the integrated branch at
+`9fe9e2e62`. The CPU fixture leaves the device fence pending.
 
 The original Gallium isoline draws passed on the assertion-enabled dual-CU
 GJP5 host at RTL revision `ba71bf952`. The three-pixel line retired in 106,298
