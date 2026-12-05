@@ -550,14 +550,12 @@ To reproduce the device replay, prepare an assertion-enabled GSS5 owner with
 `0xa`, and alpha-to-coverage contributes `0x7`. The oracle checks both color
 targets and packed depth, with sample 1 storing the incoming coverage 11.
 
-The two-CU GSS5 Verilator replay matched RGBA8 and selected sample 1 in
-RGBA32F. In four pixels along the internal diagonal of the clipped
-fullscreen triangle, the shader reported coverage 3 instead of 11.
-Clipping emits a two-triangle fan for this draw. The rasterizer computes
-coverage per fan part and the fragment input uses that part's mask. The
-pixel-mask case remains pending until the shader sees original primitive
-coverage across this internal edge. The separate original Gallium discard
-replay passed both color targets, packed depth and cleanup.
+The assertion-enabled two-CU GSS5 Verilator replay at `3361de30f`
+passed the original Gallium 4× indexed draw. It matched both color
+targets, packed depth, GNY2 completion, allocation guards and context
+cleanup. In the four pixels on the clipped triangle's internal fan
+diagonal, sample 1 stored the original primitive's incoming coverage
+of 11.
 
 ## Per-sample fragment discard
 
@@ -579,8 +577,10 @@ python3 -B scripts/test_native_sample_essl.py --sanitize \
   --build "$sample_out/compile" --artifacts "$sample_out/programs"
 ```
 
-Use the Gallium preflight above to reproduce DRM admission. For the pending
-device replay, use the GSS5 executor with
+The assertion-enabled two-CU GSS5 Verilator replay at `3361de30f` also
+passed the original Gallium 4× discard draw, including GNY2 completion,
+allocation guards and context cleanup. To reproduce it, use the GSS5 executor
+with
 `native_sample_owner_controller.py --gallium-draw-discard` and the original
 `native-five-geometry --sample-draw-discard-live userspace/tests/native_sample_essl
 {ipc}/profile.bin {ipc}` producer. Discard removes sample 0 and the first
