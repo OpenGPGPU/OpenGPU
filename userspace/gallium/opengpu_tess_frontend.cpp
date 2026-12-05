@@ -306,6 +306,7 @@ static void *compile(const char *const files[5], const char *prefix,unsigned fam
         }
         if (keep_nir)
             f->nir_sources[i] = nir_shader_clone(nullptr, nir);
+        opengpu_native_linked_geometry_exports(nir);
         f->tokens[i] = static_cast<const tgsi_token *>(nir_to_tgsi(nir, &screen));
         shader->Program->nir = nullptr; assert(f->tokens[i]);
         if(joint){unsigned j=i==4?3:i;f->captured.tokens[j]=f->tokens[i];f->captured.words[j]=tgsi_num_tokens(f->tokens[i]);}
