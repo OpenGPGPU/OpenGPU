@@ -148,11 +148,11 @@ and 4× samples, including an array view starting at the second layer of its
 backing. They checked every retained sample word, padding, and the original
 RX fetch and size operations after Gallium released the views. Invalid layer
 ends and mismatched storage counts were rejected. The nine ordinary
-array-sampler, buffer and untextured preflights still passed. The original
-ordinary quad draw retired in 121,190 service cycles on the assertion-enabled
-dual-CU GJP5 model at `ba71bf952`. The independent oracle verified the
-four multisampled color attachments, allocation guards and acknowledged
-retirement. Ordinary isoline and triangle DUT replays remain pending.
+array-sampler, buffer and untextured preflights still passed. The ordinary
+isoline, triangle and quad draws retired in 75,664, 86,986 and 121,190 service
+cycles, respectively, on the assertion-enabled dual-CU GJP5 model at
+`ba71bf952`. The independent oracle verified the four multisampled color
+attachments, allocation guards and acknowledged retirement for each draw.
 
 ```sh
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
