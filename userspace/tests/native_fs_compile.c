@@ -38,12 +38,14 @@ static int compile_ordinary(const void *tokens,unsigned count,const char *path,b
 
 int main(int argc,char **argv)
 {
-    if(argc!=4){fprintf(stderr,"usage: native-fs-compile source.frag output.ognsf 6|7|gss3|ordinary\n");return 2;}
+    if(argc!=4){fprintf(stderr,"usage: native-fs-compile source.frag output.ognsf 6|7|gss3|ordinary|ordinary-essl320\n");return 2;}
     const bool interpolation=!strcmp(argv[3],"gss3");
-    const bool ordinary=interpolation||!strcmp(argv[3],"ordinary");
+    const bool essl320=!strcmp(argv[3],"ordinary-essl320");
+    const bool ordinary=interpolation||essl320||!strcmp(argv[3],"ordinary");
     unsigned version=!strcmp(argv[3],"6")?6:!strcmp(argv[3],"7")?7:0;
     if(!version&&!ordinary)return 2;
-    void *f=native_fs_frontend_compile(argv[1],argv[2]);if(!f)return 3;
+    void *f=essl320?native_fs_frontend_compile_no_gs_v2(argv[1],argv[2]):native_fs_frontend_compile(argv[1],argv[2]);
+    if(!f)return 3;
     const void *tokens=native_fs_frontend_tokens(f);unsigned count=native_fs_frontend_token_words(f);
     if(ordinary){
         const int status=compile_ordinary(tokens,count,argv[2],interpolation);

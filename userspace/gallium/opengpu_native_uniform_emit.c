@@ -140,11 +140,24 @@ static int sources(unsigned op, bool v2, bool tessellation_vertex, bool geometry
     default:
         if (tessellation_vertex && op == TGSI_OPCODE_MUL) return 2;
         if(v2){
-            if(op==TGSI_OPCODE_UCMP||op==TGSI_OPCODE_MAD)return 3;
+            if(op==TGSI_OPCODE_UCMP||op==TGSI_OPCODE_MAD||op==TGSI_OPCODE_FMA)return 3;
             if(op==TGSI_OPCODE_U2F||op==TGSI_OPCODE_I2F||op==TGSI_OPCODE_F2U||op==TGSI_OPCODE_F2I)return 1;
             if(op==TGSI_OPCODE_MUL||op==TGSI_OPCODE_ISHR)return 2;
         }
         return -1;
+    }
+}
+static bool exact_fragment_operation(unsigned op)
+{
+    switch (op) {
+    case TGSI_OPCODE_MOV:
+    case TGSI_OPCODE_ADD:
+    case TGSI_OPCODE_MUL:
+    case TGSI_OPCODE_MAD:
+    case TGSI_OPCODE_FMA:
+        return true;
+    default:
+        return false;
     }
 }
 /* Count and validate every optional token before calling Mesa's real parser. */
@@ -198,7 +211,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
                         !stage && next_stage == PIPE_SHADER_GEOMETRY, fragment_interpolation, ordinary_fragment);
             n = i.NrTokens + 1;
             if (count < 0 || i.NumSrcRegs != (unsigned)count || i.NumDstRegs != !no_destination ||
-                (v2&&i.Precise) || i.Saturate || i.Label || (i.Texture && !texture) || i.Memory || i.Padding || n > end - pos)
+                (i.Precise && v2 && !exact_fragment_operation(i.Opcode)) || i.Saturate || i.Label || (i.Texture && !texture) || i.Memory || i.Padding || n > end - pos)
                 return -1;
             unsigned q = pos + 1;
             if (texture) {
@@ -711,7 +724,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
             f3=1;if(op==TGSI_OPCODE_MUL)fn=0x24;break;
         }
         switch(op){
-        case TGSI_OPCODE_UCMP:case TGSI_OPCODE_MAD:break;
+        case TGSI_OPCODE_UCMP:case TGSI_OPCODE_MAD:case TGSI_OPCODE_FMA:break;
         case TGSI_OPCODE_U2F:convert=2;break;case TGSI_OPCODE_I2F:convert=3;break;
         case TGSI_OPCODE_F2U:convert=6;break;case TGSI_OPCODE_F2I:convert=7;break;
         case TGSI_OPCODE_MUL:fn=0x24;f3=1;break;
@@ -747,10 +760,11 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         } else if(op==TGSI_OPCODE_UCMP){
             if(source(b,&in->Src[1],c,27,false)||source(b,&in->Src[2],c,28,false))return -1;
             copy(b,22+c,28);word(b,vec(0x19,3,0,0,first));word(b,vec(23,0,22+c,27,28)&~(1u<<25));
-        }else if(op==TGSI_OPCODE_MAD){
+        }else if(op==TGSI_OPCODE_MAD || op==TGSI_OPCODE_FMA){
             if(source(b,&in->Src[1],c,27,false)||source(b,&in->Src[2],c,28,false))return -1;
-            word(b,vec(0x24,1,22+c,27,first));
-            word(b,vec(0,1,22+c,28,22+c));
+            /* Mesa's NIR-to-TGSI path encodes fused ffma as MAD. */
+            copy(b, 22 + c, 28);
+            word(b, vec(0x2c, 1, 22 + c, 27, first));
         }else if(convert!=99)word(b,vec(0x12,1,22+c,convert,first));
         else {
             const unsigned second = alu_source(b, &in->Src[1], c, 27, false);
