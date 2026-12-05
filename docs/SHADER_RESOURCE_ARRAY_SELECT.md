@@ -95,9 +95,20 @@ the four original shader and Linux resource snapshots on one DUT. It checked
 unbound selection produced a precise trap on each CU before any texel read
 or SSBO write. The following dispatch completed without a device reset.
 
-The checked Gallium route covers direct dispatch with buffer samplers and
-SSBOs. Full-host integration, mixed uniforms, images and counters, indirect
-dispatch, and public GLES qualification remain pending.
+Drivers advertise combined submissions with
+`OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURE_RESOURCES`. The image ioctl
+selects the compact checked views through `texture_version`. The uniform,
+counter-source and indirect ioctls use
+`OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS` in the nested resource flags.
+The checked texture root accompanies the existing per-resource records.
+
+The sanitized Mesa and Linux fixture verified a write-only R32UI image at
+API unit 2, a UBO at API binding 9, and an independent counter alongside the
+array and SSBOs. It checked both direct and indirect submission, the retained
+counter window, and the immutable 12-byte dispatch snapshot. A driver exposing
+the original direct capability rejects the combined shader before binding
+resources. Full-host integration, combined counter execution in RTL, and
+public GLES qualification remain pending.
 
 Use the pinned Mesa build environment described in
 [Native five-stage sources](NATIVE_FIVE_STAGE_SOURCE.md#reproduction).
@@ -107,6 +118,10 @@ python3 -B scripts/test_compute_texture_ioctl_flow.py
 python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays --sanitize \
   --build "$CHECKED_COMPUTE_OUT" --artifacts "$CHECKED_COMPUTE_INPUTS"
 sbt -batch -Dopengpu.simBackend=verilator -Dopengpu.galliumCheckedTextureArrayQualification=1 \
+  -Dopengpu.galliumTextureNamespaceInputs="$CHECKED_COMPUTE_INPUTS" \
+  'Test / runMain opengpu.system.QualifyGalliumTextureNamespace'
+sbt -batch -Dopengpu.simBackend=verilator -Dopengpu.galliumCheckedTextureArrayQualification=1 \
+  -Dopengpu.galliumCheckedTextureResourcesQualification=1 \
   -Dopengpu.galliumTextureNamespaceInputs="$CHECKED_COMPUTE_INPUTS" \
   'Test / runMain opengpu.system.QualifyGalliumTextureNamespace'
 sbt -batch -Dopengpu.simBackend=verilator \

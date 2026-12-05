@@ -173,7 +173,9 @@ static int opengpu_sched_job_submit(struct opengpu_file *rf,struct drm_file *f,s
             assert(j->texture_records.cpu && n >= 2);
             if (n >= 3 && (!j->kernel.storage_enabled || n == 4 || shared_image_storage))
                 assert(deps[2].wait_usage==DMA_RESV_USAGE_WRITE && deps[2].signal_usage==DMA_RESV_USAGE_READ);
-            assert(readword(j->texture_records.cpu)==0x47585201u);
+            root_seen = readword(j->texture_records.cpu);
+            assert(root_seen == (j->kernel.texture.version == OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION ?
+                OPENGPU_SIX_STAGE_TEXTURE_ROOT_MAGIC : 0x47585201u));
         }
         submitted++; opengpu_buffer_free(j->gpu,&j->shader); opengpu_buffer_free(j->gpu,&j->image_records); opengpu_buffer_free(j->gpu,&j->storage_records); opengpu_buffer_free(j->gpu,&j->texture_records); free(j); return 0;
     }
@@ -370,9 +372,10 @@ static void buffer_ioctl_checks(void)
 static void checked_texture_ioctl_checks(void)
 {
     u32 code[16] = { 0x05f00493u, (6u << 25) | (9u << 15) | (5u << 7) | 0x0bu, OPENGPU_SHADER_CEASE };
-    struct dma_resv reservations[3] = {{0}, {1}, {2}};
-    struct drm_gem_object gems[3] = {
+    struct dma_resv reservations[4] = {{0}, {1}, {2}, {3}};
+    struct drm_gem_object gems[4] = {
         {.resv=&reservations[0], .vaddr=code}, {.resv=&reservations[1]}, {.resv=&reservations[2]},
+        {.resv=&reservations[3]},
     };
     struct opengpu_resource_binding shader = {
         .object=&gems[0], .dma=0x40000, .size=sizeof(code), .type=OPENGPU_RESOURCE_COMPUTE_SHADER,
@@ -444,6 +447,29 @@ static void checked_texture_ioctl_checks(void)
     /* A scalar load still requires validated pointer provenance. */
     assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EINVAL);
     assert(submitted == before + 2 && !alloc_live);
+
+    memcpy(code, array_code, sizeof(array_code));
+    struct opengpu_resource_binding backing = {
+        .object=&gems[3], .dma=0x70000, .va=0xd0000000, .size=4096, .type=OPENGPU_RESOURCE_COMPUTE_STORAGE,
+    };
+    ctx.bindings[12] = &backing;
+    struct drm_opengpu_compute_textured_images combined = {
+        .launch = args.launch, .textures = args.views, .texture_count = args.view_count,
+        .texture_version = OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION,
+        .images={{.slot=13, .flags=OPENGPU_COMPUTE_IMAGE_WRITE,
+            .storage_format=OPENGPU_TEXTURE_FORMAT_R32UI, .image_format=OPENGPU_TEXTURE_FORMAT_R32UI,
+            .width=4, .height=4, .depth=1, .layers=1, .row_pitch=16}},
+    };
+    gpu.hw.compute_image_transport = true;
+    storage_read_only = 0;
+    assert(!opengpu_compute_textured_images_ioctl(&drm, &combined, &file));
+    assert(root_seen == OPENGPU_SIX_STAGE_TEXTURE_ROOT_MAGIC);
+    views[1].unit = 95;
+    assert(opengpu_compute_textured_images_ioctl(&drm, &combined, &file) == -EINVAL);
+    views[1].unit = 17;
+    combined.texture_count = 0;
+    assert(opengpu_compute_textured_images_ioctl(&drm, &combined, &file) == -EINVAL);
+    assert(submitted == before + 3 && !alloc_live);
 }
 
 int main(void)

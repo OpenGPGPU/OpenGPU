@@ -293,6 +293,8 @@ struct drm_opengpu_param {
 /* Verified joint geometry render-node submission and discovery. */
 #define OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY (1ull << 45)
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURES (1ull << 46)
+/* Checked texture view arrays on the combined compute resource ioctls. */
+#define OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURE_RESOURCES (1ull << 47)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u
@@ -667,7 +669,8 @@ struct drm_opengpu_compute_textured_images {
     struct drm_opengpu_compute launch;
     struct drm_opengpu_compute_image_view images[4];
     __aligned_u64 textures;
-    __u32 texture_count, pad;
+    __u32 texture_count;
+    union { __u32 pad; __u32 texture_version; };
 };
 
 /* Image, storage and texture views may share a local object under their
@@ -677,13 +680,16 @@ struct drm_opengpu_compute_image_resources {
     struct drm_opengpu_compute_storage_binding bindings[4];
     struct drm_opengpu_compute_image_view images[4];
     __aligned_u64 textures;
-    __u32 texture_count, pad;
+    __u32 texture_count;
+    union { __u32 pad; __u32 texture_version; };
 };
 
 /* One counter view, disjoint from every other job resource. Optional image
  * and storage arrays are enabled by flags; texture views are copied at entry. */
 #define OPENGPU_COMPUTE_COUNTER_RESOURCE_STORAGE (1u << 0)
 #define OPENGPU_COMPUTE_COUNTER_RESOURCE_IMAGES (1u << 1)
+/* Select compact version-2 entries in the nested texture view array. */
+#define OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS (1u << 3)
 struct drm_opengpu_compute_counter_binding {
     __aligned_u64 offset;
     __u32 slot, count;

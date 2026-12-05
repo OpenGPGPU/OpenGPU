@@ -222,7 +222,9 @@ static int submit_buffers(unsigned long request, void *arg)
         in->command.launch = r->launch;
         memcpy(in->command.bindings, r->bindings, sizeof(r->bindings)); in->storage_only = 1;
     } else if (request == DRM_IOCTL_OPENGPU_COMPUTE_IMAGE_RESOURCES) {
-        in->command = *(struct drm_opengpu_compute_image_resources *)arg; in->with_images = 1;
+        in->command = *(const struct drm_opengpu_compute_image_resources *)arg;
+        in->texture_version = in->command.texture_version;
+        in->with_images = 1;
     } else if (request == DRM_IOCTL_OPENGPU_COMPUTE_RESOURCES) {
         const struct drm_opengpu_compute_resources *r = arg;
         in->command.launch = r->launch; in->command.textures = r->views; in->command.texture_count = r->view_count;
@@ -246,6 +248,8 @@ static int submit_buffers(unsigned long request, void *arg)
         memcpy(in->command.bindings, r->resources.bindings, sizeof(r->resources.bindings));
         memcpy(in->command.images, r->resources.images, sizeof(r->resources.images));
         in->with_images = !!(r->resources.resource_flags & OPENGPU_COMPUTE_COUNTER_RESOURCE_IMAGES);
+        if (r->resources.resource_flags & OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS)
+            in->texture_version = OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION;
     }
     unsigned context = in->command.launch.context_id, sync = in->command.launch.out_syncobj;
     assert(contexts[context].live && live_sync[sync] && !jobs[sync].live && !buffer_jobs[sync].input);
@@ -978,6 +982,7 @@ int main(int argc, char **argv)
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     if (getenv("OPENGPU_CHECKED_TEXTURE_ARRAY_QUALIFICATION")) {
         checked_sampler_array_flow(argv[1]);
+        checked_sampler_resource_flow(argv[1]);
         return 0;
     }
 #endif

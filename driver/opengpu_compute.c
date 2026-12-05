@@ -546,7 +546,8 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
             args->value |= OPENGPU_DRIVER_FEATURE_COMPUTE_BUFFER_TEXTURE;
         if (opengpu_compute_checked_textures_supported(gpu->hw.compute_resource_flags,
                 gpu->hw.capabilities, gpu->hw.compute_texture_transport))
-            args->value |= OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURES;
+            args->value |= OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURES |
+                           OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURE_RESOURCES;
         if (opengpu_compute_buffer_images_supported(gpu->hw.compute_resource_flags,
                 gpu->hw.capabilities, gpu->hw.compute_image_transport))
             args->value |= OPENGPU_DRIVER_FEATURE_COMPUTE_BUFFER_IMAGES;
@@ -5192,20 +5193,19 @@ int opengpu_compute_textured_images_ioctl(struct drm_device *drm, void *data,
     struct opengpu_compute_image_prepare *images;
     int ret;
 
-    if (args->pad || !args->textures || !args->texture_count ||
+    if ((args->texture_version && args->texture_version != OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION) ||
+        !args->textures || !args->texture_count ||
         args->texture_count > OPENGPU_COMPUTE_TEXTURE_MAX_UNITS)
         return -EINVAL;
     textures = kvzalloc(sizeof(*textures), GFP_KERNEL);
     images = kzalloc(sizeof(*images), GFP_KERNEL);
     if (!textures || !images) { ret = -ENOMEM; goto out; }
     memcpy(images->views, args->images, sizeof(images->views));
-    if (copy_from_user(textures->views, u64_to_user_ptr(args->textures),
-                       args->texture_count * sizeof(textures->views[0]))) {
-        ret = -EFAULT;
-    } else {
+    ret = opengpu_compute_copy_texture_views(textures, args->textures,
+                                            args->texture_count, args->texture_version);
+    if (!ret)
         ret = opengpu_compute_launch_common(drm, &args->launch, file,
                                             textures, args->texture_count, NULL, images);
-    }
 out:
     kvfree(textures);
     kfree(images);
@@ -5220,7 +5220,9 @@ int opengpu_compute_image_resources_ioctl(struct drm_device *drm, void *data,
     struct opengpu_compute_storage_prepare *storage = NULL;
     struct opengpu_compute_image_prepare *images = NULL;
     int ret;
-    if (args->pad || args->texture_count > OPENGPU_COMPUTE_TEXTURE_MAX_UNITS ||
+    if ((args->texture_version && (args->texture_version != OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION ||
+                                   !args->texture_count)) ||
+        args->texture_count > OPENGPU_COMPUTE_TEXTURE_MAX_UNITS ||
         (!!args->texture_count != !!args->textures)) return -EINVAL;
     if (args->texture_count) textures = kvzalloc(sizeof(*textures), GFP_KERNEL);
     storage = kzalloc(sizeof(*storage), GFP_KERNEL);
@@ -5230,13 +5232,11 @@ int opengpu_compute_image_resources_ioctl(struct drm_device *drm, void *data,
     }
     memcpy(storage->bindings, args->bindings, sizeof(storage->bindings));
     memcpy(images->views, args->images, sizeof(images->views));
-    if (textures && copy_from_user(textures->views, u64_to_user_ptr(args->textures),
-                                   args->texture_count * sizeof(textures->views[0]))) {
-        ret = -EFAULT;
-    } else {
+    ret = textures ? opengpu_compute_copy_texture_views(textures, args->textures,
+                            args->texture_count, args->texture_version) : 0;
+    if (!ret)
         ret = opengpu_compute_launch_common(drm, &args->launch, file,
                                             textures, args->texture_count, storage, images);
-    }
 out:
     kvfree(textures);
     kfree(storage);
@@ -5252,10 +5252,13 @@ int opengpu_compute_counter_resources_ioctl(struct drm_device *drm, void *data,
     struct opengpu_compute_storage_prepare *storage = NULL;
     struct opengpu_compute_image_prepare *images = NULL;
     struct opengpu_compute_counter_prepare *counter = NULL;
+    bool checked = args->resource_flags & OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS;
     int ret;
 
     if ((args->resource_flags & ~(OPENGPU_COMPUTE_COUNTER_RESOURCE_STORAGE |
-                                  OPENGPU_COMPUTE_COUNTER_RESOURCE_IMAGES)) ||
+                                  OPENGPU_COMPUTE_COUNTER_RESOURCE_IMAGES |
+                                  OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS)) ||
+        (checked && !args->texture_count) ||
         args->texture_count > OPENGPU_COMPUTE_TEXTURE_MAX_UNITS ||
         (!!args->texture_count != !!args->textures) ||
         (!(args->resource_flags & OPENGPU_COMPUTE_COUNTER_RESOURCE_STORAGE) &&
@@ -5275,13 +5278,11 @@ int opengpu_compute_counter_resources_ioctl(struct drm_device *drm, void *data,
     counter->binding = args->counter;
     if (storage) memcpy(storage->bindings, args->bindings, sizeof(storage->bindings));
     if (images) memcpy(images->views, args->images, sizeof(images->views));
-    if (textures && copy_from_user(textures->views, u64_to_user_ptr(args->textures),
-                                   args->texture_count * sizeof(textures->views[0]))) {
-        ret = -EFAULT;
-    } else {
+    ret = textures ? opengpu_compute_copy_texture_views(textures, args->textures, args->texture_count,
+                             checked ? OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION : 0) : 0;
+    if (!ret)
         ret = opengpu_compute_launch_extended(drm, &args->launch, file,
                     textures, args->texture_count, storage, images, counter, NULL, NULL);
-    }
 out:
     kvfree(textures);
     kfree(storage);
@@ -5305,6 +5306,7 @@ static int opengpu_compute_uniform_resources_submit(struct drm_device *drm,
     struct dma_fence *input;
     bool use_uniforms = (!source && !indirect) || args->active_mask || args->defaults.handle;
     bool use_counter = source || (resources->resource_flags & OPENGPU_COMPUTE_UNIFORM_RESOURCE_COUNTERS);
+    bool checked = resources->resource_flags & OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS;
     u32 i;
     int ret;
 
@@ -5312,9 +5314,11 @@ static int opengpu_compute_uniform_resources_submit(struct drm_device *drm,
         (args->active_mask & ~0xfffu) ||
         (resources->resource_flags & ~(OPENGPU_COMPUTE_COUNTER_RESOURCE_STORAGE |
             OPENGPU_COMPUTE_COUNTER_RESOURCE_IMAGES |
+            OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS |
             (source || indirect ? 0 : OPENGPU_COMPUTE_UNIFORM_RESOURCE_COUNTERS))) ||
         (!use_uniforms && (memchr_inv(args->blocks, 0, sizeof(args->blocks)) ||
                            memchr_inv(&args->defaults, 0, sizeof(args->defaults)))) ||
+        (checked && !resources->texture_count) ||
         resources->texture_count > OPENGPU_COMPUTE_TEXTURE_MAX_UNITS ||
         (!!resources->texture_count != !!resources->textures) ||
         (!(resources->resource_flags & OPENGPU_COMPUTE_COUNTER_RESOURCE_STORAGE) &&
@@ -5365,10 +5369,9 @@ static int opengpu_compute_uniform_resources_submit(struct drm_device *drm,
         if (source) counter->source_view = *source;
         else counter->binding = resources->counter;
     }
-    if (textures && copy_from_user(textures->views, u64_to_user_ptr(resources->textures),
-            resources->texture_count * sizeof(textures->views[0])))
-        ret = -EFAULT;
-    else
+    ret = textures ? opengpu_compute_copy_texture_views(textures, resources->textures, resources->texture_count,
+                             checked ? OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION : 0) : 0;
+    if (!ret)
         ret = opengpu_compute_launch_extended(drm, &resources->launch, file,
             textures, resources->texture_count, storage, images, counter, uniforms, indirect);
 out:
