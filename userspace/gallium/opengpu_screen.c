@@ -865,10 +865,10 @@ struct pipe_screen *opengpu_drm_screen_create(
         }
         errno = saved;
     }
-    int saved = errno;
+    int sample_errno = errno;
     if (!opengpu_native_sample_runtime_query(pipe_opengpu_screen_fd(screen->gpu), &screen->sample_runtime))
         opengpu_native_frame_limits_gnc5(&screen->sample_runtime.limits.frame, &screen->sample_frame);
-    errno = saved;
+    errno = sample_errno;
 #endif
     screen->line_width = (struct opengpu_line_width_range){.minimum = 1, .maximum = 64, .multisample_same = true};
     int saved = errno;
