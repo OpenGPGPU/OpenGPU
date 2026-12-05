@@ -7,12 +7,10 @@
 #include "../driver/opengpu_native_frame.h"
 #include "../driver/opengpu_drm.h"
 
-#define OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS 112u
-#define OPENGPU_NATIVE_SAMPLE_OBSERVATIONS 117u
+#define OPENGPU_NATIVE_SAMPLE_OBSERVATIONS OPENGPU_PARAM_NATIVE_SAMPLE_WORDS
 struct opengpu_native_sample_word { uint32_t address, value; };
-/* Private qualification observation, not public driver/API authorization.
- * Every producer operation revalidates the original ordered observations and
- * derived cache. No ordinary GET_PARAM or frozen GNC2/3 API is widened. */
+/* Checked discovery for the layered VS/FS sample submitter. The userspace
+ * producer revalidates the ordered observations and derived limits. */
 struct opengpu_native_sample_runtime {
     struct opengpu_native_sample_word observed[OPENGPU_NATIVE_SAMPLE_OBSERVATIONS];
     struct opengpu_native_source_limits limits;

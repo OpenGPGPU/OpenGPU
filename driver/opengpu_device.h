@@ -22,6 +22,7 @@
 #include "opengpu_compute_features.h"
 #include "opengpu_compute_texture_command.h"
 #include "opengpu_compute_uniform_command.h"
+#include "opengpu_drm.h"
 #include "opengpu_shader_image_command.h"
 #include "opengpu_storage_command.h"
 #include "opengpu_tessellation_completion.h"
@@ -156,6 +157,7 @@ struct opengpu_hw {
     bool native_layered_transport;
     bool native_sample_transport;
     struct opengpu_native_source_limits native_sources;
+    u32 native_sample_discovery[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS];
     /* Immutable identity of the verified native command's held completion. */
     u32 native_context, native_pass, native_generation;
     struct opengpu_private_snapshot *native_pending_owner;

@@ -21,6 +21,8 @@ static void discovery(void)
     assert(!opengpu_native_sample_runtime_decode(profile,117,&runtime));
     assert(runtime.limits.capacity==128 && runtime.limits.engines==4 && runtime.limits.lanes==16 && runtime.limits.warps==8);
     assert(runtime.limits.frame.words[0]==0x474e4305 && !opengpu_native_sample_runtime_validate(&runtime));
+    for (unsigned i = 0; i < OPENGPU_NATIVE_SAMPLE_OBSERVATIONS; ++i)
+        assert(opengpu_native_sample_discovery_register(i) == profile[i].address);
     assert(!opengpu_native_sample_alpha_to_coverage(&runtime.limits));
     memcpy(observed,profile,sizeof(observed));
     assert(observed[104].address==0x520 && observed[106].address==0x528 && observed[107].address==0x52c);

@@ -81,6 +81,22 @@ int opengpu_native_caps(int fd, uint32_t words[OPENGPU_PARAM_NATIVE_CAPS_WORDS])
     return 0;
 }
 
+int opengpu_native_sample_caps(int fd, uint32_t words[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS])
+{
+    uint32_t result[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS];
+    if (!words) { errno = EINVAL; return -1; }
+    if (get_param_words(fd, OPENGPU_PARAM_NATIVE_SAMPLE_BASE, result, 1)) {
+        if (errno == EINVAL || errno == ENOTTY) errno = ENOTSUP;
+        return -1;
+    }
+    if (!result[0]) { errno = ENOTSUP; return -1; }
+    if (get_param_words(fd, OPENGPU_PARAM_NATIVE_SAMPLE_BASE + 1,
+                        result + 1, OPENGPU_PARAM_NATIVE_SAMPLE_WORDS - 1))
+        return -1;
+    memcpy(words, result, sizeof(result));
+    return 0;
+}
+
 static int tessellation_joint_caps(int fd, uint32_t profile_base, uint32_t frame_base,
     uint32_t *profile, uint32_t *frame)
 {

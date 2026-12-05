@@ -12,6 +12,7 @@ struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sa
     struct opengpu_protected_tessellation_joint_profile joint_tessellation;
     struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry;
     struct opengpu_native_source_limits native_sources;
+    u32 native_sample_discovery[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS];
 } hw; };
 struct drm_device { struct opengpu_device *dev; };
 struct drm_file { int unused; };
@@ -29,6 +30,22 @@ int main(void)
 {
     struct opengpu_device gpu={0};struct drm_device drm={.dev=&gpu};struct drm_file file={0};
     struct drm_opengpu_param p={.param=OPENGPU_PARAM_DRIVER_FEATURES};
+    {
+        struct drm_opengpu_param sample = {.param = OPENGPU_PARAM_NATIVE_SAMPLE_BASE};
+        for (unsigned i = 0; i < OPENGPU_PARAM_NATIVE_SAMPLE_WORDS; ++i) {
+            sample.param = OPENGPU_PARAM_NATIVE_SAMPLE_BASE + i;
+            sample.value = ~0ull;
+            assert(!opengpu_compute_get_param_ioctl(&drm, &sample, &file) && !sample.value);
+            gpu.hw.native_sample_discovery[i] = 0x81000000u + i;
+            assert(!opengpu_compute_get_param_ioctl(&drm, &sample, &file) &&
+                sample.value == gpu.hw.native_sample_discovery[i]);
+        }
+        sample.param++;
+        assert(opengpu_compute_get_param_ioctl(&drm, &sample, &file) == -EINVAL);
+        sample.param = OPENGPU_PARAM_NATIVE_SAMPLE_BASE;
+        sample.pad = 1;
+        assert(opengpu_compute_get_param_ioctl(&drm, &sample, &file) == -EINVAL);
+    }
     {
         struct drm_opengpu_param native={.param=OPENGPU_PARAM_NATIVE_LAYOUT,.value=~0ull};
         assert(!opengpu_compute_get_param_ioctl(&drm,&native,&file) && !native.value);

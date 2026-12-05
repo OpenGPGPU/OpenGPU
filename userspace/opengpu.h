@@ -33,6 +33,7 @@ int opengpu_native_layout(int fd, uint64_t *value);
  * output unchanged if any transport request fails. Semantic validation lives
  * in opengpu_native_runtime_query, before a native submission is assembled. */
 int opengpu_native_caps(int fd, uint32_t words[OPENGPU_PARAM_NATIVE_CAPS_WORDS]);
+int opengpu_native_sample_caps(int fd, uint32_t words[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS]);
 int opengpu_tessellation_joint_caps(int fd, uint32_t *profile, uint32_t *frame);
 int opengpu_tessellation_joint_geometry_caps(int fd, uint32_t *profile, uint32_t *frame);
 /* Raw transport; the guarded native frontend assembles canonical source plans.

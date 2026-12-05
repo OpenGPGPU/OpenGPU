@@ -795,6 +795,14 @@ int opengpu_hw_init(struct opengpu_device *gpu, struct platform_device *pdev)
             gpu->hw.capabilities, gpu->hw.shader_config))
         return dev_err_probe(gpu->dev, -EINVAL,
                              "native and shader resource descriptions disagree\n");
+    BUILD_BUG_ON(OPENGPU_PARAM_NATIVE_SAMPLE_WORDS !=
+        OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS + OPENGPU_NATIVE_SAMPLE_AUXILIARY_WORDS);
+    if (gpu->hw.native_sample_transport && gpu->hw.native_layered_transport &&
+        gpu->hw.native_sources.available && gpu->hw.native_descriptor_preflight) {
+        for (u32 word = 0; word < OPENGPU_PARAM_NATIVE_SAMPLE_WORDS; ++word)
+            gpu->hw.native_sample_discovery[word] =
+                opengpu_reg_read(gpu, opengpu_native_sample_discovery_register(word));
+    }
     dev_info(gpu->dev,
              "GPU ABI device=0x%08x version=0x%04x capabilities=0x%08x\n",
              id, id & 0xffff, gpu->hw.capabilities);

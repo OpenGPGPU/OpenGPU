@@ -384,6 +384,11 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
 
     if (args->pad)
         return -EINVAL;
+    if (args->param >= OPENGPU_PARAM_NATIVE_SAMPLE_BASE &&
+        args->param < OPENGPU_PARAM_NATIVE_SAMPLE_BASE + OPENGPU_PARAM_NATIVE_SAMPLE_WORDS) {
+        args->value = gpu->hw.native_sample_discovery[args->param - OPENGPU_PARAM_NATIVE_SAMPLE_BASE];
+        return 0;
+    }
     /* The native UAPI is reserved while its production submitter is being
      * integrated. Hardware GNP/GAB presence alone must not expose a driver
      * feature, shader layout or frame capabilities to applications. */
