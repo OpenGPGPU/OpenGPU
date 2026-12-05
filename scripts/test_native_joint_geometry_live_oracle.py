@@ -825,16 +825,16 @@ class JointGeometryLiveOracle(unittest.TestCase):
 
         original = controller.docker_command(Path('/joint-out'), 'geometry-mesa-test', 30, mesa_root=Path('/gpu'))
         self.assertEqual(original.count('-v'), 5)
-        self.assertIn('--memory=4096m', original)
-        self.assertIn('--memory-swap=4096m', original)
+        self.assertIn('--memory=6144m', original)
+        self.assertIn('--memory-swap=6144m', original)
         self.assertIn('OPENGPU_MESA_DIR=/gpu/depends/mesa', original)
         self.assertIn('test_native_five.py --joint-geometry-producer --sanitize', original[-1])
         self.assertFalse(original[-1].endswith('--recovery'))
         blended = controller.docker_command(Path('/joint-out'), 'geometry-indexed-blend', 30,
                                              mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=1,
-                                             indexed_blend=True, producer_memory_mib=6144)
-        self.assertIn('--memory=6144m', blended)
-        self.assertIn('--memory-swap=6144m', blended)
+                                             indexed_blend=True, producer_memory_mib=4096)
+        self.assertIn('--memory=4096m', blended)
+        self.assertIn('--memory-swap=4096m', blended)
         self.assertIn('--geometry-indexed-blend', blended[-1])
         self.assertTrue(blended[-1].endswith('--ordinary-indexed-blend-1'))
         advanced = controller.docker_command(Path('/joint-out'), 'geometry-advanced-blend', 30,
