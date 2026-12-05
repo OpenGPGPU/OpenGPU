@@ -127,7 +127,8 @@ struct opengpu_protected_tessellation_joint_geometry_profile {
     bool geometry_pixel_mask, transform_feedback, checked_textures;
 };
 
-static inline u32 opengpu_tessellation_joint_geometry_profile_word(u32 version, unsigned word)
+static inline u32 opengpu_tessellation_joint_geometry_profile_word(u32 version, bool advanced_blend,
+    unsigned word)
 {
     static const u32 words[][OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS] = {
         {OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC, OPENGPU_JOINT_GEOMETRY_PROFILE_FLAGS,
@@ -143,13 +144,15 @@ static inline u32 opengpu_tessellation_joint_geometry_profile_word(u32 version, 
     if (!version || version > OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION ||
         word >= OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS)
         return 0;
-    return words[version - 1][word];
+    return words[version - 1][word] | (advanced_blend && word == 1 ?
+        1u << OPENGPU_JOINT_GEOMETRY_PROFILE_FLAG_ADVANCED_BLEND_BIT : 0u);
 }
 
 static inline bool opengpu_decode_tessellation_joint_geometry_profile(
-    const u32 words[OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS], u32 *version)
+    const u32 words[OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS], u32 *version, bool *advanced_blend)
 {
     u32 kind = 1;
+    bool advanced = !!(words[1] & (1u << OPENGPU_JOINT_GEOMETRY_PROFILE_FLAG_ADVANCED_BLEND_BIT));
 
     if (words[0] == OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC)
         kind = OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION;
@@ -158,9 +161,10 @@ static inline bool opengpu_decode_tessellation_joint_geometry_profile(
     else if (words[0] == OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_MAGIC)
         kind = OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION;
     for (unsigned i = 0; i < OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS; ++i)
-        if (words[i] != opengpu_tessellation_joint_geometry_profile_word(kind, i))
+        if (words[i] != opengpu_tessellation_joint_geometry_profile_word(kind, advanced, i))
             return false;
     *version = kind;
+    *advanced_blend = advanced;
     return true;
 }
 
@@ -183,7 +187,7 @@ static inline bool opengpu_tessellation_joint_geometry_frame_valid(
 
 static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u32 capabilities,
     unsigned long long aperture, const struct opengpu_native_source_limits *native,
-    bool sample_transport, void *registers,
+    bool advanced_blend_transport, bool sample_transport, void *registers,
     u32 (*read_reg)(void *, u32), struct opengpu_protected_tessellation_joint_geometry_profile *out)
 {
     const u32 base = OPENGPU_JOINT_GEOMETRY_PROFILE_BASE;
@@ -193,7 +197,7 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
     const u32 transport = GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_PROTECTED_VM_STATE |
         GPU_CAP_COMPUTE_SCALAR_FPU | GPU_CAP_SHADER_CONFIG_INFO | GPU_CAP_NATIVE_PIXEL_FORMATS;
     u32 words[OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS], i, version;
-    bool feedback;
+    bool advanced_blend, feedback;
 
     if (!out)
         return false;
@@ -212,7 +216,8 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
         return false;
     for (i = 0; i < OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS; ++i)
         words[i] = read_reg(registers, base + 4u * i);
-    if (!opengpu_decode_tessellation_joint_geometry_profile(words, &version) ||
+    if (!opengpu_decode_tessellation_joint_geometry_profile(words, &version, &advanced_blend) ||
+        (advanced_blend && !advanced_blend_transport) ||
         native->geometry_words[0] != OPENGPU_NATIVE_GEOMETRY_TRANSPORT_MAGIC)
         return false;
     if (native->lanes != 16 || native->warps != 8 || native->engines != 4 ||
@@ -227,7 +232,7 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
         .provider = OPENGPU_JOINT_GEOMETRY_PROFILE_PROVIDER, .owner_resource_version = 3,
         .payload_bytes = 524288, .max_payload_bytes = 69632, .payload_owners = 5,
         .payload_ports = 12, .image_producer_pins = 34, .single_domain_total_pins = 37,
-        .available = true, .scalar_fpu = true, .advanced_blend = false,
+        .available = true, .scalar_fpu = true, .advanced_blend = advanced_blend,
         .owned_vertex_source = true, .patch_zero_initialized = true, .owned_patch_reads = true,
         .owned_tessellation_info = true, .geometry_inputs = true, .sample_inputs = false,
         .geometry_route = true, .geometry_uniforms = true, .joint_directory_route = true,

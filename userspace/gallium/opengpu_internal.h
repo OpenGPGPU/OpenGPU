@@ -35,6 +35,7 @@ bool opengpu_screen_joint_textures(struct pipe_screen *);
 const struct opengpu_native_sample_runtime *opengpu_screen_sample_runtime(struct pipe_screen *);
 int opengpu_native_color_format(enum pipe_format);
 int opengpu_native_depth_format(enum pipe_format);
+bool opengpu_screen_joint_advanced_blend(struct pipe_screen *);
 struct pipe_fence_handle {
     struct pipe_reference reference;
     int fd;

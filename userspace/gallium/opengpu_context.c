@@ -25,11 +25,13 @@
 #include "opengpu_internal.h"
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 #include "opengpu.h"
+#include "opengpu_native_advanced_blend_abi.h"
 #include "opengpu_native_five_stage.h"
 #include "opengpu_native_joint_build_source.h"
 #include "opengpu_texture_image_level_abi.h"
 #include "opengpu_texture_sampler_abi.h"
 #include "opengpu_typed_fragment_state_abi.h"
+#include "compiler/shader_enums.h"
 #include "util/ralloc.h"
 #include "opengpu_native_sample_program.h"
 #endif
@@ -4889,9 +4891,15 @@ discard_raster:
 }
 
 #define JOINT_BLEND_SHIFT(field) OPENGPU_TYPED_FRAGMENT_STATE_BLEND_BUFFER_##field##_SHIFT
-static int capture_joint_blend(const struct pipe_rt_blend_state *rt, uint32_t *packed)
+static int capture_joint_blend(const struct pipe_rt_blend_state *rt, unsigned advanced, uint32_t *packed)
 {
     *packed = (uint32_t)rt->colormask << JOINT_BLEND_SHIFT(CHANNEL_MASK);
+    if (advanced) {
+        *packed |= 1u << JOINT_BLEND_SHIFT(ENABLE) |
+            1u << OPENGPU_NATIVE_ADVANCED_BLEND_BUFFER_ADVANCED_SHIFT |
+            (advanced - BLEND_MULTIPLY) << OPENGPU_NATIVE_ADVANCED_BLEND_BUFFER_EQUATION_SHIFT;
+        return 0;
+    }
     if (!rt->blend_enable)
         return 0;
     unsigned src_rgb, dst_rgb, src_alpha, dst_alpha;
@@ -4913,16 +4921,27 @@ static int capture_joint_blend(const struct pipe_rt_blend_state *rt, uint32_t *p
 #undef JOINT_BLEND_SHIFT
 
 static int capture_joint_frame(const struct opengpu_context *ctx,
-    const struct opengpu_native_fragment_metadata_v2 *fragment,
+    const struct opengpu_native_five_description *shader,
     const struct opengpu_native_frame_limits *limits, struct opengpu_native_joint_frame *frame,
-    struct opengpu_native_joint_blend *indexed_blend, struct opengpu_native_tile_layout *tile)
+    struct opengpu_native_joint_blend *blend_state, struct opengpu_native_tile_layout *tile)
 {
+    const struct opengpu_native_fragment_metadata_v2 *fragment = &shader->fragment.metadata;
     if (!ctx->width || !ctx->height || ctx->zsbuf || ctx->dsa.depth_enabled ||
         ctx->dsa.stencil[0].enabled || ctx->dsa.stencil[1].enabled ||
         ctx->dsa.alpha_enabled || ctx->dsa.depth_bounds_test || ctx->blend.logicop_enable ||
-        ctx->blend.alpha_to_coverage || ctx->blend.alpha_to_one || ctx->blend.advanced_blend_func) {
+        ctx->blend.alpha_to_coverage || ctx->blend.alpha_to_one) {
         errno = ENOTSUP;
         return -1;
+    }
+    const unsigned advanced = ctx->blend.advanced_blend_func;
+    if (advanced) {
+        if (advanced < BLEND_MULTIPLY || advanced > BLEND_HSL_LUMINOSITY ||
+            !opengpu_screen_joint_advanced_blend(ctx->base.screen) ||
+            !(shader->advanced_blend_modes & (1u << advanced))) {
+            errno = ENOTSUP;
+            return -1;
+        }
+        blend_state->mode = OPENGPU_NATIVE_JOINT_BLEND_ADVANCED;
     }
     struct opengpu_native_tile_request request = {.width = ctx->width, .height = ctx->height};
     frame->width = ctx->width;
@@ -4934,17 +4953,19 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
         struct opengpu_resource *resource = surface->texture ? opengpu_resource(surface->texture) : NULL;
         const struct pipe_rt_blend_state *blend = &ctx->blend.rt[ctx->blend.independent_blend_enable ? i : 0];
         unsigned samples = resource && resource->base.nr_samples ? resource->base.nr_samples : 1;
+        bool integer = util_format_is_pure_uint(surface->format);
         if (!resource || !resource->joint_color || resource->base.screen != ctx->base.screen ||
             ctx->width > surface->width || ctx->height > surface->height ||
             (request.samples && request.samples != samples) ||
-            ((fragment->output_color_mask & (1u << i)) &&
-             fragment->color_types[i] != util_format_is_pure_uint(surface->format))) {
+            (advanced && (i != 0 || integer)) ||
+            ((fragment->output_color_mask & (1u << i)) && fragment->color_types[i] != integer)) {
             errno = ENOTSUP;
             return -1;
         }
-        if (capture_joint_blend(blend, &indexed_blend->buffers[i]))
+        if (capture_joint_blend(blend, advanced, &blend_state->buffers[i]))
             return -1;
-        indexed_blend->indexed |= blend->blend_enable;
+        if (!advanced && blend->blend_enable)
+            blend_state->mode = OPENGPU_NATIVE_JOINT_BLEND_INDEXED;
         const struct opengpu_image_level *level = &resource->image.level[0];
         request.samples = samples;
         request.color_mask |= 1u << i;
@@ -4970,7 +4991,7 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
     frame->samples = request.samples;
     frame->color_mask = request.color_mask;
     frame->tile_log2 = tile->tile_log2;
-    memcpy(indexed_blend->constant, ctx->blend_color.color, sizeof(indexed_blend->constant));
+    memcpy(blend_state->constant, ctx->blend_color.color, sizeof(blend_state->constant));
     return 0;
 }
 
@@ -5693,7 +5714,7 @@ static int submit_joint_draw(struct opengpu_context *ctx, const struct pipe_draw
     };
     struct opengpu_native_joint_frame *frame = &request.frame;
     struct opengpu_native_tile_layout tile;
-    if (capture_joint_frame(ctx, &shader->fragment.metadata, limits, frame, &request.blend, &tile))
+    if (capture_joint_frame(ctx, shader, limits, frame, &request.blend, &tile))
         return -1;
 
     const uint64_t vertex_bytes = (7 + 4 * shader->vertex_layout.attributes +
@@ -7159,6 +7180,14 @@ static void clear_render_target(struct pipe_context *pipe,
 
 static void compute_reset(struct opengpu_context *ctx);
 
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+static void joint_texture_barrier(struct pipe_context *pipe, unsigned flags)
+{
+    if ((flags & PIPE_TEXTURE_BARRIER_FRAMEBUFFER) && wait_joint_draw(octx(pipe)))
+        gpu_failed("pending joint draw before blend barrier");
+}
+#endif
+
 static void memory_barrier(struct pipe_context *pipe, unsigned flags)
 {
     struct opengpu_context *ctx = octx(pipe);
@@ -7655,6 +7684,8 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
         ctx->base.bind_gs_state = bind_joint_gs;
         ctx->base.delete_gs_state = delete_joint_shader;
         ctx->base.set_patch_vertices = set_joint_patch_vertices;
+        if (opengpu_screen_joint_advanced_blend(screen))
+            ctx->base.texture_barrier = joint_texture_barrier;
         if (opengpu_screen_joint_feedback(screen)) {
             ctx->base.create_stream_output_target = create_joint_feedback_target;
             ctx->base.stream_output_target_destroy = destroy_joint_feedback_target;

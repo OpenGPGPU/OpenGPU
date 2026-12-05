@@ -72,6 +72,27 @@ class NativeAlignmentHostProfileSpec extends AnyFlatSpec {
     )
   }
 
+  it should "discover verified advanced blend on the protected joint geometry route" in {
+    val baseline = NativeAlignmentHostProfile.protectedJointGeometryFeedbackTarget.copy(
+      jointGeometryCheckedTextures = true
+    )
+    val advanced = baseline.copy(native =
+      baseline.native.copy(
+        storage = baseline.native.storage.copy(advancedBlend = true, nativeAdvancedDraws = true)
+      )
+    )
+    val words = advanced.requiredDiscovery.toMap
+    assert(advanced.requiredDiscovery.size == 108 && words.size == 108)
+    assert(words(0x368) == 0x18be7ff && words(0x604) == 0x80fdff)
+    assert(words(0x600) == 0x474a5005)
+    assert(
+      NativeAdvancedBlendCapabilities.words.zipWithIndex.forall { case (word, index) =>
+        words(NativeAdvancedBlendCapabilities.base + index * 4) == word
+      }
+    )
+    assert(baseline.requiredDiscovery.toMap.apply(0x604) == 0x80fcff)
+  }
+
   it should "reject missing resource transaction capacity, feedback and translated image ownership" in {
     val p = NativeAlignmentHostProfile.target
     intercept[IllegalArgumentException](p.copy(transactionsPerCu = 8))

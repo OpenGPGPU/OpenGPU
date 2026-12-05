@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_joint_build_source.h"
+#include "opengpu_native_advanced_blend_abi.h"
 #include "opengpu_native_joint_internal.h"
 #include "opengpu_native_joint_build_internal.h"
 #include "opengpu_native_geometry_abi.h"
@@ -245,10 +246,14 @@ static void state(struct opengpu_native_joint_build_source *s, unsigned index, u
     f[F(HEADER_MAGIC)]=OPENGPU_TYPED_FRAGMENT_STATE_MAGIC;f[F(HEADER_BYTES)]=512;f[F(HEADER_VERSION)]=1;
     f[F(HEADER_CAPACITY)]=4;f[F(HEADER_CONTEXT)]=s->d.context;f[F(HEADER_PASS)]=s->d.pass;
     f[F(HEADER_GENERATION)]=s->d.generation;f[F(HEADER_HANDLE)]=index;
-    f[F(VERSION)] = blend->indexed ? OPENGPU_TYPED_FRAGMENT_STATE_BLEND_DRAW_VERSION_INDEXED :
-        OPENGPU_TYPED_FRAGMENT_STATE_BLEND_DRAW_VERSION_SHARED;
-    f[F(BLEND_VERSION)] = blend->indexed ? OPENGPU_TYPED_FRAGMENT_STATE_BLEND_VERSION_INDEXED : 1;
-    if (blend->indexed) {
+    f[F(VERSION)] = OPENGPU_TYPED_FRAGMENT_STATE_BLEND_DRAW_VERSION_SHARED;
+    f[F(BLEND_VERSION)] = 1;
+    if (blend->mode != OPENGPU_NATIVE_JOINT_BLEND_OFF) {
+        const bool advanced = blend->mode == OPENGPU_NATIVE_JOINT_BLEND_ADVANCED;
+        f[F(VERSION)] = advanced ? OPENGPU_NATIVE_ADVANCED_BLEND_FRAGMENT_STATE_PAYLOAD_VERSION :
+            OPENGPU_TYPED_FRAGMENT_STATE_BLEND_DRAW_VERSION_INDEXED;
+        f[F(BLEND_VERSION)] = advanced ? OPENGPU_NATIVE_ADVANCED_BLEND_BLEND_STATE_VERSION :
+            OPENGPU_TYPED_FRAGMENT_STATE_BLEND_VERSION_INDEXED;
         memcpy(&f[F(BLEND_BUFFERS0)], blend->buffers, sizeof(blend->buffers));
         for (unsigned i = 0; i < 4; ++i)
             f[F(BLEND_CONSTANT0) + i] = fp32(blend->constant[i]);

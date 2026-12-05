@@ -7,11 +7,10 @@ existing 64 sample/location owners, four color locations, 4x storage and
 32 KiB tile capacity remain intact. Advanced arithmetic uses the independent
 route described in [ADVANCED_BLEND_EQUATIONS.md](ADVANCED_BLEND_EQUATIONS.md).
 
-This is a native transport contract. GLES feature advertisement, fragment
-shader `blend_support` metadata, color-output-zero/draw-buffer API restrictions,
-noncoherent blend barriers and product/precision qualification require their
-own integration. The current alignment-v2 product profile retains advanced
-support disabled and its existing discovery contract.
+Protected Gallium draws can use this transport when the driver verifies the
+joint geometry profile. GLES feature advertisement and device qualification
+remain open. The alignment-v2 product profile retains its frozen discovery
+contract.
 
 `NativeAlignmentHostConfig.requiredDiscovery` follows the custom native
 configuration. With both advanced blending and descriptor preflight disabled,
@@ -115,6 +114,38 @@ an advanced general cohort starts, and the general owner drains before the
 next native cohort. Completion includes child arithmetic, encoding and masked
 word writes. Committed prefix writes survive cancellation; new writes are
 suppressed after cancellation except already offered irrevocable work.
+
+## Protected Gallium advanced blending
+
+Joint geometry profile word 1 uses bit 8 for advanced blending. Linux requires
+a verified GAB1 record to accept the bit and returns it with the geometry
+version and capacity through the existing joint geometry DRM query.
+
+The native fragment compiler checks that the TGSI advanced blend property
+matches the original linked shader's `blend_support` mask. The protected Gallium
+PATCHES draw requires the selected equation in that mask and a single floating
+or sRGB target at color output zero. The framebuffer barrier waits for the
+draw's completion fence. Device pixel results and visibility across successive
+advanced draws still require qualification.
+
+The original ESSL multiply fixture passed protected DRM and Sv32 CPU preflight
+in all three tessellation domains with a 4×4, 4-sample RGBA32F target. The
+fixture rejects a screen equation with a multiply-only shader before the DRM
+ioctl and checks that the framebuffer barrier waits on the pending draw.
+
+Use the Linux Mesa environment in
+[Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
+Place `OUT` inside the topic worktree's `.artifacts/` directory.
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer \
+  --geometry-pixel-mask --geometry-advanced-blend --sanitize --build "$OUT/build"
+for domain in 0 1 2; do
+  mkdir "$OUT/advanced-$domain"
+  "$OUT/build/native-five-geometry" "$OUT/build/sources" --cpu-preflight \
+    "$OUT/advanced-$domain" "--ordinary-advanced-blend-$domain"
+done
+```
 
 ## Gallium indexed blending
 

@@ -47,7 +47,8 @@ enum joint_geometry_texture_recipe {
     JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT,
     JOINT_GEOMETRY_TEXTURE_SHADOW_GATHER,
 };
-struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired);
+struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired,
+    bool advanced_blend);
 void joint_geometry_live_check_textures(struct native_kernel_session *, unsigned record,
     enum joint_geometry_texture_recipe);
 int joint_geometry_feedback_control(struct native_kernel_session *, struct drm_opengpu_joint_feedback *);
