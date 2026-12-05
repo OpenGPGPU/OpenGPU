@@ -3,15 +3,15 @@ package opengpu.graphics
 import chisel3._
 import chisel3.util._
 import opengpu.config.GpuConfig
+import opengpu.system.OwnerResourceProfile
 import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 
 class NativeLayeredCompletionWriterSpec extends AnyFlatSpec {
   import WindowRecordTest.zero
-  private val p = VertexShaderStageConfig()
   // Keep the complete wire capacity, using short aliases for the simulator's
   // DPI names. The byte oracle consumes the published schema, not RTL fields.
-  private class Harness extends Module {
+  private class Harness(p: VertexShaderStageConfig) extends Module {
     val w = Module(new NativeLayeredCompletionWriter(GpuConfig(), p, 32))
     val io = IO(new Bundle {
       val in = chiselTypeOf(w.io.in); val f = Input(chiselTypeOf(w.io.frame))
@@ -36,7 +36,15 @@ class NativeLayeredCompletionWriterSpec extends AnyFlatSpec {
       .toVector
   }
   it should "publish every full-width GNY2 word only through acknowledged writes and retain fault ownership for reuse" in {
-    simulate(new Harness) { d =>
+    checkPublication(VertexShaderStageConfig())
+  }
+  it should "keep the published GNY2 layout when GSS5 stores clipped polygon coverage" in {
+    val p = OwnerResourceProfile.samplePixelMaskStage.native.vertex
+    assert(p.clipPolygonCoverage)
+    checkPublication(p)
+  }
+  private def checkPublication(p: VertexShaderStageConfig): Unit = {
+    simulate(new Harness(p)) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
       def until(label: String)(ready: => Boolean): Unit = {
         var n = 0; while (!ready && n < 2000) { d.clock.step(); n += 1 }; assert(ready, label)
