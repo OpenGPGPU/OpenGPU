@@ -177,7 +177,8 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
           if (checked && slot >= 3 && slot <= 34) textureLines(translated(address) & ~63L) = slot
         }
         val code = if (mode == "bounds") bounds else if (mode == "tail-fault") dead else words(input.bytes("shader"))
-        val pc = 0x1000L + (if (checked) 0
+        // The driver gives every protected code snapshot a fresh RX address.
+        val pc = 0x1000L + (if (checked) index
                             else if (mode == "bounds") 6
                             else if (mode == "tail-fault") 7
                             else names.indexOf(input.name)) * 0x1000L
@@ -323,7 +324,7 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         until("drain")(d.io.vmContextIdle.peek().litToBoolean && pending.isEmpty)
         assert(offered.isEmpty && overlap)
         if (success) {
-          assert(writes == outputs.size * 8 && trapped.isEmpty)
+          assert(writes == outputs.size * 8 && trapped.isEmpty, s"${input.prefix} writes=$written traps=$trapped")
           if (checked) assert(textureReads == Set(if (input.selected == 8) 3 else 18, 19))
           for ((base, api, size) <- outputs; item <- 0 until size / 4) {
             val oracle =
