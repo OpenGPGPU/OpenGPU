@@ -137,10 +137,11 @@ Gallium fixture checks compressed mip layouts, partial edge transfers and
 capability rejection. The ioctl fixture checks the ASTC feature gate, retained
 read-only texels, exact GXL1 words and retirement. Four focused Scala suites
 passed six ASTC and ETC2/EAC sampling or decoder tests.
-The checked shader sampler also returned exact sRGB values from both mips of
-NPOT ASTC 5×4 and ETC2 RGB8 images. It rejected a mismatched footprint before
-issuing a texel read, rejected a malformed ASTC block, held completion while
-the final memory-line reply was pending, and sampled successfully after the fault.
+The checked shader sampler returns exact sRGB values from both mips of NPOT
+ASTC 5×4 and ETC2 RGB8 images. It rejects a mismatched footprint before
+issuing a texel read and returns opaque magenta for a malformed block in a
+valid view. A failed physical data read holds completion until the reply
+arrives and retires with a fault. A subsequent valid request can sample again.
 
 An original Mesa 22.3.6 Gallium PATCHES draw passed Linux ASan/UBSan preflight
 through DRM and Sv32. The five linked stages retained sRGB ASTC 5×4, ETC2 RGB8,
@@ -221,4 +222,49 @@ done
 python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
   --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
   --timeout 14400 --producer-memory-mib 6144 --ordinary-compressed-textures isoline --compressed-read-fault-recovery
+```
+
+## ASTC reconstruction and compressed format matrix
+
+Color endpoint integers start immediately after the ASTC header. The weight
+stream starts at the other end of the block. Modes 5, 9 and 13 unpack the
+transferred base bit and signed offset before endpoint addition and
+clamping. Typed fetch decodes the addressed texel and preserves the linear
+UNORM16 interpolation result until conversion to binary16 with truncation.
+sRGB applies the half-step expansion to all four components and converts
+only RGB to linear light. Invalid blocks yield opaque magenta. In a mixed
+partition block only texels using HDR endpoints receive that color.
+[Khronos ASTC format](https://registry.khronos.org/DataFormat/specs/1.4/dataformat.1.4.html#ASTC)
+
+Focused Verilator tests passed general blocks in all 28 linear and sRGB
+ASTC formats, the three signed-offset modes, linear subnormals, invalid void
+extents and mixed partitions. Linux ASan/UBSan preflight passed ten original
+Gallium draws covering all 28 ASTC and ten ETC2/EAC formats. It checked the
+private mip layout and every retained compressed block in both mips.
+
+The device recipe compares a signature of all four decoded components from
+the original VS, TES, GS and FS programs against the four returned
+multisample attachments. The TCS uses a constant ETC2 control texture.
+Isolines sample mip 1 and triangles sample mip 0. The fresh GJP5 image and
+retirement replay of this matrix, public GL exposure and product timing
+remain pending.
+
+```sh
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.AstcColorIntegerUnitSpec opengpu.graphics.AstcLdrEndpointUnitSpec opengpu.graphics.AstcLdrBlockDecoderSpec opengpu.graphics.AstcLdrGeneralBlockUnitSpec opengpu.graphics.AstcSamplingSpec' \
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "checked compressed mips"'
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+  --geometry-pixel-mask --geometry-compressed-textures --geometry-compressed-format-matrix --build "$out/build"
+for set in 0 1 2 3 4 5 6 7 8 9; do
+  mkdir "$out/preflight-$set"
+  OPENGPU_TEST_COMPRESSED_FORMAT_SET="$set" "$out/build/native-five-geometry" "$out/build/sources" \
+    --cpu-preflight "$out/preflight-$set" "--ordinary-compressed-textures-$((set % 3))"
+  for domain in isoline triangle; do
+    python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+      --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400 \
+      --ordinary-compressed-textures "$domain" --compressed-format-set "$set"
+  done
+done
 ```

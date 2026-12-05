@@ -12,9 +12,10 @@ from unittest.mock import Mock, patch
 from five_stage_frame_oracle import bits
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, STAGES
 from native_joint_geometry_mesa_oracle import (
-    CONTEXT_SWITCH_RECORDS, IMAGE_OFFSET, ORDINARY_MASK_PITCH, PIXEL_MASK_PITCH, POINT_X, POINT_Y,
+    COMPRESSED_FORMAT_SET_COUNT, CONTEXT_SWITCH_RECORDS, IMAGE_OFFSET, ORDINARY_MASK_PITCH, PIXEL_MASK_PITCH, POINT_X, POINT_Y,
     UNIFORM_RECOVERY_RECORDS,
-    amplified_primitives, checked_texture_graph, expected_image, feedback_step, mesa_case, mesa_records,
+    amplified_primitives, checked_texture_graph, compressed_catalog_texel, compressed_signature,
+    expected_image, feedback_step, mesa_case, mesa_records,
     observe_context_mapping, uniform_graph,
     tessellation_coordinate_words, verify_geometry_continuation, verify_mesa_images, verify_patch_variant_code,
 )
@@ -124,6 +125,18 @@ class JointGeometryLiveOracle(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         (ROOT / '.artifacts').mkdir(exist_ok=True)
+
+    def test_compressed_format_sets_cover_all_ids_and_distinguish_color_semantics(self):
+        observed = {compressed_catalog_texel(stage, mip, case)[0]
+                    for stage in (0, 5, 3, 1) for case in range(COMPRESSED_FORMAT_SET_COUNT) for mip in (0, 1)}
+        self.assertEqual(observed, set(range(54, 64)) | set(range(65, 93)))
+        format_id, footprint, _, rgba = compressed_catalog_texel(3, 0, 2)
+        self.assertEqual((format_id, footprint), (65, (4, 4)))
+        self.assertEqual(rgba, (1092 / 8192, 1991 / 4096, 1493 / 2048, 1799 / 2048))
+        self.assertNotEqual(compressed_signature(3, 0, 2), compressed_signature(1, 0, 2))
+        self.assertEqual(compressed_catalog_texel(1, 1, 1)[3], (-515 / 1023, 0, 0, 1))
+        self.assertEqual(compressed_catalog_texel(3, 0, 0)[3], (68 / 255, 101 / 255, 134 / 255, 1))
+        self.assertEqual(compressed_catalog_texel(3, 1, 0)[3], (0, 0, 0, 0))
 
     def test_checked_texture_graph_reads_each_selected_exact_view(self):
         identity = (1, 11, 41)

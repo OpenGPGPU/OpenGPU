@@ -18,6 +18,10 @@ IMAGE_OFFSET = 64
 IMAGE_WIDTH = 4
 IMAGE_HEIGHT = 4
 IMAGE_BYTES = IMAGE_HEIGHT * FRAME_PITCH
+ASTC_FOOTPRINTS = ((4, 4), (5, 4), (5, 5), (6, 5), (6, 6), (8, 5), (8, 6), (8, 8),
+                   (10, 5), (10, 6), (10, 8), (10, 10), (12, 10), (12, 12))
+COMPRESSED_FORMATS = (*range(54, 64), *range(65, 65 + 2 * len(ASTC_FOOTPRINTS)))
+COMPRESSED_FORMAT_SET_COUNT = (len(COMPRESSED_FORMATS) + 3) // 4
 WIDE_ATTRIBUTES = 16
 PATCH_ARRAY_FIRST_VERTEX = 256
 ATTRIBUTE_ROW_BYTES = (WIDE_ATTRIBUTES - 1) * 16
@@ -403,9 +407,79 @@ def fold_vertex_attributes(signature, vertex, *, full_patch=False):
     return signature
 
 
-def compressed_mip(stage, mip):
+def astc_linear(value):
+    if value == 65535:
+        return 1.0
+    fraction = value / 65536
+    _, exponent = math.frexp(fraction)
+    half_step = math.ldexp(1.0, max(-24, exponent - 11))
+    return math.floor(fraction / half_step) * half_step
+
+
+def srgb_linear(byte):
+    encoded = byte / 255
+    return encoded / 12.92 if encoded <= 0.04045 else ((encoded + 0.055) / 1.055) ** 2.4
+
+
+def compressed_catalog_texel(stage, mip, format_set):
+    # Native stage IDs in original Gallium shader order, omitting the TCS
+    # texture that keeps the tessellation levels at one.
+    slot = (0, 5, 3, 1).index(stage)
+    require(0 <= format_set < COMPRESSED_FORMAT_SET_COUNT, 'invalid compression format set')
+    format_id = COMPRESSED_FORMATS[(4 * format_set + slot) % len(COMPRESSED_FORMATS)]
+    footprint = (0, 0)
+    if format_id >= 65:
+        footprint = ASTC_FOOTPRINTS[(format_id - 65) // 2]
+        color = ((34, 124, 186, 224), (237, 57, 97, 178))[mip]
+        endpoint_integers = bytes(byte for byte in color for _ in range(2))
+        block = (0x42 | (12 << 13) | (int.from_bytes(endpoint_integers, 'little') << 17)).to_bytes(16, 'little')
+        if format_id % 2 == 0:
+            rgba = (*(srgb_linear(byte) for byte in color[:3]), color[3] / 255)
+        else:
+            rgba = tuple(astc_linear(257 * byte) for byte in color)
+    elif format_id >= 60:
+        signed = format_id in (61, 63)
+        rg = format_id in (62, 63)
+        red, green = (((51, -80), (-64, 32)) if signed else ((192, 48), (64, 100)))[mip]
+        block = bytes([red & 255]) + bytes(7)
+        if rg:
+            block += bytes([green & 255]) + bytes(7)
+        # EAC table zero, selector zero and encoded multiplier zero.
+        denominator = 1023 if signed else 2047
+        bias = 0 if signed else 4
+        rgba = ((8 * red + bias - 3) / denominator, (8 * green + bias - 3) / denominator if rg else 0, 0, 1)
+    else:
+        if format_id in (56, 57):
+            block = bytes.fromhex(('4060800200000000', '40608000ffff0000')[mip])
+            # Five-bit differential bases with no deltas. In the second mip
+            # selector 2 is transparent for a non-opaque block.
+            colors = ((68, 101, 134, 255), (0, 0, 0, 0))[mip]
+        else:
+            r, g, b = ((4, 7, 10), (11, 5, 1))[mip]
+            alpha = (108, 155)[mip] if format_id in (58, 59) else 255
+            block = bytes([17 * r, 17 * g, 17 * b]) + bytes(5)
+            if format_id in (58, 59):
+                block = bytes([alpha]) + bytes(7) + block
+            colors = (17 * r + 2, 17 * g + 2, 17 * b + 2, alpha)
+        convert = srgb_linear if format_id in (55, 57, 59) else lambda byte: byte / 255
+        rgba = (*(convert(byte) for byte in colors[:3]), colors[3] / 255)
+    return format_id, footprint, block, rgba
+
+
+def compressed_signature(stage, mip, format_set):
+    _, _, _, rgba = compressed_catalog_texel(stage, mip, format_set)
+    signature = bits(rgba[0])
+    for value, rotation in zip(rgba[1:], (7, 13, 21)):
+        word = bits(value)
+        signature ^= ((word << rotation) | (word >> (32 - rotation))) & 0xffffffff
+    return signature
+
+
+def compressed_mip(stage, mip, format_set=None):
     width, height = 17 >> mip, 13 >> mip
-    if stage in (0, 5):
+    if format_set is not None and stage != 4:
+        format_id, footprint, block, _ = compressed_catalog_texel(stage, mip, format_set)
+    elif stage in (0, 5):
         format_id, footprint = (68, (5, 4)) if stage == 0 else (91, (12, 12))
         red, green = ((0x20, 0xa0), (0x80, 0x40))[mip]
         block = bytes.fromhex('fcfdffffffffffff') + struct.pack('<4H', red * 257, green * 257, 0, 65535)
@@ -493,8 +567,9 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                         f'checked buffer stage {stage} acquired a sampler')
             elif unit == selected_unit and compressed:
                 width, height = 17, 13
-                format_id, footprint, texel_bytes, pitch, mip_offset, expected = compressed_mip(stage, 0)
-                _, _, _, mip_pitch, _, mip = compressed_mip(stage, 1)
+                format_set = row.get('compressedFormatSet')
+                format_id, footprint, texel_bytes, pitch, mip_offset, expected = compressed_mip(stage, 0, format_set)
+                _, _, _, mip_pitch, _, mip = compressed_mip(stage, 1, format_set)
                 block_4x4 = int(footprint == (0, 0))
             elif unit == selected_unit and gather:
                 width = height = 4
@@ -1221,7 +1296,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    instanced_patches=False, index_size=1, full_input_patch=False, checked_textures=False,
                    buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False,
                    border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
-                   compressed_textures=False):
+                   compressed_textures=False, compressed_format_set=None):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -1298,16 +1373,17 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                                   bits((16 + first) / 255))
                 fragment_gather = bits((70 + last + 1) / 255)
         elif compressed_textures:
-            def srgb_bits(byte):
-                encoded = byte / 255
-                return bits(encoded / 12.92 if encoded <= 0.04045 else ((encoded + 0.055) / 1.055) ** 2.4)
-
             mip = (1, 0, 1)[tessellation_domain]
-            # ASTC void extents carry a constant UNORM color, signed EAC saturates to ±1,
-            # and the ETC2 individual-mode color uses selector zero with modifier +2.
-            texture_values = (bits((0xa0, 0x40)[mip] / 255), bits((1.0, -1.0)[mip]), 17 >> mip,
-                              srgb_bits((0x20, 0x80)[mip]))
-            fragment_gather = srgb_bits(68 * mip + 2)
+            if compressed_format_set is not None:
+                texture_values = (compressed_signature(5, mip, compressed_format_set),
+                                  compressed_signature(3, mip, compressed_format_set), 17 >> mip,
+                                  compressed_signature(0, mip, compressed_format_set))
+                fragment_gather = compressed_signature(1, mip, compressed_format_set)
+            else:
+                # ASTC void extents, saturated signed EAC, and ETC2 individual-mode selector zero.
+                texture_values = (bits(astc_linear((0xa0a0, 0x4040)[mip])), bits((1.0, -1.0)[mip]), 17 >> mip,
+                                  bits(srgb_linear((0x20, 0x80)[mip])))
+                fragment_gather = bits(srgb_linear(68 * mip + 2))
         elif gather_textures:
             require(tessellation_domain in range(3), 'gather oracle requires the original three-domain recipe')
             texture_values = (gather_texel_value(tessellation_domain, 5, 1, 70),
@@ -1631,6 +1707,7 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            buffer_textures=row.get('bufferTextures', False),
                                            gather_textures=row.get('gatherTextures', False),
                                            compressed_textures=row.get('compressedTextures', False),
+                                           compressed_format_set=row.get('compressedFormatSet'),
                                            layered_textures=row.get('layeredTextures', False),
                                            multisample_textures=row.get('multisampleTextures', False),
                                            border_textures=row.get('borderTextures', False),
