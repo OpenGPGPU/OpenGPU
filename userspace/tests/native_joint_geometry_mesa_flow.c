@@ -2258,8 +2258,62 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     return 0;
 }
 
+static int image_extent_preflight(void)
+{
+    struct pipe_resource image = {
+        .target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_ASTC_4x4,
+        .width0 = 2048, .height0 = 2048, .depth0 = 1, .array_size = 1,
+        .bind = PIPE_BIND_SAMPLER_VIEW,
+    };
+    struct opengpu_image_layout layout;
+    assert(opengpu_gallium_sampled_mip_layout(&image, &layout));
+    assert(layout.levels == 1 && layout.level[0].row_pitch == 8192 &&
+        layout.level[0].plane_pitch == 4194304 && layout.bytes == 4194304);
+    image.width0 = 2049;
+    assert(!opengpu_gallium_sampled_mip_layout(&image, &layout));
+    image.width0 = 2048;
+    image.target = PIPE_TEXTURE_CUBE;
+    image.array_size = 6;
+    assert(opengpu_gallium_sampled_mip_layout(&image, &layout));
+    assert(layout.level[0].layers == 1 && layout.level[0].planes == 6 &&
+        layout.level[0].plane_pitch == 4194304 && layout.bytes == 25165824);
+    image.height0 = 2047;
+    assert(!opengpu_gallium_sampled_mip_layout(&image, &layout));
+
+    image.target = PIPE_TEXTURE_2D_ARRAY;
+    image.format = PIPE_FORMAT_S8_UINT;
+    image.width0 = image.height0 = 64;
+    image.array_size = 256;
+    assert(opengpu_gallium_sampled_mip_layout(&image, &layout));
+    assert(layout.level[0].layers == 256 && layout.level[0].planes == 256 &&
+        layout.level[0].row_pitch == 64 && layout.level[0].plane_pitch == 4096 &&
+        layout.bytes == 1048576);
+    image.width0 = image.height0 = 2048;
+    assert(!opengpu_gallium_sampled_mip_layout(&image, &layout));
+    image.width0 = image.height0 = 64;
+    image.array_size = 257;
+    assert(!opengpu_gallium_sampled_mip_layout(&image, &layout));
+
+    image.target = PIPE_TEXTURE_3D;
+    image.format = PIPE_FORMAT_R8G8B8A8_UNORM;
+    image.bind = PIPE_BIND_SHADER_IMAGE;
+    image.width0 = image.height0 = image.depth0 = 256;
+    image.array_size = 1;
+    assert(opengpu_gallium_image_layout(&image, &layout));
+    assert(layout.level[0].depth == 256 && layout.level[0].planes == 256 &&
+        layout.level[0].row_pitch == 1024 && layout.level[0].plane_pitch == 262144 &&
+        layout.bytes == 67108864);
+    image.depth0 = 257;
+    assert(!opengpu_gallium_image_layout(&image, &layout));
+
+    puts("Gallium image extent and backing metadata preflight PASS (no allocation or rendering).");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--image-extent-preflight"))
+        return image_extent_preflight();
     if (argc == 4 && !strcmp(argv[1], "--sample-draw-preflight"))
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_COVERAGE, NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--sample-resolve-live")) {

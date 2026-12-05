@@ -153,6 +153,21 @@ sbt 'testOnly opengpu.graphics.NativeShaderTextureUnitSpec -- -z "fetch all 32 r
 sbt 'testOnly opengpu.graphics.TextureSampleExecuteUnitSpec -- -z "admit all 32 resident"'
 ```
 
+The Gallium metadata preflight accepts a 2048×2048 ASTC 2D image and cube,
+a 256-layer stencil array and a 256³ RGBA8 storage image. It checks the
+computed pitches, planes and allocation sizes, and rejects an oversized
+axis, a nonsquare cube, a 257th layer and an array exceeding the backing
+budget. Linux ASan/UBSan passed. This test exercises layout without allocating
+images or advertising new API limits.
+
+Run in the pinned Linux Mesa build environment:
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+  --geometry-pixel-mask --geometry-compressed-textures --build "$OUT"
+"$OUT/native-five-geometry" --image-extent-preflight
+```
+
 ## F: framebuffer and viewport extent — partial
 
 [GNC2](NATIVE_BINNED_GRAPHICS_PIPELINE.md) reports the configured frame extent;
