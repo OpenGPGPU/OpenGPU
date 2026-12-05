@@ -157,8 +157,11 @@ The Gallium metadata preflight accepts a 2048×2048 ASTC 2D image and cube,
 a 256-layer stencil array and a 256³ RGBA8 storage image. It checks the
 computed pitches, planes and allocation sizes, and rejects an oversized
 axis, a nonsquare cube, a 257th layer and an array exceeding the backing
-budget. Linux ASan/UBSan passed. This test exercises layout without allocating
-images or advertising new API limits.
+budget. The 12-level ASTC cube also checks the last face of the 1×1 mip and
+rejects an extra level or face. A 256-layer RGBA8 array with four samples
+accepts the exact 128 MiB backing limit, rejecting a larger backing or
+mismatched storage samples. Linux ASan/UBSan passed. The test exercises
+metadata and address arithmetic without allocating or rendering these images.
 
 Run in the pinned Linux Mesa build environment:
 

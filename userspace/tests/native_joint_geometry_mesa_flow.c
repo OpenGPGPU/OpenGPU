@@ -2277,6 +2277,20 @@ static int image_extent_preflight(void)
     assert(opengpu_gallium_sampled_mip_layout(&image, &layout));
     assert(layout.level[0].layers == 1 && layout.level[0].planes == 6 &&
         layout.level[0].plane_pitch == 4194304 && layout.bytes == 25165824);
+    image.last_level = 11;
+    assert(opengpu_gallium_sampled_mip_layout(&image, &layout));
+    const struct opengpu_image_level *tail = &layout.level[11];
+    assert(layout.levels == 12 && layout.bytes == 33555840 && tail->offset == 33555456 &&
+        tail->width == 1 && tail->height == 1 && tail->planes == 6 && tail->plane_pitch == 64);
+    struct pipe_box last_face = {.z = 5, .width = 1, .height = 1, .depth = 1};
+    uint64_t first = 0, end = 0;
+    assert(opengpu_gallium_image_region(&layout, tail, &last_face, &first, &end));
+    assert(first == 33555776 && end == 33555792);
+    last_face.z = 6;
+    assert(!opengpu_gallium_image_region(&layout, tail, &last_face, &first, &end));
+    image.last_level = 12;
+    assert(!opengpu_gallium_sampled_mip_layout(&image, &layout));
+    image.last_level = 0;
     image.height0 = 2047;
     assert(!opengpu_gallium_sampled_mip_layout(&image, &layout));
 
@@ -2294,8 +2308,22 @@ static int image_extent_preflight(void)
     image.array_size = 257;
     assert(!opengpu_gallium_sampled_mip_layout(&image, &layout));
 
-    image.target = PIPE_TEXTURE_3D;
     image.format = PIPE_FORMAT_R8G8B8A8_UNORM;
+    image.width0 = 128;
+    image.height0 = image.array_size = 256;
+    image.nr_samples = image.nr_storage_samples = 4;
+    assert(opengpu_gallium_sampled_multisample_layout(&image, &layout));
+    assert(layout.bytes == 128u * 1024u * 1024u && layout.levels == 1 &&
+        layout.level[0].layers == 256 && layout.level[0].row_pitch == 512 &&
+        layout.level[0].plane_pitch == 524288);
+    image.height0 = 257;
+    assert(!opengpu_gallium_sampled_multisample_layout(&image, &layout));
+    image.height0 = 256;
+    image.nr_storage_samples = 2;
+    assert(!opengpu_gallium_sampled_multisample_layout(&image, &layout));
+    image.nr_samples = image.nr_storage_samples = 0;
+
+    image.target = PIPE_TEXTURE_3D;
     image.bind = PIPE_BIND_SHADER_IMAGE;
     image.width0 = image.height0 = image.depth0 = 256;
     image.array_size = 1;
