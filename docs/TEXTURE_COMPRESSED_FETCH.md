@@ -140,14 +140,15 @@ passed six ASTC and ETC2/EAC sampling or decoder tests.
 The checked shader sampler also returned exact sRGB values from both mips of
 NPOT ASTC 5×4 and ETC2 RGB8 images. It rejected a mismatched footprint before
 issuing a texel read, rejected a malformed ASTC block, held completion while
-the final AXI line reply was pending, and sampled successfully after the fault.
+the final memory-line reply was pending, and sampled successfully after the fault.
 
 An original Mesa 22.3.6 Gallium PATCHES draw passed Linux ASan/UBSan preflight
 through DRM and Sv32. The five linked stages retained sRGB ASTC 5×4, ETC2 RGB8,
 ASTC 12×12, signed EAC RG11 and sRGB ETC2 RGBA8 views. The protected records
-matched both mips' format, footprint and original bytes after transfer. The
-CPU preflight observed a pending fence. Returned pixels and compressed-read
-fault recovery on the protected full host remain pending.
+matched both mips' format, footprint and original bytes after transfer. An
+independent Sv32 walk checked all five original shader programs and the exact
+sampler views. The CPU preflight observed a pending fence. Returned pixels
+and compressed-read fault recovery on the protected full host remain pending.
 
 Run the ASan/UBSan command on Linux with the pinned Mesa build available.
 
@@ -164,12 +165,25 @@ cc -std=c11 -Wall -Wextra -Werror -Idriver \
 out=$(mktemp -d "$PWD/.artifacts/p23-mesa-compressed.XXXXXX")
 mkdir "$out/session"
 python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
-  --build "$out/build" --geometry-pixel-mask --geometry-gather-textures
-OPENGPU_TEST_COMPRESSED_GATHER=1 "$out/build/native-five-geometry" \
-  "$out/build/sources" --cpu-preflight "$out/session" --ordinary-gather-textures-0
+  --build "$out/build" --geometry-pixel-mask --geometry-compressed-textures
+"$out/build/native-five-geometry" "$out/build/sources" \
+  --cpu-preflight "$out/session" --ordinary-compressed-textures-0
 
 sbt -batch -J-Xmx8g -J-XX:ActiveProcessorCount=3 -Dopengpu.productQualification=0 \
   'testOnly opengpu.graphics.AstcSamplingSpec opengpu.graphics.AstcLdrBlockDecoderSpec opengpu.graphics.AstcLdrGeneralBlockUnitSpec opengpu.graphics.TextureCompressedImageDecoderSpec'
 sbt -batch -J-Xmx8g -J-XX:ActiveProcessorCount=3 -Dopengpu.productQualification=0 \
   'testOnly opengpu.graphics.SixStageTextureSpec -- -z "sample checked compressed mips"'
+```
+
+The live recipe probes the GTF1 aperture and passes the observed words into
+the fixture's kernel-side format gate. The driver refused an altered count
+of 65 formats from the observed 93-format profile before publishing a draw.
+The oracle walks both protected mip records and checks the original,
+multisampled attachments against the expected shader results. Use the pinned
+Mesa build and the prepared compact GJP5 Verilator executor under `$prepared`.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
+  --timeout 7200 --producer-memory-mib 6144 --ordinary-compressed-textures isoline
 ```

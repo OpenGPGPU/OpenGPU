@@ -46,10 +46,10 @@ enum joint_geometry_texture_recipe {
     JOINT_GEOMETRY_TEXTURE_BORDER,
     JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT,
     JOINT_GEOMETRY_TEXTURE_SHADOW_GATHER,
+    JOINT_GEOMETRY_TEXTURE_COMPRESSED,
 };
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired,
-    bool advanced_blend);
-void joint_geometry_live_enable_compressed_preflight(struct native_kernel_profile *);
+    bool advanced_blend, bool compressed);
 void joint_geometry_live_check_compressed_preflight(struct native_kernel_session *);
 void joint_geometry_live_check_textures(struct native_kernel_session *, unsigned record,
     enum joint_geometry_texture_recipe);
