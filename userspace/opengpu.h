@@ -29,6 +29,8 @@ int opengpu_shader_config(int fd, uint32_t *value);
 /* Unknown feature query on older drivers is a successful zero-feature result. */
 int opengpu_driver_features(int fd, uint64_t *value);
 int opengpu_native_layout(int fd, uint64_t *value);
+struct opengpu_line_width_range;
+int opengpu_native_raster_line_width(int fd, struct opengpu_line_width_range *range);
 /* Read the complete frozen GNC block. Reject any nonzero upper word and leave
  * output unchanged if any transport request fails. Semantic validation lives
  * in opengpu_native_runtime_query, before a native submission is assembled. */

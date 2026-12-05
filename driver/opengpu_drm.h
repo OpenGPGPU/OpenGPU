@@ -201,6 +201,9 @@ struct drm_opengpu_param {
 #define OPENGPU_PARAM_COMPUTE_SHARED_LANES 7u
 /* Zero until the protected native route is available; see native_layout.h. */
 #define OPENGPU_PARAM_NATIVE_LAYOUT 8u
+
+/* Verified GRI1 line-width word. Zero means no line-width discovery. */
+#define OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH 9u
 /* Eight individually queried, validated GNC words. Upper value bits are zero;
  * all return zero until DRIVER_FEATURE_NATIVE_BINNED is available. */
 #define OPENGPU_PARAM_NATIVE_CAPS_BASE 0x100u

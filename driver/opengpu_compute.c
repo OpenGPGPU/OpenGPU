@@ -425,6 +425,9 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
         return 0;
     }
     switch (args->param) {
+    case OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH:
+        args->value = gpu->hw.native_raster_line_width;
+        break;
     case OPENGPU_PARAM_CAPABILITIES:
         args->value = gpu->hw.capabilities;
         break;

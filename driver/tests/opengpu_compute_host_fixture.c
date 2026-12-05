@@ -89,7 +89,7 @@ static int compute_mmio_disable_mmu(struct opengpu_device *);
 #define OPENGPU_MMU_TEST_HW_EXTRA \
     bool clip_depth,sampler_nearest,pixel_center,sampler_axis_wrap,sampler_biased_clamp,sampler_mirrored_repeat,viewport,depth_range,constant_blend; \
     bool compute_texture_transport,compute_storage_transport,compute_image_transport,compute_counter_transport,compute_uniform_transport,compute_indirect_transport; \
-    u32 compute_resource_flags,shader_config; \
+    u32 compute_resource_flags,shader_config,native_raster_line_width; \
     struct opengpu_compute_local_limits compute_local_limits; \
     struct opengpu_compute_shared_limits compute_shared_limits; \
     struct opengpu_protected_tessellation_joint_profile joint_tessellation; \

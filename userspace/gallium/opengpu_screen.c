@@ -6,8 +6,9 @@
 #include "opengpu_buffer_views.h"
 #include "opengpu_six_stage_texture_abi.h"
 #include "opengpu_vertex_formats.h"
-#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 #include "opengpu.h"
+#include "opengpu_raster_capabilities.h"
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 #include "opengpu_native_frame_internal.h"
 #include "opengpu_native_runtime.h"
 #include "opengpu_native_sample_program.h"
@@ -26,6 +27,7 @@
 struct opengpu_screen {
     struct pipe_screen base;
     struct pipe_opengpu_screen *gpu;
+    struct opengpu_line_width_range line_width;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     struct opengpu_native_frame_limits joint_frame;
     struct opengpu_native_sample_runtime sample_runtime;
@@ -230,16 +232,22 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
 
 static float screen_get_paramf(struct pipe_screen *screen, enum pipe_capf param)
 {
-    (void)screen;
+    const struct opengpu_line_width_range *line_width = &oscreen(screen)->line_width;
     switch (param) {
     case PIPE_CAPF_MIN_LINE_WIDTH:
+        return opengpu_line_width_as_float(line_width->minimum);
+    case PIPE_CAPF_MAX_LINE_WIDTH:
+        return opengpu_line_width_as_float(line_width->maximum);
     case PIPE_CAPF_MIN_LINE_WIDTH_AA:
+        return line_width->multisample_same ? opengpu_line_width_as_float(line_width->minimum) : 1.0f;
+    case PIPE_CAPF_MAX_LINE_WIDTH_AA:
+        return line_width->multisample_same ? opengpu_line_width_as_float(line_width->maximum) : 64.0f;
+    case PIPE_CAPF_LINE_WIDTH_GRANULARITY:
+        return opengpu_line_width_as_float(line_width->granularity);
     case PIPE_CAPF_MIN_POINT_SIZE:
     case PIPE_CAPF_MIN_POINT_SIZE_AA:
     case PIPE_CAPF_MAX_TEXTURE_ANISOTROPY:
         return 1.0f;
-    case PIPE_CAPF_MAX_LINE_WIDTH:
-    case PIPE_CAPF_MAX_LINE_WIDTH_AA:
     case PIPE_CAPF_MAX_POINT_SIZE:
     case PIPE_CAPF_MAX_POINT_SIZE_AA:
         return 64.0f;
@@ -859,6 +867,10 @@ struct pipe_screen *opengpu_drm_screen_create(
         opengpu_native_frame_limits_gnc5(&screen->sample_runtime.limits.frame, &screen->sample_frame);
     errno = saved;
 #endif
+    screen->line_width = (struct opengpu_line_width_range){.minimum = 1, .maximum = 64, .multisample_same = true};
+    int saved = errno;
+    opengpu_native_raster_line_width(pipe_opengpu_screen_fd(screen->gpu), &screen->line_width);
+    errno = saved;
     screen->base.destroy = screen_destroy;
     screen->base.get_name = screen_get_name;
     screen->base.get_vendor = screen_get_vendor;

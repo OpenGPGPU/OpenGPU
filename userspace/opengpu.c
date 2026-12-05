@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include "opengpu.h"
+#include "opengpu_raster_capabilities.h"
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
 #include <linux/sync_file.h>
@@ -68,6 +69,18 @@ static int get_param_words(int fd, uint32_t base, uint32_t *words, unsigned coun
         if (param.value > UINT32_MAX) { errno = EPROTO; return -1; }
         words[i] = (uint32_t)param.value;
     }
+    return 0;
+}
+
+int opengpu_native_raster_line_width(int fd, struct opengpu_line_width_range *range)
+{
+    uint32_t word;
+
+    if (!range) { errno = EINVAL; return -1; }
+    if (get_param_words(fd, OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH, &word, 1))
+        return -1;
+    if (!word) { errno = EOPNOTSUPP; return -1; }
+    if (opengpu_decode_line_width_range(word, range)) { errno = EPROTO; return -1; }
     return 0;
 }
 

@@ -25,6 +25,7 @@
 #include "opengpu_compute_features.h"
 #include "opengpu_native_advanced_blend_features.h"
 #include "opengpu_native_preflight_features.h"
+#include "opengpu_raster_capabilities.h"
 #include "opengpu_native_sample_transport_features.h"
 #include "opengpu_graphics_features.h"
 #include "opengpu_compute_uniform_records.h"
@@ -660,6 +661,9 @@ int opengpu_hw_init(struct opengpu_device *gpu, struct platform_device *pdev)
                              "invalid native descriptor preflight record\n");
     gpu->hw.native_compressed_texture_formats = opengpu_native_compressed_texture_formats_supported(
         gpu->hw.native_descriptor_preflight, gpu->hw.regs_size, gpu, opengpu_mmio_read_callback);
+    if (!opengpu_read_native_raster_line_width(gpu->hw.native_descriptor_preflight, gpu->hw.regs_size,
+            gpu, opengpu_mmio_read_callback, &gpu->hw.native_raster_line_width))
+        return dev_err_probe(gpu->dev, -EINVAL, "invalid native raster line-width record\n");
     gpu->hw.native_layered_transport = false;
     gpu->hw.native_sample_transport = false;
     source_flags = gpu->hw.compute_resource_flags &

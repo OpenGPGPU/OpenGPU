@@ -53,6 +53,7 @@ static unsigned defer_namespace_destroy, render_closes;
 static struct drm_opengpu_invalidate last_invalidate;
 static unsigned live_sync[N], exported[N], sync_status[N], semantic=1;
 static uint64_t features=OPENGPU_DRIVER_FEATURE_COMPUTE_STORAGE;
+static uint64_t native_raster_line_width;
 static uint32_t limit_items=128, limit_axis=128;
 static uint32_t limit_shared_base, limit_shared_bytes, limit_shared_lanes;
 static unsigned shared_query_error;
@@ -278,6 +279,7 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
         switch(p->param){
         case OPENGPU_PARAM_CAPABILITIES:p->value=OPENGPU_CAP_NATIVE_PIXEL_FORMATS|OPENGPU_CAP_FRAGMENT_CORE;break;
         case OPENGPU_PARAM_DRIVER_FEATURES:p->value=features;break;
+        case OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH:p->value=native_raster_line_width;break;
 #ifdef OPENGPU_CS_NATIVE_LAYOUT
         case OPENGPU_PARAM_NATIVE_LAYOUT:
             native_layout_queries++;
@@ -1197,8 +1199,34 @@ static void indirect_grid_tests(void)
  printf("Gallium indirect compute: bounded snapshots, zero grids, padding and producer publication PASS\n");
 }
 
+static void check_raster_line_width(void)
+{
+    const uint64_t words[] = {0, 0x01032502u, 0x00032502u, 0x201014001ull};
+    const float expected[][5] = {
+        {1, 64, 1, 64, 0},
+        {2, 37, 2, 37, 3},
+        {2, 37, 1, 64, 3},
+        {1, 64, 1, 64, 0},
+    };
+    const enum pipe_capf caps[] = {
+        PIPE_CAPF_MIN_LINE_WIDTH, PIPE_CAPF_MAX_LINE_WIDTH, PIPE_CAPF_MIN_LINE_WIDTH_AA,
+        PIPE_CAPF_MAX_LINE_WIDTH_AA, PIPE_CAPF_LINE_WIDTH_GRANULARITY,
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(words); i++) {
+        native_raster_line_width = words[i];
+        struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
+        assert(screen);
+        for (unsigned j = 0; j < ARRAY_SIZE(caps); j++)
+            assert(screen->get_paramf(screen, caps[j]) == expected[i][j]);
+        screen->destroy(screen);
+    }
+    native_raster_line_width = 0;
+}
+
 int main(void)
 {
+    check_raster_line_width();
  struct pipe_screen *s=opengpu_drm_screen_create(7,NULL);assert(s);
  assert(s->get_param(s,PIPE_CAP_SHADER_BUFFER_OFFSET_ALIGNMENT)==4096);
  assert(!s->get_param(s,PIPE_CAP_COMPUTE) && s->get_param(s,PIPE_CAP_ESSL_FEATURE_LEVEL)==100);

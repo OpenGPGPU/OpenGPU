@@ -155,6 +155,7 @@ struct opengpu_hw {
     bool native_advanced_blend_transport;
     bool native_descriptor_preflight;
     bool native_compressed_texture_formats;
+    u32 native_raster_line_width;
     bool native_layered_transport;
     bool native_sample_transport;
     struct opengpu_native_source_limits native_sources;
