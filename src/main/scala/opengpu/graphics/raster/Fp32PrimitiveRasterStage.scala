@@ -222,8 +222,7 @@ class Fp32PrimitiveRasterStage(
           val a = from.y -& to.y
           val b = to.x -& from.x
           val c = (from.x * to.y) -& (to.x * from.y)
-          val topLeft = Mux(front, a < 0.S || (a === 0.S && b < 0.S),
-            a > 0.S || (a === 0.S && b > 0.S))
+          val topLeft = Mux(front, a < 0.S || (a === 0.S && b < 0.S), a > 0.S || (a === 0.S && b > 0.S))
           (a, b, c, topLeft)
         }
         lanes.map { lane =>
@@ -239,12 +238,14 @@ class Fp32PrimitiveRasterStage(
           }
           VecInit((0 until g.maxSampleCount).map { sample =>
             val (dx, dy) = offsets(sample)
-            val inside = edgeValues.map { case (value, fx, fy, topLeft) =>
-              val addedX = if (dx < 0) value -& fx else value +& fx
-              val addedY = if (dy < 0) addedX -& fy else addedX +& fy
-              val atSample = if (sample == 1) Mux(settings.sampleMode === 1.U, addedX +& fy, addedY) else addedY
-              Mux(front, atSample > 0.S, atSample < 0.S) || (atSample === 0.S && topLeft)
-            }.reduce(_ && _)
+            val inside = edgeValues
+              .map { case (value, fx, fy, topLeft) =>
+                val addedX = if (dx < 0) value -& fx else value +& fx
+                val addedY = if (dy < 0) addedX -& fy else addedX +& fy
+                val atSample = if (sample == 1) Mux(settings.sampleMode === 1.U, addedX +& fy, addedY) else addedY
+                Mux(front, atSample > 0.S, atSample < 0.S) || (atSample === 0.S && topLeft)
+              }
+              .reduce(_ && _)
             polygon.parts(index) && visible && sample.U < (1.U << settings.sampleMode) && inside
           }).asUInt
         }
