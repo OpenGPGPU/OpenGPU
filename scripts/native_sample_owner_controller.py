@@ -20,7 +20,7 @@ import time
 
 from native_sample_owner_protocol import (strict_json, profile_bytes, held_bytes,
     retired_bytes, cleanup_authorization, final_authorization, checked_cleanup)
-from native_sample_owner_oracle import (CASES, GALLIUM_SAMPLE_IDENTITY, SparseMemory, capture, case_owner_profile,
+from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, SparseMemory, capture, case_owner_profile,
                                         program, verify, verify_gallium_draw, verify_gallium_resolve)
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 from owner_resource_contract import (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE, SAMPLE_RASTER_MASK_PROFILE,
@@ -239,7 +239,8 @@ def main():
     parser.add_argument('--program', help='original OGNSF file; may contain {ipc} for a live compiler')
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--case', choices=CASES)
-    mode.add_argument('--gallium-resolve', action='store_true', help='replay an ordinary four-tile RGBA8 resolve')
+    mode.add_argument('--gallium-resolve', nargs='?', const='rgba8', choices=GALLIUM_RESOLVE_CASES,
+                      help='replay a four-tile Gallium resolve (default: rgba8)')
     mode.add_argument('--gallium-draw', action='store_true', help='replay an ordinary indexed 4x alpha-to-coverage draw')
     mode.add_argument('--gallium-draw-mask', action='store_true',
                       help='replay an indexed 4x draw that stores the pre-shader sample mask')
@@ -266,9 +267,13 @@ def main():
                 context=GALLIUM_SAMPLE_IDENTITY)
             print('Gallium indexed 4x draw matched sample coverage, both color targets, packed depth and cleanup: PASS')
         else:
-            run(args, owner_profile=SAMPLE_INTERPOLATION_PROFILE, input_name='resolve-inputs.json', source_paths=(),
-                verify_case=verify_gallium_resolve, context=GALLIUM_SAMPLE_IDENTITY)
-            print('Gallium RGBA8 resolve matched all four tiles, GNY2 and observed context cleanup: PASS')
+            profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
+            require(profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE),
+                    'resolve requires a guarded ordinary Gallium sample owner')
+            run(args, owner_profile=profile, input_name='resolve-inputs.json', source_paths=(),
+                verify_case=partial(verify_gallium_resolve, case=args.gallium_resolve, owner_profile=profile),
+                context=GALLIUM_SAMPLE_IDENTITY)
+            print(f'Gallium {args.gallium_resolve} resolve matched all four tiles, GNY2 and observed context cleanup: PASS')
         return
     if not args.program:
         parser.error('--program is required for sample shader replay')

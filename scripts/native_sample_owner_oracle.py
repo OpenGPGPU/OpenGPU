@@ -20,6 +20,13 @@ ALPHA_COVERAGE_CASE = 'alpha-to-coverage'
 ALPHA_COVERAGE_TILES_CASE = 'alpha-to-coverage-tiles'
 INTERPOLATION_CASE = 'explicit-interpolation'
 GALLIUM_SAMPLE_IDENTITY = (1, 1, 1)
+GALLIUM_RESOLVE_CASES = {
+    # Attachment slot, native format, samples and bytes per sample.
+    'rgba8': (0, 3, 4, 4),
+    'rgba32f': (0, 35, 2, 16),
+    'rgba32f-sample0': (0, 26, 2, 16),
+    'd24s8': (4, 4, 4, 4),
+}
 SHADER_CASES = {
     'sample': (7, 1, 0, 0), 'mask-depth': (7, 1, 1, 1),
     'mask-depth-keep': (7, 1, 1, 1), 'mrt': (3, 15, 0, 0),
@@ -251,12 +258,36 @@ def verify_sample_completion(result, expected):
         require(field(result, indices, name) == value, 'GNY2 sample field differs: ' + name)
 
 
-def verify_gallium_resolve(initial, returned, description, programs, capture_data, observed_profile):
-    """Check an ordinary 4x RGBA8 blit with a clipped 17x17 destination."""
+def resolve_source_sample(case, x, y, sample):
+    if case == 'rgba8':
+        return bytes(x + 3 * y + 11 * component + 4 * sample for component in range(4))
+    if case == 'rgba32f':
+        return struct.pack('<4f', *((x + 3 * y + 11 * c + sample * (3 + 2 * c) - 57) / 4 for c in range(4)))
+    if case == 'rgba32f-sample0':
+        index = 2 * (20 * y + x) + sample
+        return struct.pack('<4I', (index & 1) << 31, 0x7fc00000 | index, 1 + 31 * index, 0xbf800000 + index)
+    require(case == 'd24s8', 'unknown Gallium resolve fixture')
+    depth = 0x290000 + 257 * x + 65537 * y + 7 * sample
+    stencil = (0x53 + 5 * x + 7 * y + 11 * sample) & 255
+    return struct.pack('<I', depth | (stencil << 24))
+
+
+def resolved_pixel(case, x, y):
+    if case == 'rgba8':
+        return bytes(x + 3 * y + 11 * component + 6 for component in range(4))
+    if case == 'rgba32f':
+        # The seeded binary32 values and their two-sample mean are exact.
+        return struct.pack('<4f', *((2 * (x + 3 * y + 11 * c - 57) + 3 + 2 * c) / 8 for c in range(4)))
+    return resolve_source_sample(case, x, y, 0)
+
+
+def verify_gallium_resolve(initial, returned, description, programs, capture_data, observed_profile, *,
+                           case='rgba8', owner_profile=SAMPLE_INTERPOLATION_PROFILE):
+    """Check the original same-format blit with a clipped 17x17 destination."""
     require(not programs and all(not s['executable'] for s in description['privateSegments']),
             'resolve submitted executable code')
-    command, registers, writable = capture(capture_data, observed_profile,
-                                          owner_profile=SAMPLE_INTERPOLATION_PROFILE)
+    slot, fmt, samples, sample_bytes = GALLIUM_RESOLVE_CASES[case]
+    command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'resolve changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
     job = space.read(registers[0xf4], 512)
@@ -270,11 +301,12 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
     def get(name):
         return field(frame, fc, name)
 
+    attachment = 'FRAME_IMAGE_PIXELS_DEPTH_' if slot == 4 else 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
     require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and get('LAYERED_LAYERS') == 1 and
-            get('FRAME_BINS_BINS_TILECOUNT') == 4 and get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == 2 and
-            get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
-            get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_LOADOP') == 0 and
-            get('FRAME_IMAGE_RESOLVES0_ENABLE') == 1, 'wrong four-tile RGBA8 resolve frame')
+            get('FRAME_BINS_BINS_TILECOUNT') == 4 and get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == {2: 1, 4: 2}[samples] and
+            get(attachment + 'FORMAT') == fmt and get(attachment + 'LOADOP') == 0 and
+            all(get(f'FRAME_IMAGE_RESOLVES{i}_ENABLE') == (i == slot) for i in range(6)),
+            f'wrong four-tile {case} resolve frame')
 
     def view(name, prefix, pitch, offset, row, write):
         base = get(prefix + 'BASE')
@@ -288,35 +320,43 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
                 'resolve view is outside the original GEM: ' + name)
         return physical, size
 
-    source, source_size = view('source', 'FRAME_IMAGE_VIEWS0_', 320, 656, 68 * 4, False)
-    destination, destination_size = view('destination', 'FRAME_IMAGE_RESOLVES0_DESTINATION_', 128, 396, 68, True)
+    source_pixel = samples * sample_bytes
+    source_pitch = (20 * source_pixel + 63) & ~63
+    destination_pitch = (22 * sample_bytes + 63) & ~63
+    destination_offset = 3 * destination_pitch + 3 * sample_bytes
+    destination_row = 17 * sample_bytes
+    source, source_size = view('source', f'FRAME_IMAGE_VIEWS{slot}_',
+                               source_pitch, 2 * source_pitch + source_pixel, 17 * source_pixel, False)
+    destination, destination_size = view('destination', f'FRAME_IMAGE_RESOLVES{slot}_DESTINATION_',
+                                         destination_pitch, destination_offset, destination_row, True)
     require(all(b <= source or a >= source + source_size for a, b in writable),
             'source sample allocation acquired write authority')
     expected_source = bytearray(b'\xa5' * source_size)
     for y in range(19):
         for x in range(20):
-            start = y * 320 + x * 16
-            expected_source[start:start + 16] = bytes(x + 3 * y + 11 * c + 4 * s
-                                                       for s in range(4) for c in range(4))
+            start = y * source_pitch + x * source_pixel
+            expected_source[start:start + source_pixel] = b''.join(
+                resolve_source_sample(case, x, y, sample) for sample in range(samples))
     require(initial.read(source, source_size) == expected_source and
             initial.read(destination, destination_size) == b'\x5a' * destination_size,
             'original source samples or destination canary differs')
     directory = space.physical(get('FRAME_BINS_BINS_DIRECTORYBASE'), 4 * 64, writable=True)
     completion = space.physical(struct.unpack_from('<I', job, 48 * 4)[0], 16384, writable=True)
-    pixels = [(destination + 396 + y * 128, destination + 396 + y * 128 + 68) for y in range(17)]
+    row_starts = [destination + destination_offset + y * destination_pitch for y in range(17)]
+    pixels = [(start, start + destination_row) for start in row_starts]
     allowed = [*pixels, (directory, directory + 4 * 64), (completion, completion + 16384)]
     require(all(any(a <= start and end <= b for a, b in writable) for start, end in allowed),
             'resolve writes exceed the captured owner ranges')
     if returned is not None:
         for y, (start, end) in enumerate(pixels):
-            expected = bytes(x + 1 + 3 * (y + 2) + 11 * c + 6 for x in range(17) for c in range(4))
-            require(returned.read(start, end - start) == expected, f'resolved RGBA8 row {y} differs')
+            expected = b''.join(resolved_pixel(case, x + 1, y + 2) for x in range(17))
+            require(returned.read(start, end - start) == expected, f'resolved {case} row {y} differs')
         result = returned.read(completion, 16384)
         expected = {'commandId': command, 'status': 0, 'issuedDraws': 0, 'completedDraws': 0,
                     'frame.images.images.tiles': 4, 'frame.images.images.status': 0,
                     'frame.images.images.faultValid': 0, 'frame.images.images.storedBytes': 0,
-                    'frame.images.images.loadBytes': 17 * 17 * 16,
-                    'frame.images.images.resolvedBytes': 17 * 17 * 4}
+                    'frame.images.images.loadBytes': 17 * 17 * source_pixel,
+                    'frame.images.images.resolvedBytes': 17 * 17 * sample_bytes}
         verify_sample_completion(result, expected)
         verify_guards(initial, returned, allowed)
     return command
