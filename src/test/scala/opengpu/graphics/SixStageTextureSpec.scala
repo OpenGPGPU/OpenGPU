@@ -325,8 +325,32 @@ class SixStageTextureSpec extends AnyFlatSpec {
           t.words(
             levels + 128 * mip,
             Seq[BigInt](0x47584c01, 128, 1) ++ identityWords ++
-              Seq[BigInt](mip, target, mip, allocation, end, 0, base, 11 >> mip, 5 >> mip, 1, 1, 64, 0, 0, 0, 0, 0,
-                if (astcFootprint) 0 else 1, blockBytes, 0, 0, 0, if (astcFootprint) 5 else 0, if (astcFootprint) 4 else 0),
+              Seq[BigInt](
+                mip,
+                target,
+                mip,
+                allocation,
+                end,
+                0,
+                base,
+                11 >> mip,
+                5 >> mip,
+                1,
+                1,
+                64,
+                0,
+                0,
+                0,
+                0,
+                0,
+                if (astcFootprint) 0 else 1,
+                blockBytes,
+                0,
+                0,
+                0,
+                if (astcFootprint) 5 else 0,
+                if (astcFootprint) 4 else 0
+              ),
             32
           )
         }
@@ -360,10 +384,10 @@ class SixStageTextureSpec extends AnyFlatSpec {
       t.issue(4, 95, 1); t.finish(0, success = false, hardFault = true)
       assert(t.memory.seen.drop(beforeInvalid).forall(_.address < allocation))
       t.put(levels + 128 + 28 * 4, 5)
-      t.put(secondMip, 0) // Reject a malformed LDR block after reading its original line.
+      t.put(secondMip, 0) // The malformed block supplies the ASTC error color after its data read.
       invalidate(); parameters(1)
       val beforeMalformed = t.memory.seen.size
-      t.issue(4, 95, 1); t.finish(0, success = false, hardFault = true)
+      t.issue(4, 95, 1); t.finish(fp32(1))
       assert(t.memory.seen.drop(beforeMalformed).exists(_.address == secondMip))
       astc(secondMip, 0x4040)
 

@@ -69,14 +69,11 @@ class AstcLdrGeneralBlockUnitSpec extends AnyFlatSpec {
     val w11 = (fs * ft + 8) >> 4; val w10 = ft - w11; val w01 = fs - w11; val w00 = 16 - fs - ft + w11
     (p00 * w00 + p01 * w01 + p10 * w10 + p11 * w11 + 8) >> 4
   }
-  private def transfer(a: Int, b: Int): (Int, Int) = {
-    val b2 = (b >> 1) | (a & 0x80); var a2 = (a >> 1) & 0x3f; if ((a2 & 0x20) != 0) a2 -= 0x40; (a2, b2)
-  }
   private def blue(r: Int, g: Int, b: Int, a: Int) = Vector((r + b) >> 1, (g + b) >> 1, b, a)
   private def c8(v: Int) = math.max(0, math.min(255, v))
   private def endpoint(
       cem: Int,
-      v: Seq[Int],
+      encoded: Seq[Int],
       w0: Int,
       w1: Int,
       dual: Boolean,
@@ -84,9 +81,17 @@ class AstcLdrGeneralBlockUnitSpec extends AnyFlatSpec {
       srgb: Boolean
   ): Vector[Int] = {
     val legal = Set(0, 1, 4, 5, 6, 8, 9, 10, 12, 13)
-    if (!legal(cem)) return Vector(0, 0, 0, 0)
-    val (t0a, _) = transfer(v(0), v(1)); val (t1a, _) = transfer(v(2), v(3)); val (t2a, _) = transfer(v(4), v(5));
-    val (t3a, _) = transfer(v(6), v(7))
+    if (!legal(cem)) return Vector(65535, 0, 65535, 65535)
+    val v =
+      if (Set(5, 9, 13)(cem))
+        encoded
+          .grouped(2)
+          .flatMap { case Seq(base, offset) =>
+            Seq(base / 2 + 128 * (offset / 128), ((offset / 2 + 32) % 64) - 32)
+          }
+          .toVector
+      else encoded
+    val t0a = v(1); val t1a = v(3); val t2a = v(5); val t3a = v(7)
     val s0 = v(0) + v(2) + v(4); val s1 = v(1) + v(3) + v(5)
     var (a, b): (Vector[Int], Vector[Int]) = cem match {
       case 0 => (Vector(v(0), v(0), v(0), 255), Vector(v(1), v(1), v(1), 255))
@@ -115,8 +120,8 @@ class AstcLdrGeneralBlockUnitSpec extends AnyFlatSpec {
     }
     if (cem == 5 || cem == 9 || cem == 13) { a = a.map(c8); b = b.map(c8) }
     def interp(w: Int, ch: Int) = {
-      val ca = if (srgb && ch < 3) (a(ch) << 8) | 0x80 else (a(ch) << 8) | a(ch)
-      val cb = if (srgb && ch < 3) (b(ch) << 8) | 0x80 else (b(ch) << 8) | b(ch)
+      val ca = if (srgb) 256 * a(ch) + 128 else 257 * a(ch)
+      val cb = if (srgb) 256 * b(ch) + 128 else 257 * b(ch)
       ((ca * (64 - w) + cb * w + 32) >> 6)
     }
     val base = (0 until 4).map(c => interp(w0, c)).toVector
@@ -249,9 +254,9 @@ class AstcLdrGeneralBlockUnitSpec extends AnyFlatSpec {
     while (q < 0 && qi >= 0) { if (need(count, qi) <= bits) q = qi; qi -= 1 }
     if (q < 4) return Col(false, Vector.fill(18)(0))
     if (off + need(count, q) > 128) return Col(false, Vector.fill(18)(0))
-    val st = rev(block & ((BigInt(1) << 128) - 1)); var pos = off; var lc = 0; var hc = 0;
+    var pos = off; var lc = 0; var hc = 0;
     val res = Array.fill(count)(0); val tq = Array.fill(22)(0)
-    def rd(n: Int): Int = { val v = ((st >> pos) & ((BigInt(1) << n) - 1)).toInt; pos += n; v }
+    def rd(n: Int): Int = { val v = ((block >> pos) & ((BigInt(1) << n) - 1)).toInt; pos += n; v }
     for (i <- 0 until count) {
       res(i) = rd(bitsPer(q))
       if (tritPer(q) != 0) {
@@ -315,7 +320,9 @@ class AstcLdrGeneralBlockUnitSpec extends AnyFlatSpec {
     val m = decodeMode(block, bw, bh)
     if (!m.ok) return Dec(1, 0, Vector.fill(144)(Vector.fill(4)(0)))
     if (m.void) {
-      val ok = block.testBit(9) == false && block.testBit(11) && block.testBit(10)
+      val extent = Vector.tabulate(4)(i => ((block >> (12 + 13 * i)) & 8191).toInt)
+      val ordered = extent(0) < extent(1) && extent(2) < extent(3)
+      val ok = !block.testBit(9) && block.testBit(11) && block.testBit(10) && (extent.forall(_ == 8191) || ordered)
       if (!ok) return Dec(1, 0, Vector.fill(144)(Vector.fill(4)(0)))
       val r = ((block >> 64) & 0xffff).toInt >> 8; val g = ((block >> 80) & 0xffff).toInt >> 8
       val b = ((block >> 96) & 0xffff).toInt >> 8; val a = ((block >> 112) & 0xffff).toInt >> 8
@@ -324,8 +331,7 @@ class AstcLdrGeneralBlockUnitSpec extends AnyFlatSpec {
     val (gok, weights) = decodeGrid(block, m.gx, m.gy, m.dual, m.quant)
     if (!gok) return Dec(1, 0, Vector.fill(144)(Vector.fill(4)(0)))
     val f = decodeFormat(block, m.parts, m.bits, m.dual)
-    val legalCem = Set(0, 1, 4, 5, 6, 8, 9, 10, 12, 13)
-    if (!f.ok || (0 until m.parts).exists((i: Int) => !legalCem(f.formats(i))))
+    if (!f.ok)
       return Dec(1, 0, Vector.fill(144)(Vector.fill(4)(0)))
     val c = decodeColor(block, f.count, f.bits, f.offset)
     if (!c.ok) return Dec(1, 0, Vector.fill(144)(Vector.fill(4)(0)))
@@ -364,7 +370,7 @@ class AstcLdrGeneralBlockUnitSpec extends AnyFlatSpec {
           assert(status == 0, s"block=$block ${bw}x$bh expected ok")
           assert(o.texels.peek().litValue.toInt == want.texels)
           for (i <- 0 until bw * bh; c <- 0 until 4) {
-            val got = o.rgba8(i)(c).peek().litValue.toInt
+            val got = o.rgba8.get(i)(c).peek().litValue.toInt
             assert(
               got == want.rgba(i)(c),
               s"block=$block ${bw}x$bh texel=$i c=$c got=$got want=${want.rgba(i)(c)} srgb=$srgb"
@@ -401,7 +407,7 @@ class AstcLdrGeneralBlockUnitSpec extends AnyFlatSpec {
           assert(o.status.peek().litValue.toInt == 0, s"structured bm=$bm cem=$cem ${bw}x$bh expected ok")
           assert(o.texels.peek().litValue.toInt == want.texels)
           for (i <- 0 until bw * bh; c <- 0 until 4) {
-            val got = o.rgba8(i)(c).peek().litValue.toInt
+            val got = o.rgba8.get(i)(c).peek().litValue.toInt
             assert(
               got == want.rgba(i)(c),
               s"structured bm=$bm cem=$cem ${bw}x$bh texel=$i c=$c got=$got want=${want.rgba(i)(c)} srgb=$srgb"
@@ -441,7 +447,7 @@ class AstcLdrGeneralBlockUnitSpec extends AnyFlatSpec {
             assert(o.status.peek().litValue.toInt == 0, s"multi pc=$pc fmt=$fmtChoice ${bw}x$bh expected ok")
             assert(o.texels.peek().litValue.toInt == want.texels)
             for (i <- 0 until bw * bh; c <- 0 until 4) {
-              val got = o.rgba8(i)(c).peek().litValue.toInt
+              val got = o.rgba8.get(i)(c).peek().litValue.toInt
               assert(
                 got == want.rgba(i)(c),
                 s"multi pc=$pc fmt=$fmtChoice ${bw}x$bh texel=$i c=$c got=$got want=${want.rgba(i)(c)}"
@@ -481,7 +487,7 @@ class AstcLdrGeneralBlockUnitSpec extends AnyFlatSpec {
           else {
             assert(o.status.peek().litValue.toInt == 0, s"dual pc=$pc fmt=$fmtChoice ${bw}x$bh expected ok")
             for (i <- 0 until bw * bh; c <- 0 until 4) {
-              val got = o.rgba8(i)(c).peek().litValue.toInt
+              val got = o.rgba8.get(i)(c).peek().litValue.toInt
               assert(
                 got == want.rgba(i)(c),
                 s"dual pc=$pc fmt=$fmtChoice ${bw}x$bh texel=$i c=$c got=$got want=${want.rgba(i)(c)}"
@@ -513,7 +519,26 @@ class AstcLdrGeneralBlockUnitSpec extends AnyFlatSpec {
       assert(hdr.status == 1 && hdr.texels == 0)
       val res = t.run(vblock(1, 2, 3, 4, reserved = false), 4, 4, false, 3)
       assert(res.status == 1 && res.texels == 0)
+      val finite = (red & ~(((BigInt(1) << 52) - 1) << 12)) | (BigInt(20) << 25) | (BigInt(30) << 51)
+      assert(t.run(finite, 4, 4, false, 4) == got)
+      val inverted = finite | (BigInt(32) << 38)
+      assert(t.run(inverted, 4, 4, false, 5).status == 1)
       info("ASTC_GENERAL_VOID ldr=true hdrRejected=true reservedRejected=true texels=16")
+    }
+  }
+  it should "apply the error color only to the HDR partition of a mixed block" in {
+    simulate(new AstcLdrGeneralBlockUnit) { d =>
+      val t = new Driver(d)
+      // A 4x4 grid with zero weights, two partitions, CEM 0 and 2.
+      val seed = 1
+      val block = BigInt(0x842) | (BigInt(seed) << 13) | (BigInt(1) << 23) |
+        (BigInt(0x66) << 29) | (BigInt(0x66) << 37) | (BigInt(2) << 94)
+      val ldr = Vector(0x66, 0x66, 0x66, 255)
+      val error = Vector(255, 0, 255, 255)
+      val want = Vector.tabulate(16)(i => if (partition(seed, 2, 4, 4, i % 4, i / 4) == 0) ldr else error)
+      assert(want.toSet == Set(ldr, error))
+      val got = t.run(block, 4, 4, false, 1)
+      assert(got.status == 0 && got.texels == 16 && got.rgba.take(16) == want)
     }
   }
   private class Driver(val d: AstcLdrGeneralBlockUnit) {
@@ -530,7 +555,7 @@ class AstcLdrGeneralBlockUnitSpec extends AnyFlatSpec {
       val r = Dec(
         o.status.peek().litValue.toInt,
         o.texels.peek().litValue.toInt,
-        (0 until 144).map(i => (0 until 4).map(c => o.rgba8(i)(c).peek().litValue.toInt).toVector).toVector
+        (0 until 144).map(i => (0 until 4).map(c => o.rgba8.get(i)(c).peek().litValue.toInt).toVector).toVector
       )
       d.io.out.ready.poke(true.B); d.clock.step(); d.io.out.ready.poke(false.B); r
     }
