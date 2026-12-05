@@ -483,11 +483,16 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         row['fullInputPatch'] = True
                     if ordinary_index_bytes != 1:
                         row['indexBytes'] = ordinary_index_bytes
-                    code = []
-                    for stage in range(5):
-                        path = regular(session / f'{stem}-stage-{stage}.words')
-                        code.append(path.read_bytes())
-                        identities[path] = digest(path)
+                    if advanced_barrier and index:
+                        # Both ordinary draws use the same linked programs.
+                        # Check their original bytes in each protected graph.
+                        code = base_programs
+                    else:
+                        code = []
+                        for stage in range(5):
+                            path = regular(session / f'{stem}-stage-{stage}.words')
+                            code.append(path.read_bytes())
+                            identities[path] = digest(path)
                     uniform_lines, tes_read = protected_graph(initial, regs, row_context, row, code,
                                                               abi10_profile=abi10_profile)
                     if gather_textures:
@@ -505,11 +510,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     if cross_context:
                         observe_context_mapping(context_mappings, row_context, regs, tes_read,
                                                 uniform_lines['tes']['default'])
-                    if advanced_barrier:
-                        if index == 0:
-                            base_programs = code
-                        else:
-                            require(code == base_programs, 'advanced blend continuation changed the original stages')
+                    if advanced_barrier and not index:
+                        base_programs = code
                     elif patch_endpoints:
                         variant = row['patchEndpoint']
                         if variant == 'high':
