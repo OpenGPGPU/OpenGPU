@@ -778,25 +778,30 @@ void joint_geometry_live_finish(struct native_kernel_session *session, unsigned 
     live_end(f);
 }
 
-void joint_geometry_live_blend_draw(struct native_kernel_session *session, const char *directory,
-    unsigned index)
+void joint_geometry_live_continuation_draw(struct native_kernel_session *session, const char *directory,
+    unsigned index, bool fragment_read_fault)
 {
     static dma_addr_t frontier;
+    live_require(index < 2 && session->record_count == index + 1 &&
+        (!fragment_read_fault || index == 0), "invalid joint geometry continuation record");
     if (index == 0) {
-        live_require(!frontier, "duplicate first advanced blend draw");
+        live_require(!frontier, "duplicate first continued geometry draw");
         joint_geometry_live_export(session, directory);
         frontier = next_dma;
     } else {
         const struct native_kernel_record *previous = native_session_record(session, 0);
         live_require(index == 1 && frontier && previous && previous->verified &&
-            !previous->freed, "advanced blend continuation requires a retired first draw");
+            !previous->freed, "joint geometry continuation requires a retired first draw");
         live_publish_append(session, frontier, "record-1.append.memory", "record-1.append.ptes");
     }
     char name[96], path[4096];
     snprintf(name, sizeof(name), "record-%u.capture", index);
     live_path(path, name);
-    live_require(!native_kernel_capture(session, index, path, OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32),
-        "advanced blend capture enqueue");
+    int error = fragment_read_fault
+        ? native_kernel_capture_joint_fragment_uniform_read_fault(session, index, path,
+            OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32)
+        : native_kernel_capture(session, index, path, OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32);
+    live_require(!error, "continued joint geometry capture enqueue");
     joint_geometry_live_observe(session, index);
 }
 
@@ -865,7 +870,7 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
             continue;
         }
         if(paired && !geometry_first)joint_geometry_live_drain_companion(session,i);
-        joint_geometry_live_observe(session,i);
+        joint_geometry_live_observe(session, i);
         if(geometry_first) {
             snprintf(name,sizeof(name),"record-%u.geometry.verified",i);
             live_path(path,name);
@@ -878,5 +883,5 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
             joint_geometry_live_drain_companion(session,i);
         }
     }
-    joint_geometry_live_finish(session,count);
+    joint_geometry_live_finish(session, count);
 }

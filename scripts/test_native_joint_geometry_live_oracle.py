@@ -16,7 +16,7 @@ from native_joint_geometry_mesa_oracle import (
     UNIFORM_RECOVERY_RECORDS,
     amplified_primitives, checked_texture_graph, expected_image, feedback_step, mesa_case, mesa_records,
     observe_context_mapping, uniform_graph,
-    tessellation_coordinate_words, verify_mesa_images, verify_patch_variant_code,
+    tessellation_coordinate_words, verify_geometry_continuation, verify_mesa_images, verify_patch_variant_code,
 )
 
 from native_graphics_uniform_oracle import SparseMemory
@@ -1771,6 +1771,54 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 with SparseMemory(after) as output:
                     with self.assertRaisesRegex(ValueError, 'MRT3 byte'):
                         verify_mesa_images(original, output, validated, first, owned)
+
+    def test_compressed_recovery_requires_two_draws_using_one_framebuffer(self):
+        images = [{'allocation': 4096 * (index + 1), 'allocationBytes': 4096,
+                   'imageOffset': 0, 'imageBytes': ORDINARY_MASK_PITCH * 4} for index in range(4)]
+        rows = [{'record': index, 'domain': 0, 'pass': index + 1, 'generation': index + 1, 'images': images}
+                for index in range(2)]
+        layout = {'context': 7, 'cpuPreflight': False, 'ordinaryDraw': True, 'galliumInputs': True,
+                  'compressedReadFaultRecovery': True, 'records': rows}
+        options = dict(ordinary_domain=0, pixel_mask=True, compressed_recovery=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            memory = Path(tmp) / 'original.memory'
+            sparse(memory, {image['allocation']: expected_image(i, pixel_mask=True, ordinary=True, rendered=False)
+                            for i, image in enumerate(images)})
+            with SparseMemory(memory) as before:
+                _, checked = mesa_records(layout, before, **options)
+                self.assertEqual([row['pass'] for row in checked], [1, 2])
+                self.assertEqual(checked[0]['images'], checked[1]['images'])
+                rows[1] = dict(rows[1], images=images[::-1])
+                with self.assertRaisesRegex(ValueError, 'changed the original framebuffer'):
+                    mesa_records(layout, before, **options)
+
+    def test_geometry_continuation_rejects_republished_old_ram(self):
+        root, leaf, allocation, added = (0x1000, 0x2000, 0x3000, 0x4000)
+        satp = 0x80400000 | (root >> 12)
+        root_words = bytearray(4096)
+        struct.pack_into('<I', root_words, 0, ((leaf >> 12) << 10) | 1)
+        entries = bytearray(4096)
+        entry = ((added >> 12) << 10) | 0x43
+        struct.pack_into('<I', entries, 4, entry)
+        delta = b'OGGFPTE1' + struct.pack('<II', leaf + 4, entry)
+        old = {root: root_words, leaf: bytes(4096), allocation: bytes(4096)}
+        upload = {added: b'\xab' * 4096}
+        new = {**old, **upload, leaf: entries}
+        with tempfile.TemporaryDirectory() as tmp:
+            retired, appended, before = (Path(tmp) / name for name in ('retired', 'upload', 'before'))
+            sparse(retired, old)
+            sparse(appended, upload)
+            sparse(before, new)
+            with SparseMemory(retired) as first, SparseMemory(appended) as added_memory:
+                with SparseMemory(before) as second:
+                    verify_geometry_continuation(first, added_memory, second, delta, satp)
+                    with self.assertRaisesRegex(ValueError, 'non-PTE word'):
+                        verify_geometry_continuation(first, added_memory, second,
+                                                     b'OGGFPTE1' + struct.pack('<II', allocation, entry), satp)
+                sparse(before, {**new, allocation: b'\xcd' * 4096})
+                with SparseMemory(before) as second:
+                    with self.assertRaisesRegex(ValueError, 'changed retired RAM'):
+                        verify_geometry_continuation(first, added_memory, second, delta, satp)
 
     def test_capture_requires_geometry_kind_and_complete_map(self):
         value = profile_words(profile())
