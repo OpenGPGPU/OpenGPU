@@ -112,7 +112,11 @@ All three original five-stage draws passed on the assertion-enabled dual-CU
 GJP5 Verilator model at RTL revision `ba71bf952`, with the Mesa/DRM producer
 at `9fd49af7e`. Isoline, triangle and quad retired in 80,876, 84,920 and
 117,084 service cycles. The oracle matched all four multisampled attachments,
-allocation guards and acknowledged retirement.
+allocation guards and acknowledged retirement. The ordinary Gallium
+`draw_vbo` path also passed on the same GJP5 model. Isoline, triangle and
+quad retired in 75,188, 83,008 and 115,138 service cycles. All three
+draws checked the five stage texture bindings, four multisampled color
+attachments and acknowledged retirement.
 
 ```sh
 python3 -B scripts/test_tessellation_uniform_frontend.py --texture --sanitize --build "$OUT"
@@ -131,6 +135,11 @@ mkdir "$JOINT_OUT/session"
 "$JOINT_OUT/native-five-geometry" "$JOINT_OUT/sources" --cpu-preflight "$JOINT_OUT/session" --buffer-textures
 python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --buffer-textures \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --ordinary-buffer-textures "$domain" --executor-build "$GJP5_EXECUTOR_BUILD" \
+    --dut-dir "$GJP5_DUT" --timeout 14400
+done
 ```
 
 Public API exposure and broader stage and format combinations remain pending.
