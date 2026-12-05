@@ -265,6 +265,14 @@ struct HeldRecord {
   uint64_t start_cycles;
   unsigned companion_read_faults=0;
 };
+inline uint32_t owner_enqueued_satp(const Capture &capture) {
+  const auto satp=std::find_if(capture.trace.rbegin(),capture.trace.rend(),[](const auto &action) {
+    return action.kind==Kind::write && action.address==GPU_REG_UCMD_VECTOR_SATP;
+  });
+  require(satp!=capture.trace.rend(),"owner capture lacks its final vector SATP");
+  return satp->value;
+}
+
 template<class Sim>
 void replay_enqueue_prefix(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,const Capture &capture) {
   require(agent.drained() && !sim.model->io_m_irq,"owner record starts before prior retirement/drain");
@@ -282,11 +290,8 @@ void replay_enqueue_prefix(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,const Captu
   require(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION),
     "owner record starts with an unretired completion");
   for(auto it=capture.trace.begin();it!=capture.trace.end()-1;++it)bus.action(*it);
-  const auto satp=std::find_if(capture.trace.rbegin(),capture.trace.rend(),[](const auto &action) {
-    return action.kind==Kind::write && action.address==GPU_REG_UCMD_VECTOR_SATP;
-  });
-  require(satp!=capture.trace.rend() && bus.read(GPU_REG_UCMD_VECTOR_SATP)==satp->value &&
-    bus.read(GPU_REG_UCMD_INSTRUCTION_SATP)==satp->value,
+  const auto satp=owner_enqueued_satp(capture);
+  require(bus.read(GPU_REG_UCMD_VECTOR_SATP)==satp && bus.read(GPU_REG_UCMD_INSTRUCTION_SATP)==satp,
     "native enqueue did not activate both captured Sv32 roots on the DUT");
 }
 template<class Sim,class CaptureType>
@@ -1091,12 +1096,13 @@ std::pair<uint64_t,uint64_t> active_records(Sim &sim,Agent &agent,ReplayBus<Sim>
     if(n)wait_input(session/(stem+".capture"),session,response_timeout);
     const auto capture=n?CaptureType::read((session/(stem+".capture")).string(),true):first;
     if (n && continuation) {
-      auto satp=std::find_if(capture.trace.begin(),capture.trace.end(),[](const auto &action) {
-        return action.kind==Kind::write && action.address==GPU_REG_UCMD_VECTOR_SATP;
-      });
-      require(pte && pte->satps.size()==1 && satp!=capture.trace.end() && pte->satps.count(satp->value) &&
-        agent.drained(),"joint geometry continuation requires the original drained address space");
-      append_joint_memory(memory,*pte,satp->value,session,session/(stem+".append.memory"),
+      const auto satp=owner_enqueued_satp(capture);
+      // Preceding maintenance may use the kernel's ASID-0 identity root.
+      require(pte && satp==owner_enqueued_satp(first) && pte->satps.count(satp) && agent.drained() &&
+        std::all_of(pte->satps.begin(),pte->satps.end(),[satp](auto observed) {
+          return observed==satp || !((observed>>GPU_SATP_ASID_SHIFT)&GPU_SATP_ASID_MASK);
+        }),"joint geometry continuation requires the original drained address space");
+      append_joint_memory(memory,*pte,satp,session,session/(stem+".append.memory"),
         session/(stem+".append.ptes"),response_timeout);
       const auto baseline=output/(stem+".before.memory");
       const auto unpublished=baseline.string()+".tmp";

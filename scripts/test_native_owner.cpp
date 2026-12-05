@@ -678,6 +678,10 @@ int main() {
   require(c.discovery.size()==96,"complete native capture requires all 96 mandatory discovery words");
   std::istringstream valid(encode(c));const auto parsed=Capture::read(valid);
   require(parsed.trace.size()==c.trace.size() && parsed.discovery.size()==96,"capture decoding lost records");
+  auto maintenance=c;
+  maintenance.trace.insert(maintenance.trace.begin(),{Kind::write,GPU_REG_UCMD_VECTOR_SATP,0x80000100,0});
+  maintenance.validate();
+  require(owner_enqueued_satp(maintenance)==0x80000400,"enqueue SATP came from maintenance instead of owner launch");
   for(size_t i=0;i<c.discovery.size();++i) {
     auto q=c;q.discovery[i].value^=1;rejects([&]{q.validate();});
     q=c;q.discovery.erase(q.discovery.begin()+i);rejects([&]{q.validate();});
