@@ -117,3 +117,53 @@ block +551.516/+647.030 ps, typed fetch +223.136/+416.631 ps, sampler admission
 +116.537/+167.515 ps. The block result is carried by byte-identical emitted RTL;
 the four composed screens are fresh after the address cut. The wrapper maps
 199,144 cells. These screens do not qualify a whole-host clock or frame rate.
+
+## Protected Gallium compressed resource views
+
+The Linux driver checks the full 93-format GTF1 catalog after native descriptor
+preflight. It exposes compressed sampling to a checked Gallium geometry
+context through the existing driver-feature query. A two-CU GJP5 Verilator
+model based on `ba71bf952` supplied both discovery records over AXI.
+
+Gallium allocates ETC2/EAC and all fourteen linear and sRGB ASTC LDR footprints
+in block-aligned rows and planes. Transfers expose the original compressed
+bytes at mip and layer offsets. The checked snapshot retains each original
+GEM and derives the ASTC block dimensions from the image format before
+writing GXL1. ETC2/EAC use the existing packed 4×4 flag.
+
+The bound-view fixture checks all 28 ASTC format IDs at NPOT edges, including
+exact allocation ends, short rows and mismatched footprint metadata. The
+Gallium fixture checks compressed mip layouts, partial edge transfers and
+capability rejection. The ioctl fixture checks the ASTC feature gate, retained
+read-only texels, exact GXL1 words and retirement. Four focused Scala suites
+passed six ASTC and ETC2/EAC sampling or decoder tests.
+
+An original Mesa 22.3.6 Gallium PATCHES draw passed Linux ASan/UBSan preflight
+through DRM and Sv32. The five linked stages retained sRGB ASTC 5×4, ETC2 RGB8,
+ASTC 12×12, signed EAC RG11 and sRGB ETC2 RGBA8 views. The protected records
+matched both mips' format, footprint and original bytes after transfer. The
+CPU preflight observed a pending fence. Returned pixels and compressed-read
+fault recovery on the protected full host remain pending.
+
+Run the ASan/UBSan command on Linux with the pinned Mesa build available.
+
+```sh
+python3 -B scripts/test_gallium_resource_shapes.py
+python3 -B scripts/test_compute_feature_query.py
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_submit.py
+mkdir -p .artifacts
+out=$(mktemp -d "$PWD/.artifacts/p23-bound-view.XXXXXX")
+cc -std=c11 -Wall -Wextra -Werror -Idriver \
+  driver/tests/opengpu_compute_texture_bound_view_test.c -o "$out/texture_bound_view"
+"$out/texture_bound_view"
+
+out=$(mktemp -d "$PWD/.artifacts/p23-mesa-compressed.XXXXXX")
+mkdir "$out/session"
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+  --build "$out/build" --geometry-pixel-mask --geometry-gather-textures
+OPENGPU_TEST_COMPRESSED_GATHER=1 "$out/build/native-five-geometry" \
+  "$out/build/sources" --cpu-preflight "$out/session" --ordinary-gather-textures-0
+
+sbt -batch -J-Xmx8g -J-XX:ActiveProcessorCount=3 -Dopengpu.productQualification=0 \
+  'testOnly opengpu.graphics.AstcSamplingSpec opengpu.graphics.AstcLdrBlockDecoderSpec opengpu.graphics.AstcLdrGeneralBlockUnitSpec opengpu.graphics.TextureCompressedImageDecoderSpec'
+```

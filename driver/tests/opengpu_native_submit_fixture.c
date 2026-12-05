@@ -119,7 +119,7 @@ static struct native_kernel_session *running;
 #define OPENGPU_NATIVE_PROFILE_STORAGE_WORDS 113
 #endif
 struct native_kernel_profile {struct native_kernel_profile_word words[OPENGPU_NATIVE_PROFILE_STORAGE_WORDS];
-    struct opengpu_native_source_limits limits;u32 capabilities;bool advanced,missing;
+    struct opengpu_native_source_limits limits;u32 capabilities;bool advanced,missing,compressed_formats;
     unsigned word_count;
     struct opengpu_protected_tessellation_joint_profile joint;
     struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry;
@@ -612,9 +612,11 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
     u64 value=0;
     if(!p || !output || !p->limits.available || p->missing)return -EINVAL;
     if(param==OPENGPU_PARAM_DRIVER_FEATURES) {
-        if (p->joint_geometry.available)
+        if (p->joint_geometry.available) {
             value = OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY;
-        else if (!p->joint.available)
+            if (p->joint_geometry.checked_textures && p->compressed_formats)
+                value |= OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES;
+        } else if (!p->joint.available)
             value = OPENGPU_DRIVER_FEATURE_NATIVE_BINNED;
     }
     else if(param==OPENGPU_PARAM_CAPABILITIES)value=p->capabilities;
@@ -678,6 +680,7 @@ struct native_kernel_session *native_kernel_session_create_profile(uint32_t id,c
     s->gpu.hw.native_sources.capacity=p->limits.capacity;s->gpu.hw.native_sources.engines=p->limits.engines;
     s->gpu.hw.native_sources.frame=p->limits.frame;s->gpu.hw.native_advanced_blend_transport=p->advanced;
     s->joint_geometry_profile=p->joint_geometry;
+    s->gpu.hw.native_compressed_texture_formats=p->compressed_formats;
 #ifdef OPENGPU_NATIVE_MMIO
     s->gpu.hw.joint_tessellation=p->joint;
     s->gpu.hw.joint_geometry=p->joint_geometry;
@@ -1221,6 +1224,21 @@ static void test_joint_geometry_texture_submit(void)
     colored.binding.view.target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS;
     assert(joint_capture_textures((uintptr_t)&list,&captured)==-EINVAL && !captured);
     colored.binding.view.target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
+    colored.binding.view.format = OPENGPU_TEXTURE_FORMAT_COMPRESSED_SRGB8_ALPHA8_ASTC_5x4_KHR;
+    colored.binding.view.width = colored.binding.view.levels[0].width = 9;
+    colored.binding.view.height = colored.binding.view.levels[0].height = 5;
+    colored.binding.view.levels[0].row_pitch = 32;
+    colored.binding.view.levels[0].block_bytes = 16;
+    colored.binding.texels.bytes = 64;
+    word(image->gem.vaddr, 64, 0x12345678u);
+    word(image->gem.vaddr, 112, 0x89abcdefu);
+    assert(native_kernel_submit_joint_geometry(session,request,NULL,NULL)==-EOPNOTSUPP);
+    assert(!session->count && image->refs == 1 && !session->sync[1].fence);
+    session->gpu.hw.native_compressed_texture_formats = true;
+    colored.binding.texels.bytes--;
+    assert(native_kernel_submit_joint_geometry(session,request,NULL,NULL)==-EINVAL);
+    assert(!session->count && image->refs == 1 && !session->sync[1].fence);
+    colored.binding.texels.bytes++;
     assert(!native_kernel_submit_joint_geometry(session,request,NULL,NULL));
     assert(session->count==1 && image->refs==2 && session->sync[1].fence && request->joint.fence_seqno!=0xfeed);
     const struct opengpu_sched_job *job=native_record(session,0);
@@ -1235,11 +1253,19 @@ static void test_joint_geometry_texture_submit(void)
     assert(test_read_va(session, sampler) == OPENGPU_TEXTURE_SAMPLER_COLOR_MAGIC);
     assert(test_read_va(session, sampler + 4 * OPENGPU_TEXTURE_SAMPLER_BORDERFLOAT_R_WORD) == 0x3f400000u);
     assert(test_read_va(session, sampler + 4 * OPENGPU_TEXTURE_SAMPLER_BORDERINT_R_WORD) == 263);
+    const u32 image_view = test_read_va(session, texture_root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_IMAGESBASE_WORD);
+    const u32 level = test_read_va(session, image_view + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_LEVELSBASE_WORD);
+    assert(test_read_va(session, image_view + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_FORMAT_WORD) ==
+        OPENGPU_TEXTURE_FORMAT_COMPRESSED_SRGB8_ALPHA8_ASTC_5x4_KHR);
+    assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BLOCKWIDTH_WORD) == 5);
+    assert(test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BLOCKHEIGHT_WORD) == 4);
+    const u32 base = test_read_va(session, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BASE_WORD);
+    assert(test_read_va(session, base) == 0x12345678u && test_read_va(session, base + 48) == 0x89abcdefu);
     assert(!native_kernel_original_close(session,texels) && image->refs==1);
     assert(!native_kernel_retire(session,0,-ECANCELED));
     assert(!image->refs && !session->gpu.mmu.snapshot_leases && !session->context.vm.reservations);
     assert(!native_kernel_session_destroy(session));
-    puts("checked texture ioctl: combined96, border color, producer wait, placed GGA2, retained original and queued cancellation PASS (C only)");
+    puts("checked texture ioctl: combined96, compressed ASTC footprint, border color, producer wait and retirement PASS (C only)");
 }
 
 int OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN(void)

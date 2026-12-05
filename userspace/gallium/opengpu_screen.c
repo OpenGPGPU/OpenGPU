@@ -408,7 +408,8 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
         return sample_count <= opengpu_screen_joint_frame_limits(screen)->samples;
     if (opengpu_screen_joint_textures(screen) &&
         opengpu_gallium_sampled_mip_format(format, target, sample_count, storage_sample_count, bindings))
-        return true;
+        return opengpu_gallium_compressed_sampler_format(format) < 0 ||
+            pipe_opengpu_screen_native_compressed_textures(oscreen(screen)->gpu);
     const struct opengpu_native_frame_limits *limits = native_attachment_limits(screen, format, sample_count, bindings);
     if (limits) {
         const unsigned binding = opengpu_native_depth_format(format) >= 0 ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET;
@@ -502,7 +503,7 @@ static bool native_attachment_layout(struct pipe_screen *screen, const struct pi
         return false;
     *image = (struct opengpu_image_layout){
         .bytes = bytes, .format = format,
-        .texel_bytes = pixel_bytes, .levels = 1,
+        .block_bytes = pixel_bytes, .levels = 1,
         .level = {{.width = templ->width0, .height = templ->height0, .depth = 1,
                    .layers = 1, .planes = 1, .row_pitch = pitch, .plane_pitch = bytes}},
     };
@@ -541,7 +542,9 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
         bytes = image.bytes;
     } else if (opengpu_gallium_sampled_mip_format(templ->format, templ->target, templ->nr_samples,
                    templ->nr_storage_samples, templ->bind)) {
-        if (!opengpu_screen_joint_textures(screen) || !opengpu_gallium_sampled_mip_layout(templ, &image))
+        if (!screen_is_format_supported(screen, templ->format, templ->target,
+                templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
+            !opengpu_gallium_sampled_mip_layout(templ, &image))
             return NULL;
         bytes = image.bytes;
     } else

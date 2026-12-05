@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#define OPENGPU_GALLIUM_JOINT_GEOMETRY 1
 #include "../gallium/opengpu_screen.c"
 #include "opengpu_image_views.h"
 
@@ -9,6 +10,7 @@ struct pipe_opengpu_resource { uint32_t bytes, pitch; };
 static unsigned allocations;
 static unsigned buffer_allocations, image_allocations, linear_allocations;
 static int typed_images;
+static bool compressed_textures;
 static struct pipe_opengpu_resource backing;
 struct pipe_opengpu_resource *pipe_opengpu_resource_create(struct pipe_opengpu_screen *s, uint32_t bytes)
 { (void)s; ++allocations; ++buffer_allocations; backing.bytes=bytes; backing.pitch=0; return &backing; }
@@ -36,6 +38,59 @@ int pipe_opengpu_screen_compute_buffer_textures(const struct pipe_opengpu_screen
 int pipe_opengpu_screen_compute_buffer_images(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
 int pipe_opengpu_screen_compute_image_backings(const struct pipe_opengpu_screen *s) { (void)s; return typed_images; }
 uint32_t pipe_opengpu_screen_storage_alignment(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
+
+int pipe_opengpu_screen_native_compressed_textures(const struct pipe_opengpu_screen *s)
+{ (void)s; return compressed_textures; }
+
+static void check_compressed_layouts(struct opengpu_screen *screen)
+{
+    const struct {
+        enum pipe_format format;
+        unsigned native, width, height, bytes;
+        bool fixed_4x4;
+    } cases[] = {
+        {PIPE_FORMAT_ASTC_5x4_SRGB, 68, 5, 4, 16, false},
+        {PIPE_FORMAT_ASTC_12x12, 91, 12, 12, 16, false},
+        {PIPE_FORMAT_ETC2_R11_SNORM, 61, 4, 4, 8, true},
+        {PIPE_FORMAT_ETC2_SRGBA8, 59, 4, 4, 16, true},
+    };
+    screen->joint_frame.width = 640;
+    screen->joint_textures = true;
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const unsigned bw = cases[i].width, bh = cases[i].height, bytes = cases[i].bytes;
+        const struct pipe_resource info = {
+            .format = cases[i].format, .target = PIPE_TEXTURE_2D_ARRAY, .bind = PIPE_BIND_SAMPLER_VIEW,
+            .width0 = 2 * bw + 1, .height0 = bh + 1, .depth0 = 1, .array_size = 2, .last_level = 1,
+        };
+        unsigned before = allocations;
+        compressed_textures = false;
+        assert(!screen_is_format_supported(&screen->base, info.format, info.target, 0, 0, info.bind));
+        assert(!resource_create(&screen->base, &info) && allocations == before);
+        compressed_textures = true;
+        assert(screen_is_format_supported(&screen->base, info.format, info.target, 0, 0, info.bind));
+        assert(!screen_is_format_supported(&screen->base, info.format, PIPE_TEXTURE_3D, 0, 0, info.bind));
+        assert(!screen_is_format_supported(&screen->base, info.format, info.target, 4, 4, info.bind));
+        assert(!screen_is_format_supported(&screen->base, info.format, info.target, 0, 0, PIPE_BIND_SHADER_IMAGE));
+        struct pipe_resource *resource = resource_create(&screen->base, &info);
+        assert(resource && allocations == before + 1);
+        const struct opengpu_image_layout *layout = &opengpu_resource(resource)->image;
+        assert(layout->format == cases[i].native && layout->bytes == 384 && backing.bytes == 384);
+        assert(layout->block_bytes == bytes && layout->block_width == bw && layout->block_height == bh);
+        assert(layout->block_4x4 == cases[i].fixed_4x4);
+        assert(layout->level[0].row_pitch == 64 && layout->level[0].plane_pitch == 128);
+        assert(layout->level[1].offset == 256 && layout->level[1].plane_pitch == 64);
+        struct pipe_box edge = {.x = bw, .y = bh, .z = 1, .width = bw + 1, .height = 1, .depth = 1};
+        uint64_t first, end;
+        assert(opengpu_gallium_image_region(layout, &layout->level[0], &edge, &first, &end));
+        assert(first == 192 + bytes && end == 192 + 3 * bytes);
+        edge.width = 1;
+        assert(!opengpu_gallium_image_region(layout, &layout->level[0], &edge, &first, &end));
+        edge.width = bw;
+        edge.x++;
+        assert(!opengpu_gallium_image_region(layout, &layout->level[0], &edge, &first, &end));
+        resource_destroy(&screen->base, resource);
+    }
+}
 
 int main(void)
 {
@@ -139,7 +194,7 @@ int main(void)
             unsigned planes1=target==3?2:planes,planes2=target==3?1:planes;
             unsigned first_bytes=row0*height*planes;
             assert(layout->bytes==first_bytes+64*(height/2)*planes1+64*(height/4)*planes2);
-            assert(layout->levels==3 && layout->format==formats[f].native && layout->texel_bytes==formats[f].bytes);
+            assert(layout->levels==3 && layout->format==formats[f].native && layout->block_bytes==formats[f].bytes);
             assert(layout->level[1].offset==first_bytes && layout->level[1].row_pitch==64 &&
                 layout->level[1].plane_pitch==64*height/2 && layout->level[1].planes==planes1);
             struct pipe_image_view v={.resource=r,.format=t.format,.access=PIPE_IMAGE_ACCESS_READ_WRITE,
@@ -185,6 +240,7 @@ int main(void)
             opengpu_compute_image_view_valid(&view,39,opengpu_resource(r)->image.bytes));
         resource_destroy(&screen.base,r);
     }
-    puts("Gallium resource shape fixture: legacy + 52 typed mip/layer layouts PASS");
+    check_compressed_layouts(&screen);
+    puts("Gallium resource shape fixture: legacy, typed and compressed mip/layer layouts PASS");
     return 0;
 }

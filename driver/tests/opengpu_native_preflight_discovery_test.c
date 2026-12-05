@@ -14,8 +14,35 @@ static u32 read_register(void *context, u32 address)
     ++d->reads;
     return d->words[(address - 0x4e0u) / 4u];
 }
+static u32 read_formats(void *context, u32 address)
+{
+    assert(address >= 0x220u && address < 0x240u);
+    return read_register(context, address - 0x220u + 0x4e0u);
+}
+
+static void test_compressed_formats(void)
+{
+    const u32 canonical[] = {0x47544601u, 8u, 1u, 7u, 93u, 0xffffffffu, 0xffffffffu, 3u};
+    struct device d = { { 0 }, 0 };
+    for (unsigned int i = 0; i < 8; ++i)
+        d.words[i] = canonical[i];
+    assert(!opengpu_native_compressed_texture_formats_supported(false, 0x1000, &d, read_formats));
+    assert(!opengpu_native_compressed_texture_formats_supported(true, 0x23f, &d, read_formats));
+    assert(!d.reads);
+    assert(opengpu_native_compressed_texture_formats_supported(true, 0x240, &d, read_formats));
+    assert(d.reads == 8);
+    for (unsigned int i = 0; i < 8; ++i) {
+        d.words[i] ^= 1u;
+        assert(!opengpu_native_compressed_texture_formats_supported(true, 0x240, &d, read_formats));
+        d.words[i] = canonical[i];
+    }
+    d.words[4] = 65;
+    assert(!opengpu_native_compressed_texture_formats_supported(true, 0x240, &d, read_formats));
+}
+
 int main(void)
 {
+    test_compressed_formats();
     /* Literal software contract, independent of the generated encoder. */
     const u32 canonical[8] = { 0x474e5001u, 8u, 512u, 2048u,
                               2048u, 512u, 15u, 0u };

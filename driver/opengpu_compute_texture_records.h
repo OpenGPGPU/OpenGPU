@@ -61,9 +61,15 @@ struct opengpu_compute_texture_level_config {
     u32 width, height, depth, layers, block_bytes;
     unsigned long long allocation_limit, row_pitch, slice_pitch, layer_pitch;
     bool block_4x4;
-    u32 buffer_texels, samples, sample_pitch;
+    u32 buffer_texels, samples, sample_pitch, block_width, block_height;
     unsigned long long buffer_bytes;
 };
+
+static inline bool opengpu_compute_texture_astc_format(u32 format)
+{
+    return format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR &&
+        format <= OPENGPU_TEXTURE_FORMAT_COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR;
+}
 
 static inline bool opengpu_compute_texture_target_valid(u32 target)
 {
@@ -232,7 +238,7 @@ static inline bool opengpu_encode_compute_texture_image(
     unsigned long long first, end;
     bool volume, array, cube, cube_array, buffer, multisample;
     if (!words || !image || !opengpu_compute_texture_target_valid(image->target) ||
-        image->format > OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 ||
+        image->format >= OPENGPU_TEXTURE_FORMAT_COUNT ||
         (image->format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 && image->target > 1u) ||
         image->base_level > 15u || image->max_level > 15u ||
         image->max_level < image->base_level || image->swizzle_version > 1u)
@@ -285,6 +291,21 @@ static inline bool opengpu_encode_compute_texture_image(
     return true;
 }
 
+static inline u32 opengpu_texture_block_count(u32 texels, u32 footprint)
+{
+    return footprint ? (texels + footprint - 1u) / footprint : texels;
+}
+
+static inline u32 opengpu_compute_texture_level_columns(const struct opengpu_compute_texture_level_config *level)
+{
+    return opengpu_texture_block_count(level->width, level->block_4x4 ? 4u : level->block_width);
+}
+
+static inline u32 opengpu_compute_texture_level_rows(const struct opengpu_compute_texture_level_config *level)
+{
+    return opengpu_texture_block_count(level->height, level->block_4x4 ? 4u : level->block_height);
+}
+
 /* Prove the full level span using wide arithmetic. Device-specific dimensions,
  * image/level consistency and overlap between levels are checked separately. */
 static inline bool opengpu_encode_compute_texture_level(
@@ -293,7 +314,7 @@ static inline bool opengpu_encode_compute_texture_level(
 {
     u32 result[OPENGPU_COMPUTE_TEXTURE_LEVEL_WORDS] = {0};
     unsigned long long columns, rows, planes, slices, row_bytes, plane_span, end;
-    bool array, cube, cube_array, volume, packed_bytes, buffer, multisample;
+    bool array, cube, cube_array, volume, packed_bytes, buffer, multisample, explicit_block;
     if (!words || !level || !opengpu_compute_texture_target_valid(level->target) || level->level > 15u ||
         !level->width || !level->height || !level->depth || !level->layers ||
         level->width > 16383u || level->height > 16383u || level->depth > 16383u ||
@@ -307,6 +328,11 @@ static inline bool opengpu_encode_compute_texture_level(
     volume = level->target == 3u;
     buffer = level->target == OPENGPU_TEXTURE_BUFFER_TARGET;
     multisample = opengpu_compute_texture_target_multisample(level->target);
+    explicit_block = level->block_width || level->block_height;
+    if (explicit_block && (level->block_4x4 || volume || buffer || multisample ||
+        level->block_bytes != 16u || level->block_width < 4u || level->block_width > 12u ||
+        level->block_height < 4u || level->block_height > 12u))
+        return false;
     if (multisample ? ((level->samples != 2u && level->samples != 4u) ||
                       !level->sample_pitch || level->level || level->block_4x4)
                     : (level->samples || level->sample_pitch))
@@ -337,8 +363,8 @@ static inline bool opengpu_encode_compute_texture_level(
         if (end > level->allocation_limit) return false;
     } else {
         if (level->buffer_texels || level->buffer_bytes) return false;
-        columns = level->block_4x4 ? (level->width + 3u) / 4u : level->width;
-        rows = level->block_4x4 ? (level->height + 3u) / 4u : level->height;
+        columns = opengpu_compute_texture_level_columns(level);
+        rows = opengpu_compute_texture_level_rows(level);
         planes = opengpu_compute_texture_plane_count(level->target, level->layers);
         slices = volume ? level->depth : 1u;
         row_bytes = columns * level->block_bytes;
@@ -367,6 +393,8 @@ static inline bool opengpu_encode_compute_texture_level(
     result[23] = level->block_4x4 ? 1u : 0u; result[24] = level->block_bytes;
     result[25] = level->buffer_texels; result[26] = (u32)level->buffer_bytes;
     result[27] = (u32)(level->buffer_bytes >> 32);
+    result[OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BLOCKWIDTH_WORD] = level->block_width;
+    result[OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BLOCKHEIGHT_WORD] = level->block_height;
     result[OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_SAMPLES_WORD] = level->samples;
     result[OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_SAMPLEPITCH_WORD] = level->sample_pitch;
     for (unsigned i = 0; i < OPENGPU_COMPUTE_TEXTURE_LEVEL_WORDS; ++i) words[i] = result[i];

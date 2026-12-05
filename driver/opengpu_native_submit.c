@@ -928,6 +928,7 @@ struct joint_texture_capture {
     struct opengpu_compute_texture_level_config levels[OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS]
                                                      [OPENGPU_COMPUTE_TEXTURE_LEVEL_SLOTS];
     u32 count;
+    bool uses_astc;
 };
 
 static int joint_texture_binding(const struct drm_opengpu_joint_texture_binding *input,
@@ -1056,6 +1057,7 @@ static int joint_capture_textures(u64 pointer, struct joint_texture_capture **ou
         map->units[slot] = unit;
         map->active_mask |= 1u << slot;
         seen[stage][unit / 32u] |= bit;
+        capture->uses_astc |= opengpu_compute_texture_astc_format(input->view.format);
         target->bindings = capture->bindings[stage];
         target->binding_count++;
     }
@@ -1156,6 +1158,10 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
         ret = joint_capture_textures(texture_list, &textures);
         if (ret)
             return ret;
+        if (textures->uses_astc && !gpu->hw.native_compressed_texture_formats) {
+            kvfree(textures);
+            return -EOPNOTSUPP;
+        }
         captured.version = OPENGPU_TESSELLATION_JOINT_SUBMIT_VERSION;
     } else if (geometry && captured.version == OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_VERSION) {
         if (!geometry_profile.transform_feedback)

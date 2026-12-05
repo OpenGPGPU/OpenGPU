@@ -6,7 +6,8 @@
 
 /* Resolve a copied texture view against one already-authorized GPU binding.
  * levels[i].base is an offset from binding_base; allocation and identity fields
- * in the inputs are ignored. Inputs and outputs must be stable and disjoint.
+ * and explicit block footprints in the inputs are ignored. Keep inputs and
+ * outputs stable and disjoint.
  * This checks address arithmetic and layout, not GEM ownership, cache state,
  * aliases or lifetime. The caller must establish those separately. */
 static inline bool opengpu_compute_texture_bound_view(
@@ -17,6 +18,7 @@ static inline bool opengpu_compute_texture_bound_view(
     const struct opengpu_compute_texture_level_config *levels_in, u32 level_count,
     u32 binding_base, unsigned long long binding_size)
 {
+    const struct opengpu_compute_texture_format_info *format;
     struct opengpu_compute_texture_image_config image;
     struct opengpu_compute_texture_sampler_config sampler;
     unsigned long long limit = (unsigned long long)binding_base + binding_size;
@@ -42,6 +44,7 @@ static inline bool opengpu_compute_texture_bound_view(
         (image.target != OPENGPU_TEXTURE_BUFFER_TARGET &&
          !opengpu_compute_texture_sampler_valid(&sampler)))
         return false;
+    format = &opengpu_compute_texture_formats[image.format];
     for (u32 i = 0; i < level_count; ++i) {
         struct opengpu_compute_texture_level_config level = levels_in[i];
         unsigned long long address = (unsigned long long)binding_base + level.base;
@@ -51,6 +54,7 @@ static inline bool opengpu_compute_texture_bound_view(
         seen |= 1u << level.level;
         level.context=0; level.pass=0; level.generation=0; level.handle=level.level;
         level.allocation_base=binding_base; level.allocation_limit=limit; level.base=(u32)address;
+        level.block_width = format->block_width; level.block_height = format->block_height;
         if (!opengpu_validate_compute_texture_levels(&image, &level, 1, level.level, false))
             return false;
     }
@@ -59,6 +63,7 @@ static inline bool opengpu_compute_texture_bound_view(
         level.context=0; level.pass=0; level.generation=0; level.handle=level.level;
         level.allocation_base=binding_base; level.allocation_limit=limit;
         level.base=(u32)((unsigned long long)binding_base + level.base);
+        level.block_width = format->block_width; level.block_height = format->block_height;
         out_levels[i] = level;
     }
     *out = (struct opengpu_compute_texture_table_entry) {

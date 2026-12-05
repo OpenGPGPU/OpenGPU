@@ -278,7 +278,7 @@ int main(void)
         for (unsigned i = 0; i < 16; ++i) {
             struct opengpu_compute_texture_image_config bad = image;
             if (i == 0) bad.target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY + 1u;
-            if (i == 1) bad.format = OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR;
+            if (i == 1) bad.format = OPENGPU_TEXTURE_FORMAT_COUNT;
             if (i == 2) { bad.target = 3; bad.format = 49; }
             if (i == 3) bad.width = 0;
             if (i == 4) bad.height = 16384;

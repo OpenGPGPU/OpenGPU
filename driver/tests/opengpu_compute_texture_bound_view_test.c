@@ -3,8 +3,58 @@
 #include <string.h>
 #include "../opengpu_compute_texture_bound_view.h"
 #include "../opengpu_texture_image_level_abi.h"
+
+static void test_astc_bound_views(void)
+{
+    static const unsigned char footprints[][2] = {
+        {4, 4}, {5, 4}, {5, 5}, {6, 5}, {6, 6}, {8, 5}, {8, 6},
+        {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12},
+    };
+    const u32 base = 0x10000;
+    const u32 level_offset = 128 + 64 + 128 + 64;
+    struct opengpu_compute_texture_sampler_config sampler = {0};
+    struct opengpu_compute_texture_table_entry view, original;
+    struct opengpu_compute_texture_level_config level, bound, original_bound;
+    unsigned char table[128 + 2304];
+
+    for (u32 i = 0; i < sizeof(footprints) / sizeof(footprints[0]); ++i) {
+        for (u32 srgb = 0; srgb < 2; ++srgb) {
+            const u32 bw = footprints[i][0], bh = footprints[i][1];
+            const struct opengpu_compute_texture_image_config image = {
+                .format = 65 + 2 * i + srgb, .target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY,
+                .width = 2 * bw - 1, .height = bh + 1, .depth = 1, .layers = 2,
+            };
+            level = (struct opengpu_compute_texture_level_config) {
+                .target = image.target, .width = image.width, .height = image.height,
+                .depth = 1, .layers = image.layers, .base = 32,
+                .block_bytes = 16, .row_pitch = 64, .layer_pitch = 128,
+            };
+            assert(opengpu_compute_texture_bound_view(&view, &bound, 1, &image, &sampler, &level, 1, base, 256));
+            assert(bound.block_width == bw && bound.block_height == bh);
+            assert(opengpu_build_compute_texture_tables(table, sizeof(table), 0x8000, 7, 11, 13, &view, 1));
+            const unsigned char *record = table + level_offset;
+            assert(record[4 * 23] == 0 && record[4 * 24] == 16);
+            assert(record[4 * 28] == bw && record[4 * 29] == bh);
+            assert(record[4 * 30] == 0 && record[4 * 31] == 0);
+
+            memcpy(&original, &view, sizeof(view));
+            memcpy(&original_bound, &bound, sizeof(bound));
+            assert(!opengpu_compute_texture_bound_view(&view, &bound, 1, &image, &sampler, &level, 1, base, 255));
+            assert(!memcmp(&view, &original, sizeof(view)) && !memcmp(&bound, &original_bound, sizeof(bound)));
+            level.row_pitch = 31;
+            assert(!opengpu_compute_texture_bound_view(&view, &bound, 1, &image, &sampler, &level, 1, base, 256));
+            level.row_pitch = 64;
+            level.block_4x4 = true;
+            assert(!opengpu_compute_texture_bound_view(&view, &bound, 1, &image, &sampler, &level, 1, base, 256));
+            bound.block_width++;
+            assert(!opengpu_build_compute_texture_tables(table, sizeof(table), 0x8000, 7, 11, 13, &view, 1));
+        }
+    }
+}
+
 int main(void)
 {
+    test_astc_bound_views();
     struct opengpu_compute_texture_image_config image = {
         .format=3, .width=4, .height=4, .depth=1, .layers=1, .max_level=2,
     };
