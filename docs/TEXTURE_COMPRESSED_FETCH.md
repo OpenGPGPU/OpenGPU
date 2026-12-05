@@ -251,11 +251,11 @@ The device recipe compares a signature of all four decoded components from
 the original VS, TES, GS and FS programs against the four returned
 multisample attachments. The TCS uses a constant ETC2 control texture.
 Isolines sample mip 1 and triangles sample mip 0. On the assertion-enabled
-dual-CU GJP5 model built at `dd25b1820`, the ordinary Gallium isoline draw
-for compressed format set 0 verified five compressed mip views, all four
-multisampled attachments and acknowledged retirement at 82,974 service
-cycles. The other device matrix cases, public GL exposure and product timing
-remain pending.
+dual-CU GJP5 model built at `dd25b1820`, the ordinary Gallium draws for
+compressed format set 0 verified five compressed mip views, all four
+multisampled attachments and acknowledged retirement. The isoline draw
+retired in 82,974 service cycles and the triangle draw in 91,848. The other
+device matrix cases, public GL exposure and product timing remain pending.
 
 ```sh
 sbt -batch -Dopengpu.simBackend=verilator \
