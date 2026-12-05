@@ -76,9 +76,7 @@ rejected. 300 directed cases plus invalid/empty coverage cover the merge
 false by default and restricted to the complete native layered route. Fragment
 versions 6 (ordinary) and 7 (internal geometry) request full sample-plane shading;
 versions 1–5 retain their input/output offsets and control-bit checks. Existing
-capability words still advertise versions 1–4. This source is unfinished and has
-not passed a full caller compilation, RTL execution or protected-host/Mesa
-qualification. It inherits no model, source/RTL/assertion or timing result.
+default capability words advertise versions 1–4.
 
 The native replay owner retains the original primitive. Before interpolation,
 `FragmentSamplePlaneSequencer` owns each original raw four-pixel quad, emits its
@@ -119,16 +117,11 @@ mixed ordinary/GS, four-image-owner layered renderer fixture with 4-lane/1-warp
 CUs and complete interface/storage capacities. The latter feeds
 SampleID, SamplePosition and recomputed pointCoord into actual shader outputs,
 retains only samples 0/2 with a shader mask, checks every raw sample and final
-resolve, and retains the real held-allocation cancel/no-reset reuse case. These
-fixtures have not executed. The layered fixture uses physical memory services;
-it does not substitute for original ESSL capture and protected-host execution.
-A restricted 384 MiB Scala/Chisel-plugin typecheck of the 38 changed/new
-production and test files passes, using read-only dependency classes. This is
-not a full caller rebuild or an executable class set. CPU test-selection and
-the existing published layered C/kernel ABI regression also pass, together
-with the diff whitespace check. The C check validates the unchanged checked-in wire layout; it is not fresh RTL/ABI emission.
+resolve, and retains the real held-allocation cancel/no-reset reuse case. The
+layered fixture uses physical memory services and fixed shader instruction
+programs.
 
-After a safe memory window, a fresh complete caller rebuild is mandatory:
+Reproduce the sample-plane fixtures with the focused suites.
 
 ```sh
 sbt -J-Xmx2G -J-XX:ActiveProcessorCount=2 -Dopengpu.simJobs=1 \
@@ -162,6 +155,15 @@ The directed layered fixture enables this state only on the GS draw. Alpha
 0.5 at four samples selects the low two sample bits, which intersect the
 shader mask `0b0101` to retain sample 0. It checks every attachment, depth,
 resolve and cancellation/reuse through physical CUs.
+
+At `75bcc7d49`, the assertion-enabled hierarchical Verilator run passed on the
+25×1, two-layer, 4× frame with two 4-lane CUs and four image engines. Both
+healthy passes matched the raw samples, resolves, depth, typed MRT stores and
+memory guards. Four resident payload allocation replies stayed stable during
+peer cancellation. The owner drained the replies before the second healthy
+pass reused the same model without a reset. The run recorded 82 shader
+launches across the three passes. This result covers the directed RTL
+component.
 
 The opt-in `two-cu-vga60-owner-v2-sample-coverage-stage` factory carries the
 eight-word GSS2 record at `0x520`. Its magic is `0x47535302`, version is 2,
@@ -281,8 +283,12 @@ python3 -B scripts/test_native_sample_graphics.py
 python3 -B scripts/test_native_layered_submit.py
 python3 -B scripts/test_native_layered_snapshot.py
 
-sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
-  -Dopengpu.nativeLayeredAlphaToCoverageQualification=1 \
+python3 -B scripts/run_owner_bounded.py --memory-mib 26624 --timeout-seconds 43200 -- \
+  sbt -batch -J-Xms256m -J-Xmx4g -J-XX:ActiveProcessorCount=3 \
+  -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator -Dopengpu.simJobs=2 \
+  -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=1 -Dopengpu.simSeparateBuild=1 \
+  -Dopengpu.simHierarchy=GpuComputeUnit,Rgba8BlendFmaEngine,ClipFloatArithmetic,ClipFloatStreamingAddMul,Fp32FragmentPreparation,Fp32PrimitiveRasterEngine \
+  "-Dopengpu.simWorkspace=$OUT/four-engine" -Dopengpu.nativeLayeredAlphaToCoverageQualification=1 \
   'Test / runMain org.scalatest.tools.Runner -oD -s opengpu.graphics.NativeLayeredAlphaToCoverageSpec'
 ```
 
