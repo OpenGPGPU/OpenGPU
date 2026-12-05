@@ -361,7 +361,7 @@ class SixStageTextureSpec extends AnyFlatSpec {
       }
     }
   }
-  it should "gather and query size with a checked depth comparison binding" in {
+  it should "filter, gather and query size with a checked depth comparison binding" in {
     val config = GpuConfig(lanes = 4, warps = 2)
     simulate(new NativeShaderTextureUnit(config, stage = 1, sixStageTexture = true)) { d =>
       val t = new Driver(d, 1); t.install(); t.clear()
@@ -396,12 +396,19 @@ class SixStageTextureSpec extends AnyFlatSpec {
           24 -> 2
         )
       ) t.put(levels + word * 4, data)
+      t.put(samplers + 7 * 4, 1)
+      t.put(samplers + 8 * 4, 1)
       t.put(samplers + 14 * 4, 1)
       t.put(samplers + 15 * 4, 1)
       t.put(lastLayer, BigInt(0xc0004000L))
       t.put(lastLayer + rowPitch, BigInt(0x4000c000L))
       val parameters = Seq[BigInt](0x3f000000, 0x3f000000, 0, 0x3f800000, 0x3f000000) ++ Seq.fill[BigInt](11)(0)
       t.parameters(parameters)
+
+      val beforeFilter = t.memory.seen.size
+      t.issue(4, 95, 5); t.finish(0x3f000000)
+      val filtered = t.memory.seen.drop(beforeFilter).filter(_.address >= allocation).map(_.address).toSet
+      assert(filtered == Set(lastLayer, lastLayer + rowPitch), "comparison filtering read outside the selected layer")
 
       for ((expected, tap) <- Seq[BigInt](0x3f800000, 0, 0x3f800000, 0).zipWithIndex) {
         val before = t.memory.seen.size
@@ -419,6 +426,7 @@ class SixStageTextureSpec extends AnyFlatSpec {
       t.clear(); t.parameters(parameters)
       val beforeMismatch = t.memory.seen.size
       t.issue(28, 95, 4, 0); t.finish(0, success = false, hardFault = true)
+      t.issue(4, 95, 5); t.finish(0, success = false, hardFault = true)
       assert(t.memory.seen.drop(beforeMismatch).forall(_.address < allocation))
     }
   }

@@ -19,6 +19,7 @@ static inline unsigned opengpu_checked_texture_function(unsigned opcode)
 {
     switch (opcode) {
     case TGSI_OPCODE_TEX:
+    case TGSI_OPCODE_TEX2:
     case TGSI_OPCODE_TXL:
     case TGSI_OPCODE_TXL2: return 4;
     case TGSI_OPCODE_TXF:
@@ -52,7 +53,17 @@ static inline bool opengpu_checked_gather_decode_shape(unsigned target, struct o
 
 static inline unsigned opengpu_checked_texture_sources(unsigned opcode)
 {
-    return opcode == TGSI_OPCODE_TG4 || opcode == TGSI_OPCODE_TXL2 ? 3u : 2u;
+    return opcode == TGSI_OPCODE_TG4 || opcode == TGSI_OPCODE_TEX2 || opcode == TGSI_OPCODE_TXL2 ? 3u : 2u;
+}
+
+static inline unsigned opengpu_checked_texture_reference_channel(unsigned target)
+{
+    switch (target) {
+    case TGSI_TEXTURE_SHADOW2D: return 2;
+    case TGSI_TEXTURE_SHADOW2D_ARRAY: return 3;
+    case TGSI_TEXTURE_SHADOWCUBE_ARRAY: return 0;
+    default: return OPENGPU_TEXTURE_UNUSED_CHANNEL;
+    }
 }
 
 static inline bool opengpu_checked_texture_multisample(unsigned target)
@@ -101,6 +112,15 @@ static inline bool opengpu_checked_texture_token(unsigned opcode, const struct t
         return opengpu_checked_texture_size_mask(texture->Texture) != 0;
     if (opengpu_checked_texture_multisample(texture->Texture))
         return opcode == TGSI_OPCODE_TXF;
+    if (texture->Texture == TGSI_TEXTURE_SHADOWCUBE_ARRAY)
+        return opcode == TGSI_OPCODE_TEX2 && texture->ReturnType == TGSI_RETURN_TYPE_FLOAT;
+    if (texture->Texture == TGSI_TEXTURE_SHADOW2D_ARRAY)
+        return opcode == TGSI_OPCODE_TEX && texture->ReturnType == TGSI_RETURN_TYPE_FLOAT;
+    if (texture->Texture == TGSI_TEXTURE_SHADOW2D)
+        return (opcode == TGSI_OPCODE_TEX || opcode == TGSI_OPCODE_TXL) &&
+            texture->ReturnType == TGSI_RETURN_TYPE_FLOAT;
+    if (opcode == TGSI_OPCODE_TEX2)
+        return false;
     if (opcode == TGSI_OPCODE_TXL2)
         return texture->Texture == TGSI_TEXTURE_CUBE_ARRAY;
     if (texture->Texture == TGSI_TEXTURE_CUBE_ARRAY)

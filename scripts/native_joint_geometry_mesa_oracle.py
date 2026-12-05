@@ -984,26 +984,28 @@ def verify_gather_programs(code):
 
 def verify_shadow_gather_programs(code, domain):
     require(len(code) == 5 and domain in range(3), 'incomplete linked shadow gather program set')
-    control = (12, 20, 4)[domain]
+    gather_control = (12, 20, 4)[domain]
     for stage, program in enumerate(code):
-        expected = [(28, tap) for tap in range(4)]
+        expected = [(4, 0), *((28, tap) for tap in range(4))]
         if stage == 3:
             expected.extend((6, c) for c in range(3 if domain else 2))
-        require(texture_program_outputs(program, stage, (4, 5, 6, 28, 29)) == expected,
-                f'original shadow gather emitted the wrong operations for stage {stage}')
+        require(sorted(texture_program_outputs(program, stage, (4, 5, 6, 28, 29))) == sorted(expected),
+                f'original shadow sampling emitted the wrong operations for stage {stage}')
         words = [word for word, in struct.iter_unpack('<I', program)]
         scalar = stage == 3
         opcode, shift = (0x0b, 25) if scalar else (0x2b, 26)
-        first_tap = next(i for i, word in enumerate(words) if word & 0x7f == opcode and word >> shift == 28)
-        setup = words[max(0, first_tap - 4):first_tap]
-        if scalar:
-            valid = (control << 20 | 27 << 7 | 0x13) in setup
-        else:
-            # Vector emitters can splat a signed five-bit immediate or copy x10 into v27.
-            immediate = 0x5e003dd7 | control << 15
-            scalar_load = control << 20 | 10 << 7 | 0x13
-            valid = (control < 16 and immediate in setup) or (scalar_load, 0x5e054dd7) in zip(setup, setup[1:])
-        require(valid, f'original stage {stage} lost the shadow flag or offset mode')
+        sample_control = 5 if domain == 0 and stage != 4 else 4
+        for function, control in ((28, gather_control), (4, sample_control)):
+            operation = next(i for i, word in enumerate(words) if word & 0x7f == opcode and word >> shift == function)
+            setup = words[max(0, operation - 4):operation]
+            if scalar:
+                valid = (control << 20 | 27 << 7 | 0x13) in setup
+            else:
+                # Vector emitters can splat a signed five-bit immediate or copy x10 into v27.
+                immediate = 0x5e003dd7 | control << 15
+                scalar_load = control << 20 | 10 << 7 | 0x13
+                valid = (control < 16 and immediate in setup) or (scalar_load, 0x5e054dd7) in zip(setup, setup[1:])
+            require(valid, f'original stage {stage} texture function {function} lost comparison or sampling mode')
 
 
 def verify_layered_programs(code, domain):
@@ -1064,6 +1066,12 @@ def gather_texel_value(domain, stage, tap, channel):
     return bits(byte / 255)
 
 
+def shadow_depth_passes(domain, stage, x, y):
+    plane = (0, 1, 10)[domain]
+    depth = 0xc000 if stage == 4 or (x + 2 * y + stage + plane) & 2 else 0x4000
+    return 0.5 < depth / 65535
+
+
 def shadow_gather_value(domain, stage, tap):
     footprint = ((0, 1), (1, 1), (1, 0), (0, 0))
     if domain == 1:
@@ -1073,9 +1081,13 @@ def shadow_gather_value(domain, stage, tap):
         if domain == 0:
             dx, dy = dx + 3, dy - 1
     x, y = (1 + dx) % 4, (1 + dy) % 4
-    plane = (0, 1, 10)[domain]
-    depth = 0xc000 if stage == 4 or (x + 2 * y + stage + plane) & 2 else 0x4000
-    return bits(float(0.5 < depth / 65535))
+    return bits(float(shadow_depth_passes(domain, stage, x, y)))
+
+
+def shadow_lookup_signature(domain, stage, tap):
+    # (0.5, 0.5) selects equal weights for the four central texels.
+    count = sum(shadow_depth_passes(domain, stage, x, y) for y in (1, 2) for x in (1, 2))
+    return shadow_gather_value(domain, stage, tap) ^ bits(count / 4)
 
 
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
@@ -1168,10 +1180,10 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
             fragment_gather = gather_texel_value(tessellation_domain, 1, 3, 70)
         elif shadow_gather_textures:
             require(tessellation_domain in range(3), 'shadow gather oracle requires the original three-domain recipe')
-            texture_values = (shadow_gather_value(tessellation_domain, 5, 1),
-                              shadow_gather_value(tessellation_domain, 3, 2), 2 if tessellation_domain else 4,
-                              shadow_gather_value(tessellation_domain, 0, 3))
-            fragment_gather = shadow_gather_value(tessellation_domain, 1, 3)
+            texture_values = (shadow_lookup_signature(tessellation_domain, 5, 1),
+                              shadow_lookup_signature(tessellation_domain, 3, 2), 2 if tessellation_domain else 4,
+                              shadow_lookup_signature(tessellation_domain, 0, 3))
+            fragment_gather = shadow_lookup_signature(tessellation_domain, 1, 3)
         else:
             size = 2 if buffer_textures else 1
             texture_values = (bits(1.0), bits(1.0), size, bits(1.0))

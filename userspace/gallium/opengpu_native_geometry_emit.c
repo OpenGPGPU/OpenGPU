@@ -442,8 +442,12 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
         b->samplers,in->Texture.Texture,&unit))return -1;
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
     const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
-    const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY;
+    const unsigned reference_channel = opengpu_checked_texture_reference_channel(in->Texture.Texture);
+    const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
+    const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY ||
+        in->Texture.Texture == TGSI_TEXTURE_SHADOWCUBE_ARRAY;
     const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY ||
+        in->Texture.Texture == TGSI_TEXTURE_SHADOW2D_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY_MSAA;
     if(gather){
         if(gather_parameters(b,in))return -1;
@@ -455,7 +459,6 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
             control=27;
         }
     }else {
-        unsigned lod=0;
         if(source(b,coord,0,26,&unused)||(!buffer&&source(b,coord,1,27,&unused)))return -1;
         put(b,geo(3,0,26,buffer?0:27));
         if (array && ((cube_array && source(b,coord,2,26,&unused)) ||
@@ -463,15 +466,19 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
         put(b,geo(3,0,cube_array ? 26 : 0,array ? 27 : 0)|(1u<<12));
         const bool separate_lod = op == TGSI_OPCODE_TXL2;
         const bool sample_lod = op == TGSI_OPCODE_TXL || separate_lod;
-        if(!buffer&&!multisample&&(sample_lod||op==TGSI_OPCODE_TXF)){
-            if(source(b,coord+separate_lod,separate_lod ? 0 : 3,27,&unused))return -1;
-            lod=27;
-        }
-        put(b,geo(3,0,0,lod)|(2u<<12));
+        const bool explicit_lod = !buffer && !multisample && (sample_lod || op == TGSI_OPCODE_TXF);
+        if (shadow && source(b, coord + (op == TGSI_OPCODE_TEX2), reference_channel, 26, &unused))
+            return -1;
+        if (explicit_lod && source(b, coord + separate_lod, separate_lod ? 0 : 3, 27, &unused))
+            return -1;
+        put(b,geo(3,0,shadow ? 26 : 0,explicit_lod ? 27 : 0)|(2u<<12));
         if(multisample&&source(b,coord,3,26,&unused))return -1;
         put(b,geo(3,0,multisample ? 26 : 0,0)|(3u<<12));
         for(unsigned pair=4;pair<8;++pair)put(b,geo(3,0,0,0)|(pair<<12));
-        if(sample_lod){constant(b,27,1);control=27;}
+        if (sample_lod || shadow) {
+            constant(b, 27, (sample_lod ? 1u : 0u) | (shadow ? 4u : 0u));
+            control = 27;
+        }
     }
     if(sampler->Register.Indirect){
         const unsigned address=OPENGPU_CHECKED_SAMPLER_ADDRESS;
@@ -481,7 +488,7 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
     }else constant(b,26,unit);
     for(unsigned component=0;component<4;++component){
         if(!(dest->WriteMask&(1u<<component)))continue;
-        put(b,geo(function,22+component,26,control)|(component<<12));
+        put(b,geo(function,22+component,26,control)|((shadow ? 0 : component)<<12));
         if(assign(b,dest,component,22+component,(struct value){0}))return -1;
     }
     return b->failed?-1:0;
