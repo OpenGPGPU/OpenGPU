@@ -121,9 +121,12 @@ units, depth test and 4× D24S8 attachment from the Gallium draw. Linux ASan/UBS
 DRM and Sv32 preflight passed. The independent walk matched the raster and
 depth-test words, the original depth GEM and five original shader programs.
 The separate depth and stencil clears produced the expected packed samples
-and preserved the allocation guard. The pending GJP5 replay checks exact D24
-and MRT samples, packed stencil preservation, retirement and acknowledged
-cleanup.
+and preserved the allocation guard. The assertion-enabled dual-CU GJP5 replay
+at RTL revision `ba71bf952` retired in 110,115 service cycles with polygon offset
+factor 0.5 and units −262,144. The independent oracle matched the three passing
+samples at `(1, 1, 0)`, `(1, 1, 2)` and `(1, 2, 0)` in packed D24S8 and all four
+multisampled color targets. It also checked stencil preservation, allocation
+guards, retirement and acknowledged cleanup.
 
 ```sh
 python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
