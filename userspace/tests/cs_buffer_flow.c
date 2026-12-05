@@ -80,7 +80,7 @@ static void export_data(const struct buffer_job *j, const char *phase)
 }
 static void export_records(struct buffer_job *j, const struct drm_opengpu_compute_uniform_resources *gum)
 {
-    if (j->input->with_indirect) return;
+    if (j->input->with_indirect || j->input->texture_version) return;
     if (!buffer_artifacts || (kernel_admissions != 1 && (!gum || uniform_submissions))) return;
     j->capture = gum ? "buffers-uniforms" : "buffers";
     struct drm_opengpu_compute_image_resources command = j->input->command;

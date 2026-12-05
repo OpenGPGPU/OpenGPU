@@ -23,6 +23,7 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
     case _                                                             => ()
   }
   private val mask32 = (BigInt(1) << 32) - 1
+  private val checked = sys.props.get("opengpu.galliumCheckedTextureArrayQualification").contains("1")
   private val names = Vector("full32", "low16", "middle16", "high16", "mixed16", "rgba")
   private def units(name: String): Vector[Int] = name match {
     case "full32"   => (16 until 48).toVector
@@ -45,8 +46,15 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
     (value ^ BigInt(api) * 0x10203) & mask32
   }
 
-  it should "execute retained global texture remapping and preserve dead-result typed fetch faults on two CUs" in {
-    require(sys.props.get("opengpu.galliumTextureNamespaceQualification").contains("1"), "explicit qualification only")
+  private val qualification =
+    if (checked) "execute linked compute sampler arrays and recover after an unbound selection on two CUs"
+    else "execute retained global texture remapping and preserve dead-result typed fetch faults on two CUs"
+
+  it should qualification in {
+    require(
+      checked || sys.props.get("opengpu.galliumTextureNamespaceQualification").contains("1"),
+      "explicit qualification only"
+    )
     val directory = Paths.get(
       sys.props.getOrElse(
         "opengpu.galliumTextureNamespaceInputs",
@@ -63,21 +71,27 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         .getOrElse(throw new IllegalArgumentException(s"missing $prefix $key"))
         .toLong
       def bytes(suffix: String): Array[Byte] = Files.readAllBytes(directory.resolve(s"$prefix.$suffix"))
-      require(n("active") == units(name).size && n("epoch") == epoch)
-      require((0 until n("active").toInt).map(i => n(s"sampler.$i.api").toInt).toSet == units(name).toSet)
-      require((0 until 4).map(i => n(s"storage.$i.api")).toSet == Set(0L, 1L, 2L, 3L))
+      val api = if (checked) (if (epoch == 3) Set(8, 43) else Set(8, 23, 43)) else units(name).toSet
+      require(n("active") == api.size && n("epoch") == epoch)
+      require((0 until n("active").toInt).map(i => n(s"sampler.$i.api").toInt).toSet == api)
+      val storageUnits = if (checked) 2 else 4
+      require((0 until storageUnits).map(i => n(s"storage.$i.api").toInt).toSet == (0 until storageUnits).toSet)
+      if (checked) require(n("texture.version") == 2 && n("grid.x") == 2)
     }
-    val inputs = (for (name <- names; epoch <- 1 to 2) yield Input(name, epoch)).toVector
+    val inputs =
+      if (checked) (1 to 4).map(Input("checked-arrays", _)).toVector
+      else (for (name <- names; epoch <- 1 to 2) yield Input(name, epoch)).toVector
     def words(bytes: Array[Byte]): Vector[BigInt] = {
       require(bytes.nonEmpty && bytes.length % 4 == 0 && bytes.length <= 2048)
       bytes.grouped(4).map(b => (0 until 4).map(i => BigInt(b(i) & 255) << (8 * i)).sum).toVector
     }
-    val dead = words(Files.readAllBytes(directory.resolve("unused-fetch.shader")))
-    val bounds = words(Files.readAllBytes(directory.resolve("unused-fault.shader")))
-    require(
-      Seq(dead, bounds).forall(w => w.count(x => (x & 127) == 0x2b && (x >> 26) == 5) == 1),
-      "a dead result must retain its complete checked typed fetch"
-    )
+    val dead = if (checked) Vector.empty else words(Files.readAllBytes(directory.resolve("unused-fetch.shader")))
+    val bounds = if (checked) Vector.empty else words(Files.readAllBytes(directory.resolve("unused-fault.shader")))
+    if (!checked)
+      require(
+        Seq(dead, bounds).forall(w => w.count(x => (x & 127) == 0x2b && (x >> 26) == 5) == 1),
+        "a dead result must retain its complete checked typed fetch"
+      )
     val config = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
     simulate(
       new GpuSystem(
@@ -88,6 +102,7 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         enableUnifiedCommands = true,
         storageAvailable = true,
         computeTextureAvailable = true,
+        checkedComputeTextures = checked,
         instructionCacheSets = 4,
         instructionCacheWays = 1,
         vectorCacheSets = 4,
@@ -103,11 +118,14 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
       var cycle = 0; var totalTraps = 0; var totalWrites = 0; var totalOutputs = 0
       case class Reply(id: BigInt, at: Long, data: BigInt, mask: BigInt, write: Boolean, fault: Boolean, due: Int)
       val pending = mutable.Queue.empty[Reply]
-      val scenarios = inputs.map(i => (i, "healthy")) ++ Vector(
-        (inputs.find(i => i.name == "full32" && i.epoch == 1).get, "bounds"),
-        (inputs.find(i => i.name == "rgba" && i.epoch == 1).get, "tail-fault"),
-        (inputs.find(i => i.name == "rgba" && i.epoch == 2).get, "recover")
-      )
+      val scenarios =
+        if (checked) inputs.map(i => (i, if (i.epoch == 3) "unbound" else "healthy"))
+        else
+          inputs.map(i => (i, "healthy")) ++ Vector(
+            (inputs.find(i => i.name == "full32" && i.epoch == 1).get, "bounds"),
+            (inputs.find(i => i.name == "rgba" && i.epoch == 1).get, "tail-fault"),
+            (inputs.find(i => i.name == "rgba" && i.epoch == 2).get, "recover")
+          )
       for (((input, mode), index) <- scenarios.zipWithIndex) {
         val phase = index + 1; val root = 0x01000000L + phase * 0x100000L
         var nextPhysical = 0x20000000L + phase * 0x1000000L
@@ -131,28 +149,35 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
           bytes.zipWithIndex.foreach { case (b, i) => memory(page(virtual + i, writable)) = b & 255 }
         val textureRoot = input.n("texture.root"); val storageRoot = input.n("storage.root")
         install(textureRoot, input.bytes("textures")); install(storageRoot, input.bytes("storage"))
+        val textureLines = mutable.Map.empty[Long, Int]
         for (segment <- 0 until input.n("segments").toInt) {
           val bytes = input.bytes(s"memory$segment"); require(bytes.length == input.n(s"memory.$segment.bytes"))
           val slot = input.n(s"memory.$segment.slot").toInt
-          install(input.n(s"memory.$segment.va"), bytes, slot >= 35 && slot <= 38)
+          val address = input.n(s"memory.$segment.va")
+          install(address, bytes, if (checked) slot == 36 else slot >= 35 && slot <= 38)
+          if (checked && slot >= 3 && slot <= 34) textureLines(translated(address) & ~63L) = slot
         }
         val code = if (mode == "bounds") bounds else if (mode == "tail-fault") dead else words(input.bytes("shader"))
-        val pc =
-          0x1000L + (if (mode == "bounds") 6 else if (mode == "tail-fault") 7 else names.indexOf(input.name)) * 0x1000L
+        val pc = 0x1000L + (if (checked) 0
+                            else if (mode == "bounds") 6
+                            else if (mode == "tail-fault") 7
+                            else names.indexOf(input.name)) * 0x1000L
         for (i <- 0 until 512) put(pc + i * 4, 0)
         code.zipWithIndex.foreach { case (w, i) => put(pc + i * 4, w) }
         require(code.contains(BigInt("30500073", 16)))
-        val firstFetch = code.indexWhere(w => (w & 127) == 0x2b && (w >> 26) == 5)
-        val outputs = (0 until 4).map { native =>
+        val faultInstruction = code.indexWhere(w => (w & 127) == 0x2b && (w >> 26) == (if (checked) 62 else 5))
+        val outputBytes = if (checked) 64 else 1024
+        val outputs = (if (checked) Seq(1) else 0 until 4).map { native =>
           val at = storageRoot + native * 64
           val base = get(translated(at + 40)).toLong
-          require(get(translated(at + 44)) == base + 1024)
+          require(get(translated(at + 44)) == base + outputBytes)
           (translated(base), input.n(s"storage.$native.api").toInt)
         }.toVector
         val imageTable = get(translated(textureRoot + 44)).toLong
         val level = get(translated(imageTable + 76)).toLong
         val texel = get(translated(level + 48)).toLong
-        val tailV = (texel & ~63L) + 64; val tailP = translated(tailV)
+        val tailV = (texel & ~63L) + 64
+        val tailP = if (mode == "tail-fault") translated(tailV) else 0L
         if (mode == "tail-fault")
           require(
             (texel & 63) == 60,
@@ -160,6 +185,8 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
           )
         val trapped = mutable.Set.empty[Int]; val heldTraps = mutable.Map.empty[Int, (BigInt, Int)]
         val written = mutable.Set.empty[(Int, Int)]
+        val textureReads = mutable.Set.empty[Int]
+        val success = mode == "healthy" || mode == "recover"
         var offered = Option.empty[BigInt]; var overlap = false; var writes = 0; var faultedReads = 0
         def tick(): Unit = {
           overlap ||= d.io.busyComputeUnits.peek().litValue == 3
@@ -182,9 +209,10 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
               val write = q.bits.isWrite.peek().litToBoolean; val mask = q.bits.byteMask.peek().litValue
               val data = q.bits.writeData.peek().litValue
               assert(!pending.exists(_.id == id), "lower credit reused before acknowledgement")
+              if (!write) textureLines.get(at).foreach(textureReads += _)
               if (write) {
-                assert(mode == "healthy" || mode == "recover", "faulted unused fetch reached a younger store")
-                val output = outputs.indexWhere { case (base, _) => at >= base && at < base + 1024 }
+                assert(success, "faulted texture instruction reached a younger store")
+                val output = outputs.indexWhere { case (base, _) => at >= base && at < base + outputBytes }
                 assert(output >= 0, "read-only compiler publication/source modified")
                 val byte = (0 until 64).find(mask.testBit).get
                 assert(mask == (BigInt(15) << byte) && byte % 4 == 0)
@@ -202,13 +230,13 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
           for (cu <- 0 until 2) {
             val trap = d.io.trap(cu); trap.ready.poke(false.B)
             if (trap.valid.peek().litToBoolean) {
-              assert(mode == "bounds" || mode == "tail-fault")
+              assert(!success && faultInstruction >= 0)
               val bits = trap.bits.peek().litValue; val held = heldTraps.getOrElseUpdate(cu, (bits, 0))
-              assert(held._1 == bits); trap.bits.pc.expect((pc + firstFetch * 4).U)
+              assert(held._1 == bits); trap.bits.pc.expect((pc + faultInstruction * 4).U)
               // The existing texture owner attributes a failed vector commit
               // to its full active warp; it has no per-lane fault-mask port.
               trap.bits.laneFaultMask.expect(15.U); trap.bits.cause.expect(5.U)
-              trap.bits.tval.expect((if (mode == "bounds") 0L else tailV).U)
+              if (!checked) trap.bits.tval.expect((if (mode == "bounds") 0L else tailV).U)
               if (held._2 >= 7) { assert(!trapped(cu)); trap.ready.poke(true.B); trapped += cu }
               else heldTraps(cu) = (bits, held._2 + 1)
             }
@@ -223,12 +251,13 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         val command = d.io.gpuCommand.bits; zero(command)
         command.commandId.poke((phase % 16).U); command.opcode.poke(GpuCommandOpcode.kernel)
         command.launch.kernelPc.poke(pc.U)
+        if (checked) command.launch.kernargAddress.poke(input.n("kernarg").U)
         for (axis <- 0 until 3) {
           command.launch.gridSize(axis).poke((if (axis == 0) 2 else 1).U)
           command.launch.localSize(axis).poke((if (axis == 0) 4 else 1).U)
         }
         val texture = command.computeTexture.get; texture.enabled.poke(true.B)
-        texture.resources.version.poke(1.U); texture.resources.address.poke(textureRoot.U)
+        texture.resources.version.poke((if (checked) 2 else 1).U); texture.resources.address.poke(textureRoot.U)
         texture.identity.context.poke(input.n("context").U); texture.identity.pass.poke(0.U);
         texture.identity.generation.poke(0.U)
         val storage = command.storage.get; storage.enabled.poke(true.B); storage.table.version.poke(1.U)
@@ -238,7 +267,6 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         d.io.gpuCommand.valid.poke(true.B); until("admission")(d.io.gpuCommand.ready.peek().litToBoolean)
         tick(); d.io.gpuCommand.valid.poke(false.B); zero(command)
         until("completion")(d.io.gpuCompletion.valid.peek().litToBoolean)
-        val success = mode == "healthy" || mode == "recover"
         d.io.gpuCompletion.bits.success.expect(success.B); d.io.gpuCompletion.bits.commandId.expect((phase % 16).U)
         val held = d.io.gpuCompletion.bits.peek().litValue
         for (_ <- 0 until 9) {
@@ -249,25 +277,34 @@ class GalliumTextureNamespaceQualification extends AnyFlatSpec {
         until("drain")(d.io.vmContextIdle.peek().litToBoolean && pending.isEmpty)
         assert(offered.isEmpty && overlap)
         if (success) {
-          assert(writes == 32 && trapped.isEmpty)
-          for ((base, api) <- outputs; item <- 0 until 256)
-            assert(
-              get(base + item * 4) == (if (item < 8) expected(input.name, input.epoch, api, item)
-                                       else BigInt("a5a5a5a5", 16)),
-              s"${input.prefix} $mode output api=$api item=$item"
-            )
-          totalOutputs += 32
+          assert(writes == outputs.size * 8 && trapped.isEmpty)
+          if (checked) assert(textureReads == Set(if (input.epoch == 1) 3 else 18, 19))
+          for ((base, api) <- outputs; item <- 0 until outputBytes / 4) {
+            val oracle =
+              if (item >= 8) BigInt("a5a5a5a5", 16)
+              else if (checked) (sample(1, if (input.epoch == 1) 8 else 23, 0) + 8 + sample(1, 43, 0)) & mask32
+              else expected(input.name, input.epoch, api, item)
+            assert(get(base + item * 4) == oracle, s"${input.prefix} $mode output api=$api item=$item")
+          }
+          totalOutputs += outputs.size * 8
         } else {
           assert(writes == 0 && trapped.size == 2)
+          if (checked) assert(textureReads.isEmpty)
           if (mode == "tail-fault") assert(faultedReads > 0)
-          for ((base, _) <- outputs; item <- 0 until 256) assert(get(base + item * 4) == BigInt("a5a5a5a5", 16))
+          for ((base, _) <- outputs; item <- 0 until outputBytes / 4)
+            assert(get(base + item * 4) == BigInt("a5a5a5a5", 16))
         }
         for (_ <- 0 until 12) { d.io.memoryRequest.valid.expect(false.B); tick() }
         totalTraps += trapped.size; totalWrites += writes
       }
-      info(
-        s"TEXTURE_NAMESPACE_L2_PASS globalUnits=48 nativeSlots=32 realMesaSelections=6 commands=${scenarios.size} outputs=$totalOutputs lowerWrites=$totalWrites preciseTraps=$totalTraps CUs=2 Sv32=true delayedWriteAck=37 fullRGBA=true unusedFetchBoundsAndTailFault=true noResetRecovery=true cycles=$cycle"
-      )
+      if (checked)
+        info(
+          s"Linked compute sampler arrays passed on two CUs with $totalOutputs checked words, $totalTraps traps and same-DUT recovery"
+        )
+      else
+        info(
+          s"TEXTURE_NAMESPACE_L2_PASS globalUnits=48 nativeSlots=32 realMesaSelections=6 commands=${scenarios.size} outputs=$totalOutputs lowerWrites=$totalWrites preciseTraps=$totalTraps CUs=2 Sv32=true delayedWriteAck=37 fullRGBA=true unusedFetchBoundsAndTailFault=true noResetRecovery=true cycles=$cycle"
+        )
     }
   }
 }

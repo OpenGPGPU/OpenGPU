@@ -107,8 +107,6 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
                         help="compile ESSL320 through the production linked compute callbacks and Linux snapshot")
     args = ap.parse_args()
     checked_arrays = texture_namespaces and args.checked_texture_arrays
-    if checked_arrays and args.artifacts:
-        ap.error("the checked-array fixture validates its private snapshots during submission")
     if host_execution and args.image_accepted_matrix:
         if (args.case!=CONTENDED_IMAGE_CASES[0] or args.capture_only or args.capture_counter_matrix or
             args.capture_image_matrix or args.storage_matrix or args.storage_recovery_matrix or args.storage_accepted_matrix or
