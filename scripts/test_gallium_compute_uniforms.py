@@ -102,7 +102,13 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
                     help="privately compile this checked Mesa nir_lower_io.c before libnir")
     ap.add_argument("--mesa-shared-ntt", type=Path,
                     help="exact privately staged shared NTT source (shared fixtures only)")
+    if texture_namespaces:
+        ap.add_argument("--checked-texture-arrays", action="store_true",
+                        help="compile ESSL320 through the production linked compute callbacks and Linux snapshot")
     args = ap.parse_args()
+    checked_arrays = texture_namespaces and args.checked_texture_arrays
+    if checked_arrays and args.artifacts:
+        ap.error("the checked-array fixture validates its private snapshots during submission")
     if host_execution and args.image_accepted_matrix:
         if (args.case!=CONTENDED_IMAGE_CASES[0] or args.capture_only or args.capture_counter_matrix or
             args.capture_image_matrix or args.storage_matrix or args.storage_recovery_matrix or args.storage_accepted_matrix or
@@ -264,9 +270,11 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     drm = Path(os.environ.get("OPENGPU_DRM_INCLUDE", ROOT / "depends/aarch64-root/include")).resolve()
     if (mesa / "VERSION").read_text().strip() != "22.3.6":
         raise SystemExit("the pinned actual Mesa 22.3.6 source is required")
-    checked_source = (args.mesa_nir_lower_io or mesa / "src/compiler/nir/nir_lower_io.c").resolve(strict=True)
-    if hashlib.sha256(checked_source.read_bytes()).hexdigest() != CHECKED_NIR_SHA:
-        raise SystemExit("stage the checked Mesa uniform index patch, or pass its exact private --mesa-nir-lower-io source")
+    checked_source = None
+    if not checked_arrays or args.mesa_nir_lower_io:
+        checked_source = (args.mesa_nir_lower_io or mesa / "src/compiler/nir/nir_lower_io.c").resolve(strict=True)
+        if hashlib.sha256(checked_source.read_bytes()).hexdigest() != CHECKED_NIR_SHA:
+            raise SystemExit("stage the checked Mesa uniform index patch, or pass its exact private --mesa-nir-lower-io source")
     database = json.loads((mb / "compile_commands.json").read_text())
     cc = shlex.split(os.environ.get("CC", "cc"))
     cxx = shlex.split(os.environ.get("CXX", "c++"))
@@ -387,7 +395,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
             "-I" + str(ROOT / "driver"), "-I" + str(kernel), "-MMD", "-MF", obj.with_suffix(".d"),
             "-c", ROOT / "userspace/tests/cs_buffer_kernel.c", "-o", obj], "compile-cs_buffer_kernel")
         objects.append(obj)
-    for relative, extra in [
+    gpu_units = [
         ("userspace/tests/compute_indirect_frontend.c" if continuous_compute else "userspace/tests/compute_host_frontend.c" if host_execution else "userspace/tests/cs_image_atomic_frontend.c" if image_atomics else "userspace/tests/cs_typed_image_frontend.c" if typed_images else "userspace/tests/graphics_sample_flow.c" if sample_graphics else "userspace/tests/graphics_uniform_flow.c" if graphics_uniforms else "userspace/tests/cs_atomic_frontend.c" if storage_atomics else "userspace/tests/cs_barrier_frontend.c" if memory_barriers else "userspace/tests/cs_shared_frontend.c" if shared_memory else "userspace/tests/cs_buffer_flow.c" if buffer_resources else
          "userspace/tests/cs_control_flow.c" if control_flow else "userspace/tests/cs_uniform_flow.c",
          ["-DOPENGPU_CS_INDIRECT"] if indirect_compute else
@@ -401,7 +409,14 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         ("userspace/gallium/opengpu_cs_emit.c", []),
         ("userspace/gallium/opengpu_fs_emit.c", []),
         ("userspace/gallium/opengpu_vs_emit.c", []),
-        ("userspace/pipe_opengpu.c", primitives), ("userspace/opengpu.c", primitives)]:
+        ("userspace/pipe_opengpu.c", primitives), ("userspace/opengpu.c", primitives)]
+    if checked_arrays:
+        from test_native_five import GEOMETRY_UNITS
+        compiled = {relative for relative, _ in gpu_units}
+        gpu_units.extend((relative, []) for relative in GEOMETRY_UNITS
+                         if relative not in compiled and not relative.startswith(("userspace/tests/", "scripts/")))
+        inc += ["-I" + str(mesa / "src/compiler/nir"), "-I" + str(mb / "src/compiler/nir")]
+    for relative, extra in gpu_units:
         if (graphics_uniforms or typed_images or image_atomics) and relative == "userspace/tests/cs_graphics_unused_stubs.c":
             continue  # These compiler paths link actual Mesa format/surface helpers.
         if native_kernel and relative in ("userspace/tests/graphics_uniform_flow.c", "userspace/tests/graphics_sample_flow.c"):
@@ -410,7 +425,15 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
                 extra += ["-DOPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE=1"]
         source = ROOT / relative
         obj = out / (source.stem + ".o")
-        run(cc + common + inc + extra + san + ["-MMD", "-MF", obj.with_suffix(".d"), "-c", source, "-o", obj],
+        compiler, flags = cc, common
+        if checked_arrays:
+            extra = extra + ["-DOPENGPU_GALLIUM_JOINT_GEOMETRY=1", "-Wno-unused-function", "-Wno-sign-compare"]
+            if source.suffix == ".cpp":
+                compiler = cxx
+                flags = configured_flags("compiler/glsl/standalone.cpp") + [f for f in common if f != "-std=c11"]
+            elif source.name == "opengpu_native_five_stage.c":
+                flags = configured_flags("compiler/nir/nir_lower_io.c") + common
+        run(compiler + flags + inc + extra + san + ["-MMD", "-MF", obj.with_suffix(".d"), "-c", source, "-o", obj],
             "compile-" + source.stem)
         objects.append(obj)
     if host_execution:
@@ -440,11 +463,12 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
             inc + san + ["-MMD", "-MF", obj.with_suffix(".d"), "-c", ROOT / "userspace/tests" / (frontend + ".cpp"),
                          "-o", obj], "compile-" + unit)
         objects.append(obj)
-    obj = out / "checked-nir-lower-io.o"
-    run(cc + configured_flags("compiler/nir/nir_lower_io.c") + ["-UNDEBUG"] + san +
-        ["-MMD", "-MF", obj.with_suffix(".d"), "-c", checked_source, "-o", obj],
-        "compile-checked-nir-lower-io")
-    objects.append(obj)
+    if checked_source:
+        obj = out / "checked-nir-lower-io.o"
+        run(cc + configured_flags("compiler/nir/nir_lower_io.c") + ["-UNDEBUG"] + san +
+            ["-MMD", "-MF", obj.with_suffix(".d"), "-c", checked_source, "-o", obj],
+            "compile-checked-nir-lower-io")
+        objects.append(obj)
     # One actual state-tracker object, not libmesa's duplicate standalone glue.
     state_tracker = mb / "src/mesa/libmesa.a.p/state_tracker_st_atom_constbuf.c.o"
     if not state_tracker.is_file():
@@ -572,7 +596,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         write_sources(sources)
     elif texture_namespaces:
         from test_gallium_texture_namespace import write_sources
-        write_sources(sources)
+        write_sources(sources, checked_arrays)
     elif storage_atomics:
         from test_gallium_compute_atomics import write_sources
         write_sources(sources)
@@ -665,6 +689,8 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         env["OPENGPU_ATOMIC_COUNTER_QUALIFICATION"] = "1"
     if texture_namespaces:
         env["OPENGPU_TEXTURE_NAMESPACE_QUALIFICATION"] = "1"
+    if checked_arrays:
+        env["OPENGPU_CHECKED_TEXTURE_ARRAY_QUALIFICATION"] = "1"
     artifacts = args.artifacts.resolve() if (control_flow or buffer_resources) and args.artifacts else None
     if artifacts:
         artifacts.mkdir(parents=True, exist_ok=False)

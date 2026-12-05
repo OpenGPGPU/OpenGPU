@@ -4,6 +4,7 @@
 #include "opengpu_public.h"
 #include "opengpu_internal.h"
 #include "opengpu_buffer_views.h"
+#include "opengpu_six_stage_texture_abi.h"
 #include "opengpu_vertex_formats.h"
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 #include "opengpu.h"
@@ -207,17 +208,27 @@ static int screen_get_shader_param(struct pipe_screen *screen,
 #endif
     if (shader == PIPE_SHADER_COMPUTE) {
         uint32_t items, axis;
-        if (pipe_opengpu_screen_compute_limits(oscreen(screen)->gpu, &items, &axis)) return 0;
+        struct pipe_opengpu_screen *gpu = oscreen(screen)->gpu;
+        if (pipe_opengpu_screen_compute_limits(gpu, &items, &axis)) return 0;
+        bool checked_textures = false;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        checked_textures = pipe_opengpu_screen_compute_checked_textures(gpu);
+#endif
         switch (param) {
-        case PIPE_SHADER_CAP_PREFERRED_IR: return PIPE_SHADER_IR_TGSI;
-        case PIPE_SHADER_CAP_SUPPORTED_IRS: return 1u << PIPE_SHADER_IR_TGSI;
+        case PIPE_SHADER_CAP_PREFERRED_IR:
+            return checked_textures ? PIPE_SHADER_IR_NIR : PIPE_SHADER_IR_TGSI;
+        case PIPE_SHADER_CAP_SUPPORTED_IRS:
+            return (1u << PIPE_SHADER_IR_TGSI) | (checked_textures ? 1u << PIPE_SHADER_IR_NIR : 0u);
+        case PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS:
+        case PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS:
+            return checked_textures ? OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE : 0;
         case PIPE_SHADER_CAP_MAX_INSTRUCTIONS:
         case PIPE_SHADER_CAP_MAX_ALU_INSTRUCTIONS: return 512;
         case PIPE_SHADER_CAP_MAX_SHADER_BUFFERS: return 4;
         case PIPE_SHADER_CAP_MAX_CONST_BUFFERS:
-            return pipe_opengpu_screen_compute_uniforms(oscreen(screen)->gpu) ? 13 : 0;
+            return pipe_opengpu_screen_compute_uniforms(gpu) ? 13 : 0;
         case PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE:
-            return pipe_opengpu_screen_compute_uniforms(oscreen(screen)->gpu) ? 4096 : 0;
+            return pipe_opengpu_screen_compute_uniforms(gpu) ? 4096 : 0;
         case PIPE_SHADER_CAP_MAX_TEMPS: return 5; /* twenty native component registers */
         case PIPE_SHADER_CAP_INTEGERS: return 1;
         default: return 0;
@@ -272,11 +283,15 @@ static int screen_get_shader_param(struct pipe_screen *screen,
 static int screen_get_compute_param(struct pipe_screen *screen,
     enum pipe_shader_ir ir, enum pipe_compute_cap param, void *result)
 {
+    struct pipe_opengpu_screen *gpu = oscreen(screen)->gpu;
     uint32_t items, axis;
     uint64_t values[3];
     unsigned n = 1;
-    if (ir != PIPE_SHADER_IR_TGSI ||
-        pipe_opengpu_screen_compute_limits(oscreen(screen)->gpu, &items, &axis)) return 0;
+    bool supported_ir = ir == PIPE_SHADER_IR_TGSI;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    supported_ir |= ir == PIPE_SHADER_IR_NIR && pipe_opengpu_screen_compute_checked_textures(gpu);
+#endif
+    if (!supported_ir || pipe_opengpu_screen_compute_limits(gpu, &items, &axis)) return 0;
     switch (param) {
     case PIPE_COMPUTE_CAP_GRID_DIMENSION: values[0] = 3; break;
     case PIPE_COMPUTE_CAP_MAX_GRID_SIZE:
@@ -286,7 +301,7 @@ static int screen_get_compute_param(struct pipe_screen *screen,
     case PIPE_COMPUTE_CAP_MAX_THREADS_PER_BLOCK: values[0] = items; break;
     case PIPE_COMPUTE_CAP_MAX_LOCAL_SIZE: {
         uint32_t base, bytes, lanes;
-        if (pipe_opengpu_screen_compute_shared_limits(oscreen(screen)->gpu, &base, &bytes, &lanes))
+        if (pipe_opengpu_screen_compute_shared_limits(gpu, &base, &bytes, &lanes))
             return 0;
         values[0] = bytes;
         break;

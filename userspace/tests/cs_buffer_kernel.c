@@ -45,6 +45,9 @@ int cs_buffer_kernel_begin(const struct cs_buffer_kernel_input *in, struct cs_bu
         OPENGPU_COMPUTE_RESOURCE_IMAGE_COMMANDS | OPENGPU_COMPUTE_RESOURCE_STORAGE_COMMANDS |
         OPENGPU_COMPUTE_RESOURCE_UNIFORM_COMMANDS |
         OPENGPU_COMPUTE_RESOURCE_BUFFER_TEXTURE_V1 | OPENGPU_COMPUTE_RESOURCE_BUFFER_IMAGE_SIZE_V1;
+    if (in->texture_version == OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION)
+        s->gpu.hw.compute_resource_flags |= OPENGPU_COMPUTE_RESOURCE_NATIVE_PROTECTED_SOURCES_V1 |
+            OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1;
     s->gpu.hw.compute_texture_transport = s->gpu.hw.compute_storage_transport =
         s->gpu.hw.compute_image_transport = s->gpu.hw.compute_uniform_transport = true;
     if (in->with_counter_source) {
@@ -113,7 +116,7 @@ int cs_buffer_kernel_begin(const struct cs_buffer_kernel_input *in, struct cs_bu
     } else if (in->with_images) ret = opengpu_compute_image_resources_ioctl(&s->drm, &request, &s->file);
     else {
         struct drm_opengpu_compute_resources r = {.launch = request.launch,
-            .views = request.textures, .view_count = request.texture_count};
+            .views = request.textures, .view_count = request.texture_count, .version = in->texture_version};
         memcpy(r.bindings, request.bindings, sizeof(r.bindings));
         ret = opengpu_compute_resources_ioctl(&s->drm, &r, &s->file);
     }

@@ -10,6 +10,8 @@ extern "C" {
 void *cs_frontend_compile(const char *path, const char *dump_prefix);
 void *cs_frontend_compile_buffers(const char *path, const char *dump_prefix);
 void *cs_frontend_compile_texture_namespace(const char *path, const char *dump_prefix);
+void *cs_frontend_compile_checked_textures(const char *path, const char *dump_prefix);
+void *cs_frontend_take_linked_nir(void *handle);
 void *cs_frontend_compile_atomic_counters(const char *path, const char *dump_prefix);
 const void *cs_frontend_tokens(void *handle);
 unsigned cs_frontend_default_components(void *handle);

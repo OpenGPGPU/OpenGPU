@@ -13,7 +13,21 @@ def selections():
     }
 
 
-def write_sources(out):
+def write_sources(out, checked_arrays=False):
+    if checked_arrays:
+        (out / "checked-arrays.comp").write_text("""#version 320 es
+precision highp int;
+layout(local_size_x=4) in;
+layout(binding=8) uniform highp usamplerBuffer bank[16];
+layout(binding=43) uniform highp usamplerBuffer other;
+layout(std430,binding=0) readonly buffer Params { uint index; } p;
+layout(std430,binding=1) writeonly buffer Results { uint value[]; } r;
+void main() {
+    r.value[gl_LocalInvocationID.x] = texelFetch(bank[p.index], 0).x +
+        uint(textureSize(bank[p.index])) + texelFetch(other, 0).x;
+}
+""")
+        return
     for name, units in selections().items():
         text = ("#version 310 es\n#extension GL_EXT_texture_buffer : require\n"
                 "precision highp int;\nlayout(local_size_x=4) in;\n")

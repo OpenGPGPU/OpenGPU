@@ -16,6 +16,7 @@ struct cs_buffer_kernel_input {
     unsigned with_counter_source;
     unsigned with_images;
     unsigned storage_only;
+    unsigned texture_version;
 };
 struct cs_buffer_kernel_result {
     void *private_state;

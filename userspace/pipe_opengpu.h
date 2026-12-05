@@ -55,6 +55,7 @@ int pipe_opengpu_screen_compute_counter_source(const struct pipe_opengpu_screen 
 int pipe_opengpu_screen_compute_indirect(const struct pipe_opengpu_screen *screen);
 /* Versioned native transports only; these are not GL/GLES capabilities. */
 int pipe_opengpu_screen_compute_buffer_textures(const struct pipe_opengpu_screen *screen);
+int pipe_opengpu_screen_compute_checked_textures(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_buffer_images(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_image_backings(const struct pipe_opengpu_screen *screen);
 uint32_t pipe_opengpu_screen_fs_bank_stride(const struct pipe_opengpu_screen *screen);
@@ -213,6 +214,10 @@ int pipe_opengpu_launch_grid_buffers(struct pipe_opengpu_context *ctx,
     const struct pipe_opengpu_buffer_texture textures[32],
     const struct pipe_opengpu_buffer_image images[4],
     const struct pipe_opengpu_uniform_view uniforms[13], uint32_t timeout_ms);
+int pipe_opengpu_launch_grid_checked_textures(struct pipe_opengpu_context *ctx,
+    const uint32_t grid[3], const uint32_t local[3],
+    const struct pipe_opengpu_storage_view storage[4],
+    const struct pipe_opengpu_buffer_texture textures[32], uint32_t timeout_ms);
 /* Compute launch with an atomic counter bound to slot 0..3. */
 int pipe_opengpu_launch_grid_counter_resources(struct pipe_opengpu_context *ctx,
     const uint32_t grid[3], const uint32_t local[3],

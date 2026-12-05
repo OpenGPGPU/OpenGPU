@@ -77,8 +77,30 @@ checked and legacy reuse after retirement. The version-2 ioctl fixture
 admitted the full descriptor and rejected length 17 and a scalar load without
 pointer provenance. The compute RTL fixture uses explicit instruction words.
 
+On a screen with the version-2 compute resource transport, Gallium reads the
+linked NIR sampler extents before Mesa lowers the shader to TGSI. It lowers
+Mesa's unsigned index clamp and indirect fetch or size query to native
+instructions. The submission packs the bound stage-local views and retains
+their original buffer ranges beside the SSBOs. A missing dynamic entry is
+absent from the root map. A missing static sampler or a view with the wrong
+return class fails Gallium validation before submission.
+
+The sanitized Mesa 22.3.6 and Linux fixture compiled an ESSL 3.20 shader with
+a sixteen-entry buffer sampler array and an adjacent static sampler. It
+verified that API units 8, 23 and 43 mapped to Gallium slots 0, 15 and 16, and
+checked the driver-published root after binding both endpoints, removing one
+and rebinding it in the same context. The checked Gallium route covers
+direct dispatch with buffer samplers and SSBOs. Linked program execution on
+the full host, mixed uniforms, images and counters, indirect dispatch, and
+public GLES qualification remain pending.
+
+Use the pinned Mesa build environment described in
+[Native five-stage sources](NATIVE_FIVE_STAGE_SOURCE.md#reproduction).
+
 ```sh
 python3 -B scripts/test_compute_texture_ioctl_flow.py
+python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays --sanitize \
+  --build "$CHECKED_COMPUTE_OUT"
 sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.SixStageTextureSpec -- -z "execute checked compute sampler selection"'
 ```
