@@ -245,21 +245,24 @@ def main():
                       help='replay an indexed 4x draw that stores the pre-shader sample mask')
     mode.add_argument('--gallium-draw-pixel-mask', action='store_true',
                       help='replay an indexed 4x draw with pixel-rate shader sample mask output')
+    mode.add_argument('--gallium-draw-discard', action='store_true',
+                      help='replay an indexed 4x draw with sample discard, coverage, mask and depth')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
 
-    if args.gallium_resolve or args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask:
+    draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
+    if args.gallium_resolve or draw:
         if args.program or args.samples:
             parser.error('ordinary Gallium replay uses the producer’s own case and sample count')
-        if args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask:
+        if draw:
             profile = SAMPLE_RASTER_MASK_PROFILE if args.gallium_draw_mask else SAMPLE_INTERPOLATION_PROFILE
-            if args.gallium_draw_pixel_mask:
+            if args.gallium_draw_pixel_mask or args.gallium_draw_discard:
                 profile = SAMPLE_PIXEL_MASK_PROFILE
             run(args, owner_profile=profile, input_name='draw-inputs.json',
                 source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
                 verify_case=partial(verify_gallium_draw, masked=args.gallium_draw_mask,
-                                    pixel_mask=args.gallium_draw_pixel_mask),
+                                    pixel_mask=args.gallium_draw_pixel_mask, discard=args.gallium_draw_discard),
                 context=GALLIUM_SAMPLE_IDENTITY)
             print('Gallium indexed 4x draw matched sample coverage, both color targets, packed depth and cleanup: PASS')
         else:

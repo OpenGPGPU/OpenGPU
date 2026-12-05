@@ -323,10 +323,12 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
 
 
 def verify_gallium_draw(initial, returned, description, programs, capture_data, observed_profile, *,
-                        masked=False, pixel_mask=False):
+                        masked=False, pixel_mask=False, discard=False):
     """Check a normal indexed Gallium 4x draw with two MRTs and packed depth."""
     if pixel_mask:
         profile, version, raster, mask_in, covered, rgba8 = SAMPLE_PIXEL_MASK_PROFILE, 8, 0x1b, 11, 0b0010, '404040bf'
+    elif discard:
+        profile, version, raster, mask_in, covered, rgba8 = SAMPLE_PIXEL_MASK_PROFILE, 6, 0, 2, 0b0100, '404040bf'
     elif masked:
         profile, version, raster, mask_in, covered, rgba8 = SAMPLE_RASTER_MASK_PROFILE, 4, 0x15, 5, 0b0101, '404040bf'
     else:
@@ -402,7 +404,7 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
     clear = (bytes.fromhex('4080bfff'), struct.pack('<4f', .25, .5, .75, 1), struct.pack('<I', 0x5abfffff))
     # With pixel-rate output the raster, shader and alpha masks are 1011,
     # 1010 and 0111 respectively. The surviving sample records the full 1011.
-    shaded = (bytes.fromhex(rgba8), struct.pack('<4f', .25, .25, mask_in, .75),
+    shaded = (bytes.fromhex(rgba8), struct.pack('<4f', .25, .75 if discard else .25, mask_in, .75),
               struct.pack('<I', 0x5a800000))
     for slot, original, old, new in zip((0, 1, 4), description['images'], clear, shaded, strict=True):
         prefix = f'FRAME_IMAGE_VIEWS{slot}_'
@@ -415,7 +417,9 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
                 physical == allocation and 64 * len(old) <= size and initial.read(physical, 64 * len(old)) == old * 64,
                 f'original image {slot} or its clear differs')
         pixel = b''.join(new if covered & (1 << sample) else old for sample in range(4))
-        require(returned is None or returned.read(physical, 64 * len(old)) == pixel * 16,
+        # The shader discards the first column as well as sample zero.
+        row = (old * 4 + pixel * 3) if discard else pixel * 4
+        require(returned is None or returned.read(physical, 64 * len(old)) == row * 4,
                 f'returned image {slot} differs after depth and sample coverage')
     for prefix in ('FRAME_BINS_PRODUCER_ARENA_', 'FRAME_BINS_BINS_POOL_',
                    *(f'FRAME_SCRATCH{engine}_' for engine in range(4))):

@@ -1790,6 +1790,7 @@ enum sample_draw_variant {
     SAMPLE_DRAW_COVERAGE,
     SAMPLE_DRAW_RASTER_MASK,
     SAMPLE_DRAW_PIXEL_MASK,
+    SAMPLE_DRAW_DISCARD,
 };
 
 static void sample_draw_case(struct pipe_context *pipe, const char *directory, unsigned samples, enum sample_draw_variant variant,
@@ -1819,6 +1820,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         [SAMPLE_DRAW_COVERAGE] = "alpha-to-coverage.frag",
         [SAMPLE_DRAW_RASTER_MASK] = "raster-sample-mask.frag",
         [SAMPLE_DRAW_PIXEL_MASK] = "pixel-sample-output.frag",
+        [SAMPLE_DRAW_DISCARD] = "discard-depth.frag",
     };
     path(fragment, directory, fragments[variant]);
     void *linked = graphics_uniform_compile(vertex, fragment, NULL);
@@ -1907,7 +1909,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     for (unsigned minimum = 1; minimum <= last_minimum; ++minimum) {
         pipe->set_min_samples(pipe, minimum);
         sample_expected.fragment_version = pixel_mask ? 8 : 4;
-        if (variant == SAMPLE_DRAW_COVERAGE || (samples > 1 && minimum > 1))
+        if (variant == SAMPLE_DRAW_COVERAGE || variant == SAMPLE_DRAW_DISCARD || (samples > 1 && minimum > 1))
             sample_expected.fragment_version = 6;
         const unsigned before = sample_expected.submits;
         pipe->draw_vbo(pipe, &info, 0, NULL, &draw, 1);
@@ -1981,6 +1983,10 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
             assert(sample_expected.submits == 9 && sample_expected.waits == 9);
             puts("Gallium fragment sample mask output passed protected admission at pixel and sample rates.");
         }
+        const unsigned before_discard = sample_expected.submits;
+        sample_draw_case(pipe, sources, 4, SAMPLE_DRAW_DISCARD, ~0u);
+        assert(sample_expected.submits == before_discard + 1 && sample_expected.waits == sample_expected.submits);
+        puts("Gallium per-sample discard with alpha-to-coverage, shader masks, MRT and depth passed protected admission.");
         const unsigned draws = sample_expected.submits;
         sample_resolve_case(pipe, PIPE_FORMAT_R8G8B8A8_UNORM, 4, false);
         sample_resolve_case(pipe, PIPE_FORMAT_R32G32B32A32_FLOAT, 2, true);
@@ -2015,6 +2021,8 @@ int main(int argc, char **argv)
         return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_RASTER_MASK);
     if (argc == 5 && !strcmp(argv[1], "--sample-draw-pixel-mask-live"))
         return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_PIXEL_MASK);
+    if (argc == 5 && !strcmp(argv[1], "--sample-draw-discard-live"))
+        return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_DISCARD);
     enum joint_geometry_live_recipe patch_failure = JOINT_GEOMETRY_LIVE_NORMAL;
     if (argc > 4) {
         const char *last = argv[argc - 1];

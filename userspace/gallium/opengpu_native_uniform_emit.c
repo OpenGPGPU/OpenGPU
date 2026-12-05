@@ -19,6 +19,8 @@ enum fragment_interpolation_mode {
 };
 enum { SAMPLER_ADDRESS_VECTOR = 31 };
 
+enum { fragment_keep_register = 1 };
+
 struct build {
     struct opengpu_native_uniform_program p;
     struct opengpu_native_uniform_layout layout;
@@ -29,7 +31,7 @@ struct build {
     uint64_t sample_varyings, sampled_centroid_varyings;
     uint64_t default_varyings, explicit_centroid_varyings;
     unsigned interpolation_version;
-    bool geometry_vertex, tessellation_vertex, fragment_interpolation;
+    bool geometry_vertex, tessellation_vertex, fragment_interpolation, discards;
     unsigned input_kind[32], output_kind[32], system_decl[32], system_array[32][4], system_kind[32];
     unsigned depth, sample_mask;
     uint32_t address_decl;
@@ -85,9 +87,47 @@ static void load(struct build *b, unsigned to, unsigned array)
 { address(b, array); word(b, 1u << 25 | 6u << 15 | 6u << 12 | to << 7 | 7u); }
 static void store(struct build *b, unsigned from, unsigned array)
 { address(b, array); word(b, 1u << 25 | 6u << 15 | 6u << 12 | from << 7 | 0x27u); }
-static int sources(unsigned op, bool v2, bool tessellation_vertex, bool geometry_vertex,
-    bool fragment_interpolation)
+
+struct comparison {
+    unsigned function, format;
+    bool swap;
+};
+
+static struct comparison compare_opcode(unsigned op)
 {
+    switch (op) {
+    case TGSI_OPCODE_USEQ: return (struct comparison){0x18, 0, false};
+    case TGSI_OPCODE_USNE: return (struct comparison){0x19, 0, false};
+    case TGSI_OPCODE_USLT: return (struct comparison){0x1a, 0, false};
+    case TGSI_OPCODE_USGE: return (struct comparison){0x1c, 0, true};
+    case TGSI_OPCODE_ISLT: return (struct comparison){0x1b, 0, false};
+    case TGSI_OPCODE_ISGE: return (struct comparison){0x1d, 0, true};
+    case TGSI_OPCODE_FSEQ: return (struct comparison){0x18, 1, false};
+    case TGSI_OPCODE_FSNE: return (struct comparison){0x1c, 1, false};
+    case TGSI_OPCODE_FSLT: return (struct comparison){0x1b, 1, false};
+    case TGSI_OPCODE_FSGE: return (struct comparison){0x19, 1, true};
+    default: return (struct comparison){0};
+    }
+}
+
+static void compare_mask(struct build *b, struct comparison compare, unsigned left, unsigned right)
+{
+    word(b, vec(compare.function, compare.format, 0, compare.swap ? left : right, compare.swap ? right : left));
+}
+
+static void merge_mask(struct build *b, unsigned to, unsigned selected, unsigned other)
+{
+    word(b, vec(0x17, 0, to, selected, other) & ~(1u << 25));
+}
+
+static int sources(unsigned op, bool v2, bool tessellation_vertex, bool geometry_vertex,
+    bool fragment_interpolation, bool ordinary_fragment)
+{
+    if (ordinary_fragment) {
+        if (op == TGSI_OPCODE_KILL) return 0;
+        if (op == TGSI_OPCODE_KILL_IF) return 1;
+        if (compare_opcode(op).function) return 2;
+    }
     switch (op) {
     case TGSI_OPCODE_END: return 0;
     case TGSI_OPCODE_MOV: return 1;
@@ -109,7 +149,7 @@ static int sources(unsigned op, bool v2, bool tessellation_vertex, bool geometry
 }
 /* Count and validate every optional token before calling Mesa's real parser. */
 static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, unsigned next_stage,
-    bool checked_texture,bool fragment_interpolation)
+    bool checked_texture,bool fragment_interpolation,bool ordinary_fragment)
 {
     const bool tessellation_vertex = !stage && next_stage == PIPE_SHADER_TESS_CTRL;
     struct tgsi_header h; struct tgsi_processor p;
@@ -149,11 +189,15 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
             struct tgsi_instruction i;
             memcpy(&i, t + pos, 4);
             const bool texture = i.Texture && checked_texture && opengpu_checked_texture_function(i.Opcode);
+            const bool conditional_discard = i.Opcode == TGSI_OPCODE_KILL_IF;
+            const bool no_destination = i.Opcode == TGSI_OPCODE_END || i.Opcode == TGSI_OPCODE_KILL || conditional_discard;
             int count = texture ? (int)opengpu_checked_texture_sources(i.Opcode) :
-                checked_texture && i.Opcode == TGSI_OPCODE_UARL ? 1 : checked_texture && i.Opcode == TGSI_OPCODE_UMIN ? 2 :
-                sources(i.Opcode, v2, tessellation_vertex, !stage && next_stage == PIPE_SHADER_GEOMETRY, fragment_interpolation);
+                checked_texture && i.Opcode == TGSI_OPCODE_UARL ? 1 :
+                checked_texture && i.Opcode == TGSI_OPCODE_UMIN ? 2 :
+                sources(i.Opcode, v2, tessellation_vertex,
+                        !stage && next_stage == PIPE_SHADER_GEOMETRY, fragment_interpolation, ordinary_fragment);
             n = i.NrTokens + 1;
-            if (count < 0 || i.NumSrcRegs != (unsigned)count || i.NumDstRegs != (i.Opcode != TGSI_OPCODE_END) ||
+            if (count < 0 || i.NumSrcRegs != (unsigned)count || i.NumDstRegs != !no_destination ||
                 (v2&&i.Precise) || i.Saturate || i.Label || (i.Texture && !texture) || i.Memory || i.Padding || n > end - pos)
                 return -1;
             unsigned q = pos + 1;
@@ -173,7 +217,8 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
             }
             for (unsigned k = 0; k < i.NumSrcRegs; k++) {
                 struct tgsi_src_register s; if (q >= pos + n) return -1;
-                memcpy(&s, t + q++, 4); if (s.Absolute || s.Negate) return -1;
+                memcpy(&s, t + q++, 4);
+                if (!conditional_discard && (s.Absolute || s.Negate)) return -1;
                 if (s.Indirect) {
                     struct tgsi_ind_register index;
                     if (!texture || k + 1 != i.NumSrcRegs || s.File != TGSI_FILE_SAMPLER || q >= pos + n)
@@ -560,9 +605,42 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     return 0;
 }
 
+static int discard_instruction(struct build *b, const struct tgsi_full_instruction *in)
+{
+    if (in->Instruction.Opcode == TGSI_OPCODE_KILL) {
+        b->discards = true;
+        splat(b, fragment_keep_register, 0);
+        return 0;
+    }
+    if (!b->discards) {
+        b->discards = true;
+        splat(b, fragment_keep_register, UINT32_MAX);
+    }
+    const struct tgsi_full_src_register *predicate = &in->Src[0];
+    const struct comparison negative = {0x1b, 1, predicate->Register.Negate};
+    splat(b, 27, 0);
+    if (predicate->Register.Absolute)
+        splat(b, 28, 0x7fffffffu);
+    unsigned tested = 0;
+    for (unsigned c = 0; c < 4; c++) {
+        const unsigned component = 1u << source_component(&predicate->Register, c);
+        if (tested & component) continue;
+        tested |= component;
+        if (source(b, predicate, c, 26, false)) return -1;
+        if (predicate->Register.Absolute)
+            word(b, vec(9, 0, 26, 28, 26));
+        compare_mask(b, negative, 26, 27);
+        merge_mask(b, fragment_keep_register, 27, fragment_keep_register);
+    }
+    return 0;
+}
+
 static int instruction(struct build *b, const struct tgsi_full_instruction *in)
 {
     unsigned op = in->Instruction.Opcode; if (op == TGSI_OPCODE_END) return 1;
+    if (op == TGSI_OPCODE_KILL || op == TGSI_OPCODE_KILL_IF)
+        return discard_instruction(b, in);
+    const struct comparison compare = compare_opcode(op);
     const struct tgsi_dst_register *dst = &in->Dst[0].Register;
     int i = dst->Index; unsigned mask = dst->WriteMask, fn = 0, f3 = 0,convert=99;
     unsigned interpolation=0;
@@ -611,6 +689,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     case TGSI_OPCODE_SHL: fn = 0x25; break;
     case TGSI_OPCODE_USHR: fn = 0x28; break;
     default:
+        if (compare.function) break;
         /* Explicit NEXT_TCS arithmetic is separate from FS metadata. Legacy
          * VS->FS entry points keep their original integer-only acceptance. */
         if(!b->v2){
@@ -642,7 +721,14 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         }
         if (source(b, &in->Src[0], c, 26, centroid)) return -1;
         if (op == TGSI_OPCODE_MOV || centroid) copy(b, 22 + c, 26);
-        else if(op==TGSI_OPCODE_UCMP){
+        else if (compare.function) {
+            if (source(b, &in->Src[1], c, 27, false)) return -1;
+            splat(b, 28, UINT32_MAX);
+            splat(b, 29, 0);
+            copy(b, 22 + c, 29);
+            compare_mask(b, compare, 26, 27);
+            merge_mask(b, 22 + c, 28, 29);
+        } else if(op==TGSI_OPCODE_UCMP){
             if(source(b,&in->Src[1],c,27,false)||source(b,&in->Src[2],c,28,false))return -1;
             copy(b,22+c,28);word(b,vec(0x19,3,0,0,26));word(b,vec(23,0,22+c,27,28)&~(1u<<25));
         }else if(op==TGSI_OPCODE_MAD){
@@ -688,7 +774,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         layout->capacity > UINT_MAX / (4u * 136u) ||
         (texture && !opengpu_checked_texture_link(texture)) ||
         packets_mode(tokens, layout->stage, v2 != NULL, next_stage, texture != NULL,
-            fragment_interpolation)) return -1;
+            fragment_interpolation, ordinary != NULL)) return -1;
     b.layout = *layout; b.next = 2;b.v2=v2; b.texture=texture;
     b.fragment_interpolation=fragment_interpolation;
     b.geometry_vertex = !layout->stage && next_stage == PIPE_SHADER_GEOMETRY;
@@ -731,6 +817,8 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         if(b.sample_mask){word(&b,vec(9,3,30,15,30));word(&b,vec(0x25,3,30,7,30));
             splat(&b,31,control|64u);word(&b,vec(10,0,31,30,31));}
         else splat(&b,31,control);
+        if (b.discards)
+            word(&b, vec(9, 0, 31, fragment_keep_register, 31));
         store(&b,31,v2->input_arrays+4*layout->colors+1);
         v2->varying_mask=b.p.varying_mask;v2->output_color_mask=b.p.color_mask;
         v2->writes_depth=b.depth;v2->writes_sample_mask=b.sample_mask;
@@ -818,7 +906,7 @@ static int compile_next(const void *tokens, unsigned stage,
     struct tgsi_parse_context parse;
     int failed = 0; unsigned next_count=0;
     if (!tokens || !out_layout || !out_program || stage > 1 || !capacity ||
-        packets_mode(tokens, stage, false, next_stage, texture != NULL, false) ||
+        packets_mode(tokens, stage, false, next_stage, texture != NULL, false, false) ||
         tgsi_parse_init(&parse,tokens) != TGSI_PARSE_OK) return -1;
     while (!tgsi_parse_end_of_tokens(&parse)) {
         tgsi_parse_token(&parse);
