@@ -65,7 +65,11 @@ The ordinary GJP5 Gallium PATCHES path passed original Mesa DRM and Sv32
 preflight for plain gather, a dynamic offset, and four constant offsets.
 The independent walk checked the original 4×4 RGBA8 texels, repeat sampler
 state, ordered native taps and each stage's exact read-only allocation after
-Gallium unbound the views.
+Gallium unbound the views. With the assertion-enabled dual-CU GJP5 model
+at `ba71bf952`, the original ordinary isoline, triangle and quad draws
+retired in 84,980, 95,656 and 129,384 service cycles, respectively. The
+oracle verified all four multisampled color attachments, allocation guards
+and acknowledged retirement.
 
 ## Checked cube-array and stencil views
 
@@ -105,7 +109,10 @@ and two stencil layers starting at layer 1. It matched the exact read-only
 texel ranges, original code and bound sampler state after Gallium released
 the views. The producer rejected a partial cube and an out-of-range mip.
 Twelve ordinary multisample, sampler-array, buffer and untextured
-preflights also passed.
+preflights also passed. On the same GJP5 model at `ba71bf952`, the
+ordinary cube-array isoline and stencil-array triangle replays took 86,068
+and 84,674 service cycles, respectively. Both passed the attachment, guard
+and retirement checks. The ordinary cube-array quad replay remains pending.
 
 ## Checked multisample textures
 
@@ -155,8 +162,10 @@ for domain in 0 1 2; do
   "$JOINT_OUT/native-five-geometry" "$JOINT_OUT/sources" \
     --cpu-preflight "$JOINT_OUT/draw-$domain" "--ordinary-gather-textures-$domain"
 done
-python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-gather-textures triangle \
-  --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --ordinary-gather-textures "$domain" \
+    --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+done
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
   --geometry-layered-textures --sanitize --build "$LAYERED_OUT"
 mkdir "$LAYERED_OUT/session"
@@ -168,8 +177,10 @@ for domain in 0 1 2; do
   "$LAYERED_OUT/native-five-geometry" "$LAYERED_OUT/sources" \
     --cpu-preflight "$LAYERED_OUT/draw-$domain" "--ordinary-layered-textures-$domain"
 done
-python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-layered-textures triangle \
-  --executor-build "$GJP5_LAYERED_EXECUTOR_BUILD" --dut-dir "$GJP5_LAYERED_DUT" --timeout 14400
+for domain in isoline triangle; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --ordinary-layered-textures "$domain" \
+    --executor-build "$GJP5_LAYERED_EXECUTOR_BUILD" --dut-dir "$GJP5_LAYERED_DUT" --timeout 14400
+done
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
   --geometry-multisample-textures --sanitize --build "$MS_OUT"
 mkdir "$MS_OUT/session"

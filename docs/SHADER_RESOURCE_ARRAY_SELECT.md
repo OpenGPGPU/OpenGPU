@@ -160,8 +160,9 @@ The oracle checked the selected elements on all five stages, four
 multisampled attachments, allocation guards and acknowledged retirement.
 Isoline, triangle and quad took 83,154, 92,536 and 125,414 service cycles,
 respectively. The ordinary Gallium triangle draw took 91,503 service cycles
-and passed the same attachment and lifetime checks. Ordinary isoline and
-quad sampler-array draws and public GLES limits remain pending.
+at `786461d701`. The ordinary isoline and quad draws took 78,311 and
+124,415 service cycles on the dual-CU model at `ba71bf952`. All three passed
+the same attachment and lifetime checks. Public GLES limits remain pending.
 
 In the pinned Mesa build environment, run each ordinary domain for the
 sampler-array sources above and build the buffer sources in a separate
@@ -179,8 +180,10 @@ for domain in 0 1 2; do
 done
 python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --sampler-arrays \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
-python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --ordinary-sampler-arrays triangle \
-  --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --ordinary-sampler-arrays "$domain" \
+    --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+done
 python3 -B scripts/qualify_native_joint_geometry_live.py --ordinary-buffer-textures triangle \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
 ```
