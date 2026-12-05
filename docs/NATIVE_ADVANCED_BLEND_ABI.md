@@ -125,8 +125,7 @@ The native fragment compiler checks that the TGSI advanced blend property
 matches the original linked shader's `blend_support` mask. The protected Gallium
 PATCHES draw requires the selected equation in that mask and a single floating
 or sRGB target at color output zero. The framebuffer barrier waits for the
-draw's completion fence. Device pixel results and visibility across successive
-advanced draws still require qualification.
+draw's completion fence.
 
 Original ESSL passed protected DRM and Sv32 preflight for all 15 equations
 across three tessellation domains, with 4×4, four-sample RGBA32F and sRGB
@@ -134,6 +133,14 @@ targets. The fixture rejects a mismatched equation before the DRM ioctl and
 checks that the framebuffer barrier waits on the pending draw. The replay
 oracle checks the original protected blend state, the linked shader bytes,
 masked samples, active sample colors and allocation guards.
+
+Two pairs of consecutive original Gallium PATCHES draws passed through the
+framebuffer barrier in a single assertion-enabled dual-CU GJP5 context per
+pair. The RGBA32F Multiply isoline draws retired in 60,981 and 60,967 service
+cycles. The sRGB HSL Luminosity quad draws retired in 93,179 and 93,131. The
+oracle matched the original linked programs, both draws' retained and blended
+samples, allocation guards, retirement and acknowledged cleanup. The full
+equation and framebuffer-state matrix still needs device replay.
 
 Use the Linux Mesa environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
@@ -160,7 +167,13 @@ python3 -B scripts/prepare_joint_geometry_verilator.py --advanced-blend \
   --generation-memory-mib 32768 --build-memory-mib 24576
 python3 -B scripts/run_owner_bounded.py --memory-mib 12288 --timeout-seconds 14600 -- \
   python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
-  --ordinary-advanced-blend triangle --advanced-blend-equation hsl_color --advanced-blend-srgb \
+  --ordinary-advanced-blend isoline --advanced-blend-equation multiply --advanced-blend-barrier \
+  --producer-memory-mib 6144 --timeout 14400 \
+  --executor-build "$gjp5_advanced/verilator" --dut-dir "$gjp5_advanced/rtl"
+python3 -B scripts/run_owner_bounded.py --memory-mib 12288 --timeout-seconds 14600 -- \
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --ordinary-advanced-blend quad --advanced-blend-equation hsl_luminosity \
+  --advanced-blend-srgb --advanced-blend-barrier \
   --producer-memory-mib 6144 --timeout 14400 \
   --executor-build "$gjp5_advanced/verilator" --dut-dir "$gjp5_advanced/rtl"
 ```
@@ -177,8 +190,8 @@ Original linked Mesa shaders passed Linux DRM and Sv32 preflight in all
 three tessellation domains with a 4×4, 4-sample mixed framebuffer. The fixture
 checks the exact indexed state and distinct fragment output types at ioctl
 entry, the clear values and allocation guards, and a pending fence that blocks
-CPU access to retained resources. Indexed blend output, advanced equations, and
-advanced blend barriers still require end-to-end qualification.
+CPU access to retained resources. Indexed blend output still requires
+end-to-end qualification.
 
 Use the Linux Mesa environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
