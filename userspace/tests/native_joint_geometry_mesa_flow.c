@@ -44,6 +44,8 @@ static struct native_kernel_profile *profile;
 static const char *ordinary_session;
 static bool ordinary_preflight, ordinary_indexed_blend;
 static unsigned ordinary_advanced_blend;
+static bool ordinary_blend_barrier;
+static unsigned ordinary_draw_index;
 static unsigned ordinary_syncobj, ordinary_waits;
 static struct opengpu_native_sample_runtime sample_profile;
 static struct {
@@ -178,10 +180,14 @@ static int ordinary_wait(unsigned handle, int *status)
     assert(handle == ordinary_syncobj);
     assert(native_kernel_syncobj_status(session, handle) == 0);
     ++ordinary_waits;
-    if (ordinary_preflight)
+    if (ordinary_preflight || (ordinary_blend_barrier && ordinary_waits == 1))
         return -ETIME;
-    joint_geometry_live_export(session, ordinary_session);
-    joint_geometry_live_run(session, 1, false, JOINT_GEOMETRY_LIVE_NORMAL, false);
+    if (ordinary_blend_barrier) {
+        joint_geometry_live_blend_draw(session, ordinary_session, ordinary_draw_index);
+    } else {
+        joint_geometry_live_export(session, ordinary_session);
+        joint_geometry_live_run(session, 1, false, JOINT_GEOMETRY_LIVE_NORMAL, false);
+    }
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     return 0;
@@ -1007,6 +1013,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     const bool instanced_patches = getenv("OPENGPU_TEST_INSTANCED_PATCHES") != NULL;
     const unsigned advanced_mode = advanced_blend ? selected_advanced_blend_mode() : BLEND_NONE;
     const bool advanced_srgb = advanced_blend && getenv("OPENGPU_TEST_ADVANCED_BLEND_SRGB");
+    const bool blend_barrier = advanced_blend && getenv("OPENGPU_TEST_ADVANCED_BLEND_BARRIER");
     const unsigned attributes = attribute_capacity ? WIDE_ATTRIBUTES : instanced_patches ? 2 : 1;
     const unsigned input_vertices = patch == PATCH_DEFAULT ? 2 : PATCH_CONTROL_POINTS;
     const char *level_option = getenv("OPENGPU_TEST_TESS_LEVEL_INDEX");
@@ -1053,8 +1060,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     /* The advanced blend probe rejects a mismatched first draw generation. */
     const unsigned pass = advanced_blend ? 2 : 1;
     fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"galliumInputs\":true,\"ordinaryDraw\":true,"
-        "\"records\":[{\"record\":0,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
-        context, cpu_preflight ? "true" : "false", domain, pass, pass);
+        "%s\"records\":[{\"record\":0,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
+        context, cpu_preflight ? "true" : "false", blend_barrier ? "\"framebufferBarrier\":true," : "", domain, pass, pass);
     for (unsigned i = 0; i < framebuffer.nr_cbufs; ++i) {
         struct pipe_resource target = image_templ;
         if (advanced_blend)
@@ -1096,6 +1103,11 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
             assert(((const uint8_t *)bos[handle].data)[byte] == 0xa5);
         write_image(layout, i, texture, 0, image_bytes);
         pipe_resource_reference(&texture, NULL);
+    }
+    if (blend_barrier) {
+        fprintf(layout, "]},{\"record\":1,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
+            domain, pass + 1, pass + 1);
+        write_image(layout, 0, framebuffer.cbufs[0]->texture, 0, WIDTH * HEIGHT * 4 * (advanced_srgb ? 4 : 16));
     }
     fputs("]}]}\n", layout);
     assert(!fclose(layout));
@@ -1200,6 +1212,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         ordinary_preflight = cpu_preflight;
         ordinary_indexed_blend = indexed_blend;
         ordinary_advanced_blend = advanced_mode;
+        ordinary_blend_barrier = blend_barrier;
         native_sync_wait = ordinary_wait;
         if (advanced_blend) {
             struct pipe_blend_state mismatched = blend;
@@ -1216,8 +1229,24 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         }
         pipe->draw_vbo(pipe, &info, 0, NULL, &draw, 1);
         assert(ordinary_syncobj && ordinary_waits == 1 && (!index_size || indices.resource->reference.count == 1));
+        const unsigned first_syncobj = ordinary_syncobj;
+        if (blend_barrier) {
+            assert(native_kernel_syncobj_status(session, first_syncobj) == 0);
+            pipe->texture_barrier(pipe, 0);
+            assert(ordinary_waits == 1 && native_kernel_syncobj_status(session, first_syncobj) == 0);
+        }
         if (advanced_blend)
             pipe->texture_barrier(pipe, PIPE_TEXTURE_BARRIER_FRAMEBUFFER);
+        if (blend_barrier && !cpu_preflight) {
+            assert(ordinary_waits == 2 && native_kernel_syncobj_status(session, first_syncobj) == 1);
+            ordinary_draw_index = 1;
+            ordinary_syncobj = 0;
+            struct pipe_draw_info second = info;
+            second.take_index_buffer_ownership = false;
+            pipe->draw_vbo(pipe, &second, 0, NULL, &draw, 1);
+            assert(ordinary_syncobj && ordinary_syncobj != first_syncobj && ordinary_waits == 3 &&
+                native_kernel_syncobj_status(session, ordinary_syncobj) == 1);
+        }
         struct pipe_fence_handle *fence = NULL;
         pipe->flush(pipe, &fence, 0);
         assert(fence);
@@ -1236,6 +1265,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         }
         assert(screen->fence_finish(screen, pipe, fence, 0));
         screen->fence_reference(screen, &fence, NULL);
+        if (blend_barrier)
+            joint_geometry_live_finish(session, 2);
     }
     unbind_ordinary_textures(pipe, sampler_views);
     pipe->bind_vertex_elements_state(pipe, NULL);
@@ -1255,7 +1286,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     pipe_resource_reference(&indices.resource, NULL);
     pipe_resource_reference(&extra.resource, NULL);
     if (!feedback)
-        puts("ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=1");
+        printf("ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=%u\n", blend_barrier ? 2 : 1);
 }
 
 static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context *pipe,

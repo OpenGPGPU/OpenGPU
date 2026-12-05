@@ -59,12 +59,15 @@ int main(int argc,char **argv) {
       return 0;
     }
     const bool joint=mode=="--active-joint-owner-series";
-    const bool joint_geometry=mode=="--active-joint-geometry-owner-series";
+    const bool continuation=mode=="--active-joint-geometry-continuation";
+    const bool joint_geometry=mode=="--active-joint-geometry-owner-series" || continuation;
     if(mode=="--active-series" || mode=="--active-owner-series" || joint || joint_geometry) {
       const bool cleanup=mode!="--active-series";
-      require(argc==6,"usage: native_owner_driver --active[-owner|-joint-owner|-joint-geometry-owner]-series UNION.memory NEW_OUTPUT_DIR SESSION_DIR COUNT");
+      require(argc==6,"usage: native_owner_driver --active[-owner|-joint-owner|-joint-geometry-owner]-series "
+          "UNION.memory NEW_OUTPUT_DIR SESSION_DIR COUNT (or --active-joint-geometry-continuation with count 2)");
       size_t used=0;const auto count=std::stoull(argv[5],&used);
       require(used==std::string(argv[5]).size() && count>=((joint || joint_geometry)?1u:2u) && count<=0xffffffffu,"invalid active record count");
+      require(!continuation || count==2,"joint geometry continuation requires two original draws");
       const std::filesystem::path output=argv[3],session=argv[4];
       require(std::filesystem::is_directory(session) && !std::filesystem::is_symlink(session),"invalid active session directory");
       require(!std::filesystem::exists(output),"owner replay output already exists");
@@ -79,7 +82,7 @@ int main(int argc,char **argv) {
         Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
         PtePages pte;
         const auto [read_faults,write_faults]=active_records(sim,agent,bus,memory,output,session,first,count,std::cout,
-          response_timeout,cleanup?&pte:nullptr);
+          response_timeout,cleanup?&pte:nullptr,continuation);
         if(cleanup)cleanup_records(sim,agent,bus,memory,session,pte,count,response_timeout,read_faults,write_faults);
         sim.model->final();
       };

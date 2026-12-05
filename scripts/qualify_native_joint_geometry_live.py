@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+from contextlib import ExitStack
 import fcntl
 import os
 from pathlib import Path
@@ -29,7 +30,7 @@ from native_joint_geometry_mesa_oracle import (
     QUAD_FAN_MODES, UNIFORM_REBIND_RECORDS, UNIFORM_RECOVERY_RECORDS,
     TESSELLATION_SPACING, TRIANGLE_FAN_MODES, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS, mesa_case, mesa_records,
     observe_context_mapping, protected_graph,
-    verify_border_programs, verify_feedback_capture, verify_gather_programs, verify_layered_programs, verify_mesa_images,
+    verify_blend_continuation, verify_border_programs, verify_feedback_capture, verify_gather_programs, verify_layered_programs, verify_mesa_images,
     verify_multisample_programs, verify_patch_variant_code, verify_sampler_array_programs, verify_shadow_gather_programs,
 )
 from native_sample_graphics_controller import wait_cleanup
@@ -77,7 +78,6 @@ MESA_BORDER_TEXTURE_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_BORDER_TEXTURE_DU
                                'records=3 domains=isoline,triangle,quad')
 MESA_SAMPLER_ARRAY_SUCCESS = ('ORIGINAL_MESA_PRIVATE_GEOMETRY_SAMPLER_ARRAY_DUT_CLEANUP '
                               'records=3 domains=isoline,triangle,quad')
-MESA_ORDINARY_SUCCESS = 'ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=1'
 MESA_DOMAINS = ('isoline', 'triangle', 'quad')
 MESA_PATCH_SUCCESS = {recipe: f'ORIGINAL_MESA_PRIVATE_GEOMETRY_{recipe.upper()}_PATCH_DUT_CLEANUP '
                       'records=3 domains=isoline,triangle,quad' for recipe in PATCH_LAYOUTS}
@@ -100,7 +100,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
                    checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
                    multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
-                   indexed_blend=False, advanced_blend=None, advanced_srgb=False, producer_memory_mib=None):
+                   indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
+                   producer_memory_mib=None):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     if producer_memory_mib is None:
@@ -127,6 +128,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         environment['OPENGPU_TEST_ADVANCED_BLEND_EQUATION'] = str(ADVANCED_BLEND_EQUATIONS.index(advanced_blend))
         if advanced_srgb:
             environment['OPENGPU_TEST_ADVANCED_BLEND_SRGB'] = '1'
+        if advanced_barrier:
+            environment['OPENGPU_TEST_ADVANCED_BLEND_BARRIER'] = '1'
     if mesa_root is not None:
         dependencies = mesa_root / 'depends'
         mesa, build, sdk = (dependencies / path for path in ('mesa', 'mesa-build', 'aarch64-root'))
@@ -360,7 +363,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
              checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
              multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
-             indexed_blend=False, advanced_blend=None, advanced_srgb=False):
+             indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -379,7 +382,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          uniform_rebind=uniform_rebind, patch_endpoints=patch_endpoints,
                                          cross_context=cross_context, tessellation_mode=tessellation_mode,
                                          paired_recovery=paired_recovery, indexed_blend=indexed_blend,
-                                         advanced_blend=advanced_blend, advanced_srgb=advanced_srgb)
+                                         advanced_blend=advanced_blend, advanced_srgb=advanced_srgb,
+                                         advanced_barrier=advanced_barrier)
         else:
             context, rows = original_records(inputs, initial, recovery=recovery)
     identities.update({path: digest(path) for path in (layout, memory, first)})
@@ -414,13 +418,25 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
     base_programs = None
     previous = memory
     try:
-        with SparseMemory(memory) as initial:
+        with ExitStack() as snapshots:
+            initial = snapshots.enter_context(SparseMemory(memory))
             for index, row in enumerate(rows):
                 stem = f'record-{index}'
                 packet = session / (stem + '.capture')
                 if index:
                     wait_file(packet, bridge, running, timeout)
                     identities[packet] = digest(packet)
+                if advanced_barrier and index:
+                    baseline = results / (stem + '.before.memory')
+                    uploads = session / (stem + '.append.memory')
+                    mappings = session / (stem + '.append.ptes')
+                    for path in (baseline, uploads, mappings):
+                        wait_file(path, bridge, running, timeout)
+                        identities[path] = digest(path)
+                    initial = snapshots.enter_context(SparseMemory(baseline))
+                    with SparseMemory(previous) as old, SparseMemory(uploads) as new:
+                        verify_blend_continuation(old, new, initial, mappings.read_bytes(), row)
+                    previous = baseline
                 data = packet.read_bytes()
                 row_context = row.get('context', context)
                 patch_reply = hold_patch_reply
@@ -447,7 +463,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     command, regs, writable, fault = capture(data, discovery, row_context, row, mode=mode)
                 tags = {command, pair.command} if pair else {command}
                 require(not tags & commands, 'geometry or compute command identity was reused')
-                owned_writable(rows, row, writable)
+                owned_writable((row,) if advanced_barrier else rows, row, writable)
                 commands.update(tags)
                 if mesa:
                     if checked_textures:
@@ -489,7 +505,12 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     if cross_context:
                         observe_context_mapping(context_mappings, row_context, regs, tes_read,
                                                 uniform_lines['tes']['default'])
-                    if patch_endpoints:
+                    if advanced_barrier:
+                        if index == 0:
+                            base_programs = code
+                        else:
+                            require(code == base_programs, 'advanced blend continuation changed the original stages')
+                    elif patch_endpoints:
                         variant = row['patchEndpoint']
                         if variant == 'high':
                             base_programs = code
@@ -670,10 +691,12 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         full_input_patch=False, checked_textures=False, buffer_textures=False, gather_textures=False,
         layered_textures=False, multisample_textures=False, border_textures=False, sampler_arrays=False,
         shadow_gather_textures=False, indexed_blend=False, advanced_blend=None, advanced_srgb=False,
+        advanced_barrier=False,
         verilator=False, producer_memory_mib=None):
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures)
     gjp5 = checked_textures or indexed_blend or advanced_blend is not None
+    require(not advanced_barrier or advanced_blend, 'framebuffer blend barrier requires original advanced draws')
     require(not verilator or gjp5, 'the Verilator executor requires a GJP5 replay')
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(ordinary_index_bytes == 1 or (ordinary_index_bytes in (0, 2, 4) and ordinary_domain is not None and
@@ -763,9 +786,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     elif instance_divisor:
         count, success = RECORDS, MESA_INSTANCE_SUCCESS
     elif ordinary_domain is not None:
-        count = 2 if feedback_append else 1
-        success = (f'ORIGINAL_MESA_JOINT_FEEDBACK_DUT_CLEANUP records={count}'
-                   if feedback_capture else MESA_ORDINARY_SUCCESS)
+        count = 2 if feedback_append or advanced_barrier else 1
+        success = (f'ORIGINAL_MESA_JOINT_FEEDBACK_DUT_CLEANUP records={count}' if feedback_capture else
+                   f'ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records={count}')
     elif attribute_capacity:
         count, success = RECORDS, MESA_ATTRIBUTE_SUCCESS
     elif buffer_textures:
@@ -849,14 +872,17 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     layered_textures=layered_textures, multisample_textures=multisample_textures,
                     shadow_gather_textures=shadow_gather_textures,
                     border_textures=border_textures, sampler_arrays=sampler_arrays, indexed_blend=indexed_blend,
-                    advanced_blend=advanced_blend, advanced_srgb=advanced_srgb, producer_memory_mib=producer_memory_mib)
+                    advanced_blend=advanced_blend, advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
+                    producer_memory_mib=producer_memory_mib)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
                     nonlocal running
                     feedback_mode = '--active-joint-feedback-append' if feedback_append else '--active-joint-feedback'
+                    geometry_mode = ('--active-joint-geometry-continuation' if advanced_barrier else
+                                     '--active-joint-geometry-owner-series')
                     args = ([executable, feedback_mode, memory, results, session] if feedback_capture else
-                            [executable, '--active-joint-geometry-owner-series', memory, results, session, str(count)])
+                            [executable, geometry_mode, memory, results, session, str(count)])
                     running = subprocess.Popen(args, stdout=run_log,
                          stderr=subprocess.STDOUT, env=env,
                         start_new_session=True)
@@ -885,7 +911,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        shadow_gather_textures=shadow_gather_textures,
                                        border_textures=border_textures, sampler_arrays=sampler_arrays,
                                        indexed_blend=indexed_blend, advanced_blend=advanced_blend,
-                                       advanced_srgb=advanced_srgb)
+                                       advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -982,6 +1008,8 @@ def main():
                          help='verify original advanced blend on an advanced-enabled GJP5 host')
     parser.add_argument('--advanced-blend-equation', choices=ADVANCED_BLEND_EQUATIONS)
     parser.add_argument('--advanced-blend-srgb', action='store_true')
+    parser.add_argument('--advanced-blend-barrier', action='store_true',
+                        help='blend twice into the same frame across a Gallium framebuffer barrier')
     fixture.add_argument('--ordinary-sampler-arrays', choices=MESA_DOMAINS,
                          help='replay Gallium stage sampler arrays on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-buffer-textures', choices=MESA_DOMAINS,
@@ -1065,8 +1093,8 @@ def main():
     border_textures = args.border_textures or args.ordinary_border_textures is not None
     indexed_blend = args.ordinary_indexed_blend is not None
     advanced_blend = (args.advanced_blend_equation or 'multiply') if args.ordinary_advanced_blend else None
-    if not advanced_blend and (args.advanced_blend_equation or args.advanced_blend_srgb):
-        parser.error('advanced blend equation and format options require --ordinary-advanced-blend')
+    if not advanced_blend and (args.advanced_blend_equation or args.advanced_blend_srgb or args.advanced_blend_barrier):
+        parser.error('advanced blend options require --ordinary-advanced-blend')
     if args.reuse_shared_model and not (args.build_only and args.shared_model):
         parser.error('--reuse-shared-model requires --build-only and --shared-model')
     if args.shard_cache is not None and not args.build_only:
@@ -1176,11 +1204,15 @@ def main():
         multisample_textures=multisample_textures, border_textures=border_textures,
         shadow_gather_textures=shadow_gather_textures,
         sampler_arrays=sampler_arrays, indexed_blend=indexed_blend, advanced_blend=advanced_blend,
-        advanced_srgb=args.advanced_blend_srgb, verilator=args.verilator,
+        advanced_srgb=args.advanced_blend_srgb, advanced_barrier=args.advanced_blend_barrier, verilator=args.verilator,
         producer_memory_mib=args.producer_memory_mib)
     if indexed_blend:
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified indexed blend, '
               'four mixed-format multisampled attachments, allocation guards and acknowledged retirement on GJP5.')
+    elif args.advanced_blend_barrier:
+        format_name = 'sRGB' if args.advanced_blend_srgb else 'RGBA32F'
+        print(f'Original Gallium {ordinary_draw} PATCHES verified consecutive {advanced_blend} draws, '
+              f'a framebuffer barrier and prior {format_name} samples in one GJP5 context.')
     elif advanced_blend:
         format_name = 'sRGB' if args.advanced_blend_srgb else 'RGBA32F'
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified {advanced_blend}, '

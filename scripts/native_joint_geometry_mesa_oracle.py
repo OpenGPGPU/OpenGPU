@@ -162,7 +162,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                  patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
                  tessellation_mode=None, paired_recovery=False, indexed_blend=False, advanced_blend=None,
-                 advanced_srgb=False):
+                 advanced_srgb=False, advanced_barrier=False):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     if ordinary:
@@ -191,6 +191,10 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
     if ordinary:
         required_flags(value, dict(ordinaryDraw=True, galliumInputs=True))
         fields.add('ordinaryDraw')
+    if advanced_barrier:
+        require(advanced_blend, 'framebuffer barrier requires advanced blend')
+        required_flags(value, dict(framebufferBarrier=True))
+        fields.add('framebufferBarrier')
     if cross_context:
         require(patch_recipe in PATCH_LAYOUTS and patch_endpoints and not (ordinary or uniform_recovery),
                 'context switching requires original patch endpoints')
@@ -217,7 +221,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         per_domain = len(PATCH_ENDPOINT_VARIANTS)
     else:
         per_domain = len(UNIFORM_RECOVERY_CASES) if uniform_recovery else 2 if vertex_mutation or uniform_rebind else 1
-    count = 1 if ordinary else RECORDS * per_domain
+    count = (2 if advanced_barrier else 1) if ordinary else RECORDS * per_domain
     require(context and type(records) is list and len(records) == count, 'invalid Mesa geometry record set')
     pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
     offset = 0 if ordinary else IMAGE_OFFSET
@@ -228,7 +232,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                 'invalid Mesa geometry record fields')
         domain = ordinary_domain if ordinary else index // per_domain
         variant = index % per_domain
-        ordinary_pass = 2 if advanced_blend else 1
+        ordinary_pass = 2 + index if advanced_blend else 1
         required_flags(row, {'record': index, 'domain': domain, 'pass': ordinary_pass if ordinary else 11 + index,
                              'generation': ordinary_pass if ordinary else 41 + index})
         if cross_context:
@@ -237,6 +241,9 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         images = row['images']
         require(type(images) is list and len(images) == (1 if advanced_blend else 4),
                 'the original recipe has the wrong number of images')
+        shared = advanced_barrier and index == 1
+        if shared:
+            require(images == records[0]['images'], 'framebuffer barrier changed the original color attachment')
         for attachment, image in enumerate(images):
             require(type(image) is dict and set(image) == {'allocation', 'allocationBytes', 'imageOffset', 'imageBytes'},
                     'invalid original Mesa image view')
@@ -246,7 +253,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                 image_pitch = IMAGE_WIDTH * 4 * 4
             required_flags(image, dict(imageOffset=offset, imageBytes=image_pitch * IMAGE_HEIGHT))
             require(start and not start & 4095 and size == 4096 and start + size <= 1 << 32 and
-                    (start, start + size) in backing and start not in allocations,
+                    (start, start + size) in backing and (shared or start not in allocations),
                     'missing or aliased original Mesa image backing')
             allocations.add(start)
             if indexed_blend:
@@ -264,6 +271,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             rows[-1]['indexedBlend'] = True
         if advanced_blend:
             rows[-1].update(advancedBlend=advanced_blend, advancedSrgb=advanced_srgb)
+        if advanced_barrier:
+            rows[-1]['framebufferBarrier'] = True
         if value.get('galliumInputs'):
             rows[-1]['galliumInputs'] = True
         if vertex_mutation and index % per_domain:
@@ -1370,12 +1379,14 @@ def advanced_hsl(mode, source, destination):
     return adjusted
 
 
-def advanced_blend_sample(mode, srgb):
+def advanced_blend_sample(mode, srgb, destination=None):
     signature = functools.reduce(operator.xor, STAGE_SUMS)
     red, = struct.unpack('<f', struct.pack('<I', 0x3e400000 | (signature & 7)))
     source = (red, 0.375, 0.0625, 0.5)
-    clear = advanced_blend_clear(srgb)
-    destination = ((*map(srgb_to_linear, clear[:3]), clear[3] / 255) if srgb else struct.unpack('<4f', clear))
+    if destination is None:
+        destination = advanced_blend_clear(srgb)
+    destination = ((*map(srgb_to_linear, destination[:3]), destination[3] / 255)
+                   if srgb else struct.unpack('<4f', destination))
     src_alpha, dst_alpha = source[3], destination[3]
     src_rgb = tuple(value / src_alpha for value in source[:3])
     dst_rgb = tuple(value / dst_alpha for value in destination[:3])
@@ -1387,14 +1398,16 @@ def advanced_blend_sample(mode, srgb):
     return bytes((*map(linear_to_srgb, mixed), round(alpha * 255))) if srgb else struct.pack('<4f', *mixed, alpha)
 
 
-def verify_advanced_blend_image(actual, mode, srgb):
-    clear, shaded = advanced_blend_clear(srgb), advanced_blend_sample(mode, srgb)
+def verify_advanced_blend_image(actual, mode, srgb, previous=None):
+    clear = advanced_blend_clear(srgb)
     size = len(clear)
     samples = 4
     pixel = (POINT_Y * IMAGE_WIDTH + POINT_X) * samples
     untouched = bytearray(actual)
     for sample in (0, 2):
         offset = (pixel + sample) * size
+        destination = previous[offset:offset + size] if previous is not None else clear
+        shaded = advanced_blend_sample(mode, srgb, destination)
         observed = actual[offset:offset + size]
         if srgb:
             require(observed == shaded, f'advanced {mode} sRGB sample {sample} differs: {observed.hex()} != {shaded.hex()}')
@@ -1443,7 +1456,34 @@ def indexed_blend_image(attachment, *, rendered=True):
     return bytes(expected).ljust(4096, b'\xa5')
 
 
+def verify_blend_continuation(previous, upload, before, ptes, row):
+    require(previous.ranges and upload.ranges and previous.ranges[-1][1] <= upload.ranges[0][0] and
+            before.ranges == previous.ranges + upload.ranges, 'advanced blend continuation changed physical allocations')
+    require(ptes[:8] == b'OGGFPTE1' and len(ptes) > 8 and len(ptes) % 8 == 0,
+            'invalid advanced blend continuation PTE packet')
+    updates = {}
+    for address, pte in struct.iter_unpack('<II', ptes[8:]):
+        page = address & ~4095
+        require(not address & 3 and pte & 1 and page != row['allocation'] and
+                previous.read(address, 4) == bytes(4), 'advanced blend continuation replaced an old mapping or image')
+        words = updates.setdefault(page, {})
+        require(address not in words, 'advanced blend continuation repeated a PTE update')
+        words[address] = pte
+    pages = previous.pages.keys() | upload.pages.keys() | before.pages.keys() | updates.keys()
+    for page in pages:
+        source = previous if page < upload.ranges[0][0] else upload
+        expected = bytearray(source.read(page, 4096))
+        for address, pte in updates.get(page, {}).items():
+            struct.pack_into('<I', expected, address - page, pte)
+        require(before.read(page, 4096) == expected, 'advanced blend continuation changed retired RAM or new uploads')
+
+
 def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
+    barrier = row.get('framebufferBarrier', False)
+    if barrier:
+        require(len(rows) == 2 and all(record['images'] == row['images'] for record in rows),
+                'framebuffer barrier requires exactly one shared original color attachment')
+        rows = (row,)
     verify_guards(before, after, rows, row, writable, mode=mode)
     preserve = mode in (*READ_FAULT_MODES, 'cancel', *PATCH_REPLY_FAILURES) or row.get('rasterDiscard', False)
     last_primitive = row.get('tessellationPrimitives', 1) + row.get('tessellationClipped', 0) - 1
@@ -1460,7 +1500,9 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                 elif row.get('indexedBlend', False):
                     expected = indexed_blend_image(index)
                 elif (advanced_blend := row.get('advancedBlend')):
-                    verify_advanced_blend_image(after.read(start, end - start), advanced_blend, row['advancedSrgb'])
+                    previous = before.read(start, end - start) if barrier and row['record'] else None
+                    verify_advanced_blend_image(after.read(start, end - start), advanced_blend, row['advancedSrgb'],
+                                                previous)
                     continue
                 else:
                     expected = expected_image(index, vertex_xor=row.get('vertexXor', 0),
