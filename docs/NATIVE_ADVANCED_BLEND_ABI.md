@@ -211,8 +211,13 @@ Original linked Mesa shaders passed Linux DRM and Sv32 preflight in all
 three tessellation domains with a 4×4, 4-sample mixed framebuffer. The fixture
 checks the exact indexed state and distinct fragment output types at ioctl
 entry, the clear values and allocation guards, and a pending fence that blocks
-CPU access to retained resources. Indexed blend output still requires
-end-to-end qualification.
+CPU access to retained resources.
+
+The original 4×4, four-sample draw also passed on the two-CU GJP5 model at
+`b1c394a76` in all three domains. The oracle matched the indexed state,
+float, sRGB and unsigned integer samples, allocation guards and acknowledged
+retirement. Isoline, triangle and quad retired in 62,692, 69,390 and 95,978
+service cycles respectively.
 
 Use the Linux Mesa environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
