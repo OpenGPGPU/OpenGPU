@@ -6,11 +6,13 @@
 #include "opengpu_native_geometry_abi.h"
 #include "opengpu_six_stage_texture_abi.h"
 #include "opengpu_internal.h"
+#include "gpu_abi.h"
 #include "pipe/p_context.h"
 #include "pipe/p_defines.h"
 #include "util/u_inlines.h"
 #include "opengpu_tessellation_job_validate.h"
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -63,12 +65,10 @@ static int hold_original(struct opengpu_native_joint_build_source *s,
     if (ret) return -1;
     *out=result;return 0;
 }
-static int hold(struct opengpu_native_joint_build_source *s,const struct opengpu_native_joint_view *v,
-    struct drm_opengpu_compute_uniform_view *out, bool image)
+static int hold_buffer(struct opengpu_native_joint_build_source *s,
+    const struct opengpu_native_joint_view *v, struct drm_opengpu_compute_uniform_view *out)
 {
-    if (v->resource && (v->resource->screen != s->context->screen ||
-        (v->resource->target != PIPE_BUFFER &&
-         (!image || v->resource->target != PIPE_TEXTURE_2D || !opengpu_resource(v->resource)->joint_color))))
+    if (v->resource && v->resource->target != PIPE_BUFFER)
         return -1;
     return hold_original(s, v, out, false);
 }
@@ -94,13 +94,53 @@ static int gem(struct opengpu_native_joint_build_source *s,const struct opengpu_
     struct opengpu_native_frame_gem *out)
 {
     struct drm_opengpu_compute_uniform_view p;
-    if(hold(s,v,&p,false))return -1;
+    if(hold_buffer(s,v,&p))return -1;
     *out=(struct opengpu_native_frame_gem){p.handle,p.offset,p.bytes};return 0;
+}
+
+int opengpu_native_joint_depth_attachment(struct pipe_resource *texture,
+    struct opengpu_native_joint_attachment *out)
+{
+    if (!texture || !out || texture->target != PIPE_TEXTURE_2D ||
+        !(texture->bind & PIPE_BIND_DEPTH_STENCIL) || !texture->width0 || !texture->height0 ||
+        texture->depth0 != 1 || texture->array_size != 1 || texture->last_level)
+        goto invalid;
+    struct opengpu_resource *resource = opengpu_resource(texture);
+    const unsigned format = opengpu_joint_depth_format(texture->format);
+    const unsigned samples = texture->nr_samples ? texture->nr_samples : 1;
+    const unsigned storage = texture->nr_storage_samples ? texture->nr_storage_samples : 1;
+    if (!format || samples != storage)
+        goto invalid;
+
+    struct opengpu_native_joint_image image = {.store = 1};
+    if (resource->joint_depth) {
+        const struct opengpu_image_level *level = &resource->image.level[0];
+        if ((samples != 2 && samples != 4) || resource->image.format != format ||
+            resource->image.levels != 1 || resource->image.block_bytes != samples * sizeof(uint32_t) ||
+            level->width != texture->width0 || level->height != texture->height0)
+            goto invalid;
+        image.view = (struct opengpu_native_joint_view){texture, level->offset, level->plane_pitch};
+        image.row_pitch = level->row_pitch;
+    } else {
+        const unsigned pitch = pipe_opengpu_resource_pitch(resource->gpu);
+        const uint64_t bytes = (uint64_t)pitch * texture->height0;
+        if (samples != 1 || pitch < (uint64_t)texture->width0 * sizeof(uint32_t) ||
+            bytes > pipe_opengpu_resource_size(resource->gpu))
+            goto invalid;
+        image.view = (struct opengpu_native_joint_view){texture, 0, bytes};
+        image.row_pitch = pitch;
+    }
+    *out = (struct opengpu_native_joint_attachment){.format = format, .image = image};
+    return 0;
+
+invalid:
+    errno = EINVAL;
+    return -1;
 }
 
 static int image_gem(struct opengpu_native_joint_build_source *s,
     const struct opengpu_native_joint_image *image, unsigned format,
-    unsigned width, unsigned height, unsigned samples, struct opengpu_native_frame_gem *out)
+    unsigned width, unsigned height, unsigned samples, bool depth, struct opengpu_native_frame_gem *out)
 {
     const struct opengpu_native_joint_view *view = &image->view;
     if (view->resource && view->resource->target != PIPE_BUFFER) {
@@ -108,15 +148,26 @@ static int image_gem(struct opengpu_native_joint_build_source *s,
             view->resource->target != PIPE_TEXTURE_2D)
             return -1;
         const struct opengpu_resource *resource = opengpu_resource(view->resource);
-        const struct opengpu_image_level *level = &resource->image.level[0];
-        unsigned storage_samples = resource->base.nr_storage_samples ? resource->base.nr_storage_samples : 1;
-        if (!resource->joint_color || format != resource->image.format || samples != storage_samples ||
-            width > level->width || height > level->height || image->row_pitch != level->row_pitch ||
-            view->offset != level->offset || view->bytes != level->plane_pitch)
+        const unsigned storage_samples = resource->base.nr_storage_samples ? resource->base.nr_storage_samples : 1;
+        if (samples != storage_samples || width > resource->base.width0 || height > resource->base.height0)
             return -1;
+        if (depth) {
+            struct opengpu_native_joint_attachment original;
+            if (opengpu_native_joint_depth_attachment(view->resource, &original) ||
+                format != original.format || image->row_pitch != original.image.row_pitch ||
+                view->offset != original.image.view.offset || view->bytes != original.image.view.bytes)
+                return -1;
+        } else {
+            const struct opengpu_image_level *level = &resource->image.level[0];
+            if (!resource->joint_color || format != resource->image.format ||
+                width > level->width || height > level->height ||
+                image->row_pitch != level->row_pitch || view->offset != level->offset ||
+                view->bytes != level->plane_pitch)
+                return -1;
+        }
     }
     struct drm_opengpu_compute_uniform_view resolved;
-    if (hold(s, view, &resolved, true))
+    if (hold_original(s, view, &resolved, false))
         return -1;
     *out = (struct opengpu_native_frame_gem){resolved.handle, resolved.offset, resolved.bytes};
     return 0;
@@ -190,7 +241,7 @@ static int draw(struct opengpu_native_joint_build_source *s,const struct opengpu
     }
     for(unsigned b=0;b<16;b++){
         if(!(used&(1u<<b))){if(!empty(&r->bindings[b].view)||r->bindings[b].stride||r->bindings[b].divisor)return -1;continue;}
-        if(hold(s,&r->bindings[b].view,p->bindings+b,false))return -1;
+        if(hold_buffer(s,&r->bindings[b].view,p->bindings+b))return -1;
         d[binding_stride[b]]=r->bindings[b].stride;
         d[binding_divisor[b]]=r->bindings[b].divisor;
     }
@@ -198,11 +249,12 @@ static int draw(struct opengpu_native_joint_build_source *s,const struct opengpu
         if(!r->index_format)return -1;
         unsigned bytes=1u<<(r->index_format-1);
         if( ((r->indices.offset)&(bytes-1)) || ((uint64_t)r->first_index+r->count)*bytes>r->indices.bytes ||
-            hold(s,&r->indices,&p->indices,false))return -1;
+            hold_buffer(s,&r->indices,&p->indices))return -1;
         d[I(INDEXFORMAT)]=r->index_format;d[I(FIRSTINDEX)]=r->first_index;
     }
     uint64_t needed=(7u+4u*vs->attributes+4u*vs->varyings)*512ULL;
-    if(r->scratch.bytes<needed || (r->scratch.offset&63) || (r->scratch.bytes&63) || hold(s,&r->scratch,&p->vertex_scratch,false))return -1;
+    if(r->scratch.bytes<needed || (r->scratch.offset&63) || (r->scratch.bytes&63) ||
+        hold_buffer(s,&r->scratch,&p->vertex_scratch))return -1;
     p->draw_index=index;p->state_handle=r->state_handle;p->vertex_program=s->program.code[0];p->fragment_program=s->program.code[3];
     p->vertex_uniforms=s->program.uniforms[0];p->fragment_uniforms=s->program.uniforms[3];return 0;
 }
@@ -217,8 +269,8 @@ static int frame(struct opengpu_native_joint_build_source *s,const struct opengp
         const struct opengpu_native_joint_attachment *a=r->attachments+i;
         struct opengpu_native_frame_attachment *b=q.attachments+i;
         b->format=a->format;b->load_op=a->load_op;b->channel_mask=a->channel_mask;memcpy(b->clear,a->clear,16);
-        if (image_gem(s, &a->image, a->format, r->width, r->height, r->samples, &b->image.gem) ||
-            image_gem(s, &a->resolve, a->format, r->width, r->height, 1, &b->resolve.gem))
+        if (image_gem(s, &a->image, a->format, r->width, r->height, r->samples, i >= 4, &b->image.gem) ||
+            image_gem(s, &a->resolve, a->format, r->width, r->height, 1, i >= 4, &b->resolve.gem))
             return -1;
         b->image.row_pitch=a->image.row_pitch;b->image.store=a->image.store;
         b->resolve.row_pitch=a->resolve.row_pitch;b->resolve.store=a->resolve.store;
@@ -239,7 +291,7 @@ static int frame(struct opengpu_native_joint_build_source *s,const struct opengp
     return opengpu_native_frame_encode_joint(&q,&limits,&s->frame);
 }
 static void state(struct opengpu_native_joint_build_source *s, unsigned index, unsigned engines,
-    const struct opengpu_native_joint_blend *blend)
+    const struct opengpu_native_joint_blend *blend, const struct opengpu_native_joint_depth_test *depth)
 {
     uint32_t *f=s->states+(size_t)index*128;
     const struct opengpu_native_fragment_metadata_v2 *m=&s->program.fragment.metadata;
@@ -259,6 +311,9 @@ static void state(struct opengpu_native_joint_build_source *s, unsigned index, u
             f[F(BLEND_CONSTANT0) + i] = fp32(blend->constant[i]);
     }
     f[F(TESTS_VERSION)]=1;f[F(ENGINECOUNT)]=engines;
+    f[F(TESTS_DEPTHENABLE)] = depth->enabled;
+    f[F(TESTS_DEPTHFUNCTION)] = depth->function;
+    f[F(TESTS_DEPTHWRITE)] = depth->write;
     f[F(FRAGMENT_VERSION)]=m->abi_version;f[F(FRAGMENT_IDENTITY_CONTEXT)]=s->d.context;
     f[F(FRAGMENT_IDENTITY_PASS)]=s->d.pass;f[F(FRAGMENT_IDENTITY_GENERATION)]=s->d.generation;
     f[F(FRAGMENT_SAMPLEMODE)]=s->frame.tile.sample_mode;f[F(FRAGMENT_VARYINGSLOTS)]=m->varying_slots;
@@ -354,6 +409,14 @@ static int sequence(struct opengpu_native_joint_build_source *s,const struct ope
         w[25] = raster->front_ccw;
         w[26] = fp32(raster->line_width);
         w[27] = fp32(raster->point_size);
+        if (raster->polygon_offset) {
+            if (!isfinite(raster->polygon_offset_factor) || !isfinite(raster->polygon_offset_units))
+                return -1;
+            w[28] = 1;
+            w[29] = fp32(raster->polygon_offset_factor);
+            w[30] = fp32(raster->polygon_offset_units);
+            w[39] = 2;
+        }
         w[32] = raster->scissor;
         w[33] = raster->max_x;
         w[34] = raster->max_y;
@@ -487,8 +550,13 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_encode_source(
         }
     }
     s->texture_count = r.texture_count;
-    if(frame(s,&r.frame,runtime))goto fail;
-    for(unsigned i=0;i<r.state_count;i++)state(s,i,runtime->engines,&r.blend);
+    const struct opengpu_native_joint_depth_test *depth = &r.frame.depth_test;
+    if ((!depth->enabled && (depth->function || depth->write)) ||
+        (depth->enabled && (r.frame.attachments[4].format < 1 ||
+            r.frame.attachments[4].format > 5 || depth->function > GPU_DEPTH_FUNC_NEVER)) ||
+        frame(s,&r.frame,runtime))
+        goto fail;
+    for(unsigned i=0;i<r.state_count;i++)state(s,i,runtime->engines,&r.blend,depth);
     for(unsigned i=0;i<r.draw_count;i++)if(draw(s,draws+i,i))goto fail;
     for(unsigned i=0;i<r.range_count;i++)if(sequence(s,ranges+i,draws))goto fail;
     if(coverage(s,draws))goto fail;

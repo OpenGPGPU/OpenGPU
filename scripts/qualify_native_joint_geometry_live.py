@@ -103,7 +103,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
                    compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
-                   producer_memory_mib=None, wide_raster_shape=None):
+                   producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     if producer_memory_mib is None:
@@ -130,6 +130,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         environment['OPENGPU_TEST_COMPRESSED_FORMAT_SET'] = str(compressed_format_set)
     if wide_raster_shape:
         environment['OPENGPU_TEST_WIDE_RASTER_SHAPE'] = wide_raster_shape
+    if polygon_offset:
+        environment['OPENGPU_TEST_POLYGON_OFFSET'] = '1'
     if ordinary_two_patches:
         environment['OPENGPU_TEST_ORDINARY_TWO_PATCHES'] = '1'
     if ordinary_index_bytes != 1:
@@ -405,7 +407,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
              multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
              compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
-             indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False, wide_raster_shape=None):
+             indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False, wide_raster_shape=None, polygon_offset=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -426,7 +428,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          paired_recovery=paired_recovery, compressed_recovery=compressed_recovery,
                                          indexed_blend=indexed_blend,
                                          advanced_blend=advanced_blend, advanced_srgb=advanced_srgb,
-                                         advanced_barrier=advanced_barrier)
+                                         advanced_barrier=advanced_barrier, polygon_offset=polygon_offset)
         else:
             context, rows = original_records(inputs, initial, recovery=recovery)
     identities.update({path: digest(path) for path in (layout, memory, first)})
@@ -763,7 +765,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         shadow_gather_textures=False, compressed_textures=False, compressed_read_fault=False,
         compressed_recovery=False, compressed_format_set=None,
         indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
-        verilator=False, producer_memory_mib=None, wide_raster_shape=None):
+        verilator=False, producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False):
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
                         compressed_textures)
@@ -773,6 +775,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     require(not wide_raster_shape or (wide_raster_shape in ('point', 'line') and verilator and
                                      gather_textures and ordinary_domain is not None),
             'the wide raster fixture requires an ordinary Gallium gather draw on GJP5 Verilator')
+    require(not polygon_offset or (verilator and gather_textures and ordinary_domain == 1 and
+                                   not (wide_raster_shape or tessellation_mode or ordinary_two_patches)),
+            'polygon offset requires an ordinary Gallium triangle gather draw on GJP5 Verilator')
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(ordinary_index_bytes == 1 or (ordinary_index_bytes in (0, 2, 4) and ordinary_domain is not None and
             patch_recipe in PATCH_LAYOUTS and gjp4_profile and not feedback_capture),
@@ -960,7 +965,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     compressed_recovery=compressed_recovery, compressed_format_set=compressed_format_set,
                     border_textures=border_textures, sampler_arrays=sampler_arrays, indexed_blend=indexed_blend,
                     advanced_blend=advanced_blend, advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
-                    producer_memory_mib=producer_memory_mib, wide_raster_shape=wide_raster_shape)
+                    producer_memory_mib=producer_memory_mib, wide_raster_shape=wide_raster_shape, polygon_offset=polygon_offset)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -996,7 +1001,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        buffer_textures=buffer_textures, gather_textures=gather_textures,
                                        layered_textures=layered_textures, multisample_textures=multisample_textures,
                                        shadow_gather_textures=shadow_gather_textures,
-                                       wide_raster_shape=wide_raster_shape,
+                                       wide_raster_shape=wide_raster_shape, polygon_offset=polygon_offset,
                                        compressed_textures=compressed_textures,
                                        compressed_read_fault=compressed_read_fault,
                                        compressed_recovery=compressed_recovery,
@@ -1063,6 +1068,8 @@ def main():
                         help='verify a three-pixel point, scissor, facing state and a seven-pixel line width in the draw')
     raster.add_argument('--wide-raster-line', dest='wide_raster_shape', action='store_const', const='line',
                         help='verify a three-pixel horizontal line, scissor and facing state in the draw')
+    raster.add_argument('--polygon-offset', action='store_true',
+                        help='verify polygon offset, sample depth and stencil preservation on the original D24S8 GEM')
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--verilator', action='store_true',
                         help='use a checked Verilator executor for a GJP5 replay')
@@ -1320,7 +1327,7 @@ def main():
         compressed_format_set=args.compressed_format_set,
         sampler_arrays=sampler_arrays, indexed_blend=indexed_blend, advanced_blend=advanced_blend,
         advanced_srgb=args.advanced_blend_srgb, advanced_barrier=args.advanced_blend_barrier, verilator=args.verilator,
-        producer_memory_mib=args.producer_memory_mib, wide_raster_shape=args.wide_raster_shape)
+        producer_memory_mib=args.producer_memory_mib, wide_raster_shape=args.wide_raster_shape, polygon_offset=args.polygon_offset)
     if indexed_blend:
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified indexed blend, '
               'four mixed-format multisampled attachments, allocation guards and acknowledged retirement on GJP5.')

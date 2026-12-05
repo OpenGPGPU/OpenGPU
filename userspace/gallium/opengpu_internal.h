@@ -26,6 +26,16 @@ struct opengpu_resource {
     bool joint_depth;
 };
 
+static inline unsigned opengpu_joint_depth_format(enum pipe_format format)
+{
+    /* TypedDepthFormat in the native image and raster descriptors. */
+    switch (format) {
+    case PIPE_FORMAT_Z24X8_UNORM: return 2;
+    case PIPE_FORMAT_Z24_UNORM_S8_UINT: return 4;
+    default: return 0;
+    }
+}
+
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 struct opengpu_native_frame_limits;
 struct opengpu_native_sample_runtime;

@@ -117,9 +117,12 @@ static const struct opengpu_native_frame_limits *native_attachment_limits(struct
     enum pipe_format format, unsigned samples, unsigned bindings)
 {
     const struct opengpu_screen *gpu = oscreen(screen);
-    if ((bindings & PIPE_BIND_DEPTH_STENCIL) && samples > 1 &&
-        gpu->sample_frame.width && opengpu_native_depth_format(format) >= 0)
-        return &gpu->sample_frame;
+    if ((bindings & PIPE_BIND_DEPTH_STENCIL) && samples > 1) {
+        if (gpu->sample_frame.width && opengpu_native_depth_format(format) >= 0)
+            return &gpu->sample_frame;
+        if (opengpu_joint_depth_format(format))
+            return opengpu_screen_joint_frame_limits(screen);
+    }
     if (!(bindings & PIPE_BIND_RENDER_TARGET))
         return NULL;
     if (gpu->sample_frame.width && opengpu_native_color_format(format) >= 0 &&

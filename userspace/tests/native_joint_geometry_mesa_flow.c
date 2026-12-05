@@ -1142,6 +1142,9 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     const unsigned advanced_mode = advanced_blend ? selected_advanced_blend_mode() : BLEND_NONE;
     const bool advanced_srgb = advanced_blend && getenv("OPENGPU_TEST_ADVANCED_BLEND_SRGB");
     const bool blend_barrier = advanced_blend && getenv("OPENGPU_TEST_ADVANCED_BLEND_BARRIER");
+    const bool polygon_offset = getenv("OPENGPU_TEST_POLYGON_OFFSET") != NULL;
+    assert(!polygon_offset || (domain == 1 && texture_recipe == JOINT_GEOMETRY_TEXTURE_GATHER &&
+        !getenv("OPENGPU_TEST_WIDE_RASTER_SHAPE")));
     const unsigned attributes = attribute_capacity ? WIDE_ATTRIBUTES : instanced_patches ? 2 : 1;
     const unsigned input_vertices = patch == PATCH_DEFAULT ? 2 : PATCH_CONTROL_POINTS;
     const char *level_option = getenv("OPENGPU_TEST_TESS_LEVEL_INDEX");
@@ -1239,7 +1242,25 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
             write_image(layout, i, texture, 0, image_bytes);
             pipe_resource_reference(&texture, NULL);
         }
-        fputs("]}", layout);
+        fputc(']', layout);
+        if (polygon_offset) {
+            struct pipe_resource depth_templ = image_templ;
+            depth_templ.format = PIPE_FORMAT_Z24_UNORM_S8_UINT;
+            depth_templ.bind = PIPE_BIND_DEPTH_STENCIL;
+            assert(screen->is_format_supported(screen, depth_templ.format, depth_templ.target, 4, 4, depth_templ.bind));
+            assert(!screen->is_format_supported(screen, depth_templ.format, depth_templ.target, 4, 2, depth_templ.bind));
+            struct pipe_resource *depth = screen->resource_create(screen, &depth_templ);
+            const struct pipe_surface depth_surface = {.format = depth_templ.format};
+            assert(depth);
+            const unsigned handle = handle_of(depth);
+            memset(bos[handle].data, 0xa5, bos[handle].size);
+            framebuffer->zsbuf = pipe->create_surface(pipe, depth, &depth_surface);
+            assert(framebuffer->zsbuf);
+            fputs(",\"depth\":", layout);
+            write_image(layout, 0, depth, 0, HEIGHT * 64);
+            pipe_resource_reference(&depth, NULL);
+        }
+        fputc('}', layout);
     }
     if (blend_barrier) {
         fprintf(layout, ",{\"record\":1,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
@@ -1250,6 +1271,17 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     fputs("]}\n", layout);
     assert(!fclose(layout));
     pipe->set_framebuffer_state(pipe, &framebuffers[0]);
+    void *depth_state = NULL;
+    if (polygon_offset) {
+        pipe->clear(pipe, PIPE_CLEAR_STENCIL, NULL, NULL, 0, 0x6b);
+        pipe->clear(pipe, PIPE_CLEAR_DEPTH, NULL, NULL, 0.421875, 0);
+        const struct pipe_depth_stencil_alpha_state dsa = {
+            .depth_enabled = 1, .depth_func = PIPE_FUNC_LESS, .depth_writemask = 1,
+        };
+        depth_state = pipe->create_depth_stencil_alpha_state(pipe, &dsa);
+        assert(depth_state);
+        pipe->bind_depth_stencil_alpha_state(pipe, depth_state);
+    }
 
     struct pipe_blend_state blend = {.rt = {{.colormask = PIPE_MASK_RGBA}}};
     if (advanced_blend)
@@ -1282,7 +1314,9 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     const struct pipe_rasterizer_state rast = {.front_ccw = !wide_shape,
         .cull_face = wide_shape ? PIPE_FACE_FRONT : PIPE_FACE_NONE, .half_pixel_center = 1, .scissor = 1,
         .multisample = 1, .depth_clip_near = 1, .depth_clip_far = 1,
-        .line_width = wide_line ? 3 : wide_point ? 7 : 1, .point_size = wide_point ? 3 : 1};
+        .line_width = wide_line ? 3 : wide_point ? 7 : 1, .point_size = wide_point ? 3 : 1,
+        .offset_tri = polygon_offset, .offset_scale = polygon_offset ? 0.5f : 0,
+        .offset_units = polygon_offset ? -262144.0f : 0};
     void *rast_state = pipe->create_rasterizer_state(pipe, &rast);
     assert(rast_state);
     pipe->bind_rasterizer_state(pipe, rast_state);
@@ -1439,6 +1473,11 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     pipe->delete_vertex_elements_state(pipe, elements);
     pipe->bind_blend_state(pipe, NULL);
     pipe->delete_blend_state(pipe, blend_state);
+    if (depth_state) {
+        pipe->bind_depth_stencil_alpha_state(pipe, NULL);
+        pipe->delete_depth_stencil_alpha_state(pipe, depth_state);
+        pipe_surface_reference(&framebuffers[0].zsbuf, NULL);
+    }
     pipe->delete_rasterizer_state(pipe, rast_state);
     void (*destroy[])(struct pipe_context *, void *) = {
         pipe->delete_vs_state, pipe->delete_tcs_state, pipe->delete_tes_state,

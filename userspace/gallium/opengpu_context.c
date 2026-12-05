@@ -2915,6 +2915,7 @@ static int clear_native_depth(struct opengpu_context *ctx, struct opengpu_resour
     }
     return sync_mapped_resource(ctx, resource->gpu);
 }
+
 #endif
 
 static unsigned color_mask_batch_capacity(const struct pipe_blend_state *blend,
@@ -4166,6 +4167,10 @@ static void draw_vbo_impl(struct pipe_context *pipe,
         pipe_opengpu_screen_shader_config(opengpu_screen_gpu(pipe->screen)));
 
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (ctx->zsbuf && opengpu_resource(ctx->zsbuf->texture)->joint_depth) {
+        reject("joint depth attachments require a native draw");
+        return;
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(ctx->cbufs); ++i) {
         struct pipe_surface *surface = ctx->cbufs[i];
         if (surface && surface->texture && opengpu_resource(surface->texture)->joint_color) {
@@ -4840,7 +4845,9 @@ static int capture_joint_raster(const struct opengpu_context *ctx,
         state->fill_front != PIPE_POLYGON_MODE_FILL || state->fill_back != PIPE_POLYGON_MODE_FILL ||
         state->clip_halfz || state->depth_clamp || state->clip_plane_enable ||
         state->flatshade_first || state->conservative_raster_mode ||
-        state->offset_point || state->offset_line || state->offset_tri ||
+        state->offset_point || state->offset_line ||
+        (state->offset_tri && (state->offset_clamp || state->offset_units_unscaled ||
+         !isfinite(state->offset_scale) || !isfinite(state->offset_units))) ||
         state->point_size_per_vertex || state->point_smooth || state->line_smooth ||
         state->line_stipple_enable || state->poly_stipple_enable || state->poly_smooth ||
         (!sample_planes && state->force_persample_interp) || state->no_ms_sample_mask_out || state->sprite_coord_enable ||
@@ -4866,6 +4873,9 @@ static int capture_joint_raster(const struct opengpu_context *ctx,
         .near_depth = near_depth, .far_depth = far_depth,
         .line_width = state->line_width ? state->line_width : 1,
         .point_size = state->point_size ? state->point_size : 1,
+        .polygon_offset = state->offset_tri,
+        .polygon_offset_factor = state->offset_tri ? state->offset_scale : 0,
+        .polygon_offset_units = state->offset_tri ? state->offset_units : 0,
     };
     if (state->scissor) {
         raster->scissor = true;
@@ -4926,7 +4936,7 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
     struct opengpu_native_joint_blend *blend_state, struct opengpu_native_tile_layout *tile)
 {
     const struct opengpu_native_fragment_metadata_v2 *fragment = &shader->fragment.metadata;
-    if (!ctx->width || !ctx->height || ctx->zsbuf || ctx->dsa.depth_enabled ||
+    if (!ctx->width || !ctx->height || (ctx->dsa.depth_enabled && !ctx->zsbuf) ||
         ctx->dsa.stencil[0].enabled || ctx->dsa.stencil[1].enabled ||
         ctx->dsa.alpha_enabled || ctx->dsa.depth_bounds_test || ctx->blend.logicop_enable ||
         ctx->blend.alpha_to_coverage || ctx->blend.alpha_to_one) {
@@ -4982,6 +4992,27 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
         BITFIELD_MASK(request.samples)) {
         errno = ENOTSUP;
         return -1;
+    }
+    if (ctx->zsbuf) {
+        struct pipe_surface *surface = ctx->zsbuf;
+        struct pipe_resource *texture = surface->texture;
+        unsigned samples = texture && texture->nr_samples ? texture->nr_samples : 1;
+        if (!texture || texture->screen != ctx->base.screen ||
+            ctx->width > surface->width || ctx->height > surface->height ||
+            samples != request.samples ||
+            opengpu_native_joint_depth_attachment(texture, &frame->attachments[4])) {
+            errno = ENOTSUP;
+            return -1;
+        }
+        request.depth_format = frame->attachments[4].format;
+        if (ctx->dsa.depth_enabled) {
+            if (hw_compare(ctx->dsa.depth_func, &frame->depth_test.function)) {
+                errno = EINVAL;
+                return -1;
+            }
+            frame->depth_test.enabled = true;
+            frame->depth_test.write = ctx->dsa.depth_writemask;
+        }
     }
     int error = opengpu_native_tile_plan_joint(&request, limits, tile);
     if (error) {

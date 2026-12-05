@@ -9,11 +9,12 @@
 struct opengpu_native_joint_view {struct pipe_resource *resource;uint64_t offset,bytes;};
 struct opengpu_native_joint_binding {struct opengpu_native_joint_view view;unsigned stride,divisor;};
 struct opengpu_native_joint_raster {
-    bool valid, front_ccw, scissor;
+    bool valid, front_ccw, scissor, polygon_offset;
     unsigned cull, width, height;
     int32_t x, y;
     unsigned min_x, min_y, max_x, max_y;
     float line_width, point_size, near_depth, far_depth;
+    float polygon_offset_factor, polygon_offset_units;
 };
 struct opengpu_native_joint_catalog_draw {
     unsigned state_handle,token,count,instances,first_vertex,base_instance;
@@ -44,8 +45,13 @@ struct opengpu_native_joint_attachment {
     unsigned format,load_op,channel_mask,clear[4];
     struct opengpu_native_joint_image image,resolve;
 };
+struct opengpu_native_joint_depth_test {
+    bool enabled, write;
+    unsigned function;
+};
 struct opengpu_native_joint_frame {
     unsigned width,height,samples,color_mask,tile_log2,spill_count;
+    struct opengpu_native_joint_depth_test depth_test;
     struct opengpu_native_joint_attachment attachments[6];
     struct opengpu_native_joint_view primitives,directory,pool[9],scratch[4];
 };
@@ -119,6 +125,9 @@ extern "C" {
 int opengpu_native_joint_capture_draw(struct pipe_context *, const struct pipe_draw_info *,
     const struct pipe_draw_start_count_bias *, unsigned attributes,
     struct opengpu_native_joint_catalog_draw *);
+/* Borrow the complete original depth image through bundle creation. */
+int opengpu_native_joint_depth_attachment(struct pipe_resource *,
+    struct opengpu_native_joint_attachment *);
 /* Pure source preparation. No verified profile, permission, ioctl, kernel
  * pointer, VA, CPU patch data or execution result is accepted or generated.
  * The context/screen outlive this lease. All arrays are captured before any
