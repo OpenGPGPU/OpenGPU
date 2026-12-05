@@ -151,12 +151,12 @@ sampler views. The CPU preflight observed a pending fence. Returned pixels
 and compressed-read fault recovery are checked on the protected full host.
 
 The assertion-enabled dual-CU GJP5 execution passed the original Gallium
-isoline draw at 4×4 with 4× MSAA. The draw selected the second mip of all
-five NPOT views. The oracle verified the original protected RX, each mip's
-bytes and footprint, the four multisampled attachments and their allocation
-guards. The command retired in 78,010 service cycles and owner and context
-cleanup were acknowledged. Triangle, quad and full-host compressed read
-fault recovery are pending.
+isoline, triangle and quad draws at 4×4 with 4× MSAA. Each draw selected the
+second mip of all five NPOT views. The oracle verified the original protected
+RX, each mip's bytes and footprint, the four multisampled attachments and
+their allocation guards. Isoline, triangle and quad retired in 78,010,
+85,830 and 118,776 service cycles, respectively. Owner and context cleanup
+were acknowledged. Full-host compressed read fault recovery remains pending.
 
 Run the ASan/UBSan command on Linux with the pinned Mesa build available.
 
@@ -191,7 +191,9 @@ multisampled attachments against the expected shader results. Use the pinned
 Mesa build and the prepared compact GJP5 Verilator executor under `$prepared`.
 
 ```sh
-python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
-  --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
-  --timeout 7200 --producer-memory-mib 6144 --ordinary-compressed-textures isoline
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
+    --timeout 7200 --producer-memory-mib 6144 --ordinary-compressed-textures "$domain"
+done
 ```
