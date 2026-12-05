@@ -260,14 +260,14 @@ and exact original program bytes in the private RX mappings, and check the
 GEM references and fence during modeled CPU release. The ABI1 compatibility
 test still verifies the original 308-word VS and 301-word FS byte for byte.
 
-The sanitized Linux live producer prepared one original protected draw for
-each of 1× with minimum three, 2× with minimum three, and 4× with minima one
-and two. The source verifier checked the four canonical descriptors, the
-compiled original GEM bytes and private RX mappings, and the exact page
-permissions and command bindings. The full-owner verifier checks each stored
-RGBA32F sample against the triangle's center or sample-location interpolation,
-then checks GNY2 and physical guards before authorizing cleanup. Full-owner
-image replay and public minimum-rate API exposure remain pending.
+The assertion-enabled two-CU GSS3 Verilator executor passed four original
+Mesa 22.3.6 minimum-rate draws at source revision `e04bae5f0`. The 4×4 triangle
+covered 1× and 2× with minimum three, plus 4× with minima one and two.
+The verifier checked the original descriptors, immutable program bytes and
+RX mappings, exact page permissions and command bindings. Each stored
+RGBA32F sample matched the triangle's center or sample-location interpolation.
+GNY2 completions, physical guards and owner/context cleanup all passed.
+Public minimum-rate API exposure remains pending.
 
 Use the protected GSS3 Verilator executor from the explicit interpolation
 reproduction. [GSS3 model preparation and build](FRAGMENT_INTERPOLATION_LOCATIONS.md#protected-native-transport)
