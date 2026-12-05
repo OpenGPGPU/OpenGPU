@@ -17,7 +17,7 @@ import runpy
 import shutil
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
 from native_joint_geometry_mesa_oracle import (
-    AMPLIFICATION_LEVELS, BOUNDING_BOX_MODE, DYNAMIC_LEVEL_MODES, FRACTIONAL_COORDINATE_MODES,
+    ADVANCED_BLEND_EQUATIONS, AMPLIFICATION_LEVELS, BOUNDING_BOX_MODE, DYNAMIC_LEVEL_MODES, FRACTIONAL_COORDINATE_MODES,
     FRACTIONAL_EVEN_COORDINATE_MODES,
     FRACTIONAL_ODD_COORDINATE_MODES, FULL_COORDINATE_SCISSOR_MODES, LEVEL_ONE_MODES, ORDERED_COORDINATE_MODES,
     POINT_COORDINATE_MODES, POINT_MODES, QUAD_FAN_MODES, TESSELLATION_SPACING, TRIANGLE_FAN_MODES, amplified_primitives,
@@ -186,7 +186,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            patch_endpoints=False, tessellation_mode=None, full_input_patch=False,
                            checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
                            multisample_textures=False, border_textures=False, sampler_arrays=False,
-                           shadow_gather_textures=False, indexed_blend=False, advanced_blend=False):
+                           shadow_gather_textures=False, indexed_blend=False, advanced_blend=None):
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     dynamic_levels = tessellation_mode in DYNAMIC_LEVEL_MODES
     amplification_level = AMPLIFICATION_LEVELS.get(tessellation_mode)
@@ -253,10 +253,10 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
             text = re.sub(r'layout\(location=[1-3]\) out uvec4 color[1-3];', '', fragment.read_text())
             fragment.write_text(text
                 .replace('layout(location=0) out uvec4 color0;',
-                         'layout(blend_support_multiply) out;layout(location=0) out vec4 color0;')
+                         f'layout(blend_support_{advanced_blend}) out;layout(location=0) out vec4 color0;')
                 .replace('color0=forwarded', 'uvec4 signature=forwarded')
                 .replace('color1=color0;color2=color0;color3=color0;',
-                         'color0=vec4(uintBitsToFloat(0x3e800000u|(signature.x&7u)),0.125,0.25,0.5);'))
+                         'color0=vec4(uintBitsToFloat(0x3e400000u|(signature.x&7u)),0.375,0.0625,0.5);'))
         geometry = directory / f'{name}.geom'
         text = geometry.read_text().replace('layout(line_strip,max_vertices=2)', 'layout(points,max_vertices=2)')
         if uniform_rebind and domain == 'quads':
@@ -550,8 +550,8 @@ def main():
                                    help='generate linked five-stage depth comparisons through shadow gather')
     geometry_textures.add_argument('--geometry-indexed-blend', action='store_true',
                                    help='generate original fragment exports for float, sRGB and integer MRT')
-    geometry_textures.add_argument('--geometry-advanced-blend', action='store_true',
-                                   help='generate an original multiply-qualified float fragment output')
+    geometry_textures.add_argument('--geometry-advanced-blend', nargs='?', const='multiply', choices=ADVANCED_BLEND_EQUATIONS,
+                                   help='generate an original equation-qualified float fragment output')
     ap.add_argument('--geometry-patch-endpoints', action='store_true',
                     help='generate the original TES endpoint and source mutation shaders')
     ap.add_argument('--geometry-full-input-patch', action='store_true',

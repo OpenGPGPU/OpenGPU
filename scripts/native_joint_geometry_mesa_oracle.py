@@ -3,6 +3,7 @@
 
 import functools
 from fractions import Fraction
+import math
 import operator
 import struct
 
@@ -28,6 +29,11 @@ INDEXED_BLEND_FORMATS = (35, 8, 26, 26)
 INDEXED_BLEND_MASKS = (13, 14, 3, 12)
 INDEXED_BLEND_SAMPLE_BYTES = (16, 4, 16, 16)
 INDEXED_BLEND_CONSTANT = (0.25, 0.5, 0.75, 0.125)
+ADVANCED_BLEND_EQUATIONS = (
+    'multiply', 'screen', 'overlay', 'darken', 'lighten', 'colordodge', 'colorburn',
+    'hardlight', 'softlight', 'difference', 'exclusion', 'hsl_hue', 'hsl_saturation',
+    'hsl_color', 'hsl_luminosity',
+)
 UNIFORM_RECOVERY_CASES = (
     ('normal', None),
     ('read-fault', 'default'), ('normal-healthy', None),
@@ -155,12 +161,15 @@ def amplified_primitives(domain, level):
 def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False,
                  patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
-                 tessellation_mode=None, paired_recovery=False, indexed_blend=False):
+                 tessellation_mode=None, paired_recovery=False, indexed_blend=False, advanced_blend=None,
+                 advanced_srgb=False):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     if ordinary:
         require(ordinary_domain in range(RECORDS) and pixel_mask, 'invalid ordinary Gallium draw domain')
     require(not indexed_blend or ordinary, 'indexed blend requires an ordinary Gallium draw')
+    require(not advanced_blend or (ordinary and not indexed_blend and advanced_blend in ADVANCED_BLEND_EQUATIONS),
+            'invalid advanced blend draw')
     if tessellation_mode is not None:
         require(ordinary and patch_recipe in PATCH_LAYOUTS and patch_endpoints and
                 tessellation_mode in TESSELLATION_SPACING, 'tessellation mode requires an ordinary patch draw')
@@ -219,18 +228,22 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                 'invalid Mesa geometry record fields')
         domain = ordinary_domain if ordinary else index // per_domain
         variant = index % per_domain
-        required_flags(row, {'record': index, 'domain': domain, 'pass': 1 if ordinary else 11 + index,
-                             'generation': 1 if ordinary else 41 + index})
+        ordinary_pass = 2 if advanced_blend else 1
+        required_flags(row, {'record': index, 'domain': domain, 'pass': ordinary_pass if ordinary else 11 + index,
+                             'generation': ordinary_pass if ordinary else 41 + index})
         if cross_context:
             assigned, endpoint, _ = CONTEXT_SWITCH_CASES[variant]
             required_flags(row, {'context': contexts[assigned]})
         images = row['images']
-        require(type(images) is list and len(images) == 4, 'the original recipe requires four images')
+        require(type(images) is list and len(images) == (1 if advanced_blend else 4),
+                'the original recipe has the wrong number of images')
         for attachment, image in enumerate(images):
             require(type(image) is dict and set(image) == {'allocation', 'allocationBytes', 'imageOffset', 'imageBytes'},
                     'invalid original Mesa image view')
             start, size = uint(image['allocation'], 64), uint(image['allocationBytes'], 64)
             image_pitch = IMAGE_WIDTH * 4 * INDEXED_BLEND_SAMPLE_BYTES[attachment] if indexed_blend else pitch
+            if advanced_blend and advanced_srgb:
+                image_pitch = IMAGE_WIDTH * 4 * 4
             required_flags(image, dict(imageOffset=offset, imageBytes=image_pitch * IMAGE_HEIGHT))
             require(start and not start & 4095 and size == 4096 and start + size <= 1 << 32 and
                     (start, start + size) in backing and start not in allocations,
@@ -238,6 +251,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             allocations.add(start)
             if indexed_blend:
                 expected = indexed_blend_image(attachment, rendered=False)
+            elif advanced_blend:
+                expected = (advanced_blend_clear(advanced_srgb) * 64).ljust(size, b'\xa5')
             else:
                 expected = (expected_image(attachment, pixel_mask=True, ordinary=True, rendered=False)
                             if ordinary else b'\xa5' * size)
@@ -247,6 +262,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             rows[-1]['ordinaryDraw'] = True
         if indexed_blend:
             rows[-1]['indexedBlend'] = True
+        if advanced_blend:
+            rows[-1].update(advancedBlend=advanced_blend, advancedSrgb=advanced_srgb)
         if value.get('galliumInputs'):
             rows[-1]['galliumInputs'] = True
         if vertex_mutation and index % per_domain:
@@ -609,7 +626,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     pixel_mask = row.get('pixelMask', False)
     ordinary = row.get('ordinaryDraw', False)
     indexed_blend = row.get('indexedBlend', False)
-    attachment_version = 2 if indexed_blend or row.get('checkedTextures', False) else 1
+    advanced_blend = row.get('advancedBlend')
+    attachment_version = 2 if indexed_blend or advanced_blend or row.get('checkedTextures', False) else 1
     center = -0.25 if pixel_mask else -0.375
 
     def read(address, count, permission=3):
@@ -757,9 +775,9 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             'published GGA directory changed')
     geometry = words(job[37] + 64, 256)
     require(geometry[:8] == (0, 0, domain, 0, *identity, 0), 'wrong geometry attachment for original invocation')
-    if indexed_blend:
+    if indexed_blend or advanced_blend:
         require(not any(geometry[181:211]) and not any(geometry[226:256]),
-                'indexed blend fixture acquired unexpected stage texture bindings')
+                'blend fixture acquired unexpected stage texture bindings')
     elif attachment_version == 2:
         checked_texture_graph(memory, satp, identity, geometry, words, row)
     gng = words(geometry[12], 256)
@@ -768,7 +786,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             gng[14:16] == (16, 1) and gng[23] == 2, 'published GS program changed topology or uniform ABI')
     frame = words(job[21], 512)
     sample_mode = 2 if pixel_mask else 0
-    require(frame[0] == 0x474e4601 and frame[64:67] == (4, 4, 3) and
+    tile_log2 = 4 if advanced_blend else 3
+    require(frame[0] == 0x474e4601 and frame[64:67] == (4, 4, tile_log2) and
             frame[110] == sample_mode and frame[299] == 2,
             'published frame changed the original viewport or layout')
     state = words(frame[292], 128)
@@ -776,6 +795,13 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             state[39] == sample_mode and state[118] == 1, 'published GFS lost its GS-linked ABI or sample mode')
     if indexed_blend:
         verify_indexed_blend_state(frame, state)
+    if advanced_blend:
+        format_id = 8 if row['advancedSrgb'] else 35
+        control = 1 | 15 << 23 | 1 << 27 | ADVANCED_BLEND_EQUATIONS.index(advanced_blend) << 28
+        require((state[94], state[27], state[30], state[32]) == (3, 3, 1, 0) and
+                state[8:12] == (control, 0, 0, 0), 'protected GFS lost the original advanced blend equation')
+        require(frame[68] == 15 and frame[73:75] == (1, format_id) and not any(frame[i] for i in (82, 91, 100)),
+                'protected advanced blend frame lost the original target')
     roots = (draw[507], sequence[500], sequence[505], gng[24], state[119])
     pcs = (draw[342], sequence[210], sequence[233 if domain else 232], gng[16], state[54])
     require(all(roots) and len(set(roots)) == len(set(pcs)) == 5 and len(code) == 5,
@@ -793,6 +819,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         offset = 210 + 12 * i
         address = frame[offset]
         image_pitch = IMAGE_WIDTH * 4 * INDEXED_BLEND_SAMPLE_BYTES[i] if indexed_blend else pitch
+        if advanced_blend and row['advancedSrgb']:
+            image_pitch = IMAGE_WIDTH * 4 * 4
         require(frame[offset + 1:offset + 3] == (4, 4) and
                 frame[offset + 6:offset + 9] == (image_pitch, 1, 1) and
                 physical(memory, satp, address, image_pitch * IMAGE_HEIGHT, 7) ==
@@ -1273,6 +1301,116 @@ def linear_to_srgb(value):
     return round(255 * encoded)
 
 
+def advanced_blend_clear(srgb):
+    rgb = (0.125, 0.25, 0.375)
+    return (bytes((*map(linear_to_srgb, rgb), round(0.625 * 255))) if srgb else
+            struct.pack('<4f', *rgb, 0.5))
+
+
+def advanced_separable(mode, source, destination):
+    x, y = source, destination
+    match mode:
+        case 'multiply':
+            return x * y
+        case 'screen':
+            return x + y - x * y
+        case 'overlay':
+            return advanced_separable('hardlight', y, x)
+        case 'darken':
+            return min(x, y)
+        case 'lighten':
+            return max(x, y)
+        case 'colordodge':
+            return 0 if y == 0 else 1 if x == 1 else min(1, y / (1 - x))
+        case 'colorburn':
+            return 1 if y == 1 else 0 if x == 0 else 1 - min(1, (1 - y) / x)
+        case 'hardlight':
+            return 2 * x * y if x <= 0.5 else 1 - 2 * (1 - x) * (1 - y)
+        case 'softlight':
+            if x <= 0.5:
+                return y - (1 - 2 * x) * y * (1 - y)
+            curve = ((16 * y - 12) * y + 4) * y if y <= 0.25 else math.sqrt(y)
+            return y + (2 * x - 1) * (curve - y)
+        case 'difference':
+            return abs(y - x)
+        case 'exclusion':
+            return x + y - 2 * x * y
+    raise ValueError('unknown separable advanced blend equation')
+
+
+def advanced_hsl(mode, source, destination):
+    def luminosity(rgb):
+        return sum(weight * value for weight, value in zip((0.3, 0.59, 0.11), rgb))
+
+    def saturation(rgb):
+        return max(rgb) - min(rgb)
+
+    def set_saturation(rgb, amount):
+        low, span = min(rgb), saturation(rgb)
+        return tuple((value - low) * amount / span if span else 0 for value in rgb)
+
+    match mode:
+        case 'hsl_hue':
+            base, luminance = set_saturation(source, saturation(destination)), luminosity(destination)
+        case 'hsl_saturation':
+            base, luminance = set_saturation(destination, saturation(source)), luminosity(destination)
+        case 'hsl_color':
+            base, luminance = source, luminosity(destination)
+        case 'hsl_luminosity':
+            base, luminance = destination, luminosity(source)
+        case _:
+            raise ValueError('unknown HSL blend equation')
+    shift = luminance - luminosity(base)
+    adjusted = tuple(value + shift for value in base)
+    low, high = min(adjusted), max(adjusted)
+    if low < 0:
+        adjusted = tuple(luminance + (value - luminance) * luminance / (luminance - low) for value in adjusted)
+    if high > 1:
+        adjusted = tuple(luminance + (value - luminance) * (1 - luminance) / (high - luminance) for value in adjusted)
+    return adjusted
+
+
+def advanced_blend_sample(mode, srgb):
+    signature = functools.reduce(operator.xor, STAGE_SUMS)
+    red, = struct.unpack('<f', struct.pack('<I', 0x3e400000 | (signature & 7)))
+    source = (red, 0.375, 0.0625, 0.5)
+    clear = advanced_blend_clear(srgb)
+    destination = ((*map(srgb_to_linear, clear[:3]), clear[3] / 255) if srgb else struct.unpack('<4f', clear))
+    src_alpha, dst_alpha = source[3], destination[3]
+    src_rgb = tuple(value / src_alpha for value in source[:3])
+    dst_rgb = tuple(value / dst_alpha for value in destination[:3])
+    rgb = (advanced_hsl(mode, src_rgb, dst_rgb) if mode.startswith('hsl_') else
+           tuple(advanced_separable(mode, x, y) for x, y in zip(src_rgb, dst_rgb)))
+    mixed = tuple(value * src_alpha * dst_alpha + x * (1 - dst_alpha) + y * (1 - src_alpha)
+                  for value, x, y in zip(rgb, source, destination))
+    alpha = src_alpha + dst_alpha - src_alpha * dst_alpha
+    return bytes((*map(linear_to_srgb, mixed), round(alpha * 255))) if srgb else struct.pack('<4f', *mixed, alpha)
+
+
+def verify_advanced_blend_image(actual, mode, srgb):
+    clear, shaded = advanced_blend_clear(srgb), advanced_blend_sample(mode, srgb)
+    size = len(clear)
+    samples = 4
+    pixel = (POINT_Y * IMAGE_WIDTH + POINT_X) * samples
+    untouched = bytearray(actual)
+    for sample in (0, 2):
+        offset = (pixel + sample) * size
+        observed = actual[offset:offset + size]
+        if srgb:
+            require(observed == shaded, f'advanced {mode} sRGB sample {sample} differs: {observed.hex()} != {shaded.hex()}')
+        else:
+            actual_words = struct.unpack('<4I', observed)
+            expected_words = struct.unpack('<4I', shaded)
+            # These normalized, finite fixtures allow eight FP32 ULPs for the
+            # composed RGB operation order. Alpha stays exact.
+            require(actual_words[3] == expected_words[3] and all(
+                abs(got - want) <= 8 for got, want in zip(actual_words[:3], expected_words[:3])),
+                f'advanced {mode} float sample {sample} differs: {actual_words} != {expected_words}')
+        untouched[offset:offset + size] = clear
+    require(bytes(untouched) == (clear * (IMAGE_WIDTH * IMAGE_HEIGHT * samples)).ljust(4096, b'\xa5'),
+            'advanced blend changed an unshaded sample or allocation guard')
+
+
 def indexed_blend_image(attachment, *, rendered=True):
     if attachment == 0:
         clear = (0.125, -0.25, 0.5, 0.375)
@@ -1321,6 +1459,9 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                     expected = before.read(start, end - start)
                 elif row.get('indexedBlend', False):
                     expected = indexed_blend_image(index)
+                elif (advanced_blend := row.get('advancedBlend')):
+                    verify_advanced_blend_image(after.read(start, end - start), advanced_blend, row['advancedSrgb'])
+                    continue
                 else:
                     expected = expected_image(index, vertex_xor=row.get('vertexXor', 0),
                                            patch_recipe=row.get('patchRecipe'),

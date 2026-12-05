@@ -128,10 +128,12 @@ or sRGB target at color output zero. The framebuffer barrier waits for the
 draw's completion fence. Device pixel results and visibility across successive
 advanced draws still require qualification.
 
-The original ESSL multiply fixture passed protected DRM and Sv32 CPU preflight
-in all three tessellation domains with a 4×4, 4-sample RGBA32F target. The
-fixture rejects a screen equation with a multiply-only shader before the DRM
-ioctl and checks that the framebuffer barrier waits on the pending draw.
+Original ESSL passed protected DRM and Sv32 preflight for all 15 equations
+across three tessellation domains, with 4×4, four-sample RGBA32F and sRGB
+targets. The fixture rejects a mismatched equation before the DRM ioctl and
+checks that the framebuffer barrier waits on the pending draw. The replay
+oracle checks the original protected blend state, the linked shader bytes,
+masked samples, active sample colors and allocation guards.
 
 Use the Linux Mesa environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
@@ -145,6 +147,22 @@ for domain in 0 1 2; do
   "$OUT/build/native-five-geometry" "$OUT/build/sources" --cpu-preflight \
     "$OUT/advanced-$domain" "--ordinary-advanced-blend-$domain"
 done
+```
+
+Build an assertion-enabled GJP5 model with GAB1 and replay an original shader.
+The builder reads GAB1 from the finished DUT before publishing its executor
+receipt. Omit `--advanced-blend-srgb` to use RGBA32F.
+
+```sh
+gjp5_advanced="$PWD/.artifacts/gjp5-advanced"
+python3 -B scripts/prepare_joint_geometry_verilator.py --advanced-blend \
+  --firtool "$FIRTOOL" --output "$gjp5_advanced" --jobs 4 \
+  --generation-memory-mib 32768 --build-memory-mib 24576
+python3 -B scripts/run_owner_bounded.py --memory-mib 12288 --timeout-seconds 14600 -- \
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --ordinary-advanced-blend triangle --advanced-blend-equation hsl_color --advanced-blend-srgb \
+  --producer-memory-mib 6144 --timeout 14400 \
+  --executor-build "$gjp5_advanced/verilator" --dut-dir "$gjp5_advanced/rtl"
 ```
 
 ## Gallium indexed blending
