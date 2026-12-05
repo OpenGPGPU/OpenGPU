@@ -1036,11 +1036,50 @@ void retire_held_compute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memor
   });
 }
 
+inline void append_joint_memory(Memory &memory,PtePages &ptes,uint32_t satp,
+    const std::filesystem::path &session,const std::filesystem::path &upload_path,
+    const std::filesystem::path &pte_path,std::chrono::milliseconds timeout) {
+  wait_input(upload_path,session,timeout);
+  wait_input(pte_path,session,timeout);
+  const auto upload=Memory::read(upload_path.string());
+  require(!upload.ranges.empty() && !memory.ranges.empty() &&
+    upload.ranges.front().start>=memory.ranges.back().end &&
+    std::all_of(upload.ranges.begin(),upload.ranges.end(),[](const auto &r) {return !((r.start|r.end)&4095);}),
+    "joint geometry append uploads must extend the original allocation set");
+
+  std::ifstream wire(pte_path,std::ios::binary);
+  magic(wire,"OGGFPTE1");
+  const auto asid=(satp>>GPU_SATP_ASID_SHIFT)&GPU_SATP_ASID_MASK;
+  const uint64_t root=uint64_t(satp&0x3fffffu)<<12;
+  require(asid && ptes.satps.count(satp),"joint geometry append lacks its original protected address space");
+  std::map<uint64_t,uint32_t> additions;
+  while(wire.peek()!=EOF) {
+    const auto address=read_le(wire,4);
+    const uint32_t pte=read_le(wire,4);
+    const uint64_t page=address&~uint64_t(4095),target=uint64_t(pte>>10)<<12;
+    const auto owner=ptes.page_asids.find(page);
+    require(owner!=ptes.page_asids.end() && owner->second==std::set<uint32_t>{asid} &&
+      !PtePages::word(memory,address) && !(pte&0x20),"joint geometry append would replace or escape the original mappings");
+    const unsigned access=pte&15;
+    require(page==root ? access==1 && upload.contains_line(target) :
+      (access==3 || access==7 || access==11) && (memory.contains_line(target) || upload.contains_line(target)),
+      "joint geometry append mapping lacks its page or protected permissions");
+    require(additions.size()<1u<<20 && additions.emplace(address,pte).second,
+      "joint geometry append has too many or duplicate PTEs");
+  }
+  require(!additions.empty(),"joint geometry append has no new mappings");
+  memory.append_disjoint(upload);
+  for(const auto &[address,pte]:additions)
+    for(unsigned n=0;n<4;++n)memory.byte(address+n,uint8_t(pte>>(8*n)));
+  ptes.observe_satp(memory,satp);
+}
+
 template<class Sim,class CaptureType>
 std::pair<uint64_t,uint64_t> active_records(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
     const std::filesystem::path &output,const std::filesystem::path &session,
     const CaptureType &first,uint64_t count,std::ostream &report=std::cout,
-    std::chrono::milliseconds response_timeout=std::chrono::minutes(5),PtePages *pte=nullptr) {
+    std::chrono::milliseconds response_timeout=std::chrono::minutes(5),PtePages *pte=nullptr,
+    bool continuation=false) {
   ProfileObservation profile;
   if constexpr(CaptureType::geometry_completion)(void)probe_joint_geometry_profile(sim,agent,bus);
   else if constexpr(!CaptureType::joint_completion)profile=probe_profile(sim,agent,bus);
@@ -1051,6 +1090,19 @@ std::pair<uint64_t,uint64_t> active_records(Sim &sim,Agent &agent,ReplayBus<Sim>
     const auto stem="record-"+std::to_string(n);
     if(n)wait_input(session/(stem+".capture"),session,response_timeout);
     const auto capture=n?CaptureType::read((session/(stem+".capture")).string(),true):first;
+    if (n && continuation) {
+      auto satp=std::find_if(capture.trace.begin(),capture.trace.end(),[](const auto &action) {
+        return action.kind==Kind::write && action.address==GPU_REG_UCMD_VECTOR_SATP;
+      });
+      require(pte && pte->satps.size()==1 && satp!=capture.trace.end() && pte->satps.count(satp->value) &&
+        agent.drained(),"joint geometry continuation requires the original drained address space");
+      append_joint_memory(memory,*pte,satp->value,session,session/(stem+".append.memory"),
+        session/(stem+".append.ptes"),response_timeout);
+      const auto baseline=output/(stem+".before.memory");
+      const auto unpublished=baseline.string()+".tmp";
+      memory.write(unpublished);
+      std::filesystem::rename(unpublished,baseline);
+    }
     if constexpr(CaptureType::joint_completion) {
       require(std::equal(first.discovery.begin(),first.discovery.end(),capture.discovery.begin(),capture.discovery.end(),
         [](const auto &a,const auto &b){return a.address==b.address && a.value==b.value;}),
@@ -1185,44 +1237,6 @@ void cleanup_records(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
         "\"sourceQualificationRequired\":true,\"clockQualified\":false,\"fpsQualified\":false}\n";
   });
 }
-inline void append_joint_feedback_memory(Memory &memory,PtePages &ptes,uint32_t satp,
-    const std::filesystem::path &session,std::chrono::milliseconds timeout) {
-  const auto upload_path=session/"feedback-append.memory",pte_path=session/"feedback-append.ptes";
-  wait_input(upload_path,session,timeout);
-  wait_input(pte_path,session,timeout);
-  const auto upload=Memory::read(upload_path.string());
-  require(!upload.ranges.empty() && !memory.ranges.empty() &&
-    upload.ranges.front().start>=memory.ranges.back().end &&
-    std::all_of(upload.ranges.begin(),upload.ranges.end(),[](const auto &r) {return !((r.start|r.end)&4095);}),
-    "feedback append uploads must extend the original allocation set");
-
-  std::ifstream wire(pte_path,std::ios::binary);
-  magic(wire,"OGGFPTE1");
-  const auto asid=(satp>>GPU_SATP_ASID_SHIFT)&GPU_SATP_ASID_MASK;
-  const uint64_t root=uint64_t(satp&0x3fffffu)<<12;
-  require(asid && ptes.satps.count(satp),"feedback append lacks its original protected address space");
-  std::map<uint64_t,uint32_t> additions;
-  while(wire.peek()!=EOF) {
-    const auto address=read_le(wire,4);
-    const uint32_t pte=read_le(wire,4);
-    const uint64_t page=address&~uint64_t(4095),target=uint64_t(pte>>10)<<12;
-    const auto owner=ptes.page_asids.find(page);
-    require(owner!=ptes.page_asids.end() && owner->second==std::set<uint32_t>{asid} &&
-      !PtePages::word(memory,address) && !(pte&0x20),"feedback append would replace or escape the original mappings");
-    const unsigned access=pte&15;
-    require(page==root ? access==1 && upload.contains_line(target) :
-      (access==3 || access==7 || access==11) && (memory.contains_line(target) || upload.contains_line(target)),
-      "feedback append mapping lacks its page or protected permissions");
-    require(additions.size()<1u<<20 && additions.emplace(address,pte).second,
-      "feedback append has too many or duplicate PTEs");
-  }
-  require(!additions.empty(),"feedback append has no new mappings");
-  memory.append_disjoint(upload);
-  for(const auto &[address,pte]:additions)
-    for(unsigned n=0;n<4;++n)memory.byte(address+n,uint8_t(pte>>(8*n)));
-  ptes.observe_satp(memory,satp);
-}
-
 template<class Sim>
 void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
     const std::filesystem::path &output,const std::filesystem::path &session,std::chrono::milliseconds timeout,
@@ -1248,7 +1262,7 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
     const auto [opcode,action]=phases[phase];
     if(phase==5) {
       require(agent.drained() && !sim.model->io_m_irq,"feedback append preceded the first draw drain");
-      append_joint_feedback_memory(memory,ptes,root,session,timeout);
+      append_joint_memory(memory,ptes,root,session,session/"feedback-append.memory",session/"feedback-append.ptes",timeout);
       memory.write((output/"record-1.before.memory").string());
     }
     const std::string stem="feedback-"+std::to_string(phase);

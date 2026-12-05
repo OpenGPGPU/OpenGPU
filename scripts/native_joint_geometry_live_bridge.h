@@ -58,6 +58,8 @@ void joint_geometry_feedback_live_run(struct native_kernel_session *, unsigned s
     bool append);
 void joint_geometry_feedback_live_cleanup(struct native_kernel_session *);
 void joint_geometry_live_export(struct native_kernel_session *,const char *directory);
+void joint_geometry_live_blend_draw(struct native_kernel_session *, const char *directory, unsigned index);
+void joint_geometry_live_finish(struct native_kernel_session *, unsigned count);
 void joint_geometry_live_run(struct native_kernel_session *,unsigned count,bool cpu_preflight,
     enum joint_geometry_live_recipe,bool geometry_first);
 #endif

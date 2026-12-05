@@ -319,15 +319,15 @@ static void live_feedback_control_irq(struct opengpu_device *gpu)
     live_require(opengpu_irq_handler(0, gpu) == IRQ_HANDLED, "feedback control IRQ");
 }
 
-struct live_feedback_pte_delta {
+struct live_append_pte_delta {
     struct native_mmio_state *mmio;
     FILE *wire;
     dma_addr_t frontier;
 };
 
-static int live_feedback_publish_pte(void *opaque, dma_addr_t physical, const void *data, size_t size)
+static int live_publish_append_pte(void *opaque, dma_addr_t physical, const void *data, size_t size)
 {
-    struct live_feedback_pte_delta *delta = opaque;
+    struct live_append_pte_delta *delta = opaque;
     if (physical >= delta->frontier)
         return native_mmio_shadow_pte(delta->mmio, physical, data, size);
 
@@ -350,20 +350,22 @@ static int live_feedback_publish_pte(void *opaque, dma_addr_t physical, const vo
     return 0;
 }
 
-static void live_feedback_publish_append(struct native_kernel_session *s, struct native_mmio_state *m)
+static void live_publish_append(struct native_kernel_session *s, dma_addr_t frontier,
+    const char *uploads, const char *mappings)
 {
+    struct native_mmio_state *m = native_mmio_state(&s->gpu);
     live_require(m->exported && m->pte && !m->cleanup_active && !m->native_waiting &&
-        !s->gpu.hw.unified_fence && next_dma > live_feedback.frontier, "feedback append before drain or allocation");
+        !s->gpu.hw.unified_fence && next_dma > frontier, "joint geometry append before drain or allocation");
     char path[4096], *temporary = NULL;
-    live_path(path, "feedback-append.memory");
-    live_require(!native_mmio_export_buffers(path, live_feedback.frontier), "feedback append allocation export");
-    live_path(path, "feedback-append.ptes");
+    live_path(path, uploads);
+    live_require(!native_mmio_export_buffers(path, frontier), "joint geometry append allocation export");
+    live_path(path, mappings);
     FILE *wire = native_mmio_file(path, &temporary);
-    live_require(wire != NULL, "feedback append mapping export");
-    struct live_feedback_pte_delta delta = {m, wire, live_feedback.frontier};
+    live_require(wire != NULL, "joint geometry append mapping export");
+    struct live_append_pte_delta delta = {m, wire, frontier};
     fwrite("OGGFPTE1", 1, 8, wire);
-    live_require(!fixture_mmu_visit_pte_pages(&s->gpu, live_feedback_publish_pte, &delta) &&
-        !native_mmio_close(wire, path, temporary), "feedback append mapping publication");
+    live_require(!fixture_mmu_visit_pte_pages(&s->gpu, live_publish_append_pte, &delta) &&
+        !native_mmio_close(wire, path, temporary), "joint geometry append mapping publication");
     m->allocation_signature = native_mmio_allocation_signature();
 }
 
@@ -387,7 +389,7 @@ void joint_geometry_feedback_live_run(struct native_kernel_session *s, unsigned 
         m->regs[word->address / 4] = word->value;
     }
     if (restore)
-        live_feedback_publish_append(s, m);
+        live_publish_append(s, live_feedback.frontier, "feedback-append.memory", "feedback-append.ptes");
     else {
         joint_geometry_live_export(s, directory);
         live_feedback.frontier = next_dma;
@@ -676,6 +678,67 @@ static void joint_geometry_live_drain_companion(struct native_kernel_session *se
 #define OPENGPU_TEST_GEOMETRY_DRAW_CYCLES 100000000
 #endif
 
+static void joint_geometry_live_observe(struct native_kernel_session *session, unsigned index)
+{
+    char name[96], path[4096];
+    snprintf(name, sizeof(name), "record-%u.held.response", index);
+    FILE *f = live_wait(name);
+    live_magic(f, "OGJH0001");
+    const struct native_kernel_held_receipt held=joint_geometry_held(f);
+    live_end(f);
+    snprintf(name, sizeof(name), "record-%u.retire", index);
+    live_path(path, name);
+    live_require(!native_kernel_drain_held(session, index, &held, path), "joint geometry IRQ drain");
+    snprintf(name, sizeof(name), "record-%u.retired.response", index);
+    f = live_wait(name);
+    live_magic(f, "OGJR0001");
+    struct native_kernel_observed_receipt observed={.held=joint_geometry_held(f)};
+    observed.retired_status = live_u32(f);
+    observed.retired_irq = live_u32(f);
+    observed.retired_irq_asserted = live_u32(f);
+    observed.external_drained = live_u32(f);
+    live_end(f);
+    live_require(!native_kernel_observe_retired(session, index, &observed), "joint geometry retired observation");
+}
+
+void joint_geometry_live_finish(struct native_kernel_session *session, unsigned count)
+{
+    FILE *f = live_wait("oracle-authorized.response");
+    live_magic(f, "OGJBA001");
+    live_require(live_u32(f) == count, "joint geometry oracle record count");
+    live_end(f);
+    live_require(!native_kernel_begin_cleanup(session, live_directory), "joint geometry cleanup begin");
+    for (unsigned index = 0; index < count; ++index)
+        live_require(!native_kernel_finish_observed(session, index), "joint geometry acknowledged owner retirement");
+    live_require(!native_kernel_end_cleanup(session), "joint geometry acknowledged context cleanup");
+    f = live_wait("final-authorized.response");
+    live_magic(f, "OGJOK001");
+    live_require(live_u32(f) == count, "joint geometry final record count");
+    live_end(f);
+}
+
+void joint_geometry_live_blend_draw(struct native_kernel_session *session, const char *directory,
+    unsigned index)
+{
+    static dma_addr_t frontier;
+    if (index == 0) {
+        live_require(!frontier, "duplicate first advanced blend draw");
+        joint_geometry_live_export(session, directory);
+        frontier = next_dma;
+    } else {
+        const struct native_kernel_record *previous = native_session_record(session, 0);
+        live_require(index == 1 && frontier && previous && previous->verified &&
+            !previous->freed, "advanced blend continuation requires a retired first draw");
+        live_publish_append(session, frontier, "record-1.append.memory", "record-1.append.ptes");
+    }
+    char name[96], path[4096];
+    snprintf(name, sizeof(name), "record-%u.capture", index);
+    live_path(path, name);
+    live_require(!native_kernel_capture(session, index, path, OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32),
+        "advanced blend capture enqueue");
+    joint_geometry_live_observe(session, index);
+}
+
 void joint_geometry_live_run(struct native_kernel_session *session,unsigned count,bool cpu_preflight,
     enum joint_geometry_live_recipe recipe,bool geometry_first)
 {
@@ -735,24 +798,7 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
             continue;
         }
         if(paired && !geometry_first)joint_geometry_live_drain_companion(session,i);
-        snprintf(name,sizeof(name),"record-%u.held.response",i);
-        FILE *f=live_wait(name);
-        live_magic(f,"OGJH0001");
-        const struct native_kernel_held_receipt held=joint_geometry_held(f);
-        live_end(f);
-        snprintf(name,sizeof(name),"record-%u.retire",i);
-        live_path(path,name);
-        live_require(!native_kernel_drain_held(session,i,&held,path),"joint geometry IRQ drain");
-        snprintf(name,sizeof(name),"record-%u.retired.response",i);
-        f=live_wait(name);
-        live_magic(f,"OGJR0001");
-        struct native_kernel_observed_receipt observed={.held=joint_geometry_held(f)};
-        observed.retired_status=live_u32(f);
-        observed.retired_irq=live_u32(f);
-        observed.retired_irq_asserted=live_u32(f);
-        observed.external_drained=live_u32(f);
-        live_end(f);
-        live_require(!native_kernel_observe_retired(session,i,&observed),"joint geometry retired observation");
+        joint_geometry_live_observe(session,i);
         if(geometry_first) {
             snprintf(name,sizeof(name),"record-%u.geometry.verified",i);
             live_path(path,name);
@@ -765,16 +811,5 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
             joint_geometry_live_drain_companion(session,i);
         }
     }
-    FILE *f=live_wait("oracle-authorized.response");
-    live_magic(f,"OGJBA001");
-    live_require(live_u32(f)==count,"joint geometry oracle record count");
-    live_end(f);
-    live_require(!native_kernel_begin_cleanup(session,live_directory),"joint geometry cleanup begin");
-    for(unsigned i=0;i<count;++i)
-        live_require(!native_kernel_finish_observed(session,i),"joint geometry acknowledged owner retirement");
-    live_require(!native_kernel_end_cleanup(session),"joint geometry acknowledged context cleanup");
-    f=live_wait("final-authorized.response");
-    live_magic(f,"OGJOK001");
-    live_require(live_u32(f)==count,"joint geometry final record count");
-    live_end(f);
+    joint_geometry_live_finish(session,count);
 }

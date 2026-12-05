@@ -1539,6 +1539,45 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     verify_advanced_blend_image(image, 'multiply', srgb)
                 image[offset] ^= 1
 
+    def test_advanced_blend_barrier_requires_measured_pixels_and_disjoint_uploads(self):
+        from native_joint_geometry_mesa_oracle import (
+            advanced_blend_clear, advanced_blend_sample, verify_advanced_blend_image, verify_blend_continuation,
+        )
+
+        for srgb in (False, True):
+            clear = advanced_blend_clear(srgb)
+            size = len(clear)
+            first = bytearray((clear * 64).ljust(4096, b'\xa5'))
+            first_sample = advanced_blend_sample('multiply', srgb)
+            second_sample = advanced_blend_sample('multiply', srgb, first_sample)
+            self.assertNotEqual(first_sample, second_sample)
+            second = first.copy()
+            for sample in (20, 22):
+                first[sample * size:(sample + 1) * size] = first_sample
+                second[sample * size:(sample + 1) * size] = second_sample
+            verify_advanced_blend_image(second, 'multiply', srgb, first)
+            with self.assertRaisesRegex(ValueError, 'sample 0 differs'):
+                verify_advanced_blend_image(first, 'multiply', srgb, first)
+            with tempfile.TemporaryDirectory() as tmp:
+                previous, upload, baseline = (Path(tmp) / name for name in ('previous', 'upload', 'before'))
+                sparse(previous, {0x1000: first, 0x2000: bytes(4096)})
+                added = {0x3000: bytes([13]) * 4096}
+                sparse(upload, added)
+                leaf = 0x2004
+                pte = 0xc03
+                tables = bytearray(4096)
+                struct.pack_into('<I', tables, 4, pte)
+                mappings = b'OGGFPTE1' + struct.pack('<II', leaf, pte)
+                source = {0x1000: first, 0x2000: tables, **added}
+                sparse(baseline, source)
+                with SparseMemory(previous) as old, SparseMemory(upload) as new, SparseMemory(baseline) as before:
+                    verify_blend_continuation(old, new, before, mappings, {'allocation': 0x1000})
+                source[0x1000] = (clear * 64).ljust(4096, b'\xa5')
+                sparse(baseline, source)
+                with SparseMemory(previous) as old, SparseMemory(upload) as new, SparseMemory(baseline) as before:
+                    with self.assertRaisesRegex(ValueError, 'changed retired RAM'):
+                        verify_blend_continuation(old, new, before, mappings, {'allocation': 0x1000})
+
     def test_isoline_coordinates_match_both_endpoints_in_primitive_order(self):
         edge_bits = {
             'equal': (0, 0x3f000000, 0x3f800000),
