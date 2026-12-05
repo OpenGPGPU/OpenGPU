@@ -366,6 +366,11 @@ gl_Position = position;
                 # Cube gathers have no offset forms.
                 call, shadow_offsets = (gather_forms[1], gather_forms[2], gather_forms[0])[index]
                 fetch = sample = fragment_sample = f'{call}(stage_image,{directions[index]},{reference}{shadow_offsets})'
+                lookup_coordinates = (f'vec3(0.5,0.5,{reference})', f'vec4(0.5,0.5,1.,{reference})',
+                                      f'{directions[2]},{reference}')[index]
+                shadow_lookup = f'texture(stage_image,{lookup_coordinates})'
+                shadow_vertex_lookup = (f'textureLod(stage_image,{lookup_coordinates},0.0)'
+                                        if index == 0 else shadow_lookup)
                 size = 'textureSize(stage_image,0).' + ('z' if index else 'x')
             elif stencil:
                 fetch = sample = fragment_sample = 'texelFetch(stage_image,ivec3(1,0,1),0)'
@@ -399,8 +404,11 @@ gl_Position = position;
                     return f'{gather}(stage_image,vec2(0.5){offsets},{"rgba".index(channel)}).{tap}'
                 return f'{value}.{channel}'
 
-            def texel_bits(value, channel, tap):
+            def texel_bits(value, channel, tap, fragment_stage=False):
                 expression = texel(value, channel, tap)
+                if shadow_gather_textures:
+                    lookup = shadow_lookup if fragment_stage else shadow_vertex_lookup
+                    return f'floatBitsToUint({expression}) ^ floatBitsToUint({lookup})'
                 return expression if stencil or integer_border else f'floatBitsToUint({expression})'
 
             vertex_text = vertex.read_text().replace('void main()', declaration + 'void main()', 1)
@@ -412,6 +420,8 @@ gl_Position = position;
             level = texel(control_sample or sample, "r", "x")
             if stencil or integer_border:
                 level = f'float({level})'
+            if shadow_gather_textures:
+                level = f'({level} * {shadow_vertex_lookup})'
             control.write_text(control_text.replace(assignment, assignment.replace('1.;', f'{level};')))
             evaluation_text = evaluation.read_text().replace('void main()', declaration + 'void main()', 1)
             evaluation.write_text(evaluation_text[:-2] +
@@ -421,8 +431,9 @@ gl_Position = position;
                 f'forwarded.y ^= {texel_bits(sample, "r" if stencil else "b", "z")};'
                 f'forwarded.z ^= uint({size});gl_PrimitiveID=gl_PrimitiveIDIn;'))
             fragment_text = fragment.read_text().replace('void main()', declaration + 'void main()', 1)
+            fragment_texel = texel_bits(fragment_sample, "r" if stencil else "g", "w", fragment_stage=True)
             fragment.write_text(fragment_text.replace('color3=color0;',
-                f'color3=color0^uvec4({texel_bits(fragment_sample, "r" if stencil else "g", "w")},0u,0u,0u);'))
+                f'color3=color0^uvec4({fragment_texel},0u,0u,0u);'))
             if sampler_arrays:
                 for shader, component in zip((vertex, control, evaluation, geometry, fragment), 'xyzwy'):
                     index_expression = f'int(15u * ((defaults[0].{component} ^ {index & 1}u) & 1u))'

@@ -459,16 +459,16 @@ static int gather_parameters(struct build *b, const struct tgsi_full_instruction
             if (plan.channels[index] == OPENGPU_TEXTURE_UNUSED_CHANNEL)
                 continue;
             regs[part] = 26 + part;
-            if (source(b, in->Src + (index == 4 ? plan.reference_source : 0), plan.channels[index], regs[part]))
+            if (source(b, in->Src + (index == 4 ? plan.reference_source : 0), plan.channels[index], regs[part], false))
                 return -1;
         }
-        texture_word(b, 3, pair, 0, regs[0], regs[1]);
+        custom1_vector(b, 3, pair, 0, regs[0], regs[1]);
     }
     for (unsigned pair = 3; pair < 6; ++pair)
-        texture_word(b, 3, pair, 0, 25, 25);
+        custom1_vector(b, 3, pair, 0, 25, 25);
     unsigned offset = 25;
     if (plan.runtime_offset.Register.File != TGSI_FILE_NULL) {
-        if (source(b, &plan.runtime_offset, 0, 26) || source(b, &plan.runtime_offset, 1, 27))
+        if (source(b, &plan.runtime_offset, 0, 26, false) || source(b, &plan.runtime_offset, 1, 27, false))
             return -1;
         word(b, vec(9, 3, 26, 15, 26)); /* vand.vi */
         word(b, vec(9, 3, 27, 15, 27));
@@ -479,10 +479,10 @@ static int gather_parameters(struct build *b, const struct tgsi_full_instruction
         splat(b, 27, plan.offset_words[0]);
         offset = 27;
     }
-    texture_word(b, 3, 6, 0, 25, offset);
+    custom1_vector(b, 3, 6, 0, 25, offset);
     if (plan.offset_words[1])
         splat(b, 27, plan.offset_words[1]);
-    texture_word(b, 3, 7, 0, plan.offset_words[1] ? 27 : 25, 25);
+    custom1_vector(b, 3, 7, 0, plan.offset_words[1] ? 27 : 25, 25);
     splat(b, 27, plan.control);
     return 0;
 }
@@ -500,8 +500,12 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         return -1;
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
     const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
-    const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY;
+    const unsigned reference_channel = opengpu_checked_texture_reference_channel(in->Texture.Texture);
+    const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
+    const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY ||
+        in->Texture.Texture == TGSI_TEXTURE_SHADOWCUBE_ARRAY;
     const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY ||
+        in->Texture.Texture == TGSI_TEXTURE_SHADOW2D_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY_MSAA;
     if (gather) {
         if (gather_parameters(b, in))
@@ -529,25 +533,29 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         const bool separate_lod = operation == TGSI_OPCODE_TXL2;
         const bool sample_lod = operation == TGSI_OPCODE_TXL || separate_lod;
         const bool explicit_lod = !buffer && !multisample && (sample_lod || operation == TGSI_OPCODE_TXF);
-        if (explicit_lod && source(b, coord + separate_lod, separate_lod ? 0 : 3, 26, false))
+        const unsigned lod = explicit_lod && !shadow ? 26 : 27;
+        if (shadow && source(b, coord + (operation == TGSI_OPCODE_TEX2), reference_channel, 26, false))
             return -1;
-        custom1_vector(b, 3, 2, 0, 27, explicit_lod ? 26 : 27);
+        if (explicit_lod && source(b, coord + separate_lod, separate_lod ? 0 : 3, lod, false))
+            return -1;
+        custom1_vector(b, 3, 2, 0, shadow ? 26 : 27, lod);
+        if (shadow && explicit_lod) splat(b, 27, 0);
         if (multisample && source(b, coord, 3, 26, false))
             return -1;
         custom1_vector(b, 3, 3, 0, multisample ? 26 : 27, 27);
         for (unsigned pair = 4; pair < 8; ++pair)
             custom1_vector(b, 3, pair, 0, 27, 27);
-        if (sample_lod)
-            splat(b, 27, 1);
+        if (sample_lod || shadow)
+            splat(b, 27, (sample_lod ? 1u : 0u) | (shadow ? 4u : 0u));
     }
     if (sampler->Register.Indirect) {
         if (!b->sampler_address_defined) return -1;
         splat(b, 29, unit);
-        texture_word(b, OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION, 0, 26, SAMPLER_ADDRESS_VECTOR, 29);
+        custom1_vector(b, OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION, 0, 26, SAMPLER_ADDRESS_VECTOR, 29);
     } else splat(b, 26, unit);
     for (unsigned c = 0; c < 4; ++c)
         if (mask & (1u << c))
-            custom1_vector(b, function, c, 22 + c, 26, 27);
+            custom1_vector(b, function, shadow ? 0 : c, 22 + c, 26, 27);
     return 0;
 }
 
@@ -560,7 +568,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     if (i < 0 || i >= 32 || !mask) return -1;
     if (op == TGSI_OPCODE_UARL) {
         if (dst->File != TGSI_FILE_ADDRESS || i != OPENGPU_CHECKED_SAMPLER_ADDRESS || mask != 1u ||
-            !(b->address_decl & (1u << i)) || source(b, in->Src, 0, SAMPLER_ADDRESS_VECTOR))
+            !(b->address_decl & (1u << i)) || source(b, in->Src, 0, SAMPLER_ADDRESS_VECTOR, false))
             return -1;
         b->sampler_address_defined = true;
         return 0;
@@ -571,7 +579,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     if (in->Instruction.Texture && texture_instruction(b, in, mask))
         return -1;
     switch (op) {
-    case TGSI_OPCODE_TEX: case TGSI_OPCODE_TXL: case TGSI_OPCODE_TXL2: case TGSI_OPCODE_TXF:
+    case TGSI_OPCODE_TEX: case TGSI_OPCODE_TEX2: case TGSI_OPCODE_TXL: case TGSI_OPCODE_TXL2: case TGSI_OPCODE_TXF:
     case TGSI_OPCODE_TXF_LZ: case TGSI_OPCODE_TXQ: case TGSI_OPCODE_TG4:
         if (!in->Instruction.Texture)
             return -1;
