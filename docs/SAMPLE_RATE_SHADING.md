@@ -425,16 +425,16 @@ RGBA8 and depth samples and guard bytes. The AArch64 kernel module linked
 against the prepared kernel.
 
 Gallium `blit` submits same-format multisample resolves through the same
-protected owner. The CPU preflight checked 4× RGBA8 averaging, 2× RGBA32F
-sample-zero selection and 4× packed D24S8. It verified the original read-only
-source and write-only destination GEM views, exact clipped byte ranges across
-four tiles, and the retirement fence. The assertion-enabled dual-CU GSS3
-owner also passed the original Gallium 4× RGBA8 resolve at `a98463973`.
-The four-tile replay matched all 289 resolved pixels, the source and
-destination guards, GNY2 and acknowledged context cleanup. The ordinary
-4× indexed Gallium draw also passed on this owner at `9de4120d9`, with
-matching sample coverage, both color targets, packed depth, guards and
-acknowledged cleanup. Device replay for RGBA32F and D24S8 resolves and
+protected owner. Linux ASan/UBSan preflight on GSS3, GSS4 and GSS5 checked
+4× RGBA8 averaging, 2× RGBA32F averaging and sample-zero selection, and
+4× packed D24S8. It verified the original read-only source and write-only
+destination GEM views, exact clipped byte ranges across four tiles, and the
+retirement fence. The assertion-enabled dual-CU GSS3 owner passed the
+original Gallium 4× RGBA8 resolve at `a98463973`. The replay matched all
+289 resolved pixels, the source and destination guards, GNY2 and acknowledged
+context cleanup. The ordinary 4× indexed Gallium draw also passed on this
+owner at `9de4120d9`. It matched sample coverage, both color targets, packed
+depth, guards and cleanup. Device replay for RGBA32F and D24S8 resolves and
 GL extension exposure remain pending.
 
 Run with the pinned Mesa and Linux compiler environment in
@@ -449,10 +449,13 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
 "$OUT/build/native-five-geometry" --sample-draw-preflight userspace/tests/native_sample_essl "$OUT/profile.bin"
 ```
 
-The four-tile RGBA8 device fixture uses `native_sample_owner_controller.py
---gallium-resolve` with a qualified GSS3 `native-sample` executor. Set the
-bridge command to the Linux `native-five-geometry --sample-resolve-live
-{ipc}/profile.bin {ipc}` producer, with the IPC directory mounted writable.
+The four-tile resolve fixtures use `native_sample_owner_controller.py
+--gallium-resolve CASE` with a qualified GSS3, GSS4 or GSS5 `native-sample` executor.
+Set the bridge command to the Linux `native-five-geometry --sample-resolve-live
+{ipc}/profile.bin {ipc} CASE` producer, with the IPC directory mounted writable.
+Select `rgba8` for 4× normalized averaging, `rgba32f` for 2× float averaging,
+`rgba32f-sample0` for 2× bitwise sample-zero selection, or `d24s8` for 4×
+packed depth and stencil selection. Both commands default to `rgba8`.
 The controller reads the original Sv32 views before launch and checks all 289
 resolved pixels, source and destination guards, GNY2 and acknowledged cleanup.
 For the indexed 4× draw, select `--gallium-draw` and use the bridge producer
@@ -478,8 +481,11 @@ descriptor rejection. The complete two-CU configuration elaborated with the
 layered preflight, replay and CU interpolation paths connected.
 Linux ASan/UBSan preflight passed original Mesa draws
 through DRM and Sv32 with four-sample masks `0x5` and `0x0`. That preflight
-used modeled retirement. Full GSS4 image replay, public GL exposure and
-product timing remain pending.
+used modeled retirement. The assertion-enabled dual-CU GSS4 model at
+`95d1ab8c2` also passed the original 4× masked draw. The oracle checked the
+coverage value observed by the shader, both color targets, packed depth,
+allocation guards and acknowledged cleanup. Public GL exposure and product
+timing remain pending.
 
 ```sh
 sbt -batch -Dopengpu.simBackend=verilator \
