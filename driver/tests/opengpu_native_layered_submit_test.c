@@ -10,8 +10,8 @@ static bool in_compat_syscall(void){return layered_compat;}
 #include "opengpu_geometry_submit_fixture.h"
 static void sample_submit_gate(void)
 {
-    for(u32 version=6;version<=7;version++)for(u32 profile=0;profile<=2;profile++){
-        const bool interpolation=profile>=1, raster_mask=profile==2;
+    for(u32 version=6;version<=8;version++)for(u32 profile=0;profile<=3;profile++){
+        const bool interpolation=profile>=1, raster_mask=profile>=2;
         struct native_kernel_session *s=native_kernel_session_create(7);assert(s);
         test_next_handle=2;
         u32 *code=native_kernel_original_allocate(s,1,4096);assert(code);code[0]=OPENGPU_SHADER_CEASE;
@@ -49,6 +49,7 @@ static void sample_submit_gate(void)
         const u32 gss2[]={0x47535302u,8,2,63,192,0x4d041004u,0x7ff,7};
         const u32 gss3[]={0x47535303u,8,3,127,192,0x4d041004u,0x7ff,7};
         const u32 gss4[]={0x47535304u,8,4,255,192,0x4d041004u,0x7ff,7};
+        const u32 gss5[]={0x47535305u,8,5,511,448,0x4d041004u,0x7ff,7};
         memcpy(s->gpu.hw.native_sources.sample_words,gss1,sizeof(gss1));
         assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
         memcpy(s->gpu.hw.native_sources.sample_words,gss2,sizeof(gss2));
@@ -87,19 +88,29 @@ static void sample_submit_gate(void)
             }
             r->state[word]=16;
         }
-        assert(!native_kernel_submit(s,&r->submit,NULL,NULL) && s->count==1);
-        struct opengpu_sched_job *job=native_record(s,0);u32 va;
-        assert(job && !opengpu_private_snapshot_native_layered_job_address(job->native_owner,job->native_job_segment,&va));
-        u32 frame=test_read_va(s,va+21*4),states=test_read_va(s,frame+292*4);
-        assert(test_read_va(s,states+56*4)==version && test_read_va(s,states+93*4)==2 &&
-            test_read_va(s,states+117*4)==interpolation &&
-            test_read_va(s,states+OPENGPU_TYPED_FRAGMENT_STATE_RASTERMASK_WORD*4)==(raster_mask?16u:0u) &&
-            test_read_va(s,frame+291*4)==10240);
-        assert(!native_kernel_run(s,0) && !native_kernel_retire(s,0,0));
+        if(profile==3){
+            memcpy(s->gpu.hw.native_sources.sample_words,gss5,sizeof(gss5));
+            r->state[56]=9;
+            assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
+            r->state[56]=version;
+        }
+        if(version==8 && profile<3){
+            assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
+        }else{
+            assert(!native_kernel_submit(s,&r->submit,NULL,NULL) && s->count==1);
+            struct opengpu_sched_job *job=native_record(s,0);u32 va;
+            assert(job && !opengpu_private_snapshot_native_layered_job_address(job->native_owner,job->native_job_segment,&va));
+            u32 frame=test_read_va(s,va+21*4),states=test_read_va(s,frame+292*4);
+            assert(test_read_va(s,states+56*4)==version && test_read_va(s,states+93*4)==2 &&
+                test_read_va(s,states+117*4)==interpolation &&
+                test_read_va(s,states+OPENGPU_TYPED_FRAGMENT_STATE_RASTERMASK_WORD*4)==(raster_mask?16u:0u) &&
+                test_read_va(s,frame+291*4)==10240);
+            assert(!native_kernel_run(s,0) && !native_kernel_retire(s,0,0));
+        }
         assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
         free(p);free(r);
     }
-    puts("sample submit: ABI6/7, alpha-to-coverage, interpolation and raster mask snapshot gates PASS (CPU only)");
+    puts("sample submit: ABI6/7/8, alpha-to-coverage, interpolation and raster mask snapshot gates PASS (CPU only)");
 }
 static void compiled_geometry_submit(const char *const paths[4])
 {

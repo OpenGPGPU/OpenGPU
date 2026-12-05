@@ -42,6 +42,10 @@ SAMPLE_RASTER_MASK_PROFILE = PROFILE + '-sample-raster-mask-stage'
 SAMPLE_RASTER_MASK_STAGE = SAMPLE_STAGE + '-raster-mask'
 SAMPLE_RASTER_MASK_WORDS = [dict(word, value={0x520: 0x47535304, 0x528: 4, 0x52c: 255}.get(
     word['address'], word['value'])) for word in SAMPLE_WORDS]
+SAMPLE_PIXEL_MASK_PROFILE = PROFILE + '-sample-pixel-mask-stage'
+SAMPLE_PIXEL_MASK_STAGE = SAMPLE_STAGE + '-pixel-mask'
+SAMPLE_PIXEL_MASK_WORDS = [dict(word, value={0x520: 0x47535305, 0x528: 5, 0x52c: 511, 0x530: 448}.get(
+    word['address'], word['value'])) for word in SAMPLE_WORDS]
 IMAGE_FLOAT_PROFILE = PROFILE + '-image-float-stage'
 IMAGE_FLOAT_STAGE = 'geometry-compute-sample-image-float'
 IMAGE_FLOAT_WORDS = [dict(word, value=0x3fffff if word['address'] == 0x368 else word['value'])
@@ -57,6 +61,7 @@ NATIVE_SAMPLE_FACTORY_CONTRACTS = {
     **SAMPLE_FACTORY_CONTRACTS,
     SAMPLE_INTERPOLATION_PROFILE: (SAMPLE_INTERPOLATION_STAGE, SAMPLE_INTERPOLATION_WORDS),
     SAMPLE_RASTER_MASK_PROFILE: (SAMPLE_RASTER_MASK_STAGE, SAMPLE_RASTER_MASK_WORDS),
+    SAMPLE_PIXEL_MASK_PROFILE: (SAMPLE_PIXEL_MASK_STAGE, SAMPLE_PIXEL_MASK_WORDS),
 }
 FULL_COMPUTE_CONTRACTS = {
     PROFILE: (FULL_STAGE, FULL_WORDS),

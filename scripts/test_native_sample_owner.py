@@ -12,7 +12,7 @@ import unittest
 
 import native_sample_owner_protocol as protocol
 from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE,
-    SAMPLE_RASTER_MASK_PROFILE, IMAGE_FLOAT_PROFILE, NATIVE_SAMPLE_FACTORY_CONTRACTS)
+    SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE, IMAGE_FLOAT_PROFILE, NATIVE_SAMPLE_FACTORY_CONTRACTS)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -56,11 +56,13 @@ class SampleProtocolTests(unittest.TestCase):
         self.assertNotEqual(protocol.profile_bytes(coverage,owner_profile=SAMPLE_COVERAGE_PROFILE),wire)
         interpolation=profile(SAMPLE_INTERPOLATION_PROFILE)
         raster_mask=profile(SAMPLE_RASTER_MASK_PROFILE)
+        pixel_mask=profile(SAMPLE_PIXEL_MASK_PROFILE)
         self.assertNotEqual(protocol.profile_bytes(interpolation,owner_profile=SAMPLE_INTERPOLATION_PROFILE),
                             protocol.profile_bytes(coverage,owner_profile=SAMPLE_COVERAGE_PROFILE))
         for original,other in ((good,floating),(floating,good),(good,coverage),(coverage,good),
                                (coverage,interpolation),(interpolation,coverage),
-                               (interpolation,raster_mask),(raster_mask,interpolation)):
+                               (interpolation,raster_mask),(raster_mask,interpolation),
+                               (raster_mask,pixel_mask),(pixel_mask,raster_mask)):
             bad=copy.deepcopy(original)
             bad.update(ownerProfile=other['ownerProfile'],ownerResourceStage=other['ownerResourceStage'])
             with self.assertRaises(ValueError):protocol.profile_bytes(bad,owner_profile=original['ownerProfile'])
@@ -73,6 +75,7 @@ class SampleProtocolTests(unittest.TestCase):
         self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_SAMPLE_COVERAGE_STAGE=1'],SAMPLE_COVERAGE_PROFILE)
         self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_SAMPLE_INTERPOLATION_STAGE=1'],SAMPLE_INTERPOLATION_PROFILE)
         self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_SAMPLE_RASTER_MASK_STAGE=1'],SAMPLE_RASTER_MASK_PROFILE)
+        self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_SAMPLE_PIXEL_MASK_STAGE=1'],SAMPLE_PIXEL_MASK_PROFILE)
 
     def check_cpp_actual_mmio_observation(self,selection,owner_profile):
         parent = ROOT / '.artifacts'; parent.mkdir(exist_ok=True)

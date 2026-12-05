@@ -23,7 +23,8 @@ from native_sample_owner_protocol import (strict_json, profile_bytes, held_bytes
 from native_sample_owner_oracle import (CASES, GALLIUM_SAMPLE_IDENTITY, SparseMemory, capture, case_owner_profile,
                                         program, verify, verify_gallium_draw, verify_gallium_resolve)
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
-from owner_resource_contract import SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE, SAMPLE_RASTER_MASK_PROFILE
+from owner_resource_contract import (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE, SAMPLE_RASTER_MASK_PROFILE,
+                                     SAMPLE_PIXEL_MASK_PROFILE)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -242,18 +243,23 @@ def main():
     mode.add_argument('--gallium-draw', action='store_true', help='replay an ordinary indexed 4x alpha-to-coverage draw')
     mode.add_argument('--gallium-draw-mask', action='store_true',
                       help='replay an indexed 4x draw that stores the pre-shader sample mask')
+    mode.add_argument('--gallium-draw-pixel-mask', action='store_true',
+                      help='replay an indexed 4x draw with pixel-rate shader sample mask output')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
 
-    if args.gallium_resolve or args.gallium_draw or args.gallium_draw_mask:
+    if args.gallium_resolve or args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask:
         if args.program or args.samples:
             parser.error('ordinary Gallium replay uses the producer’s own case and sample count')
-        if args.gallium_draw or args.gallium_draw_mask:
+        if args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask:
             profile = SAMPLE_RASTER_MASK_PROFILE if args.gallium_draw_mask else SAMPLE_INTERPOLATION_PROFILE
+            if args.gallium_draw_pixel_mask:
+                profile = SAMPLE_PIXEL_MASK_PROFILE
             run(args, owner_profile=profile, input_name='draw-inputs.json',
                 source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-                verify_case=partial(verify_gallium_draw, masked=args.gallium_draw_mask),
+                verify_case=partial(verify_gallium_draw, masked=args.gallium_draw_mask,
+                                    pixel_mask=args.gallium_draw_pixel_mask),
                 context=GALLIUM_SAMPLE_IDENTITY)
             print('Gallium indexed 4x draw matched sample coverage, both color targets, packed depth and cleanup: PASS')
         else:

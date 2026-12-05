@@ -2,6 +2,7 @@
 #include "opengpu_native_graphics.h"
 #include "opengpu_native_graphics_internal.h"
 #include "opengpu_internal.h"
+#include "opengpu_native_sample_transport_abi.h"
 #include "pipe/p_context.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -35,6 +36,7 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_c
     if (fragment) {
         const unsigned version=fragment->metadata.abi_version;
         if ((version!=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE &&
+            version!=OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION &&
             version!=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD) ||
             !(runtime->shader.fragment_versions & (1u<<version)) ||
             fragment->metadata.thread_capacity!=runtime->shader.capacity ||

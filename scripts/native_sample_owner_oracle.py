@@ -13,7 +13,7 @@ from compute_owner_oracle import SparseMemory
 from compute_owner_protocol import required_flags, uint
 from native_sample_owner_protocol import profile_bytes
 from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE,
-                                     SAMPLE_RASTER_MASK_PROFILE)
+                                     SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE)
 
 ROOT = Path(__file__).resolve().parents[1]
 ALPHA_COVERAGE_CASE = 'alpha-to-coverage'
@@ -322,9 +322,15 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
     return command
 
 
-def verify_gallium_draw(initial, returned, description, programs, capture_data, observed_profile, *, masked=False):
+def verify_gallium_draw(initial, returned, description, programs, capture_data, observed_profile, *,
+                        masked=False, pixel_mask=False):
     """Check a normal indexed Gallium 4x draw with two MRTs and packed depth."""
-    profile = SAMPLE_RASTER_MASK_PROFILE if masked else SAMPLE_INTERPOLATION_PROFILE
+    if pixel_mask:
+        profile, version, raster, mask_in, covered, rgba8 = SAMPLE_PIXEL_MASK_PROFILE, 8, 0x1b, 11, 0b0010, '404040bf'
+    elif masked:
+        profile, version, raster, mask_in, covered, rgba8 = SAMPLE_RASTER_MASK_PROFILE, 4, 0x15, 5, 0b0101, '404040bf'
+    else:
+        profile, version, raster, mask_in, covered, rgba8 = SAMPLE_INTERPOLATION_PROFILE, 6, 0, 0, 0b0001, '40404080'
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=profile)
     require(registers[0x14c] == registers[0x150], 'draw changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
@@ -355,8 +361,8 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
     require(struct.unpack_from('<3I', state) == (0x47465301, 512, 1) and
             tuple(field(state, sc, name) for name in ('fragment.version', 'fragment.sampleMode', 'fragment.colorMask',
                   'tests.version', 'tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite')) ==
-            (4 if masked else 6, 2, 3, 2, 1, 0, 1), 'sample-rate, alpha-to-coverage or depth state changed')
-    require(field(state, sc, 'rasterMask') == (0x15 if masked else 0), 'ordinary draw raster sample mask changed')
+            (version, 2, 3, 2, 1, 0, 1), 'sample-rate, alpha-to-coverage or depth state changed')
+    require(field(state, sc, 'rasterMask') == raster, 'ordinary draw raster sample mask changed')
 
     def original_view(allocation, offset, expected):
         physical, size = original_gem(initial, allocation)
@@ -394,9 +400,9 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
         return physical
 
     clear = (bytes.fromhex('4080bfff'), struct.pack('<4f', .25, .5, .75, 1), struct.pack('<I', 0x5abfffff))
-    # The pixel-rate program must see gl_SampleMaskIn == 5, and its alpha
-    # covers samples 0–2. The original per-sample program leaves only sample 0.
-    shaded = (bytes.fromhex('404040bf' if masked else '40404080'), struct.pack('<4f', .25, .25, 5 if masked else 0, .75),
+    # With pixel-rate output the raster, shader and alpha masks are 1011,
+    # 1010 and 0111 respectively. The surviving sample records the full 1011.
+    shaded = (bytes.fromhex(rgba8), struct.pack('<4f', .25, .25, mask_in, .75),
               struct.pack('<I', 0x5a800000))
     for slot, original, old, new in zip((0, 1, 4), description['images'], clear, shaded, strict=True):
         prefix = f'FRAME_IMAGE_VIEWS{slot}_'
@@ -408,7 +414,7 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
                  get(prefix + 'READABLE'), get(prefix + 'STORE')) == (4, 4, len(old) * 16, 1, 1) and
                 physical == allocation and 64 * len(old) <= size and initial.read(physical, 64 * len(old)) == old * 64,
                 f'original image {slot} or its clear differs')
-        pixel = new + old + (new if masked else old) + old
+        pixel = b''.join(new if covered & (1 << sample) else old for sample in range(4))
         require(returned is None or returned.read(physical, 64 * len(old)) == pixel * 16,
                 f'returned image {slot} differs after depth and sample coverage')
     for prefix in ('FRAME_BINS_PRODUCER_ARENA_', 'FRAME_BINS_BINS_POOL_',

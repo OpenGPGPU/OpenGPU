@@ -49,7 +49,8 @@ class LayeredTypedReplayTileImagePipeline(
     sampleShading: Boolean = false,
     geometryMaskControl: Boolean = false,
     fragmentInterpolationAvailable: Boolean = false,
-    rasterSampleMask: Boolean = false
+    rasterSampleMask: Boolean = false,
+    fragmentPixelMask: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -129,6 +130,7 @@ class LayeredTypedReplayTileImagePipeline(
       fragmentImageAvailable,
       geometryInput = true,
       sampleShading = sampleShading,
+      primitiveIdInput = fragmentPixelMask,
       geometryMaskControl = geometryMaskControl,
       fragmentInterpolationAvailable = fragmentInterpolationAvailable,
       rasterSampleMask = rasterSampleMask

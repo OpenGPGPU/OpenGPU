@@ -87,7 +87,8 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
     if (memcmp(&actual,&s->runtime,sizeof(actual))) { errno=EPROTO;return -1; }
     const unsigned version=s->fragment_version;
     const bool center=version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTER;
-    const bool centroid=version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD;
+    const bool centroid=version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD ||
+        version==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION;
     const bool sampled=version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE;
     if ((!center&&!centroid&&!sampled) || !(actual.shader.fragment_versions & (1u<<version)) ||
         s->fragment_writes_depth>(unsigned)!center ||

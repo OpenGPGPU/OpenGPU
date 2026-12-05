@@ -20,11 +20,13 @@ struct opengpu_native_sample_program {
 };
 static struct opengpu_native_runtime compiler_runtime(const struct opengpu_native_sample_runtime *r)
 {
+    const unsigned pixel_mask = opengpu_native_sample_pixel_mask(&r->limits)
+        ? (1u << OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION) : 0;
     return (struct opengpu_native_runtime){.frame=r->limits.frame,.shader={
         .capacity=r->limits.capacity,.attributes=16,.bindings=16,.varyings=16,.colors=4,
         .vertex_versions=OPENGPU_NATIVE_LAYOUT_VERTEX_VERSIONS,
         .fragment_versions=OPENGPU_NATIVE_LAYOUT_FRAGMENT_VERSIONS |
-            (1u<<OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE)}};
+            (1u<<OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE) | pixel_mask}};
 }
 int opengpu_native_sample_runtime_query(int fd, struct opengpu_native_sample_runtime *runtime)
 {
@@ -93,8 +95,13 @@ struct opengpu_native_sample_program *opengpu_native_sample_program_create(struc
     program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,NULL);
     if(!program->pixel&&errno==ENOTSUP){
         struct opengpu_native_ordinary_fragment pixel;
-        if(!opengpu_native_fragment_uniform_compile_ordinary(fs,fs_words,
-            OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,interpolation,&pixel))
+        bool compiled=!opengpu_native_fragment_uniform_compile_ordinary(fs,fs_words,
+            OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,interpolation,&pixel);
+        if(!compiled && opengpu_native_sample_pixel_mask(&r.limits))
+            compiled=!opengpu_native_fragment_uniform_compile_ordinary(fs,fs_words,
+                OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION,interpolation,&pixel) &&
+                pixel.program.metadata.writes_sample_mask;
+        if(compiled)
             program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&pixel);
     }
     if(!program->pixel)goto fail;

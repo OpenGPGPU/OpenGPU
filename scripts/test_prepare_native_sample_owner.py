@@ -12,6 +12,7 @@ from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_STAGE, SAMPLE_WORDS,
     SAMPLE_COVERAGE_PROFILE, SAMPLE_COVERAGE_STAGE, SAMPLE_COVERAGE_WORDS,
     SAMPLE_INTERPOLATION_PROFILE, SAMPLE_INTERPOLATION_STAGE, SAMPLE_INTERPOLATION_WORDS,
     SAMPLE_RASTER_MASK_PROFILE, SAMPLE_RASTER_MASK_STAGE, SAMPLE_RASTER_MASK_WORDS,
+    SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_PIXEL_MASK_STAGE, SAMPLE_PIXEL_MASK_WORDS,
     PROFILE, FULL_STAGE, FULL_WORDS)
 
 
@@ -59,6 +60,22 @@ class SampleOwnerManifestTests(unittest.TestCase):
                 owner.check_manifest(bad)
         with self.assertRaisesRegex(RuntimeError, 'one exact owner factory'):
             owner.prepare(None, '1G', sample_interpolation=True, sample_raster_mask=True)
+
+    def test_pixel_rate_sample_mask_requires_exact_gss5_discovery(self):
+        valid = dict(self.manifest(), profile=SAMPLE_PIXEL_MASK_PROFILE, ownerResourceStage=SAMPLE_PIXEL_MASK_STAGE,
+                     requiredDiscovery=SAMPLE_PIXEL_MASK_WORDS, nativeSampleAlphaToCoverage=True,
+                     nativeFragmentInterpolation=True, nativeRasterSampleMask=True, nativeFragmentPixelMask=True,
+                     nativeFragmentVersions=[6, 7, 8], assertionMode='inline')
+        owner.check_manifest(valid)
+        changed_words = [(word['address'], word['value'])
+                         for word, old in zip(SAMPLE_PIXEL_MASK_WORDS, SAMPLE_RASTER_MASK_WORDS) if word != old]
+        self.assertEqual(changed_words, [(0x520, 0x47535305), (0x528, 5), (0x52c, 511), (0x530, 448)])
+        for bad in (dict(valid, requiredDiscovery=SAMPLE_RASTER_MASK_WORDS), dict(valid, nativeFragmentPixelMask=False),
+                    dict(valid, nativeFragmentVersions=[6, 7, 9]), dict(self.manifest(), nativeFragmentPixelMask=True)):
+            with self.assertRaises(RuntimeError):
+                owner.check_manifest(bad)
+        with self.assertRaisesRegex(RuntimeError, 'one exact owner factory'):
+            owner.prepare(None, '1G', sample_raster_mask=True, sample_pixel_mask=True)
 
     def test_float_exchange_factory_preserves_resources_and_rejects_relabelled_words(self):
         from owner_resource_contract import IMAGE_FLOAT_PROFILE, IMAGE_FLOAT_STAGE, IMAGE_FLOAT_WORDS

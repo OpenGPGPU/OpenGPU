@@ -1785,10 +1785,19 @@ static void sample_resolve_case(struct pipe_context *pipe, enum pipe_format form
     pipe_resource_reference(&destination, NULL);
 }
 
-static void sample_draw_case(struct pipe_context *pipe, const char *directory, unsigned samples, bool coverage,
+enum sample_draw_variant {
+    SAMPLE_DRAW_RATE,
+    SAMPLE_DRAW_COVERAGE,
+    SAMPLE_DRAW_RASTER_MASK,
+    SAMPLE_DRAW_PIXEL_MASK,
+};
+
+static void sample_draw_case(struct pipe_context *pipe, const char *directory, unsigned samples, enum sample_draw_variant variant,
     unsigned raster_mask)
 {
     struct pipe_screen *screen = pipe->screen;
+    const bool coverage = variant != SAMPLE_DRAW_RATE;
+    const bool pixel_mask = variant == SAMPLE_DRAW_PIXEL_MASK;
     const float locations[3][4][2] = {
         {{.5f, .5f}}, {{.25f, .25f}, {.75f, .75f}},
         {{.25f, .25f}, {.75f, .25f}, {.25f, .75f}, {.75f, .75f}},
@@ -1805,10 +1814,13 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     }
     char vertex[4096], fragment[4096];
     path(vertex, directory, "sample-qualifier.vert");
-    const char *fragment_name = "minimum-sample-rate.frag";
-    if (coverage)
-        fragment_name = raster_mask == ~0u ? "alpha-to-coverage.frag" : "raster-sample-mask.frag";
-    path(fragment, directory, fragment_name);
+    const char *const fragments[] = {
+        [SAMPLE_DRAW_RATE] = "minimum-sample-rate.frag",
+        [SAMPLE_DRAW_COVERAGE] = "alpha-to-coverage.frag",
+        [SAMPLE_DRAW_RASTER_MASK] = "raster-sample-mask.frag",
+        [SAMPLE_DRAW_PIXEL_MASK] = "pixel-sample-output.frag",
+    };
+    path(fragment, directory, fragments[variant]);
     void *linked = graphics_uniform_compile(vertex, fragment, NULL);
     assert(linked);
     struct pipe_shader_state vs_state = {.type = PIPE_SHADER_IR_TGSI, .tokens = graphics_uniform_tokens(linked, 0)};
@@ -1891,9 +1903,12 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     const struct pipe_draw_info info = {.mode = PIPE_PRIM_TRIANGLES, .instance_count = 1,
         .index_size = 2, .index.resource = indices.resource};
     const struct pipe_draw_start_count_bias draw = {.start = 1, .count = 3, .index_bias = -1};
-    for (unsigned minimum = 1; minimum <= (coverage ? 1u : 2u); ++minimum) {
+    const unsigned last_minimum = !coverage || (pixel_mask && !sample_live_directory) ? 2u : 1u;
+    for (unsigned minimum = 1; minimum <= last_minimum; ++minimum) {
         pipe->set_min_samples(pipe, minimum);
-        sample_expected.fragment_version = (coverage && raster_mask == ~0u) || (samples > 1 && minimum > 1) ? 6 : 4;
+        sample_expected.fragment_version = pixel_mask ? 8 : 4;
+        if (variant == SAMPLE_DRAW_COVERAGE || (samples > 1 && minimum > 1))
+            sample_expected.fragment_version = 6;
         const unsigned before = sample_expected.submits;
         pipe->draw_vbo(pipe, &info, 0, NULL, &draw, 1);
         assert(sample_expected.submits == before + 1 && sample_expected.waits == sample_expected.submits);
@@ -1924,11 +1939,13 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     graphics_uniform_destroy(linked);
 }
 
-static int sample_fixture(const char *sources, const char *profile_path, const char *live_directory, bool masked_draw)
+static int sample_fixture(const char *sources, const char *profile_path, const char *live_directory,
+    enum sample_draw_variant variant)
 {
     assert(!native_sample_preflight_profile(profile_path, &sample_profile));
     assert(opengpu_native_sample_fragment_interpolation(&sample_profile.limits));
-    assert(!masked_draw || opengpu_native_sample_raster_mask(&sample_profile.limits));
+    assert(variant != SAMPLE_DRAW_RASTER_MASK || opengpu_native_sample_raster_mask(&sample_profile.limits));
+    assert(variant != SAMPLE_DRAW_PIXEL_MASK || opengpu_native_sample_pixel_mask(&sample_profile.limits));
     native_parameter_query = sample_preflight_parameter;
     struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
     assert(screen && opengpu_screen_sample_runtime(screen));
@@ -1943,19 +1960,26 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     native_sync_wait = sample_fixture_wait;
     sample_live_directory = live_directory;
     if (live_directory && sources) {
-        sample_draw_case(pipe, sources, 4, true, masked_draw ? 5u : ~0u);
+        const unsigned raster_mask = variant == SAMPLE_DRAW_PIXEL_MASK ? 11u :
+            variant == SAMPLE_DRAW_RASTER_MASK ? 5u : ~0u;
+        sample_draw_case(pipe, sources, 4, variant, raster_mask);
     } else if (live_directory) {
         sample_resolve_case(pipe, PIPE_FORMAT_R8G8B8A8_UNORM, 4, false);
     } else {
-        sample_draw_case(pipe, sources, 1, false, ~0u);
-        sample_draw_case(pipe, sources, 2, false, ~0u);
-        sample_draw_case(pipe, sources, 4, true, ~0u);
+        sample_draw_case(pipe, sources, 1, SAMPLE_DRAW_RATE, ~0u);
+        sample_draw_case(pipe, sources, 2, SAMPLE_DRAW_RATE, ~0u);
+        sample_draw_case(pipe, sources, 4, SAMPLE_DRAW_COVERAGE, ~0u);
         assert(sample_expected.submits == 5 && sample_expected.waits == 5);
         if (opengpu_native_sample_raster_mask(&sample_profile.limits)) {
-            sample_draw_case(pipe, sources, 4, true, 5u);
-            sample_draw_case(pipe, sources, 4, true, 0);
+            sample_draw_case(pipe, sources, 4, SAMPLE_DRAW_RASTER_MASK, 5u);
+            sample_draw_case(pipe, sources, 4, SAMPLE_DRAW_RASTER_MASK, 0);
             assert(sample_expected.submits == 7 && sample_expected.waits == 7);
             puts("Gallium sparse and empty raster masks passed protected admission.");
+        }
+        if (opengpu_native_sample_pixel_mask(&sample_profile.limits)) {
+            sample_draw_case(pipe, sources, 4, SAMPLE_DRAW_PIXEL_MASK, 11u);
+            assert(sample_expected.submits == 9 && sample_expected.waits == 9);
+            puts("Gallium fragment sample mask output passed protected admission at pixel and sample rates.");
         }
         const unsigned draws = sample_expected.submits;
         sample_resolve_case(pipe, PIPE_FORMAT_R8G8B8A8_UNORM, 4, false);
@@ -1982,13 +2006,15 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
 int main(int argc, char **argv)
 {
     if (argc == 4 && !strcmp(argv[1], "--sample-draw-preflight"))
-        return sample_fixture(argv[2], argv[3], NULL, false);
+        return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_COVERAGE);
     if (argc == 4 && !strcmp(argv[1], "--sample-resolve-live"))
-        return sample_fixture(NULL, argv[2], argv[3], false);
+        return sample_fixture(NULL, argv[2], argv[3], SAMPLE_DRAW_COVERAGE);
     if (argc == 5 && !strcmp(argv[1], "--sample-draw-live"))
-        return sample_fixture(argv[2], argv[3], argv[4], false);
+        return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_COVERAGE);
     if (argc == 5 && !strcmp(argv[1], "--sample-draw-mask-live"))
-        return sample_fixture(argv[2], argv[3], argv[4], true);
+        return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_RASTER_MASK);
+    if (argc == 5 && !strcmp(argv[1], "--sample-draw-pixel-mask-live"))
+        return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_PIXEL_MASK);
     enum joint_geometry_live_recipe patch_failure = JOINT_GEOMETRY_LIVE_NORMAL;
     if (argc > 4) {
         const char *last = argv[argc - 1];

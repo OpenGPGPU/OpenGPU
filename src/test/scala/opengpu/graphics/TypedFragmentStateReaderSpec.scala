@@ -107,6 +107,18 @@ class TypedFragmentStateReaderSpec extends AnyFlatSpec {
   }
   behavior of "TypedFragmentStateReader"
   for (enabled <- Seq(false, true))
+    it should s"admit pixel-rate mask output inputs when enabled=$enabled" in {
+      simulate(new TypedFragmentStateReader(cfg, f, g, sampleShading = true, primitiveIdInput = enabled)) { d =>
+        val t = new Driver(d)
+        val values = t.contents.updated("fragment.version", BigInt(FragmentInputAbi.primitive))
+        t.install(values = values); t.lookup()
+        if (enabled) {
+          t.until(d.io.result.valid.peek().litToBoolean); t.check(values); t.result(0)
+        } else t.result(1)
+      }
+    }
+
+  for (enabled <- Seq(false, true))
     it should s"validate the raster sample mask and capability enabled=$enabled" in {
       simulate(new TypedFragmentStateReader(cfg, f, g, sampleShading = true, rasterSampleMask = enabled)) { d =>
         val t = new Driver(d)
