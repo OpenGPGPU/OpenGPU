@@ -4,6 +4,23 @@
 #include "opengpu_native_geometry_transport_features.h"
 #include "opengpu_native_sample_transport_abi.h"
 
+#define OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS 112u
+#define OPENGPU_NATIVE_SAMPLE_AUXILIARY_WORDS 5u
+
+static inline u32 opengpu_native_sample_discovery_register(u32 index)
+{
+    static const u32 banks[] = {
+        0x360, 0x380, GPU_REG_BIN_CAPABILITIES, 0x340, 0x240, 0x260, 0x280,
+        0x3a0, 0x3c0, 0x4c0, 0x4e0, 0x300, 0x500, 0x520,
+    };
+    static const u32 auxiliary[] = {
+        GPU_REG_ID, GPU_REG_CAPABILITIES, GPU_REG_BIN_CAPABILITY_PTR, 0x320, GPU_REG_SHADER_CONFIG,
+    };
+    if (index < OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS)
+        return banks[index / 8] + 4 * (index % 8);
+    return auxiliary[index - OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS];
+}
+
 /* Sample discovery composes the GGS1 contract with an exact GSS1, GSS2 or GSS3
  * record. Every error leaves all three caller outputs unchanged.
  */

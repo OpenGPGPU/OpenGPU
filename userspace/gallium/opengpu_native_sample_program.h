@@ -3,9 +3,9 @@
 #define OPENGPU_GALLIUM_NATIVE_SAMPLE_GRAPHICS_H
 #include "opengpu_native_sample_graphics.h"
 #include "opengpu_native_draw.h"
-/* Private context bootstrap only. Pass actual OGNP0002 observations in a real
- * bridge; synthetic CPU fixtures are explicitly not discovery evidence. Public
- * screen flags and old native runtime/query methods remain unchanged. */
+/* Query the immutable protected sample-submit discovery cached by the DRM
+ * driver. The bootstrap also accepts checked observations in replay fixtures. */
+int opengpu_native_sample_runtime_query(int fd, struct opengpu_native_sample_runtime *);
 int opengpu_native_sample_context_bootstrap(struct pipe_context *,const struct opengpu_native_sample_runtime *);
 int opengpu_native_sample_context_runtime(struct pipe_context *,struct opengpu_native_sample_runtime *,unsigned *);
 struct opengpu_native_sample_program;

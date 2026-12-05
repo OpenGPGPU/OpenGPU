@@ -26,6 +26,21 @@ static struct opengpu_native_runtime compiler_runtime(const struct opengpu_nativ
         .fragment_versions=OPENGPU_NATIVE_LAYOUT_FRAGMENT_VERSIONS |
             (1u<<OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE)}};
 }
+int opengpu_native_sample_runtime_query(int fd, struct opengpu_native_sample_runtime *runtime)
+{
+    uint32_t values[OPENGPU_NATIVE_SAMPLE_OBSERVATIONS];
+    struct opengpu_native_sample_word words[OPENGPU_NATIVE_SAMPLE_OBSERVATIONS];
+    if (!runtime) { errno = EINVAL; return -1; }
+    if (opengpu_native_sample_caps(fd, values))
+        return -1;
+    for (unsigned i = 0; i < OPENGPU_NATIVE_SAMPLE_OBSERVATIONS; ++i)
+        words[i] = (struct opengpu_native_sample_word){opengpu_native_sample_discovery_register(i), values[i]};
+    int error = opengpu_native_sample_runtime_decode(words, OPENGPU_NATIVE_SAMPLE_OBSERVATIONS, runtime);
+    if (!error)
+        return 0;
+    errno = -error;
+    return -1;
+}
 int opengpu_native_sample_context_bootstrap(struct pipe_context *pipe,const struct opengpu_native_sample_runtime *runtime)
 {
     if(!pipe || opengpu_native_sample_runtime_validate(runtime)){errno=EPROTO;return -1;}

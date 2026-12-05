@@ -217,6 +217,13 @@ struct drm_opengpu_param {
 #define OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_WORDS 4u
 #define OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE 0x124u
 #define OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_WORDS 8u
+/* Immutable discovery for the protected layered VS/FS sample submitter.
+ * Indices 0..111 are the ordered capability words; 112..116 are the
+ * auxiliary identity and limits registers. Without the submitter every
+ * word reads zero. These parameter IDs are indices, not MMIO addresses.
+ */
+#define OPENGPU_PARAM_NATIVE_SAMPLE_BASE 0x200u
+#define OPENGPU_PARAM_NATIVE_SAMPLE_WORDS 117u
 #define OPENGPU_DRIVER_FEATURE_DISCARD_PRIVATE_DEPTH (1u << 0)
 #define OPENGPU_DRIVER_FEATURE_TRANSIENT_FRAGMENT_STAGING (1u << 1)
 /* Relaxed 32-bit AMOs/CAS within a compute submission's bound kernarg. */
