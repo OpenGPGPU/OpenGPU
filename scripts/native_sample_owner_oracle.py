@@ -472,8 +472,20 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
         pixel = b''.join(new if covered & (1 << sample) else old for sample in range(4))
         # The shader discards the first column as well as sample zero.
         row = (old * 4 + pixel * 3) if discard else pixel * 4
-        require(returned is None or returned.read(physical, 64 * len(old)) == row * 4,
-                f'returned image {slot} differs after depth and sample coverage')
+        if returned is not None:
+            actual = returned.read(physical, 64 * len(old))
+            expected = row * 4
+            if actual != expected:
+                sample_size = len(old)
+                for index in range(64):
+                    start = index * sample_size
+                    end = start + sample_size
+                    got, want = actual[start:end], expected[start:end]
+                    if got != want:
+                        pixel, sample = divmod(index, 4)
+                        raise ValueError(
+                            f'returned image {slot} pixel ({pixel % 4}, {pixel // 4}) sample {sample}: '
+                            f'got {got.hex()}, expected {want.hex()}')
     for prefix in ('FRAME_BINS_PRODUCER_ARENA_', 'FRAME_BINS_BINS_POOL_',
                    *(f'FRAME_SCRATCH{engine}_' for engine in range(4))):
         write_view(get(prefix + 'BASE'), get(prefix + 'LIMIT'))
