@@ -431,9 +431,11 @@ source and write-only destination GEM views, exact clipped byte ranges across
 four tiles, and the retirement fence. The assertion-enabled dual-CU GSS3
 owner also passed the original Gallium 4× RGBA8 resolve at `a98463973`.
 The four-tile replay matched all 289 resolved pixels, the source and
-destination guards, GNY2 and acknowledged context cleanup. The remaining
-resolve formats, indexed draw image replay and GL extension exposure are
-pending.
+destination guards, GNY2 and acknowledged context cleanup. The ordinary
+4× indexed Gallium draw also passed on this owner at `9de4120d9`, with
+matching sample coverage, both color targets, packed depth, guards and
+acknowledged cleanup. Device replay for RGBA32F and D24S8 resolves and
+GL extension exposure remain pending.
 
 Run with the pinned Mesa and Linux compiler environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
