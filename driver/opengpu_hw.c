@@ -658,6 +658,8 @@ int opengpu_hw_init(struct opengpu_device *gpu, struct platform_device *pdev)
             &gpu->hw.native_descriptor_preflight))
         return dev_err_probe(gpu->dev, -EINVAL,
                              "invalid native descriptor preflight record\n");
+    gpu->hw.native_compressed_texture_formats = opengpu_native_compressed_texture_formats_supported(
+        gpu->hw.native_descriptor_preflight, gpu->hw.regs_size, gpu, opengpu_mmio_read_callback);
     gpu->hw.native_layered_transport = false;
     gpu->hw.native_sample_transport = false;
     source_flags = gpu->hw.compute_resource_flags &

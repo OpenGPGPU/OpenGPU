@@ -559,8 +559,11 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
         if (opengpu_compute_image_backings_supported(gpu->hw.capabilities,
                 gpu->hw.compute_storage_transport, gpu->hw.compute_image_transport))
             args->value |= OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGE_BACKINGS;
-        if (!opengpu_hw_protected_tessellation_joint_geometry_profile(gpu, &geometry))
+        if (!opengpu_hw_protected_tessellation_joint_geometry_profile(gpu, &geometry)) {
             args->value |= OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY;
+            if (geometry.checked_textures && gpu->hw.native_compressed_texture_formats)
+                args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES;
+        }
         break;
     }
     default:
@@ -3798,6 +3801,8 @@ static int opengpu_compute_prepare_texture_views(
             (!buffer && v->compare_enable > 1) ||
             v->level_count > OPENGPU_COMPUTE_TEXTURE_MAX_LEVELS)
             return -EINVAL;
+        if (opengpu_compute_texture_astc_format(v->format) && !gpu->hw.native_compressed_texture_formats)
+            return -EOPNOTSUPP;
         binding = opengpu_binding_lookup(context, v->slot, OPENGPU_RESOURCE_COMPUTE_TEXTURE);
         if (!binding || (context->vm.enabled && !binding->va))
             return -EINVAL;

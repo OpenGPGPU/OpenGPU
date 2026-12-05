@@ -18,7 +18,7 @@ static inline int opengpu_gallium_image_init(struct drm_opengpu_compute_image_vi
         (view->access & ~PIPE_IMAGE_ACCESS_READ_WRITE) ||
         (view->shader_access & ~PIPE_IMAGE_ACCESS_READ_WRITE) ||
         (format = opengpu_buffer_image_format(view->format)) < 0 ||
-        opengpu_compute_image_format_bytes((unsigned)format) != layout->texel_bytes) return 0;
+        opengpu_compute_image_format_bytes((unsigned)format) != layout->block_bytes) return 0;
     const struct opengpu_image_level *level = &layout->level[view->u.tex.level];
     unsigned first = view->u.tex.first_layer, last = view->u.tex.last_layer;
     if (first > last || last >= level->planes ||

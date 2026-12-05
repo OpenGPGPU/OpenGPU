@@ -302,6 +302,8 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURES (1ull << 46)
 /* Checked texture view arrays on the combined compute resource ioctls. */
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURE_RESOURCES (1ull << 47)
+/* The protected graphics sampler accepts the full discovered compressed catalog. */
+#define OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES (1ull << 48)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u

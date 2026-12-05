@@ -13,6 +13,7 @@ struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sa
     struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry;
     struct opengpu_native_source_limits native_sources;
     u32 native_sample_discovery[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS];
+    bool native_compressed_texture_formats;
 } hw; };
 struct drm_device { struct opengpu_device *dev; };
 struct drm_file { int unused; };
@@ -123,6 +124,18 @@ int main(void)
         assert(opengpu_compute_get_param_ioctl(&drm, &end, &file) == -EINVAL);
         gpu.hw.joint_geometry.available = false;
     }
+    for (unsigned native = 0; native < 2; ++native) {
+        gpu.hw.native_compressed_texture_formats = native;
+        gpu.hw.joint_geometry.available = true;
+        for (unsigned checked = 0; checked < 2; ++checked) {
+            gpu.hw.joint_geometry.checked_textures = checked;
+            assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
+            assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES) == (native && checked));
+        }
+    }
+    gpu.hw.joint_geometry.available = false;
+    assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
+    assert(!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES));
     for (unsigned clip=0; clip<2; ++clip) {
         gpu.hw.clip_depth=clip;
         assert(!opengpu_compute_get_param_ioctl(&drm,&p,&file));

@@ -21,7 +21,7 @@ struct dma_resv { int unused; };
 struct drm_gem_object { struct dma_resv *resv; bool foreign; struct drm_gem_object *wrapped; };
 struct opengpu_resource_binding { struct drm_gem_object *object; u64 dma, va, size; u32 type; };
 struct opengpu_render_context { struct { bool enabled; } vm; struct opengpu_resource_binding *bindings[OPENGPU_MAX_COMPUTE_TEXTURE_RESOURCE_SLOTS]; };
-struct opengpu_device { struct { u32 compute_resource_flags, capabilities; bool compute_texture_transport; } hw; };
+struct opengpu_device { struct { u32 compute_resource_flags, capabilities; bool compute_texture_transport, native_compressed_texture_formats; } hw; };
 struct opengpu_sched_dep { struct drm_gem_object *object; int wait_usage, signal_usage; };
 static struct opengpu_resource_binding *opengpu_binding_lookup(struct opengpu_render_context *c, u32 slot, u32 type)
 { return slot && slot<=OPENGPU_MAX_COMPUTE_TEXTURE_RESOURCE_SLOTS && c->bindings[slot-1] && c->bindings[slot-1]->type==type ? c->bindings[slot-1] : NULL; }

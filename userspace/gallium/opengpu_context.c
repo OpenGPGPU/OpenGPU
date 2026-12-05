@@ -2871,7 +2871,7 @@ static int clear_joint_color(struct opengpu_context *ctx, struct opengpu_resourc
     const union pipe_color_union *color, unsigned x, unsigned y, unsigned width, unsigned height)
 {
     const struct opengpu_image_level *level = &resource->image.level[0];
-    const unsigned pixel_bytes = resource->image.texel_bytes;
+    const unsigned pixel_bytes = resource->image.block_bytes;
     const unsigned sample_bytes = util_format_get_blocksize(resource->base.format);
     if (!width || !height)
         return 0;
@@ -2898,7 +2898,7 @@ static int clear_native_depth(struct opengpu_context *ctx, struct opengpu_resour
     unsigned flags, double depth, unsigned stencil, unsigned x, unsigned y, unsigned width, unsigned height)
 {
     const struct opengpu_image_level *level = &resource->image.level[0];
-    const unsigned pixel_bytes = resource->image.texel_bytes;
+    const unsigned pixel_bytes = resource->image.block_bytes;
     const uint32_t mask = ((flags & PIPE_CLEAR_DEPTH) ? 0x00ffffffu : 0) |
         ((flags & PIPE_CLEAR_STENCIL) ? 0xff000000u : 0);
     const uint32_t packed = util_pack_z_stencil(resource->base.format, depth, (uint8_t)stencil) & mask;
@@ -5045,7 +5045,8 @@ static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool s
 {
     const bool integer = binding->view.format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 ||
         binding->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8UI;
-    const bool cube = binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
+    const bool cube = binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE ||
+        binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
     const bool depth = binding->view.format == OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16;
     const bool nearest_only = integer || (depth && !shadow);
     if (state->unnormalized_coords || state->max_anisotropy > 1 || state->lod_bias ||
@@ -5095,7 +5096,7 @@ static bool joint_multisample_view(const struct pipe_resource *texture, const st
 static bool joint_mip_view(struct pipe_resource *texture, const struct pipe_sampler_view *view)
 {
     const struct opengpu_image_layout *image = &opengpu_resource(texture)->image;
-    const unsigned group = texture->target == PIPE_TEXTURE_CUBE_ARRAY ? 6 : 1;
+    const unsigned group = (texture->target == PIPE_TEXTURE_CUBE || texture->target == PIPE_TEXTURE_CUBE_ARRAY) ? 6 : 1;
     return view && view->target == texture->target && view->format == texture->format &&
         opengpu_gallium_sampled_mip_format(texture->format, texture->target, texture->nr_samples,
             texture->nr_storage_samples, texture->bind) &&
@@ -5115,11 +5116,15 @@ static bool capture_joint_mips(const struct pipe_sampler_view *view, unsigned ta
     const unsigned first_level = view->u.tex.first_level, last_level = view->u.tex.last_level;
     const unsigned first_layer = view->u.tex.first_layer, last_layer = view->u.tex.last_layer;
     const unsigned planes = last_layer - first_layer + 1u;
-    const unsigned layers = target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY ? planes / 6u : planes;
+    const bool cube = target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE ||
+        target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
+    const unsigned layers = cube ? planes / 6u : planes;
     const struct opengpu_image_level *first = &image->level[first_level], *last = &image->level[last_level];
     const uint64_t offset = first->offset + (uint64_t)first_layer * first->plane_pitch;
+    const unsigned rows = opengpu_gallium_block_count(last->height, image->block_height);
+    const unsigned columns = opengpu_gallium_block_count(last->width, image->block_width);
     const uint64_t end = last->offset + (uint64_t)last_layer * last->plane_pitch +
-        (uint64_t)(last->height - 1) * last->row_pitch + (uint64_t)last->width * image->texel_bytes;
+        (uint64_t)(rows - 1) * last->row_pitch + (uint64_t)columns * image->block_bytes;
     binding->texels = (struct opengpu_native_joint_view){texture, offset, end - offset};
     binding->view = (struct drm_opengpu_compute_texture_view){
         .target = target, .format = image->format, .width = texture->width0, .height = texture->height0,
@@ -5132,8 +5137,9 @@ static bool capture_joint_mips(const struct pipe_sampler_view *view, unsigned ta
         binding->view.levels[i - first_level] = (struct drm_opengpu_compute_texture_level){
             .offset = level->offset + (uint64_t)first_layer * level->plane_pitch - offset,
             .level = i, .width = level->width, .height = level->height, .depth = 1, .layers = layers,
-            .row_pitch = level->row_pitch, .block_bytes = image->texel_bytes,
+            .row_pitch = level->row_pitch, .block_bytes = image->block_bytes,
             .layer_pitch = target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D ? 0 : level->plane_pitch,
+            .flags = image->block_4x4 ? OPENGPU_COMPUTE_TEXTURE_LEVEL_BLOCK_4X4 : 0,
         };
     }
     return true;
@@ -5177,7 +5183,7 @@ static bool capture_joint_multisample(const struct pipe_sampler_view *view, unsi
     const uint64_t offset = (uint64_t)view->u.tex.first_layer * level->plane_pitch;
     const uint64_t extent = (uint64_t)(layers - 1) * level->plane_pitch +
         (uint64_t)(samples - 1) * sample_pitch + (uint64_t)(level->height - 1) * level->row_pitch +
-        (uint64_t)level->width * image->texel_bytes;
+        (uint64_t)level->width * image->block_bytes;
     binding->texels = (struct opengpu_native_joint_view){texture, offset, extent};
     binding->view = (struct drm_opengpu_compute_texture_view){
         .target = target, .format = image->format, .width = level->width, .height = level->height,
@@ -5186,7 +5192,7 @@ static bool capture_joint_multisample(const struct pipe_sampler_view *view, unsi
         .levels = {{.width = level->width, .height = level->height, .depth = 1, .layers = layers,
             .row_pitch = level->row_pitch, .sample_pitch = sample_pitch, .samples = samples,
             .layer_pitch = target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY ? level->plane_pitch : 0,
-            .block_bytes = image->texel_bytes}},
+            .block_bytes = image->block_bytes}},
     };
     return true;
 }
@@ -5876,13 +5882,11 @@ static void *buffer_map(struct pipe_context *pipe, struct pipe_resource *resourc
     if (res->image.levels) {
         if (level >= res->image.levels) { errno = EINVAL; return NULL; }
         const struct opengpu_image_level *m = &res->image.level[level];
-        if ((uint64_t)box->x + box->width > m->width || (uint64_t)box->y + box->height > m->height ||
-            (uint64_t)box->z + box->depth > m->planes) { errno = EINVAL; return NULL; }
         stride = m->row_pitch;
-        offset = m->offset + (uint64_t)box->z * m->plane_pitch + (uint64_t)box->y * stride +
-                 (uint64_t)box->x * res->image.texel_bytes;
-        end = offset + (uint64_t)(box->depth - 1) * m->plane_pitch +
-              (uint64_t)(box->height - 1) * stride + (uint64_t)box->width * res->image.texel_bytes;
+        if (!opengpu_gallium_image_region(&res->image, m, box, &offset, &end)) {
+            errno = EINVAL;
+            return NULL;
+        }
     } else if (level || box->z || box->depth != 1) {
         errno = EINVAL; return NULL;
     } else if (resource->target == PIPE_BUFFER) {

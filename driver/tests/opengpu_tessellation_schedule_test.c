@@ -86,7 +86,7 @@ struct opengpu_device {
     struct { struct drm_gpu_scheduler scheduler; struct mutex admission_lock; } compute;
     struct { struct mutex submit_lock; u32 capabilities, tessellation_engines;
         bool wedged, tessellation_transport, tessellation_feedback_transport,
-             tessellation_virtual_images, native_advanced_blend_transport; } hw;
+             tessellation_virtual_images, native_advanced_blend_transport, native_compressed_texture_formats; } hw;
     struct opengpu_mmu mmu;
 };
 struct dma_fence { u64 seqno; int refs; };

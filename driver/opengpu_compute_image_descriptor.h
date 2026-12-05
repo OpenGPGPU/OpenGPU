@@ -63,7 +63,7 @@ static inline bool opengpu_build_compute_image_descriptor(
         return false;
     base = (unsigned long long)binding_base + view.base;
     if (view.base >= binding_size || base >= (1ULL << 32) ||
-        view.level != d->level || view.block_4x4 || view.block_bytes != bytes)
+        view.level != d->level || view.block_4x4 || view.block_width || view.block_height || view.block_bytes != bytes)
         return false;
     view.base = (u32)base;
     view.allocation_base = binding_base;

@@ -199,6 +199,44 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
     return profile;
 }
 
+void joint_geometry_live_enable_compressed_preflight(struct native_kernel_profile *profile)
+{
+    live_require(profile->joint_geometry.checked_textures, "compressed preflight requires checked geometry");
+    profile->compressed_formats = true;
+}
+
+void joint_geometry_live_check_compressed_preflight(struct native_kernel_session *s)
+{
+    const struct {
+        u32 stage, format, block_width, block_height, block_bytes;
+    } cases[] = {
+        {0, 68, 5, 4, 16}, {4, 54, 0, 0, 8}, {5, 91, 12, 12, 16}, {3, 63, 0, 0, 16}, {1, 59, 0, 0, 16},
+    };
+    const struct opengpu_sched_job *job = native_record(s, 0);
+    live_require(job && job->native_owner->joint_geometry_request.requires_checked_textures,
+        "missing original compressed draw snapshot");
+    const u32 table = test_read_va(s, job->native_owner->joint_geometry_request.job_base + 37 * 4);
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const u32 root = test_read_va(s, table + 64 + 4 * opengpu_six_stage_texture_attachment_word(cases[i].stage));
+        const u32 image = test_read_va(s, root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_IMAGESBASE_WORD);
+        live_require(test_read_va(s, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_FORMAT_WORD) == cases[i].format &&
+            test_read_va(s, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_MAXLEVEL_WORD) == 1,
+            "original compressed image format and mip range");
+        const u32 first = test_read_va(s, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_LEVELSBASE_WORD);
+        for (unsigned mip = 0; mip < 2; ++mip) {
+            const u32 level = first + mip * 128;
+            const u32 base = test_read_va(s, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BASE_WORD);
+            live_require(test_read_va(s, level + 4 * 23) == !cases[i].block_width &&
+                test_read_va(s, level + 4 * 24) == cases[i].block_bytes &&
+                test_read_va(s, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BLOCKWIDTH_WORD) == cases[i].block_width &&
+                test_read_va(s, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BLOCKHEIGHT_WORD) == cases[i].block_height &&
+                test_read_va(s, base) == (cases[i].block_width ? 0xfffffdfcu : 0),
+                "original compressed mip block, footprint and retained bytes");
+        }
+    }
+    puts("Original five-stage Mesa compressed sampler views and protected mip records verified.");
+}
+
 int joint_geometry_feedback_control(struct native_kernel_session *s, struct drm_opengpu_joint_feedback *command)
 {
     running = s;
