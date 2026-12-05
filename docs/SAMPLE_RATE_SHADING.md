@@ -397,6 +397,9 @@ Ordinary `draw_vbo` submits the original linked shader code, index and vertex
 views, per-target masks, and packed depth storage through layered GNJ2/GNF3.
 The bound minimum selects the fragment variant and the bound blend state
 carries alpha-to-coverage on multisample draws.
+The Gallium sample-position callback reports the fixed raster sample order at
+1×, 2× and 4×. The fixture checks the center, diagonal and four-position
+patterns through the callback.
 
 Linux ASan/UBSan preflight passed five original Mesa indexed draws at 1×, 2×
 and 4×. It checked the pixel and sample variant transitions, exact GEM views
@@ -431,6 +434,12 @@ bridge command to the Linux `native-five-geometry --sample-resolve-live
 {ipc}/profile.bin {ipc}` producer, with the IPC directory mounted writable.
 The controller reads the original Sv32 views before launch and checks all 289
 resolved pixels, source and destination guards, GNY2 and acknowledged cleanup.
+For the indexed 4× draw, select `--gallium-draw` and use the bridge producer
+`native-five-geometry --sample-draw-live userspace/tests/native_sample_essl
+{ipc}/profile.bin {ipc}`. The controller checks both linked programs in the
+original GEMs and private RX, the original biased index view, and all samples
+in RGBA8, RGBA32F and D24S8. It checks retirement after the images and guards
+match and requires acknowledged cleanup.
 
 `PrepareOwnerResourceSampleHost --describe` describes only the new factory.
 Fresh emission is selected explicitly with

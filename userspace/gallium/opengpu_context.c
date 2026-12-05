@@ -6414,6 +6414,18 @@ static void set_native_min_samples(struct pipe_context *pipe, unsigned min_sampl
     octx(pipe)->native_min_samples = min_samples;
 }
 
+static void get_native_sample_position(struct pipe_context *pipe, unsigned count, unsigned sample, float *position)
+{
+    (void)pipe;
+    position[0] = position[1] = 0.5f;
+    if (sample >= count || (count != 2 && count != 4))
+        return;
+    /* Match the rasterizer's sample-plane order. The two-sample pattern is
+     * diagonal and the four-sample pattern visits X before Y. */
+    position[0] = (sample & 1u) ? 0.75f : 0.25f;
+    position[1] = (sample & (count >> 1)) ? 0.75f : 0.25f;
+}
+
 /* Query command submission and result ownership are not connected to this
  * renderer yet. Refuse query creation rather than manufacture zero results. */
 static struct pipe_query *create_query(struct pipe_context *pipe,
@@ -6586,6 +6598,7 @@ int opengpu_native_sample_cache_install(struct pipe_context *pipe,const void *ca
     ctx->native_layout=*layout;
     ctx->native_min_samples=1;
     pipe->set_min_samples=set_native_min_samples;
+    pipe->get_sample_position=get_native_sample_position;
     return 0;
 }
 int opengpu_native_sample_cache_read(struct pipe_context *pipe,void *cache,size_t bytes,unsigned *context)

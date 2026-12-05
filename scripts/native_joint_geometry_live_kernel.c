@@ -78,28 +78,80 @@ struct native_kernel_session *native_sample_preflight_session(unsigned context,
     return session;
 }
 
+static void sample_original_allocation(FILE *f, struct native_kernel_session *session, unsigned handle)
+{
+    uint64_t physical, bytes;
+    live_require(!native_kernel_original_physical(session, handle, &physical, &bytes), "missing original sample GEM");
+    fprintf(f, "{\"physical\":%llu,\"bytes\":%llu}", (unsigned long long)physical, (unsigned long long)bytes);
+}
+
+static void run_sample_inputs(struct native_kernel_session *session, FILE *f, const char *path, char *temporary)
+{
+    struct opengpu_sched_job *job = native_record(session, 0);
+    live_require(job && job->native_owner, "missing protected sample job");
+    live_maps_json(f, session, job->native_owner);
+    fputs("}\n", f);
+    live_require(!native_mmio_close(f, path, temporary), "sample input publication");
+    live_run_record(session);
+}
+
 void native_sample_resolve_live(struct native_kernel_session *session, const char *directory,
     unsigned source_handle, unsigned destination_handle)
 {
-    struct opengpu_sched_job *job = native_record(session, 0);
-    live_require(job && job->native_owner, "missing protected resolve job");
-    uint64_t source, source_bytes, destination, destination_bytes;
-    live_require(!native_kernel_original_physical(session, source_handle, &source, &source_bytes) &&
-        !native_kernel_original_physical(session, destination_handle, &destination, &destination_bytes),
-        "missing original resolve GEMs");
     live_set_directory(directory);
     char path[4096], *temporary;
     live_path(path, "resolve-inputs.json");
     FILE *f = native_mmio_file(path, &temporary);
     live_require(f != NULL, "resolve input publication");
-    fprintf(f, "{\"source\":{\"physical\":%llu,\"bytes\":%llu},"
-        "\"destination\":{\"physical\":%llu,\"bytes\":%llu}",
-        (unsigned long long)source, (unsigned long long)source_bytes,
-        (unsigned long long)destination, (unsigned long long)destination_bytes);
-    live_maps_json(f, session, job->native_owner);
-    fputs("}\n", f);
-    live_require(!native_mmio_close(f, path, temporary), "resolve input publication");
-    live_run_record(session);
+    fputs("{\"source\":", f);
+    sample_original_allocation(f, session, source_handle);
+    fputs(",\"destination\":", f);
+    sample_original_allocation(f, session, destination_handle);
+    run_sample_inputs(session, f, path, temporary);
+}
+
+static void sample_live_program(FILE *layout, struct native_kernel_session *session,
+    const struct drm_opengpu_native_program_view *program, const char *name)
+{
+    struct native_original *original = original_handle(session, program->handle);
+    live_require(original && program->bytes && program->offset <= original->backing.size &&
+        program->bytes <= original->backing.size - program->offset, "missing original sample program view");
+    char path[4096], *temporary;
+    live_path(path, name);
+    FILE *f = native_mmio_file(path, &temporary);
+    live_require(f && fwrite((const u8 *)original->gem.vaddr + program->offset, 1, program->bytes, f) == program->bytes,
+        "original sample program publication");
+    live_require(!native_mmio_close(f, path, temporary), "original sample program publication");
+    fputs("{\"allocation\":", layout);
+    sample_original_allocation(layout, session, program->handle);
+    fprintf(layout, ",\"offset\":%llu,\"codeBytes\":%u,\"entry\":%u}",
+        (unsigned long long)program->offset, program->bytes, program->entry_offset);
+}
+
+void native_sample_draw_live(struct native_kernel_session *session, const char *directory,
+    const struct drm_opengpu_native_draw_plan *plan, const unsigned colors[2], unsigned depth)
+{
+    live_set_directory(directory);
+    char path[4096], *temporary;
+    live_path(path, "draw-inputs.json");
+    FILE *f = native_mmio_file(path, &temporary);
+    live_require(f != NULL, "draw input publication");
+    fputs("{\"programs\":[", f);
+    sample_live_program(f, session, &plan->vertex_program, "original-vs.words");
+    fputc(',', f);
+    sample_live_program(f, session, &plan->fragment_program, "original-fs.words");
+    fputs("],\"vertex\":", f);
+    sample_original_allocation(f, session, plan->bindings[0].handle);
+    fputs(",\"indices\":", f);
+    sample_original_allocation(f, session, plan->indices.handle);
+    fputs(",\"images\":[", f);
+    for (unsigned i = 0; i < 2; ++i) {
+        sample_original_allocation(f, session, colors[i]);
+        fputc(',', f);
+    }
+    sample_original_allocation(f, session, depth);
+    fputc(']', f);
+    run_sample_inputs(session, f, path, temporary);
 }
 #endif
 
