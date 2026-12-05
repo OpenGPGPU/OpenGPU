@@ -550,7 +550,7 @@ class NativeLayeredFourImageSpec extends AnyFlatSpec {
         .contains("1"),
       "select this local qualification explicitly"
     )
-    simulate(new NativeLayeredFourImageHarness(samplePlaneQualification)) { d =>
+    simulateWithInlineVerification(new NativeLayeredFourImageHarness(samplePlaneQualification)) { d =>
       val t = new Driver(d); t.install(); t.healthy()
       t.begin(check = false); t.draw(0); t.draw(1)
       for (i <- 1 to 4) d.io.holdPayloadReply(i).poke(true.B)
