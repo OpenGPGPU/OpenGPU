@@ -3,7 +3,11 @@
  * This is a level-layout record, not a native feature advertisement. */
 #ifndef OPENGPU_TEXTURE_IMAGE_LEVEL_ABI_H
 #define OPENGPU_TEXTURE_IMAGE_LEVEL_ABI_H
+#ifdef __KERNEL__
+#include <linux/types.h>
+#else
 #include <stdint.h>
+#endif
 
 #define OPENGPU_TEXTURE_IMAGE_LEVEL_MAGIC 0x47584c01u
 #define OPENGPU_TEXTURE_IMAGE_LEVEL_VERSION 1u
