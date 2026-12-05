@@ -87,9 +87,17 @@ class Qualification(unittest.TestCase):
                          tuple(('alpha-to-coverage', samples) for samples in (1,2,4)))
         self.assertEqual(q.case_matrix(q.INTERPOLATION_CASE,'all'),
                          tuple((q.INTERPOLATION_CASE, samples) for samples in (1,2,4)))
+        tiled = q.ALPHA_COVERAGE_TILES_CASE
+        self.assertEqual(q.case_matrix(tiled,'all'), ((tiled,4),))
+        with self.assertRaisesRegex(ValueError,'requires four samples'):
+            q.case_matrix(tiled,'2')
         self.assertEqual(q.BUILD_SOURCE.count('scripts/test_native_sample_essl.py'),1)
         self.assertIn('build_bridge(out/"live",sanitize=True,live=True)',q.BUILD_SOURCE)
         gpu=q.ROOT;source=self.out/'archive';cpu=self.out/'cpu';image='sha256:'+'1'*64
+        command=q.producer_command(self.args,gpu=gpu,source=source,cpu=cpu,image=image,
+            name='owned-tiles',case=tiled,samples=4)
+        self.assertEqual(command[-2:], ['4',tiled])
+        self.assertIn(str(cpu/'programs/alpha-to-coverage-abi6.ognsf'), command)
         for case,samples in matrix:
             command=q.producer_command(self.args,gpu=gpu,source=source,cpu=cpu,image=image,
                 name='owned-sample',case=case,samples=samples)

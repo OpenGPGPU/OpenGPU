@@ -62,23 +62,33 @@ static bool install_profile(struct native_kernel_session *s,unsigned count)
     return true;
 }
 static void make_record(struct native_kernel_session *s,struct native_test_record *r,
-    struct drm_opengpu_native_layered_draw_plan *plan,const struct sample_program *p,unsigned samples)
+    struct drm_opengpu_native_layered_draw_plan *plan,const struct sample_program *p,unsigned samples,
+    bool wide_coverage)
 {
     test_record_init(s,r,1,2);
-    struct opengpu_native_frame_request req={.caps=&sample_runtime.limits.frame,.width=4,.height=4,.samples=samples,.color_mask=15,
+    const unsigned width=wide_coverage?25:4,height=wide_coverage?1:4;
+    const unsigned tiles=wide_coverage?4:1;
+    struct opengpu_native_frame_request req={.caps=&sample_runtime.limits.frame,.width=width,.height=height,.samples=samples,.color_mask=15,
         .context=s->context.id,.pass=8,.generation=9,.state_count=1,.scratch_stride=49152};
     for(unsigned c=0;c<4;c++){
         req.attachments[c].format=35;req.attachments[c].channel_mask=15;req.attachments[c].load_op=1;
         for(unsigned k=0;k<4;k++)req.attachments[c].clear[k]=0x3e800000;
-        req.attachments[c].image=(struct opengpu_native_frame_image){.gem=test_gem(s,4*4*16*samples),.row_pitch=4*16*samples,.store=1};
+        req.attachments[c].image=(struct opengpu_native_frame_image){
+            .gem=test_gem(s,width*height*16*samples),.row_pitch=width*16*samples,.store=1};
     }
     req.attachments[4].format=3;req.attachments[4].load_op=1;req.attachments[4].clear[0]=0x3f800000;
-    req.attachments[4].image=(struct opengpu_native_frame_image){.gem=test_gem(s,4*4*4*samples),.row_pitch=4*4*samples,.store=1};
-    req.primitives=test_gem(s,4096);req.directory=test_gem(s,64);req.pool[0]=test_gem(s,4096);
+    req.attachments[4].image=(struct opengpu_native_frame_image){
+        .gem=test_gem(s,width*height*4*samples),.row_pitch=width*4*samples,.store=1};
+    if(wide_coverage) {
+        req.attachments[0].resolve=(struct opengpu_native_frame_image){
+            .gem=test_gem(s,width*height*16),.row_pitch=width*16,.store=1};
+    }
+    req.primitives=test_gem(s,4096);req.directory=test_gem(s,tiles*64);req.pool[0]=test_gem(s,tiles*4096);
     for(unsigned e=0;e<4;e++)req.scratch[e]=test_gem(s,49152);
     const struct opengpu_native_sample_frame_request frame={.runtime=&sample_runtime,
-        .frame=req,.source_pitch={4096}};
+        .frame=req,.source_pitch={4096},.resolve_pitch={wide_coverage?4096:0}};
     assert(!opengpu_native_sample_frame_encode(&frame,&r->encoded));
+    assert(r->encoded.tile.tile_count==tiles);
     r->submit.resource_count=r->encoded.resource_count;
     r->draw[20]=r->state[39]=samples==4?2:samples==2?1:0;
     r->draw[345]=16;
@@ -126,7 +136,7 @@ int OPENGPU_NATIVE_SAMPLE_CPU_ENTRY(int argc,char **argv)
     u32 *fs=native_kernel_original_allocate(s,3,4096);assert(vs&&defaults&&fs);vs[0]=OPENGPU_SHADER_CEASE;
     memcpy(fs,p.bytes,p.meta[14]*4);
     struct native_test_record *r=calloc(1,sizeof(*r));struct drm_opengpu_native_layered_draw_plan *plan=calloc(1,sizeof(*plan));assert(r&&plan);
-    make_record(s,r,plan,&p,samples);
+    make_record(s,r,plan,&p,samples,false);
     /* Compiler booleans do not authorize the program: the real kernel cache
      * and GND/GFS relationship must independently admit it. */
     s->gpu.hw.native_sample_transport=false;

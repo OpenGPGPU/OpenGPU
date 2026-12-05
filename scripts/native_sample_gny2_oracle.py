@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Independent GNY2 oracle for the fixed live 4x4 ordinary-point recipe.
+"""Independent GNY2 oracle for fixed live ordinary sample recipes.
 
-This is an expected-result check, not evidence that a DUT has executed. It is
-specific to one full-frame point, identities 7/8/9, four RGBA32F plus D32F
-clear/store views, no resolve, geometry, spill or restart, and 1/2/4 samples.
-The caller must establish the original recipe, successful held publication and
-enqueue command identity independently before calling verify.
+The cases use one primitive, identities 7/8/9, and four RGBA32F plus D32F
+clear/store views. The four-tile case also resolves color zero. The caller
+establishes the original recipe, successful held publication and enqueue
+command identity independently.
 """
 import json
 from functools import lru_cache
@@ -22,14 +21,15 @@ _IDENTITIES = ('identity.', 'frame.identity.', 'frame.images.identity.',
 _ONES = (
     'completedDraws', 'issuedDraws', 'frame.admittedParts', 'frame.draws',
     'frame.receivedParts', 'frame.version', 'frame.images.version',
+    'frame.images.images.version', 'frame.images.producer.accepted', 'frame.images.producer.stored',
+)
+_TILE_COUNTS = (
     'frame.images.directory.allocatedPages', 'frame.images.directory.committedCount',
     'frame.images.directory.directoryMisses', 'frame.images.directory.tilesOpened',
     'frame.images.images.accepted', 'frame.images.images.completed',
     'frame.images.images.issued', 'frame.images.images.scanned',
     'frame.images.images.selected', 'frame.images.images.tiles',
-    'frame.images.images.pageReadLines', 'frame.images.images.version',
-    'frame.images.producer.accepted', 'frame.images.producer.references',
-    'frame.images.producer.stored',
+    'frame.images.images.pageReadLines', 'frame.images.producer.references',
 )
 _ZEROS = (
     'faultAddress', 'faultDraw', 'faultStage', 'status',
@@ -38,34 +38,35 @@ _ZEROS = (
     'frame.faultStage', 'frame.sourceFaultValid', 'frame.status',
     'frame.submittedGeometryPrimitives', 'frame.images.directory.spillTransitions',
     'frame.images.directory.status', 'frame.images.images.faultValid',
-    'frame.images.images.loadBytes', 'frame.images.images.overflow',
-    'frame.images.images.resolvedBytes', 'frame.images.images.status',
+    'frame.images.images.loadBytes', 'frame.images.images.overflow', 'frame.images.images.status',
     'frame.images.producer.binStatus', 'frame.images.producer.faultTile',
     'frame.images.producer.restartValid', 'frame.images.producer.status',
     'frame.images.status',
 )
 
 
-def _values(command_id, samples):
+def _values(command_id, samples, *, width=4, height=4, tiles=1, resolved_bytes=0):
     values = {name: 0 for name in _ZEROS}
     values.update((name, 1) for name in _ONES)
+    values.update((name, tiles) for name in _TILE_COUNTS)
     for prefix in _IDENTITIES:
         values.update((prefix + key, value) for key, value in
                       (('context', 7), ('pass', 8), ('generation', 9)))
     # Job/frame/preflight: (8+32+8)*64; draw scan plus execution: 2*32*64.
-    # One fresh tile: one directory read, initialization and dirty-flush writes.
+    # Each fresh tile reads one directory entry and writes initialization and
+    # dirty-flush entries. Each tile fetches the shared 23-line primitive.
     # The 32-byte page header and its first 16-byte reference share one line.
-    # Full-p16 window record packs into 23 lines; it is stored/read once.
-    # Clear/store flushes all 16 pixels: (4*16+4)*16 bytes per sample.
+    # Clear/store flushes each pixel's four RGBA32F colors and D32F depth.
     values.update({
         'commandId': command_id,
         'descriptorReadBytes': 3072,
         'drawReadBytes': 4096,
-        'frame.images.directory.directoryReadBytes': 64,
-        'frame.images.directory.directoryWriteBytes': 128,
-        'frame.images.images.recordReadLines': 23,
+        'frame.images.directory.directoryReadBytes': 64 * tiles,
+        'frame.images.directory.directoryWriteBytes': 128 * tiles,
+        'frame.images.images.recordReadLines': 23 * tiles,
         'frame.images.producer.recordWriteLines': 23,
-        'frame.images.images.storedBytes': 1088 * samples,
+        'frame.images.images.storedBytes': (4 * 16 + 4) * width * height * samples,
+        'frame.images.images.resolvedBytes': resolved_bytes,
     })
     return values
 
@@ -105,12 +106,12 @@ def _layout():
     return tuple(layout)
 
 
-def _expected_words(command_id, samples):
+def _expected_words(command_id, samples, *, width=4, height=4, tiles=1, resolved_bytes=0):
     if type(command_id) is not int or not 0 < command_id < 256:
         raise ValueError('command_id must be the original nonzero 8-bit enqueue ID')
     if type(samples) is not int or samples not in (1, 2, 4):
         raise ValueError('samples must be 1, 2 or 4')
-    values = _values(command_id, samples)
+    values = _values(command_id, samples, width=width, height=height, tiles=tiles, resolved_bytes=resolved_bytes)
     words = [0] * 4096
     # NativeLayeredCompletionEncoding.words: magic, byte length, version.
     words[:3] = (0x474e5902, 16384, 2)
@@ -124,7 +125,7 @@ def _expected_words(command_id, samples):
     return words
 
 
-def verify(data: bytes, command_id: int, samples: int):
+def verify(data: bytes, command_id: int, samples: int, *, width=4, height=4, tiles=1, resolved_bytes=0):
     """Raise ValueError unless all 4096 little-endian GNY2 words are exact.
 
     In particular this checks all 628 fields, the full 145-bit counters and
@@ -133,7 +134,8 @@ def verify(data: bytes, command_id: int, samples: int):
     """
     if type(data) is not bytes or len(data) != 16384:
         raise ValueError('GNY2 must be exactly 16384 original bytes')
-    expected = _expected_words(command_id, samples)
+    expected = _expected_words(command_id, samples, width=width, height=height,
+                               tiles=tiles, resolved_bytes=resolved_bytes)
     actual = struct.unpack('<4096I', data)
     for index, (got, want) in enumerate(zip(actual, expected)):
         if got != want:

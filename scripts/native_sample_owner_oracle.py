@@ -1,6 +1,6 @@
 """Independent sample images/GNY2 and exact original physical byte guards.
 
-This checks the fixed fresh 4x4 point and interpolation triangle recipes. It
+This checks the fixed point and interpolation triangle recipes. It
 never interprets shader instructions. A supplied OGNSF packet is byte-bound to
 private RX; its original ESSL compilation provenance is a separate obligation.
 """
@@ -16,18 +16,27 @@ from owner_resource_contract import SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAM
 
 ROOT = Path(__file__).resolve().parents[1]
 ALPHA_COVERAGE_CASE = 'alpha-to-coverage'
+ALPHA_COVERAGE_TILES_CASE = 'alpha-to-coverage-tiles'
 INTERPOLATION_CASE = 'explicit-interpolation'
 GALLIUM_SAMPLE_IDENTITY = (1, 1, 1)
-CASES = {'sample': (7, 1, 0, 0), 'mask-depth': (7, 1, 1, 1),
-         'mask-depth-keep': (7, 1, 1, 1), 'mrt': (3, 15, 0, 0),
-         'varying': (18, 8, 0, 0), 'signedness': (5, 1, 0, 0),
-         'truncation': (3, 1, 0, 0), 'sample-qualifier': (84, 1, 0, 0),
-         ALPHA_COVERAGE_CASE: (7, 3, 1, 1), INTERPOLATION_CASE: (19, 1, 0, 0)}
+SHADER_CASES = {
+    'sample': (7, 1, 0, 0), 'mask-depth': (7, 1, 1, 1),
+    'mask-depth-keep': (7, 1, 1, 1), 'mrt': (3, 15, 0, 0),
+    'varying': (18, 8, 0, 0), 'signedness': (5, 1, 0, 0),
+    'truncation': (3, 1, 0, 0), 'sample-qualifier': (84, 1, 0, 0),
+    ALPHA_COVERAGE_CASE: (7, 3, 1, 1), INTERPOLATION_CASE: (19, 1, 0, 0),
+}
+CASES = SHADER_CASES | {ALPHA_COVERAGE_TILES_CASE: SHADER_CASES[ALPHA_COVERAGE_CASE]}
 
 
 def case_owner_profile(case):
     return {ALPHA_COVERAGE_CASE: SAMPLE_COVERAGE_PROFILE,
-            INTERPOLATION_CASE: SAMPLE_INTERPOLATION_PROFILE}.get(case, SAMPLE_PROFILE)
+            INTERPOLATION_CASE: SAMPLE_INTERPOLATION_PROFILE,
+            ALPHA_COVERAGE_TILES_CASE: SAMPLE_INTERPOLATION_PROFILE}.get(case, SAMPLE_PROFILE)
+
+
+def sample_frame(case):
+    return (25, 1, 4) if case == ALPHA_COVERAGE_TILES_CASE else (4, 4, 1)
 
 
 def require(value, message):
@@ -154,7 +163,7 @@ def field(data, catalog, name):
 def sample_value(case, slot, sample, samples):
     px = .5 if samples == 1 else .75 if sample & 1 else .25
     py = .5 if samples == 1 else .75 if (sample & 1 if samples == 2 else sample & 2) else .25
-    if case == ALPHA_COVERAGE_CASE:
+    if case in (ALPHA_COVERAGE_CASE, ALPHA_COVERAGE_TILES_CASE):
         # At 4x the shader removes sample 1 and half-alpha removes samples 2
         # and 3. At 2x the shader keeps both and half-alpha removes sample 1.
         if slot == 4:
@@ -415,12 +424,15 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
 
 
 def verify(initial, returned, description, program_data, capture_data, observed_profile):
-    interpolation = description.get('caseId') == INTERPOLATION_CASE
+    case = description.get('caseId')
+    width, height, tiles = sample_frame(case)
+    interpolation = case == INTERPOLATION_CASE
+    wide_coverage = case == ALPHA_COVERAGE_TILES_CASE
     required_flags(description, dict(schema='opengpu-native-sample-inputs-v1', gpuExecuted=False,
-        width=4, height=4, context=7, **{'pass': 8}, generation=9,
+        width=width, height=height, context=7, **{'pass': 8}, generation=9,
         origin='lower-left-half-integer', vertexWords=428 if interpolation else 420, completionBytes=16384))
-    case, samples = description.get('caseId'), uint(description.get('samples'))
-    require(samples in (1, 2, 4), 'unsupported sample count')
+    samples = uint(description.get('samples'))
+    require(samples in ((4,) if wide_coverage else (1, 2, 4)), 'unsupported sample count for this recipe')
     meta, code = program(program_data, case)
     for name in ('fragmentMetadata', 'fragmentWords'):
         require(type(description.get(name)) is list, 'missing original program words')
@@ -449,9 +461,9 @@ def verify(initial, returned, description, program_data, capture_data, observed_
     get = lambda name: field(frame, fc, name)
     require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and
             get('LAYERED_LAYERS') == 1 and get('FRAME_BINS_BINS_RESUME') == 0 and
-            get('FRAME_BINS_BINS_TILECOUNT') == 1 and
+            get('FRAME_BINS_BINS_TILECOUNT') == tiles and
             get('FRAME_STATES_LIMIT') - get('FRAME_STATES_BASE') == 512,
-            'oracle requires fresh one-state/one-layer/one-tile recipe')
+            'oracle requires the original fresh single-layer frame')
     state_va = get('FRAME_STATES_BASE')
     require(state_va == description['stateVA'], 'original state VA differs')
     state = space.read(state_va, 512)
@@ -462,7 +474,7 @@ def verify(initial, returned, description, program_data, capture_data, observed_
     rx = space.physical(uint(description['fragmentPC']), len(code), executable=True)
     require(initial.read(rx, len(code)) == code, 'private RX differs from supplied compiled words')
     space.physical(uint(description['vertexPC']), 420 * 4, executable=True)
-    allowed, outputs = [], []
+    allowed = []
 
     def view(va, size, written=None):
         require(0 < size <= 49152, 'unbounded writable recipe view')
@@ -475,13 +487,13 @@ def verify(initial, returned, description, program_data, capture_data, observed_
             sorted(uint(i.get('slot')) for i in images) == list(range(5)), 'missing original image planes')
     for image in images:
         slot = image['slot']; bpp = 4 if slot == 4 else 16
-        row = 4 * bpp * samples; size = row * 4
+        row = width * bpp * samples; size = row * height
         required_flags(image, dict(viewBytes=size, rowPitch=row, format=3 if slot == 4 else 35,
             clear=0x3f800000 if slot == 4 else 0x3e800000, sampleMode={1: 0, 2: 1, 4: 2}[samples]))
         name = 'FRAME_IMAGE_VIEWS%d_' % slot
         va = get(name + 'BASE')
         require(va == image['viewVA'] and get(name + 'LIMIT') == va + size and
-                get(name + 'IMAGEWIDTH') == get(name + 'IMAGEHEIGHT') == 4 and
+                get(name + 'IMAGEWIDTH') == width and get(name + 'IMAGEHEIGHT') == height and
                 get(name + 'ROWPITCH') == row and get(name + 'STORE') == get(name + 'WRITABLE') == 1,
                 'actual image descriptor differs from independent view')
         pa = view(va, size)
@@ -491,9 +503,18 @@ def verify(initial, returned, description, program_data, capture_data, observed_
         expected = b''.join(struct.pack('<%df' % (bpp // 4),
                             *(interpolation_value(x, y, slot, sample, samples) if interpolation else
                               sample_value(case, slot, sample, samples)))
-                            for y in range(4) for x in range(4) for sample in range(samples))
+                            for y in range(height) for x in range(width) for sample in range(samples))
         require(returned is None or returned.read(pa, size) == expected, 'returned original sample image differs: slot %d' % slot)
-        outputs.append((pa, pa + size))
+    resolved_bytes = 0
+    if wide_coverage:
+        resolved_bytes = width * height * 16
+        resolve = 'FRAME_IMAGE_RESOLVES0_DESTINATION_'
+        pa = view(get(resolve + 'BASE'), resolved_bytes)
+        if returned is not None:
+            colors = [sample_value(case, 0, sample, samples) for sample in range(samples)]
+            resolved_pixel = struct.pack('<4f', *(sum(channel) / samples for channel in zip(*colors, strict=True)))
+            require(returned.read(pa, resolved_bytes) == resolved_pixel * (width * height),
+                    'four-tile alpha-to-coverage resolve differs')
     # Only actual source-owned work areas may change, never whole GEM/PTE/RX
     # allocations by inference. Keep all bytes after the precise prefix guarded.
     for engine in range(4):
@@ -506,12 +527,15 @@ def verify(initial, returned, description, program_data, capture_data, observed_
     require(vl - vb == 40960, 'wrong vertex scratch view')
     view(vb, 75 * 512)
     for first_name, last_name, count, written in (
-            ('FRAME_BINS_BINS_DIRECTORYBASE', 'FRAME_BINS_BINS_DIRECTORYLIMIT', 64, 64),
-            ('FRAME_BINS_BINS_POOL_BASE', 'FRAME_BINS_BINS_POOL_LIMIT', 4096, 48),
+            ('FRAME_BINS_BINS_DIRECTORYBASE', 'FRAME_BINS_BINS_DIRECTORYLIMIT', tiles * 64, tiles * 64),
             ('FRAME_BINS_PRODUCER_ARENA_BASE', 'FRAME_BINS_PRODUCER_ARENA_LIMIT', 4096, 23 * 64)):
         va = get(first_name)
         require(get(last_name) - va == count, 'unexpected original work area capacity')
         view(va, count, written)
+    pool = get('FRAME_BINS_BINS_POOL_BASE')
+    require(get('FRAME_BINS_BINS_POOL_LIMIT') - pool == tiles * 4096, 'wrong original page pool capacity')
+    for tile in range(tiles):
+        view(pool + tile * 4096, 4096, 48)
     completion_va = struct.unpack_from('<I', job, 48 * 4)[0]
     completion = description['completionOriginal']
     require(completion_va == description['completionVA'] and completion['viewBytes'] == 16384,
@@ -522,7 +546,8 @@ def verify(initial, returned, description, program_data, capture_data, observed_
             'completion is not its exact original GEM lease')
     if returned is not None:
         from native_sample_gny2_oracle import verify as verify_gny2
-        verify_gny2(returned.read(pa, 16384), command, samples)
+        verify_gny2(returned.read(pa, 16384), command, samples, width=width, height=height,
+                    tiles=tiles, resolved_bytes=resolved_bytes)
     if returned is None:
         allowed.sort()
         require(all(a[1] <= b[0] for a, b in zip(allowed, allowed[1:])), 'overlapping output/work views')

@@ -6,8 +6,8 @@ import unittest
 import native_sample_gny2_oracle as oracle
 
 
-def fixture(command=37, samples=1):
-    return struct.pack('<4096I', *oracle._expected_words(command, samples))
+def fixture(command=37, samples=1, **frame):
+    return struct.pack('<4096I', *oracle._expected_words(command, samples, **frame))
 
 
 class Gny2OracleTests(unittest.TestCase):

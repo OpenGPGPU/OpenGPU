@@ -74,7 +74,8 @@ class SampleByteOracleTests(unittest.TestCase):
 
     def test_live_capture_preflight_all_case_sample_pairs(self):
         for case in oracle.CASES:
-            for samples in (1, 2, 4):
+            counts = (4,) if case == oracle.ALPHA_COVERAGE_TILES_CASE else (1, 2, 4)
+            for samples in counts:
                 with self.subTest(case=case, samples=samples):
                     directory, *_ = self.fixture(case, samples)
                     shutil.rmtree(directory)
@@ -103,6 +104,8 @@ class SampleByteOracleTests(unittest.TestCase):
             ('alpha-to-coverage', 0, 1, 4, (.25,) * 4),
             ('alpha-to-coverage', 4, 0, 4, (.5,)),
             ('alpha-to-coverage', 4, 2, 4, (1,)),
+            (oracle.ALPHA_COVERAGE_TILES_CASE, 0, 0, 4, (.25, .25, .25, .5)),
+            (oracle.ALPHA_COVERAGE_TILES_CASE, 0, 2, 4, (.25,) * 4),
         ]
         for case, slot, sample, samples, expected in cases:
             self.assertEqual(oracle.sample_value(case, slot, sample, samples), expected)
@@ -167,6 +170,39 @@ class SampleByteOracleTests(unittest.TestCase):
                 with oracle.SparseMemory(source) as before, oracle.SparseMemory(returned) as after:
                     with self.assertRaises(ValueError):
                         oracle.verify(before, after, bad, packet, captured, self.observed)
+        finally:
+            shutil.rmtree(directory)
+
+    def test_four_tile_alpha_coverage_resolve_and_last_pixel_guard(self):
+        case = oracle.ALPHA_COVERAGE_TILES_CASE
+        directory, description, packet, captured = self.fixture(case, 4)
+        try:
+            owner_profile = oracle.case_owner_profile(case)
+            observed = profile(owner_profile)
+            command, _, _ = oracle.capture(captured, observed, owner_profile=owner_profile)
+            source, returned = directory / 'union.memory', directory / 'synthetic.memory'
+            colors = ((.25, .25, .25, .5), (.25, .25, 0, .75), (.25,) * 4, (.25,) * 4)
+            changes = []
+            for image in description['images']:
+                slot = image['slot']
+                pixel = (struct.pack('<4f', .5, 1, 1, 1) if slot == 4 else
+                         struct.pack('<4f', *colors[slot]) + struct.pack('<f', .25) * 12)
+                changes.append((image['allocationPhysical'], pixel * 25))
+            resolve = next(view for view in description['frameResources'] if view['role'] == 2)
+            address = resolve['allocationPhysical']
+            changes.append((address, struct.pack('<4f', .25, .25, .25, .3125) * 25))
+            completed = description['completionOriginal']['allocationPhysical']
+            changes.append((completed, completion_fixture(command, 4, width=25, height=1, tiles=4,
+                                                          resolved_bytes=400)))
+            self.write_physical(source, returned, changes)
+            with oracle.SparseMemory(source) as before, oracle.SparseMemory(returned) as after:
+                oracle.verify(before, after, description, packet, captured, observed)
+            bad = directory / 'bad.memory'
+            for offset, message in [(384, 'alpha-to-coverage resolve differs'), (400, 'guard changed')]:
+                self.write_physical(returned, bad, [(address + offset, b'\x01')])
+                with oracle.SparseMemory(source) as before, oracle.SparseMemory(bad) as after:
+                    with self.assertRaisesRegex(ValueError, message):
+                        oracle.verify(before, after, description, packet, captured, observed)
         finally:
             shutil.rmtree(directory)
 

@@ -12,7 +12,7 @@ import shlex
 import struct
 import subprocess
 from native_sample_compiler_inputs import MESA_LIBRARIES, MESA_UNITS, NATIVE_FS_UNITS
-from native_sample_owner_oracle import CASES
+from native_sample_owner_oracle import SHADER_CASES
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -100,7 +100,7 @@ def main():
     run([binary, gss3_source, gss3_program, 'gss3'], 'explicit-interpolation-abi6')
     from native_sample_owner_oracle import program
     program(gss3_program.read_bytes(), 'explicit-interpolation')
-    for name, metadata in CASES.items():
+    for name, metadata in SHADER_CASES.items():
         if name == 'explicit-interpolation':
             continue
         source = ROOT / 'userspace/tests/native_sample_essl' / (name + '.frag')
@@ -131,7 +131,7 @@ def main():
         output = artifacts / (name + '.ognsf')
         run([binary, source, output, 6], 'reject-' + name, 4 if name in ('flow', 'flat', 'over-budget') else 3)
         assert not output.exists()
-    legacy = len(CASES) - 1
+    legacy = len(SHADER_CASES) - 1
     print(f'NATIVE_SAMPLE_ESSL_CPU PASS actualMesa=22.3.6 programs={2 * legacy + 1} ABI=6,7 '
           f'oracleCases={6 * legacy} capacities=128/16/4 gpuExecution=false')
 
