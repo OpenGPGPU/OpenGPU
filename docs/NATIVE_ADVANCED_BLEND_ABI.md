@@ -142,6 +142,21 @@ oracle matched the original linked programs, both draws' retained and blended
 samples, allocation guards, retirement and acknowledged cleanup. The full
 equation and framebuffer-state matrix still needs device replay.
 
+Single-draw replays on the dual-CU GJP5 model at `56293b64b` also matched the
+original multisampled attachments, allocation guards and acknowledged cleanup.
+Use the replay command below with the listed domain and equation. Omit
+`--advanced-blend-barrier` and select `--advanced-blend-srgb` for sRGB targets.
+
+| Equation | Domain | Target | Service cycles |
+| --- | --- | --- | ---: |
+| `screen` | triangle | sRGB | 67,203 |
+| `overlay` | quad | RGBA32F | 94,301 |
+| `darken` | isoline | sRGB | 60,505 |
+| `lighten` | triangle | RGBA32F | 67,679 |
+| `colordodge` | quad | sRGB | 95,253 |
+| `colorburn` | isoline | RGBA32F | 62,409 |
+| `hardlight` | triangle | sRGB | 68,631 |
+
 Use the Linux Mesa environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
 Place `OUT` inside the topic worktree's `.artifacts/` directory.
