@@ -19,6 +19,10 @@ struct opengpu_native_draw_request {
     unsigned pass, generation, draw_index, state_handle, state_count, token;
     unsigned width, height, sample_mode, topology;
     unsigned count, instances, first_vertex, base_instance;
+    struct pipe_opengpu_uniform_view indices;
+    unsigned index_format;
+    int32_t base_vertex;
+    bool primitive_restart;
     struct opengpu_native_draw_attribute attributes[16];
     struct opengpu_native_draw_binding bindings[16];
     struct pipe_opengpu_uniform_view vertex_scratch;
@@ -33,7 +37,7 @@ struct opengpu_native_draw_encoding {
     struct drm_opengpu_native_draw_plan plan;
 };
 
-/* Ordinary unindexed native draw, full-frame viewport, no blend/late tests,
+/* Ordinary native draw, full-frame viewport, no blend/late tests,
  * flat generic varyings. All sixteen wire input slots remain available.
  * Original GEM windows are plans; every device address remains canonical zero
  * for the protected kernel producer to reconstruct. No submit/ownership occurs.

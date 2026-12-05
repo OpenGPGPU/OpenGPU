@@ -643,6 +643,9 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
     else if(param>=OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE &&
         param<OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE+OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_WORDS)
         value=p->joint_geometry.available?p->limits.frame.words[param-OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE]:0;
+    else if(param>=OPENGPU_PARAM_NATIVE_SAMPLE_BASE &&
+        param<OPENGPU_PARAM_NATIVE_SAMPLE_BASE+OPENGPU_PARAM_NATIVE_SAMPLE_WORDS)
+        value=0;
     else return -EINVAL;
     *output=value;return 0;
 }

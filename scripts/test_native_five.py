@@ -44,6 +44,7 @@ GEOMETRY_UNITS = tuple(unit for unit in GPU_UNITS if unit not in (
     'userspace/gallium/opengpu_native_five_stage.c',
     'userspace/gallium/opengpu_native_joint_program.c',
     'userspace/gallium/opengpu_native_joint_constants.c',
+    'userspace/tests/graphics_uniform_frontend.cpp',
     'userspace/tests/native_joint_geometry_mesa_flow.c', GEOMETRY_KERNEL,
 )
 
@@ -643,7 +644,10 @@ def main():
             r.append(v)
         return r
     base=(mesa/'src/compiler/glsl/standalone.cpp').read_text();anchor='   if (options->lower_precision) {';assert base.count(anchor)==1
-    base=base.replace(anchor,'   opengpu_tess_frontend_limits(ctx);\n\n'+anchor)
+    limits = '   opengpu_tess_frontend_limits(ctx);\n'
+    if a.joint_geometry_producer:
+        limits += '   ctx->Extensions.OES_sample_variables = true;\n'
+    base=base.replace(anchor,limits+'\n'+anchor)
     generated(out/'standalone.cpp','#include "main/mtypes.h"\nextern "C" void opengpu_tess_frontend_limits(gl_context *);\n'+base)
     if a.joint_geometry_producer:
         runpy.run_path(str(ROOT / 'scripts/test_native_mmio_capture.py'))['write_bodies'](out)

@@ -254,7 +254,9 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
             (p->param>=OPENGPU_PARAM_TESS_JOINT_PROFILE_BASE &&
              p->param<OPENGPU_PARAM_TESS_JOINT_FRAME_BASE+OPENGPU_PARAM_TESS_JOINT_FRAME_WORDS) ||
             (p->param>=OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE &&
-             p->param<OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE+OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_WORDS))) {
+             p->param<OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE+OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_WORDS) ||
+            (p->param>=OPENGPU_PARAM_NATIVE_SAMPLE_BASE &&
+             p->param<OPENGPU_PARAM_NATIVE_SAMPLE_BASE+OPENGPU_PARAM_NATIVE_SAMPLE_WORDS))) {
             if(p->pad){errno=EINVAL;return -1;}
             uint64_t value;int result=native_parameter_query(p->param,&value);
             if(result){errno=-result;return -1;}
@@ -266,6 +268,11 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
             assert(!p->pad);native_caps_queries++;
             if((int)word==native_caps_fail_word){errno=native_caps_error;return -1;}
             p->value=fixture_native_caps[word];return 0;
+        }
+        if (p->param >= OPENGPU_PARAM_NATIVE_SAMPLE_BASE &&
+            p->param < OPENGPU_PARAM_NATIVE_SAMPLE_BASE + OPENGPU_PARAM_NATIVE_SAMPLE_WORDS) {
+            errno = EINVAL;
+            return -1;
         }
 #endif
         switch(p->param){

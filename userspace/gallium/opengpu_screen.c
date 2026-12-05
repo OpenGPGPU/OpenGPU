@@ -10,7 +10,9 @@
 #include "opengpu.h"
 #include "opengpu_native_frame_internal.h"
 #include "opengpu_native_runtime.h"
+#include "opengpu_native_sample_program.h"
 #include "util/u_inlines.h"
+#include "util/format/u_format.h"
 #endif
 
 #include "pipe/p_defines.h"
@@ -26,6 +28,8 @@ struct opengpu_screen {
     struct pipe_opengpu_screen *gpu;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     struct opengpu_native_frame_limits joint_frame;
+    struct opengpu_native_sample_runtime sample_runtime;
+    struct opengpu_native_frame_limits sample_frame;
     bool joint_feedback, joint_textures;
 #endif
 };
@@ -62,6 +66,46 @@ bool opengpu_screen_joint_textures(struct pipe_screen *screen)
 {
     const struct opengpu_screen *gpu = oscreen(screen);
     return gpu->joint_frame.width && gpu->joint_textures;
+}
+
+const struct opengpu_native_sample_runtime *opengpu_screen_sample_runtime(struct pipe_screen *screen)
+{
+    const struct opengpu_screen *gpu = oscreen(screen);
+    return gpu->sample_frame.width ? &gpu->sample_runtime : NULL;
+}
+
+int opengpu_native_color_format(enum pipe_format format)
+{
+    switch (format) {
+    case PIPE_FORMAT_R8G8B8A8_UNORM: return OPENGPU_TEXTURE_FORMAT_RGBA8;
+    case PIPE_FORMAT_R32G32B32A32_UINT: return OPENGPU_TEXTURE_FORMAT_RGBA32UI;
+    case PIPE_FORMAT_R32G32B32A32_FLOAT: return OPENGPU_TEXTURE_FORMAT_RGBA32F;
+    default: return -1;
+    }
+}
+
+int opengpu_native_depth_format(enum pipe_format format)
+{
+    switch (format) {
+    case PIPE_FORMAT_Z24X8_UNORM: return 2;
+    case PIPE_FORMAT_Z24_UNORM_S8_UINT: return 4;
+    default: return -1;
+    }
+}
+
+static const struct opengpu_native_frame_limits *native_attachment_limits(struct pipe_screen *screen,
+    enum pipe_format format, unsigned samples, unsigned bindings)
+{
+    const struct opengpu_screen *gpu = oscreen(screen);
+    if ((bindings & PIPE_BIND_DEPTH_STENCIL) && samples > 1 &&
+        gpu->sample_frame.width && opengpu_native_depth_format(format) >= 0)
+        return &gpu->sample_frame;
+    if (!(bindings & PIPE_BIND_RENDER_TARGET))
+        return NULL;
+    if (gpu->sample_frame.width && opengpu_native_color_format(format) >= 0 &&
+        (format != PIPE_FORMAT_R8G8B8A8_UNORM || samples > 1))
+        return &gpu->sample_frame;
+    return format == PIPE_FORMAT_R32G32B32A32_UINT ? opengpu_screen_joint_frame_limits(screen) : NULL;
 }
 #endif
 
@@ -194,7 +238,7 @@ static int screen_get_shader_param(struct pipe_screen *screen,
 {
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     if (shader >= PIPE_SHADER_VERTEX && shader <= PIPE_SHADER_FRAGMENT &&
-        opengpu_screen_joint_frame_limits(screen)) {
+        (opengpu_screen_joint_frame_limits(screen) || opengpu_screen_sample_runtime(screen))) {
         switch (param) {
         case PIPE_SHADER_CAP_PREFERRED_IR: return PIPE_SHADER_IR_NIR;
         case PIPE_SHADER_CAP_SUPPORTED_IRS: return (1u << PIPE_SHADER_IR_NIR) | (1u << PIPE_SHADER_IR_TGSI);
@@ -347,12 +391,13 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
     if (opengpu_screen_joint_textures(screen) &&
         opengpu_gallium_sampled_mip_format(format, target, sample_count, storage_sample_count, bindings))
         return true;
-    if (format == PIPE_FORMAT_R32G32B32A32_UINT && (bindings & PIPE_BIND_RENDER_TARGET)) {
-        const struct opengpu_native_frame_limits *limits = opengpu_screen_joint_frame_limits(screen);
+    const struct opengpu_native_frame_limits *limits = native_attachment_limits(screen, format, sample_count, bindings);
+    if (limits) {
+        const unsigned binding = opengpu_native_depth_format(format) >= 0 ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET;
         unsigned samples = sample_count ? sample_count : 1;
         unsigned storage = storage_sample_count ? storage_sample_count : 1;
-        return limits && target == PIPE_TEXTURE_2D &&
-            !(bindings & ~(PIPE_BIND_RENDER_TARGET | PIPE_BIND_LINEAR)) &&
+        return target == PIPE_TEXTURE_2D &&
+            (bindings & binding) && !(bindings & ~(binding | PIPE_BIND_LINEAR)) &&
             (samples == 1 || samples == 2 || samples == 4) &&
             samples == storage && samples <= limits->samples;
     }
@@ -422,24 +467,23 @@ static void resource_destroy(struct pipe_screen *screen,
 }
 
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-static bool joint_color_layout(struct pipe_screen *screen, const struct pipe_resource *templ,
-                               struct opengpu_image_layout *image)
+static bool native_attachment_layout(struct pipe_screen *screen, const struct pipe_resource *templ,
+    const struct opengpu_native_frame_limits *limits, unsigned format, struct opengpu_image_layout *image)
 {
-    const struct opengpu_native_frame_limits *limits = opengpu_screen_joint_frame_limits(screen);
-    if (!limits || !screen_is_format_supported(screen, templ->format, templ->target,
+    if (!screen_is_format_supported(screen, templ->format, templ->target,
             templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
         !templ->width0 || templ->width0 > limits->width ||
         !templ->height0 || templ->height0 > limits->height ||
         templ->last_level || templ->depth0 != 1 || templ->array_size != 1)
         return false;
     unsigned samples = templ->nr_samples ? templ->nr_samples : 1;
-    unsigned pixel_bytes = OPENGPU_TEXTURE_FORMAT_RGBA32UI_BYTES * samples;
+    unsigned pixel_bytes = util_format_get_blocksize(templ->format) * samples;
     unsigned pitch = align_cacheline(templ->width0 * pixel_bytes);
     uint64_t bytes = (uint64_t)pitch * templ->height0;
     if (bytes > UINT32_MAX)
         return false;
     *image = (struct opengpu_image_layout){
-        .bytes = bytes, .format = OPENGPU_TEXTURE_FORMAT_RGBA32UI,
+        .bytes = bytes, .format = format,
         .texel_bytes = pixel_bytes, .levels = 1,
         .level = {{.width = templ->width0, .height = templ->height0, .depth = 1,
                    .layers = 1, .planes = 1, .row_pitch = pitch, .plane_pitch = bytes}},
@@ -454,15 +498,20 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
     struct opengpu_resource *res;
     uint32_t bytes;
     struct opengpu_image_layout image = {0};
-    bool joint_color = false;
+    bool joint_color = false, joint_depth = false;
 
     if (!templ)
         return NULL;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-    if (templ->format == PIPE_FORMAT_R32G32B32A32_UINT && (templ->bind & PIPE_BIND_RENDER_TARGET)) {
-        if (!joint_color_layout(screen, templ, &image))
+    const struct opengpu_native_frame_limits *limits = native_attachment_limits(screen, templ->format,
+        templ->nr_samples, templ->bind);
+    if (limits) {
+        const int depth_format = opengpu_native_depth_format(templ->format);
+        const int format = depth_format >= 0 ? depth_format : opengpu_native_color_format(templ->format);
+        if (!native_attachment_layout(screen, templ, limits, format, &image))
             return NULL;
-        joint_color = true;
+        joint_depth = depth_format >= 0;
+        joint_color = !joint_depth;
         bytes = image.bytes;
     } else if (templ->nr_samples > 1 && (templ->bind & PIPE_BIND_SAMPLER_VIEW)) {
         if (!screen_is_format_supported(screen, templ->format, templ->target,
@@ -512,6 +561,7 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
     res->base.reference.count = 1;
     res->image = image;
     res->joint_color = joint_color;
+    res->joint_depth = joint_depth;
     if (image.levels || templ->target == PIPE_BUFFER) {
         res->gpu = pipe_opengpu_resource_create(opengpu_screen_gpu(screen), bytes);
     } else if (templ->format == PIPE_FORMAT_Z24_UNORM_S8_UINT ||
@@ -780,6 +830,10 @@ struct pipe_screen *opengpu_drm_screen_create(
         }
         errno = saved;
     }
+    int saved = errno;
+    if (!opengpu_native_sample_runtime_query(pipe_opengpu_screen_fd(screen->gpu), &screen->sample_runtime))
+        opengpu_native_frame_limits_gnc5(&screen->sample_runtime.limits.frame, &screen->sample_frame);
+    errno = saved;
 #endif
     screen->base.destroy = screen_destroy;
     screen->base.get_name = screen_get_name;

@@ -108,6 +108,18 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
     d[I(VERSION)]=2;d[I(COUNT)]=r->count;d[I(INSTANCES)]=r->instances;
     d[I(FIRSTVERTEX)]=r->first_vertex;d[I(BASEINSTANCE)]=r->base_instance;
     d[I(IDENTITY_CONTEXT)]=context_id;d[I(IDENTITY_PASS)]=r->pass;d[I(IDENTITY_GENERATION)]=r->generation;
+    if (r->index_format) {
+        if (r->index_format > 3 || r->first_vertex) { errno=EINVAL;return -1; }
+        const unsigned bytes = 1u << (r->index_format - 1);
+        if ((r->indices.offset & (bytes - 1)) || (uint64_t)r->count * bytes > r->indices.bytes) {
+            errno=EINVAL;return -1;
+        }
+        if (pipe_opengpu_native_source_view(screen, &r->indices, &e.plan.indices)) return -1;
+        d[I(INDEXFORMAT)] = r->index_format;
+        d[I(BASEVERTEX)] = (uint32_t)r->base_vertex;
+        d[I(RESTART)] = r->primitive_restart;
+    } else if (r->indices.resource || r->indices.offset || r->indices.bytes ||
+               r->base_vertex || r->primitive_restart) { errno=EINVAL;return -1; }
     unsigned used=0;
     for (unsigned i=0;i<16;i++) {
         const struct opengpu_native_draw_attribute *a=&r->attributes[i];
@@ -132,7 +144,7 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
             }
             if (r->count) {
                 uint64_t index=binding->divisor ? (uint64_t)r->base_instance+(r->instances-1)/binding->divisor :
-                    (uint64_t)r->first_vertex+r->count-1;
+                    r->index_format ? 0 : (uint64_t)r->first_vertex+r->count-1;
                 unsigned element=(a->format>=20 && a->format<=23) ? 4 : a->components*bytes;
                 if (index>UINT32_MAX || index*binding->stride+a->offset+element>binding->view.bytes) {
                     errno=EINVAL;return -1;

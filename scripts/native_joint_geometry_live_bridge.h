@@ -5,6 +5,10 @@
 #include "../driver/opengpu_protected_tessellation_joint_geometry_abi.h"
 #include "../driver/tests/opengpu_native_submit_fixture.h"
 
+struct opengpu_native_sample_runtime;
+int native_sample_preflight_profile(const char *, struct opengpu_native_sample_runtime *);
+struct native_kernel_session *native_sample_preflight_session(unsigned, const struct opengpu_native_sample_runtime *);
+
 enum {
     JOINT_GEOMETRY_LIVE_RECORDS = 3,
     JOINT_GEOMETRY_LIVE_RECOVERY_PER_DOMAIN = 5,

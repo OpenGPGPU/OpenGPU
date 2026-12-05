@@ -76,6 +76,8 @@ static void *compile(const char *vertex,const char *fragment,const char *prefix,
     char *filenames[] = {const_cast<char *>(vertex), const_cast<char *>(fragment)};
     f->program = standalone_compile_shader(&f->options, 2, filenames, &f->ctx);
     if (!f->program || f->program->data->LinkStatus != LINKING_SUCCESS) {
+        if (f->program && f->program->data->InfoLog)
+            fprintf(stderr, "ESSL link: %s\n", f->program->data->InfoLog);
         graphics_uniform_destroy(f); return nullptr;
     }
     auto *program = f->program;
@@ -124,12 +126,17 @@ static void *compile(const char *vertex,const char *fragment,const char *prefix,
         nir_validate_shader(nir, "actual linked graphics uniform frontend");
         nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir)); shader->Program->info = nir->info;
         if (stage == MESA_SHADER_FRAGMENT) nir_foreach_shader_out_variable(var, nir) {
-            if(v2&&(var->data.location<FRAG_RESULT_DATA0||var->data.location>=FRAG_RESULT_DATA0+4))continue;
-            assert(var->data.driver_location < 4 && glsl_get_components(var->type) <= 4);
+            const int location = var->data.location;
+            const bool color = location >= FRAG_RESULT_DATA0 && location < FRAG_RESULT_DATA0 + 4;
+            if (!color && (v2 || location != FRAG_RESULT_COLOR))
+                continue;
+            const unsigned target = color ? location - FRAG_RESULT_DATA0 : 0;
+            assert(glsl_get_components(var->type) <= 4);
             auto type = glsl_get_base_type(var->type);
             assert(type == GLSL_TYPE_FLOAT || type == GLSL_TYPE_UINT || type == GLSL_TYPE_INT);
-            f->color_types[var->data.driver_location] = type == GLSL_TYPE_UINT ? 1 : type == GLSL_TYPE_INT ? 2 : 0;
-            if(v2)f->reflection.color_types[var->data.driver_location]=f->color_types[var->data.driver_location];
+            f->color_types[target] = type == GLSL_TYPE_UINT ? 1 : type == GLSL_TYPE_INT ? 2 : 0;
+            if (v2)
+                f->reflection.color_types[target] = f->color_types[target];
         }
         f->tokens[i] = static_cast<const tgsi_token *>(nir_to_tgsi(nir, &screen));
         shader->Program->nir = nullptr; assert(f->tokens[i]);

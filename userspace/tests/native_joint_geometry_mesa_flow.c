@@ -13,6 +13,7 @@
 #include "opengpu_native_five.h"
 #include "opengpu_native_five_stage.h"
 #include "opengpu_native_joint_build_source.h"
+#include "graphics_uniform_frontend.h"
 #include "opengpu_six_stage_texture_abi.h"
 #include "opengpu_tess_frontend.h"
 #include "opengpu_texture_image_format_abi.h"
@@ -41,6 +42,12 @@ static struct native_kernel_profile *profile;
 static const char *ordinary_session;
 static bool ordinary_preflight;
 static unsigned ordinary_syncobj, ordinary_waits;
+static struct opengpu_native_sample_runtime sample_profile;
+static struct {
+    unsigned sample_mode, fragment_version, color[2], depth, vertex, indices;
+    unsigned submits, waits, syncobj;
+    bool coverage;
+} sample_expected;
 struct feedback_draw_expectation {
     bool restore, discard;
     int error;
@@ -1432,8 +1439,231 @@ static int draw_option_domain(const char *option, const char *prefix)
     return domain < JOINT_GEOMETRY_LIVE_RECORDS ? (int)domain : -1;
 }
 
+static int sample_preflight_parameter(unsigned param, uint64_t *value)
+{
+    if (param >= OPENGPU_PARAM_NATIVE_SAMPLE_BASE &&
+        param < OPENGPU_PARAM_NATIVE_SAMPLE_BASE + OPENGPU_PARAM_NATIVE_SAMPLE_WORDS)
+        *value = sample_profile.observed[param - OPENGPU_PARAM_NATIVE_SAMPLE_BASE].value;
+    else if (param == OPENGPU_PARAM_CAPABILITIES)
+        *value = sample_profile.capabilities;
+    else if (param == OPENGPU_PARAM_SHADER_CONFIG)
+        *value = sample_profile.shader_config;
+    else if (param == OPENGPU_PARAM_DRIVER_FEATURES || param == OPENGPU_PARAM_NATIVE_LAYOUT)
+        *value = 0;
+    else
+        return -EINVAL;
+    return 0;
+}
+
+static int sample_preflight_submit(unsigned long ioctl, void *arg)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED);
+    struct drm_opengpu_submit_native_binned *request = arg;
+    const struct opengpu_native_binned_draw *draw = (const void *)(uintptr_t)request->draws;
+    const struct opengpu_typed_fragment_state *state = (const void *)(uintptr_t)request->states;
+    const struct opengpu_native_layered_frame *frame = (const void *)(uintptr_t)request->frame;
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+    const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
+    assert(request->version == 2 && request->plan_count == 1 && request->out_syncobj);
+    assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD] == sample_expected.fragment_version &&
+           state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_SAMPLEMODE_WORD] == sample_expected.sample_mode &&
+           state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD] == (sample_expected.coverage ? 2u : 1u));
+    assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_DEPTHENABLE_WORD] == !!sample_expected.depth &&
+           state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_DEPTHWRITE_WORD] == !!sample_expected.depth &&
+           frame->words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_DEPTH_FORMAT_WORD] ==
+               (sample_expected.depth ? 4u : 0u));
+    assert(plan->draw.bindings[0].handle == sample_expected.vertex &&
+           plan->draw.bindings[0].offset == 64 &&
+           plan->draw.indices.handle == sample_expected.indices && plan->draw.indices.offset == 2 &&
+           draw->words[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_BASEVERTEX_WORD] == UINT32_MAX);
+    unsigned found = 0;
+    for (unsigned i = 0; i < request->resource_count; ++i) {
+        const struct opengpu_native_frame_resource *image = &images[i];
+        if (image->role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE)
+            continue;
+        assert(image->index == 4 || image->index < ARRAY_SIZE(sample_expected.color));
+        const unsigned expected = image->index == 4 ? sample_expected.depth : sample_expected.color[image->index];
+        assert(expected && image->gem_handle == expected && image->access == 3);
+        found++;
+    }
+    assert(found == 1u + !!sample_expected.color[1] + !!sample_expected.depth);
+    assert(!native_kernel_syncobj_register(session, request->out_syncobj));
+    int error = native_kernel_submit(session, request, NULL, NULL);
+    if (error) {
+        errno = -error;
+        return -1;
+    }
+    assert(request->fence_seqno && native_kernel_syncobj_status(session, request->out_syncobj) == 0);
+    sample_expected.syncobj = request->out_syncobj;
+    sample_expected.submits++;
+    return 0;
+}
+
+static int sample_preflight_wait(unsigned handle, int *status)
+{
+    assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
+    assert(!native_kernel_retire(session, 0, 0));
+    *status = native_kernel_syncobj_status(session, handle);
+    assert(*status == 1);
+    sample_expected.waits++;
+    return 0;
+}
+
+static void sample_draw_case(struct pipe_context *pipe, const char *directory, unsigned samples, bool coverage)
+{
+    struct pipe_screen *screen = pipe->screen;
+    char vertex[4096], fragment[4096];
+    path(vertex, directory, "sample-qualifier.vert");
+    path(fragment, directory, coverage ? "alpha-to-coverage.frag" : "minimum-sample-rate.frag");
+    void *linked = graphics_uniform_compile(vertex, fragment, NULL);
+    assert(linked);
+    struct pipe_shader_state vs_state = {.type = PIPE_SHADER_IR_TGSI, .tokens = graphics_uniform_tokens(linked, 0)};
+    struct pipe_shader_state fs_state = {.type = PIPE_SHADER_IR_TGSI, .tokens = graphics_uniform_tokens(linked, 1)};
+    void *vs = pipe->create_vs_state(pipe, &vs_state), *fs = pipe->create_fs_state(pipe, &fs_state);
+    assert(vs && fs);
+    pipe->bind_vs_state(pipe, vs);
+    pipe->bind_fs_state(pipe, fs);
+
+    struct pipe_framebuffer_state fb = {.width = WIDTH, .height = HEIGHT, .samples = samples,
+        .nr_cbufs = coverage ? 2 : 1};
+    struct pipe_resource templ = {.target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_R32G32B32A32_FLOAT,
+        .width0 = WIDTH, .height0 = HEIGHT, .depth0 = 1, .array_size = 1,
+        .nr_samples = samples, .nr_storage_samples = samples, .bind = PIPE_BIND_RENDER_TARGET};
+    for (unsigned i = 0; i < fb.nr_cbufs; ++i) {
+        templ.format = coverage && i == 0 ? PIPE_FORMAT_R8G8B8A8_UNORM : PIPE_FORMAT_R32G32B32A32_FLOAT;
+        struct pipe_resource *image = screen->resource_create(screen, &templ);
+        const struct pipe_surface surface = {.format = templ.format};
+        assert(image);
+        sample_expected.color[i] = handle_of(image);
+        memset(bos[sample_expected.color[i]].data, 0xa5, bos[sample_expected.color[i]].size);
+        fb.cbufs[i] = pipe->create_surface(pipe, image, &surface);
+        assert(fb.cbufs[i]);
+        pipe_resource_reference(&image, NULL);
+    }
+    if (coverage) {
+        templ.format = PIPE_FORMAT_Z24_UNORM_S8_UINT;
+        templ.bind = PIPE_BIND_DEPTH_STENCIL;
+        assert(!screen->is_format_supported(screen, templ.format, templ.target, 4, 2, templ.bind));
+        struct pipe_resource *image = screen->resource_create(screen, &templ);
+        const struct pipe_surface surface = {.format = templ.format};
+        assert(image);
+        sample_expected.depth = handle_of(image);
+        memset(bos[sample_expected.depth].data, 0xa5, bos[sample_expected.depth].size);
+        fb.zsbuf = pipe->create_surface(pipe, image, &surface);
+        assert(fb.zsbuf);
+        pipe_resource_reference(&image, NULL);
+    }
+    pipe->set_framebuffer_state(pipe, &fb);
+    union pipe_color_union color = {.f = {0.25f, 0.5f, 0.75f, 1}};
+    pipe->clear(pipe, (coverage ? PIPE_CLEAR_COLOR0 | PIPE_CLEAR_COLOR1 | PIPE_CLEAR_DEPTHSTENCIL : PIPE_CLEAR_COLOR0),
+        NULL, &color, 0.75, 0x5a);
+    if (coverage) {
+        const uint32_t rgba8 = 0xffbf8040u, packed_depth = 0x5abfffffu;
+        for (unsigned sample = 0; sample < samples; ++sample) {
+            assert(!memcmp(bos[sample_expected.color[0]].data + sample * 4, &rgba8, sizeof(rgba8)));
+            assert(!memcmp(bos[sample_expected.depth].data + sample * 4, &packed_depth, sizeof(packed_depth)));
+        }
+        assert((unsigned char)bos[sample_expected.color[0]].data[bos[sample_expected.color[0]].size - 1] == 0xa5);
+        assert((unsigned char)bos[sample_expected.depth].data[bos[sample_expected.depth].size - 1] == 0xa5);
+    }
+    const struct pipe_blend_state blend = {.rt = {{.colormask = PIPE_MASK_RGBA}}, .alpha_to_coverage = coverage};
+    const struct pipe_rasterizer_state rast = {.front_ccw = 1, .half_pixel_center = 1, .multisample = 1,
+        .depth_clip_near = 1, .depth_clip_far = 1};
+    const struct pipe_depth_stencil_alpha_state dsa = {.depth_enabled = coverage, .depth_func = PIPE_FUNC_LESS,
+        .depth_writemask = coverage};
+    void *bs = pipe->create_blend_state(pipe, &blend), *rs = pipe->create_rasterizer_state(pipe, &rast);
+    void *ds = pipe->create_depth_stencil_alpha_state(pipe, &dsa);
+    assert(bs && rs && ds);
+    pipe->bind_blend_state(pipe, bs);
+    pipe->bind_rasterizer_state(pipe, rs);
+    pipe->bind_depth_stencil_alpha_state(pipe, ds);
+
+    struct opengpu_native_joint_view vertices = view(screen, 48, 64), indices = view(screen, 8, 0);
+    const float triangle[] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
+    const uint16_t elements[] = {0xbeef, 1, 2, 3};
+    memcpy(map_view(&vertices), triangle, sizeof(triangle));
+    memcpy(map_view(&indices), elements, sizeof(elements));
+    const struct pipe_vertex_buffer vb = {.stride = 16, .buffer_offset = vertices.offset,
+        .buffer.resource = vertices.resource};
+    const struct pipe_vertex_element ve = {.src_format = PIPE_FORMAT_R32G32B32A32_FLOAT};
+    pipe->set_vertex_buffers(pipe, 0, 1, 0, false, &vb);
+    void *elements_state = pipe->create_vertex_elements_state(pipe, 1, &ve);
+    assert(elements_state);
+    pipe->bind_vertex_elements_state(pipe, elements_state);
+    sample_expected.vertex = handle_of(vertices.resource);
+    sample_expected.indices = handle_of(indices.resource);
+    sample_expected.coverage = coverage;
+    sample_expected.sample_mode = samples == 4 ? 2 : samples == 2 ? 1 : 0;
+    const struct pipe_draw_info info = {.mode = PIPE_PRIM_TRIANGLES, .instance_count = 1,
+        .index_size = 2, .index.resource = indices.resource};
+    const struct pipe_draw_start_count_bias draw = {.start = 1, .count = 3, .index_bias = -1};
+    for (unsigned minimum = 1; minimum <= (coverage ? 1u : 2u); ++minimum) {
+        pipe->set_min_samples(pipe, minimum);
+        sample_expected.fragment_version = coverage || (samples > 1 && minimum > 1) ? 6 : 4;
+        const unsigned before = sample_expected.submits;
+        pipe->draw_vbo(pipe, &info, 0, NULL, &draw, 1);
+        assert(sample_expected.submits == before + 1 && sample_expected.waits == sample_expected.submits);
+        struct pipe_fence_handle *fence = NULL;
+        pipe->flush(pipe, &fence, 0);
+        assert(fence && screen->fence_finish(screen, pipe, fence, 0));
+        screen->fence_reference(screen, &fence, NULL);
+    }
+    pipe->set_vertex_buffers(pipe, 0, 0, 1, false, NULL);
+    pipe_resource_reference(&vertices.resource, NULL);
+    pipe_resource_reference(&indices.resource, NULL);
+    pipe->bind_vertex_elements_state(pipe, NULL);
+    pipe->delete_vertex_elements_state(pipe, elements_state);
+    pipe->bind_fs_state(pipe, NULL);
+    pipe->bind_vs_state(pipe, NULL);
+    pipe->delete_fs_state(pipe, fs);
+    pipe->delete_vs_state(pipe, vs);
+    pipe->bind_blend_state(pipe, NULL);
+    pipe->bind_rasterizer_state(pipe, NULL);
+    pipe->bind_depth_stencil_alpha_state(pipe, NULL);
+    pipe->delete_blend_state(pipe, bs);
+    pipe->delete_rasterizer_state(pipe, rs);
+    pipe->delete_depth_stencil_alpha_state(pipe, ds);
+    for (unsigned i = 0; i < fb.nr_cbufs; ++i)
+        pipe_surface_reference(&fb.cbufs[i], NULL);
+    pipe_surface_reference(&fb.zsbuf, NULL);
+    graphics_uniform_destroy(linked);
+}
+
+static int sample_draw_preflight(const char *sources, const char *profile_path)
+{
+    assert(!native_sample_preflight_profile(profile_path, &sample_profile));
+    assert(opengpu_native_sample_fragment_interpolation(&sample_profile.limits));
+    native_parameter_query = sample_preflight_parameter;
+    struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
+    assert(screen && opengpu_screen_sample_runtime(screen));
+    struct pipe_context *pipe = screen->context_create(screen, NULL, 0);
+    assert(pipe && pipe->set_min_samples);
+    session = native_sample_preflight_session(opengpu_gallium_context_id(pipe), &sample_profile);
+    assert(session);
+    native_original_allocate = allocate;
+    native_original_close = close_original;
+    native_original_refcount = references;
+    resource_ioctl = sample_preflight_submit;
+    native_sync_wait = sample_preflight_wait;
+    sample_draw_case(pipe, sources, 1, false);
+    sample_draw_case(pipe, sources, 2, false);
+    sample_draw_case(pipe, sources, 4, true);
+    assert(sample_expected.submits == 5 && sample_expected.waits == 5);
+    pipe->destroy(pipe);
+    screen->destroy(screen);
+    for (unsigned h = 1; h < next_bo; ++h)
+        if (bos[h].native_owned)
+            maybe_free(h);
+    assert(!native_kernel_session_destroy(session));
+    no_leaks();
+    puts("Gallium indexed sample draws passed DRM discovery, protected submission and modeled retirement at 1x, 2x and 4x.");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "--sample-draw-preflight"))
+        return sample_draw_preflight(argv[2], argv[3]);
     enum joint_geometry_live_recipe patch_failure = JOINT_GEOMETRY_LIVE_NORMAL;
     if (argc > 4) {
         const char *last = argv[argc - 1];
