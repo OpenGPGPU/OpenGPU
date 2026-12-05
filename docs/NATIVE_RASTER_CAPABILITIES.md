@@ -84,7 +84,9 @@ tests cover the 1–64 range and granularity 1, a distinct advertised range,
 malformed records and a missing native query.
 
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
-and `python3 scripts/test_compute_feature_query.py`. With the pinned Mesa headers,
+and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
+passed on the integrated branch at `88103a567`, including raster discovery,
+the compute texture ioctl and the 28 ASTC sampler formats. With the pinned Mesa headers,
 run `python3 scripts/test_gallium_compute.py` on Linux to check the actual Gallium
 screen callbacks through the ioctl fixture.
 
