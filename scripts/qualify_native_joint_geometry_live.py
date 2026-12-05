@@ -99,11 +99,15 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    tessellation_mode=None, paired_recovery=False, patch_failure=None, ordinary_index_bytes=1,
                    ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
                    checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
-                   multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False):
+                   multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
+                   producer_memory_mib=None):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
-    command = ['docker', 'run', '--rm', '--init', '--pull=never', '--memory=768m',
-               '--memory-swap=768m', '--cpus=1', '--network=none', '--read-only', '--name', name,
+    if producer_memory_mib is None:
+        producer_memory_mib = 6144 if mesa_root is not None else 768
+    require(type(producer_memory_mib) is int and producer_memory_mib > 0, 'invalid producer memory limit')
+    command = ['docker', 'run', '--rm', '--init', '--pull=never', f'--memory={producer_memory_mib}m',
+               f'--memory-swap={producer_memory_mib}m', '--cpus=1', '--network=none', '--read-only', '--name', name,
                '-v', f'{ROOT}:/joint-src:ro', '-v', f'{directory}:/joint-out:rw', '-w', '/joint-src']
     environment = dict(TMPDIR='/joint-out', PYTHONDONTWRITEBYTECODE='1',
                        OPENGPU_NATIVE_HOST_TIMEOUT=str(timeout),
@@ -640,7 +644,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         patch_compute_first=False, ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False,
         full_input_patch=False, checked_textures=False, buffer_textures=False, gather_textures=False,
         layered_textures=False, multisample_textures=False, border_textures=False, sampler_arrays=False,
-        shadow_gather_textures=False, verilator=False):
+        shadow_gather_textures=False, verilator=False, producer_memory_mib=None):
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures)
     require(not verilator or checked_textures, 'the Verilator executor requires a GJP5 texture recipe')
@@ -811,7 +815,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     checked_textures=checked_textures, buffer_textures=buffer_textures, gather_textures=gather_textures,
                     layered_textures=layered_textures, multisample_textures=multisample_textures,
                     shadow_gather_textures=shadow_gather_textures,
-                    border_textures=border_textures, sampler_arrays=sampler_arrays)
+                    border_textures=border_textures, sampler_arrays=sampler_arrays,
+                    producer_memory_mib=producer_memory_mib)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -891,6 +896,8 @@ def main():
     parser.add_argument('--executor-build', type=Path, required=True)
     parser.add_argument('--dut-dir', type=Path, required=True)
     parser.add_argument('--timeout', type=int, default=900)
+    parser.add_argument('--producer-memory-mib', type=int,
+                        help='producer container memory limit (default 6144 for Mesa and 768 for synthetic)')
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--verilator', action='store_true',
                         help='use a checked Verilator executor for a GJP5 texture replay')
@@ -1122,7 +1129,7 @@ def main():
         buffer_textures=buffer_textures, gather_textures=gather_textures, layered_textures=layered_textures,
         multisample_textures=multisample_textures, border_textures=border_textures,
         shadow_gather_textures=shadow_gather_textures,
-        sampler_arrays=sampler_arrays, verilator=args.verilator)
+        sampler_arrays=sampler_arrays, verilator=args.verilator, producer_memory_mib=args.producer_memory_mib)
     if ordinary_domain is not None and textures:
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked stage texture bindings, '
               'four multisampled color attachments and acknowledged retirement on GJP5.')
