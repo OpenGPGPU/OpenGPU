@@ -101,7 +101,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
                    checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
                    multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
-                   compressed_textures=False,
+                   compressed_textures=False, compressed_read_fault=False,
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
                    producer_memory_mib=None):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
@@ -122,6 +122,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         environment['OPENGPU_TEST_TESS_LEVEL_INDEX'] = str(DYNAMIC_LEVEL_MODES[tessellation_mode])
     if instanced_patches:
         environment['OPENGPU_TEST_INSTANCED_PATCHES'] = '1'
+    if compressed_read_fault:
+        environment['OPENGPU_TEST_COMPRESSED_READ_FAULT'] = '1'
     if ordinary_two_patches:
         environment['OPENGPU_TEST_ORDINARY_TWO_PATCHES'] = '1'
     if ordinary_index_bytes != 1:
@@ -394,7 +396,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
              checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
              multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
-             compressed_textures=False,
+             compressed_textures=False, compressed_read_fault=False,
              indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
@@ -475,6 +477,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 patch_recovery = None
                 if paired_recovery:
                     _, mode, read_stage, uniform = PAIRED_RECOVERY_CASES[index % len(PAIRED_RECOVERY_CASES)]
+                elif compressed_read_fault:
+                    mode, read_stage, uniform = FRAGMENT_READ_FAULT, 'fs', 'compressed'
                 else:
                     mode, uniform = (mesa_case(index, uniform_recovery, cross_context)
                                      if mesa else (record_mode(index, recovery), None))
@@ -727,8 +731,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         patch_compute_first=False, ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False,
         full_input_patch=False, checked_textures=False, buffer_textures=False, gather_textures=False,
         layered_textures=False, multisample_textures=False, border_textures=False, sampler_arrays=False,
-        shadow_gather_textures=False, compressed_textures=False, indexed_blend=False,
-        advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
+        shadow_gather_textures=False, compressed_textures=False, compressed_read_fault=False,
+        indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
         verilator=False, producer_memory_mib=None):
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
@@ -753,6 +757,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             'shadow gather requires the ordinary Gallium draw fixture')
     require(not compressed_textures or (ordinary_domain is not None and verilator),
             'compressed textures require an ordinary Gallium draw and a prepared Verilator executor')
+    require(not compressed_read_fault or compressed_textures,
+            'the compressed read fault requires the original compressed texture draw')
     require(not checked_textures or (original_draw and pixel_mask and
             (ordinary_domain is None or ordinary_textures) and not
             (gjp3_profile or gjp4_profile or paired or attribute_capacity or patch_recipe or uniform_rebind)),
@@ -913,7 +919,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     checked_textures=checked_textures, buffer_textures=buffer_textures, gather_textures=gather_textures,
                     layered_textures=layered_textures, multisample_textures=multisample_textures,
                     shadow_gather_textures=shadow_gather_textures,
-                    compressed_textures=compressed_textures,
+                    compressed_textures=compressed_textures, compressed_read_fault=compressed_read_fault,
                     border_textures=border_textures, sampler_arrays=sampler_arrays, indexed_blend=indexed_blend,
                     advanced_blend=advanced_blend, advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
                     producer_memory_mib=producer_memory_mib)
@@ -953,6 +959,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        layered_textures=layered_textures, multisample_textures=multisample_textures,
                                        shadow_gather_textures=shadow_gather_textures,
                                        compressed_textures=compressed_textures,
+                                       compressed_read_fault=compressed_read_fault,
                                        border_textures=border_textures, sampler_arrays=sampler_arrays,
                                        indexed_blend=indexed_blend, advanced_blend=advanced_blend,
                                        advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier)
@@ -1003,6 +1010,8 @@ def main():
     parser.add_argument('--timeout', type=int, default=900)
     parser.add_argument('--producer-memory-mib', type=int,
                         help='producer container memory limit (default 6144 for Mesa and 768 for synthetic)')
+    parser.add_argument('--compressed-read-fault', action='store_true',
+                        help='fault the original fragment sampler compressed-data read and verify DRM retirement')
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--verilator', action='store_true',
                         help='use a checked Verilator executor for a GJP5 replay')
@@ -1254,6 +1263,7 @@ def main():
         buffer_textures=buffer_textures, gather_textures=gather_textures, layered_textures=layered_textures,
         multisample_textures=multisample_textures, border_textures=border_textures,
         shadow_gather_textures=shadow_gather_textures, compressed_textures=compressed_textures,
+        compressed_read_fault=args.compressed_read_fault,
         sampler_arrays=sampler_arrays, indexed_blend=indexed_blend, advanced_blend=advanced_blend,
         advanced_srgb=args.advanced_blend_srgb, advanced_barrier=args.advanced_blend_barrier, verilator=args.verilator,
         producer_memory_mib=args.producer_memory_mib)
@@ -1268,6 +1278,9 @@ def main():
         format_name = 'sRGB' if args.advanced_blend_srgb else 'RGBA32F'
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified {advanced_blend}, '
               f'{format_name} multisampled pixels, allocation guards and acknowledged retirement on GJP5.')
+    elif args.compressed_read_fault:
+        print(f'Original Gallium {ordinary_draw} PATCHES draw propagated the fragment compressed read fault, '
+              'preserved four multisampled attachments and acknowledged retirement on GJP5.')
     elif compressed_textures:
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified five compressed mip views, '
               'four multisampled color attachments and acknowledged retirement on GJP5.')

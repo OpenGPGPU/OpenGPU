@@ -454,6 +454,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
         stride = sample_pitch * ms_layers * sample_count
     original_page = None
     ordinary_pages = set()
+    compressed_fragment_line = None
     for stage, color in enumerate(colors):
         first = (181 + 10 * stage) if stage < 3 else (226 + 10 * (stage - 3))
         root, active, *mapping = geometry[first:first + 10]
@@ -625,6 +626,10 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     second_address = physical(memory, satp, second[12], len(mip), 3)
                     require(second_address == address + mip_offset and memory.read(second_address, len(mip)) == mip,
                             f'ordinary stage {stage} changed second mip texels')
+                    if compressed and stage == 1:
+                        # The original nearest lookup is at (0.97, 0.96), in the bottom-right block.
+                        mip_address, mip_data = (address, expected) if domain == 1 else (second_address, mip)
+                        compressed_fragment_line = (mip_address + len(mip_data) - texel_bytes) & ~63
                 require(image[23:28] == (1, 0, 1, 2, 3) and address % 4096 == offset and
                         address >> 12 not in ordinary_pages and memory.read(address, length) == expected,
                         f'ordinary stage {stage} changed the original view or texels for slot {unit}')
@@ -663,6 +668,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                 original_page = address & ~4095
             require(address & ~4095 == original_page and memory.read(address, length) == expected,
                     f'checked stage {stage} changed the original texels for unit {unit}')
+    return compressed_fragment_line
 
 
 def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
@@ -826,11 +832,12 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             'published GGA directory changed')
     geometry = words(job[37] + 64, 256)
     require(geometry[:8] == (0, 0, domain, 0, *identity, 0), 'wrong geometry attachment for original invocation')
+    compressed_fragment_line = None
     if indexed_blend or advanced_blend:
         require(not any(geometry[181:211]) and not any(geometry[226:256]),
                 'blend fixture acquired unexpected stage texture bindings')
     elif attachment_version == 2:
-        checked_texture_graph(memory, satp, identity, geometry, words, row)
+        compressed_fragment_line = checked_texture_graph(memory, satp, identity, geometry, words, row)
     gng = words(geometry[12], 256)
     require(gng[:6] == (0x474e4701, 1024, 1, *identity) and
             gng[6:10] == (1 if point else 3 if domain else 2, 1, 0, 2) and
@@ -881,6 +888,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     physical_lines = {name: {kind: physical(memory, satp, address, 64, 3)
                              for kind, address in uniform_lines[stage].items()}
                       for name, (stage, _) in UNIFORM_TARGETS.items()}
+    if compressed_fragment_line is not None:
+        physical_lines['fs']['compressed'] = compressed_fragment_line
     if row.get('pairedRecovery'):
         # Use the last original indexed vertex. The input graph above verified
         # all 32 positions and the signed base vertex in the captured draw.
