@@ -109,10 +109,10 @@ and two stencil layers starting at layer 1. It matched the exact read-only
 texel ranges, original code and bound sampler state after Gallium released
 the views. The producer rejected a partial cube and an out-of-range mip.
 Twelve ordinary multisample, sampler-array, buffer and untextured
-preflights also passed. On the same GJP5 model at `ba71bf952`, the
-ordinary cube-array isoline and stencil-array triangle replays took 86,068
-and 84,674 service cycles, respectively. Both passed the attachment, guard
-and retirement checks. The ordinary cube-array quad replay remains pending.
+preflights also passed. On the dual-CU GJP5 model at `ba71bf952`, the
+cube-array isoline, stencil-array triangle and cube-array quad replays
+retired in 86,068, 84,674 and 130,540 service cycles, respectively. All
+three passed the attachment, guard and retirement checks.
 
 ## Checked multisample textures
 
