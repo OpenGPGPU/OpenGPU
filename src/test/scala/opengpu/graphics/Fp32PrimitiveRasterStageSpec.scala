@@ -165,8 +165,11 @@ class Fp32PrimitiveRasterStageSpec extends AnyFlatSpec {
       }.toVector)
     val parts = Vector(part((0, 4), (0, 0), (4, 0)), part((0, 4), (4, 0), (4, 4)))
     val masks = parts.map { triangle =>
-      TriangleRasterReference.raster(triangle, settings, g).flatMap(_.samples)
-        .map(sample => (sample.x, sample.y) -> sample.mask).toMap
+      TriangleRasterReference
+        .raster(triangle, settings, g)
+        .flatMap(_.samples)
+        .map(sample => (sample.x, sample.y) -> sample.mask)
+        .toMap
     }
     for (x <- 0 until 4; y <- 0 until 4) {
       val first = masks.head.getOrElse((x, y), 0)
