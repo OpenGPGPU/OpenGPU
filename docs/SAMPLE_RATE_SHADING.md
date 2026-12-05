@@ -199,6 +199,21 @@ combined alpha and shader masks at 2x and 4x, along with four color images,
 depth, GNY2, physical guards, retirement and final context cleanup. The
 qualification uses two CUs. Clock and 640x480 at 60 FPS remain unqualified.
 
+The original Mesa 22.3.6 alpha-to-coverage shader also passed at 4× on the
+assertion-enabled dual-CU GSS3 Verilator owner at `fd73f3567`. A 25×1 frame
+visited four tiles. The oracle verified the original program and coverage
+state, all four color allocations and D32F samples, the GNY2 completion,
+physical guards and acknowledged context cleanup.
+
+```sh
+gss3_owner="$PWD/.artifacts/gss3-owner"
+python3 -B scripts/qualify_native_sample_owner.py --case alpha-to-coverage-tiles --samples 4 \
+  --executor "$gss3_owner/executors/native-sample/executor" \
+  --executor-qualification "$gss3_owner/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)"
+```
+
 The original Mesa `sample-qualifier` shader reads a sample-qualified varying
 and `gl_SampleMaskIn`. The declaration supplies the sample-rate requirement.
 The private Gallium program compiler selects ABI6 when the linked fragment
