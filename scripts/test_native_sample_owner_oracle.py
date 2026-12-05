@@ -206,6 +206,11 @@ class SampleByteOracleTests(unittest.TestCase):
         finally:
             shutil.rmtree(directory)
 
+    def test_four_tile_gallium_resolve_load_bytes(self):
+        expected = {'rgba8': 4624, 'rgba32f': 9248,
+                    'rgba32f-sample0': 4624, 'd24s8': 2312}
+        self.assertEqual({case: oracle.resolve_load_bytes(case) for case in oracle.GALLIUM_RESOLVE_CASES}, expected)
+
 
 class SampleControllerGuardTests(unittest.TestCase):
     def test_missing_model_qualification_and_copied_checker_never_probe(self):
