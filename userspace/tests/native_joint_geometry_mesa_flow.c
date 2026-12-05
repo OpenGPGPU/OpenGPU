@@ -48,6 +48,8 @@ static bool ordinary_blend_barrier;
 static unsigned ordinary_draw_index;
 static bool ordinary_compressed_fault;
 static bool ordinary_compressed_recovery;
+static int compressed_format_set = -1;
+static struct joint_compressed_view_expectation compressed_views[ARRAY_SIZE(stages)];
 static unsigned ordinary_syncobj, ordinary_waits;
 static struct opengpu_native_sample_runtime sample_profile;
 static struct {
@@ -853,7 +855,63 @@ static void fill_shadow_gather_texels(uint16_t *texels, unsigned stage, unsigned
     }
 }
 
-static void upload_compressed_texture(struct pipe_context *pipe, struct pipe_resource *texture)
+static const enum pipe_format compressed_catalog[] = {
+    PIPE_FORMAT_ETC2_RGB8, PIPE_FORMAT_ETC2_SRGB8, PIPE_FORMAT_ETC2_RGB8A1, PIPE_FORMAT_ETC2_SRGB8A1,
+    PIPE_FORMAT_ETC2_RGBA8, PIPE_FORMAT_ETC2_SRGBA8, PIPE_FORMAT_ETC2_R11_UNORM, PIPE_FORMAT_ETC2_R11_SNORM,
+    PIPE_FORMAT_ETC2_RG11_UNORM, PIPE_FORMAT_ETC2_RG11_SNORM,
+#define ASTC_PAIR(size) PIPE_FORMAT_ASTC_##size, PIPE_FORMAT_ASTC_##size##_SRGB
+    ASTC_PAIR(4x4), ASTC_PAIR(5x4), ASTC_PAIR(5x5), ASTC_PAIR(6x5), ASTC_PAIR(6x6),
+    ASTC_PAIR(8x5), ASTC_PAIR(8x6), ASTC_PAIR(8x8), ASTC_PAIR(10x5), ASTC_PAIR(10x6),
+    ASTC_PAIR(10x8), ASTC_PAIR(10x10), ASTC_PAIR(12x10), ASTC_PAIR(12x12),
+#undef ASTC_PAIR
+};
+
+static enum pipe_format compressed_stage_format(unsigned stage)
+{
+    static const enum pipe_format original[] = {
+        PIPE_FORMAT_ASTC_5x4_SRGB, PIPE_FORMAT_ETC2_RGB8, PIPE_FORMAT_ASTC_12x12,
+        PIPE_FORMAT_ETC2_RG11_SNORM, PIPE_FORMAT_ETC2_SRGBA8,
+    };
+    if (compressed_format_set < 0 || pipe_stages[stage] == PIPE_SHADER_TESS_CTRL)
+        return original[stage];
+    const unsigned slot = stage > 1 ? stage - 1 : stage;
+    return compressed_catalog[(4 * compressed_format_set + slot) % ARRAY_SIZE(compressed_catalog)];
+}
+
+static void compressed_catalog_block(unsigned format, unsigned mip, uint8_t block[16])
+{
+    static const uint8_t endpoints[2][4] = {{0x22, 0x7c, 0xba, 0xe0}, {0xed, 0x39, 0x61, 0xb2}};
+    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR) {
+        // Single partition, direct RGBA (CEM 12), four weight levels in a 4x4 grid.
+        // The endpoint bytes start at bit 17, and the two endpoints match.
+        block[0] = 0x42;
+        block[1] = 0x80;
+        block[2] = 1;
+        for (unsigned i = 0; i < 8; ++i) {
+            block[2 + i] |= endpoints[mip][i / 2] << 1;
+            block[3 + i] |= endpoints[mip][i / 2] >> 7;
+        }
+    } else if (format >= OPENGPU_TEXTURE_FORMAT_R11_EAC) {
+        const bool is_signed = format == OPENGPU_TEXTURE_FORMAT_SIGNED_R11_EAC ||
+            format == OPENGPU_TEXTURE_FORMAT_SIGNED_RG11_EAC;
+        block[0] = is_signed ? (mip ? 0xc0 : 0x33) : (mip ? 0x40 : 0xc0);
+        block[8] = is_signed ? (mip ? 0x20 : 0xb0) : (mip ? 0x64 : 0x30);
+    } else if (format == OPENGPU_TEXTURE_FORMAT_RGB8_PUNCHTHROUGH_ALPHA1_ETC2 ||
+               format == OPENGPU_TEXTURE_FORMAT_SRGB8_PUNCHTHROUGH_ALPHA1_ETC2) {
+        block[0] = 0x40; block[1] = 0x60; block[2] = 0x80;
+        block[3] = mip ? 0 : 2;
+        if (mip)
+            block[4] = block[5] = 0xff; // Non-opaque selector 2.
+    } else {
+        const bool has_alpha = format >= OPENGPU_TEXTURE_FORMAT_RGBA8_ETC2_EAC;
+        const uint8_t colors[2][3] = {{0x44, 0x77, 0xaa}, {0xbb, 0x55, 0x11}};
+        memcpy(block + (has_alpha ? 8 : 0), colors[mip], 3);
+        if (has_alpha)
+            block[0] = mip ? 0x9b : 0x6c;
+    }
+}
+
+static void upload_compressed_texture(struct pipe_context *pipe, struct pipe_resource *texture, unsigned stage)
 {
     static const uint8_t astc[2][16] = {
         {0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x20, 0x20, 0xa0, 0xa0, 0, 0, 0xff, 0xff},
@@ -869,15 +927,29 @@ static void upload_compressed_texture(struct pipe_context *pipe, struct pipe_res
     };
     const struct opengpu_image_layout *layout = &opengpu_resource(texture)->image;
     assert(layout->levels == 2 && layout->block_width && layout->block_height);
+    const int format = opengpu_gallium_compressed_sampler_format(texture->format);
+    assert(format >= 0);
+    const bool general = format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR;
+    struct joint_compressed_view_expectation *expected = &compressed_views[stage];
+    *expected = (struct joint_compressed_view_expectation){
+        .stage = stages[stage], .format = format, .block_bytes = layout->block_bytes,
+        .block_width = general ? layout->block_width : 0, .block_height = general ? layout->block_height : 0,
+    };
     for (unsigned mip = 0; mip < layout->levels; ++mip) {
         const uint8_t *block;
-        switch (texture->format) {
-        case PIPE_FORMAT_ASTC_5x4_SRGB:
-        case PIPE_FORMAT_ASTC_12x12: block = astc[mip]; break;
-        case PIPE_FORMAT_ETC2_RGB8: block = etc2_rgb; break;
-        case PIPE_FORMAT_ETC2_RG11_SNORM: block = eac_rg[mip]; break;
-        case PIPE_FORMAT_ETC2_SRGBA8: block = etc2_rgba[mip]; break;
-        default: abort();
+        if (compressed_format_set >= 0 && pipe_stages[stage] != PIPE_SHADER_TESS_CTRL) {
+            compressed_catalog_block(format, mip, expected->blocks[mip]);
+            block = expected->blocks[mip];
+        } else {
+            switch (texture->format) {
+            case PIPE_FORMAT_ASTC_5x4_SRGB:
+            case PIPE_FORMAT_ASTC_12x12: block = astc[mip]; break;
+            case PIPE_FORMAT_ETC2_RGB8: block = etc2_rgb; break;
+            case PIPE_FORMAT_ETC2_RG11_SNORM: block = eac_rg[mip]; break;
+            case PIPE_FORMAT_ETC2_SRGBA8: block = etc2_rgba[mip]; break;
+            default: abort();
+            }
+            memcpy(expected->blocks[mip], block, layout->block_bytes);
         }
         const struct opengpu_image_level *level = &layout->level[mip];
         const unsigned columns = opengpu_gallium_block_count(level->width, layout->block_width);
@@ -931,12 +1003,8 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
     const bool has_sampler = sampler_array || layered || gather || border || shadow || compressed;
     const unsigned color_format = integer_border ? PIPE_FORMAT_R8G8B8A8_UINT :
         shared_exponent_border ? PIPE_FORMAT_R9G9B9E5_FLOAT : PIPE_FORMAT_R8G8B8A8_UNORM;
-    const enum pipe_format compressed_formats[] = {
-        PIPE_FORMAT_ASTC_5x4_SRGB, PIPE_FORMAT_ETC2_RGB8, PIPE_FORMAT_ASTC_12x12,
-        PIPE_FORMAT_ETC2_RG11_SNORM, PIPE_FORMAT_ETC2_SRGBA8,
-    };
     for (unsigned stage = 0; stage < ARRAY_SIZE(pipe_stages); ++stage) {
-        const unsigned format = compressed ? compressed_formats[stage] :
+        const unsigned format = compressed ? compressed_stage_format(stage) :
             shadow ? PIPE_FORMAT_Z16_UNORM : stencil ? PIPE_FORMAT_S8_UINT : color_format;
         if (border) {
             const bool control = stages[stage] == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS;
@@ -976,7 +1044,7 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
             if (compressed) {
                 memset(words, 0xa5, bos[handle].size);
                 view_template.u.tex.last_level = 1;
-                upload_compressed_texture(pipe, texture);
+                upload_compressed_texture(pipe, texture, stage);
             } else if (buffer) {
                 view_template.u.buf.offset = 64;
                 view_template.u.buf.size = 8;
@@ -1328,7 +1396,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
             assert(!transfer && errno == ETIME && ordinary_waits == 3u + advanced_blend &&
                 native_kernel_syncobj_status(session, ordinary_syncobj) == 0);
             if (texture_recipe == JOINT_GEOMETRY_TEXTURE_COMPRESSED)
-                joint_geometry_live_check_compressed_preflight(session);
+                joint_geometry_live_check_compressed_preflight(session, compressed_views, ARRAY_SIZE(compressed_views));
             screen->fence_reference(screen, &fence, NULL);
             unbind_ordinary_textures(pipe, sampler_views);
             sampler_views = 0;
@@ -2327,6 +2395,15 @@ int main(int argc, char **argv)
     const bool cpu_preflight = full_patch_preflight || !strcmp(argv[2], "--cpu-preflight");
     ordinary_compressed_fault = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT") != NULL;
     ordinary_compressed_recovery = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY") != NULL;
+    const char *format_set = getenv("OPENGPU_TEST_COMPRESSED_FORMAT_SET");
+    if (format_set) {
+        char *end;
+        const long value = strtol(format_set, &end, 10);
+        if (end == format_set || *end || value < 0 || value >= (long)((ARRAY_SIZE(compressed_catalog) + 3) / 4) ||
+            ordinary_compressed < 0 || ordinary_compressed_fault || ordinary_compressed_recovery)
+            return 2;
+        compressed_format_set = value;
+    }
     if (((ordinary_compressed_fault || ordinary_compressed_recovery) && ordinary_compressed < 0) ||
         (ordinary_compressed_recovery && (cpu_preflight || ordinary_compressed_fault)))
         return 2;

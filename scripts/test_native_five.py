@@ -186,7 +186,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            patch_endpoints=False, tessellation_mode=None, full_input_patch=False,
                            checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
                            multisample_textures=False, border_textures=False, sampler_arrays=False,
-                           shadow_gather_textures=False, compressed_textures=False,
+                           shadow_gather_textures=False, compressed_textures=False, compressed_format_matrix=False,
                            indexed_blend=False, advanced_blend=None):
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     dynamic_levels = tessellation_mode in DYNAMIC_LEVEL_MODES
@@ -363,6 +363,12 @@ gl_Position = position;
             if shadow_gather_textures:
                 target = ('sampler2DShadow', 'sampler2DArrayShadow', 'samplerCubeArrayShadow')[index]
             declaration = f'layout(binding=95) uniform highp {target} stage_image;\n'
+            if compressed_format_matrix:
+                declaration += ('uint textureSignature(vec4 value) {\n'
+                                '  uvec4 u = floatBitsToUint(value);\n'
+                                '  return u.x ^ ((u.y << 7u) | (u.y >> 25u)) ^\n'
+                                '         ((u.z << 13u) | (u.z >> 19u)) ^ ((u.w << 21u) | (u.w >> 11u));\n'
+                                '}\n')
             if sampler_arrays:
                 declaration = 'layout(binding=80) uniform highp sampler2D stage_image[16];\n'
             fetch = ('texelFetch(stage_image,1)' if buffer_textures
@@ -430,6 +436,8 @@ gl_Position = position;
                 return f'{value}.{channel}'
 
             def texel_bits(value, channel, tap, fragment_stage=False):
+                if compressed_format_matrix:
+                    return f'textureSignature({value})'
                 expression = texel(value, channel, tap)
                 if shadow_gather_textures:
                     lookup = shadow_lookup if fragment_stage else shadow_vertex_lookup
@@ -558,6 +566,8 @@ def main():
                                    help='generate linked five-stage depth comparisons through shadow gather')
     geometry_textures.add_argument('--geometry-compressed-textures', action='store_true',
                                    help='generate five-stage sampling, fetch and size queries for compressed mip views')
+    ap.add_argument('--geometry-compressed-format-matrix', action='store_true',
+                    help='record all sampled components in the original compressed-draw outputs')
     geometry_textures.add_argument('--geometry-indexed-blend', action='store_true',
                                    help='generate original fragment exports for float, sRGB and integer MRT')
     geometry_textures.add_argument('--geometry-advanced-blend', nargs='?', const='multiply', choices=ADVANCED_BLEND_EQUATIONS,
@@ -597,6 +607,8 @@ def main():
         ap.error('--geometry-attribute-capacity conflicts with --geometry-vertex-mutation')
     if a.geometry_feedback and not a.joint_geometry_producer:
         ap.error('--geometry-feedback requires --joint-geometry-producer')
+    if a.geometry_compressed_format_matrix and not a.geometry_compressed_textures:
+        ap.error('--geometry-compressed-format-matrix requires --geometry-compressed-textures')
     if (a.geometry_checked_textures or a.geometry_buffer_textures or a.geometry_gather_textures or
         a.geometry_layered_textures or a.geometry_multisample_textures or a.geometry_border_textures or
         a.geometry_sampler_arrays or a.geometry_shadow_gather_textures or a.geometry_compressed_textures or
@@ -757,6 +769,7 @@ def main():
                                sampler_arrays=a.geometry_sampler_arrays,
                                shadow_gather_textures=a.geometry_shadow_gather_textures,
                                compressed_textures=a.geometry_compressed_textures,
+                               compressed_format_matrix=a.geometry_compressed_format_matrix,
                                indexed_blend=a.geometry_indexed_blend, advanced_blend=a.geometry_advanced_blend)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}

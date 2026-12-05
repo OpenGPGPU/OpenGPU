@@ -223,23 +223,14 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
     return profile;
 }
 
-void joint_geometry_live_check_compressed_preflight(struct native_kernel_session *s)
+void joint_geometry_live_check_compressed_preflight(struct native_kernel_session *s,
+    const struct joint_compressed_view_expectation *cases, unsigned count)
 {
-    const struct {
-        u32 stage, format, block_width, block_height, block_bytes;
-        u32 first_word[2];
-    } cases[] = {
-        {0, 68, 5, 4, 16, {0xfffffdfc, 0xfffffdfc}},
-        {4, 54, 0, 0, 8, {0x00ffffff, 0x00ffffff}},
-        {5, 91, 12, 12, 16, {0xfffffdfc, 0xfffffdfc}},
-        {3, 63, 0, 0, 16, {0xfffff07f, 0xb66df081}},
-        {1, 59, 0, 0, 16, {0, 0}},
-    };
     const struct opengpu_sched_job *job = native_record(s, 0);
     live_require(job && job->native_owner->joint_geometry_request.requires_checked_textures,
         "missing original compressed draw snapshot");
     const u32 table = test_read_va(s, job->native_owner->joint_geometry_request.job_base + 37 * 4);
-    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    for (unsigned i = 0; i < count; ++i) {
         const u32 root = test_read_va(s, table + 64 + 4 * opengpu_six_stage_texture_attachment_word(cases[i].stage));
         const u32 image = test_read_va(s, root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_IMAGESBASE_WORD);
         live_require(test_read_va(s, image + 4 * OPENGPU_TEXTURE_IMAGE_BINDING_FORMAT_WORD) == cases[i].format &&
@@ -249,12 +240,25 @@ void joint_geometry_live_check_compressed_preflight(struct native_kernel_session
         for (unsigned mip = 0; mip < 2; ++mip) {
             const u32 level = first + mip * 128;
             const u32 base = test_read_va(s, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BASE_WORD);
+            const unsigned block_width = cases[i].block_width ? cases[i].block_width : 4;
+            const unsigned block_height = cases[i].block_height ? cases[i].block_height : 4;
+            const unsigned columns = ((17u >> mip) + block_width - 1) / block_width;
+            const unsigned rows = ((13u >> mip) + block_height - 1) / block_height;
+            const unsigned pitch = (columns * cases[i].block_bytes + 63u) & ~63u;
             live_require(test_read_va(s, level + 4 * 23) == !cases[i].block_width &&
                 test_read_va(s, level + 4 * 24) == cases[i].block_bytes &&
                 test_read_va(s, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BLOCKWIDTH_WORD) == cases[i].block_width &&
                 test_read_va(s, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BLOCKHEIGHT_WORD) == cases[i].block_height &&
-                test_read_va(s, base) == cases[i].first_word[mip],
-                "original compressed mip block, footprint and retained bytes");
+                test_read_va(s, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_ROWPITCH_WORD) == pitch,
+                "original compressed mip footprint and pitch");
+            for (unsigned y = 0; y < rows; ++y)
+                for (unsigned x = 0; x < columns; ++x)
+                    for (unsigned offset = 0; offset < cases[i].block_bytes; offset += 4) {
+                        u32 expected;
+                        memcpy(&expected, &cases[i].blocks[mip][offset], sizeof(expected));
+                        live_require(test_read_va(s, base + y * pitch + x * cases[i].block_bytes + offset) == expected,
+                            "original compressed mip texels changed");
+                    }
         }
     }
     puts("Original five-stage Mesa compressed sampler views and protected mip records verified.");
