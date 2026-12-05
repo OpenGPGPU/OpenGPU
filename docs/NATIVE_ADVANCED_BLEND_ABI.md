@@ -159,6 +159,7 @@ Use the replay command below with the listed domain and equation. Omit
 | `softlight` | quad | RGBA32F | 95,729 |
 | `difference` | isoline | sRGB | 61,933 |
 | `exclusion` | triangle | RGBA32F | 69,107 |
+| `hsl_hue` | quad | sRGB | 93,281 |
 
 Use the Linux Mesa environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
