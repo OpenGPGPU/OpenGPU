@@ -55,6 +55,9 @@ def execute(code, memory, base, *, kernarg=0):
                     v[d][lane] = struct.unpack_from('<I', memory, at)[0]
                 else:
                     struct.pack_into('<I', memory, at, v[d][lane])
+        elif op == 0x57 and fn == 0x17 and f3 == 0 and not w & (1 << 25) and vl:
+            for lane in range(vl):
+                v[d][lane] = v[a if v[0][lane] else z][lane]
         elif op == 0x57 and w & (1 << 25) and vl:
             for lane in range(vl):
                 lhs = v[z][lane]
@@ -83,6 +86,10 @@ def execute(code, memory, base, *, kernarg=0):
                     value = lhs >> (rhs & 31)
                 elif fn == 0x29 and f3 == 0:
                     value = signed(lhs) >> (rhs & 31)
+                elif fn == 0x18 and f3 == 0 and d == 0:
+                    value = lhs == rhs
+                elif fn == 0x1b and f3 == 1 and d == 0:
+                    value = floating(lhs) < floating(rhs)
                 else:
                     raise AssertionError('unsupported oracle word %08x at %d' % (w, pc))
                 v[d][lane] = value & 0xffffffff
@@ -111,8 +118,10 @@ def verify(path, name, samples):
         sample = lane % samples
         px = .5 if samples == 1 else .75 if sample & 1 else .25
         py = .5 if samples == 1 else .75 if (sample & 1 if samples == 2 else sample & 2) else .25
+        frag_x = (lane // samples) % 4 + px
         mask = (1 << samples) - 1 if lane & 1 else 1 << sample
         for destination in (memory, expected):
+            put(destination, 0, lane, bits(frag_x))
             put(destination, first - 3, lane, sample)
             put(destination, first - 2, lane, bits(px))
             put(destination, first - 1, lane, bits(py))
@@ -134,6 +143,8 @@ def verify(path, name, samples):
             colors = {0: (int(px * 3), int(py * 3) + sample, px, py)}
         elif name == 'alpha-to-coverage':
             colors = {0: (px, py, .25, .5), 1: (py, px, sample, .75)}
+        elif name == 'discard-depth':
+            colors = {0: (.25, .25, .25, .75), 1: (px, py, sample, .75)}
         elif name == 'sample-qualifier':
             colors = {0: (lane, lane + .25, lane + .5, mask)}
         else:
@@ -142,15 +153,19 @@ def verify(path, name, samples):
             for c, component in enumerate(components):
                 put(expected, first + 4 * mrt + c, lane, bits(float(component)))
         control = 1 | (sum(1 << mrt for mrt in colors) << 2)
-        if name in ('mask-depth', 'mask-depth-keep', 'alpha-to-coverage'):
+        if name in ('mask-depth', 'mask-depth-keep', 'alpha-to-coverage', 'discard-depth'):
             put(expected, first + 16, lane, bits(.5))
             if name == 'alpha-to-coverage':
                 shader_mask = mask & (13 | int(py * 3))
+            elif name == 'discard-depth':
+                shader_mask = mask & 13
             elif name == 'mask-depth':
                 shader_mask = (mask & 15) ^ (1 << sample)
             else:
                 shader_mask = mask & (1 << sample)
             control |= 2 | 64 | ((shader_mask & 15) << 7)
+        if name == 'discard-depth' and (sample == 0 or frag_x < 1.0):
+            control = 0
         put(expected, first + 17, lane, control)
     for base in range(0, 128, 16):
         execute(code, memory, base)

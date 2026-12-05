@@ -457,7 +457,8 @@ def checker_files(kind, profile=None):
     if kind == 'native-sample' and profile in (SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE):
         mandatory += ('userspace/tests/native_sample_essl/raster-sample-mask.frag',)
     if kind == 'native-sample' and profile == SAMPLE_PIXEL_MASK_PROFILE:
-        mandatory += ('userspace/tests/native_sample_essl/pixel-sample-output.frag',)
+        mandatory += ('userspace/tests/native_sample_essl/pixel-sample-output.frag',
+                      'userspace/tests/native_sample_essl/discard-depth.frag')
     for name in mandatory:
         path = ROOT / name
         require(path.is_file(), 'missing required native sample checker: ' + name)

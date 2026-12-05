@@ -100,6 +100,12 @@ def main():
     run([binary, gss3_source, gss3_program, 'gss3'], 'explicit-interpolation-abi6')
     from native_sample_owner_oracle import program
     program(gss3_program.read_bytes(), 'explicit-interpolation')
+    discard_source = ROOT / 'userspace/tests/native_sample_essl/discard-depth.frag'
+    discard_program = artifacts / 'discard-depth-abi6.ognsf'
+    run([binary, discard_source, discard_program, 'ordinary'], 'discard-depth-abi6')
+    from native_fs_cpu_oracle import verify
+    for samples in (1, 2, 4):
+        verify(discard_program, 'discard-depth', samples)
     for name, metadata in SHADER_CASES.items():
         if name == 'explicit-interpolation':
             continue
@@ -114,7 +120,6 @@ def main():
             assert fields[5:9] == metadata, (name, fields)
             assert fields[9:14] == (1, int(version == 7), 128, 16, 4)
             assert 0 < fields[14] <= 512 and len(data) == 68 + fields[14] * 4
-            from native_fs_cpu_oracle import verify
             for samples in (1, 2, 4):
                 verify(output, name, samples)
     for name, body in {
@@ -132,8 +137,8 @@ def main():
         run([binary, source, output, 6], 'reject-' + name, 4 if name in ('flow', 'flat', 'over-budget') else 3)
         assert not output.exists()
     legacy = len(SHADER_CASES) - 1
-    print(f'NATIVE_SAMPLE_ESSL_CPU PASS actualMesa=22.3.6 programs={2 * legacy + 1} ABI=6,7 '
-          f'oracleCases={6 * legacy} capacities=128/16/4 gpuExecution=false')
+    print(f'NATIVE_SAMPLE_ESSL_CPU PASS actualMesa=22.3.6 programs={2 * legacy + 2} ABI=6,7 '
+          f'oracleCases={6 * legacy + 3} capacities=128/16/4 gpuExecution=false')
 
 
 if __name__ == '__main__':

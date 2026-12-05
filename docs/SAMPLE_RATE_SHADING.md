@@ -536,6 +536,35 @@ For the pending device replay, prepare an assertion-enabled GSS5 owner with
 `0xa`, and alpha-to-coverage contributes `0x7`. The oracle checks both color
 targets and packed depth, with sample 1 storing the incoming coverage 11.
 
+## Per-sample fragment discard
+
+The ordinary Gallium fragment compiler lowers Mesa's discard predicates to
+lane-local comparisons. It keeps a mask for each lane across successive
+discards and clears that lane's final fragment control word. The typed late
+tests suppress color, depth and stencil writes for discarded invocations.
+The same ABI carries alpha-to-coverage and shader sample masks.
+
+The original ESSL fixture passed Linux ASan/UBSan, protected instruction
+validation and the independent lane oracle at 1×, 2× and 4×. The original
+Gallium draw also passed DRM and Sv32 admission on GSS3, GSS4 and GSS5 with
+modeled retirement. The complete sample compiler test passed 20 linked
+programs and 57 oracle cases.
+
+```sh
+sample_out=$(mktemp -d "$PWD/.artifacts/discard-mesa.XXXXXX")
+python3 -B scripts/test_native_sample_essl.py --sanitize \
+  --build "$sample_out/compile" --artifacts "$sample_out/programs"
+```
+
+Use the Gallium preflight above to reproduce DRM admission. For the pending
+device replay, use the GSS5 executor with
+`native_sample_owner_controller.py --gallium-draw-discard` and the original
+`native-five-geometry --sample-draw-discard-live userspace/tests/native_sample_essl
+{ipc}/profile.bin {ipc}` producer. Discard removes sample 0 and the first
+pixel column, the shader mask removes sample 1, and alpha-to-coverage removes
+sample 3. The oracle checks both color targets and packed depth at the
+surviving sample 2 and verifies clear storage everywhere else.
+
 ## Complete sample owner preparation
 
 `PrepareOwnerResourceSampleHost --describe` describes only the new factory.

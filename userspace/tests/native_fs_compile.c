@@ -10,20 +10,21 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int compile_interpolation(const void *tokens,unsigned count,const char *path)
+static int compile_ordinary(const void *tokens,unsigned count,const char *path,bool interpolation)
 {
     struct opengpu_native_ordinary_fragment compiled;
+    const unsigned expected_version = interpolation ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION : 0;
     if(opengpu_native_fragment_uniform_compile_ordinary(tokens,count,6,true,&compiled) ||
-        compiled.interpolation_version!=OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION)
+        compiled.interpolation_version!=expected_version)
         return 4;
     const struct opengpu_native_fragment_program_v2 *program=&compiled.program;
     const struct opengpu_native_fragment_metadata_v2 *m=&program->metadata;
-    assert(m->varying_mask==(UINT64_C(3)<<60) && !m->flat_mask && !m->centroid_mask);
+    if(interpolation)assert(m->varying_mask==(UINT64_C(3)<<60) && !m->flat_mask && !m->centroid_mask);
     assert(!m->requires_uniform_owner && !compiled.sample_varyings);
     assert(opengpu_native_shader_validate_words_primitive_inputs_profile(program->code,program->words,
         m->prefix_bytes,128,1,6,0,16,4,true,false,false,true,false,true));
-    assert(!opengpu_native_shader_validate_words_primitive_inputs_profile(program->code,program->words,
-        m->prefix_bytes,128,1,6,0,16,4,true,false,false,true,false,false));
+    assert(opengpu_native_shader_validate_words_primitive_inputs_profile(program->code,program->words,
+        m->prefix_bytes,128,1,6,0,16,4,true,false,false,true,false,false)==!interpolation);
     struct opengpu_native_fs_program packet={.metadata={
         .abi_version=m->abi_version,.input_arrays=m->input_arrays,.array_stride=m->array_stride,
         .prefix_bytes=m->prefix_bytes,.used_sysvals=m->used_sysvals,.output_color_mask=m->output_color_mask,
@@ -37,14 +38,15 @@ static int compile_interpolation(const void *tokens,unsigned count,const char *p
 
 int main(int argc,char **argv)
 {
-    if(argc!=4){fprintf(stderr,"usage: native-fs-compile source.frag output.ognsf 6|7|gss3\n");return 2;}
+    if(argc!=4){fprintf(stderr,"usage: native-fs-compile source.frag output.ognsf 6|7|gss3|ordinary\n");return 2;}
     const bool interpolation=!strcmp(argv[3],"gss3");
+    const bool ordinary=interpolation||!strcmp(argv[3],"ordinary");
     unsigned version=!strcmp(argv[3],"6")?6:!strcmp(argv[3],"7")?7:0;
-    if(!version&&!interpolation)return 2;
+    if(!version&&!ordinary)return 2;
     void *f=native_fs_frontend_compile(argv[1],argv[2]);if(!f)return 3;
     const void *tokens=native_fs_frontend_tokens(f);unsigned count=native_fs_frontend_token_words(f);
-    if(interpolation){
-        const int status=compile_interpolation(tokens,count,argv[2]);
+    if(ordinary){
+        const int status=compile_ordinary(tokens,count,argv[2],interpolation);
         native_fs_frontend_destroy(f);
         return status;
     }
