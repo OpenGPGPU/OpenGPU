@@ -74,3 +74,15 @@ granularity and inverted bounds, and converts the integer bounds to float for
 `ALIASED_LINE_WIDTH_RANGE` and matching multisample queries. The kernel-free
 C test is part of `scripts/test_driver.py` (`raster_capabilities: PASS`).
 
+The Linux driver reads GRI1 after verifying native descriptor preflight and
+exports its validated line-width word through DRM GET_PARAM. Gallium passes the
+bounds and granularity to the Mesa state tracker through the screen callbacks.
+It uses the same bounds for the multisample query when GRI1 advertises that
+match. The discovery, DRM and Gallium tests cover the 1–64 range and granularity
+1, a distinct advertised range, malformed records and a missing native query.
+
+Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
+and `python3 scripts/test_compute_feature_query.py`. With the pinned Mesa headers,
+run `python3 scripts/test_gallium_compute.py` on Linux to check the actual Gallium
+screen callbacks through the ioctl fixture.
+

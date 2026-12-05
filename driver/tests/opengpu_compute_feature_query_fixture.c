@@ -8,7 +8,7 @@
 #include "opengpu_compute_resource_abi.h"
 #include "opengpu_compute_features.h"
 #include "opengpu_tessellation_joint_host.h"
-struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sampler_axis_wrap,sampler_biased_clamp,sampler_mirrored_repeat,viewport,depth_range,constant_blend,compute_texture_transport,compute_storage_transport,compute_image_transport,compute_counter_transport,compute_uniform_transport,compute_indirect_transport; u32 capabilities,shader_config,compute_resource_flags; struct opengpu_compute_local_limits compute_local_limits; struct opengpu_compute_shared_limits compute_shared_limits;
+struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sampler_axis_wrap,sampler_biased_clamp,sampler_mirrored_repeat,viewport,depth_range,constant_blend,compute_texture_transport,compute_storage_transport,compute_image_transport,compute_counter_transport,compute_uniform_transport,compute_indirect_transport; u32 capabilities,shader_config,compute_resource_flags,native_raster_line_width; struct opengpu_compute_local_limits compute_local_limits; struct opengpu_compute_shared_limits compute_shared_limits;
     struct opengpu_protected_tessellation_joint_profile joint_tessellation;
     struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry;
     struct opengpu_native_source_limits native_sources;
@@ -31,6 +31,13 @@ int main(void)
 {
     struct opengpu_device gpu={0};struct drm_device drm={.dev=&gpu};struct drm_file file={0};
     struct drm_opengpu_param p={.param=OPENGPU_PARAM_DRIVER_FEATURES};
+    struct drm_opengpu_param line_width = {.param = OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH, .value = ~0ull};
+    assert(!opengpu_compute_get_param_ioctl(&drm, &line_width, &file) && !line_width.value);
+    gpu.hw.native_raster_line_width = 0x01014001u;
+    assert(!opengpu_compute_get_param_ioctl(&drm, &line_width, &file) &&
+        line_width.value == gpu.hw.native_raster_line_width);
+    line_width.pad = 1;
+    assert(opengpu_compute_get_param_ioctl(&drm, &line_width, &file) == -EINVAL);
     {
         struct drm_opengpu_param sample = {.param = OPENGPU_PARAM_NATIVE_SAMPLE_BASE};
         for (unsigned i = 0; i < OPENGPU_PARAM_NATIVE_SAMPLE_WORDS; ++i) {
