@@ -109,13 +109,13 @@ counter window, and the immutable 12-byte dispatch snapshot. A driver exposing
 the original direct capability rejects the combined shader before binding
 resources.
 
-The two-CU Sv32 Verilator replay added three original submissions to the
-four array cases. The new dispatches use a writable image, an image plus UBO,
-and the same pair with immutable indirect counts. Their 48 image and SSBO
-words plus guards matched the oracle. Across all seven dispatches the test
-checked 72 words, two precise unbound-entry traps, and same-DUT recovery.
-Full-host integration, combined counter execution in RTL, and public GLES
-qualification remain pending.
+The two-CU Sv32 Verilator replay ran nine original submissions on one model.
+Five combined cases exercised a writable image, an image plus UBO with
+direct and indirect dispatch, and both forms with an independent atomic
+counter. The oracle checked 104 image and SSBO words, their guards, 16
+acknowledged counter increments, two precise unbound-entry traps, and
+same-DUT recovery. Full-host integration and public GLES qualification remain
+pending.
 
 Use the pinned Mesa build environment described in
 [Native five-stage sources](NATIVE_FIVE_STAGE_SOURCE.md#reproduction).
@@ -127,7 +127,8 @@ python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays --
 sbt -batch -Dopengpu.simBackend=verilator -Dopengpu.galliumCheckedTextureArrayQualification=1 \
   -Dopengpu.galliumTextureNamespaceInputs="$CHECKED_COMPUTE_INPUTS" \
   'Test / runMain opengpu.system.QualifyGalliumTextureNamespace'
-sbt -batch -Dopengpu.simBackend=verilator -Dopengpu.galliumCheckedTextureArrayQualification=1 \
+sbt -batch -J-Xmx6g -Dopengpu.simBackend=verilator -Dopengpu.simJobs=2 \
+  -Dopengpu.galliumCheckedTextureArrayQualification=1 \
   -Dopengpu.galliumCheckedTextureResourcesQualification=1 \
   -Dopengpu.galliumTextureNamespaceInputs="$CHECKED_COMPUTE_INPUTS" \
   'Test / runMain opengpu.system.QualifyGalliumTextureNamespace'
