@@ -603,6 +603,7 @@ class GpuHostSystemAxi(
         nativeSampleTransport = nativeSampleTransport,
         nativeSampleAlphaToCoverage = nativeSampleAlphaToCoverage,
         nativeSampleFragmentInterpolation = nativeBinnedGraphics.exists(_.fragmentInterpolation),
+        nativeRasterSampleMask = nativeBinnedGraphics.exists(_.rasterSampleMask),
         imageFloatExchangeAvailable = imageFloatExchangeAvailable,
         nativeAdvancedDraws = typedGraphics.exists(_.storage.nativeAdvancedDraws) || nativeBinnedGraphics.exists(
           _.storage.nativeAdvancedDraws

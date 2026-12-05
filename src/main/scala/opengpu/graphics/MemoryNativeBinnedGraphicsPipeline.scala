@@ -29,7 +29,8 @@ case class NativeBinnedGraphicsConfig(
     preflightDescriptors: Boolean = false,
     nativeGeometry: Boolean = false,
     sampleShading: Boolean = false,
-    fragmentInterpolation: Boolean = false
+    fragmentInterpolation: Boolean = false,
+    rasterSampleMask: Boolean = false
 ) {
   renderTargetExtent.foreach { case (width, height) =>
     require(
@@ -58,6 +59,10 @@ case class NativeBinnedGraphicsConfig(
   )
   require(!sampleShading || nativeGeometry, "sample shading is opt-in on the complete native layered route")
   require(!fragmentInterpolation || sampleShading, "fragment interpolation requires the native sample renderer")
+  require(
+    !rasterSampleMask || fragmentInterpolation,
+    "the raster sample mask requires the protected interpolation stage"
+  )
   require(engines >= 1 && engines <= 4 && vertex.varyings == fragment.varyings && fragment.colors == 4)
   payload.foreach(q => require(q.owners >= engines + 1, "vertex and fragment engines need distinct payload owners"))
 }

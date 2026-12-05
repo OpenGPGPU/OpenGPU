@@ -14,10 +14,19 @@ class Fp32PrimitiveRasterEngine(
     trianglesOnly: Boolean = false,
     interpolationContexts: Int = 8,
     sampleShading: Boolean = false,
-    retainInterpolation: Boolean = false
+    retainInterpolation: Boolean = false,
+    rasterSampleMask: Boolean = false
 ) extends Module {
   private val core = Module(
-    new Fp32PrimitiveRasterStage(p, g, trianglesOnly, interpolationContexts, sampleShading, retainInterpolation)
+    new Fp32PrimitiveRasterStage(
+      p,
+      g,
+      trianglesOnly,
+      interpolationContexts,
+      sampleShading,
+      retainInterpolation,
+      rasterSampleMask
+    )
   )
   @public val io = IO(chiselTypeOf(core.io))
   io <> core.io

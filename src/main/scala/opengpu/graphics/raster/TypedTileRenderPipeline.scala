@@ -6,9 +6,11 @@ import opengpu.config.GpuConfig
 import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse, ShaderPayloadBinding}
 import opengpu.system.{SharedCuGraphicsPort, SharedCuShaderConfig}
 
-class TypedTileRenderDraw(p: VertexShaderStageConfig, f: FragmentShaderConfig) extends Bundle {
+class TypedTileRenderDraw(p: VertexShaderStageConfig, f: FragmentShaderConfig, rasterSampleMask: Boolean = false)
+    extends Bundle {
   val version = UInt(8.W); val shaders = new VertexFragmentDraw(p, f); val tests = new TypedLateTestState;
   val blend = new TypedBlendState
+  val rasterMask = Option.when(rasterSampleMask)(UInt(5.W))
 }
 class TypedTileRenderDrawCompletion extends Bundle {
   val identity = new GraphicsWorkIdentity; val ordinal = UInt(64.W); val status = UInt(3.W)
@@ -46,7 +48,8 @@ class TypedTileRenderPipeline(
     primitiveIdInput: Boolean = false,
     geometryMaskControl: Boolean = false,
     checkedFragmentTextures: Boolean = false,
-    fragmentInterpolationAvailable: Boolean = false
+    fragmentInterpolationAvailable: Boolean = false,
+    rasterSampleMask: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -143,7 +146,7 @@ class TypedTileRenderPipeline(
         Some(new NativeRgba8TextureRendererPorts(sharedConfig.numComputeUnits, if (preparedGeometry) 1 else 2))
       else None
     val begin = Flipped(Decoupled(new TypedTilePixelDescriptor)); val end = Flipped(Decoupled(Bool()))
-    val draw = Flipped(Decoupled(new TypedTileRenderDraw(p, f)));
+    val draw = Flipped(Decoupled(new TypedTileRenderDraw(p, f, rasterSampleMask)));
     val drawCompletion = Decoupled(new TypedTileRenderDrawCompletion)
     val primitive = if (preparedGeometry) Some(Input(new WindowPrimitive(p))) else None
     val geometry = if (geometryInput) Some(Input(Valid(UInt(32.W)))) else None
@@ -194,7 +197,8 @@ class TypedTileRenderPipeline(
       primitiveIdInput = primitiveIdInput,
       geometryMaskControl = geometryMaskControl,
       checkedFragmentTextures = checkedFragmentTextures,
-      retainFragmentInterpolation = fragmentInterpolationAvailable
+      retainFragmentInterpolation = fragmentInterpolationAvailable,
+      rasterSampleMask = rasterSampleMask
     )
   )
   io.fragmentTextures.foreach(stage => source.io.fragmentTextures.get := RegEnable(stage, io.draw.fire))
@@ -229,7 +233,8 @@ class TypedTileRenderPipeline(
       Value
   }
   private val phase = RegInit(State.idle); private val descriptor = Reg(new TypedTilePixelDescriptor);
-  private val draw = Reg(new TypedTileRenderDraw(p, f))
+  private val draw = Reg(new TypedTileRenderDraw(p, f, rasterSampleMask))
+  source.io.rasterMask.foreach(_ := draw.rasterMask.get)
   private val result = Reg(new TypedTileRenderCompletion);
   private val drawResult = Reg(new TypedTileRenderDrawCompletion)
   private val pixelResult = Reg(new TypedTilePixelCompletion);
@@ -403,6 +408,8 @@ class TypedTileRenderPipeline(
         hiX.zext <= d.originX.pad(33) + d.tileWidth.zext && hiY.zext <= d.originY.pad(33) + d.tileHeight.zext)
       val matching =
         f.identity.asUInt === d.identity.asUInt && f.sampleMode === d.sampleMode && r.sampleMode === d.sampleMode
+      val validRasterMask =
+        draw.rasterMask.map(mask => RasterSampleMask.legal(mask, r.sampleMode, true)).getOrElse(true.B)
       val types = d.colors.zipWithIndex
         .map { case (v, i) => !v.enabled || i.U >= f.colorSlots || f.colorTypes(i) === TypedColorFormat.kind(v.format) }
         .reduce(_ && _)
@@ -421,7 +428,8 @@ class TypedTileRenderPipeline(
             draw.version,
             draw.blend,
             storage.nativeAdvancedDraws
-          ) || !TypedLateTestState.legalDrawVersion(draw.tests.version, sampleShading) || TypedBlendState
+          ) || !validRasterMask || !TypedLateTestState
+            .legalDrawVersion(draw.tests.version, sampleShading) || TypedBlendState
             .invalidDraw(draw.blend, storage.nativeAdvancedDraws) || !within || !matching || !types || !advancedTypes
         ) { fail(1.U, 1.U); phase := State.closing }
         .otherwise { sourceOffered := true.B; phase := State.drawing }

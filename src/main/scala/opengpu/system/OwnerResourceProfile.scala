@@ -71,6 +71,10 @@ object OwnerResourceProfile {
   val sampleInterpolationStageName = sampleStageName + "-interpolation"
   val sampleInterpolationStage: NativeAlignmentHostConfig =
     sampleCoverageStage.copy(native = sampleCoverageStage.native.copy(fragmentInterpolation = true))
+  val sampleRasterMaskStageId = id + "-sample-raster-mask-stage"
+  val sampleRasterMaskStageName = sampleStageName + "-raster-mask"
+  val sampleRasterMaskStage: NativeAlignmentHostConfig =
+    sampleInterpolationStage.copy(native = sampleInterpolationStage.native.copy(rasterSampleMask = true))
 
   val imageFloatStageId = id + "-image-float-stage"
   val imageFloatStageName = "geometry-compute-sample-image-float"

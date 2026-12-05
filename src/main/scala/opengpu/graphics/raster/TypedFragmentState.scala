@@ -12,9 +12,17 @@ class TypedFragmentState(f: FragmentShaderConfig) extends Bundle {
   val version = UInt(8.W); val engineCount = UInt(3.W)
   val interpolationProgramVersion = UInt(8.W)
   val fragment = new FragmentShaderDraw(f); val tests = new TypedLateTestState; val blend = new TypedBlendState
+  val rasterMask = UInt(5.W)
   val scratch = Vec(3, new VertexInputView)
   val image = new ShaderImagePublication
 }
+
+object RasterSampleMask {
+  def legal(word: UInt, sampleMode: UInt, available: Boolean): Bool =
+    word === 0.U || (available.B && word(4) && sampleMode <= 2.U &&
+      (word(3, 0) >> (1.U(3.W) << sampleMode)) === 0.U)
+}
+
 object TypedFragmentStateLayout {
   val magic = BigInt("47465301", 16); val words = 128; val bytes = 512; val engines = 4
   def scratch(d: TypedFragmentState, e: Int): VertexInputView = {
@@ -31,11 +39,12 @@ object TypedFragmentStateLayout {
     val legacy = WindowPrimitiveRecordLayout
       .leaves(d)
       .filterNot(x =>
-        x._1 == "fragment.centroidMask" || x._1 == "fragment.earlyDepthSafe" || x._1 == "interpolationProgramVersion" || x._1
-          .startsWith(
-            "fragment.resources."
-          ) || x._1.startsWith("fragment.uniforms.") || x._1.startsWith("image.") || x._1
-          .startsWith("blend.buffers[") || policyWords.contains(x._1)
+        x._1 == "fragment.centroidMask" || x._1 == "fragment.earlyDepthSafe" || x._1 == "rasterMask" ||
+          x._1 == "interpolationProgramVersion" || x._1
+            .startsWith(
+              "fragment.resources."
+            ) || x._1.startsWith("fragment.uniforms.") || x._1.startsWith("image.") || x._1
+            .startsWith("blend.buffers[") || policyWords.contains(x._1)
       )
       .map { case (n, x) =>
         val count = (x.getWidth + 31) / 32
@@ -50,6 +59,7 @@ object TypedFragmentStateLayout {
       NativeTypedGraphicsLayout.Field("fragment.earlyDepthSafe", 12, d.fragment.earlyDepthSafe),
       NativeTypedGraphicsLayout.Field("image.version", 13, d.image.version),
       NativeTypedGraphicsLayout.Field("image.address", 14, d.image.address),
+      NativeTypedGraphicsLayout.Field("rasterMask", 95, d.rasterMask),
       NativeTypedGraphicsLayout.Field("interpolationProgramVersion", 117, d.interpolationProgramVersion),
       NativeTypedGraphicsLayout.Field("fragment.sampler.policyVersion", 120, d.fragment.sampler.policyVersion),
       NativeTypedGraphicsLayout.Field("fragment.sampler.wrapU", 121, d.fragment.sampler.wrapU),
@@ -159,7 +169,8 @@ class TypedFragmentStateReader(
     sampleShading: Boolean = false,
     primitiveIdInput: Boolean = false,
     geometryMaskControl: Boolean = false,
-    fragmentInterpolationAvailable: Boolean = false
+    fragmentInterpolationAvailable: Boolean = false,
+    rasterSampleMask: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -289,9 +300,12 @@ class TypedFragmentStateReader(
       val unsupportedImage = !imageAvailable.B && snapshot.image.asUInt.orR
       val unsupportedInterpolation =
         !FragmentInterpolationProgram.supports(snapshot.interpolationProgramVersion, fragmentInterpolationAvailable)
+      val invalidRasterMask =
+        !RasterSampleMask.legal(snapshot.rasterMask, snapshot.fragment.sampleMode, rasterSampleMask)
       when(!stop) {
         when(
-          badEncoding || legacyPadding || unsupportedImage || unsupportedInterpolation || header.capacity =/= TypedFragmentStateLayout.engines.U || header.identity.asUInt =/= descriptor.arena.identity.asUInt || header.handle =/= descriptor.handle
+          badEncoding || legacyPadding || unsupportedImage || unsupportedInterpolation || invalidRasterMask ||
+            header.capacity =/= TypedFragmentStateLayout.engines.U || header.identity.asUInt =/= descriptor.arena.identity.asUInt || header.handle =/= descriptor.handle
         ) { status := 7.U }
           .elsewhen(invalid) { status := 1.U }
           .elsewhen(bounds) { status := 2.U }

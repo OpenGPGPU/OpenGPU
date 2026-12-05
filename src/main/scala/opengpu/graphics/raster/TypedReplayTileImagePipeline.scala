@@ -91,7 +91,8 @@ class TypedReplayTileImagePipeline(
     allowEmptyStates: Boolean = false,
     geometryMaskControl: Boolean = false,
     checkedFragmentTextures: Boolean = false,
-    fragmentInterpolationAvailable: Boolean = false
+    fragmentInterpolationAvailable: Boolean = false,
+    rasterSampleMask: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -238,7 +239,8 @@ class TypedReplayTileImagePipeline(
       primitiveIdInput = primitiveIdInput,
       geometryMaskControl = geometryMaskControl,
       checkedFragmentTextures = checkedFragmentTextures,
-      fragmentInterpolationAvailable = fragmentInterpolationAvailable
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+      rasterSampleMask = rasterSampleMask
     )
   )
   if (groupedTexture) io.grouped.get <> image.io.grouped.get
@@ -261,7 +263,8 @@ class TypedReplayTileImagePipeline(
         sampleShading = sampleShading,
         primitiveIdInput = primitiveIdInput,
         geometryMaskControl = geometryMaskControl,
-        fragmentInterpolationAvailable = fragmentInterpolationAvailable
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+        rasterSampleMask = rasterSampleMask
       )
     )
     reader.io.in.valid := readerLookup.valid; reader.io.in.bits.state := readerLookup.bits;
@@ -284,7 +287,8 @@ class TypedReplayTileImagePipeline(
         sampleShading = sampleShading,
         primitiveIdInput = primitiveIdInput,
         geometryMaskControl = geometryMaskControl,
-        fragmentInterpolationAvailable = fragmentInterpolationAvailable
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+        rasterSampleMask = rasterSampleMask
       )
     )
     reader.io.lookup <> readerLookup; readerResult <> reader.io.result
@@ -363,6 +367,7 @@ class TypedReplayTileImagePipeline(
   image.io.draw.bits.version := shader.version; image.io.draw.bits.shaders.version := 1.U
   image.io.draw.bits.shaders.fragment := shader.fragment; image.io.draw.bits.shaders.fragment.scratch := selected
   image.io.draw.bits.tests := shader.tests; image.io.draw.bits.blend := shader.blend
+  image.io.draw.bits.rasterMask.foreach(_ := shader.rasterMask)
   private val raster = WireDefault(current.record.raster); private val colors = descriptor.image.pixels.colors
   private val width = ScreenLimit(raster.screenW, g.screenWidth);
   private val height = ScreenLimit(raster.screenH, g.screenHeight)

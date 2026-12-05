@@ -51,7 +51,8 @@ class NativeLayeredVertexBinImagePipeline(
     fragmentImageAvailable: Boolean = false,
     transformFeedback: Boolean = false,
     sampleShading: Boolean = false,
-    fragmentInterpolationAvailable: Boolean = false
+    fragmentInterpolationAvailable: Boolean = false,
+    rasterSampleMask: Boolean = false
 ) extends Module {
   require(g.subPixelBits == viewport.subPixelBits)
   private val sharedConfig = shared; private val payloadConfig = payload
@@ -120,7 +121,8 @@ class NativeLayeredVertexBinImagePipeline(
       groupedTexture,
       fragmentImageAvailable,
       sampleShading = sampleShading,
-      fragmentInterpolationAvailable = fragmentInterpolationAvailable
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+      rasterSampleMask = rasterSampleMask
     )
   )
   val recordBytes = images.recordBytes

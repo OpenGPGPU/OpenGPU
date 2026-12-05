@@ -29,9 +29,10 @@ def source_inputs():
 def check_manifest(manifest,*,rtl_emitted=True):
     if type(manifest) is not dict:raise RuntimeError('Owner manifest must be an object')
     from owner_resource_contract import (COMPUTE_STAGE, COMPUTE_WORDS, PROFILE as FULL_PROFILE,
-        FULL_STAGE, FULL_WORDS, SAMPLE_PROFILE, SAMPLE_STAGE, SAMPLE_WORDS,
-        SAMPLE_COVERAGE_PROFILE, SAMPLE_COVERAGE_STAGE, SAMPLE_COVERAGE_WORDS,
-        SAMPLE_INTERPOLATION_PROFILE, SAMPLE_INTERPOLATION_STAGE, SAMPLE_INTERPOLATION_WORDS,
+        FULL_STAGE, FULL_WORDS, SAMPLE_PROFILE, SAMPLE_STAGE,
+        SAMPLE_COVERAGE_PROFILE, SAMPLE_COVERAGE_STAGE,
+        SAMPLE_INTERPOLATION_PROFILE, SAMPLE_INTERPOLATION_STAGE, SAMPLE_RASTER_MASK_PROFILE,
+        SAMPLE_RASTER_MASK_STAGE, NATIVE_SAMPLE_FACTORY_CONTRACTS,
         IMAGE_FLOAT_PROFILE, IMAGE_FLOAT_STAGE, IMAGE_FLOAT_WORDS,
         TESSELLATION_UNIFORM_PROFILE, TESSELLATION_UNIFORM_STAGE)
     compute_stage = manifest.get('profile') == COMPUTE_STAGE
@@ -39,7 +40,8 @@ def check_manifest(manifest,*,rtl_emitted=True):
     tessellation_uniforms = manifest.get('profile') == TESSELLATION_UNIFORM_PROFILE
     float_resources = manifest.get('profile') == IMAGE_FLOAT_PROFILE or tessellation_uniforms
     sample_coverage = manifest.get('profile') == SAMPLE_COVERAGE_PROFILE
-    sample_interpolation = manifest.get('profile') == SAMPLE_INTERPOLATION_PROFILE
+    sample_raster_mask = manifest.get('profile') == SAMPLE_RASTER_MASK_PROFILE
+    sample_interpolation = manifest.get('profile') == SAMPLE_INTERPOLATION_PROFILE or sample_raster_mask
     sample_resources = manifest.get('profile') == SAMPLE_PROFILE or float_resources or sample_coverage or sample_interpolation
     if not tessellation_uniforms and 'tessellationUniforms' in manifest:
         raise RuntimeError('Checked tessellation uniforms require their distinct owner factory')
@@ -49,6 +51,8 @@ def check_manifest(manifest,*,rtl_emitted=True):
         raise RuntimeError('Alpha-to-coverage metadata requires its distinct owner factory')
     if not sample_interpolation and 'nativeFragmentInterpolation' in manifest:
         raise RuntimeError('Explicit interpolation metadata requires its distinct owner factory')
+    if not sample_raster_mask and 'nativeRasterSampleMask' in manifest:
+        raise RuntimeError('Raster sample mask metadata requires its distinct owner factory')
     if 'assertionMode' in manifest and (not sample_resources or
             manifest['assertionMode'] != 'inline' or not rtl_emitted):
         raise RuntimeError('Inline assertions require the emitted complete sample factory')
@@ -56,10 +60,9 @@ def check_manifest(manifest,*,rtl_emitted=True):
             ('nativeSampleShading','nativeSampleTransport','nativeFragmentVersions',
              'tessellationFragmentImages','tessellationSampleShading')):
         raise RuntimeError('Sample transport metadata requires its distinct owner factory')
-    expected_words = (IMAGE_FLOAT_WORDS if float_resources else
-                      SAMPLE_INTERPOLATION_WORDS if sample_interpolation else SAMPLE_COVERAGE_WORDS if sample_coverage else
-                      SAMPLE_WORDS if sample_resources else FULL_WORDS if full_resources else
-                      COMPUTE_WORDS if compute_stage else EXPECTED_WORDS)
+    sample_contract = NATIVE_SAMPLE_FACTORY_CONTRACTS.get(manifest.get('profile')) if sample_resources else None
+    expected_words = (sample_contract[1] if sample_contract else IMAGE_FLOAT_WORDS if tessellation_uniforms else
+                      FULL_WORDS if full_resources else COMPUTE_WORDS if compute_stage else EXPECTED_WORDS)
     required={'version':1,'profile':PROFILE,'computeUnits':2,'frameWidth':640,'frameHeight':480,
         'lanes':16,'warps':8,'transactionsPerCu':16,'axiDataBytes':32,'engines':4,
         'nativeMaxWidth':2048,'nativeMaxHeight':2048,'pagedCapacity':65536,'payloadBytes':524288,
@@ -88,6 +91,9 @@ def check_manifest(manifest,*,rtl_emitted=True):
     if sample_interpolation:
         required.update(profile=SAMPLE_INTERPOLATION_PROFILE, ownerResourceStage=SAMPLE_INTERPOLATION_STAGE,
                         nativeSampleAlphaToCoverage=True, nativeFragmentInterpolation=True)
+    if sample_raster_mask:
+        required.update(profile=SAMPLE_RASTER_MASK_PROFILE, ownerResourceStage=SAMPLE_RASTER_MASK_STAGE,
+                        nativeRasterSampleMask=True)
     if tessellation_uniforms:
         required.update(profile=TESSELLATION_UNIFORM_PROFILE, ownerResourceStage=TESSELLATION_UNIFORM_STAGE,
                         tessellationUniforms=True)
@@ -133,20 +139,23 @@ def prepared(out):
 
 def prepare(out, heap, compute_stage=False, full_resources=False, sample_resources=False,
             inline_assertions=False, float_resources=False, tessellation_uniforms=False, sample_coverage=False,
-            sample_interpolation=False):
+            sample_interpolation=False, sample_raster_mask=False):
     from owner_resource_contract import (COMPUTE_STAGE, PROFILE as FULL_PROFILE, SAMPLE_PROFILE,
-        IMAGE_FLOAT_PROFILE, TESSELLATION_UNIFORM_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE)
+        IMAGE_FLOAT_PROFILE, TESSELLATION_UNIFORM_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE,
+        SAMPLE_RASTER_MASK_PROFILE)
     selected = [(entry, profile) for enabled, entry, profile in (
         (compute_stage, 'PrepareOwnerResourceHost', COMPUTE_STAGE),
         (full_resources, 'PrepareOwnerResourceFullHost', FULL_PROFILE),
         (sample_resources, 'PrepareOwnerResourceSampleHost', SAMPLE_PROFILE),
         (sample_coverage, 'PrepareOwnerResourceSampleHost', SAMPLE_COVERAGE_PROFILE),
         (sample_interpolation, 'PrepareOwnerResourceSampleHost', SAMPLE_INTERPOLATION_PROFILE),
+        (sample_raster_mask, 'PrepareOwnerResourceSampleHost', SAMPLE_RASTER_MASK_PROFILE),
         (float_resources, 'PrepareOwnerResourceImageFloatHost', IMAGE_FLOAT_PROFILE),
         (tessellation_uniforms, 'PrepareOwnerResourceTessellationUniformHost', TESSELLATION_UNIFORM_PROFILE),
     ) if enabled]
     if len(selected) > 1: raise RuntimeError('Select one exact owner factory')
-    if inline_assertions and not (sample_resources or sample_coverage or sample_interpolation or float_resources or tessellation_uniforms):
+    if inline_assertions and not (sample_resources or sample_coverage or sample_interpolation or sample_raster_mask or
+                                  float_resources or tessellation_uniforms):
         raise RuntimeError('Inline assertions require the complete sample factory')
     entry, expected_profile = selected[0] if selected else ('PrepareNativeOwnerHost', PROFILE)
     if out.exists():raise RuntimeError('Owner preparation requires a new output directory')
@@ -170,7 +179,8 @@ def prepare(out, heap, compute_stage=False, full_resources=False, sample_resourc
             'Test / runMain opengpu.system.'+entry+' '+argument+
             (' --inline-assertions' if inline_assertions else '')+
             (' --alpha-to-coverage' if sample_coverage else '')+
-            (' --fragment-interpolation' if sample_interpolation else '')]
+            (' --fragment-interpolation' if sample_interpolation else '')+
+            (' --raster-sample-mask' if sample_raster_mask else '')]
         subprocess.run(command,cwd=ROOT,env=environment,check=True)
         if staged_lowering:
             # The JVM has exited. Lower the serialized input with the same
@@ -221,6 +231,8 @@ def main():
                         help='prepare the distinct GSS2 sample owner with alpha-to-coverage')
     factories.add_argument('--sample-interpolation',action='store_true',
                         help='prepare the distinct GSS3 sample owner with explicit interpolation')
+    factories.add_argument('--sample-raster-mask',action='store_true',
+                        help='prepare the distinct GSS4 owner with pre-shader sample masking')
     factories.add_argument('--image-float-resources',action='store_true',
                         help='prepare the distinct complete sample owner with R32F exchange')
     factories.add_argument('--tessellation-uniforms', action='store_true',
@@ -234,7 +246,7 @@ def main():
     os.environ['PYTHONDONTWRITEBYTECODE']='1'
     if not out.is_relative_to(ROOT/'.artifacts'):parser.error('--output must be inside this checkout .artifacts')
     complete_sample_factory = (args.sample_resources or args.sample_coverage or args.sample_interpolation or
-                               args.image_float_resources or args.tessellation_uniforms)
+                               args.sample_raster_mask or args.image_float_resources or args.tessellation_uniforms)
     if (args.compute_stage or args.full_resources or complete_sample_factory) and args.stage!='prepare':
         parser.error('factory options select only a fresh preparation')
     if args.inline_assertions and (args.stage!='prepare' or not complete_sample_factory):
@@ -243,7 +255,7 @@ def main():
         heap = args.java_heap or ('5G' if args.image_float_resources or args.tessellation_uniforms else '24G')
         prepare(out, heap, args.compute_stage, args.full_resources, args.sample_resources,
                 args.inline_assertions, args.image_float_resources, args.tessellation_uniforms, args.sample_coverage,
-                args.sample_interpolation)
+                args.sample_interpolation, args.sample_raster_mask)
     elif args.stage=='generate':
         if args.flashsim_dir is None:parser.error('--stage generate requires --flashsim-dir')
         OwnerRunner(out,args.flashsim_dir,args.shards).generate()

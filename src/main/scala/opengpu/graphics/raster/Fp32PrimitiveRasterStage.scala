@@ -16,8 +16,10 @@ class Fp32PrimitiveRasterStage(
     trianglesOnly: Boolean = false,
     interpolationContexts: Int = 8,
     sampleShading: Boolean = false,
-    retainInterpolation: Boolean = false
+    retainInterpolation: Boolean = false,
+    rasterSampleMask: Boolean = false
 ) extends Module {
+  require(!rasterSampleMask || sampleShading)
   require(interpolationContexts >= 2 && interpolationContexts <= 8 && isPow2(interpolationContexts))
   require(g.subPixelBits >= 2 && g.subPixelBits <= 16)
   require(g.screenWidth >= 1 && g.screenWidth <= 65535 && g.screenHeight >= 1 && g.screenHeight <= 65535)
@@ -29,6 +31,7 @@ class Fp32PrimitiveRasterStage(
   val io = IO(new Bundle {
     val in = Flipped(Decoupled(new Fp32TriangleRasterRequest(p)))
     val perSample = if (sampleShading) Some(Input(Bool())) else None
+    val rasterMask = Option.when(rasterSampleMask)(Input(UInt(5.W)))
     val out = Decoupled(new Fp32RasterizedQuad(p, g, retainInterpolation))
     val completion = Decoupled(new Fp32TriangleRasterCompletion)
     val cancel = Input(Bool()); val busy = Output(Bool())
@@ -40,6 +43,7 @@ class Fp32PrimitiveRasterStage(
   private val phase = RegInit(State.idle); private val descriptor = Reg(new Fp32TriangleRasterRequest(p))
   private val perSample = if (sampleShading) Some(RegInit(false.B)) else None
   when(io.in.fire) { perSample.foreach(_ := io.perSample.get) }
+  private val rasterMask = io.rasterMask.map(mask => RegEnable(mask, io.in.fire))
   private val boundsMin = Reg(Vec(2, SInt(64.W))); private val boundsMax = Reg(Vec(2, SInt(64.W)))
   private val boundsMargin = Reg(UInt(24.W)); private val boundsLimits = Reg(Vec(4, SInt(65.W)))
   private val boundsEmpty = Reg(Bool()); private val boundsNarrowed = Reg(Bool())
@@ -155,14 +159,25 @@ class Fp32PrimitiveRasterStage(
     rasterFault := phase === State.run && !triangle && r.io.fault
   }
   private val plane = Wire(Decoupled(new FragmentSamplePlane(g, retainInterpolation)))
+  private val maskedQuad = WireDefault(candidate.bits)
+  rasterMask.foreach { word =>
+    when(word(4)) {
+      for (i <- 0 until 4) {
+        val mask = candidate.bits.lanes(i).coverageMask & word(3, 0)
+        maskedQuad.lanes(i).coverageMask := mask
+        maskedQuad.lanes(i).covered := mask.orR
+      }
+    }
+  }
+  private val maskedOut = rasterMask.map(_(4) && !maskedQuad.lanes.map(_.covered).reduce(_ || _)).getOrElse(false.B)
   private val planes =
     if (sampleShading) Some(Module(new FragmentSamplePlaneSequencer(g, retainInterpolation))) else None
   planes match {
     case Some(owner) =>
-      owner.io.in.valid := phase === State.run && !stop && !rasterFault && candidate.valid
-      owner.io.in.bits.quad := candidate.bits; owner.io.in.bits.sampleMode := settings.sampleMode;
+      owner.io.in.valid := phase === State.run && !stop && !rasterFault && candidate.valid && !maskedOut
+      owner.io.in.bits.quad := maskedQuad; owner.io.in.bits.sampleMode := settings.sampleMode;
       owner.io.in.bits.enable := perSample.get
-      candidate.ready := phase === State.run && (stop || rasterFault || owner.io.in.ready)
+      candidate.ready := phase === State.run && (stop || rasterFault || maskedOut || owner.io.in.ready)
       plane <> owner.io.out; owner.io.cancel := active && (stop || rasterFault)
     case None =>
       plane.valid := candidate.valid; plane.bits.quad := candidate.bits; plane.bits.perSample := false.B;
@@ -192,7 +207,7 @@ class Fp32PrimitiveRasterStage(
     context.sampleMode := settings.sampleMode
     when(io.out.valid) { assert(coordinates.io.deq.valid, "quad lost its interpolation context") }
   }
-  when(candidate.fire) { raw := raw + 1.U; when(stop || rasterFault) { discarded := discarded + 1.U } }
+  when(candidate.fire) { raw := raw + 1.U; when(stop || rasterFault || maskedOut) { discarded := discarded + 1.U } }
   coordinates.io.enq.valid := interpolation.io.in.fire
   coordinates.io.enq.bits.x := plane.bits.quad.lanes(0).x; coordinates.io.enq.bits.y := plane.bits.quad.lanes(0).y
   coordinates.io.enq.bits.originalQuad.foreach { raw =>

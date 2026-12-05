@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import prepare_owner_executor as owner
 import prepare_owner_verilator_executor as verilator
-from owner_resource_contract import NATIVE_SAMPLE_FACTORY_CONTRACTS
+from owner_resource_contract import NATIVE_SAMPLE_FACTORY_CONTRACTS, SAMPLE_FACTORY_CONTRACTS
 
 
 class VerilatorExecutorInputsTest(unittest.TestCase):
@@ -18,7 +18,7 @@ class VerilatorExecutorInputsTest(unittest.TestCase):
         original = owner.ROOT
         names = set(verilator.CHECKERS)
         for profile in NATIVE_SAMPLE_FACTORY_CONTRACTS:
-            sample_only = profile in (owner.SAMPLE_COVERAGE_PROFILE, owner.SAMPLE_INTERPOLATION_PROFILE)
+            sample_only = profile == owner.SAMPLE_COVERAGE_PROFILE or profile not in SAMPLE_FACTORY_CONTRACTS
             kinds = ('native-sample',) if sample_only else verilator.KINDS
             for kind in kinds:
                 if kind == owner.INDIRECT_KIND and profile != owner.IMAGE_FLOAT_PROFILE:
@@ -150,15 +150,15 @@ class VerilatorExecutorInputsTest(unittest.TestCase):
                         owner.verify_qualification(self.path,kind=kind)
 
     def test_extended_sample_factories_bind_only_the_native_sample_executor(self):
-        for profile, stage, wrapper in (
-            (owner.SAMPLE_COVERAGE_PROFILE, owner.SAMPLE_COVERAGE_STAGE, 'sample_coverage_native_sample_owner_driver.cpp'),
-            (owner.SAMPLE_INTERPOLATION_PROFILE, owner.SAMPLE_INTERPOLATION_STAGE,
-             'sample_interpolation_native_sample_owner_driver.cpp'),
+        for profile, wrapper in (
+            (owner.SAMPLE_COVERAGE_PROFILE, 'sample_coverage_native_sample_owner_driver.cpp'),
+            (owner.SAMPLE_INTERPOLATION_PROFILE, 'sample_interpolation_native_sample_owner_driver.cpp'),
+            (owner.SAMPLE_RASTER_MASK_PROFILE, 'sample_raster_mask_native_sample_owner_driver.cpp'),
         ):
             with self.subTest(profile=profile):
                 record, built = self.fixture(profile=profile)
                 self.assertEqual(Path(built['context']['driver']).name, wrapper)
-                self.assertEqual(record['ownerResourceStage'], stage)
+                self.assertEqual(record['ownerResourceStage'], NATIVE_SAMPLE_FACTORY_CONTRACTS[profile][0])
                 self.assertFalse(record['gpuExecution'])
                 for kind in verilator.KINDS:
                     if kind != 'native-sample':

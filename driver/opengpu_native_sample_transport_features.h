@@ -21,8 +21,8 @@ static inline u32 opengpu_native_sample_discovery_register(u32 index)
     return auxiliary[index - OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS];
 }
 
-/* Sample discovery composes the GGS1 contract with an exact GSS1, GSS2 or GSS3
- * record. Every error leaves all three caller outputs unchanged.
+/* Sample discovery composes GGS1 with the exact record for the sample stage.
+ * Every error leaves all three caller outputs unchanged.
  */
 static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,u32 caps,
     unsigned long long mmio_bytes,void *context,u32 (*read_reg)(void *,u32),
@@ -50,7 +50,10 @@ static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,
         ((caps&GPU_CAP_FRAGMENT_BATCH_MASK)>>GPU_CAP_FRAGMENT_BATCH_SHIFT)!=128 ||
         !read_reg || mmio_bytes<0x540)return false;
     words[0]=read_reg(context,OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES);
-    if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_MAGIC){
+    if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_RASTER_MASK_MAGIC){
+        expected[2]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_RASTER_MASK_VERSION;
+        expected[3]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_RASTER_MASK_FEATURES;
+    }else if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_MAGIC){
         expected[2]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_VERSION;
         expected[3]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_FEATURES;
     }else if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_COVERAGE_MAGIC){
@@ -73,15 +76,30 @@ static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,
 }
 
 /* The capability words come from the successful kernel probe above. */
+static inline bool opengpu_native_sample_raster_mask(const struct opengpu_native_source_limits *limits)
+{
+    return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_RASTER_MASK_MAGIC;
+}
+
 static inline bool opengpu_native_sample_alpha_to_coverage(const struct opengpu_native_source_limits *limits)
 {
     return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_COVERAGE_MAGIC ||
-           limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_MAGIC;
+           limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_MAGIC ||
+           opengpu_native_sample_raster_mask(limits);
 }
 
 static inline bool opengpu_native_sample_fragment_interpolation(const struct opengpu_native_source_limits *limits)
 {
-    return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_MAGIC;
+    return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_MAGIC ||
+           opengpu_native_sample_raster_mask(limits);
+}
+
+/* Bit 4 marks an explicit mask, including zero covered samples. A zero word
+ * leaves coverage unchanged. Only bits for samples in the bound mode fit. */
+static inline bool opengpu_native_raster_mask_legal(u32 word, u32 mode, bool available)
+{
+    return !word || (available && mode <= 2 && (word & ~31u) == 0 && (word & 16u) &&
+        (word & 15u) < (1u << (1u << mode)));
 }
 
 /* Shader compiler/native assembler SoA interface. Array indices, not bytes:

@@ -168,7 +168,8 @@ final case class NativeAlignmentHostConfig(
       (if (nativeSampleTransport)
          block(
            NativeSampleTransportCapabilities.base,
-           NativeSampleTransportCapabilities.wordsFor(nativeSampleAlphaToCoverage, native.fragmentInterpolation)
+           NativeSampleTransportCapabilities
+             .wordsFor(nativeSampleAlphaToCoverage, native.fragmentInterpolation, native.rasterSampleMask)
          )
        else Vector.empty) ++
       jointTessellationProfile.toVector.flatMap(p => block(TessellationJointHostProtocol.profileBase, p.words)) ++

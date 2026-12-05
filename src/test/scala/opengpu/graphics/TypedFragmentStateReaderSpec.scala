@@ -107,6 +107,30 @@ class TypedFragmentStateReaderSpec extends AnyFlatSpec {
   }
   behavior of "TypedFragmentStateReader"
   for (enabled <- Seq(false, true))
+    it should s"validate the raster sample mask and capability enabled=$enabled" in {
+      simulate(new TypedFragmentStateReader(cfg, f, g, sampleShading = true, rasterSampleMask = enabled)) { d =>
+        val t = new Driver(d)
+        for (
+          (mode, mask, legal) <- Seq(
+            (0, 0, true),
+            (0, 16, true),
+            (1, 18, true),
+            (2, 26, true),
+            (1, 24, false),
+            (2, 5, false),
+            (2, 32, false)
+          )
+        ) {
+          val values = t.contents.updated("fragment.sampleMode", BigInt(mode)).updated("rasterMask", BigInt(mask))
+          t.invalidate(); t.install(values = values); t.lookup()
+          if (legal && (mask == 0 || enabled)) {
+            t.until(d.io.result.valid.peek().litToBoolean); t.check(values); t.result(0)
+          } else t.result(7)
+        }
+      }
+    }
+
+  for (enabled <- Seq(false, true))
     it should s"admit internal geometry fragment inputs only with explicit reader permission enabled=$enabled" in {
       simulate(new TypedFragmentStateReader(cfg, FragmentShaderConfig(), g, geometryInput = enabled)) { d =>
         val t = new Driver(d)

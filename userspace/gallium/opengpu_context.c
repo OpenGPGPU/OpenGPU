@@ -5394,7 +5394,8 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
         request->source_pitch[4] = frame->attachments[4].image.gem.bytes;
     }
     if (!frame->samples || (frame->samples > 1 && !ctx->rast.multisample) ||
-        (ctx->joint_sample_mask & BITFIELD_MASK(frame->samples)) != BITFIELD_MASK(frame->samples))
+        ((ctx->joint_sample_mask & BITFIELD_MASK(frame->samples)) != BITFIELD_MASK(frame->samples) &&
+         !opengpu_native_sample_raster_mask(&runtime->limits)))
         goto unsupported;
     return plan_sample_frame(frame, tile);
 
@@ -5411,7 +5412,8 @@ static uint32_t native_float_word(float value)
 }
 
 static int encode_sample_draw_state(const struct opengpu_context *ctx,
-    const struct opengpu_native_joint_raster *raster, bool depth, struct opengpu_native_draw_encoding *encoding)
+    const struct opengpu_native_joint_raster *raster, unsigned samples, bool depth,
+    struct opengpu_native_draw_encoding *encoding)
 {
     uint32_t *draw = encoding->draw.words;
     uint32_t *state = encoding->state.words;
@@ -5432,6 +5434,10 @@ static int encode_sample_draw_state(const struct opengpu_context *ctx,
     DRAW(VERTEX_VIEWPORT_Y) = (uint32_t)raster->y;
     DRAW(VERTEX_VIEWPORT_NEARDEPTH) = native_float_word(raster->near_depth);
     DRAW(VERTEX_VIEWPORT_FARDEPTH) = native_float_word(raster->far_depth);
+    const unsigned full_coverage = BITFIELD_MASK(samples);
+    const unsigned sample_mask = ctx->joint_sample_mask & full_coverage;
+    if (sample_mask != full_coverage)
+        STATE(RASTERMASK) = 16u | sample_mask;
     if (depth && ctx->dsa.depth_enabled) {
         unsigned function;
         if (hw_compare(ctx->dsa.depth_func, &function)) {
@@ -5623,7 +5629,7 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     struct opengpu_native_draw_encoding encoding;
     struct drm_opengpu_native_layered_draw_plan plan;
     if (opengpu_native_sample_draw_encode(&request, &encoding) ||
-        encode_sample_draw_state(ctx, &raster, frame->attachments[4].format != 0, &encoding))
+        encode_sample_draw_state(ctx, &raster, frame->samples, frame->attachments[4].format != 0, &encoding))
         goto done;
     int error = opengpu_native_sample_ordinary_plan(runtime, &encoding.plan, &plan);
     if (error) {

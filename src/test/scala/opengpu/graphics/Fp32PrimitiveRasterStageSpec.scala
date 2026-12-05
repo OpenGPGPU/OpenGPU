@@ -102,6 +102,61 @@ class Fp32PrimitiveRasterStageSpec extends AnyFlatSpec {
       prepare(k, t, s, z); submit(); finish()
     }
   }
+  it should "apply the raster sample mask before pixel and per-sample interpolation" in {
+    simulate(
+      new Fp32PrimitiveRasterStage(p, g, sampleShading = true, retainInterpolation = true, rasterSampleMask = true)
+    ) { d =>
+      val driver = new Driver(d)
+      val cases = Seq((0, 0), (0, 16), (1, 17), (1, 18), (2, 26), (2, 21), (2, 16))
+      for ((mode, word) <- cases; perSample <- Seq(false, true)) {
+        val settings = Settings(mode = mode)
+        val allowed = if (word == 0) 15 else word & 15
+        driver.prepare(2, base, settings)
+        val raw = TriangleRasterReference.raster(base, settings, g)
+        val coverage = raw.map(q => q.samples.map(_.mask & allowed))
+        val expected = raw.zip(coverage).flatMap { case (quad, original) =>
+          if (!original.exists(_ != 0)) Vector.empty
+          else if (perSample)
+            (0 until (1 << mode))
+              .map { sample =>
+                val plane = original.map(_ & (1 << sample))
+                (quad, original, plane, sample)
+              }
+              .filter(_._3.exists(_ != 0))
+              .toVector
+          else Vector((quad, original, original, 0))
+        }
+        d.io.rasterMask.get.poke(word.U); d.io.perSample.get.poke(perSample.B)
+        driver.submit()
+        d.io.rasterMask.get.poke(16.U); d.io.perSample.get.poke((!perSample).B)
+        var cycle = 0; var seen = 0
+        while (!d.io.completion.valid.peek().litToBoolean && cycle < 200000) {
+          val ready = cycle % 5 < 3
+          d.io.out.ready.poke(ready.B)
+          if (ready && d.io.out.valid.peek().litToBoolean) {
+            assert(seen < expected.size)
+            val (quad, original, plane, sample) = expected(seen)
+            val out = d.io.out.bits
+            out.values.perSample.expect(perSample.B); out.values.sampleId.expect(sample.U)
+            for (lane <- 0 until 4) {
+              val value = out.values.lanes(lane)
+              value.x.expect(quad.samples(lane).x.S); value.y.expect(quad.samples(lane).y.S)
+              value.coverageMask.expect(plane(lane).U); value.covered.expect((plane(lane) != 0).B)
+              out.interpolation.get.quad.lanes(lane).coverageMask.expect(original(lane).U)
+            }
+            seen += 1
+          }
+          d.clock.step(); cycle += 1
+        }
+        d.io.completion.valid.expect(true.B); d.io.completion.bits.status.expect(0.U)
+        assert(seen == expected.size)
+        d.io.completion.bits.discardedQuads.expect(coverage.count(_.forall(_ == 0)).U)
+        d.io.completion.bits.coveredSamples.expect(expected.flatMap(_._3).map(Integer.bitCount).sum.U)
+        d.io.completion.ready.poke(true.B); d.clock.step(); d.io.completion.ready.poke(false.B)
+      }
+    }
+  }
+
   it should "snapshot centroid component masks through real primitive coverage and immutable cancellation" in {
     simulate(new Fp32PrimitiveRasterStage(p, g)) { d =>
       val t = new Driver(d)

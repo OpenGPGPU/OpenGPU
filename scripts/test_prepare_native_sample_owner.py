@@ -11,6 +11,7 @@ import prepare_native_owner_flashsim as owner
 from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_STAGE, SAMPLE_WORDS,
     SAMPLE_COVERAGE_PROFILE, SAMPLE_COVERAGE_STAGE, SAMPLE_COVERAGE_WORDS,
     SAMPLE_INTERPOLATION_PROFILE, SAMPLE_INTERPOLATION_STAGE, SAMPLE_INTERPOLATION_WORDS,
+    SAMPLE_RASTER_MASK_PROFILE, SAMPLE_RASTER_MASK_STAGE, SAMPLE_RASTER_MASK_WORDS,
     PROFILE, FULL_STAGE, FULL_WORDS)
 
 
@@ -43,6 +44,21 @@ class SampleOwnerManifestTests(unittest.TestCase):
         for bad in (dict(valid, requiredDiscovery=SAMPLE_COVERAGE_WORDS), dict(valid, nativeFragmentInterpolation=False),
                     dict(valid, nativeSampleAlphaToCoverage=False), dict(self.manifest(), nativeFragmentInterpolation=True)):
             with self.assertRaises(RuntimeError): owner.check_manifest(bad)
+
+    def test_raster_sample_mask_requires_exact_gss4_discovery(self):
+        valid = dict(self.manifest(), profile=SAMPLE_RASTER_MASK_PROFILE, ownerResourceStage=SAMPLE_RASTER_MASK_STAGE,
+                     requiredDiscovery=SAMPLE_RASTER_MASK_WORDS, nativeSampleAlphaToCoverage=True,
+                     nativeFragmentInterpolation=True, nativeRasterSampleMask=True, assertionMode='inline')
+        owner.check_manifest(valid)
+        changed_words = [(word['address'], word['value'])
+                         for word, old in zip(SAMPLE_RASTER_MASK_WORDS, SAMPLE_INTERPOLATION_WORDS) if word != old]
+        self.assertEqual(changed_words, [(0x520, 0x47535304), (0x528, 4), (0x52c, 255)])
+        for bad in (dict(valid, requiredDiscovery=SAMPLE_INTERPOLATION_WORDS), dict(valid, nativeRasterSampleMask=False),
+                    dict(valid, nativeFragmentInterpolation=False), dict(self.manifest(), nativeRasterSampleMask=True)):
+            with self.assertRaises(RuntimeError):
+                owner.check_manifest(bad)
+        with self.assertRaisesRegex(RuntimeError, 'one exact owner factory'):
+            owner.prepare(None, '1G', sample_interpolation=True, sample_raster_mask=True)
 
     def test_float_exchange_factory_preserves_resources_and_rejects_relabelled_words(self):
         from owner_resource_contract import IMAGE_FLOAT_PROFILE, IMAGE_FLOAT_STAGE, IMAGE_FLOAT_WORDS

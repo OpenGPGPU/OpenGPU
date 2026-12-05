@@ -63,12 +63,31 @@ int main(void)
     valid();memcpy(registers+0x520/4,interpolation,sizeof(interpolation));
     assert(probe(2,0x1fffff,caps,0x540,&out,&layered,&sample) && layered && sample && sample_reads==8);
     assert(opengpu_native_sample_alpha_to_coverage(&out) && opengpu_native_sample_fragment_interpolation(&out));
+    assert(!opengpu_native_sample_raster_mask(&out));
     assert(!memcmp(out.sample_words,interpolation,sizeof(interpolation)));
     for(unsigned word=0;word<8;++word)for(unsigned bit=0;bit<32;++bit){
         valid();memcpy(registers+0x520/4,interpolation,sizeof(interpolation));registers[0x520/4+word]^=1u<<bit;
         memset(&out,0x5a,sizeof(out));before=out;layered=false;sample=true;
         assert(!probe(2,0x1fffff,caps,0x540,&out,&layered,&sample));
         assert(!memcmp(&before,&out,sizeof(out)) && !layered && sample);
+    }
+    const u32 raster_mask[]={0x47535304,8,4,255,192,0x4d041004,0x7ff,7};
+    valid();memcpy(registers+0x520/4,raster_mask,sizeof(raster_mask));
+    assert(probe(2,0x1fffff,caps,0x540,&out,&layered,&sample) && layered && sample && sample_reads==8);
+    assert(opengpu_native_sample_alpha_to_coverage(&out) && opengpu_native_sample_fragment_interpolation(&out) &&
+        opengpu_native_sample_raster_mask(&out));
+    assert(!memcmp(out.sample_words,raster_mask,sizeof(raster_mask)));
+    for(unsigned word=0;word<8;++word)for(unsigned bit=0;bit<32;++bit){
+        valid();memcpy(registers+0x520/4,raster_mask,sizeof(raster_mask));registers[0x520/4+word]^=1u<<bit;
+        memset(&out,0x5a,sizeof(out));before=out;layered=false;sample=true;
+        assert(!probe(2,0x1fffff,caps,0x540,&out,&layered,&sample));
+        assert(!memcmp(&before,&out,sizeof(out)) && !layered && sample);
+    }
+    const unsigned active_masks[]={1,3,15,0};
+    for(unsigned mode=0;mode<4;++mode)for(unsigned word=0;word<64;++word){
+        const bool legal=!word || (mode<3 && word>=16 && word<32 && !((word-16)&~active_masks[mode]));
+        assert(opengpu_native_raster_mask_legal(word,mode,true)==legal);
+        assert(opengpu_native_raster_mask_legal(word,mode,false)==!word);
     }
     for(unsigned size=0;size<0x540;++size){
         valid();memset(&out,0x5a,sizeof(out));before=out;layered=true;sample=false;
@@ -146,5 +165,5 @@ int main(void)
     u32 unchanged=0xabcdef01;
     assert(!opengpu_native_sample_control_word(16,false,false,false,0,&unchanged) && unchanged==0xabcdef01);
     assert(!opengpu_native_sample_control_word(0,false,false,false,16,&unchanged) && unchanged==0xabcdef01);
-    puts("GSS1/GSS2/GSS3: exact discovery, safe optional reads, atomic errors, frozen GGS1 and sample SoA/control contract PASS");
+    puts("GSS1/GSS2/GSS3/GSS4: exact discovery, safe optional reads, atomic errors, frozen GGS1 and sample SoA/control contract PASS");
 }

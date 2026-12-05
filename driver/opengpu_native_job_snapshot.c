@@ -16,7 +16,7 @@
 #include "opengpu_native_advanced_blend_gfs.h"
 #include "opengpu_native_binned_abi.h"
 #include "opengpu_typed_fragment_state_abi.h"
-#include "opengpu_native_sample_transport_abi.h"
+#include "opengpu_native_sample_transport_features.h"
 #include "opengpu_private_snapshot.h"
 #define J(n) OPENGPU_NATIVE_BINNED_JOB_##n##_WORD
 #define D(n) OPENGPU_NATIVE_BINNED_DRAW_DRAW_##n##_WORD
@@ -81,6 +81,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
     if((s->sample_inputs && !s->layered) ||
        (s->alpha_to_coverage && !s->sample_inputs) ||
        (s->fragment_interpolation && !s->alpha_to_coverage) ||
+       (s->raster_sample_mask && !s->fragment_interpolation) ||
        (s->layered && (s->plans || !s->completion.handle)) ||
        (!s->layered && (s->layered_plans || !all_zero(&s->completion,sizeof(s->completion)))))return -EINVAL;
     count=get(s->job,J(JOB_DRAWCOUNT));stride=get(s->job,J(JOB_DRAWSTRIDE));
@@ -127,6 +128,8 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
             get(f,F(IMAGE_VERSION)) || get(f,F(IMAGE_ADDRESS)) ||
             tests_version>OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE ||
             (tests_version==OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE && !s->alpha_to_coverage) ||
+            !opengpu_native_raster_mask_legal(get(f,F(RASTERMASK)), get(f,F(FRAGMENT_SAMPLEMODE)),
+                s->raster_sample_mask) ||
             (interpolation_version && (!s->fragment_interpolation ||
              interpolation_version!=OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION)) ||
             !opengpu_native_advanced_blend_gfs_precheck(s->frame,2048,f,512,s->advanced_blend))goto done;

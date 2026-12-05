@@ -20,9 +20,16 @@ private[system] class OwnerResourceSampleProductRecipeHost(profile: NativeAlignm
 object PrepareOwnerResourceSampleHost {
   private def selection(
       alphaToCoverage: Boolean,
-      fragmentInterpolation: Boolean
+      fragmentInterpolation: Boolean,
+      rasterSampleMask: Boolean
   ): (NativeAlignmentHostConfig, String, String) =
-    if (fragmentInterpolation)
+    if (rasterSampleMask)
+      (
+        OwnerResourceProfile.sampleRasterMaskStage,
+        OwnerResourceProfile.sampleRasterMaskStageId,
+        OwnerResourceProfile.sampleRasterMaskStageName
+      )
+    else if (fragmentInterpolation)
       (
         OwnerResourceProfile.sampleInterpolationStage,
         OwnerResourceProfile.sampleInterpolationStageId,
@@ -40,9 +47,10 @@ object PrepareOwnerResourceSampleHost {
       rtlEmitted: Boolean,
       inlineAssertions: Boolean = false,
       alphaToCoverage: Boolean = false,
-      fragmentInterpolation: Boolean = false
+      fragmentInterpolation: Boolean = false,
+      rasterSampleMask: Boolean = false
   ): String = {
-    val (p, profileId, stageName) = selection(alphaToCoverage, fragmentInterpolation)
+    val (p, profileId, stageName) = selection(alphaToCoverage, fragmentInterpolation, rasterSampleMask)
     val render = p.native.renderGraphics(p.graphics)
     val words = p.requiredDiscovery
       .map { case (address, value) =>
@@ -51,10 +59,11 @@ object PrepareOwnerResourceSampleHost {
       .mkString(",")
     val mode = if (inlineAssertions) ",\"assertionMode\":\"inline\"" else ""
     val coverage = if (p.nativeSampleAlphaToCoverage) ",\"nativeSampleAlphaToCoverage\":true" else ""
-    val interpolation = if (fragmentInterpolation) ",\"nativeFragmentInterpolation\":true" else ""
+    val interpolation = if (p.native.fragmentInterpolation) ",\"nativeFragmentInterpolation\":true" else ""
+    val mask = if (p.native.rasterSampleMask) ",\"nativeRasterSampleMask\":true" else ""
     s"""{"version":2,"ownerResourceVersion":2,"ownerResourceStage":"$stageName","profile":"$profileId","computeUnits":${p.computeUnits},"frameWidth":${p.graphics.screenWidth},"frameHeight":${p.graphics.screenHeight},"lanes":${p.execution.lanes},"warps":${p.execution.warps},"transactionsPerCu":${p.transactionsPerCu},"axiDataBytes":${p.axiDataBytes},"engines":${p.native.engines},"nativeMaxWidth":${render.screenWidth},"nativeMaxHeight":${render.screenHeight},"pagedCapacity":${p.native.pagedCapacity},"payloadBytes":${p.native.payload.get.capacityBytes},"resourceDiscoveryWords":${p.requiredDiscovery.size},"computeFeatureFlags":${p
         .requiredDiscovery(2)
-        ._2},"targetFps":60,"nativeGeometryDraw":${p.native.nativeGeometry},"nativeGeometryTransport":${p.nativeGeometryTransport},"transformFeedback":${p.native.transformFeedback},"nativeSampleShading":${p.native.sampleShading},"nativeSampleTransport":${p.nativeSampleTransport},"nativeFragmentVersions":[6,7],"tessellationFragmentImages":${p.tessellationFragmentImages},"tessellationSampleShading":${p.tessellationSampleShading},"fullResourceQualification":false,"rtlEmitted":$rtlEmitted,"sourceQualificationRequired":true,"gpuExecution":false,"clockQualified":false,"fpsQualified":false,"requiredDiscovery":[$words]$mode$coverage$interpolation}""" + "\n"
+        ._2},"targetFps":60,"nativeGeometryDraw":${p.native.nativeGeometry},"nativeGeometryTransport":${p.nativeGeometryTransport},"transformFeedback":${p.native.transformFeedback},"nativeSampleShading":${p.native.sampleShading},"nativeSampleTransport":${p.nativeSampleTransport},"nativeFragmentVersions":[6,7],"tessellationFragmentImages":${p.tessellationFragmentImages},"tessellationSampleShading":${p.tessellationSampleShading},"fullResourceQualification":false,"rtlEmitted":$rtlEmitted,"sourceQualificationRequired":true,"gpuExecution":false,"clockQualified":false,"fpsQualified":false,"requiredDiscovery":[$words]$mode$coverage$interpolation$mask}""" + "\n"
   }
   private[system] def firtoolOptions(inlineAssertions: Boolean): Array[String] =
     Array("--lowering-options=disallowLocalVariables,disallowPackedArrays") ++
@@ -77,18 +86,25 @@ object PrepareOwnerResourceSampleHost {
       found ++= required.filter(part.contains)
     }
     require(found == required, s"missing interpolation modules ${required -- found}")
-    println("GSS3_LAYERED_HOST_CONNECTIONS_PASS frame=640x480 cu=2 capacity=128 gpuExecution=false")
+    val sampleVersion = if (profile.native.rasterSampleMask) 4 else 3
+    println(s"GSS${sampleVersion}_LAYERED_HOST_CONNECTIONS_PASS frame=640x480 cu=2 capacity=128 gpuExecution=false")
   }
 
   def main(args: Array[String]): Unit = {
     val alphaToCoverage = args.contains("--alpha-to-coverage")
     val fragmentInterpolation = args.contains("--fragment-interpolation")
-    val features = Set("--alpha-to-coverage", "--fragment-interpolation")
+    val rasterSampleMask = args.contains("--raster-sample-mask")
+    val features = Set("--alpha-to-coverage", "--fragment-interpolation", "--raster-sample-mask")
     val invocation = args.filterNot(features)
-    require(features.forall(flag => args.count(_ == flag) <= 1), "repeated profile selection")
+    require(args.count(features) <= 1, "select at most one exact sample profile")
     if (invocation.sameElements(Array("--describe"))) {
       print(
-        manifest(rtlEmitted = false, alphaToCoverage = alphaToCoverage, fragmentInterpolation = fragmentInterpolation)
+        manifest(
+          rtlEmitted = false,
+          alphaToCoverage = alphaToCoverage,
+          fragmentInterpolation = fragmentInterpolation,
+          rasterSampleMask = rasterSampleMask
+        )
       )
       return
     }
@@ -97,21 +113,24 @@ object PrepareOwnerResourceSampleHost {
       "complete owner host emission requires explicit full-host qualification"
     )
     if (invocation.sameElements(Array("--check-connections"))) {
-      require(fragmentInterpolation, "--check-connections requires --fragment-interpolation")
-      checkInterpolationConnections(OwnerResourceProfile.sampleInterpolationStage)
+      require(
+        fragmentInterpolation || rasterSampleMask,
+        "--check-connections requires an interpolation-capable profile"
+      )
+      checkInterpolationConnections(selection(alphaToCoverage, fragmentInterpolation, rasterSampleMask)._1)
       return
     }
     require(
       (invocation.length == 2 || (invocation.length == 3 && invocation(2) == "--inline-assertions")) &&
         invocation(0) == "--output",
-      "usage: PrepareOwnerResourceSampleHost --output NEW_DIRECTORY [--inline-assertions] [--alpha-to-coverage | --fragment-interpolation]"
+      "usage: PrepareOwnerResourceSampleHost --output NEW_DIRECTORY [--inline-assertions] [--alpha-to-coverage | --fragment-interpolation | --raster-sample-mask]"
     )
     val inlineAssertions = invocation.length == 3
     val output = Paths.get(invocation(1)).toAbsolutePath.normalize
     require(!Files.exists(output), "owner host output must be a new directory")
     Files.createDirectories(output)
     val rtl = output.resolve("rtl")
-    val (p, profileId, _) = selection(alphaToCoverage, fragmentInterpolation)
+    val (p, profileId, _) = selection(alphaToCoverage, fragmentInterpolation, rasterSampleMask)
     ChiselStage.emitSystemVerilogFile(
       new OwnerResourceSampleProductRecipeHost(p),
       Array("--target-dir", rtl.toString),
@@ -124,7 +143,8 @@ object PrepareOwnerResourceSampleHost {
         rtlEmitted = true,
         inlineAssertions = inlineAssertions,
         alphaToCoverage = alphaToCoverage,
-        fragmentInterpolation = fragmentInterpolation
+        fragmentInterpolation = fragmentInterpolation,
+        rasterSampleMask = rasterSampleMask
       )
     )
     println(

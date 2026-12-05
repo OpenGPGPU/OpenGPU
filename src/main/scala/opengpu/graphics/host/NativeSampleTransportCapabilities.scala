@@ -1,7 +1,7 @@
 package opengpu.graphics
 
 /** GSS1 describes the raw full-plane native shader transport. GSS2 adds protected alpha-to-coverage state for layered
-  * draws. GSS3 adds the protected explicit-interpolation program for those draws.
+  * draws. GSS3 adds explicit interpolation and GSS4 adds the pre-shader raster sample mask.
   */
 object NativeSampleTransportCapabilities {
   val base = 0x520; val wordCount = 8; val end = base + 4 * wordCount
@@ -15,6 +15,9 @@ object NativeSampleTransportCapabilities {
   val interpolationMagic = BigInt("47535303", 16)
   val interpolationVersion = 3
   val interpolationFeatures = coverageFeatures | (1 << 6)
+  val rasterMaskMagic = BigInt("47535304", 16)
+  val rasterMaskVersion = 4
+  val rasterMaskFeatures = interpolationFeatures | (1 << 7)
   val inputVersions = (1 << 6) | (1 << 7)
   // Exact maxima, one byte each: samples, varying slots, MRTs, input arrays.
   val limits = BigInt("4d041004", 16)
@@ -33,8 +36,14 @@ object NativeSampleTransportCapabilities {
   )
   def wordsFor(alphaToCoverage: Boolean): Seq[BigInt] =
     wordsFor(alphaToCoverage, fragmentInterpolation = false)
-  def wordsFor(alphaToCoverage: Boolean, fragmentInterpolation: Boolean): Seq[BigInt] =
-    if (fragmentInterpolation)
+  def wordsFor(
+      alphaToCoverage: Boolean,
+      fragmentInterpolation: Boolean,
+      rasterSampleMask: Boolean = false
+  ): Seq[BigInt] =
+    if (rasterSampleMask)
+      words.updated(0, rasterMaskMagic).updated(2, BigInt(rasterMaskVersion)).updated(3, BigInt(rasterMaskFeatures))
+    else if (fragmentInterpolation)
       words
         .updated(0, interpolationMagic)
         .updated(2, BigInt(interpolationVersion))
@@ -57,6 +66,9 @@ object NativeSampleTransportCapabilities {
         "INTERPOLATION_MAGIC" -> interpolationMagic,
         "INTERPOLATION_VERSION" -> BigInt(interpolationVersion),
         "INTERPOLATION_FEATURES" -> BigInt(interpolationFeatures),
+        "RASTER_MASK_MAGIC" -> rasterMaskMagic,
+        "RASTER_MASK_VERSION" -> BigInt(rasterMaskVersion),
+        "RASTER_MASK_FEATURES" -> BigInt(rasterMaskFeatures),
         "INTERPOLATION_PROGRAM_VERSION" -> BigInt(FragmentInterpolationProgram.version)
       ).map { case (n, v) =>
         s"#define $p$n 0x${v.toString(16)}u\n"
