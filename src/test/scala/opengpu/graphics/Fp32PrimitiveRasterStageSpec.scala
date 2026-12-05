@@ -157,6 +157,37 @@ class Fp32PrimitiveRasterStageSpec extends AnyFlatSpec {
     }
   }
 
+  it should "partition four-sample coverage across the internal edge of a clipped fan" in {
+    val settings = Settings(width = 4, height = 4, mode = 2)
+    def part(points: (Int, Int)*): Triangle =
+      base.copy(coords = points.map { case (x, y) =>
+        (BigInt(x) << g.subPixelBits, BigInt(y) << g.subPixelBits)
+      }.toVector)
+    val parts = Vector(part((0, 4), (0, 0), (4, 0)), part((0, 4), (4, 0), (4, 4)))
+    val masks = parts.map { triangle =>
+      TriangleRasterReference.raster(triangle, settings, g).flatMap(_.samples)
+        .map(sample => (sample.x, sample.y) -> sample.mask).toMap
+    }
+    for (x <- 0 until 4; y <- 0 until 4) {
+      val first = masks.head.getOrElse((x, y), 0)
+      val second = masks.last.getOrElse((x, y), 0)
+      assert((first & second) == 0)
+      assert((first | second) == 15)
+      if (x + y == 3) assert(Set(first & 11, second & 11) == Set(3, 8))
+    }
+    simulate(new Fp32PrimitiveRasterStage(p, g)) { dut =>
+      val driver = new Driver(dut)
+      for ((triangle, index) <- parts.zipWithIndex) {
+        driver.prepare(2, triangle, settings)
+        dut.io.in.bits.primitive.clipped.clipped.poke(true.B)
+        dut.io.in.bits.primitive.clipped.partIndex.poke(index.U)
+        dut.io.in.bits.primitive.clipped.partCount.poke(parts.size.U)
+        driver.submit()
+        driver.finish()
+      }
+    }
+  }
+
   it should "snapshot centroid component masks through real primitive coverage and immutable cancellation" in {
     simulate(new Fp32PrimitiveRasterStage(p, g)) { d =>
       val t = new Driver(d)
