@@ -242,7 +242,10 @@ extents and mixed partitions. Linux ASan/UBSan preflight passed ten original
 Gallium draws covering all 28 ASTC and ten ETC2/EAC formats. It checked the
 private mip layout and every retained compressed block in both mips. All ten
 preflights passed again with the indexed and advanced blend paths present
-at `fdad0a809`. The CPU fixtures leave the hardware fence pending.
+at `fdad0a809`. The CPU fixtures leave the hardware fence pending. The
+integrated branch at `dd25b1820` also passed all 15 focused ASTC Verilator
+tests and the six-stage checked compressed-mip RTL test. The latter covered
+non-power-of-two edges, block rejection and data-fault drain.
 
 The device recipe compares a signature of all four decoded components from
 the original VS, TES, GS and FS programs against the four returned
