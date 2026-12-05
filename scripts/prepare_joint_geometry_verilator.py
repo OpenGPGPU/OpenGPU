@@ -70,9 +70,10 @@ def bounded(command, memory_mib, timeout, log):
     require(result.returncode == 0, f'{log.stem} failed with status {result.returncode}. See {log}')
 
 
-def prepare(out, firtool, sram, jobs, build_memory_mib):
+def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib):
     require(out.is_relative_to(ROOT / '.artifacts'), 'GJP5 output must be inside this checkout’s .artifacts')
-    require(jobs > 0 and build_memory_mib > 0, 'C++ jobs and memory must be positive')
+    require(jobs > 0 and min(build_memory_mib, verilation_memory_mib) > 0,
+            'C++ jobs and verification memory limits must be positive')
     revision = git('rev-parse', 'HEAD').decode().strip()
     check_source(revision)
     sram_source = sram_models(sram, revision)
@@ -123,7 +124,7 @@ def prepare(out, firtool, sram, jobs, build_memory_mib):
         bounded([verilator, *FLAGS, '--top-module', TOP, '--prefix', PREFIX, '--Mdir', str(model),
                  '-F', str(filelist), str(control), '--exe', '-o', 'native_product_driver',
                  '-CFLAGS', shlex.join(cxxflags), *ldflags, *('-I' + str(path) for path in directories),
-                 str(ROOT / DRIVER[0])], 28672, 1800, out / 'verilation.log')
+                 str(ROOT / DRIVER[0])], verilation_memory_mib, 1800, out / 'verilation.log')
         generated = tree_hashes(model)
         require(f'{PREFIX}.h' in generated and f'{PREFIX}.mk' in generated and
                 any(name.endswith('.cpp') for name in generated), 'Verilator did not generate a usable GJP5 model')
@@ -158,10 +159,13 @@ def main():
     parser.add_argument('--firtool', type=Path, required=True)
     parser.add_argument('--sram-source', type=Path, default=ROOT / SRAM)
     parser.add_argument('--jobs', type=int, default=2)
-    parser.add_argument('--build-memory-mib', type=int, default=12288)
+    parser.add_argument('--build-memory-mib', type=int, default=24576,
+                        help='C++ compile and link memory limit (default 24576)')
+    parser.add_argument('--verilation-memory-mib', type=int, default=49152,
+                        help='Verilator model generation memory limit (default 49152)')
     args = parser.parse_args()
     prepare(args.output.resolve(), args.firtool.resolve(strict=True), args.sram_source.resolve(strict=True),
-            args.jobs, args.build_memory_mib)
+            args.jobs, args.build_memory_mib, args.verilation_memory_mib)
 
 
 if __name__ == '__main__':
