@@ -108,7 +108,11 @@ VS, TCS, TES, GS and FS fetch texel 1 at API unit 95. GS also reads the
 two-texel size. Each selected buffer has an eight-byte read-only view and
 shares the table with 2D decoy bindings. The preflight checks both texel
 words, the extent, the empty sampler record and the Sv32 mapping after BUILD.
-Five-stage GPU image and retirement checks remain pending.
+All three original five-stage draws passed on the assertion-enabled dual-CU
+GJP5 Verilator model at RTL revision `ba71bf952`, with the Mesa/DRM producer
+at `9fd49af7e`. Isoline, triangle and quad retired in 80,876, 84,920 and
+117,084 service cycles. The oracle matched all four multisampled attachments,
+allocation guards and acknowledged retirement.
 
 ```sh
 python3 -B scripts/test_tessellation_uniform_frontend.py --texture --sanitize --build "$OUT"
@@ -125,11 +129,11 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixe
   --geometry-buffer-textures --sanitize --build "$JOINT_OUT"
 mkdir "$JOINT_OUT/session"
 "$JOINT_OUT/native-five-geometry" "$JOINT_OUT/sources" --cpu-preflight "$JOINT_OUT/session" --buffer-textures
-python3 -B scripts/qualify_native_joint_geometry_live.py --buffer-textures \
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --buffer-textures \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
 ```
 
-Full protected five-stage rendering and public API exposure remain pending.
+Public API exposure and broader stage and format combinations remain pending.
 
 ## Native transport discovery
 
