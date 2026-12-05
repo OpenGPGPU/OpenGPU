@@ -221,8 +221,12 @@ sample and gather to fault before a texel read.
 The gather-only quad fixture passed on the assertion-enabled dual-CU GJP5
 Verilator host at RTL revision `786461d701`. The original Mesa draw retired
 in 134,926 service cycles with four independently checked multisample
-attachments. The combined filtering and gather matrix and public GLES
-qualification remain pending.
+attachments. At `ba71bf952`, the same host profile executed the combined
+filtered comparison and gather draws in all three domains. Isoline, triangle
+and quad retired in 97,764, 104,292 and 145,500 service cycles, respectively.
+The independent oracle checked the original bindings, all four multisample
+attachments, allocation guards and acknowledged retirement. Public GLES
+qualification remains pending.
 
 ```sh
 python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
@@ -232,8 +236,10 @@ for domain in 0 1 2; do
   "$SHADOW_OUT/native-five-geometry" "$SHADOW_OUT/sources" \
     --cpu-preflight "$SHADOW_OUT/draw-$domain" "--ordinary-shadow-gather-textures-$domain"
 done
-python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --ordinary-shadow-gather-textures quad \
-  --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --ordinary-shadow-gather-textures "$domain" \
+    --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
+done
 sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "gather in textureGather"' \
   'testOnly opengpu.graphics.SixStageTextureSpec -- -z "checked depth comparison binding"'
