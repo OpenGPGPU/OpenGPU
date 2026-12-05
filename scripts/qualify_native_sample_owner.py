@@ -19,7 +19,7 @@ import uuid
 from native_sample_compiler_inputs import snapshot, check_dependencies, sha256
 from native_sample_owner_protocol import strict_json
 from native_sample_owner_oracle import (ALPHA_COVERAGE_CASE, ALPHA_COVERAGE_TILES_CASE, CASES,
-                                        INTERPOLATION_CASE, SHADER_CASES, program, case_owner_profile)
+                                        INTERPOLATION_CASE, FUSED_ROUNDING_CASE, SHADER_CASES, program, case_owner_profile)
 from owner_resource_contract import SAMPLE_PROFILE, NATIVE_SAMPLE_FACTORY_CONTRACTS
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 
@@ -124,6 +124,9 @@ def compiled_outputs(cpu):
             if version == 6:
                 program(path.read_bytes(),case)
             paths.append(path)
+    fused = regular(cpu / 'programs/fused-rounding-abi6.ognsf')
+    program(fused.read_bytes(), FUSED_ROUNDING_CASE)
+    paths.append(fused)
     return {str(path):sha256(regular(path)) for path in paths}
 
 
@@ -186,7 +189,7 @@ def main():
     parser.add_argument('--compiler-image',default='gpu-gtk-ci-check:latest')
     parser.add_argument('--case',choices=('all',*CASES),default='all',
         help='all selects GSS1; alpha-to-coverage selects GSS2; explicit-interpolation and '
-             'alpha-to-coverage-tiles select GSS3')
+             'alpha-to-coverage-tiles select GSS3; fused-rounding selects GSS4')
     parser.add_argument('--samples',choices=('all','1','2','4'),default='all')
     parser.add_argument('--timeout',type=int,default=3600)
     args = parser.parse_args()
