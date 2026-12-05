@@ -78,8 +78,10 @@ The Linux driver reads GRI1 after verifying native descriptor preflight and
 exports its validated line-width word through DRM GET_PARAM. Gallium passes the
 bounds and granularity to the Mesa state tracker through the screen callbacks.
 It uses the same bounds for the multisample query when GRI1 advertises that
-match. The discovery, DRM and Gallium tests cover the 1–64 range and granularity
-1, a distinct advertised range, malformed records and a missing native query.
+match. The protected two-CU GJP5 Verilator host returned the GRI1 word
+`0x01014001` over AXI after the GNP1 discovery check. The discovery, DRM and Gallium
+tests cover the 1–64 range and granularity 1, a distinct advertised range,
+malformed records and a missing native query.
 
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. With the pinned Mesa headers,
