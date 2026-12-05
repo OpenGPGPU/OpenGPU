@@ -139,8 +139,9 @@ framebuffer barrier in a single assertion-enabled dual-CU GJP5 context per
 pair. The RGBA32F Multiply isoline draws retired in 60,981 and 60,967 service
 cycles. The sRGB HSL Luminosity quad draws retired in 93,179 and 93,131. The
 oracle matched the original linked programs, both draws' retained and blended
-samples, allocation guards, retirement and acknowledged cleanup. The full
-equation and framebuffer-state matrix still needs device replay.
+samples, allocation guards, retirement and acknowledged cleanup. Together with
+the single draws below, these replays cover all 15 equations. Further
+combinations of attachment format and framebuffer state remain open.
 
 Single-draw replays on the dual-CU GJP5 model at `56293b64b` also matched the
 original multisampled attachments, allocation guards and acknowledged cleanup.
@@ -162,6 +163,7 @@ Use the replay command below with the listed domain and equation. Omit
 | `hsl_hue` | quad | sRGB | 93,281 |
 | `hsl_saturation` | isoline | RGBA32F | 60,437 |
 | `hsl_color` | triangle | sRGB | 66,557 |
+| `hsl_luminosity` | quad | RGBA32F | 93,655 |
 
 Use the Linux Mesa environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
