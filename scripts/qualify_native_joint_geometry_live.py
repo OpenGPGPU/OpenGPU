@@ -35,7 +35,12 @@ from native_joint_geometry_mesa_oracle import (
 from native_sample_graphics_controller import wait_cleanup
 from native_sample_owner_controller import atomic, regular, wait_file
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
+from prepare_joint_geometry_verilator import (
+    DRIVER as VERILATOR_DRIVER, EXECUTOR as VERILATOR_EXECUTOR, GENERATION as VERILATOR_GENERATION,
+    INCLUDES as VERILATOR_INCLUDES, LOCK as VERILATOR_LOCK, PREFIX, TOP, check_source,
+)
 from qualify_native_joint_live import build_executor, driver_qualification
+from qualify_native_product_compiled import tree_hashes
 from test_native_joint import source_inputs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -241,6 +246,44 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
 def check_inputs(identities):
     require(all(digest(regular(path)) == value for path, value in identities.items()),
             'geometry qualification input changed')
+
+
+def verilator_qualification(build, rtl):
+    receipt_path = regular(build / 'executor.json')
+    generation_path = regular(build / 'generation.json')
+    profile_path = regular(build / 'profile.json')
+    executable = regular(build / 'model' / 'native_product_driver')
+    receipt = strict_json(receipt_path)
+    generation = strict_json(generation_path)
+    revision = generation.get('head', '')
+    require(receipt.get('schema') == VERILATOR_EXECUTOR and
+            receipt.get('backend') == 'verilator' and receipt.get('head') == revision and
+            generation.get('schema') == VERILATOR_GENERATION and
+            generation.get('top') == TOP and generation.get('rtl') == str(rtl) and
+            receipt.get('executable') == str(executable), 'wrong GJP5 Verilator build')
+
+    check_source(revision)
+    driver_inputs = {
+        ROOT / name: digest(regular(ROOT / name)) for name in (*VERILATOR_DRIVER, *VERILATOR_INCLUDES)
+    }
+    require(generation.get('driver_sha256') == {str(ROOT / name): driver_inputs[ROOT / name] for name in VERILATOR_DRIVER},
+            'Verilator model used different native owner driver sources')
+    require(generation.get('rtl_sha256') == tree_hashes(rtl), 'Verilator used different GJP5 RTL')
+
+    model = build / 'model'
+    generated = generation.get('model_sha256')
+    require(isinstance(generated, dict) and f'{PREFIX}.h' in generated and f'{PREFIX}.mk' in generated and
+            any(name.endswith('.cpp') for name in generated), 'incomplete generated Verilator model')
+    for name, expected in generated.items():
+        path = model / name
+        require(path.is_relative_to(model) and path.resolve() == path and digest(regular(path)) == expected,
+                'generated Verilator source changed: ' + name)
+
+    inputs = driver_inputs | {receipt_path: digest(receipt_path), generation_path: receipt.get('generation_sha256'),
+                              profile_path: receipt.get('profile_sha256'), executable: receipt.get('executable_sha256')}
+    check_inputs(inputs)
+    profile_words(strict_json(profile_path), checked_textures=True)
+    return executable, inputs
 
 
 def check_producer_build(directory, identities, *, sanitize=True, mesa=False, vertex_mutation=False,
@@ -597,9 +640,10 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         patch_compute_first=False, ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False,
         full_input_patch=False, checked_textures=False, buffer_textures=False, gather_textures=False,
         layered_textures=False, multisample_textures=False, border_textures=False, sampler_arrays=False,
-        shadow_gather_textures=False):
+        shadow_gather_textures=False, verilator=False):
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures)
+    require(not verilator or checked_textures, 'the Verilator executor requires a GJP5 texture recipe')
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(ordinary_index_bytes == 1 or (ordinary_index_bytes in (0, 2, 4) and ordinary_domain is not None and
             patch_recipe in PATCH_LAYOUTS and gjp4_profile and not feedback_capture),
@@ -727,9 +771,11 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
 
     previous_sigterm = signal.signal(signal.SIGTERM, terminate)
     try:
-        with regular(build / '.native-flashsim-build.lock').open('rb') as lock:
+        lock_name = VERILATOR_LOCK if verilator else '.native-flashsim-build.lock'
+        with regular(build / lock_name).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            executable, identities = driver_qualification(build, dut)
+            qualify = verilator_qualification if verilator else driver_qualification
+            executable, identities = qualify(build, dut)
             identities.update({path: digest(path) for path in producer_sources()})
             identities.update({ROOT / name: digest(ROOT / name) for name in
                                ('scripts/qualify_native_joint_geometry_live.py',
@@ -846,6 +892,8 @@ def main():
     parser.add_argument('--dut-dir', type=Path, required=True)
     parser.add_argument('--timeout', type=int, default=900)
     parser.add_argument('--build-only', action='store_true')
+    parser.add_argument('--verilator', action='store_true',
+                        help='use a checked Verilator executor for a GJP5 texture replay')
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--shard-opt', choices=('-O0', '-O1', '-O2', '-O3'), default='-O2')
     parser.add_argument('--link-flag', action='append', default=[])
@@ -1033,6 +1081,8 @@ def main():
     ordinary_domain = MESA_DOMAINS.index(selected_domain) if selected_domain else None
     textures = (args.checked_textures or buffer_textures or gather_textures or layered_textures
                 or multisample_textures or border_textures or sampler_arrays or shadow_gather_textures)
+    if args.verilator and (args.build_only or not textures):
+        parser.error('--verilator requires a prepared Verilator executor and a GJP5 texture recipe')
     pixel_mask = args.original_pixel_mask or textures or ordinary_domain is not None
     attribute_capacity = args.original_attribute_capacity or args.ordinary_attribute_capacity is not None
     mesa = bool(args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation or
@@ -1072,7 +1122,7 @@ def main():
         buffer_textures=buffer_textures, gather_textures=gather_textures, layered_textures=layered_textures,
         multisample_textures=multisample_textures, border_textures=border_textures,
         shadow_gather_textures=shadow_gather_textures,
-        sampler_arrays=sampler_arrays)
+        sampler_arrays=sampler_arrays, verilator=args.verilator)
     if ordinary_domain is not None and textures:
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked stage texture bindings, '
               'four multisampled color attachments and acknowledged retirement on GJP5.')
