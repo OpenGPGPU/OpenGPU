@@ -186,6 +186,10 @@ GRAPHICS_CHECKERS = (
     'userspace/tests/native_sample_essl/minimum-sample-rate.frag',
     'docs/abi/native-layered-graphics-v2.json', 'docs/abi/native-binned-graphics-v1.json',
     'docs/abi/typed-fragment-state-v1.json')
+INTERPOLATION_CHECKERS = (
+    'scripts/native_sample_minimum_rate.py', 'scripts/test_native_five.py',
+    'scripts/native_joint_geometry_live_bridge.h', 'scripts/native_joint_geometry_live_kernel.c',
+    'userspace/tests/cs_callback_flow.c', 'userspace/tests/native_joint_geometry_mesa_flow.c')
 BLIT_CHECKERS = (
     'scripts/qualify_framebuffer_blit_sample_host.py', 'scripts/qualify_framebuffer_blit_host.py',
     'scripts/framebuffer_blit_fixture.py', 'scripts/owner_process_lifetime.py',
@@ -445,10 +449,10 @@ def checker_files(kind, profile=None):
         return CHECKERS
     # Every fixed consumer is mandatory even before it has a valid build. A
     # partially integrated checkout cannot qualify by omitting absent files.
-    minimum_rate = kind == 'native-sample' and profile == SAMPLE_INTERPOLATION_PROFILE
-    graphics = kind == 'native-sample-graphics' or minimum_rate
+    interpolation = kind == 'native-sample' and profile == SAMPLE_INTERPOLATION_PROFILE
+    graphics = kind == 'native-sample-graphics' or interpolation
     mandatory = (*SAMPLE_CHECKERS, *(GRAPHICS_CHECKERS if graphics else ()),
-                 *(('scripts/native_sample_minimum_rate.py',) if minimum_rate else ()))
+                 *(INTERPOLATION_CHECKERS if interpolation else ()))
     for name in mandatory:
         path = ROOT / name
         require(path.is_file(), 'missing required native sample checker: ' + name)
