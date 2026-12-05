@@ -56,6 +56,11 @@ struct opengpu_native_joint_texture_binding {
     bool has_border_color;
     uint32_t border_float[4], border_int[4];
 };
+struct opengpu_native_joint_blend {
+    bool indexed;
+    uint32_t buffers[4];
+    float constant[4];
+};
 struct opengpu_native_joint_build_request {
     struct pipe_context *context;struct opengpu_native_joint_source *source;
     unsigned pass,generation,state_count;
@@ -63,6 +68,7 @@ struct opengpu_native_joint_build_request {
     const struct opengpu_native_joint_invocation *invocations;unsigned invocation_count;
     const struct opengpu_native_joint_range_request *ranges;unsigned range_count;
     struct opengpu_native_joint_frame frame;
+    struct opengpu_native_joint_blend blend;
     unsigned feedback_id;
     bool feedback_discard;
     const struct opengpu_native_joint_texture_binding *textures;

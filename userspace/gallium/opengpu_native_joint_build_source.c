@@ -237,14 +237,23 @@ static int frame(struct opengpu_native_joint_build_source *s,const struct opengp
         return -1;
     return opengpu_native_frame_encode_joint(&q,&limits,&s->frame);
 }
-static void state(struct opengpu_native_joint_build_source *s,unsigned index,unsigned engines)
+static void state(struct opengpu_native_joint_build_source *s, unsigned index, unsigned engines,
+    const struct opengpu_native_joint_blend *blend)
 {
     uint32_t *f=s->states+(size_t)index*128;
     const struct opengpu_native_fragment_metadata_v2 *m=&s->program.fragment.metadata;
     f[F(HEADER_MAGIC)]=OPENGPU_TYPED_FRAGMENT_STATE_MAGIC;f[F(HEADER_BYTES)]=512;f[F(HEADER_VERSION)]=1;
     f[F(HEADER_CAPACITY)]=4;f[F(HEADER_CONTEXT)]=s->d.context;f[F(HEADER_PASS)]=s->d.pass;
     f[F(HEADER_GENERATION)]=s->d.generation;f[F(HEADER_HANDLE)]=index;
-    f[F(VERSION)]=1;f[F(BLEND_VERSION)]=1;f[F(TESTS_VERSION)]=1;f[F(ENGINECOUNT)]=engines;
+    f[F(VERSION)] = blend->indexed ? OPENGPU_TYPED_FRAGMENT_STATE_BLEND_DRAW_VERSION_INDEXED :
+        OPENGPU_TYPED_FRAGMENT_STATE_BLEND_DRAW_VERSION_SHARED;
+    f[F(BLEND_VERSION)] = blend->indexed ? OPENGPU_TYPED_FRAGMENT_STATE_BLEND_VERSION_INDEXED : 1;
+    if (blend->indexed) {
+        memcpy(&f[F(BLEND_BUFFERS0)], blend->buffers, sizeof(blend->buffers));
+        for (unsigned i = 0; i < 4; ++i)
+            f[F(BLEND_CONSTANT0) + i] = fp32(blend->constant[i]);
+    }
+    f[F(TESTS_VERSION)]=1;f[F(ENGINECOUNT)]=engines;
     f[F(FRAGMENT_VERSION)]=m->abi_version;f[F(FRAGMENT_IDENTITY_CONTEXT)]=s->d.context;
     f[F(FRAGMENT_IDENTITY_PASS)]=s->d.pass;f[F(FRAGMENT_IDENTITY_GENERATION)]=s->d.generation;
     f[F(FRAGMENT_SAMPLEMODE)]=s->frame.tile.sample_mode;f[F(FRAGMENT_VARYINGSLOTS)]=m->varying_slots;
@@ -474,7 +483,7 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_encode_source(
     }
     s->texture_count = r.texture_count;
     if(frame(s,&r.frame,runtime))goto fail;
-    for(unsigned i=0;i<r.state_count;i++)state(s,i,runtime->engines);
+    for(unsigned i=0;i<r.state_count;i++)state(s,i,runtime->engines,&r.blend);
     for(unsigned i=0;i<r.draw_count;i++)if(draw(s,draws+i,i))goto fail;
     for(unsigned i=0;i<r.range_count;i++)if(sequence(s,ranges+i,draws))goto fail;
     if(coverage(s,draws))goto fail;

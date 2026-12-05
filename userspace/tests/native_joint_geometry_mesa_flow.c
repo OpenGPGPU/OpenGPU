@@ -20,6 +20,7 @@
 #include "opengpu_texture_image_level_abi.h"
 #include "opengpu_texture_sampler_abi.h"
 #include "opengpu_buffer_texture.h"
+#include "opengpu_typed_fragment_state_abi.h"
 #include "../../scripts/native_joint_geometry_live_bridge.h"
 
 enum { WIDTH = 4, HEIGHT = 4, IMAGE_PITCH = 192,
@@ -40,7 +41,7 @@ static const uint32_t first_array_colors[] = {
 static struct native_kernel_session *session;
 static struct native_kernel_profile *profile;
 static const char *ordinary_session;
-static bool ordinary_preflight;
+static bool ordinary_preflight, ordinary_indexed_blend;
 static unsigned ordinary_syncobj, ordinary_waits;
 static struct opengpu_native_sample_runtime sample_profile;
 static struct {
@@ -54,6 +55,7 @@ static struct {
 } resolve_expected;
 static const char *sample_live_directory;
 static struct drm_opengpu_native_draw_plan sample_live_plan;
+static const struct pipe_blend_color indexed_blend_color = {.color = {0.25f, 0.5f, 0.75f, 0.125f}};
 struct feedback_draw_expectation {
     bool restore, discard;
     int error;
@@ -72,6 +74,26 @@ static struct feedback_draw_peer *feedback_peer;
 static int parameter(unsigned param, uint64_t *value)
 {
     return native_kernel_profile_query(profile, param, value);
+}
+
+static void check_indexed_blend(const struct drm_opengpu_submit_tessellation_joint *draw)
+{
+    const uint32_t *state = (const void *)(uintptr_t)draw->states;
+    /* Expected wire fields in order: enable, factors, equations, mask. */
+    const uint32_t buffers[] = {
+        1u | (11u << 1) | (1u << 5) | (1u << 9) | (2u << 17) | (13u << 23),
+        1u | (4u << 1) | (5u << 5) | (1u << 9) | (1u << 13) | (4u << 20) | (14u << 23),
+        1u | (1u << 5) | (1u << 13) | (3u << 23),
+        12u << 23,
+    };
+    const uint32_t types[] = {0, 0, 1, 1};
+#define GFS(field) OPENGPU_TYPED_FRAGMENT_STATE_##field##_WORD
+    assert(draw->state_count == 1 && state[GFS(VERSION)] == 2 && state[GFS(BLEND_VERSION)] == 2);
+    assert(state[GFS(FRAGMENT_COLORMASK)] == 15);
+    assert(!memcmp(&state[GFS(FRAGMENT_COLORTYPES0)], types, sizeof(types)));
+    assert(!memcmp(&state[GFS(BLEND_BUFFERS0)], buffers, sizeof(buffers)));
+    assert(!memcmp(&state[GFS(BLEND_CONSTANT0)], indexed_blend_color.color, sizeof(indexed_blend_color.color)));
+#undef GFS
 }
 
 static int submit_geometry(unsigned long request, void *argument)
@@ -109,6 +131,8 @@ static int submit_geometry(unsigned long request, void *argument)
         assert(!native_kernel_syncobj_register(session, draw->joint.out_syncobj));
     } else if (ordinary_session) {
         assert(!ordinary_syncobj && live_sync[draw->joint.out_syncobj]);
+        if (ordinary_indexed_blend)
+            check_indexed_blend(&draw->joint);
         assert(!native_kernel_syncobj_register(session, draw->joint.out_syncobj));
     }
     int ret = native_kernel_submit_joint_geometry(session, argument, NULL, NULL);
@@ -952,7 +976,8 @@ static void unbind_ordinary_textures(struct pipe_context *pipe, unsigned count)
 static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources, const char *directory,
                                  unsigned context, unsigned domain, bool cpu_preflight, bool attribute_capacity,
                                  enum patch_recipe patch, const struct feedback_link_case *feedback,
-                                 bool feedback_append, enum joint_geometry_texture_recipe texture_recipe)
+                                 bool feedback_append, enum joint_geometry_texture_recipe texture_recipe,
+                                 bool indexed_blend)
 {
     const bool instanced_patches = getenv("OPENGPU_TEST_INSTANCED_PATCHES") != NULL;
     const unsigned attributes = attribute_capacity ? WIDE_ATTRIBUTES : instanced_patches ? 2 : 1;
@@ -989,7 +1014,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     struct pipe_resource mipmapped = image_templ;
     mipmapped.last_level = 1;
     assert(!screen->resource_create(screen, &mipmapped));
-    const struct pipe_surface surface_templ = {.format = image_templ.format};
+    const enum pipe_format blended_formats[] = {PIPE_FORMAT_R32G32B32A32_FLOAT, PIPE_FORMAT_R8G8B8A8_SRGB,
+        PIPE_FORMAT_R32G32B32A32_UINT, PIPE_FORMAT_R32G32B32A32_UINT};
     struct pipe_framebuffer_state framebuffer = {.width = WIDTH, .height = HEIGHT, .samples = 4, .nr_cbufs = 4};
     char filename[4096];
     path(filename, directory, "original-inputs.json");
@@ -999,7 +1025,11 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         "\"records\":[{\"record\":0,\"domain\":%u,\"pass\":1,\"generation\":1,\"images\":[",
         context, cpu_preflight ? "true" : "false", domain);
     for (unsigned i = 0; i < 4; ++i) {
-        struct pipe_resource *texture = screen->resource_create(screen, &image_templ);
+        struct pipe_resource target = image_templ;
+        if (indexed_blend)
+            target.format = blended_formats[i];
+        const struct pipe_surface surface_templ = {.format = target.format};
+        struct pipe_resource *texture = screen->resource_create(screen, &target);
         assert(texture);
         unsigned handle = handle_of(texture);
         memset(bos[handle].data, 0xa5, bos[handle].size);
@@ -1008,9 +1038,23 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         union pipe_color_union color;
         for (unsigned c = 0; c < 4; ++c)
             color.ui[c] = 0x10203040u + 16 * i + c;
+        const uint8_t srgb[] = {0, 188, 255, 64};
+        unsigned sample_bytes = sizeof(color);
+        const void *expected = &color;
+        if (target.format == PIPE_FORMAT_R32G32B32A32_FLOAT)
+            color = (union pipe_color_union){.f = {0.125f, -0.25f, 0.5f, 0.375f}};
+        else if (target.format == PIPE_FORMAT_R8G8B8A8_SRGB) {
+            color = (union pipe_color_union){.f = {0.0f, 0.5f, 1.0f, 0.25f}};
+            expected = srgb;
+            sample_bytes = sizeof(srgb);
+        }
         pipe->clear_render_target(pipe, framebuffer.cbufs[i], &color, 0, 0, WIDTH, HEIGHT, false);
-        assert(!memcmp(bos[handle].data, color.ui, sizeof(color.ui)));
-        write_image(layout, i, texture, 0, WIDTH * HEIGHT * 4 * sizeof(color.ui));
+        const unsigned image_bytes = WIDTH * HEIGHT * target.nr_samples * sample_bytes;
+        for (unsigned byte = 0; byte < image_bytes; byte += sample_bytes)
+            assert(!memcmp(bos[handle].data + byte, expected, sample_bytes));
+        for (size_t byte = image_bytes; byte < bos[handle].size; ++byte)
+            assert(((const uint8_t *)bos[handle].data)[byte] == 0xa5);
+        write_image(layout, i, texture, 0, image_bytes);
         pipe_resource_reference(&texture, NULL);
     }
     fputs("]}]}\n", layout);
@@ -1018,6 +1062,24 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     pipe->set_framebuffer_state(pipe, &framebuffer);
 
     struct pipe_blend_state blend = {.rt = {{.colormask = PIPE_MASK_RGBA}}};
+    if (indexed_blend) {
+        blend = (struct pipe_blend_state){.independent_blend_enable = 1, .rt = {
+            {.blend_enable = 1, .rgb_func = PIPE_BLEND_REVERSE_SUBTRACT, .alpha_func = PIPE_BLEND_ADD,
+             .rgb_src_factor = PIPE_BLENDFACTOR_CONST_COLOR, .rgb_dst_factor = PIPE_BLENDFACTOR_ONE,
+             .alpha_src_factor = PIPE_BLENDFACTOR_ONE, .alpha_dst_factor = PIPE_BLENDFACTOR_ZERO,
+             .colormask = PIPE_MASK_R | PIPE_MASK_B | PIPE_MASK_A},
+            {.blend_enable = 1, .rgb_func = PIPE_BLEND_ADD, .alpha_func = PIPE_BLEND_MAX,
+             .rgb_src_factor = PIPE_BLENDFACTOR_SRC_ALPHA, .rgb_dst_factor = PIPE_BLENDFACTOR_INV_SRC_ALPHA,
+             .alpha_src_factor = PIPE_BLENDFACTOR_ONE, .alpha_dst_factor = PIPE_BLENDFACTOR_ONE,
+             .colormask = PIPE_MASK_G | PIPE_MASK_B | PIPE_MASK_A},
+            {.blend_enable = 1, .rgb_func = PIPE_BLEND_ADD, .alpha_func = PIPE_BLEND_ADD,
+             .rgb_src_factor = PIPE_BLENDFACTOR_ZERO, .rgb_dst_factor = PIPE_BLENDFACTOR_ONE,
+             .alpha_src_factor = PIPE_BLENDFACTOR_ZERO, .alpha_dst_factor = PIPE_BLENDFACTOR_ONE,
+             .colormask = PIPE_MASK_R | PIPE_MASK_G},
+            {.colormask = PIPE_MASK_B | PIPE_MASK_A},
+        }};
+        pipe->set_blend_color(pipe, &indexed_blend_color);
+    }
     void *blend_state = pipe->create_blend_state(pipe, &blend);
     assert(blend_state);
     pipe->bind_blend_state(pipe, blend_state);
@@ -1094,6 +1156,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     } else {
         ordinary_session = directory;
         ordinary_preflight = cpu_preflight;
+        ordinary_indexed_blend = indexed_blend;
         native_sync_wait = ordinary_wait;
         pipe->draw_vbo(pipe, &info, 0, NULL, &draw, 1);
         assert(ordinary_syncobj && ordinary_waits == 1 && (!index_size || indices.resource->reference.count == 1));
@@ -1853,6 +1916,7 @@ int main(int argc, char **argv)
     const int ordinary_gather = draw_option_domain(option, "--ordinary-gather-textures-");
     const int ordinary_shadow = draw_option_domain(option, "--ordinary-shadow-gather-textures-");
     const int ordinary_border = draw_option_domain(option, "--ordinary-border-textures-");
+    const int blend_domain = draw_option_domain(option, "--ordinary-indexed-blend-");
     if (ordinary_arrays >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
     if (ordinary_buffer >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_BUFFER;
     if (ordinary_ms >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
@@ -1904,6 +1968,8 @@ int main(int argc, char **argv)
         ordinary_domain = ordinary_shadow;
     if (ordinary_border >= 0)
         ordinary_domain = ordinary_border;
+    if (blend_domain >= 0)
+        ordinary_domain = blend_domain;
     if (ordinary_full >= 0)
         ordinary_domain = ordinary_full;
     if (ordinary_mixed >= 0)
@@ -1954,6 +2020,7 @@ int main(int argc, char **argv)
               "--ordinary-sampler-arrays-N|--ordinary-buffer-textures-N|--ordinary-multisample-textures-N|"
               "--ordinary-layered-textures-N|--ordinary-gather-textures-N|--ordinary-shadow-gather-textures-N|"
               "--ordinary-border-textures-N|"
+              "--ordinary-indexed-blend-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N|"
               "--checked-textures|--buffer-textures|--gather-textures|--layered-textures|--multisample-textures|--border-textures|--sampler-arrays] "
               "[--gjp3-profile|--gjp4-profile] [--hold-companion-read [--paired-recovery]]\n",
@@ -2004,7 +2071,7 @@ int main(int argc, char **argv)
             check_feedback_link(pipe, argv[1]);
         else
             submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight, attribute_capacity,
-                patch, feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append, texture_recipe);
+                patch, feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append, texture_recipe, blend_domain >= 0);
         pipe->destroy(pipe);
         screen->destroy(screen);
         assert(!native_kernel_session_destroy(session));

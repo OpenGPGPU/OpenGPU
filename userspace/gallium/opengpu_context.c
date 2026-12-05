@@ -29,6 +29,7 @@
 #include "opengpu_native_joint_build_source.h"
 #include "opengpu_texture_image_level_abi.h"
 #include "opengpu_texture_sampler_abi.h"
+#include "opengpu_typed_fragment_state_abi.h"
 #include "util/ralloc.h"
 #include "opengpu_native_sample_program.h"
 #endif
@@ -2880,19 +2881,13 @@ static int clear_joint_color(struct opengpu_context *ctx, struct opengpu_resourc
     uint8_t *map = pipe_opengpu_resource_map(resource->gpu);
     if (!map)
         return -1;
-    uint32_t packed[4];
-    if (resource->base.format == PIPE_FORMAT_R8G8B8A8_UNORM) {
-        union util_color rgba;
-        util_pack_color(color->f, resource->base.format, &rgba);
-        packed[0] = rgba.ui[0];
-    } else {
-        memcpy(packed, color->ui, sizeof(packed));
-    }
+    union util_color packed;
+    util_pack_color_union(resource->base.format, &packed, color);
     for (unsigned row = y; row < y + height; ++row) {
         uint8_t *destination = map + level->offset + (size_t)row * level->row_pitch +
             (size_t)x * pixel_bytes;
         for (size_t byte = 0; byte < (size_t)width * pixel_bytes; byte += sample_bytes)
-            memcpy(destination + byte, packed, sample_bytes);
+            memcpy(destination + byte, &packed, sample_bytes);
     }
     return sync_mapped_resource(ctx, resource->gpu);
 }
@@ -4893,10 +4888,34 @@ discard_raster:
     return 0;
 }
 
+#define JOINT_BLEND_SHIFT(field) OPENGPU_TYPED_FRAGMENT_STATE_BLEND_BUFFER_##field##_SHIFT
+static int capture_joint_blend(const struct pipe_rt_blend_state *rt, uint32_t *packed)
+{
+    *packed = (uint32_t)rt->colormask << JOINT_BLEND_SHIFT(CHANNEL_MASK);
+    if (!rt->blend_enable)
+        return 0;
+    unsigned src_rgb, dst_rgb, src_alpha, dst_alpha;
+    if (rt->rgb_func > PIPE_BLEND_MAX || rt->alpha_func > PIPE_BLEND_MAX ||
+        hw_blend_factor(rt->rgb_src_factor, &src_rgb) ||
+        hw_blend_factor(rt->rgb_dst_factor, &dst_rgb) ||
+        hw_blend_factor(rt->alpha_src_factor, &src_alpha) ||
+        hw_blend_factor(rt->alpha_dst_factor, &dst_alpha)) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    *packed |= 1u << JOINT_BLEND_SHIFT(ENABLE) |
+        src_rgb << JOINT_BLEND_SHIFT(SRC_RGB) | dst_rgb << JOINT_BLEND_SHIFT(DST_RGB) |
+        src_alpha << JOINT_BLEND_SHIFT(SRC_ALPHA) | dst_alpha << JOINT_BLEND_SHIFT(DST_ALPHA) |
+        (uint32_t)rt->rgb_func << JOINT_BLEND_SHIFT(EQUATION_RGB) |
+        (uint32_t)rt->alpha_func << JOINT_BLEND_SHIFT(EQUATION_ALPHA);
+    return 0;
+}
+#undef JOINT_BLEND_SHIFT
+
 static int capture_joint_frame(const struct opengpu_context *ctx,
     const struct opengpu_native_fragment_metadata_v2 *fragment,
     const struct opengpu_native_frame_limits *limits, struct opengpu_native_joint_frame *frame,
-    struct opengpu_native_tile_layout *tile)
+    struct opengpu_native_joint_blend *indexed_blend, struct opengpu_native_tile_layout *tile)
 {
     if (!ctx->width || !ctx->height || ctx->zsbuf || ctx->dsa.depth_enabled ||
         ctx->dsa.stencil[0].enabled || ctx->dsa.stencil[1].enabled ||
@@ -4917,11 +4936,15 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
         unsigned samples = resource && resource->base.nr_samples ? resource->base.nr_samples : 1;
         if (!resource || !resource->joint_color || resource->base.screen != ctx->base.screen ||
             ctx->width > surface->width || ctx->height > surface->height ||
-            (request.samples && request.samples != samples) || blend->blend_enable ||
-            ((fragment->output_color_mask & (1u << i)) && fragment->color_types[i] != 1)) {
+            (request.samples && request.samples != samples) ||
+            ((fragment->output_color_mask & (1u << i)) &&
+             fragment->color_types[i] != util_format_is_pure_uint(surface->format))) {
             errno = ENOTSUP;
             return -1;
         }
+        if (capture_joint_blend(blend, &indexed_blend->buffers[i]))
+            return -1;
+        indexed_blend->indexed |= blend->blend_enable;
         const struct opengpu_image_level *level = &resource->image.level[0];
         request.samples = samples;
         request.color_mask |= 1u << i;
@@ -4947,6 +4970,7 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
     frame->samples = request.samples;
     frame->color_mask = request.color_mask;
     frame->tile_log2 = tile->tile_log2;
+    memcpy(indexed_blend->constant, ctx->blend_color.color, sizeof(indexed_blend->constant));
     return 0;
 }
 
@@ -5669,7 +5693,7 @@ static int submit_joint_draw(struct opengpu_context *ctx, const struct pipe_draw
     };
     struct opengpu_native_joint_frame *frame = &request.frame;
     struct opengpu_native_tile_layout tile;
-    if (capture_joint_frame(ctx, &shader->fragment.metadata, limits, frame, &tile))
+    if (capture_joint_frame(ctx, &shader->fragment.metadata, limits, frame, &request.blend, &tile))
         return -1;
 
     const uint64_t vertex_bytes = (7 + 4 * shader->vertex_layout.attributes +

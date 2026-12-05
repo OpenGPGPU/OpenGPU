@@ -186,7 +186,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            patch_endpoints=False, tessellation_mode=None, full_input_patch=False,
                            checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
                            multisample_textures=False, border_textures=False, sampler_arrays=False,
-                           shadow_gather_textures=False):
+                           shadow_gather_textures=False, indexed_blend=False):
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     dynamic_levels = tessellation_mode in DYNAMIC_LEVEL_MODES
     amplification_level = AMPLIFICATION_LEVELS.get(tessellation_mode)
@@ -241,6 +241,14 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
         output = ('gl_SampleMask[0]=gl_SampleMaskIn[0]&5;' if pixel_mask else
                   'color0^=uvec4(floatBitsToUint(gl_PointCoord.x)^floatBitsToUint(gl_PointCoord.y));')
         fragment.write_text(fragment.read_text().replace('color1=color0;', output + 'color1=color0;'))
+        if indexed_blend:
+            fragment.write_text(fragment.read_text()
+                .replace('out uvec4 color0;', 'out vec4 color0;')
+                .replace('out uvec4 color1;', 'out vec4 color1;')
+                .replace('color0=forwarded', 'uvec4 signature=forwarded')
+                .replace('color1=color0;color2=color0;color3=color0;',
+                         'color0=vec4(0.5,-0.125,1.5,0.75);color1=vec4(0.25,0.125,0.625,0.5);'
+                         'color2=signature;color3=signature;'))
         geometry = directory / f'{name}.geom'
         text = geometry.read_text().replace('layout(line_strip,max_vertices=2)', 'layout(points,max_vertices=2)')
         if uniform_rebind and domain == 'quads':
@@ -532,6 +540,8 @@ def main():
                                    help='generate a sixteen-entry sampler array rooted at API unit 80')
     geometry_textures.add_argument('--geometry-shadow-gather-textures', action='store_true',
                                    help='generate linked five-stage depth comparisons through shadow gather')
+    geometry_textures.add_argument('--geometry-indexed-blend', action='store_true',
+                                   help='generate original fragment exports for float, sRGB and integer MRT')
     ap.add_argument('--geometry-patch-endpoints', action='store_true',
                     help='generate the original TES endpoint and source mutation shaders')
     ap.add_argument('--geometry-full-input-patch', action='store_true',
@@ -569,11 +579,11 @@ def main():
         ap.error('--geometry-feedback requires --joint-geometry-producer')
     if (a.geometry_checked_textures or a.geometry_buffer_textures or a.geometry_gather_textures or
         a.geometry_layered_textures or a.geometry_multisample_textures or a.geometry_border_textures or
-        a.geometry_sampler_arrays or a.geometry_shadow_gather_textures) and (
+        a.geometry_sampler_arrays or a.geometry_shadow_gather_textures or a.geometry_indexed_blend) and (
             not a.joint_geometry_producer or not a.geometry_pixel_mask or
             a.geometry_feedback or a.geometry_full_patch or a.geometry_mixed_patch or a.geometry_uniform_rebind or
             a.geometry_vertex_mutation or a.geometry_attribute_capacity):
-        ap.error('the geometry texture cases require the standard joint geometry pixel mask producer')
+        ap.error('the geometry texture and blend cases require the standard joint geometry pixel mask producer')
     if a.five_chain_handoff:a.five_chain_only=True
     out=a.build.resolve();out.mkdir(parents=True,exist_ok=a.reuse_objects)
     mesa=Path(os.environ['OPENGPU_MESA_DIR']).resolve();mb=Path(os.environ['OPENGPU_MESA_BUILD']).resolve()
@@ -724,7 +734,8 @@ def main():
                                gather_textures=a.geometry_gather_textures, layered_textures=a.geometry_layered_textures,
                                multisample_textures=a.geometry_multisample_textures, border_textures=a.geometry_border_textures,
                                sampler_arrays=a.geometry_sampler_arrays,
-                               shadow_gather_textures=a.geometry_shadow_gather_textures)
+                               shadow_gather_textures=a.geometry_shadow_gather_textures,
+                               indexed_blend=a.geometry_indexed_blend)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,
