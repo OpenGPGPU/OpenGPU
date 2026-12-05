@@ -204,24 +204,26 @@ private[graphics] class TextureImageFetchDecoder extends Module {
   private val result = Reg(new TypedColorDecodeResult); private val c = RegInit(0.U(2.W))
   private val raw = Reg(UInt(32.W)); private val bits = Reg(UInt(6.W)); private val encoding = Reg(UInt(4.W))
   private val blockRgba = Reg(Vec(4, UInt(12.W)))
-  private val astcRgba = Reg(Vec(4, UInt(8.W))); private val astcMode = RegInit(false.B)
+  private val astcRgba = Reg(Vec(4, UInt(16.W))); private val astcMode = RegInit(false.B)
   private val block = Module(new TextureCompressedBlockDecoder)
-  private val astc = Module(new AstcLdrGeneralBlockUnit)
+  private val astc = Module(new AstcLdrGeneralBlockUnit(selectedTexel = true))
   astc.io.in.valid := phase === State.offerAstc; astc.io.in.bits.tag := request.tag
   astc.io.in.bits.block := request.value
   astc.io.in.bits.blockWidth := TextureImageFormat.blockWidth(request.format)
   astc.io.in.bits.blockHeight := TextureImageFormat.blockHeight(request.format)
   astc.io.in.bits.srgb := TextureImageFormat.srgb(request.format)
+  astc.io.in.bits.coordinate.get.x := request.blockX
+  astc.io.in.bits.coordinate.get.y := request.blockY
   astc.io.out.ready := phase === State.waitAstc
   when(phase === State.offerAstc && astc.io.in.fire) { phase := State.waitAstc }
   when(phase === State.waitAstc && astc.io.out.fire) {
     assert(astc.io.out.bits.tag === request.tag)
-    when(astc.io.out.bits.status =/= 0.U) { result.status := 1.U; phase := State.respond }
-      .otherwise {
-        val idx = (request.blockY * TextureImageFormat.blockWidth(request.format) + request.blockX)(7, 0)
-        for (c <- 0 until 4) astcRgba(c) := astc.io.out.bits.rgba8(idx)(c)
-        phase := State.select
-      }
+    astcRgba := Mux(
+      astc.io.out.bits.status === AstcLdrGeneralStatus.ok.U,
+      astc.io.out.bits.rgba16.get,
+      AstcLdrColor.error
+    )
+    phase := State.select
   }
   block.io.in.valid := phase === State.offerBlock; block.io.in.bits.raw := request.value
   block.io.in.bits.codec := TextureImageFormat.codec(request.format);
@@ -248,7 +250,9 @@ private[graphics] class TextureImageFetchDecoder extends Module {
     result.colorType := TextureImageFormat.kind(io.in.bits.format); c := 0.U
     val astcFmt = TextureImageFormat.codec(io.in.bits.format) === 6.U
     astcMode := astcFmt
-    when(TextureImageFormat.valid(io.in.bits.format)) {
+    val astcCoordinateValid = io.in.bits.blockX < TextureImageFormat.blockWidth(io.in.bits.format) &&
+      io.in.bits.blockY < TextureImageFormat.blockHeight(io.in.bits.format)
+    when(TextureImageFormat.valid(io.in.bits.format) && (!astcFmt || astcCoordinateValid)) {
       phase := Mux(
         astcFmt,
         State.offerAstc,
@@ -265,15 +269,17 @@ private[graphics] class TextureImageFetchDecoder extends Module {
       blockRgba(c).asSInt.pad(32).asUInt,
       blockRgba(c).pad(32)
     )
+    val srgb = TextureImageFormat.srgb(request.format)
+    val astcChannel = astcRgba(c)
     raw := Mux(
       astcMode,
-      astcRgba(c).pad(32),
+      Mux(srgb, astcChannel(15, 8), AstcLdrColor.linearToHalf(astcChannel)).pad(32),
       Mux(TextureImageFormat.block4x4(request.format), compressed, uncompressed)
     )
-    bits := Mux(astcMode, 8.U(6.W), width)
+    bits := Mux(astcMode, Mux(srgb, 8.U, 16.U), width)
     encoding := Mux(
       astcMode,
-      Mux(TextureImageFormat.srgb(request.format), 12.U(4.W), 0.U(4.W)),
+      Mux(srgb, 12.U(4.W), 3.U(4.W)),
       TextureImageFormat.encoding(request.format)
     )
     present := Mux(astcMode, true.B, width =/= 0.U); alpha := c === 3.U

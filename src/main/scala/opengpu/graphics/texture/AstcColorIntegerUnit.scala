@@ -172,7 +172,8 @@ class AstcColorIntegerUnit extends Module {
 
   when(io.in.fire) {
     request := io.in.bits; result := 0.U.asTypeOf(result); result.tag := io.in.bits.tag
-    stream := Reverse(io.in.bits.block); index := 0.U; offset := io.in.bits.bitOffset.pad(8)
+    // Color integers grow from the header toward the weight stream.
+    stream := io.in.bits.block; index := 0.U; offset := io.in.bits.bitOffset.pad(8)
     lcounter := 0.U; hcounter := 0.U; resultIndex := 0.U
     ms.foreach(_ := 0.U); tq.foreach(_ := 0.U)
     count := io.in.bits.integerCount

@@ -15,12 +15,13 @@ class AstcLdrBlockDecoderSpec extends AnyFlatSpec {
       a: Int,
       hdr: Boolean = false,
       reserved: Boolean = true,
-      pattern: Int = 0x1fc
+      pattern: Int = 0x1fc,
+      extent: Seq[Int] = Seq.fill(4)(8191)
   ): BigInt = {
     var w = BigInt(0)
     w |= BigInt(r & 0xffff) << 64; w |= BigInt(g & 0xffff) << 80; w |= BigInt(b & 0xffff) << 96;
     w |= BigInt(a & 0xffff) << 112
-    w |= ((BigInt(1) << 52) - 1) << 12 // every void-extent coordinate bit set: extent ignored
+    extent.zipWithIndex.foreach { case (coordinate, i) => w |= BigInt(coordinate) << (12 + 13 * i) }
     w = w | (if (reserved) BigInt(0xc00) else BigInt(0x400))
     w = w | (if (hdr) BigInt(0x200) else BigInt(0))
     w |= BigInt(pattern & 0x1ff)
@@ -57,6 +58,9 @@ class AstcLdrBlockDecoderSpec extends AnyFlatSpec {
       assert(run(block(1, 2, 3, 4, hdr = true)) == (2, false, error))
       assert(run(block(1, 2, 3, 4, reserved = false)) == (2, false, error))
       assert(run(block(1, 2, 3, 4, pattern = 0x000)) == (1, false, error))
+      assert(run(block(0xffff, 0, 0, 0xffff, extent = Seq(1, 8191, 0, 6000))) == red)
+      assert(run(block(1, 2, 3, 4, extent = Seq(2, 2, 3, 5))) == (2, false, error))
+      assert(run(block(1, 2, 3, 4, extent = Seq(2, 4, 5, 3))) == (2, false, error))
       info("ASTC_VOID_EXTENT ldr=true unorm16Exact=true hdrRejected=true reservedRejected=true nonVoidUnsupported=true")
     }
   }

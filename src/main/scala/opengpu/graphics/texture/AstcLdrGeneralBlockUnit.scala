@@ -6,25 +6,42 @@ import chisel3.util._
 /** General ASTC LDR 2D block decoder.
   *
   * Chains the validated block-mode, weight-grid, color-endpoint format, color-integer, per-partition assembly,
-  * partition-pattern, weight-infill and endpoint owners. It decodes one block into up to 144 UNORM8 texels, handling
-  * void-extent constant colors, partitions and dual-plane weights. HDR/reserved blocks and malformed sequences publish
-  * the invalid status with zero texels. sRGB blocks select the half-step endpoint expansion.
+  * partition-pattern, weight-infill and endpoint owners. Texture fetch decodes the addressed texel at UNORM16
+  * precision. The block interface provides up to 144 UNORM8 texels. A texel in an HDR partition uses the error color.
+  * Structurally invalid blocks publish the invalid status.
   */
 object AstcLdrGeneralStatus { val ok = 0; val invalid = 1 }
 
-class AstcLdrGeneralRequest extends Bundle {
-  val tag = UInt(8.W); val block = UInt(128.W)
-  val blockWidth = UInt(4.W); val blockHeight = UInt(4.W); val srgb = Bool()
-}
-class AstcLdrGeneralResult extends Bundle {
-  val tag = UInt(8.W); val status = UInt(2.W); val texels = UInt(8.W)
-  val rgba8 = Vec(144, Vec(4, UInt(8.W)))
+private[graphics] object AstcLdrColor {
+  def error: Vec[UInt] = VecInit(65535.U(16.W), 0.U(16.W), 65535.U(16.W), 65535.U(16.W))
+
+  // Linear LDR uses C / 65536 rounded toward zero to binary16, with full scale mapped to 1.
+  def linearToHalf(value: UInt): UInt = {
+    val leading = PriorityEncoder(Reverse(value))
+    val aligned = (value << leading)(15, 0)
+    val normal = Cat(0.U(1.W), (14.U(5.W) - leading)(4, 0), aligned(14, 5))
+    val subnormal = Cat(0.U(6.W), value(1, 0), 0.U(8.W))
+    Mux(value.andR, "h3c00".U, Mux(value < 4.U, subnormal, normal))
+  }
 }
 
-class AstcLdrGeneralBlockUnit extends Module {
+class AstcLdrTexelCoordinate extends Bundle { val x = UInt(4.W); val y = UInt(4.W) }
+
+class AstcLdrGeneralRequest(selectedTexel: Boolean = false) extends Bundle {
+  val tag = UInt(8.W); val block = UInt(128.W)
+  val blockWidth = UInt(4.W); val blockHeight = UInt(4.W); val srgb = Bool()
+  val coordinate = Option.when(selectedTexel)(new AstcLdrTexelCoordinate)
+}
+class AstcLdrGeneralResult(selectedTexel: Boolean = false) extends Bundle {
+  val tag = UInt(8.W); val status = UInt(2.W); val texels = UInt(8.W)
+  val rgba8 = Option.when(!selectedTexel)(Vec(144, Vec(4, UInt(8.W))))
+  val rgba16 = Option.when(selectedTexel)(Vec(4, UInt(16.W)))
+}
+
+class AstcLdrGeneralBlockUnit(selectedTexel: Boolean = false) extends Module {
   val io = IO(new Bundle {
-    val in = Flipped(Decoupled(new AstcLdrGeneralRequest))
-    val out = Decoupled(new AstcLdrGeneralResult)
+    val in = Flipped(Decoupled(new AstcLdrGeneralRequest(selectedTexel)))
+    val out = Decoupled(new AstcLdrGeneralResult(selectedTexel))
     val busy = Output(Bool())
   })
   private object State extends ChiselEnum {
@@ -32,8 +49,8 @@ class AstcLdrGeneralBlockUnit extends Module {
         partSend, partWait, infillSend, infillWait, epSend, epWait, respond = Value
   }
   private val phase = RegInit(State.idle)
-  private val request = Reg(new AstcLdrGeneralRequest)
-  private val result = Reg(new AstcLdrGeneralResult)
+  private val request = Reg(new AstcLdrGeneralRequest(selectedTexel))
+  private val result = Reg(new AstcLdrGeneralResult(selectedTexel))
   private val block = Reg(UInt(128.W)); private val bw = Reg(UInt(4.W)); private val bh = Reg(UInt(4.W))
   private val srgb = Reg(Bool()); private val partitions = Reg(UInt(3.W)); private val dual = Reg(Bool())
   private val gridX = Reg(UInt(4.W)); private val gridY = Reg(UInt(4.W)); private val weightBits = Reg(UInt(7.W))
@@ -42,7 +59,6 @@ class AstcLdrGeneralBlockUnit extends Module {
   private val weights = Reg(Vec(64, UInt(7.W)))
   private val x = Reg(UInt(4.W)); private val y = Reg(UInt(4.W))
   private val partIndex = Reg(UInt(2.W)); private val weight0 = Reg(UInt(7.W)); private val weight1 = Reg(UInt(7.W))
-  private val status = Reg(UInt(2.W))
 
   io.in.ready := phase === State.idle; io.out.valid := phase === State.respond; io.out.bits := result
   io.busy := phase =/= State.idle
@@ -107,27 +123,33 @@ class AstcLdrGeneralBlockUnit extends Module {
   ep.io.in.bits.srgb := srgb
   ep.io.out.ready := phase === State.epWait
 
-  private val lastTexel = x === bw - 1.U && y === bh - 1.U
-  private val voidLdr = !block(9)
-  private val voidReserved = block(11) && block(10)
+  private val lastTexel = selectedTexel.B || (x === bw - 1.U && y === bh - 1.U)
+  private def texelCount: UInt = if (selectedTexel) 1.U else bw * bh
   private def fillVoid(): Unit = {
-    val r = (block(79, 64) >> 8)(7, 0); val g = (block(95, 80) >> 8)(7, 0)
-    val b = (block(111, 96) >> 8)(7, 0); val a = (block(127, 112) >> 8)(7, 0)
-    for (i <- 0 until 144) result.rgba8(i) := VecInit(r, g, b, a)
-    result.texels := bw * bh
+    val channels = VecInit((0 until 4).map(c => block(79 + 16 * c, 64 + 16 * c)))
+    result.rgba16.foreach(_ := channels)
+    result.rgba8.foreach(_.foreach(_ := VecInit(channels.map(_(15, 8)))))
+    result.texels := texelCount
   }
   private def fail(): Unit = {
-    status := AstcLdrGeneralStatus.invalid.U; result.status := AstcLdrGeneralStatus.invalid.U; phase := State.respond
+    result.status := AstcLdrGeneralStatus.invalid.U; phase := State.respond
   }
   private def storeTexel(): Unit = {
-    val idx = (y * bw + x)(7, 0)
-    for (c <- 0 until 4) result.rgba8(idx)(c) := ep.io.out.bits.rgba8(c)
+    val channels = Mux(ep.io.out.bits.status === AstcLdrEndpointStatus.ok.U, ep.io.out.bits.rgba, AstcLdrColor.error)
+    result.rgba16.foreach(_ := channels)
+    result.rgba8.foreach { pixels =>
+      val idx = (y * bw + x)(7, 0)
+      pixels(idx) := VecInit(channels.map(_(15, 8)))
+    }
   }
 
   when(io.in.fire) {
     request := io.in.bits; block := io.in.bits.block; bw := io.in.bits.blockWidth; bh := io.in.bits.blockHeight
     srgb := io.in.bits.srgb; result := 0.U.asTypeOf(result); result.tag := io.in.bits.tag
-    status := 0.U; phase := State.modeSend
+    val coord = io.in.bits.coordinate
+    x := coord.map(_.x).getOrElse(0.U); y := coord.map(_.y).getOrElse(0.U)
+    val fits = coord.map(p => p.x < io.in.bits.blockWidth && p.y < io.in.bits.blockHeight).getOrElse(true.B)
+    when(fits) { phase := State.modeSend }.otherwise { fail() }
   }
   switch(phase) {
     is(State.modeSend) { phase := State.modeWait }
@@ -138,7 +160,7 @@ class AstcLdrGeneralBlockUnit extends Module {
         weightBits := mode.io.out.bits.weightBits
         when(mode.io.out.bits.status =/= 0.U) { fail() }
           .elsewhen(mode.io.out.bits.voidExtent) {
-            when(voidLdr && voidReserved) { fillVoid(); result.status := 0.U; phase := State.respond }
+            when(AstcVoidExtent.legalLdr(block)) { fillVoid(); result.status := 0.U; phase := State.respond }
               .otherwise { fail() }
           }
           .otherwise { phase := State.gridSend }
@@ -157,13 +179,7 @@ class AstcLdrGeneralBlockUnit extends Module {
       when(fmt.io.out.fire) {
         formats := fmt.io.out.bits.formats; plane2 := fmt.io.out.bits.plane2Component
         partitionIndex := fmt.io.out.bits.partitionIndex
-        val fmtIn = fmt.io.out.bits.formats
-        def cemOk(f: UInt) =
-          f === 0.U || f === 1.U || f === 4.U || f === 5.U || f === 6.U || f === 8.U || f === 9.U || f === 10.U || f === 12.U || f === 13.U
-        val cemsOk = (0 until 4)
-          .map { i => Mux(fmt.io.out.bits.partitions > i.U, cemOk(fmtIn(i)), true.B) }
-          .reduce((a, b) => a && b)
-        when(fmt.io.out.bits.status =/= 0.U || !cemsOk) { fail() }.otherwise { phase := State.colorSend }
+        when(fmt.io.out.bits.status =/= 0.U) { fail() }.otherwise { phase := State.colorSend }
       }
     }
     is(State.colorSend) { phase := State.colorWait }
@@ -177,7 +193,7 @@ class AstcLdrGeneralBlockUnit extends Module {
       when(asm.io.out.fire) {
         endpoints := asm.io.out.bits.endpoints
         when(asm.io.out.bits.status =/= 0.U) { fail() }
-          .otherwise { x := 0.U; y := 0.U; phase := State.texInit }
+          .otherwise { phase := State.texInit }
       }
     }
     is(State.texInit) { phase := State.partSend }
@@ -201,14 +217,11 @@ class AstcLdrGeneralBlockUnit extends Module {
     is(State.epSend) { phase := State.epWait }
     is(State.epWait) {
       when(ep.io.out.fire) {
-        when(ep.io.out.bits.status =/= 0.U) { fail() }
+        storeTexel()
+        when(lastTexel) { result.texels := texelCount; result.status := 0.U; phase := State.respond }
           .otherwise {
-            storeTexel()
-            when(lastTexel) { result.texels := bw * bh; result.status := 0.U; phase := State.respond }
-              .otherwise {
-                when(x === bw - 1.U) { x := 0.U; y := y + 1.U }.otherwise { x := x + 1.U }
-                phase := State.partSend
-              }
+            when(x === bw - 1.U) { x := 0.U; y := y + 1.U }.otherwise { x := x + 1.U }
+            phase := State.partSend
           }
       }
     }
