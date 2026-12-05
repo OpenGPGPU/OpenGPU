@@ -21,7 +21,7 @@ class MemoryNativeLayeredGraphicsPipeline(
     fragmentImageAvailable: Boolean
 ) extends Module {
   require(native.nativeGeometry && native.translateImageViews && native.pagedCapacity == 65536)
-  private val p = native.windowVertex; private val f = native.fragment; private val engines = native.engines
+  private val p = native.vertex; private val f = native.fragment; private val engines = native.engines
   private val renderGraphics = native.renderGraphics(g)
   val memoryTransactions = MemoryNativeBinnedGraphicsPipeline.transactions(native)
   private val renderBase = MemoryNativeBinnedGraphicsPipeline.renderBase

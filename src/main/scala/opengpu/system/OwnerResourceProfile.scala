@@ -78,7 +78,10 @@ object OwnerResourceProfile {
   val samplePixelMaskStageId = id + "-sample-pixel-mask-stage"
   val samplePixelMaskStageName = sampleStageName + "-pixel-mask"
   val samplePixelMaskStage: NativeAlignmentHostConfig =
-    sampleRasterMaskStage.copy(native = sampleRasterMaskStage.native.copy(fragmentPixelMask = true))
+    sampleRasterMaskStage.copy(native = sampleRasterMaskStage.native.copy(
+      fragmentPixelMask = true,
+      vertex = sampleRasterMaskStage.native.vertex.copy(clipPolygonCoverage = true)
+    ))
 
   val imageFloatStageId = id + "-image-float-stage"
   val imageFloatStageName = "geometry-compute-sample-image-float"
