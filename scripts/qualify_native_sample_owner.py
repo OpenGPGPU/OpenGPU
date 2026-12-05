@@ -18,7 +18,8 @@ import uuid
 
 from native_sample_compiler_inputs import snapshot, check_dependencies, sha256
 from native_sample_owner_protocol import strict_json
-from native_sample_owner_oracle import CASES, INTERPOLATION_CASE, program, case_owner_profile
+from native_sample_owner_oracle import (ALPHA_COVERAGE_CASE, ALPHA_COVERAGE_TILES_CASE, CASES,
+                                        INTERPOLATION_CASE, SHADER_CASES, program, case_owner_profile)
 from owner_resource_contract import SAMPLE_PROFILE, NATIVE_SAMPLE_FACTORY_CONTRACTS
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 
@@ -117,7 +118,7 @@ def run_build(args, *, gpu, source, temporary, image):
 def compiled_outputs(cpu):
     paths = [cpu/'live/native-sample-live-producer']
     require(os.access(regular(paths[0]),os.X_OK), 'actual Linux sample producer is not executable')
-    for case in CASES:
+    for case in SHADER_CASES:
         for version in ((6,) if case == INTERPOLATION_CASE else (6,7)):
             path = regular(cpu/'programs'/f'{case}-abi{version}.ognsf')
             if version == 6:
@@ -126,16 +127,24 @@ def compiled_outputs(cpu):
     return {str(path):sha256(regular(path)) for path in paths}
 
 
+def compiled_program(cpu, case):
+    source = ALPHA_COVERAGE_CASE if case == ALPHA_COVERAGE_TILES_CASE else case
+    return cpu/'programs'/f'{source}-abi6.ognsf'
+
+
 def producer_command(args, *, gpu, source, cpu, image, name, case, samples):
     require(case in CASES and samples in (1,2,4), 'unknown original sample source/sample count')
     return docker_command(args,gpu=gpu,source=source,image=image,name=name,writable='{ipc}')+[
-        str(cpu/'live/native-sample-live-producer'),str(cpu/'programs'/f'{case}-abi6.ognsf'),
+        str(cpu/'live/native-sample-live-producer'),str(compiled_program(cpu, case)),
         '{ipc}/profile.bin','{ipc}',str(samples),case]
 
 
 def case_matrix(case, samples):
     require(case == 'all' or case in CASES, 'unknown original sample source')
     require(samples in ('all','1','2','4'), 'invalid sample selection')
+    if case == ALPHA_COVERAGE_TILES_CASE:
+        require(samples in ('all', '4'), 'four-tile alpha coverage requires four samples')
+        return ((case, 4),)
     selected = (name for name in CASES if case_owner_profile(name) == SAMPLE_PROFILE) if case == 'all' else (case,)
     counts = (1,2,4) if samples == 'all' else (int(samples),)
     return tuple((name,count) for name in selected for count in counts)
@@ -153,7 +162,7 @@ def run_case(args, *, gpu, source, cpu, temporary, image, case, samples):
             '--executor',args.executor,'--executor-qualification',args.executor_qualification,
             '--executor-checker',args.executor_checker,'--executor-checker-python',args.executor_checker_python,
             '--bridge-command',argv_file,'--bridge-container-name',name,
-            '--program',cpu/'programs'/f'{case}-abi6.ognsf','--case',case,'--samples',str(samples),
+            '--program',compiled_program(cpu, case),'--case',case,'--samples',str(samples),
             '--timeout',str(args.timeout)],
             start_new_session=True,env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',TMPDIR=str(temporary)))
         require(process.wait() == 0, 'actual original ESSL sample case failed: '+case+'/'+str(samples))
@@ -176,11 +185,13 @@ def main():
     parser.add_argument('--library-directory',type=Path,default=gpu/'depends/aarch64-root/lib')
     parser.add_argument('--compiler-image',default='gpu-gtk-ci-check:latest')
     parser.add_argument('--case',choices=('all',*CASES),default='all',
-        help='all selects GSS1; alpha-to-coverage selects GSS2; explicit-interpolation selects GSS3')
+        help='all selects GSS1; alpha-to-coverage selects GSS2; explicit-interpolation and '
+             'alpha-to-coverage-tiles select GSS3')
     parser.add_argument('--samples',choices=('all','1','2','4'),default='all')
     parser.add_argument('--timeout',type=int,default=3600)
     args = parser.parse_args()
     require(0 < args.timeout <= 86400,'timeout must be 1..86400 seconds')
+    matrix = case_matrix(args.case, args.samples)
     for key in ('executor','executor_qualification','executor_checker'):
         setattr(args,key,getattr(args,key).absolute())
     identity,sources = checked_inputs(args)
@@ -212,7 +223,7 @@ def main():
                 'actual compiler inputs changed during original ESSL build')
         check_dependencies(cpu,source,compiler,sources)
         outputs = compiled_outputs(cpu)
-        for case,count in case_matrix(args.case,args.samples):
+        for case,count in matrix:
             for stage in ('before','after'):
                 require(checked_inputs(args) == (identity,sources) and revision() == original,
                         'qualified source/model changed '+stage+' original sample execution')

@@ -70,12 +70,17 @@ static unsigned live_vertex(u32 *code,bool interpolation)
     }
     code[n++]=OPENGPU_SHADER_CEASE;live_require(n<=512,"vertex code capacity");return n;
 }
-static void live_draw(struct native_test_record *r,struct drm_opengpu_native_layered_draw_plan *plan,unsigned vs_words)
+static void live_draw(struct native_test_record *r,struct drm_opengpu_native_layered_draw_plan *plan,
+    unsigned vs_words,bool wide_coverage)
 {
-    r->draw[17]=1;r->draw[19]=0x40800000;r->draw[26]=4;r->draw[27]=4;r->draw[28]=1;
+    const u32 *frame=r->encoded.frame.words;
+    const unsigned width=frame[OPENGPU_NATIVE_LAYERED_FRAME_FRAME_BINS_PRODUCER_SCREENWIDTH_WORD];
+    const unsigned height=frame[OPENGPU_NATIVE_LAYERED_FRAME_FRAME_BINS_PRODUCER_SCREENHEIGHT_WORD];
+    r->draw[17]=1;r->draw[19]=wide_coverage?0x42000000:0x40800000; /* 32 or 4 pixels */
+    r->draw[26]=height;r->draw[27]=width;r->draw[28]=1;
     r->draw[34]=0;r->draw[35]=1;r->draw[37]=4;r->draw[40]=0xbf000000;r->draw[41]=0x3f800000; /* position 0,0,-.5,1: raster depth .25 */
     r->draw[311]=1;r->draw[325]=1;r->draw[343]=r->draw[344]=0xffffffff;
-    r->draw[347]=4;r->draw[348]=4;r->draw[349]=0x3f800000;r->draw[351]=1;
+    r->draw[347]=width;r->draw[348]=height;r->draw[349]=0x3f800000;r->draw[351]=1;
     r->draw[334]=r->draw[335]=1; /* sampler texWidth/texHeight */
     r->state[46]=r->state[47]=1;
     memset(&plan->draw.vertex_uniforms,0,sizeof(plan->draw.vertex_uniforms));
@@ -112,9 +117,11 @@ static void live_inputs(struct native_kernel_session *s,struct native_test_recor
     char path[4096],*temporary=NULL;live_path(path,"sample-inputs.json");FILE *f=native_mmio_file(path,&temporary);live_require(f!=NULL,"inputs open");
     u32 frame=test_read_va(s,job_va+21*4),states=test_read_va(s,frame+292*4),draw=test_read_va(s,job_va+16*4);
     u32 completion=test_read_va(s,job_va+48*4);
+    const unsigned width=r->draw[OPENGPU_NATIVE_BINNED_DRAW_DRAW_RASTER_SCREENW_WORD];
+    const unsigned height=r->draw[OPENGPU_NATIVE_BINNED_DRAW_DRAW_RASTER_SCREENH_WORD];
     const struct opengpu_private_snapshot *owner=native_record(s,0)->native_owner;
-    fprintf(f,"{\"schema\":\"opengpu-native-sample-inputs-v1\",\"caseId\":\"%s\",\"gpuExecuted\":false,\"width\":4,\"height\":4,\"samples\":%u,\"context\":7,\"pass\":8,\"generation\":9,\"origin\":\"lower-left-half-integer\",\"jobVA\":%u,\"frameVA\":%u,\"drawVA\":%u,\"stateVA\":%u,\"fragmentPC\":%u,\"vertexPC\":%u,\"vertexWords\":%u,\"completionVA\":%u,\"completionBytes\":16384,\"fragmentMetadata\":[",
-        case_id,samples,job_va,frame,draw,states,test_read_va(s,states+54*4),test_read_va(s,draw+342*4),vs_words,completion);
+    fprintf(f,"{\"schema\":\"opengpu-native-sample-inputs-v1\",\"caseId\":\"%s\",\"gpuExecuted\":false,\"width\":%u,\"height\":%u,\"samples\":%u,\"context\":7,\"pass\":8,\"generation\":9,\"origin\":\"lower-left-half-integer\",\"jobVA\":%u,\"frameVA\":%u,\"drawVA\":%u,\"stateVA\":%u,\"fragmentPC\":%u,\"vertexPC\":%u,\"vertexWords\":%u,\"completionVA\":%u,\"completionBytes\":16384,\"fragmentMetadata\":[",
+        case_id,width,height,samples,job_va,frame,draw,states,test_read_va(s,states+54*4),test_read_va(s,draw+342*4),vs_words,completion);
     for(unsigned i=0;i<15;i++){
         fprintf(f,"%s%u",i?",":"",p->meta[i]);
     }
@@ -128,7 +135,7 @@ static void live_inputs(struct native_kernel_session *s,struct native_test_recor
         const struct opengpu_native_frame_resource *v=&r->encoded.resources[i];u64 pa,bytes;
         live_require(!native_kernel_original_physical(s,v->gem_handle,&pa,&bytes),"image original backing");
         fprintf(f,"%s{\"slot\":%u,\"handle\":%u,\"allocationPhysical\":%llu,\"allocationBytes\":%llu,\"offset\":%llu,\"viewBytes\":%llu,\"viewVA\":%u,\"sampleMode\":%u,\"rowPitch\":%u,\"format\":%u,\"clear\":%u}",images++?",":"",v->index,v->gem_handle,
-            (unsigned long long)pa,(unsigned long long)bytes,(unsigned long long)v->offset,(unsigned long long)v->bytes,live_resource_va(owner,pa+v->offset,v->bytes),samples==4?2:samples==2?1:0,4*(v->index==4?4:16)*samples,v->index==4?3:35,v->index==4?0x3f800000:0x3e800000);
+            (unsigned long long)pa,(unsigned long long)bytes,(unsigned long long)v->offset,(unsigned long long)v->bytes,live_resource_va(owner,pa+v->offset,v->bytes),samples==4?2:samples==2?1:0,width*(v->index==4?4:16)*samples,v->index==4?3:35,v->index==4?0x3f800000:0x3e800000);
     }
     const struct drm_opengpu_native_completion_view *view=(const void *)(uintptr_t)r->submit.reserved[0];u64 pa,bytes;
     live_require(!native_kernel_original_physical(s,view->view.handle,&pa,&bytes),"completion original backing");
@@ -171,16 +178,19 @@ int main(int argc,char **argv)
     live_require(!strcmp(argv[4],"1") || !strcmp(argv[4],"2") || !strcmp(argv[4],"4"),"sample count");
     live_require(*argv[5]!=0,"case ID");for(const char *q=argv[5];*q;q++)live_require((*q>='a'&&*q<='z')||(*q>='0'&&*q<='9')||*q=='-'||*q=='_',"case ID characters");
     struct sample_program p={0};live_require(read_program(argv[1],&p) && valid_program(&p),"ordinary ABI6 compiler contract");
-    const bool coverage=!strcmp(argv[5],"alpha-to-coverage");
+    const bool wide_coverage=!strcmp(argv[5],"alpha-to-coverage-tiles");
+    const bool coverage=wide_coverage || !strcmp(argv[5],"alpha-to-coverage");
     const bool interpolation=!strcmp(argv[5],"explicit-interpolation");
+    const unsigned samples=(unsigned)strtoul(argv[4],NULL,10);
+    live_require(!wide_coverage || samples==4,"four-tile alpha coverage requires four samples");
     struct native_kernel_session *s=native_kernel_session_create(7);live_require(s!=NULL,"session create");
-    live_profile(s,argv[2],coverage,interpolation);
-    unsigned samples=(unsigned)strtoul(argv[4],NULL,10);test_next_handle=3;
+    live_profile(s,argv[2],coverage,interpolation||wide_coverage);
+    test_next_handle=3;
     u32 *vs=native_kernel_original_allocate(s,1,4096);live_require(vs!=NULL,"VS GEM");unsigned vs_words=live_vertex(vs,interpolation);
     live_require(native_kernel_original_allocate(s,2,4096)!=NULL,"defaults GEM");
     void *fs=native_kernel_original_allocate(s,3,4096);live_require(fs!=NULL,"FS GEM");memcpy(fs,p.bytes,p.meta[14]*4);
     struct native_test_record *r=calloc(1,sizeof(*r));struct drm_opengpu_native_layered_draw_plan *plan=calloc(1,sizeof(*plan));live_require(r&&plan,"record allocation");
-    make_record(s,r,plan,&p,samples);live_draw(r,plan,vs_words);
+    make_record(s,r,plan,&p,samples,wide_coverage);live_draw(r,plan,vs_words,wide_coverage);
     if(interpolation)live_interpolation_triangle(s,r,plan);
     if(coverage && samples>1)
         r->state[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD]=OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE;

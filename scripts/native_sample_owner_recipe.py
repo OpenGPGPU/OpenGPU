@@ -8,7 +8,8 @@ from functools import lru_cache
 from pathlib import Path
 import re
 import struct
-from native_sample_owner_oracle import INTERPOLATION_CASE
+from native_sample_owner_oracle import (ALPHA_COVERAGE_CASE, ALPHA_COVERAGE_TILES_CASE,
+                                        INTERPOLATION_CASE, sample_frame)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -134,24 +135,29 @@ def original_view(space, description, view, size, *, writable=True):
 
 def records(space, description, meta, code):
     """Construct canonical bytes without reading the records under test."""
-    interpolation = description.get('caseId') == INTERPOLATION_CASE
+    case = description.get('caseId')
+    interpolation = case == INTERPOLATION_CASE
+    wide_coverage = case == ALPHA_COVERAGE_TILES_CASE
+    width, height, tiles = sample_frame(case)
     require(len(meta) == 15 and tuple(meta[:5]) == (1, 6, 75, 512, 47616) and
             tuple(meta[9:14]) == (1, 0, 128, 16, 4) and meta[7] in (0, 1) and
             type(code) is bytes and len(code) == meta[14] * 4,
             'wrong ordinary compiler layout')
     require((description.get('width'), description.get('height'), description.get('context'),
              description.get('pass'), description.get('generation'), description.get('vertexWords')) ==
-            (4, 4, 7, 8, 9, 428 if interpolation else 420),
+            (width, height, 7, 8, 9, 428 if interpolation else 420),
             'wrong fixed geometry or identity')
     samples = number(description.get('samples'))
-    require(samples in (1, 2, 4), 'unsupported sample count')
+    require(samples in ((4,) if wide_coverage else (1, 2, 4)), 'unsupported sample count for this recipe')
     mode = {1: 0, 2: 1, 4: 2}[samples]
-    plans = description.get('frameResources')
-    require(type(plans) is list and len(plans) == 12, 'missing original frame resource plans')
-    expected_sizes = {(1, i): 16 * samples * (4 if i == 4 else 16) for i in range(5)}
+    expected_sizes = {(1, i): width * height * samples * (4 if i == 4 else 16) for i in range(5)}
     # Above: width*height*samples*bytes-per-pixel; no page-rounded image view.
-    expected_sizes.update({(3, 0): 4096, (5, 0): 64, (4, 0): 4096})
+    expected_sizes.update({(3, 0): 4096, (5, 0): tiles * 64, (4, 0): tiles * 4096})
     expected_sizes.update({(6, i): 49152 for i in range(4)})
+    if wide_coverage:
+        expected_sizes[2, 0] = width * height * 16
+    plans = description.get('frameResources')
+    require(type(plans) is list and len(plans) == len(expected_sizes), 'missing original frame resource plans')
     resources, handles = {}, set()
     for plan in plans:
         key = (number(plan.get('role')), number(plan.get('index')))
@@ -205,9 +211,9 @@ def records(space, description, meta, code):
                    'FRAME_STATES_IDENTITY_', 'FRAME_IMAGE_PIXELS_COLORS_IDENTITY_'):
         frame.set(**{prefix + 'CONTEXT': 7, prefix + 'GENERATION': 9, prefix + 'PASS': 8})
     frame.set(FRAME_VERSION=3, FRAME_BINS_PRODUCER_VERSION=1, FRAME_BINS_PRODUCER_ARENA_VERSION=1,
-              FRAME_BINS_PRODUCER_SCREENWIDTH=4, FRAME_BINS_PRODUCER_SCREENHEIGHT=4,
+              FRAME_BINS_PRODUCER_SCREENWIDTH=width, FRAME_BINS_PRODUCER_SCREENHEIGHT=height,
               FRAME_BINS_PRODUCER_TILELOG2=4 if edge == 16 else 3, FRAME_BINS_BINS_VERSION=3,
-              FRAME_BINS_BINS_TILECOUNT=1, FRAME_BINS_BINS_POOL_VERSION=1,
+              FRAME_BINS_BINS_TILECOUNT=tiles, FRAME_BINS_BINS_POOL_VERSION=1,
               FRAME_BINS_BINS_POOL_PAGESIZELOG2=12, FRAME_STATES_VERSION=1, FRAME_STATES_BASE=state_va,
               FRAME_STATES_LIMIT=state_va + 512, FRAME_SCRATCHSTRIDE=49152, FRAME_IMAGE_VERSION=1,
               FRAME_IMAGE_PIXELS_VERSION=1, FRAME_IMAGE_PIXELS_COLORS_VERSION=1,
@@ -221,7 +227,7 @@ def records(space, description, meta, code):
                             ('FRAME_BINS_BINS_DIRECTORYBASE', 'FRAME_BINS_BINS_DIRECTORYLIMIT', (5, 0)),
                             ('FRAME_BINS_BINS_POOL_BASE', 'FRAME_BINS_BINS_POOL_LIMIT', (4, 0))):
         frame.set(**{start: resources[key], end: resources[key] + expected_sizes[key]})
-    frame.set(FRAME_BINS_BINS_POOL_INITIALLIMIT=resources[4, 0] + 4096)
+    frame.set(FRAME_BINS_BINS_POOL_INITIALLIMIT=resources[4, 0] + expected_sizes[4, 0])
     for index in range(4):
         prefix = 'FRAME_IMAGE_PIXELS_COLORS_COLORS%d_' % index
         frame.set(**{prefix + 'ENABLED': 1, prefix + 'FORMAT': 35, prefix + 'LOADOP': 1,
@@ -231,10 +237,19 @@ def records(space, description, meta, code):
         prefix = 'FRAME_IMAGE_VIEWS%d_' % index
         base, size = resources[1, index], expected_sizes[1, index]
         frame.set(**{prefix + 'BASE': base, prefix + 'LIMIT': base + size,
-                     prefix + 'ALLOCATIONBASE': base, prefix + 'ALLOCATIONLIMIT': base + size,
-                     prefix + 'IMAGEWIDTH': 4, prefix + 'IMAGEHEIGHT': 4,
-                     prefix + 'ROWPITCH': 4 * samples * (4 if index == 4 else 16),
+                   prefix + 'ALLOCATIONBASE': base, prefix + 'ALLOCATIONLIMIT': base + ((size + 63) & ~63),
+                   prefix + 'IMAGEWIDTH': width, prefix + 'IMAGEHEIGHT': height,
+                   prefix + 'ROWPITCH': width * samples * (4 if index == 4 else 16),
                      prefix + 'WRITABLE': 1, prefix + 'STORE': 1})
+    if wide_coverage:
+        base, size = resources[2, 0], expected_sizes[2, 0]
+        frame.set(FRAME_IMAGE_RESOLVES0_ENABLE=1, LAYERED_RESOLVEPITCH0=4096,
+                  FRAME_IMAGE_RESOLVES0_DESTINATION_BASE=base, FRAME_IMAGE_RESOLVES0_DESTINATION_LIMIT=base+size,
+                  FRAME_IMAGE_RESOLVES0_DESTINATION_ALLOCATIONBASE=base,
+                  FRAME_IMAGE_RESOLVES0_DESTINATION_ALLOCATIONLIMIT=base+((size+63)&~63),
+                  FRAME_IMAGE_RESOLVES0_DESTINATION_IMAGEWIDTH=width, FRAME_IMAGE_RESOLVES0_DESTINATION_IMAGEHEIGHT=height,
+                  FRAME_IMAGE_RESOLVES0_DESTINATION_ROWPITCH=width*16,
+                  FRAME_IMAGE_RESOLVES0_DESTINATION_WRITABLE=1, FRAME_IMAGE_RESOLVES0_DESTINATION_STORE=1)
     for engine in range(4):
         frame.set(**{'FRAME_SCRATCH%d_BASE' % engine: resources[6, engine],
                      'FRAME_SCRATCH%d_LIMIT' % engine: resources[6, engine] + 49152})
@@ -242,12 +257,13 @@ def records(space, description, meta, code):
                   [0x474e4401, 2048, 1, *header])
     # Explicit literal fixed fields include all input defaults and no GS,
     # query, TF, indirect draw, resource, sampler or uniform extension.
-    for word, value in {17: 1, 19: 0x40800000, 20: mode, 26: 4, 27: 4, 28: 1, 31: 1,
+    for word, value in {17: 1, 19: 0x42000000 if wide_coverage else 0x40800000, 20: mode,
+                        26: height, 27: width, 28: 1, 31: 1,
                         35: 1, 37: 4, 40: 0xbf000000, 41: 0x3f800000, 311: 1,
                         314: 7, 315: 9, 316: 8, 325: 1, 327: 2, 334: 1, 335: 1,
                         336: scratch, 337: scratch + 40960, 339: scratch, 340: scratch + 40960,
                         342: vs_pc, 343: 0xffffffff, 344: 0xffffffff, 345: 16, 346: 1,
-                        347: 4, 348: 4, 349: 0x3f800000, 351: 1}.items():
+                        347: width, 348: height, 349: 0x3f800000, 351: 1}.items():
         draw.put(word, value, 33 if word in (337, 340) else 32)
     if interpolation:
         draw.put(40, 0)
@@ -261,7 +277,7 @@ def records(space, description, meta, code):
                  DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_BINDINGS0_STRIDE=16)
     state = Record(128, 'opengpu_typed_fragment_state_abi.h', 'OPENGPU_TYPED_FRAGMENT_STATE_',
                    [0x47465301, 512, 1, 4, 7, 8, 9])
-    tests_version = 2 if description.get('caseId') == 'alpha-to-coverage' and samples > 1 else 1
+    tests_version = 2 if case in (ALPHA_COVERAGE_CASE, ALPHA_COVERAGE_TILES_CASE) and samples > 1 else 1
     for word, value in {27: 1, 28: 4, 29: meta[7], 30: 15, 31: 4, 36: 7, 37: 9, 38: 8,
                         39: mode, 46: 1, 47: 1, 54: fs_pc, 55: 16, 56: 6,
                         82: 1, 83: 6, 84: 1, 93: tests_version, 94: 1}.items():
