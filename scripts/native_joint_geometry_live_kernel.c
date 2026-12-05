@@ -14,6 +14,7 @@ static void live_feedback_control_irq(struct opengpu_device *);
 #undef OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN
 #include "native_sample_live_transport.h"
 #include "native_joint_geometry_live_bridge.h"
+#include "../userspace/opengpu_native_sample_graphics.h"
 #include "../driver/opengpu_texture_image_binding_abi.h"
 #include "../driver/opengpu_texture_image_level_abi.h"
 #include "../driver/opengpu_texture_sampler_abi.h"
@@ -23,6 +24,39 @@ static struct {
     unsigned phase, completed;
     dma_addr_t frontier;
 } live_feedback;
+
+int native_sample_preflight_profile(const char *path, struct opengpu_native_sample_runtime *runtime)
+{
+    struct opengpu_native_sample_word words[OPENGPU_NATIVE_SAMPLE_OBSERVATIONS];
+    FILE *profile = fopen(path, "rb");
+    if (!profile)
+        return -errno;
+    live_magic(profile, "OGNP0002");
+    live_require(live_u32(profile) == OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS, "sample discovery count");
+    for (unsigned i = 0; i < OPENGPU_NATIVE_SAMPLE_OBSERVATIONS; ++i) {
+        if (i == OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS)
+            live_require(live_u32(profile) == OPENGPU_NATIVE_SAMPLE_AUXILIARY_WORDS, "sample auxiliary count");
+        words[i].address = live_u32(profile);
+        words[i].value = live_u32(profile);
+    }
+    live_end(profile);
+    return opengpu_native_sample_runtime_decode(words, OPENGPU_NATIVE_SAMPLE_OBSERVATIONS, runtime);
+}
+
+struct native_kernel_session *native_sample_preflight_session(unsigned context,
+    const struct opengpu_native_sample_runtime *runtime)
+{
+    if (opengpu_native_sample_runtime_validate(runtime))
+        return NULL;
+    struct native_kernel_session *session = native_kernel_session_create(context);
+    if (session) {
+        session->gpu.hw.capabilities = runtime->capabilities;
+        session->gpu.hw.native_sources = runtime->limits;
+        session->gpu.hw.native_layered_transport = true;
+        session->gpu.hw.native_sample_transport = true;
+    }
+    return session;
+}
 
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired)
 {

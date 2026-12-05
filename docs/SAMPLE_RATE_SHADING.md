@@ -388,6 +388,37 @@ Ordinary ESSL sample builtins, sample-enable/minimum/static-use
 publication, coverage state and dynamic interpolation remain separate open
 end-to-end requirements.
 
+## Ordinary Gallium sample submission
+
+The DRM driver publishes the probe-time sample capability snapshot when the
+protected layered submitter is available. Gallium revalidates the snapshot
+before creating sample-capable contexts and allocating typed render targets.
+Ordinary `draw_vbo` submits the original linked shader code, index and vertex
+views, per-target masks, and packed depth storage through layered GNJ2/GNF3.
+The bound minimum selects the fragment variant and the bound blend state
+carries alpha-to-coverage on multisample draws.
+
+Linux ASan/UBSan preflight passed five original Mesa indexed draws at 1×, 2×
+and 4×. It checked the pixel and sample variant transitions, exact GEM views
+and base vertex, and the accepted DRM fence in the CPU retirement fixture.
+The 4× draw uses alpha-to-coverage, shader sample positions and masks,
+RGBA8 and RGBA32F targets, and D24S8 depth. The clear check covered the raw
+RGBA8 and depth samples and guard bytes. The AArch64 kernel module linked
+against the prepared kernel. GPU image replay of this entry point, Gallium
+resolve and GL extension exposure remain pending.
+
+Run with the pinned Mesa and Linux compiler environment in
+[Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
+
+```sh
+OUT="$PWD/.artifacts/gallium-sample"
+mkdir -p "$OUT"
+PYTHONPATH=scripts python3 -B -c 'import sys; from pathlib import Path; from owner_resource_contract import SAMPLE_INTERPOLATION_WORDS; from test_gallium_sample_graphics_bridge import profile; Path(sys.argv[1]).write_bytes(profile(SAMPLE_INTERPOLATION_WORDS))' "$OUT/profile.bin"
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+  --geometry-pixel-mask --build "$OUT/build"
+"$OUT/build/native-five-geometry" --sample-draw-preflight userspace/tests/native_sample_essl "$OUT/profile.bin"
+```
+
 `PrepareOwnerResourceSampleHost --describe` describes only the new factory.
 Fresh emission is selected explicitly with
 `prepare_native_owner_flashsim.py --stage prepare --sample-resources`; it never
