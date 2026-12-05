@@ -112,15 +112,16 @@ struct frontend_program {
     standalone_options options;
     gl_shader_program *program;
     const tgsi_token *tokens;
+    nir_shader *linked_nir;
     unsigned shared_bytes;
     unsigned image_count, image_bindings[4];
 };
 
-extern "C" void *cs_frontend_compile(const char *path, const char *dump_prefix)
+static void *compile(const char *path, const char *dump_prefix, bool retain_linked_nir)
 {
     auto *f = new frontend_program{};
     auto &ctx = f->ctx;
-    f->options.glsl_version = 300; /* ESSL selector; the source is real #310. */
+    f->options.glsl_version = 300; /* The source declares its ESSL version. */
     f->options.do_link = 1;
     f->options.just_log = 1;
     char *filename = const_cast<char *>(path);
@@ -131,7 +132,7 @@ extern "C" void *cs_frontend_compile(const char *path, const char *dump_prefix)
         delete f;
         return nullptr;
     }
-    assert(prog->IsES && prog->data->Version == 310);
+    assert(prog->IsES && prog->data->Version == (retain_linked_nir ? 320 : 310));
     exec_list_make_empty(&prog->EmptyUniformLocations);
     gl_linked_shader *shader = prog->_LinkedShaders[MESA_SHADER_COMPUTE];
     assert(shader && shader->Program);
@@ -220,6 +221,8 @@ extern "C" void *cs_frontend_compile(const char *path, const char *dump_prefix)
                 shader->Program->sh.UniformBlocks[i]->UniformBufferSize);
         assert(!fclose(out));
     }
+    if (retain_linked_nir)
+        f->linked_nir = nir_shader_clone(nullptr, nir);
     f->tokens = static_cast<const tgsi_token *>(nir_to_tgsi(nir, &screen));
     shader->Program->nir = nullptr; /* nir_to_tgsi consumed the actual NIR. */
     assert(f->tokens);
@@ -235,9 +238,15 @@ extern "C" void *cs_frontend_compile(const char *path, const char *dump_prefix)
         out = fopen(filename, "wx"); assert(out);
         tgsi_dump_to_file(f->tokens, 0, out); assert(!fclose(out));
     }
-    printf("Real Mesa ESSL310 frontend: %s, %u TGSI tokens, %u default components, %u UBOs\n",
-        path, tgsi_num_tokens(f->tokens), params->NumParameterValues, shader->Program->sh.NumUniformBlocks);
+    printf("Real Mesa ESSL%u frontend: %s, %u TGSI tokens, %u default components, %u UBOs\n",
+        prog->data->Version, path, tgsi_num_tokens(f->tokens),
+        params->NumParameterValues, shader->Program->sh.NumUniformBlocks);
     return f;
+}
+
+extern "C" void *cs_frontend_compile(const char *path, const char *dump_prefix)
+{
+    return compile(path, dump_prefix, false);
 }
 
 extern "C" void *cs_frontend_compile_buffers(const char *path, const char *dump_prefix)
@@ -254,6 +263,23 @@ extern "C" void *cs_frontend_compile_texture_namespace(const char *path, const c
     void *result = cs_frontend_compile_buffers(path, dump_prefix);
     texture_namespace_profile = false;
     return result;
+}
+
+extern "C" void *cs_frontend_compile_checked_textures(const char *path, const char *dump_prefix)
+{
+    assert(!texture_namespace_profile && !buffer_profile);
+    texture_namespace_profile = buffer_profile = true;
+    void *result = compile(path, dump_prefix, true);
+    texture_namespace_profile = buffer_profile = false;
+    return result;
+}
+
+extern "C" void *cs_frontend_take_linked_nir(void *handle)
+{
+    auto *f = static_cast<frontend_program *>(handle);
+    nir_shader *nir = f->linked_nir;
+    f->linked_nir = nullptr;
+    return nir;
 }
 
 extern "C" void *cs_frontend_compile_atomic_counters(const char *path, const char *dump_prefix)
@@ -417,6 +443,7 @@ extern "C" void cs_frontend_destroy(void *handle)
 {
     auto *f = static_cast<frontend_program *>(handle);
     if (f->tokens) tgsi_free_tokens(f->tokens);
+    ralloc_free(f->linked_nir);
     if (f->program) standalone_compiler_cleanup(f->program);
     delete f;
 }

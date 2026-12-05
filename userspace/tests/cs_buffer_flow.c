@@ -32,6 +32,10 @@ static unsigned indirect_submissions, indirect_groups;
 static void (*indirect_snapshot_access)(int readable);
 static void (*indirect_observer)(const struct cs_buffer_kernel_input *,
     const struct cs_buffer_kernel_result *);
+#if defined(OPENGPU_CS_TEXTURE_NAMESPACE) && defined(OPENGPU_GALLIUM_JOINT_GEOMETRY)
+static void (*checked_texture_observer)(const struct cs_buffer_kernel_input *,
+    const struct cs_buffer_kernel_result *);
+#endif
 static unsigned actual_txf, actual_txq, actual_image_load, actual_image_store, actual_image_size;
 static const enum pipe_format all_sampler_formats[30] = {
     PIPE_FORMAT_R8_UNORM, PIPE_FORMAT_R16_FLOAT, PIPE_FORMAT_R32_FLOAT,
@@ -222,6 +226,7 @@ static int submit_buffers(unsigned long request, void *arg)
     } else if (request == DRM_IOCTL_OPENGPU_COMPUTE_RESOURCES) {
         const struct drm_opengpu_compute_resources *r = arg;
         in->command.launch = r->launch; in->command.textures = r->views; in->command.texture_count = r->view_count;
+        in->texture_version = r->version;
         memcpy(in->command.bindings, r->bindings, sizeof(r->bindings));
     } else {
         const struct drm_opengpu_compute_uniform_resources *r;
@@ -254,6 +259,9 @@ static int submit_buffers(unsigned long request, void *arg)
     if (in->with_indirect && indirect_snapshot_access) indirect_snapshot_access(0);
     if (ret) { free(in); errno = -ret; return -1; }
     if (in->with_indirect && indirect_observer) indirect_observer(in, &records);
+#if defined(OPENGPU_CS_TEXTURE_NAMESPACE) && defined(OPENGPU_GALLIUM_JOINT_GEOMETRY)
+    if (checked_texture_observer) checked_texture_observer(in, &records);
+#endif
     kernel_admissions++;
     struct buffer_job prepared = {.input = in, .records = records};
     export_records(&prepared, in->uniforms);
@@ -967,6 +975,12 @@ int main(int argc, char **argv)
     }
 #endif
 #ifdef OPENGPU_CS_TEXTURE_NAMESPACE
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (getenv("OPENGPU_CHECKED_TEXTURE_ARRAY_QUALIFICATION")) {
+        checked_sampler_array_flow(argv[1]);
+        return 0;
+    }
+#endif
     if (getenv("OPENGPU_TEXTURE_NAMESPACE_QUALIFICATION")) {
         texture_namespace_flow(argv[1]);
         return 0;

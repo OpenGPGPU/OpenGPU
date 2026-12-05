@@ -297,3 +297,122 @@ static void texture_namespace_flow(const char *directory)
     p->destroy(p);s->destroy(s);no_leaks();
     printf("TEXTURE_NAMESPACE_CPU_PASS globalUnits=48 nativeCapacity=32 selections=6 returnedWords=%u realMesaStateTracker=true retainedRebind=true missingActiveRejected=true unusedGlobalUnitsExcluded=true fullRGBA=true componentDefUse=true noGPU=true\n",checked);
 }
+
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+#include "opengpu_six_stage_texture_abi.h"
+
+static uint32_t checked_count, checked_map;
+
+static void check_sampler_snapshot(const struct cs_buffer_kernel_input *input,
+    const struct cs_buffer_kernel_result *records)
+{
+    assert(input->texture_version == OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION);
+    const uint32_t *root = records->textures;
+    assert(root[0] == OPENGPU_SIX_STAGE_TEXTURE_ROOT_MAGIC &&
+           root[2] == OPENGPU_SIX_STAGE_TEXTURE_VERSION &&
+           root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_IDENTITY_CONTEXT_WORD] == records->context &&
+           root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_STAGE_WORD] == OPENGPU_SIX_STAGE_TEXTURE_STAGE_COMPUTE);
+    assert(root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_BINDINGCOUNT_WORD] == checked_count &&
+           root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_ACTIVEMASK_WORD] == (1u << checked_count) - 1 &&
+           root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_APIMAP_0_WORD] == checked_map);
+    assert(input->bindings[3].handle && input->bindings[19].handle &&
+           !!input->bindings[18].handle == (checked_count == 3));
+    assert(records->storage_bytes == 256 && records->retained_objects == checked_count + 3);
+    assert(input->command.bindings[0].slot == 35 && input->command.bindings[1].slot == 36 &&
+           input->command.bindings[0].access == OPENGPU_COMPUTE_STORAGE_READ &&
+           input->command.bindings[1].access == (OPENGPU_COMPUTE_STORAGE_READ | OPENGPU_COMPUTE_STORAGE_WRITE));
+    const uint32_t *words = records->code;
+    unsigned selects = 0;
+    for (unsigned i = 0; i < records->code_bytes / sizeof(*words); i++)
+        selects += (words[i] & 0xfe00007fu) ==
+            (OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION << 26 | 1u << 25 | 0x2bu);
+    assert(selects == 2);
+}
+
+static void checked_sampler_dispatch(struct pipe_context *p, const struct pipe_grid_info *grid,
+    uint32_t expected_count, uint32_t expected_map)
+{
+    const unsigned before = buffer_submissions, context = last_compute_context;
+    checked_count = expected_count;
+    checked_map = expected_map;
+    p->launch_grid(p, grid);
+    assert(buffer_submissions == before + 1 && !jobs[next_sync - 1].live);
+    assert(!context || last_compute_context == context);
+}
+
+static void checked_sampler_array_flow(const char *directory)
+{
+    char path[4096];
+    assert(snprintf(path, sizeof(path), "%s/checked-arrays.comp", directory) > 0);
+    void *front = cs_frontend_compile_checked_textures(path, NULL);
+    assert(front && cs_frontend_sampler_binding(front, 0) == 8 &&
+           cs_frontend_sampler_binding(front, 15) == 23 && cs_frontend_sampler_binding(front, 16) == 43);
+    struct pipe_screen *s = opengpu_drm_screen_create(7, NULL);
+    assert(s && s->get_shader_param(s, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_PREFERRED_IR) == PIPE_SHADER_IR_TGSI);
+    s->destroy(s);
+    features |= OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURES;
+    s = opengpu_drm_screen_create(7, NULL);
+    assert(s && s->get_shader_param(s, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_PREFERRED_IR) == PIPE_SHADER_IR_NIR);
+    assert(s->get_shader_param(s, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS) == 32);
+    assert(!s->get_param(s, PIPE_CAP_COMPUTE));
+    struct pipe_context *p = s->context_create(s, NULL, 0);
+    assert(p);
+    const struct pipe_compute_state state = {
+        .ir_type = PIPE_SHADER_IR_NIR, .prog = cs_frontend_take_linked_nir(front),
+    };
+    assert(state.prog);
+    void *shader = p->create_compute_state(p, &state);
+    assert(shader);
+    p->bind_compute_state(p, shader);
+    struct pipe_resource *indices = new_buffer(s, 64), *results = new_buffer(s, 64);
+    const struct pipe_shader_buffer storage[2] = {
+        {.buffer = indices, .buffer_size = 32}, {.buffer = results, .buffer_size = 32},
+    };
+    p->set_shader_buffers(p, PIPE_SHADER_COMPUTE, 0, 2, storage, 2);
+    struct pipe_resource *textures[48] = {0}, *last = new_buffer(s, 64);
+    unsigned offsets[48] = {0}, sizes[48] = {0};
+    textures[8] = new_buffer(s, 64);
+    textures[23] = last;
+    textures[43] = new_buffer(s, 64);
+    for (unsigned i = 0; i < 48; i++) {
+        offsets[i] = 4;
+        sizes[i] = 32;
+    }
+    const struct pipe_grid_info grid = {.work_dim = 1, .block = {4, 1, 1}, .grid = {1, 1, 1}};
+    semantic = 0; /* This fixture inspects the actual Linux publication. */
+    checked_texture_observer = check_sampler_snapshot;
+    unsigned bound = cs_frontend_textures(front, p, textures, offsets, sizes, 0, 48);
+    assert(bound == 17);
+    checked_sampler_dispatch(p, &grid, 3, (15u << 7) | (16u << 14));
+    textures[23] = NULL;
+    assert(cs_frontend_textures(front, p, textures, offsets, sizes, bound, 48) == bound);
+    checked_sampler_dispatch(p, &grid, 2, 16u << 7);
+    p->set_sampler_views(p, PIPE_SHADER_COMPUTE, 16, 1, 0, false, NULL);
+    reject_launch(p, &grid);
+    textures[23] = last;
+    assert(cs_frontend_textures(front, p, textures, offsets, sizes, bound, 48) == bound);
+    const struct pipe_sampler_view wrong_type = {
+        .format = PIPE_FORMAT_R32_FLOAT, .target = PIPE_BUFFER,
+        .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_Y,
+        .swizzle_b = PIPE_SWIZZLE_Z, .swizzle_a = PIPE_SWIZZLE_W,
+        .u.buf = {.offset = 4, .size = 32},
+    };
+    struct pipe_sampler_view *wrong = p->create_sampler_view(p, last, &wrong_type);
+    assert(wrong);
+    p->set_sampler_views(p, PIPE_SHADER_COMPUTE, 15, 1, 0, false, &wrong);
+    pipe_sampler_view_reference(&wrong, NULL);
+    reject_launch(p, &grid);
+    assert(cs_frontend_textures(front, p, textures, offsets, sizes, bound, 48) == bound);
+    checked_sampler_dispatch(p, &grid, 3, (15u << 7) | (16u << 14));
+    p->bind_compute_state(p, NULL);
+    p->delete_compute_state(p, shader);
+    p->destroy(p);
+    for (unsigned i = 0; i < 48; i++) pipe_resource_reference(&textures[i], NULL);
+    pipe_resource_reference(&indices, NULL);
+    pipe_resource_reference(&results, NULL);
+    s->destroy(s);
+    cs_frontend_destroy(front);
+    no_leaks();
+    puts("Checked ESSL320 array, original Mesa state tracker and Linux version-2 compute root PASS (CPU)");
+}
+#endif

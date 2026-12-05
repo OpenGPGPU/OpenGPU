@@ -24,6 +24,13 @@ struct opengpu_native_five_stage {
 struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_screen *,
     const struct pipe_shader_state *, enum pipe_shader_type);
 void opengpu_native_five_stage_destroy(struct opengpu_native_five_stage *);
+struct opengpu_cs_shared;
+struct opengpu_cs_program;
+struct opengpu_cs_image_info;
+/* Consume a linked compute NIR shader and preserve its sampler extents. */
+int opengpu_native_compute_nir_emit(struct pipe_screen *, const void *nir,
+    const struct opengpu_cs_shared *, struct opengpu_cs_program *,
+    struct opengpu_cs_image_info *, uint32_t *array_units);
 /* Compile the bound shader variants and acquire their current constant views. */
 struct opengpu_native_five_source *opengpu_native_five_context_source(struct pipe_context *);
 

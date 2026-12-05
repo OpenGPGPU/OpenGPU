@@ -4,6 +4,7 @@
 #include "pipe/p_defines.h"
 #include "tgsi/tgsi_parse.h"
 #include "opengpu_buffer_views.h"
+#include "opengpu_native_texture_tgsi.h"
 #include "opengpu_shared_own_proof.h"
 #include "opengpu_shader_validator.h"
 #include <stdlib.h>
@@ -28,9 +29,11 @@ struct build {
     unsigned declared[CS_TEMPS], reg[CS_TEMPS][4], next_reg;
     unsigned sys_mask[CS_SYSTEMS], sys_name[CS_SYSTEMS], buffers;
     unsigned const_mask[13], const_first[13], const_last[13];
-    unsigned address_declared, address_defined, counter_address;
+    unsigned address_declared, address_defined, resource_address;
     unsigned counters;
-    uint32_t samplers, sampler_views;
+    uint32_t samplers, array_units;
+    struct opengpu_checked_texture_views sampler_views;
+    const struct opengpu_native_tess_texture_link *texture_link;
     const unsigned *texture_observed;
     unsigned texture_position;
     int texture_coordinate_temp;
@@ -106,10 +109,8 @@ static void splat(struct build *b, unsigned reg, uint32_t value)
     word(b, vec(0x17, 4, reg, 10, 0));
 }
 
-/* Validate packet extents before the real Mesa parser touches optional fields.
- * Only canonical CONST + ADDR0.x and HW_ATOMIC + ADDR2.x indirection reach
- * its extension-token readers. Other shapes fail before parsing extensions. */
-static int packets(const struct tgsi_token *t)
+/* Validate packet extents before the real Mesa parser touches optional fields. */
+static int packets(const struct tgsi_token *t, bool linked, bool *sampler_array)
 {
     struct tgsi_header h;
     struct tgsi_processor processor;
@@ -202,10 +203,14 @@ static int packets(const struct tgsi_token *t)
                 if (src.Absolute || src.Negate) return -1;
                 if (src.Indirect) {
                     struct tgsi_ind_register ind;
-                    if ((src.File != TGSI_FILE_CONSTANT && src.File != TGSI_FILE_HW_ATOMIC) || ++q >= pos + n) return -1;
+                    const bool sampler = linked && src.File == TGSI_FILE_SAMPLER && i == 1 && insn.Texture;
+                    if ((!sampler && src.File != TGSI_FILE_CONSTANT && src.File != TGSI_FILE_HW_ATOMIC) ||
+                        ++q >= pos + n) return -1;
                     memcpy(&ind, t + q, 4);
-                    if (ind.File != TGSI_FILE_ADDRESS || ind.Index != (src.File == TGSI_FILE_HW_ATOMIC ? 2 : 0) ||
-                        ind.Swizzle || ind.ArrayID) return -1;
+                    if (sampler || src.File == TGSI_FILE_HW_ATOMIC) {
+                        if (!opengpu_checked_sampler_indirect(&ind)) return -1;
+                    } else if (ind.File != TGSI_FILE_ADDRESS || ind.Index || ind.Swizzle || ind.ArrayID) return -1;
+                    *sampler_array |= sampler;
                 }
                 if (src.File == TGSI_FILE_CONSTANT || src.File == TGSI_FILE_HW_ATOMIC) {
                     struct tgsi_dimension dim;
@@ -261,11 +266,9 @@ static int declaration(struct build *b, const struct tgsi_full_declaration *d)
         else if (type == TGSI_RETURN_TYPE_UINT) kind = 1;
         else if (type == TGSI_RETURN_TYPE_SINT) kind = 2;
         else return -1;
-        for (i = first; i <= last; i++) {
-            if (b->sampler_views & (UINT32_C(1) << i)) return -1;
-            b->sampler_views |= UINT32_C(1) << i;
+        if (opengpu_checked_texture_view(&b->sampler_views, first, last, d->SamplerView.Resource)) return -1;
+        for (i = first; i <= last; i++)
             b->p.texture_kind[i] = kind;
-        }
         return 0;
     }
     case TGSI_FILE_IMAGE: {
@@ -292,7 +295,8 @@ static int declaration(struct build *b, const struct tgsi_full_declaration *d)
     }
     case TGSI_FILE_ADDRESS:
         if (first || (last != 0 && last != 2) || !(mask & 1) ||
-            d->Declaration.Semantic || b->address_declared || (last == 2 && !b->counters)) return -1;
+            d->Declaration.Semantic || b->address_declared ||
+            (last == 2 && !b->counters && !b->texture_link)) return -1;
         b->address_declared = last == 2 ? 5 : 1;
         return 0;
     case TGSI_FILE_CONSTANT:
@@ -539,7 +543,7 @@ static int source_register(struct build *b, const struct tgsi_full_src_register 
 static unsigned temporary_register(struct build *b, unsigned hint)
 {
     if (!b->shared && !b->recycle_temporaries) return b->next_reg <= 21 ? b->next_reg++ : 0;
-    uint32_t used = b->counter_address ? UINT32_C(1) << b->counter_address : 0;
+    uint32_t used = b->resource_address ? UINT32_C(1) << b->resource_address : 0;
     for (unsigned t = 0; t < CS_TEMPS; ++t)
         for (unsigned c = 0; c < 4; ++c)
             if ((!b->shared || !b->expr[t][c].kind) && b->reg[t][c]) used |= UINT32_C(1) << b->reg[t][c];
@@ -665,20 +669,36 @@ static int shared_symbolic(struct build *b, const struct tgsi_full_instruction *
     return 1;
 }
 
-/* Only statically declared buffer resources. The existing SIMT arm validator
- * does not admit these owners; no resource operation may hide in a CF program. */
+static void texture_unit(struct build *b, unsigned operand, bool indirect)
+{
+    if (indirect) {
+        splat(b, 25, operand);
+        resource_word(b, OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION, 0, 24, b->resource_address, 25);
+    } else splat(b, 24, operand);
+}
+
 static int texture(struct build *b, const struct tgsi_full_instruction *in)
 {
     const struct tgsi_instruction *i = &in->Instruction;
     const struct tgsi_dst_register *d = &in->Dst[0].Register;
     const struct tgsi_src_register *unit = &in->Src[1].Register;
     unsigned op = i->Opcode, index = (unsigned)unit->Index;
+    unsigned operand = index;
     struct tgsi_dst_register used_destination = *d;
     if (b->cf || !i->Texture || i->Memory || i->NumDstRegs != 1 || i->NumSrcRegs != 2 ||
         d->File != TGSI_FILE_TEMPORARY || d->Index < 0 || (unsigned)d->Index >= CS_TEMPS ||
         !d->WriteMask || (d->WriteMask & ~b->declared[d->Index]) ||
         unit->File != TGSI_FILE_SAMPLER || index >= 32 ||
-        !(b->samplers & b->sampler_views & (UINT32_C(1) << index))) return -1;
+        !(b->samplers & b->sampler_views.declared & (UINT32_C(1) << index))) return -1;
+    if (b->texture_link && !opengpu_checked_texture_operand(&in->Src[1], b->texture_link,
+        &b->sampler_views, b->samplers, TGSI_TEXTURE_BUFFER, &operand)) return -1;
+    if (unit->Indirect) {
+        if (!b->texture_link || !(b->address_defined & 4u) || !b->resource_address) return -1;
+        const unsigned length = operand >> 7;
+        for (unsigned i = 1; i < length; i++)
+            if (b->p.texture_kind[index + i] != b->p.texture_kind[index]) return -1;
+        b->array_units |= ((UINT32_C(1) << length) - 1) << index;
+    } else b->p.textures |= UINT32_C(1) << index;
     /* TGSI size has an integer return type independently of the sampled type;
      * the declaration still retains the sampler's return-class contract. */
     if (op != TGSI_OPCODE_TXQ && in->Texture.ReturnType !=
@@ -690,10 +710,16 @@ static int texture(struct build *b, const struct tgsi_full_instruction *in)
         const struct tgsi_src_register *s = &in->Src[0].Register;
         if (s->File != TGSI_FILE_IMMEDIATE || s->Index < 0 || (unsigned)s->Index >= b->nimm ||
             b->imm[s->Index][swizzle(s, 0)]) return -1;
-        scalar(b, index);
         /* Even a levels-only query validates the selected descriptor. */
-        word(b, 6u << 25 | 10u << 15 | 10u << 7 | 0x0bu);
-        word(b, vec(0x17, 4, 26, 10, 0));
+        if (unit->Indirect) {
+            texture_unit(b, operand, true);
+            splat(b, 23, 0);
+            resource_word(b, 6, 0, 26, 24, 23);
+        } else {
+            scalar(b, operand);
+            word(b, 6u << 25 | 10u << 15 | 10u << 7 | 0x0bu);
+            word(b, vec(0x17, 4, 26, 10, 0));
+        }
         if (d->WriteMask & 2) splat(b, 27, 0);
         if (d->WriteMask & 4) splat(b, 28, 0);
         if (d->WriteMask & 8) splat(b, 29, 1);
@@ -721,12 +747,11 @@ static int texture(struct build *b, const struct tgsi_full_instruction *in)
             b->texture_coordinate_temp = coordinate_temp;
             b->texture_coordinate_component = component;
         }
-        splat(b, 24, index);
+        texture_unit(b, operand, unit->Indirect);
         unsigned fetched = used_destination.WriteMask ? used_destination.WriteMask : 1u;
         for (unsigned c = 0; c < 4; c++) if (fetched & (1u << c))
             resource_word(b, 5, c, 26 + c, 24, 23);
     }
-    b->p.textures |= UINT32_C(1) << index;
     return used_destination.WriteMask ? destination(b, &used_destination) : 0;
 }
 
@@ -925,10 +950,10 @@ static int atomic_counter(struct build *b, const struct tgsi_full_instruction *i
     while (last < 7 && (b->counters & (1u << (last + 1)))) last++;
     splat(b, 25, (unsigned)s->Index);
     if (s->Indirect) {
-        if (!(b->address_defined & 4) || !b->counter_address) return -1;
-        word(b, vec(0, 0, 25, 25, b->counter_address));
+        if (!(b->address_defined & 4) || !b->resource_address) return -1;
+        word(b, vec(0, 0, 25, 25, b->resource_address));
         splat(b, 31, 8); scalar(b, last - (unsigned)s->Index);
-        word(b, vec(0x1c, 4, 0, 10, b->counter_address));
+        word(b, vec(0x1c, 4, 0, 10, b->resource_address));
         word(b, vec(0x17, 0, 25, 25, 31) & ~(1u << 25));
     }
     resource_word(b, function, 0, 26, 25, 0);
@@ -1027,17 +1052,18 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         if ((d->Index != 0 && d->Index != 2) || !(b->address_declared & (1u << d->Index)) ||
             i->NumSrcRegs != 1 || d->File != TGSI_FILE_ADDRESS || d->WriteMask != 1 ||
             source(b, &in->Src[0], 0, 22)) return -1;
-        if (d->Index == 2 && !b->counter_address) {
-            b->counter_address = temporary_register(b, 0);
-            if (!b->counter_address) return -1;
+        if (d->Index == 2 && !b->resource_address) {
+            b->resource_address = temporary_register(b, 0);
+            if (!b->resource_address) return -1;
         }
-        copy(b, d->Index == 2 ? b->counter_address : 30, 22);
+        copy(b, d->Index == 2 ? b->resource_address : 30, 22);
         b->address_defined |= 1u << d->Index;
         return 0;
     }
     switch (op) {
     case TGSI_OPCODE_MOV: break;
     case TGSI_OPCODE_UADD: fn = 0; break;
+    case TGSI_OPCODE_UMIN: fn = 4; break;
     case TGSI_OPCODE_UMUL: fn = 0x25; f3 = 2; break;
     case TGSI_OPCODE_AND: fn = 9; break;
     case TGSI_OPCODE_OR: fn = 10; break;
@@ -1439,14 +1465,18 @@ done:
 }
 
 static int emit_program(const void *tokens, const struct opengpu_cs_shared *shared,
-                        struct opengpu_cs_program *out, struct opengpu_cs_image_info *images)
+                        const struct opengpu_native_tess_texture_link *textures,
+                        struct opengpu_cs_program *out, struct opengpu_cs_image_info *images,
+                        uint32_t *array_units)
 {
     struct build b;
     struct tgsi_parse_context p;
     unsigned observed[CS_TOKENS + 2] = {0}, pending[CS_TEMPS][4] = {{0}};
     unsigned last_use[CS_TEMPS][4] = {{0}};
     int ended = 0;unsigned compact_images=0,float_images=0;
-    if (!tokens || !out || packets(tokens)) return -1;
+    bool sampler_array = false;
+    if (!tokens || !out || (textures && !opengpu_checked_texture_link(textures)) ||
+        packets(tokens, textures != NULL, &sampler_array)) return -1;
     if (tgsi_parse_init(&p, tokens) != TGSI_PARSE_OK) return -1;
     while (!tgsi_parse_end_of_tokens(&p)) {
         tgsi_parse_token(&p);
@@ -1485,7 +1515,10 @@ static int emit_program(const void *tokens, const struct opengpu_cs_shared *shar
              p.FullToken.FullInstruction.Instruction.Opcode == TGSI_OPCODE_BGNLOOP ||
              p.FullToken.FullInstruction.Instruction.Opcode == TGSI_OPCODE_ENDLOOP)) {
             tgsi_parse_free(&p);
-            return control_program(tokens, shared, out, images);
+            if (sampler_array) return -1;
+            const int result = control_program(tokens, shared, out, images);
+            if (!result && array_units) *array_units = 0;
+            return result;
         }
     }
     tgsi_parse_free(&p);
@@ -1493,6 +1526,7 @@ static int emit_program(const void *tokens, const struct opengpu_cs_shared *shar
     b.texture_observed = observed;
     b.texture_coordinate_temp = -1;
     b.shared = shared;
+    b.texture_link = sampler_array ? textures : NULL;
     b.compact_image_atomics=compact_images;
     b.recycle_temporaries=float_images;
     b.next_reg = 2;
@@ -1555,12 +1589,13 @@ static int emit_program(const void *tokens, const struct opengpu_cs_shared *shar
         b.p.fixed_block[0] % shared->lanes))) return -1;
     *out = b.p;
     image_info(&b,images);
+    if (array_units) *array_units = b.array_units;
     return 0;
 }
 
 int opengpu_cs_emit(const void *tokens, struct opengpu_cs_program *out)
 {
-    return emit_program(tokens, NULL, out, NULL);
+    return emit_program(tokens, NULL, NULL, out, NULL, NULL);
 }
 
 int opengpu_cs_emit_shared(const void *tokens, const struct opengpu_cs_shared *shared,
@@ -1582,10 +1617,18 @@ int opengpu_cs_emit_resources(const void *tokens, const struct opengpu_cs_shared
 int opengpu_cs_emit_image_info(const void *tokens, const struct opengpu_cs_shared *shared,
                              struct opengpu_cs_program *out, struct opengpu_cs_image_info *images)
 {
+    return opengpu_cs_emit_linked_textures(tokens, shared, NULL, out, images, NULL);
+}
+
+int opengpu_cs_emit_linked_textures(const void *tokens, const struct opengpu_cs_shared *shared,
+    const struct opengpu_native_tess_texture_link *textures,
+    struct opengpu_cs_program *out, struct opengpu_cs_image_info *images, uint32_t *array_units)
+{
+    if (textures && !array_units) return -1;
     if (shared && (!shared->bytes || !shared->lanes || shared->lanes > 31 ||
         (shared->lanes & (shared->lanes - 1)) || !shared->required_bytes ||
         ((shared->base | shared->bytes | shared->required_bytes) & 3u) ||
         shared->required_bytes > shared->bytes ||
         (uint64_t)shared->base + shared->bytes > UINT64_C(0x100000000))) return -1;
-    return emit_program(tokens, shared, out, images);
+    return emit_program(tokens, shared, textures, out, images, array_units);
 }

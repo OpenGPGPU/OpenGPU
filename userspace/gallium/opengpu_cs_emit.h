@@ -38,6 +38,12 @@ struct opengpu_cs_image_info {
 };
 int opengpu_cs_emit_image_info(const void *tokens, const struct opengpu_cs_shared *shared,
     struct opengpu_cs_program *out, struct opengpu_cs_image_info *images);
+struct opengpu_native_tess_texture_link;
+/* Array extents come from the linked shader. The array mask names possible
+ * texture slots; the ordinary program mask names statically required slots. */
+int opengpu_cs_emit_linked_textures(const void *tokens, const struct opengpu_cs_shared *shared,
+    const struct opengpu_native_tess_texture_link *textures,
+    struct opengpu_cs_program *out, struct opengpu_cs_image_info *images, uint32_t *array_units);
 int opengpu_cs_emit_shared(const void *tokens,
     const struct opengpu_cs_shared *shared, struct opengpu_cs_program *out);
 /* Optional static image-target sidecar; the legacy program layout and both

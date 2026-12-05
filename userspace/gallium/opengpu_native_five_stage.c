@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_five_stage.h"
+#include "opengpu_cs_emit.h"
 #include "opengpu_native_linked_nir.h"
 #include "opengpu_texture_image_level_abi.h"
 #include "opengpu_transform_feedback_abi.h"
@@ -130,7 +131,8 @@ static bool fragment_reflection(nir_shader *nir, struct opengpu_native_fragment_
     return true;
 }
 
-static bool capture_samplers(const nir_shader *nir, struct opengpu_native_five_stage *stage)
+static bool capture_samplers(const nir_shader *nir, struct opengpu_native_tess_texture_link *textures,
+    uint8_t *targets, uint32_t *shadow_samplers)
 {
     nir_foreach_uniform_variable(var, nir) {
         const struct glsl_type *type = glsl_without_array(var->type);
@@ -169,14 +171,15 @@ static bool capture_samplers(const nir_shader *nir, struct opengpu_native_five_s
         for (unsigned i = 0; i < count; ++i) {
             const unsigned slot = first + i;
             const uint32_t bit = UINT32_C(1) << slot;
-            if (stage->textures.samplers & bit)
+            if (textures->samplers & bit)
                 return false;
-            stage->textures.samplers |= bit;
-            if (shadow)
-                stage->shadow_samplers |= bit;
-            stage->textures.units[slot] = slot;
-            stage->textures.array_remaining[slot] = count - i;
-            stage->texture_targets[slot] = target;
+            textures->samplers |= bit;
+            if (shadow && shadow_samplers)
+                *shadow_samplers |= bit;
+            textures->units[slot] = slot;
+            textures->array_remaining[slot] = count - i;
+            if (targets)
+                targets[slot] = target;
         }
     }
     return true;
@@ -205,7 +208,7 @@ struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_s
     result->next = nir->info.next_stage;
     result->linked = !nir->info.separate_shader &&
         capture_feedback(nir, &state->stream_output, &result->feedback) &&
-        capture_samplers(nir, result) &&
+        capture_samplers(nir, &result->textures, result->texture_targets, &result->shadow_samplers) &&
         (stage == PIPE_SHADER_VERTEX || opengpu_native_linked_nir_map(nir, false, &result->input)) &&
         (stage == PIPE_SHADER_FRAGMENT ? fragment_reflection(nir, &result->fragment) :
             opengpu_native_linked_nir_map(nir, true, &result->output));
@@ -217,6 +220,25 @@ struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_s
     }
     result->words = tgsi_num_tokens(result->tokens);
     return result;
+}
+
+int opengpu_native_compute_nir_emit(struct pipe_screen *screen, const void *shader,
+    const struct opengpu_cs_shared *shared, struct opengpu_cs_program *program,
+    struct opengpu_cs_image_info *images, uint32_t *array_units)
+{
+    nir_shader *nir = (nir_shader *)shader;
+    struct opengpu_native_tess_texture_link textures = {0};
+    if (!nir || nir->info.stage != MESA_SHADER_COMPUTE ||
+        !capture_samplers(nir, &textures, NULL, NULL)) {
+        ralloc_free(nir);
+        return -1;
+    }
+    const struct tgsi_token *tokens = nir_to_tgsi(nir, screen);
+    if (!tokens)
+        return -1;
+    const int ret = opengpu_cs_emit_linked_textures(tokens, shared, &textures, program, images, array_units);
+    tgsi_free_tokens(tokens);
+    return ret;
 }
 
 void opengpu_native_five_stage_destroy(struct opengpu_native_five_stage *stage)

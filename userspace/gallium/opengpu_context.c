@@ -29,6 +29,7 @@
 #include "opengpu_native_joint_build_source.h"
 #include "opengpu_texture_image_level_abi.h"
 #include "opengpu_texture_sampler_abi.h"
+#include "util/ralloc.h"
 #endif
 #include "opengpu_native_graphics_internal.h"
 #include "opengpu_fs_emit.h"
@@ -153,6 +154,7 @@ struct opengpu_shader {
 struct opengpu_compute_state {
     struct opengpu_cs_program program;
     struct opengpu_cs_image_info images;
+    uint32_t array_units;
     struct pipe_context *owner;
     struct opengpu_compute_state *next;
 };
@@ -6547,41 +6549,58 @@ static void *create_compute_state(struct pipe_context *pipe,
                                   const struct pipe_compute_state *state)
 {
     struct opengpu_context *ctx = octx(pipe);
+    struct pipe_opengpu_screen *screen = opengpu_screen_gpu(pipe->screen);
     struct opengpu_compute_state *cs;
     struct opengpu_cs_shared shared = {0};
     uint32_t items, axis;
-    if (!state || state->ir_type != PIPE_SHADER_IR_TGSI || !state->prog ||
-        state->req_private_mem || state->req_input_mem) {
-        errno = ENOTSUP; return NULL;
+    bool checked_nir = false;
+    if (!state) {
+        errno = EINVAL; return NULL;
     }
-    if (pipe_opengpu_screen_compute_limits(opengpu_screen_gpu(pipe->screen), &items, &axis))
-        return NULL;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    checked_nir = state->ir_type == PIPE_SHADER_IR_NIR && pipe_opengpu_screen_compute_checked_textures(screen);
+#endif
+    if ((!checked_nir && state->ir_type != PIPE_SHADER_IR_TGSI) ||
+        !state->prog || state->req_private_mem || state->req_input_mem) {
+        errno = ENOTSUP; goto discard_ir;
+    }
+    if (pipe_opengpu_screen_compute_limits(screen, &items, &axis))
+        goto discard_ir;
     if (state->req_local_mem) {
         if ((state->req_local_mem & 3u) ||
-            pipe_opengpu_screen_compute_shared_limits(opengpu_screen_gpu(pipe->screen),
-                &shared.base, &shared.bytes, &shared.lanes) ||
+            pipe_opengpu_screen_compute_shared_limits(screen, &shared.base, &shared.bytes, &shared.lanes) ||
             !shared.bytes || state->req_local_mem > shared.bytes) {
-            errno = ENOTSUP; return NULL;
+            errno = ENOTSUP; goto discard_ir;
         }
         shared.required_bytes = (uint32_t)state->req_local_mem;
     }
     cs = CALLOC_STRUCT(opengpu_compute_state);
-    if (!cs) { errno = ENOMEM; return NULL; }
-    if (opengpu_cs_emit_image_info(state->prog,state->req_local_mem?&shared:NULL,&cs->program,&cs->images)) {
+    if (!cs) { errno = ENOMEM; goto discard_ir; }
+    const struct opengpu_cs_shared *shared_config = state->req_local_mem ? &shared : NULL;
+    int emitted;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (checked_nir)
+        emitted = opengpu_native_compute_nir_emit(pipe->screen, state->prog, shared_config,
+            &cs->program, &cs->images, &cs->array_units);
+    else
+#endif
+        emitted = opengpu_cs_emit_image_info(state->prog, shared_config, &cs->program, &cs->images);
+    if (emitted) {
         FREE(cs); errno = EINVAL; return NULL;
     }
-    if ((cs->program.textures && !pipe_opengpu_screen_compute_buffer_textures(opengpu_screen_gpu(pipe->screen))) ||
+    const unsigned shader_images = cs->program.image_reads | cs->program.image_writes | cs->program.image_queries;
+    if ((cs->program.textures && !pipe_opengpu_screen_compute_buffer_textures(screen)) ||
+        (cs->array_units && (shader_images || cs->program.counter_reads || cs->program.counter_writes)) ||
         ((cs->program.counter_reads | cs->program.counter_writes) &&
-         !pipe_opengpu_screen_compute_counter_source(opengpu_screen_gpu(pipe->screen))) ||
-        (cs->program.shared_atomics && !pipe_opengpu_screen_compute_shared_atomics(opengpu_screen_gpu(pipe->screen))) ||
-        (cs->program.storage_atomics && !pipe_opengpu_screen_compute_storage_atomics(opengpu_screen_gpu(pipe->screen))) ||
-        (cs->images.atomics && !pipe_opengpu_screen_compute_image_atomics(opengpu_screen_gpu(pipe->screen))) ||
-        (cs->images.float_exchange && !pipe_opengpu_screen_compute_image_float_exchange(opengpu_screen_gpu(pipe->screen))) ||
-        ((cs->program.image_reads | cs->program.image_writes | cs->program.image_queries) &&
-         !pipe_opengpu_screen_compute_image_backings(opengpu_screen_gpu(pipe->screen)))) {
+         !pipe_opengpu_screen_compute_counter_source(screen)) ||
+        (cs->program.shared_atomics && !pipe_opengpu_screen_compute_shared_atomics(screen)) ||
+        (cs->program.storage_atomics && !pipe_opengpu_screen_compute_storage_atomics(screen)) ||
+        (cs->images.atomics && !pipe_opengpu_screen_compute_image_atomics(screen)) ||
+        (cs->images.float_exchange && !pipe_opengpu_screen_compute_image_float_exchange(screen)) ||
+        (shader_images && !pipe_opengpu_screen_compute_image_backings(screen))) {
         FREE(cs); errno = ENOTSUP; return NULL;
     }
-    if (!pipe_opengpu_screen_compute_uniforms(opengpu_screen_gpu(pipe->screen))) {
+    if (cs->array_units || !pipe_opengpu_screen_compute_uniforms(screen)) {
         for (unsigned i = 0; i < 13; i++) if (cs->program.constant_bytes[i]) {
             FREE(cs); errno = ENOTSUP; return NULL;
         }
@@ -6590,6 +6609,12 @@ static void *create_compute_state(struct pipe_context *pipe,
     cs->next = ctx->cs_states;
     ctx->cs_states = cs;
     return cs;
+discard_ir:
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (state->ir_type == PIPE_SHADER_IR_NIR)
+        ralloc_free((void *)state->prog);
+#endif
+    return NULL;
 }
 
 static void bind_compute_state(struct pipe_context *pipe, void *state)
@@ -6704,6 +6729,8 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
     if (!info || !ctx->cs || ctx->cs_binding_error || ctx->cs_sampler_error ||
         ctx->cs_image_error || info->pc || info->input ||
         info->work_dim > 3) goto invalid;
+    const bool checked_textures = ctx->cs->array_units != 0;
+    if (checked_textures && info->indirect) goto invalid;
     if(ctx->cs->program.shared_atomics && !pipe_opengpu_screen_compute_shared_atomics(screen)) goto invalid;
     if(ctx->cs->program.storage_atomics && !pipe_opengpu_screen_compute_storage_atomics(screen)) goto invalid;
     if (pipe_opengpu_screen_compute_limits(screen, &items, &axis)) goto fail;
@@ -6767,18 +6794,21 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
     }
     for (i = 0; i < 32; i++) {
         const struct pipe_sampler_view *v = ctx->cs_sampler_views[i];
-        unsigned needed = !!(ctx->cs->program.textures & (UINT32_C(1) << i));
+        const uint32_t bit = UINT32_C(1) << i;
+        const bool needed = ctx->cs->program.textures & bit;
+        const bool selectable = ctx->cs->array_units & bit;
+        if (checked_textures && !needed && !selectable) continue;
         if (needed && !v) goto invalid;
         if (!v) continue;
         if (!pipe_opengpu_screen_compute_buffer_textures(screen)) goto invalid;
         if (!opengpu_gallium_buffer_sampler_init(&textures[i].view, 3 + i, v->texture, v) ||
-            (needed && opengpu_buffer_native_kind(textures[i].view.format) !=
+            ((needed || selectable) && opengpu_buffer_native_kind(textures[i].view.format) !=
                 ctx->cs->program.texture_kind[i]) || v->texture->width0 > 4u * 1024u * 1024u) goto invalid;
         textures[i].resource = opengpu_resource(v->texture)->gpu;
         textures[i].binding_bytes = v->texture->width0;
         buffer_views = 1;
     }
-    for (i = 0; i < 4; i++) {
+    for (i = 0; !checked_textures && i < 4; i++) {
         const struct pipe_image_view *v = &ctx->cs_image_views[i];
         unsigned read = (ctx->cs->program.image_reads >> i) & 1;
         unsigned write = (ctx->cs->program.image_writes >> i) & 1;
@@ -6818,7 +6848,10 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
         if (pipe_opengpu_bind_cs(ctx->cs_gpu, ctx->cs->program.code,
                                 ctx->cs->program.words * sizeof(uint32_t))) goto reset;
     }
-    if (indirect.resource) {
+    if (checked_textures) {
+        if (pipe_opengpu_launch_grid_checked_textures(ctx->cs_gpu, grid, info->block, views,
+                textures, ctx->fence_timeout_ms)) goto reset;
+    } else if (indirect.resource) {
         if (pipe_opengpu_launch_grid_indirect_resources(ctx->cs_gpu, info->block,
                             views, textures, images, used_constants ? uniforms : NULL,
                             counter_view, indirect, ctx->fence_timeout_ms)) goto reset;
