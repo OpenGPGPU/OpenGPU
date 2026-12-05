@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ALPHA_COVERAGE_CASE = 'alpha-to-coverage'
 ALPHA_COVERAGE_TILES_CASE = 'alpha-to-coverage-tiles'
 INTERPOLATION_CASE = 'explicit-interpolation'
+FUSED_ROUNDING_CASE = 'fused-rounding'
 GALLIUM_SAMPLE_IDENTITY = (1, 1, 1)
 GALLIUM_RESOLVE_CASES = {
     # Attachment slot, native format, samples and bytes per sample.
@@ -34,12 +35,20 @@ SHADER_CASES = {
     'truncation': (3, 1, 0, 0), 'sample-qualifier': (84, 1, 0, 0),
     ALPHA_COVERAGE_CASE: (7, 3, 1, 1), INTERPOLATION_CASE: (19, 1, 0, 0),
 }
-CASES = SHADER_CASES | {ALPHA_COVERAGE_TILES_CASE: SHADER_CASES[ALPHA_COVERAGE_CASE]}
+CASES = SHADER_CASES | {
+    ALPHA_COVERAGE_TILES_CASE: SHADER_CASES[ALPHA_COVERAGE_CASE],
+    FUSED_ROUNDING_CASE: (16, 1, 0, 0),
+}
+
+
+def sample_vertex_words(case):
+    return {INTERPOLATION_CASE: 428, FUSED_ROUNDING_CASE: 422}.get(case, 420)
 
 
 def case_owner_profile(case):
     return {ALPHA_COVERAGE_CASE: SAMPLE_COVERAGE_PROFILE,
             INTERPOLATION_CASE: SAMPLE_INTERPOLATION_PROFILE,
+            FUSED_ROUNDING_CASE: SAMPLE_RASTER_MASK_PROFILE,
             ALPHA_COVERAGE_TILES_CASE: SAMPLE_INTERPOLATION_PROFILE}.get(case, SAMPLE_PROFILE)
 
 
@@ -191,6 +200,8 @@ def sample_value(case, slot, sample, samples):
         return 61 / 16 + px, 62 / 16 + py, 63 / 16, 4.0
     if slot:
         return (.25,) * 4
+    if case == FUSED_ROUNDING_CASE:
+        return -(2.0 ** -26), 0.0, 0.0, 1.0
     if case == 'sample':
         return sample, px, py, 1 << sample
     if case == 'sample-qualifier':
@@ -509,7 +520,7 @@ def verify(initial, returned, description, program_data, capture_data, observed_
     wide_coverage = case == ALPHA_COVERAGE_TILES_CASE
     required_flags(description, dict(schema='opengpu-native-sample-inputs-v1', gpuExecuted=False,
         width=width, height=height, context=7, **{'pass': 8}, generation=9,
-        origin='lower-left-half-integer', vertexWords=428 if interpolation else 420, completionBytes=16384))
+        origin='lower-left-half-integer', vertexWords=sample_vertex_words(case), completionBytes=16384))
     samples = uint(description.get('samples'))
     require(samples in ((4,) if wide_coverage else (1, 2, 4)), 'unsupported sample count for this recipe')
     meta, code = program(program_data, case)
@@ -552,7 +563,7 @@ def verify(initial, returned, description, program_data, capture_data, observed_
             'rewritten GFS sample/depth/MRT policy differs')
     rx = space.physical(uint(description['fragmentPC']), len(code), executable=True)
     require(initial.read(rx, len(code)) == code, 'private RX differs from supplied compiled words')
-    space.physical(uint(description['vertexPC']), 420 * 4, executable=True)
+    space.physical(uint(description['vertexPC']), sample_vertex_words(case) * 4, executable=True)
     allowed = []
 
     def view(va, size, written=None):

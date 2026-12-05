@@ -11,17 +11,18 @@
 
 #include "native_sample_live_transport.h"
 
-static void live_profile(struct native_kernel_session *s,const char *path,bool coverage,bool interpolation)
+static void live_profile(struct native_kernel_session *s,const char *path,bool coverage,bool interpolation,bool fused_rounding)
 {
     struct native_kernel_profile_word words[117];
-    live_profile_words(path,interpolation?sample_interpolation_expected_profile:
+    live_profile_words(path,fused_rounding?sample_raster_mask_expected_profile:
+        interpolation?sample_interpolation_expected_profile:
         coverage?sample_coverage_expected_profile:sample_expected_profile,words);
     struct bridge_profile p={words,117};struct opengpu_native_source_limits limits={0};bool layered=false,sample=false;
     u32 id=profile_read(&p,GPU_REG_ID),caps=profile_read(&p,GPU_REG_CAPABILITIES);
     live_require((id&0xffff0000u)==0x47550000u && profile_read(&p,0x320)==1048576 &&
         opengpu_read_native_sample_transport_limits(id,profile_read(&p,0x368),caps,0x1000,&p,profile_read,&limits,&layered,&sample) &&
-        layered && sample && (coverage||interpolation)==opengpu_native_sample_alpha_to_coverage(&limits) &&
-        interpolation==opengpu_native_sample_fragment_interpolation(&limits),"actual profile cache validation");
+        layered && sample && (coverage||interpolation||fused_rounding)==opengpu_native_sample_alpha_to_coverage(&limits) &&
+        (interpolation||fused_rounding)==opengpu_native_sample_fragment_interpolation(&limits),"actual profile cache validation");
     struct opengpu_native_sample_word observed[117];
     for(unsigned i=0;i<117;i++)observed[i]=(struct opengpu_native_sample_word){words[i].address,words[i].value};
     live_require(!opengpu_native_sample_runtime_decode(observed,117,&sample_runtime),"private112 runtime discovery");
@@ -40,7 +41,7 @@ static unsigned vertex_address(u32 *code,unsigned n,unsigned rd,unsigned base,un
     code[n++]=10u<<20|base<<15|rd<<7|0x33;
     return n;
 }
-static unsigned live_vertex(u32 *code,bool interpolation)
+static unsigned live_vertex(u32 *code,bool interpolation,bool fused_rounding)
 {
     /* Same real vector/SoA ISA as NativeProductShaderPrograms: x1 kernarg,
      * x8 localLinearBase*4, 128-lane arrays. ABI1 has no shader-written valid
@@ -61,6 +62,11 @@ static unsigned live_vertex(u32 *code,bool interpolation)
             /* Exact FP32 (component+1)/16, all slots/components distinct. */
             unsigned value=component+1,top=0;while((1u<<(top+1))<=value)++top;
             u32 bits=(top+123u)<<23|((value<<(23-top))&0x7fffff);
+            if (fused_rounding && component >= 60) {
+                /* Generic 15: 1 + 2^-13, 1 - 2^-13, -1, 0. */
+                static const u32 operands[] = {0x3f800400u, 0x3f7ff800u, 0xbf800000u, 0};
+                bits = operands[component - 60];
+            }
             unsigned high=(bits+2048)>>12;int low=(int)bits-(int)(high<<12);
             code[n++]=high<<12|12u<<7|0x37;if(low)code[n++]=vertex_addi(12,12,low);
             code[n++]=(0x17u<<26)|(1u<<25)|(12u<<15)|(4u<<12)|(1u<<7)|0x57;
@@ -181,12 +187,13 @@ int main(int argc,char **argv)
     const bool wide_coverage=!strcmp(argv[5],"alpha-to-coverage-tiles");
     const bool coverage=wide_coverage || !strcmp(argv[5],"alpha-to-coverage");
     const bool interpolation=!strcmp(argv[5],"explicit-interpolation");
+    const bool fused_rounding=!strcmp(argv[5],"fused-rounding");
     const unsigned samples=(unsigned)strtoul(argv[4],NULL,10);
     live_require(!wide_coverage || samples==4,"four-tile alpha coverage requires four samples");
     struct native_kernel_session *s=native_kernel_session_create(7);live_require(s!=NULL,"session create");
-    live_profile(s,argv[2],coverage,interpolation||wide_coverage);
+    live_profile(s,argv[2],coverage,interpolation||wide_coverage,fused_rounding);
     test_next_handle=3;
-    u32 *vs=native_kernel_original_allocate(s,1,4096);live_require(vs!=NULL,"VS GEM");unsigned vs_words=live_vertex(vs,interpolation);
+    u32 *vs=native_kernel_original_allocate(s,1,4096);live_require(vs!=NULL,"VS GEM");unsigned vs_words=live_vertex(vs,interpolation,fused_rounding);
     live_require(native_kernel_original_allocate(s,2,4096)!=NULL,"defaults GEM");
     void *fs=native_kernel_original_allocate(s,3,4096);live_require(fs!=NULL,"FS GEM");memcpy(fs,p.bytes,p.meta[14]*4);
     struct native_test_record *r=calloc(1,sizeof(*r));struct drm_opengpu_native_layered_draw_plan *plan=calloc(1,sizeof(*plan));live_require(r&&plan,"record allocation");

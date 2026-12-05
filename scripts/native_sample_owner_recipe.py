@@ -9,7 +9,8 @@ from pathlib import Path
 import re
 import struct
 from native_sample_owner_oracle import (ALPHA_COVERAGE_CASE, ALPHA_COVERAGE_TILES_CASE,
-                                        INTERPOLATION_CASE, sample_frame)
+                                        FUSED_ROUNDING_CASE, INTERPOLATION_CASE, sample_frame,
+                                        sample_vertex_words)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -77,7 +78,7 @@ def vector_memory(store, base, vector):
     return 1 << 25 | base << 15 | 6 << 12 | vector << 7 | (0x27 if store else 7)
 
 
-def vertex_program(interpolation=False):
+def vertex_program(interpolation=False, fused_rounding=False):
     """RV32/SoA native VS: position attribute + 64 distinct FP32 constants."""
     code = [rv_i(0x13, 7, 1, 8, 2), rv_add(7, 1, 7), rv_i(0x57, 10, 7, 0, 16)]
 
@@ -99,6 +100,9 @@ def vertex_program(interpolation=False):
                 code.append(vector_memory(False, 5, 1))
             else:
                 value = (4 * slot + component + 1) / 16
+                if fused_rounding and slot == 15:
+                    step = 2.0 ** -13
+                    value = (1 + step, 1 - step, -1.0, 0.0)[component]
                 bits, = struct.unpack('<I', struct.pack('<f', value))
                 high = (bits + 2048) & 0xfffff000
                 code.append(high | 12 << 7 | 0x37)  # LUI x12: exact float bits.
@@ -108,7 +112,7 @@ def vertex_program(interpolation=False):
             address(6, 11 + 4 * slot + component)
             code.append(vector_memory(True, 6, 1))
     code.append(0x30500073)  # CEASE after every output store.
-    require(len(code) == (428 if interpolation else 420), 'independent VS length')
+    require(len(code) == (428 if interpolation else 422 if fused_rounding else 420), 'independent VS length')
     return struct.pack('<%dI' % len(code), *code)
 
 
@@ -137,6 +141,7 @@ def records(space, description, meta, code):
     """Construct canonical bytes without reading the records under test."""
     case = description.get('caseId')
     interpolation = case == INTERPOLATION_CASE
+    fused_rounding = case == FUSED_ROUNDING_CASE
     wide_coverage = case == ALPHA_COVERAGE_TILES_CASE
     width, height, tiles = sample_frame(case)
     require(len(meta) == 15 and tuple(meta[:5]) == (1, 6, 75, 512, 47616) and
@@ -145,7 +150,7 @@ def records(space, description, meta, code):
             'wrong ordinary compiler layout')
     require((description.get('width'), description.get('height'), description.get('context'),
              description.get('pass'), description.get('generation'), description.get('vertexWords')) ==
-            (width, height, 7, 8, 9, 428 if interpolation else 420),
+            (width, height, 7, 8, 9, sample_vertex_words(case)),
             'wrong fixed geometry or identity')
     samples = number(description.get('samples'))
     require(samples in ((4,) if wide_coverage else (1, 2, 4)), 'unsupported sample count for this recipe')
@@ -188,7 +193,7 @@ def records(space, description, meta, code):
     job_va, frame_va, draw_va, state_va, fs_pc, vs_pc = [number(description.get(k)) for k in
         ('jobVA', 'frameVA', 'drawVA', 'stateVA', 'fragmentPC', 'vertexPC')]
     require(len({job_va, frame_va, draw_va, state_va, fs_pc, vs_pc}) == 6, 'aliased private records/code')
-    vs_code = vertex_program(interpolation)
+    vs_code = vertex_program(interpolation, fused_rounding)
     require(space.memory.read(space.physical(vs_pc, len(vs_code), executable=True), len(vs_code)) == vs_code,
             'VS RX differs from independent fixed native program')
     require(space.memory.read(space.physical(fs_pc, len(code), executable=True), len(code)) == code,
