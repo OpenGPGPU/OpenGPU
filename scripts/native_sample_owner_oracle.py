@@ -17,7 +17,7 @@ from owner_resource_contract import SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAM
 ROOT = Path(__file__).resolve().parents[1]
 ALPHA_COVERAGE_CASE = 'alpha-to-coverage'
 INTERPOLATION_CASE = 'explicit-interpolation'
-GALLIUM_RESOLVE_IDENTITY = (1, 1, 1)
+GALLIUM_SAMPLE_IDENTITY = (1, 1, 1)
 CASES = {'sample': (7, 1, 0, 0), 'mask-depth': (7, 1, 1, 1),
          'mask-depth-keep': (7, 1, 1, 1), 'mrt': (3, 15, 0, 0),
          'varying': (18, 8, 0, 0), 'signedness': (5, 1, 0, 0),
@@ -223,6 +223,24 @@ def verify_guards(initial, returned, allowed):
                     'original source/program/PTE/descriptor/backing guard changed')
 
 
+def original_gem(memory, allocation):
+    physical, size = uint(allocation['physical'], 64), uint(allocation['bytes'], 64)
+    require((physical, physical + size) in {(a, b) for a, b, _ in memory.ranges}, 'missing original sample GEM')
+    return physical, size
+
+
+def catalog_fields(catalog):
+    return {entry['name']: (entry['word'], entry['bits']) for entry in catalog['fields']}
+
+
+def verify_sample_completion(result, expected):
+    require(struct.unpack_from('<3I', result) == (0x474e5902, 16384, 2), 'missing GNY2 sample completion')
+    catalog = json.loads((ROOT / 'docs/abi/native-layered-graphics-v2.json').read_text())['completion']
+    indices = catalog_fields(catalog)
+    for name, value in expected.items():
+        require(field(result, indices, name) == value, 'GNY2 sample field differs: ' + name)
+
+
 def verify_gallium_resolve(initial, returned, description, programs, capture_data, observed_profile):
     """Check an ordinary 4x RGBA8 blit with a clipped 17x17 destination."""
     require(not programs and all(not s['executable'] for s in description['privateSegments']),
@@ -234,7 +252,7 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
     job = space.read(registers[0xf4], 512)
     require(struct.unpack_from('<3I', job) == (0x474e4a02, 512, 2) and
             struct.unpack_from('<2I', job, 16 * 4) == (0, 0) and
-            struct.unpack_from('<3I', job, 24 * 4) == GALLIUM_RESOLVE_IDENTITY,
+            struct.unpack_from('<3I', job, 24 * 4) == GALLIUM_SAMPLE_IDENTITY,
             'resolve did not enqueue its own zero-draw layered job')
     frame = space.read(struct.unpack_from('<I', job, 21 * 4)[0], 2048)
     fc = fields(ROOT / 'driver/opengpu_native_layered_abi.h', 'OPENGPU_NATIVE_LAYERED_FRAME_')
@@ -255,10 +273,8 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
                  get(prefix + 'LIMIT') - base, get(prefix + 'READABLE'), get(prefix + 'WRITABLE'),
                  get(prefix + 'STORE')) == (17, 17, pitch, extent, int(not write), int(write), int(write)),
                 'wrong original clipped resolve view: ' + name)
-        allocation = description[name]
-        physical, size = uint(allocation['physical'], 64), uint(allocation['bytes'], 64)
-        require((physical, physical + size) in {(a, b) for a, b, _ in initial.ranges} and
-                offset + extent <= size and space.physical(base, extent, writable=write) == physical + offset,
+        physical, size = original_gem(initial, description[name])
+        require(offset + extent <= size and space.physical(base, extent, writable=write) == physical + offset,
                 'resolve view is outside the original GEM: ' + name)
         return physical, size
 
@@ -286,16 +302,114 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
             expected = bytes(x + 1 + 3 * (y + 2) + 11 * c + 6 for x in range(17) for c in range(4))
             require(returned.read(start, end - start) == expected, f'resolved RGBA8 row {y} differs')
         result = returned.read(completion, 16384)
-        require(struct.unpack_from('<3I', result) == (0x474e5902, 16384, 2), 'missing GNY2 resolve completion')
-        catalog = json.loads((ROOT / 'docs/abi/native-layered-graphics-v2.json').read_text())['completion']
-        indices = {entry['name']: (entry['word'], entry['bits']) for entry in catalog['fields']}
         expected = {'commandId': command, 'status': 0, 'issuedDraws': 0, 'completedDraws': 0,
                     'frame.images.images.tiles': 4, 'frame.images.images.status': 0,
                     'frame.images.images.faultValid': 0, 'frame.images.images.storedBytes': 0,
                     'frame.images.images.loadBytes': 17 * 17 * 16,
                     'frame.images.images.resolvedBytes': 17 * 17 * 4}
-        for name, value in expected.items():
-            require(field(result, indices, name) == value, 'GNY2 resolve field differs: ' + name)
+        verify_sample_completion(result, expected)
+        verify_guards(initial, returned, allowed)
+    return command
+
+
+def verify_gallium_draw(initial, returned, description, programs, capture_data, observed_profile):
+    """Check a normal indexed Gallium 4x draw with two MRTs and packed depth."""
+    command, registers, writable = capture(capture_data, observed_profile,
+                                          owner_profile=SAMPLE_INTERPOLATION_PROFILE)
+    require(registers[0x14c] == registers[0x150], 'draw changed its address space')
+    space = AddressSpace(initial, description, registers[0x14c])
+    job = space.read(registers[0xf4], 512)
+    draw_va, draw_count = struct.unpack_from('<2I', job, 16 * 4)
+    require(struct.unpack_from('<3I', job) == (0x474e4a02, 512, 2) and draw_count == 1 and
+            struct.unpack_from('<3I', job, 24 * 4) == GALLIUM_SAMPLE_IDENTITY,
+            'wrong ordinary Gallium sample job')
+    frame = space.read(struct.unpack_from('<I', job, 21 * 4)[0], 2048)
+    draw = space.read(draw_va, 2048)
+    fc = fields(ROOT / 'driver/opengpu_native_layered_abi.h', 'OPENGPU_NATIVE_LAYERED_FRAME_')
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+
+    def get(name):
+        return field(frame, fc, name)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and
+            get('LAYERED_LAYERS') == get('FRAME_BINS_BINS_TILECOUNT') == 1 and
+            get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == 2 and
+            get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
+            get('FRAME_IMAGE_PIXELS_COLORS_COLORS1_FORMAT') == 35 and
+            get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 4, 'wrong RGBA8/RGBA32F/D24S8 frame')
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    require(struct.unpack_from('<3I', state) == (0x47465301, 512, 1) and
+            tuple(field(state, sc, name) for name in ('fragment.version', 'fragment.sampleMode', 'fragment.colorMask',
+                  'tests.version', 'tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite')) ==
+            (6, 2, 3, 2, 1, 0, 1), 'sample-rate, alpha-to-coverage or depth state changed')
+
+    def original_view(allocation, offset, expected):
+        physical, size = original_gem(initial, allocation)
+        require(offset + len(expected) <= size and initial.read(physical + offset, len(expected)) == expected,
+                'original program or draw input bytes differ')
+        require(all(b <= physical or a >= physical + size for a, b in writable),
+                'original draw input acquired write authority')
+        return physical + offset
+
+    pcs = (vertex('SHADERPC'), field(state, sc, 'fragment.shaderPc'))
+    require(len(programs) == len(description['programs']) == 2, 'missing original shader programs')
+    for program, view, pc in zip(programs, description['programs'], pcs):
+        require(0 < len(program) == view['codeBytes'] <= 2048 and len(program) % 4 == 0 and
+                view['entry'] == 0, 'invalid original sample program view')
+        original_view(view['allocation'], uint(view['offset']), program)
+        private = space.physical(pc, len(program), executable=True)
+        require(initial.read(private, len(program)) == program, 'private RX changed the original sample program')
+
+    triangle = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    index_bytes = struct.pack('<4H', 0xbeef, 1, 2, 3)
+    require(vertex('INPUT_COUNT') == 3 and vertex('INPUT_INDEXFORMAT') == 2 and
+            vertex('INPUT_BASEVERTEX') == 0xffffffff and vertex('INPUT_BINDINGS0_STRIDE') == 16 and
+            space.physical(vertex('INPUT_BINDINGS0_BASE'), 48) == original_view(description['vertex'], 64, triangle) and
+            space.physical(vertex('INPUT_INDICES_BASE'), 6) == original_view(description['indices'], 0, index_bytes) + 2,
+            'original indexed triangle or base vertex changed')
+
+    allowed = []
+
+    def write_view(base, limit):
+        size = limit - base
+        require(0 < size <= 65536, 'invalid writable sample view extent')
+        physical = space.physical(base, size, writable=True)
+        require(any(a <= physical and physical + size <= b for a, b in writable), 'missing captured write authority')
+        allowed.append((physical, physical + size))
+        return physical
+
+    clear = (bytes.fromhex('4080bfff'), struct.pack('<4f', .25, .5, .75, 1), struct.pack('<I', 0x5abfffff))
+    shaded = (bytes.fromhex('40404080'), struct.pack('<4f', .25, .25, 0, .75), struct.pack('<I', 0x5a800000))
+    for slot, original, old, new in zip((0, 1, 4), description['images'], clear, shaded, strict=True):
+        prefix = f'FRAME_IMAGE_VIEWS{slot}_'
+        base = get(prefix + 'BASE')
+        require(get(prefix + 'LIMIT') == base + 64 * len(old), 'sample image authority exceeds the four rows')
+        physical = write_view(base, get(prefix + 'LIMIT'))
+        allocation, size = original_gem(initial, original)
+        require((get(prefix + 'IMAGEWIDTH'), get(prefix + 'IMAGEHEIGHT'), get(prefix + 'ROWPITCH'),
+                 get(prefix + 'READABLE'), get(prefix + 'STORE')) == (4, 4, len(old) * 16, 1, 1) and
+                physical == allocation and 64 * len(old) <= size and initial.read(physical, 64 * len(old)) == old * 64,
+                f'original image {slot} or its clear differs')
+        # Every sample lies in the clipped square. The shader masks off sample 1
+        # and alpha 0.5 masks off samples 2/3, leaving sample 0 in each pixel.
+        require(returned is None or returned.read(physical, 64 * len(old)) == (new + old * 3) * 16,
+                f'returned image {slot} differs after depth and sample coverage')
+    for prefix in ('FRAME_BINS_PRODUCER_ARENA_', 'FRAME_BINS_BINS_POOL_',
+                   *(f'FRAME_SCRATCH{engine}_' for engine in range(4))):
+        write_view(get(prefix + 'BASE'), get(prefix + 'LIMIT'))
+    write_view(get('FRAME_BINS_BINS_DIRECTORYBASE'), get('FRAME_BINS_BINS_DIRECTORYLIMIT'))
+    write_view(vertex('SCRATCH_BASE'), vertex('SCRATCH_LIMIT'))
+    completion_va = struct.unpack_from('<I', job, 48 * 4)[0]
+    completion = write_view(completion_va, completion_va + 16384)
+    if returned is not None:
+        verify_sample_completion(returned.read(completion, 16384),
+            {'commandId': command, 'status': 0, 'issuedDraws': 1, 'completedDraws': 1,
+             'frame.draws': 1, 'frame.images.images.tiles': 1, 'frame.images.images.status': 0,
+             'frame.images.images.faultValid': 0})
         verify_guards(initial, returned, allowed)
     return command
 
