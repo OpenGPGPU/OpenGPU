@@ -437,11 +437,11 @@ owner at `9de4120d9`. It matched sample coverage, both color targets, packed
 depth, guards and cleanup.
 
 The dual-CU GSS4 owner passed the original four-tile Gallium 2× RGBA32F
-sample-zero and 4× D24S8 resolves. The oracle matched the source backing,
-all resolved pixels, destination guards, GNY2 and acknowledged context
-cleanup. For RGBA32F it compared the exact words from stored sample zero.
-The 2× RGBA32F averaging replay, GL extension exposure and product timing
-remain pending.
+average and sample-zero resolves and the 4× D24S8 resolve. The oracle
+matched the source backing, all 289 resolved pixels, destination guards,
+GNY2 and acknowledged context cleanup for each case. For RGBA32F sample
+selection it compared the exact words from stored sample zero. GL extension
+exposure and product timing remain pending.
 
 Run with the pinned Mesa and Linux compiler environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
