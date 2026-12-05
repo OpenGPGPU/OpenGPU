@@ -25,6 +25,7 @@ static void live_feedback_control_irq(struct opengpu_device *);
 #include "../driver/opengpu_texture_image_binding_abi.h"
 #include "../driver/opengpu_texture_image_level_abi.h"
 #include "../driver/opengpu_texture_sampler_abi.h"
+#include "../driver/opengpu_native_preflight_features.h"
 
 static struct {
     struct native_kernel_record *record;
@@ -155,11 +156,18 @@ void native_sample_draw_live(struct native_kernel_session *session, const char *
 }
 #endif
 
+static u32 live_texture_format_word(void *data, u32 address)
+{
+    const u32 *words = data;
+    return words[(address - OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITIES) / 4];
+}
+
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired,
-    bool advanced_blend)
+    bool advanced_blend, bool compressed)
 {
     struct native_kernel_profile_word words[100 + OPENGPU_NATIVE_ADVANCED_BLEND_WORDS],registers[5];
     unsigned count=100 + (advanced_blend ? OPENGPU_NATIVE_ADVANCED_BLEND_WORDS : 0);
+    u32 formats[OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS];
     if(path) {
         FILE *f=fopen(path,"rb");
         live_require(f!=NULL,"joint geometry profile open");
@@ -173,6 +181,11 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         for(unsigned i=0;i<5;++i) {
             registers[i].address=live_u32(f);
             registers[i].value=live_u32(f);
+        }
+        if (compressed) {
+            live_magic(f, "OGGTF001");
+            for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS; ++i)
+                formats[i] = live_u32(f);
         }
         live_end(f);
     }else {
@@ -196,21 +209,31 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         profile->joint_geometry.advanced_blend==advanced_blend,
         "joint geometry production profile rejected");
     if(paired)live_require(profile->capabilities&GPU_CAP_UNIFIED_RESET,"joint geometry pair requires unified reset");
+    if (compressed) {
+        live_require(profile->joint_geometry.checked_textures, "compressed textures require checked geometry");
+        if (path) {
+            bool preflight = false;
+            live_require(opengpu_read_native_preflight_support(native_profile_read(profile, GPU_REG_ID),
+                native_profile_read(profile, OPENGPU_COMPUTE_RESOURCE_REG_FLAGS), profile->capabilities, 0x1000,
+                profile, native_profile_read, &preflight) && opengpu_native_compressed_texture_formats_supported(
+                    preflight, 0x1000, formats, live_texture_format_word), "live compression format discovery rejected");
+        }
+        profile->compressed_formats = true;
+    }
     return profile;
-}
-
-void joint_geometry_live_enable_compressed_preflight(struct native_kernel_profile *profile)
-{
-    live_require(profile->joint_geometry.checked_textures, "compressed preflight requires checked geometry");
-    profile->compressed_formats = true;
 }
 
 void joint_geometry_live_check_compressed_preflight(struct native_kernel_session *s)
 {
     const struct {
         u32 stage, format, block_width, block_height, block_bytes;
+        u32 first_word[2];
     } cases[] = {
-        {0, 68, 5, 4, 16}, {4, 54, 0, 0, 8}, {5, 91, 12, 12, 16}, {3, 63, 0, 0, 16}, {1, 59, 0, 0, 16},
+        {0, 68, 5, 4, 16, {0xfffffdfc, 0xfffffdfc}},
+        {4, 54, 0, 0, 8, {0x00ffffff, 0x00ffffff}},
+        {5, 91, 12, 12, 16, {0xfffffdfc, 0xfffffdfc}},
+        {3, 63, 0, 0, 16, {0xfffff07f, 0xb66df081}},
+        {1, 59, 0, 0, 16, {0, 0}},
     };
     const struct opengpu_sched_job *job = native_record(s, 0);
     live_require(job && job->native_owner->joint_geometry_request.requires_checked_textures,
@@ -230,7 +253,7 @@ void joint_geometry_live_check_compressed_preflight(struct native_kernel_session
                 test_read_va(s, level + 4 * 24) == cases[i].block_bytes &&
                 test_read_va(s, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BLOCKWIDTH_WORD) == cases[i].block_width &&
                 test_read_va(s, level + 4 * OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_BLOCKHEIGHT_WORD) == cases[i].block_height &&
-                test_read_va(s, base) == (cases[i].block_width ? 0xfffffdfcu : 0),
+                test_read_va(s, base) == cases[i].first_word[mip],
                 "original compressed mip block, footprint and retained bytes");
         }
     }

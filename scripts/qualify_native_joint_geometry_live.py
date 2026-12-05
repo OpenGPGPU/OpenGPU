@@ -30,7 +30,8 @@ from native_joint_geometry_mesa_oracle import (
     QUAD_FAN_MODES, UNIFORM_REBIND_RECORDS, UNIFORM_RECOVERY_RECORDS,
     TESSELLATION_SPACING, TRIANGLE_FAN_MODES, UNIFORM_TARGETS, VERTEX_MUTATION_RECORDS, mesa_case, mesa_records,
     observe_context_mapping, protected_graph,
-    verify_blend_continuation, verify_border_programs, verify_feedback_capture, verify_gather_programs, verify_layered_programs, verify_mesa_images,
+    verify_blend_continuation, verify_border_programs, verify_compressed_programs, verify_feedback_capture, verify_gather_programs,
+    verify_layered_programs, verify_mesa_images,
     verify_multisample_programs, verify_patch_variant_code, verify_sampler_array_programs, verify_shadow_gather_programs,
 )
 from native_sample_graphics_controller import wait_cleanup
@@ -38,7 +39,7 @@ from native_sample_owner_controller import atomic, regular, wait_file
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
 from prepare_joint_geometry_verilator import (
     DRIVER as VERILATOR_DRIVER, EXECUTOR as VERILATOR_EXECUTOR, GENERATION as VERILATOR_GENERATION,
-    INCLUDES as VERILATOR_INCLUDES, LOCK as VERILATOR_LOCK, PREFIX, TOP, check_source,
+    INCLUDES as VERILATOR_INCLUDES, LOCK as VERILATOR_LOCK, PREFIX, TOP, bounded, check_source,
 )
 from qualify_native_joint_live import build_executor, driver_qualification
 from qualify_native_product_compiled import tree_hashes
@@ -100,6 +101,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
                    checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
                    multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
+                   compressed_textures=False,
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
                    producer_memory_mib=None):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
@@ -164,6 +166,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             build_recipe += ' --geometry-buffer-textures'
         elif gather_textures:
             build_recipe += ' --geometry-gather-textures'
+        elif compressed_textures:
+            build_recipe += ' --geometry-compressed-textures'
         elif shadow_gather_textures:
             build_recipe += ' --geometry-shadow-gather-textures'
         elif layered_textures:
@@ -221,6 +225,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             operation = 'ordinary-layered-textures'
         elif gather_textures:
             operation = 'ordinary-gather-textures'
+        elif compressed_textures:
+            operation = 'ordinary-compressed-textures'
         elif shadow_gather_textures:
             operation = 'ordinary-shadow-gather-textures'
         elif border_textures:
@@ -316,6 +322,31 @@ def verilator_qualification(build, rtl, *, advanced_blend=False):
     return executable, inputs
 
 
+def observe_texture_formats(build, directory, identities):
+    model = build / 'model'
+    root_lines = [line.split('=', 1)[1].strip() for line in regular(model / f'{PREFIX}.mk').read_text().splitlines()
+                  if line.startswith('VERILATOR_ROOT =')]
+    require(len(root_lines) == 1, 'missing Verilator kit path from the authenticated model')
+    include = Path(root_lines[0]) / 'include'
+    regular(include / 'verilated.h')
+    source = ROOT / 'scripts/probe_gjp5_texture_formats.cpp'
+    objects = [regular(model / name) for name in (f'{PREFIX}__ALL.a', 'verilated.o', 'verilated_dpi.o',
+                                                  'verilated_threads.o')]
+    compile_inputs = {path: digest(regular(path)) for path in (source, *objects)}
+    binary = directory / 'texture-format-probe'
+    flags = ['-Wl,-ld_classic'] if sys.platform == 'darwin' else []
+    bounded(['c++', '-std=c++17', '-O1', '-pthread', '-I', str(model), '-I', str(include), '-I',
+             str(include / 'vltstd'), str(source), *map(str, objects), *flags, '-o', str(binary)],
+            8192, 600, directory / 'texture-probe-build.log')
+    check_inputs(compile_inputs)
+    packet = directory / 'texture-formats.bin'
+    bounded([str(binary), str(packet)], 4096, 180, directory / 'texture-probe.log')
+    data = regular(packet).read_bytes()
+    require(data[:8] == b'OGGTF001' and len(data) == 40, 'invalid observed texture format packet')
+    identities.update({path: digest(regular(path)) for path in (source, binary, packet)})
+    return data
+
+
 def check_producer_build(directory, identities, *, sanitize=True, mesa=False, vertex_mutation=False,
                          patch_endpoints=False):
     receipt = strict_json(regular(directory / 'build/producer-build.json'))
@@ -363,6 +394,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False, full_input_patch=False,
              checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
              multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
+             compressed_textures=False,
              indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
@@ -470,6 +502,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         row['checkedTextures'] = True
                         row['bufferTextures'] = buffer_textures
                         row['gatherTextures'] = gather_textures
+                        row['compressedTextures'] = compressed_textures
                         row['shadowGatherTextures'] = shadow_gather_textures
                         row['layeredTextures'] = layered_textures
                         row['multisampleTextures'] = multisample_textures
@@ -497,6 +530,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                                               abi10_profile=abi10_profile)
                     if gather_textures:
                         verify_gather_programs(code)
+                    if compressed_textures:
+                        verify_compressed_programs(code)
                     if shadow_gather_textures:
                         verify_shadow_gather_programs(code, row['domain'])
                     if layered_textures:
@@ -692,11 +727,12 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         patch_compute_first=False, ordinary_index_bytes=1, ordinary_two_patches=False, instanced_patches=False,
         full_input_patch=False, checked_textures=False, buffer_textures=False, gather_textures=False,
         layered_textures=False, multisample_textures=False, border_textures=False, sampler_arrays=False,
-        shadow_gather_textures=False, indexed_blend=False, advanced_blend=None, advanced_srgb=False,
-        advanced_barrier=False,
+        shadow_gather_textures=False, compressed_textures=False, indexed_blend=False,
+        advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
         verilator=False, producer_memory_mib=None):
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
-                        multisample_textures or border_textures or sampler_arrays or shadow_gather_textures)
+                        multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
+                        compressed_textures)
     gjp5 = checked_textures or indexed_blend or advanced_blend is not None
     require(not advanced_barrier or advanced_blend, 'framebuffer blend barrier requires original advanced draws')
     require(not verilator or gjp5, 'the Verilator executor requires a GJP5 replay')
@@ -711,9 +747,12 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             'the full VS input patch fixture requires an ordinary single-patch GJP4 layout')
     original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation)
     ordinary_textures = (sampler_arrays or buffer_textures or multisample_textures or
-                         layered_textures or gather_textures or border_textures or shadow_gather_textures)
+                         layered_textures or gather_textures or border_textures or shadow_gather_textures or
+                         compressed_textures)
     require(not shadow_gather_textures or ordinary_domain is not None,
             'shadow gather requires the ordinary Gallium draw fixture')
+    require(not compressed_textures or (ordinary_domain is not None and verilator),
+            'compressed textures require an ordinary Gallium draw and a prepared Verilator executor')
     require(not checked_textures or (original_draw and pixel_mask and
             (ordinary_domain is None or ordinary_textures) and not
             (gjp3_profile or gjp4_profile or paired or attribute_capacity or patch_recipe or uniform_rebind)),
@@ -853,7 +892,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             discovery = profile_words(strict_json(regular(profile)), pixel_mask=pixel_mask or gjp3_profile,
                                       feedback=gjp4_profile, full_capacity=full_capacity, checked_textures=gjp5,
                                       advanced_blend=advanced_blend is not None)
-            atomic(directory / 'profile.bin', discovery.packet())
+            formats = observe_texture_formats(build, directory, identities) if compressed_textures else b''
+            atomic(directory / 'profile.bin', discovery.packet() + formats)
             (directory / 'session').mkdir()
             identities.update({path: digest(path) for path in (profile, directory / 'profile.bin')})
             with (directory / 'producer.log').open('xb') as log, \
@@ -873,6 +913,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     checked_textures=checked_textures, buffer_textures=buffer_textures, gather_textures=gather_textures,
                     layered_textures=layered_textures, multisample_textures=multisample_textures,
                     shadow_gather_textures=shadow_gather_textures,
+                    compressed_textures=compressed_textures,
                     border_textures=border_textures, sampler_arrays=sampler_arrays, indexed_blend=indexed_blend,
                     advanced_blend=advanced_blend, advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
                     producer_memory_mib=producer_memory_mib)
@@ -911,6 +952,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        buffer_textures=buffer_textures, gather_textures=gather_textures,
                                        layered_textures=layered_textures, multisample_textures=multisample_textures,
                                        shadow_gather_textures=shadow_gather_textures,
+                                       compressed_textures=compressed_textures,
                                        border_textures=border_textures, sampler_arrays=sampler_arrays,
                                        indexed_blend=indexed_blend, advanced_blend=advanced_blend,
                                        advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier)
@@ -1022,6 +1064,8 @@ def main():
                          help='replay Gallium cube-array and stencil views on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-gather-textures', choices=MESA_DOMAINS,
                          help='replay Gallium 2D gather views on the checked GJP5 draw path')
+    fixture.add_argument('--ordinary-compressed-textures', choices=MESA_DOMAINS,
+                         help='replay five linked Gallium ASTC and ETC2/EAC mip views on GJP5 Verilator')
     fixture.add_argument('--ordinary-shadow-gather-textures', choices=MESA_DOMAINS,
                          help='replay Gallium depth-comparison gathers on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-border-textures', choices=MESA_DOMAINS,
@@ -1085,12 +1129,14 @@ def main():
                      args.ordinary_advanced_blend or
                      args.ordinary_sampler_arrays or args.ordinary_buffer_textures or
                      args.ordinary_multisample_textures or args.ordinary_layered_textures or
-                     args.ordinary_gather_textures or args.ordinary_shadow_gather_textures or args.ordinary_border_textures)
+                     args.ordinary_gather_textures or args.ordinary_shadow_gather_textures or
+                     args.ordinary_border_textures or args.ordinary_compressed_textures)
     sampler_arrays = args.sampler_arrays or args.ordinary_sampler_arrays is not None
     buffer_textures = args.buffer_textures or args.ordinary_buffer_textures is not None
     multisample_textures = args.multisample_textures or args.ordinary_multisample_textures is not None
     layered_textures = args.layered_textures or args.ordinary_layered_textures is not None
     gather_textures = args.gather_textures or args.ordinary_gather_textures is not None
+    compressed_textures = args.ordinary_compressed_textures is not None
     shadow_gather_textures = args.ordinary_shadow_gather_textures is not None
     border_textures = args.border_textures or args.ordinary_border_textures is not None
     indexed_blend = args.ordinary_indexed_blend is not None
@@ -1163,7 +1209,10 @@ def main():
     selected_domain = ordinary_draw or args.original_feedback or args.original_feedback_append
     ordinary_domain = MESA_DOMAINS.index(selected_domain) if selected_domain else None
     textures = (args.checked_textures or buffer_textures or gather_textures or layered_textures
-                or multisample_textures or border_textures or sampler_arrays or shadow_gather_textures)
+                or multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
+                compressed_textures)
+    if compressed_textures and not args.verilator:
+        parser.error('--ordinary-compressed-textures requires --verilator')
     if args.verilator and (args.build_only or not (textures or indexed_blend or advanced_blend)):
         parser.error('--verilator requires a prepared Verilator executor and a GJP5 replay')
     pixel_mask = args.original_pixel_mask or textures or ordinary_domain is not None
@@ -1204,7 +1253,7 @@ def main():
         full_input_patch=args.ordinary_full_input_patch, checked_textures=args.checked_textures,
         buffer_textures=buffer_textures, gather_textures=gather_textures, layered_textures=layered_textures,
         multisample_textures=multisample_textures, border_textures=border_textures,
-        shadow_gather_textures=shadow_gather_textures,
+        shadow_gather_textures=shadow_gather_textures, compressed_textures=compressed_textures,
         sampler_arrays=sampler_arrays, indexed_blend=indexed_blend, advanced_blend=advanced_blend,
         advanced_srgb=args.advanced_blend_srgb, advanced_barrier=args.advanced_blend_barrier, verilator=args.verilator,
         producer_memory_mib=args.producer_memory_mib)
@@ -1219,6 +1268,9 @@ def main():
         format_name = 'sRGB' if args.advanced_blend_srgb else 'RGBA32F'
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified {advanced_blend}, '
               f'{format_name} multisampled pixels, allocation guards and acknowledged retirement on GJP5.')
+    elif compressed_textures:
+        print(f'Original Gallium {ordinary_draw} PATCHES draw verified five compressed mip views, '
+              'four multisampled color attachments and acknowledged retirement on GJP5.')
     elif ordinary_domain is not None and textures:
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked stage texture bindings, '
               'four multisampled color attachments and acknowledged retirement on GJP5.')
