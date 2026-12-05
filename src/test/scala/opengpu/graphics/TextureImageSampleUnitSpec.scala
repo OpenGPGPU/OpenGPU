@@ -492,7 +492,7 @@ class TextureImageSampleUnitSpec extends AnyFlatSpec {
             (0x501c, BigInt(1), 7, 2),
             (0x5030, BigInt(1), 7, 2),
             (0x5028, BigInt(3), 1, 2),
-            (0x502c, BigInt(4), 1, 2)
+            (0x502c, BigInt(TextureImageTarget.buffer), 1, 2)
           )
         ) {
           t.install(i, s); t.invalidate(); t.memory.putWord(address, word); t.query(); t.check(code, 3);
