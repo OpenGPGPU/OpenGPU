@@ -3,7 +3,11 @@
  * This is a image format/level-table record, not a native feature advertisement. */
 #ifndef OPENGPU_TEXTURE_IMAGE_BINDING_ABI_H
 #define OPENGPU_TEXTURE_IMAGE_BINDING_ABI_H
+#ifdef __KERNEL__
+#include <linux/types.h>
+#else
 #include <stdint.h>
+#endif
 
 #define OPENGPU_TEXTURE_IMAGE_BINDING_MAGIC 0x47584901u
 #define OPENGPU_TEXTURE_IMAGE_BINDING_VERSION 1u
