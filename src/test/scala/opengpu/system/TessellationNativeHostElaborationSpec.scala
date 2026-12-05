@@ -50,18 +50,26 @@ object PrepareProtectedJointOwnerHost {
     val compactGeometryPixelMask = args.length == 2 && args(1) == "--compact-joint-geometry-pixel-mask"
     val compactGeometryFeedback = args.length == 2 && args(1) == "--compact-joint-geometry-feedback"
     val compactGeometryTextures = args.length == 2 && args(1) == "--compact-joint-geometry-checked-textures"
+    val compactAdvancedBlend = args.length == 2 && args(1) == "--compact-joint-geometry-advanced-blend"
     val jointPatchReplies = args.length == 2 && args(1) == "--joint-patch-replies"
     val compactPatchReplies = args.length == 2 && args(1) == "--compact-joint-patch-replies"
     val fullCapacity = fullFactory || jointGeometry || jointGeometryFeedback || jointPatchReplies
     require(
       args.length == 1 || fullCapacity || compactGeometry || compactGeometryPixelMask || compactGeometryFeedback ||
-        compactPatchReplies || compactGeometryTextures,
+        compactPatchReplies || compactGeometryTextures || compactAdvancedBlend,
       "pass a new protected joint FIRRTL path and an optional protected profile flag"
     )
     val output = Paths.get(args(0))
     require(!Files.exists(output), "protected joint FIRRTL output already exists")
     val config =
-      if (compactGeometryTextures) geometryFeedbackProfile.copy(jointGeometryCheckedTextures = true)
+      if (compactAdvancedBlend) {
+        val base = geometryFeedbackProfile
+        base.copy(
+          native =
+            base.native.copy(storage = base.native.storage.copy(advancedBlend = true, nativeAdvancedDraws = true)),
+          jointGeometryCheckedTextures = true
+        )
+      } else if (compactGeometryTextures) geometryFeedbackProfile.copy(jointGeometryCheckedTextures = true)
       else if (compactGeometryFeedback || compactPatchReplies) geometryFeedbackProfile
       else if (compactGeometryPixelMask) geometryProfile.copy(jointGeometryMaskControl = true)
       else if (compactGeometry) geometryProfile
@@ -73,7 +81,7 @@ object PrepareProtectedJointOwnerHost {
     PrepareOwnerResourceImageFloatHost.writeFirrtl(
       new NativeAlignmentHostSystemAxi(
         config,
-        useBlackBoxes = fullCapacity || compactGeometryTextures,
+        useBlackBoxes = fullCapacity || compactGeometryTextures || compactAdvancedBlend,
         exposePerformance = fullCapacity,
         exposeJointPatchReplies = jointPatchReplies || compactPatchReplies
       ),

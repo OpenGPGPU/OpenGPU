@@ -259,6 +259,28 @@ class JointGeometryLiveOracle(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exact protected geometry profile'):
             profile_words(source, feedback=True)
 
+    def test_advanced_blend_discovery_requires_verified_gab1_and_geometry_flag(self):
+        from native_joint_geometry_live_oracle import ADVANCED_BLEND_DISCOVERY
+
+        source = profile()
+        words = {word['address']: word for word in source['words']}
+        source['registers'][1]['value'] |= 1 << 18
+        words[0x600]['value'], words[0x604]['value'], *_ = CHECKED_TEXTURE_PROFILE
+        words[0x368]['value'] |= (1 << 24) | (1 << 15)
+        words[0x604]['value'] |= 1 << 8
+        gab = [dict(address=0x4c0 + 4 * i, value=value) for i, value in enumerate(ADVANCED_BLEND_DISCOVERY)]
+        source['words'][72:72] = gab
+        verified = profile_words(source, checked_textures=True, advanced_blend=True)
+        self.assertEqual(len(verified.discovery), 113)
+        self.assertEqual(dict(verified.words)[0x604], 0x80fdff)
+        gab[4]['value'] ^= 1
+        with self.assertRaisesRegex(ValueError, 'exact GAB1'):
+            profile_words(source, checked_textures=True, advanced_blend=True)
+        gab[4]['value'] ^= 1
+        words[0x604]['value'] ^= 1 << 8
+        with self.assertRaisesRegex(ValueError, 'exact protected geometry profile'):
+            profile_words(source, checked_textures=True, advanced_blend=True)
+
     def test_feedback_trace_binds_command_and_control_extent(self):
         def packet(opcode, record):
             trace = ((1, 0xc4, 9, 0), (1, 0xc8, opcode, 0), (1, 0x11c, 1, 0))
@@ -815,6 +837,13 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertIn('--memory-swap=6144m', blended)
         self.assertIn('--geometry-indexed-blend', blended[-1])
         self.assertTrue(blended[-1].endswith('--ordinary-indexed-blend-1'))
+        advanced = controller.docker_command(Path('/joint-out'), 'geometry-advanced-blend', 30,
+                                             mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=2,
+                                             advanced_blend='hsl_luminosity', advanced_srgb=True)
+        self.assertIn('OPENGPU_TEST_ADVANCED_BLEND_EQUATION=14', advanced)
+        self.assertIn('OPENGPU_TEST_ADVANCED_BLEND_SRGB=1', advanced)
+        self.assertIn('--geometry-advanced-blend hsl_luminosity', advanced[-1])
+        self.assertTrue(advanced[-1].endswith('--ordinary-advanced-blend-2'))
         buffers = controller.docker_command(Path('/joint-out'), 'geometry-buffer-textures', 30,
                                             mesa_root=Path('/gpu'), pixel_mask=True, buffer_textures=True)
         self.assertIn('--geometry-buffer-textures', buffers[-1])
@@ -1485,6 +1514,30 @@ class JointGeometryLiveOracle(unittest.TestCase):
             self.assertEqual(actual[:point] + actual[point + 4 * width:],
                              clear[:point] + clear[point + 4 * width:])
             self.assertEqual(actual[64 * width:], b'\xa5' * (4096 - 64 * width))
+
+    def test_advanced_blend_oracle_distinguishes_every_equation_and_preserves_guards(self):
+        from native_joint_geometry_mesa_oracle import (
+            ADVANCED_BLEND_EQUATIONS, advanced_blend_clear, advanced_blend_sample, verify_advanced_blend_image,
+        )
+
+        self.assertEqual(advanced_blend_sample('multiply', True), bytes.fromhex('6ea285cf'))
+        self.assertEqual(advanced_blend_sample('hsl_luminosity', True), bytes.fromhex('8bb4b5cf'))
+        for srgb in (False, True):
+            self.assertEqual(len({advanced_blend_sample(mode, srgb) for mode in ADVANCED_BLEND_EQUATIONS}), 15)
+            clear = advanced_blend_clear(srgb)
+            size = len(clear)
+            image = bytearray((clear * 64).ljust(4096, b'\xa5'))
+            expected = advanced_blend_sample('multiply', srgb)
+            for sample in (20, 22):
+                image[sample * size:(sample + 1) * size] = expected
+            verify_advanced_blend_image(image, 'multiply', srgb)
+            with self.assertRaisesRegex(ValueError, 'advanced screen'):
+                verify_advanced_blend_image(image, 'screen', srgb)
+            for offset in (21 * size, 63 * size, 64 * size):
+                image[offset] ^= 1
+                with self.assertRaisesRegex(ValueError, 'unshaded sample or allocation guard'):
+                    verify_advanced_blend_image(image, 'multiply', srgb)
+                image[offset] ^= 1
 
     def test_isoline_coordinates_match_both_endpoints_in_primitive_order(self):
         edge_bits = {

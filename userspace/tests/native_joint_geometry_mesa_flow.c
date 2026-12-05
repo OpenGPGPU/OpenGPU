@@ -42,7 +42,8 @@ static const uint32_t first_array_colors[] = {
 static struct native_kernel_session *session;
 static struct native_kernel_profile *profile;
 static const char *ordinary_session;
-static bool ordinary_preflight, ordinary_indexed_blend, ordinary_advanced_blend;
+static bool ordinary_preflight, ordinary_indexed_blend;
+static unsigned ordinary_advanced_blend;
 static unsigned ordinary_syncobj, ordinary_waits;
 static struct opengpu_native_sample_runtime sample_profile;
 static struct {
@@ -97,13 +98,24 @@ static void check_indexed_blend(const struct drm_opengpu_submit_tessellation_joi
 #undef GFS
 }
 
-static void check_advanced_blend(const struct drm_opengpu_submit_tessellation_joint *draw)
+static unsigned selected_advanced_blend_mode(void)
+{
+    const char *option = getenv("OPENGPU_TEST_ADVANCED_BLEND_EQUATION");
+    if (!option)
+        return BLEND_MULTIPLY;
+    char *end;
+    const unsigned long equation = strtoul(option, &end, 10);
+    assert(*option && !*end && equation <= BLEND_HSL_LUMINOSITY - BLEND_MULTIPLY);
+    return BLEND_MULTIPLY + equation;
+}
+
+static void check_advanced_blend(const struct drm_opengpu_submit_tessellation_joint *draw, unsigned mode)
 {
     const uint32_t *state = (const void *)(uintptr_t)draw->states;
 #define GFS(field) OPENGPU_TYPED_FRAGMENT_STATE_##field##_WORD
     assert(draw->state_count == 1 && state[GFS(VERSION)] == 3 && state[GFS(BLEND_VERSION)] == 3);
     assert(state[GFS(FRAGMENT_COLORMASK)] == 1 && state[GFS(FRAGMENT_COLORTYPES0)] == 0);
-    assert(state[GFS(BLEND_BUFFERS0)] == (1u | (15u << 23) | (1u << 27)));
+    assert(state[GFS(BLEND_BUFFERS0)] == (1u | (15u << 23) | (1u << 27) | ((mode - BLEND_MULTIPLY) << 28)));
 #undef GFS
 }
 
@@ -145,7 +157,7 @@ static int submit_geometry(unsigned long request, void *argument)
         if (ordinary_indexed_blend)
             check_indexed_blend(&draw->joint);
         if (ordinary_advanced_blend)
-            check_advanced_blend(&draw->joint);
+            check_advanced_blend(&draw->joint, ordinary_advanced_blend);
         assert(!native_kernel_syncobj_register(session, draw->joint.out_syncobj));
     }
     int ret = native_kernel_submit_joint_geometry(session, argument, NULL, NULL);
@@ -993,6 +1005,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                                  bool indexed_blend, bool advanced_blend)
 {
     const bool instanced_patches = getenv("OPENGPU_TEST_INSTANCED_PATCHES") != NULL;
+    const unsigned advanced_mode = advanced_blend ? selected_advanced_blend_mode() : BLEND_NONE;
+    const bool advanced_srgb = advanced_blend && getenv("OPENGPU_TEST_ADVANCED_BLEND_SRGB");
     const unsigned attributes = attribute_capacity ? WIDE_ATTRIBUTES : instanced_patches ? 2 : 1;
     const unsigned input_vertices = patch == PATCH_DEFAULT ? 2 : PATCH_CONTROL_POINTS;
     const char *level_option = getenv("OPENGPU_TEST_TESS_LEVEL_INDEX");
@@ -1009,7 +1023,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                         shaders, feedback, texture_recipe, NULL);
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
-    assert(shader.advanced_blend_modes == (advanced_blend ? 1u << BLEND_MULTIPLY : 0));
+    assert(shader.advanced_blend_modes == (advanced_mode ? 1u << advanced_mode : 0));
     assert(shader.fragment.metadata.writes_sample_mask &&
         shader.vertex_layout.attributes == attributes);
     check_patch_layout(&shader, domain, patch, input_vertices);
@@ -1044,7 +1058,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     for (unsigned i = 0; i < framebuffer.nr_cbufs; ++i) {
         struct pipe_resource target = image_templ;
         if (advanced_blend)
-            target.format = PIPE_FORMAT_R32G32B32A32_FLOAT;
+            target.format = advanced_srgb ? PIPE_FORMAT_R8G8B8A8_SRGB : PIPE_FORMAT_R32G32B32A32_FLOAT;
         else if (indexed_blend)
             target.format = blended_formats[i];
         const struct pipe_surface surface_templ = {.format = target.format};
@@ -1058,9 +1072,14 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         for (unsigned c = 0; c < 4; ++c)
             color.ui[c] = 0x10203040u + 16 * i + c;
         const uint8_t srgb[] = {0, 188, 255, 64};
+        const uint8_t advanced_srgb_clear[] = {99, 137, 165, 159};
         unsigned sample_bytes = sizeof(color);
         const void *expected = &color;
-        if (advanced_blend)
+        if (advanced_srgb) {
+            color = (union pipe_color_union){.f = {0.125f, 0.25f, 0.375f, 0.625f}};
+            expected = advanced_srgb_clear;
+            sample_bytes = sizeof(advanced_srgb_clear);
+        } else if (advanced_blend)
             color = (union pipe_color_union){.f = {0.125f, 0.25f, 0.375f, 0.5f}};
         else if (target.format == PIPE_FORMAT_R32G32B32A32_FLOAT)
             color = (union pipe_color_union){.f = {0.125f, -0.25f, 0.5f, 0.375f}};
@@ -1084,7 +1103,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
 
     struct pipe_blend_state blend = {.rt = {{.colormask = PIPE_MASK_RGBA}}};
     if (advanced_blend)
-        blend.advanced_blend_func = BLEND_MULTIPLY;
+        blend.advanced_blend_func = advanced_mode;
     if (indexed_blend) {
         blend = (struct pipe_blend_state){.independent_blend_enable = 1, .rt = {
             {.blend_enable = 1, .rgb_func = PIPE_BLEND_REVERSE_SUBTRACT, .alpha_func = PIPE_BLEND_ADD,
@@ -1180,11 +1199,11 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         ordinary_session = directory;
         ordinary_preflight = cpu_preflight;
         ordinary_indexed_blend = indexed_blend;
-        ordinary_advanced_blend = advanced_blend;
+        ordinary_advanced_blend = advanced_mode;
         native_sync_wait = ordinary_wait;
         if (advanced_blend) {
             struct pipe_blend_state mismatched = blend;
-            mismatched.advanced_blend_func = BLEND_SCREEN;
+            mismatched.advanced_blend_func = advanced_mode == BLEND_MULTIPLY ? BLEND_SCREEN : BLEND_MULTIPLY;
             void *unqualified = pipe->create_blend_state(pipe, &mismatched);
             assert(unqualified && pipe->texture_barrier);
             pipe->bind_blend_state(pipe, unqualified);

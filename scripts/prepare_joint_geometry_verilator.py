@@ -70,7 +70,7 @@ def bounded(command, memory_mib, timeout, log):
     require(result.returncode == 0, f'{log.stem} failed with status {result.returncode}. See {log}')
 
 
-def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib):
+def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *, advanced_blend=False):
     require(out.is_relative_to(ROOT / '.artifacts'), 'GJP5 output must be inside this checkout’s .artifacts')
     require(jobs > 0 and min(build_memory_mib, verilation_memory_mib) > 0,
             'C++ jobs and verification memory limits must be positive')
@@ -82,13 +82,17 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib):
     out.mkdir(parents=True)
 
     firrtl, rtl = out / 'host.fir', out / 'rtl'
-    bounded(['sbt', '-batch', '-J-Xmx4g', '-J-XX:ActiveProcessorCount=4', '-Dopengpu.productQualification=0',
+    host_profile = ('--compact-joint-geometry-advanced-blend' if advanced_blend else
+                    '--compact-joint-geometry-checked-textures')
+    heap = '-J-Xmx6g' if advanced_blend else '-J-Xmx4g'
+    bounded(['sbt', '-batch', heap, '-J-XX:ActiveProcessorCount=4', '-Dopengpu.productQualification=0',
              'Test / runMain opengpu.system.PrepareProtectedJointOwnerHost '
-             + json.dumps(str(firrtl)) + ' --compact-joint-geometry-checked-textures'],
-            12288, 900, out / 'elaboration.log')
+             + json.dumps(str(firrtl)) + ' ' + host_profile],
+            16384 if advanced_blend else 12288, 900, out / 'elaboration.log')
     bounded([str(firtool), str(firrtl), '-format=fir', '--mlir-disable-threading', '--split-verilog', f'-o={rtl}',
              '--lowering-options=disallowLocalVariables,disallowPackedArrays',
-             '--enable-layers=Verification,Verification.Assert'], 10240, 900, out / 'lowering.log')
+             '--enable-layers=Verification,Verification.Assert'],
+            16384 if advanced_blend else 10240, 900, out / 'lowering.log')
     firrtl.unlink()
     macro_file = rtl / 'NativeFourEngineSramModels.sv'
     with macro_file.open('xb') as stream:
@@ -124,23 +128,23 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib):
         bounded([verilator, *FLAGS, '--top-module', TOP, '--prefix', PREFIX, '--Mdir', str(model),
                  '-F', str(filelist), str(control), '--exe', '-o', 'native_product_driver',
                  '-CFLAGS', shlex.join(cxxflags), *ldflags, *('-I' + str(path) for path in directories),
-                 str(ROOT / DRIVER[0])], verilation_memory_mib, 1800, out / 'verilation.log')
+                 str(ROOT / DRIVER[0])], verilation_memory_mib, 3600 if advanced_blend else 1800, out / 'verilation.log')
         generated = tree_hashes(model)
         require(f'{PREFIX}.h' in generated and f'{PREFIX}.mk' in generated and
                 any(name.endswith('.cpp') for name in generated), 'Verilator did not generate a usable GJP5 model')
         generation = target / 'generation.json'
-        write_json(generation, dict(schema=GENERATION, head=revision, top=TOP, rtl=str(rtl),
+        write_json(generation, dict(schema=GENERATION, head=revision, top=TOP, rtl=str(rtl), advanced_blend=advanced_blend,
                                     rtl_sha256=rtl_hashes, driver_sha256=driver, model_sha256=generated))
 
         command = [make, '-C', str(model), '-f', f'{PREFIX}.mk', '-f', str(driver_flags), f'-j{jobs}',
                    'CXX=' + compiler, 'OPT_FAST=-O1', 'OPT_SLOW=-O0', 'OPT_GLOBAL=-O1']
         if sdk_flags:
             command.append('CXXFLAGS=' + shlex.join(sdk_flags))
-        bounded(command, build_memory_mib, 6800, out / 'compile.log')
+        bounded(command, build_memory_mib, 14400 if advanced_blend else 6800, out / 'compile.log')
         binary = regular(model / 'native_product_driver')
         profile = target / 'profile.json'
         bounded([str(binary), '--probe-joint-geometry-profile', str(profile)], 4096, 180, out / 'probe.log')
-        profile_words(strict_json(regular(profile)), checked_textures=True)
+        profile_words(strict_json(regular(profile)), checked_textures=True, advanced_blend=advanced_blend)
         check_source(revision)
         require(rtl_hashes == tree_hashes(rtl), 'GJP5 RTL changed during compilation')
         identities = inputs_hashes | include | {Path(path): sha for path, sha in driver.items()} | {
@@ -161,11 +165,12 @@ def main():
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--build-memory-mib', type=int, default=24576,
                         help='C++ compile and link memory limit (default 24576)')
-    parser.add_argument('--verilation-memory-mib', type=int, default=49152,
+    parser.add_argument('--verilation-memory-mib', '--generation-memory-mib', type=int, default=49152,
                         help='Verilator model generation memory limit (default 49152)')
+    parser.add_argument('--advanced-blend', action='store_true')
     args = parser.parse_args()
     prepare(args.output.resolve(), args.firtool.resolve(strict=True), args.sram_source.resolve(strict=True),
-            args.jobs, args.build_memory_mib, args.verilation_memory_mib)
+            args.jobs, args.build_memory_mib, args.verilation_memory_mib, advanced_blend=args.advanced_blend)
 
 
 if __name__ == '__main__':

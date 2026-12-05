@@ -427,9 +427,10 @@ struct JointGeometryCompanion {
 struct JointGeometryCapture : Capture {
   static constexpr bool joint_completion=true;
   static constexpr bool geometry_completion=true;
-  static constexpr uint32_t resource_flags(uint32_t magic) {
+  static constexpr uint32_t resource_flags(uint32_t magic,bool advanced_blend=false) {
     return 0x8b67ffu | (magic==OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC ?
-      OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1 : 0u);
+      OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1 : 0u) |
+      (advanced_blend ? OPENGPU_COMPUTE_RESOURCE_NATIVE_ADVANCED_BLEND_V1 : 0u);
   }
   static constexpr unsigned auxiliary_words=5;
   std::optional<JointImageWriteFault> write_fault;
@@ -437,13 +438,14 @@ struct JointGeometryCapture : Capture {
   bool cancel_read=false;
   JointUniformReadFault uniform_read_fault=JointUniformReadFault::none;
   uint32_t patch_status=0;
-  static std::vector<Command> profile(uint32_t magic=OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC) {
+  static std::vector<Command> profile(uint32_t magic=OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC,bool advanced_blend=false) {
     auto words=Capture::profile();
-    words.erase(std::remove_if(words.begin(),words.end(),[](const auto &word) {
-      return word.address>=0x4c0 && word.address<0x4e0;
-    }),words.end());
+    if(!advanced_blend)
+      words.erase(std::remove_if(words.begin(),words.end(),[](const auto &word) {
+        return word.address>=0x4c0 && word.address<0x4e0;
+      }),words.end());
     for(auto &word:words) {
-      if(word.address==0x368)word.value=resource_flags(magic);
+      if(word.address==0x368)word.value=resource_flags(magic,advanced_blend);
       if(word.address==0x160)word.value=0x474e4305;
       if(word.address==0x168)word.value=0x474e4a02;
       if(word.address==0x17c)word.value=0x8813db02;
@@ -467,16 +469,18 @@ struct JointGeometryCapture : Capture {
       default:
         throw std::runtime_error("unknown joint geometry discovery magic");
     }
+    if(advanced_blend)flags|=1u<<OPENGPU_JOINT_GEOMETRY_PROFILE_FLAG_ADVANCED_BLEND_BIT;
     const std::array<uint32_t,4> gjp{magic,flags,OPENGPU_JOINT_GEOMETRY_PROFILE_SHAPE_WORD,
       OPENGPU_JOINT_GEOMETRY_PROFILE_CAPACITY_WORD};
     for(unsigned i=0;i<geometry.size();++i)words.push_back({0x500+4*i,geometry[i]});
     for(unsigned i=0;i<gjp.size();++i)words.push_back({0x600+4*i,gjp[i]});
-    require(words.size()==100,"geometry discovery word count");
+    require(words.size()==(advanced_blend?108u:100u),"geometry discovery word count");
     return words;
   }
-  static std::vector<uint32_t> discovery_addresses() {
+  static std::vector<uint32_t> discovery_addresses(bool advanced_blend=false) {
     std::vector<uint32_t> addresses;
-    for(const auto &word:profile())addresses.push_back(word.address);
+    for(const auto &word:profile(OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC,advanced_blend))
+      addresses.push_back(word.address);
     for(uint32_t address:std::array<uint32_t,auxiliary_words>{
         GPU_REG_ID,GPU_REG_CAPABILITIES,GPU_REG_BIN_CAPABILITY_PTR,0x320,GPU_REG_SHADER_CONFIG})
       addresses.push_back(address);
@@ -486,9 +490,13 @@ struct JointGeometryCapture : Capture {
     const auto magic=std::find_if(discovery.begin(),discovery.end(),[](const auto &word) {
       return word.address==0x600;
     });
-    require(magic!=discovery.end(),"joint geometry discovery is missing its profile");
-    const auto expected=profile(magic->value);
-    const auto addresses=discovery_addresses();
+    const auto flags=std::find_if(discovery.begin(),discovery.end(),[](const auto &word) {
+      return word.address==0x368;
+    });
+    require(magic!=discovery.end() && flags!=discovery.end(),"joint geometry discovery is missing its profile");
+    const bool advanced_blend=flags->value&OPENGPU_COMPUTE_RESOURCE_NATIVE_ADVANCED_BLEND_V1;
+    const auto expected=profile(magic->value,advanced_blend);
+    const auto addresses=discovery_addresses(advanced_blend);
     require(discovery.size()==addresses.size(),"geometry capture discovery length differs from the dedicated host");
     std::map<uint32_t,uint32_t> found;
     for(size_t i=0;i<addresses.size();++i) {
