@@ -108,7 +108,9 @@ GJP5 host at RTL revision `ba71bf952`. The three-pixel line retired in 106,298
 service cycles and the three-pixel point in 105,278. In both cases the
 independent oracle matched samples 0 and 2 in each of the four pixels inside
 the scissor, all four multisampled color attachments, allocation guards,
-retirement and acknowledged cleanup.
+retirement and acknowledged cleanup. The wide-point case also passed on the
+fresh integrated GJP5 model at `dd25b1820`, with the same 105,278 service
+cycles and independent image and retirement checks.
 
 Use the pinned Mesa build with the prepared compact GJP5 Verilator executor.
 
