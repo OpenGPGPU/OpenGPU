@@ -220,7 +220,7 @@ GRAPHICS_MESA_INCLUDES = frozenset((
     'program/prog_parameter.h', 'state_tracker/st_atom.h', 'state_tracker/st_context.h',
     'state_tracker/st_sampler_view.h', 'state_tracker/st_texture.h', 'util/bitscan.h', 'util/format/u_format.h',
     'tgsi/tgsi_build.h', 'tgsi/tgsi_dump.h', 'tgsi/tgsi_parse.h', 'tgsi/tgsi_text.h', 'tgsi/tgsi_ureg.h',
-    'util/u_inlines.h', 'util/u_memory.h', 'util/u_pack_color.h', 'util/u_surface.h',
+    'util/ralloc.h', 'util/u_inlines.h', 'util/u_memory.h', 'util/u_pack_color.h', 'util/u_surface.h',
     'util/u_transfer.h', 'util/u_upload_mgr.h'))
 
 
