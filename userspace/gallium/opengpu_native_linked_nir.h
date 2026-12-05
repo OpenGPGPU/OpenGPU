@@ -7,6 +7,20 @@
 #include "opengpu_native_tess_uniform_emit.h"
 #include <string.h>
 
+/* Native EmitVertex consumes a fresh output staging record. Materialize
+ * every output before each emit, including values Mesa assigned once for
+ * multiple vertices. Mesa's output temporaries are local to the GS invocation. */
+static inline void opengpu_native_linked_geometry_exports(nir_shader *nir)
+{
+    if (nir->info.stage != MESA_SHADER_GEOMETRY || nir->info.gs.vertices_out <= 1 || nir->info.io_lowered)
+        return;
+
+    NIR_PASS_V(nir, nir_lower_io_to_temporaries, nir_shader_get_entrypoint(nir), true, false);
+    NIR_PASS_V(nir, nir_lower_global_vars_to_local);
+    NIR_PASS_V(nir, nir_split_var_copies);
+    NIR_PASS_V(nir, nir_lower_var_copies);
+}
+
 /* A TCS may also read its own box writes. Use the existing per-patch store
  * so the shader retains that behavior and the linker counts all eight
  * components. The rasterizer treats the hint as optional. */
