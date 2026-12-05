@@ -10,7 +10,8 @@ import opengpu.util.{BlockPrefixAdder, CarrySaveAccumulator}
 case class VertexShaderStageConfig(
     input: VertexInputFetchConfig = VertexInputFetchConfig(),
     varyings: Int = 16,
-    postTransformEntries: Int = 0
+    postTransformEntries: Int = 0,
+    clipPolygonCoverage: Boolean = false
 ) {
   require(varyings >= 1 && varyings <= 16)
   require(

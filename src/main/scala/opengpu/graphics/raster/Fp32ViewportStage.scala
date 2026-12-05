@@ -52,7 +52,7 @@ class WindowClipPolygon extends Bundle {
 class WindowPrimitive(p: VertexShaderStageConfig) extends Bundle {
   val clipped = new ClippedPrimitive(p); val viewport = new Fp32ViewportState
   val vertices = Vec(3, new WindowVertex)
-  val clipPolygon = new WindowClipPolygon
+  val clipPolygon = Option.when(p.clipPolygonCoverage)(new WindowClipPolygon)
 
   /** A consumer must guard-clip these coordinates before using screenX/Y. */
   val guardBandRequired = Bool()

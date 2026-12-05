@@ -206,8 +206,8 @@ class Fp32PrimitiveRasterStage(
     context.quad := coordinates.io.deq.bits.originalQuad.get
     context.sampleMode := settings.sampleMode
     io.out.bits.polygonCoverage.get := 0.U.asTypeOf(io.out.bits.polygonCoverage.get)
-    if (rasterSampleMask) {
-      val polygon = descriptor.primitive.clipPolygon
+    if (rasterSampleMask && p.clipPolygonCoverage) {
+      val polygon = descriptor.primitive.clipPolygon.get
       val usePolygon = polygon.count >= 4.U && polygon.count <= PrimitiveClipStage.MaxVertices.U &&
         polygon.parts.orR && !io.out.bits.values.perSample && settings.sampleMode =/= 0.U
       io.out.bits.polygonCoverage.get.valid := usePolygon

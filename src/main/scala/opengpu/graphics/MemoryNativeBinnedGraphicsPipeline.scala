@@ -65,6 +65,7 @@ case class NativeBinnedGraphicsConfig(
     "the raster sample mask requires the protected interpolation stage"
   )
   require(!fragmentPixelMask || rasterSampleMask, "fragment pixel masks require the GSS4 services")
+  val windowVertex: VertexShaderStageConfig = vertex.copy(clipPolygonCoverage = fragmentPixelMask)
   require(engines >= 1 && engines <= 4 && vertex.varyings == fragment.varyings && fragment.colors == 4)
   payload.foreach(q => require(q.owners >= engines + 1, "vertex and fragment engines need distinct payload owners"))
 }
@@ -297,7 +298,7 @@ class MemoryNativeBinnedGraphicsPipeline(
 ) extends Module {
   val memoryTransactions = MemoryNativeBinnedGraphicsPipeline.transactions(native)
   val io = IO(new NativeBinnedGraphicsPipelineIO(config, native, shared, commandIdWidth, fragmentImageAvailable))
-  val recordBytes = WindowPrimitiveRecordLayout.lineCount(new WindowPrimitiveRecord(native.vertex)) * 64
+  val recordBytes = WindowPrimitiveRecordLayout.lineCount(new WindowPrimitiveRecord(native.windowVertex)) * 64
   if (native.nativeGeometry) {
     val renderer = Module(
       new MemoryNativeLayeredGraphicsPipeline(

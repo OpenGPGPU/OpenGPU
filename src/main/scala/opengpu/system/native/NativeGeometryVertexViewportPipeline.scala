@@ -186,7 +186,7 @@ class NativeGeometryVertexViewportPipeline(
   private val emitFan = RegInit(false.B)
   private val prepPartCount = Reg(UInt(4.W))
   private val prepPartIndex = Reg(UInt(3.W))
-  private val multiPart = prepPartCount > 1.U
+  private val multiPart = p.clipPolygonCoverage.B && prepPartCount > 1.U
   private val fanIndex = PriorityEncoder(pendingParts)
   private val admitPart = prep.io.in.ready && !emitFan
   prep.io.in.valid := active && !stop && clip.io.out.valid && admitPart
@@ -201,7 +201,7 @@ class NativeGeometryVertexViewportPipeline(
     prepInputId := clipInputId; prepInvocation := clipInvocation; prepLayer := clipLayer
     prepPartCount := clip.io.out.bits.partCount
     prepPartIndex := clip.io.out.bits.partIndex
-    when(clip.io.out.bits.partIndex === 0.U && clip.io.out.bits.partCount > 1.U) {
+    when(p.clipPolygonCoverage.B && clip.io.out.bits.partIndex === 0.U && clip.io.out.bits.partCount > 1.U) {
       fan := 0.U.asTypeOf(fan)
       fan.count := clip.io.out.bits.partCount + 2.U
     }
@@ -213,7 +213,7 @@ class NativeGeometryVertexViewportPipeline(
   prepared.layer := prepLayer
   io.out.valid := Mux(emitFan, pendingParts.orR, prep.io.out.valid && !multiPart)
   io.out.bits := Mux(emitFan, fanParts(fanIndex), prepared)
-  when(emitFan) { io.out.bits.window.clipPolygon := fan }
+  when(emitFan) { io.out.bits.window.clipPolygon.foreach(_ := fan) }
   prep.io.out.ready := Mux(multiPart, !emitFan, io.out.ready)
   when(prep.io.out.fire && multiPart && !stop) {
     fanParts(prepPartIndex) := prepared
