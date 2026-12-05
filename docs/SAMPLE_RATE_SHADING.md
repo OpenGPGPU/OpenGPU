@@ -425,6 +425,13 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
 "$OUT/build/native-five-geometry" --sample-draw-preflight userspace/tests/native_sample_essl "$OUT/profile.bin"
 ```
 
+The four-tile RGBA8 device fixture uses `native_sample_owner_controller.py
+--gallium-resolve` with a qualified GSS3 `native-sample` executor. Set the
+bridge command to the Linux `native-five-geometry --sample-resolve-live
+{ipc}/profile.bin {ipc}` producer, with the IPC directory mounted writable.
+The controller reads the original Sv32 views before launch and checks all 289
+resolved pixels, source and destination guards, GNY2 and acknowledged cleanup.
+
 `PrepareOwnerResourceSampleHost --describe` describes only the new factory.
 Fresh emission is selected explicitly with
 `prepare_native_owner_flashsim.py --stage prepare --sample-resources`; it never

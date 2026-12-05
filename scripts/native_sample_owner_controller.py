@@ -19,9 +19,10 @@ import time
 
 from native_sample_owner_protocol import (strict_json, profile_bytes, held_bytes,
     retired_bytes, cleanup_authorization, final_authorization, checked_cleanup)
-from native_sample_owner_oracle import CASES, SparseMemory, verify, program, capture, case_owner_profile
+from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_IDENTITY, SparseMemory, capture, case_owner_profile,
+                                        program, verify, verify_gallium_resolve)
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
-from owner_resource_contract import SAMPLE_PROFILE
+from owner_resource_contract import SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -233,11 +234,22 @@ def main():
     parser.add_argument('--executor-checker-python', type=Path, required=True)
     parser.add_argument('--bridge-command', type=Path, required=True, help='argv JSON, {ipc} placeholder, no shell')
     parser.add_argument('--bridge-container-name', help='exact owned Docker --name; exit is proved before deleting IPC')
-    parser.add_argument('--program', required=True, help='original OGNSF file; may contain {ipc} for a live compiler')
-    parser.add_argument('--case', choices=CASES, required=True)
+    parser.add_argument('--program', help='original OGNSF file; may contain {ipc} for a live compiler')
+    parser.add_argument('--case', choices=CASES)
+    parser.add_argument('--gallium-resolve', action='store_true', help='replay an ordinary four-tile RGBA8 resolve')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
+
+    if args.gallium_resolve:
+        if args.case or args.program or args.samples:
+            parser.error('--gallium-resolve supplies its own fixed case with no executable program')
+        run(args, owner_profile=SAMPLE_INTERPOLATION_PROFILE, input_name='resolve-inputs.json', source_paths=(),
+            verify_case=verify_gallium_resolve, context=GALLIUM_RESOLVE_IDENTITY)
+        print('Gallium RGBA8 resolve matched all four tiles, GNY2 and observed context cleanup: PASS')
+        return
+    if not args.case or not args.program:
+        parser.error('--case and --program are required for sample shader replay')
 
     owner_profile=case_owner_profile(args.case)
 

@@ -1,4 +1,9 @@
 #define OPENGPU_NATIVE_MMIO 1
+#ifdef OPENGPU_MESA_JOINT_GEOMETRY
+#define OPENGPU_NATIVE_PROFILE_STORAGE_WORDS 117
+#define OPENGPU_NATIVE_CAPTURE_MAGIC "OGCAP002"
+#define OPENGPU_NATIVE_CAPTURE_DISCOVERY_WORDS 117
+#endif
 #define OPENGPU_NATIVE_FIXTURE_SYNC_SLOTS 512
 #define OPENGPU_NATIVE_MMIO_REAL_FEEDBACK 1
 struct native_mmio_state;
@@ -14,7 +19,9 @@ static void live_feedback_control_irq(struct opengpu_device *);
 #undef OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN
 #include "native_sample_live_transport.h"
 #include "native_joint_geometry_live_bridge.h"
+#ifdef OPENGPU_MESA_JOINT_GEOMETRY
 #include "../userspace/opengpu_native_sample_graphics.h"
+#endif
 #include "../driver/opengpu_texture_image_binding_abi.h"
 #include "../driver/opengpu_texture_image_level_abi.h"
 #include "../driver/opengpu_texture_sampler_abi.h"
@@ -25,6 +32,7 @@ static struct {
     dma_addr_t frontier;
 } live_feedback;
 
+#ifdef OPENGPU_MESA_JOINT_GEOMETRY
 int native_sample_preflight_profile(const char *path, struct opengpu_native_sample_runtime *runtime)
 {
     struct opengpu_native_sample_word words[OPENGPU_NATIVE_SAMPLE_OBSERVATIONS];
@@ -50,6 +58,18 @@ struct native_kernel_session *native_sample_preflight_session(unsigned context,
         return NULL;
     struct native_kernel_session *session = native_kernel_session_create(context);
     if (session) {
+        session->profile = calloc(1, sizeof(*session->profile));
+        if (!session->profile) {
+            native_kernel_session_destroy(session);
+            return NULL;
+        }
+        for (unsigned i = 0; i < OPENGPU_NATIVE_SAMPLE_OBSERVATIONS; ++i) {
+            session->profile->words[i] = (struct native_kernel_profile_word){
+                runtime->observed[i].address, runtime->observed[i].value,
+            };
+        }
+        session->profile->word_count = OPENGPU_NATIVE_SAMPLE_OBSERVATIONS;
+        session->profile->capabilities = runtime->capabilities;
         session->gpu.hw.capabilities = runtime->capabilities;
         session->gpu.hw.native_sources = runtime->limits;
         session->gpu.hw.native_layered_transport = true;
@@ -57,6 +77,31 @@ struct native_kernel_session *native_sample_preflight_session(unsigned context,
     }
     return session;
 }
+
+void native_sample_resolve_live(struct native_kernel_session *session, const char *directory,
+    unsigned source_handle, unsigned destination_handle)
+{
+    struct opengpu_sched_job *job = native_record(session, 0);
+    live_require(job && job->native_owner, "missing protected resolve job");
+    uint64_t source, source_bytes, destination, destination_bytes;
+    live_require(!native_kernel_original_physical(session, source_handle, &source, &source_bytes) &&
+        !native_kernel_original_physical(session, destination_handle, &destination, &destination_bytes),
+        "missing original resolve GEMs");
+    live_set_directory(directory);
+    char path[4096], *temporary;
+    live_path(path, "resolve-inputs.json");
+    FILE *f = native_mmio_file(path, &temporary);
+    live_require(f != NULL, "resolve input publication");
+    fprintf(f, "{\"source\":{\"physical\":%llu,\"bytes\":%llu},"
+        "\"destination\":{\"physical\":%llu,\"bytes\":%llu}",
+        (unsigned long long)source, (unsigned long long)source_bytes,
+        (unsigned long long)destination, (unsigned long long)destination_bytes);
+    live_maps_json(f, session, job->native_owner);
+    fputs("}\n", f);
+    live_require(!native_mmio_close(f, path, temporary), "resolve input publication");
+    live_run_record(session);
+}
+#endif
 
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired)
 {

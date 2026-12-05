@@ -4,6 +4,7 @@ This checks the fixed fresh 4x4 point and interpolation triangle recipes. It
 never interprets shader instructions. A supplied OGNSF packet is byte-bound to
 private RX; its original ESSL compilation provenance is a separate obligation.
 """
+import json
 from pathlib import Path
 import re
 import struct
@@ -16,6 +17,7 @@ from owner_resource_contract import SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAM
 ROOT = Path(__file__).resolve().parents[1]
 ALPHA_COVERAGE_CASE = 'alpha-to-coverage'
 INTERPOLATION_CASE = 'explicit-interpolation'
+GALLIUM_RESOLVE_IDENTITY = (1, 1, 1)
 CASES = {'sample': (7, 1, 0, 0), 'mask-depth': (7, 1, 1, 1),
          'mask-depth-keep': (7, 1, 1, 1), 'mrt': (3, 15, 0, 0),
          'varying': (18, 8, 0, 0), 'signedness': (5, 1, 0, 0),
@@ -219,6 +221,83 @@ def verify_guards(initial, returned, allowed):
                     kept[lo:hi] = b'\x00' * (hi - lo)
             require(not any(before[i] != after[i] for i in range(size) if kept[i]),
                     'original source/program/PTE/descriptor/backing guard changed')
+
+
+def verify_gallium_resolve(initial, returned, description, programs, capture_data, observed_profile):
+    """Check an ordinary 4x RGBA8 blit with a clipped 17x17 destination."""
+    require(not programs and all(not s['executable'] for s in description['privateSegments']),
+            'resolve submitted executable code')
+    command, registers, writable = capture(capture_data, observed_profile,
+                                          owner_profile=SAMPLE_INTERPOLATION_PROFILE)
+    require(registers[0x14c] == registers[0x150], 'resolve changed its address space')
+    space = AddressSpace(initial, description, registers[0x14c])
+    job = space.read(registers[0xf4], 512)
+    require(struct.unpack_from('<3I', job) == (0x474e4a02, 512, 2) and
+            struct.unpack_from('<2I', job, 16 * 4) == (0, 0) and
+            struct.unpack_from('<3I', job, 24 * 4) == GALLIUM_RESOLVE_IDENTITY,
+            'resolve did not enqueue its own zero-draw layered job')
+    frame = space.read(struct.unpack_from('<I', job, 21 * 4)[0], 2048)
+    fc = fields(ROOT / 'driver/opengpu_native_layered_abi.h', 'OPENGPU_NATIVE_LAYERED_FRAME_')
+
+    def get(name):
+        return field(frame, fc, name)
+
+    require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and get('LAYERED_LAYERS') == 1 and
+            get('FRAME_BINS_BINS_TILECOUNT') == 4 and get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == 2 and
+            get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
+            get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_LOADOP') == 0 and
+            get('FRAME_IMAGE_RESOLVES0_ENABLE') == 1, 'wrong four-tile RGBA8 resolve frame')
+
+    def view(name, prefix, pitch, offset, row, write):
+        base = get(prefix + 'BASE')
+        extent = 16 * pitch + row
+        require((get(prefix + 'IMAGEWIDTH'), get(prefix + 'IMAGEHEIGHT'), get(prefix + 'ROWPITCH'),
+                 get(prefix + 'LIMIT') - base, get(prefix + 'READABLE'), get(prefix + 'WRITABLE'),
+                 get(prefix + 'STORE')) == (17, 17, pitch, extent, int(not write), int(write), int(write)),
+                'wrong original clipped resolve view: ' + name)
+        allocation = description[name]
+        physical, size = uint(allocation['physical'], 64), uint(allocation['bytes'], 64)
+        require((physical, physical + size) in {(a, b) for a, b, _ in initial.ranges} and
+                offset + extent <= size and space.physical(base, extent, writable=write) == physical + offset,
+                'resolve view is outside the original GEM: ' + name)
+        return physical, size
+
+    source, source_size = view('source', 'FRAME_IMAGE_VIEWS0_', 320, 656, 68 * 4, False)
+    destination, destination_size = view('destination', 'FRAME_IMAGE_RESOLVES0_DESTINATION_', 128, 396, 68, True)
+    require(all(b <= source or a >= source + source_size for a, b in writable),
+            'source sample allocation acquired write authority')
+    expected_source = bytearray(b'\xa5' * source_size)
+    for y in range(19):
+        for x in range(20):
+            start = y * 320 + x * 16
+            expected_source[start:start + 16] = bytes(x + 3 * y + 11 * c + 4 * s
+                                                       for s in range(4) for c in range(4))
+    require(initial.read(source, source_size) == expected_source and
+            initial.read(destination, destination_size) == b'\x5a' * destination_size,
+            'original source samples or destination canary differs')
+    directory = space.physical(get('FRAME_BINS_BINS_DIRECTORYBASE'), 4 * 64, writable=True)
+    completion = space.physical(struct.unpack_from('<I', job, 48 * 4)[0], 16384, writable=True)
+    pixels = [(destination + 396 + y * 128, destination + 396 + y * 128 + 68) for y in range(17)]
+    allowed = [*pixels, (directory, directory + 4 * 64), (completion, completion + 16384)]
+    require(all(any(a <= start and end <= b for a, b in writable) for start, end in allowed),
+            'resolve writes exceed the captured owner ranges')
+    if returned is not None:
+        for y, (start, end) in enumerate(pixels):
+            expected = bytes(x + 1 + 3 * (y + 2) + 11 * c + 6 for x in range(17) for c in range(4))
+            require(returned.read(start, end - start) == expected, f'resolved RGBA8 row {y} differs')
+        result = returned.read(completion, 16384)
+        require(struct.unpack_from('<3I', result) == (0x474e5902, 16384, 2), 'missing GNY2 resolve completion')
+        catalog = json.loads((ROOT / 'docs/abi/native-layered-graphics-v2.json').read_text())['completion']
+        indices = {entry['name']: (entry['word'], entry['bits']) for entry in catalog['fields']}
+        expected = {'commandId': command, 'status': 0, 'issuedDraws': 0, 'completedDraws': 0,
+                    'frame.images.images.tiles': 4, 'frame.images.images.status': 0,
+                    'frame.images.images.faultValid': 0, 'frame.images.images.storedBytes': 0,
+                    'frame.images.images.loadBytes': 17 * 17 * 16,
+                    'frame.images.images.resolvedBytes': 17 * 17 * 4}
+        for name, value in expected.items():
+            require(field(result, indices, name) == value, 'GNY2 resolve field differs: ' + name)
+        verify_guards(initial, returned, allowed)
+    return command
 
 
 def verify(initial, returned, description, program_data, capture_data, observed_profile):

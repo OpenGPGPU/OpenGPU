@@ -1546,10 +1546,16 @@ static int sample_preflight_submit(unsigned long ioctl, void *arg)
     return 0;
 }
 
-static int sample_preflight_wait(unsigned handle, int *status)
+static const char *sample_resolve_live_directory;
+
+static int sample_fixture_wait(unsigned handle, int *status)
 {
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
-    assert(!native_kernel_retire(session, 0, 0));
+    if (sample_resolve_live_directory)
+        native_sample_resolve_live(session, sample_resolve_live_directory, resolve_expected.source,
+            resolve_expected.destination);
+    else
+        assert(!native_kernel_retire(session, 0, 0));
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     sample_expected.waits++;
@@ -1586,6 +1592,18 @@ static void sample_resolve_case(struct pipe_context *pipe, enum pipe_format form
     resolve_expected.destination_offset = 3 * destination_pitch + 3 * bytes_per_sample;
     resolve_expected.source_bytes = (height - 1) * source_pitch + width * samples * bytes_per_sample;
     resolve_expected.destination_bytes = (height - 1) * destination_pitch + width * bytes_per_sample;
+    if (sample_resolve_live_directory) {
+        assert(format == PIPE_FORMAT_R8G8B8A8_UNORM && samples == 4 && !sample_zero);
+        uint8_t *pixels = (uint8_t *)bos[resolve_expected.source].data;
+        memset(pixels, 0xa5, bos[resolve_expected.source].size);
+        memset(bos[resolve_expected.destination].data, 0x5a, bos[resolve_expected.destination].size);
+        for (unsigned y = 0; y < source->height0; ++y)
+            for (unsigned x = 0; x < source->width0; ++x)
+                for (unsigned sample = 0; sample < samples; ++sample)
+                    for (unsigned channel = 0; channel < 4; ++channel)
+                        pixels[y * source_pitch + x * 16 + sample * 4 + channel] =
+                            x + 3 * y + 11 * channel + 4 * sample;
+    }
     const struct pipe_blit_info blit = {
         .src = {.resource = source, .format = format, .box = {.x = -1, .y = 1, .width = 19, .height = 18, .depth = 1}},
         .dst = {.resource = destination, .format = format, .box = {.x = 1, .y = 2, .width = 19, .height = 18, .depth = 1}},
@@ -1728,7 +1746,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     graphics_uniform_destroy(linked);
 }
 
-static int sample_draw_preflight(const char *sources, const char *profile_path)
+static int sample_fixture(const char *sources, const char *profile_path, const char *live_directory)
 {
     assert(!native_sample_preflight_profile(profile_path, &sample_profile));
     assert(opengpu_native_sample_fragment_interpolation(&sample_profile.limits));
@@ -1743,15 +1761,20 @@ static int sample_draw_preflight(const char *sources, const char *profile_path)
     native_original_close = close_original;
     native_original_refcount = references;
     resource_ioctl = sample_preflight_submit;
-    native_sync_wait = sample_preflight_wait;
-    sample_draw_case(pipe, sources, 1, false);
-    sample_draw_case(pipe, sources, 2, false);
-    sample_draw_case(pipe, sources, 4, true);
-    assert(sample_expected.submits == 5 && sample_expected.waits == 5);
+    native_sync_wait = sample_fixture_wait;
+    sample_resolve_live_directory = live_directory;
+    if (!live_directory) {
+        sample_draw_case(pipe, sources, 1, false);
+        sample_draw_case(pipe, sources, 2, false);
+        sample_draw_case(pipe, sources, 4, true);
+        assert(sample_expected.submits == 5 && sample_expected.waits == 5);
+    }
     sample_resolve_case(pipe, PIPE_FORMAT_R8G8B8A8_UNORM, 4, false);
-    sample_resolve_case(pipe, PIPE_FORMAT_R32G32B32A32_FLOAT, 2, true);
-    sample_resolve_case(pipe, PIPE_FORMAT_Z24_UNORM_S8_UINT, 4, false);
-    assert(resolve_expected.submits == 3 && sample_expected.submits == 8 && sample_expected.waits == 8);
+    if (!live_directory) {
+        sample_resolve_case(pipe, PIPE_FORMAT_R32G32B32A32_FLOAT, 2, true);
+        sample_resolve_case(pipe, PIPE_FORMAT_Z24_UNORM_S8_UINT, 4, false);
+        assert(resolve_expected.submits == 3 && sample_expected.submits == 8 && sample_expected.waits == 8);
+    }
     pipe->destroy(pipe);
     screen->destroy(screen);
     for (unsigned h = 1; h < next_bo; ++h)
@@ -1759,6 +1782,10 @@ static int sample_draw_preflight(const char *sources, const char *profile_path)
             maybe_free(h);
     assert(!native_kernel_session_destroy(session));
     no_leaks();
+    if (live_directory) {
+        puts("Gallium four-tile sample resolve retired with observed GPU mapping cleanup.");
+        return 0;
+    }
     puts("Gallium indexed sample draws passed DRM discovery, protected submission and modeled retirement at 1x, 2x and 4x.");
     puts("Gallium sample resolves passed clipped 2x and 4x read-only source and write-only destination admission.");
     return 0;
@@ -1767,7 +1794,9 @@ static int sample_draw_preflight(const char *sources, const char *profile_path)
 int main(int argc, char **argv)
 {
     if (argc == 4 && !strcmp(argv[1], "--sample-draw-preflight"))
-        return sample_draw_preflight(argv[2], argv[3]);
+        return sample_fixture(argv[2], argv[3], NULL);
+    if (argc == 4 && !strcmp(argv[1], "--sample-resolve-live"))
+        return sample_fixture(NULL, argv[2], argv[3]);
     enum joint_geometry_live_recipe patch_failure = JOINT_GEOMETRY_LIVE_NORMAL;
     if (argc > 4) {
         const char *last = argv[argc - 1];
