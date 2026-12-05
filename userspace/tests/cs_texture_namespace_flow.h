@@ -10,29 +10,34 @@ static void namespace_write(const char *directory, const char *name, const char 
     assert(fwrite(data,1,bytes,f)==bytes&&!fclose(f));
 }
 
-static void namespace_export(const char *directory, const char *name, const struct buffer_job *j,
-    void *frontend, unsigned count, unsigned epoch)
+static void namespace_export(const char *directory, const char *name,
+    const struct cs_buffer_kernel_input *input, const struct cs_buffer_kernel_result *records,
+    void *frontend, const unsigned *sampler_slots, unsigned count, unsigned storage_count, unsigned epoch)
 {
-    namespace_write(directory,name,"textures",j->records.textures,j->records.texture_bytes);
-    namespace_write(directory,name,"storage",j->records.storage,j->records.storage_bytes);
-    namespace_write(directory,name,"shader",j->records.code,j->records.code_bytes);
+    namespace_write(directory,name,"textures",records->textures,records->texture_bytes);
+    namespace_write(directory,name,"storage",records->storage,records->storage_bytes);
+    namespace_write(directory,name,"shader",records->code,records->code_bytes);
     char text[16384];unsigned used=0;
 #define NS_FIELD(...) do { int n=snprintf(text+used,sizeof(text)-used,__VA_ARGS__); \
     assert(n>0&&(unsigned)n<sizeof(text)-used);used+=(unsigned)n; } while(0)
     NS_FIELD("context=%u\ntexture.root=%u\nstorage.root=%u\nactive=%u\nepoch=%u\n",
-        j->records.context,j->records.texture_root,j->records.storage_root,count,epoch);
-    for(unsigned native=0;native<count;native++)
-        NS_FIELD("sampler.%u.api=%u\n",native,cs_frontend_sampler_binding(frontend,native));
-    for(unsigned native=0;native<4;native++)
+        records->context,records->texture_root,records->storage_root,count,epoch);
+    NS_FIELD("texture.version=%u\nkernarg=%llu\ngrid.x=%u\n",
+        input->texture_version ? input->texture_version : 1, (unsigned long long)records->kernarg, records->grid[0]);
+    for(unsigned i=0;i<count;i++) {
+        const unsigned native = sampler_slots ? sampler_slots[i] : i;
+        NS_FIELD("sampler.%u.api=%u\n",i,cs_frontend_sampler_binding(frontend,native));
+    }
+    for(unsigned native=0;native<storage_count;native++)
         NS_FIELD("storage.%u.api=%u\n",native,cs_frontend_storage_binding(frontend,native));
     unsigned segments=0;
     for(unsigned slot=2;slot<43;slot++) {
-        const struct drm_opengpu_resource *b=&j->input->bindings[slot];if(!b->handle)continue;
+        const struct drm_opengpu_resource *b=&input->bindings[slot];if(!b->handle)continue;
         assert(b->size<=1024);
         char suffix[64];assert(snprintf(suffix,sizeof(suffix),"memory%u",segments)>0);
         namespace_write(directory,name,suffix,bos[b->handle].data+b->offset,b->size);
         NS_FIELD("memory.%u.va=%llu\nmemory.%u.bytes=%llu\nmemory.%u.slot=%u\n",
-            segments,(unsigned long long)j->records.binding_va[slot],segments,
+            segments,(unsigned long long)records->binding_va[slot],segments,
             (unsigned long long)b->size,segments,slot);segments++;
     }
     NS_FIELD("segments=%u\n",segments);
@@ -258,7 +263,8 @@ static void texture_namespace_flow(const char *directory)
             assert(buffer_submissions==before+1&&jobs[next_sync-1].live);
             unsigned sync=next_sync-1;
             char capture[64];assert(snprintf(capture,sizeof(capture),"%s-epoch%u",name,epoch+1)>0);
-            namespace_export(directory,capture,&buffer_jobs[sync],f,count,epoch+1);
+            namespace_export(directory,capture,buffer_jobs[sync].input,&buffer_jobs[sync].records,
+                f,NULL,count,4,epoch+1);
             unsigned refs=buffer_jobs[sync].records.retained_objects;
             assert(refs==count+5); /* shader + four outputs + active sources only */
             bound=cs_frontend_textures(f,p,chosen[1-epoch],offsets,sizes,bound,rgba?47:48);
@@ -301,7 +307,8 @@ static void texture_namespace_flow(const char *directory)
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 #include "opengpu_six_stage_texture_abi.h"
 
-static uint32_t checked_count, checked_map;
+static uint32_t checked_count, checked_map, checked_epoch;
+static void *checked_frontend;
 
 static void check_sampler_snapshot(const struct cs_buffer_kernel_input *input,
     const struct cs_buffer_kernel_result *records)
@@ -318,6 +325,7 @@ static void check_sampler_snapshot(const struct cs_buffer_kernel_input *input,
     assert(input->bindings[3].handle && input->bindings[19].handle &&
            !!input->bindings[18].handle == (checked_count == 3));
     assert(records->storage_bytes == 256 && records->retained_objects == checked_count + 3);
+    assert(records->grid[0] == 2 && input->command.launch.local[0] == 4);
     assert(input->command.bindings[0].slot == 35 && input->command.bindings[1].slot == 36 &&
            input->command.bindings[0].access == OPENGPU_COMPUTE_STORAGE_READ &&
            input->command.bindings[1].access == (OPENGPU_COMPUTE_STORAGE_READ | OPENGPU_COMPUTE_STORAGE_WRITE));
@@ -327,6 +335,13 @@ static void check_sampler_snapshot(const struct cs_buffer_kernel_input *input,
         selects += (words[i] & 0xfe00007fu) ==
             (OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION << 26 | 1u << 25 | 0x2bu);
     assert(selects == 2);
+    if (buffer_artifacts) {
+        char name[48];
+        const unsigned slots[3] = {0, checked_count == 3 ? 15 : 16, 16};
+        assert(snprintf(name, sizeof(name), "checked-arrays-epoch%u", checked_epoch) > 0);
+        namespace_export(buffer_artifacts, name, input, records, checked_frontend, slots, checked_count, 2,
+            checked_epoch);
+    }
 }
 
 static void checked_sampler_dispatch(struct pipe_context *p, const struct pipe_grid_info *grid,
@@ -335,6 +350,7 @@ static void checked_sampler_dispatch(struct pipe_context *p, const struct pipe_g
     const unsigned before = buffer_submissions, context = last_compute_context;
     checked_count = expected_count;
     checked_map = expected_map;
+    checked_epoch++;
     p->launch_grid(p, grid);
     assert(buffer_submissions == before + 1 && !jobs[next_sync - 1].live);
     assert(!context || last_compute_context == context);
@@ -366,7 +382,7 @@ static void checked_sampler_array_flow(const char *directory)
     p->bind_compute_state(p, shader);
     struct pipe_resource *indices = new_buffer(s, 64), *results = new_buffer(s, 64);
     const struct pipe_shader_buffer storage[2] = {
-        {.buffer = indices, .buffer_size = 32}, {.buffer = results, .buffer_size = 32},
+        {.buffer = indices, .buffer_size = 32}, {.buffer = results, .buffer_size = 64},
     };
     p->set_shader_buffers(p, PIPE_SHADER_COMPUTE, 0, 2, storage, 2);
     struct pipe_resource *textures[48] = {0}, *last = new_buffer(s, 64);
@@ -377,12 +393,25 @@ static void checked_sampler_array_flow(const char *directory)
     for (unsigned i = 0; i < 48; i++) {
         offsets[i] = 4;
         sizes[i] = 32;
+        if (textures[i]) {
+            uint32_t *texels = pipe_opengpu_resource_map(opengpu_resource(textures[i])->gpu);
+            assert(texels);
+            texels[1] = sample(1, i, 0);
+        }
     }
-    const struct pipe_grid_info grid = {.work_dim = 1, .block = {4, 1, 1}, .grid = {1, 1, 1}};
+    uint32_t *index = pipe_opengpu_resource_map(opengpu_resource(indices)->gpu);
+    void *output = pipe_opengpu_resource_map(opengpu_resource(results)->gpu);
+    assert(index && output);
+    *index = 0;
+    memset(output, 0xa5, 64);
+    const struct pipe_grid_info grid = {.work_dim = 1, .block = {4, 1, 1}, .grid = {2, 1, 1}};
     semantic = 0; /* This fixture inspects the actual Linux publication. */
+    checked_frontend = front;
     checked_texture_observer = check_sampler_snapshot;
     unsigned bound = cs_frontend_textures(front, p, textures, offsets, sizes, 0, 48);
     assert(bound == 17);
+    checked_sampler_dispatch(p, &grid, 3, (15u << 7) | (16u << 14));
+    *index = 15;
     checked_sampler_dispatch(p, &grid, 3, (15u << 7) | (16u << 14));
     textures[23] = NULL;
     assert(cs_frontend_textures(front, p, textures, offsets, sizes, bound, 48) == bound);

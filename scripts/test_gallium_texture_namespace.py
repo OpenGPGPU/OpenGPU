@@ -23,7 +23,7 @@ layout(binding=43) uniform highp usamplerBuffer other;
 layout(std430,binding=0) readonly buffer Params { uint index; } p;
 layout(std430,binding=1) writeonly buffer Results { uint value[]; } r;
 void main() {
-    r.value[gl_LocalInvocationID.x] = texelFetch(bank[p.index], 0).x +
+    r.value[gl_GlobalInvocationID.x] = texelFetch(bank[p.index], 0).x +
         uint(textureSize(bank[p.index])) + texelFetch(other, 0).x;
 }
 """)

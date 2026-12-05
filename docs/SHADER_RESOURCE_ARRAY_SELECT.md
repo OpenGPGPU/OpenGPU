@@ -89,10 +89,15 @@ The sanitized Mesa 22.3.6 and Linux fixture compiled an ESSL 3.20 shader with
 a sixteen-entry buffer sampler array and an adjacent static sampler. It
 verified that API units 8, 23 and 43 mapped to Gallium slots 0, 15 and 16, and
 checked the driver-published root after binding both endpoints, removing one
-and rebinding it in the same context. The checked Gallium route covers
-direct dispatch with buffer samplers and SSBOs. Linked program execution on
-the full host, mixed uniforms, images and counters, indirect dispatch, and
-public GLES qualification remain pending.
+and rebinding it in the same context. A two-CU Sv32 Verilator replay consumed
+the four original shader and Linux resource snapshots on one DUT. It checked
+24 output words and their byte guards for both endpoints and the rebind. The
+unbound selection produced a precise trap on each CU before any texel read
+or SSBO write. The following dispatch completed without a device reset.
+
+The checked Gallium route covers direct dispatch with buffer samplers and
+SSBOs. Full-host integration, mixed uniforms, images and counters, indirect
+dispatch, and public GLES qualification remain pending.
 
 Use the pinned Mesa build environment described in
 [Native five-stage sources](NATIVE_FIVE_STAGE_SOURCE.md#reproduction).
@@ -100,7 +105,10 @@ Use the pinned Mesa build environment described in
 ```sh
 python3 -B scripts/test_compute_texture_ioctl_flow.py
 python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays --sanitize \
-  --build "$CHECKED_COMPUTE_OUT"
+  --build "$CHECKED_COMPUTE_OUT" --artifacts "$CHECKED_COMPUTE_INPUTS"
+sbt -batch -Dopengpu.simBackend=verilator -Dopengpu.galliumCheckedTextureArrayQualification=1 \
+  -Dopengpu.galliumTextureNamespaceInputs="$CHECKED_COMPUTE_INPUTS" \
+  'Test / runMain opengpu.system.QualifyGalliumTextureNamespace'
 sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.SixStageTextureSpec -- -z "execute checked compute sampler selection"'
 ```
