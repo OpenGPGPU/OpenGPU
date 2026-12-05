@@ -820,6 +820,26 @@ class JointGeometryLiveOracle(unittest.TestCase):
                          'record-0.reset.plan', 'cleanup.begin', 'cleanup.json'):
                 self.assertFalse((recovery_session / name).exists(), name)
 
+    def test_compressed_format_set_selects_matrix_sources_for_the_original_draw(self):
+        import qualify_native_joint_geometry_live as controller
+
+        for format_set in (None, 0, COMPRESSED_FORMAT_SET_COUNT - 1):
+            with self.subTest(format_set=format_set):
+                command = controller.docker_command(
+                    Path('/joint-out'), 'geometry-compressed-formats', 30,
+                    mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=1,
+                    compressed_textures=True, compressed_format_set=format_set,
+                )
+                self.assertIn('--geometry-compressed-textures', command[-1])
+                self.assertTrue(command[-1].endswith('--ordinary-compressed-textures-1'))
+                format_variables = [arg for arg in command if arg.startswith('OPENGPU_TEST_COMPRESSED_FORMAT_SET=')]
+                if format_set is None:
+                    self.assertNotIn('--geometry-compressed-format-matrix', command[-1])
+                    self.assertEqual(format_variables, [])
+                else:
+                    self.assertIn('--geometry-compressed-format-matrix', command[-1])
+                    self.assertEqual(format_variables, [f'OPENGPU_TEST_COMPRESSED_FORMAT_SET={format_set}'])
+
     def test_controller_recipe_is_synthetic_and_has_no_mesa_mounts(self):
         import qualify_native_joint_geometry_live as controller
         command = controller.docker_command(Path('/joint-out'), 'geometry-test', 30)
