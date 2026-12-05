@@ -42,6 +42,7 @@ class Fp32RasterizedQuad(p: VertexShaderStageConfig, g: GraphicsConfig, retainIn
     extends Bundle {
   val values = new Fp32InterpolatedQuad(p, g); val frontFacing = Bool(); val sampleMode = UInt(2.W)
   val interpolation = if (retainInterpolation) Some(new FragmentInterpolationQuad(p, g)) else None
+  val polygonCoverage = Option.when(retainInterpolation)(Valid(Vec(4, UInt(g.maxSampleCount.W))))
 }
 class Fp32TriangleRasterCompletion extends Bundle {
   val identity = new GraphicsWorkIdentity; val sequence = UInt(64.W); val primitiveId = UInt(32.W);

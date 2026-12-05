@@ -785,8 +785,8 @@ class FragmentShaderStage(
       )
     }
     when(selected === 5.U) {
-      data := inputQuad.interpolation.map(context =>
-        Mux(context.polygonCoverage.valid, context.polygonCoverage.bits(i), l.coverageMask)
+      data := inputQuad.polygonCoverage.map(coverage =>
+        Mux(coverage.valid, coverage.bits(i), l.coverageMask)
       ).getOrElse(l.coverageMask)
     }
     for (v <- 0 until p.varyings; c <- 0 until 4) when(selected === (6 + 4 * v + c).U) { data := l.varyings(v)(c) }

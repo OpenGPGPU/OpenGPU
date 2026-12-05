@@ -184,8 +184,9 @@ class Fp32PrimitiveRasterStageSpec extends AnyFlatSpec {
         override def tick(): Unit = {
           if (dut.io.out.valid.peek().litToBoolean) {
             val context = dut.io.out.bits.interpolation.get
-            context.polygonCoverage.valid.expect(true.B)
-            for ((lane, mask) <- context.quad.lanes.zip(context.polygonCoverage.bits)) {
+            val coverage = dut.io.out.bits.polygonCoverage.get
+            coverage.valid.expect(true.B)
+            for ((lane, mask) <- context.quad.lanes.zip(coverage.bits)) {
               val visible = lane.x.peek().litValue < 4 && lane.y.peek().litValue < 4
               mask.expect((if (visible) 15 else 0).U)
             }
