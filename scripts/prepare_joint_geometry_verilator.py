@@ -70,10 +70,14 @@ def bounded(command, memory_mib, timeout, log):
     require(result.returncode == 0, f'{log.stem} failed with status {result.returncode}. See {log}')
 
 
-def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *, advanced_blend=False):
+def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *,
+            advanced_blend=False, build_timeout_seconds=None):
     require(out.is_relative_to(ROOT / '.artifacts'), 'GJP5 output must be inside this checkout’s .artifacts')
     require(jobs > 0 and min(build_memory_mib, verilation_memory_mib) > 0,
             'C++ jobs and verification memory limits must be positive')
+    if build_timeout_seconds is None:
+        build_timeout_seconds = 14400 if advanced_blend else 6800
+    require(build_timeout_seconds > 0, 'C++ build timeout must be positive')
     revision = git('rev-parse', 'HEAD').decode().strip()
     check_source(revision)
     sram_source = sram_models(sram, revision)
@@ -140,7 +144,7 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
                    'CXX=' + compiler, 'OPT_FAST=-O1', 'OPT_SLOW=-O0', 'OPT_GLOBAL=-O1']
         if sdk_flags:
             command.append('CXXFLAGS=' + shlex.join(sdk_flags))
-        bounded(command, build_memory_mib, 14400 if advanced_blend else 6800, out / 'compile.log')
+        bounded(command, build_memory_mib, build_timeout_seconds, out / 'compile.log')
         binary = regular(model / 'native_product_driver')
         profile = target / 'profile.json'
         bounded([str(binary), '--probe-joint-geometry-profile', str(profile)], 4096, 180, out / 'probe.log')
@@ -167,10 +171,13 @@ def main():
                         help='C++ compile and link memory limit (default 24576)')
     parser.add_argument('--verilation-memory-mib', '--generation-memory-mib', type=int, default=49152,
                         help='Verilator model generation memory limit (default 49152)')
+    parser.add_argument('--build-timeout-seconds', type=int,
+                        help='C++ compile and link timeout (default 6800, or 14400 for advanced blend)')
     parser.add_argument('--advanced-blend', action='store_true')
     args = parser.parse_args()
     prepare(args.output.resolve(), args.firtool.resolve(strict=True), args.sram_source.resolve(strict=True),
-            args.jobs, args.build_memory_mib, args.verilation_memory_mib, advanced_blend=args.advanced_blend)
+            args.jobs, args.build_memory_mib, args.verilation_memory_mib, advanced_blend=args.advanced_blend,
+            build_timeout_seconds=args.build_timeout_seconds)
 
 
 if __name__ == '__main__':
