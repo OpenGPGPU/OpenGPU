@@ -511,13 +511,17 @@ object TessellationJointGeometryHostProtocol {
     require(words.size == profileWordCount, "wrong joint geometry profile word count")
     val w = words.toVector
     w.foreach(value => unsigned(value, 32, "joint geometry profile word"))
-    if (w == profileWords) targetProfile
-    else if (w == pixelMaskProfileWords) pixelMaskTargetProfile
-    else if (w == feedbackProfileWords) feedbackTargetProfile
-    else {
-      require(w == checkedTextureProfileWords, "unsupported joint geometry profile")
-      checkedTextureTargetProfile
-    }
+    val advancedBlend = w(1) & BigInt(profileAdvancedBlend)
+    val base = w.updated(1, w(1) & ~BigInt(profileAdvancedBlend))
+    val profile =
+      if (base == profileWords) targetProfile
+      else if (base == pixelMaskProfileWords) pixelMaskTargetProfile
+      else if (base == feedbackProfileWords) feedbackTargetProfile
+      else {
+        require(base == checkedTextureProfileWords, "unsupported joint geometry profile")
+        checkedTextureTargetProfile
+      }
+    profile.copy(flags = profile.flags | advancedBlend)
   }
 
   def profileAddress(word: Int): Int = {

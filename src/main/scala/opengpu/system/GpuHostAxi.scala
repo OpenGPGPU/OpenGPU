@@ -160,6 +160,7 @@ class GpuHostAxi(
   require(
     jointTessellationGeometryProfile.forall(p =>
       jointTessellationGeometryHost && nativeProtectedSources &&
+        ((p.flags & TessellationJointGeometryHostProtocol.profileAdvancedBlend) == 0 || nativeAdvancedDraws) &&
         (((p.flags & TessellationJointGeometryHostProtocol.profileFeedback) != 0) == jointGeometryFeedback) &&
         TessellationJointGeometryHostProtocol.parseProfile(p.words).isSuccess
     ),

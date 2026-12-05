@@ -397,17 +397,23 @@ class TessellationJointGeometryHostProtocolSpec extends AnyFlatSpec {
         Seq[BigInt](0x474a5005, 0x80fcff, 0x08100207, BigInt("8ce58b2c", 16))
     )
     assert(protocol.parseProfile(protocol.checkedTextureProfileWords).get == protocol.checkedTextureTargetProfile)
-    for (
-      words <- Seq(
-        protocol.profileWords,
-        protocol.pixelMaskProfileWords,
-        protocol.feedbackProfileWords,
-        protocol.checkedTextureProfileWords
-      );
-      word <- words.indices;
-      bit <- 0 until 32
-    ) {
-      assert(protocol.parseProfile(words.updated(word, words(word).flipBit(bit))).isFailure)
+    val baseProfiles = Seq(
+      protocol.targetProfile,
+      protocol.pixelMaskTargetProfile,
+      protocol.feedbackTargetProfile,
+      protocol.checkedTextureTargetProfile
+    )
+    val profiles = baseProfiles ++ baseProfiles.map(p => p.copy(flags = p.flags | protocol.profileAdvancedBlend))
+    for (p <- profiles) {
+      val words = p.words
+      assert(protocol.parseProfile(words).get == p)
+      for (word <- words.indices; bit <- 0 until 32) {
+        val other = protocol.parseProfile(words.updated(word, words(word).flipBit(bit)))
+        if (word == 1 && (1 << bit) == protocol.profileAdvancedBlend)
+          assert(other.get.flags == (p.flags ^ protocol.profileAdvancedBlend))
+        else
+          assert(other.isFailure)
+      }
     }
   }
 }
