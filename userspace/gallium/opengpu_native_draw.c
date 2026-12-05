@@ -25,6 +25,28 @@ static void envelope(uint32_t *words, unsigned magic, unsigned bytes)
     words[0]=magic;words[1]=bytes;words[2]=1;
     words[3]=16;words[4]=16;words[5]=16;words[6]=4;words[7]=4;
 }
+
+void opengpu_native_fragment_state_init(struct opengpu_typed_fragment_state *state, unsigned context,
+    unsigned pass, unsigned generation, unsigned handle, unsigned engines, unsigned sample_mode)
+{
+    memset(state, 0, sizeof(*state));
+    uint32_t *words = state->words;
+    words[F(HEADER_MAGIC)] = OPENGPU_TYPED_FRAGMENT_STATE_MAGIC;
+    words[F(HEADER_BYTES)] = OPENGPU_TYPED_FRAGMENT_STATE_BYTES;
+    words[F(HEADER_VERSION)] = 1;
+    words[F(HEADER_CAPACITY)] = 4;
+    words[F(HEADER_CONTEXT)] = words[F(FRAGMENT_IDENTITY_CONTEXT)] = context;
+    words[F(HEADER_PASS)] = words[F(FRAGMENT_IDENTITY_PASS)] = pass;
+    words[F(HEADER_GENERATION)] = words[F(FRAGMENT_IDENTITY_GENERATION)] = generation;
+    words[F(HEADER_HANDLE)] = handle;
+    words[F(VERSION)] = 1;
+    words[F(BLEND_VERSION)] = 1;
+    words[F(TESTS_VERSION)] = 1;
+    words[F(ENGINECOUNT)] = engines;
+    words[F(FRAGMENT_VERSION)] = OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTER;
+    words[F(FRAGMENT_SAMPLEMODE)] = sample_mode;
+}
+
 static uint32_t fp32(float value)
 { uint32_t bits;memcpy(&bits,&value,4);return bits; }
 static unsigned component_bytes(unsigned format)
@@ -161,18 +183,14 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
     if (r->vertex_scratch.bytes<scratch_bytes || (r->vertex_scratch.offset&63) ||
         (r->vertex_scratch.bytes&63)) { errno=EINVAL;return -1; }
     if (pipe_opengpu_native_source_view(screen,&r->vertex_scratch,&e.plan.vertex_scratch)) return -1;
-    f[F(HEADER_MAGIC)]=OPENGPU_TYPED_FRAGMENT_STATE_MAGIC;f[F(HEADER_BYTES)]=OPENGPU_TYPED_FRAGMENT_STATE_BYTES;
-    f[F(HEADER_VERSION)]=1;f[F(HEADER_CAPACITY)]=4;f[F(HEADER_CONTEXT)]=context_id;
-    f[F(HEADER_PASS)]=r->pass;f[F(HEADER_GENERATION)]=r->generation;f[F(HEADER_HANDLE)]=r->state_handle;
-    f[F(VERSION)]=1;f[F(BLEND_VERSION)]=1;
+    opengpu_native_fragment_state_init(&e.state, context_id, r->pass, r->generation, r->state_handle,
+        C(&actual.frame,ENGINES), r->sample_mode);
     f[F(TESTS_VERSION)]=alpha_to_coverage?OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE:1;
-    f[F(ENGINECOUNT)]=C(&actual.frame,ENGINES);f[F(FRAGMENT_VERSION)]=s->fragment_version;
+    f[F(FRAGMENT_VERSION)]=s->fragment_version;
     f[F(FRAGMENT_ALLOWDEPTHOVERRIDE)]=s->fragment_writes_depth;
     f[F(FRAGMENT_CENTROIDMASK)]=(uint32_t)s->fragment_centroid_mask;
     f[F(FRAGMENT_CENTROIDMASK)+1]=(uint32_t)(s->fragment_centroid_mask>>32);
     f[F(INTERPOLATIONPROGRAMVERSION)]=s->interpolation_version;
-    f[F(FRAGMENT_IDENTITY_CONTEXT)]=context_id;f[F(FRAGMENT_IDENTITY_PASS)]=r->pass;
-    f[F(FRAGMENT_IDENTITY_GENERATION)]=r->generation;f[F(FRAGMENT_SAMPLEMODE)]=r->sample_mode;
     f[F(FRAGMENT_VARYINGSLOTS)]=fs->varyings;f[F(FRAGMENT_COLORSLOTS)]=fs->colors;
     f[F(FRAGMENT_COLORMASK)]=s->color_mask;
     for (unsigned i=0;i<4;i++) {

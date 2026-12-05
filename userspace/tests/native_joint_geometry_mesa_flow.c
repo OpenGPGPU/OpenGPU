@@ -48,6 +48,10 @@ static struct {
     unsigned submits, waits, syncobj;
     bool coverage;
 } sample_expected;
+static struct {
+    unsigned source, destination, width, height, sample_mode, slot, format, submits;
+    uint64_t source_offset, destination_offset, source_bytes, destination_bytes;
+} resolve_expected;
 struct feedback_draw_expectation {
     bool restore, discard;
     int error;
@@ -1455,10 +1459,39 @@ static int sample_preflight_parameter(unsigned param, uint64_t *value)
     return 0;
 }
 
-static int sample_preflight_submit(unsigned long ioctl, void *arg)
+static void verify_sample_resolve_submit(const struct drm_opengpu_submit_native_binned *request)
 {
-    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED);
-    struct drm_opengpu_submit_native_binned *request = arg;
+    const struct opengpu_native_layered_job *job = (const void *)(uintptr_t)request->job;
+    const struct opengpu_native_layered_frame *frame = (const void *)(uintptr_t)request->frame;
+    const struct opengpu_native_frame_resource *views = (const void *)(uintptr_t)request->resources;
+    assert(job->words[OPENGPU_NATIVE_LAYERED_JOB_JOB_DRAWCOUNT_WORD] == 0 &&
+        !request->draws && !request->draws_bytes && !request->plans);
+    assert(frame->words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_BINS_PRODUCER_SCREENWIDTH_WORD] == resolve_expected.width &&
+        frame->words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_BINS_PRODUCER_SCREENHEIGHT_WORD] == resolve_expected.height &&
+        frame->words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE_WORD] == resolve_expected.sample_mode);
+    const unsigned format_word = resolve_expected.slot == 4 ? OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_DEPTH_FORMAT_WORD
+        : OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT_WORD;
+    assert(frame->words[format_word] == resolve_expected.format);
+    unsigned found = 0;
+    for (unsigned i = 0; i < request->resource_count; ++i) {
+        const struct opengpu_native_frame_resource *view = &views[i];
+        if (view->role == OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE) {
+            assert(view->index == resolve_expected.slot && view->gem_handle == resolve_expected.source &&
+                view->offset == resolve_expected.source_offset && view->bytes == resolve_expected.source_bytes &&
+                view->access == OPENGPU_NATIVE_FRAME_RESOURCE_READ);
+            found |= 1;
+        } else if (view->role == OPENGPU_NATIVE_FRAME_RESOURCE_RESOLVE) {
+            assert(view->index == resolve_expected.slot && view->gem_handle == resolve_expected.destination &&
+                view->offset == resolve_expected.destination_offset && view->bytes == resolve_expected.destination_bytes &&
+                view->access == OPENGPU_NATIVE_FRAME_RESOURCE_WRITE);
+            found |= 2;
+        }
+    }
+    assert(found == 3);
+}
+
+static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_binned *request)
+{
     const struct opengpu_native_binned_draw *draw = (const void *)(uintptr_t)request->draws;
     const struct opengpu_typed_fragment_state *state = (const void *)(uintptr_t)request->states;
     const struct opengpu_native_layered_frame *frame = (const void *)(uintptr_t)request->frame;
@@ -1487,6 +1520,19 @@ static int sample_preflight_submit(unsigned long ioctl, void *arg)
         found++;
     }
     assert(found == 1u + !!sample_expected.color[1] + !!sample_expected.depth);
+}
+
+static int sample_preflight_submit(unsigned long ioctl, void *arg)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED);
+    struct drm_opengpu_submit_native_binned *request = arg;
+    assert(request->version == 2 && request->out_syncobj);
+    if (resolve_expected.source) {
+        assert(!request->plan_count);
+        verify_sample_resolve_submit(request);
+    } else {
+        verify_sample_draw_submit(request);
+    }
     assert(!native_kernel_syncobj_register(session, request->out_syncobj));
     int error = native_kernel_submit(session, request, NULL, NULL);
     if (error) {
@@ -1496,6 +1542,7 @@ static int sample_preflight_submit(unsigned long ioctl, void *arg)
     assert(request->fence_seqno && native_kernel_syncobj_status(session, request->out_syncobj) == 0);
     sample_expected.syncobj = request->out_syncobj;
     sample_expected.submits++;
+    resolve_expected.submits += !!resolve_expected.source;
     return 0;
 }
 
@@ -1507,6 +1554,58 @@ static int sample_preflight_wait(unsigned handle, int *status)
     assert(*status == 1);
     sample_expected.waits++;
     return 0;
+}
+
+static void sample_resolve_case(struct pipe_context *pipe, enum pipe_format format, unsigned samples, bool sample_zero)
+{
+    const bool depth = format == PIPE_FORMAT_Z24_UNORM_S8_UINT;
+    const unsigned bytes_per_sample = format == PIPE_FORMAT_R32G32B32A32_FLOAT ? 16 : 4;
+    struct pipe_resource image = {.target = PIPE_TEXTURE_2D, .format = format,
+        .width0 = 20, .height0 = 19, .depth0 = 1, .array_size = 1,
+        .nr_samples = samples, .nr_storage_samples = samples,
+        .bind = depth ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET};
+    struct pipe_resource *source = pipe->screen->resource_create(pipe->screen, &image);
+    image.width0 = 22;
+    image.height0 = 21;
+    image.nr_samples = image.nr_storage_samples = 1;
+    struct pipe_resource *destination = pipe->screen->resource_create(pipe->screen, &image);
+    assert(source && destination);
+    const unsigned source_pitch = (20 * samples * bytes_per_sample + 63u) & ~63u;
+    const unsigned destination_pitch = bytes_per_sample == 16 ? (22 * 16 + 63u) & ~63u :
+        pipe_opengpu_resource_pitch(opengpu_resource(destination)->gpu);
+    assert(destination_pitch >= 22 * bytes_per_sample);
+    const unsigned width = 17, height = 17;
+    resolve_expected.source = handle_of(source);
+    resolve_expected.destination = handle_of(destination);
+    resolve_expected.width = width;
+    resolve_expected.height = height;
+    resolve_expected.sample_mode = samples == 4 ? 2 : 1;
+    resolve_expected.slot = depth ? 4 : 0;
+    resolve_expected.format = depth ? 4 : sample_zero ? OPENGPU_TEXTURE_FORMAT_RGBA32UI : OPENGPU_TEXTURE_FORMAT_RGBA8;
+    resolve_expected.source_offset = 2 * source_pitch + samples * bytes_per_sample;
+    resolve_expected.destination_offset = 3 * destination_pitch + 3 * bytes_per_sample;
+    resolve_expected.source_bytes = (height - 1) * source_pitch + width * samples * bytes_per_sample;
+    resolve_expected.destination_bytes = (height - 1) * destination_pitch + width * bytes_per_sample;
+    const struct pipe_blit_info blit = {
+        .src = {.resource = source, .format = format, .box = {.x = -1, .y = 1, .width = 19, .height = 18, .depth = 1}},
+        .dst = {.resource = destination, .format = format, .box = {.x = 1, .y = 2, .width = 19, .height = 18, .depth = 1}},
+        .mask = depth ? PIPE_MASK_ZS : PIPE_MASK_RGBA, .filter = PIPE_TEX_FILTER_NEAREST, .sample0_only = sample_zero,
+        .scissor_enable = true, .scissor = {.minx = 3, .miny = 3, .maxx = 21, .maxy = 20},
+    };
+    const unsigned before = resolve_expected.submits;
+    pipe->blit(pipe, &blit);
+    assert(resolve_expected.submits == before + 1 && sample_expected.waits == sample_expected.submits);
+    struct pipe_blit_info empty = blit;
+    empty.scissor.maxx = empty.scissor.minx;
+    pipe->blit(pipe, &empty);
+    assert(resolve_expected.submits == before + 1);
+    struct pipe_fence_handle *fence = NULL;
+    pipe->flush(pipe, &fence, 0);
+    assert(fence && pipe->screen->fence_finish(pipe->screen, pipe, fence, 0));
+    pipe->screen->fence_reference(pipe->screen, &fence, NULL);
+    resolve_expected.source = 0;
+    pipe_resource_reference(&source, NULL);
+    pipe_resource_reference(&destination, NULL);
 }
 
 static void sample_draw_case(struct pipe_context *pipe, const char *directory, unsigned samples, bool coverage)
@@ -1649,6 +1748,10 @@ static int sample_draw_preflight(const char *sources, const char *profile_path)
     sample_draw_case(pipe, sources, 2, false);
     sample_draw_case(pipe, sources, 4, true);
     assert(sample_expected.submits == 5 && sample_expected.waits == 5);
+    sample_resolve_case(pipe, PIPE_FORMAT_R8G8B8A8_UNORM, 4, false);
+    sample_resolve_case(pipe, PIPE_FORMAT_R32G32B32A32_FLOAT, 2, true);
+    sample_resolve_case(pipe, PIPE_FORMAT_Z24_UNORM_S8_UINT, 4, false);
+    assert(resolve_expected.submits == 3 && sample_expected.submits == 8 && sample_expected.waits == 8);
     pipe->destroy(pipe);
     screen->destroy(screen);
     for (unsigned h = 1; h < next_bo; ++h)
@@ -1657,6 +1760,7 @@ static int sample_draw_preflight(const char *sources, const char *profile_path)
     assert(!native_kernel_session_destroy(session));
     no_leaks();
     puts("Gallium indexed sample draws passed DRM discovery, protected submission and modeled retirement at 1x, 2x and 4x.");
+    puts("Gallium sample resolves passed clipped 2x and 4x read-only source and write-only destination admission.");
     return 0;
 }
 

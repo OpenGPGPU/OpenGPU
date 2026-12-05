@@ -5240,21 +5240,16 @@ static struct opengpu_native_frame_gem native_frame_view(const struct opengpu_na
     };
 }
 
-static int capture_sample_attachment(const struct opengpu_context *ctx, struct pipe_surface *surface,
-    bool depth, unsigned *frame_samples, struct opengpu_native_frame_attachment *attachment)
+static int capture_sample_image(struct pipe_resource *texture, bool depth, unsigned samples,
+    struct opengpu_native_frame_image *image)
 {
-    struct pipe_resource *texture = surface->texture;
-    if (!texture || texture->screen != ctx->base.screen ||
-        ctx->width > surface->width || ctx->height > surface->height)
-        goto unsupported;
     const struct opengpu_resource *resource = opengpu_resource(texture);
-    const unsigned samples = texture->nr_samples ? texture->nr_samples : 1;
     const unsigned storage = texture->nr_storage_samples ? texture->nr_storage_samples : 1;
-    const int format = depth ? opengpu_native_depth_format(surface->format) : opengpu_native_color_format(surface->format);
-    if (format < 0 || samples != storage || (*frame_samples && *frame_samples != samples) ||
+    if (samples != storage || !texture->width0 || !texture->height0 ||
         (samples != 1 && samples != 2 && samples != 4))
         goto unsupported;
 
+    const uint64_t row_bytes = (uint64_t)texture->width0 * samples * util_format_get_blocksize(texture->format);
     struct opengpu_native_joint_view view = {texture, 0, 0};
     unsigned pitch;
     if ((depth && resource->joint_depth) || (!depth && resource->joint_color)) {
@@ -5266,20 +5261,63 @@ static int capture_sample_attachment(const struct opengpu_context *ctx, struct p
         if (samples != 1)
             goto unsupported;
         pitch = pipe_opengpu_resource_pitch(resource->gpu);
-        if (!pitch)
-            pitch = texture->width0 * util_format_get_blocksize(surface->format);
+        if (!pitch && row_bytes <= UINT32_MAX)
+            pitch = row_bytes;
         view.bytes = (uint64_t)pitch * texture->height0;
-        if (view.bytes > pipe_opengpu_resource_size(resource->gpu))
-            goto unsupported;
     }
-    attachment->format = format;
-    attachment->image = (struct opengpu_native_frame_image){native_frame_view(&view), pitch, 1};
-    *frame_samples = samples;
+    const uint64_t allocation = pipe_opengpu_resource_size(resource->gpu);
+    if (!row_bytes || row_bytes > pitch || view.offset > allocation ||
+        view.bytes > allocation - view.offset ||
+        (uint64_t)(texture->height0 - 1) * pitch + row_bytes > view.bytes)
+        goto unsupported;
+    *image = (struct opengpu_native_frame_image){native_frame_view(&view), pitch, 1};
     return 0;
 
 unsupported:
     errno = ENOTSUP;
     return -1;
+}
+
+static int capture_sample_attachment(const struct opengpu_context *ctx, struct pipe_surface *surface,
+    bool depth, unsigned *frame_samples, struct opengpu_native_frame_attachment *attachment)
+{
+    struct pipe_resource *texture = surface->texture;
+    const int format = depth ? opengpu_native_depth_format(surface->format) : opengpu_native_color_format(surface->format);
+    if (!texture || texture->screen != ctx->base.screen || format < 0 ||
+        ctx->width > surface->width || ctx->height > surface->height) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    const unsigned samples = texture->nr_samples ? texture->nr_samples : 1;
+    if (*frame_samples && *frame_samples != samples) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    if (capture_sample_image(texture, depth, samples, &attachment->image))
+        return -1;
+    attachment->format = format;
+    *frame_samples = samples;
+    return 0;
+}
+
+static int plan_sample_frame(struct opengpu_native_frame_request *frame, struct opengpu_native_tile_layout *tile)
+{
+    struct opengpu_native_tile_request plan = {
+        .width = frame->width, .height = frame->height, .samples = frame->samples,
+        .color_mask = frame->color_mask, .depth_format = frame->attachments[4].format,
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(plan.color_format); ++i)
+        plan.color_format[i] = frame->attachments[i].format;
+    struct opengpu_native_frame_limits limits;
+    int error = opengpu_native_frame_limits_gnc5(frame->caps, &limits);
+    if (!error)
+        error = opengpu_native_tile_plan_joint(&plan, &limits, tile);
+    if (error) {
+        errno = -error;
+        return -1;
+    }
+    frame->tile_log2 = tile->tile_log2;
+    return 0;
 }
 
 static int capture_sample_frame(const struct opengpu_context *ctx, const struct opengpu_native_sample_runtime *runtime,
@@ -5293,7 +5331,6 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
     frame->width = ctx->width;
     frame->height = ctx->height;
     frame->caps = &runtime->limits.frame;
-    struct opengpu_native_tile_request plan = {.width = ctx->width, .height = ctx->height};
     for (unsigned i = 0; i < ARRAY_SIZE(ctx->cbufs); ++i) {
         if (!ctx->cbufs[i])
             continue;
@@ -5305,29 +5342,16 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
         frame->attachments[i].channel_mask = blend->colormask;
         request->source_pitch[i] = frame->attachments[i].image.gem.bytes;
         frame->color_mask |= 1u << i;
-        plan.color_format[i] = frame->attachments[i].format;
     }
     if (ctx->zsbuf) {
         if (capture_sample_attachment(ctx, ctx->zsbuf, true, &frame->samples, &frame->attachments[4]))
             return -1;
-        plan.depth_format = frame->attachments[4].format;
         request->source_pitch[4] = frame->attachments[4].image.gem.bytes;
     }
     if (!frame->samples || (frame->samples > 1 && !ctx->rast.multisample) ||
         (ctx->joint_sample_mask & BITFIELD_MASK(frame->samples)) != BITFIELD_MASK(frame->samples))
         goto unsupported;
-    plan.samples = frame->samples;
-    plan.color_mask = frame->color_mask;
-    struct opengpu_native_frame_limits limits;
-    int error = opengpu_native_frame_limits_gnc5(frame->caps, &limits);
-    if (!error)
-        error = opengpu_native_tile_plan_joint(&plan, &limits, tile);
-    if (error) {
-        errno = -error;
-        return -1;
-    }
-    frame->tile_log2 = tile->tile_log2;
-    return 0;
+    return plan_sample_frame(frame, tile);
 
 unsupported:
     errno = ENOTSUP;
@@ -5399,6 +5423,83 @@ static void retain_native_draw_fence(struct opengpu_context *ctx, struct pipe_fe
     ctx->joint_fence_complete = false;
 }
 
+static void identify_sample_frame(struct opengpu_context *ctx, struct opengpu_native_frame_request *frame)
+{
+    if (++ctx->joint_pass == 0)
+        ++ctx->joint_pass;
+    frame->context = opengpu_gallium_context_id(&ctx->base);
+    frame->pass = ctx->joint_pass;
+    frame->generation = ctx->joint_pass;
+    frame->state_count = 1;
+}
+
+static int submit_sample_frame(struct opengpu_context *ctx, struct opengpu_native_sample_frame_request *request,
+    const struct opengpu_native_tile_layout *tile, uint64_t primitives,
+    const struct opengpu_native_binned_draw *draw, const struct drm_opengpu_native_layered_draw_plan *plan,
+    const struct opengpu_typed_fragment_state *state)
+{
+    struct pipe_screen *screen = ctx->base.screen;
+    const struct opengpu_native_sample_runtime *runtime = request->runtime;
+    struct opengpu_native_frame_request *frame = &request->frame;
+    enum { PRIMITIVES, DIRECTORY, POOL, SCRATCH, COMPLETION = SCRATCH + 4, WORK_COUNT };
+    struct opengpu_native_joint_view work[WORK_COUNT] = {0};
+    const uint64_t sizes[WORK_COUNT] = {
+        [PRIMITIVES] = draw ? MAX2(UINT64_C(65536), primitives * 16384) : 4096,
+        [DIRECTORY] = (uint64_t)tile->tile_count * 64,
+        [POOL] = draw ? MAX2(UINT64_C(16), (uint64_t)tile->tile_count + primitives) * 4096 : 4096,
+        [COMPLETION] = OPENGPU_NATIVE_LAYERED_COMPLETION_BYTES,
+    };
+    struct pipe_fence_handle *fence = NULL;
+    int status = -1;
+    for (unsigned i = 0; i < ARRAY_SIZE(work); ++i)
+        if (allocate_joint_view(screen, sizes[i] ? sizes[i] : frame->scratch_stride, &work[i]))
+            goto done;
+    frame->primitives = native_frame_view(&work[PRIMITIVES]);
+    frame->directory = native_frame_view(&work[DIRECTORY]);
+    frame->pool[0] = native_frame_view(&work[POOL]);
+    for (unsigned i = 0; i < runtime->limits.engines; ++i)
+        frame->scratch[i] = native_frame_view(&work[SCRATCH + i]);
+
+    struct opengpu_native_frame_encoding encoded_frame;
+    struct opengpu_native_sample_job_encoding job;
+    const struct opengpu_native_frame_gem gem = native_frame_view(&work[COMPLETION]);
+    const struct drm_opengpu_compute_uniform_view completion = {.handle = gem.handle, .bytes = gem.bytes};
+    int error = opengpu_native_sample_frame_encode(request, &encoded_frame);
+    if (!error)
+        error = opengpu_native_sample_job_encode(runtime, frame->context, frame->pass, frame->generation,
+            !!draw, &completion, &job);
+    if (error) {
+        errno = -error;
+        goto done;
+    }
+    fence = create_native_draw_fence(screen);
+    if (!fence)
+        goto done;
+    const struct opengpu_native_sample_submit_sources submission = {
+        .runtime = runtime, .job = &job, .frame = &encoded_frame, .draws = draw,
+        .states = state, .plans = plan, .draw_count = !!draw, .state_count = 1, .out_syncobj = fence->syncobj,
+    };
+    uint64_t sequence;
+    if (opengpu_native_sample_graphics_submit(&ctx->base, &submission, &sequence))
+        goto done;
+    retain_native_draw_fence(ctx, fence);
+    fence = NULL;
+    status = 0;
+
+done:
+    {
+        int saved = errno;
+        screen->fence_reference(screen, &fence, NULL);
+        for (unsigned i = 0; i < ARRAY_SIZE(work); ++i)
+            pipe_resource_reference(&work[i].resource, NULL);
+        errno = saved;
+    }
+    if (!status && (wait_joint_draw(ctx) ||
+        opengpu_sync_wait_success(ctx->joint_fence->fd, ctx->joint_fence->syncobj, 0)))
+        status = -1;
+    return status;
+}
+
 static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_draw_info *info,
     const struct pipe_draw_start_count_bias *draw, unsigned token)
 {
@@ -5436,12 +5537,7 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     if (capture_native_draw_inputs(&ctx->base, info, draw, sources.layout[0].attributes, &inputs))
         return -1;
 
-    if (++ctx->joint_pass == 0)
-        ++ctx->joint_pass;
-    frame->context = opengpu_gallium_context_id(&ctx->base);
-    frame->pass = ctx->joint_pass;
-    frame->generation = ctx->joint_pass;
-    frame->state_count = 1;
+    identify_sample_frame(ctx, frame);
     struct opengpu_native_sample_shader_layout storage;
     if (!opengpu_native_sample_shader_layout(6, sources.layout[1].varyings, sources.layout[1].colors,
             runtime->limits.capacity, &storage)) {
@@ -5449,33 +5545,18 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
         return -1;
     }
     frame->scratch_stride = storage.prefix_bytes;
-    enum { VERTEX, PRIMITIVES, DIRECTORY, POOL, SCRATCH, COMPLETION = SCRATCH + 4, WORK_COUNT };
-    struct opengpu_native_joint_view work[WORK_COUNT] = {0};
     const uint64_t primitives = (uint64_t)(info->mode == PIPE_PRIM_TRIANGLES ? draw->count / 3 : draw->count)
         * info->instance_count;
     if (primitives > UINT32_MAX) {
         errno = E2BIG;
         return -1;
     }
-    const uint64_t sizes[WORK_COUNT] = {
-        [VERTEX] = (7u + 4u * sources.layout[0].attributes + 4u * sources.layout[0].varyings)
-            * (uint64_t)runtime->limits.capacity * 4u,
-        [PRIMITIVES] = MAX2(UINT64_C(65536), primitives * 16384),
-        [DIRECTORY] = (uint64_t)tile.tile_count * 64,
-        [POOL] = MAX2(UINT64_C(16), (uint64_t)tile.tile_count + primitives) * 4096,
-        [COMPLETION] = OPENGPU_NATIVE_LAYERED_COMPLETION_BYTES,
-    };
-    struct pipe_fence_handle *fence = NULL;
+    struct opengpu_native_joint_view vertex_scratch = {0};
+    const uint64_t vertex_bytes = (7u + 4u * sources.layout[0].attributes + 4u * sources.layout[0].varyings)
+        * (uint64_t)runtime->limits.capacity * 4u;
+    if (allocate_joint_view(screen, vertex_bytes, &vertex_scratch))
+        return -1;
     status = -1;
-    for (unsigned i = 0; i < ARRAY_SIZE(work); ++i) {
-        if (allocate_joint_view(screen, sizes[i] ? sizes[i] : frame->scratch_stride, &work[i]))
-            goto done;
-    }
-    frame->primitives = native_frame_view(&work[PRIMITIVES]);
-    frame->directory = native_frame_view(&work[DIRECTORY]);
-    frame->pool[0] = native_frame_view(&work[POOL]);
-    for (unsigned i = 0; i < runtime->limits.engines; ++i)
-        frame->scratch[i] = native_frame_view(&work[SCRATCH + i]);
 
     struct opengpu_native_draw_request request = {
         .context = &ctx->base, .sources = &sources, .pass = frame->pass, .generation = frame->generation,
@@ -5484,7 +5565,7 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
         .instances = inputs.instances, .first_vertex = inputs.first_vertex, .base_instance = inputs.base_instance,
         .indices = native_source_view(&inputs.indices), .index_format = inputs.index_format,
         .base_vertex = inputs.base_vertex, .primitive_restart = inputs.indexed && info->primitive_restart,
-        .vertex_scratch = native_source_view(&work[VERTEX]),
+        .vertex_scratch = native_source_view(&vertex_scratch),
     };
     memcpy(request.attributes, inputs.attributes, sizeof(request.attributes));
     for (unsigned i = 0; i < ARRAY_SIZE(request.bindings); ++i)
@@ -5496,50 +5577,22 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
 
     struct opengpu_native_draw_encoding encoding;
     struct drm_opengpu_native_layered_draw_plan plan;
-    struct opengpu_native_frame_encoding encoded_frame;
-    struct opengpu_native_sample_job_encoding job;
-    int error;
     if (opengpu_native_sample_draw_encode(&request, &encoding) ||
         encode_sample_draw_state(ctx, &raster, frame->attachments[4].format != 0, &encoding))
         goto done;
-    error = opengpu_native_sample_ordinary_plan(runtime, &encoding.plan, &plan);
-    if (!error)
-        error = opengpu_native_sample_frame_encode(&frame_request, &encoded_frame);
-    if (!error) {
-        const struct opengpu_native_frame_gem gem = native_frame_view(&work[COMPLETION]);
-        const struct drm_opengpu_compute_uniform_view completion = {.handle = gem.handle, .bytes = gem.bytes};
-        error = opengpu_native_sample_job_encode(runtime, frame->context, frame->pass, frame->generation,
-            1, &completion, &job);
-    }
+    int error = opengpu_native_sample_ordinary_plan(runtime, &encoding.plan, &plan);
     if (error) {
         errno = -error;
         goto done;
     }
-    fence = create_native_draw_fence(screen);
-    if (!fence)
-        goto done;
-    const struct opengpu_native_sample_submit_sources submission = {
-        .runtime = runtime, .job = &job, .frame = &encoded_frame, .draws = &encoding.draw,
-        .states = &encoding.state, .plans = &plan, .draw_count = 1, .state_count = 1, .out_syncobj = fence->syncobj,
-    };
-    uint64_t sequence;
-    if (opengpu_native_sample_graphics_submit(&ctx->base, &submission, &sequence))
-        goto done;
-    retain_native_draw_fence(ctx, fence);
-    fence = NULL;
-    status = 0;
+    status = submit_sample_frame(ctx, &frame_request, &tile, primitives, &encoding.draw, &plan, &encoding.state);
 
 done:
     {
         int saved = errno;
-        screen->fence_reference(screen, &fence, NULL);
-        for (unsigned i = 0; i < ARRAY_SIZE(work); ++i)
-            pipe_resource_reference(&work[i].resource, NULL);
+        pipe_resource_reference(&vertex_scratch.resource, NULL);
         errno = saved;
     }
-    if (!status && (wait_joint_draw(ctx) ||
-        opengpu_sync_wait_success(ctx->joint_fence->fd, ctx->joint_fence->syncobj, 0)))
-        status = -1;
     return status;
 }
 
@@ -5887,6 +5940,111 @@ static bool blit_depth_format(enum pipe_format format)
            format == PIPE_FORMAT_Z24X8_UNORM;
 }
 
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+static unsigned clip_sample_resolve_axis(int source, int destination, int size, unsigned source_limit,
+    int64_t clip_min, int64_t clip_max, unsigned *source_start, unsigned *destination_start)
+{
+    const int64_t first = MAX3(INT64_C(0), -(int64_t)source, clip_min - destination);
+    const int64_t last = MIN3((int64_t)size, (int64_t)source_limit - source, clip_max - destination);
+    if (last <= first)
+        return 0;
+    *source_start = source + first;
+    *destination_start = destination + first;
+    return last - first;
+}
+
+static int sample_resolve_subview(struct opengpu_native_frame_image *image, unsigned x, unsigned y,
+    unsigned width, unsigned height, unsigned pixel_bytes)
+{
+    const uint64_t row = (uint64_t)y * image->row_pitch;
+    const uint64_t offset = row + (uint64_t)x * pixel_bytes;
+    const uint64_t bytes = (uint64_t)(height - 1) * image->row_pitch + (uint64_t)width * pixel_bytes;
+    if (offset < row || offset > image->gem.bytes || bytes > image->gem.bytes - offset ||
+        image->gem.offset > UINT64_MAX - offset) {
+        errno = EINVAL;
+        return -1;
+    }
+    image->gem.offset += offset;
+    image->gem.bytes = bytes;
+    return 0;
+}
+
+static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit_info *info)
+{
+    struct pipe_resource *src = info->src.resource, *dst = info->dst.resource;
+    const struct opengpu_native_sample_runtime *runtime = opengpu_screen_sample_runtime(pipe->screen);
+    if (!runtime || !src || !dst || src->screen != pipe->screen || dst->screen != pipe->screen ||
+        src->target != PIPE_TEXTURE_2D || dst->target != PIPE_TEXTURE_2D ||
+        info->src.level || info->dst.level || info->src.box.z || info->dst.box.z ||
+        info->src.box.depth != 1 || info->dst.box.depth != 1 ||
+        info->src.box.width < 0 || info->src.box.height < 0 ||
+        info->src.box.width != info->dst.box.width || info->src.box.height != info->dst.box.height ||
+        (info->filter != PIPE_TEX_FILTER_NEAREST && info->filter != PIPE_TEX_FILTER_LINEAR) ||
+        info->num_window_rectangles || info->alpha_blend || info->render_condition_enable || info->dst_sample ||
+        info->src.format != src->format || info->dst.format != dst->format || src->format != dst->format)
+        goto unsupported;
+    if (!info->mask || !info->src.box.width || !info->src.box.height)
+        return 0;
+    const bool depth = blit_depth_format(src->format);
+    const unsigned mask = depth ?
+        (src->format == PIPE_FORMAT_Z24_UNORM_S8_UINT ? PIPE_MASK_ZS : PIPE_MASK_Z) : PIPE_MASK_RGBA;
+    int format = depth ? opengpu_native_depth_format(src->format) : opengpu_native_color_format(src->format);
+    if (format < 0 || info->mask != mask || (depth && info->filter != PIPE_TEX_FILTER_NEAREST))
+        goto unsupported;
+    if (info->sample0_only && !depth) {
+        /* The integer resolve copies sample zero bit for bit. Use the same
+         * storage width when the caller requests sample zero from a float
+         * or normalized source.
+         */
+        if (format == OPENGPU_TEXTURE_FORMAT_RGBA8)
+            format = OPENGPU_TEXTURE_FORMAT_RGBA8UI;
+        else if (format == OPENGPU_TEXTURE_FORMAT_RGBA32F)
+            format = OPENGPU_TEXTURE_FORMAT_RGBA32UI;
+    }
+
+    unsigned sx, sy, dx, dy;
+    const unsigned width = clip_sample_resolve_axis(info->src.box.x, info->dst.box.x, info->src.box.width,
+        src->width0, info->scissor_enable ? MAX2(info->scissor.minx, 0) : 0,
+        info->scissor_enable ? MIN2((int64_t)info->scissor.maxx, dst->width0) : dst->width0, &sx, &dx);
+    const unsigned height = clip_sample_resolve_axis(info->src.box.y, info->dst.box.y, info->src.box.height,
+        src->height0, info->scissor_enable ? MAX2(info->scissor.miny, 0) : 0,
+        info->scissor_enable ? MIN2((int64_t)info->scissor.maxy, dst->height0) : dst->height0, &sy, &dy);
+    if (!width || !height)
+        return 0;
+
+    const unsigned samples = src->nr_samples;
+    const unsigned attachment = depth ? 4 : 0;
+    struct opengpu_native_sample_frame_request request = {.runtime = runtime, .frame = {
+        .caps = &runtime->limits.frame, .width = width, .height = height, .samples = samples,
+        .color_mask = depth ? 0 : 1, .scratch_stride = 64,
+    }};
+    struct opengpu_native_frame_attachment *view = &request.frame.attachments[attachment];
+    view->format = format;
+    view->channel_mask = depth ? 0 : PIPE_MASK_RGBA;
+    const unsigned pixel_bytes = util_format_get_blocksize(src->format);
+    if (capture_sample_image(src, depth, samples, &view->image) ||
+        capture_sample_image(dst, depth, 1, &view->resolve) ||
+        sample_resolve_subview(&view->image, sx, sy, width, height, pixel_bytes * samples) ||
+        sample_resolve_subview(&view->resolve, dx, dy, width, height, pixel_bytes))
+        return -1;
+    view->image.store = 0;
+
+    struct opengpu_native_tile_layout tile;
+    if (plan_sample_frame(&request.frame, &tile))
+        return -1;
+    struct opengpu_context *ctx = octx(pipe);
+    identify_sample_frame(ctx, &request.frame);
+    struct opengpu_typed_fragment_state state;
+    opengpu_native_fragment_state_init(&state, request.frame.context, request.frame.pass,
+        request.frame.generation, 0, runtime->limits.engines, tile.sample_mode);
+    return submit_sample_frame(ctx, &request, &tile, 0, NULL, NULL, &state);
+
+unsupported:
+    errno = EOPNOTSUPP;
+    return -1;
+}
+#endif
+
 /* Convert a source pixel-centre coordinate to its lower linear tap and
  * fractional weight. The quotient was already added to `index`; keeping the
  * remainder integral avoids overflow for large signed rectangle endpoints. */
@@ -6131,6 +6289,15 @@ static void blit(struct pipe_context *pipe, const struct pipe_blit_info *info)
         gpu_failed("pending joint draw before blit");
         return;
     }
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (info && info->src.resource && info->dst.resource &&
+        info->src.resource->nr_samples > 1 && info->dst.resource->nr_samples <= 1 &&
+        opengpu_screen_sample_runtime(pipe->screen)) {
+        if (blit_sample_resolve(pipe, info))
+            gpu_failed("native multisample resolve failed");
+        return;
+    }
+#endif
     if (blit_image(pipe,info))
         gpu_failed("unsupported or invalid image blit");
 }
@@ -6143,8 +6310,10 @@ static void resource_copy_region(struct pipe_context *pipe,
         gpu_failed("pending joint draw before resource copy");
         return;
     }
-    if ((src && src->nr_samples > 1 && opengpu_resource(src)->joint_color) ||
-        (dst && dst->nr_samples > 1 && opengpu_resource(dst)->joint_color)) {
+    if ((src && src->nr_samples > 1 &&
+            (opengpu_resource(src)->joint_color || opengpu_resource(src)->joint_depth)) ||
+        (dst && dst->nr_samples > 1 &&
+            (opengpu_resource(dst)->joint_color || opengpu_resource(dst)->joint_depth))) {
         reject("joint multisample attachments require a typed image copy");
         return;
     }
