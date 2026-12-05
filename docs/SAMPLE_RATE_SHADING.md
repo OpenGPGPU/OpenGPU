@@ -541,7 +541,7 @@ sbt -J-Xmx8G -batch -Dopengpu.fullHostQualification=1 \
   'Test / runMain opengpu.system.PrepareOwnerResourceSampleHost --fragment-pixel-mask --check-connections'
 ```
 
-For the pending device replay, prepare an assertion-enabled GSS5 owner with
+To reproduce the device replay, prepare an assertion-enabled GSS5 owner with
 `prepare_native_owner_flashsim.py --stage prepare --sample-pixel-mask
 --inline-assertions` and build its `native-sample` executor. Run
 `native_sample_owner_controller.py --gallium-draw-pixel-mask` with the
@@ -549,6 +549,15 @@ For the pending device replay, prepare an assertion-enabled GSS5 owner with
 {ipc}/profile.bin {ipc}` producer. Raster coverage is `0xb`, the shader writes
 `0xa`, and alpha-to-coverage contributes `0x7`. The oracle checks both color
 targets and packed depth, with sample 1 storing the incoming coverage 11.
+
+The two-CU GSS5 Verilator replay matched RGBA8 and selected sample 1 in
+RGBA32F. In four pixels along the internal diagonal of the clipped
+fullscreen triangle, the shader reported coverage 3 instead of 11.
+Clipping emits a two-triangle fan for this draw. The rasterizer computes
+coverage per fan part and the fragment input uses that part's mask. The
+pixel-mask case remains pending until the shader sees original primitive
+coverage across this internal edge. The separate original Gallium discard
+replay passed both color targets, packed depth and cleanup.
 
 ## Per-sample fragment discard
 
