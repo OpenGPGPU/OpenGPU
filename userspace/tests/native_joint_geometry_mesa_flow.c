@@ -1275,12 +1275,14 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     void *blend_state = pipe->create_blend_state(pipe, &blend);
     assert(blend_state);
     pipe->bind_blend_state(pipe, blend_state);
-    const bool wide_point = getenv("OPENGPU_TEST_WIDE_RASTER_POINT") != NULL;
-    assert(!wide_point || texture_recipe == JOINT_GEOMETRY_TEXTURE_GATHER);
-    const struct pipe_rasterizer_state rast = {.front_ccw = !wide_point,
-        .cull_face = wide_point ? PIPE_FACE_FRONT : PIPE_FACE_NONE, .half_pixel_center = 1, .scissor = 1,
+    const char *wide_shape = getenv("OPENGPU_TEST_WIDE_RASTER_SHAPE");
+    const bool wide_line = wide_shape && !strcmp(wide_shape, "line");
+    const bool wide_point = wide_shape && !strcmp(wide_shape, "point");
+    assert(!wide_shape || ((wide_line || wide_point) && texture_recipe == JOINT_GEOMETRY_TEXTURE_GATHER));
+    const struct pipe_rasterizer_state rast = {.front_ccw = !wide_shape,
+        .cull_face = wide_shape ? PIPE_FACE_FRONT : PIPE_FACE_NONE, .half_pixel_center = 1, .scissor = 1,
         .multisample = 1, .depth_clip_near = 1, .depth_clip_far = 1,
-        .line_width = wide_point ? 7 : 1, .point_size = wide_point ? 3 : 1};
+        .line_width = wide_line ? 3 : wide_point ? 7 : 1, .point_size = wide_point ? 3 : 1};
     void *rast_state = pipe->create_rasterizer_state(pipe, &rast);
     assert(rast_state);
     pipe->bind_rasterizer_state(pipe, rast_state);

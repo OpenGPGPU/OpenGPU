@@ -93,15 +93,19 @@ screen callbacks through the ioctl fixture.
 The linked 4×4 Mesa PATCHES draw publishes the original three-pixel point
 size, seven-pixel line width, front cull, clockwise front face and scissor
 through DRM into the protected GNT sequence. The independent Sv32 walk verified
-these words in the live GJP5 fixture. The expected point coverage consists of
-samples 0 and 2 in each of the four pixels inside the scissor. The full-host
-pixel result and wide-line coverage remain pending.
+these words in the live GJP5 fixture. The linked line-strip variant emits
+two horizontal endpoints and passed Linux ASan/UBSan DRM and Sv32 preflight
+with its original line topology and three-pixel width. The oracle expects
+samples 0 and 2 in each of the four pixels inside the scissor for both shapes.
+The full-host pixel results remain pending.
 
 Use the pinned Mesa build with the prepared compact GJP5 Verilator executor.
 
 ```sh
-python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
-  --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
-  --timeout 10800 --producer-memory-mib 6144 --ordinary-gather-textures isoline --wide-raster-point
+for shape in point line; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
+    --timeout 10800 --producer-memory-mib 6144 --ordinary-gather-textures isoline "--wide-raster-$shape"
+done
 ```
 

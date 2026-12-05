@@ -103,7 +103,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
                    compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
-                   producer_memory_mib=None, wide_raster_point=False):
+                   producer_memory_mib=None, wide_raster_shape=None):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     if producer_memory_mib is None:
@@ -128,8 +128,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         environment['OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY'] = '1'
     if compressed_format_set is not None:
         environment['OPENGPU_TEST_COMPRESSED_FORMAT_SET'] = str(compressed_format_set)
-    if wide_raster_point:
-        environment['OPENGPU_TEST_WIDE_RASTER_POINT'] = '1'
+    if wide_raster_shape:
+        environment['OPENGPU_TEST_WIDE_RASTER_SHAPE'] = wide_raster_shape
     if ordinary_two_patches:
         environment['OPENGPU_TEST_ORDINARY_TWO_PATCHES'] = '1'
     if ordinary_index_bytes != 1:
@@ -405,7 +405,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
              multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
              compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
-             indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False, wide_raster_point=False):
+             indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False, wide_raster_shape=None):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -539,8 +539,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         row['ordinaryTwoPatches'] = True
                     if full_input_patch:
                         row['fullInputPatch'] = True
-                    if wide_raster_point:
-                        row['wideRasterPoint'] = True
+                    if wide_raster_shape:
+                        row['wideRasterShape'] = wide_raster_shape
                     if ordinary_index_bytes != 1:
                         row['indexBytes'] = ordinary_index_bytes
                     if (advanced_barrier or compressed_recovery) and index:
@@ -763,15 +763,16 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         shadow_gather_textures=False, compressed_textures=False, compressed_read_fault=False,
         compressed_recovery=False, compressed_format_set=None,
         indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
-        verilator=False, producer_memory_mib=None, wide_raster_point=False):
+        verilator=False, producer_memory_mib=None, wide_raster_shape=None):
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
                         compressed_textures)
     gjp5 = checked_textures or indexed_blend or advanced_blend is not None
     require(not advanced_barrier or advanced_blend, 'framebuffer blend barrier requires original advanced draws')
     require(not verilator or gjp5, 'the Verilator executor requires a GJP5 replay')
-    require(not wide_raster_point or (verilator and gather_textures and ordinary_domain is not None),
-            'the wide raster point fixture requires an ordinary Gallium gather draw on GJP5 Verilator')
+    require(not wide_raster_shape or (wide_raster_shape in ('point', 'line') and verilator and
+                                     gather_textures and ordinary_domain is not None),
+            'the wide raster fixture requires an ordinary Gallium gather draw on GJP5 Verilator')
     require(not gjp3_profile or mesa, 'GJP3 profile selection requires an original Mesa recipe')
     require(ordinary_index_bytes == 1 or (ordinary_index_bytes in (0, 2, 4) and ordinary_domain is not None and
             patch_recipe in PATCH_LAYOUTS and gjp4_profile and not feedback_capture),
@@ -959,7 +960,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     compressed_recovery=compressed_recovery, compressed_format_set=compressed_format_set,
                     border_textures=border_textures, sampler_arrays=sampler_arrays, indexed_blend=indexed_blend,
                     advanced_blend=advanced_blend, advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
-                    producer_memory_mib=producer_memory_mib, wide_raster_point=wide_raster_point)
+                    producer_memory_mib=producer_memory_mib, wide_raster_shape=wide_raster_shape)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -995,7 +996,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        buffer_textures=buffer_textures, gather_textures=gather_textures,
                                        layered_textures=layered_textures, multisample_textures=multisample_textures,
                                        shadow_gather_textures=shadow_gather_textures,
-                                       wide_raster_point=wide_raster_point,
+                                       wide_raster_shape=wide_raster_shape,
                                        compressed_textures=compressed_textures,
                                        compressed_read_fault=compressed_read_fault,
                                        compressed_recovery=compressed_recovery,
@@ -1057,8 +1058,11 @@ def main():
                                    help='reuse the compressed source on the same DUT with fresh output attachments')
     compressed_faults.add_argument('--compressed-format-set', type=int, choices=range(COMPRESSED_FORMAT_SET_COUNT),
                                    help='select four formats from the original compressed mip matrix')
-    parser.add_argument('--wide-raster-point', action='store_true',
+    raster = parser.add_mutually_exclusive_group()
+    raster.add_argument('--wide-raster-point', dest='wide_raster_shape', action='store_const', const='point',
                         help='verify a three-pixel point, scissor, facing state and a seven-pixel line width in the draw')
+    raster.add_argument('--wide-raster-line', dest='wide_raster_shape', action='store_const', const='line',
+                        help='verify a three-pixel horizontal line, scissor and facing state in the draw')
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--verilator', action='store_true',
                         help='use a checked Verilator executor for a GJP5 replay')
@@ -1316,7 +1320,7 @@ def main():
         compressed_format_set=args.compressed_format_set,
         sampler_arrays=sampler_arrays, indexed_blend=indexed_blend, advanced_blend=advanced_blend,
         advanced_srgb=args.advanced_blend_srgb, advanced_barrier=args.advanced_blend_barrier, verilator=args.verilator,
-        producer_memory_mib=args.producer_memory_mib, wide_raster_point=args.wide_raster_point)
+        producer_memory_mib=args.producer_memory_mib, wide_raster_shape=args.wide_raster_shape)
     if indexed_blend:
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified indexed blend, '
               'four mixed-format multisampled attachments, allocation guards and acknowledged retirement on GJP5.')
