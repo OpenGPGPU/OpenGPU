@@ -455,6 +455,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
     base_programs = None
     previous = memory
     original_satp = None
+    original_compressed_line = None
     try:
         with ExitStack() as snapshots:
             initial = snapshots.enter_context(SparseMemory(memory))
@@ -509,10 +510,9 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         require(regs[0x14c] == original_satp, 'compressed recovery changed its Sv32 root or ASID')
                     else:
                         original_satp = regs[0x14c]
-                image_rows = (row,) if compressed_recovery else rows
                 tags = {command, pair.command} if pair else {command}
                 require(not tags & commands, 'geometry or compute command identity was reused')
-                owned_writable((row,) if advanced_barrier else image_rows, row, writable)
+                owned_writable((row,) if advanced_barrier else rows, row, writable)
                 commands.update(tags)
                 if mesa:
                     if checked_textures:
@@ -549,6 +549,12 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         verify_gather_programs(code)
                     if compressed_textures:
                         verify_compressed_programs(code)
+                    if compressed_recovery:
+                        line = uniform_lines['fs']['compressed']
+                        if index:
+                            require(line == original_compressed_line, 'compressed recovery replaced its faulted block')
+                        else:
+                            original_compressed_line = line
                     if shadow_gather_textures:
                         verify_shadow_gather_programs(code, row['domain'])
                     if layered_textures:
@@ -623,7 +629,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     identities[result] = digest(result)
                     with SparseMemory(previous) as before, SparseMemory(result) as after:
                         if mesa:
-                            verify_mesa_images(before, after, image_rows, row, writable, mode=mode)
+                            verify_mesa_images(before, after, rows, row, writable, mode=mode)
                         else:
                             verify_guards(before, after, rows, row, writable, mode=mode)
                     previous = result
@@ -668,7 +674,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     identities[result] = digest(result)
                     with SparseMemory(previous) as before, SparseMemory(result) as after:
                         if mesa:
-                            verify_mesa_images(before, after, image_rows, row, writable, mode=mode)
+                            verify_mesa_images(before, after, rows, row, writable, mode=mode)
                         else:
                             verify_guards(before, after, rows, row, writable, mode=mode, fault=fault)
                     previous = result
@@ -1031,7 +1037,7 @@ def main():
     compressed_faults.add_argument('--compressed-read-fault', action='store_true',
                                    help='fault the original fragment sampler compressed-data read and verify DRM retirement')
     compressed_faults.add_argument('--compressed-read-fault-recovery', action='store_true',
-                                   help='redraw after the compressed read fault on the same DUT and framebuffer')
+                                   help='reuse the compressed source on the same DUT with fresh output attachments')
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--verilator', action='store_true',
                         help='use a checked Verilator executor for a GJP5 replay')
@@ -1300,7 +1306,7 @@ def main():
               f'{format_name} multisampled pixels, allocation guards and acknowledged retirement on GJP5.')
     elif args.compressed_read_fault_recovery:
         print(f'Original Gallium {ordinary_draw} PATCHES draws verified fragment compressed read fault retirement '
-              'and healthy framebuffer reuse on one GJP5 DUT.')
+              'and healthy reuse of the compressed source on one GJP5 DUT.')
     elif args.compressed_read_fault:
         print(f'Original Gallium {ordinary_draw} PATCHES draw propagated the fragment compressed read fault, '
               'preserved four multisampled attachments and acknowledged retirement on GJP5.')

@@ -246,9 +246,9 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         images = row['images']
         require(type(images) is list and len(images) == (1 if advanced_blend else 4),
                 'the original recipe has the wrong number of images')
-        shared = (advanced_barrier or compressed_recovery) and index == 1
+        shared = advanced_barrier and index == 1
         if shared:
-            require(images == records[0]['images'], 'geometry continuation changed the original framebuffer')
+            require(images == records[0]['images'], 'framebuffer barrier changed the original color attachment')
         for attachment, image in enumerate(images):
             require(type(image) is dict and set(image) == {'allocation', 'allocationBytes', 'imageOffset', 'imageBytes'},
                     'invalid original Mesa image view')

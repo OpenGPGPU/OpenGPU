@@ -1111,8 +1111,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     assert(!screen->resource_create(screen, &mipmapped));
     const enum pipe_format blended_formats[] = {PIPE_FORMAT_R32G32B32A32_FLOAT, PIPE_FORMAT_R8G8B8A8_SRGB,
         PIPE_FORMAT_R32G32B32A32_UINT, PIPE_FORMAT_R32G32B32A32_UINT};
-    struct pipe_framebuffer_state framebuffer = {.width = WIDTH, .height = HEIGHT, .samples = 4,
-        .nr_cbufs = advanced_blend ? 1 : 4};
+    struct pipe_framebuffer_state framebuffers[2];
+    const unsigned framebuffer_count = ordinary_compressed_recovery ? 2 : 1;
     char filename[4096];
     path(filename, directory, "original-inputs.json");
     FILE *layout = fopen(filename, "wx");
@@ -1120,65 +1120,68 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     /* The advanced blend probe rejects a mismatched first draw generation. */
     const unsigned pass = advanced_blend ? 2 : 1;
     fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"galliumInputs\":true,\"ordinaryDraw\":true,"
-        "%s\"records\":[{\"record\":0,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
-        context, cpu_preflight ? "true" : "false",
+        "%s\"records\":[", context, cpu_preflight ? "true" : "false",
         blend_barrier ? "\"framebufferBarrier\":true," :
-        ordinary_compressed_recovery ? "\"compressedReadFaultRecovery\":true," : "", domain, pass, pass);
-    for (unsigned i = 0; i < framebuffer.nr_cbufs; ++i) {
-        struct pipe_resource target = image_templ;
-        if (advanced_blend)
-            target.format = advanced_srgb ? PIPE_FORMAT_R8G8B8A8_SRGB : PIPE_FORMAT_R32G32B32A32_FLOAT;
-        else if (indexed_blend)
-            target.format = blended_formats[i];
-        const struct pipe_surface surface_templ = {.format = target.format};
-        struct pipe_resource *texture = screen->resource_create(screen, &target);
-        assert(texture);
-        unsigned handle = handle_of(texture);
-        memset(bos[handle].data, 0xa5, bos[handle].size);
-        framebuffer.cbufs[i] = pipe->create_surface(pipe, texture, &surface_templ);
-        assert(framebuffer.cbufs[i]);
-        union pipe_color_union color;
-        for (unsigned c = 0; c < 4; ++c)
-            color.ui[c] = 0x10203040u + 16 * i + c;
-        const uint8_t srgb[] = {0, 188, 255, 64};
-        const uint8_t advanced_srgb_clear[] = {99, 137, 165, 159};
-        unsigned sample_bytes = sizeof(color);
-        const void *expected = &color;
-        if (advanced_srgb) {
-            color = (union pipe_color_union){.f = {0.125f, 0.25f, 0.375f, 0.625f}};
-            expected = advanced_srgb_clear;
-            sample_bytes = sizeof(advanced_srgb_clear);
-        } else if (advanced_blend)
-            color = (union pipe_color_union){.f = {0.125f, 0.25f, 0.375f, 0.5f}};
-        else if (target.format == PIPE_FORMAT_R32G32B32A32_FLOAT)
-            color = (union pipe_color_union){.f = {0.125f, -0.25f, 0.5f, 0.375f}};
-        else if (target.format == PIPE_FORMAT_R8G8B8A8_SRGB) {
-            color = (union pipe_color_union){.f = {0.0f, 0.5f, 1.0f, 0.25f}};
-            expected = srgb;
-            sample_bytes = sizeof(srgb);
+        ordinary_compressed_recovery ? "\"compressedReadFaultRecovery\":true," : "");
+    for (unsigned record = 0; record < framebuffer_count; ++record) {
+        struct pipe_framebuffer_state *framebuffer = &framebuffers[record];
+        *framebuffer = (struct pipe_framebuffer_state){.width = WIDTH, .height = HEIGHT,
+            .samples = image_templ.nr_samples, .nr_cbufs = advanced_blend ? 1 : 4};
+        fprintf(layout, "%s{\"record\":%u,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
+            record ? "," : "", record, domain, pass + record, pass + record);
+        for (unsigned i = 0; i < framebuffer->nr_cbufs; ++i) {
+            struct pipe_resource target = image_templ;
+            if (advanced_blend)
+                target.format = advanced_srgb ? PIPE_FORMAT_R8G8B8A8_SRGB : PIPE_FORMAT_R32G32B32A32_FLOAT;
+            else if (indexed_blend)
+                target.format = blended_formats[i];
+            const struct pipe_surface surface_templ = {.format = target.format};
+            struct pipe_resource *texture = screen->resource_create(screen, &target);
+            assert(texture);
+            unsigned handle = handle_of(texture);
+            memset(bos[handle].data, 0xa5, bos[handle].size);
+            framebuffer->cbufs[i] = pipe->create_surface(pipe, texture, &surface_templ);
+            assert(framebuffer->cbufs[i]);
+            union pipe_color_union color;
+            for (unsigned c = 0; c < 4; ++c)
+                color.ui[c] = 0x10203040u + 16 * i + c;
+            const uint8_t srgb[] = {0, 188, 255, 64};
+            const uint8_t advanced_srgb_clear[] = {99, 137, 165, 159};
+            unsigned sample_bytes = sizeof(color);
+            const void *expected = &color;
+            if (advanced_srgb) {
+                color = (union pipe_color_union){.f = {0.125f, 0.25f, 0.375f, 0.625f}};
+                expected = advanced_srgb_clear;
+                sample_bytes = sizeof(advanced_srgb_clear);
+            } else if (advanced_blend)
+                color = (union pipe_color_union){.f = {0.125f, 0.25f, 0.375f, 0.5f}};
+            else if (target.format == PIPE_FORMAT_R32G32B32A32_FLOAT)
+                color = (union pipe_color_union){.f = {0.125f, -0.25f, 0.5f, 0.375f}};
+            else if (target.format == PIPE_FORMAT_R8G8B8A8_SRGB) {
+                color = (union pipe_color_union){.f = {0.0f, 0.5f, 1.0f, 0.25f}};
+                expected = srgb;
+                sample_bytes = sizeof(srgb);
+            }
+            pipe->clear_render_target(pipe, framebuffer->cbufs[i], &color, 0, 0, WIDTH, HEIGHT, false);
+            const unsigned image_bytes = WIDTH * HEIGHT * target.nr_samples * sample_bytes;
+            for (unsigned byte = 0; byte < image_bytes; byte += sample_bytes)
+                assert(!memcmp(bos[handle].data + byte, expected, sample_bytes));
+            for (size_t byte = image_bytes; byte < bos[handle].size; ++byte)
+                assert(((const uint8_t *)bos[handle].data)[byte] == 0xa5);
+            write_image(layout, i, texture, 0, image_bytes);
+            pipe_resource_reference(&texture, NULL);
         }
-        pipe->clear_render_target(pipe, framebuffer.cbufs[i], &color, 0, 0, WIDTH, HEIGHT, false);
-        const unsigned image_bytes = WIDTH * HEIGHT * target.nr_samples * sample_bytes;
-        for (unsigned byte = 0; byte < image_bytes; byte += sample_bytes)
-            assert(!memcmp(bos[handle].data + byte, expected, sample_bytes));
-        for (size_t byte = image_bytes; byte < bos[handle].size; ++byte)
-            assert(((const uint8_t *)bos[handle].data)[byte] == 0xa5);
-        write_image(layout, i, texture, 0, image_bytes);
-        pipe_resource_reference(&texture, NULL);
+        fputs("]}", layout);
     }
     if (blend_barrier) {
-        fprintf(layout, "]},{\"record\":1,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
+        fprintf(layout, ",{\"record\":1,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
             domain, pass + 1, pass + 1);
-        write_image(layout, 0, framebuffer.cbufs[0]->texture, 0, WIDTH * HEIGHT * 4 * (advanced_srgb ? 4 : 16));
-    } else if (ordinary_compressed_recovery) {
-        fprintf(layout, "]},{\"record\":1,\"domain\":%u,\"pass\":2,\"generation\":2,\"images\":[", domain);
-        const unsigned image_bytes = WIDTH * HEIGHT * framebuffer.samples * 4 * sizeof(uint32_t);
-        for (unsigned i = 0; i < framebuffer.nr_cbufs; ++i)
-            write_image(layout, i, framebuffer.cbufs[i]->texture, 0, image_bytes);
+        write_image(layout, 0, framebuffers[0].cbufs[0]->texture, 0, WIDTH * HEIGHT * 4 * (advanced_srgb ? 4 : 16));
+        fputs("]}", layout);
     }
-    fputs("]}]}\n", layout);
+    fputs("]}\n", layout);
     assert(!fclose(layout));
-    pipe->set_framebuffer_state(pipe, &framebuffer);
+    pipe->set_framebuffer_state(pipe, &framebuffers[0]);
 
     struct pipe_blend_state blend = {.rt = {{.colormask = PIPE_MASK_RGBA}}};
     if (advanced_blend)
@@ -1271,7 +1274,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     };
     if (feedback) {
         if (cpu_preflight)
-            feedback_capture_draw(pipe, &info, &draw, shaders[4], rast_state, &framebuffer, &image_templ, &shader);
+            feedback_capture_draw(pipe, &info, &draw, shaders[4], rast_state, &framebuffers[0], &image_templ, &shader);
         else
             feedback_capture_live(pipe, &info, &draw, &shader, directory, domain, feedback_append);
     } else {
@@ -1344,6 +1347,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         else if (ordinary_compressed_recovery) {
             const unsigned failed_syncobj = ordinary_syncobj;
             ordinary_syncobj = 0;
+            /* The DRM reservation retains the failed writer on the first set of attachments. */
+            pipe->set_framebuffer_state(pipe, &framebuffers[1]);
             struct pipe_draw_info repeat = info;
             repeat.take_index_buffer_ownership = false;
             pipe->draw_vbo(pipe, &repeat, 0, NULL, &draw, 1);
@@ -1367,8 +1372,9 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     };
     for (unsigned i = 0; i < ARRAY_SIZE(destroy); ++i)
         destroy[i](pipe, shaders[i]);
-    for (unsigned i = 0; i < 4; ++i)
-        pipe_surface_reference(&framebuffer.cbufs[i], NULL);
+    for (unsigned record = 0; record < framebuffer_count; ++record)
+        for (unsigned i = 0; i < framebuffers[record].nr_cbufs; ++i)
+            pipe_surface_reference(&framebuffers[record].cbufs[i], NULL);
     pipe_resource_reference(&vertices.resource, NULL);
     pipe_resource_reference(&indices.resource, NULL);
     pipe_resource_reference(&extra.resource, NULL);
