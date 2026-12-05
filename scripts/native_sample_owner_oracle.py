@@ -255,7 +255,8 @@ def verify_sample_completion(result, expected):
     catalog = json.loads((ROOT / 'docs/abi/native-layered-graphics-v2.json').read_text())['completion']
     indices = catalog_fields(catalog)
     for name, value in expected.items():
-        require(field(result, indices, name) == value, 'GNY2 sample field differs: ' + name)
+        actual = field(result, indices, name)
+        require(actual == value, f'GNY2 sample field differs: {name} (expected {value}, got {actual})')
 
 
 def resolve_source_sample(case, x, y, sample):
@@ -279,6 +280,15 @@ def resolved_pixel(case, x, y):
         # The seeded binary32 values and their two-sample mean are exact.
         return struct.pack('<4f', *((2 * (x + 3 * y + 11 * c - 57) + 3 + 2 * c) / 8 for c in range(4)))
     return resolve_source_sample(case, x, y, 0)
+
+
+def resolve_load_bytes(case):
+    _, _, samples, sample_bytes = GALLIUM_RESOLVE_CASES[case]
+    selected_samples = 1 if case in ('rgba32f-sample0', 'd24s8') else samples
+    # Each fixture pixel starts at a word boundary. A cold resolve credits
+    # whole 64-bit words covering the selected samples.
+    bytes_per_pixel = (selected_samples * sample_bytes + 7) & ~7
+    return 17 * 17 * bytes_per_pixel
 
 
 def verify_gallium_resolve(initial, returned, description, programs, capture_data, observed_profile, *,
@@ -311,10 +321,11 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
     def view(name, prefix, pitch, offset, row, write):
         base = get(prefix + 'BASE')
         extent = 16 * pitch + row
-        require((get(prefix + 'IMAGEWIDTH'), get(prefix + 'IMAGEHEIGHT'), get(prefix + 'ROWPITCH'),
-                 get(prefix + 'LIMIT') - base, get(prefix + 'READABLE'), get(prefix + 'WRITABLE'),
-                 get(prefix + 'STORE')) == (17, 17, pitch, extent, int(not write), int(write), int(write)),
-                'wrong original clipped resolve view: ' + name)
+        actual = (get(prefix + 'IMAGEWIDTH'), get(prefix + 'IMAGEHEIGHT'), get(prefix + 'ROWPITCH'),
+                  get(prefix + 'LIMIT') - base, get(prefix + 'READABLE'), get(prefix + 'WRITABLE'),
+                  get(prefix + 'STORE'))
+        expected = (17, 17, pitch, extent, int(not write), int(write), int(write))
+        require(actual == expected, f'wrong original clipped resolve view: {name} (expected {expected}, got {actual})')
         physical, size = original_gem(initial, description[name])
         require(offset + extent <= size and space.physical(base, extent, writable=write) == physical + offset,
                 'resolve view is outside the original GEM: ' + name)
@@ -322,7 +333,9 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
 
     source_pixel = samples * sample_bytes
     source_pitch = (20 * source_pixel + 63) & ~63
-    destination_pitch = (22 * sample_bytes + 63) & ~63
+    destination_pitch = 22 * sample_bytes
+    if slot != 4:
+        destination_pitch = (destination_pitch + 63) & ~63
     destination_offset = 3 * destination_pitch + 3 * sample_bytes
     destination_row = 17 * sample_bytes
     source, source_size = view('source', f'FRAME_IMAGE_VIEWS{slot}_',
@@ -355,7 +368,7 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
         expected = {'commandId': command, 'status': 0, 'issuedDraws': 0, 'completedDraws': 0,
                     'frame.images.images.tiles': 4, 'frame.images.images.status': 0,
                     'frame.images.images.faultValid': 0, 'frame.images.images.storedBytes': 0,
-                    'frame.images.images.loadBytes': 17 * 17 * source_pixel,
+                    'frame.images.images.loadBytes': resolve_load_bytes(case),
                     'frame.images.images.resolvedBytes': 17 * 17 * sample_bytes}
         verify_sample_completion(result, expected)
         verify_guards(initial, returned, allowed)
