@@ -434,8 +434,14 @@ original Gallium 4× RGBA8 resolve at `a98463973`. The replay matched all
 289 resolved pixels, the source and destination guards, GNY2 and acknowledged
 context cleanup. The ordinary 4× indexed Gallium draw also passed on this
 owner at `9de4120d9`. It matched sample coverage, both color targets, packed
-depth, guards and cleanup. Device replay for RGBA32F and D24S8 resolves and
-GL extension exposure remain pending.
+depth, guards and cleanup.
+
+The dual-CU GSS4 owner passed the original four-tile Gallium 2× RGBA32F
+sample-zero and 4× D24S8 resolves. The oracle matched the source backing,
+all resolved pixels, destination guards, GNY2 and acknowledged context
+cleanup. For RGBA32F it compared the exact words from stored sample zero.
+The 2× RGBA32F averaging replay, GL extension exposure and product timing
+remain pending.
 
 Run with the pinned Mesa and Linux compiler environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
