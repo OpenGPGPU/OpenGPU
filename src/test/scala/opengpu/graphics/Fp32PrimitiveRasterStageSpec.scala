@@ -178,8 +178,9 @@ class Fp32PrimitiveRasterStageSpec extends AnyFlatSpec {
       assert((first | second) == 15)
       if (x + y == 3) assert(Set(first & 11, second & 11) == Set(3, 8))
     }
-    simulate(new Fp32PrimitiveRasterStage(p, g, sampleShading = true, retainInterpolation = true,
-      rasterSampleMask = true)) { dut =>
+    simulate(
+      new Fp32PrimitiveRasterStage(p, g, sampleShading = true, retainInterpolation = true, rasterSampleMask = true)
+    ) { dut =>
       val driver = new Driver(dut) {
         override def tick(): Unit = {
           if (dut.io.out.valid.peek().litToBoolean) {
