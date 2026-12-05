@@ -116,6 +116,35 @@ next native cohort. Completion includes child arithmetic, encoding and masked
 word writes. Committed prefix writes survive cancellation; new writes are
 suppressed after cancellation except already offered irrevocable work.
 
+## Gallium indexed blending
+
+The protected Gallium PATCHES draw carries per-target enable, RGB and alpha
+factors and equations, write masks, and the shared blend color in GFS payload
+2. Joint color buffers accept RGBA32F, SRGB8_ALPHA8 and RGBA32UI. The clear
+callback packs each sample using the attachment format and makes the write
+visible before submission.
+
+Original linked Mesa shaders passed Linux DRM and Sv32 preflight in all
+three tessellation domains with a 4×4, 4-sample mixed framebuffer. The fixture
+checks the exact indexed state and distinct fragment output types at ioctl
+entry, the clear values and allocation guards, and a pending fence that blocks
+CPU access to retained resources. Indexed blend output, advanced equations, and
+advanced blend barriers still require end-to-end qualification.
+
+Use the Linux Mesa environment in
+[Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
+Place `OUT` inside the topic worktree's `.artifacts/` directory.
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer \
+  --geometry-pixel-mask --geometry-indexed-blend --sanitize --build "$OUT/build"
+for domain in 0 1 2; do
+  mkdir "$OUT/blend-$domain"
+  "$OUT/build/native-five-geometry" "$OUT/build/sources" --cpu-preflight \
+    "$OUT/blend-$domain" "--ordinary-indexed-blend-$domain"
+done
+```
+
 ## Reproduction
 
 ```sh

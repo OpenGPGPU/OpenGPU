@@ -93,6 +93,18 @@ int opengpu_native_depth_format(enum pipe_format format)
     }
 }
 
+static int joint_render_target_format(enum pipe_format format)
+{
+    switch (format) {
+    case PIPE_FORMAT_R32G32B32A32_UINT:
+    case PIPE_FORMAT_R32G32B32A32_FLOAT:
+    case PIPE_FORMAT_R8G8B8A8_SRGB:
+        return opengpu_buffer_sampler_format(format);
+    default:
+        return -1;
+    }
+}
+
 static const struct opengpu_native_frame_limits *native_attachment_limits(struct pipe_screen *screen,
     enum pipe_format format, unsigned samples, unsigned bindings)
 {
@@ -105,7 +117,7 @@ static const struct opengpu_native_frame_limits *native_attachment_limits(struct
     if (gpu->sample_frame.width && opengpu_native_color_format(format) >= 0 &&
         (format != PIPE_FORMAT_R8G8B8A8_UNORM || samples > 1))
         return &gpu->sample_frame;
-    return format == PIPE_FORMAT_R32G32B32A32_UINT ? opengpu_screen_joint_frame_limits(screen) : NULL;
+    return joint_render_target_format(format) >= 0 ? opengpu_screen_joint_frame_limits(screen) : NULL;
 }
 #endif
 
@@ -507,7 +519,9 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
         templ->nr_samples, templ->bind);
     if (limits) {
         const int depth_format = opengpu_native_depth_format(templ->format);
-        const int format = depth_format >= 0 ? depth_format : opengpu_native_color_format(templ->format);
+        int format = depth_format >= 0 ? depth_format : opengpu_native_color_format(templ->format);
+        if (format < 0)
+            format = joint_render_target_format(templ->format);
         if (!native_attachment_layout(screen, templ, limits, format, &image))
             return NULL;
         joint_depth = depth_format >= 0;
