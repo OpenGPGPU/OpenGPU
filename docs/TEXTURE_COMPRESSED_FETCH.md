@@ -260,8 +260,9 @@ multisampled attachments and acknowledged retirement.
 | 0 | 82,974 | 91,848 |
 | 1 | 83,042 | 91,950 |
 | 2 | 84,844 | 93,752 |
+| 3 | 86,204 | Pending |
 
-Sets 3–9, public GL exposure and product timing remain pending.
+Sets 4–9, public GL exposure and product timing remain pending.
 
 ```sh
 sbt -batch -Dopengpu.simBackend=verilator \
