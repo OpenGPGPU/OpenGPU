@@ -95,9 +95,15 @@ size, seven-pixel line width, front cull, clockwise front face and scissor
 through DRM into the protected GNT sequence. The independent Sv32 walk verified
 these words in the live GJP5 fixture. The linked line-strip variant emits
 two horizontal endpoints and passed Linux ASan/UBSan DRM and Sv32 preflight
-with its original line topology and three-pixel width. The oracle expects
-samples 0 and 2 in each of the four pixels inside the scissor for both shapes.
-The full-host pixel results remain pending.
+with its original line topology and three-pixel width. The Mesa compiler
+materializes the current outputs at each `EmitVertex` so the native geometry
+stage receives a complete vertex at both endpoints.
+
+The original Gallium isoline draw from `89c72ad65` passed on the assertion-enabled
+dual-CU GJP5 host at RTL revision `ba71bf952` in 106,298 service cycles. The
+independent oracle matched samples 0 and 2 in each of the four pixels inside
+the scissor, all four multisampled color attachments, allocation guards,
+retirement and acknowledged cleanup.
 
 Use the pinned Mesa build with the prepared compact GJP5 Verilator executor.
 
