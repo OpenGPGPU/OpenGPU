@@ -101,7 +101,13 @@ class NativeOwnerHostProfileSpec extends AnyFlatSpec {
     assert(maskManifest.contains("\"nativeRasterSampleMask\":true"))
     assert(maskManifest.contains("\"nativeFragmentInterpolation\":true"))
     val pixel = OwnerResourceProfile.samplePixelMaskStage
-    assert(pixel.copy(native = pixel.native.copy(fragmentPixelMask = false)) == masked)
+    assert(pixel.native.vertex.clipPolygonCoverage)
+    assert(!masked.native.vertex.clipPolygonCoverage)
+    assert(
+      pixel.copy(native =
+        pixel.native.copy(fragmentPixelMask = false, vertex = pixel.native.vertex.copy(clipPolygonCoverage = false))
+      ) == masked
+    )
     assert(pixel.requiredDiscovery.dropRight(8) == masked.requiredDiscovery.dropRight(8))
     assert(
       pixel.requiredDiscovery.takeRight(8).map(_._2) ==
