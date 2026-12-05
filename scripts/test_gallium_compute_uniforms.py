@@ -550,10 +550,13 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     elif graphics_uniforms:
         from test_gallium_graphics_uniforms import write_sources
         write_sources(sources)
-        if sample_graphics and args.cpu_capture_only:
-            for name in ('sample-qualifier.vert', 'sample-qualifier.frag', 'sample-qualifier-mixed.frag',
-                         'sample-qualifier-uniform.frag', 'pixel-sample-mask.frag', 'minimum-sample-rate.frag',
-                         'explicit-centroid.frag', 'explicit-centroid-conflict.frag', 'explicit-sample-offset.frag'):
+        if sample_graphics:
+            names = ('sample-qualifier.vert', 'minimum-sample-rate.frag')
+            if args.cpu_capture_only:
+                names += ('sample-qualifier.frag', 'sample-qualifier-mixed.frag',
+                          'sample-qualifier-uniform.frag', 'pixel-sample-mask.frag',
+                          'explicit-centroid.frag', 'explicit-centroid-conflict.frag', 'explicit-sample-offset.frag')
+            for name in names:
                 (sources / name).write_bytes((ROOT / 'userspace/tests/native_sample_essl' / name).read_bytes())
     elif indirect_compute:
         from test_gallium_compute_indirect import write_sources

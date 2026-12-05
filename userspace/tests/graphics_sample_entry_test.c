@@ -15,7 +15,9 @@ static void rejected(int argc,char *const argv[])
 int main(void)
 {
     char *cpu[]={"bridge","original-essl","strict112-profile"},*live[]={"bridge","original-essl"};
+    char *minimum[]={"bridge","original-essl","--minimum-rate","4","2"};
     clean();rejected(0,NULL);assert(graphics_sample_entry_options(0,NULL,NULL)==-EINVAL);
+    rejected(5,minimum);
 #ifdef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
     rejected(2,live);rejected(3,cpu);
     for(unsigned i=2;i<4;i++){
@@ -31,7 +33,13 @@ int main(void)
     }
     struct graphics_sample_entry value;assert(!graphics_sample_entry_options(2,live,&value));
     assert(!strcmp(value.sources,"original-essl") && !strcmp(value.output,"controller-ipc") &&
-        !strcmp(value.profile,"strict112-profile"));
+        !strcmp(value.profile,"strict112-profile") && !value.minimum_samples && !value.samples);
+    assert(!graphics_sample_entry_options(5,minimum,&value) && value.samples==4 && value.minimum_samples==2);
+    minimum[3]="3";rejected(5,minimum);
+    minimum[3]="2";minimum[4]="0";rejected(5,minimum);
+    minimum[4]="3";assert(!graphics_sample_entry_options(5,minimum,&value) &&
+        value.samples==2 && value.minimum_samples==3);
+    minimum[2]="--minimum";rejected(5,minimum);
     rejected(3,cpu);char *empty[]={"bridge",""};rejected(2,empty);
     char too_long[4097];memset(too_long,'x',sizeof(too_long)-1);too_long[sizeof(too_long)-1]=0;
     assert(!setenv(names[2],too_long,1));rejected(2,live);assert(!setenv(names[2],"controller-ipc",1));

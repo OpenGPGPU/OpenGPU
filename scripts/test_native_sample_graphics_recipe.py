@@ -13,6 +13,7 @@ from compute_owner_oracle import SparseMemory
 import test_native_sample_graphics_source as source_tests
 from native_sample_graphics_source_oracle import Space, descriptor_schemas, verify as verify_sources
 from native_sample_graphics_recipe import records, verify, verify_records
+from native_sample_minimum_rate import expected_image
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -171,6 +172,19 @@ class RecipeTests(unittest.TestCase):
             for group, field in [('programs', 'privateVA'), ('uniforms', 'rootVA')]:
                 changed = copy.deepcopy(d); changed[group][0][field] = other[group][0][field]
                 with self.assertRaises(ValueError):verify(memory, changed, self.programs, self.reflection)
+
+
+class MinimumRateOracleTest(unittest.TestCase):
+    def test_center_sample_and_uncovered_values_at_each_rate(self):
+        self.assertEqual(expected_image(1, 3), expected_image(1, 1))
+        center = struct.pack('<4f', -.75, 0, 1, -.75)
+        self.assertEqual(expected_image(4, 1)[:64], center * 4)
+        self.assertEqual(expected_image(4, 2)[:64], struct.pack('<16f',
+            -.875, 0, 1, -.875, -.875, 0, 1, -.625,
+            -.625, 0, 1, -.875, -.625, 0, 1, -.625))
+        self.assertEqual(expected_image(2, 3)[:32], struct.pack('<8f',
+            -.875, 0, 1, -.875, -.625, 0, 1, -.625))
+        self.assertEqual(expected_image(4, 2)[11*16:12*16], bytes(16))
 
 
 if __name__ == '__main__':

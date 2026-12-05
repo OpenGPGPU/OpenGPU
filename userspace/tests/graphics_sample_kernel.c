@@ -112,6 +112,14 @@ int graphics_sample_private_code(struct native_kernel_session *s,unsigned index,
 #include "graphics_sample_source_plan.inc"
 #ifdef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
 #include "graphics_sample_live.inc"
+#include "../../scripts/native_sample_live_transport.h"
+int graphics_sample_minimum_rate_host_execute(struct native_kernel_session *s,const char *directory)
+{
+    if(!s || s->count!=1 || s->record_count!=1 || !directory)return -EINVAL;
+    live_set_directory(directory);
+    live_run_record(s);
+    return 0;
+}
 #else
 int graphics_sample_cpu_capture(struct native_kernel_session *s,const char *directory,struct native_graphics_source_record records[2])
 {

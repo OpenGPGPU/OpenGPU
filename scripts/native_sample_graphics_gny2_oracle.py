@@ -113,12 +113,15 @@ def record_layout():
     return tuple(layout), (word + 15)//16
 
 
-def values(command_id, context):
+def values(command_id, context, *, parts=None, samples=1):
     require(type(command_id) is int and 0 < command_id < 256, 'wrong original command identity')
     require(type(context) is int and 0 < context < 1 << 32, 'wrong original context identity')
-    parts = len(clipped_polygon()) - 2
+    if parts is None:
+        parts = len(clipped_polygon()) - 2
+    require(type(parts) is int and parts in (1, 2) and
+            type(samples) is int and samples in (1, 2, 4), 'wrong triangle part or sample count')
     layout, lines = record_layout()
-    require(parts == 2 and len(layout) == 332 and lines == 23, 'unsupported fixed geometry/record layout')
+    require(len(layout) == 332 and lines == 23, 'unsupported fixed geometry/record layout')
     # NativeBinnedGraphicsJobReader: job+frame+one GFS preflight; one GND
     # scanned before begin and fetched again for execution. GS is absent.
     result = dict(commandId=command_id, descriptorReadBytes=512+2048+512,
@@ -142,23 +145,23 @@ def values(command_id, context):
         'frame.images.directory.directoryWriteBytes': 2*64,
         'frame.images.directory.tilesOpened': 1,
         'frame.images.directory.spillTransitions': 0, 'frame.images.directory.status': 0,
-        # Producer publishes two complete full-capacity records and appends
+        # Producer publishes complete full-capacity records and appends
         # one reference for each to the same closed original tile chain.
         'frame.images.producer.accepted': parts, 'frame.images.producer.stored': parts,
         'frame.images.producer.references': parts, 'frame.images.producer.recordWriteLines': parts*lines,
         'frame.images.producer.restartValid': 0, 'frame.images.producer.binStatus': 0,
         'frame.images.producer.faultTile': 0, 'frame.images.producer.status': 0,
-        # LayeredWindowPrimitiveReplay scans/reads/selects both ordinary
-        # layer-zero records once. Header32 + two reference16 fits one line.
+        # LayeredWindowPrimitiveReplay scans/reads/selects each ordinary
+        # layer-zero record once. Header32 + up to two reference16 fits one line.
         'frame.images.images.version': 1, 'frame.images.images.tiles': 1,
         'frame.images.images.scanned': parts, 'frame.images.images.selected': parts,
         'frame.images.images.pageReadLines': (32 + 16*parts + 63)//64,
         'frame.images.images.recordReadLines': parts*lines,
         # TypedReplayTileImagePipeline: one accepted/issued/successful draw
-        # for each record. Clear/store flushes the tile once after both.
+        # for each record. Clear/store flushes the tile once after replay.
         'frame.images.images.accepted': parts, 'frame.images.images.issued': parts,
         'frame.images.images.completed': parts,
-        'frame.images.images.storedBytes': 4*4*16,
+        'frame.images.images.storedBytes': 4*4*16*samples,
         'frame.images.images.loadBytes': 0, 'frame.images.images.resolvedBytes': 0,
         'frame.images.images.faultValid': 0, 'frame.images.images.overflow': 0,
         'frame.images.images.status': 0,

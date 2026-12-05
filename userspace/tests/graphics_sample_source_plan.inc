@@ -40,12 +40,18 @@ int graphics_sample_source_plan_write(struct native_kernel_session *s,unsigned i
     const struct opengpu_private_snapshot *owner=j->native_owner;u32 job;
     int e=opengpu_private_snapshot_native_layered_job_address(owner,j->native_job_segment,&job);if(e)return e;
     u32 draw=test_read_va(s,job+16*4),frame=test_read_va(s,job+21*4),state=test_read_va(s,frame+292*4);
+    unsigned mode=test_read_va(s,draw+OPENGPU_NATIVE_BINNED_DRAW_DRAW_RASTER_SAMPLEMODE_WORD*4);
+    unsigned abi=test_read_va(s,state+OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD*4);
+    if(mode>2)return -EINVAL;
     u32 pc[2]={test_read_va(s,draw+342*4),test_read_va(s,state+54*4)};
     u32 roots[2]={test_read_va(s,draw+507*4),test_read_va(s,state+119*4)};
     FILE *f=fopen(path,"wx");if(!f)return -errno;
-    fprintf(f,"{\"schema\":\"opengpu-native-sample-graphics-source-v1\",\"recipe\":\"original-abi1-uniform-triangle-v1\",\"shaderABI\":1,\"record\":%u,\"gpuExecution\":false,\"context\":%u,\"pass\":11,\"generation\":13,\"width\":4,\"height\":4,\"samples\":1,\"jobVA\":%u,\"frameVA\":%u,\"drawVA\":%u,\"stateVA\":%u,\"rootPhysical\":%llu,\"asid\":%u,\"satp\":%u,\"programs\":[",
-        index,s->context.id,job,frame,draw,state,(unsigned long long)s->context.vm.root.dma,s->context.vm.asid,
+    fprintf(f,"{\"schema\":\"opengpu-native-sample-graphics-source-v1\",\"recipe\":\"%s\",\"shaderABI\":%u,\"record\":%u,\"gpuExecution\":false,\"context\":%u,\"pass\":11,\"generation\":13,\"width\":4,\"height\":4,\"samples\":%u,\"jobVA\":%u,\"frameVA\":%u,\"drawVA\":%u,\"stateVA\":%u,\"rootPhysical\":%llu,\"asid\":%u,\"satp\":%u",
+        plan->minimum_samples?"original-minimum-rate-triangle-v1":"original-abi1-uniform-triangle-v1",
+        abi,index,s->context.id,1u<<mode,job,frame,draw,state,(unsigned long long)s->context.vm.root.dma,s->context.vm.asid,
         0x80000000u|s->context.vm.asid<<22|(u32)(s->context.vm.root.dma>>12));
+    if(plan->minimum_samples)fprintf(f,",\"minimumSamples\":%u",plan->minimum_samples);
+    fputs(",\"programs\":[",f);
     for(unsigned stage=0;stage<2 && !e;stage++){
         const struct drm_opengpu_native_program_view *p=stage?&plan->draw.fragment_program:&plan->draw.vertex_program;
         struct drm_opengpu_compute_uniform_view v={.handle=p->handle,.offset=p->offset,.bytes=p->bytes};
@@ -61,6 +67,7 @@ int graphics_sample_source_plan_write(struct native_kernel_session *s,unsigned i
     for(unsigned stage=0;stage<2 && !e;stage++)for(unsigned slot=0;slot<13 && !e;slot++){
         const struct drm_opengpu_native_uniform_stage *u=stage?&plan->draw.fragment_uniforms:&plan->draw.vertex_uniforms;
         const struct drm_opengpu_compute_uniform_view *v=slot?&u->blocks[slot-1]:&u->defaults;
+        if(!v->handle)continue;
         u32 map=test_read_va(s,roots[stage]+(slot>6?9:8)*4);
         unsigned binding=slot?((map>>(((slot-1)%6)*5))&31):31;
         u32 gub=slot?test_read_va(s,roots[stage]+10*4)+64*binding:test_read_va(s,roots[stage]+13*4);
