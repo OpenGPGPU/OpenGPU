@@ -641,6 +641,35 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-multisample \
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Public OpenGL two-sided stencil
+
+The pinned Mesa compatibility context exercised `GL_EXT_stencil_two_side`
+through `glActiveStencilFaceEXT` and the ordinary stencil state functions.
+ASan/UBSan runs checked the original 1×, 2× and 4× submissions. Gallium
+encodes separate front and back comparisons, references, masks and operations
+in the protected fragment state. [Khronos EXT_stencil_two_side](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_stencil_two_side.txt)
+
+The assertion-enabled dual-CU GSS4 Verilator replay at `98d44e2b9`
+checked a 4×4 stencil draw with opposite windings in the two halves.
+The four columns exercise discard, stencil rejection, depth rejection and
+passing both tests on each face. Coverage and alpha-to-coverage select
+samples 1 and 2.
+The independent oracle checked all words in four RGBA8 attachments and
+packed D24S8, including the per-face stencil updates on each test outcome.
+The same context resolved the original color attachment. OpenGL
+`glReadPixels` agreed with the oracle on all 36 pixels. Both GNY2
+completions, allocation guards and context cleanup passed.
+
+```sh
+for samples in 1 2 4; do
+  "$OUT/producer/native-gl-vertex" --multisample-stencil "$samples" "$OUT/gss4.bin"
+done
+```
+
+For the device replay, use the controller command above with
+`--public-gl-multisample-stencil` and a bridge that launches
+`native-gl-vertex --multisample-stencil 4 {ipc}/profile.bin {ipc}`.
+
 ## Protected fragment fused rounding
 
 Original Mesa 22.3.6 ESSL passed the assertion-enabled two-CU GSS4
