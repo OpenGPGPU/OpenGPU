@@ -155,6 +155,18 @@ void native_sample_draw_live(struct native_kernel_session *session, const char *
     run_sample_inputs(session, f, path, temporary);
 }
 
+static void sample_uniform_view(FILE *f, struct native_kernel_session *session,
+    const struct drm_opengpu_compute_uniform_view *view)
+{
+    if (!view->handle) {
+        fputs("null", f);
+        return;
+    }
+    fputs("{\"allocation\":", f);
+    sample_original_allocation(f, session, view->handle);
+    fprintf(f, ",\"offset\":%llu,\"bytes\":%u}", (unsigned long long)view->offset, view->bytes);
+}
+
 void native_sample_gl_vertex_live(struct native_kernel_session *session, const char *directory,
     const struct drm_opengpu_native_draw_plan *plan, const unsigned *colors, unsigned count)
 {
@@ -180,22 +192,28 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
         sample_original_allocation(f, session, colors[i]);
     }
     fputc(']', f);
-    const struct drm_opengpu_compute_uniform_view *defaults[] = {
-        &plan->vertex_uniforms.defaults, &plan->fragment_uniforms.defaults,
+    const struct drm_opengpu_native_uniform_stage *uniforms[] = {
+        &plan->vertex_uniforms, &plan->fragment_uniforms,
     };
-    if (defaults[0]->handle || defaults[1]->handle) {
+    if (uniforms[0]->defaults.handle || uniforms[1]->defaults.handle) {
         fputs(",\"defaults\":[", f);
         for (unsigned s = 0; s < 2; s++) {
             if (s)
                 fputc(',', f);
-            if (!defaults[s]->handle) {
-                fputs("null", f);
-                continue;
+            sample_uniform_view(f, session, &uniforms[s]->defaults);
+        }
+        fputc(']', f);
+    }
+    if (uniforms[0]->active_mask || uniforms[1]->active_mask) {
+        fputs(",\"uniformBlocks\":[", f);
+        for (unsigned s = 0; s < 2; s++) {
+            fputs(s ? ",[" : "[", f);
+            for (unsigned i = 0; i < OPENGPU_NATIVE_UNIFORM_BLOCKS; i++) {
+                if (i)
+                    fputc(',', f);
+                sample_uniform_view(f, session, &uniforms[s]->blocks[i]);
             }
-            fputs("{\"allocation\":", f);
-            sample_original_allocation(f, session, defaults[s]->handle);
-            fprintf(f, ",\"offset\":%llu,\"bytes\":%u}",
-                    (unsigned long long)defaults[s]->offset, defaults[s]->bytes);
+            fputc(']', f);
         }
         fputc(']', f);
     }
@@ -207,15 +225,15 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
     live_magic(f, "OGGLRB01");
     for (unsigned i = 0; i < count; ++i) {
         struct native_original *original = original_handle(session, colors[i]);
-        live_require(original && original->gem.vaddr, "original GLES renderbuffer");
+        live_require(original && original->gem.vaddr, "original GL renderbuffer");
         const u32 physical_low = live_u32(f);
         const u64 physical = physical_low | (u64)live_u32(f) << 32;
         const u32 bytes_low = live_u32(f);
         const u64 bytes = bytes_low | (u64)live_u32(f) << 32;
         const size_t size = original->backing.size;
         live_require(physical == original->backing.dma && bytes == size,
-                     "GLES readback does not name the original renderbuffer");
-        live_require(fread(original->gem.vaddr, 1, size, f) == size, "truncated GLES renderbuffer readback");
+                     "GL readback does not name the original renderbuffer");
+        live_require(fread(original->gem.vaddr, 1, size, f) == size, "truncated GL renderbuffer readback");
     }
     live_end(f);
 }

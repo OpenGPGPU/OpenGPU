@@ -15,7 +15,7 @@ import resource
 import re
 import runpy
 import shutil
-from apply_mesa_gles_uniform_patch import SOURCES as GLES_LIMIT_SOURCES, STATE_TRACKER, apply_gles_uniform_patch
+from apply_mesa_gles_uniform_patch import SOURCES as GL_LIMIT_SOURCES, STATE_TRACKER, apply_gles_uniform_patch
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
 from native_joint_geometry_mesa_oracle import (
     ADVANCED_BLEND_EQUATIONS, AMPLIFICATION_LEVELS, BOUNDING_BOX_MODE, DYNAMIC_LEVEL_MODES, FRACTIONAL_COORDINATE_MODES,
@@ -623,7 +623,7 @@ def main():
     producer.add_argument('--joint-geometry-producer', action='store_true',
                           help='build original five-stage sources for the private geometry DUT replay')
     producer.add_argument('--public-gl-vertex-producer', action='store_true',
-                          help='build the public Mesa GLES vertex-capacity fixture')
+                          help='build the public Mesa GL graphics resource fixtures')
     geometry_cases=ap.add_mutually_exclusive_group()
     geometry_cases.add_argument('--geometry-vertex-mutation',action='store_true',
                     help='also generate the three original geometry vertex shader variants')
@@ -842,11 +842,11 @@ def main():
     if a.public_gl_vertex_producer:
         overlay = out / 'mesa-gles'
         apply_gles_uniform_patch(mesa, overlay=overlay)
-        for name in GLES_LIMIT_SOURCES:
+        for name in GL_LIMIT_SOURCES:
             relative = STATE_TRACKER / name
             src = overlay / relative
             private[str(src)] = sha256(src)
-        for name in GLES_LIMIT_SOURCES:
+        for name in GL_LIMIT_SOURCES:
             if not name.endswith('.c'):
                 continue
             relative = STATE_TRACKER / name
@@ -905,7 +905,7 @@ def main():
     assert external_inputs() == external
     unchanged()
     if a.public_gl_vertex_producer:
-        print(f'Public Mesa GLES producer compiled with {len(objects)} objects and '
+        print(f'Public Mesa GL producer compiled with {len(objects)} objects and '
               f'{len(dependencies)} bound dependencies.', flush=True)
         return
     sources=out/'sources';sources.mkdir(exist_ok=a.reuse_objects)

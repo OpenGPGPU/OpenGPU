@@ -555,6 +555,19 @@ def gl_default_uniform_pixel(slot):
     return bytes((255 * component + 128) // 256 for component in components)
 
 
+def gl_uniform_snapshot(space, address, selector, stage, size):
+    binding = struct.unpack('<16I', space.read(address, 64))
+    base = binding[8]
+    end = base + size
+    allocation_end = (end + 63) & ~63
+    require(base % 256 == 0 and
+            binding == (0x47554201, 64, 1, *GALLIUM_SAMPLE_IDENTITY, selector, 1 << stage,
+                        base, end & 0xffffffff, end >> 32, base,
+                        allocation_end & 0xffffffff, allocation_end >> 32, 1, 0),
+            'GL GUB1 view lost its exact read-only range')
+    return space.physical(base, size)
+
+
 def verify_gl_default_uniforms(initial, space, description, roots, writable):
     defaults = description['defaults']
     require(len(defaults) == len(roots) == 2 and roots[1] == roots[0] + 64,
@@ -572,13 +585,7 @@ def verify_gl_default_uniforms(initial, space, description, roots, writable):
         identity = GALLIUM_SAMPLE_IDENTITY
         require(words == (0x47555201, 64, 1, *identity, stage, 0, 0, 0, 0, 0, 0, view_va, 1, 0),
                 'GLES GUR1 default root differs from the protected stage')
-        binding = struct.unpack('<16I', space.read(view_va, 64))
-        base = binding[8]
-        end = base + 4096
-        require(binding == (0x47554201, 64, 1, *identity, 31, 1 << stage, base, end & 0xffffffff, end >> 32,
-                            base, end & 0xffffffff, end >> 32, 1, 0),
-                'GLES GUB1 default view lost its exact read-only range')
-        private = space.physical(base, 4096)
+        private = gl_uniform_snapshot(space, view_va, 31, stage, 4096)
         for physical in (source, private):
             require(all(b <= physical or a >= physical + 4096 for a, b in payloads) and
                     all(b <= physical or a >= physical + 4096 for a, b in writable),
@@ -587,8 +594,84 @@ def verify_gl_default_uniforms(initial, space, description, roots, writable):
         require(initial.read(private, 4096) == data, 'private GLES uniform snapshot differs from original bytes')
 
 
+def gl_uniform_block_word(stage, block, word):
+    return 3 + (5 * stage + 3 * block + 7 * word + word // 4) % 13
+
+
+def gl_uniform_block_pixel(slot):
+    attributes = ((28, 32, 36, 24), (32, 28, 24, 36))
+    word = 4095 if slot % 2 else 0
+    result = []
+    for channel in range(4):
+        numerator = sum(weight * gl_uniform_block_word(slot // 2, 3 * channel + i, word)
+                        for i, weight in enumerate((1, 2, 4)))
+        numerator += attributes[slot][channel] if slot < 2 else 0
+        result.append((255 * numerator + 128) // 256)
+    return bytes(result)
+
+
+def verify_gl_uniform_blocks(initial, space, description, programs, roots, writable):
+    stage_blocks = description['uniformBlocks']
+    defaults = description['defaults']
+    require(len(defaults) == len(stage_blocks) == len(roots) == len(programs) == 2 and roots[1] == roots[0] + 64 and
+            all(len(views) == 12 for views in stage_blocks),
+            'missing two-stage OpenGL uniform tables')
+    require(all(any(word & 0xfe00707f == 0x1e00002b for (word,) in struct.iter_unpack('<I', code))
+                for code in programs), 'one OpenGL stage lost its dynamic checked uniform instruction')
+    table = roots[0] + 128
+    table_end = table + 24 * 64
+    allocation = original_gem(initial, stage_blocks[0][0]['allocation'])
+    occupied = list(writable)
+
+    def check_interval(start, size):
+        end = start + size
+        require(all(end <= lo or start >= hi for lo, hi in occupied),
+                'OpenGL uniform windows overlap each other or writable storage')
+        occupied.append((start, end))
+
+    for stage, (views, defaults_view, root) in enumerate(zip(stage_blocks, defaults, roots, strict=True)):
+        low, high = (sum((12 * stage + subgroup * 6 + i) << (5 * i) for i in range(6))
+                     for subgroup in range(2))
+        default_va = table_end + stage * 64
+        require(struct.unpack('<16I', space.read(root, 64)) ==
+                (0x47555201, 64, 1, *GALLIUM_SAMPLE_IDENTITY, stage, 4095, low, high,
+                 table, table_end & 0xffffffff, table_end >> 32, default_va, 1, 0),
+                'OpenGL GUR1 root did not preserve all twelve per-stage mappings')
+        seen = set()
+        for slot, view in enumerate(views):
+            offset, size = uint(view['offset']), uint(view['bytes'])
+            root_physical, allocation_size = original_gem(initial, view['allocation'])
+            index, padding = divmod(offset, 16448)
+            block = index % 12
+            require((root_physical, allocation_size) == allocation and not padding and index // 12 == stage and
+                    size == 16384 and offset + size <= allocation_size and block not in seen,
+                    'OpenGL stage did not retain twelve distinct maximal windows from the original GEM')
+            seen.add(block)
+            physical = root_physical + offset
+            data = struct.pack('<4096f', *(gl_uniform_block_word(stage, block, word) / 256 for word in range(4096)))
+            require(initial.read(physical, size) == data, 'original OpenGL block bytes differ')
+            selector = stage * 12 + slot
+            private = gl_uniform_snapshot(space, table + selector * 64, selector, stage, size)
+            check_interval(physical, size)
+            check_interval(private, size)
+            require(initial.read(private, size) == data, 'private OpenGL block bytes differ')
+
+        physical, allocation_size = original_gem(initial, defaults_view['allocation'])
+        offset, size = uint(defaults_view['offset']), uint(defaults_view['bytes'])
+        require(4 <= size <= 4096 and size % 4 == offset % 4 == 0 and offset + size <= allocation_size,
+                'invalid original OpenGL default index uniform window')
+        physical += offset
+        private = gl_uniform_snapshot(space, default_va, 31, stage, size)
+        check_interval(physical, size)
+        check_interval(private, size)
+        data = initial.read(physical, size)
+        require(data[:4] == struct.pack('<I', 1023) and initial.read(private, size) == data,
+                'dynamic OpenGL block index was not preserved in the default uniform snapshot')
+
+
 def verify_gl_vertex_capacity(initial, returned, description, programs, capture_data, observed_profile,
-                              *, owner_profile, color_count=1, varying_capacity=False, default_uniform_capacity=False):
+                              *, owner_profile, color_count=1, varying_capacity=False, default_uniform_capacity=False,
+                              uniform_block_capacity=False):
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'GL draw changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
@@ -615,12 +698,14 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
     require(field(state, sc, 'fragment.colorMask') == 15, 'missing private GLES fragment outputs')
     require(vertex('ATTRIBUTESLOTS') == 16 and vertex('INPUT_COUNT') == 3 and
             vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0, 'wrong direct GLES triangle')
-    if default_uniform_capacity:
+    if default_uniform_capacity or uniform_block_capacity:
         require(color_count == 4 and vertex('UNIFORMS_VERSION') == field(state, sc, 'fragment.uniforms.version') == 1,
-                'GLES draw did not bind both protected default uniform roots')
-        verify_gl_default_uniforms(initial, space, description,
-                                   (vertex('UNIFORMS_ADDRESS'), field(state, sc, 'fragment.uniforms.address')),
-                                   writable)
+                'GL draw did not bind both protected uniform roots')
+        roots = (vertex('UNIFORMS_ADDRESS'), field(state, sc, 'fragment.uniforms.address'))
+        if uniform_block_capacity:
+            verify_gl_uniform_blocks(initial, space, description, programs, roots, writable)
+        else:
+            verify_gl_default_uniforms(initial, space, description, roots, writable)
     if varying_capacity:
         require(color_count == 4 and vertex('VARYINGSLOTS') == field(state, sc, 'fragment.varyingSlots') == 16 and
                 vertex('VARYINGMASK') == (1 << 64) - 1 and
@@ -694,7 +779,12 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
                 (get(view + 'IMAGEWIDTH'), get(view + 'IMAGEHEIGHT'), get(view + 'STORE'),
                  get(view + 'WRITABLE')) == (4, 4, 1, 1), f'wrong original GLES renderbuffer view {slot}')
         physical_colors.add(physical)
-        pixel = gl_default_uniform_pixel(slot) if default_uniform_capacity else bytes(components)
+        if uniform_block_capacity:
+            pixel = gl_uniform_block_pixel(slot)
+        elif default_uniform_capacity:
+            pixel = gl_default_uniform_pixel(slot)
+        else:
+            pixel = bytes(components)
         for row in range(4):
             address = physical + row * pitch
             before = initial.read(address, 16)
