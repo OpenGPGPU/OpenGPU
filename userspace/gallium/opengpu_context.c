@@ -31,6 +31,7 @@
 #include "opengpu_texture_image_level_abi.h"
 #include "opengpu_texture_sampler_abi.h"
 #include "opengpu_typed_fragment_state_abi.h"
+#include "opengpu_uniform_abi.h"
 #include "compiler/shader_enums.h"
 #include "util/ralloc.h"
 #include "opengpu_native_sample_program.h"
@@ -6649,6 +6650,10 @@ static void set_native_graphics_constant(struct pipe_context *pipe, enum pipe_sh
         if (next.buffer->screen != pipe->screen || next.buffer->target != PIPE_BUFFER ||
             !next.buffer_size || next.buffer_offset > next.buffer->width0 ||
             next.buffer_size > next.buffer->width0 - next.buffer_offset) goto invalid;
+        /* BindBufferBase and BindBufferRange may name more bytes than
+         * a shader block can address. Snapshot the readable word prefix. */
+        if (slot)
+            next.buffer_size = MIN2(next.buffer_size, OPENGPU_UNIFORM_BLOCK_BYTES) & ~3u;
         views[0][slot] = (struct pipe_opengpu_uniform_view){opengpu_resource(next.buffer)->gpu,next.buffer_offset,next.buffer_size};
         required[0][slot] = 4;
         if (pipe_opengpu_native_uniform_plan(opengpu_screen_gpu(pipe->screen),views,required,&plan)) {

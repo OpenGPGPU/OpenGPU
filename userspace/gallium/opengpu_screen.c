@@ -14,6 +14,7 @@
 #include "opengpu_native_runtime.h"
 #include "opengpu_native_sample_program.h"
 #include "opengpu_tess_frontend.h"
+#include "opengpu_uniform_abi.h"
 #include "util/u_inlines.h"
 #include "util/format/u_format.h"
 #endif
@@ -161,6 +162,8 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     case PIPE_CAP_GLSL_TESS_LEVELS_AS_INPUTS:
         return opengpu_screen_joint_frame_limits(screen) != NULL;
+    case PIPE_CAP_MAX_CONSTANT_BUFFER_SIZE_UINT:
+        return opengpu_screen_sample_runtime(screen) ? OPENGPU_UNIFORM_BLOCK_BYTES : 0;
 #endif
     case PIPE_CAP_NPOT_TEXTURES:
     case PIPE_CAP_VERTEX_COLOR_UNCLAMPED:
@@ -290,6 +293,7 @@ static int screen_get_shader_param(struct pipe_screen *screen,
         case PIPE_SHADER_CAP_MAX_TEMPS: return 5;
         case PIPE_SHADER_CAP_MAX_CONST_BUFFERS: return 13;
         case PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE: return 4096;
+        case PIPE_SHADER_CAP_INDIRECT_CONST_ADDR: return raster_stage && sample;
         case PIPE_SHADER_CAP_MAX_INPUTS:
         case PIPE_SHADER_CAP_MAX_OUTPUTS:
             if (joint_stage)

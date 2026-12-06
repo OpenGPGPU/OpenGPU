@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the exact Mesa 22.3.6 programmable GLES uniform-limit fix."""
+"""Stage the exact Mesa 22.3.6 GLSL and uniform binding limit fixes."""
 
 import argparse
 import hashlib
@@ -10,6 +10,8 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 STATE_TRACKER = Path("src/mesa/state_tracker")
 PATCH = ROOT / "scripts/patches/mesa-22.3.6-gles-default-uniforms.patch"
+PUBLIC_BLOCK_PATCH = ROOT / "scripts/patches/mesa-22.3.6-public-uniform-blocks.patch"
+GLES_EXTENSIONS_POSTIMAGE = "d54748cc67f34677826814333aac2e44f415073b48321e90f5f22a60a3c4aa0d"
 SOURCES = {
     "st_extensions.h": (
         "28dd91cdfa72dbfd8c9a175d63fad1273cb79080b7535e70f8dfdfcc20d83888",
@@ -25,22 +27,28 @@ SOURCES = {
     ),
     "st_extensions.c": (
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
-        "d54748cc67f34677826814333aac2e44f415073b48321e90f5f22a60a3c4aa0d",
+        "08ec2d242a18dee68d1e3fc42119d02fa05c22ca3b9f3a059d5b7d8ca9fda819",
     ),
 }
+
+
+def apply_patch(target, source):
+    subprocess.run(["patch", "-p1", "--batch", "--fuzz=0", "--no-backup-if-mismatch"],
+                   cwd=target, input=source, text=True, check=True)
 
 
 def apply_gles_uniform_patch(mesa, *, overlay=None):
     mesa = mesa.resolve(strict=True)
     if (mesa / "VERSION").read_text().strip() != "22.3.6":
-        raise ValueError("GLES uniform limits require the pinned Mesa 22.3.6 source")
+        raise ValueError("GL uniform limits require the pinned Mesa 22.3.6 source")
     original = {}
     pending = []
     for name, (before, after) in SOURCES.items():
         path = STATE_TRACKER / name
         data = (mesa / path).read_bytes()
         digest = hashlib.sha256(data).hexdigest()
-        if digest not in (before, after):
+        prior_stage = name == "st_extensions.c" and digest == GLES_EXTENSIONS_POSTIMAGE
+        if digest not in (before, after) and not prior_stage:
             raise ValueError(f"unexpected Mesa source for {path}, SHA-256 {digest}")
         if digest == before:
             pending.append(str(path))
@@ -55,12 +63,14 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         chunks = {part.splitlines()[0].removeprefix("--- a/"): part
                   for part in re.split(r"(?m)(?=^--- a/)", PATCH.read_text()) if part}
         selected = "".join(chunks[path] for path in pending)
-        subprocess.run(["patch", "-p1", "--batch", "--fuzz=0", "--no-backup-if-mismatch"],
-                       cwd=target, input=selected, text=True, check=True)
+        apply_patch(target, selected)
+    extensions = target / STATE_TRACKER / "st_extensions.c"
+    if hashlib.sha256(extensions.read_bytes()).hexdigest() == GLES_EXTENSIONS_POSTIMAGE:
+        apply_patch(target, PUBLIC_BLOCK_PATCH.read_text())
     for name, (_, after) in SOURCES.items():
         path = target / STATE_TRACKER / name
         if hashlib.sha256(path.read_bytes()).hexdigest() != after:
-            raise ValueError(f"Mesa GLES uniform postimage differs for {path}")
+            raise ValueError(f"Mesa GL uniform postimage differs for {path}")
 
 
 if __name__ == "__main__":
@@ -70,4 +80,4 @@ if __name__ == "__main__":
         apply_gles_uniform_patch(parser.parse_args().mesa)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         raise SystemExit(str(error)) from error
-    print("Mesa GLES uniform limits patch: exact postimage")
+    print("Mesa GL uniform limit patches: exact postimages")
