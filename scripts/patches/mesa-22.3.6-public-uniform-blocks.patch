@@ -1,0 +1,45 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -84,8 +84,9 @@
+ {
+    int supported_irs;
+    unsigned sh;
+    bool can_ubo = true;
++   const bool compute = screen->get_param(screen, PIPE_CAP_COMPUTE);
+    int temp;
+
+    c->MaxTextureSize = screen->get_param(screen, PIPE_CAP_MAX_TEXTURE_2D_SIZE);
+    c->MaxTextureSize = MIN2(c->MaxTextureSize, 1 << (MAX_TEXTURE_LEVELS - 1));
+@@ -350,9 +351,9 @@
+       options->EmitNoIndirectUniform =
+          !screen->get_shader_param(screen, sh,
+                                    PIPE_SHADER_CAP_INDIRECT_CONST_ADDR);
+
+-      if (pc->MaxNativeInstructions &&
++      if ((sh != PIPE_SHADER_COMPUTE || compute) && pc->MaxNativeInstructions &&
+           (options->EmitNoIndirectUniform || pc->MaxUniformBlocks < 12)) {
+          can_ubo = false;
+       }
+
+@@ -474,15 +475,18 @@
+       screen->get_param(screen, PIPE_CAP_CONSTANT_BUFFER_OFFSET_ALIGNMENT);
+
+    if (can_ubo) {
+       extensions->ARB_uniform_buffer_object = GL_TRUE;
+-      c->MaxCombinedUniformBlocks = c->MaxUniformBufferBindings =
++      c->MaxCombinedUniformBlocks =
+          c->Program[MESA_SHADER_VERTEX].MaxUniformBlocks +
+          c->Program[MESA_SHADER_TESS_CTRL].MaxUniformBlocks +
+          c->Program[MESA_SHADER_TESS_EVAL].MaxUniformBlocks +
+          c->Program[MESA_SHADER_GEOMETRY].MaxUniformBlocks +
+-         c->Program[MESA_SHADER_FRAGMENT].MaxUniformBlocks +
+-         c->Program[MESA_SHADER_COMPUTE].MaxUniformBlocks;
++         c->Program[MESA_SHADER_FRAGMENT].MaxUniformBlocks;
++      /* A pipe may have internal compute resources with no API compute stage. */
++      if (compute)
++         c->MaxCombinedUniformBlocks += c->Program[MESA_SHADER_COMPUTE].MaxUniformBlocks;
++      c->MaxUniformBufferBindings = c->MaxCombinedUniformBlocks;
+       assert(c->MaxCombinedUniformBlocks <= MAX_COMBINED_UNIFORM_BUFFERS);
+    }
+
+    c->GLSLFragCoordIsSysVal =
