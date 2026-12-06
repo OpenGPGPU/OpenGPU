@@ -5374,6 +5374,15 @@ static int capture_sample_attachment(const struct opengpu_context *ctx, struct p
     }
     if (capture_sample_image(texture, depth, samples, &attachment->image))
         return -1;
+    /* The framebuffer is the intersection of its attachments. Preserve the
+     * original row pitch and stop the view at the last pixel of that area. */
+    const uint64_t row = (uint64_t)ctx->width * samples * util_format_get_blocksize(surface->format);
+    const uint64_t span = (uint64_t)(ctx->height - 1) * attachment->image.row_pitch + row;
+    if (row > attachment->image.row_pitch || span > attachment->image.gem.bytes) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    attachment->image.gem.bytes = span;
     attachment->format = format;
     *frame_samples = samples;
     return 0;
