@@ -5412,7 +5412,7 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
     struct opengpu_native_sample_frame_request *request, struct opengpu_native_tile_layout *tile)
 {
     struct opengpu_native_frame_request *frame = &request->frame;
-    if (!ctx->width || !ctx->height || ctx->dsa.stencil[0].enabled || ctx->dsa.stencil[1].enabled ||
+    if (!ctx->width || !ctx->height ||
         ctx->dsa.alpha_enabled || ctx->dsa.depth_bounds_test || ctx->blend.logicop_enable ||
         ctx->blend.alpha_to_one || ctx->blend.advanced_blend_func)
         goto unsupported;
@@ -5454,16 +5454,52 @@ static uint32_t native_float_word(float value)
     return word;
 }
 
+static int encode_sample_stencil(const struct opengpu_context *ctx, uint32_t *state)
+{
+#define FACE_WORD(face, field) OPENGPU_TYPED_FRAGMENT_STATE_TESTS_##face##_##field##_WORD
+#define FACE_WORDS(face) { FACE_WORD(face, FUNCTION), FACE_WORD(face, FAIL), \
+    FACE_WORD(face, DEPTHFAIL), FACE_WORD(face, DEPTHPASS), FACE_WORD(face, READMASK), \
+    FACE_WORD(face, WRITEMASK), FACE_WORD(face, REFERENCE) }
+    static const struct {
+        unsigned function, fail, depth_fail, depth_pass, read_mask, write_mask, reference;
+    } words[] = {FACE_WORDS(FRONT), FACE_WORDS(BACK)};
+#undef FACE_WORDS
+#undef FACE_WORD
+
+    for (unsigned face = 0; face < ARRAY_SIZE(words); ++face) {
+        /* Gallium supplies a separate back state only in two-sided mode. */
+        const unsigned source = ctx->dsa.stencil[1].enabled ? face : 0;
+        const struct pipe_stencil_state *stencil = &ctx->dsa.stencil[source];
+        unsigned func, fail, zfail, zpass;
+        if (hw_compare(stencil->func, &func) || hw_stencil_op(stencil->fail_op, &fail) ||
+            hw_stencil_op(stencil->zfail_op, &zfail) || hw_stencil_op(stencil->zpass_op, &zpass)) {
+            errno = EINVAL;
+            return -1;
+        }
+        state[words[face].function] = func;
+        state[words[face].fail] = fail;
+        state[words[face].depth_fail] = zfail;
+        state[words[face].depth_pass] = zpass;
+        state[words[face].read_mask] = stencil->valuemask;
+        state[words[face].write_mask] = stencil->writemask;
+        state[words[face].reference] = ctx->stencil_ref.ref_value[source];
+    }
+    state[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_STENCILENABLE_WORD] = 1;
+    return 0;
+}
+
 static int encode_sample_draw_state(const struct opengpu_context *ctx,
-    const struct opengpu_native_joint_raster *raster, unsigned samples, bool depth,
+    const struct opengpu_native_joint_raster *raster, unsigned samples,
     struct opengpu_native_draw_encoding *encoding)
 {
     uint32_t *draw = encoding->draw.words;
     uint32_t *state = encoding->state.words;
 #define DRAW(name) draw[OPENGPU_NATIVE_BINNED_DRAW_DRAW_##name##_WORD]
 #define STATE(name) state[OPENGPU_TYPED_FRAGMENT_STATE_##name##_WORD]
-    DRAW(RASTER_CULLMODE) = raster->cull;
-    DRAW(RASTER_FRONTFACECCW) = raster->front_ccw;
+    /* Gallium and the native rasterizer use opposite signed-area conventions. */
+    DRAW(RASTER_FRONTFACECCW) = !raster->front_ccw;
+    DRAW(RASTER_CULLMODE) = raster->cull == PIPE_FACE_BACK ? GPU_CULL_BACK :
+        raster->cull == PIPE_FACE_FRONT ? GPU_CULL_FRONT : GPU_CULL_NONE;
     DRAW(RASTER_LINEWIDTH) = native_float_word(raster->line_width);
     DRAW(RASTER_POINTSIZE) = native_float_word(raster->point_size);
     DRAW(RASTER_SCISSORENABLE) = raster->scissor;
@@ -5481,7 +5517,7 @@ static int encode_sample_draw_state(const struct opengpu_context *ctx,
     const unsigned sample_mask = ctx->joint_sample_mask & full_coverage;
     if (sample_mask != full_coverage)
         STATE(RASTERMASK) = 16u | sample_mask;
-    if (depth && ctx->dsa.depth_enabled) {
+    if (ctx->zsbuf && ctx->dsa.depth_enabled) {
         unsigned function;
         if (hw_compare(ctx->dsa.depth_func, &function)) {
             errno = EINVAL;
@@ -5491,6 +5527,9 @@ static int encode_sample_draw_state(const struct opengpu_context *ctx,
         STATE(TESTS_DEPTHFUNCTION) = function;
         STATE(TESTS_DEPTHWRITE) = ctx->dsa.depth_writemask;
     }
+    if (ctx->zsbuf && ctx->zsbuf->format == PIPE_FORMAT_Z24_UNORM_S8_UINT &&
+        ctx->dsa.stencil[0].enabled && encode_sample_stencil(ctx, state))
+        return -1;
 #undef STATE
 #undef DRAW
     return 0;
@@ -5672,7 +5711,7 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     struct opengpu_native_draw_encoding encoding;
     struct drm_opengpu_native_layered_draw_plan plan;
     if (opengpu_native_sample_draw_encode(&request, &encoding) ||
-        encode_sample_draw_state(ctx, &raster, frame->samples, frame->attachments[4].format != 0, &encoding))
+        encode_sample_draw_state(ctx, &raster, frame->samples, &encoding))
         goto done;
     int error = opengpu_native_sample_ordinary_plan(runtime, &encoding.plan, &plan);
     if (error) {
