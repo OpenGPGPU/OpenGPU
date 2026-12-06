@@ -6,9 +6,7 @@
 #define OPENGPU_CS_CALLBACK_BO_SLOTS 1024u
 #define OPENGPU_CS_REAL_TGSI_DUMP
 #define OPENGPU_CS_REAL_MESA_SURFACES
-#ifdef OPENGPU_TEST_GL_VERTEX_RESOURCES
 #define OPENGPU_CS_REAL_MESA_UPLOAD
-#endif
 #include "cs_callback_flow.c"
 #undef main
 #include "opengpu_native_sample_graphics.h"
