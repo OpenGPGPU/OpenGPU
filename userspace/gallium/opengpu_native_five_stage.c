@@ -220,6 +220,8 @@ struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_s
         (stage == PIPE_SHADER_VERTEX || opengpu_native_linked_nir_map(nir, false, &result->input)) &&
         (stage == PIPE_SHADER_FRAGMENT ? fragment_reflection(nir, &result->fragment) :
             opengpu_native_linked_nir_map(nir, true, &result->output));
+    if (result->linked)
+        opengpu_native_linked_lower_projection(nir);
     opengpu_native_linked_geometry_exports(nir);
     result->tokens = opengpu_native_nir_to_tgsi(nir, screen);
     if (!result->tokens) {

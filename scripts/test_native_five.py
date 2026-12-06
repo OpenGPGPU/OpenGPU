@@ -248,7 +248,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            multisample_textures=False, border_textures=False, sampler_arrays=False,
                            shadow_gather_textures=False, compressed_textures=False, compressed_format_matrix=False,
                            indexed_blend=False, advanced_blend=None, texture_extents=False, volume_extent=False,
-                           varying_capacity=False, joint_sample_inputs=None, stage_precision=False):
+                           projective_textures=False, varying_capacity=False, joint_sample_inputs=None, stage_precision=False):
     sampler_arrays = sampler_arrays or varying_capacity
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     wide_line = os.getenv('OPENGPU_TEST_WIDE_RASTER_SHAPE') == 'line'
@@ -422,7 +422,8 @@ gl_Position = position;
                                      bounding_box=bounding_box)
         volume = volume_extent and index == 1
         if (checked_textures or buffer_textures or gather_textures or layered_textures or multisample_textures or
-                border_textures or sampler_arrays or shadow_gather_textures or compressed_textures or texture_extents or volume):
+                border_textures or sampler_arrays or shadow_gather_textures or compressed_textures or projective_textures or
+                texture_extents or volume):
             vertex = directory / f'{name}.vert'
             control = directory / f'{name}.tesc'
             evaluation = directory / f'{name}.tese'
@@ -484,6 +485,12 @@ gl_Position = position;
                     fetch = control_sample = f'textureLod(stage_image,{edge},0.0)'
                     sample = f'textureLod(stage_image,{center},11.0)'
                     fragment_sample = sample
+            elif projective_textures:
+                # After division these are the centers of the TCS control
+                # texels in the three ordinary 4x4 texture fixtures.
+                x, y = (('0.75', '1.25'), ('0.25', '0.75'), ('0.75', '0.25'))[index]
+                projector = 'uintBitsToFloat(0x40000000u | (defaults[0].x & 1u))'
+                fetch = sample = fragment_sample = f'textureProj(stage_image,vec3({x},{y},{projector}))'
             elif compressed_textures:
                 lod = (1, 0, 1)[index]
                 sample = fragment_sample = f'textureLod(stage_image,vec2(0.97,0.96),{lod}.0)'
@@ -715,6 +722,8 @@ def main():
                                    help='generate linked five-stage depth comparisons through shadow gather')
     geometry_textures.add_argument('--geometry-compressed-textures', action='store_true',
                                    help='generate five-stage sampling, fetch and size queries for compressed mip views')
+    geometry_textures.add_argument('--geometry-projective-textures', action='store_true',
+                                   help='generate five-stage 2D projective sampling with a uniform-derived divisor')
     ap.add_argument('--geometry-compressed-format-matrix', action='store_true',
                     help='record all sampled components in the original compressed-draw outputs')
     geometry_textures.add_argument('--geometry-indexed-blend', action='store_true',
@@ -774,6 +783,7 @@ def main():
         a.geometry_layered_textures or a.geometry_texture_extents or a.geometry_volume_extent or
         a.geometry_multisample_textures or a.geometry_border_textures or
         a.geometry_sampler_arrays or a.geometry_shadow_gather_textures or a.geometry_compressed_textures or
+        a.geometry_projective_textures or
         a.geometry_indexed_blend or a.geometry_advanced_blend) and (
             not a.joint_geometry_producer or not a.geometry_pixel_mask or
             a.geometry_feedback or a.geometry_full_patch or a.geometry_mixed_patch or a.geometry_uniform_rebind or
@@ -1050,6 +1060,7 @@ def main():
                                compressed_textures=a.geometry_compressed_textures,
                                compressed_format_matrix=a.geometry_compressed_format_matrix,
                                indexed_blend=a.geometry_indexed_blend, advanced_blend=a.geometry_advanced_blend,
+                               projective_textures=a.geometry_projective_textures,
                                varying_capacity=a.geometry_varying_capacity,
                                joint_sample_inputs=a.geometry_joint_sample_inputs,
                                stage_precision=a.geometry_stage_precision)

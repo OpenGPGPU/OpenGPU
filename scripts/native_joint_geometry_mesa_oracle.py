@@ -1555,6 +1555,17 @@ def verify_gather_programs(code):
                 'original shader did not emit the four native gather taps')
 
 
+def verify_projective_programs(code):
+    require(len(code) == 5, 'incomplete linked projective program set')
+    for stage, program in enumerate(code):
+        operations = texture_program_outputs(program, stage, (4, 5, 28, 29))
+        require(operations == [(4, channel) for channel in range(4)],
+                f'original stage {stage} lost its checked projective sample')
+        divider = 0x18000053 if stage == 3 else 0x82001057
+        divisions = sum((word & 0xfe00707f) == divider for word, in struct.iter_unpack('<I', program))
+        require(divisions == 1, f'original stage {stage} did not compute its runtime reciprocal')
+
+
 def verify_compressed_programs(code):
     require(len(code) == 5, 'incomplete linked compressed texture program set')
     for stage, program in enumerate(code):
@@ -1741,7 +1752,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False,
                    border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
                    compressed_textures=False, compressed_format_set=None, wide_raster_shape=None, polygon_offset=False,
-                   texture_extents=False, varying_capacity=False, stage_precision=False):
+                   projective_textures=False, texture_extents=False, varying_capacity=False, stage_precision=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -1842,6 +1853,12 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                 texture_values = (bits(astc_linear((0xa0a0, 0x4040)[mip])), bits((1.0, -1.0)[mip]), 17 >> mip,
                                   bits(srgb_linear((0x20, 0x80)[mip])))
                 fragment_gather = bits(srgb_linear(68 * mip + 2))
+        elif projective_textures:
+            require(tessellation_domain in range(3), 'projective oracle requires the ordinary three-domain recipe')
+            ramp = 3 * (9, 4, 1)[tessellation_domain]
+            texture_values = (bits((70 + ramp + 5) / 255), bits((130 + ramp + 3) / 255), 4,
+                              bits((16 + ramp) / 255))
+            fragment_gather = bits((70 + ramp + 1) / 255)
         elif gather_textures:
             require(tessellation_domain in range(3), 'gather oracle requires the original three-domain recipe')
             texture_values = (gather_texel_value(tessellation_domain, 5, 1, 70),
@@ -2162,6 +2179,7 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            checked_textures=row.get('checkedTextures', False),
                                            buffer_textures=row.get('bufferTextures', False),
                                            gather_textures=row.get('gatherTextures', False),
+                                           projective_textures=row.get('projectiveTextures', False),
                                            compressed_textures=row.get('compressedTextures', False),
                                            compressed_format_set=row.get('compressedFormatSet'),
                                            layered_textures=row.get('layeredTextures', False),

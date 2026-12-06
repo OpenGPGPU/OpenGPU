@@ -51,3 +51,40 @@ so the prior oversized-payload argument keeps its meaning. Production RTL and
 ISA remain unchanged. The first run also retained a previous2D texel in volume
 slice0;clearing each reused allocation fixes the fixture without relaxing the
 independent oracle. Both retained failures precede this explicit profile.
+
+## Linked Gallium 2D projective sampling
+
+The checked five-stage graphics path lowers 2D texture projectors in Mesa
+NIR before TGSI emission. VS, TCS, TES and FS emit a vector reciprocal
+using `vfdiv.vv`. GS emits the scalar `fdiv.s`. The checked sampler receives
+the projected coordinates through its ordinary binding and LOD path.
+
+All three original Gallium PATCHES domains passed Linux ASan/UBSan DRM and
+Sv32 preflight. Each of the five linked stage programs retained one
+uniform-derived division and an ordinary checked 2D sample. The 70 host
+oracle tests passed. Actual GJP5 image verification, 3D projective resource
+binding, projected shadow comparison coverage and public GLES exposure remain
+pending.
+
+```sh
+python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
+python3.13 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+  --geometry-pixel-mask --geometry-projective-textures --build "$out/build"
+for domain in 0 1 2; do
+  mkdir "$out/preflight-$domain"
+  "$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight \
+    "$out/preflight-$domain" "--ordinary-gather-textures-$domain"
+done
+```
+
+The device recipe shares the 4×4 backing and sampler state of the gather
+fixture. Its independent image oracle selects the texel centers after
+division and checks the returned multisample attachments.
+
+```sh
+for domain in isoline triangle quad; do
+  python3.13 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
+    --timeout 10800 --ordinary-projective-textures "$domain"
+done
+```

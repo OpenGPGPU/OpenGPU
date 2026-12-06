@@ -21,6 +21,27 @@ static inline void opengpu_native_linked_geometry_exports(nir_shader *nir)
     NIR_PASS_V(nir, nir_lower_var_copies);
 }
 
+static inline void opengpu_native_linked_lower_projection(nir_shader *nir)
+{
+    nir_foreach_block(block, nir_shader_get_entrypoint(nir)) {
+        nir_foreach_instr(instruction, block) {
+            if (instruction->type != nir_instr_type_tex)
+                continue;
+            nir_tex_instr *texture = nir_instr_as_tex(instruction);
+            if (texture->sampler_dim == GLSL_SAMPLER_DIM_2D &&
+                nir_tex_instr_src_index(texture, nir_tex_src_projector) >= 0) {
+                /* Project the coordinates and shadow reference before the
+                 * checked sampler captures them and computes implicit LOD. */
+                nir_lower_tex_options options;
+                memset(&options, 0, sizeof(options));
+                options.lower_txp = 1u << GLSL_SAMPLER_DIM_2D;
+                nir_lower_tex(nir, &options);
+                return;
+            }
+        }
+    }
+}
+
 /* A TCS may also read its own box writes. Use the existing per-patch store
  * so the shader retains that behavior and the linker counts all eight
  * components. The rasterizer treats the hint as optional. */
