@@ -92,8 +92,9 @@ cases. The protected ABI6 ESSL 3.20 fixture drove
 `(1 + d) * (1 - d) - 1` with eight exactly representable values of `d`.
 All 128 lanes produced `-d²` for the fused output and zero for the precise
 separate operations at 1×, 2× and 4×. The emitted words passed the protected
-shader validator. This fixture checks compiler semantics on the CPU.
-A protected RTL draw of this fixture remains pending.
+shader validator. The same original shader passed protected GSS4 RTL
+draws at 1×, 2× and 4× with independent checks of the returned images
+and completion. [Results and reproduction](SAMPLE_RATE_SHADING.md#protected-fragment-fused-rounding).
 
 ```sh
 python3 -B scripts/test_native_sample_essl.py --sanitize \
