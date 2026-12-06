@@ -2839,6 +2839,8 @@ struct sample_resolve_fixture {
 
 static const struct sample_resolve_fixture sample_resolves[] = {
     {"rgba8", PIPE_FORMAT_R8G8B8A8_UNORM, 4, false, 0},
+    {"rgba8-srgb", PIPE_FORMAT_R8G8B8A8_SRGB, 4, false, 0},
+    {"rgba8-srgb-sample0", PIPE_FORMAT_R8G8B8A8_SRGB, 4, true, 0},
     {"rgba32f", PIPE_FORMAT_R32G32B32A32_FLOAT, 2, false, 0},
     {"rgba32f-sample0", PIPE_FORMAT_R32G32B32A32_FLOAT, 2, true, 0},
     {"d24s8", PIPE_FORMAT_Z24_UNORM_S8_UINT, 4, false, 4},
@@ -2850,6 +2852,12 @@ static void seed_resolve_source(uint8_t *dst, const struct sample_resolve_fixtur
     if (fixture->format == PIPE_FORMAT_R8G8B8A8_UNORM) {
         for (unsigned c = 0; c < 4; ++c)
             dst[c] = x + 3 * y + 11 * c + 4 * sample;
+    } else if (fixture->format == PIPE_FORMAT_R8G8B8A8_SRGB) {
+        const unsigned phase = ((x ^ y) + sample) & 3u;
+        dst[0] = (phase & 1u) ? 255 : 0;
+        dst[1] = phase == 0 ? 255 : 0;
+        dst[2] = phase != 3 ? 255 : 0;
+        dst[3] = x + 3 * y + 4 * sample;
     } else if (fixture->format == PIPE_FORMAT_Z24_UNORM_S8_UINT) {
         const uint32_t depth = 0x290000u + 257 * x + 65537 * y + 7 * sample;
         const uint32_t stencil = (0x53u + 5 * x + 7 * y + 11 * sample) & 255u;
@@ -2873,6 +2881,7 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     const unsigned samples = fixture->samples;
     const bool depth = fixture->depth_format != 0;
     const bool floating = format == PIPE_FORMAT_R32G32B32A32_FLOAT;
+    const bool srgb = format == PIPE_FORMAT_R8G8B8A8_SRGB;
     const unsigned bytes_per_sample = util_format_get_blocksize(format);
     struct pipe_resource image = {.target = PIPE_TEXTURE_2D, .format = format,
         .width0 = 20, .height0 = 19, .depth0 = 1, .array_size = 1,
@@ -2885,7 +2894,7 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     struct pipe_resource *destination = pipe->screen->resource_create(pipe->screen, &image);
     assert(source && destination);
     const unsigned source_pitch = (20 * samples * bytes_per_sample + 63u) & ~63u;
-    const unsigned destination_pitch = floating || opengpu_fp32_depth_format(format) ?
+    const unsigned destination_pitch = floating || srgb || opengpu_fp32_depth_format(format) ?
         (22 * bytes_per_sample + 63u) & ~63u : pipe_opengpu_resource_pitch(opengpu_resource(destination)->gpu);
     assert(destination_pitch >= 22 * bytes_per_sample);
     const unsigned width = 17, height = 17;
@@ -2898,6 +2907,8 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     resolve_expected.format = depth ? fixture->depth_format : OPENGPU_TEXTURE_FORMAT_RGBA8;
     if (floating)
         resolve_expected.format = fixture->sample_zero ? OPENGPU_TEXTURE_FORMAT_RGBA32UI : OPENGPU_TEXTURE_FORMAT_RGBA32F;
+    if (srgb)
+        resolve_expected.format = fixture->sample_zero ? OPENGPU_TEXTURE_FORMAT_RGBA8UI : OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8;
     resolve_expected.source_offset = 2 * source_pitch + samples * bytes_per_sample;
     resolve_expected.destination_offset = 3 * destination_pitch + 3 * bytes_per_sample;
     resolve_expected.source_bytes = (height - 1) * source_pitch + width * samples * bytes_per_sample;

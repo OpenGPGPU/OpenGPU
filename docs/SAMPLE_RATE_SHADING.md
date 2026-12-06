@@ -444,6 +444,13 @@ selection it compared the exact words from stored sample zero. The
 covers the application draw and color resolve on GSS4. Product timing remains
 pending.
 
+The same protected path accepts sRGB RGBA8. Its standard resolve averages RGB
+in linear light and alpha as normalized linear data. A sample-zero request uses
+the four-byte unsigned integer view to copy the original encoded sample.
+Both 4× sRGB cases passed Linux ASan/UBSan preflight on GSS3, GSS4 and GSS5
+with exact source and destination view checks across four tiles. Returned
+pixels on the device remain pending for these two cases.
+
 Run with the pinned Mesa and Linux compiler environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
 
@@ -460,9 +467,10 @@ The four-tile resolve fixtures use `native_sample_owner_controller.py
 --gallium-resolve CASE` with a qualified GSS3, GSS4 or GSS5 `native-sample` executor.
 Set the bridge command to the Linux `native-five-geometry --sample-resolve-live
 {ipc}/profile.bin {ipc} CASE` producer, with the IPC directory mounted writable.
-Select `rgba8` for 4× normalized averaging, `rgba32f` for 2× float averaging,
-`rgba32f-sample0` for 2× bitwise sample-zero selection, or `d24s8` for 4×
-packed depth and stencil selection. Both commands default to `rgba8`.
+Select `rgba8` for 4× normalized averaging, `rgba8-srgb` for 4× linear-light
+averaging, `rgba32f` for 2× float averaging, or `d24s8` for 4× packed depth and
+stencil selection. The `rgba8-srgb-sample0` and `rgba32f-sample0` cases check
+bitwise sample-zero selection. Both commands default to `rgba8`.
 The controller reads the original Sv32 views before launch and checks all 289
 resolved pixels, source and destination guards, GNY2 and acknowledged cleanup.
 For the indexed 4× draw, select `--gallium-draw` and use the bridge producer

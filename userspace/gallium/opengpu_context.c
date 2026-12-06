@@ -6699,7 +6699,7 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
          * storage width when the caller requests sample zero from a float
          * or normalized source.
          */
-        if (format == OPENGPU_TEXTURE_FORMAT_RGBA8)
+        if (format == OPENGPU_TEXTURE_FORMAT_RGBA8 || format == OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8)
             format = OPENGPU_TEXTURE_FORMAT_RGBA8UI;
         else if (format == OPENGPU_TEXTURE_FORMAT_RGBA32F)
             format = OPENGPU_TEXTURE_FORMAT_RGBA32UI;
