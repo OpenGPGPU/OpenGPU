@@ -2388,7 +2388,9 @@ int main(int argc, char **argv)
     if (!strcmp(option, "--multisample-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
     if (!strcmp(option, "--border-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_BORDER;
     if (!strcmp(option, "--sampler-arrays")) texture_recipe = JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
-    const int ordinary_arrays = draw_option_domain(option, "--ordinary-sampler-arrays-");
+    const int ordinary_array_attributes = draw_option_domain(option, "--ordinary-sampler-array-attributes-");
+    const int ordinary_arrays = ordinary_array_attributes >= 0 ? ordinary_array_attributes :
+        draw_option_domain(option, "--ordinary-sampler-arrays-");
     const int ordinary_buffer = draw_option_domain(option, "--ordinary-buffer-textures-");
     const int ordinary_ms = draw_option_domain(option, "--ordinary-multisample-textures-");
     const int ordinary_layered = draw_option_domain(option, "--ordinary-layered-textures-");
@@ -2482,7 +2484,8 @@ int main(int argc, char **argv)
     const bool paired = !strcmp(option, "--paired") || paired_full_patch || paired_mixed_patch ||
         paired_full_endpoints || paired_mixed_endpoints;
     const bool instance_divisor = !strcmp(option, "--instance-divisor");
-    const bool attribute_capacity = patch_attributes || attribute_domain >= 0 || !strcmp(option, "--attribute-capacity");
+    const bool attribute_capacity = patch_attributes || attribute_domain >= 0 || ordinary_array_attributes >= 0 ||
+        !strcmp(option, "--attribute-capacity");
     if (geometry_first && !paired)
         return 2;
     if (pair_recovery && !(geometry_first && patch_endpoints && gjp4_profile))
@@ -2504,7 +2507,8 @@ int main(int argc, char **argv)
               "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
               "--ordinary-full-patch-N|--ordinary-mixed-patch-N|"
               "--ordinary-full-patch-attributes-N|--ordinary-mixed-patch-attributes-N|"
-              "--ordinary-sampler-arrays-N|--ordinary-buffer-textures-N|--ordinary-multisample-textures-N|"
+              "--ordinary-sampler-arrays-N|--ordinary-sampler-array-attributes-N|"
+              "--ordinary-buffer-textures-N|--ordinary-multisample-textures-N|"
               "--ordinary-layered-textures-N|--ordinary-gather-textures-N|--ordinary-shadow-gather-textures-N|"
               "--ordinary-compressed-textures-N|"
               "--ordinary-border-textures-N|"

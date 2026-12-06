@@ -640,7 +640,7 @@ def main():
         a.geometry_indexed_blend or a.geometry_advanced_blend) and (
             not a.joint_geometry_producer or not a.geometry_pixel_mask or
             a.geometry_feedback or a.geometry_full_patch or a.geometry_mixed_patch or a.geometry_uniform_rebind or
-            a.geometry_vertex_mutation or a.geometry_attribute_capacity):
+            a.geometry_vertex_mutation or (a.geometry_attribute_capacity and not a.geometry_sampler_arrays)):
         ap.error('the geometry texture and blend cases require the standard joint geometry pixel mask producer')
     if a.five_chain_handoff:a.five_chain_only=True
     out=a.build.resolve();out.mkdir(parents=True,exist_ok=a.reuse_objects)
