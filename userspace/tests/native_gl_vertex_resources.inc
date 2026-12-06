@@ -4,24 +4,63 @@
 #include "frontend/api.h"
 #include "mapi/glapi/glapi.h"
 
-enum { GL_ATTRIBUTES = 16, GL_ATTRIBUTE_OFFSET = 64, GL_COLOR_TARGETS = 4 };
-enum gl_draw_case { GL_VERTEX_CAPACITY, GL_DRAW_BUFFERS, GL_SPARSE_DRAW_BUFFERS };
+enum { GL_ATTRIBUTES = 16, GL_ATTRIBUTE_OFFSET = 64, GL_COLOR_TARGETS = 4,
+       GL_VARYING_SLOTS = 16, GL_VARYING_VIEWPORT = 8 };
+enum gl_draw_case { GL_VERTEX_CAPACITY, GL_DRAW_BUFFERS, GL_SPARSE_DRAW_BUFFERS, GL_VARYING_CAPACITY };
 
 static const float gl_positions[] = {
     -1.0f, -1.0f, 0.0f, 1.0f,
      3.0f, -1.0f, 0.0f, 1.0f,
     -1.0f,  3.0f, 0.0f, 1.0f,
 };
+static const float gl_varying_positions[] = {
+    -1.0f, -1.0f, 0.0f, 1.0f,
+     2.0f, -2.0f, 1.0f, 2.0f,
+    -4.0f,  4.0f, -1.0f, 4.0f,
+};
 static unsigned gl_color_handles[GL_COLOR_TARGETS];
 static enum gl_draw_case gl_case;
+
+static unsigned gl_color_targets(void)
+{
+    return gl_case == GL_VERTEX_CAPACITY ? 1 : GL_COLOR_TARGETS;
+}
 
 static unsigned active_gl_colors(void)
 {
     switch (gl_case) {
+    case GL_VARYING_CAPACITY:
     case GL_DRAW_BUFFERS: return 0xf;
     case GL_SPARSE_DRAW_BUFFERS: return 0xa;
     default: return 1;
     }
+}
+
+static unsigned varying_component(unsigned slot, unsigned vertex, unsigned channel)
+{
+    if (slot < GL_VARYING_SLOTS - 1)
+        return 9 + (5 * slot + 3 * channel) % 37 + vertex * (3 + (slot + 2 * channel) % 7);
+    const int base[] = {25, 34, 47, 55};
+    return base[channel] + (int)gl_varying_positions[4 * vertex + channel];
+}
+
+static unsigned gl_attribute_values(unsigned binding, unsigned attributes, float values[12])
+{
+    if (binding + 1 == attributes) {
+        const float *position = gl_case == GL_VARYING_CAPACITY ? gl_varying_positions : gl_positions;
+        memcpy(values, position, sizeof(gl_positions));
+        return 4;
+    }
+    if (gl_case == GL_VARYING_CAPACITY) {
+        for (unsigned vertex = 0; vertex < 3; vertex++)
+            for (unsigned channel = 0; channel < 4; channel++)
+                values[4 * vertex + channel] =
+                    varying_component(binding, vertex, channel) * (1u << (binding % 4)) / 1024.0f;
+        return 4;
+    }
+    for (unsigned vertex = 0; vertex < 3; vertex++)
+        values[vertex] = (float)(binding + 1) / 256.0f;
+    return 1;
 }
 
 static int gl_manager_param(struct st_manager *manager, enum st_manager_param param)
@@ -39,18 +78,24 @@ static int submit_gl_vertex_draw(unsigned long ioctl, void *argument)
     const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
     const struct opengpu_typed_fragment_state *state = (const void *)(uintptr_t)request->states;
     assert(!plan->indices.handle && state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_COLORMASK_WORD] == 15);
+    if (gl_case == GL_VARYING_CAPACITY) {
+        const struct opengpu_native_binned_draw *draw = (const void *)(uintptr_t)request->draws;
+        const unsigned mask = OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_VARYINGMASK_WORD;
+        const unsigned flat = OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_FLATMASK_WORD;
+        assert(draw->words[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_VARYINGSLOTS_WORD] == GL_VARYING_SLOTS);
+        assert(draw->words[mask] == UINT32_MAX && draw->words[mask + 1] == UINT32_MAX);
+        assert(!draw->words[flat] && !draw->words[flat + 1]);
+        assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VARYINGSLOTS_WORD] == GL_VARYING_SLOTS);
+    }
     const unsigned attributes = gl_case == GL_SPARSE_DRAW_BUFFERS ? 1 : GL_ATTRIBUTES;
     for (unsigned i = 0; i < attributes; i++) {
         const struct drm_opengpu_compute_uniform_view *binding = &plan->bindings[i];
-        const float value = (float)(i + 1) / 256.0f;
-        const float values[] = {value, value, value};
-        const bool position = i + 1 == attributes;
-        const size_t bytes = position ? sizeof(gl_positions) : sizeof(values);
+        float values[12];
+        const size_t bytes = 3 * sizeof(float) * gl_attribute_values(i, attributes, values);
         assert(binding->handle > 0 && binding->handle < next_bo && bos[binding->handle].data);
         assert(binding->offset == GL_ATTRIBUTE_OFFSET && binding->bytes == bytes);
         assert(binding->offset + bytes <= bos[binding->handle].size);
-        assert(!memcmp(bos[binding->handle].data + binding->offset,
-                       position ? gl_positions : values, bytes));
+        assert(!memcmp(bos[binding->handle].data + binding->offset, values, bytes));
         for (unsigned j = 0; j < i; j++)
             assert(plan->bindings[j].handle != binding->handle);
     }
@@ -89,8 +134,7 @@ static int wait_gl_vertex_draw(unsigned handle, int *status)
     if (!sample_live_directory)
         return sample_fixture_wait(handle, status);
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
-    native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, gl_color_handles,
-        gl_case == GL_DRAW_BUFFERS ? GL_COLOR_TARGETS : 1);
+    native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, gl_color_handles, gl_color_targets());
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     sample_expected.waits++;
@@ -114,6 +158,80 @@ static GLuint compile_gl_shader(GLenum type, const char *source)
     return shader;
 }
 
+static GLuint link_gl_program(const char *vertex, const char *fragment, unsigned attributes, const char *link_failure)
+{
+    GLuint program = glCreateProgram();
+    GLuint vs = compile_gl_shader(GL_VERTEX_SHADER, vertex);
+    GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER, fragment);
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    for (unsigned i = 0; i < attributes; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "a%u", i);
+        glBindAttribLocation(program, i, name);
+    }
+    glLinkProgram(program);
+    GLint linked;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char message[4096];
+        glGetProgramInfoLog(program, sizeof(message), NULL, message);
+        fprintf(stderr, "%s\n", message);
+        if (link_failure)
+            assert(strstr(message, link_failure));
+    }
+    assert(!!linked == !link_failure && glGetError() == GL_NO_ERROR);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    return program;
+}
+
+static void varying_shader_sources(char vertex[1024], char fragment[1024], bool overflow)
+{
+    const char *size = overflow ? "gl_MaxVaryingVectors+1" : "gl_MaxVaryingVectors";
+    int length = snprintf(vertex, 1024,
+        "attribute vec4 a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15;"
+        "varying highp vec4 p[%s];void main(){gl_Position=a15;"
+        "p[0]=a0;p[1]=a1;p[2]=a2;p[3]=a3;p[4]=a4;p[5]=a5;p[6]=a6;p[7]=a7;"
+        "p[8]=a8;p[9]=a9;p[10]=a10;p[11]=a11;p[12]=a12;p[13]=a13;p[14]=a14;"
+        "p[15]=a15;%s}",
+        size, overflow ? "p[16]=a0.yzwx*0.5;" : "");
+    assert(length > 0 && length < 1024);
+    length = snprintf(fragment, 1024, "#extension GL_EXT_draw_buffers : require\n"
+        "precision highp float;varying highp vec4 p[%s];void main(){"
+        "gl_FragData[0]=p[0]+p[1].yzwx+p[2].zwxy+p[3].wxyz;"
+        "gl_FragData[1]=p[4]+p[5].yzwx+p[6].zwxy+p[7].wxyz;"
+        "gl_FragData[2]=p[8]+p[9].yzwx+p[10].zwxy+p[11].wxyz;"
+        "gl_FragData[3]=p[12]+p[13].yzwx+p[14].zwxy+"
+        "(p[15].wxyz+vec4(55.0,25.0,34.0,47.0))*0.0078125;%s}",
+        size, overflow ? "gl_FragData[3]+=p[16];" : "");
+    assert(length > 0 && length < 1024);
+}
+
+static void gl_expected_pixel(unsigned slot, unsigned x, unsigned y, GLubyte pixel[4])
+{
+    if (gl_case != GL_VARYING_CAPACITY) {
+        const GLubyte expected[GL_COLOR_TARGETS][4] = {
+            {28, 32, 36, 24}, {32, 28, 24, 36}, {36, 28, 24, 32}, {24, 28, 32, 36},
+        };
+        memcpy(pixel, expected[slot], 4);
+        return;
+    }
+
+    /* Pixel centers in the lower 4x4 of the 8x8 viewport. Barycentrics
+     * divided by W=1,2,4 have the common denominator 64. */
+    const unsigned weights[] = {4 * (14 - 2 * x - 2 * y), 2 * (2 * x + 1), 2 * y + 1};
+    const unsigned denominator = 1024 * (weights[0] + weights[1] + weights[2]);
+    for (unsigned channel = 0; channel < 4; channel++) {
+        unsigned total = 0;
+        for (unsigned vertex = 0; vertex < 3; vertex++)
+            for (unsigned term = 0; term < 4; term++)
+                total += weights[vertex] * (1u << term) *
+                    varying_component(4 * slot + term, vertex, (channel + term) % 4);
+        pixel[channel] = (GLubyte)((510 * total + denominator) / (2 * denominator));
+    }
+}
+
 static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 {
     session = native_sample_preflight_session(opengpu_gallium_context_id(pipe), &sample_profile);
@@ -125,15 +243,24 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
     native_sync_wait = wait_gl_vertex_draw;
 
     const bool sparse = gl_case == GL_SPARSE_DRAW_BUFFERS;
+    const bool varying = gl_case == GL_VARYING_CAPACITY;
     const unsigned attributes = sparse ? 1 : GL_ATTRIBUTES;
-    const unsigned targets = gl_case == GL_VERTEX_CAPACITY ? 1 : GL_COLOR_TARGETS;
+    const unsigned targets = gl_color_targets();
     const char *vertex = sparse ? "attribute vec4 a0; void main(){gl_Position=a0;}" :
         "attribute float a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14;"
         "attribute vec4 a15; varying vec4 p0,p1,p2,p3;"
         "void main(){gl_Position=a15;p0=vec4(a0,a1,a2,a3);p1=vec4(a4,a5,a6,a7);"
         "p2=vec4(a8,a9,a10,a11);p3=vec4(a12,a13,a14,0.0);}";
     const char *fragment;
-    if (sparse) {
+    char varying_vertex[1024], varying_fragment[1024];
+    if (varying) {
+        varying_shader_sources(varying_vertex, varying_fragment, true);
+        glDeleteProgram(link_gl_program(varying_vertex, varying_fragment, attributes,
+                                       "too many input vectors (17 > 16)"));
+        varying_shader_sources(varying_vertex, varying_fragment, false);
+        vertex = varying_vertex;
+        fragment = varying_fragment;
+    } else if (sparse) {
         fragment = "precision highp float;void main(){gl_FragColor=vec4(0.125,0.25,0.5,1.0);}";
     } else if (gl_case == GL_DRAW_BUFFERS) {
         fragment = "#extension GL_EXT_draw_buffers : require\n"
@@ -145,25 +272,7 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
         fragment = "precision highp float;varying vec4 p0,p1,p2,p3;"
             "void main(){gl_FragColor=p0+p1+p2+p3;}";
     }
-    GLuint program = glCreateProgram();
-    GLuint vs = compile_gl_shader(GL_VERTEX_SHADER, vertex);
-    GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER, fragment);
-    glAttachShader(program, vs);
-    glAttachShader(program, fs);
-    for (unsigned i = 0; i < attributes; i++) {
-        char name[8];
-        snprintf(name, sizeof(name), "a%u", i);
-        glBindAttribLocation(program, i, name);
-    }
-    glLinkProgram(program);
-    GLint linked;
-    glGetProgramiv(program, GL_LINK_STATUS, &linked);
-    if (!linked) {
-        char message[4096];
-        glGetProgramInfoLog(program, sizeof(message), NULL, message);
-        fprintf(stderr, "%s\n", message);
-    }
-    assert(linked && glGetError() == GL_NO_ERROR);
+    GLuint program = link_gl_program(vertex, fragment, attributes, NULL);
     glUseProgram(program);
 
     GLuint framebuffer, colors[GL_COLOR_TARGETS];
@@ -207,26 +316,20 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
         assert(glGetAttribLocation(program, name) == (GLint)i);
         glBindBuffer(GL_ARRAY_BUFFER, buffers[i]);
         float data[GL_ATTRIBUTE_OFFSET / sizeof(float) + ARRAY_SIZE(gl_positions)] = {0};
-        const bool position = i + 1 == attributes;
-        const unsigned count = position ? ARRAY_SIZE(gl_positions) : 3u;
-        for (unsigned n = 0; n < count; n++)
-            data[GL_ATTRIBUTE_OFFSET / sizeof(float) + n] = position ? gl_positions[n] : (float)(i + 1) / 256.0f;
-        glBufferData(GL_ARRAY_BUFFER, GL_ATTRIBUTE_OFFSET + sizeof(float) * count, data, GL_STATIC_DRAW);
-        glVertexAttribPointer(i, position ? 4 : 1, GL_FLOAT, GL_FALSE, 0, (const void *)(uintptr_t)GL_ATTRIBUTE_OFFSET);
+        const unsigned components = gl_attribute_values(i, attributes, data + GL_ATTRIBUTE_OFFSET / sizeof(float));
+        glBufferData(GL_ARRAY_BUFFER, GL_ATTRIBUTE_OFFSET + 3 * sizeof(float) * components, data, GL_STATIC_DRAW);
+        glVertexAttribPointer(i, components, GL_FLOAT, GL_FALSE, 0, (const void *)(uintptr_t)GL_ATTRIBUTE_OFFSET);
         glEnableVertexAttribArray(i);
     }
     assert(glGetError() == GL_NO_ERROR);
     glEnableVertexAttribArray(GL_ATTRIBUTES);
     assert(glGetError() == GL_INVALID_VALUE);
-    glViewport(0, 0, WIDTH, HEIGHT);
+    glViewport(0, 0, varying ? GL_VARYING_VIEWPORT : WIDTH, varying ? GL_VARYING_VIEWPORT : HEIGHT);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glFinish();
     assert(sample_expected.submits == 1 && sample_expected.waits == 1 && glGetError() == GL_NO_ERROR);
     if (sample_live_directory) {
         GLubyte pixels[WIDTH * HEIGHT * 4];
-        const GLubyte expected[GL_COLOR_TARGETS][4] = {
-            {28, 32, 36, 24}, {32, 28, 24, 36}, {36, 28, 24, 32}, {24, 28, 32, 36},
-        };
         GLuint read_framebuffer;
         glGenFramebuffers(1, &read_framebuffer);
         glBindFramebuffer(GL_FRAMEBUFFER, read_framebuffer);
@@ -237,7 +340,9 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
             assert(glGetError() == GL_NO_ERROR);
             for (unsigned i = 0; i < WIDTH * HEIGHT; i++) {
                 const GLubyte *color = pixels + 4 * i;
-                if (memcmp(color, expected[slot], sizeof(expected[slot]))) {
+                GLubyte expected[4];
+                gl_expected_pixel(slot, i % WIDTH, i / WIDTH, expected);
+                if (memcmp(color, expected, sizeof(expected))) {
                     fprintf(stderr, "GLES attachment %u pixel (%u, %u) returned %u %u %u %u\n",
                             slot, i % WIDTH, i / WIDTH, color[0], color[1], color[2], color[3]);
                     assert(!"GLES readback differs from original fragment outputs");
@@ -250,8 +355,6 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
     glDeleteBuffers(attributes, buffers);
     glUseProgram(0);
     glDeleteProgram(program);
-    glDeleteShader(vs);
-    glDeleteShader(fs);
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(targets, colors);
     assert(glGetError() == GL_NO_ERROR);
@@ -263,6 +366,8 @@ int main(int argc, char **argv)
         gl_case = GL_DRAW_BUFFERS;
     else if (argc >= 2 && !strcmp(argv[1], "--sparse-draw-buffers"))
         gl_case = GL_SPARSE_DRAW_BUFFERS;
+    else if (argc >= 2 && !strcmp(argv[1], "--varying-capacity"))
+        gl_case = GL_VARYING_CAPACITY;
     if (gl_case != GL_VERTEX_CAPACITY) {
         argc--;
         argv++;
@@ -294,8 +399,12 @@ int main(int argc, char **argv)
     glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS_EXT, &color_attachments);
     assert(glGetError() == GL_NO_ERROR && draw_buffers == (argc >= 2 ? GL_COLOR_TARGETS : 1));
     assert(color_attachments == draw_buffers);
-    printf("%s reports GL_MAX_VERTEX_ATTRIBS=%d, GL_MAX_DRAW_BUFFERS=%d, GL_MAX_COLOR_ATTACHMENTS=%d\n",
-           (const char *)glGetString(GL_VERSION), limit, draw_buffers, color_attachments);
+    GLint varyings = 0;
+    glGetIntegerv(GL_MAX_VARYING_VECTORS, &varyings);
+    assert(glGetError() == GL_NO_ERROR && varyings == (argc >= 2 ? GL_VARYING_SLOTS : 8));
+    printf("%s reports GL_MAX_VERTEX_ATTRIBS=%d, GL_MAX_DRAW_BUFFERS=%d, GL_MAX_COLOR_ATTACHMENTS=%d, "
+           "GL_MAX_VARYING_VECTORS=%d\n",
+           (const char *)glGetString(GL_VERSION), limit, draw_buffers, color_attachments, varyings);
     if (argc >= 2)
         draw_gl_vertex_capacity(context->pipe);
 
@@ -311,12 +420,12 @@ int main(int argc, char **argv)
     }
     no_leaks();
     if (sample_live_directory)
-        printf("Public GLES draw matched sixteen vertex bindings, %d image readbacks and observed context cleanup.\n",
-               gl_case == GL_DRAW_BUFFERS ? draw_buffers : 1);
+        printf("Public GLES draw matched sixteen vertex bindings, %u image readbacks and observed context cleanup.\n",
+               gl_color_targets());
     else if (gl_case == GL_SPARSE_DRAW_BUFFERS)
         puts("Public GLES sparse draw buffers matched color slots 1 and 3, scissored clear and modeled retirement.");
     else if (argc >= 2)
-        printf("Public GLES draw checked sixteen vertex bindings, %d color targets and modeled retirement.\n",
-               gl_case == GL_DRAW_BUFFERS ? draw_buffers : 1);
+        printf("Public GLES draw checked sixteen vertex bindings, %u color targets and modeled retirement.\n",
+               gl_color_targets());
     return 0;
 }

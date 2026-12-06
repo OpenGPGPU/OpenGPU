@@ -263,22 +263,26 @@ def main():
                       help='replay the original GLES draw using all sixteen vertex attributes and bindings')
     mode.add_argument('--public-gl-draw-buffers', action='store_true',
                       help='replay a GLES draw using four color attachments and sixteen vertex bindings')
+    mode.add_argument('--public-gl-varying-capacity', action='store_true',
+                      help='replay sixteen perspective-interpolated GLES varyings into four color attachments')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
 
-    if args.public_gl_vertex_capacity or args.public_gl_draw_buffers:
+    if args.public_gl_vertex_capacity or args.public_gl_draw_buffers or args.public_gl_varying_capacity:
         if args.program or args.samples:
             parser.error('the public GLES draw uses its own programs and sample count')
         profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
         require(profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE),
                 'public GLES capacity requires a guarded ordinary sample owner')
-        color_count = 4 if args.public_gl_draw_buffers else 1
+        color_count = 1 if args.public_gl_vertex_capacity else 4
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=partial(verify_gl_vertex_capacity, owner_profile=profile, color_count=color_count),
+            verify_case=partial(verify_gl_vertex_capacity, owner_profile=profile, color_count=color_count,
+                                varying_capacity=args.public_gl_varying_capacity),
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
-        print(f'Public GLES draw matched sixteen vertex bindings, pixels in {color_count} color targets, '
+        varying = ', sixty-four perspective-interpolated components' if args.public_gl_varying_capacity else ''
+        print(f'Public GLES draw matched sixteen vertex bindings{varying}, pixels in {color_count} color targets, '
               'GNY2 and observed context cleanup: PASS')
         return
 
