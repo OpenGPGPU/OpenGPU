@@ -72,6 +72,15 @@ static void check_graphics_resource_limits(void)
     struct opengpu_screen legacy = {0};
     struct opengpu_screen sample = {.sample_frame = {.width = 640, .colors = 4}};
     struct opengpu_screen joint = {.joint_frame = {.width = 640, .colors = 4}};
+    sample.sample_runtime.limits.frame.words[OPENGPU_NATIVE_BINNED_HOST_VARYINGS_WORD] =
+        16u << OPENGPU_NATIVE_BINNED_HOST_VARYINGS_SHIFT;
+    assert(screen_get_param(&legacy.base, PIPE_CAP_MAX_VARYINGS) == 8);
+    assert(screen_get_param(&joint.base, PIPE_CAP_MAX_VARYINGS) == 8);
+    assert(screen_get_param(&sample.base, PIPE_CAP_MAX_VARYINGS) == 16);
+    assert(screen_get_shader_param(&sample.base, PIPE_SHADER_VERTEX, PIPE_SHADER_CAP_MAX_OUTPUTS) == 16);
+    assert(screen_get_shader_param(&sample.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_INPUTS) == 16);
+    assert(screen_get_shader_param(&joint.base, PIPE_SHADER_VERTEX, PIPE_SHADER_CAP_MAX_OUTPUTS) == 4);
+    assert(screen_get_shader_param(&joint.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_INPUTS) == 4);
     assert(screen_get_param(&sample.base, PIPE_CAP_MAX_RENDER_TARGETS) == 4);
     assert(screen_get_param(&joint.base, PIPE_CAP_MAX_RENDER_TARGETS) == 1);
     assert(screen_get_shader_param(&sample.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_OUTPUTS) == 4);

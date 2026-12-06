@@ -23,7 +23,8 @@ static struct opengpu_native_runtime compiler_runtime(const struct opengpu_nativ
     const unsigned pixel_mask = opengpu_native_sample_pixel_mask(&r->limits)
         ? (1u << OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION) : 0;
     return (struct opengpu_native_runtime){.frame=r->limits.frame,.shader={
-        .capacity=r->limits.capacity,.attributes=16,.bindings=16,.varyings=16,.colors=4,
+        .capacity=r->limits.capacity,.attributes=16,.bindings=16,
+        .varyings=opengpu_native_sample_varying_slots(r),.colors=4,
         .vertex_versions=OPENGPU_NATIVE_LAYOUT_VERTEX_VERSIONS,
         .fragment_versions=OPENGPU_NATIVE_LAYOUT_FRAGMENT_VERSIONS |
             (1u<<OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE) | pixel_mask}};
