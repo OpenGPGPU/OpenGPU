@@ -577,7 +577,7 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
     const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_SHADOWCUBE_ARRAY;
-    const bool cube = cube_array || in->Texture.Texture == TGSI_TEXTURE_CUBE;
+    const bool has_z = cube_array || in->Texture.Texture == TGSI_TEXTURE_CUBE || in->Texture.Texture == TGSI_TEXTURE_3D;
     const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_SHADOW2D_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY_MSAA;
@@ -595,10 +595,10 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         if (buffer) splat(b, 27, 0);
         custom1_vector(b, 3, 0, 0, 26, 27);
         unsigned z = 27;
-        if (cube || array) {
+        if (has_z || array) {
             z = 26;
-            if (!cube) splat(b, z, 0);
-            if ((cube && source(b, coord, 2, z, false)) ||
+            if (!has_z) splat(b, z, 0);
+            if ((has_z && source(b, coord, 2, z, false)) ||
                 (array && source(b, coord, cube_array ? 3 : 2, 27, false)))
                 return -1;
             if (!array) splat(b, 27, 0);

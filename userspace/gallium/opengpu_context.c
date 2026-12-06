@@ -5079,6 +5079,7 @@ static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool s
     const bool cube = binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE ||
         binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
     const bool depth = binding->view.format == OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16;
+    const bool volume = binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_3D;
     const bool nearest_only = integer || (depth && !shadow);
     if (state->unnormalized_coords || state->max_anisotropy > 1 || state->lod_bias ||
         state->reduction_mode != PIPE_TEX_REDUCTION_WEIGHTED_AVERAGE ||
@@ -5089,7 +5090,8 @@ static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool s
             state->mag_img_filter != PIPE_TEX_FILTER_NEAREST || state->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)))
         return false;
     const int wrap_s = joint_sampler_wrap(state->wrap_s), wrap_t = joint_sampler_wrap(state->wrap_t);
-    if (wrap_s < 0 || wrap_t < 0)
+    const int wrap_r = volume ? joint_sampler_wrap(state->wrap_r) : 0;
+    if (wrap_s < 0 || wrap_t < 0 || wrap_r < 0)
         return false;
     const unsigned mip_filter = state->min_mip_filter == PIPE_TEX_MIPFILTER_NONE ? 0 :
         state->min_mip_filter == PIPE_TEX_MIPFILTER_NEAREST ? 2 : 4;
@@ -5097,12 +5099,13 @@ static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool s
     binding->view.mag_filter = state->mag_img_filter;
     binding->view.wrap_s = wrap_s;
     binding->view.wrap_t = wrap_t;
+    binding->view.wrap_r = wrap_r;
     binding->view.compare_enable = shadow;
     binding->view.compare_function = shadow ? state->compare_func : OPENGPU_TEXTURE_SAMPLER_COMPARE_NEVER;
     memcpy(&binding->view.min_lod_bits, &state->min_lod, sizeof(state->min_lod));
     memcpy(&binding->view.max_lod_bits, &state->max_lod, sizeof(state->max_lod));
     binding->has_border_color = wrap_s == OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER ||
-        wrap_t == OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER;
+        wrap_t == OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER || wrap_r == OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER;
     if (binding->has_border_color) {
         if (state->border_color_is_integer != integer)
             return false;
@@ -5149,17 +5152,19 @@ static bool capture_joint_mips(const struct pipe_sampler_view *view, unsigned ta
     const unsigned planes = last_layer - first_layer + 1u;
     const bool cube = target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE ||
         target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
+    const bool volume = target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_3D;
     const unsigned layers = cube ? planes / 6u : planes;
     const struct opengpu_image_level *first = &image->level[first_level], *last = &image->level[last_level];
     const uint64_t offset = first->offset + (uint64_t)first_layer * first->plane_pitch;
     const unsigned rows = opengpu_gallium_block_count(last->height, image->block_height);
     const unsigned columns = opengpu_gallium_block_count(last->width, image->block_width);
-    const uint64_t end = last->offset + (uint64_t)last_layer * last->plane_pitch +
+    const unsigned last_plane = volume ? last->depth - 1u : last_layer;
+    const uint64_t end = last->offset + (uint64_t)last_plane * last->plane_pitch +
         (uint64_t)(rows - 1) * last->row_pitch + (uint64_t)columns * image->block_bytes;
     binding->texels = (struct opengpu_native_joint_view){texture, offset, end - offset};
     binding->view = (struct drm_opengpu_compute_texture_view){
         .target = target, .format = image->format, .width = texture->width0, .height = texture->height0,
-        .depth = 1, .layers = layers, .base_level = first_level, .max_level = last_level,
+        .depth = texture->depth0, .layers = layers, .base_level = first_level, .max_level = last_level,
         .swizzle_version = 1, .swizzle = {view->swizzle_r, view->swizzle_g, view->swizzle_b, view->swizzle_a},
         .level_count = last_level - first_level + 1,
     };
@@ -5167,9 +5172,10 @@ static bool capture_joint_mips(const struct pipe_sampler_view *view, unsigned ta
         const struct opengpu_image_level *level = &image->level[i];
         binding->view.levels[i - first_level] = (struct drm_opengpu_compute_texture_level){
             .offset = level->offset + (uint64_t)first_layer * level->plane_pitch - offset,
-            .level = i, .width = level->width, .height = level->height, .depth = 1, .layers = layers,
+            .level = i, .width = level->width, .height = level->height, .depth = level->depth, .layers = layers,
             .row_pitch = level->row_pitch, .block_bytes = image->block_bytes,
-            .layer_pitch = target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D ? 0 : level->plane_pitch,
+            .slice_pitch = volume ? level->plane_pitch : 0,
+            .layer_pitch = volume || target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D ? 0 : level->plane_pitch,
             .flags = image->block_4x4 ? OPENGPU_COMPUTE_TEXTURE_LEVEL_BLOCK_4X4 : 0,
         };
     }

@@ -86,6 +86,7 @@ static inline unsigned opengpu_checked_texture_size_mask(unsigned target)
     case TGSI_TEXTURE_SHADOW2D:
     case TGSI_TEXTURE_2D_MSAA: return 3u;
     case TGSI_TEXTURE_2D_ARRAY:
+    case TGSI_TEXTURE_3D:
     case TGSI_TEXTURE_SHADOW2D_ARRAY:
     case TGSI_TEXTURE_2D_ARRAY_MSAA:
     case TGSI_TEXTURE_SHADOWCUBE_ARRAY:
@@ -130,6 +131,8 @@ static inline bool opengpu_checked_texture_token(unsigned opcode, const struct t
         return function == 4 && texture->ReturnType == TGSI_RETURN_TYPE_FLOAT;
     if (texture->Texture == TGSI_TEXTURE_BUFFER)
         return function == 5;
+    if (texture->Texture == TGSI_TEXTURE_3D)
+        return (function == 4 || function == 5) && texture->ReturnType == TGSI_RETURN_TYPE_FLOAT;
     return function && (texture->Texture == TGSI_TEXTURE_2D || texture->Texture == TGSI_TEXTURE_2D_ARRAY);
 }
 
@@ -215,7 +218,7 @@ static inline int opengpu_checked_texture_view(struct opengpu_checked_texture_vi
 {
     struct opengpu_checked_gather_shape shape;
     if (first > last || last >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE ||
-        (target != TGSI_TEXTURE_BUFFER && !opengpu_checked_texture_multisample(target) &&
+        (target != TGSI_TEXTURE_BUFFER && target != TGSI_TEXTURE_3D && !opengpu_checked_texture_multisample(target) &&
          !opengpu_checked_gather_decode_shape(target, &shape)))
         return -1;
     const uint32_t mask = (UINT32_MAX << first) & (UINT32_MAX >> (31u - last));
