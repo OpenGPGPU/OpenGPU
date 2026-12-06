@@ -1401,7 +1401,7 @@ def main():
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked all 16 vertex attributes, 16 sampler bindings '
               'and 12 uniform blocks per graphics stage, four multisampled attachments and retirement on GJP5.')
     elif args.ordinary_varying_capacity:
-        print('Original Gallium triangle PATCHES draw checked 60 linked GS/FS components, 16 vertex attributes, '
+        print('Original Gallium triangle PATCHES draw checked 60 linked GS/FS components, 16 vertex attributes and bindings, '
               '16 samplers and 12 uniform blocks per stage, four multisampled attachments and '
               'acknowledged retirement on GJP5.')
     elif texture_extents:

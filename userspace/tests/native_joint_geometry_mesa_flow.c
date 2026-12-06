@@ -700,20 +700,25 @@ static struct opengpu_native_joint_view extra_vertex_attributes(struct pipe_scre
 }
 
 static void *bind_draw_attributes(struct pipe_context *pipe, const struct opengpu_native_joint_view *extra,
-                                  unsigned divisor)
+                                  unsigned divisor, bool split_bindings)
 {
     struct pipe_vertex_element elements[WIDE_ATTRIBUTES] = {
         {.vertex_buffer_index = 15, .src_format = PIPE_FORMAT_R32G32B32A32_FLOAT, .instance_divisor = divisor},
     };
     if (extra) {
-        const struct pipe_vertex_buffer buffer = {
-            .stride = AUX_VERTEX_BYTES, .buffer_offset = extra->offset, .buffer.resource = extra->resource,
-        };
-        pipe->set_vertex_buffers(pipe, 14, 1, 0, false, &buffer);
+        struct pipe_vertex_buffer buffers[WIDE_ATTRIBUTES - 1];
+        const unsigned count = split_bindings ? ARRAY_SIZE(buffers) : 1;
+        for (unsigned binding = 0; binding < count; ++binding)
+            buffers[binding] = (struct pipe_vertex_buffer){
+                .stride = AUX_VERTEX_BYTES, .buffer_offset = extra->offset + binding * 16,
+                .buffer.resource = extra->resource,
+            };
+        pipe->set_vertex_buffers(pipe, split_bindings ? 0 : 14, count, 0, false, buffers);
         for (unsigned slot = 1; slot < ARRAY_SIZE(elements); ++slot)
             elements[slot] = (struct pipe_vertex_element){
-                .vertex_buffer_index = 14, .src_format = PIPE_FORMAT_R32G32B32A32_UINT,
-                .src_offset = (slot - 1) * 4 * sizeof(uint32_t),
+                .vertex_buffer_index = split_bindings ? slot - 1 : 14,
+                .src_format = PIPE_FORMAT_R32G32B32A32_UINT,
+                .src_offset = split_bindings ? 0 : (slot - 1) * 16,
             };
     }
     void *state = pipe->create_vertex_elements_state(pipe, extra ? ARRAY_SIZE(elements) : 1, elements);
@@ -1272,11 +1277,19 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         shader.vertex_layout.attributes == attributes);
     if (varying_capacity) {
         const uint64_t expected_varyings = UINT64_C(0xf0ffffffffffffff);
+        struct pipe_screen *screen = pipe->screen;
         assert(shader.geometry.layout.output_components == 64 && !shader.geometry.layout.builtin_output_mask);
         assert(shader.fragment.metadata.varying_slots == 16 &&
             shader.fragment.metadata.varying_mask == expected_varyings &&
             shader.fragment.metadata.flat_mask == expected_varyings &&
             shader.fragment.metadata.output_color_mask == 15);
+        assert(screen->get_param(screen, PIPE_CAP_MAX_VERTEX_BUFFERS) == WIDE_ATTRIBUTES);
+        for (enum pipe_shader_type stage = PIPE_SHADER_TESS_CTRL; stage <= PIPE_SHADER_GEOMETRY; ++stage) {
+            assert(screen->get_shader_param(screen, stage, PIPE_SHADER_CAP_MAX_INPUTS) == 16);
+            assert(screen->get_shader_param(screen, stage, PIPE_SHADER_CAP_MAX_OUTPUTS) == 16);
+            assert(screen->get_shader_param(screen, stage, PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS) == 16);
+            assert(screen->get_shader_param(screen, stage, PIPE_SHADER_CAP_MAX_CONST_BUFFERS) == 13);
+        }
     }
     check_patch_layout(&shader, domain, patch, input_vertices);
     write_code(&shader, 0, directory);
@@ -1483,7 +1496,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         assert(elements);
         pipe->bind_vertex_elements_state(pipe, elements);
     } else {
-        elements = bind_draw_attributes(pipe, attribute_capacity ? &extra : NULL, 0);
+        elements = bind_draw_attributes(pipe, attribute_capacity ? &extra : NULL, 0, varying_capacity);
     }
     struct pipe_resource *transferred_index = NULL;
     pipe_resource_reference(&transferred_index, indices.resource);
@@ -1675,7 +1688,7 @@ static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context
     if (extra) {
         pipe->bind_vertex_elements_state(pipe, NULL);
         pipe->delete_vertex_elements_state(pipe, ve);
-        ve = bind_draw_attributes(pipe, extra, divisor);
+        ve = bind_draw_attributes(pipe, extra, divisor, false);
     }
     assert(!opengpu_native_joint_capture_draw(pipe, &info, &draw, extra ? WIDE_ATTRIBUTES : 1, &captured));
     assert(captured.attributes[0].binding == 15 && captured.bindings[15].divisor == divisor &&

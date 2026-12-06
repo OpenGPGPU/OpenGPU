@@ -985,15 +985,35 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
                 words(base + 7 * 16, 8) == (0, 0, 0, 0, 0, bits(0.5), 0, 0),
                 'published GND changed the original divisor, bindings or base-instance rows')
     if attribute_capacity:
-        base = draw[298]
-        require(draw[35] == WIDE_ATTRIBUTES and base and not draw[299] and draw[302] == ATTRIBUTE_ROW_BYTES,
-                'published GND changed the interleaved attribute binding')
-        require(draw[36:45] == (15, 4, 0, 0, 0, 0, 1, 0, 0),
-                'published GND changed the original position attribute')
+        require(draw[35] == WIDE_ATTRIBUTES and draw[36:45] == (15, 4, 0, 0, 0, 0, 1, 0, 0),
+                'published GND changed the attribute count or original position attribute')
+        if varying_capacity:
+            base = draw[185]
+            require(ordinary and index_size == 1 and not patch_endpoints,
+                    'the aliased binding fixture requires the ordinary byte-indexed patch')
+            allocation_bytes = 256 * ATTRIBUTE_ROW_BYTES
+            original = physical(memory, satp, base, allocation_bytes, 3)
+        else:
+            base = draw[298]
+            require(base and not draw[299] and draw[302] == ATTRIBUTE_ROW_BYTES,
+                    'published GND changed the interleaved attribute binding')
         for slot in range(1, WIDE_ATTRIBUTES):
             descriptor = 36 + slot * 9
-            require(draw[descriptor:descriptor + 9] == (14, 4, 0, 0, 0, 0, 1, 1, (slot - 1) * 16),
+            binding = slot - 1 if varying_capacity else 14
+            offset = 0 if varying_capacity else (slot - 1) * 16
+            require(draw[descriptor:descriptor + 9] == (binding, 4, 0, 0, 0, 0, 1, 1, offset),
                     f'published GND changed original attribute slot {slot}')
+            if varying_capacity:
+                # GND1 reserves one word before binding 1's allocation limit.
+                location = 185 if binding == 0 else 186 + 8 * binding
+                allocation_word = location - (4 if binding == 1 else 3)
+                binding_base = draw[location]
+                bytes_remaining = allocation_bytes - 16 * binding
+                limit = binding_base + bytes_remaining
+                require(draw[allocation_word] == (binding_base & ~63) and draw[location - 2:location] == (limit, 0) and
+                        draw[location:location + 5] == (binding_base, 0, limit, 0, ATTRIBUTE_ROW_BYTES) and
+                        physical(memory, satp, binding_base, bytes_remaining, 3) == original + 16 * binding,
+                        f'published GND changed the bounds or read-only alias for vertex binding {binding}')
         vertices = (first_vertex, *range(second_vertex, second_vertex + input_vertices - 2), last_vertex
                     ) if patch_endpoints else (second_vertex, first_vertex)
         for vertex in vertices:
