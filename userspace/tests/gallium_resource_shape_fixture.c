@@ -40,6 +40,10 @@ int pipe_opengpu_screen_compute_buffer_textures(const struct pipe_opengpu_screen
 int pipe_opengpu_screen_compute_buffer_images(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
 int pipe_opengpu_screen_compute_image_backings(const struct pipe_opengpu_screen *s) { (void)s; return typed_images; }
 uint32_t pipe_opengpu_screen_storage_alignment(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
+int pipe_opengpu_screen_compute_limits(const struct pipe_opengpu_screen *s, uint32_t *items, uint32_t *axis)
+{ (void)s; (void)items; (void)axis; return -1; }
+int pipe_opengpu_screen_compute_uniforms(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
+int pipe_opengpu_screen_compute_checked_textures(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
 
 int pipe_opengpu_screen_native_compressed_textures(const struct pipe_opengpu_screen *s)
 { (void)s; return compressed_textures; }
@@ -61,6 +65,29 @@ static void check_private_image_handle_queries(struct pipe_resource *resource, u
     bool got_fd = resource_get_param(resource->screen, NULL, resource, 0, layer, level,
         PIPE_RESOURCE_PARAM_HANDLE_TYPE_FD, 0, &fd);
     assert(!got_kms && !got_fd && kms == UINT64_MAX && fd == UINT64_MAX && fd_exports == before);
+}
+
+static void check_graphics_resource_limits(void)
+{
+    struct opengpu_screen legacy = {0};
+    struct opengpu_screen sample = {.sample_frame = {.width = 640}};
+    struct opengpu_screen joint = {.joint_frame = {.width = 640}};
+    assert(screen_get_param(&legacy.base, PIPE_CAP_MAX_VERTEX_BUFFERS) == 8);
+    assert(screen_get_param(&sample.base, PIPE_CAP_MAX_VERTEX_BUFFERS) == 16);
+    assert(screen_get_param(&joint.base, PIPE_CAP_MAX_VERTEX_BUFFERS) == 16);
+    assert(screen_get_shader_param(&sample.base, PIPE_SHADER_VERTEX, PIPE_SHADER_CAP_MAX_CONST_BUFFERS) == 13);
+    for (enum pipe_shader_type stage = PIPE_SHADER_TESS_CTRL; stage <= PIPE_SHADER_GEOMETRY; ++stage) {
+        assert(!screen_get_shader_param(&legacy.base, stage, PIPE_SHADER_CAP_MAX_INPUTS));
+        assert(!screen_get_shader_param(&sample.base, stage, PIPE_SHADER_CAP_MAX_CONST_BUFFERS));
+        assert(screen_get_shader_param(&joint.base, stage, PIPE_SHADER_CAP_MAX_INPUTS) == 16);
+        assert(screen_get_shader_param(&joint.base, stage, PIPE_SHADER_CAP_MAX_OUTPUTS) == 16);
+        assert(screen_get_shader_param(&joint.base, stage, PIPE_SHADER_CAP_MAX_CONST_BUFFERS) == 13);
+        assert(!screen_get_shader_param(&joint.base, stage, PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS));
+        joint.joint_textures = true;
+        assert(screen_get_shader_param(&joint.base, stage, PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS) == 16);
+        assert(screen_get_shader_param(&joint.base, stage, PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS) == 16);
+        joint.joint_textures = false;
+    }
 }
 
 static void check_compressed_layouts(struct opengpu_screen *screen)
@@ -121,6 +148,7 @@ int main(void)
     struct pipe_resource *r;
     struct winsys_handle wh={0};
     uint64_t value;
+    check_graphics_resource_limits();
     assert(screen_get_param(&screen.base, PIPE_CAP_MAX_RENDER_TARGETS)==1);
     assert(screen_get_param(&screen.base, PIPE_CAP_CLEAR_SCISSORED)==1);
     assert(screen_get_param(&screen.base, PIPE_CAP_PRIMITIVE_RESTART)==1);

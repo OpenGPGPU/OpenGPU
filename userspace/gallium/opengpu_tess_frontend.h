@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #ifndef OPENGPU_TESS_FRONTEND_H
 #define OPENGPU_TESS_FRONTEND_H
+/* Linked graphics program limit per shader stage. */
+#define OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE 16u
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -8,8 +10,8 @@ struct pipe_context; struct pipe_resource; struct gl_context;
 struct opengpu_native_tess_input_map;
 struct opengpu_native_tess_program;
 struct opengpu_native_tess_texture_link;
-/* Compiler/private-source path only. Stage arguments are GPU resource tags,
- * never Mesa enums: VS=0, FS=1, GS=3, TCS=4, TES=5. No public caps change.
+/* Compiler/private-source path. Stage arguments use GPU resource tags
+ * VS=0, FS=1, GS=3, TCS=4 and TES=5.
  * filenames order VS,TCS,TES,GS,FS. Supply TCS and TES together, with optional
  * GS, or set both tessellation entries to NULL and supply GS. Linked limits: API72,
  * graphics60 references, 12 blocks/stage, 1024 default components, 16KiB UBOs.

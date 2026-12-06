@@ -74,13 +74,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define OPENGPU_VB_SLOTS 8u
 #define OPENGPU_ATTRIBS 8u
-#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-#define OPENGPU_BOUND_INPUTS 16u
-#else
-#define OPENGPU_BOUND_INPUTS OPENGPU_VB_SLOTS
-#endif
 
 /* A vertex output the fragment shader can match by semantic. src is the
  * attribute slot; imm means the output is a constant, not an attribute. */
@@ -2452,21 +2446,12 @@ struct opengpu_ve {
     struct pipe_vertex_element ve[OPENGPU_BOUND_INPUTS];
 };
 
-static unsigned vertex_input_slots(const struct opengpu_context *ctx)
-{
-#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-    if (opengpu_screen_sample_runtime(ctx->base.screen))
-        return OPENGPU_BOUND_INPUTS;
-#endif
-    return ctx->native_joint_geometry ? OPENGPU_BOUND_INPUTS : OPENGPU_VB_SLOTS;
-}
-
 static void *create_ve(struct pipe_context *pipe, unsigned num,
                        const struct pipe_vertex_element *elems)
 {
     struct opengpu_ve *box;
 
-    if (num > vertex_input_slots(octx(pipe)) || (num && !elems))
+    if (num > opengpu_vertex_buffer_slots(pipe->screen) || (num && !elems))
         return NULL;
     box = CALLOC_STRUCT(opengpu_ve);
     if (!box)
@@ -2495,7 +2480,7 @@ static void set_vertex_buffers(struct pipe_context *pipe, unsigned start,
 {
     struct opengpu_context *ctx = octx(pipe);
     struct pipe_vertex_buffer next[OPENGPU_BOUND_INPUTS] = {{0}};
-    unsigned slots = vertex_input_slots(ctx);
+    unsigned slots = opengpu_vertex_buffer_slots(pipe->screen);
     unsigned i;
 
     if (start > slots || num > slots - start || unbind > slots - start - num) {

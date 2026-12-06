@@ -10,8 +10,10 @@
 #include "opengpu_raster_capabilities.h"
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 #include "opengpu_native_frame_internal.h"
+#include "opengpu_native_geometry_abi.h"
 #include "opengpu_native_runtime.h"
 #include "opengpu_native_sample_program.h"
+#include "opengpu_tess_frontend.h"
 #include "util/u_inlines.h"
 #include "util/format/u_format.h"
 #endif
@@ -208,7 +210,7 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
     case PIPE_CAP_ENDIANNESS:
         return PIPE_ENDIAN_LITTLE;
     case PIPE_CAP_MAX_VERTEX_BUFFERS:
-        return 8;
+        return opengpu_vertex_buffer_slots(screen);
     case PIPE_CAP_SUPPORTED_PRIM_MODES:
     case PIPE_CAP_SUPPORTED_PRIM_MODES_WITH_RESTART:
         /* Strips and fans are expanded into bounded triangle-list uploads. */
@@ -266,8 +268,11 @@ static int screen_get_shader_param(struct pipe_screen *screen,
                                    enum pipe_shader_cap param)
 {
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-    if (shader >= PIPE_SHADER_VERTEX && shader <= PIPE_SHADER_FRAGMENT &&
-        (opengpu_screen_joint_frame_limits(screen) || opengpu_screen_sample_runtime(screen))) {
+    const bool joint = opengpu_screen_joint_frame_limits(screen) != NULL;
+    const bool joint_stage = shader >= PIPE_SHADER_TESS_CTRL && shader <= PIPE_SHADER_GEOMETRY;
+    const bool raster_stage = shader == PIPE_SHADER_VERTEX || shader == PIPE_SHADER_FRAGMENT;
+    if ((joint && joint_stage) ||
+        (raster_stage && (joint || opengpu_screen_sample_runtime(screen)))) {
         switch (param) {
         case PIPE_SHADER_CAP_PREFERRED_IR: return PIPE_SHADER_IR_NIR;
         case PIPE_SHADER_CAP_SUPPORTED_IRS: return (1u << PIPE_SHADER_IR_NIR) | (1u << PIPE_SHADER_IR_TGSI);
@@ -275,6 +280,16 @@ static int screen_get_shader_param(struct pipe_screen *screen,
         case PIPE_SHADER_CAP_MAX_TEMPS: return 5;
         case PIPE_SHADER_CAP_MAX_CONST_BUFFERS: return 13;
         case PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE: return 4096;
+        case PIPE_SHADER_CAP_MAX_INPUTS:
+        case PIPE_SHADER_CAP_MAX_OUTPUTS:
+            if (joint_stage)
+                return OPENGPU_NATIVE_GEOMETRY_MAX_COMPONENTS / 4u;
+            break;
+        case PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS:
+        case PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS:
+            if (joint_stage)
+                return opengpu_screen_joint_textures(screen) ? OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE : 0;
+            break;
         default: break;
         }
     }

@@ -7,6 +7,13 @@
 #include "pipe/p_state.h"
 #include "opengpu_image_layout.h"
 
+#define OPENGPU_VB_SLOTS 8u
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+#define OPENGPU_BOUND_INPUTS 16u
+#else
+#define OPENGPU_BOUND_INPUTS OPENGPU_VB_SLOTS
+#endif
+
 static inline int opengpu_format(enum pipe_format format)
 {
     switch (format) {
@@ -52,6 +59,17 @@ struct pipe_fence_handle {
     uint32_t syncobj;
 };
 #endif
+
+static inline unsigned opengpu_vertex_buffer_slots(struct pipe_screen *screen)
+{
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (opengpu_screen_joint_frame_limits(screen) || opengpu_screen_sample_runtime(screen))
+        return OPENGPU_BOUND_INPUTS;
+#else
+    (void)screen;
+#endif
+    return OPENGPU_VB_SLOTS;
+}
 
 struct opengpu_resource *opengpu_resource(struct pipe_resource *resource);
 struct pipe_opengpu_screen *opengpu_screen_gpu(struct pipe_screen *screen);
