@@ -70,8 +70,16 @@ static void check_private_image_handle_queries(struct pipe_resource *resource, u
 static void check_graphics_resource_limits(void)
 {
     struct opengpu_screen legacy = {0};
-    struct opengpu_screen sample = {.sample_frame = {.width = 640}};
-    struct opengpu_screen joint = {.joint_frame = {.width = 640}};
+    struct opengpu_screen sample = {.sample_frame = {.width = 640, .colors = 4}};
+    struct opengpu_screen joint = {.joint_frame = {.width = 640, .colors = 4}};
+    assert(screen_get_param(&sample.base, PIPE_CAP_MAX_RENDER_TARGETS) == 4);
+    assert(screen_get_param(&joint.base, PIPE_CAP_MAX_RENDER_TARGETS) == 1);
+    assert(screen_get_shader_param(&sample.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_OUTPUTS) == 4);
+    assert(screen_get_shader_param(&joint.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_OUTPUTS) == 1);
+    sample.sample_frame.colors = 2;
+    assert(screen_get_param(&sample.base, PIPE_CAP_MAX_RENDER_TARGETS) == 2);
+    assert(screen_get_shader_param(&sample.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_OUTPUTS) == 2);
+    sample.sample_frame.colors = 4;
     assert(screen_get_param(&legacy.base, PIPE_CAP_MAX_VERTEX_BUFFERS) == 8);
     assert(screen_get_param(&sample.base, PIPE_CAP_MAX_VERTEX_BUFFERS) == 16);
     assert(screen_get_param(&joint.base, PIPE_CAP_MAX_VERTEX_BUFFERS) == 16);

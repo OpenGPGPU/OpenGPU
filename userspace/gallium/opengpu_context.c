@@ -3408,6 +3408,11 @@ static void clear(struct pipe_context *pipe, unsigned buffers,
         util_clear_render_target(pipe, ctx->cbufs[0], color,
                                  x, y, maxx - x, maxy - y);
     }
+    for (unsigned i = 1; color && i < ARRAY_SIZE(ctx->cbufs); ++i) {
+        struct pipe_surface *surface = ctx->cbufs[i];
+        if ((buffers & (PIPE_CLEAR_COLOR0 << i)) && surface && surface->texture)
+            util_clear_render_target(pipe, surface, color, x, y, maxx - x, maxy - y);
+    }
     if ((buffers & (PIPE_CLEAR_DEPTH | PIPE_CLEAR_STENCIL)) && ctx->zsbuf &&
         ctx->zsbuf->texture)
         clear_depth_stencil(pipe, ctx->zsbuf, buffers, depth, stencil,
@@ -5679,8 +5684,9 @@ static bool uses_native_sample_draw(struct opengpu_context *ctx)
 {
     if (!ctx->native_sample_cache || !opengpu_screen_sample_runtime(ctx->base.screen))
         return false;
+    /* The legacy render job only maps color slot zero. */
     for (unsigned i = 0; i < ARRAY_SIZE(ctx->cbufs); ++i)
-        if (ctx->cbufs[i] && opengpu_resource(ctx->cbufs[i]->texture)->joint_color)
+        if (ctx->cbufs[i] && (i > 0 || opengpu_resource(ctx->cbufs[i]->texture)->joint_color))
             return true;
     if (ctx->zsbuf && opengpu_resource(ctx->zsbuf->texture)->joint_depth)
         return true;
