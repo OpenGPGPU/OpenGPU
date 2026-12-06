@@ -332,9 +332,14 @@ class SampleByteOracleTests(unittest.TestCase):
             shutil.rmtree(directory)
 
     def test_four_tile_gallium_resolve_load_bytes(self):
-        expected = {'rgba8': 4624, 'rgba32f': 9248,
+        expected = {'rgba8': 4624, 'rgba8-srgb': 4624, 'rgba8-srgb-sample0': 2312, 'rgba32f': 9248,
                     'rgba32f-sample0': 4624, 'd24s8': 2312}
         self.assertEqual({case: oracle.resolve_load_bytes(case) for case in oracle.GALLIUM_RESOLVE_CASES}, expected)
+
+    def test_srgb_resolve_distinguishes_linear_light_mean_and_sample_zero(self):
+        self.assertEqual(oracle.resolved_pixel('rgba8-srgb', 3, 3), bytes((188, 137, 225, 18)))
+        self.assertEqual(oracle.resolved_pixel('rgba8-srgb-sample0', 3, 3), bytes((0, 255, 255, 12)))
+        self.assertEqual(oracle.resolved_pixel('rgba8-srgb-sample0', 4, 3), bytes((255, 0, 0, 13)))
 
 
 class SampleControllerGuardTests(unittest.TestCase):

@@ -27,6 +27,8 @@ GALLIUM_SAMPLE_IDENTITY = (1, 1, 1)
 GALLIUM_RESOLVE_CASES = {
     # Attachment slot, native format, samples and bytes per sample.
     'rgba8': (0, 3, 4, 4),
+    'rgba8-srgb': (0, 8, 4, 4),
+    'rgba8-srgb-sample0': (0, 22, 4, 4),
     'rgba32f': (0, 35, 2, 16),
     'rgba32f-sample0': (0, 26, 2, 16),
     'd24s8': (4, 4, 4, 4),
@@ -280,6 +282,9 @@ def verify_sample_completion(result, expected):
 def resolve_source_sample(case, x, y, sample):
     if case == 'rgba8':
         return bytes(x + 3 * y + 11 * component + 4 * sample for component in range(4))
+    if case in ('rgba8-srgb', 'rgba8-srgb-sample0'):
+        phase = ((x ^ y) + sample) % 4
+        return bytes((255 * (phase in (1, 3)), 255 * (phase == 0), 255 * (phase < 3), x + 3 * y + 4 * sample))
     if case == 'rgba32f':
         return struct.pack('<4f', *((x + 3 * y + 11 * c + sample * (3 + 2 * c) - 57) / 4 for c in range(4)))
     if case == 'rgba32f-sample0':
@@ -294,6 +299,9 @@ def resolve_source_sample(case, x, y, sample):
 def resolved_pixel(case, x, y):
     if case == 'rgba8':
         return bytes(x + 3 * y + 11 * component + 6 for component in range(4))
+    if case == 'rgba8-srgb':
+        # Reencode the linear-light RGB means 1/2, 1/4 and 3/4. Alpha is linear.
+        return bytes((188, 137, 225, x + 3 * y + 6))
     if case == 'rgba32f':
         # The seeded binary32 values and their two-sample mean are exact.
         return struct.pack('<4f', *((2 * (x + 3 * y + 11 * c - 57) + 3 + 2 * c) / 8 for c in range(4)))
@@ -302,7 +310,7 @@ def resolved_pixel(case, x, y):
 
 def resolve_load_bytes(case):
     _, _, samples, sample_bytes = GALLIUM_RESOLVE_CASES[case]
-    selected_samples = 1 if case in ('rgba32f-sample0', 'd24s8') else samples
+    selected_samples = 1 if case.endswith('-sample0') or case == 'd24s8' else samples
     # Each fixture pixel starts at a word boundary. A cold resolve credits
     # whole 64-bit words covering the selected samples.
     bytes_per_pixel = (selected_samples * sample_bytes + 7) & ~7
