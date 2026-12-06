@@ -535,7 +535,7 @@ class TextureImageFetchUnitSpec extends AnyFlatSpec {
       )
     }
   }
-  it should "decode ASTC LDR blocks for typed fetches and reject HDR void blocks" in {
+  it should "decode ASTC LDR blocks and return the error color for invalid encodings" in {
     simulate(new ImageFetchHarness()) { d =>
       val t = new Driver(d)
       val fp = (v: Float) => BigInt(java.lang.Float.floatToRawIntBits(v) & 0xffffffffL)
@@ -562,10 +562,16 @@ class TextureImageFetchUnitSpec extends AnyFlatSpec {
         val (status, kind, rgba) = run(format, voidBlock(0xffff, 0, 0, 0xffff), BigInt(0x41535443L), bw, bh)
         assert(status == 0, s"$name status=$status"); assert(kind == 0)
         assert(rgba == Vector(fp(1f), fp(0f), fp(0f), fp(1f)), s"$name rgba=$rgba")
+        val errorColor = Vector(fp(1f), fp(0f), fp(1f), fp(1f))
+        for (invalid <- Seq(voidBlock(1, 2, 3, 4, hdr = true), voidBlock(1, 2, 3, 4).clearBit(10))) {
+          val (invalidStatus, invalidKind, invalidRgba) = run(format, invalid, BigInt(0x48524456L), bw, bh)
+          assert(
+            invalidStatus == 0 && invalidKind == 0 && invalidRgba == errorColor,
+            s"$name invalid ASTC $invalidRgba"
+          )
+        }
       }
-      val (status, _, _) = run(65, voidBlock(1, 2, 3, 4, hdr = true), BigInt(0x48524456L))
-      assert(status == 6, s"hdr void must report the format fault, got $status")
-      info("TEXTURE_FETCH_ASTC formats3=true voidColor=true srgb=true hdrRejected=true typedFloat=true")
+      info("TEXTURE_FETCH_ASTC formats3=true voidColor=true srgb=true invalidErrorColor=true typedFloat=true")
     }
   }
 }
