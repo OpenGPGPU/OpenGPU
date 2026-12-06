@@ -852,6 +852,8 @@ def main():
             extra += ['-DOPENGPU_GALLIUM_JOINT_GEOMETRY=1']
         if a.public_gl_vertex_producer and unit == 'userspace/tests/native_joint_geometry_mesa_flow.c':
             extra += ['-DOPENGPU_TEST_GL_VERTEX_RESOURCES=1']
+            # The Mesa dispatch header uses the build's platform and C11 threading configuration.
+            extra += [flag for flag in flags('mesa/state_tracker/st_context.c') if flag.startswith('-DHAVE_')]
         if unit == GEOMETRY_KERNEL:
             extra += ['-DOPENGPU_MESA_JOINT_GEOMETRY=1', '-I' + str(ROOT / 'driver/tests')]
             extra += ['-I' + str(ROOT / 'driver/tests' / directory)

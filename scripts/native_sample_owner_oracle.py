@@ -513,7 +513,8 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
     return command
 
 
-def verify_gl_vertex_capacity(initial, returned, description, programs, capture_data, observed_profile, *, owner_profile):
+def verify_gl_vertex_capacity(initial, returned, description, programs, capture_data, observed_profile,
+                              *, owner_profile, color_count=1):
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'GL draw changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
@@ -535,10 +536,9 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
 
     require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and
             get('LAYERED_LAYERS') == get('FRAME_BINS_BINS_TILECOUNT') == 1 and
-            get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == 0 and
-            get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3, 'wrong GLES RGBA8 frame')
+            get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == 0, 'wrong GLES single-sample frame')
     state = space.read(get('FRAME_STATES_BASE'), 512)
-    require(field(state, sc, 'fragment.colorMask') == 15, 'gl_FragColor did not broadcast to all four private outputs')
+    require(field(state, sc, 'fragment.colorMask') == 15, 'missing private GLES fragment outputs')
     require(vertex('ATTRIBUTESLOTS') == 16 and vertex('INPUT_COUNT') == 3 and
             vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0, 'wrong direct GLES triangle')
 
@@ -582,23 +582,34 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
         require(any(a <= physical and physical + size <= b for a, b in writable), 'missing captured GLES write authority')
         return physical
 
-    color_base, color_limit = get('FRAME_IMAGE_VIEWS0_BASE'), get('FRAME_IMAGE_VIEWS0_LIMIT')
-    pitch = get('FRAME_IMAGE_VIEWS0_ROWPITCH')
-    color_physical = writable_view(color_base, color_limit)
-    allocation, size = original_gem(initial, description['color'])
-    require(pitch >= 16 and 3 * pitch + 16 <= color_limit - color_base <= size and color_physical == allocation and
-            (get('FRAME_IMAGE_VIEWS0_IMAGEWIDTH'), get('FRAME_IMAGE_VIEWS0_IMAGEHEIGHT'),
-             get('FRAME_IMAGE_VIEWS0_STORE')) == (4, 4, 1), 'wrong original GLES renderbuffer view')
-    pixel = bytes((28, 32, 36, 24))
-    for row in range(4):
-        address = color_physical + row * pitch
-        before = initial.read(address, 16)
-        require(all(before[i:i + 4] != pixel for i in range(0, 16, 4)),
-                'initial GLES renderbuffer already contains an expected pixel')
-        if returned is not None:
-            require(returned.read(address, 16) == pixel * 4,
-                    f'GLES vertex contributions differ in row {row}')
-        allowed.append((address, address + 16))
+    original_colors = description['colors']
+    require(color_count in (1, 4) and len(original_colors) == color_count, 'wrong count of original GLES renderbuffers')
+    physical_colors = set()
+    expected = ((28, 32, 36, 24), (32, 28, 24, 36), (36, 28, 24, 32), (24, 28, 32, 36))
+    for slot, components in enumerate(expected):
+        color = f'FRAME_IMAGE_PIXELS_COLORS_COLORS{slot}_'
+        require(get(color + 'ENABLED') == (slot < color_count), f'wrong GLES color enable at slot {slot}')
+        if slot >= color_count:
+            continue
+        require(get(color + 'FORMAT') == 3 and get(color + 'CHANNELMASK') == 15, 'wrong GLES RGBA8 target')
+        view = f'FRAME_IMAGE_VIEWS{slot}_'
+        base, limit, pitch = get(view + 'BASE'), get(view + 'LIMIT'), get(view + 'ROWPITCH')
+        physical = writable_view(base, limit)
+        allocation, size = original_gem(initial, original_colors[slot])
+        require(physical not in physical_colors and physical not in physical_bindings and physical == allocation and
+                pitch >= 16 and 3 * pitch + 16 <= limit - base <= size and
+                (get(view + 'IMAGEWIDTH'), get(view + 'IMAGEHEIGHT'), get(view + 'STORE'),
+                 get(view + 'WRITABLE')) == (4, 4, 1, 1), f'wrong original GLES renderbuffer view {slot}')
+        physical_colors.add(physical)
+        pixel = bytes(components)
+        for row in range(4):
+            address = physical + row * pitch
+            before = initial.read(address, 16)
+            require(all(before[i:i + 4] != pixel for i in range(0, 16, 4)),
+                    'initial GLES renderbuffer already contains an expected pixel')
+            if returned is not None:
+                require(returned.read(address, 16) == pixel * 4, f'GLES attachment {slot} differs in row {row}')
+            allowed.append((address, address + 16))
 
     work = [(get(prefix + 'BASE'), get(prefix + 'LIMIT')) for prefix in
             ('FRAME_BINS_PRODUCER_ARENA_', 'FRAME_BINS_BINS_POOL_', *(f'FRAME_SCRATCH{i}_' for i in range(4)))]
