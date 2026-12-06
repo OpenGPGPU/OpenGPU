@@ -189,7 +189,8 @@ GRAPHICS_CHECKERS = (
 INTERPOLATION_CHECKERS = (
     'scripts/native_sample_minimum_rate.py', 'scripts/test_native_five.py',
     'scripts/native_joint_geometry_live_bridge.h', 'scripts/native_joint_geometry_live_kernel.c',
-    'userspace/tests/cs_callback_flow.c', 'userspace/tests/native_joint_geometry_mesa_flow.c')
+    'userspace/tests/cs_callback_flow.c', 'userspace/tests/native_joint_geometry_mesa_flow.c',
+    'userspace/tests/native_gl_vertex_resources.inc')
 BLIT_CHECKERS = (
     'scripts/qualify_framebuffer_blit_sample_host.py', 'scripts/qualify_framebuffer_blit_host.py',
     'scripts/framebuffer_blit_fixture.py', 'scripts/owner_process_lifetime.py',

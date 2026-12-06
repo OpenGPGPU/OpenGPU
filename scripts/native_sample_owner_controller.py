@@ -180,8 +180,11 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 require(verify_case(before, after, description, original, capture_data, observed) == command_id,
                         'returned sample verification changed the command identity')
                 if gl_color_readback:
-                    physical, size = original_gem(after, description['color'])
-                    gl_color = struct.pack('<8sQQ', b'OGGLRB01', physical, size) + after.read(physical, size)
+                    gl_color = bytearray(b'OGGLRB01')
+                    for allocation in description['colors']:
+                        physical, size = original_gem(after, allocation)
+                        gl_color.extend(struct.pack('<QQ', physical, size))
+                        gl_color.extend(after.read(physical, size))
                 if geometry_feedback:
                     with ExitStack() as observations:
                         snapshots = {name: observations.enter_context(
@@ -258,21 +261,25 @@ def main():
                       help='replay an indexed 4x draw with sample discard, coverage, mask and depth')
     mode.add_argument('--public-gl-vertex-capacity', action='store_true',
                       help='replay the original GLES draw using all sixteen vertex attributes and bindings')
+    mode.add_argument('--public-gl-draw-buffers', action='store_true',
+                      help='replay a GLES draw using four color attachments and sixteen vertex bindings')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
 
-    if args.public_gl_vertex_capacity:
+    if args.public_gl_vertex_capacity or args.public_gl_draw_buffers:
         if args.program or args.samples:
             parser.error('the public GLES draw uses its own programs and sample count')
         profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
         require(profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE),
-                'public GLES vertex capacity requires a guarded ordinary sample owner')
+                'public GLES capacity requires a guarded ordinary sample owner')
+        color_count = 4 if args.public_gl_draw_buffers else 1
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=partial(verify_gl_vertex_capacity, owner_profile=profile), context=GALLIUM_SAMPLE_IDENTITY,
-            gl_color_readback=True)
-        print('Public GLES draw matched sixteen vertex bindings, all pixels, GNY2 and observed context cleanup: PASS')
+            verify_case=partial(verify_gl_vertex_capacity, owner_profile=profile, color_count=color_count),
+            context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
+        print(f'Public GLES draw matched sixteen vertex bindings, pixels in {color_count} color targets, '
+              'GNY2 and observed context cleanup: PASS')
         return
 
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
