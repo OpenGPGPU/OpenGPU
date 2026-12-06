@@ -1356,6 +1356,30 @@ static void upload_texture_extent(struct pipe_context *pipe, struct pipe_resourc
     }
 }
 
+static void upload_volume_texture(struct pipe_context *pipe, struct pipe_resource *texture, unsigned stage)
+{
+    const struct opengpu_image_layout *image = &opengpu_resource(texture)->image;
+    for (unsigned mip = 0; mip < image->levels; ++mip) {
+        const struct opengpu_image_level *level = &image->level[mip];
+        const struct pipe_box box = {.width = level->width, .height = level->height, .depth = level->depth};
+        struct pipe_transfer *transfer = NULL;
+        uint8_t *map = pipe->texture_map(pipe, texture, mip, PIPE_MAP_WRITE, &box, &transfer);
+        assert(map && transfer && transfer->stride == level->row_pitch && transfer->layer_stride == level->plane_pitch);
+        for (unsigned z = 0; z < level->depth; ++z)
+            for (unsigned y = 0; y < level->height; ++y)
+                for (unsigned x = 0; x < level->width; ++x) {
+                    const unsigned value = 2 + stage + mip * 43u + z * 11u + y * 7u + x;
+                    const bool control = stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS;
+                    uint8_t *texel = map + z * transfer->layer_stride + y * transfer->stride + x * 4u;
+                    texel[0] = control ? 255u * (mip == 1 && z == 0 && y == 1 && x == 1) : value;
+                    texel[1] = value + 29u;
+                    texel[2] = value + 59u;
+                    texel[3] = 255;
+                }
+        pipe->texture_unmap(pipe, transfer);
+    }
+}
+
 static unsigned bind_ordinary_texture_extent(struct pipe_context *pipe, unsigned domain, bool volume)
 {
     const bool stencil = !volume && domain == 1;
@@ -1437,6 +1461,7 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
     const bool layered = recipe == JOINT_GEOMETRY_TEXTURE_LAYERED;
     const bool gather = recipe == JOINT_GEOMETRY_TEXTURE_GATHER;
     const bool compressed = recipe == JOINT_GEOMETRY_TEXTURE_COMPRESSED;
+    const bool volume = recipe == JOINT_GEOMETRY_TEXTURE_VOLUME;
     const bool shadow = recipe == JOINT_GEOMETRY_TEXTURE_SHADOW_GATHER;
     const bool border = recipe == JOINT_GEOMETRY_TEXTURE_BORDER;
     const bool shared_exponent_border = border && domain == 0;
@@ -1444,7 +1469,7 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
     const bool stencil = layered && domain == 1;
     const bool cube = (layered && !stencil) || (shadow && domain == 2);
     const bool shadow_array = shadow && domain == 1;
-    assert(buffer || multisample || sampler_array || layered || gather || border || shadow || compressed);
+    assert(buffer || multisample || sampler_array || layered || gather || border || shadow || compressed || volume);
     const unsigned count = sampler_array ? 16 : 1;
     const unsigned samples = multisample ? (domain == 2 ? 4 : 2) : 1;
     const bool multisample_array = multisample && domain != 0;
@@ -1453,15 +1478,16 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
     struct pipe_sampler_state sampler = {
         .wrap_s = border ? PIPE_TEX_WRAP_CLAMP_TO_BORDER : repeat ? PIPE_TEX_WRAP_REPEAT : PIPE_TEX_WRAP_CLAMP_TO_EDGE,
         .wrap_t = repeat ? PIPE_TEX_WRAP_REPEAT : PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+        .wrap_r = volume ? PIPE_TEX_WRAP_MIRROR_REPEAT : PIPE_TEX_WRAP_CLAMP_TO_EDGE,
         .min_img_filter = linear ? PIPE_TEX_FILTER_LINEAR : PIPE_TEX_FILTER_NEAREST,
         .mag_img_filter = linear ? PIPE_TEX_FILTER_LINEAR : PIPE_TEX_FILTER_NEAREST,
-        .min_mip_filter = layered || compressed ? PIPE_TEX_MIPFILTER_NEAREST : PIPE_TEX_MIPFILTER_NONE,
-        .max_lod = sampler_array ? 4.0f : compressed ? 1.0f : 0, .seamless_cube_map = cube,
+        .min_mip_filter = layered || compressed || volume ? PIPE_TEX_MIPFILTER_NEAREST : PIPE_TEX_MIPFILTER_NONE,
+        .max_lod = sampler_array ? 4.0f : compressed || volume ? 1.0f : 0, .seamless_cube_map = cube,
         .compare_mode = shadow ? PIPE_TEX_COMPARE_R_TO_TEXTURE : PIPE_TEX_COMPARE_NONE,
         .compare_func = PIPE_FUNC_LESS,
         .border_color_is_integer = integer_border,
     };
-    const bool has_sampler = sampler_array || layered || gather || border || shadow || compressed;
+    const bool has_sampler = sampler_array || layered || gather || border || shadow || compressed || volume;
     const unsigned color_format = integer_border ? PIPE_FORMAT_R8G8B8A8_UINT :
         shared_exponent_border ? PIPE_FORMAT_R9G9B9E5_FLOAT : PIPE_FORMAT_R8G8B8A8_UNORM;
     for (unsigned stage = 0; stage < ARRAY_SIZE(pipe_stages); ++stage) {
@@ -1481,16 +1507,16 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
         assert(!has_sampler || state);
         struct pipe_sampler_view *views[16] = {0};
         for (unsigned slot = 0; slot < count; ++slot) {
-            const unsigned target = buffer ? PIPE_BUFFER : cube ? PIPE_TEXTURE_CUBE_ARRAY :
+            const unsigned target = buffer ? PIPE_BUFFER : volume ? PIPE_TEXTURE_3D : cube ? PIPE_TEXTURE_CUBE_ARRAY :
                 stencil || multisample_array || shadow_array ? PIPE_TEXTURE_2D_ARRAY : PIPE_TEXTURE_2D;
-            const unsigned width = compressed ? 17 :
+            const unsigned width = volume ? 9 : compressed ? 17 :
                 buffer ? 72 : multisample ? 3 : gather || shadow ? 4 : border || slot ? 1 : 2;
-            const unsigned height = compressed ? 13 : gather || shadow ? 4 :
+            const unsigned height = volume ? 9 : compressed ? 13 : gather || shadow ? 4 :
                 multisample || layered ? 2 : 1;
             const struct pipe_resource templ = {.target = target, .format = format,
-                .width0 = width, .height0 = height, .depth0 = 1,
+                .width0 = width, .height0 = height, .depth0 = volume ? 5 : 1,
                 .array_size = cube ? 18 : stencil || multisample_array || shadow_array ? 3 : 1,
-                .last_level = layered || compressed,
+                .last_level = layered || compressed || volume,
                 .nr_samples = samples, .nr_storage_samples = samples, .bind = PIPE_BIND_SAMPLER_VIEW};
             assert(pipe->screen->is_format_supported(pipe->screen, format, target, samples, samples, templ.bind));
             if (multisample)
@@ -1506,6 +1532,10 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
                 memset(words, 0xa5, bos[handle].size);
                 view_template.u.tex.last_level = 1;
                 upload_compressed_texture(pipe, texture, stage);
+            } else if (volume) {
+                memset(words, 0xa5, bos[handle].size);
+                view_template.u.tex.last_level = 1;
+                upload_volume_texture(pipe, texture, stages[stage]);
             } else if (buffer) {
                 view_template.u.buf.offset = 64;
                 view_template.u.buf.size = 8;
@@ -4058,6 +4088,7 @@ int main(int argc, char **argv)
     const bool volume_extent = !strcmp(option, "--ordinary-volume-extent");
     const int ordinary_gather = draw_option_domain(option, "--ordinary-gather-textures-");
     const int ordinary_compressed = draw_option_domain(option, "--ordinary-compressed-textures-");
+    const int ordinary_volume = draw_option_domain(option, "--ordinary-volume-textures-");
     const int ordinary_shadow = draw_option_domain(option, "--ordinary-shadow-gather-textures-");
     const int ordinary_border = draw_option_domain(option, "--ordinary-border-textures-");
     const int blend_domain = draw_option_domain(option, "--ordinary-indexed-blend-");
@@ -4071,6 +4102,7 @@ int main(int argc, char **argv)
     if (volume_extent) texture_recipe = JOINT_GEOMETRY_TEXTURE_VOLUME_EXTENT;
     if (ordinary_gather >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_GATHER;
     if (ordinary_compressed >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_COMPRESSED;
+    if (ordinary_volume >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_VOLUME;
     if (ordinary_shadow >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_SHADOW_GATHER;
     if (ordinary_border >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_BORDER;
     const bool checked_textures = texture_recipe != JOINT_GEOMETRY_TEXTURE_NONE;
@@ -4120,6 +4152,8 @@ int main(int argc, char **argv)
         ordinary_domain = ordinary_gather;
     if (ordinary_compressed >= 0)
         ordinary_domain = ordinary_compressed;
+    if (ordinary_volume >= 0)
+        ordinary_domain = ordinary_volume;
     if (ordinary_shadow >= 0)
         ordinary_domain = ordinary_shadow;
     if (ordinary_border >= 0)
@@ -4184,7 +4218,7 @@ int main(int argc, char **argv)
               "--ordinary-buffer-textures-N|--ordinary-multisample-textures-N|"
               "--ordinary-layered-textures-N|--ordinary-gather-textures-N|--ordinary-shadow-gather-textures-N|"
               "--ordinary-compressed-textures-N|--ordinary-texture-extents-N|--ordinary-volume-extent|"
-              "--ordinary-varying-capacity|"
+              "--ordinary-volume-textures-N|--ordinary-varying-capacity|"
               "--ordinary-border-textures-N|"
               "--ordinary-indexed-blend-N|--ordinary-advanced-blend-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N|"

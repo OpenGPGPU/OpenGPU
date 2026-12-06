@@ -80,6 +80,7 @@ enum joint_geometry_texture_recipe {
     JOINT_GEOMETRY_TEXTURE_COMPRESSED,
     JOINT_GEOMETRY_TEXTURE_EXTENTS,
     JOINT_GEOMETRY_TEXTURE_VOLUME_EXTENT,
+    JOINT_GEOMETRY_TEXTURE_VOLUME,
 };
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired,
     bool advanced_blend, bool compressed);
