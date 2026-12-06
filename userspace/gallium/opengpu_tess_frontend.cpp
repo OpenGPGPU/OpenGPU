@@ -81,7 +81,7 @@ void opengpu_tess_frontend_limits(gl_context *ctx)
     for (auto stage : stages) {
         auto &c = ctx->Const.Program[stage];
         c.MaxUniformBlocks = 12;
-        c.MaxTextureImageUnits = 16;
+        c.MaxTextureImageUnits = OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE;
         c.MaxInputComponents = 64; c.MaxOutputComponents = 64;
         c.MaxUniformComponents = 1024;
         c.MaxCombinedUniformComponents = 12u * 16384u / 4u + 1024u;
