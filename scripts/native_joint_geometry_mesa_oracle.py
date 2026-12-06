@@ -805,7 +805,9 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
     gather = row.get('gatherTextures', False)
     compressed = row.get('compressedTextures', False)
     volume = row.get('volumeTextures', False)
-    shadow = row.get('shadowGatherTextures', False)
+    projective_shadow = row.get('projectiveShadowTextures', False)
+    shadow = row.get('shadowGatherTextures', False) or projective_shadow
+    shadow_domain = 0 if projective_shadow else domain
     ordinary = row.get('ordinaryDraw', False)
     if ordinary:
         require(sum((sampler_arrays, buffers, multisample, layered, gather, border, shadow, compressed,
@@ -893,12 +895,12 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     texels.extend((red, 70 + ramp, 130 + ramp, 255))
                 expected = bytes(texels)
             elif unit == selected_unit and shadow:
-                target, format_id = (0, 1, 4)[domain], 49
+                target, format_id = (0, 1, 4)[shadow_domain], 49
                 width = height = 4
-                layers = 2 if domain else 1
+                layers = 2 if shadow_domain else 1
                 pitch, texel_bytes = 64, 2
-                plane_pitch = 4 * pitch if domain else 0
-                planes = (1, 2, 12)[domain]
+                plane_pitch = 4 * pitch if shadow_domain else 0
+                planes = (1, 2, 12)[shadow_domain]
                 expected = bytearray([0xa5] * ((planes - 1) * plane_pitch + 3 * pitch + 8))
                 for plane in range(planes):
                     for y in range(height):
@@ -1003,7 +1005,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
             if ordinary:
                 offset = 64 if buffers else sample_pitch * sample_count if multisample and domain else 0
                 if shadow:
-                    offset = (0, 1, 6)[domain] * plane_pitch
+                    offset = (0, 1, 6)[shadow_domain] * plane_pitch
                 if mip is not None:
                     if compressed:
                         second_layout = (8, 6, 1, 1, mip_pitch, 0, 0, 0, 0, 0, block_4x4, texel_bytes, 0, 0, 0)
@@ -1053,7 +1055,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                             f'ordinary stage {stage} changed its volume sampler state')
                 if shadow:
                     sampler = words(resource[14] + binding[9] * 64, 16)
-                    wrap = int(domain == 2)
+                    wrap = int(shadow_domain == 2)
                     require(sampler == (0x47585301, 64, 1, *identity, binding[9], 1, 1, wrap, wrap,
                                         0, 0, 0, 1, 1),
                             f'ordinary stage {stage} changed its depth compare state')
@@ -1584,15 +1586,33 @@ def verify_gather_programs(code):
                 'original shader did not emit the four native gather taps')
 
 
-def verify_projective_programs(code, *, volume=False):
+def verify_texture_control(program, stage, function, control):
+    words = [word for word, in struct.iter_unpack('<I', program)]
+    opcode, shift = (0x0b, 25) if stage == 3 else (0x2b, 26)
+    operation = next(i for i, word in enumerate(words) if word & 0x7f == opcode and word >> shift == function)
+    setup = words[max(0, operation - 4):operation]
+    if stage == 3:
+        valid = (control << 20 | 27 << 7 | 0x13) in setup
+    else:
+        # Vector emitters can splat a signed five-bit immediate or copy x10 into v27.
+        immediate = 0x5e003dd7 | control << 15
+        scalar_load = control << 20 | 10 << 7 | 0x13
+        valid = (control < 16 and immediate in setup) or (scalar_load, 0x5e054dd7) in zip(setup, setup[1:])
+    require(valid, f'original stage {stage} texture function {function} lost comparison or sampling mode')
+
+
+def verify_projective_programs(code, *, volume=False, shadow=False):
     require(len(code) == 5, 'incomplete linked projective program set')
+    expected = [(4, channel) for channel in range(1 if shadow else 4)]
     for stage, program in enumerate(code):
         operations = texture_program_outputs(program, stage, (4, 5, 28, 29))
-        require(operations == [(4, channel) for channel in range(4)],
+        require(operations == expected,
                 f'original stage {stage} lost its checked projective sample')
         if volume and stage == 3:
             require((6, 2) in texture_program_outputs(program, stage, (6,)),
                     'original geometry shader lost its 3D mip depth query')
+        if shadow:
+            verify_texture_control(program, stage, 4, 4)
         divider = 0x18000053 if stage == 3 else 0x82001057
         divisions = sum((word & 0xfe00707f) == divider for word, in struct.iter_unpack('<I', program))
         require(divisions == 1, f'original stage {stage} did not compute its runtime reciprocal')
@@ -1618,21 +1638,9 @@ def verify_shadow_gather_programs(code, domain):
             expected.extend((6, c) for c in range(3 if domain else 2))
         require(sorted(texture_program_outputs(program, stage, (4, 5, 6, 28, 29))) == sorted(expected),
                 f'original shadow sampling emitted the wrong operations for stage {stage}')
-        words = [word for word, in struct.iter_unpack('<I', program)]
-        scalar = stage == 3
-        opcode, shift = (0x0b, 25) if scalar else (0x2b, 26)
         sample_control = 5 if domain == 0 and stage != 4 else 4
         for function, control in ((28, gather_control), (4, sample_control)):
-            operation = next(i for i, word in enumerate(words) if word & 0x7f == opcode and word >> shift == function)
-            setup = words[max(0, operation - 4):operation]
-            if scalar:
-                valid = (control << 20 | 27 << 7 | 0x13) in setup
-            else:
-                # Vector emitters can splat a signed five-bit immediate or copy x10 into v27.
-                immediate = 0x5e003dd7 | control << 15
-                scalar_load = control << 20 | 10 << 7 | 0x13
-                valid = (control < 16 and immediate in setup) or (scalar_load, 0x5e054dd7) in zip(setup, setup[1:])
-            require(valid, f'original stage {stage} texture function {function} lost comparison or sampling mode')
+            verify_texture_control(program, stage, function, control)
 
 
 def verify_layered_programs(code, domain):
@@ -1784,7 +1792,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False,
                    border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
                    compressed_textures=False, compressed_format_set=None, wide_raster_shape=None, polygon_offset=False,
-                   projective_textures=False, volume_textures=False, texture_extents=False, varying_capacity=False, stage_precision=False):
+                   projective_textures=False, volume_textures=False,
+                   projective_shadow_textures=False, texture_extents=False, varying_capacity=False, stage_precision=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -1889,6 +1898,13 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
             # 3.5 / 2 mirrors to 0.25, the center of slice 0 of mip 1.
             texture_values = (bits(87 / 255), bits(115 / 255), 2, bits(53 / 255))
             fragment_gather = bits(83 / 255)
+        elif projective_shadow_textures:
+            require(tessellation_domain in range(3), 'projective shadow oracle requires the ordinary three-domain recipe')
+            # Projection compares 0.5 with the depth at one of three texel centers.
+            x, y = ((1, 1), (2, 2), (3, 1))[tessellation_domain]
+            tes, gs, vs, fs = (bits(float(bool((x + 2 * y + stage) & 2))) for stage in (5, 3, 0, 1))
+            texture_values = (tes, gs, 4, vs)
+            fragment_gather = fs
         elif projective_textures:
             require(tessellation_domain in range(3), 'projective oracle requires the ordinary three-domain recipe')
             ramp = 3 * (9, 4, 1)[tessellation_domain]
@@ -2217,6 +2233,7 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            gather_textures=row.get('gatherTextures', False),
                                            projective_textures=row.get('projectiveTextures', False),
                                            volume_textures=row.get('volumeTextures', False),
+                                           projective_shadow_textures=row.get('projectiveShadowTextures', False),
                                            compressed_textures=row.get('compressedTextures', False),
                                            compressed_format_set=row.get('compressedFormatSet'),
                                            layered_textures=row.get('layeredTextures', False),
