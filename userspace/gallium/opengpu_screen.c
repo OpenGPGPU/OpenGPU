@@ -723,9 +723,6 @@ static bool resource_get_param(struct pipe_screen *screen,
     struct opengpu_resource *res = opengpu_resource(tex);
     uint32_t pitch;
 
-    (void)screen;
-    (void)context;
-    (void)handle_usage;
     if (!res || !res->gpu || plane || !value)
         return false;
     if (res->image.levels) {
@@ -753,14 +750,13 @@ static bool resource_get_param(struct pipe_screen *screen,
         *value = 0;
         return true;
     case PIPE_RESOURCE_PARAM_HANDLE_TYPE_KMS:
-        *value = pipe_opengpu_resource_handle(res->gpu);
-        return *value != 0;
     case PIPE_RESOURCE_PARAM_HANDLE_TYPE_FD: {
-        int fd = pipe_opengpu_resource_export_fd(opengpu_screen_gpu(screen),
-                                                  res->gpu);
-        if (fd < 0)
+        struct winsys_handle handle = {
+            .type = param == PIPE_RESOURCE_PARAM_HANDLE_TYPE_KMS ? WINSYS_HANDLE_TYPE_KMS : WINSYS_HANDLE_TYPE_FD,
+        };
+        if (!resource_get_handle(screen, context, tex, &handle, handle_usage))
             return false;
-        *value = (uint32_t)fd;
+        *value = handle.handle;
         return true;
     }
     default:
