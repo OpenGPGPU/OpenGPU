@@ -165,6 +165,7 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
     case PIPE_CAP_MAX_CONSTANT_BUFFER_SIZE_UINT:
         return opengpu_screen_sample_runtime(screen) ? OPENGPU_UNIFORM_BLOCK_BYTES : 0;
     case PIPE_CAP_VS_INSTANCEID:
+    case PIPE_CAP_MIXED_FRAMEBUFFER_SIZES:
         return opengpu_screen_sample_runtime(screen) != NULL;
 #endif
     case PIPE_CAP_NPOT_TEXTURES:
