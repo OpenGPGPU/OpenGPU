@@ -13,8 +13,11 @@ struct Input : Packet {
     static_assert(sizeof(descriptor)==sizeof(f.descriptor),"producer descriptor ABI differs");
     std::memcpy(&descriptor,&f.descriptor,sizeof(descriptor));
     auto load=[](const auto &data,size_t offset) {
-      require(offset+4<=data.size(),"short blit word");uint32_t value=0;
-      for(unsigned b=0;b<4;b++)value|=uint32_t(data[offset+b])<<(8*b);return value;
+      require(offset+4<=data.size(),"short blit word");
+      uint32_t value=0;
+      for(unsigned b=0;b<4;b++)
+        value|=uint32_t(data[offset+b])<<(8*b);
+      return value;
     };
     const auto capacity=32+(size_t(descriptor.destination_width)+descriptor.destination_height)*4;
     require(capacity<=32+8*OPENGPU_FRAMEBUFFER_BLIT_MAX_AXIS,"unbounded blit map size");

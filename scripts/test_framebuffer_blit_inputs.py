@@ -35,7 +35,10 @@ int main(int argc,char **argv) {
   try {
     using namespace framebuffer_blit;
     using Lease=framebuffer_blit::Lease<native_frame::Memory>;
-    if(argc!=2)return 2;const auto f=Input::read(argv[1]);Lease lease(f);const auto initial=lease.memory;
+    if(argc!=2)return 2;
+    const auto f=Input::read(argv[1]);
+    Lease lease(f);
+    const auto initial=lease.memory;
     lease.verify(initial,f,false);
     auto walk=[&](uint32_t root,uint32_t va,uint32_t physical,uint32_t flags) {
       const auto link=Lease::get(lease.memory,root+(va>>22)*4);
