@@ -329,6 +329,53 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-vertex-capacity
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Public GLES draw buffers and color attachments
+
+The protected ordinary GSS profile supplies the Gallium render-target
+and fragment-output capacities. Mesa 22.3.6 reported
+`GL_MAX_DRAW_BUFFERS_EXT = 4` and `GL_MAX_COLOR_ATTACHMENTS_EXT = 4`
+on the modeled GSS1–GSS5 profiles. The legacy GLES context reported one
+for each query. The producer uses `glDrawBuffersEXT` and rejects a fifth
+draw buffer and a fifth color attachment through Mesa validation.
+
+The four-target fixture binds separate RGBA8 renderbuffers. Its fragment
+shader writes a different permutation of the sixteen-attribute draw's
+color to each `gl_FragData` output. A CPU preflight also selects only
+slots 1 and 3 through `GL_NONE`, verifies scissored clears in both
+renderbuffers, and checks that `gl_FragColor` reaches the protected
+submitter with the exact active slot mask.
+
+The assertion-enabled dual-CU GSS4 Verilator replay at `1b926d704`
+verified the original shader bytes, all sixteen vertex bindings and
+four separate writable RGBA8 renderbuffers. The independent oracle
+matched all 64 pixels and checked Sv32 permissions, allocation guards,
+GNY2 retirement and acknowledged context cleanup. GLES `glReadPixels`
+then matched the device bytes in each original renderbuffer. The replay
+used 4×4 renderbuffers at one sample per pixel. The single-renderbuffer
+vertex-capacity replay also passed at the same revision.
+
+Use the [public GLES producer build and GSS4 setup](#public-gles-vertex-attributes).
+Run the four-target and sparse-target CPU preflights with the modeled GSS4
+profile:
+
+```sh
+"$OUT/producer/native-gl-vertex" --draw-buffers "$OUT/gss4.bin"
+"$OUT/producer/native-gl-vertex" --sparse-draw-buffers "$OUT/gss4.bin"
+python3 -B scripts/test_gallium_resource_shapes.py
+```
+
+Set `BRIDGE` to launch `native-gl-vertex --draw-buffers` followed by the
+observed profile and IPC directory. Then run the four-target replay:
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-draw-buffers \
+  --executor "$GSS4/executors/native-sample/executor" \
+  --executor-qualification "$GSS4/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
 ### Maximum sampled texture extents
 
 Four original Mesa 22.3.6 Gallium `PATCHES` draws passed on the
