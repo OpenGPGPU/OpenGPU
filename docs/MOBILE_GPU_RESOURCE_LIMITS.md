@@ -278,6 +278,57 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
   --ordinary-varying-capacity
 ```
 
+### Public GLES vertex attributes
+
+Mesa 22.3.6 returns 16 from `glGetIntegerv(GL_MAX_VERTEX_ATTRIBS)` on the
+protected sample route and 8 on the legacy route. The GSS1 through GSS5
+CPU preflights compile and link the original GLES shaders through Mesa,
+bind all 16 attributes and reject attribute index 16 with
+`GL_INVALID_VALUE`. Each draw reaches the original protected submitter
+with 16 separate GEMs and exact read-only ranges.
+
+The assertion-enabled dual-CU GSS4 Verilator replay at `ff40d09e0` matched
+every RGBA8 pixel in the 4×4 draw. Fifteen scalar attributes contribute
+to the fragment color and the sixteenth supplies clip position. The
+independent oracle checked the original shader bytes, Sv32 permissions,
+the rendered image, guards, GNY2 completion and acknowledged context
+cleanup. The GLES `glReadPixels` call matched the same device output
+after the fixture transferred the verified bytes back to the original
+renderbuffer GEM.
+
+In the pinned Linux Mesa environment, add the configured shared libraries
+to `LD_LIBRARY_PATH` and build the public GLES producer. An invocation
+without a profile checks the legacy query. A modeled GSS4 profile also
+exercises the original GLES draw and protected submitter on CPU.
+
+```sh
+mkdir -p .artifacts
+OUT="$(mktemp -d "$PWD/.artifacts/p25-gl-vertex.XXXXXX")"
+export LD_LIBRARY_PATH="$OPENGPU_MESA_BUILD/src/mapi/shared-glapi:$OPENGPU_MESA_BUILD/src/mapi/es2api${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+python3 -B scripts/test_native_five.py --public-gl-vertex-producer --sanitize --build "$OUT/producer"
+"$OUT/producer/native-gl-vertex"
+PYTHONPATH=scripts python3 -B -c 'import sys; from pathlib import Path; from owner_resource_contract import SAMPLE_RASTER_MASK_WORDS; from test_gallium_sample_graphics_bridge import profile; Path(sys.argv[1]).write_bytes(profile(SAMPLE_RASTER_MASK_WORDS))' "$OUT/gss4.bin"
+"$OUT/producer/native-gl-vertex" "$OUT/gss4.bin"
+```
+
+Prepare the matching GSS4 `native-sample` executor following the
+[sample owner preparation](SAMPLE_RATE_SHADING.md#complete-sample-owner-preparation)
+with `--sample-raster-mask --inline-assertions`. Set `BRIDGE` to a JSON
+argument vector that launches the producer with the observed `profile.bin`
+and the session directory as its arguments. For a Linux container, mount
+`{ipc}` as its writable session directory and mount the producer and its Mesa
+libraries read-only. Pass the same container name to the controller and
+forward `OPENGPU_NATIVE_HOST_TIMEOUT` to the producer.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-vertex-capacity \
+  --executor "$GSS4/executors/native-sample/executor" \
+  --executor-qualification "$GSS4/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
 ### Maximum sampled texture extents
 
 Four original Mesa 22.3.6 Gallium `PATCHES` draws passed on the
