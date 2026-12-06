@@ -232,6 +232,13 @@ components to the FS, with location 14 unused and location 15 active. The
 retired in 79,871 service cycles. The independent oracle verified all four
 images, their allocation guards and acknowledged context cleanup.
 
+The GJP5 replay at `5e60b0b17` combined the same interface and attachments
+with 16 bound sampler units, dynamic indexing, 12 UBOs and 1,024 default
+uniform components in each graphics stage. It retired in 97,938 service
+cycles. The independent oracle verified all five sampler arrays, their
+Sv32 access permissions, the rendered images, guards and acknowledged
+cleanup.
+
 The Gallium vertex-buffer inquiry now derives its slot count from the same
 verified profile as vertex binding. The joint route reports 16 buffer
 bindings and 16 packed input and output vectors per tessellation or geometry
@@ -248,8 +255,8 @@ invocation, and reject either bound exceeded. The general GL resource
 limits still require qualification.
 
 Run the preflight in the pinned Linux Mesa environment. Use the prepared
-GJP5 executor for the device replay. The historical draw at `f0253bd4a` uses
-the same replay option at that revision.
+GJP5 executor for the device replay. The draws at `f0253bd4a` and
+`5e60b0b17` use the same replay option at their respective revisions.
 
 ```sh
 mkdir -p .artifacts
