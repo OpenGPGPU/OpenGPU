@@ -917,6 +917,12 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertIn('--geometry-sampler-arrays', combined[-1])
         self.assertIn('--geometry-attribute-capacity', combined[-1])
         self.assertTrue(combined[-1].endswith('--ordinary-sampler-array-attributes-1'))
+        linked = controller.docker_command(Path('/joint-out'), 'geometry-linked-capacity', 30,
+                                            mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=1,
+                                            sampler_arrays=True, attribute_capacity=True, varying_capacity=True)
+        self.assertIn('--geometry-varying-capacity', linked[-1])
+        self.assertNotIn('--geometry-sampler-arrays', linked[-1])
+        self.assertTrue(linked[-1].endswith('--ordinary-varying-capacity'))
         cancelling = controller.docker_command(Path('/joint-out'), 'geometry-mesa-reset', 30,
                                                mesa_root=Path('/gpu'), uniform_recovery=True)
         self.assertTrue(cancelling[-1].endswith('--uniform-recovery'))

@@ -856,7 +856,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     indexed_blend = row.get('indexedBlend', False)
     advanced_blend = row.get('advancedBlend')
     varying_capacity = row.get('varyingCapacity', False)
-    attachment_version = 2 if indexed_blend or advanced_blend or varying_capacity or row.get('checkedTextures', False) else 1
+    attachment_version = 2 if indexed_blend or advanced_blend or row.get('checkedTextures', False) else 1
     center = -0.25 if pixel_mask else -0.375
 
     def read(address, count, permission=3):
@@ -1012,7 +1012,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     geometry = words(job[37] + 64, 256)
     require(geometry[:8] == (0, 0, domain, 0, *identity, 0), 'wrong geometry attachment for original invocation')
     compressed_fragment_line = None
-    if indexed_blend or advanced_blend or varying_capacity:
+    if indexed_blend or advanced_blend:
         require(not any(geometry[181:211]) and not any(geometry[226:256]),
                 'original untextured fixture acquired unexpected stage texture bindings')
     elif attachment_version == 2:
@@ -1495,7 +1495,9 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                             index_size=index_size, selected_levels=selected_levels,
                             full_input_patch=full_input_patch, first_patch_word=first_patch_word)
              if patch_recipe else (color,) * 4)
-    if checked_textures:
+    if varying_capacity:
+        point = varying_capacity_color(attachment, signature)
+    if checked_textures and (not varying_capacity or attachment == 3):
         # TES fetch updates x, GS sample and size update y/z, and VS fetch updates w.
         if multisample_textures:
             require(tessellation_domain in range(3), 'multisample oracle requires the original three-domain recipe')
@@ -1587,8 +1589,6 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
         point = tuple(channel ^ texel for channel, texel in zip(point, texture_values))
         if attachment == 3:
             point = (point[0] ^ fragment_gather, *point[1:])
-    if varying_capacity:
-        point = varying_capacity_color(attachment, signature)
     # Each GS output covers the same pixel. The FS includes the forwarded
     # primitive ID, so the final samples must contain the last primitive's ID.
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)

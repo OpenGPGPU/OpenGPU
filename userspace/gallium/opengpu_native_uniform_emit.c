@@ -41,6 +41,7 @@ struct build {
     unsigned input[32][4], output[32][4], input_decl[32], output_decl[32], written[32];
     uint32_t immediate[16][4];
     unsigned immediates, position;
+    int64_t payload_offset;
     int failed;
 };
 static void word(struct build *b, uint32_t v)
@@ -71,6 +72,19 @@ static void interpolate(struct build *b, unsigned mode, unsigned component, unsi
 static void address(struct build *b, unsigned array)
 {
     uint32_t offset = array * b->layout.capacity * 4u;
+    if (b->geometry_pixel_mask) {
+        /* ABI10 leaves x6 anchored to the same warp across straight-line accesses. */
+        const int64_t previous = b->payload_offset;
+        b->payload_offset = offset;
+        if (previous >= 0) {
+            const int64_t delta = (int64_t)offset - previous;
+            if (delta >= -2048 && delta <= 2047) {
+                if (delta)
+                    word(b, ((uint32_t)delta & 0xfffu) << 20 | 6u << 15 | 6u << 7 | 0x13u);
+                return;
+            }
+        }
+    }
     /* Keep the validator's bounded x1/warp-relative pointer provenance.
      * LUI is a data value, never an ordinary-memory address authority. */
     if (offset <= 4088) {
@@ -800,7 +814,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     const struct opengpu_native_tess_texture_link *texture,bool fragment_interpolation,
     struct opengpu_native_ordinary_fragment *ordinary, unsigned advanced_blend_modes)
 {
-    struct build b = {0}; struct tgsi_parse_context parse; int ended = 0;
+    struct build b = {.payload_offset = -1}; struct tgsi_parse_context parse; int ended = 0;
     unsigned observed_blend_modes = 0;
     if (!tokens || !layout || !out || layout->stage > 1 || !layout->capacity ||
         layout->attributes > 16 || layout->varyings > 16 || layout->colors > 4 ||
