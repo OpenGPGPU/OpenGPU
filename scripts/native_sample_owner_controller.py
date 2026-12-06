@@ -99,7 +99,7 @@ def gl_readback_payload(after, allocations):
 
 
 def continued_gl_resolve(directory, results, bridge, running, observed, timeout, first_source,
-                         first_command, satp, draw_image, draw_image_digest):
+                         first_command, satp, draw_image, draw_image_digest, *, stencil):
     from compute_owner_oracle import verify_continued_memory
     from native_sample_graphics_protocol import admission_bytes
 
@@ -120,7 +120,8 @@ def continued_gl_resolve(directory, results, bridge, running, observed, timeout,
             'GL resolve did not continue the original protected draw')
     with SparseMemory(draw_image) as previous, SparseMemory(upload) as added, SparseMemory(baseline) as before:
         verify_continued_memory(previous, added, before, mappings.read_bytes(), satp)
-        command = verify_public_multisample_resolve(before, None, description, capture_data, observed, first_source)
+        command = verify_public_multisample_resolve(before, None, description, capture_data, observed, first_source,
+                                                     stencil=stencil)
     require(command != first_command and [digest(path) for path in guarded] == identities,
             'GL resolve reused the draw command or changed its admitted inputs')
     atomic(directory / (stem + '.admit'), admission_bytes(capture_data))
@@ -137,8 +138,8 @@ def continued_gl_resolve(directory, results, bridge, running, observed, timeout,
     require([digest(path) for path in guarded] == identities and digest(draw_image) == draw_image_digest,
             'original public multisample inputs changed during the resolve')
     with SparseMemory(baseline) as before, SparseMemory(regular(results / (stem + '.memory'))) as after:
-        require(verify_public_multisample_resolve(before, after, description, capture_data, observed, first_source) ==
-                command, 'actual resolve changed its command identity')
+        require(verify_public_multisample_resolve(before, after, description, capture_data, observed, first_source,
+                                                 stencil=stencil) == command, 'actual resolve changed its command identity')
         readback = gl_readback_payload(after, (description['destination'],))
     require(bridge.poll() is None and running.poll() is None, 'GL resolve exited before guard verification')
     atomic(directory / (stem + '.retired.response'), response)
@@ -146,7 +147,7 @@ def continued_gl_resolve(directory, results, bridge, running, observed, timeout,
 
 
 def run(args, *, owner_profile, input_name, source_paths, verify_case, context, backend=None,
-        geometry_feedback=False, gl_color_readback=False, public_multisample=False):
+        geometry_feedback=False, gl_color_readback=False, public_multisample=None):
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
@@ -257,7 +258,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             if public_multisample:
                 _, registers, _ = capture(capture_data, observed, owner_profile=owner_profile)
                 gl_color = continued_gl_resolve(directory, results, bridge, running, observed, args.timeout,
-                    description['colors'][0], command_id, registers[0x14c], draw_image, draw_image_digest)
+                    description['colors'][0], command_id, registers[0x14c], draw_image, draw_image_digest,
+                    stencil=public_multisample == 'stencil')
                 require([digest(path) for path in guarded] == identities, 'original GL draw inputs changed during the resolve')
                 records = 2
             atomic(directory / 'oracle-authorized.response', cleanup_authorization(records))
@@ -342,8 +344,11 @@ def main():
                       help='replay four GLES instances using the selected public draw path')
     mode.add_argument('--public-gl-mixed-framebuffer', action='store_true',
                       help='replay four different renderbuffer dimensions in one OpenGL draw')
-    mode.add_argument('--public-gl-multisample', action='store_true',
+    mode.add_argument('--public-gl-multisample', action='store_const', const='coverage',
                       help='replay an original 4x OpenGL draw and resolve in the same protected context')
+    mode.add_argument('--public-gl-multisample-stencil', dest='public_gl_multisample',
+                      action='store_const', const='stencil',
+                      help='replay the 4x OpenGL draw and resolve with independent front and back stencil state')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
@@ -351,11 +356,14 @@ def main():
     if args.public_gl_multisample:
         if args.program or args.samples:
             parser.error('the public GL multisample case uses its own programs and sample count')
+        stencil = args.public_gl_multisample == 'stencil'
         run(args, owner_profile=SAMPLE_RASTER_MASK_PROFILE, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=verify_public_multisample_draw, context=GALLIUM_SAMPLE_IDENTITY, public_multisample=True)
-        print('Public OpenGL 4x draw and resolve matched coverage, color/depth samples, pixel readback, '
-              'both GNY2 completions and observed context cleanup on one DUT: PASS')
+            verify_case=partial(verify_public_multisample_draw, stencil=stencil), context=GALLIUM_SAMPLE_IDENTITY,
+            public_multisample=args.public_gl_multisample)
+        samples = 'color/depth/stencil samples' if stencil else 'color/depth samples'
+        print(f'Public OpenGL 4x draw and resolve matched coverage, {samples}, pixel readback, '
+              f'both GNY2 completions and observed context cleanup on one DUT: PASS')
         return
 
     uniform_blocks = args.public_gl_uniform_block_capacity
