@@ -221,9 +221,15 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return (1u << PIPE_PRIM_TRIANGLES) |
                (1u << PIPE_PRIM_TRIANGLE_STRIP) |
                (1u << PIPE_PRIM_TRIANGLE_FAN);
-    case PIPE_CAP_MAX_VARYINGS:
+    case PIPE_CAP_MAX_VARYINGS: {
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        const struct opengpu_native_sample_runtime *sample = opengpu_screen_sample_runtime(screen);
+        if (sample)
+            return opengpu_native_sample_varying_slots(sample);
+#endif
         /* GLES 2.0 minimum. The passthrough triangle uses one color varying. */
         return 8;
+    }
     case PIPE_CAP_VENDOR_ID:
     case PIPE_CAP_DEVICE_ID:
         return 0;
@@ -273,7 +279,7 @@ static int screen_get_shader_param(struct pipe_screen *screen,
 {
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     const bool joint = opengpu_screen_joint_frame_limits(screen) != NULL;
-    const bool sample = opengpu_screen_sample_runtime(screen) != NULL;
+    const struct opengpu_native_sample_runtime *sample = opengpu_screen_sample_runtime(screen);
     const bool joint_stage = shader >= PIPE_SHADER_TESS_CTRL && shader <= PIPE_SHADER_GEOMETRY;
     const bool raster_stage = shader == PIPE_SHADER_VERTEX || shader == PIPE_SHADER_FRAGMENT;
     if ((joint && joint_stage) || (raster_stage && (joint || sample))) {
@@ -290,6 +296,9 @@ static int screen_get_shader_param(struct pipe_screen *screen,
                 return OPENGPU_NATIVE_GEOMETRY_MAX_COMPONENTS / 4u;
             if (sample && shader == PIPE_SHADER_VERTEX && param == PIPE_SHADER_CAP_MAX_INPUTS)
                 return opengpu_vertex_buffer_slots(screen);
+            if (sample && ((shader == PIPE_SHADER_VERTEX && param == PIPE_SHADER_CAP_MAX_OUTPUTS) ||
+                           (shader == PIPE_SHADER_FRAGMENT && param == PIPE_SHADER_CAP_MAX_INPUTS)))
+                return opengpu_native_sample_varying_slots(sample);
             if (sample && shader == PIPE_SHADER_FRAGMENT && param == PIPE_SHADER_CAP_MAX_OUTPUTS)
                 return oscreen(screen)->sample_frame.colors;
             break;

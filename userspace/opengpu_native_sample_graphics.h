@@ -16,6 +16,11 @@ struct opengpu_native_sample_runtime {
     struct opengpu_native_source_limits limits;
     uint32_t id, capabilities, shader_config;
 };
+static inline unsigned opengpu_native_sample_varying_slots(const struct opengpu_native_sample_runtime *runtime)
+{
+    return (runtime->limits.frame.words[OPENGPU_NATIVE_BINNED_HOST_VARYINGS_WORD] &
+            OPENGPU_NATIVE_BINNED_HOST_VARYINGS_MASK) >> OPENGPU_NATIVE_BINNED_HOST_VARYINGS_SHIFT;
+}
 int opengpu_native_sample_runtime_decode(const struct opengpu_native_sample_word *, size_t,
     struct opengpu_native_sample_runtime *);
 int opengpu_native_sample_runtime_read(uint64_t register_bytes, void *context,
