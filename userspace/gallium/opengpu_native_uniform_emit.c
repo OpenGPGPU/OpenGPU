@@ -34,6 +34,7 @@ struct build {
     bool geometry_vertex, tessellation_vertex, geometry_pixel_mask, fragment_interpolation, discards;
     unsigned input_kind[32], output_kind[32], system_decl[32], system_array[32][4], system_kind[32];
     unsigned depth, sample_mask;
+    bool broadcast_color;
     uint32_t address_decl;
     bool sampler_address_defined;
     unsigned temp_decl[32], temp[32][4], next;
@@ -176,9 +177,10 @@ static bool exact_fragment_operation(unsigned op)
 }
 /* Count and validate every optional token before calling Mesa's real parser. */
 static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, unsigned next_stage,
-    bool checked_texture,bool fragment_interpolation,bool ordinary_fragment)
+    bool checked_texture,bool fragment_interpolation,bool ordinary_fragment, bool *broadcast_color)
 {
     const bool tessellation_vertex = !stage && next_stage == PIPE_SHADER_TESS_CTRL;
+    bool color_property = false;
     struct tgsi_header h; struct tgsi_processor p;
     memcpy(&h, t, 4); memcpy(&p, t + 1, 4);
     if (h.HeaderSize != 2 || !h.BodySize || h.BodySize > 4096 || p.Padding ||
@@ -209,7 +211,16 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
             struct tgsi_property v; memcpy(&v, t + pos, 4);
             if(v.NrTokens!=2||v.Padding)return -1;
             if(v2){
-                if(v.PropertyName!=TGSI_PROPERTY_FS_COORD_ORIGIN&&v.PropertyName!=TGSI_PROPERTY_FS_COORD_PIXEL_CENTER&&
+                if (v.PropertyName == TGSI_PROPERTY_FS_COLOR0_WRITES_ALL_CBUFS) {
+                    uint32_t value;
+                    if (!broadcast_color || color_property || n > end - pos)
+                        return -1;
+                    memcpy(&value, t + pos + 1, sizeof(value));
+                    if (value > 1)
+                        return -1;
+                    *broadcast_color = value;
+                    color_property = true;
+                } else if(v.PropertyName!=TGSI_PROPERTY_FS_COORD_ORIGIN&&v.PropertyName!=TGSI_PROPERTY_FS_COORD_PIXEL_CENTER&&
                     v.PropertyName!=TGSI_PROPERTY_FS_BLEND_EQUATION_ADVANCED)return -1;
             }else if(stage||v.PropertyName!=TGSI_PROPERTY_NEXT_SHADER)return -1;
         } else if (token.Type == TGSI_TOKEN_TYPE_INSTRUCTION) {
@@ -282,7 +293,7 @@ static int declaration_v2(struct build *b,const struct tgsi_full_declaration *d)
         if(decl[i])return -1;
         if(d->Declaration.File==TGSI_FILE_OUTPUT){
             unsigned array=b->v2->input_arrays;
-            if(name==TGSI_SEMANTIC_COLOR&&index<b->layout.colors)array+=4*index;
+            if(name==TGSI_SEMANTIC_COLOR&&index<b->layout.colors&&(!b->broadcast_color||!index))array+=4*index;
             else if(name==TGSI_SEMANTIC_POSITION&&!index)array+=4*b->layout.colors-2;
             else if(name==TGSI_SEMANTIC_SAMPLEMASK&&!index&&!ordinary_pixel)array=~2u;
             else return -1;
@@ -801,7 +812,14 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
             if(b->v2){
                 if(array==~2u)continue;
                 if(b->output_kind[i]==TGSI_SEMANTIC_POSITION){b->depth=1;continue;}
-                b->p.color_mask|=1u<<((array-b->v2->input_arrays)/4);
+                if (b->broadcast_color) {
+                    /* gl_FragColor supplies each private color array. */
+                    for (unsigned target = 1; target < b->layout.colors; target++)
+                        store(b, 22 + c, array + 4 * target);
+                    b->p.color_mask = (1u << b->layout.colors) - 1;
+                } else {
+                    b->p.color_mask |= 1u << ((array - b->v2->input_arrays) / 4);
+                }
             }else if (b->layout.stage) b->p.color_mask |= 1u << ((array - 6 - b->layout.varyings * 4) / 4);
             else if ((unsigned)i + 1 != b->position) b->p.varying_mask |= UINT64_C(1) << (array - b->layout.attributes * 4 - 7);
         }
@@ -822,7 +840,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         layout->capacity > UINT_MAX / (4u * 136u) ||
         (texture && !opengpu_checked_texture_link(texture)) ||
         packets_mode(tokens, layout->stage, v2 != NULL, next_stage, texture != NULL,
-            fragment_interpolation, ordinary != NULL)) return -1;
+            fragment_interpolation, ordinary != NULL, ordinary ? &b.broadcast_color : NULL)) return -1;
     b.layout = *layout; b.next = 2;b.v2=v2; b.texture=texture;
     b.geometry_pixel_mask = v2 && v2->abi_version == 10;
     b.fragment_interpolation=fragment_interpolation;
@@ -846,7 +864,8 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
                 if(name==TGSI_PROPERTY_FS_BLEND_EQUATION_ADVANCED) {
                     if(!value||observed_blend_modes||value!=advanced_blend_modes)ret=-1;
                     observed_blend_modes=value;
-                }else if(value!=(name==TGSI_PROPERTY_FS_COORD_ORIGIN?TGSI_FS_COORD_ORIGIN_LOWER_LEFT:
+                }else if(name != TGSI_PROPERTY_FS_COLOR0_WRITES_ALL_CBUFS &&
+                         value!=(name==TGSI_PROPERTY_FS_COORD_ORIGIN?TGSI_FS_COORD_ORIGIN_LOWER_LEFT:
                             TGSI_FS_COORD_PIXEL_CENTER_HALF_INTEGER))ret=-1;
             }else if (parse.FullToken.FullProperty.u[0].Data != next_stage) ret = -1;
             break;
@@ -955,7 +974,7 @@ static int compile_next(const void *tokens, unsigned stage,
     struct tgsi_parse_context parse;
     int failed = 0; unsigned next_count=0;
     if (!tokens || !out_layout || !out_program || stage > 1 || !capacity ||
-        packets_mode(tokens, stage, false, next_stage, texture != NULL, false, false) ||
+        packets_mode(tokens, stage, false, next_stage, texture != NULL, false, false, NULL) ||
         tgsi_parse_init(&parse,tokens) != TGSI_PARSE_OK) return -1;
     while (!tgsi_parse_end_of_tokens(&parse)) {
         tgsi_parse_token(&parse);

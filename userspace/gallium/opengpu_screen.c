@@ -269,10 +269,10 @@ static int screen_get_shader_param(struct pipe_screen *screen,
 {
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     const bool joint = opengpu_screen_joint_frame_limits(screen) != NULL;
+    const bool sample = opengpu_screen_sample_runtime(screen) != NULL;
     const bool joint_stage = shader >= PIPE_SHADER_TESS_CTRL && shader <= PIPE_SHADER_GEOMETRY;
     const bool raster_stage = shader == PIPE_SHADER_VERTEX || shader == PIPE_SHADER_FRAGMENT;
-    if ((joint && joint_stage) ||
-        (raster_stage && (joint || opengpu_screen_sample_runtime(screen)))) {
+    if ((joint && joint_stage) || (raster_stage && (joint || sample))) {
         switch (param) {
         case PIPE_SHADER_CAP_PREFERRED_IR: return PIPE_SHADER_IR_NIR;
         case PIPE_SHADER_CAP_SUPPORTED_IRS: return (1u << PIPE_SHADER_IR_NIR) | (1u << PIPE_SHADER_IR_TGSI);
@@ -284,6 +284,8 @@ static int screen_get_shader_param(struct pipe_screen *screen,
         case PIPE_SHADER_CAP_MAX_OUTPUTS:
             if (joint_stage)
                 return OPENGPU_NATIVE_GEOMETRY_MAX_COMPONENTS / 4u;
+            if (sample && shader == PIPE_SHADER_VERTEX && param == PIPE_SHADER_CAP_MAX_INPUTS)
+                return opengpu_vertex_buffer_slots(screen);
             break;
         case PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS:
         case PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS:

@@ -7370,6 +7370,8 @@ static void set_shader_buffers(struct pipe_context *pipe, enum pipe_shader_type 
     struct opengpu_context *ctx = octx(pipe);
     struct pipe_shader_buffer next[4] = {{0}};
     unsigned access[4] = {0}, j;
+    if (shader != PIPE_SHADER_COMPUTE && (!count || !buffers))
+        return;
     if (shader != PIPE_SHADER_COMPUTE) { errno = ENOTSUP; gpu_failed("graphics SSBOs unsupported"); return; }
     if (start > 4 || count > 4 - start) goto invalid;
     for (j = 0; j < count; j++) {
