@@ -271,14 +271,17 @@ def main():
                       help='replay all twenty-four OpenGL uniform blocks through the protected draw')
     mode.add_argument('--public-gl-instancing', choices=('arrays', 'elements', 'client-elements'),
                       help='replay four GLES instances using the selected public draw path')
+    mode.add_argument('--public-gl-mixed-framebuffer', action='store_true',
+                      help='replay four different renderbuffer dimensions in one OpenGL draw')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
 
     uniform_blocks = args.public_gl_uniform_block_capacity
     instancing = args.public_gl_instancing
+    mixed = args.public_gl_mixed_framebuffer
     if (args.public_gl_vertex_capacity or args.public_gl_draw_buffers or args.public_gl_varying_capacity or
-            args.public_gl_default_uniform_capacity or uniform_blocks or instancing):
+            args.public_gl_default_uniform_capacity or uniform_blocks or instancing or mixed):
         if args.program or args.samples:
             parser.error('the public GL draw uses its own programs and sample count')
         profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
@@ -290,11 +293,16 @@ def main():
             verify_case=partial(verify_gl_vertex_capacity, owner_profile=profile, color_count=color_count,
                                 varying_capacity=args.public_gl_varying_capacity,
                                 default_uniform_capacity=args.public_gl_default_uniform_capacity,
-                                uniform_block_capacity=uniform_blocks, instancing=instancing),
+                                uniform_block_capacity=uniform_blocks, instancing=instancing,
+                                mixed_framebuffer=mixed),
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
         if instancing:
             print(f'Public GLES instancing ({instancing}) matched four instance IDs, RGBA8 pixels, '
                   'GNY2 and observed context cleanup: PASS')
+            return
+        if mixed:
+            print('Public OpenGL mixed-size renderbuffers matched four original pitches, intersection pixels, '
+                  'exterior guards, GNY2 and observed context cleanup: PASS')
             return
         varying = ', sixty-four perspective-interpolated components' if args.public_gl_varying_capacity else ''
         uniforms = ', both 4 KiB default uniform views' if args.public_gl_default_uniform_capacity else ''

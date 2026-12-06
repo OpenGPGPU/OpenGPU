@@ -3,13 +3,18 @@
 #include "GLES2/gl2ext.h"
 #include "frontend/api.h"
 #include "mapi/glapi/glapi.h"
+#include "opengpu_native_layered_abi.h"
 #include "native_gl_uniform_blocks.inc"
 
 enum { GL_ATTRIBUTES = 16, GL_ATTRIBUTE_OFFSET = 64, GL_COLOR_TARGETS = 4,
-       GL_VARYING_SLOTS = 16, GL_VARYING_VIEWPORT = 8, GL_DEFAULT_VECTORS = 256 };
+       GL_VARYING_SLOTS = 16, GL_EXTENDED_VIEWPORT = 8, GL_DEFAULT_VECTORS = 256 };
 enum gl_draw_case { GL_VERTEX_CAPACITY, GL_DRAW_BUFFERS, GL_SPARSE_DRAW_BUFFERS, GL_VARYING_CAPACITY,
                     GL_DEFAULT_UNIFORM_CAPACITY, GL_UNIFORM_BLOCK_CAPACITY, GL_INSTANCED_ARRAYS,
-                    GL_INSTANCED_ELEMENTS, GL_INSTANCED_CLIENT_ELEMENTS };
+                    GL_INSTANCED_ELEMENTS, GL_INSTANCED_CLIENT_ELEMENTS, GL_MIXED_FRAMEBUFFER };
+
+static const unsigned gl_mixed_widths[GL_COLOR_TARGETS] = {20, 4, 36, 52};
+static const unsigned gl_mixed_heights[GL_COLOR_TARGETS] = {4, 7, 6, 5};
+static const GLubyte gl_mixed_background[] = {255, 255, 0, 255};
 
 static const float gl_positions[] = {
     -1.0f, -1.0f, 0.0f, 1.0f,
@@ -37,6 +42,7 @@ static unsigned active_gl_colors(void)
     case GL_UNIFORM_BLOCK_CAPACITY:
     case GL_DEFAULT_UNIFORM_CAPACITY:
     case GL_VARYING_CAPACITY:
+    case GL_MIXED_FRAMEBUFFER:
     case GL_DRAW_BUFFERS: return 0xf;
     case GL_SPARSE_DRAW_BUFFERS: return 0xa;
     default: return 1;
@@ -144,6 +150,17 @@ static int submit_gl_vertex_draw(unsigned long ioctl, void *argument)
             assert(gl_color_handles[j] != handle);
         gl_color_handles[slot] = handle;
         color_mask |= 1u << slot;
+        if (gl_case == GL_MIXED_FRAMEBUFFER) {
+            const struct opengpu_native_layered_frame *frame = (const void *)(uintptr_t)request->frame;
+            const unsigned pitch = (gl_mixed_widths[slot] * 4 + 63u) & ~63u;
+            assert(frame->words[OPENGPU_NATIVE_LAYERED_FRAME_FRAME_BINS_PRODUCER_SCREENWIDTH_WORD] == WIDTH);
+            assert(frame->words[OPENGPU_NATIVE_LAYERED_FRAME_FRAME_BINS_PRODUCER_SCREENHEIGHT_WORD] == HEIGHT);
+            assert(!images[i].offset && images[i].bytes == (HEIGHT - 1) * pitch + WIDTH * 4);
+            for (unsigned y = 0; y < gl_mixed_heights[slot]; y++)
+                for (unsigned x = 0; x < gl_mixed_widths[slot]; x++)
+                    assert(!memcmp(bos[handle].data + y * pitch + 4 * x,
+                                   gl_mixed_background, sizeof(gl_mixed_background)));
+        }
         if (gl_case == GL_SPARSE_DRAW_BUFFERS) {
             const GLubyte clear[] = {255, 255, 0, 255};
             assert(!memcmp(bos[handle].data, clear, sizeof(clear)));
@@ -297,6 +314,10 @@ static void upload_gl_default_uniforms(GLuint program)
 
 static void gl_expected_pixel(unsigned slot, unsigned x, unsigned y, GLubyte pixel[4])
 {
+    if (gl_case == GL_MIXED_FRAMEBUFFER && (x >= WIDTH || y >= HEIGHT)) {
+        memcpy(pixel, gl_mixed_background, sizeof(gl_mixed_background));
+        return;
+    }
     if (gl_is_instanced_case()) {
         gl_instance_pixel(x, pixel);
         return;
@@ -350,6 +371,7 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
     const bool sparse = gl_case == GL_SPARSE_DRAW_BUFFERS;
     const bool varying = gl_case == GL_VARYING_CAPACITY;
     const bool blocks = gl_case == GL_UNIFORM_BLOCK_CAPACITY;
+    const bool mixed = gl_case == GL_MIXED_FRAMEBUFFER;
     const bool instanced = gl_is_instanced_case();
     const unsigned attributes = sparse || instanced ? 1 : GL_ATTRIBUTES;
     const unsigned targets = gl_color_targets();
@@ -394,12 +416,15 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
         fragment = capacity_fragment;
     } else if (sparse) {
         fragment = "precision highp float;void main(){gl_FragColor=vec4(0.125,0.25,0.5,1.0);}";
-    } else if (gl_case == GL_DRAW_BUFFERS) {
-        fragment = "#extension GL_EXT_draw_buffers : require\n"
-            "precision highp float;varying vec4 p0,p1,p2,p3;"
+    } else if (gl_case == GL_DRAW_BUFFERS || mixed) {
+        const char *prelude = mixed ? "" : "#extension GL_EXT_draw_buffers : require\nprecision highp float;";
+        int length = snprintf(capacity_fragment, sizeof(capacity_fragment),
+            "%svarying vec4 p0,p1,p2,p3;"
             "void main(){vec4 sum=p0+p1+p2+p3;"
             "gl_FragData[0]=sum;gl_FragData[1]=sum.yxwz;"
-            "gl_FragData[2]=sum.zxwy;gl_FragData[3]=sum.wxyz;}";
+            "gl_FragData[2]=sum.zxwy;gl_FragData[3]=sum.wxyz;}", prelude);
+        assert(length > 0 && (size_t)length < sizeof(capacity_fragment));
+        fragment = capacity_fragment;
     } else {
         fragment = "precision highp float;varying vec4 p0,p1,p2,p3;"
             "void main(){gl_FragColor=p0+p1+p2+p3;}";
@@ -413,15 +438,29 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
     GLuint framebuffer, colors[GL_COLOR_TARGETS];
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    GLuint seed_framebuffer = 0;
+    if (mixed)
+        glGenFramebuffers(1, &seed_framebuffer);
     glGenRenderbuffers(targets, colors);
     for (unsigned i = 0; i < targets; i++) {
         glBindRenderbuffer(GL_RENDERBUFFER, colors[i]);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8_OES, WIDTH, HEIGHT);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8_OES,
+                              mixed ? gl_mixed_widths[i] : WIDTH, mixed ? gl_mixed_heights[i] : HEIGHT);
+        if (mixed) {
+            glBindFramebuffer(GL_FRAMEBUFFER, seed_framebuffer);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colors[i]);
+            assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+            glClearColor(1, 1, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        }
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_RENDERBUFFER, colors[i]);
     }
+    if (seed_framebuffer)
+        glDeleteFramebuffers(1, &seed_framebuffer);
     if (targets > 1) {
         PFNGLDRAWBUFFERSEXTPROC draw_buffers =
-            (PFNGLDRAWBUFFERSEXTPROC)_glapi_get_proc_address(blocks ? "glDrawBuffers" : "glDrawBuffersEXT");
+            (PFNGLDRAWBUFFERSEXTPROC)_glapi_get_proc_address(blocks || mixed ? "glDrawBuffers" : "glDrawBuffersEXT");
         assert(draw_buffers && glGetError() == GL_NO_ERROR);
         GLenum attachments[GL_COLOR_TARGETS + 1] = {GL_NONE};
         for (unsigned i = 0; i < targets; i++)
@@ -465,7 +504,8 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
     assert(glGetError() == GL_NO_ERROR);
     glEnableVertexAttribArray(GL_ATTRIBUTES);
     assert(glGetError() == GL_INVALID_VALUE);
-    glViewport(0, 0, varying ? GL_VARYING_VIEWPORT : WIDTH, varying ? GL_VARYING_VIEWPORT : HEIGHT);
+    glViewport(0, 0, varying || mixed ? GL_EXTENDED_VIEWPORT : WIDTH,
+                    varying || mixed ? GL_EXTENDED_VIEWPORT : HEIGHT);
     GLuint index_buffer = 0;
     if (instanced)
         index_buffer = submit_gl_instanced();
@@ -474,22 +514,25 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
     glFinish();
     assert(sample_expected.submits == 1 && sample_expected.waits == 1 && glGetError() == GL_NO_ERROR);
     if (sample_live_directory) {
-        GLubyte pixels[WIDTH * HEIGHT * 4];
         GLuint read_framebuffer;
         glGenFramebuffers(1, &read_framebuffer);
         glBindFramebuffer(GL_FRAMEBUFFER, read_framebuffer);
         for (unsigned slot = 0; slot < targets; slot++) {
+            const unsigned width = mixed ? gl_mixed_widths[slot] : WIDTH;
+            const unsigned height = mixed ? gl_mixed_heights[slot] : HEIGHT;
+            const unsigned pixel_count = width * height;
+            GLubyte pixels[4 * pixel_count];
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colors[slot]);
             assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-            glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
             assert(glGetError() == GL_NO_ERROR);
-            for (unsigned i = 0; i < WIDTH * HEIGHT; i++) {
+            for (unsigned i = 0; i < pixel_count; i++) {
                 const GLubyte *color = pixels + 4 * i;
                 GLubyte expected[4];
-                gl_expected_pixel(slot, i % WIDTH, i / WIDTH, expected);
+                gl_expected_pixel(slot, i % width, i / width, expected);
                 if (memcmp(color, expected, sizeof(expected))) {
                     fprintf(stderr, "GL attachment %u pixel (%u, %u) returned %u %u %u %u\n",
-                            slot, i % WIDTH, i / WIDTH, color[0], color[1], color[2], color[3]);
+                            slot, i % width, i / width, color[0], color[1], color[2], color[3]);
                     assert(!"GL readback differs from original fragment outputs");
                 }
             }
@@ -526,12 +569,16 @@ int main(int argc, char **argv)
         gl_case = GL_INSTANCED_ELEMENTS;
     else if (argc >= 2 && !strcmp(argv[1], "--instanced-client-elements"))
         gl_case = GL_INSTANCED_CLIENT_ELEMENTS;
+    else if (argc >= 2 && !strcmp(argv[1], "--mixed-framebuffer"))
+        gl_case = GL_MIXED_FRAMEBUFFER;
     const bool blocks = gl_case == GL_UNIFORM_BLOCK_CAPACITY;
     const bool instanced = gl_is_instanced_case();
+    const bool mixed = gl_case == GL_MIXED_FRAMEBUFFER;
+    const bool desktop = blocks || mixed;
     if (gl_case != GL_VERTEX_CAPACITY) {
         argc--;
         argv++;
-        assert(blocks || instanced || argc >= 2);
+        assert(desktop || instanced || argc >= 2);
     }
     assert(argc >= 1 && argc <= 3);
     assert(gl_case != GL_SPARSE_DRAW_BUFFERS || argc == 2);
@@ -548,7 +595,7 @@ int main(int argc, char **argv)
     assert(screen && (!!opengpu_screen_sample_runtime(screen) == (argc >= 2)));
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
     struct st_context_attribs attribs = {.profile = ST_PROFILE_OPENGL_ES2, .major = 2};
-    if (blocks)
+    if (desktop)
         attribs = (struct st_context_attribs){.profile = ST_PROFILE_DEFAULT, .major = 1};
     enum st_context_error error = ST_CONTEXT_SUCCESS;
     struct st_context_iface *context = st_api_create_context(&manager, &attribs, &error, NULL);
@@ -557,6 +604,10 @@ int main(int argc, char **argv)
     if (instanced) {
         const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
         assert(extensions && !!strstr(extensions, "GL_EXT_draw_instanced") == (argc >= 2));
+    }
+    if (mixed) {
+        const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+        assert(extensions && !!strstr(extensions, "GL_ARB_framebuffer_object") == (argc >= 2));
     }
     GLint limit = 0;
     glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &limit);
@@ -569,7 +620,7 @@ int main(int argc, char **argv)
     GLint varyings = 0;
     if (blocks) {
         check_gl_uniform_block_limits(argc >= 2);
-    } else {
+    } else if (!desktop) {
         glGetIntegerv(GL_MAX_VARYING_VECTORS, &varyings);
         assert(glGetError() == GL_NO_ERROR && varyings == (argc >= 2 ? GL_VARYING_SLOTS : 8));
     }
@@ -583,7 +634,7 @@ int main(int argc, char **argv)
     }
     printf("%s reports GL_MAX_VERTEX_ATTRIBS=%d, GL_MAX_DRAW_BUFFERS=%d, GL_MAX_COLOR_ATTACHMENTS=%d",
            (const char *)glGetString(GL_VERSION), limit, draw_buffers, color_attachments);
-    if (!blocks)
+    if (!desktop)
         printf(", GL_MAX_VARYING_VECTORS=%d", varyings);
     putchar('\n');
     if (argc >= 2)
@@ -600,11 +651,14 @@ int main(int argc, char **argv)
         assert(!native_kernel_session_destroy(session));
     }
     no_leaks();
-    const char *api = blocks ? "OpenGL" : "GLES";
+    const char *api = desktop ? "OpenGL" : "GLES";
     if (instanced && argc >= 2)
         printf("Public GLES instancing checked a four-instance %s draw with %s.\n",
                gl_case == GL_INSTANCED_ARRAYS ? "non-indexed" : "16-bit indexed",
                sample_live_directory ? "instance-ID pixels, image readback and observed cleanup" : "modeled retirement");
+    else if (mixed && argc >= 2)
+        printf("Public OpenGL mixed-size renderbuffers checked original dimensions, pitches and %s.\n",
+               sample_live_directory ? "pixel readback and observed cleanup" : "modeled retirement");
     else if (sample_live_directory)
         printf("Public %s draw matched sixteen vertex bindings, %u image readbacks and observed context cleanup.\n",
                api, gl_color_targets());

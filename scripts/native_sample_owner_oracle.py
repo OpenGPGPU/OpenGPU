@@ -707,7 +707,7 @@ def verify_gl_instance_input(initial, space, description, vertex, writable, inst
 
 def verify_gl_vertex_capacity(initial, returned, description, programs, capture_data, observed_profile,
                               *, owner_profile, color_count=1, varying_capacity=False, default_uniform_capacity=False,
-                              uniform_block_capacity=False, instancing=None):
+                              uniform_block_capacity=False, instancing=None, mixed_framebuffer=False):
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'GL draw changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
@@ -730,6 +730,12 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
     require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and
             get('LAYERED_LAYERS') == get('FRAME_BINS_BINS_TILECOUNT') == 1 and
             get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == 0, 'wrong GLES single-sample frame')
+    if mixed_framebuffer:
+        require(color_count == 4 and
+                (get('FRAME_BINS_PRODUCER_SCREENWIDTH'), get('FRAME_BINS_PRODUCER_SCREENHEIGHT')) == (4, 4) and
+                tuple(field(draw, dc, 'DRAW_VERTEX_VIEWPORT_' + axis)
+                      for axis in ('EXTENTX', 'EXTENTY')) == (8, 8),
+                'mixed OpenGL attachments did not keep the intersection and the application viewport')
     state = space.read(get('FRAME_STATES_BASE'), 512)
     require(field(state, sc, 'fragment.colorMask') == 15, 'missing private GLES fragment outputs')
     index_source = None
@@ -825,6 +831,16 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
                 (get(view + 'IMAGEWIDTH'), get(view + 'IMAGEHEIGHT'), get(view + 'STORE'),
                  get(view + 'WRITABLE')) == (4, 4, 1, 1), f'wrong original GLES renderbuffer view {slot}')
         physical_colors.add(physical)
+        if mixed_framebuffer:
+            width, height = ((20, 4), (4, 7), (36, 6), (52, 5))[slot]
+            expected_pitch = ((4 * width + 63) // 64) * 64
+            span = 3 * expected_pitch + 16
+            require(pitch == expected_pitch and limit - base == get(f'LAYERED_SOURCEPITCH{slot}') == span and
+                    (height - 1) * pitch + 4 * width <= size and get(view + 'READABLE') == 1,
+                    f'mixed OpenGL attachment {slot} changed its original layout or intersection extent')
+            for row in range(height):
+                require(initial.read(physical + row * pitch, 4 * width) == bytes((255, 255, 0, 255)) * width,
+                        f'original mixed OpenGL attachment {slot} has an unexpected initialization')
         if uniform_block_capacity:
             pixel = gl_uniform_block_pixel(slot)
         elif default_uniform_capacity:
