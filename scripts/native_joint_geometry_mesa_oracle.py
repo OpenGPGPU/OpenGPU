@@ -513,11 +513,70 @@ def compressed_mip(stage, mip, format_set=None):
     return format_id, footprint, len(block), pitch, rows * pitch, (row + padding) * (rows - 1) + row
 
 
+def check_texture_extent(memory, satp, identity, words, resource, binding, image, stage, domain):
+    stencil = domain == 1
+    target = (0, 1, 2)[domain]
+    extent = 2 if stencil else 2048
+    layers = 256 if stencil else 1
+    planes = (1, 256, 6)[domain]
+    block = 1 if stencil else 4
+    texel_bytes = 1 if stencil else 16
+    level_count = 1 if stencil else 12
+    levels = []
+    offset = 0
+    for mip in range(level_count):
+        edge = extent >> mip
+        blocks = (edge + block - 1) // block
+        pitch = max(64, blocks * texel_bytes)
+        plane_pitch = pitch * blocks
+        last_texel = (planes - 1) * plane_pitch + (blocks - 1) * (pitch + texel_bytes)
+        levels.append((edge, pitch, plane_pitch, offset, last_texel))
+        offset += plane_pitch * planes
+    last_offset, last_texel = levels[-1][3:]
+    size = last_offset + last_texel + texel_bytes
+    base = image[15]
+    allocation = (base, base + size, 0)
+    require(binding[10:12] == (int(stencil), target) and
+            image[:18] == (0x47584901, 128, 1, *identity, binding[8], target, 64 if stencil else 65,
+                           0, level_count - 1, extent, extent, 1, layers, *allocation) and
+            image[20:23] == (image[19] + 16 * 128, 0, 0) and
+            image[23:32] == (1, 0, 1, 2, 3, 0, 0, 0, 0),
+            f'stage {stage} changed its maximum texture view')
+    address = physical(memory, satp, base, size, 3)
+    require(not address % 4096, 'texture view moved away from the original allocation base')
+    for mip, (edge, pitch, plane_pitch, offset, _) in enumerate(levels):
+        level_index = image[22] + mip
+        level = words(image[19] + level_index * 128, 32)
+        require(level == (0x47584c01, 128, 1, *identity, level_index, target, mip, *allocation,
+                          base + offset, edge, edge, 1, layers, pitch, 0, 0, 0,
+                          plane_pitch if target else 0, 0, 0, texel_bytes, 0, 0, 0,
+                          0 if stencil else block, 0 if stencil else block, 0, 0),
+                f'stage {stage} changed its maximum texture level {mip}')
+    if stencil:
+        samples = [(last_texel, bytes((1 if stage == 4 else 128 + stage,)))]
+    else:
+        header = bytes.fromhex('fcfdffffffffffff')
+        samples = [
+            (levels[0][4], header + struct.pack('<4H', 0xffff, 0x4000, 0x0100, 0xffff)),
+            (last_offset + last_texel, header + struct.pack('<4H', 0x2000, 0xc000, 0x8000, 0xffff)),
+        ]
+    for texel, expected in samples:
+        require(memory.read(address + texel - texel_bytes, texel_bytes) == b'\xa5' * texel_bytes and
+                memory.read(address + texel, texel_bytes) == expected,
+                f'stage {stage} changed the last original texel or its guard')
+    sampler = words(resource[14] + binding[9] * 64, 16)
+    require(sampler == (0x47585301, 64, 1, *identity, binding[9], 0 if stencil else 2,
+                        0, 1, 1, 0, 0, bits(float(level_count - 1)), 0, 0),
+            f'stage {stage} changed the maximum texture sampler')
+    return address
+
+
 def checked_texture_graph(memory, satp, identity, geometry, words, row):
     colors = (0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00)
     first_array_colors = (0x11000080, 0x22008000, 0x33000044, 0x44550000, 0x550000ff, 0x66006000)
     domain = row['domain']
     layered = row.get('layeredTextures', False)
+    texture_extents = row.get('textureExtents', False)
     multisample = row.get('multisampleTextures', False)
     border = row.get('borderTextures', False)
     sampler_arrays = row.get('samplerArrays', False)
@@ -527,7 +586,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
     shadow = row.get('shadowGatherTextures', False)
     ordinary = row.get('ordinaryDraw', False)
     if ordinary:
-        require(sum((sampler_arrays, buffers, multisample, layered, gather, border, shadow, compressed)) == 1,
+        require(sum((sampler_arrays, buffers, multisample, layered, gather, border, shadow, compressed, texture_extents)) == 1,
                 'unexpected ordinary texture fixture')
         units = tuple(range(16)) if sampler_arrays else (0,)
     else:
@@ -561,6 +620,16 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
             require(binding[:8] == (0x47584202, 64, 1, *identity, stage, unit),
                     f'checked stage {stage} changed binding {unit}')
             image = words(resource[11] + binding[8] * 128, 32)
+            if texture_extents:
+                address = check_texture_extent(memory, satp, identity, words, resource, binding, image, stage, domain)
+                if domain == 1:
+                    require(address not in ordinary_pages, 'stencil stages lost their distinct original views')
+                    ordinary_pages.add(address)
+                else:
+                    if original_page is None:
+                        original_page = address
+                    require(address == original_page, 'stages lost their shared read-only ASTC texture')
+                continue
             level = words(image[19] + image[22] * 128, 32)
             target, kind, format_id, width, height, layers = 0, 0, 3, 1, 1, 1
             pitch, plane_pitch, texel_bytes = 4, 0, 4
@@ -1245,6 +1314,17 @@ def verify_layered_programs(code, domain):
                 f'original texture program emitted the wrong layered operations for stage {stage}')
 
 
+def verify_texture_extent_programs(code, domain):
+    require(len(code) == 5 and domain in range(3), 'incomplete maximum texture program set')
+    for stage, program in enumerate(code):
+        function = 5 if domain == 1 else 4
+        expected = [(function, component) for component in range(4)]
+        if stage == 3:
+            expected.extend((6, component) for component in range(3 if domain == 1 else 2))
+        require(texture_program_outputs(program, stage, (4, 5, 6, 28, 29)) == expected,
+                f'original stage {stage} changed its maximum texture operations')
+
+
 def verify_multisample_programs(code, domain):
     require(len(code) == 5 and domain in range(3), 'incomplete linked multisample texture program set')
     for stage, program in enumerate(code):
@@ -1350,7 +1430,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    instanced_patches=False, index_size=1, full_input_patch=False, checked_textures=False,
                    buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False,
                    border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
-                   compressed_textures=False, compressed_format_set=None, wide_raster_shape=None, polygon_offset=False):
+                   compressed_textures=False, compressed_format_set=None, wide_raster_shape=None, polygon_offset=False,
+                   texture_extents=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -1413,6 +1494,14 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                 red, green, blue = map(bits, normalized)
                 texture_values = (green, blue, 1, red)
                 fragment_gather = green
+        elif texture_extents:
+            require(tessellation_domain in range(3), 'texture extent needs its original draw domain')
+            if tessellation_domain == 1:
+                texture_values = (133, 131, 256, 128)
+                fragment_gather = 129
+            else:
+                texture_values = (bits(0.25), bits(0.5), 2048, bits(0.25))
+                fragment_gather = bits(0.75)
         elif layered_textures:
             require(tessellation_domain in range(3), 'layered oracle requires the original three-domain recipe')
             if tessellation_domain == 1:
@@ -1775,7 +1864,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            shadow_gather_textures=row.get('shadowGatherTextures', False),
                                            wide_raster_shape=row.get('wideRasterShape'),
                                            polygon_offset='depth' in row,
-                                           sampler_arrays=row.get('samplerArrays', False))
+                                           sampler_arrays=row.get('samplerArrays', False),
+                                           texture_extents=row.get('textureExtents', False))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')

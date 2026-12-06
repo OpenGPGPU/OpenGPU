@@ -187,7 +187,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
                            multisample_textures=False, border_textures=False, sampler_arrays=False,
                            shadow_gather_textures=False, compressed_textures=False, compressed_format_matrix=False,
-                           indexed_blend=False, advanced_blend=None):
+                           indexed_blend=False, advanced_blend=None, texture_extents=False):
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     wide_line = os.getenv('OPENGPU_TEST_WIDE_RASTER_SHAPE') == 'line'
     polygon_offset = os.getenv('OPENGPU_TEST_POLYGON_OFFSET') == '1'
@@ -353,16 +353,19 @@ gl_Position = position;
                                      full_input_patch=full_input_patch, amplification_level=amplification_level,
                                      bounding_box=bounding_box)
         if (checked_textures or buffer_textures or gather_textures or layered_textures or multisample_textures or
-                border_textures or sampler_arrays or shadow_gather_textures or compressed_textures):
+                border_textures or sampler_arrays or shadow_gather_textures or compressed_textures or texture_extents):
             vertex = directory / f'{name}.vert'
             control = directory / f'{name}.tesc'
             evaluation = directory / f'{name}.tese'
-            stencil = layered_textures and index == 1
+            stencil = (layered_textures or texture_extents) and index == 1
             cube_array = layered_textures and not stencil
+            astc_extent = texture_extents and not stencil
             integer_border = border_textures and index == 1
             target = 'samplerBuffer' if buffer_textures else 'sampler2D'
-            if layered_textures:
+            if stencil or cube_array:
                 target = 'usampler2DArray' if stencil else 'samplerCubeArray'
+            if texture_extents and index == 2:
+                target = 'samplerCube'
             if multisample_textures:
                 target = 'sampler2DMSArray' if index else 'sampler2DMS'
             if integer_border:
@@ -391,7 +394,19 @@ gl_Position = position;
             gather, offsets = gather_forms[index]
             fragment_sample = sample
             evaluation_fetch = control_sample = None
-            if compressed_textures:
+            if texture_extents:
+                if stencil:
+                    fetch = sample = fragment_sample = 'texelFetch(stage_image,ivec3(1,1,255),0)'
+                    size = 'textureSize(stage_image,0).z'
+                else:
+                    edge, center = (
+                        ('vec2(0.999755859375)', 'vec2(0.5)') if index == 0 else
+                        ('vec3(-0.99951171875,-0.99951171875,-1.)', 'vec3(0.,0.,-1.)')
+                    )
+                    fetch = control_sample = f'textureLod(stage_image,{edge},0.0)'
+                    sample = f'textureLod(stage_image,{center},11.0)'
+                    fragment_sample = f'textureLod(stage_image,{center},11.0)'
+            elif compressed_textures:
                 lod = (1, 0, 1)[index]
                 sample = fragment_sample = f'textureLod(stage_image,vec2(0.97,0.96),{lod}.0)'
                 x, y = (17 >> lod) - 1, (13 >> lod) - 1
@@ -452,8 +467,9 @@ gl_Position = position;
                 return expression if stencil or integer_border else f'floatBitsToUint({expression})'
 
             vertex_text = vertex.read_text().replace('void main()', declaration + 'void main()', 1)
+            vertex_channel = "g" if astc_extent else "r"
             vertex.write_text(vertex_text.replace('payload=uvec4(sum);',
-                f'payload=uvec4(sum);payload.w ^= {texel_bits(fetch, "r", "w")};'))
+                f'payload=uvec4(sum);payload.w ^= {texel_bits(fetch, vertex_channel, "w")};'))
             control_text = control.read_text().replace('void main()', declaration + 'void main()', 1)
             assignment = 'gl_TessLevelOuter[gl_InvocationID]=1.;' if not index else 'gl_TessLevelOuter[0]=1.;'
             assert control_text.count(assignment) == 1
@@ -581,6 +597,8 @@ def main():
                                    help='generate linked five-stage gather forms at API unit 95')
     geometry_textures.add_argument('--geometry-layered-textures', action='store_true',
                                    help='generate linked cube-array and stencil array operations at API unit 95')
+    geometry_textures.add_argument('--geometry-texture-extents', action='store_true',
+                                   help='generate linked fetches at the 2048-pixel and 256-layer texture limits')
     geometry_textures.add_argument('--geometry-multisample-textures', action='store_true',
                                    help='generate linked 2D multisample and array operations at API unit 95')
     geometry_textures.add_argument('--geometry-border-textures', action='store_true',
@@ -635,7 +653,7 @@ def main():
     if a.geometry_compressed_format_matrix and not a.geometry_compressed_textures:
         ap.error('--geometry-compressed-format-matrix requires --geometry-compressed-textures')
     if (a.geometry_checked_textures or a.geometry_buffer_textures or a.geometry_gather_textures or
-        a.geometry_layered_textures or a.geometry_multisample_textures or a.geometry_border_textures or
+        a.geometry_layered_textures or a.geometry_texture_extents or a.geometry_multisample_textures or a.geometry_border_textures or
         a.geometry_sampler_arrays or a.geometry_shadow_gather_textures or a.geometry_compressed_textures or
         a.geometry_indexed_blend or a.geometry_advanced_blend) and (
             not a.joint_geometry_producer or not a.geometry_pixel_mask or
@@ -790,6 +808,7 @@ def main():
                                tessellation_mode=a.geometry_tessellation_mode, full_input_patch=a.geometry_full_input_patch,
                                checked_textures=a.geometry_checked_textures, buffer_textures=a.geometry_buffer_textures,
                                gather_textures=a.geometry_gather_textures, layered_textures=a.geometry_layered_textures,
+                               texture_extents=a.geometry_texture_extents,
                                multisample_textures=a.geometry_multisample_textures, border_textures=a.geometry_border_textures,
                                sampler_arrays=a.geometry_sampler_arrays,
                                shadow_gather_textures=a.geometry_shadow_gather_textures,
