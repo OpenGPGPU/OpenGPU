@@ -34,6 +34,10 @@ static struct {
 } live_feedback;
 
 #ifdef OPENGPU_MESA_JOINT_GEOMETRY
+static void live_publish_append(struct native_kernel_session *s, dma_addr_t frontier,
+    const char *uploads, const char *mappings);
+static dma_addr_t sample_draw_frontier;
+
 int native_sample_preflight_profile(const char *path, struct opengpu_native_sample_runtime *runtime)
 {
     struct opengpu_native_sample_word words[OPENGPU_NATIVE_SAMPLE_OBSERVATIONS];
@@ -86,20 +90,19 @@ static void sample_original_allocation(FILE *f, struct native_kernel_session *se
     fprintf(f, "{\"physical\":%llu,\"bytes\":%llu}", (unsigned long long)physical, (unsigned long long)bytes);
 }
 
-static void run_sample_inputs(struct native_kernel_session *session, FILE *f, const char *path, char *temporary)
+static void publish_sample_inputs(struct native_kernel_session *session, unsigned index,
+    FILE *f, const char *path, char *temporary)
 {
-    struct opengpu_sched_job *job = native_record(session, 0);
+    struct opengpu_sched_job *job = native_record(session, index);
     live_require(job && job->native_owner, "missing protected sample job");
     live_maps_json(f, session, job->native_owner);
     fputs("}\n", f);
     live_require(!native_mmio_close(f, path, temporary), "sample input publication");
-    live_run_record(session);
 }
 
-void native_sample_resolve_live(struct native_kernel_session *session, const char *directory,
+static void publish_sample_resolve(struct native_kernel_session *session, unsigned index,
     unsigned source_handle, unsigned destination_handle)
 {
-    live_set_directory(directory);
     char path[4096], *temporary;
     live_path(path, "resolve-inputs.json");
     FILE *f = native_mmio_file(path, &temporary);
@@ -108,7 +111,15 @@ void native_sample_resolve_live(struct native_kernel_session *session, const cha
     sample_original_allocation(f, session, source_handle);
     fputs(",\"destination\":", f);
     sample_original_allocation(f, session, destination_handle);
-    run_sample_inputs(session, f, path, temporary);
+    publish_sample_inputs(session, index, f, path, temporary);
+}
+
+void native_sample_resolve_live(struct native_kernel_session *session, const char *directory,
+    unsigned source, unsigned destination)
+{
+    live_set_directory(directory);
+    publish_sample_resolve(session, 0, source, destination);
+    live_run_record(session);
 }
 
 static void sample_live_program(FILE *layout, struct native_kernel_session *session,
@@ -152,7 +163,8 @@ void native_sample_draw_live(struct native_kernel_session *session, const char *
     }
     sample_original_allocation(f, session, depth);
     fputc(']', f);
-    run_sample_inputs(session, f, path, temporary);
+    publish_sample_inputs(session, 0, f, path, temporary);
+    live_run_record(session);
 }
 
 static void sample_buffer_view(FILE *f, struct native_kernel_session *session,
@@ -167,8 +179,45 @@ static void sample_buffer_view(FILE *f, struct native_kernel_session *session,
     fprintf(f, ",\"offset\":%llu,\"bytes\":%u}", (unsigned long long)view->offset, view->bytes);
 }
 
+static void sample_gl_readback(struct native_kernel_session *session, const unsigned *images, unsigned count)
+{
+    /* The simulator has private RAM. Restore verified device bytes into
+     * the original GEM before Mesa maps it for glReadPixels. */
+    FILE *f = live_wait("gl-vertex-readback.bin");
+    live_magic(f, "OGGLRB01");
+    for (unsigned i = 0; i < count; ++i) {
+        struct native_original *original = original_handle(session, images[i]);
+        live_require(original && original->gem.vaddr, "original GL renderbuffer");
+        const u32 physical_low = live_u32(f);
+        const u64 physical = physical_low | (u64)live_u32(f) << 32;
+        const u32 bytes_low = live_u32(f);
+        const u64 bytes = bytes_low | (u64)live_u32(f) << 32;
+        const size_t size = original->backing.size;
+        live_require(physical == original->backing.dma && bytes == size,
+                     "GL readback does not name the original renderbuffer");
+        live_require(fread(original->gem.vaddr, 1, size, f) == size, "truncated GL renderbuffer readback");
+    }
+    live_end(f);
+}
+
+void native_sample_gl_resolve_live(struct native_kernel_session *session, const char *directory,
+    unsigned source, unsigned destination)
+{
+    const struct native_kernel_record *draw = native_session_record(session, 0);
+    live_require(sample_draw_frontier && session->record_count == 2 && draw && draw->verified && !draw->freed,
+                 "GL resolve requires its original retired draw owner");
+    live_set_directory(directory);
+    live_publish_append(session, sample_draw_frontier, "record-1.append.memory", "record-1.append.ptes");
+    publish_sample_resolve(session, 1, source, destination);
+    live_sample_capture(session, 1);
+    live_sample_observe(session, 1);
+    live_sample_finish(session, 2);
+    sample_gl_readback(session, &destination, 1);
+}
+
 void native_sample_gl_vertex_live(struct native_kernel_session *session, const char *directory,
-    const struct drm_opengpu_native_draw_plan *plan, unsigned bindings, const unsigned *colors, unsigned count)
+    const struct drm_opengpu_native_draw_plan *plan, unsigned bindings, const unsigned *colors, unsigned count,
+    bool resolve_follows)
 {
     live_set_directory(directory);
     char path[4096], *temporary;
@@ -222,25 +271,17 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
         }
         fputc(']', f);
     }
-    run_sample_inputs(session, f, path, temporary);
-
-    /* The simulator has private RAM. Restore the verified device bytes into
-     * the producer's original GEM before Mesa maps it for glReadPixels. */
-    f = live_wait("gl-vertex-readback.bin");
-    live_magic(f, "OGGLRB01");
-    for (unsigned i = 0; i < count; ++i) {
-        struct native_original *original = original_handle(session, colors[i]);
-        live_require(original && original->gem.vaddr, "original GL renderbuffer");
-        const u32 physical_low = live_u32(f);
-        const u64 physical = physical_low | (u64)live_u32(f) << 32;
-        const u32 bytes_low = live_u32(f);
-        const u64 bytes = bytes_low | (u64)live_u32(f) << 32;
-        const size_t size = original->backing.size;
-        live_require(physical == original->backing.dma && bytes == size,
-                     "GL readback does not name the original renderbuffer");
-        live_require(fread(original->gem.vaddr, 1, size, f) == size, "truncated GL renderbuffer readback");
+    publish_sample_inputs(session, 0, f, path, temporary);
+    if (resolve_follows) {
+        live_sample_export(session);
+        sample_draw_frontier = next_dma;
+        live_sample_capture(session, 0);
+        live_sample_ready();
+        live_sample_observe(session, 0);
+        return;
     }
-    live_end(f);
+    live_run_record(session);
+    sample_gl_readback(session, colors, count);
 }
 #endif
 

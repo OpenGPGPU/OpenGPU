@@ -193,7 +193,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-public-uniform-blocks.patch',
     'userspace/tests/cs_callback_flow.c', 'userspace/tests/native_joint_geometry_mesa_flow.c',
     'userspace/tests/native_gl_vertex_resources.inc', 'userspace/tests/native_gl_uniform_blocks.inc',
-    'userspace/tests/native_gl_instancing.inc')
+    'userspace/tests/native_gl_instancing.inc', 'userspace/tests/native_gl_multisample.inc')
 BLIT_CHECKERS = (
     'scripts/qualify_framebuffer_blit_sample_host.py', 'scripts/qualify_framebuffer_blit_host.py',
     'scripts/framebuffer_blit_fixture.py', 'scripts/owner_process_lifetime.py',
