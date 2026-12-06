@@ -17,6 +17,7 @@ DEST="$MESA/src/gallium/drivers/opengpu"
 # Preserve full typed uniform indices before Mesa's byte/vec4 conversions.
 # Reject unknown local edits before copying or changing any staged driver file.
 python3 "$GPU_DIR/scripts/apply_mesa_uniform_index_patch.py" --mesa "$MESA"
+python3 "$GPU_DIR/scripts/apply_mesa_gles_uniform_patch.py" --mesa "$MESA"
 
 mkdir -p "$DEST"
 cp "$GPU_DIR/userspace/gallium/"*.c "$GPU_DIR/userspace/gallium/"*.h "$DEST/"
