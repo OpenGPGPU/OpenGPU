@@ -674,6 +674,171 @@ def gl_instanced_vertices():
     return struct.pack('<32f', *(value for x, y in points for value in (x, y, 0, 1)))
 
 
+def public_multisample_job(initial, description, capture_data, observed_profile, draw_count):
+    command, registers, writable = capture(capture_data, observed_profile, owner_profile=SAMPLE_RASTER_MASK_PROFILE)
+    require(registers[0x14c] == registers[0x150], 'OpenGL multisample command changed its address space')
+    space = AddressSpace(initial, description, registers[0x14c])
+    job = space.read(registers[0xf4], 512)
+    epoch = 1 if draw_count else 2
+    require(struct.unpack_from('<3I', job) == (0x474e4a02, 512, 2) and
+            struct.unpack_from('<I', job, 17 * 4)[0] == draw_count and
+            struct.unpack_from('<3I', job, 24 * 4) == (1, epoch, epoch),
+            'wrong original OpenGL draw or resolve job')
+    frame = space.read(struct.unpack_from('<I', job, 21 * 4)[0], 2048)
+    catalog = fields(ROOT / 'driver/opengpu_native_layered_abi.h', 'OPENGPU_NATIVE_LAYERED_FRAME_')
+
+    def get(name):
+        return field(frame, catalog, name)
+
+    require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and
+            get('LAYERED_LAYERS') == get('FRAME_BINS_BINS_TILECOUNT') == 1 and
+            get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == 2 and
+            (get('FRAME_BINS_PRODUCER_SCREENWIDTH'), get('FRAME_BINS_PRODUCER_SCREENHEIGHT')) ==
+            (4, 4 if draw_count else 3), 'wrong OpenGL multisample frame extent or sample count')
+    return command, space, job, get, writable
+
+
+def public_multisample_writable(space, writable, base, limit):
+    size = limit - base
+    require(0 < size <= 1 << 24, 'invalid OpenGL multisample view extent')
+    physical = space.physical(base, size, writable=True)
+    require(any(a <= physical and physical + size <= b for a, b in writable),
+            'missing OpenGL multisample write authority')
+    return physical, physical + size
+
+
+def public_multisample_pixels(clear, shade):
+    # Mesa inverts the first bit for 0.25 coverage at 4x. Alpha 0.75
+    # intersects 1110 with 0111. The fragment discards the first column.
+    pixel = clear + shade + shade + clear
+    return (clear * 4 + pixel * 3) * 4
+
+
+def verify_public_multisample_draw(initial, returned, description, programs, capture_data, observed_profile):
+    command, space, job, get, writable = public_multisample_job(initial, description, capture_data, observed_profile, 1)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    require(tuple(field(state, sc, name) for name in (
+        'fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'rasterMask',
+        'tests.version', 'tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite', 'tests.stencilEnable')) ==
+        (4, 2, 15, 0x1e, 2, 1, 0, 1, 0), 'OpenGL coverage, fragment rate or depth state changed')
+    require(vertex('ATTRIBUTESLOTS') == 1 and vertex('INPUT_COUNT') == 3 and
+            vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0 and
+            vertex('INPUT_ATTRIBUTES0_ENABLED') == 1 and vertex('INPUT_ATTRIBUTES0_COMPONENTS') == 4 and
+            vertex('INPUT_ATTRIBUTES0_BINDINGINDEX') == vertex('INPUT_ATTRIBUTES0_FORMAT') ==
+            vertex('INPUT_ATTRIBUTES0_OFFSET') == 0 and vertex('INPUT_BINDINGS0_STRIDE') == 16,
+            'wrong original GL multisample triangle')
+
+    def original_read(allocation, offset, data):
+        start, size = original_gem(initial, allocation)
+        require(offset + len(data) <= size and initial.read(start + offset, len(data)) == data and
+                all(b <= start or a >= start + size for a, b in writable),
+                'OpenGL original shader or vertex source changed bytes or permissions')
+        return start + offset
+
+    require(len(programs) == len(description['programs']) == 2 and len(description['bindings']) == 1,
+            'missing original GL multisample programs or vertex buffer')
+    for code, view, pc in zip(programs, description['programs'],
+                              (vertex('SHADERPC'), field(state, sc, 'fragment.shaderPc')), strict=True):
+        require(0 < len(code) == view['codeBytes'] <= 2048 and len(code) % 4 == view['entry'] == 0,
+                'wrong original GL multisample program view')
+        original_read(view['allocation'], uint(view['offset']), code)
+        require(initial.read(space.physical(pc, len(code), executable=True), len(code)) == code,
+                'protected RX does not contain the original GL multisample program')
+    triangle = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    base = vertex('INPUT_BINDINGS0_BASE')
+    require(vertex('INPUT_BINDINGS0_LIMIT') == base + len(triangle) and
+            space.physical(base, len(triangle)) == original_read(description['bindings'][0], 64, triangle),
+            'protected draw moved the original GL vertices')
+
+    allowed = []
+    shades = tuple(bytes(color) for color in ((255, 0, 0, 191), (0, 255, 0, 64), (0, 0, 255, 128),
+                                             (255, 255, 255, 255))) + (struct.pack('<I', 0x5a800000),)
+    for slot, allocation, shade in zip(range(5), description['colors'], shades, strict=True):
+        if slot == 4:
+            require(get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 4, 'wrong GL D24S8 depth target')
+            clear = struct.pack('<I', 0x5affffff)
+        else:
+            color = f'FRAME_IMAGE_PIXELS_COLORS_COLORS{slot}_'
+            require(get(color + 'ENABLED') == 1 and get(color + 'FORMAT') == 3 and get(color + 'CHANNELMASK') == 15,
+                    f'wrong GL RGBA8 multisample target {slot}')
+            clear = bytes(4)
+        view = f'FRAME_IMAGE_VIEWS{slot}_'
+        base = get(view + 'BASE')
+        physical, size = original_gem(initial, allocation)
+        span = public_multisample_writable(space, writable, base, get(view + 'LIMIT'))
+        require(span == (physical, physical + 256) and size >= 256 and
+                tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'STORE')) ==
+                (4, 4, 64, 1, 1) and initial.read(physical, 256) == clear * 64,
+                f'wrong original GL multisample image or clear at slot {slot}')
+        allowed.append(span)
+        if returned is not None:
+            require(returned.read(physical, 256) == public_multisample_pixels(clear, shade),
+                    f'GL multisample slot {slot} did not preserve the exact covered, discarded and clear samples')
+
+    work = [(get(prefix + 'BASE'), get(prefix + 'LIMIT')) for prefix in
+            ('FRAME_BINS_PRODUCER_ARENA_', 'FRAME_BINS_BINS_POOL_', *(f'FRAME_SCRATCH{i}_' for i in range(4)))]
+    work.extend(((get('FRAME_BINS_BINS_DIRECTORYBASE'), get('FRAME_BINS_BINS_DIRECTORYLIMIT')),
+                 (vertex('SCRATCH_BASE'), vertex('SCRATCH_LIMIT'))))
+    completion_va = struct.unpack_from('<I', job, 48 * 4)[0]
+    work.append((completion_va, completion_va + 16384))
+    allowed.extend(public_multisample_writable(space, writable, a, b) for a, b in work)
+    if returned is not None:
+        verify_sample_completion(returned.read(allowed[-1][0], 16384),
+            {'commandId': command, 'status': 0, 'issuedDraws': 1, 'completedDraws': 1,
+             'frame.draws': 1, 'frame.images.images.tiles': 1, 'frame.images.images.status': 0,
+             'frame.images.images.faultValid': 0})
+        verify_guards(initial, returned, allowed)
+    return command
+
+
+def verify_public_multisample_resolve(initial, returned, description, capture_data, observed_profile, source_allocation):
+    command, space, job, get, writable = public_multisample_job(initial, description, capture_data, observed_profile, 0)
+    require(description['source'] == source_allocation and get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
+            get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_LOADOP') == 0 and
+            all(get(f'FRAME_IMAGE_RESOLVES{i}_ENABLE') == (i == 0) for i in range(6)),
+            'GL blit did not resolve the original drawn RGBA8 attachment')
+    source, _ = original_gem(initial, description['source'])
+    destination, destination_size = original_gem(initial, description['destination'])
+    require(all(b <= source or a >= source + description['source']['bytes'] for a, b in writable),
+            'original GL multisample resolve input was writable')
+    for view, offset, length, write in (('FRAME_IMAGE_VIEWS0_', source, 192, False),
+                                        ('FRAME_IMAGE_RESOLVES0_DESTINATION_', destination + 68, 144, True)):
+        base, limit = get(view + 'BASE'), get(view + 'LIMIT')
+        require(tuple(get(view + name) for name in
+                      ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE', 'STORE')) ==
+                (4, 3, 64, int(not write), int(write), int(write)) and limit - base == length and
+                space.physical(base, length, writable=write) == offset, 'wrong clipped GL resolve image view')
+        if write:
+            public_multisample_writable(space, writable, base, limit)
+    require(initial.read(source, 256) == public_multisample_pixels(bytes(4), bytes((255, 0, 0, 191))) and
+            destination_size >= 5 * 64 + 24, 'GL resolve did not see the original device color samples')
+    for row in range(6):
+        require(initial.read(destination + row * 64, 24) == bytes((0, 255, 0, 255)) * 6,
+                'wrong original GL resolve destination clear')
+    directory = public_multisample_writable(space, writable,
+        get('FRAME_BINS_BINS_DIRECTORYBASE'), get('FRAME_BINS_BINS_DIRECTORYLIMIT'))
+    completion_va = struct.unpack_from('<I', job, 48 * 4)[0]
+    completion = public_multisample_writable(space, writable, completion_va, completion_va + 16384)
+    pixels = [(destination + 68 + row * 64, destination + 84 + row * 64) for row in range(3)]
+    if returned is not None:
+        expected = bytes(4) + bytes((128, 0, 0, 96)) * 3
+        for start, end in pixels:
+            require(returned.read(start, end - start) == expected, 'wrong resolved GL color or discarded first column')
+        verify_sample_completion(returned.read(completion[0], 16384),
+            {'commandId': command, 'status': 0, 'issuedDraws': 0, 'completedDraws': 0,
+             'frame.images.images.tiles': 1, 'frame.images.images.status': 0,
+             'frame.images.images.faultValid': 0, 'frame.images.images.resolvedBytes': 48})
+        verify_guards(initial, returned, [*pixels, directory, completion])
+    return command
+
+
 def gl_instanced_row():
     return b''.join(bytes((17 + 29 * x, 51 + 11 * x, 31 + 17 * x, 255)) for x in range(4))
 

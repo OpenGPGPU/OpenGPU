@@ -186,7 +186,7 @@ static int wait_gl_vertex_draw(unsigned handle, int *status)
         return sample_fixture_wait(handle, status);
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
     native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan,
-        gl_is_instanced_case() ? 1 : GL_ATTRIBUTES, gl_color_handles, gl_color_targets());
+        gl_is_instanced_case() ? 1 : GL_ATTRIBUTES, gl_color_handles, gl_color_targets(), false);
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     sample_expected.waits++;
@@ -551,8 +551,12 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
     assert(glGetError() == GL_NO_ERROR);
 }
 
+#include "native_gl_multisample.inc"
+
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "--multisample"))
+        return public_gl_multisample(argc - 1, argv + 1);
     if (argc >= 2 && !strcmp(argv[1], "--draw-buffers"))
         gl_case = GL_DRAW_BUFFERS;
     else if (argc >= 2 && !strcmp(argv[1], "--sparse-draw-buffers"))

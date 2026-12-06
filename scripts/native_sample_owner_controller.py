@@ -23,7 +23,8 @@ from native_sample_owner_protocol import (strict_json, profile_bytes, held_bytes
     retired_bytes, cleanup_authorization, final_authorization, checked_cleanup)
 from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, SparseMemory, capture,
                                         case_owner_profile, original_gem, program, verify, verify_gallium_draw,
-                                        verify_gallium_resolve, verify_gl_vertex_capacity)
+                                        verify_gallium_resolve, verify_gl_vertex_capacity,
+                                        verify_public_multisample_draw, verify_public_multisample_resolve)
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 from owner_resource_contract import (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE, SAMPLE_RASTER_MASK_PROFILE,
                                      SAMPLE_PIXEL_MASK_PROFILE)
@@ -88,8 +89,64 @@ def digest(path):
     return hashlib.sha256(regular(path).read_bytes()).digest()
 
 
+def gl_readback_payload(after, allocations):
+    payload = bytearray(b'OGGLRB01')
+    for allocation in allocations:
+        physical, size = original_gem(after, allocation)
+        payload.extend(struct.pack('<QQ', physical, size))
+        payload.extend(after.read(physical, size))
+    return payload
+
+
+def continued_gl_resolve(directory, results, bridge, running, observed, timeout, first_source,
+                         first_command, satp, draw_image, draw_image_digest):
+    from compute_owner_oracle import verify_continued_memory
+    from native_sample_graphics_protocol import admission_bytes
+
+    stem = 'record-1'
+    upload = directory / (stem + '.append.memory')
+    mappings = directory / (stem + '.append.ptes')
+    packet = directory / (stem + '.capture')
+    layout = directory / 'resolve-inputs.json'
+    baseline = results / (stem + '.before.memory')
+    guarded = (upload, mappings, packet, layout, baseline)
+    for path in guarded:
+        wait_file(path, bridge, running, timeout)
+    identities = [digest(path) for path in guarded]
+    capture_data = packet.read_bytes()
+    description = strict_json(layout)
+    _, registers, _ = capture(capture_data, observed, owner_profile=SAMPLE_RASTER_MASK_PROFILE)
+    require(registers[0x14c] == registers[0x150] == satp and digest(draw_image) == draw_image_digest,
+            'GL resolve did not continue the original protected draw')
+    with SparseMemory(draw_image) as previous, SparseMemory(upload) as added, SparseMemory(baseline) as before:
+        verify_continued_memory(previous, added, before, mappings.read_bytes(), satp)
+        command = verify_public_multisample_resolve(before, None, description, capture_data, observed, first_source)
+    require(command != first_command and [digest(path) for path in guarded] == identities,
+            'GL resolve reused the draw command or changed its admitted inputs')
+    atomic(directory / (stem + '.admit'), admission_bytes(capture_data))
+    held_path = directory / (stem + '.held.json')
+    wait_file(held_path, bridge, running, timeout)
+    held = strict_json(held_path)
+    require(held.get('commandId') == command and held.get('gnx', [])[6:9] == [1, 2, 2],
+            'actual resolve held receipt changed the command or context')
+    atomic(directory / (stem + '.held.response'),
+           held_bytes(held, owner_profile=SAMPLE_RASTER_MASK_PROFILE, record=1))
+    retired_path = directory / (stem + '.retired.json')
+    wait_file(retired_path, bridge, running, timeout)
+    response = retired_bytes(strict_json(retired_path), held, owner_profile=SAMPLE_RASTER_MASK_PROFILE, record=1)
+    require([digest(path) for path in guarded] == identities and digest(draw_image) == draw_image_digest,
+            'original public multisample inputs changed during the resolve')
+    with SparseMemory(baseline) as before, SparseMemory(regular(results / (stem + '.memory'))) as after:
+        require(verify_public_multisample_resolve(before, after, description, capture_data, observed, first_source) ==
+                command, 'actual resolve changed its command identity')
+        readback = gl_readback_payload(after, (description['destination'],))
+    require(bridge.poll() is None and running.poll() is None, 'GL resolve exited before guard verification')
+    atomic(directory / (stem + '.retired.response'), response)
+    return readback
+
+
 def run(args, *, owner_profile, input_name, source_paths, verify_case, context, backend=None,
-        geometry_feedback=False, gl_color_readback=False):
+        geometry_feedback=False, gl_color_readback=False, public_multisample=False):
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
@@ -160,7 +217,11 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             identities = [digest(path) for path in guarded]
             qualified(output)
             results = directory / 'results'
-            mode = '--active-geometry-feedback' if geometry_feedback else '--active-owner'
+            mode = '--active-owner'
+            if geometry_feedback:
+                mode = '--active-geometry-feedback'
+            elif public_multisample:
+                mode = '--active-gl-multisample'
             running = subprocess.Popen([executor, mode, directory / 'union.memory', results, directory],
                 env=env, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
             wait_file(directory / 'record-0.held.json', bridge, running, args.timeout)
@@ -180,11 +241,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 require(verify_case(before, after, description, original, capture_data, observed) == command_id,
                         'returned sample verification changed the command identity')
                 if gl_color_readback:
-                    gl_color = bytearray(b'OGGLRB01')
-                    for allocation in description['colors']:
-                        physical, size = original_gem(after, allocation)
-                        gl_color.extend(struct.pack('<QQ', physical, size))
-                        gl_color.extend(after.read(physical, size))
+                    gl_color = gl_readback_payload(after, description['colors'])
                 if geometry_feedback:
                     with ExitStack() as observations:
                         snapshots = {name: observations.enter_context(
@@ -193,17 +250,29 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                         verify_feedback_run(before, snapshots, description, original, capture_data,
                                             observed, strict_json(feedback))
             require(bridge.poll() is None and running.poll() is None, 'owner did not remain live through sample/GNY2/guard oracles')
+            draw_image = results / 'record-0.memory'
+            draw_image_digest = digest(draw_image) if public_multisample else None
             atomic(directory / 'record-0.retired.response', response)
-            atomic(directory / 'oracle-authorized.response', cleanup_authorization())
+            records = 1
+            if public_multisample:
+                _, registers, _ = capture(capture_data, observed, owner_profile=owner_profile)
+                gl_color = continued_gl_resolve(directory, results, bridge, running, observed, args.timeout,
+                    description['colors'][0], command_id, registers[0x14c], draw_image, draw_image_digest)
+                require([digest(path) for path in guarded] == identities, 'original GL draw inputs changed during the resolve')
+                records = 2
+            atomic(directory / 'oracle-authorized.response', cleanup_authorization(records))
             wait_file(directory / 'cleanup.json', bridge, running, args.timeout)
-            checked_cleanup(strict_json(directory / 'cleanup.json'))
+            checked_cleanup(strict_json(directory / 'cleanup.json'), records=records)
             require(running.wait(timeout=args.timeout) == 0, 'actual executor rejected sample context cleanup')
             require(bridge.poll() is None, 'producer freed source leases before observed cleanup')
             qualified(output)
             if gl_color is not None:
                 atomic(directory / 'gl-vertex-readback.bin', gl_color)
-            atomic(directory / 'final-authorized.response', final_authorization())
+            atomic(directory / 'final-authorized.response', final_authorization(records))
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final observed cleanup')
+            if public_multisample:
+                require('Public OpenGL 4x draw and resolve completed with device readback.' in
+                        (directory / 'bridge.log').read_text(), 'OpenGL producer did not confirm glReadPixels')
     except BaseException:
         if bridge is not None and bridge.poll() is None:
             try:
@@ -273,9 +342,21 @@ def main():
                       help='replay four GLES instances using the selected public draw path')
     mode.add_argument('--public-gl-mixed-framebuffer', action='store_true',
                       help='replay four different renderbuffer dimensions in one OpenGL draw')
+    mode.add_argument('--public-gl-multisample', action='store_true',
+                      help='replay an original 4x OpenGL draw and resolve in the same protected context')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
+
+    if args.public_gl_multisample:
+        if args.program or args.samples:
+            parser.error('the public GL multisample case uses its own programs and sample count')
+        run(args, owner_profile=SAMPLE_RASTER_MASK_PROFILE, input_name='gl-vertex-inputs.json',
+            source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
+            verify_case=verify_public_multisample_draw, context=GALLIUM_SAMPLE_IDENTITY, public_multisample=True)
+        print('Public OpenGL 4x draw and resolve matched coverage, color/depth samples, pixel readback, '
+              'both GNY2 completions and observed context cleanup on one DUT: PASS')
+        return
 
     uniform_blocks = args.public_gl_uniform_block_capacity
     instancing = args.public_gl_instancing
