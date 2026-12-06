@@ -1012,6 +1012,7 @@ class JointGeometryLiveOracle(unittest.TestCase):
             ('layered-textures', {'layered_textures': True}),
             ('gather-textures', {'gather_textures': True}), ('border-textures', {'border_textures': True}),
             ('volume-textures', {'volume_textures': True}),
+            ('projective-shadow-textures', {'projective_shadow_textures': True}),
         ):
             ordinary = controller.docker_command(Path('/joint-out'), f'geometry-ordinary-{option}', 30,
                                                  mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=1, **settings)
@@ -1537,6 +1538,23 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 struct.pack_into('<4I', expected, offset, *(a ^ b for a, b in zip(original, masks)))
             self.assertEqual(expected, expected_image(3, pixel_mask=True, ordinary=True, tessellation_domain=domain,
                                                       checked_textures=True, volume_textures=True))
+
+    def test_projective_shadow_compares_projected_reference_at_distinct_texels(self):
+        address = POINT_Y * ORDINARY_MASK_PITCH + POINT_X * 4 * 16
+        one = bits(1.0)
+        expected_stages = ((0, one, one, 0), (one, 0, one, one), (one, 0, 0, one))
+        for domain, (tes, gs, vs, fs) in enumerate(expected_stages):
+            for attachment in (0, 3):
+                baseline = expected_image(attachment, pixel_mask=True, ordinary=True, tessellation_domain=domain)
+                expected = bytearray(baseline)
+                masks = (tes ^ (fs if attachment == 3 else 0), gs, 4, vs)
+                for sample in (0, 2):
+                    offset = address + sample * 16
+                    original = struct.unpack_from('<4I', baseline, offset)
+                    struct.pack_into('<4I', expected, offset, *(a ^ b for a, b in zip(original, masks)))
+                self.assertEqual(expected, expected_image(attachment, pixel_mask=True, ordinary=True,
+                                                          tessellation_domain=domain, checked_textures=True,
+                                                          projective_shadow_textures=True))
 
     def test_layered_textures_use_the_selected_cube_face_or_unsigned_stencil_layer(self):
         offset = IMAGE_OFFSET + POINT_Y * PIXEL_MASK_PITCH + POINT_X * 4 * 16

@@ -62,8 +62,8 @@ the projected coordinates through its ordinary binding and LOD path.
 All three original Gallium PATCHES domains passed Linux ASan/UBSan DRM and
 Sv32 preflight. Each of the five linked stage programs retained one
 uniform-derived division and an ordinary checked 2D sample. The 70 host
-oracle tests passed. GJP5 image verification, projected shadow comparison
-coverage and public GLES exposure remain pending.
+oracle tests passed. GJP5 image verification and public GLES exposure
+remain pending.
 
 ```sh
 python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
@@ -115,5 +115,33 @@ for domain in isoline triangle quad; do
   python3.13 -B scripts/qualify_native_joint_geometry_live.py --verilator \
     --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
     --timeout 10800 --ordinary-volume-textures "$domain"
+done
+```
+
+## Linked Gallium projected depth comparison
+
+The five linked stages use `textureProj` with `sampler2DShadow`. A
+uniform-derived divisor of 2 selects a different texel center in each
+tessellation domain. It also changes the comparison reference from 1.0 to
+0.5. The Z16 view contains depths on both sides of 0.5.
+
+All three domains passed Linux ASan/UBSan DRM and Sv32 preflight. The
+independent graph check matched the depth views, uploaded texels, LESS
+sampler state, and the original programs' reciprocal and depth-comparison
+instructions. All 72 host oracle tests passed. GJP5 returned-image qualification
+remains pending. Use a fresh output directory for this preflight.
+
+```sh
+python3.13 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+  --geometry-pixel-mask --geometry-projective-shadow-textures --build "$out/build"
+for domain in 0 1 2; do
+  mkdir "$out/preflight-$domain"
+  "$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight \
+    "$out/preflight-$domain" "--ordinary-projective-shadow-textures-$domain"
+done
+for domain in isoline triangle quad; do
+  python3.13 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
+    --timeout 10800 --ordinary-projective-shadow-textures "$domain"
 done
 ```

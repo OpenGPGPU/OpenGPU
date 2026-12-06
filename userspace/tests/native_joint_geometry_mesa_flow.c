@@ -1462,13 +1462,14 @@ static unsigned bind_ordinary_textures(struct pipe_context *pipe, unsigned domai
     const bool gather = recipe == JOINT_GEOMETRY_TEXTURE_GATHER;
     const bool compressed = recipe == JOINT_GEOMETRY_TEXTURE_COMPRESSED;
     const bool volume = recipe == JOINT_GEOMETRY_TEXTURE_VOLUME;
-    const bool shadow = recipe == JOINT_GEOMETRY_TEXTURE_SHADOW_GATHER;
+    const bool shadow_gather = recipe == JOINT_GEOMETRY_TEXTURE_SHADOW_GATHER;
+    const bool shadow = shadow_gather || recipe == JOINT_GEOMETRY_TEXTURE_PROJECTIVE_SHADOW;
     const bool border = recipe == JOINT_GEOMETRY_TEXTURE_BORDER;
     const bool shared_exponent_border = border && domain == 0;
     const bool integer_border = border && domain == 1;
     const bool stencil = layered && domain == 1;
-    const bool cube = (layered && !stencil) || (shadow && domain == 2);
-    const bool shadow_array = shadow && domain == 1;
+    const bool cube = (layered && !stencil) || (shadow_gather && domain == 2);
+    const bool shadow_array = shadow_gather && domain == 1;
     assert(buffer || multisample || sampler_array || layered || gather || border || shadow || compressed || volume);
     const unsigned count = sampler_array ? 16 : 1;
     const unsigned samples = multisample ? (domain == 2 ? 4 : 2) : 1;
@@ -4089,6 +4090,7 @@ int main(int argc, char **argv)
     const int ordinary_gather = draw_option_domain(option, "--ordinary-gather-textures-");
     const int ordinary_compressed = draw_option_domain(option, "--ordinary-compressed-textures-");
     const int ordinary_volume = draw_option_domain(option, "--ordinary-volume-textures-");
+    const int ordinary_projective_shadow = draw_option_domain(option, "--ordinary-projective-shadow-textures-");
     const int ordinary_shadow = draw_option_domain(option, "--ordinary-shadow-gather-textures-");
     const int ordinary_border = draw_option_domain(option, "--ordinary-border-textures-");
     const int blend_domain = draw_option_domain(option, "--ordinary-indexed-blend-");
@@ -4103,6 +4105,7 @@ int main(int argc, char **argv)
     if (ordinary_gather >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_GATHER;
     if (ordinary_compressed >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_COMPRESSED;
     if (ordinary_volume >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_VOLUME;
+    if (ordinary_projective_shadow >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_PROJECTIVE_SHADOW;
     if (ordinary_shadow >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_SHADOW_GATHER;
     if (ordinary_border >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_BORDER;
     const bool checked_textures = texture_recipe != JOINT_GEOMETRY_TEXTURE_NONE;
@@ -4154,6 +4157,8 @@ int main(int argc, char **argv)
         ordinary_domain = ordinary_compressed;
     if (ordinary_volume >= 0)
         ordinary_domain = ordinary_volume;
+    if (ordinary_projective_shadow >= 0)
+        ordinary_domain = ordinary_projective_shadow;
     if (ordinary_shadow >= 0)
         ordinary_domain = ordinary_shadow;
     if (ordinary_border >= 0)
@@ -4218,7 +4223,7 @@ int main(int argc, char **argv)
               "--ordinary-buffer-textures-N|--ordinary-multisample-textures-N|"
               "--ordinary-layered-textures-N|--ordinary-gather-textures-N|--ordinary-shadow-gather-textures-N|"
               "--ordinary-compressed-textures-N|--ordinary-texture-extents-N|--ordinary-volume-extent|"
-              "--ordinary-volume-textures-N|--ordinary-varying-capacity|"
+              "--ordinary-volume-textures-N|--ordinary-projective-shadow-textures-N|--ordinary-varying-capacity|"
               "--ordinary-border-textures-N|"
               "--ordinary-indexed-blend-N|--ordinary-advanced-blend-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N|"
