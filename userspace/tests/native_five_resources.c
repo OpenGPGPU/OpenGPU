@@ -108,12 +108,30 @@ void native_five_test(struct opengpu_native_five_link *link,const char *output,u
     assert(d.vertex_components[4].kind==1&&d.vertex_components[4].component==60);
     assert(d.geometry.layout.input_sources[4]==56&&d.evaluation_components[4].valid);
     assert(d.evaluation_components[4].component==4);
-    unsigned found_layer=0;
-    for(unsigned i=0;i+3<d.fragment.words;i++)if(d.fragment.code[i]==((73u<<20)|(6u<<7)|0x13u)&&
-        d.fragment.code[i+1]==(1u<<25|6u<<20|5u<<15|6u<<7|0x33u)&&
-        d.fragment.code[i+2]==(6u<<20|7u<<15|6u<<7|0x33u)&&
-        (d.fragment.code[i+3]&0x03fff07fu)==(1u<<25|6u<<15|6u<<12|0x07u))found_layer++;
-    assert(found_layer); /* Actual GS Layer array73, never no-GS constant zero. */
+    const int stride = d.fragment.metadata.array_stride;
+    int payload_offset = -1;
+    bool found_layer = false;
+    /* Follow x6 from the warp base through signed immediate adjustments. */
+    for (unsigned i = 0; i < d.fragment.words; i++) {
+        const uint32_t word = d.fragment.code[i];
+        const uint32_t operation = word & 0xfffffu;
+        const int immediate = (int)(word >> 20) - (word >> 31 ? 4096 : 0);
+        if (operation == (6u << 7 | 0x13u) && i + 2 < d.fragment.words &&
+            d.fragment.code[i + 1] == (1u << 25 | 6u << 20 | 5u << 15 | 6u << 7 | 0x33u) &&
+            d.fragment.code[i + 2] == (6u << 20 | 7u << 15 | 6u << 7 | 0x33u)) {
+            payload_offset = immediate * stride;
+            i += 2;
+        } else if (operation == (7u << 15 | 6u << 7 | 0x13u)) {
+            payload_offset = immediate;
+        } else if (operation == (6u << 15 | 6u << 7 | 0x13u) && payload_offset >= 0) {
+            payload_offset += immediate;
+        } else if ((word & 0xfffff07fu) == (1u << 25 | 6u << 15 | 6u << 12 | 0x07u) &&
+                   payload_offset == 73 * stride) {
+            found_layer = true;
+            break;
+        }
+    }
+    assert(found_layer); /* Actual GS Layer array 73. */
     assert(d.fragment_components[64].valid&&d.fragment_components[64].component==4);
     for(unsigned s=0;s<5;s++){
         const uint32_t *code=s==0?d.vertex.code:s==4?d.fragment.code:s==3?d.geometry.code:d.tess[s-1].code;
