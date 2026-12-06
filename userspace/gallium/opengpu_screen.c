@@ -189,6 +189,10 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
     /* PIPE_CAP_COMPUTE and GL/GLES versions deliberately remain unchanged:
      * these callbacks are a bounded pipe path, not a complete API profile. */
     case PIPE_CAP_MAX_RENDER_TARGETS:
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        if (opengpu_screen_sample_runtime(screen))
+            return oscreen(screen)->sample_frame.colors;
+#endif
         /* The legacy render descriptor publishes one colour address. */
         return 1;
     case PIPE_CAP_MAX_VIEWPORTS:
@@ -286,6 +290,8 @@ static int screen_get_shader_param(struct pipe_screen *screen,
                 return OPENGPU_NATIVE_GEOMETRY_MAX_COMPONENTS / 4u;
             if (sample && shader == PIPE_SHADER_VERTEX && param == PIPE_SHADER_CAP_MAX_INPUTS)
                 return opengpu_vertex_buffer_slots(screen);
+            if (sample && shader == PIPE_SHADER_FRAGMENT && param == PIPE_SHADER_CAP_MAX_OUTPUTS)
+                return oscreen(screen)->sample_frame.colors;
             break;
         case PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS:
         case PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS:
