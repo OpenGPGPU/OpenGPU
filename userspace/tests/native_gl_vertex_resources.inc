@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: MIT */
-#include "GLES2/gl2.h"
+#include "GLES3/gl3.h"
 #include "GLES2/gl2ext.h"
 #include "frontend/api.h"
 #include "mapi/glapi/glapi.h"
+#include "native_gl_uniform_blocks.inc"
 
 enum { GL_ATTRIBUTES = 16, GL_ATTRIBUTE_OFFSET = 64, GL_COLOR_TARGETS = 4,
        GL_VARYING_SLOTS = 16, GL_VARYING_VIEWPORT = 8, GL_DEFAULT_VECTORS = 256 };
 enum gl_draw_case { GL_VERTEX_CAPACITY, GL_DRAW_BUFFERS, GL_SPARSE_DRAW_BUFFERS, GL_VARYING_CAPACITY,
-                    GL_DEFAULT_UNIFORM_CAPACITY };
+                    GL_DEFAULT_UNIFORM_CAPACITY, GL_UNIFORM_BLOCK_CAPACITY };
 
 static const float gl_positions[] = {
     -1.0f, -1.0f, 0.0f, 1.0f,
@@ -30,6 +31,7 @@ static unsigned gl_color_targets(void)
 static unsigned active_gl_colors(void)
 {
     switch (gl_case) {
+    case GL_UNIFORM_BLOCK_CAPACITY:
     case GL_DEFAULT_UNIFORM_CAPACITY:
     case GL_VARYING_CAPACITY:
     case GL_DRAW_BUFFERS: return 0xf;
@@ -85,6 +87,8 @@ static int submit_gl_vertex_draw(unsigned long ioctl, void *argument)
     const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
     const struct opengpu_typed_fragment_state *state = (const void *)(uintptr_t)request->states;
     assert(!plan->indices.handle && state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_COLORMASK_WORD] == 15);
+    if (gl_case == GL_UNIFORM_BLOCK_CAPACITY)
+        verify_gl_block_submit(plan);
     if (gl_case == GL_DEFAULT_UNIFORM_CAPACITY) {
         const struct drm_opengpu_native_uniform_stage *stages[] = {&plan->vertex_uniforms, &plan->fragment_uniforms};
         assert(stages[0]->defaults.handle != stages[1]->defaults.handle);
@@ -284,6 +288,10 @@ static void upload_gl_default_uniforms(GLuint program)
 
 static void gl_expected_pixel(unsigned slot, unsigned x, unsigned y, GLubyte pixel[4])
 {
+    if (gl_case == GL_UNIFORM_BLOCK_CAPACITY) {
+        gl_uniform_block_pixel(slot, pixel);
+        return;
+    }
     if (gl_case == GL_DEFAULT_UNIFORM_CAPACITY) {
         const unsigned vertex_contribution[][4] = {{28,32,36,24}, {32,28,24,36}};
         const unsigned base = slot % 2 ? (GL_DEFAULT_VECTORS - 1) * 4 : 0;
@@ -328,6 +336,7 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 
     const bool sparse = gl_case == GL_SPARSE_DRAW_BUFFERS;
     const bool varying = gl_case == GL_VARYING_CAPACITY;
+    const bool blocks = gl_case == GL_UNIFORM_BLOCK_CAPACITY;
     const unsigned attributes = sparse ? 1 : GL_ATTRIBUTES;
     const unsigned targets = gl_color_targets();
     const char *vertex = sparse ? "attribute vec4 a0; void main(){gl_Position=a0;}" :
@@ -336,8 +345,21 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
         "void main(){gl_Position=a15;p0=vec4(a0,a1,a2,a3);p1=vec4(a4,a5,a6,a7);"
         "p2=vec4(a8,a9,a10,a11);p3=vec4(a12,a13,a14,0.0);}";
     const char *fragment;
-    char capacity_vertex[1024], capacity_fragment[1024];
-    if (varying) {
+    char capacity_vertex[GL_BLOCK_SHADER_BYTES], capacity_fragment[GL_BLOCK_SHADER_BYTES];
+    if (blocks) {
+        for (unsigned s = 0; s < 2; s++) {
+            gl_uniform_block_shader(capacity_vertex, 0, s ? 1 : GL_BLOCKS_PER_STAGE + 1, GL_BLOCK_VECTORS);
+            gl_uniform_block_shader(capacity_fragment, 1, s ? GL_BLOCKS_PER_STAGE + 1 : 1, GL_BLOCK_VECTORS);
+            glDeleteProgram(link_gl_program(capacity_vertex, capacity_fragment, attributes, "uniform blocks (13/12)"));
+        }
+        gl_uniform_block_shader(capacity_vertex, 0, 1, GL_BLOCK_VECTORS + 1);
+        gl_uniform_block_shader(capacity_fragment, 1, 1, GL_BLOCK_VECTORS);
+        glDeleteProgram(link_gl_program(capacity_vertex, capacity_fragment, attributes, "too big (16400/16384)"));
+        gl_uniform_block_shader(capacity_vertex, 0, GL_BLOCKS_PER_STAGE, GL_BLOCK_VECTORS);
+        gl_uniform_block_shader(capacity_fragment, 1, GL_BLOCKS_PER_STAGE, GL_BLOCK_VECTORS);
+        vertex = capacity_vertex;
+        fragment = capacity_fragment;
+    } else if (varying) {
         varying_shader_sources(capacity_vertex, capacity_fragment, true);
         glDeleteProgram(link_gl_program(capacity_vertex, capacity_fragment, attributes,
                                        "too many input vectors (17 > 16)"));
@@ -367,6 +389,7 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
     }
     GLuint program = link_gl_program(vertex, fragment, attributes, NULL);
     glUseProgram(program);
+    GLuint uniform_buffer = blocks ? bind_gl_uniform_blocks(program) : 0;
     if (gl_case == GL_DEFAULT_UNIFORM_CAPACITY)
         upload_gl_default_uniforms(program);
 
@@ -380,7 +403,8 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_RENDERBUFFER, colors[i]);
     }
     if (targets > 1) {
-        PFNGLDRAWBUFFERSEXTPROC draw_buffers = (PFNGLDRAWBUFFERSEXTPROC)_glapi_get_proc_address("glDrawBuffersEXT");
+        PFNGLDRAWBUFFERSEXTPROC draw_buffers =
+            (PFNGLDRAWBUFFERSEXTPROC)_glapi_get_proc_address(blocks ? "glDrawBuffers" : "glDrawBuffersEXT");
         assert(draw_buffers && glGetError() == GL_NO_ERROR);
         GLenum attachments[GL_COLOR_TARGETS + 1] = {GL_NONE};
         for (unsigned i = 0; i < targets; i++)
@@ -438,15 +462,16 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
                 GLubyte expected[4];
                 gl_expected_pixel(slot, i % WIDTH, i / WIDTH, expected);
                 if (memcmp(color, expected, sizeof(expected))) {
-                    fprintf(stderr, "GLES attachment %u pixel (%u, %u) returned %u %u %u %u\n",
+                    fprintf(stderr, "GL attachment %u pixel (%u, %u) returned %u %u %u %u\n",
                             slot, i % WIDTH, i / WIDTH, color[0], color[1], color[2], color[3]);
-                    assert(!"GLES readback differs from original fragment outputs");
+                    assert(!"GL readback differs from original fragment outputs");
                 }
             }
         }
         glDeleteFramebuffers(1, &read_framebuffer);
     }
 
+    glDeleteBuffers(1, &uniform_buffer);
     glDeleteBuffers(attributes, buffers);
     glUseProgram(0);
     glDeleteProgram(program);
@@ -465,14 +490,18 @@ int main(int argc, char **argv)
         gl_case = GL_VARYING_CAPACITY;
     else if (argc >= 2 && !strcmp(argv[1], "--default-uniform-capacity"))
         gl_case = GL_DEFAULT_UNIFORM_CAPACITY;
+    else if (argc >= 2 && !strcmp(argv[1], "--uniform-block-capacity"))
+        gl_case = GL_UNIFORM_BLOCK_CAPACITY;
+    const bool blocks = gl_case == GL_UNIFORM_BLOCK_CAPACITY;
     if (gl_case != GL_VERTEX_CAPACITY) {
         argc--;
         argv++;
-        assert(argc >= 2);
+        assert(blocks || argc >= 2);
     }
     assert(argc >= 1 && argc <= 3);
     assert(gl_case != GL_SPARSE_DRAW_BUFFERS || argc == 2);
     assert(!getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_GL_VERSION_OVERRIDE"));
+    assert(!getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
     if (argc >= 2) {
         assert(!native_sample_preflight_profile(argv[1], &sample_profile));
         native_parameter_query = sample_preflight_parameter;
@@ -484,6 +513,8 @@ int main(int argc, char **argv)
     assert(screen && (!!opengpu_screen_sample_runtime(screen) == (argc >= 2)));
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
     struct st_context_attribs attribs = {.profile = ST_PROFILE_OPENGL_ES2, .major = 2};
+    if (blocks)
+        attribs = (struct st_context_attribs){.profile = ST_PROFILE_DEFAULT, .major = 1};
     enum st_context_error error = ST_CONTEXT_SUCCESS;
     struct st_context_iface *context = st_api_create_context(&manager, &attribs, &error, NULL);
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
@@ -497,8 +528,12 @@ int main(int argc, char **argv)
     assert(glGetError() == GL_NO_ERROR && draw_buffers == (argc >= 2 ? GL_COLOR_TARGETS : 1));
     assert(color_attachments == draw_buffers);
     GLint varyings = 0;
-    glGetIntegerv(GL_MAX_VARYING_VECTORS, &varyings);
-    assert(glGetError() == GL_NO_ERROR && varyings == (argc >= 2 ? GL_VARYING_SLOTS : 8));
+    if (blocks) {
+        check_gl_uniform_block_limits(argc >= 2);
+    } else {
+        glGetIntegerv(GL_MAX_VARYING_VECTORS, &varyings);
+        assert(glGetError() == GL_NO_ERROR && varyings == (argc >= 2 ? GL_VARYING_SLOTS : 8));
+    }
     if (gl_case == GL_DEFAULT_UNIFORM_CAPACITY) {
         GLint vertex_uniforms = 0, fragment_uniforms = 0;
         glGetIntegerv(GL_MAX_VERTEX_UNIFORM_VECTORS, &vertex_uniforms);
@@ -507,9 +542,11 @@ int main(int argc, char **argv)
                fragment_uniforms == GL_DEFAULT_VECTORS);
         printf("GLES reports %d vertex and %d fragment default uniform vectors.\n", vertex_uniforms, fragment_uniforms);
     }
-    printf("%s reports GL_MAX_VERTEX_ATTRIBS=%d, GL_MAX_DRAW_BUFFERS=%d, GL_MAX_COLOR_ATTACHMENTS=%d, "
-           "GL_MAX_VARYING_VECTORS=%d\n",
-           (const char *)glGetString(GL_VERSION), limit, draw_buffers, color_attachments, varyings);
+    printf("%s reports GL_MAX_VERTEX_ATTRIBS=%d, GL_MAX_DRAW_BUFFERS=%d, GL_MAX_COLOR_ATTACHMENTS=%d",
+           (const char *)glGetString(GL_VERSION), limit, draw_buffers, color_attachments);
+    if (!blocks)
+        printf(", GL_MAX_VARYING_VECTORS=%d", varyings);
+    putchar('\n');
     if (argc >= 2)
         draw_gl_vertex_capacity(context->pipe);
 
@@ -524,13 +561,14 @@ int main(int argc, char **argv)
         assert(!native_kernel_session_destroy(session));
     }
     no_leaks();
+    const char *api = blocks ? "OpenGL" : "GLES";
     if (sample_live_directory)
-        printf("Public GLES draw matched sixteen vertex bindings, %u image readbacks and observed context cleanup.\n",
-               gl_color_targets());
+        printf("Public %s draw matched sixteen vertex bindings, %u image readbacks and observed context cleanup.\n",
+               api, gl_color_targets());
     else if (gl_case == GL_SPARSE_DRAW_BUFFERS)
         puts("Public GLES sparse draw buffers matched color slots 1 and 3, scissored clear and modeled retirement.");
     else if (argc >= 2)
-        printf("Public GLES draw checked sixteen vertex bindings, %u color targets and modeled retirement.\n",
-               gl_color_targets());
+        printf("Public %s draw checked sixteen vertex bindings, %u color targets and modeled retirement.\n",
+               api, gl_color_targets());
     return 0;
 }
