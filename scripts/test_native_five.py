@@ -15,6 +15,7 @@ import resource
 import re
 import runpy
 import shutil
+from apply_mesa_gles_uniform_patch import SOURCES as GLES_LIMIT_SOURCES, STATE_TRACKER, apply_gles_uniform_patch
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
 from native_joint_geometry_mesa_oracle import (
     ADVANCED_BLEND_EQUATIONS, AMPLIFICATION_LEVELS, BOUNDING_BOX_MODE, DYNAMIC_LEVEL_MODES, FRACTIONAL_COORDINATE_MODES,
@@ -743,7 +744,7 @@ def main():
     # are fixed BEFORE compilation. Actual MMD must be a subset, not posthoc.
     bound={str(p.resolve()):sha256(p) for root in ('userspace','driver','scripts','docs/abi')
            for p in (ROOT/root).rglob('*') if p.is_file() and not p.is_symlink() and
-           p.suffix in ('.c','.cpp','.h','.inc','.py','.json','.vert','.frag','.tesc','.tese','.geom','.glsl')}
+           p.suffix in ('.c','.cpp','.h','.inc','.patch','.py','.json','.vert','.frag','.tesc','.tese','.geom','.glsl')}
     private={};commands=[];objects=[]
     def unchanged():
         assert all(sha256(Path(p))==h for p,h in {**bound,**private}.items())
@@ -838,6 +839,23 @@ def main():
         obj=out/(unit.replace('/','_')+'.o')
         run((cxx if src.suffix=='.cpp' else cc)+flags(unit)+['-UNDEBUG','-ffunction-sections','-fdata-sections']+san+
             ['-MMD','-MF',obj.with_suffix('.d'),'-c',src,'-o',obj],obj.stem);objects.append(obj)
+    if a.public_gl_vertex_producer:
+        overlay = out / 'mesa-gles'
+        apply_gles_uniform_patch(mesa, overlay=overlay)
+        for name in GLES_LIMIT_SOURCES:
+            relative = STATE_TRACKER / name
+            src = overlay / relative
+            private[str(src)] = sha256(src)
+        for name in GLES_LIMIT_SOURCES:
+            if not name.endswith('.c'):
+                continue
+            relative = STATE_TRACKER / name
+            src = overlay / relative
+            obj = out / (relative.stem + '.o')
+            run(cc + flags(relative.relative_to('src')) + ['-I' + str(mesa / STATE_TRACKER), '-UNDEBUG',
+                '-ffunction-sections', '-fdata-sections'] + san +
+                ['-MMD', '-MF', obj.with_suffix('.d'), '-c', src, '-o', obj], obj.stem)
+            objects.append(obj)
     primitive_units=('userspace/pipe_opengpu.c','userspace/opengpu.c')
     common=['-std=c11','-O1','-UNDEBUG','-DHAVE_ENDIAN_H','-D_POSIX_C_SOURCE=200809L','-Wall','-Wextra','-Werror',
             '-Wno-unused-parameter','-Wno-unused-function','-Wno-sign-compare','-ffunction-sections','-fdata-sections']

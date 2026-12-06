@@ -1,0 +1,72 @@
+--- a/src/mesa/state_tracker/st_extensions.h
++++ b/src/mesa/state_tracker/st_extensions.h
+@@ -35,7 +35,7 @@
+
+ extern void st_init_limits(struct pipe_screen *screen,
+                            struct gl_constants *c,
+-                           struct gl_extensions *extensions);
++                           struct gl_extensions *extensions, gl_api api);
+
+ extern void st_init_extensions(struct pipe_screen *screen,
+                                struct gl_constants *consts,
+--- a/src/mesa/state_tracker/st_context.c
++++ b/src/mesa/state_tracker/st_context.c
+@@ -663,7 +663,7 @@
+                                         PIPE_CAP_MAX_TEXTURE_UPLOAD_MEMORY_BUDGET));
+
+    /* GL limits and extensions */
+-   st_init_limits(screen, &ctx->Const, &ctx->Extensions);
++   st_init_limits(screen, &ctx->Const, &ctx->Extensions, ctx->API);
+    st_init_extensions(screen, &ctx->Const,
+                       &ctx->Extensions, &st->options, ctx->API);
+
+--- a/src/mesa/state_tracker/st_manager.c
++++ b/src/mesa/state_tracker/st_manager.c
+@@ -1431,7 +1431,7 @@
+    _mesa_init_constants(&consts, api);
+    _mesa_init_extensions(&extensions);
+
+-   st_init_limits(screen, &consts, &extensions);
++   st_init_limits(screen, &consts, &extensions, api);
+    st_init_extensions(screen, &consts, &extensions, options, api);
+    version = _mesa_get_version(&extensions, &consts, api);
+    free(consts.SpirVExtensions);
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -79,7 +79,8 @@
+  * Note that we have to limit/clamp against Mesa's internal limits too.
+  */
+ void st_init_limits(struct pipe_screen *screen,
+-                    struct gl_constants *c, struct gl_extensions *extensions)
++                    struct gl_constants *c, struct gl_extensions *extensions,
++                    gl_api api)
+ {
+    int supported_irs;
+    unsigned sh;
+@@ -227,20 +228,23 @@
+          screen->get_shader_param(screen, sh,
+                                   PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE) / 4;
+
+-      /* reserve space in the default-uniform for lowered state */
++      /* Programmable GLES has no fixed-function clip plane or alpha
++       * test lowering. Preserve space for point size where needed. */
+       if (sh == PIPE_SHADER_VERTEX ||
+           sh == PIPE_SHADER_TESS_EVAL ||
+           sh == PIPE_SHADER_GEOMETRY) {
+
+-         if (!screen->get_param(screen, PIPE_CAP_CLIP_PLANES))
++         if (api != API_OPENGLES2 &&
++             !screen->get_param(screen, PIPE_CAP_CLIP_PLANES))
+             pc->MaxUniformComponents -= 4 * MAX_CLIP_PLANES;
+
+          if (!screen->get_param(screen, PIPE_CAP_POINT_SIZE_FIXED))
+             pc->MaxUniformComponents -= 4;
+       } else if (sh == PIPE_SHADER_FRAGMENT) {
+-         if (!screen->get_param(screen, PIPE_CAP_ALPHA_TEST))
++         if (api != API_OPENGLES2 &&
++             !screen->get_param(screen, PIPE_CAP_ALPHA_TEST))
+             pc->MaxUniformComponents -= 4;
+       }
+
+
+       pc->MaxUniformComponents = MIN2(pc->MaxUniformComponents,
