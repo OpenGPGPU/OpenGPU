@@ -248,7 +248,9 @@ tests and the six-stage checked compressed-mip RTL test. The latter covered
 non-power-of-two edges, block rejection and data-fault drain.
 
 The PR branch based on `1fae60306` passed the same sixteen RTL tests and all
-69 joint-geometry live oracle tests.
+69 joint-geometry live oracle tests. The typed-fetch regression verifies
+opaque magenta for both HDR void blocks and corrupt void headers in three
+linear and sRGB ASTC formats.
 
 The device recipe compares a signature of all four decoded components from
 the original VS, TES, GS and FS programs against the four returned
@@ -276,7 +278,8 @@ Public GL exposure and product timing remain pending.
 ```sh
 sbt -batch -J-Xmx4G -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.AstcColorIntegerUnitSpec opengpu.graphics.AstcLdrEndpointUnitSpec opengpu.graphics.AstcLdrBlockDecoderSpec opengpu.graphics.AstcLdrGeneralBlockUnitSpec opengpu.graphics.AstcSamplingSpec' \
-  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "checked compressed mips"'
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "checked compressed mips"' \
+  'testOnly opengpu.graphics.TextureImageFetchUnitSpec -- -z "decode ASTC LDR blocks"'
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 
 python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
