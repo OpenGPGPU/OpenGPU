@@ -458,6 +458,53 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-default-uniform
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Public OpenGL uniform blocks
+
+Mesa 22.3.6 exposed `GL_ARB_uniform_buffer_object` in its OpenGL
+compatibility context on the modeled GSS1–GSS5 profiles. It reported
+12 blocks per shader stage, 24 combined blocks and binding points,
+16 KiB per block and 64-byte binding offsets. The per-stage combined
+component queries matched the default components plus the twelve block
+capacities. Mesa rejected 13 active blocks in either stage and a
+16,400-byte block at link time. The fixture also checked std140
+reflection, application binding-point remapping, misaligned ranges and
+the first out-of-range binding point.
+
+The assertion-enabled dual-CU GSS4 Verilator replay at `dc88b28b4` used
+all 24 live 16 KiB blocks from disjoint windows in a single original GEM.
+The protected submission checked the byte ranges passed through
+`glBindBufferBase` and `glBindBufferRange`. It snapshotted the addressable
+prefix of the whole-buffer binding and of a range with a trailing byte.
+Separate GUR1 roots and the shared GUB1 table mapped all original bytes
+into distinct read-only Sv32 views. Both shaders used an index from a
+default uniform to read the last word of a block through the checked
+vector instruction. The first and last words from all 24 blocks contributed to
+the pixels, along with sixteen vertex bindings.
+
+The independent pixel reference and OpenGL `glReadPixels` matched all 64
+RGBA8 pixels in four 4×4 single-sample renderbuffers. Allocation guards,
+GNY2 retirement and acknowledged context cleanup passed. Public GLES
+uniform blocks and product timing remain pending.
+
+Use the [public GL producer build and GSS4 setup](#public-gles-vertex-attributes).
+
+```sh
+"$OUT/producer/native-gl-vertex" --uniform-block-capacity
+"$OUT/producer/native-gl-vertex" --uniform-block-capacity "$OUT/gss4.bin"
+```
+
+Set `BRIDGE` to launch `native-gl-vertex --uniform-block-capacity` with
+the observed profile and IPC directory as its next two arguments.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-uniform-block-capacity \
+  --executor "$GSS4/executors/native-sample/executor" \
+  --executor-qualification "$GSS4/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
 ### Maximum sampled texture extents
 
 Four original Mesa 22.3.6 Gallium `PATCHES` draws passed on the
