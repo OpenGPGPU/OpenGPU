@@ -19,6 +19,7 @@ int opengpu_native_sample_cache_install(struct pipe_context *,const void *,size_
     const struct opengpu_native_shader_layout *);
 int opengpu_native_sample_cache_read(struct pipe_context *,void *,size_t,unsigned *);
 bool opengpu_native_sample_alpha_to_coverage_enabled(struct pipe_context *);
+bool opengpu_native_sample_force_interpolation(struct pipe_context *);
 unsigned opengpu_native_sample_min_samples(struct pipe_context *);
 int opengpu_native_joint_cache_install(struct pipe_context *,const struct opengpu_native_joint_runtime *);
 int opengpu_native_joint_cache_read(struct pipe_context *,struct opengpu_native_joint_runtime *,unsigned *);

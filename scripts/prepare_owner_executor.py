@@ -192,6 +192,8 @@ INTERPOLATION_CHECKERS = (
     'scripts/apply_mesa_gles_uniform_patch.py', 'scripts/patches/mesa-22.3.6-gles-default-uniforms.patch',
     'scripts/patches/mesa-22.3.6-public-uniform-blocks.patch',
     'userspace/tests/cs_callback_flow.c', 'userspace/tests/native_joint_geometry_mesa_flow.c',
+    'userspace/tests/native_sample_essl/sample-qualifier-locations.vert',
+    'userspace/tests/native_sample_essl/sample-qualifier-locations.frag',
     'userspace/tests/native_gl_vertex_resources.inc', 'userspace/tests/native_gl_uniform_blocks.inc',
     'userspace/tests/native_gl_instancing.inc', 'userspace/tests/native_gl_multisample.inc')
 BLIT_CHECKERS = (

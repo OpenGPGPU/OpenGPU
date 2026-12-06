@@ -46,8 +46,6 @@ static void check_static_sample_qualifier(struct pipe_context *pipe,const char *
         OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE);
     const unsigned flat=OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_FLATMASK_WORD;
     assert(!encoded.draw.words[flat] && !encoded.draw.words[flat+1]);
-    pipe_opengpu_resource_destroy(screen,positions);
-    pipe_opengpu_resource_destroy(screen,scratch);
     opengpu_native_sample_program_destroy(program);
     graphics_uniform_destroy(linked);
 
@@ -64,11 +62,36 @@ static void check_static_sample_qualifier(struct pipe_context *pipe,const char *
     program=opengpu_native_sample_program_create(pipe,graphics_uniform_tokens(linked,0),fragment);
     if(opengpu_native_sample_fragment_interpolation(&sample_cache.limits)){
         assert(program);
+        pipe->set_min_samples(pipe,4);
         assert(!opengpu_native_sample_program_sources(pipe,program,2,&source));
         assert(source.fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE);
-        assert(!source.interpolation_version);
+        assert(source.interpolation_version==OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION);
+        assert(!opengpu_native_sample_draw_encode(&request,&encoded));
+        assert(encoded.state.words[OPENGPU_TYPED_FRAGMENT_STATE_INTERPOLATIONPROGRAMVERSION_WORD]==
+            source.interpolation_version);
+
+        const struct pipe_rasterizer_state ordinary = {0};
+        const struct pipe_rasterizer_state raster = {.multisample=1,.force_persample_interp=1};
+        void *ordinary_state=pipe->create_rasterizer_state(pipe,&ordinary);
+        void *state=pipe->create_rasterizer_state(pipe,&raster);
+        assert(ordinary_state && state);
+        pipe->bind_rasterizer_state(pipe,state);
+        assert(opengpu_native_sample_draw_encode(&request,&encoded) && errno==EAGAIN);
+        struct opengpu_native_graphics_sources forced;
+        assert(!opengpu_native_sample_program_sources(pipe,program,2,&forced));
+        assert(forced.fragment_version==source.fragment_version && !forced.interpolation_version);
+        assert(forced.programs[1].handle!=source.programs[1].handle);
+        request.sources=&forced;
+        assert(!opengpu_native_sample_draw_encode(&request,&encoded));
+        pipe->bind_rasterizer_state(pipe,ordinary_state);
+        assert(opengpu_native_sample_draw_encode(&request,&encoded) && errno==EAGAIN);
+        pipe->delete_rasterizer_state(pipe,state);
+        pipe->delete_rasterizer_state(pipe,ordinary_state);
+        pipe->set_min_samples(pipe,1);
         opengpu_native_sample_program_destroy(program);
     }else assert(!program && errno==ENOTSUP);
+    pipe_opengpu_resource_destroy(screen,positions);
+    pipe_opengpu_resource_destroy(screen,scratch);
     graphics_uniform_destroy(linked);
 }
 
