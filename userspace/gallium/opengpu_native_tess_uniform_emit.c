@@ -681,6 +681,7 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
         }
     unsigned count=1,fn=0,f3=0,compare=0,convert=99;
     switch(op){case TGSI_OPCODE_MOV:case TGSI_OPCODE_UARL:case TGSI_OPCODE_INEG:break;
+    case TGSI_OPCODE_RCP:if(!b->texture)return -1;break;
     case TGSI_OPCODE_TEX:case TGSI_OPCODE_TEX2:case TGSI_OPCODE_TXL:case TGSI_OPCODE_TXL2:
     case TGSI_OPCODE_TXF:case TGSI_OPCODE_TXF_LZ:
     case TGSI_OPCODE_TXQ:case TGSI_OPCODE_TG4:count=opengpu_checked_texture_sources(op);break;
@@ -760,12 +761,17 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
     const unsigned direct_temp=b->compact_sources&&d->File==TGSI_FILE_TEMPORARY&&
         !(mask&(mask-1))&&op!=TGSI_OPCODE_UCMP&&!fused&&!texture;
     if(texture&&texture_instruction(b,in,mask))return -1;
+    if(op==TGSI_OPCODE_RCP){
+        if(source(b,in->Src,0,26))return -1;
+        splat(b,27,0x3f800000u);
+        word(b,vec(0x20,1,26,26,27)); /* vfdiv.vv v26, v27, v26 */
+    }
     for(unsigned c=0;!texture&&c<4;c++)if(mask&(1u<<c)){
         unsigned lhs=26,rhs=27;
-        if(operand(b,&in->Src[0],c,&lhs))return -1;
+        if(op!=TGSI_OPCODE_RCP&&operand(b,&in->Src[0],c,&lhs))return -1;
         const unsigned dest=direct_temp?temp_register(b,i,c):22+c;
         if(!dest)return -1;
-        if(op==TGSI_OPCODE_MOV){if(dest!=lhs)copy(b,dest,lhs);}
+        if(op==TGSI_OPCODE_MOV||op==TGSI_OPCODE_RCP){if(dest!=lhs)copy(b,dest,lhs);}
         else if (op == TGSI_OPCODE_INEG) {
             splat(b, 27, 0);
             word(b, vec(0x02, 0, dest, lhs, 27)); /* vsub.vv */

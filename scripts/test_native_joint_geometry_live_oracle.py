@@ -984,6 +984,12 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                            mesa_root=Path('/gpu'), pixel_mask=True, gather_textures=True)
         self.assertIn('--geometry-gather-textures', gather[-1])
         self.assertTrue(gather[-1].endswith('--gather-textures'))
+        projective = controller.docker_command(Path('/joint-out'), 'geometry-projective-textures', 30,
+                                              mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=1,
+                                              gather_textures=True, projective_textures=True)
+        self.assertIn('--geometry-projective-textures', projective[-1])
+        self.assertNotIn('--geometry-gather-textures', projective[-1])
+        self.assertTrue(projective[-1].endswith('--ordinary-gather-textures-1'))
         layered = controller.docker_command(Path('/joint-out'), 'geometry-layered-textures', 30,
                                              mesa_root=Path('/gpu'), pixel_mask=True, layered_textures=True)
         self.assertIn('--geometry-layered-textures', layered[-1])
@@ -1503,6 +1509,20 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     struct.pack_into('<4I', expected, address, *(a ^ b for a, b in zip(original, masks)))
                 self.assertEqual(expected, expected_image(attachment, pixel_mask=True, tessellation_domain=domain,
                                                           checked_textures=True, gather_textures=True))
+
+    def test_projective_samples_use_the_control_texel_centers(self):
+        address = POINT_Y * ORDINARY_MASK_PITCH + POINT_X * 4 * 16
+        projected = ((102, 160, 43, 98), (87, 145, 28, 83), (78, 136, 19, 74))
+        for domain, (tes, gs, vs, fs) in enumerate(projected):
+            baseline = expected_image(3, pixel_mask=True, ordinary=True, tessellation_domain=domain)
+            expected = bytearray(baseline)
+            masks = (bits(tes / 255) ^ bits(fs / 255), bits(gs / 255), 4, bits(vs / 255))
+            for sample in (0, 2):
+                offset = address + sample * 16
+                original = struct.unpack_from('<4I', baseline, offset)
+                struct.pack_into('<4I', expected, offset, *(a ^ b for a, b in zip(original, masks)))
+            self.assertEqual(expected, expected_image(3, pixel_mask=True, ordinary=True, tessellation_domain=domain,
+                                                      checked_textures=True, gather_textures=True, projective_textures=True))
 
     def test_layered_textures_use_the_selected_cube_face_or_unsigned_stencil_layer(self):
         offset = IMAGE_OFFSET + POINT_Y * PIXEL_MASK_PITCH + POINT_X * 4 * 16

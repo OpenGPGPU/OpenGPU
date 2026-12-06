@@ -315,12 +315,21 @@ static int assign(struct build *b,const struct tgsi_dst_register *d,unsigned c,u
     if(sem.name==TGSI_SEMANTIC_LAYER||sem.name==TGSI_SEMANTIC_PRIMID){if(c||!(b->p.layout.builtin_output_mask&(sem.name==TGSI_SEMANTIC_LAYER?1u:2u)))return -1;put(b,geo(sem.name==TGSI_SEMANTIC_LAYER?34:38,0,from,0));return 0;}
     unsigned comp;if(component(b,1,sem,c,&comp))return -1;constant(b,30,comp);put(b,geo(33,0,30,from));return 0;
 }
+static void float_binary(struct build *b, unsigned op, unsigned dst, unsigned left, unsigned right)
+{
+    put(b, 0xf0000053u | left << 15 | left << 7);
+    put(b, 0xf0000053u | right << 15 | right << 7);
+    put(b, op | right << 20 | left << 15 | dst << 7);
+    put(b, 0xe0000053u | dst << 15 | dst << 7);
+}
+
 static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
     const struct tgsi_dst_register *d=&in->Dst[0].Register;unsigned op=in->Instruction.Opcode,mask=d->WriteMask,n=1;
     if(in->Instruction.NumDstRegs!=1||!mask)return -1;
     switch(op){case TGSI_OPCODE_MOV:case TGSI_OPCODE_UARL:case TGSI_OPCODE_INEG:break;
     case TGSI_OPCODE_UCMP:case TGSI_OPCODE_MAD:case TGSI_OPCODE_FMA:n=3;break;
     case TGSI_OPCODE_UMIN:case TGSI_OPCODE_IMIN:case TGSI_OPCODE_UMAX:case TGSI_OPCODE_IMAX:n=2;break;
+    case TGSI_OPCODE_RCP:if(!b->texture)return -1;break;
     case TGSI_OPCODE_UADD:case TGSI_OPCODE_UMUL:case TGSI_OPCODE_XOR:case TGSI_OPCODE_AND:case TGSI_OPCODE_OR:
     case TGSI_OPCODE_IMUL_HI:case TGSI_OPCODE_UMUL_HI:
     case TGSI_OPCODE_SHL:case TGSI_OPCODE_USHR:case TGSI_OPCODE_ISHR:case TGSI_OPCODE_ISLT:case TGSI_OPCODE_ISGE:
@@ -328,9 +337,16 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
     case TGSI_OPCODE_ADD:case TGSI_OPCODE_MUL:n=2;break;
     default:return -1;}
     if(in->Instruction.NumSrcRegs!=n)return -1;
+    if(op==TGSI_OPCODE_RCP){
+        struct value unused;
+        if(source(b,in->Src,0,26,&unused))return -1;
+        constant(b,27,0x3f800000u);
+        float_binary(b,0x18000053u,26,27,26); /* fdiv.s f26, f27, f26 */
+    }
     struct value values[4]={{0}};
     for(unsigned c=0;c<4;c++)if(mask&(1u<<c)){
         unsigned r=22+c;
+        if(op==TGSI_OPCODE_RCP){move(b,r,26);continue;}
         struct value a={0},z={0},q={0};
         const unsigned source_reg = n == 1 && b->texture ? r : 26;
         if(source(b,in->Src,c,source_reg,&a))return -1;
@@ -399,9 +415,7 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
             break;
 
         case TGSI_OPCODE_ADD:case TGSI_OPCODE_MUL:
-            put(b,0xf0000053u|26u<<15|26u<<7);put(b,0xf0000053u|27u<<15|27u<<7);
-            put(b,(op==TGSI_OPCODE_MUL?0x10000053u:0x00000053u)|27u<<20|26u<<15|r<<7);
-            put(b,0xe0000053u|r<<15|r<<7);break;
+            float_binary(b,op==TGSI_OPCODE_MUL?0x10000053u:0x00000053u,r,26,27);break;
         default:return -1;
         }
         if(op!=TGSI_OPCODE_USEQ&&op!=TGSI_OPCODE_USNE&&op!=TGSI_OPCODE_ADD&&op!=TGSI_OPCODE_MUL)put(b,alu(f,f3,r,26,27));

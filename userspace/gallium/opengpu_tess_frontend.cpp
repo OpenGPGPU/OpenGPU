@@ -307,6 +307,8 @@ static void *compile(const char *const files[5], const char *prefix,unsigned fam
         }
         if (keep_nir)
             f->nir_sources[i] = nir_shader_clone(nullptr, nir);
+        if (checked_texture)
+            opengpu_native_linked_lower_projection(nir);
         opengpu_native_linked_geometry_exports(nir);
         f->tokens[i] = opengpu_native_nir_to_tgsi(nir, &screen);
         shader->Program->nir = nullptr; assert(f->tokens[i]);

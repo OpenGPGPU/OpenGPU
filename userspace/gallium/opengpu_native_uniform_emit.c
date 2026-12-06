@@ -340,7 +340,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
                 (exact_fragment_operation(i.Opcode) || i.Opcode == TGSI_OPCODE_MAX);
             int count = texture ? (gradients ? 4 : i.Opcode == TGSI_OPCODE_TXB2 ? 3 :
                 (int)opengpu_checked_texture_sources(i.Opcode)) :
-                i.Opcode == TGSI_OPCODE_UARL ? 1 :
+                i.Opcode == TGSI_OPCODE_UARL || (checked_texture && i.Opcode == TGSI_OPCODE_RCP) ? 1 :
                 sources(i.Opcode, v2, fragment_interpolation, ordinary_fragment);
             n = i.NrTokens + 1;
             if (count < 0 || (bias && (!stage || !texture)) ||
@@ -1091,6 +1091,11 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in, 
         break;
     case TGSI_OPCODE_MOV: case TGSI_OPCODE_DDX: case TGSI_OPCODE_DDY:
     case TGSI_OPCODE_DDX_FINE: case TGSI_OPCODE_DDY_FINE: break;
+    case TGSI_OPCODE_RCP:
+        if (!b->texture || source(b, in->Src, 0, 26, false)) return -1;
+        splat(b, 27, 0x3f800000u);
+        word(b, vec(0x20, 1, 26, 26, 27)); /* vfdiv.vv v26, v27, v26 */
+        break;
     case TGSI_OPCODE_INTERP_CENTROID:
         if(b->fragment_interpolation)interpolation=interpolation_centroid;
         else if(!b->v2 || b->v2->abi_version!=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD ||
@@ -1139,6 +1144,10 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in, 
     /* Read all source channels before committing any destination channel. */
     const bool centroid=op==TGSI_OPCODE_INTERP_CENTROID;
     for (unsigned c = 0; !in->Instruction.Texture && c < 4; c++) if (mask & (1u << c)) {
+        if (op == TGSI_OPCODE_RCP) {
+            copy(b, 22 + c, 26);
+            continue;
+        }
         if (interpolation) {
             if(interpolation_source(b,&in->Src[0].Register,c,22+c,interpolation))return -1;
             continue;
