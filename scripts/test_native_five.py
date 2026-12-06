@@ -181,13 +181,49 @@ in mat4 d[];
         variant.write_text(source + '    shade.z ^= 0x5a5a5a5au;\n    values = shade;\n}\n')
 
 
+def write_varying_capacity_sources(geometry, fragment):
+    def interface(direction):
+        members = ''.join(f'  flat uvec4 member{i};\n' for i in range(14))
+        return f'layout(location=0) {direction} LinkedVaryings {{\n{members}}} varyings;\n'
+
+    gs = geometry.read_text()
+    header, main, body = gs.partition('void main()')
+    assert main
+    exports = ''.join(f'varyings.member{i}=block{i}.data[1023];\n' for i in range(12))
+    exports += 'varyings.member12=defaults[0];varyings.member13=defaults[255];\n'
+    body = re.sub(r'sum=\(sum\*33u\)\^block\d+\.data\[0\]\.x\^block\d+\.data\[1023\]\.w;\n', '', body)
+    body = body.replace('gl_PrimitiveID=gl_PrimitiveIDIn;gl_Layer=0;', '')
+    body = body.replace('EmitVertex();', exports + 'EmitVertex();')
+    geometry.write_text(header + interface('out') + main + body)
+
+    fs = fragment.read_text()
+    header, main, body = fs.partition('void main()')
+    sums, assignment, _ = body.partition('color0=forwarded')
+    assert main and assignment
+    sums = re.sub(r'sum=\(sum\*33u\)\^block(\d+)\.data\[0\]\.x\^block\d+\.data\[1023\]\.w;',
+                  r'sum^=block\1.data[1023].w;', sums)
+    colors = []
+    for attachment, members in enumerate(((0, 3, 7, 13), (1, 5, 8), (2, 6, 9), (4, 10, 11, 12))):
+        terms = []
+        for index in members:
+            rotation = index % 4
+            swizzle = 'xyzwxyzw'[rotation:rotation + 4]
+            terms.append(f'varyings.member{index}.{swizzle}')
+        if attachment == 3:
+            terms.extend(('forwarded', 'uvec4(sum,0u,0u,0u)'))
+        colors.append(f'color{attachment}=' + '^'.join(terms) + ';\n')
+    fragment.write_text(header + interface('in') + main + sums +
+                        'gl_SampleMask[0]=gl_SampleMaskIn[0]&5;\n' + ''.join(colors) + '}\n')
+
+
 def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False,
                            pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False,
                            patch_endpoints=False, tessellation_mode=None, full_input_patch=False,
                            checked_textures=False, buffer_textures=False, gather_textures=False, layered_textures=False,
                            multisample_textures=False, border_textures=False, sampler_arrays=False,
                            shadow_gather_textures=False, compressed_textures=False, compressed_format_matrix=False,
-                           indexed_blend=False, advanced_blend=None, texture_extents=False, volume_extent=False):
+                           indexed_blend=False, advanced_blend=None, texture_extents=False, volume_extent=False,
+                           varying_capacity=False):
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     wide_line = os.getenv('OPENGPU_TEST_WIDE_RASTER_SHAPE') == 'line'
     polygon_offset = os.getenv('OPENGPU_TEST_POLYGON_OFFSET') == '1'
@@ -344,6 +380,8 @@ gl_Position = position;
                               'forwarded.xyz ^= uvec3(coordinate[0], coordinate[1], coordinate[2]);')
                     text = text.replace('forwarded=values[0]^uvec4(sum);', f'forwarded=values[0]^uvec4(sum);\n{export}\n')
         geometry.write_text(text)
+        if varying_capacity and index == 1:
+            write_varying_capacity_sources(geometry, fragment)
         if full_patch or mixed_patch:
             write_full_patch_sources(directory / f'{name}.tesc', directory / f'{name}.tese', mixed=mixed_patch,
                                      endpoints=patch_endpoints, outer_level_1=outer_level_1,
@@ -597,6 +635,8 @@ def main():
     ap.add_argument('--geometry-feedback', action='store_true',
                     help='add a linked GS varying that only transform feedback consumes')
     geometry_textures = ap.add_mutually_exclusive_group()
+    geometry_textures.add_argument('--geometry-varying-capacity', action='store_true',
+                                   help='generate a 60-component linked geometry and fragment interface')
     geometry_textures.add_argument('--geometry-checked-textures', action='store_true',
                                    help='generate linked five-stage 2D texture operations at API unit 95')
     geometry_textures.add_argument('--geometry-buffer-textures', action='store_true',
@@ -652,6 +692,10 @@ def main():
         ap.error('--geometry-pixel-mask requires --joint-geometry-producer')
     if a.geometry_pixel_mask and (a.geometry_vertex_mutation or a.geometry_uniform_rebind):
         ap.error('--geometry-pixel-mask conflicts with vertex mutation and uniform rebinding')
+    if a.geometry_varying_capacity and not (
+            a.joint_geometry_producer and a.geometry_pixel_mask and a.geometry_attribute_capacity and
+            not (a.geometry_feedback or a.geometry_full_patch or a.geometry_mixed_patch)):
+        ap.error('--geometry-varying-capacity requires the joint geometry pixel mask and attribute fixture')
     if a.geometry_uniform_rebind and not a.joint_geometry_producer:
         ap.error('--geometry-uniform-rebind requires --joint-geometry-producer')
     if a.geometry_attribute_capacity and not a.joint_geometry_producer:
@@ -825,7 +869,8 @@ def main():
                                shadow_gather_textures=a.geometry_shadow_gather_textures,
                                compressed_textures=a.geometry_compressed_textures,
                                compressed_format_matrix=a.geometry_compressed_format_matrix,
-                               indexed_blend=a.geometry_indexed_blend, advanced_blend=a.geometry_advanced_blend)
+                               indexed_blend=a.geometry_indexed_blend, advanced_blend=a.geometry_advanced_blend,
+                               varying_capacity=a.geometry_varying_capacity)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,

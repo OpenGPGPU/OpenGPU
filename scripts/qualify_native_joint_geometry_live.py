@@ -104,7 +104,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
                    compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
-                   producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False, texture_extents=False):
+                   producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False, texture_extents=False,
+                   varying_capacity=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     if producer_memory_mib is None:
@@ -197,6 +198,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             build_recipe += ' --geometry-checked-textures'
         if attribute_capacity:
             build_recipe += ' --geometry-attribute-capacity'
+        if varying_capacity:
+            build_recipe += ' --geometry-varying-capacity'
         if feedback_capture:
             build_recipe += ' --geometry-feedback'
         if uniform_rebind:
@@ -240,6 +243,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             operation = 'ordinary-layered-textures'
         elif texture_extents:
             operation = 'ordinary-volume-extent' if texture_extents == 'volume' else 'ordinary-texture-extents'
+        elif varying_capacity:
+            operation = 'ordinary-varying-capacity'
         elif gather_textures:
             operation = 'ordinary-gather-textures'
         elif compressed_textures:
@@ -255,7 +260,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         else:
             operation = 'ordinary-attribute-capacity' if attribute_capacity else 'ordinary-draw'
         recipe += f' --{operation}'
-        if texture_extents != 'volume':
+        if texture_extents != 'volume' and not varying_capacity:
             recipe += f'-{ordinary_domain}'
     elif buffer_textures:
         recipe += ' --buffer-textures'
@@ -415,7 +420,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
              compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
              indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
-             wide_raster_shape=None, polygon_offset=False, texture_extents=False):
+             wide_raster_shape=None, polygon_offset=False, texture_extents=False, varying_capacity=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -547,6 +552,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         row['samplerArrays'] = sampler_arrays
                     if instanced_patches:
                         row['instancedPatches'] = True
+                    if varying_capacity:
+                        row['varyingCapacity'] = True
                     if ordinary_two_patches:
                         row['ordinaryTwoPatches'] = True
                     if full_input_patch:
@@ -778,11 +785,11 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         compressed_recovery=False, compressed_format_set=None,
         indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
         verilator=False, producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False,
-        texture_extents=False):
+        texture_extents=False, varying_capacity=False):
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
                         compressed_textures or texture_extents)
-    gjp5 = checked_textures or indexed_blend or advanced_blend is not None
+    gjp5 = checked_textures or indexed_blend or advanced_blend is not None or varying_capacity
     require(not advanced_barrier or advanced_blend, 'framebuffer blend barrier requires original advanced draws')
     require(not verilator or gjp5, 'the Verilator executor requires a GJP5 replay')
     require(not wide_raster_shape or (wide_raster_shape in ('point', 'line') and verilator and
@@ -801,6 +808,10 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             not (attribute_capacity or ordinary_two_patches or tessellation_mode or feedback_capture)),
             'the full VS input patch fixture requires an ordinary single-patch GJP4 layout')
     original_draw = mesa and not (recovery or uniform_recovery or vertex_mutation)
+    require(not varying_capacity or (original_draw and attribute_capacity and pixel_mask and ordinary_domain == 1
+            and not (gjp3_profile or gjp4_profile or checked_textures or indexed_blend or advanced_blend or
+                     paired or patch_recipe or ordinary_two_patches or instanced_patches)),
+            'varying capacity requires the original GJP5 triangle with the full vertex attribute interface')
     ordinary_textures = (sampler_arrays or buffer_textures or multisample_textures or
                          layered_textures or gather_textures or border_textures or shadow_gather_textures or
                          compressed_textures or texture_extents)
@@ -984,7 +995,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     border_textures=border_textures, sampler_arrays=sampler_arrays, indexed_blend=indexed_blend,
                     advanced_blend=advanced_blend, advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
                     producer_memory_mib=producer_memory_mib, wide_raster_shape=wide_raster_shape,
-                    polygon_offset=polygon_offset, texture_extents=texture_extents)
+                    polygon_offset=polygon_offset, texture_extents=texture_extents, varying_capacity=varying_capacity)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -1028,7 +1039,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        border_textures=border_textures, sampler_arrays=sampler_arrays,
                                        indexed_blend=indexed_blend, advanced_blend=advanced_blend,
                                        advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
-                                       texture_extents=texture_extents)
+                                       texture_extents=texture_extents, varying_capacity=varying_capacity)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -1165,6 +1176,8 @@ def main():
                          help='replay the last texels of a 256-cube volume and its mip tail')
     fixture.add_argument('--ordinary-attribute-capacity', choices=MESA_DOMAINS,
                          help='use all 16 vertex attribute slots in ordinary Gallium draw_vbo')
+    fixture.add_argument('--ordinary-varying-capacity', action='store_true',
+                         help='replay a 60-component linked GS/FS interface and 16 vertex attributes on GJP5')
     fixture.add_argument('--original-feedback', choices=MESA_DOMAINS,
                          help='check actual GTF1 control, original raw GS output and cleanup on GJP4')
     fixture.add_argument('--original-feedback-append', choices=MESA_DOMAINS,
@@ -1225,7 +1238,7 @@ def main():
                      args.ordinary_multisample_textures or args.ordinary_layered_textures or
                      args.ordinary_gather_textures or args.ordinary_shadow_gather_textures or
                      args.ordinary_border_textures or args.ordinary_compressed_textures or args.ordinary_texture_extents or
-                     ('triangle' if args.ordinary_volume_extent else None))
+                     ('triangle' if args.ordinary_volume_extent or args.ordinary_varying_capacity else None))
     sampler_arrays = args.sampler_arrays or ordinary_arrays is not None
     buffer_textures = args.buffer_textures or args.ordinary_buffer_textures is not None
     multisample_textures = args.multisample_textures or args.ordinary_multisample_textures is not None
@@ -1313,11 +1326,12 @@ def main():
         parser.error('ordinary texture extent cases require --verilator')
     if args.compressed_format_set is not None and not compressed_textures:
         parser.error('--compressed-format-set requires --ordinary-compressed-textures')
-    if args.verilator and (args.build_only or not (textures or indexed_blend or advanced_blend)):
+    gjp5 = textures or indexed_blend or advanced_blend or args.ordinary_varying_capacity
+    if args.verilator and (args.build_only or not gjp5):
         parser.error('--verilator requires a prepared Verilator executor and a GJP5 replay')
     pixel_mask = args.original_pixel_mask or textures or ordinary_domain is not None
     attribute_capacity = (args.original_attribute_capacity or args.ordinary_attribute_capacity is not None or
-                          args.ordinary_sampler_array_attributes is not None)
+                          args.ordinary_sampler_array_attributes is not None or args.ordinary_varying_capacity)
     mesa = bool(args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation or
                 args.patch_recipe or args.original_paired or args.original_instance_divisor or pixel_mask or
                 attribute_capacity or args.original_uniform_rebind)
@@ -1325,8 +1339,8 @@ def main():
         parser.error('--gjp3-profile requires a single-sample original Mesa replay recipe')
     if args.gjp4_profile and (args.build_only or not mesa):
         parser.error('--gjp4-profile requires an original Mesa replay recipe')
-    if (textures or indexed_blend or advanced_blend) and (args.build_only or args.gjp3_profile or args.gjp4_profile):
-        parser.error('the texture and blend fixtures require GJP5 replay')
+    if gjp5 and (args.build_only or args.gjp3_profile or args.gjp4_profile):
+        parser.error('the selected fixture requires GJP5 replay')
     if args.full_capacity and (args.build_only or not (args.gjp4_profile or feedback_capture)):
         parser.error('--full-capacity requires a GJP4 replay recipe')
     require(0 < args.timeout <= 86400 and args.jobs > 0, 'invalid geometry timeout or C++ job count')
@@ -1360,7 +1374,8 @@ def main():
         sampler_arrays=sampler_arrays, indexed_blend=indexed_blend, advanced_blend=advanced_blend,
         advanced_srgb=args.advanced_blend_srgb, advanced_barrier=args.advanced_blend_barrier, verilator=args.verilator,
         producer_memory_mib=args.producer_memory_mib, wide_raster_shape=args.wide_raster_shape,
-        polygon_offset=args.polygon_offset, texture_extents=texture_extents)
+        polygon_offset=args.polygon_offset, texture_extents=texture_extents,
+        varying_capacity=args.ordinary_varying_capacity)
     if indexed_blend:
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified indexed blend, '
               'four mixed-format multisampled attachments, allocation guards and acknowledged retirement on GJP5.')
@@ -1384,6 +1399,9 @@ def main():
     elif args.ordinary_sampler_array_attributes:
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked all 16 vertex attributes, 16 sampler bindings '
               'and 12 uniform blocks per graphics stage, four multisampled attachments and retirement on GJP5.')
+    elif args.ordinary_varying_capacity:
+        print('Original Gallium triangle PATCHES draw checked 60 linked GS/FS components, 16 vertex attributes, '
+              'four multisampled attachments and acknowledged retirement on GJP5.')
     elif texture_extents:
         shape = ('256×256×256 RGBA8' if texture_extents == 'volume' else
                  ('2048×2048 ASTC 2D', '256-layer stencil array', '2048×2048 ASTC cube')[ordinary_domain])

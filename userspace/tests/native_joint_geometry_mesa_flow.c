@@ -1242,7 +1242,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                                  unsigned context, unsigned domain, bool cpu_preflight, bool attribute_capacity,
                                  enum patch_recipe patch, const struct feedback_link_case *feedback,
                                  bool feedback_append, enum joint_geometry_texture_recipe texture_recipe,
-                                 bool indexed_blend, bool advanced_blend)
+                                 bool indexed_blend, bool advanced_blend, bool varying_capacity)
 {
     const bool instanced_patches = getenv("OPENGPU_TEST_INSTANCED_PATCHES") != NULL;
     const unsigned advanced_mode = advanced_blend ? selected_advanced_blend_mode() : BLEND_NONE;
@@ -1270,6 +1270,14 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     assert(shader.advanced_blend_modes == (advanced_mode ? 1u << advanced_mode : 0));
     assert(shader.fragment.metadata.writes_sample_mask &&
         shader.vertex_layout.attributes == attributes);
+    if (varying_capacity) {
+        const uint64_t expected_varyings = UINT64_C(0xf0ffffffffffffff);
+        assert(shader.geometry.layout.output_components == 64 && !shader.geometry.layout.builtin_output_mask);
+        assert(shader.fragment.metadata.varying_slots == 16 &&
+            shader.fragment.metadata.varying_mask == expected_varyings &&
+            shader.fragment.metadata.flat_mask == expected_varyings &&
+            shader.fragment.metadata.output_color_mask == 15);
+    }
     check_patch_layout(&shader, domain, patch, input_vertices);
     write_code(&shader, 0, directory);
     opengpu_native_five_source_destroy(source);
@@ -2486,6 +2494,7 @@ int main(int argc, char **argv)
     if (gjp3_profile || gjp4_profile)
         --argc;
     const char *option = argc == 5 ? argv[4] : "";
+    const bool varying_capacity = !strcmp(option, "--ordinary-varying-capacity");
     enum joint_geometry_texture_recipe texture_recipe = JOINT_GEOMETRY_TEXTURE_NONE;
     if (!strcmp(option, "--checked-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_2D;
     if (!strcmp(option, "--buffer-textures")) texture_recipe = JOINT_GEOMETRY_TEXTURE_BUFFER;
@@ -2559,7 +2568,7 @@ int main(int argc, char **argv)
         ordinary_domain = ordinary_layered;
     if (ordinary_extents >= 0)
         ordinary_domain = ordinary_extents;
-    if (volume_extent)
+    if (volume_extent || varying_capacity)
         ordinary_domain = 1;
     if (ordinary_gather >= 0)
         ordinary_domain = ordinary_gather;
@@ -2598,7 +2607,7 @@ int main(int argc, char **argv)
     const bool paired = !strcmp(option, "--paired") || paired_full_patch || paired_mixed_patch ||
         paired_full_endpoints || paired_mixed_endpoints;
     const bool instance_divisor = !strcmp(option, "--instance-divisor");
-    const bool attribute_capacity = patch_attributes || attribute_domain >= 0 || ordinary_array_attributes >= 0 ||
+    const bool attribute_capacity = varying_capacity || patch_attributes || attribute_domain >= 0 || ordinary_array_attributes >= 0 ||
         !strcmp(option, "--attribute-capacity");
     if (geometry_first && !paired)
         return 2;
@@ -2625,6 +2634,7 @@ int main(int argc, char **argv)
               "--ordinary-buffer-textures-N|--ordinary-multisample-textures-N|"
               "--ordinary-layered-textures-N|--ordinary-gather-textures-N|--ordinary-shadow-gather-textures-N|"
               "--ordinary-compressed-textures-N|--ordinary-texture-extents-N|--ordinary-volume-extent|"
+              "--ordinary-varying-capacity|"
               "--ordinary-border-textures-N|"
               "--ordinary-indexed-blend-N|--ordinary-advanced-blend-N|"
               "--feedback-link|--feedback-draw|--feedback-live-N|--feedback-append-N|"
@@ -2635,7 +2645,7 @@ int main(int argc, char **argv)
     }
     const bool full_patch_preflight = !strcmp(argv[2], "--full-patch-preflight");
     if ((full_patch_preflight && argc != 4) || (patch_endpoints && !gjp4_profile)) return 2;
-    const bool gjp5_profile = checked_textures || blend_domain >= 0 || advanced_blend;
+    const bool gjp5_profile = checked_textures || blend_domain >= 0 || advanced_blend || varying_capacity;
     if (gjp5_profile && (gjp3_profile || gjp4_profile)) return 2;
     const bool cpu_preflight = full_patch_preflight || !strcmp(argv[2], "--cpu-preflight");
     ordinary_compressed_fault = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT") != NULL;
@@ -2694,7 +2704,7 @@ int main(int argc, char **argv)
         else
             submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight, attribute_capacity,
                 patch, feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append, texture_recipe,
-                blend_domain >= 0, advanced_blend);
+                blend_domain >= 0, advanced_blend, varying_capacity);
         pipe->destroy(pipe);
         screen->destroy(screen);
         assert(!native_kernel_session_destroy(session));

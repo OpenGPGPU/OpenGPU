@@ -31,7 +31,7 @@ struct build {
     uint64_t sample_varyings, sampled_centroid_varyings;
     uint64_t default_varyings, explicit_centroid_varyings;
     unsigned interpolation_version;
-    bool geometry_vertex, tessellation_vertex, fragment_interpolation, discards;
+    bool geometry_vertex, tessellation_vertex, geometry_pixel_mask, fragment_interpolation, discards;
     unsigned input_kind[32], output_kind[32], system_decl[32], system_array[32][4], system_kind[32];
     unsigned depth, sample_mask;
     uint32_t address_decl;
@@ -493,7 +493,8 @@ static int source(struct build *b, const struct tgsi_full_src_register *s, unsig
 static unsigned alu_source(struct build *b, const struct tgsi_full_src_register *s,
     unsigned channel, unsigned scratch, bool centroid)
 {
-    if (b->tessellation_vertex && b->texture && s->Register.File == TGSI_FILE_TEMPORARY) {
+    if ((b->geometry_pixel_mask || (b->tessellation_vertex && b->texture)) &&
+        s->Register.File == TGSI_FILE_TEMPORARY) {
         /* ALU results stay in scratch until all source channels have been read. */
         const int i = s->Register.Index;
         if (i < 0 || i >= 32)
@@ -744,7 +745,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
             if(interpolation_source(b,&in->Src[0].Register,c,22+c,interpolation))return -1;
             continue;
         }
-        if (b->geometry_vertex && op == TGSI_OPCODE_MOV) {
+        if ((b->geometry_vertex || b->geometry_pixel_mask) && op == TGSI_OPCODE_MOV) {
             if (source(b, &in->Src[0], c, 22 + c, false)) return -1;
             continue;
         }
@@ -809,6 +810,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         packets_mode(tokens, layout->stage, v2 != NULL, next_stage, texture != NULL,
             fragment_interpolation, ordinary != NULL)) return -1;
     b.layout = *layout; b.next = 2;b.v2=v2; b.texture=texture;
+    b.geometry_pixel_mask = v2 && v2->abi_version == 10;
     b.fragment_interpolation=fragment_interpolation;
     b.geometry_vertex = !layout->stage && next_stage == PIPE_SHADER_GEOMETRY;
     b.tessellation_vertex = !layout->stage && next_stage == PIPE_SHADER_TESS_CTRL;
