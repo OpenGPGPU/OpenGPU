@@ -49,7 +49,8 @@ class TypedTileRenderPipeline(
     geometryMaskControl: Boolean = false,
     checkedFragmentTextures: Boolean = false,
     fragmentInterpolationAvailable: Boolean = false,
-    rasterSampleMask: Boolean = false
+    rasterSampleMask: Boolean = false,
+    rasterCenterCoverage: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -138,6 +139,7 @@ class TypedTileRenderPipeline(
   )
   require(!geometryInput || preparedGeometry)
   require(!fragmentInterpolationAvailable || preparedGeometry)
+  require(!rasterCenterCoverage || rasterSampleMask)
   private val sharedConfig = shared; private val payloadConfig = payload
   val io = IO(new Bundle {
     val feedback = if (transformFeedback) Some(new TransformFeedbackPipelineIO(config)) else None
@@ -234,7 +236,9 @@ class TypedTileRenderPipeline(
   }
   private val phase = RegInit(State.idle); private val descriptor = Reg(new TypedTilePixelDescriptor);
   private val draw = Reg(new TypedTileRenderDraw(p, f, rasterSampleMask))
-  source.io.rasterMask.foreach(_ := draw.rasterMask.get)
+  private val centerCoverage =
+    if (rasterCenterCoverage) draw.rasterMask.get === RasterSampleMask.centerCoverage.U else false.B
+  source.io.rasterMask.foreach(_ := Mux(centerCoverage, 0.U, draw.rasterMask.get))
   private val result = Reg(new TypedTileRenderCompletion);
   private val drawResult = Reg(new TypedTileRenderDrawCompletion)
   private val pixelResult = Reg(new TypedTilePixelCompletion);
@@ -277,6 +281,10 @@ class TypedTileRenderPipeline(
   pixels.io.begin.valid := pixelOffered; pixels.io.begin.bits := descriptor
   when(pixels.io.begin.fire) { pixelOffered := false.B; pixelStarted := true.B }
   source.io.draw.valid := sourceOffered; source.io.draw.bits := draw.shaders
+  if (rasterCenterCoverage) when(centerCoverage) {
+    source.io.draw.bits.vertex.raster.sampleMode := 0.U
+    source.io.draw.bits.fragment.sampleMode := 0.U
+  }
   source.io.depthFormat.get := descriptor.depth.format
   when(source.io.draw.fire) { sourceOffered := false.B; sourceStarted := true.B }
   source.io.cancel := sourceStarted && stop
@@ -290,7 +298,7 @@ class TypedTileRenderPipeline(
       for (i <- 0 until 4) packet.color.samples(i) := source.io.out.bits.lanes(i).coverageMask
       if (sampleShading) {
         val colorZero = descriptor.colors.colors(0)
-        val alphaToCoverage = draw.tests.version === TypedLateTestState.alphaToCoverageVersion.U &&
+        val alphaToCoverage = !centerCoverage && draw.tests.version === TypedLateTestState.alphaToCoverageVersion.U &&
           (!colorZero.enabled || TypedColorFormat.kind(colorZero.format) === 0.U)
         val sampleCount = 1.U(3.W) << source.io.out.bits.sampleMode
         for (i <- 0 until 4) {
@@ -298,6 +306,23 @@ class TypedTileRenderPipeline(
           when(alphaToCoverage && lane.colorMask(0) && source.io.out.bits.colorTypes(0) === 0.U) {
             packet.color.samples(i) := lane.coverageMask & FragmentAlphaToCoverage.mask(lane.colors(0)(3), sampleCount)
           }
+        }
+      }
+      if (rasterCenterCoverage) when(centerCoverage) {
+        // Rasterization, interpolation and shader inputs use the single center.
+        // Restore the attachment sample count for late tests and storage.
+        packet.color.quad.sampleMode := descriptor.colors.sampleMode
+        val allSamples = Mux(descriptor.colors.sampleMode === 1.U, 3.U, 15.U)
+        for (i <- 0 until 4) {
+          val lane = source.io.out.bits.lanes(i)
+          // Helpers and shader discards have no coverage. Shader sample masks
+          // do not participate when multisample rasterization is disabled.
+          val coverage = Mux(!lane.helper && !lane.discarded, allSamples, 0.U)
+          packet.color.samples(i) := coverage
+          packet.color.quad.lanes(i).coverageMask := coverage
+          packet.color.quad.lanes(i).sampleDepthValid := false.B
+          packet.color.quad.lanes(i).depth :=
+            Mux(lane.sampleDepthValid && !lane.depthOverride, lane.sampleDepth(0), lane.depth)
         }
       }
       queued := true.B
@@ -408,8 +433,9 @@ class TypedTileRenderPipeline(
         hiX.zext <= d.originX.pad(33) + d.tileWidth.zext && hiY.zext <= d.originY.pad(33) + d.tileHeight.zext)
       val matching =
         f.identity.asUInt === d.identity.asUInt && f.sampleMode === d.sampleMode && r.sampleMode === d.sampleMode
-      val validRasterMask =
-        draw.rasterMask.map(mask => RasterSampleMask.legal(mask, r.sampleMode, true)).getOrElse(true.B)
+      val validRasterMask = draw.rasterMask
+        .map(mask => RasterSampleMask.legal(mask, r.sampleMode, true, rasterCenterCoverage))
+        .getOrElse(true.B)
       val types = d.colors.zipWithIndex
         .map { case (v, i) => !v.enabled || i.U >= f.colorSlots || f.colorTypes(i) === TypedColorFormat.kind(v.format) }
         .reduce(_ && _)

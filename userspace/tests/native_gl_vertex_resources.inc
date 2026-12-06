@@ -556,9 +556,11 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 int main(int argc, char **argv)
 {
     if (argc >= 2 && !strcmp(argv[1], "--multisample"))
-        return public_gl_multisample(argc - 1, argv + 1, false);
+        return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_COVERAGE_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--multisample-stencil"))
-        return public_gl_multisample(argc - 1, argv + 1, true);
+        return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_STENCIL_DRAW);
+    if (argc >= 2 && !strcmp(argv[1], "--multisample-center"))
+        return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_CENTER_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--draw-buffers"))
         gl_case = GL_DRAW_BUFFERS;
     else if (argc >= 2 && !strcmp(argv[1], "--sparse-draw-buffers"))

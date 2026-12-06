@@ -13,6 +13,7 @@ from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_STAGE, SAMPLE_WORDS,
     SAMPLE_INTERPOLATION_PROFILE, SAMPLE_INTERPOLATION_STAGE, SAMPLE_INTERPOLATION_WORDS,
     SAMPLE_RASTER_MASK_PROFILE, SAMPLE_RASTER_MASK_STAGE, SAMPLE_RASTER_MASK_WORDS,
     SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_PIXEL_MASK_STAGE, SAMPLE_PIXEL_MASK_WORDS,
+    SAMPLE_CENTER_COVERAGE_PROFILE, SAMPLE_CENTER_COVERAGE_STAGE, SAMPLE_CENTER_COVERAGE_WORDS,
     PROFILE, FULL_STAGE, FULL_WORDS)
 
 
@@ -76,6 +77,25 @@ class SampleOwnerManifestTests(unittest.TestCase):
                 owner.check_manifest(bad)
         with self.assertRaisesRegex(RuntimeError, 'one exact owner factory'):
             owner.prepare(None, '1G', sample_raster_mask=True, sample_pixel_mask=True)
+
+    def test_center_rasterization_requires_exact_gss6_discovery(self):
+        import prepare_owner_executor as executor
+        valid = dict(self.manifest(), profile=SAMPLE_CENTER_COVERAGE_PROFILE, ownerResourceStage=SAMPLE_CENTER_COVERAGE_STAGE,
+                     requiredDiscovery=SAMPLE_CENTER_COVERAGE_WORDS, nativeSampleAlphaToCoverage=True,
+                     nativeFragmentInterpolation=True, nativeRasterSampleMask=True, nativeFragmentPixelMask=True,
+                     nativeRasterCenterCoverage=True, nativeFragmentVersions=[6, 7, 8], assertionMode='inline')
+        owner.check_manifest(valid)
+        changed_words = [(word['address'], word['value'])
+                         for word, old in zip(SAMPLE_CENTER_COVERAGE_WORDS, SAMPLE_PIXEL_MASK_WORDS) if word != old]
+        self.assertEqual(changed_words, [(0x520, 0x47535306), (0x528, 6), (0x52c, 1023)])
+        for bad in (dict(valid, requiredDiscovery=SAMPLE_PIXEL_MASK_WORDS), dict(valid, nativeRasterCenterCoverage=False),
+                    dict(self.manifest(), nativeRasterCenterCoverage=True)):
+            with self.assertRaises(RuntimeError):
+                owner.check_manifest(bad)
+        with self.assertRaisesRegex(RuntimeError, 'one exact owner factory'):
+            owner.prepare(None, '1G', sample_pixel_mask=True, sample_center_coverage=True)
+        self.assertEqual(executor.driver_files('native-sample', SAMPLE_CENTER_COVERAGE_PROFILE)[0],
+                         'scripts/sample_center_coverage_native_sample_owner_driver.cpp')
 
     def test_float_exchange_factory_preserves_resources_and_rejects_relabelled_words(self):
         from owner_resource_contract import IMAGE_FLOAT_PROFILE, IMAGE_FLOAT_STAGE, IMAGE_FLOAT_WORDS

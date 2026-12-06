@@ -85,6 +85,11 @@ object OwnerResourceProfile {
       )
     )
 
+  val sampleCenterCoverageStageId = id + "-sample-center-coverage-stage"
+  val sampleCenterCoverageStageName = sampleStageName + "-center-coverage"
+  val sampleCenterCoverageStage: NativeAlignmentHostConfig =
+    samplePixelMaskStage.copy(native = samplePixelMaskStage.native.copy(rasterCenterCoverage = true))
+
   val imageFloatStageId = id + "-image-float-stage"
   val imageFloatStageName = "geometry-compute-sample-image-float"
   // Separate source-selected factory. Existing sample discovery stays frozen.

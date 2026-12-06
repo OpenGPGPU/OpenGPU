@@ -1,7 +1,8 @@
 package opengpu.graphics
 
 /** GSS1 describes the raw full-plane native shader transport. GSS2 adds protected alpha-to-coverage state for layered
-  * draws. GSS3 adds explicit interpolation, GSS4 adds the raster sample mask, and GSS5 adds pixel-rate mask output.
+  * draws. GSS3 adds explicit interpolation, GSS4 adds the raster sample mask, GSS5 adds pixel-rate mask output, and
+  * GSS6 supports center rasterization into multisample attachments.
   */
 object NativeSampleTransportCapabilities {
   val base = 0x520; val wordCount = 8; val end = base + 4 * wordCount
@@ -23,6 +24,9 @@ object NativeSampleTransportCapabilities {
   val pixelMaskVersion = 5
   val pixelMaskFeatures = rasterMaskFeatures | (1 << 8)
   val pixelMaskInputVersions = inputVersions | (1 << FragmentInputAbi.primitive)
+  val centerCoverageMagic = BigInt("47535306", 16)
+  val centerCoverageVersion = 6
+  val centerCoverageFeatures = pixelMaskFeatures | (1 << 9)
   // Exact maxima, one byte each: samples, varying slots, MRTs, input arrays.
   val limits = BigInt("4d041004", 16)
   val outputControlMask = 0x7ff; val sampleModes = 7
@@ -44,13 +48,14 @@ object NativeSampleTransportCapabilities {
       alphaToCoverage: Boolean,
       fragmentInterpolation: Boolean,
       rasterSampleMask: Boolean = false,
-      fragmentPixelMask: Boolean = false
+      fragmentPixelMask: Boolean = false,
+      rasterCenterCoverage: Boolean = false
   ): Seq[BigInt] =
     if (fragmentPixelMask)
       words
-        .updated(0, pixelMaskMagic)
-        .updated(2, BigInt(pixelMaskVersion))
-        .updated(3, BigInt(pixelMaskFeatures))
+        .updated(0, if (rasterCenterCoverage) centerCoverageMagic else pixelMaskMagic)
+        .updated(2, BigInt(if (rasterCenterCoverage) centerCoverageVersion else pixelMaskVersion))
+        .updated(3, BigInt(if (rasterCenterCoverage) centerCoverageFeatures else pixelMaskFeatures))
         .updated(4, BigInt(pixelMaskInputVersions))
     else if (rasterSampleMask)
       words.updated(0, rasterMaskMagic).updated(2, BigInt(rasterMaskVersion)).updated(3, BigInt(rasterMaskFeatures))
@@ -85,6 +90,10 @@ object NativeSampleTransportCapabilities {
         "PIXEL_MASK_FEATURES" -> BigInt(pixelMaskFeatures),
         "PIXEL_MASK_INPUT_VERSIONS" -> BigInt(pixelMaskInputVersions),
         "PIXEL_MASK_FRAGMENT_VERSION" -> BigInt(FragmentInputAbi.primitive),
+        "CENTER_COVERAGE_MAGIC" -> centerCoverageMagic,
+        "CENTER_COVERAGE_VERSION" -> BigInt(centerCoverageVersion),
+        "CENTER_COVERAGE_FEATURES" -> BigInt(centerCoverageFeatures),
+        "CENTER_COVERAGE_WORD" -> BigInt(RasterSampleMask.centerCoverage),
         "INTERPOLATION_PROGRAM_VERSION" -> BigInt(FragmentInterpolationProgram.version)
       ).map { case (n, v) =>
         s"#define $p$n 0x${v.toString(16)}u\n"

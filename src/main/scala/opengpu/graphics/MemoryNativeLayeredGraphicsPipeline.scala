@@ -46,7 +46,8 @@ class MemoryNativeLayeredGraphicsPipeline(
       sampleShading = native.sampleShading,
       fragmentInterpolationAvailable = native.fragmentInterpolation,
       rasterSampleMask = native.rasterSampleMask,
-      fragmentPixelMask = native.fragmentPixelMask
+      fragmentPixelMask = native.fragmentPixelMask,
+      rasterCenterCoverage = native.rasterCenterCoverage
     )
   )
   private val renderer = Module(
@@ -71,7 +72,8 @@ class MemoryNativeLayeredGraphicsPipeline(
       sampleShading = native.sampleShading,
       fragmentInterpolationAvailable = native.fragmentInterpolation,
       rasterSampleMask = native.rasterSampleMask,
-      fragmentPixelMask = native.fragmentPixelMask
+      fragmentPixelMask = native.fragmentPixelMask,
+      rasterCenterCoverage = native.rasterCenterCoverage
     )
   )
   if (native.transformFeedback) {

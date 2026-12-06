@@ -27,7 +27,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_multisample_draw, verify_public_multisample_resolve)
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 from owner_resource_contract import (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE, SAMPLE_RASTER_MASK_PROFILE,
-                                     SAMPLE_PIXEL_MASK_PROFILE)
+                                     SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_CENTER_COVERAGE_PROFILE)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -99,7 +99,7 @@ def gl_readback_payload(after, allocations):
 
 
 def continued_gl_resolve(directory, results, bridge, running, observed, timeout, first_source,
-                         first_command, satp, draw_image, draw_image_digest, *, stencil):
+                         first_command, satp, draw_image, draw_image_digest, *, owner_profile, samples, stencil, center):
     from compute_owner_oracle import verify_continued_memory
     from native_sample_graphics_protocol import admission_bytes
 
@@ -115,13 +115,14 @@ def continued_gl_resolve(directory, results, bridge, running, observed, timeout,
     identities = [digest(path) for path in guarded]
     capture_data = packet.read_bytes()
     description = strict_json(layout)
-    _, registers, _ = capture(capture_data, observed, owner_profile=SAMPLE_RASTER_MASK_PROFILE)
+    _, registers, _ = capture(capture_data, observed, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150] == satp and digest(draw_image) == draw_image_digest,
             'GL resolve did not continue the original protected draw')
+    verify_resolve = partial(verify_public_multisample_resolve, stencil=stencil, center=center, samples=samples,
+                             owner_profile=owner_profile)
     with SparseMemory(draw_image) as previous, SparseMemory(upload) as added, SparseMemory(baseline) as before:
         verify_continued_memory(previous, added, before, mappings.read_bytes(), satp)
-        command = verify_public_multisample_resolve(before, None, description, capture_data, observed, first_source,
-                                                     stencil=stencil)
+        command = verify_resolve(before, None, description, capture_data, observed, first_source)
     require(command != first_command and [digest(path) for path in guarded] == identities,
             'GL resolve reused the draw command or changed its admitted inputs')
     atomic(directory / (stem + '.admit'), admission_bytes(capture_data))
@@ -131,15 +132,15 @@ def continued_gl_resolve(directory, results, bridge, running, observed, timeout,
     require(held.get('commandId') == command and held.get('gnx', [])[6:9] == [1, 2, 2],
             'actual resolve held receipt changed the command or context')
     atomic(directory / (stem + '.held.response'),
-           held_bytes(held, owner_profile=SAMPLE_RASTER_MASK_PROFILE, record=1))
+           held_bytes(held, owner_profile=owner_profile, record=1))
     retired_path = directory / (stem + '.retired.json')
     wait_file(retired_path, bridge, running, timeout)
-    response = retired_bytes(strict_json(retired_path), held, owner_profile=SAMPLE_RASTER_MASK_PROFILE, record=1)
+    response = retired_bytes(strict_json(retired_path), held, owner_profile=owner_profile, record=1)
     require([digest(path) for path in guarded] == identities and digest(draw_image) == draw_image_digest,
             'original public multisample inputs changed during the resolve')
     with SparseMemory(baseline) as before, SparseMemory(regular(results / (stem + '.memory'))) as after:
-        require(verify_public_multisample_resolve(before, after, description, capture_data, observed, first_source,
-                                                 stencil=stencil) == command, 'actual resolve changed its command identity')
+        require(verify_resolve(before, after, description, capture_data, observed, first_source) == command,
+                'actual resolve changed its command identity')
         readback = gl_readback_payload(after, (description['destination'],))
     require(bridge.poll() is None and running.poll() is None, 'GL resolve exited before guard verification')
     atomic(directory / (stem + '.retired.response'), response)
@@ -259,7 +260,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 _, registers, _ = capture(capture_data, observed, owner_profile=owner_profile)
                 gl_color = continued_gl_resolve(directory, results, bridge, running, observed, args.timeout,
                     description['colors'][0], command_id, registers[0x14c], draw_image, draw_image_digest,
-                    stencil=public_multisample == 'stencil')
+                    owner_profile=owner_profile, samples=args.samples or 4,
+                    stencil=public_multisample == 'stencil', center=public_multisample == 'center')
                 require([digest(path) for path in guarded] == identities, 'original GL draw inputs changed during the resolve')
                 records = 2
             atomic(directory / 'oracle-authorized.response', cleanup_authorization(records))
@@ -273,7 +275,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             atomic(directory / 'final-authorized.response', final_authorization(records))
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final observed cleanup')
             if public_multisample:
-                require('Public OpenGL 4x draw and resolve completed with device readback.' in
+                require(f'Public OpenGL {args.samples or 4}x draw and resolve completed with device readback.' in
                         (directory / 'bridge.log').read_text(), 'OpenGL producer did not confirm glReadPixels')
     except BaseException:
         if bridge is not None and bridge.poll() is None:
@@ -351,20 +353,30 @@ def main():
     mode.add_argument('--public-gl-multisample-stencil', dest='public_gl_multisample',
                       action='store_const', const='stencil',
                       help='replay the 4x OpenGL draw and resolve with independent front and back stencil state')
+    mode.add_argument('--public-gl-multisample-center', dest='public_gl_multisample',
+                      action='store_const', const='center',
+                      help='replay OpenGL center rasterization into 2x or 4x attachments and resolve them')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
 
     if args.public_gl_multisample:
-        if args.program or args.samples:
-            parser.error('the public GL multisample case uses its own programs and sample count')
+        center = args.public_gl_multisample == 'center'
+        if args.program or (args.samples and (not center or args.samples == 1)):
+            parser.error('public GL multisample uses its own programs and only the center case accepts 2 or 4 samples')
         stencil = args.public_gl_multisample == 'stencil'
-        run(args, owner_profile=SAMPLE_RASTER_MASK_PROFILE, input_name='gl-vertex-inputs.json',
+        sample_count = args.samples or 4
+        profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
+        require(profile == SAMPLE_CENTER_COVERAGE_PROFILE or (not center and profile == SAMPLE_RASTER_MASK_PROFILE),
+                'public GL multisample requires the exact raster mode on the qualified sample owner')
+        run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=partial(verify_public_multisample_draw, stencil=stencil), context=GALLIUM_SAMPLE_IDENTITY,
+            verify_case=partial(verify_public_multisample_draw, stencil=stencil, center=center, samples=sample_count,
+                                owner_profile=profile), context=GALLIUM_SAMPLE_IDENTITY,
             public_multisample=args.public_gl_multisample)
-        samples = 'color/depth/stencil samples' if stencil else 'color/depth samples'
-        print(f'Public OpenGL 4x draw and resolve matched coverage, {samples}, pixel readback, '
+        checked = 'color/depth/stencil samples' if stencil or center else 'color/depth samples'
+        print(f'Public OpenGL {sample_count}x {args.public_gl_multisample} draw and resolve matched coverage, '
+              f'{checked}, pixel readback, '
               f'both GNY2 completions and observed context cleanup on one DUT: PASS')
         return
 

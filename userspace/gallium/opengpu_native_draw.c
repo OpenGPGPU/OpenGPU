@@ -241,7 +241,7 @@ int opengpu_native_draw_encode(const struct opengpu_native_draw_request *r,
     struct opengpu_native_runtime runtime;
     if(!r || !out || !r->context || !r->sources || !r->state_count ||
         r->state_handle>=r->state_count || !r->width || !r->height || r->sample_mode>2 ||
-        r->topology>6 || !r->instances){errno=EINVAL;return -1;}
+        r->topology>6 || !r->instances || r->center_coverage){errno=EINVAL;return -1;}
     if(opengpu_native_runtime_query(pipe_opengpu_screen_fd(opengpu_screen_gpu(r->context->screen)),&runtime))return -1;
     return opengpu_native_draw_encode_checked(r,&runtime,opengpu_native_graphics_context_id(r->context),false,false,out);
 }

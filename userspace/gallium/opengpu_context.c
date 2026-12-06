@@ -5436,8 +5436,11 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
             return -1;
         request->source_pitch[4] = frame->attachments[4].image.gem.bytes;
     }
-    if (!frame->samples || (frame->samples > 1 && !ctx->rast.multisample) ||
-        ((ctx->joint_sample_mask & BITFIELD_MASK(frame->samples)) != BITFIELD_MASK(frame->samples) &&
+    if (!frame->samples)
+        goto unsupported;
+    const bool center_coverage = frame->samples > 1 && !ctx->rast.multisample;
+    if ((center_coverage && !opengpu_native_sample_center_coverage(&runtime->limits)) ||
+        (!center_coverage && (ctx->joint_sample_mask & BITFIELD_MASK(frame->samples)) != BITFIELD_MASK(frame->samples) &&
          !opengpu_native_sample_raster_mask(&runtime->limits)))
         goto unsupported;
     return plan_sample_frame(frame, tile);
@@ -5515,7 +5518,7 @@ static int encode_sample_draw_state(const struct opengpu_context *ctx,
     DRAW(VERTEX_VIEWPORT_FARDEPTH) = native_float_word(raster->far_depth);
     const unsigned full_coverage = BITFIELD_MASK(samples);
     const unsigned sample_mask = ctx->joint_sample_mask & full_coverage;
-    if (sample_mask != full_coverage)
+    if (!STATE(RASTERMASK) && sample_mask != full_coverage)
         STATE(RASTERMASK) = 16u | sample_mask;
     if (ctx->zsbuf && ctx->dsa.depth_enabled) {
         unsigned function;
@@ -5664,7 +5667,9 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     if (!ctx->sample_program)
         return -1;
     struct opengpu_native_graphics_sources sources;
-    if (opengpu_native_sample_program_sources(&ctx->base, ctx->sample_program, tile.sample_mode, &sources))
+    const bool center_coverage = frame->samples > 1 && !ctx->rast.multisample;
+    if (opengpu_native_sample_program_sources(&ctx->base, ctx->sample_program,
+            center_coverage ? 0 : tile.sample_mode, &sources))
         return -1;
     struct opengpu_native_joint_catalog_draw inputs;
     if (capture_native_draw_inputs(&ctx->base, info, draw, sources.layout[0].attributes, &inputs))
@@ -5699,6 +5704,7 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
         .indices = native_source_view(&inputs.indices), .index_format = inputs.index_format,
         .base_vertex = inputs.base_vertex, .primitive_restart = inputs.indexed && info->primitive_restart,
         .vertex_scratch = native_source_view(&vertex_scratch),
+        .center_coverage = center_coverage,
     };
     memcpy(request.attributes, inputs.attributes, sizeof(request.attributes));
     for (unsigned i = 0; i < ARRAY_SIZE(request.bindings); ++i)
