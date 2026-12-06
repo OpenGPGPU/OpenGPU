@@ -543,8 +543,52 @@ def gl_varying_pixel(slot, x, y):
     return bytes(int(channel * 255 / sum(weights) + Fraction(1, 2)) for channel in digest)
 
 
+def gl_default_uniform_word(stage, word):
+    return 9 + (53 * stage + 7 * word + 3 * (word // 4)) % 109
+
+
+def gl_default_uniform_pixel(slot):
+    vertex = ((28, 32, 36, 24), (32, 28, 24, 36))
+    first_word = 1020 if slot % 2 else 0
+    components = (gl_default_uniform_word(slot // 2, first_word + i) + (vertex[slot][i] if slot < 2 else 0)
+                  for i in range(4))
+    return bytes((255 * component + 128) // 256 for component in components)
+
+
+def verify_gl_default_uniforms(initial, space, description, roots, writable):
+    defaults = description['defaults']
+    require(len(defaults) == len(roots) == 2 and roots[1] == roots[0] + 64,
+            'missing two-stage GLES default uniform roots')
+    payloads = []
+    for stage, (view, root) in enumerate(zip(defaults, roots, strict=True)):
+        source, allocation = original_gem(initial, view['allocation'])
+        require(view['offset'] == 0 and view['bytes'] == 4096 and view['bytes'] <= allocation,
+                'wrong original GLES default uniform window')
+        data = struct.pack('<1024f', *(gl_default_uniform_word(stage, i) / 256 for i in range(1024)))
+        require(initial.read(source, 4096) == data, 'original GLES uniform upload bytes differ')
+
+        words = struct.unpack('<16I', space.read(root, 64))
+        view_va = words[13]
+        identity = GALLIUM_SAMPLE_IDENTITY
+        require(words == (0x47555201, 64, 1, *identity, stage, 0, 0, 0, 0, 0, 0, view_va, 1, 0),
+                'GLES GUR1 default root differs from the protected stage')
+        binding = struct.unpack('<16I', space.read(view_va, 64))
+        base = binding[8]
+        end = base + 4096
+        require(binding == (0x47554201, 64, 1, *identity, 31, 1 << stage, base, end & 0xffffffff, end >> 32,
+                            base, end & 0xffffffff, end >> 32, 1, 0),
+                'GLES GUB1 default view lost its exact read-only range')
+        private = space.physical(base, 4096)
+        for physical in (source, private):
+            require(all(b <= physical or a >= physical + 4096 for a, b in payloads) and
+                    all(b <= physical or a >= physical + 4096 for a, b in writable),
+                    'GLES uniform data aliases another stage or a writable view')
+            payloads.append((physical, physical + 4096))
+        require(initial.read(private, 4096) == data, 'private GLES uniform snapshot differs from original bytes')
+
+
 def verify_gl_vertex_capacity(initial, returned, description, programs, capture_data, observed_profile,
-                              *, owner_profile, color_count=1, varying_capacity=False):
+                              *, owner_profile, color_count=1, varying_capacity=False, default_uniform_capacity=False):
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'GL draw changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
@@ -571,6 +615,12 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
     require(field(state, sc, 'fragment.colorMask') == 15, 'missing private GLES fragment outputs')
     require(vertex('ATTRIBUTESLOTS') == 16 and vertex('INPUT_COUNT') == 3 and
             vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0, 'wrong direct GLES triangle')
+    if default_uniform_capacity:
+        require(color_count == 4 and vertex('UNIFORMS_VERSION') == field(state, sc, 'fragment.uniforms.version') == 1,
+                'GLES draw did not bind both protected default uniform roots')
+        verify_gl_default_uniforms(initial, space, description,
+                                   (vertex('UNIFORMS_ADDRESS'), field(state, sc, 'fragment.uniforms.address')),
+                                   writable)
     if varying_capacity:
         require(color_count == 4 and vertex('VARYINGSLOTS') == field(state, sc, 'fragment.varyingSlots') == 16 and
                 vertex('VARYINGMASK') == (1 << 64) - 1 and
@@ -644,7 +694,7 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
                 (get(view + 'IMAGEWIDTH'), get(view + 'IMAGEHEIGHT'), get(view + 'STORE'),
                  get(view + 'WRITABLE')) == (4, 4, 1, 1), f'wrong original GLES renderbuffer view {slot}')
         physical_colors.add(physical)
-        pixel = bytes(components)
+        pixel = gl_default_uniform_pixel(slot) if default_uniform_capacity else bytes(components)
         for row in range(4):
             address = physical + row * pitch
             before = initial.read(address, 16)

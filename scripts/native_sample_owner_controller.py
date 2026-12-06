@@ -265,11 +265,14 @@ def main():
                       help='replay a GLES draw using four color attachments and sixteen vertex bindings')
     mode.add_argument('--public-gl-varying-capacity', action='store_true',
                       help='replay sixteen perspective-interpolated GLES varyings into four color attachments')
+    mode.add_argument('--public-gl-default-uniform-capacity', action='store_true',
+                      help='replay both full GLES default uniform arrays through the protected draw')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
 
-    if args.public_gl_vertex_capacity or args.public_gl_draw_buffers or args.public_gl_varying_capacity:
+    if (args.public_gl_vertex_capacity or args.public_gl_draw_buffers or args.public_gl_varying_capacity or
+            args.public_gl_default_uniform_capacity):
         if args.program or args.samples:
             parser.error('the public GLES draw uses its own programs and sample count')
         profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
@@ -279,10 +282,12 @@ def main():
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_gl_vertex_capacity, owner_profile=profile, color_count=color_count,
-                                varying_capacity=args.public_gl_varying_capacity),
+                                varying_capacity=args.public_gl_varying_capacity,
+                                default_uniform_capacity=args.public_gl_default_uniform_capacity),
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
         varying = ', sixty-four perspective-interpolated components' if args.public_gl_varying_capacity else ''
-        print(f'Public GLES draw matched sixteen vertex bindings{varying}, pixels in {color_count} color targets, '
+        uniforms = ', both 4 KiB default uniform views' if args.public_gl_default_uniform_capacity else ''
+        print(f'Public GLES draw matched sixteen vertex bindings{varying}{uniforms}, pixels in {color_count} color targets, '
               'GNY2 and observed context cleanup: PASS')
         return
 
