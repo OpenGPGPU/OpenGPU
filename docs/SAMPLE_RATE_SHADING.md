@@ -704,6 +704,53 @@ For the device replay, use the controller command above with
 `--public-gl-multisample-stencil` and a bridge that launches
 `native-gl-vertex --multisample-stencil 4 {ipc}/profile.bin {ipc}`.
 
+### Public OpenGL center rasterization into multisample buffers
+
+GSS6 accepts the center coverage selection in the protected fragment state
+only for 2× and 4× attachments. When the OpenGL context disables
+`GL_MULTISAMPLE`, Gallium uses single-center rasterization and fragment
+inputs. The renderer applies depth and stencil tests to every stored sample
+of a covered pixel. The frame retains its sample count and can resolve the same
+attachment in the original context. [Khronos OpenGL multisampling](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_multisample.txt)
+
+The assertion-enabled dual-CU Verilator replay at `6a42d1bea` verified the
+original Mesa compatibility context at 2× and 4×. Two triangles place edges
+between pixel centers and sample positions. The oracle checked four RGBA8
+targets, the sloping D24 plane, stencil increments and the discarded row.
+The draw enabled sample coverage with a zero mask and enabled
+alpha-to-coverage in the API state. The resolve read the original color GEM
+into a scissored 6×6 destination and all 36 OpenGL readback pixels matched.
+The two GNY2 completions, row padding, allocation guards and context cleanup
+passed. The 4× multisample-enabled coverage and resolve case passed on the
+same GSS6 model.
+
+Set `GSS6` to a new directory under `.artifacts/` and build the
+assertion-enabled owner.
+
+```sh
+python3 -B scripts/prepare_native_owner_flashsim.py --stage prepare --sample-center-coverage \
+  --inline-assertions --java-heap 14G --output "$GSS6"
+python3 -B scripts/generate_owner_verilator.py --owner-output "$GSS6"
+python3 -B scripts/build_owner_verilator.py --owner-output "$GSS6" --jobs 8 --memory-mib 22000
+python3 -B scripts/prepare_owner_executor.py --stage build --backend verilator \
+  --kind native-sample --owner-output "$GSS6"
+```
+
+Build the pinned public Mesa producer. Set `COUNT` to 2 or 4 and configure
+`BRIDGE` and `BRIDGE_NAME` to launch
+`native-gl-vertex --multisample-center COUNT {ipc}/profile.bin {ipc}`. [Producer build environment](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-multisample-center --samples "$COUNT" \
+  --executor "$GSS6/executors/native-sample/executor" \
+  --executor-qualification "$GSS6/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
+Public sample-rate shader interfaces and 640×480 at 60 FPS remain open.
+
 ## Protected fragment fused rounding
 
 Original Mesa 22.3.6 ESSL passed the assertion-enabled two-CU GSS4
