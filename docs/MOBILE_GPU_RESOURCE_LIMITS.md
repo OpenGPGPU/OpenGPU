@@ -184,18 +184,35 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
 
 ### Combined graphics resources
 
-The pinned Mesa ASan/UBSan preflight accepts one ordinary Gallium `PATCHES`
-draw per tessellation domain (isolines, triangles and quads) with all 16
-vertex attributes, 16 samplers at API units 80–95 per stage, 12 uniform
-blocks and 1,024 default components per stage, and four multisampled color
-attachments. The independent capture checker verifies the five original
-programs, descriptor ranges, permissions, and the four writable backings.
+One original Mesa 22.3.6 Gallium `PATCHES` draw per tessellation domain passed
+the ASan/UBSan submission preflight and the assertion-enabled two-CU GJP5
+Verilator replay at `aada615ea` using the protected `aa9d77219` source tree.
+Each 4×4, 4× MSAA draw binds all 16 vertex attributes, 16 samplers at API
+units 80–95 per stage, 12 uniform blocks and 1,024 default components per
+stage, and four color attachments. The independent oracle verifies the five
+original programs, descriptor ranges, Sv32 permissions, attachment samples,
+allocation guards, GNY2 retirement and acknowledged context cleanup.
 The checked vertex emitter uses the allocated temporary registers directly,
-keeping these vertex programs within the existing 512-word limit. This
-preflight stops before device execution. Image comparison and retirement
-require the GJP5 replay.
+keeping these vertex programs within the existing 512-word limit.
+
+| Domain | Service cycles to retirement |
+| --- | ---: |
+| Isoline | 81,958 |
+| Triangle | 95,116 |
+| Quad | 127,280 |
+
+Maximum image extents have metadata coverage. Device checks at those
+extents and the remaining public resource limits and stage interfaces
+still require qualification.
+
+Prepare the
+[assertion-enabled GJP5 executor](NATIVE_TEXTURE_BINDING_CAPACITY.md#six-stage-checked-texture-namespace)
+using matching RTL and driver sources and set `GJP5` to its output directory.
+Run the preflight in the pinned Linux Mesa environment and the guarded
+replay with the prepared executor.
 
 ```sh
+OUT="$(mktemp -d "$PWD/.artifacts/p25-combined.XXXXXX")/build"
 python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
   --geometry-pixel-mask --geometry-attribute-capacity --geometry-sampler-arrays --build "$OUT"
 for domain in 0 1 2; do
