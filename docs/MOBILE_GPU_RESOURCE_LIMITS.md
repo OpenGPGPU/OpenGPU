@@ -505,6 +505,54 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-uniform-block-c
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Public GLES instanced draws
+
+Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
+profiles. The producer linked `gl_InstanceIDEXT` in its normal GLES
+2.0 context. It checked the original non-indexed draw with first vertex
+one, a 16-bit element buffer with a nonzero byte offset, and 16-bit
+indices from client memory. Mesa rejected an invalid first vertex and
+an invalid index type. Zero-instance calls produced no submission.
+The legacy context kept the extension disabled. [Khronos EXT_draw_instanced](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_draw_instanced.txt)
+
+The assertion-enabled dual-CU GSS4 Verilator replays at `a1a4aab7a`
+ran the original `glDrawArraysInstancedEXT` and the
+`glDrawElementsInstancedEXT` call with client indices. Each draw used
+the same six vertices for all four instances. The vertex shader read
+the native instance ID from its input payload and used it to position
+and color one column per instance. The independent checks verified the
+original shader and vertex bytes, the checked client index upload,
+read-only Sv32 permissions and allocation guards. All 16 RGBA8 pixels
+in each 4×4 attachment matched the independent reference and GLES
+`glReadPixels`. Both draws completed GNY2 retirement and acknowledged
+context cleanup.
+
+Mesa uses instanced draw support as one of its GLES 3.0 requirements.
+Public GLES uniform blocks and the rest of the GLES 3.0 requirements
+remain pending.
+
+Use the [public GLES producer build and GSS4 setup](#public-gles-vertex-attributes).
+
+```sh
+"$OUT/producer/native-gl-vertex" --instanced-arrays
+"$OUT/producer/native-gl-vertex" --instanced-arrays "$OUT/gss4.bin"
+"$OUT/producer/native-gl-vertex" --instanced-elements "$OUT/gss4.bin"
+"$OUT/producer/native-gl-vertex" --instanced-client-elements "$OUT/gss4.bin"
+```
+
+Set `MODE` to `arrays` or `client-elements`. Set `BRIDGE` to launch
+`native-gl-vertex --instanced-$MODE` with the observed profile and IPC
+directory as its next two arguments.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-instancing "$MODE" \
+  --executor "$GSS4/executors/native-sample/executor" \
+  --executor-qualification "$GSS4/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
 ### Maximum sampled texture extents
 
 Four original Mesa 22.3.6 Gallium `PATCHES` draws passed on the
