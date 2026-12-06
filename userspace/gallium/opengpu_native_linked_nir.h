@@ -28,13 +28,13 @@ static inline void opengpu_native_linked_lower_projection(nir_shader *nir)
             if (instruction->type != nir_instr_type_tex)
                 continue;
             nir_tex_instr *texture = nir_instr_as_tex(instruction);
-            if (texture->sampler_dim == GLSL_SAMPLER_DIM_2D &&
+            if ((texture->sampler_dim == GLSL_SAMPLER_DIM_2D || texture->sampler_dim == GLSL_SAMPLER_DIM_3D) &&
                 nir_tex_instr_src_index(texture, nir_tex_src_projector) >= 0) {
                 /* Project the coordinates and shadow reference before the
                  * checked sampler captures them and computes implicit LOD. */
                 nir_lower_tex_options options;
                 memset(&options, 0, sizeof(options));
-                options.lower_txp = 1u << GLSL_SAMPLER_DIM_2D;
+                options.lower_txp = (1u << GLSL_SAMPLER_DIM_2D) | (1u << GLSL_SAMPLER_DIM_3D);
                 nir_lower_tex(nir, &options);
                 return;
             }

@@ -248,7 +248,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            multisample_textures=False, border_textures=False, sampler_arrays=False,
                            shadow_gather_textures=False, compressed_textures=False, compressed_format_matrix=False,
                            indexed_blend=False, advanced_blend=None, texture_extents=False, volume_extent=False,
-                           projective_textures=False, varying_capacity=False, joint_sample_inputs=None, stage_precision=False):
+                           projective_textures=False, volume_textures=False, varying_capacity=False, joint_sample_inputs=None, stage_precision=False):
     sampler_arrays = sampler_arrays or varying_capacity
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     wide_line = os.getenv('OPENGPU_TEST_WIDE_RASTER_SHAPE') == 'line'
@@ -423,7 +423,7 @@ gl_Position = position;
         volume = volume_extent and index == 1
         if (checked_textures or buffer_textures or gather_textures or layered_textures or multisample_textures or
                 border_textures or sampler_arrays or shadow_gather_textures or compressed_textures or projective_textures or
-                texture_extents or volume):
+                volume_textures or texture_extents or volume):
             vertex = directory / f'{name}.vert'
             control = directory / f'{name}.tesc'
             evaluation = directory / f'{name}.tese'
@@ -432,6 +432,8 @@ gl_Position = position;
             astc_extent = texture_extents and not stencil
             integer_border = border_textures and index == 1
             target = 'samplerBuffer' if buffer_textures else 'sampler2D'
+            if volume_textures:
+                target = 'sampler3D'
             if stencil or cube_array:
                 target = 'usampler2DArray' if stencil else 'samplerCubeArray'
             if texture_extents and index == 2:
@@ -485,6 +487,10 @@ gl_Position = position;
                     fetch = control_sample = f'textureLod(stage_image,{edge},0.0)'
                     sample = f'textureLod(stage_image,{center},11.0)'
                     fragment_sample = sample
+            elif volume_textures:
+                projector = 'uintBitsToFloat(0x40000000u | (defaults[0].x & 1u))'
+                fetch = sample = fragment_sample = f'textureProjLod(stage_image,vec4(0.75,0.75,3.5,{projector}),1.0)'
+                size = 'textureSize(stage_image,1).z'
             elif projective_textures:
                 # After division these are the centers of the TCS control
                 # texels in the three ordinary 4x4 texture fixtures.
@@ -724,6 +730,8 @@ def main():
                                    help='generate five-stage sampling, fetch and size queries for compressed mip views')
     geometry_textures.add_argument('--geometry-projective-textures', action='store_true',
                                    help='generate five-stage 2D projective sampling with a uniform-derived divisor')
+    geometry_textures.add_argument('--geometry-volume-textures', action='store_true',
+                                   help='generate five-stage projective sampling of a 3D mip')
     ap.add_argument('--geometry-compressed-format-matrix', action='store_true',
                     help='record all sampled components in the original compressed-draw outputs')
     geometry_textures.add_argument('--geometry-indexed-blend', action='store_true',
@@ -783,7 +791,7 @@ def main():
         a.geometry_layered_textures or a.geometry_texture_extents or a.geometry_volume_extent or
         a.geometry_multisample_textures or a.geometry_border_textures or
         a.geometry_sampler_arrays or a.geometry_shadow_gather_textures or a.geometry_compressed_textures or
-        a.geometry_projective_textures or
+        a.geometry_projective_textures or a.geometry_volume_textures or
         a.geometry_indexed_blend or a.geometry_advanced_blend) and (
             not a.joint_geometry_producer or not a.geometry_pixel_mask or
             a.geometry_feedback or a.geometry_full_patch or a.geometry_mixed_patch or a.geometry_uniform_rebind or
@@ -1060,7 +1068,7 @@ def main():
                                compressed_textures=a.geometry_compressed_textures,
                                compressed_format_matrix=a.geometry_compressed_format_matrix,
                                indexed_blend=a.geometry_indexed_blend, advanced_blend=a.geometry_advanced_blend,
-                               projective_textures=a.geometry_projective_textures,
+                               projective_textures=a.geometry_projective_textures, volume_textures=a.geometry_volume_textures,
                                varying_capacity=a.geometry_varying_capacity,
                                joint_sample_inputs=a.geometry_joint_sample_inputs,
                                stage_precision=a.geometry_stage_precision)

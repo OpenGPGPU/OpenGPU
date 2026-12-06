@@ -777,6 +777,21 @@ def check_texture_extent(memory, satp, identity, words, resource, binding, image
     return address
 
 
+def volume_mip(stage, mip):
+    width, height, depth = ((9, 9, 5), (4, 4, 2))[mip]
+    row_pitch, slice_pitch = 64, height * 64
+    extent = (depth - 1) * slice_pitch + (height - 1) * row_pitch + width * 4
+    data = bytearray(b'\xa5' * extent)
+    for z in range(depth):
+        for y in range(height):
+            for x in range(width):
+                value = 2 + stage + 43 * mip + 11 * z + 7 * y + x
+                red = 255 * ((mip, z, y, x) == (1, 0, 1, 1)) if stage == 4 else value
+                struct.pack_into('<4B', data, z * slice_pitch + y * row_pitch + 4 * x,
+                                 red, value + 29, value + 59, 255)
+    return data
+
+
 def checked_texture_graph(memory, satp, identity, geometry, words, row):
     colors = (0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00)
     first_array_colors = (0x11000080, 0x22008000, 0x33000044, 0x44550000, 0x550000ff, 0x66006000)
@@ -789,11 +804,12 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
     buffers = row.get('bufferTextures', False)
     gather = row.get('gatherTextures', False)
     compressed = row.get('compressedTextures', False)
+    volume = row.get('volumeTextures', False)
     shadow = row.get('shadowGatherTextures', False)
     ordinary = row.get('ordinaryDraw', False)
     if ordinary:
         require(sum((sampler_arrays, buffers, multisample, layered, gather, border, shadow, compressed,
-                     bool(texture_extents))) == 1,
+                     volume, bool(texture_extents))) == 1,
                 'unexpected ordinary texture fixture')
         units = tuple(range(16)) if sampler_arrays else (0,)
     else:
@@ -842,6 +858,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
             level = words(image[19] + image[22] * 128, 32)
             target, kind, format_id, width, height, layers = 0, 0, 3, 1, 1, 1
             pitch, plane_pitch, texel_bytes = 4, 0, 4
+            depth, slice_pitch = 1, 0
             encoded_buffer = (0, 0, 0)
             encoded_multisample = (0, 0)
             block_4x4 = 0
@@ -861,6 +878,11 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                 format_id, footprint, texel_bytes, pitch, mip_offset, expected = compressed_mip(stage, 0, format_set)
                 _, _, _, mip_pitch, _, mip = compressed_mip(stage, 1, format_set)
                 block_4x4 = int(footprint == (0, 0))
+            elif unit == selected_unit and volume:
+                target, width, height, depth = 3, 9, 9, 5
+                pitch, slice_pitch = 64, 576
+                expected, mip = (volume_mip(stage, level_index) for level_index in (0, 1))
+                mip_offset = 5 * slice_pitch
             elif unit == selected_unit and gather:
                 width = height = 4
                 pitch = 16
@@ -969,11 +991,11 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
             extent = (level[12], level[12] + span, 0)
             require(binding[10:12] == (kind, target) and
                     image[:15] == (0x47584901, 128, 1, *identity, binding[8], target, format_id,
-                                   0, int(mip is not None), width, height, 1, layers) and
+                                   0, int(mip is not None), width, height, depth, layers) and
                     image[15:18] == extent and image[28:31] == encoded_buffer and
                     level[:9] == (0x47584c01, 128, 1, *identity, image[22], target, 0) and
                     level[9:12] == extent and level[13:28] == (
-                        width, height, 1, layers, pitch, 0, 0, 0, plane_pitch, 0, block_4x4, texel_bytes,
+                        width, height, depth, layers, pitch, 0, slice_pitch, 0, plane_pitch, 0, block_4x4, texel_bytes,
                         *encoded_buffer) and level[28:30] == footprint and
                     level[30:32] == encoded_multisample,
                     f'checked stage {stage} changed the view for unit {unit}')
@@ -985,6 +1007,8 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                 if mip is not None:
                     if compressed:
                         second_layout = (8, 6, 1, 1, mip_pitch, 0, 0, 0, 0, 0, block_4x4, texel_bytes, 0, 0, 0)
+                    elif volume:
+                        second_layout = (4, 4, 2, 1, 64, 0, 256, 0, 0, 0, 0, 4, 0, 0, 0)
                     else:
                         offset = first_face * plane_pitch
                         second_layout = (1, 1, 1, layers, 64, 0, 0, 0, 64, 0, 0, texel_bytes, 0, 0, 0)
@@ -1022,6 +1046,11 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     sampler = words(resource[14] + binding[9] * 64, 16)
                     require(sampler == (0x47585301, 64, 1, *identity, binding[9], 1, 1, *(0,) * 7),
                             f'ordinary stage {stage} changed its gather sampler state')
+                if volume:
+                    sampler = words(resource[14] + binding[9] * 64, 16)
+                    require(sampler == (0x47585301, 64, 1, *identity, binding[9], 2, 0, 1, 1, 2,
+                                        0, bits(1.0), 0, 0),
+                            f'ordinary stage {stage} changed its volume sampler state')
                 if shadow:
                     sampler = words(resource[14] + binding[9] * 64, 16)
                     wrap = int(domain == 2)
@@ -1555,12 +1584,15 @@ def verify_gather_programs(code):
                 'original shader did not emit the four native gather taps')
 
 
-def verify_projective_programs(code):
+def verify_projective_programs(code, *, volume=False):
     require(len(code) == 5, 'incomplete linked projective program set')
     for stage, program in enumerate(code):
         operations = texture_program_outputs(program, stage, (4, 5, 28, 29))
         require(operations == [(4, channel) for channel in range(4)],
                 f'original stage {stage} lost its checked projective sample')
+        if volume and stage == 3:
+            require((6, 2) in texture_program_outputs(program, stage, (6,)),
+                    'original geometry shader lost its 3D mip depth query')
         divider = 0x18000053 if stage == 3 else 0x82001057
         divisions = sum((word & 0xfe00707f) == divider for word, in struct.iter_unpack('<I', program))
         require(divisions == 1, f'original stage {stage} did not compute its runtime reciprocal')
@@ -1752,7 +1784,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False,
                    border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
                    compressed_textures=False, compressed_format_set=None, wide_raster_shape=None, polygon_offset=False,
-                   projective_textures=False, texture_extents=False, varying_capacity=False, stage_precision=False):
+                   projective_textures=False, volume_textures=False, texture_extents=False, varying_capacity=False, stage_precision=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -1853,6 +1885,10 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                 texture_values = (bits(astc_linear((0xa0a0, 0x4040)[mip])), bits((1.0, -1.0)[mip]), 17 >> mip,
                                   bits(srgb_linear((0x20, 0x80)[mip])))
                 fragment_gather = bits(srgb_linear(68 * mip + 2))
+        elif volume_textures:
+            # 3.5 / 2 mirrors to 0.25, the center of slice 0 of mip 1.
+            texture_values = (bits(87 / 255), bits(115 / 255), 2, bits(53 / 255))
+            fragment_gather = bits(83 / 255)
         elif projective_textures:
             require(tessellation_domain in range(3), 'projective oracle requires the ordinary three-domain recipe')
             ramp = 3 * (9, 4, 1)[tessellation_domain]
@@ -2180,6 +2216,7 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            buffer_textures=row.get('bufferTextures', False),
                                            gather_textures=row.get('gatherTextures', False),
                                            projective_textures=row.get('projectiveTextures', False),
+                                           volume_textures=row.get('volumeTextures', False),
                                            compressed_textures=row.get('compressedTextures', False),
                                            compressed_format_set=row.get('compressedFormatSet'),
                                            layered_textures=row.get('layeredTextures', False),

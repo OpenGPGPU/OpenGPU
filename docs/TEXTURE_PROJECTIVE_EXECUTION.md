@@ -62,9 +62,8 @@ the projected coordinates through its ordinary binding and LOD path.
 All three original Gallium PATCHES domains passed Linux ASan/UBSan DRM and
 Sv32 preflight. Each of the five linked stage programs retained one
 uniform-derived division and an ordinary checked 2D sample. The 70 host
-oracle tests passed. Actual GJP5 image verification, 3D projective resource
-binding, projected shadow comparison coverage and public GLES exposure remain
-pending.
+oracle tests passed. GJP5 image verification, projected shadow comparison
+coverage and public GLES exposure remain pending.
 
 ```sh
 python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
@@ -77,7 +76,7 @@ for domain in 0 1 2; do
 done
 ```
 
-The device recipe shares the 4×4 backing and sampler state of the gather
+The 2D device recipe shares the 4×4 backing and sampler state of the gather
 fixture. Its independent image oracle selects the texel centers after
 division and checks the returned multisample attachments.
 
@@ -86,5 +85,35 @@ for domain in isoline triangle quad; do
   python3.13 -B scripts/qualify_native_joint_geometry_live.py --verilator \
     --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
     --timeout 10800 --ordinary-projective-textures "$domain"
+done
+```
+
+## Linked Gallium 3D mip sampling
+
+The checked sampler path accepts RGBA8 volumes up to 256 texels per axis within
+the 128 MiB backing limit. Each mip retains its depth and slice pitch, and the
+sampler snapshot carries R wrapping. All five emitters capture R for projective
+3D lookup. The geometry shader can query mip depth.
+
+The original `textureProjLod` draws passed Linux ASan/UBSan DRM and Sv32 preflight
+in all three tessellation domains. The independent graph check matched both
+levels of a 9×9×5 volume, the 4×4×2 mip, slice pitch, uploaded texels, mirrored R
+wrapping, and the actual instruction bytes from all five stages. The device
+oracle expects mip 1 and slice 0 after projection and mirrored wrapping.
+All 71 host oracle tests passed. Returned-image qualification remains pending.
+Use a fresh output directory for the volume preflight.
+
+```sh
+python3.13 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+  --geometry-pixel-mask --geometry-volume-textures --build "$out/build"
+for domain in 0 1 2; do
+  mkdir "$out/preflight-$domain"
+  "$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight \
+    "$out/preflight-$domain" "--ordinary-volume-textures-$domain"
+done
+for domain in isoline triangle quad; do
+  python3.13 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
+    --timeout 10800 --ordinary-volume-textures "$domain"
 done
 ```

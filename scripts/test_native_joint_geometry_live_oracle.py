@@ -1011,6 +1011,7 @@ class JointGeometryLiveOracle(unittest.TestCase):
             ('multisample-textures', {'multisample_textures': True}),
             ('layered-textures', {'layered_textures': True}),
             ('gather-textures', {'gather_textures': True}), ('border-textures', {'border_textures': True}),
+            ('volume-textures', {'volume_textures': True}),
         ):
             ordinary = controller.docker_command(Path('/joint-out'), f'geometry-ordinary-{option}', 30,
                                                  mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=1, **settings)
@@ -1523,6 +1524,19 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 struct.pack_into('<4I', expected, offset, *(a ^ b for a, b in zip(original, masks)))
             self.assertEqual(expected, expected_image(3, pixel_mask=True, ordinary=True, tessellation_domain=domain,
                                                       checked_textures=True, gather_textures=True, projective_textures=True))
+
+    def test_projective_volume_samples_use_mip_depth_and_mirrored_slice(self):
+        address = POINT_Y * ORDINARY_MASK_PITCH + POINT_X * 4 * 16
+        masks = (bits(87 / 255) ^ bits(83 / 255), bits(115 / 255), 2, bits(53 / 255))
+        for domain in range(3):
+            baseline = expected_image(3, pixel_mask=True, ordinary=True, tessellation_domain=domain)
+            expected = bytearray(baseline)
+            for sample in (0, 2):
+                offset = address + sample * 16
+                original = struct.unpack_from('<4I', baseline, offset)
+                struct.pack_into('<4I', expected, offset, *(a ^ b for a, b in zip(original, masks)))
+            self.assertEqual(expected, expected_image(3, pixel_mask=True, ordinary=True, tessellation_domain=domain,
+                                                      checked_textures=True, volume_textures=True))
 
     def test_layered_textures_use_the_selected_cube_face_or_unsigned_stencil_layer(self):
         offset = IMAGE_OFFSET + POINT_Y * PIXEL_MASK_PITCH + POINT_X * 4 * 16
