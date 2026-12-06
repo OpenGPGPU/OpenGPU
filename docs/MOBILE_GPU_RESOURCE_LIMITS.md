@@ -553,6 +553,46 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-instancing "$MO
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Public OpenGL mixed-size framebuffers
+
+Mesa 22.3.6 exposed `GL_ARB_framebuffer_object` on the modeled GSS1–GSS5
+profiles. The legacy compatibility context omitted the extension.
+The protected draw uses the common attachment rectangle, keeps each
+renderbuffer's row pitch and ends each read/write view at the last pixel
+of that rectangle. [Khronos ARB_framebuffer_object](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_framebuffer_object.txt)
+
+The assertion-enabled dual-CU GSS4 Verilator replay at `69662f201`
+rendered into four RGBA8 renderbuffers sized 20×4, 4×7, 36×6 and 52×5.
+It kept the application’s 8×8 viewport, the 4×4 shared framebuffer
+extent and original row pitches of 128, 64, 192 and 256 bytes.
+The independent oracle checked the original shader and vertex bytes,
+Sv32 permissions, the exact attachment ranges and all 64 pixels in
+the shared area. The backing outside that area and allocation guards
+retained their original bytes. OpenGL `glReadPixels` on the four original
+renderbuffers, GNY2 retirement and acknowledged context cleanup passed.
+
+Mixed framebuffer sizes satisfy one of Mesa's GLES 3.0 requirements.
+Public GLES uniform blocks and product timing remain pending.
+
+Use the [public GL producer build and GSS4 setup](#public-gles-vertex-attributes).
+
+```sh
+"$OUT/producer/native-gl-vertex" --mixed-framebuffer
+"$OUT/producer/native-gl-vertex" --mixed-framebuffer "$OUT/gss4.bin"
+```
+
+Set `BRIDGE` to launch `native-gl-vertex --mixed-framebuffer` with the
+observed profile and IPC directory as its next two arguments.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-mixed-framebuffer \
+  --executor "$GSS4/executors/native-sample/executor" \
+  --executor-qualification "$GSS4/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
 ### Maximum sampled texture extents
 
 Four original Mesa 22.3.6 Gallium `PATCHES` draws passed on the
