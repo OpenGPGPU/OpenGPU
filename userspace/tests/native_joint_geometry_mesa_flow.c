@@ -6,6 +6,9 @@
 #define OPENGPU_CS_CALLBACK_BO_SLOTS 1024u
 #define OPENGPU_CS_REAL_TGSI_DUMP
 #define OPENGPU_CS_REAL_MESA_SURFACES
+#ifdef OPENGPU_TEST_GL_VERTEX_RESOURCES
+#define OPENGPU_CS_REAL_MESA_UPLOAD
+#endif
 #include "cs_callback_flow.c"
 #undef main
 #include "opengpu_native_sample_graphics.h"
@@ -2465,6 +2468,9 @@ static int image_extent_preflight(void)
     return 0;
 }
 
+#ifdef OPENGPU_TEST_GL_VERTEX_RESOURCES
+#include "native_gl_vertex_resources.inc"
+#else
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--image-extent-preflight"))
@@ -2817,3 +2823,4 @@ int main(int argc, char **argv)
         puts("ORIGINAL_MESA_PRIVATE_GEOMETRY_DUT_CLEANUP records=3 domains=isoline,triangle,quad");
     return 0;
 }
+#endif

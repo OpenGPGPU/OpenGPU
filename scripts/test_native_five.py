@@ -618,8 +618,11 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--build',type=Path,required=True)
     ap.add_argument('--geometry-handoff',action='store_true',help='export original GS layout/maps and 13 retained byte views for explicit offline ISA qualification; no provider permission')
     ap.add_argument('--five-chain-only',action='store_true',help='run only original full5 and pointcoord; skip ABI7/ABI10/pixel-mask/centroid/depth')
-    ap.add_argument('--joint-geometry-producer', action='store_true',
-                    help='build original five-stage sources for the private geometry DUT replay')
+    producer = ap.add_mutually_exclusive_group()
+    producer.add_argument('--joint-geometry-producer', action='store_true',
+                          help='build original five-stage sources for the private geometry DUT replay')
+    producer.add_argument('--public-gl-vertex-producer', action='store_true',
+                          help='build the public Mesa GLES vertex-capacity fixture')
     geometry_cases=ap.add_mutually_exclusive_group()
     geometry_cases.add_argument('--geometry-vertex-mutation',action='store_true',
                     help='also generate the three original geometry vertex shader variants')
@@ -675,6 +678,8 @@ def main():
     ap.add_argument('--five-chain-handoff',action='store_true',help='export and bind the original five-stage description, geometry handoff and all 65 uniform views')
 
     ap.add_argument('--reuse-objects',action='store_true',help='reuse only private objects with exact argv/object/MMD-input SHA receipts from an earlier active build');ap.add_argument('--sanitize',action='store_true');ap.add_argument('--negative-controls',action='store_true');a=ap.parse_args()
+    if a.public_gl_vertex_producer:
+        a.joint_geometry_producer = True
     if a.joint_geometry_producer and (a.geometry_handoff or a.five_chain_only or a.five_chain_handoff or a.negative_controls):
         ap.error('--joint-geometry-producer is a separate build')
     if a.geometry_vertex_mutation and not a.joint_geometry_producer:
@@ -720,7 +725,20 @@ def main():
     out=a.build.resolve();out.mkdir(parents=True,exist_ok=a.reuse_objects)
     mesa=Path(os.environ['OPENGPU_MESA_DIR']).resolve();mb=Path(os.environ['OPENGPU_MESA_BUILD']).resolve()
     drm=Path(os.environ['OPENGPU_DRM_INCLUDE']).absolute();gpu=mesa.parents[1];libraries=drm.parent/'lib'
-    external=snapshot(mesa,mb,libraries,drm,gpu)
+    gl_libraries = tuple(mb / name for name in (
+        'src/mesa/libmesa.a', 'src/util/libmesa_util_sse41.a',
+        'src/mapi/shared-glapi/libglapi.so.0.0.0', 'src/mapi/es2api/libGLESv2.so.2.0.0',
+    )) if a.public_gl_vertex_producer else ()
+
+    def external_inputs():
+        inputs = snapshot(mesa, mb, libraries, drm, gpu)
+        for path in gl_libraries:
+            resolved = path.resolve(strict=True)
+            assert resolved.is_relative_to(mb) and resolved.is_file()
+            inputs[str(path)] = [str(resolved), sha256(resolved)]
+        return inputs
+
+    external = external_inputs()
     # All actual quoted GPU inputs including .inc, Python, three public schemas
     # are fixed BEFORE compilation. Actual MMD must be a subset, not posthoc.
     bound={str(p.resolve()):sha256(p) for root in ('userspace','driver','scripts','docs/abi')
@@ -785,12 +803,13 @@ def main():
             if v.startswith('-I') and not Path(v[2:]).is_absolute():v='-I'+str((Path(e['directory'])/v[2:]).resolve())
             r.append(v)
         return r
-    base=(mesa/'src/compiler/glsl/standalone.cpp').read_text();anchor='   if (options->lower_precision) {';assert base.count(anchor)==1
-    limits = '   opengpu_tess_frontend_limits(ctx);\n'
-    if a.joint_geometry_producer:
-        limits += '   ctx->Extensions.OES_sample_variables = true;\n'
-    base=base.replace(anchor,limits+'\n'+anchor)
-    generated(out/'standalone.cpp','#include "main/mtypes.h"\nextern "C" void opengpu_tess_frontend_limits(gl_context *);\n'+base)
+    if not a.public_gl_vertex_producer:
+        base=(mesa/'src/compiler/glsl/standalone.cpp').read_text();anchor='   if (options->lower_precision) {';assert base.count(anchor)==1
+        limits = '   opengpu_tess_frontend_limits(ctx);\n'
+        if a.joint_geometry_producer:
+            limits += '   ctx->Extensions.OES_sample_variables = true;\n'
+        base=base.replace(anchor,limits+'\n'+anchor)
+        generated(out/'standalone.cpp','#include "main/mtypes.h"\nextern "C" void opengpu_tess_frontend_limits(gl_context *);\n'+base)
     if a.joint_geometry_producer:
         runpy.run_path(str(ROOT / 'scripts/test_native_mmio_capture.py'))['write_bodies'](out)
         for path in out.glob('*_under_test.inc'):
@@ -805,7 +824,7 @@ def main():
     stream_output_unit = 'mesa/state_tracker/st_program.c'
     if a.joint_geometry_producer:
         mesa_units += (stream_output_unit,)
-    for unit in mesa_units:
+    for unit in () if a.public_gl_vertex_producer else mesa_units:
         src=out/'standalone.cpp' if unit==MESA_UNITS[0] else mesa/'src'/unit
         if unit == stream_output_unit:
             # Use Mesa's linked stream-output translator without linking the
@@ -823,11 +842,16 @@ def main():
     common=['-std=c11','-O1','-UNDEBUG','-DHAVE_ENDIAN_H','-D_POSIX_C_SOURCE=200809L','-Wall','-Wextra','-Werror',
             '-Wno-unused-parameter','-Wno-unused-function','-Wno-sign-compare','-ffunction-sections','-fdata-sections']
     links={}
-    for unit in GEOMETRY_UNITS if a.joint_geometry_producer else GPU_UNITS:
+    gpu_units = GEOMETRY_UNITS if a.joint_geometry_producer else GPU_UNITS
+    if a.public_gl_vertex_producer:
+        gpu_units = tuple(unit for unit in gpu_units if unit != 'userspace/tests/graphics_uniform_frontend.cpp')
+    for unit in gpu_units:
         obj=out/(Path(unit).stem+'.o');cpp=unit.endswith('.cpp')
         extra=['-D'+n+'=cs_fixture_'+n for n in ('ioctl','mmap','munmap','dup','close')] if unit in primitive_units else []
         if a.joint_geometry_producer:
             extra += ['-DOPENGPU_GALLIUM_JOINT_GEOMETRY=1']
+        if a.public_gl_vertex_producer and unit == 'userspace/tests/native_joint_geometry_mesa_flow.c':
+            extra += ['-DOPENGPU_TEST_GL_VERTEX_RESOURCES=1']
         if unit == GEOMETRY_KERNEL:
             extra += ['-DOPENGPU_MESA_JOINT_GEOMETRY=1', '-I' + str(ROOT / 'driver/tests')]
             extra += ['-I' + str(ROOT / 'driver/tests' / directory)
@@ -844,16 +868,26 @@ def main():
             compiler_flags = flags('compiler/nir/nir_lower_io.c') + common
         run((cxx if cpp else cc)+compiler_flags+extra+inc+san+
             ['-MMD','-MF',obj.with_suffix('.d'),'-c',ROOT/unit,'-o',obj],obj.stem);objects.append(obj)
-    binary=out/('native-five-geometry' if a.joint_geometry_producer else 'native-five')
-    link=cxx+san+['-rdynamic','-Wl,--gc-sections']+objects+[mb/'src/mesa/libmesa.a.p/state_tracker_st_atom_constbuf.c.o',
-         '-Wl,--start-group']+[mb/p for p in MESA_LIBRARIES]+['-Wl,--end-group']+shlex.split(os.environ['OPENGPU_MESA_LINK_LIBS'])+['-ldl','-lm','-pthread','-o',binary]
+    binary = out / ('native-gl-vertex' if a.public_gl_vertex_producer else
+                    'native-five-geometry' if a.joint_geometry_producer else 'native-five')
+    link_flags = [] if a.public_gl_vertex_producer else ['-rdynamic']
+    mesa_objects = [] if a.public_gl_vertex_producer else [mb/'src/mesa/libmesa.a.p/state_tracker_st_atom_constbuf.c.o']
+    link = (cxx + san + link_flags + ['-Wl,--gc-sections'] + objects + mesa_objects +
+            ['-Wl,--start-group'] + [mb / p for p in MESA_LIBRARIES] + list(gl_libraries) +
+            ['-Wl,--end-group'] + shlex.split(os.environ['OPENGPU_MESA_LINK_LIBS']) +
+            ['-ldl', '-lm', '-pthread', '-o', binary])
     run(link,'link')
     dependencies=set()
     for dep in (obj.with_suffix('.d') for obj in objects):
         for name in shlex.split(dep.read_text().replace('\\\n',' ').split(':',1)[1]):
             path=Path(name).resolve(strict=True);dependencies.add(path)
             assert str(path) in bound or str(path) in private or str(path) in external,'unbound MMD '+str(path)
-    assert snapshot(mesa,mb,libraries,drm,gpu)==external;unchanged()
+    assert external_inputs() == external
+    unchanged()
+    if a.public_gl_vertex_producer:
+        print(f'Public Mesa GLES producer compiled with {len(objects)} objects and '
+              f'{len(dependencies)} bound dependencies.', flush=True)
+        return
     sources=out/'sources';sources.mkdir(exist_ok=a.reuse_objects)
     if a.joint_geometry_producer:
         write_geometry_sources(sources, vertex_mutation=a.geometry_vertex_mutation,
