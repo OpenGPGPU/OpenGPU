@@ -8,7 +8,8 @@
 enum { GL_ATTRIBUTES = 16, GL_ATTRIBUTE_OFFSET = 64, GL_COLOR_TARGETS = 4,
        GL_VARYING_SLOTS = 16, GL_VARYING_VIEWPORT = 8, GL_DEFAULT_VECTORS = 256 };
 enum gl_draw_case { GL_VERTEX_CAPACITY, GL_DRAW_BUFFERS, GL_SPARSE_DRAW_BUFFERS, GL_VARYING_CAPACITY,
-                    GL_DEFAULT_UNIFORM_CAPACITY, GL_UNIFORM_BLOCK_CAPACITY };
+                    GL_DEFAULT_UNIFORM_CAPACITY, GL_UNIFORM_BLOCK_CAPACITY, GL_INSTANCED_ARRAYS,
+                    GL_INSTANCED_ELEMENTS, GL_INSTANCED_CLIENT_ELEMENTS };
 
 static const float gl_positions[] = {
     -1.0f, -1.0f, 0.0f, 1.0f,
@@ -23,9 +24,11 @@ static const float gl_varying_positions[] = {
 static unsigned gl_color_handles[GL_COLOR_TARGETS];
 static enum gl_draw_case gl_case;
 
+#include "native_gl_instancing.inc"
+
 static unsigned gl_color_targets(void)
 {
-    return gl_case == GL_VERTEX_CAPACITY ? 1 : GL_COLOR_TARGETS;
+    return gl_case == GL_VERTEX_CAPACITY || gl_is_instanced_case() ? 1 : GL_COLOR_TARGETS;
 }
 
 static unsigned active_gl_colors(void)
@@ -86,7 +89,13 @@ static int submit_gl_vertex_draw(unsigned long ioctl, void *argument)
     const struct drm_opengpu_native_draw_plan *plan = &plans->draw;
     const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
     const struct opengpu_typed_fragment_state *state = (const void *)(uintptr_t)request->states;
-    assert(!plan->indices.handle && state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_COLORMASK_WORD] == 15);
+    const struct opengpu_native_binned_draw *draw = (const void *)(uintptr_t)request->draws;
+    const bool instanced = gl_is_instanced_case();
+    assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_COLORMASK_WORD] == 15);
+    if (instanced)
+        verify_gl_instanced_submit(plan, draw);
+    else
+        assert(!plan->indices.handle);
     if (gl_case == GL_UNIFORM_BLOCK_CAPACITY)
         verify_gl_block_submit(plan);
     if (gl_case == GL_DEFAULT_UNIFORM_CAPACITY) {
@@ -105,7 +114,6 @@ static int submit_gl_vertex_draw(unsigned long ioctl, void *argument)
         }
     }
     if (gl_case == GL_VARYING_CAPACITY) {
-        const struct opengpu_native_binned_draw *draw = (const void *)(uintptr_t)request->draws;
         const unsigned mask = OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_VARYINGMASK_WORD;
         const unsigned flat = OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_FLATMASK_WORD;
         assert(draw->words[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_VARYINGSLOTS_WORD] == GL_VARYING_SLOTS);
@@ -113,7 +121,7 @@ static int submit_gl_vertex_draw(unsigned long ioctl, void *argument)
         assert(!draw->words[flat] && !draw->words[flat + 1]);
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VARYINGSLOTS_WORD] == GL_VARYING_SLOTS);
     }
-    const unsigned attributes = gl_case == GL_SPARSE_DRAW_BUFFERS ? 1 : GL_ATTRIBUTES;
+    const unsigned attributes = instanced ? 0 : gl_case == GL_SPARSE_DRAW_BUFFERS ? 1 : GL_ATTRIBUTES;
     for (unsigned i = 0; i < attributes; i++) {
         const struct drm_opengpu_compute_uniform_view *binding = &plan->bindings[i];
         float values[12];
@@ -160,7 +168,8 @@ static int wait_gl_vertex_draw(unsigned handle, int *status)
     if (!sample_live_directory)
         return sample_fixture_wait(handle, status);
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
-    native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, gl_color_handles, gl_color_targets());
+    native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan,
+        gl_is_instanced_case() ? 1 : GL_ATTRIBUTES, gl_color_handles, gl_color_targets());
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     sample_expected.waits++;
@@ -288,6 +297,10 @@ static void upload_gl_default_uniforms(GLuint program)
 
 static void gl_expected_pixel(unsigned slot, unsigned x, unsigned y, GLubyte pixel[4])
 {
+    if (gl_is_instanced_case()) {
+        gl_instance_pixel(x, pixel);
+        return;
+    }
     if (gl_case == GL_UNIFORM_BLOCK_CAPACITY) {
         gl_uniform_block_pixel(slot, pixel);
         return;
@@ -337,7 +350,8 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
     const bool sparse = gl_case == GL_SPARSE_DRAW_BUFFERS;
     const bool varying = gl_case == GL_VARYING_CAPACITY;
     const bool blocks = gl_case == GL_UNIFORM_BLOCK_CAPACITY;
-    const unsigned attributes = sparse ? 1 : GL_ATTRIBUTES;
+    const bool instanced = gl_is_instanced_case();
+    const unsigned attributes = sparse || instanced ? 1 : GL_ATTRIBUTES;
     const unsigned targets = gl_color_targets();
     const char *vertex = sparse ? "attribute vec4 a0; void main(){gl_Position=a0;}" :
         "attribute float a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14;"
@@ -346,7 +360,10 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
         "p2=vec4(a8,a9,a10,a11);p3=vec4(a12,a13,a14,0.0);}";
     const char *fragment;
     char capacity_vertex[GL_BLOCK_SHADER_BYTES], capacity_fragment[GL_BLOCK_SHADER_BYTES];
-    if (blocks) {
+    if (instanced) {
+        vertex = gl_instance_vertex_shader;
+        fragment = gl_instance_fragment_shader;
+    } else if (blocks) {
         for (unsigned s = 0; s < 2; s++) {
             gl_uniform_block_shader(capacity_vertex, 0, s ? 1 : GL_BLOCKS_PER_STAGE + 1, GL_BLOCK_VECTORS);
             gl_uniform_block_shader(capacity_fragment, 1, s ? GL_BLOCKS_PER_STAGE + 1 : 1, GL_BLOCK_VECTORS);
@@ -434,9 +451,14 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
         snprintf(name, sizeof(name), "a%u", i);
         assert(glGetAttribLocation(program, name) == (GLint)i);
         glBindBuffer(GL_ARRAY_BUFFER, buffers[i]);
-        float data[GL_ATTRIBUTE_OFFSET / sizeof(float) + ARRAY_SIZE(gl_positions)] = {0};
-        const unsigned components = gl_attribute_values(i, attributes, data + GL_ATTRIBUTE_OFFSET / sizeof(float));
-        glBufferData(GL_ARRAY_BUFFER, GL_ATTRIBUTE_OFFSET + 3 * sizeof(float) * components, data, GL_STATIC_DRAW);
+        unsigned components = 4;
+        if (instanced) {
+            upload_gl_instance_positions();
+        } else {
+            float data[GL_ATTRIBUTE_OFFSET / sizeof(float) + ARRAY_SIZE(gl_positions)] = {0};
+            components = gl_attribute_values(i, attributes, data + GL_ATTRIBUTE_OFFSET / sizeof(float));
+            glBufferData(GL_ARRAY_BUFFER, GL_ATTRIBUTE_OFFSET + 3 * sizeof(float) * components, data, GL_STATIC_DRAW);
+        }
         glVertexAttribPointer(i, components, GL_FLOAT, GL_FALSE, 0, (const void *)(uintptr_t)GL_ATTRIBUTE_OFFSET);
         glEnableVertexAttribArray(i);
     }
@@ -444,7 +466,11 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
     glEnableVertexAttribArray(GL_ATTRIBUTES);
     assert(glGetError() == GL_INVALID_VALUE);
     glViewport(0, 0, varying ? GL_VARYING_VIEWPORT : WIDTH, varying ? GL_VARYING_VIEWPORT : HEIGHT);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    GLuint index_buffer = 0;
+    if (instanced)
+        index_buffer = submit_gl_instanced();
+    else
+        glDrawArrays(GL_TRIANGLES, 0, 3);
     glFinish();
     assert(sample_expected.submits == 1 && sample_expected.waits == 1 && glGetError() == GL_NO_ERROR);
     if (sample_live_directory) {
@@ -471,6 +497,8 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
         glDeleteFramebuffers(1, &read_framebuffer);
     }
 
+    if (index_buffer)
+        glDeleteBuffers(1, &index_buffer);
     glDeleteBuffers(1, &uniform_buffer);
     glDeleteBuffers(attributes, buffers);
     glUseProgram(0);
@@ -492,11 +520,18 @@ int main(int argc, char **argv)
         gl_case = GL_DEFAULT_UNIFORM_CAPACITY;
     else if (argc >= 2 && !strcmp(argv[1], "--uniform-block-capacity"))
         gl_case = GL_UNIFORM_BLOCK_CAPACITY;
+    else if (argc >= 2 && !strcmp(argv[1], "--instanced-arrays"))
+        gl_case = GL_INSTANCED_ARRAYS;
+    else if (argc >= 2 && !strcmp(argv[1], "--instanced-elements"))
+        gl_case = GL_INSTANCED_ELEMENTS;
+    else if (argc >= 2 && !strcmp(argv[1], "--instanced-client-elements"))
+        gl_case = GL_INSTANCED_CLIENT_ELEMENTS;
     const bool blocks = gl_case == GL_UNIFORM_BLOCK_CAPACITY;
+    const bool instanced = gl_is_instanced_case();
     if (gl_case != GL_VERTEX_CAPACITY) {
         argc--;
         argv++;
-        assert(blocks || argc >= 2);
+        assert(blocks || instanced || argc >= 2);
     }
     assert(argc >= 1 && argc <= 3);
     assert(gl_case != GL_SPARSE_DRAW_BUFFERS || argc == 2);
@@ -519,6 +554,10 @@ int main(int argc, char **argv)
     struct st_context_iface *context = st_api_create_context(&manager, &attribs, &error, NULL);
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
 
+    if (instanced) {
+        const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+        assert(extensions && !!strstr(extensions, "GL_EXT_draw_instanced") == (argc >= 2));
+    }
     GLint limit = 0;
     glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &limit);
     assert(glGetError() == GL_NO_ERROR && limit == (argc >= 2 ? GL_ATTRIBUTES : 8));
@@ -562,7 +601,11 @@ int main(int argc, char **argv)
     }
     no_leaks();
     const char *api = blocks ? "OpenGL" : "GLES";
-    if (sample_live_directory)
+    if (instanced && argc >= 2)
+        printf("Public GLES instancing checked a four-instance %s draw with %s.\n",
+               gl_case == GL_INSTANCED_ARRAYS ? "non-indexed" : "16-bit indexed",
+               sample_live_directory ? "instance-ID pixels, image readback and observed cleanup" : "modeled retirement");
+    else if (sample_live_directory)
         printf("Public %s draw matched sixteen vertex bindings, %u image readbacks and observed context cleanup.\n",
                api, gl_color_targets());
     else if (gl_case == GL_SPARSE_DRAW_BUFFERS)

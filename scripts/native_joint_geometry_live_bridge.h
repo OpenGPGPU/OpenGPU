@@ -12,7 +12,7 @@ void native_sample_resolve_live(struct native_kernel_session *, const char *, un
 void native_sample_draw_live(struct native_kernel_session *, const char *,
     const struct drm_opengpu_native_draw_plan *, const unsigned [2], unsigned);
 void native_sample_gl_vertex_live(struct native_kernel_session *, const char *,
-    const struct drm_opengpu_native_draw_plan *, const unsigned *, unsigned);
+    const struct drm_opengpu_native_draw_plan *, unsigned, const unsigned *, unsigned);
 
 enum {
     JOINT_GEOMETRY_LIVE_RECORDS = 3,

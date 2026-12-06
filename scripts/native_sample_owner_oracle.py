@@ -669,9 +669,45 @@ def verify_gl_uniform_blocks(initial, space, description, programs, roots, writa
                 'dynamic OpenGL block index was not preserved in the default uniform snapshot')
 
 
+def gl_instanced_vertices():
+    points = ((2, 2), (-1, -1), (-0.5, -1), (-1, 1), (-1, 1), (-0.5, -1), (-0.5, 1), (3, 3))
+    return struct.pack('<32f', *(value for x, y in points for value in (x, y, 0, 1)))
+
+
+def gl_instanced_row():
+    return b''.join(bytes((17 + 29 * x, 51 + 11 * x, 31 + 17 * x, 255)) for x in range(4))
+
+
+def verify_gl_instance_input(initial, space, description, vertex, writable, instancing):
+    indexed = instancing != 'arrays'
+    require(vertex('ATTRIBUTESLOTS') == 1 and vertex('INPUT_COUNT') == 6 and
+            vertex('INPUT_INSTANCES') == 4 and vertex('INPUT_FIRSTINDEX') == 0 and
+            vertex('INPUT_FIRSTVERTEX') == (0 if indexed else 1) and
+            vertex('INPUT_INDEXFORMAT') == (2 if indexed else 0) and
+            vertex('INPUT_BASEVERTEX') == vertex('INPUT_BASEINSTANCE') == vertex('INPUT_RESTART') == 0,
+            'original GLES instanced draw changed its vertex range or instance count')
+    if not indexed:
+        require('indexView' not in description and
+                vertex('INPUT_INDICES_BASE') == vertex('INPUT_INDICES_LIMIT') == 0,
+                'non-indexed GLES instancing unexpectedly used an index view')
+        return None
+    view = description['indexView']
+    source, allocation_size = original_gem(initial, view['allocation'])
+    offset, size = uint(view['offset']), uint(view['bytes'])
+    indices = struct.pack('<6H', 4, 5, 6, 1, 2, 3)
+    base = vertex('INPUT_INDICES_BASE')
+    require(size == len(indices) and offset % 2 == 0 and offset + size <= allocation_size and
+            (instancing != 'elements' or offset == 4) and
+            vertex('INPUT_INDICES_LIMIT') == base + size and space.physical(base, size) == source + offset and
+            initial.read(source + offset, size) == indices and
+            all(b <= source or a >= source + allocation_size for a, b in writable),
+            'GLES indexed instancing changed the 16-bit index bytes, extent, or permissions')
+    return source
+
+
 def verify_gl_vertex_capacity(initial, returned, description, programs, capture_data, observed_profile,
                               *, owner_profile, color_count=1, varying_capacity=False, default_uniform_capacity=False,
-                              uniform_block_capacity=False):
+                              uniform_block_capacity=False, instancing=None):
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'GL draw changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
@@ -696,8 +732,15 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
             get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == 0, 'wrong GLES single-sample frame')
     state = space.read(get('FRAME_STATES_BASE'), 512)
     require(field(state, sc, 'fragment.colorMask') == 15, 'missing private GLES fragment outputs')
-    require(vertex('ATTRIBUTESLOTS') == 16 and vertex('INPUT_COUNT') == 3 and
-            vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0, 'wrong direct GLES triangle')
+    index_source = None
+    if instancing:
+        require(instancing in ('arrays', 'elements', 'client-elements') and color_count == 1 and
+                field(draw, dc, 'DRAW_VERTEX_GEOMETRY_TOPOLOGY') == 4,
+                'wrong GLES instancing qualification mode')
+        index_source = verify_gl_instance_input(initial, space, description, vertex, writable, instancing)
+    else:
+        require(vertex('ATTRIBUTESLOTS') == 16 and vertex('INPUT_COUNT') == 3 and
+                vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0, 'wrong direct GLES triangle')
     if default_uniform_capacity or uniform_block_capacity:
         require(color_count == 4 and vertex('UNIFORMS_VERSION') == field(state, sc, 'fragment.uniforms.version') == 1,
                 'GL draw did not bind both protected uniform roots')
@@ -727,11 +770,13 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
                 'private RX changed an original GLES shader')
 
     bindings = description['bindings']
-    require(len(bindings) == 16, 'missing original GLES attributes')
+    require(len(bindings) == (1 if instancing else 16), 'missing original GLES attributes')
     physical_bindings = set()
     for i, binding in enumerate(bindings):
         physical, size = original_gem(initial, binding)
-        if varying_capacity:
+        if instancing:
+            source = gl_instanced_vertices()
+        elif varying_capacity:
             source = struct.pack('<12f', *(value for v in gl_varying_vertices(i) for value in v))
         elif i == 15:
             source = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
@@ -740,12 +785,13 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
         attr = f'INPUT_ATTRIBUTES{i}_'
         buf = f'INPUT_BINDINGS{i}_'
         base = vertex(buf + 'BASE')
-        require(physical not in physical_bindings and 64 + len(source) <= size and
+        components = 4 if instancing else len(source) // 12
+        require(physical != index_source and physical not in physical_bindings and 64 + len(source) <= size and
                 initial.read(physical + 64, len(source)) == source and
                 vertex(attr + 'ENABLED') == 1 and vertex(attr + 'BINDINGINDEX') == i and
-                vertex(attr + 'COMPONENTS') == len(source) // 12 and
+                vertex(attr + 'COMPONENTS') == components and
                 vertex(attr + 'FORMAT') == vertex(attr + 'OFFSET') == vertex(buf + 'DIVISOR') == 0 and
-                vertex(buf + 'STRIDE') == len(source) // 3 and vertex(buf + 'LIMIT') == base + len(source) and
+                vertex(buf + 'STRIDE') == components * 4 and vertex(buf + 'LIMIT') == base + len(source) and
                 space.physical(base, len(source)) == physical + 64 and
                 all(b <= physical or a >= physical + size for a, b in writable),
                 f'GLES vertex binding {i} changed its source bytes, range, or permission')
@@ -788,8 +834,12 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
         for row in range(4):
             address = physical + row * pitch
             before = initial.read(address, 16)
-            expected_row = (b''.join(gl_varying_pixel(slot, x, row) for x in range(4)) if varying_capacity
-                            else pixel * 4)
+            if instancing:
+                expected_row = gl_instanced_row()
+            elif varying_capacity:
+                expected_row = b''.join(gl_varying_pixel(slot, x, row) for x in range(4))
+            else:
+                expected_row = pixel * 4
             require(all(before[i:i + 4] != expected_row[i:i + 4] for i in range(0, 16, 4)),
                     'initial GLES renderbuffer already contains an expected pixel')
             if returned is not None:

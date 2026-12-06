@@ -269,26 +269,33 @@ def main():
                       help='replay both full GLES default uniform arrays through the protected draw')
     mode.add_argument('--public-gl-uniform-block-capacity', action='store_true',
                       help='replay all twenty-four OpenGL uniform blocks through the protected draw')
+    mode.add_argument('--public-gl-instancing', choices=('arrays', 'elements', 'client-elements'),
+                      help='replay four GLES instances using the selected public draw path')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
 
     uniform_blocks = args.public_gl_uniform_block_capacity
+    instancing = args.public_gl_instancing
     if (args.public_gl_vertex_capacity or args.public_gl_draw_buffers or args.public_gl_varying_capacity or
-            args.public_gl_default_uniform_capacity or uniform_blocks):
+            args.public_gl_default_uniform_capacity or uniform_blocks or instancing):
         if args.program or args.samples:
             parser.error('the public GL draw uses its own programs and sample count')
         profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
         require(profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE),
                 'public GL capacity requires a guarded ordinary sample owner')
-        color_count = 1 if args.public_gl_vertex_capacity else 4
+        color_count = 1 if args.public_gl_vertex_capacity or instancing else 4
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_gl_vertex_capacity, owner_profile=profile, color_count=color_count,
                                 varying_capacity=args.public_gl_varying_capacity,
                                 default_uniform_capacity=args.public_gl_default_uniform_capacity,
-                                uniform_block_capacity=uniform_blocks),
+                                uniform_block_capacity=uniform_blocks, instancing=instancing),
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
+        if instancing:
+            print(f'Public GLES instancing ({instancing}) matched four instance IDs, RGBA8 pixels, '
+                  'GNY2 and observed context cleanup: PASS')
+            return
         varying = ', sixty-four perspective-interpolated components' if args.public_gl_varying_capacity else ''
         uniforms = ', both 4 KiB default uniform views' if args.public_gl_default_uniform_capacity else ''
         if uniform_blocks:
