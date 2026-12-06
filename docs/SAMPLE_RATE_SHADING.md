@@ -222,15 +222,15 @@ and publishes a smooth draw with ABI6 in the protected GFS source. Linux
 ASan/UBSan encoding checks pass against the GSS1 and GSS2 discovery records.
 The original ABI6 program also passed the protected Linux CPU submission
 bridge at 1x, 2x and 4x, verifying all 47 compiled RX words. The full-owner case
-checks the mask at each stored sample. ABI6 evaluates every smooth varying at
-the corresponding sample. The private linker rejects shaders that also read
-unqualified smooth varyings until per-input interpolation is available. An
-original linked Mesa shader with both declarations verified this rejection
-under ASan/UBSan on GSS1 and GSS2. The two-CU Verilator fragment-stage suite
+checks the mask at each stored sample. On GSS1 and GSS2, ABI6 evaluates smooth
+varyings at the corresponding sample. The private linker rejects mixed smooth
+and sample-qualified inputs on those profiles. An original linked Mesa shader
+with both declarations verified this rejection under ASan/UBSan on GSS1 and
+GSS2. The two-CU Verilator fragment-stage suite
 passed 112 executions of eight original Mesa shaders across ABI6 and ABI7.
 It checked all sample IDs at 1x, 2x and 4x, including held exports, sample
-masks, depth and the expected MRT words. Full-owner image replay of the
-sample-qualified shader remains pending.
+masks, depth and the expected MRT words. The ordinary protected draw also
+checks sample and default inputs in one linked shader.
 [Khronos sample interpolation specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_shader_multisample_interpolation.txt)
 
 The private ABI6 Gallium compiler shares the checked GUR1/GUB1 uniform emitter.
@@ -272,8 +272,8 @@ At minimum three, 2x reuses the same ABI6 upload and 1x selects ABI4.
 Returning the minimum to one restores the original ABI4 upload at 4x.
 The checks reject stale draws, verify the draw and fragment sample modes
 and exact original program bytes in the private RX mappings, and check the
-GEM references and fence during modeled CPU release. The ABI1 compatibility
-test still verifies the original 308-word VS and 301-word FS byte for byte.
+GEM references and fence during modeled CPU release. The recorded ABI1
+comparison covered the original 308-word VS and 301-word FS.
 
 The assertion-enabled two-CU GSS3 Verilator executor passed four original
 Mesa 22.3.6 minimum-rate draws at source revision `e04bae5f0`. The 4×4 triangle
@@ -591,6 +591,40 @@ with
 pixel column, the shader mask removes sample 1, and alpha-to-coverage removes
 sample 3. The oracle checks both color targets and packed depth at the
 surviving sample 2 and verifies clear storage everywhere else.
+
+## Mixed sample and default interpolation
+
+Ordinary Gallium draws on GSS3 and later evaluate unqualified perspective
+inputs at the pixel center when a sample qualifier or sample builtin
+requires per-sample shader execution. Sample-qualified inputs use their
+sample position, centroid-qualified inputs use a covered location, and
+explicit interpolation instructions select the requested location. Forced
+per-sample interpolation selects a variant that evaluates the unqualified
+inputs at sample positions. [Khronos interpolation specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_shader_multisample_interpolation.txt)
+
+The assertion-enabled dual-CU GSS4 Verilator executor at `cc825aaa0` passed
+the original Mesa ESSL draw at 1×, 2× and 4×. An indexed triangle in a 4×4
+frame distinguishes the pixel center, centroid, per-sample position and an
+explicit zero offset from a centroid-qualified input. The independent
+oracle matched shader sample position and input mask, RGBA8 and RGBA32F
+samples, and packed D24S8. GNY2, allocation guards and observed context
+cleanup passed at all three counts. ASan/UBSan preflights covered GSS3,
+GSS4 and GSS5, including the forced sample variant.
+
+Use the pinned Mesa producer and an assertion-enabled GSS4 executor.
+[Reproduction for GSS4](#raster-sample-masks)
+
+For each `SAMPLES` in `1 2 4`, set `BRIDGE` to launch
+`native-five-geometry --sample-qualifiers-live userspace/tests/native_sample_essl {ipc}/profile.bin {ipc} $SAMPLES`.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --gallium-sample-qualifiers --samples "$SAMPLES" \
+  --executor "$GSS4/executors/native-sample/executor" \
+  --executor-qualification "$GSS4/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
 
 ## Public OpenGL sample coverage and resolve
 
