@@ -5,8 +5,9 @@
 #include "mapi/glapi/glapi.h"
 
 enum { GL_ATTRIBUTES = 16, GL_ATTRIBUTE_OFFSET = 64, GL_COLOR_TARGETS = 4,
-       GL_VARYING_SLOTS = 16, GL_VARYING_VIEWPORT = 8 };
-enum gl_draw_case { GL_VERTEX_CAPACITY, GL_DRAW_BUFFERS, GL_SPARSE_DRAW_BUFFERS, GL_VARYING_CAPACITY };
+       GL_VARYING_SLOTS = 16, GL_VARYING_VIEWPORT = 8, GL_DEFAULT_VECTORS = 256 };
+enum gl_draw_case { GL_VERTEX_CAPACITY, GL_DRAW_BUFFERS, GL_SPARSE_DRAW_BUFFERS, GL_VARYING_CAPACITY,
+                    GL_DEFAULT_UNIFORM_CAPACITY };
 
 static const float gl_positions[] = {
     -1.0f, -1.0f, 0.0f, 1.0f,
@@ -29,11 +30,17 @@ static unsigned gl_color_targets(void)
 static unsigned active_gl_colors(void)
 {
     switch (gl_case) {
+    case GL_DEFAULT_UNIFORM_CAPACITY:
     case GL_VARYING_CAPACITY:
     case GL_DRAW_BUFFERS: return 0xf;
     case GL_SPARSE_DRAW_BUFFERS: return 0xa;
     default: return 1;
     }
+}
+
+static unsigned default_uniform_word(unsigned stage, unsigned index)
+{
+    return 9 + (53 * stage + 7 * index + 3 * (index / 4)) % 109;
 }
 
 static unsigned varying_component(unsigned slot, unsigned vertex, unsigned channel)
@@ -78,6 +85,21 @@ static int submit_gl_vertex_draw(unsigned long ioctl, void *argument)
     const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
     const struct opengpu_typed_fragment_state *state = (const void *)(uintptr_t)request->states;
     assert(!plan->indices.handle && state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_COLORMASK_WORD] == 15);
+    if (gl_case == GL_DEFAULT_UNIFORM_CAPACITY) {
+        const struct drm_opengpu_native_uniform_stage *stages[] = {&plan->vertex_uniforms, &plan->fragment_uniforms};
+        assert(stages[0]->defaults.handle != stages[1]->defaults.handle);
+        for (unsigned s = 0; s < ARRAY_SIZE(stages); s++) {
+            const struct drm_opengpu_compute_uniform_view *view = &stages[s]->defaults;
+            assert(!stages[s]->active_mask && view->handle > 0 && view->handle < next_bo);
+            assert(!view->offset && view->bytes == GL_DEFAULT_VECTORS * 4 * sizeof(float));
+            assert(bos[view->handle].data && bos[view->handle].size >= view->bytes);
+            for (unsigned i = 0; i < GL_DEFAULT_VECTORS * 4; i++) {
+                float actual;
+                memcpy(&actual, bos[view->handle].data + i * sizeof(float), sizeof(float));
+                assert(actual == default_uniform_word(s, i) / 256.0f);
+            }
+        }
+    }
     if (gl_case == GL_VARYING_CAPACITY) {
         const struct opengpu_native_binned_draw *draw = (const void *)(uintptr_t)request->draws;
         const unsigned mask = OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_VARYINGMASK_WORD;
@@ -208,8 +230,70 @@ static void varying_shader_sources(char vertex[1024], char fragment[1024], bool 
     assert(length > 0 && length < 1024);
 }
 
+static void default_uniform_shaders(char vertex[1024], char fragment[1024], int overflow_stage)
+{
+    int length = snprintf(vertex, 1024,
+        "attribute float a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14;"
+        "attribute vec4 a15; varying highp vec4 p0,p1,p2,p3,vFirst,vLast;"
+        "uniform highp vec4 vertexDefaults[gl_MaxVertexUniformVectors%s];"
+        "void main(){gl_Position=a15;p0=vec4(a0,a1,a2,a3);p1=vec4(a4,a5,a6,a7);"
+        "p2=vec4(a8,a9,a10,a11);p3=vec4(a12,a13,a14,0.0);"
+        "vFirst=vertexDefaults[0];vLast=vertexDefaults[gl_MaxVertexUniformVectors%s];}",
+        overflow_stage == 0 ? "+1" : "", overflow_stage == 0 ? "" : "-1");
+    assert(length > 0 && length < 1024);
+    length = snprintf(fragment, 1024,
+        "#extension GL_EXT_draw_buffers : require\n"
+        "precision highp float; varying highp vec4 p0,p1,p2,p3,vFirst,vLast;"
+        "uniform highp vec4 fragmentDefaults[gl_MaxFragmentUniformVectors%s];"
+        "void main(){vec4 v=p0+p1+p2+p3;"
+        "gl_FragData[0]=v+vFirst;gl_FragData[1]=v.yxwz+vLast;"
+        "gl_FragData[2]=fragmentDefaults[0];gl_FragData[3]=fragmentDefaults[gl_MaxFragmentUniformVectors%s];}",
+        overflow_stage == 1 ? "+1" : "", overflow_stage == 1 ? "" : "-1");
+    assert(length > 0 && length < 1024);
+}
+
+static void upload_gl_default_uniforms(GLuint program)
+{
+    const char *elements[][3] = {
+        {"vertexDefaults[0]", "vertexDefaults[255]", "vertexDefaults[256]"},
+        {"fragmentDefaults[0]", "fragmentDefaults[255]", "fragmentDefaults[256]"},
+    };
+    GLint count;
+    glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &count);
+    assert(count == 2);
+    for (GLuint i = 0; i < (GLuint)count; i++) {
+        char name[64];
+        GLint size;
+        GLenum type;
+        glGetActiveUniform(program, i, sizeof(name), NULL, &size, &type, name);
+        assert(size == GL_DEFAULT_VECTORS && type == GL_FLOAT_VEC4);
+    }
+    for (unsigned s = 0; s < ARRAY_SIZE(elements); s++) {
+        GLint first = glGetUniformLocation(program, elements[s][0]);
+        GLint last = glGetUniformLocation(program, elements[s][1]);
+        assert(first >= 0 && last >= 0 && glGetUniformLocation(program, elements[s][2]) == -1);
+        float values[GL_DEFAULT_VECTORS * 4], query[4];
+        for (unsigned i = 0; i < ARRAY_SIZE(values); i++)
+            values[i] = default_uniform_word(s, i) / 256.0f;
+        glUniform4fv(first, GL_DEFAULT_VECTORS, values);
+        glGetUniformfv(program, last, query);
+        assert(!memcmp(query, values + ARRAY_SIZE(values) - 4, sizeof(query)));
+    }
+    assert(glGetError() == GL_NO_ERROR);
+}
+
 static void gl_expected_pixel(unsigned slot, unsigned x, unsigned y, GLubyte pixel[4])
 {
+    if (gl_case == GL_DEFAULT_UNIFORM_CAPACITY) {
+        const unsigned vertex_contribution[][4] = {{28,32,36,24}, {32,28,24,36}};
+        const unsigned base = slot % 2 ? (GL_DEFAULT_VECTORS - 1) * 4 : 0;
+        for (unsigned c = 0; c < 4; c++) {
+            const unsigned total = default_uniform_word(slot / 2, base + c) +
+                (slot < 2 ? vertex_contribution[slot][c] : 0);
+            pixel[c] = (GLubyte)((255 * total + 128) / 256);
+        }
+        return;
+    }
     if (gl_case != GL_VARYING_CAPACITY) {
         const GLubyte expected[GL_COLOR_TARGETS][4] = {
             {28, 32, 36, 24}, {32, 28, 24, 36}, {36, 28, 24, 32}, {24, 28, 32, 36},
@@ -252,14 +336,23 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
         "void main(){gl_Position=a15;p0=vec4(a0,a1,a2,a3);p1=vec4(a4,a5,a6,a7);"
         "p2=vec4(a8,a9,a10,a11);p3=vec4(a12,a13,a14,0.0);}";
     const char *fragment;
-    char varying_vertex[1024], varying_fragment[1024];
+    char capacity_vertex[1024], capacity_fragment[1024];
     if (varying) {
-        varying_shader_sources(varying_vertex, varying_fragment, true);
-        glDeleteProgram(link_gl_program(varying_vertex, varying_fragment, attributes,
+        varying_shader_sources(capacity_vertex, capacity_fragment, true);
+        glDeleteProgram(link_gl_program(capacity_vertex, capacity_fragment, attributes,
                                        "too many input vectors (17 > 16)"));
-        varying_shader_sources(varying_vertex, varying_fragment, false);
-        vertex = varying_vertex;
-        fragment = varying_fragment;
+        varying_shader_sources(capacity_vertex, capacity_fragment, false);
+        vertex = capacity_vertex;
+        fragment = capacity_fragment;
+    } else if (gl_case == GL_DEFAULT_UNIFORM_CAPACITY) {
+        const char *overflow[] = {"Too many vertex shader default uniform", "Too many fragment shader default uniform"};
+        for (unsigned s = 0; s < ARRAY_SIZE(overflow); s++) {
+            default_uniform_shaders(capacity_vertex, capacity_fragment, s);
+            glDeleteProgram(link_gl_program(capacity_vertex, capacity_fragment, attributes, overflow[s]));
+        }
+        default_uniform_shaders(capacity_vertex, capacity_fragment, -1);
+        vertex = capacity_vertex;
+        fragment = capacity_fragment;
     } else if (sparse) {
         fragment = "precision highp float;void main(){gl_FragColor=vec4(0.125,0.25,0.5,1.0);}";
     } else if (gl_case == GL_DRAW_BUFFERS) {
@@ -274,6 +367,8 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
     }
     GLuint program = link_gl_program(vertex, fragment, attributes, NULL);
     glUseProgram(program);
+    if (gl_case == GL_DEFAULT_UNIFORM_CAPACITY)
+        upload_gl_default_uniforms(program);
 
     GLuint framebuffer, colors[GL_COLOR_TARGETS];
     glGenFramebuffers(1, &framebuffer);
@@ -368,6 +463,8 @@ int main(int argc, char **argv)
         gl_case = GL_SPARSE_DRAW_BUFFERS;
     else if (argc >= 2 && !strcmp(argv[1], "--varying-capacity"))
         gl_case = GL_VARYING_CAPACITY;
+    else if (argc >= 2 && !strcmp(argv[1], "--default-uniform-capacity"))
+        gl_case = GL_DEFAULT_UNIFORM_CAPACITY;
     if (gl_case != GL_VERTEX_CAPACITY) {
         argc--;
         argv++;
@@ -402,6 +499,14 @@ int main(int argc, char **argv)
     GLint varyings = 0;
     glGetIntegerv(GL_MAX_VARYING_VECTORS, &varyings);
     assert(glGetError() == GL_NO_ERROR && varyings == (argc >= 2 ? GL_VARYING_SLOTS : 8));
+    if (gl_case == GL_DEFAULT_UNIFORM_CAPACITY) {
+        GLint vertex_uniforms = 0, fragment_uniforms = 0;
+        glGetIntegerv(GL_MAX_VERTEX_UNIFORM_VECTORS, &vertex_uniforms);
+        glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS, &fragment_uniforms);
+        assert(glGetError() == GL_NO_ERROR && vertex_uniforms == GL_DEFAULT_VECTORS &&
+               fragment_uniforms == GL_DEFAULT_VECTORS);
+        printf("GLES reports %d vertex and %d fragment default uniform vectors.\n", vertex_uniforms, fragment_uniforms);
+    }
     printf("%s reports GL_MAX_VERTEX_ATTRIBS=%d, GL_MAX_DRAW_BUFFERS=%d, GL_MAX_COLOR_ATTACHMENTS=%d, "
            "GL_MAX_VARYING_VECTORS=%d\n",
            (const char *)glGetString(GL_VERSION), limit, draw_buffers, color_attachments, varyings);

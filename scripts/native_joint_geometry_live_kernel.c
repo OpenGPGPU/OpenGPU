@@ -180,6 +180,25 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
         sample_original_allocation(f, session, colors[i]);
     }
     fputc(']', f);
+    const struct drm_opengpu_compute_uniform_view *defaults[] = {
+        &plan->vertex_uniforms.defaults, &plan->fragment_uniforms.defaults,
+    };
+    if (defaults[0]->handle || defaults[1]->handle) {
+        fputs(",\"defaults\":[", f);
+        for (unsigned s = 0; s < 2; s++) {
+            if (s)
+                fputc(',', f);
+            if (!defaults[s]->handle) {
+                fputs("null", f);
+                continue;
+            }
+            fputs("{\"allocation\":", f);
+            sample_original_allocation(f, session, defaults[s]->handle);
+            fprintf(f, ",\"offset\":%llu,\"bytes\":%u}",
+                    (unsigned long long)defaults[s]->offset, defaults[s]->bytes);
+        }
+        fputc(']', f);
+    }
     run_sample_inputs(session, f, path, temporary);
 
     /* The simulator has private RAM. Restore the verified device bytes into
