@@ -448,8 +448,12 @@ The same protected path accepts sRGB RGBA8. Its standard resolve averages RGB
 in linear light and alpha as normalized linear data. A sample-zero request uses
 the four-byte unsigned integer view to copy the original encoded sample.
 Both 4× sRGB cases passed Linux ASan/UBSan preflight on GSS3, GSS4 and GSS5
-with exact source and destination view checks across four tiles. Returned
-pixels on the device remain pending for these two cases.
+on the integrated `6622a1d3f` stack. The preflight checked the exact source
+and destination views across four tiles. Both cases
+also passed protected replay on the assertion-enabled two-CU GSS4 Verilator
+host prepared at `39af89f09`. The oracle matched all 289 resolved pixels per
+case, source and destination guards, four-tile GNY2 and acknowledged context
+cleanup.
 
 Run with the pinned Mesa and Linux compiler environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
