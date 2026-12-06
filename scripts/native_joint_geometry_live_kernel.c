@@ -155,7 +155,7 @@ void native_sample_draw_live(struct native_kernel_session *session, const char *
     run_sample_inputs(session, f, path, temporary);
 }
 
-static void sample_uniform_view(FILE *f, struct native_kernel_session *session,
+static void sample_buffer_view(FILE *f, struct native_kernel_session *session,
     const struct drm_opengpu_compute_uniform_view *view)
 {
     if (!view->handle) {
@@ -168,19 +168,20 @@ static void sample_uniform_view(FILE *f, struct native_kernel_session *session,
 }
 
 void native_sample_gl_vertex_live(struct native_kernel_session *session, const char *directory,
-    const struct drm_opengpu_native_draw_plan *plan, const unsigned *colors, unsigned count)
+    const struct drm_opengpu_native_draw_plan *plan, unsigned bindings, const unsigned *colors, unsigned count)
 {
     live_set_directory(directory);
     char path[4096], *temporary;
     live_path(path, "gl-vertex-inputs.json");
     FILE *f = native_mmio_file(path, &temporary);
     live_require(f != NULL, "GL vertex input publication");
+    live_require(bindings <= OPENGPU_NATIVE_VERTEX_BINDINGS, "GL vertex binding count");
     fputs("{\"programs\":[", f);
     sample_live_program(f, session, &plan->vertex_program, "original-vs.words");
     fputc(',', f);
     sample_live_program(f, session, &plan->fragment_program, "original-fs.words");
     fputs("],\"bindings\":[", f);
-    for (unsigned i = 0; i < OPENGPU_NATIVE_VERTEX_BINDINGS; i++) {
+    for (unsigned i = 0; i < bindings; i++) {
         if (i)
             fputc(',', f);
         sample_original_allocation(f, session, plan->bindings[i].handle);
@@ -192,6 +193,10 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
         sample_original_allocation(f, session, colors[i]);
     }
     fputc(']', f);
+    if (plan->indices.handle) {
+        fputs(",\"indexView\":", f);
+        sample_buffer_view(f, session, &plan->indices);
+    }
     const struct drm_opengpu_native_uniform_stage *uniforms[] = {
         &plan->vertex_uniforms, &plan->fragment_uniforms,
     };
@@ -200,7 +205,7 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
         for (unsigned s = 0; s < 2; s++) {
             if (s)
                 fputc(',', f);
-            sample_uniform_view(f, session, &uniforms[s]->defaults);
+            sample_buffer_view(f, session, &uniforms[s]->defaults);
         }
         fputc(']', f);
     }
@@ -211,7 +216,7 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
             for (unsigned i = 0; i < OPENGPU_NATIVE_UNIFORM_BLOCKS; i++) {
                 if (i)
                     fputc(',', f);
-                sample_uniform_view(f, session, &uniforms[s]->blocks[i]);
+                sample_buffer_view(f, session, &uniforms[s]->blocks[i]);
             }
             fputc(']', f);
         }
