@@ -855,7 +855,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     ordinary = row.get('ordinaryDraw', False)
     indexed_blend = row.get('indexedBlend', False)
     advanced_blend = row.get('advancedBlend')
-    attachment_version = 2 if indexed_blend or advanced_blend or row.get('checkedTextures', False) else 1
+    varying_capacity = row.get('varyingCapacity', False)
+    attachment_version = 2 if indexed_blend or advanced_blend or varying_capacity or row.get('checkedTextures', False) else 1
     center = -0.25 if pixel_mask else -0.375
 
     def read(address, count, permission=3):
@@ -1011,9 +1012,9 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     geometry = words(job[37] + 64, 256)
     require(geometry[:8] == (0, 0, domain, 0, *identity, 0), 'wrong geometry attachment for original invocation')
     compressed_fragment_line = None
-    if indexed_blend or advanced_blend:
+    if indexed_blend or advanced_blend or varying_capacity:
         require(not any(geometry[181:211]) and not any(geometry[226:256]),
-                'blend fixture acquired unexpected stage texture bindings')
+                'original untextured fixture acquired unexpected stage texture bindings')
     elif attachment_version == 2:
         compressed_fragment_line = checked_texture_graph(memory, satp, identity, geometry, words, row)
     gng = words(geometry[12], 256)
@@ -1022,6 +1023,12 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     require(gng[:6] == (0x474e4701, 1024, 1, *identity) and
             gng[6:10] == (1 if point else 3 if domain else 2, 1, output_topology, output_vertices) and
             gng[14:16] == (16, 1) and gng[23] == 2, 'published GS program changed topology or uniform ABI')
+    if varying_capacity:
+        sources = [(1, component) for component in range(60)] + [(0, 0)] * 4
+        sources += [(1, component) for component in range(60, 64)]
+        require(gng[10:13] == (8, 64, 0) and gng[25:27] == (0xffffffff, 0xf0ffffff) and
+                tuple(zip(gng[96:232:2], gng[97:232:2])) == tuple(sources),
+                'linked GS/FS interface lost a flat component, position word or the location 14 gap')
     frame = words(job[21], 512)
     sample_mode = 2 if pixel_mask else 0
     tile_log2 = 4 if advanced_blend else 3
@@ -1434,6 +1441,26 @@ def expected_polygon_depth(*, rendered=True):
     return bytes(expected)
 
 
+def varying_capacity_color(attachment, vertex_signature):
+    # The geometry stage forwards the last vec4 of each UBO and both endpoint
+    # vec4s of its default array. The fragment groups rotate those components.
+    members = [tuple(uniform_ubo_word(binding, word) for word in range(4092, 4096))
+               for binding in range(36, 48)]
+    members += [tuple(uniform_default_word(3, word, False) for word in range(first, first + 4))
+                for first in (0, 1020)]
+    group = ((0, 3, 7, 13), (1, 5, 8), (2, 6, 9), (4, 10, 11, 12))[attachment]
+    channels = [functools.reduce(operator.xor, (members[i][(channel + i) % 4] for i in group))
+                for channel in range(4)]
+    if attachment == 3:
+        gs_defaults = members[12][0] ^ members[13][3]
+        forwarded = vertex_signature ^ STAGE_SUMS[1] ^ STAGE_SUMS[2] ^ gs_defaults
+        channels = [channel ^ forwarded for channel in channels]
+        fs_uniforms = (uniform_ubo_word(binding, 4095) for binding in range(60, 72))
+        fs_defaults = uniform_default_word(4, 0, False) ^ uniform_default_word(4, 1023, False)
+        channels[0] ^= functools.reduce(operator.xor, fs_uniforms, fs_defaults)
+    return tuple(channels)
+
+
 def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
@@ -1442,7 +1469,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False,
                    border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
                    compressed_textures=False, compressed_format_set=None, wide_raster_shape=None, polygon_offset=False,
-                   texture_extents=False):
+                   texture_extents=False, varying_capacity=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -1560,6 +1587,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
         point = tuple(channel ^ texel for channel, texel in zip(point, texture_values))
         if attachment == 3:
             point = (point[0] ^ fragment_gather, *point[1:])
+    if varying_capacity:
+        point = varying_capacity_color(attachment, signature)
     # Each GS output covers the same pixel. The FS includes the forwarded
     # primitive ID, so the final samples must contain the last primitive's ID.
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)
@@ -1879,7 +1908,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            wide_raster_shape=row.get('wideRasterShape'),
                                            polygon_offset='depth' in row,
                                            sampler_arrays=row.get('samplerArrays', False),
-                                           texture_extents=row.get('textureExtents', False))
+                                           texture_extents=row.get('textureExtents', False),
+                                           varying_capacity=row.get('varyingCapacity', False))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')
