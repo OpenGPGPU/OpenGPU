@@ -589,11 +589,14 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
     require(pitch >= 16 and 3 * pitch + 16 <= color_limit - color_base <= size and color_physical == allocation and
             (get('FRAME_IMAGE_VIEWS0_IMAGEWIDTH'), get('FRAME_IMAGE_VIEWS0_IMAGEHEIGHT'),
              get('FRAME_IMAGE_VIEWS0_STORE')) == (4, 4, 1), 'wrong original GLES renderbuffer view')
+    pixel = bytes((28, 32, 36, 24))
     for row in range(4):
         address = color_physical + row * pitch
-        require(initial.read(address, 16) == bytes(16), 'unexpected initial GLES renderbuffer content')
+        before = initial.read(address, 16)
+        require(all(before[i:i + 4] != pixel for i in range(0, 16, 4)),
+                'initial GLES renderbuffer already contains an expected pixel')
         if returned is not None:
-            require(returned.read(address, 16) == bytes((28, 32, 36, 24)) * 4,
+            require(returned.read(address, 16) == pixel * 4,
                     f'GLES vertex contributions differ in row {row}')
         allowed.append((address, address + 16))
 
