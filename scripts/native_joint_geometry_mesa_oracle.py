@@ -513,15 +513,15 @@ def compressed_mip(stage, mip, format_set=None):
     return format_id, footprint, len(block), pitch, rows * pitch, (row + padding) * (rows - 1) + row
 
 
-def check_texture_extent(memory, satp, identity, words, resource, binding, image, stage, domain):
-    stencil = domain == 1
-    target = (0, 1, 2)[domain]
-    extent = 2 if stencil else 2048
+def check_texture_extent(memory, satp, identity, words, resource, binding, image, stage, domain, *, volume):
+    stencil = domain == 1 and not volume
+    target = 3 if volume else (0, 1, 2)[domain]
+    extent = 256 if volume else 2 if stencil else 2048
+    format_id = 3 if volume else 64 if stencil else 65
     layers = 256 if stencil else 1
-    planes = (1, 256, 6)[domain]
-    block = 1 if stencil else 4
-    texel_bytes = 1 if stencil else 16
-    level_count = 1 if stencil else 12
+    block = 1 if stencil or volume else 4
+    texel_bytes = 4 if volume else 1 if stencil else 16
+    level_count = 9 if volume else 1 if stencil else 12
     levels = []
     offset = 0
     for mip in range(level_count):
@@ -529,6 +529,7 @@ def check_texture_extent(memory, satp, identity, words, resource, binding, image
         blocks = (edge + block - 1) // block
         pitch = max(64, blocks * texel_bytes)
         plane_pitch = pitch * blocks
+        planes = edge if volume else (1, 256, 6)[domain]
         last_texel = (planes - 1) * plane_pitch + (blocks - 1) * (pitch + texel_bytes)
         levels.append((edge, pitch, plane_pitch, offset, last_texel))
         offset += plane_pitch * planes
@@ -537,8 +538,8 @@ def check_texture_extent(memory, satp, identity, words, resource, binding, image
     base = image[15]
     allocation = (base, base + size, 0)
     require(binding[10:12] == (int(stencil), target) and
-            image[:18] == (0x47584901, 128, 1, *identity, binding[8], target, 64 if stencil else 65,
-                           0, level_count - 1, extent, extent, 1, layers, *allocation) and
+            image[:18] == (0x47584901, 128, 1, *identity, binding[8], target, format_id,
+                           0, level_count - 1, extent, extent, extent if volume else 1, layers, *allocation) and
             image[20:23] == (image[19] + 16 * 128, 0, 0) and
             image[23:32] == (1, 0, 1, 2, 3, 0, 0, 0, 0),
             f'stage {stage} changed its maximum texture view')
@@ -547,13 +548,19 @@ def check_texture_extent(memory, satp, identity, words, resource, binding, image
     for mip, (edge, pitch, plane_pitch, offset, _) in enumerate(levels):
         level_index = image[22] + mip
         level = words(image[19] + level_index * 128, 32)
+        footprint = 0 if block == 1 else block
         require(level == (0x47584c01, 128, 1, *identity, level_index, target, mip, *allocation,
-                          base + offset, edge, edge, 1, layers, pitch, 0, 0, 0,
-                          plane_pitch if target else 0, 0, 0, texel_bytes, 0, 0, 0,
-                          0 if stencil else block, 0 if stencil else block, 0, 0),
+                          base + offset, edge, edge, edge if volume else 1, layers, pitch, 0,
+                          plane_pitch if volume else 0, 0, plane_pitch if target and not volume else 0, 0,
+                          0, texel_bytes, 0, 0, 0, footprint, footprint, 0, 0),
                 f'stage {stage} changed its maximum texture level {mip}')
     if stencil:
         samples = [(last_texel, bytes((1 if stage == 4 else 128 + stage,)))]
+    elif volume:
+        samples = [
+            (levels[0][4], bytes((255, 64, 32, 255))),
+            (last_offset + last_texel, bytes((32, 192, 128, 255))),
+        ]
     else:
         header = bytes.fromhex('fcfdffffffffffff')
         samples = [
@@ -566,7 +573,7 @@ def check_texture_extent(memory, satp, identity, words, resource, binding, image
                 f'stage {stage} changed the last original texel or its guard')
     sampler = words(resource[14] + binding[9] * 64, 16)
     require(sampler == (0x47585301, 64, 1, *identity, binding[9], 0 if stencil else 2,
-                        0, 1, 1, 0, 0, bits(float(level_count - 1)), 0, 0),
+                        0, 1, 1, int(volume), 0, bits(float(level_count - 1)), 0, 0),
             f'stage {stage} changed the maximum texture sampler')
     return address
 
@@ -586,7 +593,8 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
     shadow = row.get('shadowGatherTextures', False)
     ordinary = row.get('ordinaryDraw', False)
     if ordinary:
-        require(sum((sampler_arrays, buffers, multisample, layered, gather, border, shadow, compressed, texture_extents)) == 1,
+        require(sum((sampler_arrays, buffers, multisample, layered, gather, border, shadow, compressed,
+                     bool(texture_extents))) == 1,
                 'unexpected ordinary texture fixture')
         units = tuple(range(16)) if sampler_arrays else (0,)
     else:
@@ -621,14 +629,16 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     f'checked stage {stage} changed binding {unit}')
             image = words(resource[11] + binding[8] * 128, 32)
             if texture_extents:
-                address = check_texture_extent(memory, satp, identity, words, resource, binding, image, stage, domain)
-                if domain == 1:
+                volume = texture_extents == 'volume'
+                address = check_texture_extent(memory, satp, identity, words, resource, binding, image, stage, domain,
+                                               volume=volume)
+                if domain == 1 and not volume:
                     require(address not in ordinary_pages, 'stencil stages lost their distinct original views')
                     ordinary_pages.add(address)
                 else:
                     if original_page is None:
                         original_page = address
-                    require(address == original_page, 'stages lost their shared read-only ASTC texture')
+                    require(address == original_page, 'stages lost their shared read-only texture')
                 continue
             level = words(image[19] + image[22] * 128, 32)
             target, kind, format_id, width, height, layers = 0, 0, 3, 1, 1, 1
@@ -1314,10 +1324,11 @@ def verify_layered_programs(code, domain):
                 f'original texture program emitted the wrong layered operations for stage {stage}')
 
 
-def verify_texture_extent_programs(code, domain):
+def verify_texture_extent_programs(code, domain, *, volume=False):
     require(len(code) == 5 and domain in range(3), 'incomplete maximum texture program set')
     for stage, program in enumerate(code):
-        function = 5 if domain == 1 else 4
+        fetch = stage in (0, 2) if volume else domain == 1
+        function = 5 if fetch else 4
         expected = [(function, component) for component in range(4)]
         if stage == 3:
             expected.extend((6, component) for component in range(3 if domain == 1 else 2))
@@ -1496,7 +1507,10 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                 fragment_gather = green
         elif texture_extents:
             require(tessellation_domain in range(3), 'texture extent needs its original draw domain')
-            if tessellation_domain == 1:
+            if texture_extents == 'volume':
+                texture_values = (bits(64 / 255), bits(128 / 255), 256, bits(64 / 255))
+                fragment_gather = bits(192 / 255)
+            elif tessellation_domain == 1:
                 texture_values = (133, 131, 256, 128)
                 fragment_gather = 129
             else:

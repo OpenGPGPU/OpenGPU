@@ -124,7 +124,7 @@ static inline bool opengpu_gallium_sampled_mip_format(enum pipe_format format,
     if (opengpu_gallium_compressed_sampler_format(format) >= 0)
         return target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY ||
             target == PIPE_TEXTURE_CUBE || target == PIPE_TEXTURE_CUBE_ARRAY;
-    return (target == PIPE_TEXTURE_CUBE_ARRAY && format == PIPE_FORMAT_R8G8B8A8_UNORM) ||
+    return ((target == PIPE_TEXTURE_CUBE_ARRAY || target == PIPE_TEXTURE_3D) && format == PIPE_FORMAT_R8G8B8A8_UNORM) ||
         (target == PIPE_TEXTURE_2D && (format == PIPE_FORMAT_R8G8B8A8_UINT || format == PIPE_FORMAT_R9G9B9E5_FLOAT)) ||
         ((target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) && format == PIPE_FORMAT_S8_UINT) ||
         ((target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY || target == PIPE_TEXTURE_CUBE_ARRAY) &&
@@ -135,17 +135,22 @@ static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource
     struct opengpu_image_layout *out)
 {
     if (!opengpu_gallium_sampled_mip_format(r->format, r->target, r->nr_samples, r->nr_storage_samples, r->bind) ||
-        !r->width0 || r->width0 > 2048 || !r->height0 || r->height0 > 2048 || r->depth0 != 1 ||
+        !r->width0 || r->width0 > 2048 || !r->height0 || r->height0 > 2048 ||
         !r->array_size || r->array_size > 256 || r->last_level >= 16)
         return false;
     const bool cube = r->target == PIPE_TEXTURE_CUBE;
     const bool cube_array = r->target == PIPE_TEXTURE_CUBE_ARRAY;
+    const bool volume = r->target == PIPE_TEXTURE_3D;
+    if (volume ? (!r->depth0 || r->depth0 > 256 || r->width0 > 256 || r->height0 > 256 ||
+                  r->array_size != 1) : r->depth0 != 1)
+        return false;
     if ((r->target == PIPE_TEXTURE_2D && r->array_size != 1) ||
         (cube && r->array_size != 6) ||
         ((cube || cube_array) && (r->width0 != r->height0 || r->array_size % 6)))
         return false;
     const unsigned target = cube ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE :
         cube_array ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY :
+        volume ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_3D :
         r->target == PIPE_TEXTURE_2D_ARRAY ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY :
         OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
     int format = opengpu_gallium_compressed_sampler_format(r->format);
@@ -162,21 +167,23 @@ static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource
         .target = target, .levels = r->last_level + 1,
     };
     for (unsigned i = 0; i < layout.levels; ++i) {
-        unsigned width = r->width0 >> i, height = r->height0 >> i;
-        if (!width && !height)
+        unsigned width = r->width0 >> i, height = r->height0 >> i, depth = r->depth0 >> i;
+        if (!width && !height && !depth)
             return false;
         if (!width) width = 1;
         if (!height) height = 1;
+        if (!depth) depth = 1;
         const unsigned columns = opengpu_gallium_block_count(width, layout.block_width);
         const unsigned rows = opengpu_gallium_block_count(height, layout.block_height);
         const unsigned row = (columns * layout.block_bytes + 63u) & ~63u;
         const unsigned plane = row * rows;
-        const uint64_t bytes = (uint64_t)plane * r->array_size;
+        const unsigned planes = volume ? depth : r->array_size;
+        const uint64_t bytes = (uint64_t)plane * planes;
         if (bytes > 128u * 1024u * 1024u - layout.bytes)
             return false;
         layout.level[i] = (struct opengpu_image_level){
-            .offset = layout.bytes, .width = width, .height = height, .depth = 1,
-            .layers = (cube || cube_array) ? r->array_size / 6u : r->array_size, .planes = r->array_size,
+            .offset = layout.bytes, .width = width, .height = height, .depth = depth,
+            .layers = (cube || cube_array) ? r->array_size / 6u : r->array_size, .planes = planes,
             .row_pitch = row, .plane_pitch = plane,
         };
         layout.bytes += bytes;

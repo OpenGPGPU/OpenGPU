@@ -186,7 +186,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         elif layered_textures:
             build_recipe += ' --geometry-layered-textures'
         elif texture_extents:
-            build_recipe += ' --geometry-texture-extents'
+            build_recipe += ' --geometry-volume-extent' if texture_extents == 'volume' else ' --geometry-texture-extents'
         elif multisample_textures:
             build_recipe += ' --geometry-multisample-textures'
         elif border_textures:
@@ -239,7 +239,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         elif layered_textures:
             operation = 'ordinary-layered-textures'
         elif texture_extents:
-            operation = 'ordinary-texture-extents'
+            operation = 'ordinary-volume-extent' if texture_extents == 'volume' else 'ordinary-texture-extents'
         elif gather_textures:
             operation = 'ordinary-gather-textures'
         elif compressed_textures:
@@ -254,7 +254,9 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                 operation += '-attributes'
         else:
             operation = 'ordinary-attribute-capacity' if attribute_capacity else 'ordinary-draw'
-        recipe += f' --{operation}-{ordinary_domain}'
+        recipe += f' --{operation}'
+        if texture_extents != 'volume':
+            recipe += f'-{ordinary_domain}'
     elif buffer_textures:
         recipe += ' --buffer-textures'
     elif gather_textures:
@@ -539,7 +541,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         row['shadowGatherTextures'] = shadow_gather_textures
                         row['layeredTextures'] = layered_textures
                         if texture_extents:
-                            row['textureExtents'] = True
+                            row['textureExtents'] = texture_extents
                         row['multisampleTextures'] = multisample_textures
                         row['borderTextures'] = border_textures
                         row['samplerArrays'] = sampler_arrays
@@ -580,7 +582,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     if layered_textures:
                         verify_layered_programs(code, row['domain'])
                     if texture_extents:
-                        verify_texture_extent_programs(code, row['domain'])
+                        verify_texture_extent_programs(code, row['domain'], volume=texture_extents == 'volume')
                     if multisample_textures:
                         verify_multisample_programs(code, row['domain'])
                     if border_textures:
@@ -804,6 +806,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                          compressed_textures or texture_extents)
     require(not texture_extents or (ordinary_domain is not None and verilator),
             'texture extents require an ordinary Gallium draw and a prepared Verilator executor')
+    require(texture_extents != 'volume' or ordinary_domain == 1, 'the volume extent uses the triangle draw')
     require(not shadow_gather_textures or ordinary_domain is not None,
             'shadow gather requires the ordinary Gallium draw fixture')
     require(not compressed_textures or (ordinary_domain is not None and verilator),
@@ -1158,6 +1161,8 @@ def main():
                          help='replay Gallium float and integer border colors on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-texture-extents', choices=MESA_DOMAINS,
                          help='replay the last texels of 2048-square 2D and cube mips or a 256-layer stencil array')
+    fixture.add_argument('--ordinary-volume-extent', action='store_true',
+                         help='replay the last texels of a 256-cube volume and its mip tail')
     fixture.add_argument('--ordinary-attribute-capacity', choices=MESA_DOMAINS,
                          help='use all 16 vertex attribute slots in ordinary Gallium draw_vbo')
     fixture.add_argument('--original-feedback', choices=MESA_DOMAINS,
@@ -1219,14 +1224,15 @@ def main():
                      ordinary_arrays or args.ordinary_buffer_textures or
                      args.ordinary_multisample_textures or args.ordinary_layered_textures or
                      args.ordinary_gather_textures or args.ordinary_shadow_gather_textures or
-                     args.ordinary_border_textures or args.ordinary_compressed_textures or args.ordinary_texture_extents)
+                     args.ordinary_border_textures or args.ordinary_compressed_textures or args.ordinary_texture_extents or
+                     ('triangle' if args.ordinary_volume_extent else None))
     sampler_arrays = args.sampler_arrays or ordinary_arrays is not None
     buffer_textures = args.buffer_textures or args.ordinary_buffer_textures is not None
     multisample_textures = args.multisample_textures or args.ordinary_multisample_textures is not None
     layered_textures = args.layered_textures or args.ordinary_layered_textures is not None
     gather_textures = args.gather_textures or args.ordinary_gather_textures is not None
     compressed_textures = args.ordinary_compressed_textures is not None
-    texture_extents = args.ordinary_texture_extents is not None
+    texture_extents = 'volume' if args.ordinary_volume_extent else args.ordinary_texture_extents is not None
     shadow_gather_textures = args.ordinary_shadow_gather_textures is not None
     border_textures = args.border_textures or args.ordinary_border_textures is not None
     indexed_blend = args.ordinary_indexed_blend is not None
@@ -1304,7 +1310,7 @@ def main():
     if compressed_textures and not args.verilator:
         parser.error('--ordinary-compressed-textures requires --verilator')
     if texture_extents and not args.verilator:
-        parser.error('--ordinary-texture-extents requires --verilator')
+        parser.error('ordinary texture extent cases require --verilator')
     if args.compressed_format_set is not None and not compressed_textures:
         parser.error('--compressed-format-set requires --ordinary-compressed-textures')
     if args.verilator and (args.build_only or not (textures or indexed_blend or advanced_blend)):
@@ -1379,7 +1385,8 @@ def main():
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked all 16 vertex attributes, 16 sampler bindings '
               'and 12 uniform blocks per graphics stage, four multisampled attachments and retirement on GJP5.')
     elif texture_extents:
-        shape = ('2048×2048 ASTC 2D', '256-layer stencil array', '2048×2048 ASTC cube')[ordinary_domain]
+        shape = ('256×256×256 RGBA8' if texture_extents == 'volume' else
+                 ('2048×2048 ASTC 2D', '256-layer stencil array', '2048×2048 ASTC cube')[ordinary_domain])
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked {shape} last texels, '
               'four multisampled attachments and acknowledged retirement on GJP5.')
     elif ordinary_domain is not None and textures:
