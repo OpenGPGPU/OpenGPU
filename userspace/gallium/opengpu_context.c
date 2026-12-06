@@ -5681,10 +5681,15 @@ done:
     return status;
 }
 
-static bool uses_native_sample_draw(struct opengpu_context *ctx)
+static bool uses_native_sample_draw(struct opengpu_context *ctx, const struct pipe_draw_info *info)
 {
     if (!ctx->native_sample_cache || !opengpu_screen_sample_runtime(ctx->base.screen))
         return false;
+    if (info->instance_count != 1 || info->start_instance)
+        return true;
+    for (unsigned i = 0; i < ctx->nr_ve; ++i)
+        if (ctx->ve[i].instance_divisor)
+            return true;
     /* The legacy render job only maps color slot zero. */
     for (unsigned i = 0; i < ARRAY_SIZE(ctx->cbufs); ++i)
         if (ctx->cbufs[i] && (i > 0 || opengpu_resource(ctx->cbufs[i]->texture)->joint_color))
@@ -5693,6 +5698,45 @@ static bool uses_native_sample_draw(struct opengpu_context *ctx)
         return true;
     return (ctx->sample_shaders[0] && ctx->sample_shaders[0]->joint_only) ||
            (ctx->sample_shaders[1] && ctx->sample_shaders[1]->joint_only);
+}
+
+static int submit_sample_client_indices(struct opengpu_context *ctx, const struct pipe_draw_info *info,
+    const struct pipe_draw_start_count_bias *draw, unsigned token)
+{
+    if (!draw->count || !info->instance_count)
+        return 0;
+
+    unsigned size = info->index_size;
+    uint64_t start = (uint64_t)draw->start * size;
+    uint64_t bytes = (uint64_t)draw->count * size;
+    uintptr_t address = (uintptr_t)info->index.user;
+    if ((size != 1 && size != 2 && size != 4) || !address ||
+        bytes > UINT_MAX || start > UINTPTR_MAX - address ||
+        bytes > UINTPTR_MAX - address - start) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    struct pipe_resource *indices = NULL;
+    unsigned offset = 0;
+    u_upload_data(ctx->base.stream_uploader, 0, bytes, 4, (const void *)(address + start), &offset, &indices);
+    u_upload_unmap(ctx->base.stream_uploader);
+    if (!indices) {
+        errno = ENOMEM;
+        return -1;
+    }
+
+    struct pipe_draw_info uploaded = *info;
+    struct pipe_draw_start_count_bias bound_draw = *draw;
+    uploaded.has_user_indices = false;
+    uploaded.take_index_buffer_ownership = false;
+    uploaded.index.resource = indices;
+    bound_draw.start = offset / size;
+    int result = submit_sample_draw(ctx, &uploaded, &bound_draw, token);
+    int saved = errno;
+    pipe_resource_reference(&indices, NULL);
+    errno = saved;
+    return result;
 }
 
 static void draw_native_samples(struct pipe_context *pipe, const struct pipe_draw_info *info,
@@ -5705,7 +5749,10 @@ static void draw_native_samples(struct pipe_context *pipe, const struct pipe_dra
     }
     for (unsigned i = 0; i < num_draws; ++i) {
         unsigned token = drawid_offset + (info->increment_draw_id ? i : 0);
-        if (submit_sample_draw(octx(pipe), info, draws + i, token)) {
+        int result = info->has_user_indices
+            ? submit_sample_client_indices(octx(pipe), info, draws + i, token)
+            : submit_sample_draw(octx(pipe), info, draws + i, token);
+        if (result) {
             gpu_failed("native sample submission or retirement failed");
             return;
         }
@@ -5876,7 +5923,7 @@ static void draw_vbo(struct pipe_context *pipe,
     } else if (octx(pipe)->joint_target_count || octx(pipe)->joint_feedback_error) {
         reject("joint stream output requires PATCHES");
         body = NULL;
-    } else if (uses_native_sample_draw(octx(pipe))) {
+    } else if (uses_native_sample_draw(octx(pipe), info)) {
         body = draw_native_samples;
     }
 #endif
