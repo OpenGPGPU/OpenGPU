@@ -7,6 +7,7 @@
 #include "opengpu_native_texture_tgsi.h"
 #include "opengpu_native_sample_transport_features.h"
 #include "opengpu_typed_fragment_state_abi.h"
+#include "opengpu_uniform_abi.h"
 #include "pipe/p_defines.h"
 #include "tgsi/tgsi_parse.h"
 #include <limits.h>
@@ -37,6 +38,7 @@ struct build {
     bool broadcast_color;
     uint32_t address_decl;
     bool sampler_address_defined;
+    unsigned uniform_address, uniform_selector;
     unsigned temp_decl[32], temp[32][4], next;
     unsigned constants[13], first[13], last[13];
     unsigned input[32][4], output[32][4], input_decl[32], output_decl[32], written[32];
@@ -132,29 +134,33 @@ static void merge_mask(struct build *b, unsigned to, unsigned selected, unsigned
     word(b, vec(0x17, 0, to, selected, other) & ~(1u << 25));
 }
 
-static int sources(unsigned op, bool v2, bool tessellation_vertex, bool geometry_vertex,
-    bool fragment_interpolation, bool ordinary_fragment)
+static bool uniform_indirect_index(const struct tgsi_ind_register *index)
+{
+    return index->File == TGSI_FILE_ADDRESS && index->Index == 0 &&
+        !index->Swizzle && !index->ArrayID;
+}
+
+static int sources(unsigned op, bool v2, bool fragment_interpolation, bool ordinary_fragment)
 {
     if (ordinary_fragment) {
         if (op == TGSI_OPCODE_KILL) return 0;
         if (op == TGSI_OPCODE_KILL_IF) return 1;
-        if (compare_opcode(op).function) return 2;
     }
+    if (compare_opcode(op).function) return 2;
     switch (op) {
     case TGSI_OPCODE_END: return 0;
     case TGSI_OPCODE_MOV: return 1;
     case TGSI_OPCODE_INTERP_CENTROID: return v2 ? 1 : -1;
     case TGSI_OPCODE_INTERP_SAMPLE: case TGSI_OPCODE_INTERP_OFFSET:
         return fragment_interpolation ? 2 : -1;
-    case TGSI_OPCODE_ADD: return v2 || tessellation_vertex || geometry_vertex ? 2 : -1;
+    case TGSI_OPCODE_ADD: case TGSI_OPCODE_MUL: return 2;
+    case TGSI_OPCODE_UCMP: case TGSI_OPCODE_MAD: case TGSI_OPCODE_FMA: return 3;
     case TGSI_OPCODE_UADD: case TGSI_OPCODE_UMUL: case TGSI_OPCODE_XOR:
     case TGSI_OPCODE_AND: case TGSI_OPCODE_OR: case TGSI_OPCODE_SHL: case TGSI_OPCODE_USHR: return 2;
     default:
-        if (tessellation_vertex && op == TGSI_OPCODE_MUL) return 2;
         if(v2){
-            if(op==TGSI_OPCODE_UCMP||op==TGSI_OPCODE_MAD||op==TGSI_OPCODE_FMA)return 3;
             if(op==TGSI_OPCODE_U2F||op==TGSI_OPCODE_I2F||op==TGSI_OPCODE_F2U||op==TGSI_OPCODE_F2I)return 1;
-            if(op==TGSI_OPCODE_MUL||op==TGSI_OPCODE_ISHR)return 2;
+            if(op==TGSI_OPCODE_ISHR)return 2;
         }
         return -1;
     }
@@ -190,7 +196,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
             const bool system_value = d.File == TGSI_FILE_SYSTEM_VALUE && (v2 || tessellation_vertex);
             const bool sampler_view = checked_texture && d.File == TGSI_FILE_SAMPLER_VIEW;
             const bool sampler = checked_texture && d.File == TGSI_FILE_SAMPLER;
-            const bool address = checked_texture && d.File == TGSI_FILE_ADDRESS;
+            const bool address = d.File == TGSI_FILE_ADDRESS;
             if ((v2&&d.Local) || d.Array || d.Atomic || d.Padding || d.MemType ||
                 n != 2u + d.Dimension + d.Semantic + d.Interpolate + sampler_view) return -1;
             if (d.File == TGSI_FILE_CONSTANT) {
@@ -227,10 +233,9 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
             const bool conditional_discard = i.Opcode == TGSI_OPCODE_KILL_IF;
             const bool no_destination = i.Opcode == TGSI_OPCODE_END || i.Opcode == TGSI_OPCODE_KILL || conditional_discard;
             int count = texture ? (int)opengpu_checked_texture_sources(i.Opcode) :
-                checked_texture && i.Opcode == TGSI_OPCODE_UARL ? 1 :
+                i.Opcode == TGSI_OPCODE_UARL ? 1 :
                 checked_texture && i.Opcode == TGSI_OPCODE_UMIN ? 2 :
-                sources(i.Opcode, v2, tessellation_vertex,
-                        !stage && next_stage == PIPE_SHADER_GEOMETRY, fragment_interpolation, ordinary_fragment);
+                sources(i.Opcode, v2, fragment_interpolation, ordinary_fragment);
             n = i.NrTokens + 1;
             if (count < 0 || i.NumSrcRegs != (unsigned)count || i.NumDstRegs != !no_destination ||
                 (i.Precise && v2 && !exact_fragment_operation(i.Opcode)) || i.Saturate || i.Label || (i.Texture && !texture) || i.Memory || i.Padding || n > end - pos)
@@ -256,10 +261,12 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
                 if (!conditional_discard && (s.Absolute || s.Negate)) return -1;
                 if (s.Indirect) {
                     struct tgsi_ind_register index;
-                    if (!texture || k + 1 != i.NumSrcRegs || s.File != TGSI_FILE_SAMPLER || q >= pos + n)
+                    const bool sampler = texture && k + 1 == i.NumSrcRegs && s.File == TGSI_FILE_SAMPLER;
+                    if (q >= pos + n)
                         return -1;
                     memcpy(&index, t + q++, 4);
-                    if (!opengpu_checked_sampler_indirect(&index)) return -1;
+                    if (sampler ? !opengpu_checked_sampler_indirect(&index) :
+                        (s.File != TGSI_FILE_CONSTANT || !uniform_indirect_index(&index))) return -1;
                 }
                 if (s.File == TGSI_FILE_CONSTANT) {
                     struct tgsi_dimension d; if (!s.Dimension || q >= pos + n) return -1;
@@ -348,7 +355,7 @@ static int declaration(struct build *b, const struct tgsi_full_declaration *d)
     if (!mask || first > last) return -1;
     switch (d->Declaration.File) {
     case TGSI_FILE_ADDRESS:
-        if (!b->texture || last > OPENGPU_CHECKED_SAMPLER_ADDRESS || !(mask & 1u) ||
+        if (last > (b->texture ? OPENGPU_CHECKED_SAMPLER_ADDRESS : 0) || !(mask & 1u) ||
             d->Declaration.Semantic || d->Declaration.Interpolate || d->Declaration.Local)
             return -1;
         for (unsigned i = first; i <= last; ++i) {
@@ -477,6 +484,36 @@ static unsigned source_component(const struct tgsi_src_register *s,unsigned chan
     const unsigned swizzle[] = {s->SwizzleX,s->SwizzleY,s->SwizzleZ,s->SwizzleW};
     return swizzle[channel];
 }
+
+static int load_indirect_uniform(struct build *b, unsigned destination, unsigned slot,
+                                 unsigned base, unsigned component)
+{
+    if (!b->uniform_address)
+        return -1;
+    if (!b->uniform_selector) {
+        if (b->next > 21)
+            return -1;
+        b->uniform_selector = b->next++;
+    }
+    /* Clamp the signed relative index before scaling. Replace any clamped
+     * lane with an aligned offset past the checked view. */
+    scalar(b, 10, (uint32_t)((int)b->first[slot] - (int)base));
+    word(b, vec(0x07, 4, destination, 10, b->uniform_address));
+    scalar(b, 10, (uint32_t)((int)b->last[slot] - (int)base));
+    word(b, vec(0x05, 4, destination, 10, destination));
+    word(b, vec(0x19, 0, 0, b->uniform_address, destination));
+    word(b, vec(0x25, 3, destination, 4, destination));
+    if (base || component) {
+        scalar(b, 10, base * 16 + component * 4);
+        word(b, vec(0, 4, destination, 10, destination));
+    }
+    scalar(b, 10, OPENGPU_UNIFORM_BLOCK_BYTES);
+    word(b, vec(0x17, 4, destination, 10, destination) & ~(1u << 25));
+    splat(b, b->uniform_selector, slot ? slot - 1 : OPENGPU_UNIFORM_DEFAULT_BLOCK);
+    custom1_vector(b, 7, 0, destination, b->uniform_selector, destination);
+    return 0;
+}
+
 static int source(struct build *b, const struct tgsi_full_src_register *s, unsigned channel, unsigned to, bool centroid)
 {
     unsigned c = source_component(&s->Register,channel);
@@ -487,10 +524,16 @@ static int source(struct build *b, const struct tgsi_full_src_register *s, unsig
     switch (s->Register.File) {
     case TGSI_FILE_CONSTANT: {
         unsigned slot = s->Dimension.Index, bytes = (unsigned)i * 16 + c * 4 + 4;
-        if (!(b->constants[slot] & (1u << c)) || (unsigned)i < b->first[slot] || (unsigned)i > b->last[slot]) return -1;
-        scalar(b, 11, slot ? slot - 1 : 31); scalar(b, 12, bytes - 4);
-        word(b, 7u << 25 | 12u << 20 | 11u << 15 | 13u << 7 | 0x0bu);
-        word(b, vec(0x17, 4, to, 13, 0));
+        if (!(b->constants[slot] & (1u << c))) return -1;
+        if (s->Register.Indirect) {
+            if (load_indirect_uniform(b, to, slot, i, c)) return -1;
+            bytes = b->last[slot] * 16 + c * 4 + 4;
+        } else {
+            if ((unsigned)i < b->first[slot] || (unsigned)i > b->last[slot]) return -1;
+            scalar(b, 11, slot ? slot - 1 : 31); scalar(b, 12, bytes - 4);
+            word(b, 7u << 25 | 12u << 20 | 11u << 15 | 13u << 7 | 0x0bu);
+            word(b, vec(0x17, 4, to, 13, 0));
+        }
         if (b->p.constant_bytes[slot] < bytes) b->p.constant_bytes[slot] = bytes;
         return 0;
     }
@@ -698,10 +741,24 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     unsigned interpolation=0;
     if (i < 0 || i >= 32 || !mask) return -1;
     if (op == TGSI_OPCODE_UARL) {
-        if (dst->File != TGSI_FILE_ADDRESS || i != OPENGPU_CHECKED_SAMPLER_ADDRESS || mask != 1u ||
-            !(b->address_decl & (1u << i)) || source(b, in->Src, 0, SAMPLER_ADDRESS_VECTOR, false))
+        if (dst->File != TGSI_FILE_ADDRESS || mask != 1u || !(b->address_decl & (1u << i)))
             return -1;
-        b->sampler_address_defined = true;
+        if (!i) {
+            if (source(b, in->Src, 0, 26, false))
+                return -1;
+            if (!b->uniform_address) {
+                if (b->next > 21)
+                    return -1;
+                b->uniform_address = b->next++;
+            }
+            copy(b, b->uniform_address, 26);
+        } else if (i == OPENGPU_CHECKED_SAMPLER_ADDRESS && b->texture) {
+            if (source(b, in->Src, 0, SAMPLER_ADDRESS_VECTOR, false))
+                return -1;
+            b->sampler_address_defined = true;
+        } else {
+            return -1;
+        }
         return 0;
     }
     unsigned declared = dst->File == TGSI_FILE_TEMPORARY ? b->temp_decl[i] :
@@ -728,10 +785,9 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         if(source(b,&in->Src[1],0,28,false) ||
             (interpolation==interpolation_offset && source(b,&in->Src[1],1,29,false)))return -1;
         break;
-    case TGSI_OPCODE_ADD:
-        if (!b->v2 && !b->geometry_vertex && !b->tessellation_vertex) return -1;
-        f3 = 1;
-        break;
+    case TGSI_OPCODE_ADD: f3 = 1; break;
+    case TGSI_OPCODE_MUL: fn = 0x24; f3 = 1; break;
+    case TGSI_OPCODE_UCMP: case TGSI_OPCODE_MAD: case TGSI_OPCODE_FMA: break;
     case TGSI_OPCODE_UADD: break;
     case TGSI_OPCODE_UMIN: if (!b->texture) return -1; fn = 0x04; break;
     case TGSI_OPCODE_UMUL: fn = 0x25; f3 = 2; break;
@@ -742,17 +798,10 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     case TGSI_OPCODE_USHR: fn = 0x28; break;
     default:
         if (compare.function) break;
-        /* Explicit NEXT_TCS arithmetic is separate from FS metadata. Legacy
-         * VS->FS entry points keep their original integer-only acceptance. */
-        if(!b->v2){
-            if (!b->tessellation_vertex || (op != TGSI_OPCODE_ADD && op != TGSI_OPCODE_MUL)) return -1;
-            f3=1;if(op==TGSI_OPCODE_MUL)fn=0x24;break;
-        }
+        if(!b->v2)return -1;
         switch(op){
-        case TGSI_OPCODE_UCMP:case TGSI_OPCODE_MAD:case TGSI_OPCODE_FMA:break;
         case TGSI_OPCODE_U2F:convert=2;break;case TGSI_OPCODE_I2F:convert=3;break;
         case TGSI_OPCODE_F2U:convert=6;break;case TGSI_OPCODE_F2I:convert=7;break;
-        case TGSI_OPCODE_MUL:fn=0x24;f3=1;break;
         case TGSI_OPCODE_ISHR:fn=0x29;break;default:return -1;
         }
     }
