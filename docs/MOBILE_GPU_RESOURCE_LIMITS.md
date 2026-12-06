@@ -171,6 +171,34 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
 "$OUT/native-five-geometry" --image-extent-preflight
 ```
 
+### Combined graphics resources
+
+The pinned Mesa ASan/UBSan preflight accepts one ordinary Gallium `PATCHES`
+draw per tessellation domain (isolines, triangles and quads) with all 16
+vertex attributes, 16 samplers at API units 80–95 per stage, 12 uniform
+blocks and 1,024 default components per stage, and four multisampled color
+attachments. The independent capture checker verifies the five original
+programs, descriptor ranges, permissions, and the four writable backings.
+The checked vertex emitter uses the allocated temporary registers directly,
+keeping these vertex programs within the existing 512-word limit. This
+preflight stops before device execution. Image comparison and retirement
+require the GJP5 replay.
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+  --geometry-pixel-mask --geometry-attribute-capacity --geometry-sampler-arrays --build "$OUT"
+for domain in 0 1 2; do
+  mkdir -p "$OUT/domain-$domain"
+  "$OUT/native-five-geometry" "$OUT/sources" --cpu-preflight "$OUT/domain-$domain" \
+    "--ordinary-sampler-array-attributes-$domain"
+done
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --executor-build "$GJP5/verilator" --dut-dir "$GJP5/rtl" --timeout 10800 \
+    --ordinary-sampler-array-attributes "$domain"
+done
+```
+
 ## F: framebuffer and viewport extent — partial
 
 [GNC2](NATIVE_BINNED_GRAPHICS_PIPELINE.md) reports the configured frame extent;

@@ -476,6 +476,20 @@ static int source(struct build *b, const struct tgsi_full_src_register *s, unsig
     default: return -1;
     }
 }
+
+static unsigned alu_source(struct build *b, const struct tgsi_full_src_register *s,
+    unsigned channel, unsigned scratch, bool centroid)
+{
+    if (b->tessellation_vertex && b->texture && s->Register.File == TGSI_FILE_TEMPORARY) {
+        /* ALU results stay in scratch until all source channels have been read. */
+        const int i = s->Register.Index;
+        if (i < 0 || i >= 32)
+            return 0;
+        return b->temp[i][source_component(&s->Register, channel)];
+    }
+    return source(b, s, channel, scratch, centroid) ? 0 : scratch;
+}
+
 static int interpolation_source(struct build *b, const struct tgsi_src_register *s,
     unsigned channel, unsigned to, unsigned mode)
 {
@@ -719,26 +733,29 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
             if (source(b, &in->Src[0], c, 22 + c, false)) return -1;
             continue;
         }
-        if (source(b, &in->Src[0], c, 26, centroid)) return -1;
-        if (op == TGSI_OPCODE_MOV || centroid) copy(b, 22 + c, 26);
+        const unsigned first = alu_source(b, &in->Src[0], c, 26, centroid);
+        if (!first) return -1;
+        if (op == TGSI_OPCODE_MOV || centroid) copy(b, 22 + c, first);
         else if (compare.function) {
-            if (source(b, &in->Src[1], c, 27, false)) return -1;
+            const unsigned second = alu_source(b, &in->Src[1], c, 27, false);
+            if (!second) return -1;
             splat(b, 28, UINT32_MAX);
             splat(b, 29, 0);
             copy(b, 22 + c, 29);
-            compare_mask(b, compare, 26, 27);
+            compare_mask(b, compare, first, second);
             merge_mask(b, 22 + c, 28, 29);
         } else if(op==TGSI_OPCODE_UCMP){
             if(source(b,&in->Src[1],c,27,false)||source(b,&in->Src[2],c,28,false))return -1;
-            copy(b,22+c,28);word(b,vec(0x19,3,0,0,26));word(b,vec(23,0,22+c,27,28)&~(1u<<25));
+            copy(b,22+c,28);word(b,vec(0x19,3,0,0,first));word(b,vec(23,0,22+c,27,28)&~(1u<<25));
         }else if(op==TGSI_OPCODE_MAD){
             if(source(b,&in->Src[1],c,27,false)||source(b,&in->Src[2],c,28,false))return -1;
-            word(b,vec(0x24,1,22+c,27,26));
+            word(b,vec(0x24,1,22+c,27,first));
             word(b,vec(0,1,22+c,28,22+c));
-        }else if(convert!=99)word(b,vec(0x12,1,22+c,convert,26));
+        }else if(convert!=99)word(b,vec(0x12,1,22+c,convert,first));
         else {
-            if (source(b, &in->Src[1], c, 27, false)) return -1;
-            word(b, vec(fn, f3, 22 + c, 27, 26));
+            const unsigned second = alu_source(b, &in->Src[1], c, 27, false);
+            if (!second) return -1;
+            word(b, vec(fn, f3, 22 + c, second, first));
         }
     }
     for (unsigned c = 0; c < 4; c++) if (mask & (1u << c)) {

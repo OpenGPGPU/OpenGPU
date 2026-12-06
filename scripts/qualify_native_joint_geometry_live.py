@@ -228,7 +228,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         elif advanced_blend:
             operation = 'ordinary-advanced-blend'
         elif sampler_arrays:
-            operation = 'ordinary-sampler-arrays'
+            operation = 'ordinary-sampler-array-attributes' if attribute_capacity else 'ordinary-sampler-arrays'
         elif buffer_textures:
             operation = 'ordinary-buffer-textures'
         elif multisample_textures:
@@ -802,8 +802,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             and type(compressed_format_set) is int and 0 <= compressed_format_set < COMPRESSED_FORMAT_SET_COUNT),
             'select an ordinary compressed format set without fault injection')
     require(not checked_textures or (original_draw and pixel_mask and
-            (ordinary_domain is None or ordinary_textures) and not
-            (gjp3_profile or gjp4_profile or paired or attribute_capacity or patch_recipe or uniform_rebind)),
+            (ordinary_domain is None or ordinary_textures) and
+            (not attribute_capacity or (sampler_arrays and ordinary_domain is not None)) and
+            not (gjp3_profile or gjp4_profile or paired or patch_recipe or uniform_rebind)),
             'checked textures require the original GJP5 pixel mask replay')
     require(not (indexed_blend or advanced_blend) or (original_draw and pixel_mask and ordinary_domain is not None and not
             (gjp3_profile or gjp4_profile or checked_textures or feedback_capture or paired or attribute_capacity or
@@ -1123,6 +1124,8 @@ def main():
                         help='blend twice into the same frame across a Gallium framebuffer barrier')
     fixture.add_argument('--ordinary-sampler-arrays', choices=MESA_DOMAINS,
                          help='replay Gallium stage sampler arrays on the checked GJP5 draw path')
+    fixture.add_argument('--ordinary-sampler-array-attributes', choices=MESA_DOMAINS,
+                         help='replay all 16 vertex attributes with the Gallium stage sampler arrays on GJP5')
     fixture.add_argument('--ordinary-buffer-textures', choices=MESA_DOMAINS,
                          help='replay Gallium buffer sampler views on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-multisample-textures', choices=MESA_DOMAINS,
@@ -1192,13 +1195,14 @@ def main():
     fixture.add_argument('--recovery', action='store_true',
                         help='run 15 normal/fault/cancel/healthy records instead of three Stage A records')
     args = parser.parse_args()
+    ordinary_arrays = args.ordinary_sampler_arrays or args.ordinary_sampler_array_attributes
     ordinary_draw = (args.ordinary_draw or args.ordinary_attribute_capacity or args.ordinary_indexed_blend or
                      args.ordinary_advanced_blend or
-                     args.ordinary_sampler_arrays or args.ordinary_buffer_textures or
+                     ordinary_arrays or args.ordinary_buffer_textures or
                      args.ordinary_multisample_textures or args.ordinary_layered_textures or
                      args.ordinary_gather_textures or args.ordinary_shadow_gather_textures or
                      args.ordinary_border_textures or args.ordinary_compressed_textures)
-    sampler_arrays = args.sampler_arrays or args.ordinary_sampler_arrays is not None
+    sampler_arrays = args.sampler_arrays or ordinary_arrays is not None
     buffer_textures = args.buffer_textures or args.ordinary_buffer_textures is not None
     multisample_textures = args.multisample_textures or args.ordinary_multisample_textures is not None
     layered_textures = args.layered_textures or args.ordinary_layered_textures is not None
@@ -1285,7 +1289,8 @@ def main():
     if args.verilator and (args.build_only or not (textures or indexed_blend or advanced_blend)):
         parser.error('--verilator requires a prepared Verilator executor and a GJP5 replay')
     pixel_mask = args.original_pixel_mask or textures or ordinary_domain is not None
-    attribute_capacity = args.original_attribute_capacity or args.ordinary_attribute_capacity is not None
+    attribute_capacity = (args.original_attribute_capacity or args.ordinary_attribute_capacity is not None or
+                          args.ordinary_sampler_array_attributes is not None)
     mesa = bool(args.original_mesa or args.original_uniform_recovery or args.original_vertex_mutation or
                 args.patch_recipe or args.original_paired or args.original_instance_divisor or pixel_mask or
                 attribute_capacity or args.original_uniform_rebind)
@@ -1348,6 +1353,9 @@ def main():
     elif compressed_textures:
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified five compressed mip views, '
               'four multisampled color attachments and acknowledged retirement on GJP5.')
+    elif args.ordinary_sampler_array_attributes:
+        print(f'Original Gallium {ordinary_draw} PATCHES draw checked all 16 vertex attributes, 16 sampler bindings '
+              'and 12 uniform blocks per graphics stage, four multisampled attachments and retirement on GJP5.')
     elif ordinary_domain is not None and textures:
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked stage texture bindings, '
               'four multisampled color attachments and acknowledged retirement on GJP5.')
