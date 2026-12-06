@@ -197,9 +197,9 @@ def cleanup_authorization():
     return b'OGCMBA01' + struct.pack('<I', 1)
 
 
-def checked_cleanup(value):
+def checked_cleanup(value, *, records=1):
     required_flags(value, dict(phase='cleanup', ownerCleanupObserved=True, contextCleanupObserved=True,
-        records=1, resetCount=1, ramReplaced=False, imagesPreserved=True,
+        records=records, resetCount=1, ramReplaced=False, imagesPreserved=True,
         externalDrained=True, sourceQualificationRequired=True,
         clockQualified=False, fpsQualified=False))
     for key in ('batches', 'pteClears', 'shootdowns'):

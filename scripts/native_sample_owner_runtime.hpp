@@ -41,10 +41,10 @@ inline void sample_profile_json(std::ostream &out,const ProfileObservation &prof
     "\"clockQualified\":false,\"fpsQualified\":false}\n";
 }
 inline void sample_receipt_json(std::ostream &out,const RecordResult &result,uint32_t command_id,
-    uint64_t cycles,bool retired=false) {
+    uint64_t cycles,bool retired=false,unsigned record=0) {
   std::ostringstream base;
-  if(retired)report_record(result,0,command_id,cycles,base);
-  else held_json(base,result,0,command_id);
+  if(retired)report_record(result,record,command_id,cycles,base);
+  else held_json(base,result,record,command_id);
   auto text=base.str();require(text.size()>=2 && text.substr(text.size()-2)=="}\n","invalid native receipt encoding");
   text.resize(text.size()-2);
   out<<text<<",\"schema\":\"opengpu-native-sample-owner-"<<(retired?"retired":"held")<<"-v1\","
@@ -52,23 +52,76 @@ inline void sample_receipt_json(std::ostream &out,const RecordResult &result,uin
   if(!retired)out<<",\"clockQualified\":false,\"fpsQualified\":false";
   out<<"}\n";
 }
+
+inline std::string subsequent_sample_capture(const std::filesystem::path &path,
+    const std::filesystem::path &session,std::chrono::milliseconds timeout) {
+  wait_input(path,session,timeout);
+  const auto bytes=std::filesystem::file_size(path);
+  require(bytes>0 && bytes<=2097152,"sample capture exceeds its bounded admission wire");
+  std::ifstream input(path,std::ios::binary);
+  std::string data(bytes,'\0');
+  input.read(&data[0],std::streamsize(bytes));
+  require(input.gcount()==std::streamsize(bytes) && input.peek()==EOF,
+    "sample capture changed while being read");
+  return data;
+}
+
+inline void admit_sample_capture(const std::filesystem::path &path,const std::filesystem::path &session,
+    std::chrono::milliseconds timeout,unsigned record,const std::string &data) {
+  wait_input(path,session,timeout);
+  std::ifstream admission(path,std::ios::binary);
+  magic(admission,"OGNGA001");
+  require(read_le(admission,4)==record && read_le(admission,4)==data.size(),
+    "sample admission changed the record or capture size");
+  for(unsigned char byte:data)require(read_le(admission,1)==byte,"sample admission changed capture bytes");
+  require(admission.peek()==EOF,"sample admission has trailing bytes");
+}
+
 template<class Sim>
 void active_sample_owner(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
-    const SampleCapture &capture,const std::filesystem::path &output,const std::filesystem::path &session,
-    std::chrono::milliseconds timeout,const std::function<uint64_t()> &after_retirement={}) {
-  capture.validate(true);
-  const auto profile=probe_sample_profile(sim,agent,bus);match_profile(capture,profile);
-  PtePages pte;pte.observe(memory,capture);
-  auto held=hold_record(sim,agent,bus,memory,capture,true);
-  atomic_json(session/"record-0.held.json",[&](auto &out){sample_receipt_json(out,held.result,capture.command_id,bus.cycles);});
-  wait_input(session/"record-0.retire",session,timeout);
-  const auto retirement=Retirement::read((session/"record-0.retire").string());
-  const auto result=retire_record(sim,agent,bus,memory,capture,held,&retirement);
-  memory.write((output/"record-0.memory").string());
-  atomic_json(session/"record-0.retired.json",[&](auto &out){sample_receipt_json(out,result,capture.command_id,bus.cycles,true);});
+    const SampleCapture &first,const std::filesystem::path &output,const std::filesystem::path &session,
+    std::chrono::milliseconds timeout,const std::function<uint64_t()> &after_retirement={},
+    bool resolve_follows=false) {
+  first.validate(true);
+  const auto profile=probe_sample_profile(sim,agent,bus);
+  const unsigned count=resolve_follows?2:1;
+  PtePages pte;
+  for(unsigned index=0;index<count;index++) {
+    const auto stem="record-"+std::to_string(index);
+    auto capture=first;
+    if(index) {
+      const auto data=subsequent_sample_capture(session/(stem+".capture"),session,timeout);
+      std::istringstream parsed(data);
+      capture=SampleCapture::read(parsed,true);
+      const auto satp=owner_enqueued_satp(capture);
+      require(satp==owner_enqueued_satp(first) && capture.command_id!=first.command_id && agent.drained(),
+        "GL resolve must follow its original draw in the same drained context");
+      append_joint_memory(memory,pte,satp,session,session/(stem+".append.memory"),
+        session/(stem+".append.ptes"),timeout);
+      const auto baseline=output/(stem+".before.memory");
+      const auto temporary=baseline.string()+".tmp";
+      memory.write(temporary);
+      std::filesystem::rename(temporary,baseline);
+      admit_sample_capture(session/(stem+".admit"),session,timeout,index,data);
+    }
+    match_profile(capture,profile);
+    verify_readonly(memory,memory,capture.writable);
+    pte.observe(memory,capture);
+    auto held=hold_record(sim,agent,bus,memory,capture,true);
+    atomic_json(session/(stem+".held.json"),[&](auto &out){
+      sample_receipt_json(out,held.result,capture.command_id,bus.cycles,false,index);
+    });
+    wait_input(session/(stem+".retire"),session,timeout);
+    const auto retirement=Retirement::read((session/(stem+".retire")).string());
+    const auto result=retire_record(sim,agent,bus,memory,capture,held,&retirement);
+    memory.write((output/(stem+".memory")).string());
+    atomic_json(session/(stem+".retired.json"),[&](auto &out){
+      sample_receipt_json(out,result,capture.command_id,bus.cycles,true,index);
+    });
+  }
   const auto expected_write_faults=after_retirement?after_retirement():0;
   // The live producer may request PTE release only after the controller has
   // independently checked stored samples, images, GNY2 and all original bytes.
-  cleanup_records(sim,agent,bus,memory,session,pte,1,timeout,0,expected_write_faults);
+  cleanup_records(sim,agent,bus,memory,session,pte,count,timeout,0,expected_write_faults);
 }
 } // namespace native_owner

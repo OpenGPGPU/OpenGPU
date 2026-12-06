@@ -14,6 +14,41 @@ from compute_owner_cases import (COMPUTE_LOOP_SCHEMAS, INDEXED_UNIFORM_LOOP_CASE
 from compute_owner_protocol import required_flags, strict_json, uint
 
 
+def verify_continued_memory(previous, upload, before, ptes, satp):
+    """Check that the next command extends the retired RAM with new allocations and PTEs."""
+
+    def require(value, message):
+        if not value:
+            raise ValueError(message)
+
+    require(previous.ranges and upload.ranges and previous.ranges[-1][1] <= upload.ranges[0][0] and
+            before.ranges == previous.ranges + upload.ranges and
+            all(not ((start | end) & 4095) for start, end, _ in upload.ranges),
+            'owner continuation changed physical allocations')
+    require(ptes[:8] == b'OGGFPTE1' and len(ptes) > 8 and len(ptes) % 8 == 0,
+            'invalid owner continuation PTE packet')
+    root = (satp & 0x3fffff) << 12
+    leaves = {(word >> 10) << 12 for word, in struct.iter_unpack('<I', previous.read(root, 4096))
+              if word & 15 == 1}
+    updates = {}
+    for address, entry in struct.iter_unpack('<II', ptes[8:]):
+        page = address & ~4095
+        access = entry & 15
+        valid_page = access == 1 if page == root else page in leaves and access in (3, 7, 11)
+        require(not address & 3 and not entry & 0x20 and valid_page and
+                previous.read(address, 4) == bytes(4),
+                'owner continuation changed an existing mapping or targeted a non-PTE word')
+        words = updates.setdefault(page, {})
+        require(address not in words, 'owner continuation repeated a PTE update')
+        words[address] = entry
+    for page in previous.pages.keys() | upload.pages.keys() | before.pages.keys() | updates.keys():
+        source = previous if page < upload.ranges[0][0] else upload
+        expected = bytearray(source.read(page, 4096))
+        for address, entry in updates.get(page, {}).items():
+            struct.pack_into('<I', expected, address - page, entry)
+        require(before.read(page, 4096) == expected, 'owner continuation changed retired RAM or new uploads')
+
+
 class SparseMemory:
     def __init__(self, path):
         self.file = Path(path).open('rb')

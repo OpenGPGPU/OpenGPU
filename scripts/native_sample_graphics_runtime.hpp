@@ -35,13 +35,7 @@ void active_sample_graphics_records(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Me
     std::string original;
     auto capture=first;
     if(record) {
-      const auto path=session/(stem+".capture");wait_input(path,session,timeout);
-      const auto bytes=std::filesystem::file_size(path);
-      require(bytes>0 && bytes<=2097152,"ordinary112 capture exceeds its bounded admission wire");
-      std::ifstream input(path,std::ios::binary);require(bool(input),"cannot read ordinary112 capture");
-      original.resize(bytes);input.read(&original[0],std::streamsize(bytes));
-      require(input.gcount()==std::streamsize(bytes) && input.peek()==EOF,
-        "ordinary112 capture changed while being read");
+      original=subsequent_sample_capture(session/(stem+".capture"),session,timeout);
       std::istringstream parsed(original);capture=SampleCapture::read(parsed,true);
     }
     match_profile(capture,profile);
@@ -56,12 +50,7 @@ void active_sample_graphics_records(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Me
     if(record) {
       // The controller must bind this exact original capture to its retained
       // canonical source plan before a second enqueue can run on the DUT.
-      const auto path=session/(stem+".admit");wait_input(path,session,timeout);
-      std::ifstream admission(path,std::ios::binary);magic(admission,"OGNGA001");
-      require(read_le(admission,4)==record && read_le(admission,4)==original.size(),
-        "ordinary112 admission changed the record or capture size");
-      for(unsigned char byte:original)require(read_le(admission,1)==byte,"ordinary112 admission changed capture bytes");
-      require(admission.peek()==EOF,"ordinary112 admission has trailing bytes");
+      admit_sample_capture(session/(stem+".admit"),session,timeout,record,original);
     }
     verify_readonly(memory,memory,capture.writable);
     pte.observe(memory,capture);
