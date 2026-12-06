@@ -2518,7 +2518,7 @@ int main(int argc, char **argv)
     const int blend_domain = draw_option_domain(option, "--ordinary-indexed-blend-");
     const int advanced_domain = draw_option_domain(option, "--ordinary-advanced-blend-");
     const bool advanced_blend = advanced_domain >= 0;
-    if (ordinary_arrays >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
+    if (ordinary_arrays >= 0 || varying_capacity) texture_recipe = JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
     if (ordinary_buffer >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_BUFFER;
     if (ordinary_ms >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_MULTISAMPLE;
     if (ordinary_layered >= 0) texture_recipe = JOINT_GEOMETRY_TEXTURE_LAYERED;

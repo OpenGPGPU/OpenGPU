@@ -181,7 +181,7 @@ in mat4 d[];
         variant.write_text(source + '    shade.z ^= 0x5a5a5a5au;\n    values = shade;\n}\n')
 
 
-def write_varying_capacity_sources(geometry, fragment):
+def write_varying_capacity_sources(geometry, fragment, fragment_texel):
     def interface(direction):
         members = ''.join(f'  flat uvec4 member{i};\n' for i in range(14))
         return f'layout(location=0) {direction} LinkedVaryings {{\n{members}}} varyings;\n'
@@ -210,7 +210,7 @@ def write_varying_capacity_sources(geometry, fragment):
             swizzle = 'xyzwxyzw'[rotation:rotation + 4]
             terms.append(f'varyings.member{index}.{swizzle}')
         if attachment == 3:
-            terms.extend(('forwarded', 'uvec4(sum,0u,0u,0u)'))
+            terms.extend(('forwarded', 'uvec4(sum,0u,0u,0u)', f'uvec4({fragment_texel},0u,0u,0u)'))
         colors.append(f'color{attachment}=' + '^'.join(terms) + ';\n')
     fragment.write_text(header + interface('in') + main + sums +
                         'gl_SampleMask[0]=gl_SampleMaskIn[0]&5;\n' + ''.join(colors) + '}\n')
@@ -224,6 +224,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            shadow_gather_textures=False, compressed_textures=False, compressed_format_matrix=False,
                            indexed_blend=False, advanced_blend=None, texture_extents=False, volume_extent=False,
                            varying_capacity=False):
+    sampler_arrays = sampler_arrays or varying_capacity
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     wide_line = os.getenv('OPENGPU_TEST_WIDE_RASTER_SHAPE') == 'line'
     polygon_offset = os.getenv('OPENGPU_TEST_POLYGON_OFFSET') == '1'
@@ -380,8 +381,6 @@ gl_Position = position;
                               'forwarded.xyz ^= uvec3(coordinate[0], coordinate[1], coordinate[2]);')
                     text = text.replace('forwarded=values[0]^uvec4(sum);', f'forwarded=values[0]^uvec4(sum);\n{export}\n')
         geometry.write_text(text)
-        if varying_capacity and index == 1:
-            write_varying_capacity_sources(geometry, fragment)
         if full_patch or mixed_patch:
             write_full_patch_sources(directory / f'{name}.tesc', directory / f'{name}.tese', mixed=mixed_patch,
                                      endpoints=patch_endpoints, outer_level_1=outer_level_1,
@@ -536,6 +535,8 @@ gl_Position = position;
             fragment_texel = texel_bits(fragment_sample, "r" if stencil else "g", "w", fragment_stage=True)
             fragment.write_text(fragment_text.replace('color3=color0;',
                 f'color3=color0^uvec4({fragment_texel},0u,0u,0u);'))
+            if varying_capacity and index == 1:
+                write_varying_capacity_sources(geometry, fragment, fragment_texel)
             if sampler_arrays:
                 for shader, component in zip((vertex, control, evaluation, geometry, fragment), 'xyzwy'):
                     index_expression = f'int(15u * ((defaults[0].{component} ^ {index & 1}u) & 1u))'
@@ -636,7 +637,7 @@ def main():
                     help='add a linked GS varying that only transform feedback consumes')
     geometry_textures = ap.add_mutually_exclusive_group()
     geometry_textures.add_argument('--geometry-varying-capacity', action='store_true',
-                                   help='generate a 60-component linked geometry and fragment interface')
+                                   help='generate a 60-component linked GS/FS interface with 16 samplers per stage')
     geometry_textures.add_argument('--geometry-checked-textures', action='store_true',
                                    help='generate linked five-stage 2D texture operations at API unit 95')
     geometry_textures.add_argument('--geometry-buffer-textures', action='store_true',

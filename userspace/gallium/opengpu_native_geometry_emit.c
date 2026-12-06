@@ -329,10 +329,16 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
     if(in->Instruction.NumSrcRegs!=n)return -1;
     struct value values[4]={{0}};
     for(unsigned c=0;c<4;c++)if(mask&(1u<<c)){
-        struct value a={0},z={0},q={0};if(source(b,in->Src,c,26,&a))return -1;
-        if(n>1&&source(b,in->Src+1,c,27,&z))return -1;
         unsigned r=22+c;
-        if(n==1){move(b,r,26);values[c]=a;continue;}
+        struct value a={0},z={0},q={0};
+        const unsigned source_reg = n == 1 && b->texture ? r : 26;
+        if(source(b,in->Src,c,source_reg,&a))return -1;
+        if(n==1){
+            if(source_reg!=r)move(b,r,source_reg);
+            values[c]=a;
+            continue;
+        }
+        if(source(b,in->Src+1,c,27,&z))return -1;
         if(op==TGSI_OPCODE_UMIN){
             move(b,r,26);
             const unsigned skip=b->p.words;
