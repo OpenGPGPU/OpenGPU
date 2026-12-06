@@ -176,6 +176,22 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
     fputs("],\"color\":", f);
     sample_original_allocation(f, session, color);
     run_sample_inputs(session, f, path, temporary);
+
+    /* The simulator has private RAM. Restore the verified device bytes into
+     * the producer's original GEM before Mesa maps it for glReadPixels. */
+    struct native_original *original = original_handle(session, color);
+    live_require(original && original->gem.vaddr, "original GLES renderbuffer");
+    f = live_wait("gl-vertex-readback.bin");
+    live_magic(f, "OGGLRB01");
+    const u32 physical_low = live_u32(f);
+    const u64 physical = physical_low | (u64)live_u32(f) << 32;
+    const u32 bytes_low = live_u32(f);
+    const u64 bytes = bytes_low | (u64)live_u32(f) << 32;
+    const size_t size = original->backing.size;
+    live_require(physical == original->backing.dma && bytes == size,
+                 "GLES readback does not name the original renderbuffer");
+    live_require(fread(original->gem.vaddr, 1, size, f) == size, "truncated GLES renderbuffer readback");
+    live_end(f);
 }
 #endif
 
