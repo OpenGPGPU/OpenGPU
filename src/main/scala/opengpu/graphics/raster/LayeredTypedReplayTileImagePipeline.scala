@@ -50,7 +50,8 @@ class LayeredTypedReplayTileImagePipeline(
     geometryMaskControl: Boolean = false,
     fragmentInterpolationAvailable: Boolean = false,
     rasterSampleMask: Boolean = false,
-    fragmentPixelMask: Boolean = false
+    fragmentPixelMask: Boolean = false,
+    rasterCenterCoverage: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -133,7 +134,8 @@ class LayeredTypedReplayTileImagePipeline(
       primitiveIdInput = fragmentPixelMask,
       geometryMaskControl = geometryMaskControl,
       fragmentInterpolationAvailable = fragmentInterpolationAvailable,
-      rasterSampleMask = rasterSampleMask
+      rasterSampleMask = rasterSampleMask,
+      rasterCenterCoverage = rasterCenterCoverage
     )
   )
   private object State extends ChiselEnum { val idle, validate, admit, run, closing, finish, complete = Value }

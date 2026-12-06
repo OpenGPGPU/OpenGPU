@@ -30,6 +30,7 @@ struct opengpu_native_draw_request {
      * word operations do not retain GLSL output type, so it must be reflected
      * before NTT, rather than inferred from an opcode or framebuffer format. */
     unsigned color_types[4];
+    bool center_coverage;
 };
 struct opengpu_native_draw_encoding {
     struct opengpu_native_binned_draw draw;

@@ -7,8 +7,10 @@ typedef void (GL_APIENTRYP gl_clear_depth_fn)(double);
 typedef void (GL_APIENTRYP gl_active_stencil_face_fn)(GLenum);
 
 enum { GL_RESOLVE_SIZE = 6, GL_PROTECTED_DEPTH_SLOT = 4, GL_STENCIL_TEST_TWO_SIDE_EXT = 0x8910 };
+enum public_multisample_case { GL_SAMPLE_COVERAGE_DRAW, GL_SAMPLE_STENCIL_DRAW, GL_SAMPLE_CENTER_DRAW };
 static unsigned public_sample_count;
-static bool public_sample_resolve, public_sample_stencil;
+static enum public_multisample_case public_sample_case;
+static bool public_sample_resolve;
 static unsigned public_sample_images[5], public_resolve_source, public_resolve_destination;
 
 /* Counterclockwise below the midline and clockwise above it. */
@@ -18,6 +20,27 @@ static const float gl_stencil_positions[] = {
     -1,  0, 0, 1,  -1,  1, 0, 1,   1,  0, 0, 1,
      1,  0, 0, 1,  -1,  1, 0, 1,   1,  1, 0, 1,
 };
+
+/* The sides at window x=0.625 and x=2.625 separate center from quarter-sample coverage.
+ * The sloped depth plane is z=0.25+x/8 in window coordinates. */
+static const float gl_center_positions[] = {
+    -0.6875f, -1, -0.34375f, 1,  0.3125f, -1, 0.15625f, 1,  -0.6875f, 1, -0.34375f, 1,
+     0.3125f, -1,  0.15625f, 1,  0.3125f,  1, 0.15625f, 1,  -0.6875f, 1, -0.34375f, 1,
+};
+
+static const float *public_multisample_vertices(size_t *bytes)
+{
+    if (public_sample_case == GL_SAMPLE_STENCIL_DRAW) {
+        *bytes = sizeof(gl_stencil_positions);
+        return gl_stencil_positions;
+    }
+    if (public_sample_case == GL_SAMPLE_CENTER_DRAW) {
+        *bytes = sizeof(gl_center_positions);
+        return gl_center_positions;
+    }
+    *bytes = sizeof(gl_positions);
+    return gl_positions;
+}
 
 static int submit_public_multisample(unsigned long ioctl, void *argument)
 {
@@ -34,7 +57,7 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
         for (unsigned i = 0; i < request->resource_count; i++) {
             if (images[i].role == OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE) {
                 assert(!public_resolve_source && !images[i].index && images[i].access == 1);
-                assert(!images[i].offset && images[i].bytes == 192);
+                assert(!images[i].offset && images[i].bytes == 128 + 16 * public_sample_count);
                 public_resolve_source = images[i].gem_handle;
             } else if (images[i].role == OPENGPU_NATIVE_FRAME_RESOURCE_RESOLVE) {
                 assert(!public_resolve_destination && !images[i].index && images[i].access == 2);
@@ -44,15 +67,19 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
         }
         assert(public_resolve_source == public_sample_images[0] && public_resolve_destination);
     } else {
-        const unsigned raster_mask = public_sample_count == 4 ? 0x1e : 0;
+        const bool center = public_sample_case == GL_SAMPLE_CENTER_DRAW;
+        const unsigned raster_mask = center ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_WORD :
+            public_sample_count == 4 ? 0x1e : 0;
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_RASTERMASK_WORD] == raster_mask);
-        assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_STENCILENABLE_WORD] == public_sample_stencil);
+        assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_STENCILENABLE_WORD] ==
+               (public_sample_case != GL_SAMPLE_COVERAGE_DRAW));
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD] ==
-               (public_sample_count > 1 ? 2u : 1u));
+               (!center && public_sample_count > 1 ? 2u : 1u));
         const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+        size_t vertex_bytes;
+        public_multisample_vertices(&vertex_bytes);
         assert(!plan->draw.indices.handle && plan->draw.bindings[0].offset == GL_ATTRIBUTE_OFFSET &&
-               plan->draw.bindings[0].bytes == (public_sample_stencil ? sizeof(gl_stencil_positions)
-                                                                     : sizeof(gl_positions)));
+               plan->draw.bindings[0].bytes == vertex_bytes);
         sample_live_plan = plan->draw;
         for (unsigned i = 0; i < request->resource_count; i++) {
             if (images[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE)
@@ -142,8 +169,13 @@ static void public_stencil_setup(void)
 
 static void public_coverage_draw(void)
 {
+    const bool center = public_sample_case == GL_SAMPLE_CENTER_DRAW;
     const char *vertex = "attribute vec4 a0; void main(){gl_Position=a0;}";
-    const char *fragment =
+    const char *fragment = center ?
+        "void main(){"
+        "if(gl_FragCoord.y<1.0) discard;"
+        "gl_FragData[0]=vec4(gl_FragCoord.x*0.25,0.0,0.0,0.25);gl_FragData[1]=vec4(0.0,1.0,0.0,0.25);"
+        "gl_FragData[2]=vec4(0.0,0.0,1.0,0.5);gl_FragData[3]=vec4(1.0,1.0,1.0,1.0);}" :
         "void main(){"
         "if(gl_FragCoord.x<1.0) discard;"
         "gl_FragData[0]=vec4(1.0,0.0,0.0,0.75);gl_FragData[1]=vec4(0.0,1.0,0.0,0.25);"
@@ -153,8 +185,8 @@ static void public_coverage_draw(void)
     GLuint buffer;
     glGenBuffers(1, &buffer);
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
-    const float *positions = public_sample_stencil ? gl_stencil_positions : gl_positions;
-    const size_t bytes = public_sample_stencil ? sizeof(gl_stencil_positions) : sizeof(gl_positions);
+    size_t bytes;
+    const float *positions = public_multisample_vertices(&bytes);
     float data[GL_ATTRIBUTE_OFFSET / sizeof(float) + ARRAY_SIZE(gl_stencil_positions)] = {0};
     memcpy(data + GL_ATTRIBUTE_OFFSET / sizeof(float), positions, bytes);
     glBufferData(GL_ARRAY_BUFFER, GL_ATTRIBUTE_OFFSET + bytes, data, GL_STATIC_DRAW);
@@ -163,13 +195,24 @@ static void public_coverage_draw(void)
 
     glEnable(GL_MULTISAMPLE_EXT);
     glEnable(GL_SAMPLE_COVERAGE);
-    glSampleCoverage(0.25f, GL_TRUE);
+    glSampleCoverage(center ? 0.0f : 0.25f, center ? GL_FALSE : GL_TRUE);
     glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    if (center) {
+        glDisable(GL_MULTISAMPLE_EXT);
+        glEnable(GL_STENCIL_TEST);
+        glStencilFunc(GL_ALWAYS, 0, 0xff);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+        glDepthFunc(GL_ALWAYS);
+        GLint samples;
+        glGetIntegerv(GL_SAMPLES, &samples);
+        assert(!glIsEnabled(GL_MULTISAMPLE_EXT) && samples == (GLint)public_sample_count);
+    }
     GLfloat fraction;
     GLboolean invert;
     glGetFloatv(GL_SAMPLE_COVERAGE_VALUE, &fraction);
     glGetBooleanv(GL_SAMPLE_COVERAGE_INVERT, &invert);
-    assert(fraction == 0.25f && invert == GL_TRUE && glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE));
+    assert(fraction == (center ? 0.0f : 0.25f) && invert == (center ? GL_FALSE : GL_TRUE) &&
+           glIsEnabled(GL_SAMPLE_COVERAGE) && glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE));
     glDisable(GL_DITHER);
     glEnable(GL_DEPTH_TEST);
     glViewport(0, 0, WIDTH, HEIGHT);
@@ -204,14 +247,19 @@ static void resolve_public_samples(GLuint framebuffer)
         glBindFramebuffer(GL_READ_FRAMEBUFFER, destination);
         GLubyte pixels[GL_RESOLVE_SIZE * GL_RESOLVE_SIZE][4];
         const GLubyte untouched[] = {0, 255, 0, 255}, dark[] = {0, 0, 0, 0}, covered[] = {128, 0, 0, 96};
+        const GLubyte center_colors[][4] = {{96, 0, 0, 64}, {159, 0, 0, 64}};
         glReadPixels(0, 0, GL_RESOLVE_SIZE, GL_RESOLVE_SIZE, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         assert(glGetError() == GL_NO_ERROR);
         for (unsigned y = 0; y < GL_RESOLVE_SIZE; y++)
             for (unsigned x = 0; x < GL_RESOLVE_SIZE; x++) {
-                const unsigned first_covered_column = public_sample_stencil ? WIDTH : 2;
+                const unsigned first_covered_column = public_sample_case == GL_SAMPLE_STENCIL_DRAW ? WIDTH : 2;
                 const GLubyte *expected = untouched;
-                if (x >= 1 && x <= WIDTH && y >= 1 && y < HEIGHT)
-                    expected = x < first_covered_column ? dark : covered;
+                if (x >= 1 && x <= WIDTH && y >= 1 && y < HEIGHT) {
+                    if (public_sample_case == GL_SAMPLE_CENTER_DRAW)
+                        expected = (x == 2 || x == 3) && y > 1 ? center_colors[x - 2] : dark;
+                    else
+                        expected = x < first_covered_column ? dark : covered;
+                }
                 assert(!memcmp(pixels[y * GL_RESOLVE_SIZE + x], expected, sizeof(dark)));
             }
     }
@@ -219,17 +267,19 @@ static void resolve_public_samples(GLuint framebuffer)
     glDeleteRenderbuffers(1, &color);
 }
 
-static int public_gl_multisample(int argc, char **argv, bool stencil)
+static int public_gl_multisample(int argc, char **argv, enum public_multisample_case test)
 {
     assert(argc >= 2 && argc <= 4 && !getenv("MESA_GL_VERSION_OVERRIDE") &&
            !getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
            !getenv("MESA_EXTENSION_OVERRIDE"));
     assert(!strcmp(argv[1], "1") || !strcmp(argv[1], "2") || !strcmp(argv[1], "4"));
     public_sample_count = argv[1][0] - '0';
-    public_sample_stencil = stencil;
-    assert(argc < 4 || public_sample_count == 4);
+    public_sample_case = test;
+    const bool center = test == GL_SAMPLE_CENTER_DRAW;
+    assert(center ? argc >= 3 && public_sample_count > 1 : argc < 4 || public_sample_count == 4);
     if (argc >= 3) {
         assert(!native_sample_preflight_profile(argv[2], &sample_profile));
+        assert(!center || opengpu_native_sample_center_coverage(&sample_profile.limits));
         native_parameter_query = sample_preflight_parameter;
     }
     if (argc == 4)
@@ -243,7 +293,7 @@ static int public_gl_multisample(int argc, char **argv, bool stencil)
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
     const char *ext = (const char *)glGetString(GL_EXTENSIONS);
     assert(ext && !!strstr(ext, "GL_EXT_framebuffer_multisample ") == (argc >= 3));
-    if (stencil)
+    if (test == GL_SAMPLE_STENCIL_DRAW)
         assert(strstr(ext, "GL_EXT_stencil_two_side ") && strstr(ext, "GL_EXT_stencil_wrap "));
     if (argc >= 3) {
         session = native_sample_preflight_session(opengpu_gallium_context_id(context->pipe), &sample_profile);
@@ -293,11 +343,11 @@ static int public_gl_multisample(int argc, char **argv, bool stencil)
         glClearColor(0, 0, 0, 0);
         glClearStencil(0x5a);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-        if (stencil)
+        if (test == GL_SAMPLE_STENCIL_DRAW)
             public_stencil_setup();
         public_coverage_draw();
         assert(sample_expected.submits == 1 && sample_expected.waits == 1);
-        if (public_sample_count == 4) {
+        if (public_sample_count == 4 || center) {
             public_sample_resolve = true;
             resolve_public_samples(framebuffer);
             assert(sample_expected.submits == 2 && sample_expected.waits == 2);
@@ -318,7 +368,7 @@ static int public_gl_multisample(int argc, char **argv, bool stencil)
     }
     no_leaks();
     if (sample_live_directory)
-        puts("Public OpenGL 4x draw and resolve completed with device readback.");
+        printf("Public OpenGL %ux draw and resolve completed with device readback.\n", public_sample_count);
     else if (argc >= 3)
         printf("Public OpenGL %ux sample state and original submission passed modeled retirement.\n",
                public_sample_count);

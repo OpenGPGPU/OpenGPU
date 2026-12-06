@@ -50,7 +50,11 @@ static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,
         ((caps&GPU_CAP_FRAGMENT_BATCH_MASK)>>GPU_CAP_FRAGMENT_BATCH_SHIFT)!=128 ||
         !read_reg || mmio_bytes<0x540)return false;
     words[0]=read_reg(context,OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES);
-    if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_MAGIC){
+    if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC){
+        expected[2]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_VERSION;
+        expected[3]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_FEATURES;
+        expected[4]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_INPUT_VERSIONS;
+    }else if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_MAGIC){
         expected[2]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_VERSION;
         expected[3]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FEATURES;
         expected[4]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_INPUT_VERSIONS;
@@ -80,9 +84,15 @@ static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,
 }
 
 /* The capability words come from the successful kernel probe above. */
+static inline bool opengpu_native_sample_center_coverage(const struct opengpu_native_source_limits *limits)
+{
+    return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC;
+}
+
 static inline bool opengpu_native_sample_pixel_mask(const struct opengpu_native_source_limits *limits)
 {
-    return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_MAGIC;
+    return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_MAGIC ||
+           opengpu_native_sample_center_coverage(limits);
 }
 
 static inline bool opengpu_native_sample_raster_mask(const struct opengpu_native_source_limits *limits)
@@ -105,11 +115,13 @@ static inline bool opengpu_native_sample_fragment_interpolation(const struct ope
 }
 
 /* Bit 4 marks an explicit mask, including zero covered samples. A zero word
- * leaves coverage unchanged. Only bits for samples in the bound mode fit. */
-static inline bool opengpu_native_raster_mask_legal(u32 word, u32 mode, bool available)
+ * leaves coverage unchanged. GSS6 separately admits center coverage for a
+ * multisample attachment. */
+static inline bool opengpu_native_raster_mask_legal(u32 word, u32 mode, bool available, bool center_available)
 {
-    return !word || (available && mode <= 2 && (word & ~31u) == 0 && (word & 16u) &&
-        (word & 15u) < (1u << (1u << mode)));
+    return !word || (available && mode <= 2 &&
+        (((word & ~31u) == 0 && (word & 16u) && (word & 15u) < (1u << (1u << mode))) ||
+         (center_available && mode && word == OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_WORD)));
 }
 
 /* Shader compiler/native assembler SoA interface. Array indices, not bytes:

@@ -23,7 +23,7 @@ import qualify_native_product_flashsim as flash
 from owner_resource_contract import (COMPUTE_STAGE, FULL_COMPUTE_CONTRACTS, PROFILE as FULL_PROFILE,
     SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE,
     NATIVE_SAMPLE_FACTORY_CONTRACTS, IMAGE_FLOAT_PROFILE, SAMPLE_FACTORY_CONTRACTS, SAMPLE_RASTER_MASK_PROFILE,
-    SAMPLE_PIXEL_MASK_PROFILE, TESSELLATION_UNIFORM_PROFILE, TESSELLATION_UNIFORM_STAGE)
+    SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_CENTER_COVERAGE_PROFILE, TESSELLATION_UNIFORM_PROFILE, TESSELLATION_UNIFORM_STAGE)
 
 ROOT = Path(__file__).resolve().parents[1]
 BLIT_KIND = 'framebuffer-blit-sample'
@@ -243,7 +243,7 @@ def require(condition, message):
 def profile_contract(profile, kind):
     require(kind in KINDS, 'unknown owner executor kind')
     if profile in (SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE,
-                   SAMPLE_PIXEL_MASK_PROFILE):
+                   SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_CENTER_COVERAGE_PROFILE):
         require(kind == 'native-sample', profile + ' requires the native sample probe')
         return dict(profile=profile, ownerResourceVersion=2,
                     ownerResourceStage=NATIVE_SAMPLE_FACTORY_CONTRACTS[profile][0], fullResourceQualification=False)
@@ -299,7 +299,8 @@ def driver_files(kind, profile=owner.PROFILE):
         geometry = ['scripts/image_float_native_sample_owner_driver.cpp', 'scripts/native_geometry_feedback_runtime.hpp']
         sample_wrapper = {SAMPLE_COVERAGE_PROFILE: 'sample_coverage', SAMPLE_INTERPOLATION_PROFILE: 'sample_interpolation',
                           SAMPLE_RASTER_MASK_PROFILE: 'sample_raster_mask',
-                          SAMPLE_PIXEL_MASK_PROFILE: 'sample_pixel_mask'}.get(profile)
+                          SAMPLE_PIXEL_MASK_PROFILE: 'sample_pixel_mask',
+                          SAMPLE_CENTER_COVERAGE_PROFILE: 'sample_center_coverage'}.get(profile)
         wrapper = [f'scripts/{sample_wrapper}_native_sample_owner_driver.cpp'] if sample_wrapper else []
         return (geometry if float_probe else wrapper) + [
             'scripts/native_sample_owner_driver.cpp', 'scripts/native_sample_owner_runtime.hpp',
@@ -456,13 +457,15 @@ def checker_files(kind, profile=None):
     # Every fixed consumer is mandatory even before it has a valid build. A
     # partially integrated checkout cannot qualify by omitting absent files.
     interpolation = kind == 'native-sample' and profile in (
-        SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE)
+        SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE,
+        SAMPLE_CENTER_COVERAGE_PROFILE)
     graphics = kind == 'native-sample-graphics' or interpolation
     mandatory = (*SAMPLE_CHECKERS, *(GRAPHICS_CHECKERS if graphics else ()),
                  *(INTERPOLATION_CHECKERS if interpolation else ()))
-    if kind == 'native-sample' and profile in (SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE):
+    if kind == 'native-sample' and profile in (SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE,
+                                              SAMPLE_CENTER_COVERAGE_PROFILE):
         mandatory += ('userspace/tests/native_sample_essl/raster-sample-mask.frag',)
-    if kind == 'native-sample' and profile == SAMPLE_PIXEL_MASK_PROFILE:
+    if kind == 'native-sample' and profile in (SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_CENTER_COVERAGE_PROFILE):
         mandatory += ('userspace/tests/native_sample_essl/pixel-sample-output.frag',
                       'userspace/tests/native_sample_essl/discard-depth.frag')
     for name in mandatory:

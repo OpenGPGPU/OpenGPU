@@ -92,7 +92,8 @@ class TypedReplayTileImagePipeline(
     geometryMaskControl: Boolean = false,
     checkedFragmentTextures: Boolean = false,
     fragmentInterpolationAvailable: Boolean = false,
-    rasterSampleMask: Boolean = false
+    rasterSampleMask: Boolean = false,
+    rasterCenterCoverage: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -240,7 +241,8 @@ class TypedReplayTileImagePipeline(
       geometryMaskControl = geometryMaskControl,
       checkedFragmentTextures = checkedFragmentTextures,
       fragmentInterpolationAvailable = fragmentInterpolationAvailable,
-      rasterSampleMask = rasterSampleMask
+      rasterSampleMask = rasterSampleMask,
+      rasterCenterCoverage = rasterCenterCoverage
     )
   )
   if (groupedTexture) io.grouped.get <> image.io.grouped.get
@@ -264,7 +266,8 @@ class TypedReplayTileImagePipeline(
         primitiveIdInput = primitiveIdInput,
         geometryMaskControl = geometryMaskControl,
         fragmentInterpolationAvailable = fragmentInterpolationAvailable,
-        rasterSampleMask = rasterSampleMask
+        rasterSampleMask = rasterSampleMask,
+        rasterCenterCoverage = rasterCenterCoverage
       )
     )
     reader.io.in.valid := readerLookup.valid; reader.io.in.bits.state := readerLookup.bits;
@@ -288,7 +291,8 @@ class TypedReplayTileImagePipeline(
         primitiveIdInput = primitiveIdInput,
         geometryMaskControl = geometryMaskControl,
         fragmentInterpolationAvailable = fragmentInterpolationAvailable,
-        rasterSampleMask = rasterSampleMask
+        rasterSampleMask = rasterSampleMask,
+        rasterCenterCoverage = rasterCenterCoverage
       )
     )
     reader.io.lookup <> readerLookup; readerResult <> reader.io.result

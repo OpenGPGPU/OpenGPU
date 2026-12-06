@@ -714,8 +714,8 @@ def gl_instanced_vertices():
     return struct.pack('<32f', *(value for x, y in points for value in (x, y, 0, 1)))
 
 
-def public_multisample_job(initial, description, capture_data, observed_profile, draw_count):
-    command, registers, writable = capture(capture_data, observed_profile, owner_profile=SAMPLE_RASTER_MASK_PROFILE)
+def public_multisample_job(initial, description, capture_data, observed_profile, draw_count, *, owner_profile, samples):
+    command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'OpenGL multisample command changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
     job = space.read(registers[0xf4], 512)
@@ -732,7 +732,7 @@ def public_multisample_job(initial, description, capture_data, observed_profile,
 
     require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and
             get('LAYERED_LAYERS') == get('FRAME_BINS_BINS_TILECOUNT') == 1 and
-            get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == 2 and
+            get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == samples.bit_length() - 1 and
             (get('FRAME_BINS_PRODUCER_SCREENWIDTH'), get('FRAME_BINS_PRODUCER_SCREENHEIGHT')) ==
             (4, 4 if draw_count else 3), 'wrong OpenGL multisample frame extent or sample count')
     return command, space, job, get, writable
@@ -766,9 +766,22 @@ def public_multisample_stencil(complete):
                     for row in (front, front, back, back) for old, new in zip(clear, row, strict=True))
 
 
+def public_center_pixel(slot, x, y):
+    if y == 0 or x not in (1, 2):
+        return struct.pack('<I', 0x5affffff) if slot == 4 else bytes(4)
+    if slot == 4:
+        # The pixel centers are at 1.5 and 2.5. Quantize z=0.25+x/8
+        # to D24 and increment the original stencil byte once.
+        depth = round((0.25 + (x + 0.5) / 8) * 0xffffff)
+        return struct.pack('<I', 0x5b000000 | depth)
+    return bytes(((96 if x == 1 else 159, 0, 0, 64), (0, 255, 0, 64),
+                  (0, 0, 255, 128), (255, 255, 255, 255))[slot])
+
+
 def verify_public_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                   *, stencil=False):
-    command, space, job, get, writable = public_multisample_job(initial, description, capture_data, observed_profile, 1)
+                                   *, stencil=False, center=False, samples=4, owner_profile=SAMPLE_RASTER_MASK_PROFILE):
+    command, space, job, get, writable = public_multisample_job(initial, description, capture_data, observed_profile, 1,
+                                                                owner_profile=owner_profile, samples=samples)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
     dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
     sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
@@ -777,10 +790,12 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
     def vertex(name):
         return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
 
+    expected_state = ((4, samples.bit_length() - 1, 15, 1, 1, 1, 6, 1, 1) if center else
+                      (4, 2, 15, 0x1e, 2, 1, 0, 1, int(stencil)))
     require(tuple(field(state, sc, name) for name in (
         'fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'rasterMask',
         'tests.version', 'tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite', 'tests.stencilEnable')) ==
-        (4, 2, 15, 0x1e, 2, 1, 0, 1, int(stencil)), 'OpenGL coverage, fragment rate or test state changed')
+        expected_state, 'OpenGL coverage, fragment rate or test state changed')
     points = ((-1, -1), (3, -1), (-1, 3))
     if stencil:
         for face, values in (('front', (4, 0xda, 0x0b, 0x0f, 2, 6, 5)),
@@ -790,6 +805,13 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
                     values, f'wrong OpenGL {face} stencil state')
         points = ((-1, -1), (1, -1), (-1, 0), (1, -1), (1, 0), (-1, 0),
                   (-1, 0), (-1, 1), (1, 0), (1, 0), (-1, 1), (1, 1))
+    if center:
+        left, right = -11 / 16, 5 / 16
+        points = ((left, -1), (right, -1), (left, 1), (right, -1), (right, 1), (left, 1))
+        for face in ('front', 'back'):
+            require(tuple(field(state, sc, f'tests.{face}.{name}') for name in
+                          ('function', 'reference', 'readMask', 'writeMask', 'fail', 'depthFail', 'depthPass')) ==
+                    (6, 0, 0xff, 0xff, 0, 0, 3), f'wrong OpenGL center {face} stencil state')
     require(vertex('ATTRIBUTESLOTS') == 1 and vertex('INPUT_COUNT') == len(points) and
             vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0 and
             vertex('INPUT_ATTRIBUTES0_ENABLED') == 1 and vertex('INPUT_ATTRIBUTES0_COMPONENTS') == 4 and
@@ -813,7 +835,7 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
         original_read(view['allocation'], uint(view['offset']), code)
         require(initial.read(space.physical(pc, len(code), executable=True), len(code)) == code,
                 'protected RX does not contain the original GL multisample program')
-    vertices = b''.join(struct.pack('<4f', x, y, 0, 1) for x, y in points)
+    vertices = b''.join(struct.pack('<4f', x, y, x / 2 if center else 0, 1) for x, y in points)
     base = vertex('INPUT_BINDINGS0_BASE')
     require(vertex('INPUT_BINDINGS0_LIMIT') == base + len(vertices) and
             space.physical(base, len(vertices)) == original_read(description['bindings'][0], 64, vertices),
@@ -836,17 +858,22 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
         physical, size = original_gem(initial, allocation)
         span = public_multisample_writable(space, writable, base, get(view + 'LIMIT'))
         stencil_slot = stencil and slot == 4
-        initial_pixels = public_multisample_stencil(False) if stencil_slot else clear * 64
-        require(span == (physical, physical + 256) and size >= 256 and
+        row_bytes = 16 * samples
+        require(span == (physical, physical + 192 + row_bytes) and size >= 256 and
                 tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'STORE')) ==
-                (4, 4, 64, 1, 1) and initial.read(physical, 256) == initial_pixels,
-                f'wrong original GL multisample image or clear at slot {slot}')
-        allowed.append(span)
-        if returned is not None:
-            expected = (public_multisample_stencil(True) if stencil_slot else
-                        public_multisample_pixels(clear, shade, stencil))
-            require(returned.read(physical, 256) == expected,
-                    f'GL multisample slot {slot} disagreed with the coverage and late test results')
+                (4, 4, 64, 1, 1), f'wrong original GL multisample image at slot {slot}')
+        before = public_multisample_stencil(False) if stencil_slot else clear * (16 * samples)
+        expected = (b''.join(public_center_pixel(slot, x, y) * samples for y in range(4) for x in range(4))
+                    if center else public_multisample_stencil(True) if stencil_slot else
+                    public_multisample_pixels(clear, shade, stencil))
+        for y in range(4):
+            start = physical + y * 64
+            row = slice(y * row_bytes, (y + 1) * row_bytes)
+            allowed.append((start, start + row_bytes))
+            require(initial.read(start, row_bytes) == before[row], f'wrong GL clear at slot {slot}, row {y}')
+            if returned is not None:
+                require(returned.read(start, row_bytes) == expected[row],
+                        f'GL multisample slot {slot}, row {y} disagreed with coverage and late tests')
 
     work = [(get(prefix + 'BASE'), get(prefix + 'LIMIT')) for prefix in
             ('FRAME_BINS_PRODUCER_ARENA_', 'FRAME_BINS_BINS_POOL_', *(f'FRAME_SCRATCH{i}_' for i in range(4)))]
@@ -865,8 +892,10 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
 
 
 def verify_public_multisample_resolve(initial, returned, description, capture_data, observed_profile, source_allocation,
-                                      *, stencil=False):
-    command, space, job, get, writable = public_multisample_job(initial, description, capture_data, observed_profile, 0)
+                                      *, stencil=False, center=False, samples=4,
+                                      owner_profile=SAMPLE_RASTER_MASK_PROFILE):
+    command, space, job, get, writable = public_multisample_job(initial, description, capture_data, observed_profile, 0,
+                                                                owner_profile=owner_profile, samples=samples)
     require(description['source'] == source_allocation and get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
             get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_LOADOP') == 0 and
             all(get(f'FRAME_IMAGE_RESOLVES{i}_ENABLE') == (i == 0) for i in range(6)),
@@ -875,7 +904,8 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
     destination, destination_size = original_gem(initial, description['destination'])
     require(all(b <= source or a >= source + description['source']['bytes'] for a, b in writable),
             'original GL multisample resolve input was writable')
-    for view, offset, length, write in (('FRAME_IMAGE_VIEWS0_', source, 192, False),
+    row_bytes = 16 * samples
+    for view, offset, length, write in (('FRAME_IMAGE_VIEWS0_', source, 128 + row_bytes, False),
                                         ('FRAME_IMAGE_RESOLVES0_DESTINATION_', destination + 68, 144, True)):
         base, limit = get(view + 'BASE'), get(view + 'LIMIT')
         require(tuple(get(view + name) for name in
@@ -884,8 +914,11 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
                 space.physical(base, length, writable=write) == offset, 'wrong clipped GL resolve image view')
         if write:
             public_multisample_writable(space, writable, base, limit)
-    require(initial.read(source, 256) == public_multisample_pixels(bytes(4), bytes((255, 0, 0, 191)), stencil) and
-            destination_size >= 5 * 64 + 24, 'GL resolve did not see the original device color samples')
+    expected_source = (b''.join(public_center_pixel(0, x, y) * samples for y in range(4) for x in range(4))
+                       if center else public_multisample_pixels(bytes(4), bytes((255, 0, 0, 191)), stencil))
+    require(all(initial.read(source + y * 64, row_bytes) == expected_source[y * row_bytes:(y + 1) * row_bytes]
+                for y in range(4)) and destination_size >= 5 * 64 + 24,
+            'GL resolve did not see the original device color samples')
     for row in range(6):
         require(initial.read(destination + row * 64, 24) == bytes((0, 255, 0, 255)) * 6,
                 'wrong original GL resolve destination clear')
@@ -896,8 +929,9 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
     pixels = [(destination + 68 + row * 64, destination + 84 + row * 64) for row in range(3)]
     if returned is not None:
         first = 3 if stencil else 1
-        expected = bytes(4 * first) + bytes((128, 0, 0, 96)) * (4 - first)
-        for start, end in pixels:
+        for y, (start, end) in enumerate(pixels):
+            expected = (b''.join(public_center_pixel(0, x, y) for x in range(4)) if center else
+                        bytes(4 * first) + bytes((128, 0, 0, 96)) * (4 - first))
             require(returned.read(start, end - start) == expected, 'wrong resolved GL colors after late tests')
         verify_sample_completion(returned.read(completion[0], 16384),
             {'commandId': command, 'status': 0, 'issuedDraws': 0, 'completedDraws': 0,

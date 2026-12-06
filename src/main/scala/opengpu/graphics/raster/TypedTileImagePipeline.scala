@@ -40,7 +40,8 @@ class TypedTileImagePipeline(
     geometryMaskControl: Boolean = false,
     checkedFragmentTextures: Boolean = false,
     fragmentInterpolationAvailable: Boolean = false,
-    rasterSampleMask: Boolean = false
+    rasterSampleMask: Boolean = false,
+    rasterCenterCoverage: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -184,7 +185,8 @@ class TypedTileImagePipeline(
       geometryMaskControl = geometryMaskControl,
       checkedFragmentTextures = checkedFragmentTextures,
       fragmentInterpolationAvailable = fragmentInterpolationAvailable,
-      rasterSampleMask = rasterSampleMask
+      rasterSampleMask = rasterSampleMask,
+      rasterCenterCoverage = rasterCenterCoverage
     )
   )
   if (fragmentImageAvailable) renderer.io.fragmentImageTask.get := io.fragmentImageTask.get

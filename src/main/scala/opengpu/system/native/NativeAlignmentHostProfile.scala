@@ -173,7 +173,8 @@ final case class NativeAlignmentHostConfig(
                nativeSampleAlphaToCoverage,
                native.fragmentInterpolation,
                native.rasterSampleMask,
-               native.fragmentPixelMask
+               native.fragmentPixelMask,
+               native.rasterCenterCoverage
              )
          )
        else Vector.empty) ++

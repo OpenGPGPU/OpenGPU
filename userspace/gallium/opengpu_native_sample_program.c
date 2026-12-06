@@ -179,26 +179,33 @@ int opengpu_native_sample_draw_encode(const struct opengpu_native_draw_request *
     struct opengpu_native_sample_runtime r;unsigned id;
     if(!request||!request->sources||request->sample_mode>2){errno=EINVAL;return -1;}
     if(opengpu_native_sample_context_runtime(request->context,&r,&id))return -1;
+    if(request->center_coverage && (!request->sample_mode || !opengpu_native_sample_center_coverage(&r.limits))){
+        errno=ENOTSUP;return -1;
+    }
+    const unsigned raster_mode=request->center_coverage?0:request->sample_mode;
     const struct opengpu_native_graphics_sources *source=request->sources;
     const bool sampled=source->fragment_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE;
     if(source->dynamic_sample_rate>1||(!sampled&&source->dynamic_sample_rate)){errno=EINVAL;return -1;}
-    if((!sampled||source->dynamic_sample_rate)&&sampled!=dynamic_sample_rate(request->context,request->sample_mode)){
+    if((!sampled||source->dynamic_sample_rate)&&sampled!=dynamic_sample_rate(request->context,raster_mode)){
         errno=EAGAIN;return -1;
     }
     if(source->sample_input_location){
         if(!sampled||source->dynamic_sample_rate||source->sample_input_location>sample_input_location_sample){
             errno=EINVAL;return -1;
         }
-        if(source->sample_input_location!=sample_input_location(request->context,request->sample_mode)){
+        if(source->sample_input_location!=sample_input_location(request->context,raster_mode)){
             errno=EAGAIN;return -1;
         }
     }
-    const bool alpha_to_coverage=request->sample_mode &&
+    const bool alpha_to_coverage=raster_mode &&
         opengpu_native_sample_alpha_to_coverage_enabled(request->context);
     if(alpha_to_coverage && !opengpu_native_sample_alpha_to_coverage(&r.limits)){errno=ENOTSUP;return -1;}
     struct opengpu_native_runtime c=compiler_runtime(&r);
-    return opengpu_native_draw_encode_checked(request,&c,id,alpha_to_coverage,
-        opengpu_native_sample_fragment_interpolation(&r.limits),out);
+    if(opengpu_native_draw_encode_checked(request,&c,id,alpha_to_coverage,
+            opengpu_native_sample_fragment_interpolation(&r.limits),out))return -1;
+    if(request->center_coverage)
+        out->state.words[OPENGPU_TYPED_FRAGMENT_STATE_RASTERMASK_WORD]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_WORD;
+    return 0;
 }
 int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct opengpu_native_sample_submit_sources *s,uint64_t *sequence)
 {

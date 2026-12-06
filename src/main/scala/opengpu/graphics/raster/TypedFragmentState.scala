@@ -18,9 +18,12 @@ class TypedFragmentState(f: FragmentShaderConfig) extends Bundle {
 }
 
 object RasterSampleMask {
-  def legal(word: UInt, sampleMode: UInt, available: Boolean): Bool =
-    word === 0.U || (available.B && word(4) && sampleMode <= 2.U &&
-      (word(3, 0) >> (1.U(3.W) << sampleMode)) === 0.U)
+  val centerCoverage = 1
+
+  def legal(word: UInt, sampleMode: UInt, available: Boolean, centerAvailable: Boolean): Bool =
+    word === 0.U || (available.B && sampleMode <= 2.U &&
+      ((word(4) && (word(3, 0) >> (1.U(3.W) << sampleMode)) === 0.U) ||
+        (centerAvailable.B && word === centerCoverage.U && sampleMode =/= 0.U)))
 }
 
 object TypedFragmentStateLayout {
@@ -170,7 +173,8 @@ class TypedFragmentStateReader(
     primitiveIdInput: Boolean = false,
     geometryMaskControl: Boolean = false,
     fragmentInterpolationAvailable: Boolean = false,
-    rasterSampleMask: Boolean = false
+    rasterSampleMask: Boolean = false,
+    rasterCenterCoverage: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -301,7 +305,12 @@ class TypedFragmentStateReader(
       val unsupportedInterpolation =
         !FragmentInterpolationProgram.supports(snapshot.interpolationProgramVersion, fragmentInterpolationAvailable)
       val invalidRasterMask =
-        !RasterSampleMask.legal(snapshot.rasterMask, snapshot.fragment.sampleMode, rasterSampleMask)
+        !RasterSampleMask.legal(
+          snapshot.rasterMask,
+          snapshot.fragment.sampleMode,
+          rasterSampleMask,
+          rasterCenterCoverage
+        )
       when(!stop) {
         when(
           badEncoding || legacyPadding || unsupportedImage || unsupportedInterpolation || invalidRasterMask ||
