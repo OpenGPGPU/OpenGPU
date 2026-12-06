@@ -162,10 +162,13 @@ rejects an extra level or face. A 256-layer RGBA8 array with four samples
 accepts the exact 128 MiB backing limit, rejecting a larger backing or
 mismatched storage samples. Linux ASan/UBSan passed. The test exercises
 metadata and address arithmetic without allocating or rendering these images.
+The Gallium callback fixture with a mock GEM allocator also passed with pinned
+Mesa and DRM headers on x86 Linux GCC.
 
 Run in the pinned Linux Mesa build environment:
 
 ```sh
+python3 -B scripts/test_gallium_resource_shapes.py
 python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
   --geometry-pixel-mask --geometry-compressed-textures --build "$OUT"
 "$OUT/native-five-geometry" --image-extent-preflight

@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #define OPENGPU_GALLIUM_JOINT_GEOMETRY 1
 #include "../gallium/opengpu_screen.c"
 #include "opengpu_image_views.h"
@@ -41,6 +42,14 @@ uint32_t pipe_opengpu_screen_storage_alignment(const struct pipe_opengpu_screen 
 
 int pipe_opengpu_screen_native_compressed_textures(const struct pipe_opengpu_screen *s)
 { (void)s; return compressed_textures; }
+
+const struct util_format_description *util_format_description(enum pipe_format format)
+{
+    /* Native attachment layout uses Mesa's format table. This fixture only
+     * enables native sampler and shader-image layouts. */
+    fprintf(stderr, "unexpected native attachment format query: %u\n", (unsigned)format);
+    abort();
+}
 
 static void check_compressed_layouts(struct opengpu_screen *screen)
 {
