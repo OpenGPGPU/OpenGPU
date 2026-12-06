@@ -48,13 +48,15 @@ def profile_bytes(profile, *, owner_profile=SAMPLE_PROFILE):
     return bytes(output)
 
 
-def _held_payload(value,owner_profile):
+def _held_payload(value,owner_profile,record):
     if type(value) is not dict:
         raise ValueError('sample receipt must be an object')
     name=owner_profile
     if type(name) is not str or name not in NATIVE_SAMPLE_FACTORY_CONTRACTS:
         raise ValueError('unknown complete sample receipt factory')
-    required_flags(value, dict(ownerProfile=name, record=0, resetCount=1,
+    if type(record) is not int or record not in (0, 1):
+        raise ValueError('invalid sample receipt record')
+    required_flags(value, dict(ownerProfile=name, record=record, resetCount=1,
         sourceQualificationRequired=True, heldCompletionDrained=True, readOnlyGuards=True,
         heldIrqAsserted=True, clockQualified=False, fpsQualified=False))
     command = uint(value.get('commandId'))
@@ -67,26 +69,26 @@ def _held_payload(value,owner_profile):
     gnx = [uint(word) for word in gnx]
     if gnx[0] != 0x474e5801 or any(gnx[i] for i in (1, 4, 5, 9, 10, 11)):
         raise ValueError('sample native completion has fault, nested or reserved bits')
-    return struct.pack('<15IQ4I', 0, command, completion, *gnx, append, legacy, status, irq, 1)
+    return struct.pack('<15IQ4I', record, command, completion, *gnx, append, legacy, status, irq, 1)
 
 
-def held_bytes(value, *, owner_profile=SAMPLE_PROFILE):
+def held_bytes(value, *, owner_profile=SAMPLE_PROFILE, record=0):
     required_flags(value, dict(schema='opengpu-native-sample-owner-held-v1', phase='held'))
     if any(key in value for key in ('retiredStatus', 'retiredIrq', 'retiredIrqAsserted')):
         raise ValueError('premature native sample retirement')
-    return b'OGNSH001' + _held_payload(value,owner_profile)
+    return b'OGNSH001' + _held_payload(value,owner_profile,record)
 
 
-def retired_bytes(value, held, *, owner_profile=SAMPLE_PROFILE):
+def retired_bytes(value, held, *, owner_profile=SAMPLE_PROFILE, record=0):
     # Revalidate the original receipt rather than trusting a previously encoded
     # mutable dictionary, and preserve every raw successful GNX reader field.
-    held_bytes(held,owner_profile=owner_profile)
+    held_bytes(held,owner_profile=owner_profile,record=record)
     if value.get('ownerProfile') != held['ownerProfile']:
         raise ValueError('sample retirement changed its owner factory')
     required_flags(value, dict(schema='opengpu-native-sample-owner-retired-v1', phase='retired',
         externalDrained=True, retiredIrqAsserted=False))
-    payload = _held_payload(value,owner_profile)
-    if payload != _held_payload(held,owner_profile):
+    payload = _held_payload(value,owner_profile,record)
+    if payload != _held_payload(held,owner_profile,record):
         raise ValueError('sample retirement changed the original held receipt')
     status, irq = uint(value.get('retiredStatus')), uint(value.get('retiredIrq'))
     if status != 1 or irq != 1:
@@ -94,9 +96,9 @@ def retired_bytes(value, held, *, owner_profile=SAMPLE_PROFILE):
     return b'OGNSR001' + payload + struct.pack('<4I', status, irq, 0, 1)
 
 
-def cleanup_authorization():
-    return b'OGNSBA01' + struct.pack('<I', 1)
+def cleanup_authorization(records=1):
+    return b'OGNSBA01' + struct.pack('<I', records)
 
 
-def final_authorization():
-    return b'OGNSOK01' + struct.pack('<I', 1)
+def final_authorization(records=1):
+    return b'OGNSOK01' + struct.pack('<I', records)

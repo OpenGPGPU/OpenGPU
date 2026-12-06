@@ -7,6 +7,7 @@ import math
 import operator
 import struct
 
+from compute_owner_oracle import verify_continued_memory as verify_geometry_continuation
 from compute_owner_protocol import required_flags, uint
 from five_stage_frame_oracle import bits
 from five_stage_inputs import BINDINGS, FRAME_CLEAR, FRAME_PITCH, NAMES, STAGES, STAGE_SUMS, require
@@ -1844,35 +1845,6 @@ def verify_blend_continuation(previous, upload, before, ptes, row):
         for address, pte in updates.get(page, {}).items():
             struct.pack_into('<I', expected, address - page, pte)
         require(before.read(page, 4096) == expected, 'advanced blend continuation changed retired RAM or new uploads')
-
-
-def verify_geometry_continuation(previous, upload, before, ptes, satp):
-    require(previous.ranges and upload.ranges and previous.ranges[-1][1] <= upload.ranges[0][0] and
-            before.ranges == previous.ranges + upload.ranges and
-            all(not ((start | end) & 4095) for start, end, _ in upload.ranges),
-            'geometry continuation changed physical allocations')
-    require(ptes[:8] == b'OGGFPTE1' and len(ptes) > 8 and len(ptes) % 8 == 0,
-            'invalid geometry continuation PTE packet')
-    root = (satp & 0x3fffff) << 12
-    leaves = {(word >> 10) << 12 for word, in struct.iter_unpack('<I', previous.read(root, 4096))
-              if word & 15 == 1}
-    updates = {}
-    for address, entry in struct.iter_unpack('<II', ptes[8:]):
-        page = address & ~4095
-        access = entry & 15
-        valid_page = access == 1 if page == root else page in leaves and access in (3, 7, 11)
-        require(not address & 3 and not entry & 0x20 and valid_page and
-                previous.read(address, 4) == bytes(4),
-                'geometry continuation changed an existing mapping or targeted a non-PTE word')
-        words = updates.setdefault(page, {})
-        require(address not in words, 'geometry continuation repeated a PTE update')
-        words[address] = entry
-    for page in previous.pages.keys() | upload.pages.keys() | before.pages.keys() | updates.keys():
-        source = previous if page < upload.ranges[0][0] else upload
-        expected = bytearray(source.read(page, 4096))
-        for address, entry in updates.get(page, {}).items():
-            struct.pack_into('<I', expected, address - page, entry)
-        require(before.read(page, 4096) == expected, 'geometry continuation changed retired RAM or new uploads')
 
 
 def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):

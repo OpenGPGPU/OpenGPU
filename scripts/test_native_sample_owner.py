@@ -106,6 +106,17 @@ class SampleProtocolTests(unittest.TestCase):
             words = struct.unpack('<15IQ4I', held_wire[8:])
             self.assertEqual(words[5:7], (0x12345678, 0x89abcdef))
             self.assertEqual(words[15], 0x100000040)
+            if owner_profile == SAMPLE_RASTER_MASK_PROFILE:
+                continued = dict(held, record=1)
+                resolved = dict(retired, record=1)
+                self.assertEqual(protocol.held_bytes(continued, owner_profile=owner_profile, record=1)[8:12],
+                                 struct.pack('<I', 1))
+                self.assertEqual(protocol.retired_bytes(resolved, continued, owner_profile=owner_profile,
+                                                        record=1)[8:12], struct.pack('<I', 1))
+                with self.assertRaises(ValueError):
+                    protocol.retired_bytes(resolved, held, owner_profile=owner_profile, record=1)
+                with self.assertRaises(ValueError):
+                    protocol.held_bytes(continued, owner_profile=owner_profile)
             bad=copy.deepcopy(retired)
             bad['ownerProfile']=IMAGE_FLOAT_PROFILE if owner_profile==SAMPLE_PROFILE else SAMPLE_PROFILE
             with self.assertRaises(ValueError):protocol.retired_bytes(bad,held,owner_profile=owner_profile)

@@ -145,26 +145,44 @@ static struct native_kernel_held_receipt live_held(FILE *f)
     return h;
 }
 
-static void live_run_record(struct native_kernel_session *s)
+static void live_sample_export(struct native_kernel_session *s)
 {
-    char path[4096], *temporary;
+    char path[4096];
     live_path(path, "union.memory");
     live_require(!native_kernel_export_memory(s, path), "union export");
-    live_path(path, "record-0.capture");
-    live_require(!native_kernel_capture(s, 0, path, 1000000000, 37), "capture enqueue");
+}
+
+static void live_sample_capture(struct native_kernel_session *s, unsigned index)
+{
+    char name[64], path[4096];
+    snprintf(name, sizeof(name), "record-%u.capture", index);
+    live_path(path, name);
+    live_require(!native_kernel_capture(s, index, path, 1000000000, 37), "capture enqueue");
+}
+
+static void live_sample_ready(void)
+{
+    char path[4096], *temporary;
     live_path(path, "READY");
     FILE *f = native_mmio_file(path, &temporary);
     live_require(f != NULL, "marker exists");
     fputs("native sample live owner waiting for DUT receipts\n", f);
     live_require(!native_mmio_close(f, path, temporary), "marker publication");
+}
 
-    f = live_wait("record-0.held.response");
+static void live_sample_observe(struct native_kernel_session *s, unsigned index)
+{
+    char name[64], path[4096];
+    snprintf(name, sizeof(name), "record-%u.held.response", index);
+    FILE *f = live_wait(name);
     live_magic(f, "OGNSH001");
     struct native_kernel_held_receipt held = live_held(f);
     live_end(f);
-    live_path(path, "record-0.retire");
-    live_require(!native_kernel_drain_held(s, 0, &held, path), "actual held drain");
-    f = live_wait("record-0.retired.response");
+    snprintf(name, sizeof(name), "record-%u.retire", index);
+    live_path(path, name);
+    live_require(!native_kernel_drain_held(s, index, &held, path), "actual held drain");
+    snprintf(name, sizeof(name), "record-%u.retired.response", index);
+    f = live_wait(name);
     live_magic(f, "OGNSR001");
     struct native_kernel_observed_receipt observed = {.held = live_held(f)};
     observed.retired_status = live_u32(f);
@@ -172,17 +190,31 @@ static void live_run_record(struct native_kernel_session *s)
     observed.retired_irq_asserted = live_u32(f);
     observed.external_drained = live_u32(f);
     live_end(f);
-    live_require(!native_kernel_observe_retired(s, 0, &observed), "actual retired observation");
-    f = live_wait("oracle-authorized.response");
+    live_require(!native_kernel_observe_retired(s, index, &observed), "actual retired observation");
+}
+
+static void live_sample_finish(struct native_kernel_session *s, unsigned count)
+{
+    FILE *f = live_wait("oracle-authorized.response");
     live_magic(f, "OGNSBA01");
-    live_require(live_u32(f) == 1, "oracle authorization");
+    live_require(live_u32(f) == count, "oracle authorization");
     live_end(f);
-    live_require(!native_kernel_begin_cleanup(s, live_directory) &&
-        !native_kernel_finish_observed(s, 0) && !native_kernel_end_cleanup(s),
-        "ACK-gated owner cleanup");
+    live_require(!native_kernel_begin_cleanup(s, live_directory), "ACK-gated cleanup start");
+    for (unsigned index = 0; index < count; index++)
+        live_require(!native_kernel_finish_observed(s, index), "ACK-gated owner cleanup");
+    live_require(!native_kernel_end_cleanup(s), "ACK-gated context cleanup");
     f = live_wait("final-authorized.response");
     live_magic(f, "OGNSOK01");
-    live_require(live_u32(f) == 1, "final oracle authorization");
+    live_require(live_u32(f) == count, "final oracle authorization");
     live_end(f);
+}
+
+static void live_run_record(struct native_kernel_session *s)
+{
+    live_sample_export(s);
+    live_sample_capture(s, 0);
+    live_sample_ready();
+    live_sample_observe(s, 0);
+    live_sample_finish(s, 1);
 }
 #endif

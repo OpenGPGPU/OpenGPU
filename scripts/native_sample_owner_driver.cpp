@@ -34,8 +34,9 @@ int main(int argc,char **argv) {
 #else
     const bool feedback=false;
 #endif
-    require(mode=="--active-owner" || feedback,
-      "usage: native_sample_owner_driver --probe-profile NEW.json | --active-owner INPUT.memory NEW_OUTPUT SESSION");
+    const bool resolve_follows=mode=="--active-gl-multisample";
+    require(mode=="--active-owner" || feedback || resolve_follows,
+      "usage: native_sample_owner_driver --probe-profile NEW.json | (--active-owner|--active-gl-multisample) INPUT.memory NEW_OUTPUT SESSION");
     const std::filesystem::path output=argv[3],session=argv[4];
     require(std::filesystem::is_directory(session) && !std::filesystem::is_symlink(session),"invalid native sample session");
     require(!std::filesystem::exists(output),"native sample output already exists");
@@ -48,7 +49,7 @@ int main(int argc,char **argv) {
 #ifdef OPENGPU_OWNER_IMAGE_FLOAT_STAGE
     if(feedback)after_retirement=[&]{return run_geometry_feedback(sim,agent,bus,memory,capture,output,session,timeout);};
 #endif
-    active_sample_owner(sim,agent,bus,memory,capture,output,session,timeout,after_retirement);
+    active_sample_owner(sim,agent,bus,memory,capture,output,session,timeout,after_retirement,resolve_follows);
     sim.model->final();return 0;
   }catch(const std::exception &error) {
     std::cerr<<"native sample owner execution failed: "<<error.what()<<'\n';return 1;
