@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU-only production staging checks on a private pinned Mesa source subset."""
+"""CPU-only uniform-patch staging checks on a private pinned Mesa source subset."""
 import argparse
 import hashlib
 import json
@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 
+from apply_mesa_gles_uniform_patch import SOURCES as GLES_LIMIT_SOURCES, STATE_TRACKER
 from apply_mesa_uniform_index_patch import BEFORE, AFTER, SOURCE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +29,7 @@ def main():
              "src/gallium/auxiliary/target-helpers/drm_helper_public.h",
              "src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c",
              "src/gallium/targets/dri/target.c", "src/gallium/targets/dri/meson.build"]
+    paths.extend(str(STATE_TRACKER / name) for name in GLES_LIMIT_SOURCES)
     for relative in paths:
         data = subprocess.check_output(["git", "show", BASE + ":" + relative], cwd=args.mesa)
         target = mesa / relative
@@ -53,24 +55,26 @@ def main():
     first = {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in mesa.rglob("*") if p.is_file()}
     assert first[str(SOURCE)] == AFTER
+    for name, (_, after) in GLES_LIMIT_SOURCES.items():
+        assert first[str(STATE_TRACKER / name)] == after
     run(check)
     run(stage)
     assert first == {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
                      for p in mesa.rglob("*") if p.is_file()}
-    source.write_bytes(source.read_bytes() + b"\n/* local unknown change */\n")
-    before = source.read_bytes()
-    run(stage, False)
-    assert source.read_bytes() == before
-    # Restore only this private test's intentional corruption, then check the
-    # version guard too. No shared source/build or GPU checkout is written.
-    source.write_bytes(before[:-len(b"\n/* local unknown change */\n")])
+    for path in (source, mesa / STATE_TRACKER / "st_extensions.c"):
+        patched = path.read_bytes()
+        edited = patched + b"\n/* local unknown change */\n"
+        path.write_bytes(edited)
+        run(stage, False)
+        assert path.read_bytes() == edited
+        path.write_bytes(patched)
     (mesa / "VERSION").write_text("22.3.7\n")
     run(check, False)
     (out / "commands.json").write_text(json.dumps(commands, indent=2) + "\n")
     (out / "result.json").write_text(json.dumps({"status": "PASS", "Mesa_base": BASE,
         "before": BEFORE, "after": AFTER, "cases": ["unstaged rejected", "production stage",
         "exact postimage", "idempotent full stage", "unknown source rejected unchanged", "wrong version rejected"]}, indent=2) + "\n")
-    print("Mesa production typed-uniform staging checks PASS")
+    print("Mesa production typed-index and GLES default-uniform staging checks PASS")
 
 
 if __name__ == "__main__":
