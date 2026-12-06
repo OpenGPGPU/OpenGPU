@@ -14,14 +14,16 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import tempfile
 import time
 
 from native_sample_owner_protocol import (strict_json, profile_bytes, held_bytes,
     retired_bytes, cleanup_authorization, final_authorization, checked_cleanup)
-from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, SparseMemory, capture, case_owner_profile,
-                                        program, verify, verify_gallium_draw, verify_gallium_resolve, verify_gl_vertex_capacity)
+from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, SparseMemory, capture,
+                                        case_owner_profile, original_gem, program, verify, verify_gallium_draw,
+                                        verify_gallium_resolve, verify_gl_vertex_capacity)
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 from owner_resource_contract import (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE, SAMPLE_RASTER_MASK_PROFILE,
                                      SAMPLE_PIXEL_MASK_PROFILE)
@@ -87,7 +89,7 @@ def digest(path):
 
 
 def run(args, *, owner_profile, input_name, source_paths, verify_case, context, backend=None,
-        geometry_feedback=False):
+        geometry_feedback=False, gl_color_readback=False):
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
@@ -173,9 +175,13 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 feedback = directory / 'geometry-feedback.json'
                 wait_file(feedback, bridge, running, args.timeout)
             require([digest(path) for path in guarded] == identities, 'original live source inputs changed during DUT execution')
+            gl_color = None
             with SparseMemory(directory / 'union.memory') as before, SparseMemory(regular(results / 'record-0.memory')) as after:
                 require(verify_case(before, after, description, original, capture_data, observed) == command_id,
                         'returned sample verification changed the command identity')
+                if gl_color_readback:
+                    physical, size = original_gem(after, description['color'])
+                    gl_color = struct.pack('<8sQQ', b'OGGLRB01', physical, size) + after.read(physical, size)
                 if geometry_feedback:
                     with ExitStack() as observations:
                         snapshots = {name: observations.enter_context(
@@ -191,6 +197,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             require(running.wait(timeout=args.timeout) == 0, 'actual executor rejected sample context cleanup')
             require(bridge.poll() is None, 'producer freed source leases before observed cleanup')
             qualified(output)
+            if gl_color is not None:
+                atomic(directory / 'gl-vertex-readback.bin', gl_color)
             atomic(directory / 'final-authorized.response', final_authorization())
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final observed cleanup')
     except BaseException:
@@ -262,7 +270,8 @@ def main():
                 'public GLES vertex capacity requires a guarded ordinary sample owner')
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=partial(verify_gl_vertex_capacity, owner_profile=profile), context=GALLIUM_SAMPLE_IDENTITY)
+            verify_case=partial(verify_gl_vertex_capacity, owner_profile=profile), context=GALLIUM_SAMPLE_IDENTITY,
+            gl_color_readback=True)
         print('Public GLES draw matched sixteen vertex bindings, all pixels, GNY2 and observed context cleanup: PASS')
         return
 

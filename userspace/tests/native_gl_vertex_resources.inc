@@ -165,8 +165,14 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
         const GLubyte expected[] = {28, 32, 36, 24};
         glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         assert(glGetError() == GL_NO_ERROR);
-        for (unsigned i = 0; i < WIDTH * HEIGHT; i++)
-            assert(!memcmp(pixels + 4 * i, expected, sizeof(expected)));
+        for (unsigned i = 0; i < WIDTH * HEIGHT; i++) {
+            const GLubyte *color = pixels + 4 * i;
+            if (memcmp(color, expected, sizeof(expected))) {
+                fprintf(stderr, "GLES pixel (%u, %u) returned %u %u %u %u\n",
+                        i % WIDTH, i / WIDTH, color[0], color[1], color[2], color[3]);
+                assert(!"GLES readback differs from original vertex contributions");
+            }
+        }
     }
 
     glDeleteBuffers(GL_ATTRIBUTES, buffers);
