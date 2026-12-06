@@ -150,6 +150,7 @@ static int sources(unsigned op, bool v2, bool fragment_interpolation, bool ordin
     switch (op) {
     case TGSI_OPCODE_END: return 0;
     case TGSI_OPCODE_MOV: return 1;
+    case TGSI_OPCODE_U2F: case TGSI_OPCODE_I2F: return 1;
     case TGSI_OPCODE_INTERP_CENTROID: return v2 ? 1 : -1;
     case TGSI_OPCODE_INTERP_SAMPLE: case TGSI_OPCODE_INTERP_OFFSET:
         return fragment_interpolation ? 2 : -1;
@@ -159,7 +160,7 @@ static int sources(unsigned op, bool v2, bool fragment_interpolation, bool ordin
     case TGSI_OPCODE_AND: case TGSI_OPCODE_OR: case TGSI_OPCODE_SHL: case TGSI_OPCODE_USHR: return 2;
     default:
         if(v2){
-            if(op==TGSI_OPCODE_U2F||op==TGSI_OPCODE_I2F||op==TGSI_OPCODE_F2U||op==TGSI_OPCODE_F2I)return 1;
+            if(op==TGSI_OPCODE_F2U||op==TGSI_OPCODE_F2I)return 1;
             if(op==TGSI_OPCODE_ISHR)return 2;
         }
         return -1;
@@ -179,10 +180,9 @@ static bool exact_fragment_operation(unsigned op)
     }
 }
 /* Count and validate every optional token before calling Mesa's real parser. */
-static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, unsigned next_stage,
+static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
     bool checked_texture,bool fragment_interpolation,bool ordinary_fragment, bool *broadcast_color)
 {
-    const bool tessellation_vertex = !stage && next_stage == PIPE_SHADER_TESS_CTRL;
     bool color_property = false;
     struct tgsi_header h; struct tgsi_processor p;
     memcpy(&h, t, 4); memcpy(&p, t + 1, 4);
@@ -193,7 +193,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2, uns
         unsigned n = token.NrTokens;
         if (token.Type == TGSI_TOKEN_TYPE_DECLARATION) {
             struct tgsi_declaration d; memcpy(&d, t + pos, 4);
-            const bool system_value = d.File == TGSI_FILE_SYSTEM_VALUE && (v2 || tessellation_vertex);
+            const bool system_value = d.File == TGSI_FILE_SYSTEM_VALUE && (v2 || !stage);
             const bool sampler_view = checked_texture && d.File == TGSI_FILE_SAMPLER_VIEW;
             const bool sampler = checked_texture && d.File == TGSI_FILE_SAMPLER;
             const bool address = d.File == TGSI_FILE_ADDRESS;
@@ -387,7 +387,7 @@ static int declaration(struct build *b, const struct tgsi_full_declaration *d)
         for (unsigned i = first; i <= last; i++) { if (b->temp_decl[i]) return -1; b->temp_decl[i] = mask; }
         return 0;
     case TGSI_FILE_SYSTEM_VALUE: {
-        if (!b->tessellation_vertex || last >= 32 || first != last || !(mask & 1u) ||
+        if (b->layout.stage || last >= 32 || first != last || !(mask & 1u) ||
             !d->Declaration.Semantic || d->Declaration.Local || d->Semantic.Index ||
             d->Semantic.StreamX || d->Semantic.StreamY || d->Semantic.StreamZ ||
             d->Semantic.StreamW || b->system_decl[first]) return -1;
@@ -796,11 +796,12 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     case TGSI_OPCODE_OR: fn = 10; break;
     case TGSI_OPCODE_SHL: fn = 0x25; break;
     case TGSI_OPCODE_USHR: fn = 0x28; break;
+    case TGSI_OPCODE_U2F: convert = 2; break;
+    case TGSI_OPCODE_I2F: convert = 3; break;
     default:
         if (compare.function) break;
         if(!b->v2)return -1;
         switch(op){
-        case TGSI_OPCODE_U2F:convert=2;break;case TGSI_OPCODE_I2F:convert=3;break;
         case TGSI_OPCODE_F2U:convert=6;break;case TGSI_OPCODE_F2I:convert=7;break;
         case TGSI_OPCODE_ISHR:fn=0x29;break;default:return -1;
         }
@@ -885,7 +886,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         (layout->stage ? layout->attributes != 0 : layout->colors != 0) ||
         layout->capacity > UINT_MAX / (4u * 136u) ||
         (texture && !opengpu_checked_texture_link(texture)) ||
-        packets_mode(tokens, layout->stage, v2 != NULL, next_stage, texture != NULL,
+        packets_mode(tokens, layout->stage, v2 != NULL, texture != NULL,
             fragment_interpolation, ordinary != NULL, ordinary ? &b.broadcast_color : NULL)) return -1;
     b.layout = *layout; b.next = 2;b.v2=v2; b.texture=texture;
     b.geometry_pixel_mask = v2 && v2->abi_version == 10;
@@ -1020,7 +1021,7 @@ static int compile_next(const void *tokens, unsigned stage,
     struct tgsi_parse_context parse;
     int failed = 0; unsigned next_count=0;
     if (!tokens || !out_layout || !out_program || stage > 1 || !capacity ||
-        packets_mode(tokens, stage, false, next_stage, texture != NULL, false, false, NULL) ||
+        packets_mode(tokens, stage, false, texture != NULL, false, false, NULL) ||
         tgsi_parse_init(&parse,tokens) != TGSI_PARSE_OK) return -1;
     while (!tgsi_parse_end_of_tokens(&parse)) {
         tgsi_parse_token(&parse);
