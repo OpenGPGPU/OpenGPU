@@ -73,18 +73,15 @@ static void interpolate(struct build *b, unsigned mode, unsigned component, unsi
 static void address(struct build *b, unsigned array)
 {
     uint32_t offset = array * b->layout.capacity * 4u;
-    if (b->geometry_pixel_mask) {
-        /* ABI10 leaves x6 anchored to the same warp across straight-line accesses. */
-        const int64_t previous = b->payload_offset;
-        b->payload_offset = offset;
-        if (previous >= 0) {
-            const int64_t delta = (int64_t)offset - previous;
-            if (delta >= -2048 && delta <= 2047) {
-                if (delta)
-                    word(b, ((uint32_t)delta & 0xfffu) << 20 | 6u << 15 | 6u << 7 | 0x13u);
-                return;
-            }
-        }
+    /* The emitted code is straight-line and only this routine changes x6.
+     * Reuse its proven warp-relative base for nearby payload accesses. */
+    const int64_t previous = b->payload_offset;
+    const int64_t delta = (int64_t)offset - previous;
+    b->payload_offset = offset;
+    if (previous >= 0 && delta >= -2048 && delta <= 2047) {
+        if (delta)
+            word(b, ((uint32_t)delta & 0xfffu) << 20 | 6u << 15 | 6u << 7 | 0x13u);
+        return;
     }
     /* Keep the validator's bounded x1/warp-relative pointer provenance.
      * LUI is a data value, never an ordinary-memory address authority. */
