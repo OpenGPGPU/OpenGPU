@@ -10,6 +10,7 @@
 struct pipe_opengpu_resource { uint32_t bytes, pitch; };
 static unsigned allocations;
 static unsigned buffer_allocations, image_allocations, linear_allocations;
+static unsigned fd_exports;
 static int typed_images;
 static bool compressed_textures;
 static struct pipe_opengpu_resource backing;
@@ -34,7 +35,7 @@ int pipe_opengpu_resource_set_format(struct pipe_opengpu_screen *s, struct pipe_
 uint32_t pipe_opengpu_resource_pitch(const struct pipe_opengpu_resource *r) { return r->pitch; }
 uint32_t pipe_opengpu_resource_handle(const struct pipe_opengpu_resource *r) { (void)r; return 17; }
 int pipe_opengpu_resource_export_fd(struct pipe_opengpu_screen *s, struct pipe_opengpu_resource *r)
-{ (void)s; (void)r; return 9; }
+{ (void)s; (void)r; ++fd_exports; return 9; }
 int pipe_opengpu_screen_compute_buffer_textures(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
 int pipe_opengpu_screen_compute_buffer_images(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
 int pipe_opengpu_screen_compute_image_backings(const struct pipe_opengpu_screen *s) { (void)s; return typed_images; }
@@ -49,6 +50,17 @@ const struct util_format_description *util_format_description(enum pipe_format f
      * enables native sampler and shader-image layouts. */
     fprintf(stderr, "unexpected native attachment format query: %u\n", (unsigned)format);
     abort();
+}
+
+static void check_private_image_handle_queries(struct pipe_resource *resource, unsigned layer, unsigned level)
+{
+    unsigned before = fd_exports;
+    uint64_t kms = UINT64_MAX, fd = UINT64_MAX;
+    bool got_kms = resource_get_param(resource->screen, NULL, resource, 0, layer, level,
+        PIPE_RESOURCE_PARAM_HANDLE_TYPE_KMS, 0, &kms);
+    bool got_fd = resource_get_param(resource->screen, NULL, resource, 0, layer, level,
+        PIPE_RESOURCE_PARAM_HANDLE_TYPE_FD, 0, &fd);
+    assert(!got_kms && !got_fd && kms == UINT64_MAX && fd == UINT64_MAX && fd_exports == before);
 }
 
 static void check_compressed_layouts(struct opengpu_screen *screen)
@@ -88,6 +100,7 @@ static void check_compressed_layouts(struct opengpu_screen *screen)
         assert(layout->block_4x4 == cases[i].fixed_4x4);
         assert(layout->level[0].row_pitch == 64 && layout->level[0].plane_pitch == 128);
         assert(layout->level[1].offset == 256 && layout->level[1].plane_pitch == 64);
+        check_private_image_handle_queries(resource, 1, 1);
         struct pipe_box edge = {.x = bw, .y = bh, .z = 1, .width = bw + 1, .height = 1, .depth = 1};
         uint64_t first, end;
         assert(opengpu_gallium_image_region(layout, &layout->level[0], &edge, &first, &end));
@@ -166,7 +179,11 @@ int main(void)
     assert(screen_is_format_supported(&screen.base,t.format,t.target,0,0,t.bind));
     assert(!screen_is_format_supported(&screen.base,t.format,t.target,1,2,t.bind));
     t.target=PIPE_BUFFER; t.width0=65; t.height0=t.depth0=t.array_size=1; t.bind=PIPE_BIND_SHADER_BUFFER;
-    r=resource_create(&screen.base,&t); assert(r && backing.bytes==128 && allocations==3); resource_destroy(&screen.base,r);
+    r=resource_create(&screen.base,&t); assert(r && backing.bytes==128 && allocations==3);
+    assert(resource_get_param(&screen.base, NULL, r, 0, 0, 0, PIPE_RESOURCE_PARAM_HANDLE_TYPE_KMS, 0, &value) && value == 17);
+    assert(resource_get_param(&screen.base, NULL, r, 0, 0, 0, PIPE_RESOURCE_PARAM_HANDLE_TYPE_FD, 0, &value) && value == 9);
+    assert(fd_exports == 1);
+    resource_destroy(&screen.base,r);
     assert(buffer_allocations==1 && linear_allocations==1 && image_allocations==0);
     bad=t; bad.last_level=1; assert(!resource_create(&screen.base,&bad) && allocations==3);
     bad=t; bad.height0=2; assert(!resource_create(&screen.base,&bad) && allocations==3);
@@ -226,6 +243,7 @@ int main(void)
             assert(opengpu_gallium_image_init(&native,42,&v) && native.layer==planes1-1 &&
                 !(native.flags&OPENGPU_COMPUTE_IMAGE_LAYERED) && opengpu_compute_image_view_valid(&native,42,layout->bytes));
             assert(!resource_get_handle(&screen.base,NULL,r,&wh,0));
+            check_private_image_handle_queries(r, 0, 0);
             assert(!resource_from_handle(&screen.base,&t,&wh,0));
             if(target==1 || target==3){
                 v.u.tex.first_layer=v.u.tex.last_layer=0;

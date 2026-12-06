@@ -165,10 +165,18 @@ metadata and address arithmetic without allocating or rendering these images.
 The Gallium callback fixture with a mock GEM allocator also passed with pinned
 Mesa and DRM headers on x86 Linux GCC.
 
+KMS and dma-buf handle queries now share the Gallium export check. The
+callback fixture checks rejected exports from private typed and compressed
+images, successful ordinary buffer exports, and valid mip offsets and pitches.
+These cases passed GCC and ASan/UBSan on arm64 Linux.
+
 Run in the pinned Linux Mesa build environment:
 
 ```sh
 python3 -B scripts/test_gallium_resource_shapes.py
+CC='cc -fsanitize=address,undefined -fno-omit-frame-pointer' \
+  ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+  python3 -B scripts/test_gallium_resource_shapes.py
 python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
   --geometry-pixel-mask --geometry-compressed-textures --build "$OUT"
 "$OUT/native-five-geometry" --image-extent-preflight
