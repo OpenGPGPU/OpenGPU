@@ -4,6 +4,7 @@ This checks the fixed point and interpolation triangle recipes. It
 never interprets shader instructions. A supplied OGNSF packet is byte-bound to
 private RX; its original ESSL compilation provenance is a separate obligation.
 """
+from fractions import Fraction
 import json
 from pathlib import Path
 import re
@@ -513,8 +514,37 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
     return command
 
 
+def gl_varying_vertices(binding):
+    if binding == 15:
+        return ((-1, -1, 0, 1), (2, -2, 1, 2), (-4, 4, -1, 4))
+    scale = Fraction(2 ** (binding % 4), 1024)
+    return tuple(tuple(scale * (9 + (5 * binding + 3 * channel) % 37 +
+                                  vertex * (3 + (binding + 2 * channel) % 7))
+                       for channel in range(4)) for vertex in range(3))
+
+
+def gl_varying_pixel(slot, x, y):
+    # The in-clip triangle spans an 8x8 viewport. Evaluate at pixel centers
+    # in the 4x4 render area using perspective-correct barycentrics.
+    px, py = Fraction(2 * x + 1, 16), Fraction(2 * y + 1, 16)
+    positions = gl_varying_vertices(15)
+    weights = tuple(weight / vertex[3] for weight, vertex in zip((1 - px - py, px, py), positions, strict=True))
+    digest = [Fraction(0) for _ in range(4)]
+    for term in range(4):
+        binding = 4 * slot + term
+        values = gl_varying_vertices(binding)
+        if binding == 15:
+            values = tuple(tuple(Fraction(value + offset, 128)
+                                 for value, offset in zip(vertex, (25, 34, 47, 55), strict=True))
+                           for vertex in positions)
+        for channel in range(4):
+            component = (channel + term) % 4
+            digest[channel] += sum(w * v[component] for w, v in zip(weights, values, strict=True))
+    return bytes(int(channel * 255 / sum(weights) + Fraction(1, 2)) for channel in digest)
+
+
 def verify_gl_vertex_capacity(initial, returned, description, programs, capture_data, observed_profile,
-                              *, owner_profile, color_count=1):
+                              *, owner_profile, color_count=1, varying_capacity=False):
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'GL draw changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
@@ -541,6 +571,15 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
     require(field(state, sc, 'fragment.colorMask') == 15, 'missing private GLES fragment outputs')
     require(vertex('ATTRIBUTESLOTS') == 16 and vertex('INPUT_COUNT') == 3 and
             vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0, 'wrong direct GLES triangle')
+    if varying_capacity:
+        require(color_count == 4 and vertex('VARYINGSLOTS') == field(state, sc, 'fragment.varyingSlots') == 16 and
+                vertex('VARYINGMASK') == (1 << 64) - 1 and
+                field(draw, dc, 'DRAW_VERTEX_GEOMETRY_FLATMASK') == 0 and
+                field(state, sc, 'fragment.version') == 4 and field(state, sc, 'fragment.centroidMask') == 0,
+                'GLES varying draw did not keep all sixteen smooth vectors')
+        require(tuple(field(draw, dc, 'DRAW_VERTEX_VIEWPORT_' + name)
+                      for name in ('X', 'Y', 'EXTENTX', 'EXTENTY')) == (0, 0, 8, 8),
+                'GLES varying draw changed its viewport')
 
     require(len(programs) == len(description['programs']) == 2, 'missing original GLES programs')
     for code, view, pc in zip(programs, description['programs'],
@@ -557,8 +596,12 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
     physical_bindings = set()
     for i, binding in enumerate(bindings):
         physical, size = original_gem(initial, binding)
-        source = (struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1) if i == 15 else
-                  struct.pack('<3f', *((i + 1) / 256,) * 3))
+        if varying_capacity:
+            source = struct.pack('<12f', *(value for v in gl_varying_vertices(i) for value in v))
+        elif i == 15:
+            source = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+        else:
+            source = struct.pack('<3f', *((i + 1) / 256,) * 3)
         attr = f'INPUT_ATTRIBUTES{i}_'
         buf = f'INPUT_BINDINGS{i}_'
         base = vertex(buf + 'BASE')
@@ -605,10 +648,14 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
         for row in range(4):
             address = physical + row * pitch
             before = initial.read(address, 16)
-            require(all(before[i:i + 4] != pixel for i in range(0, 16, 4)),
+            expected_row = (b''.join(gl_varying_pixel(slot, x, row) for x in range(4)) if varying_capacity
+                            else pixel * 4)
+            require(all(before[i:i + 4] != expected_row[i:i + 4] for i in range(0, 16, 4)),
                     'initial GLES renderbuffer already contains an expected pixel')
             if returned is not None:
-                require(returned.read(address, 16) == pixel * 4, f'GLES attachment {slot} differs in row {row}')
+                actual = returned.read(address, 16)
+                require(actual == expected_row,
+                        f'GLES attachment {slot} differs in row {row}, {actual.hex()} expected {expected_row.hex()}')
             allowed.append((address, address + 16))
 
     work = [(get(prefix + 'BASE'), get(prefix + 'LIMIT')) for prefix in
