@@ -201,10 +201,6 @@ keeping these vertex programs within the existing 512-word limit.
 | Triangle | 95,116 |
 | Quad | 127,280 |
 
-Maximum image extents have metadata coverage. Device checks at those
-extents and the remaining public resource limits and stage interfaces
-still require qualification.
-
 Prepare the
 [assertion-enabled GJP5 executor](NATIVE_TEXTURE_BINDING_CAPACITY.md#six-stage-checked-texture-namespace)
 using matching RTL and driver sources and set `GJP5` to its output directory.
@@ -225,6 +221,46 @@ for domain in isoline triangle quad; do
     --executor-build "$GJP5/verilator" --dut-dir "$GJP5/rtl" --timeout 10800 \
     --ordinary-sampler-array-attributes "$domain"
 done
+```
+
+### Maximum sampled texture extents
+
+Four original Mesa 22.3.6 Gallium `PATCHES` draws passed on the
+assertion-enabled dual-CU GJP5 Verilator executor at `aada615ea`.
+The 4×4 draws used four 4× MSAA color attachments. The five linked
+graphics stages read through checked sampler views, and the geometry
+shader checked the maximum dimension or layer count with `textureSize`.
+
+| Texture | Device boundary | Service cycles to retirement |
+| --- | --- | ---: |
+| 2048×2048 ASTC 2D | Last base-level block and 1×1 mip 11 | 79,574 |
+| 256-layer stencil array | Last texel of layer 255 | 83,280 |
+| 2048×2048 ASTC cube | Last block and 1×1 mip 11 on the −Z face | 125,610 |
+| 256×256×256 RGBA8 volume | Texel (255, 255, 255) and 1×1×1 mip 8 | 86,340 |
+
+The producer and independent oracle checked one-past-limit rejections,
+mip ranges, original texel guards and Sv32 read-only permissions. The
+ASTC and volume stages shared their original backing. Attachment images,
+allocation guards, GNY2 retirement and context cleanup passed in all four
+draws. The first three replays used source `0d24e17e6` and the volume
+replay used `bc21dac50`. The final source also passed the ASan/UBSan DRM
+and Sv32 preflight for the first three draws.
+
+The 128 MiB allocation ceiling has metadata preflight coverage. Public
+resource limits and the remaining linked stage interfaces still require
+qualification.
+
+Reuse the prepared `GJP5` executor.
+
+```sh
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --executor-build "$GJP5/verilator" --dut-dir "$GJP5/rtl" --timeout 10800 \
+    --ordinary-texture-extents "$domain"
+done
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --executor-build "$GJP5/verilator" --dut-dir "$GJP5/rtl" --timeout 10800 \
+  --ordinary-volume-extent
 ```
 
 ## F: framebuffer and viewport extent — partial
