@@ -440,8 +440,10 @@ The dual-CU GSS4 owner passed the original four-tile Gallium 2× RGBA32F
 average and sample-zero resolves and the 4× D24S8 resolve. The oracle
 matched the source backing, all 289 resolved pixels, destination guards,
 GNY2 and acknowledged context cleanup for each case. For RGBA32F sample
-selection it compared the exact words from stored sample zero. GL extension
-exposure and product timing remain pending.
+selection it compared the exact words from stored sample zero. The
+[public OpenGL replay](#public-opengl-sample-coverage-and-resolve)
+covers the application draw and color resolve on GSS4. Product timing remains
+pending.
 
 Run with the pinned Mesa and Linux compiler environment in
 [Native fragment compiler reproduction](NATIVE_FRAGMENT_PRIMITIVE_COMPILER.md#reproduction).
@@ -490,7 +492,9 @@ through DRM and Sv32 with four-sample masks `0x5` and `0x0`. That preflight
 used modeled retirement. The assertion-enabled dual-CU GSS4 model at
 `95d1ab8c2` also passed the original 4× masked draw. The oracle checked the
 coverage value observed by the shader, both color targets, packed depth,
-allocation guards and acknowledged cleanup. Public GL exposure and product
+allocation guards and acknowledged cleanup. The
+[public sample coverage replay](#public-opengl-sample-coverage-and-resolve)
+checks the Mesa-generated mask. The programmable sample-mask API and product
 timing remain pending.
 
 ```sh
@@ -587,6 +591,55 @@ with
 pixel column, the shader mask removes sample 1, and alpha-to-coverage removes
 sample 3. The oracle checks both color targets and packed depth at the
 surviving sample 2 and verifies clear storage everywhere else.
+
+## Public OpenGL sample coverage and resolve
+
+Mesa 22.3.6 compatibility contexts reported four supported samples on the
+modeled GSS4 profile. ASan/UBSan preflights checked 1×, 2× and 4× framebuffer
+queries and protected draws. Mixed sample counts failed framebuffer
+completeness. The 4× preflight checked the original resolve source, clipped
+byte ranges and read/write permissions. [Khronos EXT_framebuffer_multisample](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_framebuffer_multisample.txt)
+
+The assertion-enabled dual-CU GSS4 Verilator replay at `c838296a0`
+ran the original OpenGL draw and `glBlitFramebufferEXT` with one reset and
+one Sv32 context. In the 4×4 draw, inverted 0.25 sample coverage selected
+samples 1–3. Alpha-to-coverage used the first output's alpha of 0.75 and
+kept samples 1 and 2. The linked fragment shader discarded the first column.
+The oracle matched every sample in four RGBA8 targets and packed D24S8,
+including the different output alphas and preserved stencil bytes.
+
+The resolve held a read-only view of the original rendered color GEM and
+wrote a translated, scissored 4×3 rectangle into a 6×6 renderbuffer.
+It consumed the first command's stored samples in the same simulated RAM.
+The independent result and OpenGL `glReadPixels` agreed on all 36 pixels.
+Both GNY2 completions, allocation guards, and acknowledged owner and
+context cleanup passed.
+
+Public sample-rate shader interfaces, further API coverage and product
+timing remain open.
+
+Build the public producer using the pinned Mesa environment and GSS4 profile
+described in [Public GLES vertex attributes](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes).
+
+```sh
+"$OUT/producer/native-gl-vertex" --multisample 1
+for samples in 1 2 4; do
+  "$OUT/producer/native-gl-vertex" --multisample "$samples" "$OUT/gss4.bin"
+done
+```
+
+Use the [GSS4 raster-mask owner](#raster-sample-masks). Set `BRIDGE` to
+launch `native-gl-vertex --multisample 4` with the observed profile and
+IPC directory as its next two arguments.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-multisample \
+  --executor "$GSS4/executors/native-sample/executor" \
+  --executor-qualification "$GSS4/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
 
 ## Protected fragment fused rounding
 
