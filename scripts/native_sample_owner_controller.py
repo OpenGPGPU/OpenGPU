@@ -330,6 +330,8 @@ def main():
                       help='replay an indexed 4x draw with pixel-rate shader sample mask output')
     mode.add_argument('--gallium-draw-discard', action='store_true',
                       help='replay an indexed 4x draw with sample discard, coverage, mask and depth')
+    mode.add_argument('--gallium-sample-qualifiers', action='store_true',
+                      help='replay an indexed draw with center, centroid and sample interpolation')
     mode.add_argument('--public-gl-vertex-capacity', action='store_true',
                       help='replay the original GLES draw using all sixteen vertex attributes and bindings')
     mode.add_argument('--public-gl-draw-buffers', action='store_true',
@@ -400,6 +402,20 @@ def main():
         api = 'OpenGL' if uniform_blocks else 'GLES'
         print(f'Public {api} draw matched sixteen vertex bindings{varying}{uniforms}, pixels in {color_count} color targets, '
               'GNY2 and observed context cleanup: PASS')
+        return
+
+    if args.gallium_sample_qualifiers:
+        if args.program or not args.samples:
+            parser.error('mixed interpolation requires --samples and the original Gallium producer')
+        profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
+        require(profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE),
+                'mixed interpolation requires a qualified sample interpolation owner')
+        run(args, owner_profile=profile, input_name='draw-inputs.json',
+            source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
+            verify_case=partial(verify_gallium_draw, qualifier_samples=args.samples, owner_profile=profile),
+            context=GALLIUM_SAMPLE_IDENTITY)
+        print(f'Original Gallium {args.samples}x mixed interpolation matched both images, packed depth, '
+              'GNY2, guards and observed context cleanup: PASS')
         return
 
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard

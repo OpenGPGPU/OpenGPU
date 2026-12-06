@@ -14,7 +14,7 @@ static int compile_ordinary(const void *tokens,unsigned count,const char *path,b
 {
     struct opengpu_native_ordinary_fragment compiled;
     const unsigned expected_version = interpolation ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION : 0;
-    if(opengpu_native_fragment_uniform_compile_ordinary(tokens,count,6,true,&compiled) ||
+    if(opengpu_native_fragment_uniform_compile_ordinary(tokens,count,6,true,0,&compiled) ||
         compiled.interpolation_version!=expected_version)
         return 4;
     const struct opengpu_native_fragment_program_v2 *program=&compiled.program;

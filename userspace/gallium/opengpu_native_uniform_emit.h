@@ -38,9 +38,9 @@ int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token
  * layout. Keep the GSS3 program opt-in outside the serialized FS formats. */
 struct opengpu_native_ordinary_fragment {
     struct opengpu_native_fragment_program_v2 program;
-    uint64_t sample_varyings;
+    uint64_t sample_varyings, center_varyings;
     unsigned interpolation_version;
 };
 int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned token_words,unsigned version,
-    bool fragment_interpolation,struct opengpu_native_ordinary_fragment *);
+    bool fragment_interpolation,uint64_t center_inputs,struct opengpu_native_ordinary_fragment *);
 #endif

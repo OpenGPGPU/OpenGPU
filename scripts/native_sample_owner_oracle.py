@@ -217,11 +217,15 @@ def sample_value(case, slot, sample, samples):
     return (.25,) * 4
 
 
+def sample_locations(samples):
+    return {1: ((.5, .5),), 2: ((.25, .25), (.75, .75)),
+            4: ((.25, .25), (.75, .25), (.25, .75), (.75, .75))}[samples]
+
+
 def interpolation_value(x, y, slot, sample, samples):
     # The vertices cover x + 2*y < 4 in window space. All sample positions
     # have a fractional edge distance, so no top-left tie affects coverage.
-    locations = {1: ((.5, .5),), 2: ((.25, .25), (.75, .75)),
-                 4: ((.25, .25), (.75, .25), (.25, .75), (.75, .75))}[samples]
+    locations = sample_locations(samples)
     covered = tuple(x + dx + 2 * (y + dy) < 4 for dx, dy in locations)
     if slot == 4:
         return (.25 if covered[sample] else 1.0,)
@@ -387,9 +391,26 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
     return command
 
 
+def qualifier_draw_sample(slot, x, y, sample, samples, clear):
+    # The triangle covers x + 2*y < 4. The lowest covered sample is the
+    # centroid while vec2(0) explicitly asks for the pixel center.
+    locations = sample_locations(samples)
+    covered = tuple(x + dx + 2 * (y + dy) < 4 for dx, dy in locations)
+    if not covered[sample]:
+        return clear
+    dx, dy = locations[sample]
+    if slot == 0:
+        return bytes(int(255 * value + .5) for value in ((1 << sample) / 16, dx, dy, 1))
+    if slot == 4:
+        return struct.pack('<I', 0x5a800000)
+    centroid_x = locations[covered.index(True)][0]
+    return struct.pack('<4f', (x + .5) / 2 - 1, (x + dx) / 2 - 1,
+                       (x + centroid_x) / 2 - 1, (y + .5) / 2 - 1)
+
+
 def verify_gallium_draw(initial, returned, description, programs, capture_data, observed_profile, *,
-                        masked=False, pixel_mask=False, discard=False):
-    """Check a normal indexed Gallium 4x draw with two MRTs and packed depth."""
+                        masked=False, pixel_mask=False, discard=False, qualifier_samples=None, owner_profile=None):
+    """Check an indexed Gallium draw with two MRTs and packed depth."""
     if pixel_mask:
         profile, version, raster, mask_in, covered, rgba8 = SAMPLE_PIXEL_MASK_PROFILE, 8, 0x1b, 11, 0b0010, '404040bf'
     elif discard:
@@ -398,6 +419,13 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
         profile, version, raster, mask_in, covered, rgba8 = SAMPLE_RASTER_MASK_PROFILE, 4, 0x15, 5, 0b0101, '404040bf'
     else:
         profile, version, raster, mask_in, covered, rgba8 = SAMPLE_INTERPOLATION_PROFILE, 6, 0, 0, 0b0001, '40404080'
+    qualifiers = qualifier_samples is not None
+    samples = qualifier_samples if qualifiers else 4
+    if qualifiers:
+        require(owner_profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE),
+                'mixed interpolation requires the supported fragment interpolation program')
+        profile = owner_profile
+    mode = {1: 0, 2: 1, 4: 2}[samples]
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=profile)
     require(registers[0x14c] == registers[0x150], 'draw changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
@@ -420,7 +448,7 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
 
     require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and
             get('LAYERED_LAYERS') == get('FRAME_BINS_BINS_TILECOUNT') == 1 and
-            get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == 2 and
+            get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == mode and
             get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
             get('FRAME_IMAGE_PIXELS_COLORS_COLORS1_FORMAT') == 35 and
             get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 4, 'wrong RGBA8/RGBA32F/D24S8 frame')
@@ -428,7 +456,9 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
     require(struct.unpack_from('<3I', state) == (0x47465301, 512, 1) and
             tuple(field(state, sc, name) for name in ('fragment.version', 'fragment.sampleMode', 'fragment.colorMask',
                   'tests.version', 'tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite')) ==
-            (version, 2, 3, 2, 1, 0, 1), 'sample-rate, alpha-to-coverage or depth state changed')
+            (version, mode, 3, 2 if mode else 1, 1, 0, 1), 'sample-rate, alpha-to-coverage or depth state changed')
+    if qualifiers:
+        require(field(state, sc, 'interpolationProgramVersion') == 1, 'mixed interpolation program was not enabled')
     require(field(state, sc, 'rasterMask') == raster, 'ordinary draw raster sample mask changed')
 
     def original_view(allocation, offset, expected):
@@ -448,7 +478,13 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
         private = space.physical(pc, len(program), executable=True)
         require(initial.read(private, len(program)) == program, 'private RX changed the original sample program')
 
-    triangle = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    if qualifiers:
+        modes = {(word >> 12) & 7 for (word,) in struct.iter_unpack('<I', programs[1])
+                 if word & 0xfc00007f == 0x8800002b}
+        require(modes == {0, 1, 3}, 'mixed interpolation shader omitted a location query')
+        triangle = struct.pack('<12f', -1, -1, 0, 1, 1, -1, 0, 1, -1, 0, 0, 1)
+    else:
+        triangle = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
     index_bytes = struct.pack('<4H', 0xbeef, 1, 2, 3)
     require(vertex('INPUT_COUNT') == 3 and vertex('INPUT_INDEXFORMAT') == 2 and
             vertex('INPUT_BASEVERTEX') == 0xffffffff and vertex('INPUT_BINDINGS0_STRIDE') == 16 and
@@ -474,30 +510,34 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
     for slot, original, old, new in zip((0, 1, 4), description['images'], clear, shaded, strict=True):
         prefix = f'FRAME_IMAGE_VIEWS{slot}_'
         base = get(prefix + 'BASE')
-        require(get(prefix + 'LIMIT') == base + 64 * len(old), 'sample image authority exceeds the four rows')
+        row_bytes = 4 * samples * len(old)
+        pitch = (row_bytes + 63) & ~63 if mode or slot != 4 else row_bytes
+        span = 3 * pitch + row_bytes
+        require(get(prefix + 'LIMIT') == base + span, 'sample image authority exceeds the four rows')
         physical = write_view(base, get(prefix + 'LIMIT'))
         allocation, size = original_gem(initial, original)
         require((get(prefix + 'IMAGEWIDTH'), get(prefix + 'IMAGEHEIGHT'), get(prefix + 'ROWPITCH'),
-                 get(prefix + 'READABLE'), get(prefix + 'STORE')) == (4, 4, len(old) * 16, 1, 1) and
-                physical == allocation and 64 * len(old) <= size and initial.read(physical, 64 * len(old)) == old * 64,
+                get(prefix + 'READABLE'), get(prefix + 'STORE')) == (4, 4, pitch, 1, 1) and
+                physical == allocation and span <= size and
+                all(initial.read(physical + y * pitch, row_bytes) == old * (4 * samples) for y in range(4)),
                 f'original image {slot} or its clear differs')
-        pixel = b''.join(new if covered & (1 << sample) else old for sample in range(4))
-        # The shader discards the first column as well as sample zero.
-        row = (old * 4 + pixel * 3) if discard else pixel * 4
+        # Only the actual samples, not intermediate row padding, are mutable.
+        allowed.pop()
+        allowed.extend((physical + y * pitch, physical + y * pitch + row_bytes) for y in range(4))
         if returned is not None:
-            actual = returned.read(physical, 64 * len(old))
-            expected = row * 4
-            if actual != expected:
-                sample_size = len(old)
-                for index in range(64):
-                    start = index * sample_size
-                    end = start + sample_size
-                    got, want = actual[start:end], expected[start:end]
-                    if got != want:
-                        pixel, sample = divmod(index, 4)
-                        raise ValueError(
-                            f'returned image {slot} pixel ({pixel % 4}, {pixel // 4}) sample {sample}: '
-                            f'got {got.hex()}, expected {want.hex()}')
+            for y in range(4):
+                actual = returned.read(physical + y * pitch, row_bytes)
+                for x in range(4):
+                    for sample in range(samples):
+                        if qualifiers:
+                            expected = qualifier_draw_sample(slot, x, y, sample, samples, old)
+                        else:
+                            # The discard shader also rejects the first column.
+                            expected = new if covered & (1 << sample) and (not discard or x) else old
+                        start = (x * samples + sample) * len(old)
+                        got = actual[start:start + len(old)]
+                        require(got == expected, f'returned image {slot} pixel ({x}, {y}) sample {sample}: '
+                                f'got {got.hex()}, expected {expected.hex()}')
     for prefix in ('FRAME_BINS_PRODUCER_ARENA_', 'FRAME_BINS_BINS_POOL_',
                    *(f'FRAME_SCRATCH{engine}_' for engine in range(4))):
         write_view(get(prefix + 'BASE'), get(prefix + 'LIMIT'))

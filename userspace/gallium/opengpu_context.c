@@ -31,7 +31,6 @@
 #include "opengpu_texture_image_level_abi.h"
 #include "opengpu_texture_sampler_abi.h"
 #include "opengpu_typed_fragment_state_abi.h"
-#include "opengpu_uniform_abi.h"
 #include "compiler/shader_enums.h"
 #include "util/ralloc.h"
 #include "opengpu_native_sample_program.h"
@@ -47,6 +46,7 @@
 #include "opengpu_framebuffer_blit.h"
 #include "opengpu_native_layout.h"
 #include "opengpu_texture_layout.h"
+#include "opengpu_uniform_abi.h"
 #include "opengpu_sampler_lowering.h"
 #include "opengpu_vertex_formats.h"
 #include "opengpu_shaders.h"
@@ -6794,6 +6794,10 @@ int opengpu_native_sample_cache_read(struct pipe_context *pipe,void *cache,size_
 bool opengpu_native_sample_alpha_to_coverage_enabled(struct pipe_context *pipe)
 {
     return octx(pipe)->blend.alpha_to_coverage;
+}
+bool opengpu_native_sample_force_interpolation(struct pipe_context *pipe)
+{
+    return octx(pipe)->rast.force_persample_interp;
 }
 unsigned opengpu_native_sample_min_samples(struct pipe_context *pipe)
 {
