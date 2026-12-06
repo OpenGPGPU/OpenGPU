@@ -417,6 +417,47 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-varying-capacit
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Public GLES default uniform capacity
+
+Mesa 22.3.6 reported 256 for both `GL_MAX_VERTEX_UNIFORM_VECTORS` and
+`GL_MAX_FRAGMENT_UNIFORM_VECTORS` on the modeled GSS1–GSS5 profiles.
+Programmable GLES uses the Gallium limit without the fixed-function
+clip-plane and alpha-test reservations. `scripts/stage_mesa_opengpu.sh`
+applies the pinned Mesa state-tracker patch. Mesa linked both 256-element
+`vec4` arrays and rejected 257 active vectors independently in each stage.
+The fixture checked uniform reflection and uploaded all 4 KiB per stage
+with `glUniform4fv`.
+
+The assertion-enabled dual-CU GSS4 Verilator replay at `4609c5e0c`
+verified the original uploads and their private, read-only snapshots
+through the GUR1 roots, GUB1 ranges and actual Sv32 leaves. The two stages
+used distinct storage with no overlap with writable ranges. The draw used
+sixteen vertex bindings and read the first and last vector in each shader.
+An independent pixel reference and GLES `glReadPixels` matched all 64 RGBA8
+pixels in the four 4×4 single-sample renderbuffers. Allocation guards,
+GNY2 retirement and acknowledged context cleanup passed.
+
+Use the [public GLES producer build and GSS4 setup](#public-gles-vertex-attributes).
+Run the modeled profile preflight and the production Mesa staging test.
+
+```sh
+"$OUT/producer/native-gl-vertex" --default-uniform-capacity "$OUT/gss4.bin"
+python3 -B scripts/test_mesa_uniform_index_patch.py --mesa "$OPENGPU_MESA_DIR" --out "$OUT/mesa-stage"
+```
+
+Set `BRIDGE` to launch `native-gl-vertex --default-uniform-capacity` with
+the observed profile and IPC directory as its next two arguments. Run the
+RTL replay.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-default-uniform-capacity \
+  --executor "$GSS4/executors/native-sample/executor" \
+  --executor-qualification "$GSS4/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
 ### Maximum sampled texture extents
 
 Four original Mesa 22.3.6 Gallium `PATCHES` draws passed on the
