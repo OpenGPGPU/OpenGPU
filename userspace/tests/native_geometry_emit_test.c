@@ -5,6 +5,7 @@
 #include "pipe/p_defines.h"
 #include "tgsi/tgsi_build.h"
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 struct tokens {struct tgsi_token t[4098];struct tgsi_header *h;};
@@ -78,6 +79,70 @@ static void reject_named(struct tokens *b,unsigned n,struct opengpu_native_tess_
 static void reject(struct tokens *b,unsigned n,struct opengpu_native_tess_input_map in,struct opengpu_native_tess_input_map out){
     reject_named(b,n,in,out,"other-rejection");
 }
+
+static void check_output_limit(unsigned slots, bool layer, unsigned max_vertices, bool accepted)
+{
+    struct tokens b = {0};
+    b.h = (void *)b.t;
+    *b.h = tgsi_build_header();
+    struct tgsi_processor processor = tgsi_build_processor(PIPE_SHADER_GEOMETRY, b.h);
+    memcpy(b.t + 1, &processor, sizeof(processor));
+    property(&b, TGSI_PROPERTY_GS_INPUT_PRIM, PIPE_PRIM_LINES);
+    property(&b, TGSI_PROPERTY_GS_OUTPUT_PRIM, PIPE_PRIM_POINTS);
+    property(&b, TGSI_PROPERTY_GS_MAX_OUTPUT_VERTICES, max_vertices);
+    property(&b, TGSI_PROPERTY_GS_INVOCATIONS, 1);
+    declaration(&b, TGSI_FILE_INPUT, 0, TGSI_SEMANTIC_POSITION);
+    declaration(&b, TGSI_FILE_OUTPUT, 0, TGSI_SEMANTIC_POSITION);
+
+    struct opengpu_native_tess_input_map in = map(1), out = map(0);
+    struct tgsi_full_declaration d = tgsi_default_full_declaration();
+    d.Declaration.File = TGSI_FILE_OUTPUT;
+    d.Declaration.Semantic = 1;
+    d.Semantic.Name = TGSI_SEMANTIC_GENERIC;
+    d.Range.First = 1;
+    d.Range.Last = slots;
+    APPEND(&b, tgsi_build_full_declaration, d);
+    out.spans[out.count++] = (struct opengpu_native_tess_input_span){1, slots, 0, TGSI_SEMANTIC_GENERIC, 0, 15, 0};
+    if (layer) {
+        d.Declaration.UsageMask = 1;
+        d.Semantic.Name = TGSI_SEMANTIC_LAYER;
+        d.Range.First = d.Range.Last = slots + 1;
+        APPEND(&b, tgsi_build_full_declaration, d);
+        out.spans[out.count++] = (struct opengpu_native_tess_input_span){slots + 1, 1, 0, TGSI_SEMANTIC_LAYER, 0, 1, 0};
+    }
+    struct tgsi_full_immediate zero = tgsi_default_full_immediate();
+    zero.Immediate.DataType = TGSI_IMM_UINT32;
+    zero.Immediate.NrTokens = 5;
+    APPEND(&b, tgsi_build_full_immediate, zero);
+    for (unsigned i = 0; i <= slots + layer; ++i) {
+        struct tgsi_full_instruction mov = tgsi_default_full_instruction();
+        mov.Instruction.Opcode = TGSI_OPCODE_MOV;
+        mov.Instruction.NumSrcRegs = mov.Instruction.NumDstRegs = 1;
+        mov.Dst[0].Register.File = TGSI_FILE_OUTPUT;
+        mov.Dst[0].Register.Index = i;
+        mov.Dst[0].Register.WriteMask = i <= slots ? 15 : 1;
+        mov.Src[0].Register.File = TGSI_FILE_IMMEDIATE;
+        APPEND(&b, tgsi_build_full_instruction, mov);
+    }
+    struct tgsi_full_instruction emit = tgsi_default_full_instruction();
+    emit.Instruction.Opcode = TGSI_OPCODE_EMIT;
+    emit.Instruction.NumSrcRegs = 1;
+    emit.Instruction.NumDstRegs = 0;
+    emit.Src[0].Register.File = TGSI_FILE_IMMEDIATE;
+    APPEND(&b, tgsi_build_full_instruction, emit);
+    instruction(&b, TGSI_OPCODE_END);
+
+    const unsigned words = b.h->HeaderSize + b.h->BodySize;
+    if (accepted) {
+        struct opengpu_native_geometry_program native;
+        assert(!opengpu_native_geometry_compile(b.t, words, &in, &out, &native));
+        assert(native.layout.output_components == 4 + 4 * slots &&
+            native.layout.builtin_output_mask == layer && native.layout.max_vertices == max_vertices);
+    } else {
+        reject_named(&b, words, in, out, "counted-output-limit");
+    }
+}
+
 int main(void){
     struct tokens b;struct opengpu_native_tess_input_map in=map(1),out=map(0);struct opengpu_native_geometry_program p;
     const unsigned modes[]={PIPE_PRIM_POINTS,PIPE_PRIM_LINES,PIPE_PRIM_TRIANGLES,PIPE_PRIM_LINES_ADJACENCY,PIPE_PRIM_TRIANGLES_ADJACENCY};
@@ -107,5 +172,10 @@ int main(void){
     in.spans[0].first=1;reject(&b,n,in,out);in=map(1);
     runtime_branch(&b,0);reject_named(&b,b.h->HeaderSize+b.h->BodySize,in,out,"sibling-addr-definition");
     runtime_branch(&b,1);assert(!opengpu_native_geometry_compile(b.t,b.h->HeaderSize+b.h->BodySize,&in,&out,&p));
+    /* Position consumes four components and a layer export adds one. */
+    check_output_limit(15, false, 16, true);
+    check_output_limit(15, false, 17, false);
+    check_output_limit(14, true, 16, true);
+    check_output_limit(15, true, 1, false);
     puts("scalar GS Mesa parser/emitter guards PASS (literal tokens, CPU only)");
 }
