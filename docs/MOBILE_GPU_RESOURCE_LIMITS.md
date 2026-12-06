@@ -223,6 +223,49 @@ for domain in isoline triangle quad; do
 done
 ```
 
+### Linked varyings and Gallium resource queries
+
+The original Mesa 22.3.6 triangle draw at `f0253bd4a` passed on the dual-CU
+GJP5 Verilator executor at `aada615ea`. The GS exports position and 60 flat
+components to the FS, with location 14 unused and location 15 active. The
+4×4 draw uses 16 vertex attributes and four 4× MSAA color attachments. It
+retired in 79,871 service cycles. The independent oracle verified all four
+images, their allocation guards and acknowledged context cleanup.
+
+The Gallium vertex-buffer inquiry now derives its slot count from the same
+verified profile as vertex binding. The joint route reports 16 buffer
+bindings and 16 packed input and output vectors per tessellation or geometry
+stage. The checked texture profile reports 16 sampler units per stage through
+those stage queries. This is the Mesa linker's per-stage unit count.
+
+The triangle preflight at `4ba88c9db` uses 16 vertex bindings. Bindings 0–14
+reference separate offsets into one interleaved attribute GEM and binding 15
+supplies position. Linux ASan/UBSan and the independent GND1/Sv32 checks verify
+the 15 read-only aliases, each view's remaining length, the 60 linked
+components, 16 samplers and 12 UBOs per stage, and all four attachment views.
+The scalar GS controls accept exactly 64 components per vertex and 1,024 per
+invocation, and reject either bound exceeded. The general GL resource
+limits still require qualification.
+
+Run the preflight in the pinned Linux Mesa environment. Use the prepared
+GJP5 executor for the device replay. The historical draw at `f0253bd4a` uses
+the same replay option at that revision.
+
+```sh
+mkdir -p .artifacts
+OUT="$(mktemp -d "$PWD/.artifacts/p25-linked.XXXXXX")"
+python3 -B scripts/test_gallium_resource_shapes.py
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_geometry_emit.py --negative-controls
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+  --geometry-pixel-mask --geometry-attribute-capacity --geometry-varying-capacity --build "$OUT/build"
+mkdir "$OUT/session"
+"$OUT/build/native-five-geometry" "$OUT/build/sources" --cpu-preflight "$OUT/session" \
+  --ordinary-varying-capacity
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --executor-build "$GJP5/verilator" --dut-dir "$GJP5/rtl" --timeout 10800 \
+  --ordinary-varying-capacity
+```
+
 ### Maximum sampled texture extents
 
 Four original Mesa 22.3.6 Gallium `PATCHES` draws passed on the
