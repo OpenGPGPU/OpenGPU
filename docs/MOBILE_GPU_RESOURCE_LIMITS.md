@@ -376,6 +376,47 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-draw-buffers \
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Public GLES varying capacity
+
+The checked ordinary GSS frame record supplies the varying slot limit to
+Gallium and the native compiler. Mesa 22.3.6 reported
+`GL_MAX_VARYING_VECTORS = 16` on the modeled GSS1–GSS5 profiles and rejected
+a seventeenth active vector at link time. The legacy context reported eight.
+
+The original GLES program passes sixteen `vec4` values from sixteen vertex
+bindings into four distinct RGBA8 outputs. It evaluates perspective
+interpolation at pixel centers with clip W values of 1, 2 and 4 in an 8×8
+viewport. The render area is 4×4 at one sample per pixel. The protected
+submission uses all 64 smooth components. Reusing nearby warp-relative
+payload addresses fits the submitted vertex and fragment programs in 411
+and 369 words respectively.
+
+The assertion-enabled dual-CU GSS4 Verilator replay at `af2b4b87c`
+matched all 64 RGBA8 pixels against a rational perspective-interpolation
+reference. The independent checks verified the original shader and vertex
+bytes, Sv32 permissions, allocation guards, GNY2 retirement and
+acknowledged context cleanup. The public GLES readback matched each of the
+four original renderbuffers.
+
+Use the [public GLES producer build and GSS4 setup](#public-gles-vertex-attributes).
+Run the modeled profile preflight:
+
+```sh
+"$OUT/producer/native-gl-vertex" --varying-capacity "$OUT/gss4.bin"
+```
+
+Set `BRIDGE` to launch `native-gl-vertex --varying-capacity` with the observed
+profile and IPC directory as its next two arguments. Run the RTL replay:
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-varying-capacity \
+  --executor "$GSS4/executors/native-sample/executor" \
+  --executor-qualification "$GSS4/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
 ### Maximum sampled texture extents
 
 Four original Mesa 22.3.6 Gallium `PATCHES` draws passed on the
