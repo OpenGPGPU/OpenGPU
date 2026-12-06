@@ -547,7 +547,7 @@ texture units 是不同的合同，不能靠扩大同一个数组或复用可信
 | 编号 | PR 范围 | 验收条件 | 依赖 | 当前状态 / PR |
 |---|---|---|---|---|
 | P24 | Vertex/primitive/raster 完整输入语义 | attribute/index/restart/instance/divisor/baseVertex、topology、clip/viewport、point/line/facing/polygon offset；原提交、边界/fault与独立覆盖/图像oracle，包括line-width查询 | P03、P04 | 部分验收（[#1046](https://github.com/OpenGPGPU/OpenGPU/pull/1046) 已合入）。双 CU GJP5 返回 GRI1 线宽范围 1–64，原 Gallium 宽点、宽线与 D24S8 polygon offset 回放通过独立图像和退役检查。完整输入组合、裁剪与光栅精度仍待验收。[结果与复现](NATIVE_RASTER_CAPABILITIES.md) |
-| P25 | Graphics资源极限与stage接口 | 16 attributes、4 draw buffers/attachments、uniform/default/varying/linked blocks、2D/cube2048、array256/3D256等逐项可发现限制、全容量组合、alias/末地址/权限验证 | P14、P17、P19、P39、P40 | 待闭合 |
+| P25 | Graphics资源极限与stage接口 | 16 attributes、4 draw buffers/attachments、uniform/default/varying/linked blocks、2D/cube2048、array256/3D256等逐项可发现限制、全容量组合、alias/末地址/权限验证 | P14、P17、P19、P39、P40 | 部分验收（[#1047](https://github.com/OpenGPGPU/OpenGPU/pull/1047) 已合入）。Gallium 图像尺寸、mip 尾部、层数与 128 MiB backing 边界通过预检。三域各一笔原始绘制组合使用 16 属性、每阶段 16 sampler 和 12 UBO、四个多采样附件，通过 DRM 与独立 Sv32 检查。组合绘制的实际图像、退役及其余 stage 接口仍待验收。[结果与复现](MOBILE_GPU_RESOURCE_LIMITS.md#combined-graphics-resources) |
 | P26 | Shader numeric、flow、helper/derivative 与精确算术 | 真实编译/ISA/validator 的数值、FMA/precise、控制流/终止、helper/discard、derivative、插值/接口语义；独立数值oracle和故障/ordering检查；ISA变化同步独立LLVM仓库 | P05、P14、P17、P39、P40 | 待闭合 |
 | P27 | GLES3.0 texture/sampler/mip 全路径 | 原描述符/绑定、维度/layer/mip、wrap/LOD/filter/shadow、格式、size/projective、上传/转移与实际各stage采样；来源、fault和visibility均闭合 | P04、P19、P23 | 待闭合 |
 | P28 | Framebuffer状态、copy/transfer 与完整格式覆盖 | typed/float附件、MRT、depth/stencil、mask/dither、MSAA、scissor/clear、缩放/格式/region copies和pixel layout组合；实际结果/尾部/alias/可见性验证 | P06、P20、P21、P27 | 待闭合 |
