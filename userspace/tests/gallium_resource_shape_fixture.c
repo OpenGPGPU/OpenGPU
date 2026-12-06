@@ -75,6 +75,9 @@ static void check_graphics_resource_limits(void)
     assert(screen_get_param(&legacy.base, PIPE_CAP_MAX_VERTEX_BUFFERS) == 8);
     assert(screen_get_param(&sample.base, PIPE_CAP_MAX_VERTEX_BUFFERS) == 16);
     assert(screen_get_param(&joint.base, PIPE_CAP_MAX_VERTEX_BUFFERS) == 16);
+    assert(screen_get_shader_param(&legacy.base, PIPE_SHADER_VERTEX, PIPE_SHADER_CAP_MAX_INPUTS) == 8);
+    assert(screen_get_shader_param(&sample.base, PIPE_SHADER_VERTEX, PIPE_SHADER_CAP_MAX_INPUTS) == 16);
+    assert(screen_get_shader_param(&joint.base, PIPE_SHADER_VERTEX, PIPE_SHADER_CAP_MAX_INPUTS) == 8);
     assert(screen_get_shader_param(&sample.base, PIPE_SHADER_VERTEX, PIPE_SHADER_CAP_MAX_CONST_BUFFERS) == 13);
     for (enum pipe_shader_type stage = PIPE_SHADER_TESS_CTRL; stage <= PIPE_SHADER_GEOMETRY; ++stage) {
         assert(!screen_get_shader_param(&legacy.base, stage, PIPE_SHADER_CAP_MAX_INPUTS));

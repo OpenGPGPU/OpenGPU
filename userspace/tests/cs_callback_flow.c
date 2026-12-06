@@ -475,6 +475,7 @@ int cs_fixture_munmap(void *addr,size_t length)
 {for(unsigned h=1;h<next_bo;h++)if(bos[h].data==addr){assert(length==bos[h].size && bos[h].maps);bos[h].maps--;maybe_free(h);return 0;}assert(!"unmatched unmap");return -1;}
 
 /* Unused generic graphics upload helpers: never substitute the compute path. */
+#ifndef OPENGPU_CS_REAL_MESA_UPLOAD
 struct u_upload_mgr *u_upload_create_default(struct pipe_context *p){(void)p;return (struct u_upload_mgr *)calloc(1,1);}
 void u_upload_destroy(struct u_upload_mgr *p){free(p);}
 void u_upload_alloc(struct u_upload_mgr *u,unsigned m,unsigned n,unsigned a,unsigned *o,struct pipe_resource **r,void **p)
@@ -488,6 +489,7 @@ void u_default_transfer_flush_region(struct pipe_context *p,struct pipe_transfer
 {(void)p;(void)t;(void)b;assert(!"unexpected generic flush");}
 void u_default_clear_buffer(struct pipe_context *p,struct pipe_resource *r,unsigned o,unsigned n,const void *v,int s)
 {(void)p;(void)r;(void)o;(void)n;(void)v;(void)s;assert(!"unexpected generic clear");}
+#endif
 #ifndef OPENGPU_CS_REAL_MESA_SURFACES
 void util_resource_copy_region(struct pipe_context *p,struct pipe_resource *d,unsigned dl,unsigned x,unsigned y,unsigned z,
                                struct pipe_resource *s,unsigned sl,const struct pipe_box *b)

@@ -513,6 +513,107 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
     return command
 
 
+def verify_gl_vertex_capacity(initial, returned, description, programs, capture_data, observed_profile, *, owner_profile):
+    command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
+    require(registers[0x14c] == registers[0x150], 'GL draw changed its address space')
+    space = AddressSpace(initial, description, registers[0x14c])
+    job = space.read(registers[0xf4], 512)
+    draw_va, draw_count = struct.unpack_from('<2I', job, 16 * 4)
+    require(struct.unpack_from('<3I', job) == (0x474e4a02, 512, 2) and draw_count == 1 and
+            struct.unpack_from('<3I', job, 24 * 4) == GALLIUM_SAMPLE_IDENTITY, 'wrong GLES draw job')
+    frame = space.read(struct.unpack_from('<I', job, 21 * 4)[0], 2048)
+    draw = space.read(draw_va, 2048)
+    fc = fields(ROOT / 'driver/opengpu_native_layered_abi.h', 'OPENGPU_NATIVE_LAYERED_FRAME_')
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+
+    def get(name):
+        return field(frame, fc, name)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and
+            get('LAYERED_LAYERS') == get('FRAME_BINS_BINS_TILECOUNT') == 1 and
+            get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == 0 and
+            get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3, 'wrong GLES RGBA8 frame')
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    require(field(state, sc, 'fragment.colorMask') == 15, 'gl_FragColor did not broadcast to all four private outputs')
+    require(vertex('ATTRIBUTESLOTS') == 16 and vertex('INPUT_COUNT') == 3 and
+            vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0, 'wrong direct GLES triangle')
+
+    require(len(programs) == len(description['programs']) == 2, 'missing original GLES programs')
+    for code, view, pc in zip(programs, description['programs'],
+                              (vertex('SHADERPC'), field(state, sc, 'fragment.shaderPc')), strict=True):
+        physical, size = original_gem(initial, view['allocation'])
+        offset = uint(view['offset'])
+        require(0 < len(code) == view['codeBytes'] <= 2048 and len(code) % 4 == 0 and view['entry'] == 0 and
+                offset + len(code) <= size and initial.read(physical + offset, len(code)) == code and
+                initial.read(space.physical(pc, len(code), executable=True), len(code)) == code,
+                'private RX changed an original GLES shader')
+
+    bindings = description['bindings']
+    require(len(bindings) == 16, 'missing original GLES attributes')
+    physical_bindings = set()
+    for i, binding in enumerate(bindings):
+        physical, size = original_gem(initial, binding)
+        source = (struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1) if i == 15 else
+                  struct.pack('<3f', *((i + 1) / 256,) * 3))
+        attr = f'INPUT_ATTRIBUTES{i}_'
+        buf = f'INPUT_BINDINGS{i}_'
+        base = vertex(buf + 'BASE')
+        require(physical not in physical_bindings and 64 + len(source) <= size and
+                initial.read(physical + 64, len(source)) == source and
+                vertex(attr + 'ENABLED') == 1 and vertex(attr + 'BINDINGINDEX') == i and
+                vertex(attr + 'COMPONENTS') == len(source) // 12 and
+                vertex(attr + 'FORMAT') == vertex(attr + 'OFFSET') == vertex(buf + 'DIVISOR') == 0 and
+                vertex(buf + 'STRIDE') == len(source) // 3 and vertex(buf + 'LIMIT') == base + len(source) and
+                space.physical(base, len(source)) == physical + 64 and
+                all(b <= physical or a >= physical + size for a, b in writable),
+                f'GLES vertex binding {i} changed its source bytes, range, or permission')
+        physical_bindings.add(physical)
+
+    allowed = []
+
+    def writable_view(base, limit):
+        size = limit - base
+        require(0 < size <= 1 << 24, 'invalid GLES writable view extent')
+        physical = space.physical(base, size, writable=True)
+        require(any(a <= physical and physical + size <= b for a, b in writable), 'missing captured GLES write authority')
+        return physical
+
+    color_base, color_limit = get('FRAME_IMAGE_VIEWS0_BASE'), get('FRAME_IMAGE_VIEWS0_LIMIT')
+    pitch = get('FRAME_IMAGE_VIEWS0_ROWPITCH')
+    color_physical = writable_view(color_base, color_limit)
+    allocation, size = original_gem(initial, description['color'])
+    require(pitch >= 16 and 3 * pitch + 16 <= color_limit - color_base <= size and color_physical == allocation and
+            (get('FRAME_IMAGE_VIEWS0_IMAGEWIDTH'), get('FRAME_IMAGE_VIEWS0_IMAGEHEIGHT'),
+             get('FRAME_IMAGE_VIEWS0_STORE')) == (4, 4, 1), 'wrong original GLES renderbuffer view')
+    for row in range(4):
+        address = color_physical + row * pitch
+        require(initial.read(address, 16) == bytes(16), 'unexpected initial GLES renderbuffer content')
+        if returned is not None:
+            require(returned.read(address, 16) == bytes((28, 32, 36, 24)) * 4,
+                    f'GLES vertex contributions differ in row {row}')
+        allowed.append((address, address + 16))
+
+    work = [(get(prefix + 'BASE'), get(prefix + 'LIMIT')) for prefix in
+            ('FRAME_BINS_PRODUCER_ARENA_', 'FRAME_BINS_BINS_POOL_', *(f'FRAME_SCRATCH{i}_' for i in range(4)))]
+    completion_va = struct.unpack_from('<I', job, 48 * 4)[0]
+    work.extend(((get('FRAME_BINS_BINS_DIRECTORYBASE'), get('FRAME_BINS_BINS_DIRECTORYLIMIT')),
+                 (vertex('SCRATCH_BASE'), vertex('SCRATCH_LIMIT')), (completion_va, completion_va + 16384)))
+    for base, limit in work:
+        physical = writable_view(base, limit)
+        allowed.append((physical, physical + limit - base))
+    if returned is not None:
+        verify_sample_completion(returned.read(allowed[-1][0], 16384),
+            {'commandId': command, 'status': 0, 'issuedDraws': 1, 'completedDraws': 1,
+             'frame.draws': 1, 'frame.images.images.tiles': 1, 'frame.images.images.status': 0,
+             'frame.images.images.faultValid': 0})
+        verify_guards(initial, returned, allowed)
+    return command
+
+
 def verify(initial, returned, description, program_data, capture_data, observed_profile):
     case = description.get('caseId')
     width, height, tiles = sample_frame(case)

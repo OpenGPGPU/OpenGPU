@@ -154,6 +154,29 @@ void native_sample_draw_live(struct native_kernel_session *session, const char *
     fputc(']', f);
     run_sample_inputs(session, f, path, temporary);
 }
+
+void native_sample_gl_vertex_live(struct native_kernel_session *session, const char *directory,
+    const struct drm_opengpu_native_draw_plan *plan, unsigned color)
+{
+    live_set_directory(directory);
+    char path[4096], *temporary;
+    live_path(path, "gl-vertex-inputs.json");
+    FILE *f = native_mmio_file(path, &temporary);
+    live_require(f != NULL, "GL vertex input publication");
+    fputs("{\"programs\":[", f);
+    sample_live_program(f, session, &plan->vertex_program, "original-vs.words");
+    fputc(',', f);
+    sample_live_program(f, session, &plan->fragment_program, "original-fs.words");
+    fputs("],\"bindings\":[", f);
+    for (unsigned i = 0; i < OPENGPU_NATIVE_VERTEX_BINDINGS; i++) {
+        if (i)
+            fputc(',', f);
+        sample_original_allocation(f, session, plan->bindings[i].handle);
+    }
+    fputs("],\"color\":", f);
+    sample_original_allocation(f, session, color);
+    run_sample_inputs(session, f, path, temporary);
+}
 #endif
 
 static u32 live_texture_format_word(void *data, u32 address)

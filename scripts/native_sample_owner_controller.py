@@ -21,7 +21,7 @@ import time
 from native_sample_owner_protocol import (strict_json, profile_bytes, held_bytes,
     retired_bytes, cleanup_authorization, final_authorization, checked_cleanup)
 from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, SparseMemory, capture, case_owner_profile,
-                                        program, verify, verify_gallium_draw, verify_gallium_resolve)
+                                        program, verify, verify_gallium_draw, verify_gallium_resolve, verify_gl_vertex_capacity)
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 from owner_resource_contract import (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE, SAMPLE_RASTER_MASK_PROFILE,
                                      SAMPLE_PIXEL_MASK_PROFILE)
@@ -248,9 +248,23 @@ def main():
                       help='replay an indexed 4x draw with pixel-rate shader sample mask output')
     mode.add_argument('--gallium-draw-discard', action='store_true',
                       help='replay an indexed 4x draw with sample discard, coverage, mask and depth')
+    mode.add_argument('--public-gl-vertex-capacity', action='store_true',
+                      help='replay the original GLES draw using all sixteen vertex attributes and bindings')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
+
+    if args.public_gl_vertex_capacity:
+        if args.program or args.samples:
+            parser.error('the public GLES draw uses its own programs and sample count')
+        profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
+        require(profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE),
+                'public GLES vertex capacity requires a guarded ordinary sample owner')
+        run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
+            source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
+            verify_case=partial(verify_gl_vertex_capacity, owner_profile=profile), context=GALLIUM_SAMPLE_IDENTITY)
+        print('Public GLES draw matched sixteen vertex bindings, all pixels, GNY2 and observed context cleanup: PASS')
+        return
 
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
     if args.gallium_resolve or draw:
