@@ -82,6 +82,7 @@ static inline unsigned opengpu_checked_texture_size_mask(unsigned target)
     switch (target) {
     case TGSI_TEXTURE_BUFFER: return 1u;
     case TGSI_TEXTURE_2D:
+    case TGSI_TEXTURE_CUBE:
     case TGSI_TEXTURE_SHADOW2D:
     case TGSI_TEXTURE_2D_MSAA: return 3u;
     case TGSI_TEXTURE_2D_ARRAY:
@@ -125,6 +126,8 @@ static inline bool opengpu_checked_texture_token(unsigned opcode, const struct t
         return texture->Texture == TGSI_TEXTURE_CUBE_ARRAY;
     if (texture->Texture == TGSI_TEXTURE_CUBE_ARRAY)
         return opcode == TGSI_OPCODE_TEX;
+    if (texture->Texture == TGSI_TEXTURE_CUBE)
+        return function == 4 && texture->ReturnType == TGSI_RETURN_TYPE_FLOAT;
     if (texture->Texture == TGSI_TEXTURE_BUFFER)
         return function == 5;
     return function && (texture->Texture == TGSI_TEXTURE_2D || texture->Texture == TGSI_TEXTURE_2D_ARRAY);

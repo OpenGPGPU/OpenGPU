@@ -48,6 +48,7 @@ enum joint_geometry_texture_recipe {
     JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT,
     JOINT_GEOMETRY_TEXTURE_SHADOW_GATHER,
     JOINT_GEOMETRY_TEXTURE_COMPRESSED,
+    JOINT_GEOMETRY_TEXTURE_EXTENTS,
 };
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired,
     bool advanced_blend, bool compressed);

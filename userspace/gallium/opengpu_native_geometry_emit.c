@@ -446,6 +446,7 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
     const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
     const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_SHADOWCUBE_ARRAY;
+    const bool cube = cube_array || in->Texture.Texture == TGSI_TEXTURE_CUBE;
     const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_SHADOW2D_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY_MSAA;
@@ -461,9 +462,9 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
     }else {
         if(source(b,coord,0,26,&unused)||(!buffer&&source(b,coord,1,27,&unused)))return -1;
         put(b,geo(3,0,26,buffer?0:27));
-        if (array && ((cube_array && source(b,coord,2,26,&unused)) ||
-            source(b,coord,cube_array ? 3 : 2,27,&unused)))return -1;
-        put(b,geo(3,0,cube_array ? 26 : 0,array ? 27 : 0)|(1u<<12));
+        if ((cube && source(b,coord,2,26,&unused)) ||
+            (array && source(b,coord,cube_array ? 3 : 2,27,&unused)))return -1;
+        put(b,geo(3,0,cube ? 26 : 0,array ? 27 : 0)|(1u<<12));
         const bool separate_lod = op == TGSI_OPCODE_TXL2;
         const bool sample_lod = op == TGSI_OPCODE_TXL || separate_lod;
         const bool explicit_lod = !buffer && !multisample && (sample_lod || op == TGSI_OPCODE_TXF);
