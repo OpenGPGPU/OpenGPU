@@ -14,7 +14,8 @@ def main():
     mesa=Path(os.environ.get('OPENGPU_MESA_DIR',ROOT/'depends/mesa')).resolve()
     if not (mesa/'VERSION').is_file() or (mesa/'VERSION').read_text().strip()!='22.3.6':
         raise SystemExit('set OPENGPU_MESA_DIR to actual Mesa22.3.6')
-    inc=[ROOT/'userspace/gallium',mesa/'src/gallium/include',mesa/'src/gallium/auxiliary',mesa/'src',mesa/'include']
+    inc=[ROOT/'userspace/gallium',ROOT/'userspace',ROOT/'driver',
+         mesa/'src/gallium/include',mesa/'src/gallium/auxiliary',mesa/'src',mesa/'include']
     flags=['-std=c11','-O1','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-sign-compare','-ffunction-sections','-fdata-sections']
     if sys.platform=='linux':flags+=['-DHAVE_ENDIAN_H']
     if os.environ.get('OPENGPU_TEST_SANITIZERS')=='1':flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
@@ -37,6 +38,8 @@ def main():
                     ('memcpy(b->addr_value,old_addr_value,sizeof(old_addr_value));','')], r'GS_UNEXPECTED_ACCEPT sibling-addr-definition\n'),
                 'full-width-guard-encoding': ([('branch(7,src,31,','branch(6,src,31,')], r'guards\s*==\s*4'),
                 'unused-span-canonical': ([('if(memcmp(copy.spans+i,&zero,sizeof(zero)))return -1;','(void)zero;')], r'GS_UNEXPECTED_ACCEPT unused-span-canonical\n'),
+                'counted-output-limit': ([('return n+pop(builtins)<=64?0:-1;', 'return 0;')],
+                                         r'GS_UNEXPECTED_ACCEPT counted-output-limit\n'),
             }
             for name,(changes,expected) in controls.items():
                 source=original
