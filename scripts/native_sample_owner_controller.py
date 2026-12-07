@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 import time
 
-from native_sample_owner_protocol import (strict_json, profile_bytes, held_bytes,
+from native_sample_owner_protocol import (strict_json, bridge_profile_bytes, held_bytes,
     retired_bytes, cleanup_authorization, final_authorization, checked_cleanup)
 from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, SparseMemory, capture,
                                         case_owner_profile, original_gem, program, verify, verify_gallium_draw,
@@ -227,7 +227,9 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             subprocess.run([executor, probe_mode, directory / 'profile.json'], env=env,
                 stdout=log, stderr=subprocess.STDOUT, timeout=args.timeout, check=True)
         observed = strict_json(directory / 'profile.json')
-        atomic(directory / 'profile.bin', profile_bytes(observed, owner_profile=owner_profile))
+        joint_profile = strict_json(regular(qualification.parent / 'profile.json')) if joint_rtl is not None else None
+        atomic(directory / 'profile.bin', bridge_profile_bytes(observed, owner_profile=owner_profile,
+                                                              joint_profile=joint_profile))
         with (directory / 'bridge.log').open('w') as log, (directory / 'execution.log').open('w') as output:
             bridge = subprocess.Popen([x.replace('{ipc}', str(directory)) for x in command], env=env,
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -363,7 +365,7 @@ def main():
     parser.add_argument('--executor-checker', type=Path)
     parser.add_argument('--executor-checker-python', type=Path)
     parser.add_argument('--joint-verilator-rtl', type=Path,
-                        help='use the GSS6/GJP5 Verilator model for a public GL multisample or depth texture replay')
+                        help='use the shared GSS6/GJP5 Verilator model and joint discovery for the original producer')
     parser.add_argument('--bridge-command', type=Path, required=True, help='argv JSON, {ipc} placeholder, no shell')
     parser.add_argument('--bridge-container-name', help='exact owned Docker --name; exit is proved before deleting IPC')
     parser.add_argument('--program', help='original OGNSF file; may contain {ipc} for a live compiler')

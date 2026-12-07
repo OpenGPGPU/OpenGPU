@@ -1943,6 +1943,8 @@ static int draw_option_domain(const char *option, const char *prefix)
 
 static int sample_preflight_parameter(unsigned param, uint64_t *value)
 {
+    if (profile)
+        return native_kernel_profile_query(profile, param, value);
     if (param >= OPENGPU_PARAM_NATIVE_SAMPLE_BASE &&
         param < OPENGPU_PARAM_NATIVE_SAMPLE_BASE + OPENGPU_PARAM_NATIVE_SAMPLE_WORDS)
         *value = sample_profile.observed[param - OPENGPU_PARAM_NATIVE_SAMPLE_BASE].value;
@@ -1957,6 +1959,30 @@ static int sample_preflight_parameter(unsigned param, uint64_t *value)
     else
         return -EINVAL;
     return 0;
+}
+
+static void sample_preflight_load(const char *path)
+{
+    assert(!native_sample_preflight_profile(path, &sample_profile, &profile));
+    native_parameter_query = sample_preflight_parameter;
+}
+
+static struct pipe_screen *sample_preflight_screen(void)
+{
+    struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
+    assert(screen);
+    if (profile) {
+        assert(opengpu_screen_sample_runtime(screen) && opengpu_screen_joint_textures(screen) &&
+            opengpu_screen_joint_advanced_blend(screen) && opengpu_screen_fragment_textures(screen));
+    }
+    return screen;
+}
+
+static struct native_kernel_session *sample_preflight_open_session(unsigned context)
+{
+    if (profile)
+        return native_kernel_session_create_profile(context, profile);
+    return native_sample_preflight_session(context, &sample_profile);
 }
 
 static void verify_sample_resolve_submit(const struct drm_opengpu_submit_native_binned *request)
@@ -2362,16 +2388,15 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
 static int sample_fixture(const char *sources, const char *profile_path, const char *live_directory,
     enum sample_draw_variant variant, const struct sample_resolve_fixture *live_resolve, unsigned live_samples)
 {
-    assert(!native_sample_preflight_profile(profile_path, &sample_profile));
+    sample_preflight_load(profile_path);
     assert(opengpu_native_sample_fragment_interpolation(&sample_profile.limits));
     assert(variant != SAMPLE_DRAW_RASTER_MASK || opengpu_native_sample_raster_mask(&sample_profile.limits));
     assert(variant != SAMPLE_DRAW_PIXEL_MASK || opengpu_native_sample_pixel_mask(&sample_profile.limits));
-    native_parameter_query = sample_preflight_parameter;
-    struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
+    struct pipe_screen *screen = sample_preflight_screen();
     assert(screen && opengpu_screen_sample_runtime(screen));
     struct pipe_context *pipe = screen->context_create(screen, NULL, 0);
     assert(pipe && pipe->set_min_samples);
-    session = native_sample_preflight_session(opengpu_gallium_context_id(pipe), &sample_profile);
+    session = sample_preflight_open_session(opengpu_gallium_context_id(pipe));
     assert(session);
     native_original_allocate = allocate;
     native_original_close = close_original;
@@ -2425,6 +2450,7 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
         if (bos[h].native_owned)
             maybe_free(h);
     assert(!native_kernel_session_destroy(session));
+    native_kernel_profile_destroy(profile);
     no_leaks();
     if (live_directory) {
         if (sources)

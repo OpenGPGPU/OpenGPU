@@ -6,7 +6,7 @@
 #include "../driver/tests/opengpu_native_submit_fixture.h"
 
 struct opengpu_native_sample_runtime;
-int native_sample_preflight_profile(const char *, struct opengpu_native_sample_runtime *);
+int native_sample_preflight_profile(const char *, struct opengpu_native_sample_runtime *, struct native_kernel_profile **);
 struct native_kernel_session *native_sample_preflight_session(unsigned, const struct opengpu_native_sample_runtime *);
 void native_sample_resolve_live(struct native_kernel_session *, const char *, unsigned, unsigned);
 void native_sample_gl_resolve_live(struct native_kernel_session *, const char *, unsigned, unsigned);

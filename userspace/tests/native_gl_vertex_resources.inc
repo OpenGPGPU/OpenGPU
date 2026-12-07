@@ -360,7 +360,7 @@ static void gl_expected_pixel(unsigned slot, unsigned x, unsigned y, GLubyte pix
 
 static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 {
-    session = native_sample_preflight_session(opengpu_gallium_context_id(pipe), &sample_profile);
+    session = sample_preflight_open_session(opengpu_gallium_context_id(pipe));
     assert(session);
     native_original_allocate = allocate;
     native_original_close = close_original;
@@ -599,13 +599,12 @@ int main(int argc, char **argv)
     assert(!getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_GL_VERSION_OVERRIDE"));
     assert(!getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
     if (argc >= 2) {
-        assert(!native_sample_preflight_profile(argv[1], &sample_profile));
-        native_parameter_query = sample_preflight_parameter;
+        sample_preflight_load(argv[1]);
     }
     if (argc == 3)
         sample_live_directory = argv[2];
 
-    struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
+    struct pipe_screen *screen = sample_preflight_screen();
     assert(screen && (!!opengpu_screen_sample_runtime(screen) == (argc >= 2)));
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
     struct st_context_attribs attribs = {.profile = ST_PROFILE_OPENGL_ES2, .major = 2};
@@ -664,6 +663,7 @@ int main(int argc, char **argv)
                 maybe_free(h);
         assert(!native_kernel_session_destroy(session));
     }
+    native_kernel_profile_destroy(profile);
     no_leaks();
     const char *api = desktop ? "OpenGL" : "GLES";
     if (instanced && argc >= 2)

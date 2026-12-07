@@ -41,22 +41,44 @@ static void live_publish_append(struct native_kernel_session *s, dma_addr_t fron
     const char *uploads, const char *mappings);
 static dma_addr_t sample_draw_frontier;
 
-int native_sample_preflight_profile(const char *path, struct opengpu_native_sample_runtime *runtime)
+int native_sample_preflight_profile(const char *path, struct opengpu_native_sample_runtime *runtime,
+    struct native_kernel_profile **joint)
 {
     struct opengpu_native_sample_word words[OPENGPU_NATIVE_SAMPLE_OBSERVATIONS];
     FILE *profile = fopen(path, "rb");
     if (!profile)
         return -errno;
-    live_magic(profile, "OGNP0002");
-    live_require(live_u32(profile) == OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS, "sample discovery count");
-    for (unsigned i = 0; i < OPENGPU_NATIVE_SAMPLE_OBSERVATIONS; ++i) {
-        if (i == OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS)
-            live_require(live_u32(profile) == OPENGPU_NATIVE_SAMPLE_AUXILIARY_WORDS, "sample auxiliary count");
-        words[i].address = live_u32(profile);
-        words[i].value = live_u32(profile);
+    struct native_kernel_profile *shared = NULL;
+    char magic[8];
+    live_require(fread(magic, 1, sizeof(magic), profile) == sizeof(magic), "sample discovery magic");
+    if (!memcmp(magic, "OGNP0004", sizeof(magic))) {
+        live_require(!fclose(profile), "shared sample discovery close");
+        shared = joint_geometry_live_profile(path, OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION,
+            false, true, false);
+        live_require(shared->word_count == OPENGPU_NATIVE_SAMPLE_OBSERVATIONS + OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS,
+            "shared discovery requires both sample and joint geometry observations");
+        for (unsigned i = 0; i < OPENGPU_NATIVE_SAMPLE_OBSERVATIONS; ++i) {
+            const struct native_kernel_profile_word word = native_kernel_sample_profile_word(shared, i);
+            words[i] = (struct opengpu_native_sample_word){word.address, word.value};
+        }
+    } else {
+        live_require(!memcmp(magic, "OGNP0002", sizeof(magic)), "sample discovery magic");
+        live_require(live_u32(profile) == OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS, "sample discovery count");
+        for (unsigned i = 0; i < OPENGPU_NATIVE_SAMPLE_OBSERVATIONS; ++i) {
+            if (i == OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS)
+                live_require(live_u32(profile) == OPENGPU_NATIVE_SAMPLE_AUXILIARY_WORDS, "sample auxiliary count");
+            words[i].address = live_u32(profile);
+            words[i].value = live_u32(profile);
+        }
+        live_end(profile);
     }
-    live_end(profile);
-    return opengpu_native_sample_runtime_decode(words, OPENGPU_NATIVE_SAMPLE_OBSERVATIONS, runtime);
+    int error = opengpu_native_sample_runtime_decode(words, OPENGPU_NATIVE_SAMPLE_OBSERVATIONS, runtime);
+    if (error) {
+        native_kernel_profile_destroy(shared);
+        return error;
+    }
+    *joint = shared;
+    return 0;
 }
 
 struct native_kernel_session *native_sample_preflight_session(unsigned context,
