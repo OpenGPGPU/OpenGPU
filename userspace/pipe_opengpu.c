@@ -279,6 +279,11 @@ int pipe_opengpu_screen_native_fixed_depth_filtering(const struct pipe_opengpu_s
     return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_FIXED_DEPTH_FILTERING);
 }
 
+int pipe_opengpu_screen_native_fp32_filtering(const struct pipe_opengpu_screen *screen)
+{
+    return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_FP32_FILTERING);
+}
+
 int pipe_opengpu_screen_native_visibility_query(const struct pipe_opengpu_screen *screen)
 {
     const uint64_t required = OPENGPU_DRIVER_FEATURE_NATIVE_VISIBILITY_QUERY |

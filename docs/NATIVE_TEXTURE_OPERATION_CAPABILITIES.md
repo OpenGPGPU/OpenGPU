@@ -30,8 +30,8 @@ existing transfer rules.
 | 10 | `32` | Binding limit per stage |
 | 11 | `16` | Captured32-bit operand words per lane/warp tuple |
 | 12 | `0xf` | 2D,2D array,cube and3D target mask |
-| 13 | `65` | Internal typed storage-format count;see GTF1 |
-| 14 | `0x7f` | Semantic feature bits below |
+| 13 | `93` | Internal typed storage-format count, as in GTF1 |
+| 14 | `0xff` | Semantic feature bits below |
 | 15 | `0x0007fff8` | Signed16-bit minimum offset-8 in low half,maximum+7 in high half |
 
 Function2 is the existing GPU-packet component fetch. Function3 writes one
@@ -45,13 +45,15 @@ component masks do not apply to the parameter-pair selector.
 
 Word 14 reports relative image-base LOD for captured fetch and size queries
 in bits 0 and 1, helper-quad LOD in bit 2, task-scoped operand banks in bit 3,
-fault-atomic vector retirement in bit 4, metadata-only size in bit 5, and
-normalized fixed-point depth filtering with comparison disabled in bit 6.
+fault-atomic vector retirement in bit 4, metadata-only size in bit 5,
+normalized fixed-point depth filtering in bit 6, and normalized FP32 color
+and depth filtering in bit 7.
 Offset limits apply to sampling and captured integer fetch.
 
-Linux forwards bit 6 to Gallium after validating native preflight and the GTX1
-and GTO1 records. Gallium uses the bit when admitting linear or mip filtering of
-ordinary fixed-point depth samples.
+Linux reports bits 6 and 7 independently after validating native preflight and
+the GTX1 and GTO1 records. Gallium uses them to admit linear and mip filtering
+on the shared graphics sampler. Mesa uses the FP32 capability to expose linear
+filtering of 32-bit floating-point color textures.
 
 Target/format masks do not advertise every combination. Existing format,target,
 filter,shadow,resource and offset validation still applies. Projective sampling

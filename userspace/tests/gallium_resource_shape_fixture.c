@@ -12,7 +12,7 @@ static unsigned allocations;
 static unsigned buffer_allocations, image_allocations, linear_allocations;
 static unsigned fd_exports;
 static int typed_images;
-static bool compressed_textures, fragment_textures;
+static bool compressed_textures, fragment_textures, fp32_filtering;
 static struct pipe_opengpu_resource backing;
 struct pipe_opengpu_resource *pipe_opengpu_resource_create(struct pipe_opengpu_screen *s, uint32_t bytes)
 { (void)s; ++allocations; ++buffer_allocations; backing.bytes=bytes; backing.pitch=0; return &backing; }
@@ -51,6 +51,8 @@ int pipe_opengpu_screen_native_fragment_textures(const struct pipe_opengpu_scree
 { (void)s; return fragment_textures; }
 int pipe_opengpu_screen_native_fixed_depth_filtering(const struct pipe_opengpu_screen *s)
 { (void)s; return 0; }
+int pipe_opengpu_screen_native_fp32_filtering(const struct pipe_opengpu_screen *s)
+{ (void)s; return fp32_filtering; }
 int pipe_opengpu_screen_native_visibility_query(const struct pipe_opengpu_screen *s)
 { (void)s; return 0; }
 
@@ -162,9 +164,13 @@ static void check_color_mip_layouts(void)
             resource_destroy(&screen.base, resource);
         }
     }
-    assert(screen_get_param(&screen.base, PIPE_CAP_TEXTURE_FLOAT_LINEAR));
+    assert(!screen_get_param(&screen.base, PIPE_CAP_TEXTURE_FLOAT_LINEAR));
     assert(screen_get_param(&screen.base, PIPE_CAP_TEXTURE_HALF_FLOAT_LINEAR));
+    fp32_filtering = true;
+    assert(screen_get_param(&screen.base, PIPE_CAP_TEXTURE_FLOAT_LINEAR));
     fragment_textures = false;
+    assert(!screen_get_param(&screen.base, PIPE_CAP_TEXTURE_FLOAT_LINEAR));
+    fp32_filtering = false;
 }
 
 static void check_compressed_layouts(struct opengpu_screen *screen)

@@ -247,10 +247,11 @@ class TextureImageSamplerBindingUnitSpec extends AnyFlatSpec {
           if (format >= 54) ImageFormatReference.Format(CompressedImageReference.format(format).bytes, 0, false, true)
           else ImageFormatReference.format(ImageFormatReference.names(format))
         val fixedDepth = Set(49, 50, 52)(format)
+        val fp32 = Set(29, 31, 33, 35, 51, 53)(format)
         val nearest = mag == 0 && (min == 0 || min == 2)
         val allowed =
           if (shadow) info.depth && compare == 1
-          else (!info.depth || compare == 0) && (fixedDepth || info.filterable || nearest)
+          else (!info.depth || compare == 0) && (fp32 || fixedDepth || info.filterable || nearest)
         t.image(format); t.sampler(min = min, mag = mag, compare = compare); t.invalidate()
         t.query(kind = info.kind, selectBase = true, sampling = true, shadow = shadow);
         t.check(if (allowed) 0 else 6, if (allowed) 0 else 3); t.pop(); cases += 1
@@ -258,8 +259,12 @@ class TextureImageSamplerBindingUnitSpec extends AnyFlatSpec {
       val before = t.memory.seen.size; t.query(shadow = true); t.check(1, 3); t.pop();
       assert(t.memory.seen.size == before)
       t.image(); t.sampler(compare = 1); t.invalidate(); t.query(); t.check(6, 3); t.pop()
+      for (format <- Seq(29, 31, 33, 35, 51, 53)) {
+        t.image(format); t.sampler(min = 1, mag = 1); t.invalidate(); t.query(); t.check(6, 3); t.pop()
+        t.sampler(min = 0, mag = 0); t.invalidate(); t.query(); t.check(); t.pop()
+      }
       info(
-        s"SAMPLING_COMPARISON_POLICY queries=$cases formats64=true filters6=true magFilters2=true compareAndShadowModes=true colorCompareIgnored=true depthShadowFilters=true fixedDepthFilters=true floatingDepthNearestOnly=true legacyFetchComparisonRejected=true"
+        s"SAMPLING_COMPARISON_POLICY queries=$cases formats64=true filters6=true magFilters2=true compareAndShadowModes=true colorCompareIgnored=true depthShadowFilters=true fixedDepthFilters=true fp32Filters=true explicitFP32LinearRejected=true legacyFetchComparisonRejected=true"
       )
     }
   }

@@ -32,16 +32,13 @@ This implements sampler-dependent completeness and filter restrictions from
 [GLES 3.0.6 sections 3.8.13 and 3.8.13.1](https://registry.khronos.org/OpenGL/specs/es/3.0/es_spec_3.0.pdf).
 The [64-format image catalog](TEXTURE_IMAGE_FORMATS.md) uses authoritative GXI1
 numeric types, including all ten ETC2/EAC formats.
-Integer and raw FP32 storage allow only nearest magnification and either nearest
-or nearest-mipmap-nearest minification under this core policy. Normalized,
-sRGB and binary16 storage allow all six minification filters. A mismatched shader
-numeric type fails admission instead of converting signed/unsigned/float values.
-Explicit component fetch rejects comparison enable. General nonshadow sampling
-ignores comparison enable for color images. With comparison disabled, the
-normalized sampler accepts linear and mip filters for fixed-point depth values
-and requires nearest-only filters for floating-point depth. This provides the
-sampling operation used by desktop depth textures. GLES 3.0 texture completeness
-requires nearest-only filters for nonshadow depth at the API boundary.
+Explicit component fetch uses nearest-only sampler state for integer and raw
+FP32 storage and rejects comparison enable. All paths check the shader's
+numeric type against the image. General nonshadow sampling supports linear and
+mip filtering for normalized, sRGB, binary16 and binary32 colors. The same
+sampler filters fixed-point and FP32 depth values when comparison is disabled.
+GLES 3.0 nonshadow depth texture completeness uses nearest-only sampler state
+at the API boundary.
 [OpenGL 2.1 texturing](https://registry.khronos.org/OpenGL/specs/gl/glspec21.pdf)
 
 Shadow sampling requires a depth format, floating shader kind and comparison
@@ -54,9 +51,15 @@ trilinear mip sampling of D16, D24, and D24S8 against an independent image
 oracle. It checks the swizzled result, selected levels, tap counts, and data
 reads from retained storage.
 
+Focused Verilator checks covered four FP32 color formats and both FP32 depth
+formats with bilinear and mip-linear filtering. The sampler admission matrix
+also checked that explicit fetch rejects linear FP32 sampler state.
+
 ```sh
 sbt -batch -Dopengpu.productQualification=0 \
-  'Test / testOnly opengpu.graphics.TextureImageSampleUnitSpec -- -z "filter ordinary fixed-depth textures"'
+  'Test / testOnly opengpu.graphics.TextureImageSampleUnitSpec -- -z "filter ordinary fixed-depth textures"' \
+  'Test / testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "filter FP32 colors and depth"' \
+  'Test / testOnly opengpu.graphics.TextureImageSamplerBindingUnitSpec -- -z "admit general sampling comparison policy"'
 ```
 
 ## GXS1 memory layout

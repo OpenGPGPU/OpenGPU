@@ -478,10 +478,12 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         bool preflight = false;
         live_require(opengpu_read_native_preflight_support(native_profile_read(profile, GPU_REG_ID),
             native_profile_read(profile, OPENGPU_COMPUTE_RESOURCE_REG_FLAGS), profile->capabilities, 0x1000,
-            profile, native_profile_read, &preflight) && opengpu_native_fixed_depth_filtering_supported(
-                preflight, 0x1000, &texture_discovery, live_texture_discovery_word),
-            "live fixed-depth filtering discovery rejected");
-        profile->fixed_depth_filtering = true;
+            profile, native_profile_read, &preflight), "live texture preflight discovery rejected");
+        const u32 filters = opengpu_native_texture_filter_features(preflight, 0x1000,
+            &texture_discovery, live_texture_discovery_word);
+        live_require(filters, "live texture filtering discovery rejected");
+        profile->fixed_depth_filtering = filters & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING;
+        profile->fp32_filtering = filters & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FP32_FILTERING;
     }
     if(paired)live_require(profile->capabilities&GPU_CAP_UNIFIED_RESET,"joint geometry pair requires unified reset");
     if (compressed) {

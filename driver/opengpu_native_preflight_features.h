@@ -74,7 +74,7 @@ static inline bool opengpu_native_compressed_texture_formats_supported(
 }
 
 /* GTX1 advertises the optional GTO1 aperture before the driver reads it. */
-static inline bool opengpu_native_fixed_depth_filtering_supported(
+static inline u32 opengpu_native_texture_filter_features(
     bool native_preflight, unsigned long long mmio_bytes, void *context,
     u32 (*read_reg)(void *, u32))
 {
@@ -82,7 +82,10 @@ static inline bool opengpu_native_fixed_depth_filtering_supported(
     const u32 operations = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITIES;
     const u32 sample = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_SAMPLE;
 
-    return native_preflight && read_reg &&
+    const u32 filter_features = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING |
+        OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FP32_FILTERING;
+
+    if (native_preflight && read_reg &&
         mmio_bytes >= operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS &&
         read_reg(context, texture) == OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_MAGIC &&
         read_reg(context, texture + 4u) == OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_WORDS &&
@@ -95,8 +98,17 @@ static inline bool opengpu_native_fixed_depth_filtering_supported(
         (read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_SCALAR_FUNCTIONS_WORD) &
             sample) &&
         (read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_VECTOR_FUNCTIONS_WORD) &
-            sample) &&
-        (read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_FEATURES_WORD) &
-            OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING);
+            sample))
+        return read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_FEATURES_WORD) &
+            filter_features;
+    return 0;
+}
+
+static inline bool opengpu_native_fixed_depth_filtering_supported(
+    bool native_preflight, unsigned long long mmio_bytes, void *context,
+    u32 (*read_reg)(void *, u32))
+{
+    return opengpu_native_texture_filter_features(native_preflight, mmio_bytes, context, read_reg) &
+        OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING;
 }
 #endif

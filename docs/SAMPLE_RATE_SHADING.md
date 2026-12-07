@@ -1087,18 +1087,23 @@ sbt 'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "sample all
 Native 1D and 2D floating-point mip layouts use the existing binary16 and
 binary32 formats with one to four components. A sampled render target
 shares the same GEM, mip offset and row pitch with its sampler view.
-Gallium reports float and half-float linear filtering on the checked
-fragment texture transport. Mesa exposed desktop `ARB_texture_float` and
-the GLES float, half-float and corresponding linear-filtering extensions.
+The checked fragment texture transport exposes binary16 linear filtering.
+Gallium requires the FP32 GTO1 capability reported by DRM for binary32
+linear filtering. Mesa exposed desktop `ARB_texture_float` and GLES
+floating-point texture storage on both modeled profiles. The GLES
+`OES_texture_float_linear` extension followed the FP32 capability bit.
 
 The Linux ASan/UBSan preflight cleared one pixel of a public 2D
-`GL_RGBA16F` or `GL_RGBA32F` attachment at mip 1, then submitted a
-linear-filtered draw from that mip. The original typed values matched,
-including the negative and greater-than-one components of adjacent
-texels. The CPU peer modeled draw retirement. A complete public draw
+`GL_RGBA16F` or `GL_RGBA32F` attachment at mip 1, then sampled the
+original cleared mip. The original typed values matched, including the
+negative and greater-than-one components of adjacent texels. Binary32
+linear requests reached submission when the modeled device reported the
+FP32 bit. The older profile admitted nearest sampling and rejected linear
+submission. The CPU peer modeled draw retirement. A complete public draw
 replay on the device remains pending.
 
-Use the same `--visibility-preflight` command as the sRGB check.
+Use the same `--visibility-preflight` command as the sRGB check. The
+modeled FP32 profile sets bit 7 of GTO1 word 14 in the capability packet.
 
 ### Rendered D16 texture comparison
 

@@ -11,7 +11,8 @@ object NativeTextureOperationCapabilities {
     0x3000007c
   ) // 2=packet fetch,3=parameters,4=sample,5=captured fetch,6=size,28=gather,29=multisample fetch.
   private val fixedDepthFiltering = BigInt(64)
-  val features = BigInt(0x3f) | fixedDepthFiltering
+  private val fp32Filtering = BigInt(128)
+  val features = BigInt(0x3f) | fixedDepthFiltering | fp32Filtering
   val offsetRange = BigInt("0007fff8", 16) // Signed16-bit minimum and maximum: -8,+7.
   val words: Seq[BigInt] = Seq(
     magic,
@@ -65,6 +66,7 @@ object NativeTextureOperationCapabilities {
     "TEXTURE_OPERATION_CAP_VECTOR_FAULT_ATOMIC" -> "16u",
     "TEXTURE_OPERATION_CAP_METADATA_ONLY_SIZE" -> "32u",
     "TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING" -> s"${fixedDepthFiltering}u",
+    "TEXTURE_OPERATION_CAP_FP32_FILTERING" -> s"${fp32Filtering}u",
     "TEXTURE_OPERATION_LOD_AUTOMATIC" -> "0u",
     "TEXTURE_OPERATION_LOD_EXPLICIT" -> "1u",
     "TEXTURE_OPERATION_LOD_GRADIENT" -> "2u",

@@ -38,8 +38,8 @@ object TextureSamplerState {
     !s.compareEnable && (filterable || nearestOnly(s))
   }
 
-  /** General sampling admits filtering of fixed-point depth values and depth comparison results. The explicit-fetch
-    * path retains its own storage filterability rules.
+  /** General sampling can filter FP32 colors, depth values and depth comparison results. Explicit fetch retains its own
+    * storage admission rules.
     */
   def compatibleSampling(s: TextureSamplerState, format: UInt, expectedType: UInt, shadow: Bool): Bool = {
     val kindMatches = TextureImageFormat.valid(format) && expectedType === TextureImageFormat.kind(format)
