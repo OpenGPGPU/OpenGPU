@@ -58,7 +58,8 @@ object PrepareProtectedJointOwnerHost {
     val compactGeometrySamples = args.length == 2 && args(1) == "--compact-joint-geometry-samples"
     val jointPatchReplies = args.length == 2 && args(1) == "--joint-patch-replies"
     val compactPatchReplies = args.length == 2 && args(1) == "--compact-joint-patch-replies"
-    val fullCapacity = fullFactory || jointGeometry || jointGeometryFeedback || jointPatchReplies || jointGeometrySamples
+    val fullCapacity =
+      fullFactory || jointGeometry || jointGeometryFeedback || jointPatchReplies || jointGeometrySamples
     require(
       args.length == 1 || fullCapacity || compactGeometry || compactGeometryPixelMask || compactGeometryFeedback ||
         compactPatchReplies || compactGeometryTextures || compactAdvancedBlend || compactGeometrySamples,
