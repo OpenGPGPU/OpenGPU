@@ -209,9 +209,10 @@ static void public_coverage_draw(void)
     const bool textured = public_sample_case == GL_SAMPLE_TEXTURE_DRAW;
     const bool rate = public_sample_case == GL_SAMPLE_RATE_DRAW;
     const bool coverage = !textured && !rate;
-    const char *vertex = "attribute vec4 a0; void main(){gl_Position=a0;}";
+    const char *vertex = rate ? "#version 130\nin vec4 a0; void main(){gl_Position=a0;}" :
+                                 "attribute vec4 a0; void main(){gl_Position=a0;}";
     const char *fragment = rate ?
-        "#version 120\n#extension GL_ARB_sample_shading : require\n"
+        "#version 130\n#extension GL_ARB_sample_shading : require\n"
         "void main(){vec4 c=vec4(gl_SamplePosition,float(gl_SampleID)*0.25,1.0);"
         "gl_SampleMask[0]=5;"
         "gl_FragData[0]=c;gl_FragData[1]=c.zxyw;gl_FragData[2]=c.yzxw;gl_FragData[3]=c.wxyz;}" :
@@ -381,13 +382,17 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
     const char *ext = (const char *)glGetString(GL_EXTENSIONS);
     assert(ext && !!strstr(ext, "GL_EXT_framebuffer_multisample ") == (argc >= 3));
-    const bool sample_shading = argc >= 3 && opengpu_native_sample_center_coverage(&sample_profile.limits);
+    const char *glsl = (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION);
+    unsigned glsl_major = 0, glsl_minor = 0;
+    assert(glsl && sscanf(glsl, "%u.%u", &glsl_major, &glsl_minor) == 2);
+    const bool sample_glsl = glsl_major > 1 || (glsl_major == 1 && glsl_minor >= 30);
+    const bool sample_shading =
+        sample_glsl && argc >= 3 && opengpu_native_sample_center_coverage(&sample_profile.limits);
     assert(!!strstr(ext, "GL_ARB_sample_shading ") == sample_shading);
-    if (rate && argc >= 3)
-        assert(sample_shading);
+    const bool sample_rate_available = !rate || argc < 3 || sample_shading;
     if (test == GL_SAMPLE_STENCIL_DRAW)
         assert(strstr(ext, "GL_EXT_stencil_two_side ") && strstr(ext, "GL_EXT_stencil_wrap "));
-    if (argc >= 3) {
+    if (argc >= 3 && sample_rate_available) {
         session = native_sample_preflight_session(opengpu_gallium_context_id(context->pipe), &sample_profile);
         assert(session);
         native_original_allocate = allocate;
@@ -459,6 +464,11 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
         assert(!native_kernel_session_destroy(session));
     }
     no_leaks();
+    if (!sample_rate_available) {
+        fprintf(stderr, "GL_ARB_sample_shading qualification requires GLSL 1.30 and GSS6. Mesa reports %u.%02u.\n",
+                glsl_major, glsl_minor);
+        return 2;
+    }
     if (sample_live_directory && rate)
         printf("Public OpenGL %ux sample-rate draw completed with observed cleanup.\n", public_sample_count);
     else if (sample_live_directory)

@@ -1,0 +1,10 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1171 +1171,6 @@
+-   _mesa_override_glsl_version(consts);
++   /* Desktop sample shading requires GLSL 1.30. The ES sample extensions
++    * require ESSL 3.00 and remain subject to the ES context version. */
++   if (api == API_OPENGLES2 ? ESSLVersion < 300 : GLSLVersion < 130)
++      extensions->ARB_sample_shading = GL_FALSE;
++
++   _mesa_override_glsl_version(consts);
