@@ -142,7 +142,7 @@ class NativeTextureOperationCapabilitiesAxiSpec extends AnyFlatSpec {
           64,
           8,
           BigInt("01001001", 16),
-          31,
+          63,
           BigInt("47464301", 16),
           8,
           BigInt("1003010c", 16),

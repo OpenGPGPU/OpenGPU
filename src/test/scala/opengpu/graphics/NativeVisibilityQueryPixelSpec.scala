@@ -67,11 +67,11 @@ class NativeVisibilityQueryPixelSpec extends AnyFlatSpec {
         while (!condition && n < 20000) { tick(); n += 1 }
         assert(condition, "pixel/query integration stalled")
       }
-      def query(action: Int): Unit = {
+      def query(action: Int, counted: Boolean): Unit = {
         val q = d.io.command.bits; zero(q)
         q.action.poke(action.U); q.address.poke((0x4000 + cookie * 64).U)
         q.limit.poke((0x4040 + cookie * 64).U); q.context.poke(7.U)
-        q.cookie.poke(cookie.U); q.tag.poke(cookie.U)
+        q.cookie.poke(cookie.U); q.tag.poke(cookie.U); q.counted.poke(counted.B)
         d.io.command.valid.poke(true.B)
         until(d.io.command.ready.peek().litToBoolean); tick(); d.io.command.valid.poke(false.B)
       }
@@ -139,29 +139,40 @@ class NativeVisibilityQueryPixelSpec extends AnyFlatSpec {
         until(d.io.completion.valid.peek().litToBoolean); d.io.completion.bits.status.expect(0.U)
         d.io.completion.ready.poke(true.B); tick(); d.io.completion.ready.poke(false.B)
       }
-      def scope(depth: Boolean, value: Boolean)(body: => Unit): Unit = {
-        cookie += 1; query(0); queryReply(available = false, value = false)
+      def scope(depth: Boolean, expectedSamples: Int, counted: Boolean = false)(body: => Unit): Unit = {
+        val value = expectedSamples > 0
+        cookie += 1; query(0, counted); queryReply(available = false, value = false)
         beginTile(depth); body; finishTile()
-        query(1); queryReply(available = true, value = value)
-        query(3); queryReply(available = true, value = value)
-        assert(memory.word(0x4000 + cookie * 64 + 20) == (if (value) 1 else 0))
+        query(1, counted); queryReply(available = true, value = value)
+        query(3, counted); queryReply(available = true, value = value)
+        val address = 0x4000 + cookie * 64
+        assert(memory.word(address) == (if (counted) 0x47514f02 else 0x47514f01))
+        assert(memory.word(address + 20) == (if (counted) expectedSamples else if (value) 1 else 0))
+        assert(memory.word(address + 24) == 0)
       }
-      scope(depth = true, value = false) { () }
-      scope(depth = true, value = false) {
+      scope(depth = true, expectedSamples = 0) { () }
+      scope(depth = true, expectedSamples = 0) {
         quad(15, 0.75f, depth = true, expectedTested = 4)
         quad(15, 0.25f, depth = true, discarded = true)
         quad(15, 0.25f, depth = true, helper = true)
         quad(0, 0.25f, depth = true)
       }
-      scope(depth = true, value = true) {
+      scope(depth = true, expectedSamples = 1) {
         quad(4, 0.25f, depth = true, expectedTested = 1, expectedPassed = 1)
       }
-      scope(depth = false, value = true) {
+      scope(depth = false, expectedSamples = 2) {
         quad(9, 0.75f, depth = false, expectedTested = 2, expectedPassed = 2)
       }
-      assert(tested == 7 && passes == 3 && colorWrites == 0)
+      scope(depth = true, expectedSamples = 5, counted = true) {
+        quad(15, 0.75f, depth = true, expectedTested = 4)
+        quad(15, 0.25f, depth = true, discarded = true)
+        quad(15, 0.25f, depth = true, helper = true)
+        quad(5, 0.25f, depth = true, expectedTested = 2, expectedPassed = 2)
+        quad(7, 0.25f, depth = true, expectedTested = 3, expectedPassed = 3)
+      }
+      assert(tested == 16 && passes == 8 && colorWrites == 0)
       info(
-        "NATIVE_VISIBILITY_PIXEL scopes=4 exactResults=false,false,true,true sampleMode=4 testedSamples=7 passingSamples=3 colorWrites=0 lateDepthReject=true discardExcluded=true helpersExcluded=true sampleMasks=true depthDisabledPass=true heldQuadReplies=true acknowledgedResultRecords=true"
+        "NATIVE_VISIBILITY_PIXEL scopes=5 booleanResults=false,false,true,true countedResult=5 sampleMode=4 testedSamples=16 passingSamples=8 colorWrites=0 lateDepthReject=true discardExcluded=true helpersExcluded=true sampleMasks=true depthDisabledPass=true heldQuadReplies=true acknowledgedResultRecords=true"
       )
     }
   }

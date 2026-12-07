@@ -224,7 +224,7 @@ class NativeOwnerHostProfileSpec extends AnyFlatSpec {
         BigInt("8813d902", 16)
       ),
       0x340 -> Vector[BigInt](0x47434901, 8, 0x7f, 14, 12, 4, BigInt("ffffffff", 16), 128),
-      0x240 -> Vector[BigInt](0x47515601, 8, 0x0b0a0908, 0x47514f01, 64, 8, 0x01001001, 31),
+      0x240 -> Vector[BigInt](0x47515601, 8, 0x0b0a0908, 0x47514f01, 64, 8, 0x01001001, 63),
       0x260 -> Vector[BigInt](0x47464301, 8, 0x1003010c, 0x47544601, 512, 0x04400408, 69, 255),
       0x280 -> Vector[BigInt](0x47515001, 8, 0x0010040d, 0x47504f01, 64, 0x00204008, 0x8c88, 63),
       0x3a0 -> Vector[BigInt](0x47554301, 16, 1, 0x7f, 3, 12, 24, 16384, 1024, 1024, 256, 64, 0x0e00000b, 0x1c00002b,

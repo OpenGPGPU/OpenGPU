@@ -354,14 +354,16 @@ class TileBinHostCommandPort(
     val renderContext = RegInit(0.U(32.W))
     io.renderQueryContext.get := Mux(renderFire, renderContextValue, renderContext)
     when(renderFire) { renderContext := renderContextValue }
-    val envelope = c.bytes === VisibilityQueryRecord.bytes.U && !c.pattern(31, 2).orR &&
+    val countedBit = NativeVisibilityQueryCapabilities.countedPatternBit
+    val envelope = c.bytes === VisibilityQueryRecord.bytes.U && !c.pattern(31, countedBit + 1).orR &&
       !c.waitForDma && !c.waitForEvent && !c.signalEvent && !c.rasterDiscard && !c.feedbackCapture
     request.valid := io.command.valid && isQuery && !pendingControl && !io.resetActive
     request.bits.action := c.opcode(1, 0); request.bits.address := c.sourceAddress
     // A zero limit is always rejected before memory access by the engine.
     request.bits.limit := Mux(envelope, Cat(c.pattern(0), c.destinationAddress), 0.U)
     request.bits.context := c.widthBytes; request.bits.cookie := c.height
-    request.bits.conservative := c.pattern(1); request.bits.tag := c.commandId
+    request.bits.conservative := c.pattern(1); request.bits.counted := c.pattern(countedBit)
+    request.bits.tag := c.commandId
     when(request.fire) {
       queryPending.get := true.B; queryId := c.commandId; queryOpcode := c.opcode
       queryContext := c.widthBytes; queryCookie := c.height; queryAddress := c.sourceAddress

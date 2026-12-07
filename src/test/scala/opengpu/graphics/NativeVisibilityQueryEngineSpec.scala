@@ -79,11 +79,13 @@ class NativeVisibilityQueryEngineSpec extends AnyFlatSpec {
         context: Int = 7,
         cookie: Int = 1,
         conservative: Boolean = false,
-        limit: Option[BigInt] = None
+        limit: Option[BigInt] = None,
+        counted: Boolean = false
     ): Unit = {
       val q = d.io.command.bits; zero(q); tag += 1
       q.action.poke(action.U); q.address.poke(address.U); q.limit.poke(limit.getOrElse(address + 64).U)
       q.context.poke(context.U); q.cookie.poke(cookie.U); q.conservative.poke(conservative.B); q.tag.poke(tag.U)
+      q.counted.poke(counted.B)
       d.io.command.valid.poke(true.B)
     }
     def command(
@@ -92,9 +94,10 @@ class NativeVisibilityQueryEngineSpec extends AnyFlatSpec {
         context: Int = 7,
         cookie: Int = 1,
         conservative: Boolean = false,
-        limit: Option[BigInt] = None
+        limit: Option[BigInt] = None,
+        counted: Boolean = false
     ): Unit = {
-      prepare(action, address, context, cookie, conservative, limit)
+      prepare(action, address, context, cookie, conservative, limit, counted)
       until(d.io.command.ready.peek().litToBoolean); tick(); d.io.command.valid.poke(false.B)
     }
     def reply(status: Int = 0, available: Boolean = false, value: Boolean = false): Unit = {
@@ -105,14 +108,23 @@ class NativeVisibilityQueryEngineSpec extends AnyFlatSpec {
       for (_ <- 0 until 3) { tick(); d.io.reply.valid.expect(true.B); assert(r.peek().litValue == snapshot) }
       d.io.reply.ready.poke(true.B); tick(); d.io.reply.ready.poke(false.B)
     }
-    def sample(context: Int = 7, count: Int = 1, space: BigInt = root, status: Int = 0, producer: Int = 0): Unit = {
+    def offerSample(context: Int, count: Int, space: BigInt, status: Int, producer: Int): Unit = {
       val e = d.io.samples(producer); e.valid.poke(true.B)
       e.bits.context.poke(context.U); e.bits.root.poke(space.U)
       e.bits.status.poke(status.U); e.bits.passingSamples.poke(count.U)
-      tick(); e.valid.poke(false.B)
     }
-    def begin(address: BigInt = 0x2000, context: Int = 7, cookie: Int = 1, conservative: Boolean = false): Unit = {
-      command(0, address, context, cookie, conservative); reply()
+    def sample(context: Int = 7, count: Int = 1, space: BigInt = root, status: Int = 0, producer: Int = 0): Unit = {
+      offerSample(context, count, space, status, producer)
+      tick(); d.io.samples(producer).valid.poke(false.B)
+    }
+    def begin(
+        address: BigInt = 0x2000,
+        context: Int = 7,
+        cookie: Int = 1,
+        conservative: Boolean = false,
+        counted: Boolean = false
+    ): Unit = {
+      command(0, address, context, cookie, conservative, counted = counted); reply()
     }
     def end(
         address: BigInt = 0x2000,
@@ -120,9 +132,62 @@ class NativeVisibilityQueryEngineSpec extends AnyFlatSpec {
         cookie: Int = 1,
         conservative: Boolean = false,
         value: Boolean = false,
-        status: Int = 0
+        status: Int = 0,
+        counted: Boolean = false
     ): Unit = {
-      command(1, address, context, cookie, conservative); reply(status, available = true, value = value)
+      command(1, address, context, cookie, conservative, counted = counted)
+      reply(status, available = true, value = value)
+    }
+  }
+
+  it should "publish exact late sample counts alongside Boolean scopes with independent record formats" in {
+    simulate(new NativeVisibilityQueryEngine(contexts = 2)) { d =>
+      val t = new Driver(d)
+      val root = BigInt(0x80000080L)
+      val countedAddress = BigInt(0x2000)
+      val predicateAddress = BigInt(0x2040)
+      def assertRecord(address: BigInt, words: Seq[BigInt]): Unit =
+        assert((0 until 16).map(i => t.word(address, i)) == words.padTo(16, BigInt(0)))
+
+      t.vm(root)
+      t.command(0, counted = true, conservative = true); t.reply(1)
+      assert(t.seen.isEmpty)
+      t.begin(counted = true)
+      assertRecord(countedAddress, Seq(0x47514f02, 64, 7, 1, 0, 0, 0, root))
+      t.begin(predicateAddress, context = 8, conservative = true)
+      d.io.activeContexts.expect(2.U)
+      t.command(1); t.reply(5)
+      t.offerSample(7, 3, root, 0, 0)
+      t.offerSample(7, 4, root, 0, 1)
+      t.tick(); d.io.samples.foreach(_.valid.poke(false.B))
+      t.offerSample(7, 5, root, 0, 0)
+      t.offerSample(8, 15, root, 0, 1)
+      t.tick(); d.io.samples.foreach(_.valid.poke(false.B))
+      t.sample(count = 31, space = root + 1)
+      t.end(value = true, counted = true)
+      assertRecord(countedAddress, Seq(0x47514f02, 64, 7, 1, 1, 12, 0, root))
+      t.command(2, counted = true); t.reply(available = true)
+      t.command(3, counted = true); t.reply(available = true, value = true)
+      t.command(3); t.reply(1)
+
+      // The completion's value bit covers the high half too. An unavailable
+      // record or a faulted record must contain a zero on both halves.
+      t.put(countedAddress, 5, 0); t.put(countedAddress, 6, 1)
+      t.command(3, counted = true); t.reply(available = true, value = true)
+      t.put(countedAddress, 4, 0)
+      t.command(3, counted = true); t.reply(1)
+      t.put(countedAddress, 4, 13)
+      t.command(3, counted = true); t.reply(1)
+
+      t.end(predicateAddress, context = 8, conservative = true, value = true)
+      assertRecord(predicateAddress, Seq(0x47514f01, 64, 8, 1, 3, 1, root))
+      t.command(3, predicateAddress, context = 8, counted = true); t.reply(1)
+      t.begin(cookie = 2, counted = true)
+      t.sample(count = 18)
+      t.sample(count = 13, status = 3)
+      t.end(cookie = 2, status = 3, counted = true)
+      assertRecord(countedAddress, Seq(0x47514f02, 64, 7, 2, 13, 0, 0, root))
+      d.io.activeContexts.expect(0.U)
     }
   }
 
