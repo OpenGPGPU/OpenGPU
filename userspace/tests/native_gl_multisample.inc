@@ -235,7 +235,7 @@ static void public_coverage_draw(void)
         "layout(location=0) out vec4 c0;layout(location=1) out vec4 c1;"
         "layout(location=2) out vec4 c2;layout(location=3) out vec4 c3;"
         "void main(){vec4 c=vec4(gl_SamplePosition,float(gl_SampleID+gl_NumSamples)*0.125,1.0);"
-        "gl_SampleMask[0]=5;"
+        "gl_SampleMask[0]=gl_SampleMaskIn[0]&5;"
         "c0=c;c1=c.zxyw;c2=c.yzxw;c3=c.wxyz;}" : rate ?
         "#version 130\n#extension GL_ARB_sample_shading : require\n"
         "void main(){vec4 c=vec4(gl_SamplePosition,float(gl_SampleID+gl_NumSamples)*0.125,1.0);"
