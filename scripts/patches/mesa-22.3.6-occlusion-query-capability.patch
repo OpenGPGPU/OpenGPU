@@ -1,0 +1,15 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1135,6 +1135,12 @@
+       }
+    }
+
++   /* Mesa initializes ARB_occlusion_query for its legacy drivers.
++    * Gallium must verify that it can return a samples-passed count.
++    */
++   extensions->ARB_occlusion_query =
++      screen->get_param(screen, PIPE_CAP_OCCLUSION_QUERY) != 0;
++
+    /* EXT implies ARB here */
+    if (extensions->EXT_texture_filter_minmax)
+       extensions->ARB_texture_filter_minmax = GL_TRUE;

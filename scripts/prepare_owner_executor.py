@@ -195,6 +195,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-sample-shading-version.patch',
     'scripts/patches/mesa-22.3.6-sample-shading-context.patch',
     'scripts/patches/mesa-22.3.6-es-sample-interpolation.patch',
+    'scripts/patches/mesa-22.3.6-occlusion-query-capability.patch',
     'userspace/tests/cs_callback_flow.c', 'userspace/tests/native_joint_geometry_mesa_flow.c',
     'userspace/tests/native_sample_essl/sample-qualifier-locations.vert',
     'userspace/tests/native_sample_essl/sample-qualifier-locations.frag',

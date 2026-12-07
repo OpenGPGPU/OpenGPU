@@ -402,19 +402,40 @@ static int sample_extension_get_param(struct pipe_screen *screen, enum pipe_cap 
 
 static int sample_context_get_param(struct pipe_screen *screen, enum pipe_cap cap)
 {
-    if (cap == PIPE_CAP_TEXTURE_SHADOW_MAP || cap == PIPE_CAP_MAX_RENDER_TARGETS)
+    if (cap == PIPE_CAP_TEXTURE_SHADOW_MAP || cap == PIPE_CAP_MAX_RENDER_TARGETS ||
+        cap == PIPE_CAP_OCCLUSION_QUERY)
         return 1;
     return sample_extension_get_param(screen, cap);
 }
 
-/* Test state-tracker selection directly. Modeled language caps here do not
- * create an API context or stand in for the real public shader replay. */
+static void check_desktop_sample_context(struct pipe_screen *screen, unsigned major,
+    const char *version_prefix, bool shadow, bool counted_query)
+{
+    struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
+    struct st_context_attribs attribs = {.profile = ST_PROFILE_DEFAULT, .major = major};
+    enum st_context_error error = ST_CONTEXT_SUCCESS;
+    struct st_context_iface *context = st_api_create_context(&manager, &attribs, &error, NULL);
+    assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
+    const char *version = (const char *)glGetString(GL_VERSION);
+    const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+    assert(version && !strncmp(version, version_prefix, strlen(version_prefix)));
+    assert(!strcmp((const char *)glGetString(GL_SHADING_LANGUAGE_VERSION), "1.20"));
+    assert(extensions && !!strstr(extensions, "GL_ARB_shadow ") == shadow &&
+        !!strstr(extensions, "GL_ARB_occlusion_query ") == counted_query &&
+        !strstr(extensions, "GL_ARB_sample_shading "));
+    assert(st_api_make_current(NULL, NULL, NULL));
+    context->destroy(context);
+    manager.destroy(&manager);
+}
+
 static int public_sample_extension_preflight(const char *path)
 {
     sample_preflight_load(path);
     struct pipe_screen *screen = sample_preflight_screen();
     const int sample_bundle = screen->get_param(screen, PIPE_CAP_SAMPLE_SHADING);
     assert(sample_bundle == OPENGPU_MESA_SAMPLE_SHADING_WITH_INTERPOLATION);
+    const bool shadow = screen->get_param(screen, PIPE_CAP_TEXTURE_SHADOW_MAP);
+    check_desktop_sample_context(screen, 1, shadow ? "1.4 " : "1.3 ", shadow, false);
     const struct sample_extension_case cases[] = {
         {API_OPENGL_COMPAT, 120, 100, sample_bundle, false, false, false},
         {API_OPENGL_COMPAT, 130, 100, sample_bundle, true,  false, false},
@@ -441,17 +462,7 @@ static int public_sample_extension_preflight(const char *path)
     /* One render target keeps the modeled context on GL 2.x and GLSL 1.20. */
     sample_extension_case = &cases[1];
     screen->get_param = sample_context_get_param;
-    struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
-    struct st_context_attribs attribs = {.profile = ST_PROFILE_DEFAULT, .major = 2};
-    enum st_context_error error = ST_CONTEXT_SUCCESS;
-    struct st_context_iface *context = st_api_create_context(&manager, &attribs, &error, NULL);
-    assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
-    assert(!strncmp((const char *)glGetString(GL_VERSION), "2.", 2));
-    assert(!strcmp((const char *)glGetString(GL_SHADING_LANGUAGE_VERSION), "1.20"));
-    assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_sample_shading"));
-    assert(st_api_make_current(NULL, NULL, NULL));
-    context->destroy(context);
-    manager.destroy(&manager);
+    check_desktop_sample_context(screen, 2, "2.", true, true);
     screen->get_param = sample_original_get_param;
     screen->destroy(screen);
     native_kernel_profile_destroy(profile);
@@ -731,7 +742,8 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
         sample_live_directory = argv[2];
     struct pipe_screen *screen = sample_preflight_screen();
     assert(screen && opengpu_screen_fragment_textures(screen));
-    if (filter_depth && !pipe_opengpu_screen_native_fixed_depth_filtering(opengpu_screen_gpu(screen))) {
+    const bool fixed_depth = pipe_opengpu_screen_native_fixed_depth_filtering(opengpu_screen_gpu(screen));
+    if (filter_depth && !fixed_depth) {
         screen->destroy(screen);
         native_kernel_profile_destroy(profile);
         no_leaks();
@@ -740,6 +752,7 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     }
     const bool single_row = target == GL_TEXTURE_1D;
     const bool api_comparison = comparison != GL_NONE;
+    const bool fixture_shadow = api_comparison && !fixed_depth;
     const bool depth24 = depth_bits == 24;
     const GLint internal_format = depth24 ? GL_DEPTH_COMPONENT24_OES : GL_DEPTH_COMPONENT16;
     const GLenum pixel_type = depth24 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
@@ -749,7 +762,7 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     depth_texture_clamp = legacy_clamp;
     depth_texture_filter = filter_depth;
     depth_comparison = comparison;
-    if (api_comparison) {
+    if (fixture_shadow) {
         shadow_fixture_get_param = screen->get_param;
         screen->get_param = shadow_capable_fixture;
     }
@@ -937,7 +950,7 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     assert(glGetError() == GL_NO_ERROR && st_api_make_current(NULL, NULL, NULL));
     context->destroy(context);
     manager.destroy(&manager);
-    if (api_comparison)
+    if (fixture_shadow)
         screen->get_param = shadow_fixture_get_param;
     screen->destroy(screen);
     for (unsigned h = 1; h < next_bo; h++)
@@ -950,9 +963,9 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     if (filter_depth)
         printf("OpenGL %s D%u draw and linear filtering %s.\n", dim, depth_bits, result);
     else if (api_comparison)
-        printf("OpenGL %s D%u draw and API %s comparison%s %s.\n", dim,
+        printf("OpenGL %s D%u draw and API %s comparison%s%s %s.\n", dim,
                depth_bits, comparison == GL_GEQUAL ? "GEQUAL" : "LEQUAL",
-               legacy_clamp ? " with GL_CLAMP" : "", result);
+               legacy_clamp ? " with GL_CLAMP" : "", fixture_shadow ? "" : " through default Mesa", result);
     else
         printf("OpenGL D16 draw and Gallium comparison %s.\n", result);
     return 0;

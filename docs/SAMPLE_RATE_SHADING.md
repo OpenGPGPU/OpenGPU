@@ -491,16 +491,19 @@ sample variables. Desktop sample shading requires OpenGL 2.0 and GLSL 1.30. The 
 sample variables and explicit interpolation extensions require OpenGL
 ES 3.0 and GLSL ES 3.00. [Desktop sample shading specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_sample_shading.txt) · [GLES sample variables specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_sample_variables.txt) · [GLES interpolation specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_shader_multisample_interpolation.txt)
 
-With a modeled combined discovery table, the public Mesa 22.3.6 contexts
-reported desktop OpenGL 1.3 with GLSL 1.20 and OpenGL ES 2.0. The desktop
-sample-rate fixture exits with status 2 at that language level. The desktop
-version calculation checks the Gallium shadow comparison capability. The
-sample extension preflight also creates an OpenGL 2.0 context using modeled
-shadow comparison and a GLSL 1.30 driver limit. Mesa negotiates GLSL 1.20 in
-that context. The final version check keeps sample shading disabled at that
-language level. The Gallium query creation callback currently rejects
-queries. GLES 3.0 negotiation still requires format, texture LOD, texture
-array and transform feedback support, among other checks.
+With modeled GSS6 and GJP6 discovery, the default Mesa 22.3.6 desktop context
+reported OpenGL 1.3 with GLSL 1.20. It reported OpenGL 1.4 when GTO1 also
+advertised fixed-point depth filtering and Gallium exposed `ARB_shadow`.
+Mesa requires the Gallium occlusion query capability for `ARB_occlusion_query`.
+The driver still needs a samples-passed query path for desktop version
+negotiation beyond OpenGL 1.4. The sample-rate fixture exits with status 2
+at GLSL 1.20. A separate preflight context models shadow comparison, counted
+queries and a GLSL 1.30 driver limit. Mesa negotiates a GL 2.x context with
+GLSL 1.20 and keeps public sample shading disabled.
+
+The modeled default OpenGL ES context reported ES 2.0. GLES 3.0 negotiation
+still requires format, texture LOD, texture array and transform feedback
+support, among other checks.
 The pinned Mesa state tracker can select the three OES sample extensions
 from GSS6's sample shading, sample variables and explicit interpolation.
 The CPU capability matrix verified selection with modeled ESSL 3.00 and
@@ -1065,9 +1068,9 @@ select linear `LEQUAL` and `GEQUAL` on 1D and 2D D16 textures. All four cases
 verified the sampler state, original renderable mip and protected submissions.
 The 1D path uses a one-row descriptor and also passed a nearest framebuffer
 blit into mip 1. The fixture supplies Mesa's shadow capability for this check.
-Default capability exposure and device readback for these four cases remain
-pending. Public per-sample shader interfaces and 640×480 at 60 FPS also
-remain pending.
+Device readback through default capability negotiation remains pending for
+these four cases. Public per-sample shader interfaces and 640×480 at 60 FPS
+also remain pending.
 [Depth-texture specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_depth_texture.txt) · [Comparison specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_shadow.txt)
 
 Use the [assertion-enabled GSS6 owner](#public-opengl-center-rasterization-into-multisample-buffers)
@@ -1111,11 +1114,10 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-depth-texture \
 #### Linear filtering with depth comparison disabled
 
 Linux ASan/UBSan preflight passed the original OpenGL producer and sampler
-draws for 2D D16, 2D D24 and 1D D24. The texture sampler used linear filters
-with comparison disabled and referenced the depth writer's original mip.
-The default Mesa context exercised these draws with modeled GTX1 and GTO1
-capabilities. Without the filtering capability, the producer reports the
-missing function before drawing.
+draws for 1D and 2D D16 and D24. The texture sampler used linear filters with
+comparison disabled and referenced the depth writer's original mip. The
+default Mesa context exercised these draws with modeled GTX1 and GTO1
+capabilities. The producer checks discovery before the draw.
 
 To replay on a shared GSS6 and GJP6 model with fixed-depth filtering, use the
 controller command above with `COMPARE=none` and `TARGET=2d`. Configure the
@@ -1136,7 +1138,13 @@ Linux ASan/UBSan preflight passed all four D24 target and comparison
 combinations. The fixture uses Mesa's shadow capability for these checks
 and verified the original depth blit, OpenGL sampler parameters, protected
 submissions and modeled retirement. It separately passed the D16 paths.
-Default capability exposure and D24 device readback remain pending.
+The default context with modeled fixed-depth filtering also passed the
+1D and 2D D16 and D24 combinations for `LEQUAL` and `GEQUAL`, including
+the two legacy clamp fixtures with mip selection. For device readback with
+default capability negotiation, include `--default-shadow-capability` in
+the shared model command and use `lequal` or `gequal` for `COMPARE`.
+The controller obtains the texture capabilities from the DUT before it
+starts Mesa. Device readback through this path remains pending.
 
 ```sh
 for comparison in lequal gequal; do

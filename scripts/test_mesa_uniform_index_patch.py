@@ -8,8 +8,8 @@ from pathlib import Path
 import subprocess
 
 from apply_mesa_gles_uniform_patch import (
-    CONTEXT_SAMPLE_SHADING_PATCH, ES_SAMPLE_PATCH, GLES_CONTEXT_POSTIMAGE, GLES_EXTENSIONS_POSTIMAGE,
-    PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH, SAMPLE_SHADING_POSTIMAGE,
+    CONTEXT_SAMPLE_SHADING_PATCH, ES_SAMPLE_PATCH, ES_SAMPLE_POSTIMAGE, GLES_CONTEXT_POSTIMAGE, GLES_EXTENSIONS_POSTIMAGE,
+    OCCLUSION_QUERY_PATCH, PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH, SAMPLE_SHADING_POSTIMAGE,
     SOURCES, STATE_TRACKER,
 )
 from apply_mesa_uniform_index_patch import BEFORE, AFTER, SOURCE
@@ -68,8 +68,13 @@ def main():
     extensions = mesa / STATE_TRACKER / "st_extensions.c"
     context = mesa / STATE_TRACKER / "st_context.c"
     reverse = ["patch", "-p1", "--batch", "--fuzz=0", "--reverse", "--directory", str(mesa), "--input"]
+    run([*reverse, str(OCCLUSION_QUERY_PATCH)])
+    assert hashlib.sha256(extensions.read_bytes()).hexdigest() == ES_SAMPLE_POSTIMAGE
+    run(stage)
+    assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
     run([*reverse, str(CONTEXT_SAMPLE_SHADING_PATCH)])
     assert hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE
+    run([*reverse, str(OCCLUSION_QUERY_PATCH)])
     run([*reverse, str(ES_SAMPLE_PATCH)])
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SAMPLE_SHADING_POSTIMAGE
     run([*reverse, str(SAMPLE_SHADING_PATCH)])
@@ -77,6 +82,7 @@ def main():
     run(stage)
     assert hashlib.sha256(context.read_bytes()).hexdigest() == SOURCES["st_context.c"][1]
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
+    run([*reverse, str(OCCLUSION_QUERY_PATCH)])
     run([*reverse, str(ES_SAMPLE_PATCH)])
     run([*reverse, str(SAMPLE_SHADING_PATCH)])
     run([*reverse, str(PUBLIC_BLOCK_PATCH)])
