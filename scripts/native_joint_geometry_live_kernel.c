@@ -346,7 +346,15 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         FILE *f=fopen(path,"rb");
         live_require(f!=NULL,"joint geometry profile open");
         live_magic(f,"OGNP0004");
-        live_require(live_u32(f)==count,"joint geometry discovery count");
+        const unsigned observed_count = live_u32(f);
+        /* GAB1 belongs to the model. Draws using other features can share
+         * that model and pass its verified discovery record unchanged. */
+        const unsigned gab1_count = 100 + OPENGPU_NATIVE_ADVANCED_BLEND_WORDS;
+        if (version == OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION && observed_count == gab1_count) {
+            advanced_blend = true;
+            count = gab1_count;
+        }
+        live_require(observed_count == count,"joint geometry discovery count");
         for(unsigned i=0;i<count;++i) {
             words[i].address=live_u32(f);
             words[i].value=live_u32(f);

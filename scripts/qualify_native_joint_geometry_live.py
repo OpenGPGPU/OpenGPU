@@ -297,7 +297,7 @@ def check_inputs(identities):
             'geometry qualification input changed')
 
 
-def verilator_qualification(build, rtl, *, advanced_blend=False):
+def verilator_qualification(build, rtl, *, require_advanced_blend=False):
     receipt_path = regular(build / 'executor.json')
     generation_path = regular(build / 'generation.json')
     profile_path = regular(build / 'profile.json')
@@ -305,12 +305,14 @@ def verilator_qualification(build, rtl, *, advanced_blend=False):
     receipt = strict_json(receipt_path)
     generation = strict_json(generation_path)
     revision = generation.get('head', '')
+    advanced_blend = generation.get('advanced_blend', False)
     require(receipt.get('schema') == VERILATOR_EXECUTOR and
             receipt.get('backend') == 'verilator' and receipt.get('head') == revision and
             generation.get('schema') == VERILATOR_GENERATION and
             generation.get('top') == TOP and generation.get('rtl') == str(rtl) and
-            generation.get('advanced_blend', False) is advanced_blend and
+            type(advanced_blend) is bool and
             receipt.get('executable') == str(executable), 'wrong GJP5 Verilator build')
+    require(not require_advanced_blend or advanced_blend, 'advanced blend draw requires a GAB1 GJP5 model')
 
     check_source(revision)
     driver_inputs = {
@@ -343,7 +345,7 @@ def verilator_qualification(build, rtl, *, advanced_blend=False):
     }
     check_inputs(inputs)
     profile_words(strict_json(profile_path), checked_textures=True, advanced_blend=advanced_blend)
-    return executable, inputs
+    return executable, inputs, advanced_blend
 
 
 def observe_texture_formats(build, directory, identities):
@@ -949,8 +951,10 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         lock_name = VERILATOR_LOCK if verilator else '.native-flashsim-build.lock'
         with regular(build / lock_name).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            model_advanced_blend = advanced_blend is not None
             if verilator:
-                executable, identities = verilator_qualification(build, dut, advanced_blend=advanced_blend is not None)
+                executable, identities, model_advanced_blend = verilator_qualification(
+                    build, dut, require_advanced_blend=model_advanced_blend)
             else:
                 executable, identities = driver_qualification(build, dut)
             identities.update({path: digest(path) for path in producer_sources()})
@@ -968,7 +972,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                 require(probe.wait(timeout=timeout) == 0, 'protected geometry DUT discovery failed')
             discovery = profile_words(strict_json(regular(profile)), pixel_mask=pixel_mask or gjp3_profile,
                                       feedback=gjp4_profile, full_capacity=full_capacity, checked_textures=gjp5,
-                                      advanced_blend=advanced_blend is not None)
+                                      advanced_blend=model_advanced_blend)
             compressed_view = compressed_textures or (texture_extents and ordinary_domain != 1)
             formats = observe_texture_formats(build, directory, identities) if compressed_view else b''
             atomic(directory / 'profile.bin', discovery.packet() + formats)

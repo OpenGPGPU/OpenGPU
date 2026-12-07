@@ -762,6 +762,55 @@ class JointGeometryLiveOracle(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 cleanup_checked(dict(value, **{key: wrong}))
 
+    def test_gab1_verilator_executor_can_serve_a_nonblend_geometry_draw(self):
+        import qualify_native_joint_geometry_live as controller
+        from native_joint_geometry_live_oracle import ADVANCED_BLEND_DISCOVERY
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            model = root / 'model'
+            model.mkdir()
+            executable = model / 'native_product_driver'
+            executable.write_bytes(b'executor')
+            rtl = root / 'rtl'
+            rtl.mkdir()
+            driver = root / 'driver.cpp'
+            driver.write_text('int main() {}')
+            generated = {}
+            for name in (f'{controller.PREFIX}.h', f'{controller.PREFIX}.mk', 'model.cpp'):
+                (model / name).write_text(name)
+                generated[name] = controller.digest(model / name)
+            observed = profile()
+            observed['words'][2]['value'] = 0x18b67ff | (1 << 15)
+            observed['words'][-4:] = [dict(address=0x600 + 4 * i, value=value)
+                                      for i, value in enumerate(CHECKED_TEXTURE_PROFILE)]
+            observed['words'][-3]['value'] |= 1 << 8
+            observed['words'][72:72] = [dict(address=0x4c0 + 4 * i, value=value)
+                                        for i, value in enumerate(ADVANCED_BLEND_DISCOVERY)]
+            observed['registers'][1]['value'] |= 1 << 18
+            profile_path = root / 'profile.json'
+            profile_path.write_text(json.dumps(observed))
+            generation_path = root / 'generation.json'
+            revision = 'a' * 40
+            generation = dict(schema=controller.VERILATOR_GENERATION, head=revision, top=controller.TOP,
+                rtl=str(rtl), advanced_blend=True, rtl_sha256=controller.tree_hashes(rtl),
+                model_sha256=generated, driver_sha256={str(driver): controller.digest(driver)})
+            generation_path.write_text(json.dumps(generation))
+            (root / 'executor.json').write_text(json.dumps(dict(
+                schema=controller.VERILATOR_EXECUTOR, backend='verilator', head=revision,
+                executable=str(executable), executable_sha256=controller.digest(executable),
+                generation_sha256=controller.digest(generation_path), profile_sha256=controller.digest(profile_path))))
+            with (patch.object(controller, 'ROOT', root), patch.object(controller, 'VERILATOR_DRIVER', ('driver.cpp',)),
+                  patch.object(controller, 'VERILATOR_INCLUDES', ()), patch.object(controller, 'check_source') as check):
+                for required in (False, True):
+                    selected, _, has_gab1 = controller.verilator_qualification(root, rtl, require_advanced_blend=required)
+                    self.assertEqual(selected, executable)
+                    self.assertTrue(has_gab1)
+                check.assert_called_with(revision)
+                generation_path.write_text(json.dumps(dict(generation, advanced_blend=False)))
+                with self.assertRaisesRegex(ValueError, 'requires a GAB1 GJP5 model'):
+                    controller.verilator_qualification(root, rtl, require_advanced_blend=True)
+
     def test_synthetic_producer_cpu_preflight_leaves_the_fence_pending(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)
