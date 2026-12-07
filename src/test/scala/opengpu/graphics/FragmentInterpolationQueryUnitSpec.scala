@@ -20,7 +20,8 @@ class FragmentInterpolationQueryUnitSpec extends AnyFlatSpec {
       vertices: Vector[(BigInt, BigInt)],
       reciprocalW: Vector[Double] = Vector(1, 2, 4),
       words: Vector[Vector[BigInt]] = values,
-      flat: BigInt = 0
+      flat: BigInt = 0,
+      linear: BigInt = 0
   ) {
     private def cross(a: (BigInt, BigInt), b: (BigInt, BigInt), x: BigInt, y: BigInt): BigInt =
       (b._1 - a._1) * (y - a._2) - (b._2 - a._2) * (x - a._1)
@@ -45,11 +46,14 @@ class FragmentInterpolationQueryUnitSpec extends AnyFlatSpec {
       if (kind == 0 || flat.testBit(component)) return words(0)(component)
       val (x, y) = centers(lane)
       val s = edges(x + math.rint(16 * dx).toLong, y + math.rint(16 * dy).toLong)
+      val edge = FragmentInterpolationReference.edge _
       val weights = Vector.tabulate(3) { i =>
-        val inverse = if (i <= kind) reciprocalW(i) else 0.0
-        calc(FragmentInterpolationReference.edge(s(i)), decode(fp(inverse)), 2)
+        if (i > kind) edge(0)
+        else if (linear.testBit(component)) edge(s(i))
+        else calc(edge(s(i)), decode(fp(reciprocalW(i))), 2)
       }
-      val denominator = calc(calc(weights(0), weights(1), 0), weights(2), 0)
+      val denominator =
+        if (linear.testBit(component)) edge(area) else calc(calc(weights(0), weights(1), 0), weights(2), 0)
       val products = Vector.tabulate(3) { i =>
         calc(weights(i), decode(if (i <= kind) words(i)(component) else BigInt(0)), 2)
       }
@@ -76,6 +80,7 @@ class FragmentInterpolationQueryUnitSpec extends AnyFlatSpec {
       val clipped = q.primitive.clipped.primitive
       d.io.bind.ready.expect(true.B)
       q.sampleMode.poke(sampleMode.U)
+      q.linearMask.poke(primitive.linear.U)
       clipped.kind.poke(primitive.kind.U)
       clipped.vertexCount.poke((primitive.kind + 1).U)
       clipped.varyingSlots.poke(slots.U)
@@ -166,20 +171,23 @@ class FragmentInterpolationQueryUnitSpec extends AnyFlatSpec {
     simulate(new FragmentInterpolationQueryUnit(shader, graphics)) { d =>
       val t = new Driver(d)
       d.io.query.ready.expect(false.B)
-      t.bind()
+      val mixed = triangle.copy(linear = BigInt(1) << 62)
+      t.bind(mixed)
       t.issue(center, 3, 62)
-      t.expectReply(ok, triangle.expected(3, 62))
+      t.expectReply(ok, mixed.expected(3, 62))
+      t.issue(center, 3, 61)
+      t.expectReply(ok, mixed.expected(3, 61))
       for (((x, y), i) <- Vector((-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)).zipWithIndex) {
         // Lane 3 only covers samples 1 and 3. Explicit sample reads still use every programmed position.
         t.issue(sample, 3, 62, i)
-        t.expectReply(ok, triangle.expected(3, 62, x, y))
+        t.expectReply(ok, mixed.expected(3, 62, x, y))
       }
       t.issue(centroid, 3, 62)
-      t.expectReply(ok, triangle.expected(3, 62, 0.25, -0.25))
+      t.expectReply(ok, mixed.expected(3, 62, 0.25, -0.25))
       t.issue(centroid, 2, 61)
       t.expectReply(ok, triangle.expected(2, 61))
       t.issue(offset, 3, 62, dx = 0.15625, dy = -0.21875)
-      t.expectReply(ok, triangle.expected(3, 62, 0.15625, -0.21875))
+      t.expectReply(ok, mixed.expected(3, 62, 0.15625, -0.21875))
       t.issue(sample, 0, 0, index = 8)
       t.expectReply(invalid)
       t.issue(center, 0, 64)
@@ -211,7 +219,8 @@ class FragmentInterpolationQueryUnitSpec extends AnyFlatSpec {
         1,
         Vector((0, 0), (64, 32), (1, 1)).map { case (x, y) => (BigInt(x), BigInt(y)) },
         words = values.updated(0, values(0).updated(63, raw)),
-        flat = BigInt(1) << 63
+        flat = BigInt(1) << 63,
+        linear = BigInt(1) << 62
       )
       t.bind(line)
       t.issue(offset, 0, 62, dx = -0.5, dy = 0.5)

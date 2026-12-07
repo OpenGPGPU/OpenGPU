@@ -557,6 +557,31 @@ done
 "$OUT/build/native-five-geometry" --sample-draw-preflight "$OUT/essl300" "$OUT/joint-samples.bin"
 ```
 
+### Screen-linear interpolation
+
+The raster request carries a per-component mask for screen-linear
+interpolation. The scalar and streaming evaluators divide the sum of
+edge-weighted values by the signed primitive area. Centroid and sample
+locations select their own edges. An explicit interpolation request
+retains the same qualifier mask with the primitive, including when the
+shader requests a different location. Perspective and flat components
+can share the same quad.
+
+Focused Verilator tests passed mixed qualifiers across the full 64-component
+varying interface, point and line requests, 1×, 2× and 4× sample locations,
+invalid perspective at helper centers, and cancellation and reuse. The
+screen-linear inputs to this stage are already clipped. The clipper and
+Mesa/DRM draw contract still need to supply those values and the qualifier
+mask before public `noperspective` can be exposed.
+[GLSL 1.30, interpolation qualifiers](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.1.30.pdf)
+
+```sh
+sbt -batch -Dopengpu.simBackend=verilator -Dopengpu.simJobs=2 \
+  'testOnly opengpu.graphics.Fp32FragmentInterpolatorSpec opengpu.graphics.FragmentInterpolationQueryUnitSpec opengpu.graphics.FragmentInterpolationBatchSpec' \
+  'testOnly opengpu.graphics.Fp32StreamingFragmentInterpolatorSpec -- -z screen-linear' \
+  'testOnly opengpu.graphics.Fp32PrimitiveRasterStageSpec -- -z screen-linear'
+```
+
 ## Raster sample masks
 
 GSS4 enables GFS1 word 95 for the Gallium sample mask. Zero leaves raster

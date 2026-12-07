@@ -61,6 +61,7 @@ class FragmentInterpolationBatch(
   private val stored = RegInit(0.U(log2Ceil(quads + 1).W))
   private val primitive = Reg(new WindowPrimitive(p))
   private val samples = Reg(UInt(2.W))
+  private val linearMask = Reg(UInt((p.varyings * 4).W))
   private val data = SyncReadMem(quads, new RasterQuad(g))
   private val retained = Reg(new RasterQuad(g))
   private val owner = Reg(UInt(cuWidth.W))
@@ -80,8 +81,10 @@ class FragmentInterpolationBatch(
     when(stored === 0.U) {
       primitive := io.capture.bits.primitive
       samples := io.capture.bits.sampleMode
+      linearMask := io.capture.bits.linearMask
     }.otherwise {
       assert(samples === io.capture.bits.sampleMode, "fragment interpolation sample mode changed within a launch")
+      assert(linearMask === io.capture.bits.linearMask, "fragment interpolation qualifiers changed within a launch")
     }
     data.write(stored(addressWidth - 1, 0), io.capture.bits.quad)
     stored := stored + 1.U
@@ -132,6 +135,7 @@ class FragmentInterpolationBatch(
   evaluator.io.bind.bits.primitive := primitive
   evaluator.io.bind.bits.quad := retained
   evaluator.io.bind.bits.sampleMode := samples
+  evaluator.io.bind.bits.linearMask := linearMask
   evaluator.io.query.valid := phase === Phase.query && !stopping
   evaluator.io.query.bits.tag := lane
   evaluator.io.query.bits.lane := localIndex(1, 0)

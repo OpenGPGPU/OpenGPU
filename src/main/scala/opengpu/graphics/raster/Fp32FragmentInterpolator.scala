@@ -56,6 +56,9 @@ class FragmentInterpolationRequest(p: VertexShaderStageConfig, g: GraphicsConfig
   /** Per-component centroid qualifiers. Flat components ignore this mask. */
   val centroidMask = UInt((p.varyings * 4).W)
 
+  /** Components interpolated linearly in screen space after clipping. */
+  val linearMask = UInt((p.varyings * 4).W)
+
   /** Already computed once by the primitive owner; apply before depth clamp. */
   val depthRoundTowardZero = Bool()
   val depthOffset = new ClipFloat
@@ -89,14 +92,15 @@ class FragmentInterpolationCompletion extends Bundle {
 }
 
 /** One privately owned primitive/quad, preserving all helper lanes and masks. Smooth f = sum(edge_i * reciprocalW_i *
-  * f_i) / sum(edge_i * reciprocalW_i). Depth uses z0 + (edge1*(z1-z0) + edge2*(z2-z0))/area, preserving constant depths
-  * without rounding their common term in every product. The two differences are prepared once per quad on the existing
-  * scalar service. Fragment reciprocalW divides that same denominator by signed area. Edge conversion and every scalar
-  * operation use RNE with extended exponents, except final floating-attachment depth sums and packing use toward zero.
-  * Fixed-depth attachments retain RNE. Flat values bypass arithmetic, using the clipper's canonical vertex values.
-  * Lines use center-projected two-endpoint weights and ignore the unused third record. Points copy raw vertex values
-  * and evaluate pointCoord with the same scalar service. Centroid smooth components use the lowest covered sample for
-  * multisampling; single-sample and helper lanes retain center values.
+  * f_i) / sum(edge_i * reciprocalW_i). Screen-linear components use sum(edge_i * f_i) / area. Depth uses z0 +
+  * (edge1*(z1-z0) + edge2*(z2-z0))/area, preserving constant depths without rounding their common term in every
+  * product. The two differences are prepared once per quad on the existing scalar service. Fragment reciprocalW divides
+  * that same denominator by signed area. Edge conversion and every scalar operation use RNE with extended exponents,
+  * except final floating-attachment depth sums and packing use toward zero. Fixed-depth attachments retain RNE. Flat
+  * values bypass arithmetic, using the clipper's canonical vertex values. Lines use center-projected two-endpoint
+  * weights and ignore the unused third record. Points copy raw vertex values and evaluate pointCoord with the same
+  * scalar service. Centroid smooth components use the lowest covered sample for multisampling; single-sample and helper
+  * lanes retain center values.
   */
 @instantiable
 class Fp32FragmentInterpolator(
@@ -153,6 +157,8 @@ class Fp32FragmentInterpolator(
   private val denominator = Reg(new ClipFloat); private val sum = Reg(new ClipFloat);
   private val term = Reg(new ClipFloat)
   private val centroidWeights = Reg(Vec(3, new ClipFloat)); private val centroidDenominator = Reg(new ClipFloat)
+  private val linearWeights = Reg(Vec(3, new ClipFloat))
+  private val linearCentroidWeights = Reg(Vec(3, new ClipFloat))
   private val preparingCentroid = RegInit(false.B); private val centroidActive = RegInit(false.B)
   private val fallbackPerspective = RegInit(false.B); private val resamplingDepth = RegInit(false.B)
   private val mathValue = Reg(new ClipFloat); private val mathPacked = Reg(UInt(32.W))
@@ -324,6 +330,12 @@ class Fp32FragmentInterpolator(
   private val componentIndex = component(log2Ceil(p.varyings * 4) - 1, 0)
   private val rawVarying = primitive.vertices(vertex).varyings(slotIndex)(component(1, 0))
   private val centroidComponent = centroidActive && (input.centroidMask(componentIndex) || fallbackPerspective)
+  private val linearComponent = input.linearMask(componentIndex)
+  private val componentWeight = Mux(
+    centroidComponent,
+    Mux(linearComponent, linearCentroidWeights(vertex), centroidWeights(vertex)),
+    Mux(linearComponent, linearWeights(vertex), weights(vertex))
+  )
   private val needsCentroid =
     ((input.centroidMask & ~primitive.flatMask).orR || fallbackPerspective) && pixel.covered && input.sampleMode =/= 0.U
   mathRequest.valid := offered; mathRequest.bits := request
@@ -445,6 +457,7 @@ class Fp32FragmentInterpolator(
     out.bits.quad.varyingSlots := primitive.varyingSlots; out.bits.quad.flatMask := primitive.flatMask
     for (v <- 0 until 3) out.bits.values(v) := primitive.vertices(v).varyings
     out.bits.centroidMask := input.centroidMask; out.bits.centroidActive := preparationCentroid.get.asUInt
+    out.bits.linearMask := input.linearMask; out.bits.linearArea := area
     out.bits.preparationStatus := result.status; out.bits.preparationFaultLane := result.faultLane
     out.bits.invalidHelpers := result.invalidHelpers
   }
@@ -453,6 +466,7 @@ class Fp32FragmentInterpolator(
     when(primitive.kind =/= 0.U) {
       saved.weights(lane) := weights; saved.denominators(lane) := denominator
       saved.centroidWeights(lane) := centroidWeights; saved.centroidDenominators(lane) := centroidDenominator
+      saved.linearWeights(lane) := linearWeights; saved.linearCentroidWeights(lane) := linearCentroidWeights
     }
     preparationCentroid.get(lane) := centroidActive
     saved.laneOperations(lane) := laneOperations.get
@@ -613,8 +627,10 @@ class Fp32FragmentInterpolator(
           .reduce(_ && _)
         val offsetValid = ClipFloat.legal(input.depthOffset) && input.depthOffset.special === 0.U &&
           (!input.depthOffset.significand.orR || primitive.kind === 2.U)
+        val linearLegal = !(input.linearMask >> (primitive.varyingSlots << 2)).orR &&
+          !(input.linearMask & primitive.flatMask).orR
         when(
-          !metadata || !records || !samples || !planeLegal || !offsetValid || ((input.sampleDepthEnable || input.centroidMask.orR) && !sampleModeLegal) || (primitive.kind === 0.U && !Fp32RasterState
+          !metadata || !records || !samples || !planeLegal || !offsetValid || !linearLegal || ((input.sampleDepthEnable || input.centroidMask.orR) && !sampleModeLegal) || (primitive.kind === 0.U && !Fp32RasterState
             .sizeLegal(input.pointSize))
         ) { status := 1.U; phase := State.abort }
           .otherwise { phase := State.initialize }
@@ -788,7 +804,13 @@ class Fp32FragmentInterpolator(
         )
       }
       is(State.saveWeight) {
-        when(preparingCentroid) { centroidWeights(vertex) := mathValue }.otherwise { weights(vertex) := mathValue }
+        when(preparingCentroid) {
+          centroidWeights(vertex) := mathValue
+          linearCentroidWeights(vertex) := edges(vertex)
+        }.otherwise {
+          weights(vertex) := mathValue
+          linearWeights(vertex) := edges(vertex)
+        }
         when(vertex === 2.U) { phase := State.sumWeight }.otherwise { vertex := vertex + 1.U; phase := State.weight }
       }
       is(State.sumWeight) {
@@ -850,7 +872,7 @@ class Fp32FragmentInterpolator(
           )
         else
           calculate(
-            Mux(depth, edges(vertex), Mux(centroidComponent, centroidWeights(vertex), weights(vertex))),
+            Mux(depth, edges(vertex), componentWeight),
             Mux(
               vertex < primitive.vertexCount,
               Mux(depth, depthDifferences(vertex(1)), ClipFloat.fromFp32(rawVarying)),
@@ -872,7 +894,7 @@ class Fp32FragmentInterpolator(
         else
           calculate(
             mathValue,
-            Mux(depth, area, Mux(centroidComponent, centroidDenominator, denominator)),
+            Mux(depth || linearComponent, area, Mux(centroidComponent, centroidDenominator, denominator)),
             ClipFloatOperation.divide,
             Mux(depth, State.addDepthBase, State.saveValue)
           )
@@ -965,7 +987,7 @@ class Fp32FragmentInterpolator(
                 .varyings(slotIndex)(component(1, 0)) := primitive.vertices(0).varyings(slotIndex)(component(1, 0))
               component := component + 1.U
             }
-            .elsewhen(!output.lanes(lane).perspectiveValid) { component := component + 1.U }
+            .elsewhen(!linearComponent && !output.lanes(lane).perspectiveValid) { component := component + 1.U }
             .otherwise { phase := State.startValues }
         }
       }

@@ -67,6 +67,7 @@ class Fp32PrimitiveRasterStageSpec extends AnyFlatSpec {
       expected =
         if (!model) Vector.empty else if (k == 2) TriangleRasterReference.raster(t, s, g) else raster(t, k, s, g, z)
       zero(d.io.in.bits); primitive(d.io.in.bits.primitive, t); state(d.io.in.bits.state, s)
+      d.io.in.bits.linearMask.poke(t.values.linear.U)
       d.io.in.bits.state.pointSize.poke(fp(z.point).U); d.io.in.bits.state.lineWidth.poke(fp(z.line).U)
       val a = d.io.in.bits.primitive.clipped.primitive; a.kind.poke(k.U);
       a.topology.poke((if (k == 0) 0 else if (k == 1) 1 else 4).U)
@@ -220,19 +221,22 @@ class Fp32PrimitiveRasterStageSpec extends AnyFlatSpec {
     }
   }
 
-  it should "snapshot centroid component masks through real primitive coverage and immutable cancellation" in {
+  it should "snapshot centroid and screen-linear masks through real coverage and cancellation" in {
     simulate(new Fp32PrimitiveRasterStage(p, g)) { d =>
       val t = new Driver(d)
-      val triangle = base.copy(coords = Vector((128, 128), (1792, 512), (256, 1792)).map { case (x, y) =>
-        (BigInt(x), BigInt(y))
-      })
+      val triangle = base.copy(
+        coords = Vector((128, 128), (1792, 512), (256, 1792)).map { case (x, y) => (BigInt(x), BigInt(y)) },
+        values = base.values.copy(linear = 3)
+      )
       for (kind <- 0 to 2; mode <- 0 to 2) {
         t.prepare(kind, triangle, Settings(mode = mode), Sizes(point = 2, line = 2))
         t.expected = t.expected.map(q => CentroidRasterReference(triangle, kind, q, mode, 13, g))
-        d.io.in.bits.centroidMask.poke(13.U); t.submit(); d.io.in.bits.centroidMask.poke(0.U); t.finish()
+        d.io.in.bits.centroidMask.poke(13.U); t.submit()
+        d.io.in.bits.centroidMask.poke(0.U); d.io.in.bits.linearMask.poke(0.U); t.finish()
       }
       t.prepare(2, model = false); d.io.in.bits.primitive.clipped.primitive.varyingSlots.poke(1.U)
       d.io.in.bits.centroidMask.poke(16.U); t.submit(); t.finish(1)
+      t.prepare(2, model = false); d.io.in.bits.linearMask.poke(8.U); t.submit(); t.finish(1)
       t.prepare(2, triangle, Settings(mode = 2));
       t.expected = t.expected.map(q => CentroidRasterReference(triangle, 2, q, 2, 5, g))
       d.io.in.bits.centroidMask.poke(5.U); t.hold = true; t.submit(); t.until(d.io.out.valid.peek().litToBoolean)

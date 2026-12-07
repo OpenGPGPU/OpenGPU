@@ -16,6 +16,10 @@ class PreparedFragmentInterpolation(p: VertexShaderStageConfig, g: GraphicsConfi
   val centroidDenominators = Vec(4, new ClipFloat)
   val centroidActive = UInt(4.W)
   val centroidMask = UInt((p.varyings * 4).W)
+  val linearMask = UInt((p.varyings * 4).W)
+  val linearArea = new ClipFloat
+  val linearWeights = Vec(4, Vec(3, new ClipFloat))
+  val linearCentroidWeights = Vec(4, Vec(3, new ClipFloat))
   val preparationStatus = UInt(3.W)
   val preparationFaultLane = UInt(2.W)
   val invalidHelpers = UInt(4.W)
@@ -99,7 +103,9 @@ class Fp32PreparedQuadInterpolator(
   private val metadataLegal = io.in.bits.quad.primitiveKind <= 2.U &&
     io.in.bits.quad.varyingSlots <= p.varyings.U &&
     !(io.in.bits.quad.flatMask >> (io.in.bits.quad.varyingSlots << 2)).orR &&
-    !(io.in.bits.centroidMask >> (io.in.bits.quad.varyingSlots << 2)).orR
+    !(io.in.bits.centroidMask >> (io.in.bits.quad.varyingSlots << 2)).orR &&
+    !(io.in.bits.linearMask >> (io.in.bits.quad.varyingSlots << 2)).orR &&
+    !(io.in.bits.linearMask & io.in.bits.quad.flatMask).orR
   when(io.in.fire) {
     assert(!live(allocate), "prepared quad allocation overwrote owned context")
     inputs(allocate) := io.in.bits
@@ -161,9 +167,10 @@ class Fp32PreparedQuadInterpolator(
   private val slot = if (p.varyings == 1) 0.U else row(componentBits - 1, 2)
   private val request = inputs(issue)
   private val rows = rowLimit(issue)
+  private val linear = request.linearMask(row)
   private val activeLanes = VecInit(
     (0 until 4).map(lane =>
-      request.quad.lanes(lane).perspectiveValid &&
+      (linear || request.quad.lanes(lane).perspectiveValid) &&
         (status(issue) === 0.U || (status(issue) === 7.U && lane.U < request.preparationFaultLane))
     )
   )
@@ -173,13 +180,13 @@ class Fp32PreparedQuadInterpolator(
   private val knownError = status(issue) =/= 0.U || laneFailed(issue).asUInt.orR
   private val cancelStops = (cancelled(issue) || io.cancel || cancelling) && !knownError
   private val skip = (status(issue) =/= 0.U && status(issue) =/= 7.U) || cancelStops ||
-    request.quad.primitiveKind === 0.U || !activeLanes.asUInt.orR
+    request.quad.primitiveKind === 0.U || (!request.linearMask.orR && !activeLanes.asUInt.orR)
   when(live(issue) && !scanDone(issue)) {
     when(skip || cursor(issue) >= rows) {
       scanDone(issue) := true.B
       issue := issue + 1.U
-    }.elsewhen(request.quad.flatMask(row)) {
-      cursor(issue) := cursor(issue) + 1.U // Raw flat words were copied at allocation.
+    }.elsewhen(request.quad.flatMask(row) || !activeLanes.asUInt.orR) {
+      cursor(issue) := cursor(issue) + 1.U
       when(cursor(issue) + 1.U >= rows) { scanDone(issue) := true.B; issue := issue + 1.U }
     }.elsewhen(fetchReady) {
       fetchedValid := true.B
@@ -194,13 +201,21 @@ class Fp32PreparedQuadInterpolator(
         for (v <- 0 until 3) {
           fetchedWeights(lane)(v) := Mux(
             active,
-            Mux(centroid, request.centroidWeights(lane)(v), request.weights(lane)(v)),
+            Mux(
+              centroid,
+              Mux(linear, request.linearCentroidWeights(lane)(v), request.centroidWeights(lane)(v)),
+              Mux(linear, request.linearWeights(lane)(v), request.weights(lane)(v))
+            ),
             ClipFloat.zero
           )
         }
         fetchedDenominators(lane) := Mux(
           active,
-          Mux(centroid, request.centroidDenominators(lane), request.denominators(lane)),
+          Mux(
+            linear,
+            request.linearArea,
+            Mux(centroid, request.centroidDenominators(lane), request.denominators(lane))
+          ),
           ClipFloat.fromFp32("h3f800000".U)
         )
       }
@@ -224,7 +239,7 @@ class Fp32PreparedQuadInterpolator(
     returned(target) := returned(target) + 1.U
     for (lane <- 0 until 4) {
       val response = writeback.lanes(lane)
-      val active = inputs(target).quad.lanes(lane).perspectiveValid &&
+      val active = (inputs(target).linearMask(targetRow) || inputs(target).quad.lanes(lane).perspectiveValid) &&
         (status(target) === 0.U || (status(target) === 7.U && lane.U < inputs(target).preparationFaultLane))
       when(active && !laneFailed(target)(lane)) {
         quads(target).lanes(lane).varyings(targetSlot)(targetRow(1, 0)) := response.fp32

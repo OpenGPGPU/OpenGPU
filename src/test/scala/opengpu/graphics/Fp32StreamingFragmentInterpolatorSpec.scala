@@ -46,12 +46,14 @@ class Fp32StreamingFragmentInterpolatorSpec extends AnyFlatSpec {
     zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
     var cycle = 0; val outputs = mutable.ArrayBuffer.empty[Int]; val completions = mutable.ArrayBuffer.empty[Int]
     var activeSlots = 16; var activeFlat = BigInt(0); var sampleMode = 0; var centroidQualifiers = BigInt(0)
+    var linearQualifiers = BigInt(0)
     var rasterSamples = false; var orthographicPlane = false
     private def terms(id: Int) = {
       val v = values(id)
       v.copy(
         slots = activeSlots,
         flat = activeFlat,
+        linear = linearQualifiers,
         inv = if (orthographicPlane) Vector.fill(3)(decode(fp(1.0))) else v.inv,
         depth = if (orthographicPlane) Vector.fill(3)(fp(0.5)) else v.depth
       )
@@ -126,6 +128,7 @@ class Fp32StreamingFragmentInterpolatorSpec extends AnyFlatSpec {
       zero(d.io.in.bits); primitive(d.io.in.bits.primitive, triangle(id), id)
       d.io.in.bits.sampleMode.poke(sampleMode.U); d.io.in.bits.sampleDepthEnable.poke((sampleMode != 0).B)
       d.io.in.bits.centroidMask.poke(centroidQualifiers.U)
+      d.io.in.bits.linearMask.poke(linearQualifiers.U)
       if (reject) { d.io.in.bits.primitive.clipped.partCount.poke(0.U); rejected += id }
       for ((s, i) <- pixels(id).zipWithIndex) {
         val q = d.io.in.bits.quad.lanes(i)
@@ -212,6 +215,22 @@ class Fp32StreamingFragmentInterpolatorSpec extends AnyFlatSpec {
           t.qualification(name)
         }
       }
+  }
+  it should "interpolate mixed screen-linear and centroid qualifiers at full capacity" in {
+    simulate(owner()) { d =>
+      val t = new Driver(d)
+      t.sampleMode = 2
+      t.activeFlat = BigInt(8)
+      t.linearQualifiers = (BigInt(1) << 63) | 1
+      t.centroidQualifiers = (BigInt(1) << 63) | 2
+      t.rasterSamples = true
+      for (id <- 1 to 4) t.offer(id)
+      t.consume = true
+      t.consumeCompletion = true
+      t.until(t.completions.size == 4)
+      assert(t.outputs.toVector == (1 to 4).toVector)
+      d.io.busy.expect(false.B)
+    }
   }
   it should "sustain the component bank with eight raw quad contexts and thirty-two preparation services" in {
     simulate(owner(contexts = 8)) { d =>
