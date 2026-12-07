@@ -1055,48 +1055,68 @@ def depth_texture_values(data, depth_bits):
 
 
 def verify_depth_comparison_view(initial, space, writable, view, original_depth, root_va, identity,
-                                 *, depth_rows, depth_bits, shadow_compare):
+                                 *, depth_rows, depth_bits, shadow_compare, legacy_clamp):
     source_rows = 1 if depth_rows == 1 else 8
     block_bytes = 4 if depth_bits == 24 else 2
     image_format = 50 if depth_bits == 24 else 49
     row_bytes = 4 * block_bytes
-    require(view == {'allocation': original_depth, 'offset': 64 * source_rows,
-                     'bytes': 64 * (depth_rows - 1) + row_bytes},
+    mip_offset = 64 * source_rows
+    base_level = 0 if legacy_clamp else 1
+    texel_offset = 0 if legacy_clamp else mip_offset
+    sampler_bytes = 128 if legacy_clamp else 64
+    require(view == {'allocation': original_depth, 'offset': texel_offset,
+                     'bytes': mip_offset - texel_offset + 64 * (depth_rows - 1) + row_bytes},
             'shadow shader did not bind the original rendered depth mip')
     root = struct.unpack('<32I', space.read(root_va, 128))
     require(root[:8] == (0x47585201, 128, 1, *identity, 1, 1) and
             root[8:18] == (root_va + 128, root_va + 192, 0, root_va + 192, root_va + 320, 0,
-                           root_va + 320, 0, root_va + 384, 0) and not any(root[18:]),
+                           root_va + 320, 0, root_va + 320 + sampler_bytes, 0) and not any(root[18:]),
             'wrong comparison texture root or private table bounds')
     binding = struct.unpack('<16I', space.read(root[8], 64))
     require(binding[:10] == (0x47584201, 64, 1, *identity, 1, 0, 0, 0) and not any(binding[10:]),
             'wrong protected fragment comparison binding')
     image = struct.unpack('<32I', space.read(root[11], 128))
-    sampler = struct.unpack('<16I', space.read(root[14], 64))
-    require(image[:15] == (0x47584901, 128, 1, *identity, 0, 0, image_format, 1, 1, 8, source_rows, 1, 1) and
+    sampler = struct.unpack(f'<{sampler_bytes // 4}I', space.read(root[14], sampler_bytes))
+    sampler_magic = 0x47585302 if legacy_clamp else 0x47585301
+    min_filter, wrap_s = (3, 3) if legacy_clamp else (1, 1)
+    require(image[:15] == (0x47584901, 128, 1, *identity, 0, 0, image_format, base_level, 1, 8, source_rows, 1, 1) and
             image[19] == root[16] and image[21:23] == (0, 0) and image[20] >= image[19] + 256 and
-            sampler[:12] == (0x47585301, 64, 1, *identity, 0, 1, 1, 1, 1, 0) and
-            sampler[14:] == (1, {'lequal': 3, 'gequal': 6}[shadow_compare]),
+            sampler[:12] == (sampler_magic, sampler_bytes, 1, *identity, 0, min_filter, 1, wrap_s, 1, 0) and
+            sampler[14:16] == (1, {'lequal': 3, 'gequal': 6}[shadow_compare]),
             'wrong depth mip range or linear comparison sampler')
+    if legacy_clamp:
+        require(sampler[16] == 0x3f800000 and not any(sampler[20:]),
+                'GL_CLAMP lost its floating depth border color')
     base = image[15]
+    mip = base + mip_offset - texel_offset
     level = struct.unpack('<32I', space.read(image[19] + 128, 128))
     start, size = original_gem(initial, original_depth)
-    require(view['offset'] + view['bytes'] <= size and image[16:18] == (base + view['bytes'], 0) and
+    limit = base + view['bytes']
+    require(view['offset'] + view['bytes'] <= size and image[16:18] == (limit, 0) and
             level[:9] == (0x47584c01, 128, 1, *identity, 1, 0, 1) and
-            level[9:19] == (base, base + view['bytes'], 0, base, 4, depth_rows, 1, 1, 64, 0) and
+            level[9:19] == (base, limit, 0, mip, 4, depth_rows, 1, 1, 64, 0) and
             level[24] == block_bytes and space.physical(base, view['bytes']) == start + view['offset'] and
             all(b <= start or a >= start + size for a, b in writable),
             'wrong read-only mapping or layout for the original depth mip')
+    if legacy_clamp:
+        level_zero = struct.unpack('<32I', space.read(image[19], 128))
+        base_depth = 0x555555 if depth_bits == 24 else 0x2468
+        require(level_zero[:19] == (0x47584c01, 128, 1, *identity, 0, 0, 0,
+                                    base, limit, 0, base, 8, source_rows, 1, 1, 64, 0) and
+                level_zero[24] == block_bytes, 'GL_CLAMP changed the original base mip layout')
+        for row in range(source_rows):
+            require(depth_texture_values(space.read(base + row * 64, 8 * block_bytes), depth_bits)
+                    == (base_depth,) * 8, 'GL_CLAMP changed the original base mip contents')
     maximum = (1 << depth_bits) - 1
     for row in range(depth_rows):
-        require(depth_texture_values(space.read(base + row * 64, row_bytes), depth_bits) ==
+        require(depth_texture_values(space.read(mip + row * 64, row_bytes), depth_bits) ==
                 (0, 0, maximum, maximum),
                 'comparison input did not contain the device-written depth values')
 
 
 def verify_gl_depth_texture_draw(initial, returned, description, programs, capture_data, observed_profile,
                                  *, owner_profile, original_depth=None, depth_rows=4, depth_bits=16,
-                                 shadow_compare='lequal'):
+                                 shadow_compare='lequal', legacy_clamp=False):
     comparison = original_depth is not None
     epoch = 2 if comparison else 1
     height = 4 if comparison else depth_rows
@@ -1133,11 +1153,15 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
     if comparison:
         verify_depth_comparison_view(initial, space, writable, description['depthTexture'], original_depth,
                                      field(state, sc, 'fragment.resources.address'), (1, epoch, epoch),
-                                     depth_rows=depth_rows, depth_bits=depth_bits, shadow_compare=shadow_compare)
+                                     depth_rows=depth_rows, depth_bits=depth_bits, shadow_compare=shadow_compare,
+                                     legacy_clamp=legacy_clamp)
 
     colors = description['colors']
     require(len(colors) == (1 if comparison else 2), 'wrong number of original depth draw attachments')
-    gray_row = (0, 128, 255, 255) if shadow_compare == 'lequal' else (255, 128, 0, 0)
+    if legacy_clamp:
+        gray_row = (128, 0, 0, 255) if shadow_compare == 'lequal' else (128, 255, 255, 0)
+    else:
+        gray_row = (0, 128, 255, 255) if shadow_compare == 'lequal' else (255, 128, 0, 0)
     color_row = (b''.join(bytes((gray, gray, gray, 255)) for gray in gray_row)
                  if comparison else b'\xff' * 8 + bytes(8))
     images = [(0, colors[0], 0, 16, bytes(16), color_row)]
