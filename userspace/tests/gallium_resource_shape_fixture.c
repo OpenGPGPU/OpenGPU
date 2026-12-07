@@ -132,6 +132,7 @@ static void check_color_mip_layouts(void)
         enum pipe_format format;
         unsigned native, bytes;
     } cases[] = {
+        {PIPE_FORMAT_R10G10B10A2_UNORM, OPENGPU_TEXTURE_FORMAT_RGB10_A2, 4},
         {PIPE_FORMAT_R8G8B8A8_SRGB, OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8, 4},
         {PIPE_FORMAT_R16_FLOAT, OPENGPU_TEXTURE_FORMAT_R16F, 2},
         {PIPE_FORMAT_R16G16_FLOAT, OPENGPU_TEXTURE_FORMAT_RG16F, 4},

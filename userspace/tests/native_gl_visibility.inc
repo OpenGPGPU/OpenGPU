@@ -2,9 +2,9 @@
 
 static struct {
     uint64_t features, pending;
-    uint32_t context, active;
+    uint32_t context, active, packed_target;
     unsigned begins, ends, resolves;
-    bool fail_end;
+    bool fail_end, packed_draw;
     struct {
         uint32_t target;
         bool ready;
@@ -18,9 +18,9 @@ static const GLubyte srgb_texels[4][4] = {
 };
 static struct color_mip_view_fixture {
     uint32_t format, handle;
-    unsigned rows, block_bytes;
+    unsigned level, rows, block_bytes;
     const void *texels;
-    bool linear;
+    bool linear, rgb;
 } color_mip_view;
 
 static int visibility_fixture_parameter(unsigned param, uint64_t *value)
@@ -41,16 +41,19 @@ static void verify_color_mip_view(const struct drm_opengpu_submit_native_binned 
     const struct drm_opengpu_compute_texture_view *view = &binding->view;
     const struct drm_opengpu_compute_uniform_view *texels = &binding->texels;
     const unsigned rows = color_mip_view.rows, row_bytes = 2 * color_mip_view.block_bytes;
+    const unsigned level = color_mip_view.level;
     assert(binding->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && binding->unit == 0);
     assert(view->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D && view->format == color_mip_view.format &&
-        view->base_level == 1 && view->max_level == 1 && view->level_count == 1 &&
+        view->base_level == level && view->max_level == level && view->level_count == 1 &&
         view->mag_filter == (color_mip_view.linear ? PIPE_TEX_FILTER_LINEAR : PIPE_TEX_FILTER_NEAREST) &&
         !!(view->min_filter & 1u) == color_mip_view.linear);
     assert(view->levels[0].width == 2 && view->levels[0].height == rows &&
         view->levels[0].row_pitch == 64 && view->levels[0].block_bytes == color_mip_view.block_bytes);
-    assert(texels->offset == 64 * (rows == 1 ? 1 : 4) && texels->bytes == 64 * (rows - 1) + row_bytes &&
+    assert(texels->offset == level * 64 * (rows == 1 ? 1 : 4) && texels->bytes == 64 * (rows - 1) + row_bytes &&
         texels->handle && texels->handle < next_bo && bos[texels->handle].data);
     assert(!color_mip_view.handle || texels->handle == color_mip_view.handle);
+    if (view->format == OPENGPU_TEXTURE_FORMAT_RGB10_A2)
+        assert(view->swizzle[3] == (color_mip_view.rgb ? PIPE_SWIZZLE_1 : PIPE_SWIZZLE_W));
     color_mip_view.handle = texels->handle;
     for (unsigned row = 0; row < rows; ++row) {
         const uint8_t *expected = (const uint8_t *)color_mip_view.texels + row * row_bytes;
@@ -68,6 +71,19 @@ static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
         assert(mode == 0 || mode == 2);
         if (color_mip_view.texels)
             verify_color_mip_view(request);
+        if (visibility_fixture.packed_draw) {
+            const struct opengpu_native_frame_resource *views = (const void *)(uintptr_t)request->resources;
+            assert(request->plan_count == 1 && !mode &&
+                frame->words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT_WORD] ==
+                    OPENGPU_TEXTURE_FORMAT_RGB10_A2);
+            for (unsigned i = 0; i < request->resource_count; ++i) {
+                if (views[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE || views[i].index)
+                    continue;
+                assert(views[i].offset == 256 && views[i].bytes == 72 && !visibility_fixture.packed_target);
+                visibility_fixture.packed_target = views[i].gem_handle;
+            }
+            assert(visibility_fixture.packed_target);
+        }
         if (!request->plan_count)
             ++visibility_fixture.resolves;
         else if (visibility_fixture.active)
@@ -295,7 +311,8 @@ static void public_srgb_texture_views(GLenum target, GLuint draw_framebuffer)
     const GLenum decode[] = {GL_DECODE_EXT, GL_SKIP_DECODE_EXT, GL_DECODE_EXT};
     const unsigned before = sample_expected.submits;
     color_mip_view = (struct color_mip_view_fixture){
-        .rows = single_row ? 1 : 2, .block_bytes = sizeof(srgb_texels[0]), .texels = srgb_texels, .linear = true,
+        .level = 1, .rows = single_row ? 1 : 2, .block_bytes = sizeof(srgb_texels[0]),
+        .texels = srgb_texels, .linear = true,
     };
     for (unsigned i = 0; i < ARRAY_SIZE(decode); ++i) {
         glTexParameteri(target, GL_TEXTURE_SRGB_DECODE_EXT, decode[i]);
@@ -347,8 +364,8 @@ static void public_float_texture_views(GLuint draw_framebuffer, bool fp32_filter
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
         const unsigned before = sample_expected.submits;
         color_mip_view = (struct color_mip_view_fixture){
-            .format = cases[i].format, .rows = 2, .block_bytes = cases[i].block_bytes, .texels = cases[i].texels,
-            .linear = linear,
+            .format = cases[i].format, .level = 1, .rows = 2, .block_bytes = cases[i].block_bytes,
+            .texels = cases[i].texels, .linear = linear,
         };
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glFinish();
@@ -364,6 +381,108 @@ static void public_float_texture_views(GLuint draw_framebuffer, bool fp32_filter
     }
     glUseProgram(0);
     glDeleteProgram(program);
+}
+
+static void public_packed_texture_views(GLuint draw_framebuffer, bool es)
+{
+    static const uint32_t packed[] = {0xa2345678, 0x31234567, 0x7abcdeff, 0xe543210a};
+    const char *positions = "attribute vec4 a0; void main(){gl_Position=a0;}";
+    const GLuint sample = link_gl_program(positions,
+        "#ifdef GL_ES\nprecision highp float;\n#endif\n"
+        "uniform sampler2D image;"
+        "void main(){gl_FragColor=texture2D(image,gl_FragCoord.xy*0.25);}", 1, NULL);
+    const GLenum formats[] = {GL_RGBA, GL_RGB};
+    const GLenum filters[] = {GL_NEAREST, GL_LINEAR};
+    const unsigned level = es ? 0 : 1;
+    for (unsigned i = 0; i < (es ? ARRAY_SIZE(formats) : 1u); ++i) {
+        const GLenum format = formats[i];
+        GLuint texture;
+        glGenTextures(1, &texture);
+        if (level) {
+            bind_color_mip_texture(GL_TEXTURE_2D, texture, true);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB10_A2, 4, 4, 0, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, NULL);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        glTexImage2D(GL_TEXTURE_2D, level, es ? format : GL_RGB10_A2, 2, 2, 0,
+                     format, GL_UNSIGNED_INT_2_10_10_10_REV, packed);
+        assert(glGetError() == GL_NO_ERROR);
+
+        uint32_t expected[ARRAY_SIZE(packed)];
+        memcpy(expected, packed, sizeof(expected));
+        if (format == GL_RGB)
+            for (unsigned p = 0; p < ARRAY_SIZE(expected); ++p)
+                expected[p] |= UINT32_C(0xc0000000);
+        if (level) {
+            const GLuint writer = link_gl_program(positions,
+                "void main(){gl_FragColor=vec4(1.0,0.0,0.0,1.0);}", 1, NULL);
+            GLuint framebuffer;
+            glGenFramebuffers(1, &framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, level);
+            assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+            glUseProgram(writer);
+            glViewport(0, 0, 2, 2);
+            visibility_fixture.packed_draw = true;
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glFinish();
+            assert(visibility_fixture.packed_target && glGetError() == GL_NO_ERROR);
+            visibility_fixture.packed_draw = false;
+            glBindFramebuffer(GL_FRAMEBUFFER, draw_framebuffer);
+            glDeleteFramebuffers(1, &framebuffer);
+            glUseProgram(0);
+            glDeleteProgram(writer);
+            const GLfloat red[] = {1, 0, 0, 1};
+            clear_color_mip(GL_TEXTURE_2D, texture, draw_framebuffer, red);
+            glViewport(0, 0, WIDTH, HEIGHT);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, level);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, level);
+            expected[0] = UINT32_C(0xc00003ff);
+        }
+        glUseProgram(sample);
+        const unsigned before = sample_expected.submits;
+        color_mip_view = (struct color_mip_view_fixture){
+            .format = OPENGPU_TEXTURE_FORMAT_RGB10_A2, .handle = visibility_fixture.packed_target,
+            .level = level, .rows = 2, .block_bytes = sizeof(packed[0]), .texels = expected, .rgb = format == GL_RGB,
+        };
+        for (unsigned filter = 0; filter < ARRAY_SIZE(filters); ++filter) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filters[filter]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filters[filter]);
+            color_mip_view.linear = filters[filter] == GL_LINEAR;
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glFinish();
+            assert(sample_expected.submits == before + filter + 1 && glGetError() == GL_NO_ERROR);
+        }
+        color_mip_view = (struct color_mip_view_fixture){0};
+        visibility_fixture.packed_target = 0;
+        glDeleteTextures(1, &texture);
+    }
+    glUseProgram(0);
+    glDeleteProgram(sample);
+}
+
+static GLuint bind_visibility_triangle(void)
+{
+    GLuint buffer;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(gl_positions), gl_positions, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, NULL);
+    glEnableVertexAttribArray(0);
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glDisable(GL_DITHER);
+    return buffer;
+}
+
+static void close_visibility_session(void)
+{
+    for (unsigned h = 1; h < next_bo; h++)
+        if (bos[h].native_owned)
+            maybe_free(h);
+    assert(!native_kernel_session_destroy(session));
+    session = NULL;
 }
 
 static int public_visibility_preflight(const char *path)
@@ -418,14 +537,7 @@ static int public_visibility_preflight(const char *path)
     const GLuint program = link_gl_program("attribute vec4 a0; void main(){gl_Position=a0;}",
         "void main(){gl_FragColor=vec4(0.25,0.5,0.75,1.0);}", 1, NULL);
     glUseProgram(program);
-    GLuint buffer;
-    glGenBuffers(1, &buffer);
-    glBindBuffer(GL_ARRAY_BUFFER, buffer);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(gl_positions), gl_positions, GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, NULL);
-    glEnableVertexAttribArray(0);
-    glViewport(0, 0, WIDTH, HEIGHT);
-    glDisable(GL_DITHER);
+    const GLuint buffer = bind_visibility_triangle();
     GLuint queries[2], result;
     glGenQueries(ARRAY_SIZE(queries), queries);
     glBeginQuery(GL_SAMPLES_PASSED, queries[0]);
@@ -487,6 +599,7 @@ static int public_visibility_preflight(const char *path)
     public_srgb_texture_views(GL_TEXTURE_1D, framebuffer);
     public_srgb_texture_views(GL_TEXTURE_2D, framebuffer);
     public_float_texture_views(framebuffer, fp32_filtering);
+    public_packed_texture_views(framebuffer, false);
     glDeleteQueries(ARRAY_SIZE(queries), queries);
     glUseProgram(0);
     glDeleteProgram(program);
@@ -495,6 +608,7 @@ static int public_visibility_preflight(const char *path)
     glDeleteRenderbuffers(ARRAY_SIZE(color), color);
     assert(st_api_make_current(NULL, NULL, NULL));
     context->destroy(context);
+    close_visibility_session();
     attribs.profile = ST_PROFILE_OPENGL_ES2;
     attribs.major = 2;
     context = st_api_create_context(&manager, &attribs, &error, NULL);
@@ -503,15 +617,31 @@ static int public_visibility_preflight(const char *path)
     assert(extensions && strstr(extensions, "GL_OES_texture_float ") &&
            strstr(extensions, "GL_OES_texture_half_float ") &&
            !!strstr(extensions, "GL_OES_texture_float_linear ") == fp32_filtering &&
-           strstr(extensions, "GL_OES_texture_half_float_linear "));
+           strstr(extensions, "GL_OES_texture_half_float_linear ") &&
+           strstr(extensions, "GL_EXT_texture_type_2_10_10_10_REV "));
+    printf("Default %s, %s, exposes packed 2:10:10:10 texture uploads.\n",
+           (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION));
+    visibility_fixture.context = opengpu_gallium_context_id(context->pipe);
+    session = sample_preflight_open_session(visibility_fixture.context);
+    assert(session);
+    const GLuint es_buffer = bind_visibility_triangle();
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    GLuint es_color;
+    glGenRenderbuffers(1, &es_color);
+    glBindRenderbuffer(GL_RENDERBUFFER, es_color);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8_OES, WIDTH, HEIGHT);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, es_color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    public_packed_texture_views(framebuffer, true);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &es_color);
+    glDeleteBuffers(1, &es_buffer);
     assert(st_api_make_current(NULL, NULL, NULL));
     context->destroy(context);
+    close_visibility_session();
     manager.destroy(&manager);
     screen->destroy(screen);
-    for (unsigned h = 1; h < next_bo; h++)
-        if (bos[h].native_owned)
-            maybe_free(h);
-    assert(!native_kernel_session_destroy(session));
     native_kernel_profile_destroy(profile);
     no_leaks();
     puts("Public OpenGL occlusion and Gallium query preflight: original 1x/4x draws, pause, saturation and error recovery passed with modeled query retirement.");
@@ -519,5 +649,6 @@ static int public_visibility_preflight(const char *path)
     puts("Public sRGB textures: mip clears and decode changes retained the original 1D and 2D storage.");
     printf("Public RGBA16F linear and RGBA32F %s sampling retained the original cleared mip. GLES exposed the corresponding filters.\n",
            fp32_filtering ? "linear" : "nearest");
+    puts("Public packed RGB/RGBA uploads and packed mip rendering retained the original 10:10:10:2 texels.");
     return 0;
 }

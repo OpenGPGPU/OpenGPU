@@ -518,11 +518,11 @@ diagnostic context with a modeled GLSL 1.30 limit also retains GLSL 1.20 when
 the other negotiated capabilities limit the context to OpenGL 2.x.
 
 The default OpenGL ES context with the modeled sample, joint, FP32 and
-indexed-blend discovery profile reported ES 2.0 and ESSL 1.00. Mesa's ES 3.0
-negotiation still lacked fragment texture LOD, R/RG textures, packed
-floating-point color, texture arrays, transform feedback, signed normalized
-textures, cube depth textures and 2:10:10:10 texture types. Mesa reported four
-color attachments on the same context.
+indexed-blend discovery profile reported ES 2.0 and ESSL 1.00. Mesa exposed
+packed 2:10:10:10 uploads and reported four color attachments on that context.
+Its ES 3.0 negotiation still lacked fragment texture LOD, R/RG textures,
+packed floating-point color, texture arrays, transform feedback, signed
+normalized textures and cube depth textures.
 The pinned Mesa state tracker can select the three OES sample extensions
 from GSS6's sample shading, sample variables and explicit interpolation.
 The CPU capability matrix verified selection with modeled ESSL 3.00 and
@@ -556,7 +556,7 @@ import sys
 from native_sample_owner_protocol import bridge_profile_bytes
 from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_PROFILE
 from test_native_sample_owner import joint_sample_profiles
-sample, joint = joint_sample_profiles()
+sample, joint = joint_sample_profiles(joint_sample_inputs=True)
 Path(sys.argv[1]).write_bytes(bridge_profile_bytes(sample,
     owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE, joint_profile=joint))
 PY
@@ -1123,6 +1123,34 @@ replay on the device remains pending.
 
 Use the same `--visibility-preflight` command as the sRGB check. The
 modeled FP32 profile sets bit 7 of GTO1 word 14 in the capability packet.
+
+### Public packed 10:10:10:2 textures
+
+The checked ordinary path uses the existing native RGB10_A2 format for
+2D texture uploads, sampler views and color attachments. Default GLES
+exposes `GL_EXT_texture_type_2_10_10_10_REV`. The Linux ASan/UBSan preflight
+checked both RGB and RGBA uploads with that type, nearest and linear filter
+packets, all four packed texels and the RGB view's constant one alpha.
+[Packed GLES texture type specification](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_type_2_10_10_10_REV.txt)
+
+The same OpenGL producer submitted a draw to mip 1 of a `GL_RGB10_A2`
+texture, cleared one texel and sampled that original GEM. The preflight
+verified both protected resource ranges and the cleared mip bytes on the
+FP32 and fixed-depth profiles with GSS6 and either GJP5 or GJP6. Draw
+retirement was modeled. Existing focused RTL checks passed packed sampling,
+encoding and 1×, 2× and 4× resolve. Public device readback and cube texture
+support remain pending.
+
+Use the combined `indexed-float-depth.bin` profile from the
+[indexed blend preflight](INDEXED_DRAW_BUFFER_BLEND.md#public-opengl-indexed-blend).
+
+```sh
+"$OUT/producer/native-gl-vertex" --visibility-preflight "$OUT/indexed-float-depth.bin"
+python3 -B scripts/test_gallium_resource_shapes.py
+sbt 'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "sample all storage kinds"' \
+    'testOnly opengpu.graphics.PreparedTypedColorEncoderSpec -- -z "encode all36 internal formats"' \
+    'testOnly opengpu.graphics.TypedSampleResolveSpec -- -z "resolve every typed format"'
+```
 
 ### Public OpenGL floating-point depth attachments
 
