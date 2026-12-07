@@ -293,8 +293,12 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                          'color2=signature;color3=signature;'))
         elif advanced_blend:
             text = re.sub(r'layout\(location=[1-3]\) out uvec4 color[1-3];', '', fragment.read_text())
-            sample_colors = ('gl_SamplePosition.y * 0.5, float(gl_SampleID) * 0.125'
-                             if joint_sample_inputs else '0.375,0.0625')
+            sample_colors = '0.375,0.0625'
+            if joint_sample_inputs:
+                text = text.replace('void main()', 'layout(location=0) smooth in float signal;\nvoid main()')
+                sample_colors = (
+                    'interpolateAtSample(signal, gl_SampleID ^ 1) + signal * 0.125 + gl_SamplePosition.y * 0.0625,'
+                    'interpolateAtOffset(signal, vec2(gl_SamplePosition.y - 0.5, 0.0)) * 0.5 + float(gl_SampleID) * 0.125')
             fragment.write_text(text
                 .replace('layout(location=0) out uvec4 color0;',
                          f'layout(blend_support_{advanced_blend}) out;layout(location=0) out vec4 color0;')
@@ -304,7 +308,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
         geometry = directory / f'{name}.geom'
         text = geometry.read_text()
         if not wide_line:
-            layout = ('layout(triangle_strip,max_vertices=3)' if polygon_offset and index == 1 else
+            layout = ('layout(triangle_strip,max_vertices=3)' if joint_sample_inputs or (polygon_offset and index == 1) else
                       'layout(points,max_vertices=2)')
             text = text.replace('layout(line_strip,max_vertices=2)', layout)
         if uniform_rebind and domain == 'quads':
@@ -561,6 +565,16 @@ gl_Position=vec4(-0.53125,-0.53125,-0.5,1.0);EmitVertex();
 gl_Position=vec4(0.46875,-0.53125,0.0,1.0);forwarded=triangle_payload;
 gl_PrimitiveID=gl_PrimitiveIDIn;gl_Layer=0;EmitVertex();
 gl_Position=vec4(-0.53125,0.46875,-0.5,1.0);forwarded=triangle_payload;
+gl_PrimitiveID=gl_PrimitiveIDIn;gl_Layer=0;EmitVertex();EndPrimitive();'''))
+        if joint_sample_inputs:
+            text = geometry.read_text().replace('void main()', 'layout(location=0) smooth out float signal;\nvoid main()')
+            emit = 'EmitVertex();EndPrimitive();'
+            assert text.count(emit) == 1
+            geometry.write_text(text.replace(emit, '''uvec4 triangle_payload=forwarded;
+gl_Position=vec4(-0.5,-0.4375,0.0,1.0);signal=0.125;EmitVertex();
+gl_Position=vec4(0.5,-0.4375,0.0,1.0);signal=0.375;forwarded=triangle_payload;
+gl_PrimitiveID=gl_PrimitiveIDIn;gl_Layer=0;EmitVertex();
+gl_Position=vec4(-0.5,0.5625,0.0,1.0);signal=0.125;forwarded=triangle_payload;
 gl_PrimitiveID=gl_PrimitiveIDIn;gl_Layer=0;EmitVertex();EndPrimitive();'''))
 
 def check_geometry_handoff(prefix):

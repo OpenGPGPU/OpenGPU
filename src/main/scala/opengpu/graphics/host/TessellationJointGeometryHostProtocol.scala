@@ -225,7 +225,8 @@ object TessellationJointGeometryHostProtocol {
         ) &&
         scalarFpu &&
         (!sampleInputs ||
-          (checkedTextures && native.sampleShading && native.rasterCenterCoverage && native.storage.nativeAdvancedDraws)) &&
+          (checkedTextures && native.sampleShading && native.fragmentInterpolation &&
+            native.rasterCenterCoverage && native.storage.nativeAdvancedDraws)) &&
         (!native.sampleShading || (checkedTextures && native.rasterCenterCoverage)) &&
         (!transformFeedback || (geometryMaskControl && native.transformFeedback)) &&
         (!checkedTextures || (transformFeedback && native.groupedTexture))

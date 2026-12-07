@@ -11,6 +11,7 @@
 #undef main
 #include "opengpu_native_sample_graphics.h"
 #include "opengpu_native_sample_program.h"
+#include "opengpu_native_sample_transport_abi.h"
 #include "opengpu_native_five.h"
 #include "opengpu_native_five_stage.h"
 #include "opengpu_native_joint_build_source.h"
@@ -127,6 +128,25 @@ static void check_advanced_blend(const struct drm_opengpu_submit_tessellation_jo
 #undef GFS
 }
 
+static void check_joint_interpolation_admission(const struct drm_opengpu_submit_tessellation_joint_geometry *draw)
+{
+    struct drm_opengpu_submit_tessellation_joint_geometry altered = *draw;
+    uint32_t state[OPENGPU_TYPED_FRAGMENT_STATE_BYTES / sizeof(uint32_t)];
+    const unsigned word = OPENGPU_TYPED_FRAGMENT_STATE_INTERPOLATIONPROGRAMVERSION_WORD;
+    const unsigned invalid_versions[] = {0, 2};
+    assert(draw->joint.state_count == 1);
+    memcpy(state, (const void *)(uintptr_t)draw->joint.states, sizeof(state));
+    assert(state[word] == OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION);
+    altered.joint.states = (uintptr_t)state;
+    const int fence_status = native_kernel_syncobj_status(session, altered.joint.out_syncobj);
+    for (unsigned i = 0; i < ARRAY_SIZE(invalid_versions); ++i) {
+        state[word] = invalid_versions[i];
+        assert(native_kernel_submit_joint_geometry(session, &altered, NULL, NULL) == -EINVAL);
+        assert(altered.joint.fence_seqno == draw->joint.fence_seqno &&
+            native_kernel_syncobj_status(session, altered.joint.out_syncobj) == fence_status);
+    }
+}
+
 static int submit_geometry(unsigned long request, void *argument)
 {
     if (request == DRM_IOCTL_OPENGPU_JOINT_FEEDBACK) {
@@ -167,6 +187,8 @@ static int submit_geometry(unsigned long request, void *argument)
         if (ordinary_advanced_blend)
             check_advanced_blend(&draw->joint, ordinary_advanced_blend);
         assert(!native_kernel_syncobj_register(session, draw->joint.out_syncobj));
+        if (ordinary_advanced_blend && getenv("OPENGPU_TEST_JOINT_SAMPLE_INPUTS"))
+            check_joint_interpolation_admission(draw);
     }
     int ret = native_kernel_submit_joint_geometry(session, argument, NULL, NULL);
     if (ret) { errno = -ret; return -1; }
@@ -1276,6 +1298,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     assert(!opengpu_native_five_source_describe(source, &shader) &&
         shader.fragment.metadata.abi_version == (sample_inputs ? 7u : 10u) &&
         shader.fragment.metadata.requires_sample_owner == sample_inputs);
+    assert(shader.fragment.interpolation_version == (sample_inputs ?
+        OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION : 0));
     assert(shader.advanced_blend_modes == (advanced_mode ? 1u << advanced_mode : 0));
     assert(shader.fragment.metadata.writes_sample_mask &&
         shader.vertex_layout.attributes == attributes);
@@ -2751,7 +2775,7 @@ int main(int argc, char **argv)
     const bool cpu_preflight = full_patch_preflight || !strcmp(argv[2], "--cpu-preflight");
     const bool sample_inputs = getenv("OPENGPU_TEST_JOINT_SAMPLE_INPUTS") != NULL;
     if (sample_inputs && (ordinary_domain < 0 || !advanced_blend || cpu_preflight ||
-        getenv("OPENGPU_TEST_ADVANCED_BLEND_BARRIER") || getenv("OPENGPU_TEST_JOINT_THEN_SAMPLE")))
+        getenv("OPENGPU_TEST_ADVANCED_BLEND_BARRIER") || getenv("OPENGPU_TEST_ADVANCED_BLEND_SRGB")))
         return 2;
     ordinary_compressed_fault = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT") != NULL;
     ordinary_compressed_recovery = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY") != NULL;

@@ -20,13 +20,14 @@ struct opengpu_native_fragment_config_v3 {
     uint32_t geometry_transport,sample_transport;
     /* Diagnostic compiler prerequisite only, never a verified device grant. */
     uint32_t geometry_pixel_mask_transport;
+    uint32_t fragment_interpolation;
 };
 struct opengpu_native_fragment_program_v3 {
     /* Same numerical layout inventory, but interpreted only after strict v3
      * initialization/validation: geometry owner required, primitive owner0,
      * Layer128 is real GS Layer, not the no-GS v2 constant-zero requirement. */
     struct opengpu_native_fragment_metadata_v2 metadata;
-    uint32_t code[512],words;
+    uint32_t code[512],words,interpolation_version;
 };
 int opengpu_native_fragment_metadata_init_v3(const struct opengpu_native_fragment_reflection_v3 *,
     const struct opengpu_native_fragment_config_v3 *,struct opengpu_native_fragment_metadata_v2 *);

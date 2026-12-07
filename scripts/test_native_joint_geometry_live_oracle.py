@@ -1674,15 +1674,16 @@ class JointGeometryLiveOracle(unittest.TestCase):
             advanced_blend_clear, advanced_blend_sample, verify_advanced_blend_image,
         )
 
-        sample_zero, sample_two = (advanced_blend_sample('multiply', False, sample=i) for i in (0, 2))
-        self.assertEqual(struct.unpack('<4f', sample_zero)[1:], (0.21875, 0.1875, 0.75))
-        self.assertEqual(struct.unpack('<4f', sample_two)[1:], (0.40625, 0.40625, 0.75))
         image = bytearray((advanced_blend_clear(False) * 64).ljust(4096, b'\xa5'))
-        image[20 * 16:21 * 16] = sample_zero
-        image[22 * 16:23 * 16] = sample_two
+        for (x, y) in ((1, 1), (2, 1), (1, 2)):
+            for sample in (0, 2):
+                offset = ((y * 4 + x) * 4 + sample) * 16
+                image[offset:offset + 16] = advanced_blend_sample('multiply', False, sample_location=(x, sample))
+        self.assertEqual(struct.unpack('<4f', image[20 * 16:21 * 16])[1:], (0.318359375, 0.255859375, 0.75))
+        self.assertEqual(struct.unpack('<4f', image[22 * 16:23 * 16])[1:], (0.341796875, 0.501953125, 0.75))
         verify_advanced_blend_image(image, 'multiply', False, joint_sample_inputs=True)
-        image[22 * 16:23 * 16] = sample_zero
-        with self.assertRaisesRegex(ValueError, 'sample 2 differs'):
+        image[22 * 16:23 * 16] = image[20 * 16:21 * 16]
+        with self.assertRaisesRegex(ValueError, r'sample \(1, 1, 2\) differs'):
             verify_advanced_blend_image(image, 'multiply', False, joint_sample_inputs=True)
 
     def test_advanced_blend_barrier_requires_measured_pixels_and_disjoint_uploads(self):

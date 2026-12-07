@@ -643,10 +643,12 @@ cleanup passed at all three counts. ASan/UBSan preflights covered GSS3,
 GSS4 and GSS5, including the forced sample variant.
 
 The shared GSS6/GJP5 fixture additionally uses the shader's sample ID to
-select a sample and its sample position to compute a subpixel offset. The
-modeled combined-profile preflight admitted the original shaders and
-verified all four interpolation selectors in protected commands at 1×, 2×
-and 4×. Device pixel verification for this fixture is pending.
+select a sample and its sample position to compute a subpixel offset.
+The assertion-enabled dual-CU model at `3dc1bacc4` passed the original
+Mesa/Gallium replay at 1×, 2× and 4×. The oracle verified all four
+interpolation selectors in the original shader GEMs, both multisample
+color targets, packed D24S8, GNY2, allocation guards and acknowledged
+context cleanup at every sample count.
 
 Reproduce the earlier GSS4 result at its recorded revision with the pinned
 Mesa producer and an assertion-enabled GSS4 executor.
@@ -664,29 +666,43 @@ python3 -B scripts/native_sample_owner_controller.py --gallium-sample-qualifiers
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+For the shared model, pass its `verilator/model/native_product_driver`,
+`verilator/executor.json` and `rtl` directory to `--executor`,
+`--executor-qualification` and `--joint-verilator-rtl`. The Verilator
+qualification validates those inputs directly.
+
 ### Sample inputs during a joint geometry draw
 
 GJP6 publishes the protected ABI7 fragment inputs alongside GSS6, GAB1 and
 the checked geometry and texture capabilities. Gallium selects ABI7 for a
 linked shader using sample inputs and selects ABI10 for a pixel-frequency
-shader. The two draw types use the same device discovery and shared texture
-pool.
+shader. Both draw types use the same device discovery and share the
+texture pool and the retained CU interpolation interface with ordinary
+GSS6 draws.
 
 The compact dual-CU configuration elaborated with both routes. In Linux
 ASan/UBSan preflight, the original Mesa 4× PATCHES draw selected ABI7 and
 submitted Multiply with the original five shader GEMs. The same producer
 and modeled GJP6 discovery admitted the ABI10 pixel-frequency fixture.
-The GJP5 profile rejected the sample-qualified shader. DUT pixel and
-retirement qualification are pending for GJP6.
+The GJP5 profile rejected the sample-qualified shader. The GJP6 triangle
+fixture also passed host preflight with a nonconstant smooth varying and
+the original code for center, dynamic sample and dynamic offset
+interpolation. The protected path rejected the same shader with an absent
+or unknown interpolation version. The prepared geometry component executed all four
+interpolation instructions with geometry builtins. Full DUT pixel and
+retirement qualification remain pending for GJP6.
 
 ```sh
 sbt -batch -J-Xmx9g -Dopengpu.productQualification=0 \
   'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "elaborate sample inputs for checked joint geometry on the shared owner"'
+sbt -batch -Dopengpu.productQualification=0 \
+  'testOnly opengpu.graphics.PreparedGeometryFragmentPipelineSpec opengpu.system.TessellationHostShaderRouterSpec'
 python3 -B scripts/prepare_joint_geometry_verilator.py --joint-sample-inputs \
   --output "$DUT" --firtool "$FIRTOOL" --jobs 8 --build-memory-mib 32768
 python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
   --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" \
-  --ordinary-advanced-blend isoline --advanced-blend-equation multiply --joint-sample-inputs --timeout 10800
+  --ordinary-advanced-blend isoline --advanced-blend-equation multiply \
+  --joint-sample-inputs --joint-then-sample --timeout 10800
 ```
 
 ## Public OpenGL sample coverage and resolve

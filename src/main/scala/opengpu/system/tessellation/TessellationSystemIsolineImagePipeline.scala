@@ -91,7 +91,8 @@ class TessellationSystemIsolineImagePipeline(
     nativeGeometryAvailable: Boolean = false,
     allowEmptyStates: Boolean = false,
     checkedTextures: Boolean = false,
-    groupedTexture: Boolean = false
+    groupedTexture: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   // Preserve the complete previous JVM constructor with native GS disabled.
   // Retain the GS-topic constructor with independent empty-state admission off.
@@ -346,7 +347,8 @@ class TessellationSystemIsolineImagePipeline(
                 p,
                 replaySharedConfig,
                 payloadConfig,
-                fragmentImageAvailable = fragmentImageAvailable
+                fragmentImageAvailable = fragmentImageAvailable,
+                fragmentInterpolationAvailable = fragmentInterpolationAvailable
               )
             )
           )
@@ -372,7 +374,8 @@ class TessellationSystemIsolineImagePipeline(
         tessellationAvailable = true,
         imageAvailable = fragmentImageAvailable,
         evaluationPatchAvailable = evaluationPatchAvailable,
-        tessellationInfoAvailable = tessellationInfoAvailable
+        tessellationInfoAvailable = tessellationInfoAvailable,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
 
@@ -471,7 +474,8 @@ class TessellationSystemIsolineImagePipeline(
             sampleShading = sampleShading,
             primitiveIdInput = primitiveIdInput,
             allowEmptyStates = allowEmptyStates,
-            checkedFragmentTextures = checkedTextures
+            checkedFragmentTextures = checkedTextures,
+            fragmentInterpolationAvailable = fragmentInterpolationAvailable
           )
         )
         io.fragmentTextures.foreach(image.fragmentTextures.get := _)
@@ -492,7 +496,8 @@ class TessellationSystemIsolineImagePipeline(
       tessellationAvailable = true,
       imageAvailable = fragmentImageAvailable,
       evaluationPatchAvailable = evaluationPatchAvailable,
-      tessellationInfoAvailable = tessellationInfoAvailable
+      tessellationInfoAvailable = tessellationInfoAvailable,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   private val router = Module(
@@ -502,7 +507,8 @@ class TessellationSystemIsolineImagePipeline(
       engines,
       idWidth,
       shaderPayload = payload,
-      imageAvailable = fragmentImageAvailable
+      imageAvailable = fragmentImageAvailable,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   private val vertexRouter =

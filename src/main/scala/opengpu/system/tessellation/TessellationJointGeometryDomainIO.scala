@@ -25,7 +25,8 @@ class TessellationJointGeometryDomainIO(
     fragmentImageAvailable: Boolean,
     transformFeedback: Boolean = false,
     groupedTexture: Boolean = false,
-    checkedTextures: Boolean = false
+    checkedTextures: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Bundle {
   val textureGroups = Option.when(groupedTexture)(new NativeRgba8TextureRendererPorts(sharedConfig.numComputeUnits, 3))
   val fragmentTextures = Option.when(checkedTextures)(Output(new SixStageTextureStageResources))
@@ -40,7 +41,8 @@ class TessellationJointGeometryDomainIO(
           vertex,
           sharedConfig,
           payloadConfig,
-          fragmentImageAvailable = fragmentImageAvailable
+          fragmentImageAvailable = fragmentImageAvailable,
+          fragmentInterpolationAvailable = fragmentInterpolationAvailable
         )
       )
     )
@@ -59,7 +61,8 @@ class TessellationJointGeometryDomainIO(
       tessellationAvailable = true,
       imageAvailable = fragmentImageAvailable,
       evaluationPatchAvailable = true,
-      tessellationInfoAvailable = true
+      tessellationInfoAvailable = true,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   val payload = payloadConfig.map(p => Vec(engines + 1, new FragmentPayloadPort(config, p)))

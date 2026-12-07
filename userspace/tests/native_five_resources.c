@@ -64,7 +64,7 @@ void native_five_test(struct opengpu_native_five_link *link,const char *output,u
     struct opengpu_native_five_program *p=pixel_mask?
         opengpu_native_five_program_create_options(pipe,link,2,&selected):opengpu_native_five_program_create(pipe,link,2);
     if(!p){
-        struct opengpu_native_fragment_config_v3 cfg={128,16,4,1,1,0};struct opengpu_native_fragment_program_v3 fs;
+        struct opengpu_native_fragment_config_v3 cfg={128,16,4,1,1,0,0};struct opengpu_native_fragment_program_v3 fs;
         fprintf(stderr,"five-stage FS compile=%d static=%u\n",opengpu_native_fragment_uniform_compile_v3(input.tokens[4],input.words[4],&input.fragment,&cfg,&fs),input.fragment.static_inputs);
         tgsi_dump_to_file(input.tokens[4],0,stderr);
     }
@@ -220,7 +220,7 @@ void native_five_mask_reject(struct opengpu_native_five_link *link){
     struct opengpu_native_five_input input;assert(!opengpu_native_five_link_capture(link,&input));
     assert((input.fragment.static_inputs&(OPENGPU_FRAGMENT_SAMPLE_MASK_IN|OPENGPU_FRAGMENT_HELPER))==(OPENGPU_FRAGMENT_SAMPLE_MASK_IN|OPENGPU_FRAGMENT_HELPER));
     assert(!(input.fragment.static_inputs&(OPENGPU_FRAGMENT_SAMPLE_ID|OPENGPU_FRAGMENT_SAMPLE_POSITION|OPENGPU_FRAGMENT_SAMPLE_QUALIFIER)));
-    struct opengpu_native_fragment_config_v3 cfg={128,16,4,1,1,0};struct opengpu_native_fragment_program_v3 output,saved;
+    struct opengpu_native_fragment_config_v3 cfg={128,16,4,1,1,0,0};struct opengpu_native_fragment_program_v3 output,saved;
     struct opengpu_native_fragment_metadata_v2 metadata;
     assert(!opengpu_native_fragment_metadata_init_v3(&input.fragment,&cfg,&metadata)&&metadata.abi_version==5&&!metadata.requires_sample_owner);
     memset(&output,0xa5,sizeof(output));saved=output;

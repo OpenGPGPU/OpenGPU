@@ -20,7 +20,8 @@ class TessellationHostShaderRouter(
     tessellationImageAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
-    fragmentInterpolationAvailable: Boolean = false
+    fragmentInterpolationAvailable: Boolean = false,
+    tessellationFragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor with the language service disabled.
   def this(
@@ -48,6 +49,7 @@ class TessellationHostShaderRouter(
     )
 
   require(!tessellationImageAvailable || imageAvailable, "tessellation images require the shared image path")
+  require(!tessellationFragmentInterpolationAvailable || fragmentInterpolationAvailable)
   require(numComputeUnits > 0 && taskIdWidth > 0 && tasksPerClient > 0)
   private val pins = 2 * tasksPerClient + 2
   val io = IO(new Bundle {
@@ -67,7 +69,8 @@ class TessellationHostShaderRouter(
       tessellationAvailable = true,
       imageAvailable = tessellationImageAvailable,
       evaluationPatchAvailable = evaluationPatchAvailable,
-      tessellationInfoAvailable = tessellationInfoAvailable
+      tessellationInfoAvailable = tessellationInfoAvailable,
+      fragmentInterpolationAvailable = tessellationFragmentInterpolationAvailable
     )
     val pool = Flipped(
       new SharedCuGraphicsPort(
@@ -149,7 +152,10 @@ class TessellationHostShaderRouter(
     }
   }
   private val tessellation = router.io.clients(1)
-  if (fragmentInterpolationAvailable) SharedCuGraphicsPort.disableFragmentInterpolation(tessellation)
+  if (tessellationFragmentInterpolationAvailable) {
+    tessellation.fragmentInterpolationVersion.get := io.tessellation.fragmentInterpolationVersion.get
+    io.tessellation.fragmentInterpolation.get <> tessellation.fragmentInterpolation.get
+  } else if (fragmentInterpolationAvailable) SharedCuGraphicsPort.disableFragmentInterpolation(tessellation)
   tessellation.launch <> io.tessellation.launch
   io.tessellation.completion <> tessellation.completion
   io.tessellation.trap <> tessellation.trap

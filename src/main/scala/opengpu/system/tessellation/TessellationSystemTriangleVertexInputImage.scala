@@ -83,7 +83,8 @@ class TessellationSystemTriangleVertexInputImage(
     primitiveIdInput: Boolean = false,
     allowEmptyStates: Boolean = false,
     checkedTextures: Boolean = false,
-    groupedTexture: Boolean = false
+    groupedTexture: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   // Preserve the complete previous JVM constructor with native GS disabled.
   // Retain the GS-topic constructor with independent empty-state admission off.
@@ -267,7 +268,8 @@ class TessellationSystemTriangleVertexInputImage(
                 p,
                 sharedConfig,
                 payloadConfig,
-                fragmentImageAvailable = fragmentImageAvailable
+                fragmentImageAvailable = fragmentImageAvailable,
+                fragmentInterpolationAvailable = fragmentInterpolationAvailable
               )
             )
           )
@@ -291,7 +293,8 @@ class TessellationSystemTriangleVertexInputImage(
         tessellationAvailable = true,
         imageAvailable = fragmentImageAvailable,
         evaluationPatchAvailable = evaluationPatchAvailable,
-        tessellationInfoAvailable = tessellationInfoAvailable
+        tessellationInfoAvailable = tessellationInfoAvailable,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
     val geometryTask =
@@ -377,7 +380,8 @@ class TessellationSystemTriangleVertexInputImage(
       nativeGeometryAvailable = nativeGeometryAvailable,
       allowEmptyStates = allowEmptyStates,
       checkedTextures = checkedTextures,
-      groupedTexture = groupedTexture
+      groupedTexture = groupedTexture,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   if (groupedTexture) io.textureGroups.get <> image.io.textureGroups.get

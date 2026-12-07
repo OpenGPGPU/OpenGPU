@@ -885,7 +885,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     gjp5 = checked_textures or indexed_blend or advanced_blend is not None
     require(not advanced_barrier or advanced_blend, 'framebuffer blend barrier requires original advanced draws')
     require(not joint_then_sample or (verilator and advanced_blend and ordinary_domain is not None and not advanced_barrier),
-            'sample follow-up requires one original GJP5 advanced blend draw on the shared Verilator model')
+            'sample follow-up requires one original advanced blend draw on the shared Verilator model')
     require(not verilator or gjp5, 'the Verilator executor requires a GJP5 replay')
     require(not wide_raster_shape or (wide_raster_shape in ('point', 'line') and verilator and
                                      gather_textures and ordinary_domain is not None),
@@ -1053,7 +1053,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             else:
                 executable, identities = driver_qualification(build, dut)
             require(not joint_then_sample or model_sample_transport,
-                    'sample follow-up requires checked GJP5 and GSS6 discovery on one model')
+                    'sample follow-up requires checked joint geometry and GSS6 discovery on one model')
             sample_followup_profile = strict_json(regular(build / 'sample-profile.json')) if joint_then_sample else None
             identities.update({path: digest(path) for path in producer_sources()})
             identities.update({ROOT / name: digest(ROOT / name) for name in
@@ -1371,7 +1371,7 @@ def main():
         parser.error('--joint-then-sample requires --verilator and one --ordinary-advanced-blend draw')
     if args.joint_sample_inputs and (not (args.verilator and advanced_blend) or
                                      args.advanced_blend_srgb or args.advanced_blend_barrier or
-                                     args.joint_then_sample or args.build_only):
+                                     args.build_only):
         parser.error('--joint-sample-inputs requires --verilator and one floating-point --ordinary-advanced-blend draw')
     if args.reuse_shared_model and not (args.build_only and args.shared_model):
         parser.error('--reuse-shared-model requires --build-only and --shared-model')
@@ -1499,11 +1499,12 @@ def main():
         varying_capacity=args.ordinary_varying_capacity, joint_then_sample=args.joint_then_sample,
         joint_sample_inputs=args.joint_sample_inputs)
     if args.joint_then_sample:
-        print('Original Gallium PATCHES and sample-qualified draws verified pixels, retained memory, '
+        patches = 'sample-shaded PATCHES' if args.joint_sample_inputs else 'PATCHES'
+        print(f'Original Gallium {patches} and sample-qualified draws verified pixels, retained memory, '
               'and acknowledged retirement and cleanup in one protected context.')
     elif args.joint_sample_inputs:
-        print(f'Original Gallium {ordinary_draw} PATCHES matched sample IDs, positions and masks during {advanced_blend} '
-              'blending and verified allocation guards, retirement and cleanup on GJP6.')
+        print(f'Original Gallium {ordinary_draw} PATCHES matched sample IDs, positions, masks and dynamic interpolation '
+              f'during {advanced_blend} blending and verified allocation guards, retirement and cleanup on GJP6.')
     elif indexed_blend:
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified indexed blend, '
               'four mixed-format multisampled attachments, allocation guards and acknowledged retirement on GJP5.')

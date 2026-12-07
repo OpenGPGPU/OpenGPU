@@ -123,7 +123,8 @@ class TessellationJointThreeDomainGeometryJobImage(
     geometryMaskControl: Boolean = false,
     transformFeedback: Boolean = false,
     checkedTextures: Boolean = false,
-    groupedTexture: Boolean = false
+    groupedTexture: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   import TessellationJointThreeDomainGeometryJobImage._
 
@@ -155,7 +156,8 @@ class TessellationJointThreeDomainGeometryJobImage(
         tessellationAvailable = true,
         imageAvailable = fragmentImageAvailable,
         evaluationPatchAvailable = true,
-        tessellationInfoAvailable = true
+        tessellationInfoAvailable = true,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
     val payload = payloadConfig.map(p => Vec(engines + 1, new FragmentPayloadPort(config, p)))
@@ -201,7 +203,8 @@ class TessellationJointThreeDomainGeometryJobImage(
       enabled = enabled,
       transformFeedback = transformFeedback,
       checkedTextures = checkedTextures,
-      groupedTexture = groupedTexture
+      groupedTexture = groupedTexture,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   private val triangle = Module(
@@ -229,7 +232,8 @@ class TessellationJointThreeDomainGeometryJobImage(
       enabled = enabled,
       transformFeedback = transformFeedback,
       checkedTextures = checkedTextures,
-      groupedTexture = groupedTexture
+      groupedTexture = groupedTexture,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   private val quad = Module(
@@ -257,7 +261,8 @@ class TessellationJointThreeDomainGeometryJobImage(
       enabled = enabled,
       transformFeedback = transformFeedback,
       checkedTextures = checkedTextures,
-      groupedTexture = groupedTexture
+      groupedTexture = groupedTexture,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   require(Seq(isoline.memoryTransactions, triangle.memoryTransactions, quad.memoryTransactions).forall(_ == ids))
@@ -273,7 +278,15 @@ class TessellationJointThreeDomainGeometryJobImage(
 
   private val imageOwner = Module(new TessellationImageBankOwner)
   private val imageMux = Module(
-    new TessellationImageBankMux(config, vertex, shared, engines, payload, fragmentImageAvailable)
+    new TessellationImageBankMux(
+      config,
+      vertex,
+      shared,
+      engines,
+      payload,
+      fragmentImageAvailable,
+      fragmentInterpolationAvailable
+    )
   )
   private val images = Seq.tabulate(engines)(engine =>
     Module(
@@ -294,7 +307,8 @@ class TessellationJointThreeDomainGeometryJobImage(
         primitiveIdInput = primitiveIdInput,
         allowEmptyStates = true,
         geometryMaskControl = geometryMaskControl,
-        checkedFragmentTextures = checkedTextures
+        checkedFragmentTextures = checkedTextures,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
   )
@@ -330,7 +344,8 @@ class TessellationJointThreeDomainGeometryJobImage(
       tessellationAvailable = true,
       imageAvailable = fragmentImageAvailable,
       evaluationPatchAvailable = true,
-      tessellationInfoAvailable = true
+      tessellationInfoAvailable = true,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   io.shared <> shaders.io.pool
