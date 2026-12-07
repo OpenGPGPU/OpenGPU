@@ -521,9 +521,9 @@ The default OpenGL ES context with the modeled sample, joint, FP32 and
 indexed-blend discovery profile reported ES 2.0 and ESSL 1.00. Mesa exposed
 packed 2:10:10:10 uploads and `GL_EXT_texture_rg` and reported four color
 attachments on that context. The Mesa ES capability checks accepted R/RG,
-filterable R11F_G11F_B10F and the four 8-bit SNORM texture formats. Its
-ES 3.0 negotiation still lacked fragment texture LOD, texture arrays,
-transform feedback and cube depth textures.
+filterable R11F_G11F_B10F, the four 8-bit SNORM texture formats and
+renderable depth cube textures. ES 3.0 negotiation still lacked fragment
+texture LOD, texture arrays and transform feedback.
 The pinned Mesa state tracker can select the three OES sample extensions
 from GSS6's sample shading, sample variables and explicit interpolation.
 The CPU capability matrix verified selection with modeled ESSL 3.00 and
@@ -1180,10 +1180,10 @@ array attachments, with the frame views bounded to the selected layer.
 The [joint CPU BUILD fixture](NATIVE_JOINT_BUILD_SOURCE.md#reproduction)
 verified a cube color face and a depth array layer.
 
-Cube comparison sampling, nonseamless linear cube filtering, device rendering
-to faces and layers, and public device readback remain pending. The shading
-version gates and public texture-array extension still require their prerequisites.
-[Depth cube specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_depth_texture_cube_map.txt) · [Texture array specification](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_array.txt)
+Device rendering to faces and layers, nonseamless linear filtering and
+public device readback remain pending. The shading version gates and public
+texture-array extension still require their prerequisites.
+[Texture array specification](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_array.txt)
 
 Use the same `--visibility-preflight` command as the packed 2D check for
 the public cube draws. Use the same combined profile for the Gallium arrays.
@@ -1195,6 +1195,27 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --bu
 sbt 'testOnly opengpu.graphics.TextureImageSampleUnitSpec -- -z "array layers" -z "cube Jacobians"' \
     'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "filter seamless cube edges"'
 ```
+
+#### Public GLES depth cube textures
+
+Mesa exposes `GL_OES_depth_texture_cube_map` through GLES when the screen
+supports shadow sampling and cube sampler and attachment views in D16,
+D24 and D24S8. The GLES context uses Mesa's seamless filtering policy.
+The ordinary fragment path carries the original cube direction and shader
+LOD bias. Comparison sampling also carries the depth reference.
+[Depth cube specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_depth_texture_cube_map.txt)
+
+The default GLES preflight uploaded both mips of all six faces in each
+fixed-depth format. A depth-only draw submitted the original selected
+face of mip 1. The depth clear preserved all other texels and the packed
+stencil byte. A biased linear sampling draw reused the same GEM, including
+its original pitches and byte window. The eight 4× Gallium submissions
+also exercised plain and biased cube comparisons in the same ESSL program
+as packed LOD and SNORM volume sampling. Admission and modeled retirement
+passed. Device comparison results and face rendering remain pending.
+
+Run `--visibility-preflight` and `--sample-texture-formats-preflight`
+with the combined profile from the next section.
 
 ### R/RG, signed-normalized and packed texture formats
 

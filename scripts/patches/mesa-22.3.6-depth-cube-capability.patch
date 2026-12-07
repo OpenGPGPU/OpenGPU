@@ -1,0 +1,32 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1186,6 +1186,20 @@
+                                      PIPE_TEXTURE_2D, 0, 0, PIPE_BIND_SAMPLER_VIEW);
+    }
+
++   /* The GLES extension depends on complete depth cube attachments and
++    * sampling. It has no dependency on the desktop shading language.
++    */
++   if (api == API_OPENGLES2 && screen->get_param(screen, PIPE_CAP_TEXTURE_SHADOW_MAP)) {
++      static const struct st_extension_format_mapping depth_cube_mapping[] = {
++         { { o(OES_depth_texture_cube_map) },
++           { PIPE_FORMAT_Z16_UNORM, PIPE_FORMAT_Z24X8_UNORM,
++             PIPE_FORMAT_Z24_UNORM_S8_UINT } },
++      };
++      init_format_extensions(screen, extensions, depth_cube_mapping,
++                             ARRAY_SIZE(depth_cube_mapping), PIPE_TEXTURE_CUBE,
++                             PIPE_BIND_DEPTH_STENCIL | PIPE_BIND_SAMPLER_VIEW);
++   }
++
+    /* Figure out GLSL support and set GLSLVersion to it. */
+    consts->GLSLVersion = screen->get_param(screen, PIPE_CAP_GLSL_FEATURE_LEVEL);
+    consts->GLSLVersionCompat =
+@@ -1278,8 +1292,7 @@
+       /* Extensions that either depend on GLSL 1.30 or are a subset thereof. */
+       extensions->ARB_conservative_depth = GL_TRUE;
+       extensions->ARB_shading_language_packing = GL_TRUE;
+-      extensions->OES_depth_texture_cube_map = GL_TRUE;
+       extensions->ARB_shading_language_420pack = GL_TRUE;
+       extensions->ARB_texture_query_levels = GL_TRUE;
+
+       extensions->ARB_shader_bit_encoding = GL_TRUE;
