@@ -85,6 +85,12 @@ const struct opengpu_native_sample_runtime *opengpu_screen_sample_runtime(struct
     return gpu->sample_frame.width ? &gpu->sample_runtime : NULL;
 }
 
+bool opengpu_screen_fragment_textures(struct pipe_screen *screen)
+{
+    return opengpu_screen_sample_runtime(screen) &&
+        pipe_opengpu_screen_native_fragment_textures(oscreen(screen)->gpu);
+}
+
 int opengpu_native_color_format(enum pipe_format format)
 {
     switch (format) {
@@ -456,7 +462,8 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
     if (sample_count > 1 && opengpu_screen_joint_textures(screen) &&
         opengpu_gallium_sampled_multisample_format(format, target, sample_count, storage_sample_count, bindings))
         return sample_count <= opengpu_screen_joint_frame_limits(screen)->samples;
-    if (opengpu_screen_joint_textures(screen) &&
+    if ((opengpu_screen_joint_textures(screen) || (target == PIPE_TEXTURE_2D &&
+            format == PIPE_FORMAT_Z16_UNORM && opengpu_screen_fragment_textures(screen))) &&
         opengpu_gallium_sampled_mip_format(format, target, sample_count, storage_sample_count, bindings))
         return opengpu_gallium_compressed_sampler_format(format) < 0 ||
             pipe_opengpu_screen_native_compressed_textures(oscreen(screen)->gpu);

@@ -47,6 +47,8 @@ int pipe_opengpu_screen_compute_checked_textures(const struct pipe_opengpu_scree
 
 int pipe_opengpu_screen_native_compressed_textures(const struct pipe_opengpu_screen *s)
 { (void)s; return compressed_textures; }
+int pipe_opengpu_screen_native_fragment_textures(const struct pipe_opengpu_screen *s)
+{ (void)s; return 0; }
 
 const struct util_format_description *util_format_description(enum pipe_format format)
 {

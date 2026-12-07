@@ -1941,7 +1941,9 @@ static int sample_preflight_parameter(unsigned param, uint64_t *value)
         *value = sample_profile.capabilities;
     else if (param == OPENGPU_PARAM_SHADER_CONFIG)
         *value = sample_profile.shader_config;
-    else if (param == OPENGPU_PARAM_DRIVER_FEATURES || param == OPENGPU_PARAM_NATIVE_LAYOUT)
+    else if (param == OPENGPU_PARAM_DRIVER_FEATURES)
+        *value = OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES;
+    else if (param == OPENGPU_PARAM_NATIVE_LAYOUT)
         *value = 0;
     else
         return -EINVAL;

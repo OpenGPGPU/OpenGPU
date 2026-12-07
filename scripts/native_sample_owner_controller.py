@@ -99,7 +99,8 @@ def gl_readback_payload(after, allocations):
 
 
 def continued_gl_resolve(directory, results, bridge, running, observed, timeout, first_source,
-                         first_command, satp, draw_image, draw_image_digest, *, owner_profile, samples, stencil, center):
+                         first_command, satp, draw_image, draw_image_digest, *,
+                         owner_profile, samples, stencil, center, textured):
     from compute_owner_oracle import verify_continued_memory
     from native_sample_graphics_protocol import admission_bytes
 
@@ -118,8 +119,8 @@ def continued_gl_resolve(directory, results, bridge, running, observed, timeout,
     _, registers, _ = capture(capture_data, observed, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150] == satp and digest(draw_image) == draw_image_digest,
             'GL resolve did not continue the original protected draw')
-    verify_resolve = partial(verify_public_multisample_resolve, stencil=stencil, center=center, samples=samples,
-                             owner_profile=owner_profile)
+    verify_resolve = partial(verify_public_multisample_resolve, stencil=stencil, center=center, textured=textured,
+                             samples=samples, owner_profile=owner_profile)
     with SparseMemory(draw_image) as previous, SparseMemory(upload) as added, SparseMemory(baseline) as before:
         verify_continued_memory(previous, added, before, mappings.read_bytes(), satp)
         command = verify_resolve(before, None, description, capture_data, observed, first_source)
@@ -207,6 +208,11 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             original = tuple(packet.read_bytes() for packet in packets)
             description = strict_json(directory / input_name)
             guarded = [*packets, directory / 'record-0.capture', directory / input_name, directory / 'union.memory']
+            if public_multisample == 'textures':
+                textures = directory / 'gl-fragment-textures.json'
+                wait_file(textures, bridge, None, args.timeout)
+                description['textures'] = strict_json(textures)
+                guarded.append(textures)
             capture_data = (directory / 'record-0.capture').read_bytes()
             with SparseMemory(directory / 'union.memory') as before:
                 command_id = verify_case(before, None, description, original, capture_data, observed)
@@ -261,7 +267,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 gl_color = continued_gl_resolve(directory, results, bridge, running, observed, args.timeout,
                     description['colors'][0], command_id, registers[0x14c], draw_image, draw_image_digest,
                     owner_profile=owner_profile, samples=args.samples or 4,
-                    stencil=public_multisample == 'stencil', center=public_multisample == 'center')
+                    stencil=public_multisample == 'stencil', center=public_multisample == 'center',
+                    textured=public_multisample == 'textures')
                 require([digest(path) for path in guarded] == identities, 'original GL draw inputs changed during the resolve')
                 records = 2
             atomic(directory / 'oracle-authorized.response', cleanup_authorization(records))
@@ -356,6 +363,9 @@ def main():
     mode.add_argument('--public-gl-multisample-center', dest='public_gl_multisample',
                       action='store_const', const='center',
                       help='replay OpenGL center rasterization into 2x or 4x attachments and resolve them')
+    mode.add_argument('--public-gl-multisample-textures', dest='public_gl_multisample',
+                      action='store_const', const='textures',
+                      help='replay a 4x OpenGL draw using the original color and depth textures')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
@@ -365,14 +375,15 @@ def main():
         if args.program or (args.samples and (not center or args.samples == 1)):
             parser.error('public GL multisample uses its own programs and only the center case accepts 2 or 4 samples')
         stencil = args.public_gl_multisample == 'stencil'
+        textured = args.public_gl_multisample == 'textures'
         sample_count = args.samples or 4
         profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
         require(profile == SAMPLE_CENTER_COVERAGE_PROFILE or (not center and profile == SAMPLE_RASTER_MASK_PROFILE),
                 'public GL multisample requires the exact raster mode on the qualified sample owner')
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=partial(verify_public_multisample_draw, stencil=stencil, center=center, samples=sample_count,
-                                owner_profile=profile), context=GALLIUM_SAMPLE_IDENTITY,
+            verify_case=partial(verify_public_multisample_draw, stencil=stencil, center=center, textured=textured,
+                                samples=sample_count, owner_profile=profile), context=GALLIUM_SAMPLE_IDENTITY,
             public_multisample=args.public_gl_multisample)
         checked = 'color/depth/stencil samples' if stencil or center else 'color/depth samples'
         print(f'Public OpenGL {sample_count}x {args.public_gl_multisample} draw and resolve matched coverage, '
