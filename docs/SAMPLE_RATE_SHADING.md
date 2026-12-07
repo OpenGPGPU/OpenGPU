@@ -530,12 +530,13 @@ commits the cursor after the render fence and GTF1 pause and eviction.
 The Linux ASan/UBSan MMIO preflight exercised GSS6 capture, textures, raster
 discard, append and stale retirement recovery alongside the existing GJP
 path. Gallium reads the committed GTF1 primitive counter for
-`PIPE_QUERY_PRIMITIVES_EMITTED`. The public GLES CPU preflight captured
-`gl_Position` and a capture-only varying in both separate and interleaved
-layouts. It checked the original buffer ranges, pause and resume, raster
-discard, two written primitives and the application mapping with intact
-guards. The test models retirement and capture bytes with a CPU control
-peer. Device capture remains pending.
+`PIPE_QUERY_PRIMITIVES_EMITTED`. The public GLES CPU preflight checked
+`gl_Position`, `gl_PointSize` and a capture-only varying in both separate
+and interleaved layouts. The point size uses the native vertex ABI v2
+output array and GTF1 selector. The preflight checked the original buffer
+ranges, pause and resume, raster discard, two written primitives and the
+application mapping with intact guards. The test models retirement and
+capture bytes with a CPU control peer. Device capture remains pending.
 
 ```sh
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py
@@ -545,7 +546,7 @@ OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py
 
 The default GLES preflight exposed all three OES sample extensions and
 submitted an original ESSL 3.00 draw at 1×, 2× and 4×. It checked the
-framebuffer sample count, shader sample inputs and output mask, four
+framebuffer sample count, sample ID and position, shader mask input and output, four
 attachments and the protected resolve submission at 2× and 4×. The GLES
 blit uses identical source and destination rectangles and clips the last
 row with scissor. Device pixels and retirement remain pending.
