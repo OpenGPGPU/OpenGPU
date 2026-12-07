@@ -524,8 +524,20 @@ attachments on that context. The Mesa ES capability checks accepted R/RG,
 filterable R11F_G11F_B10F, the four 8-bit SNORM texture formats and
 renderable depth cube textures. The same screen reports the 256-layer
 texture array limit and fragment texture LOD to the GLES state tracker.
-The remaining ES 3.0 negotiation requirement is transform feedback for
-ordinary vertex draws.
+The remaining ES 3.0 negotiation requirement is Gallium transform feedback
+for ordinary vertex draws. The version-4 protected layered DRM submission
+accepts an active feedback object and optional direct fragment textures. The
+kernel validates the original vertex program and disjoint target views and
+commits the cursor after the render fence and GTF1 pause and eviction.
+The Linux ASan/UBSan MMIO preflight exercised GSS6 capture, textures, raster
+discard, append and stale retirement recovery alongside the existing GJP
+path. The preflight uses a CPU control peer. Device capture and public GLES
+shader execution are pending.
+
+```sh
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py
+```
+
 The pinned Mesa state tracker can select the three OES sample extensions
 from GSS6's sample shading, sample variables and explicit interpolation.
 The CPU capability matrix verified selection with modeled ESSL 3.00 and

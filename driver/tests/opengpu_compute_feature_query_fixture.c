@@ -19,6 +19,7 @@ struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sa
     bool native_fp32_filtering;
     u32 native_visibility_features;
     bool native_sample_transport, native_descriptor_preflight, native_screen_linear, native_indexed_blend;
+    bool native_layered_transport;
 } hw; struct { bool enabled; } mmu; };
 struct drm_device { struct opengpu_device *dev; };
 struct drm_file { int unused; };
@@ -147,14 +148,21 @@ int main(void)
             0x474e4305u, 8, 0x474e4a02u, 0x08000200u,
             0xc2100800u, 0x08000800u, 0xe4908000u, 0x8813db02u,
         };
+        gpu.mmu.enabled = true;
+        gpu.hw.native_sources.available = true;
+        gpu.hw.native_descriptor_preflight = true;
         for (unsigned mode = 0; mode < 4; ++mode) {
             gpu.hw.joint_geometry.available = mode != 0;
             gpu.hw.joint_geometry.version = mode;
             gpu.hw.joint_geometry.geometry_pixel_mask = mode >= 2;
             gpu.hw.joint_geometry.transform_feedback = mode == 3;
             struct drm_opengpu_param features = {.param = OPENGPU_PARAM_DRIVER_FEATURES, .value = ~0ull};
-            assert(!opengpu_compute_get_param_ioctl(&drm, &features, &file) &&
-                !!(features.value & OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY) == (mode != 0));
+            for (unsigned layered = 0; layered < 2; ++layered) {
+                gpu.hw.native_layered_transport = layered;
+                assert(!opengpu_compute_get_param_ioctl(&drm, &features, &file) &&
+                    !!(features.value & OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY) == (mode != 0) &&
+                    !!(features.value & OPENGPU_DRIVER_FEATURE_NATIVE_VERTEX_FEEDBACK) == (mode == 3 && layered));
+            }
             for (unsigned i = 0; i < 4; ++i) {
                 struct drm_opengpu_param request = {
                     .param = OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE + i, .value = ~0ull,
@@ -176,6 +184,9 @@ int main(void)
         };
         assert(opengpu_compute_get_param_ioctl(&drm, &end, &file) == -EINVAL);
         gpu.hw.joint_geometry.available = false;
+        gpu.hw.native_sources.available = false;
+        gpu.hw.native_descriptor_preflight = false;
+        gpu.hw.native_layered_transport = false;
     }
     for (unsigned native = 0; native < 2; ++native) {
         gpu.hw.native_compressed_texture_formats = native;

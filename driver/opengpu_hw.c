@@ -1302,6 +1302,8 @@ static int opengpu_hw_unified_submit_locked(
     bool counter_enabled = launch && launch->counter_enabled;
     u32 uniform_words[OPENGPU_COMPUTE_UNIFORM_COMMAND_WORDS];
     bool uniform_enabled = launch && launch->uniform_enabled;
+    const bool binned_capture = opcode == GPU_UCMD_OP_NATIVE_BINNED_RENDER &&
+        events && (events->flags & GPU_UCMD_FLAG_FEEDBACK_CAPTURE);
     int ret = 0;
 
     if (!out_fence)
@@ -1333,6 +1335,9 @@ static int opengpu_hw_unified_submit_locked(
             return -EINVAL;
         }
     }
+    if (binned_capture && (launch || joint || !vm || !vm->enabled || !gpu->hw.feedback_owner ||
+        !width || !height || !source_stride || destination_stride))
+        return -EINVAL;
     if ((opcode == GPU_UCMD_OP_KERNEL_INDIRECT) !=
             !!(launch && launch->indirect_enabled) ||
         (opcode == GPU_UCMD_OP_KERNEL_INDIRECT && !gpu->hw.compute_indirect_transport))
@@ -1366,12 +1371,12 @@ static int opengpu_hw_unified_submit_locked(
         return ret;
     if (READ_ONCE(gpu->hw.wedged))
         return -EIO;
-    if (events && opcode == GPU_UCMD_OP_TESSELLATION &&
+    if (events && (opcode == GPU_UCMD_OP_TESSELLATION || binned_capture) &&
         ((events->flags & ~(GPU_UCMD_FLAG_RASTER_DISCARD |
                             GPU_UCMD_FLAG_FEEDBACK_CAPTURE)) ||
          events->wait_event || events->signal_event))
         return -EINVAL;
-    if (events && opcode != GPU_UCMD_OP_TESSELLATION &&
+    if (events && opcode != GPU_UCMD_OP_TESSELLATION && !binned_capture &&
         ((events->flags & ~(GPU_UCMD_FLAG_WAIT_EVENT |
                             GPU_UCMD_FLAG_SIGNAL_EVENT)) ||
          (events->wait_event & ~0xffffu) ||
@@ -2681,18 +2686,16 @@ int opengpu_hw_vblank_enable(struct opengpu_device *gpu, bool enable)
 
 /* The source graph has already been rebuilt by the protected kernel producer.
  * This entry verifies its immutable owner and mappings immediately before cache
- * publication and doorbell. Ordinary/Bare submission gates deliberately do not
- * apply: this command can only access the owner's validated private VM. */
-int opengpu_hw_native_binned_async(struct opengpu_device *gpu,
-    struct opengpu_private_snapshot *owner,
-    const struct opengpu_render_context *context, u32 job_segment,
-    struct dma_fence **out_fence)
-{
-    unsigned long irq_flags;
+ * publication and doorbell. The command only accesses the owner's private VM. */
+struct opengpu_hw_native_binned_command {
     u32 address, pass, generation;
     u64 limit;
-    int ret;
+};
 
+static int opengpu_hw_native_binned_check(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner,
+    const struct opengpu_render_context *context, bool feedback, struct dma_fence **out_fence)
+{
     if (!out_fence)
         return -EINVAL;
     *out_fence = NULL;
@@ -2700,51 +2703,87 @@ int opengpu_hw_native_binned_async(struct opengpu_device *gpu,
         return -EINVAL;
     if (!gpu->hw.native_sources.available || !gpu->hw.native_descriptor_preflight)
         return -EOPNOTSUPP;
-    mutex_lock(&gpu->hw.submit_lock);
-    ret = opengpu_hw_execution_busy(gpu) ? -EBUSY : opengpu_hw_wait_idle_locked(gpu);
+    if (feedback != opengpu_private_snapshot_has_feedback(owner))
+        return -EINVAL;
+    return 0;
+}
+
+static int opengpu_hw_native_binned_prepare_locked(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
+    u32 job_segment, struct opengpu_hw_native_binned_command *command)
+{
+    int ret;
+
+    lockdep_assert_held(&gpu->hw.submit_lock);
+    if (gpu->hw.feedback_owner || opengpu_hw_execution_busy(gpu))
+        return -EBUSY;
+    ret = opengpu_hw_wait_idle_locked(gpu);
     if (ret)
-        goto out;
+        return ret;
     ret = opengpu_private_snapshot_verify_locked(owner, gpu, context);
     if (!ret) {
         if (gpu->hw.native_layered_transport)
-            ret = opengpu_private_snapshot_native_layered_job_address(owner, job_segment, &address);
+            ret = opengpu_private_snapshot_native_layered_job_address(owner, job_segment, &command->address);
         else
-            ret = opengpu_private_snapshot_native_job_address(owner, job_segment, &address);
+            ret = opengpu_private_snapshot_native_job_address(owner, job_segment, &command->address);
     }
     if (!ret)
         ret = opengpu_private_snapshot_read32(owner, job_segment,
-            4u * OPENGPU_NATIVE_BINNED_JOB_JOB_IDENTITY_PASS_WORD, &pass);
+            4u * OPENGPU_NATIVE_BINNED_JOB_JOB_IDENTITY_PASS_WORD, &command->pass);
     if (!ret)
         ret = opengpu_private_snapshot_read32(owner, job_segment,
-            4u * OPENGPU_NATIVE_BINNED_JOB_JOB_IDENTITY_GENERATION_WORD, &generation);
+            4u * OPENGPU_NATIVE_BINNED_JOB_JOB_IDENTITY_GENERATION_WORD, &command->generation);
     if (ret)
-        goto out;
-    limit = (u64)address + OPENGPU_NATIVE_BINNED_JOB_BYTES;
-    if ((address & 63u) || limit > (1ULL << 32)) {
-        ret = -ERANGE;
-        goto out;
-    }
-    ret = opengpu_private_snapshot_invalidate_locked(owner, gpu, context);
-    if (ret)
-        goto out;
+        return ret;
+    command->limit = (u64)command->address + OPENGPU_NATIVE_BINNED_JOB_BYTES;
+    if ((command->address & 63u) || command->limit > (1ULL << 32))
+        return -ERANGE;
+    return opengpu_private_snapshot_invalidate_locked(owner, gpu, context);
+}
+
+static int opengpu_hw_native_binned_kick_locked(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
+    const struct opengpu_hw_native_binned_command *command, const struct opengpu_command_events *events,
+    u32 program, u32 cookie, struct dma_fence **out_fence)
+{
+    unsigned long irq_flags;
+    int ret;
+
+    lockdep_assert_held(&gpu->hw.submit_lock);
     /* Publish identity before the final kick; its IRQ may run immediately.
      * All preceding synchronous invalidates have retired and popped by now. */
     spin_lock_irqsave(&gpu->hw.fence_lock, irq_flags);
     gpu->hw.native_pending_owner = owner;
     gpu->hw.native_context = context->id;
-    gpu->hw.native_pass = pass;
-    gpu->hw.native_generation = generation;
+    gpu->hw.native_pass = command->pass;
+    gpu->hw.native_generation = command->generation;
     spin_unlock_irqrestore(&gpu->hw.fence_lock, irq_flags);
-    ret = opengpu_hw_unified_submit_locked(gpu, NULL, NULL,
-        GPU_UCMD_OP_NATIVE_BINNED_RENDER, address, lower_32_bits(limit),
-        OPENGPU_NATIVE_BINNED_JOB_BYTES, (u32)(limit >> 32), 0,
-        context->id, 0, 0, 0, 0, &context->vm, 0, NULL, out_fence);
+    ret = opengpu_hw_unified_submit_locked(gpu, NULL, events,
+        GPU_UCMD_OP_NATIVE_BINNED_RENDER, command->address, lower_32_bits(command->limit),
+        OPENGPU_NATIVE_BINNED_JOB_BYTES, (u32)(command->limit >> 32), 0,
+        context->id, program, cookie, 0, 0, &context->vm, 0, NULL, out_fence);
     if (ret) {
         spin_lock_irqsave(&gpu->hw.fence_lock, irq_flags);
         gpu->hw.native_pending_owner = NULL;
         spin_unlock_irqrestore(&gpu->hw.fence_lock, irq_flags);
     }
-out:
+    return ret;
+}
+
+int opengpu_hw_native_binned_async(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner,
+    const struct opengpu_render_context *context, u32 job_segment,
+    struct dma_fence **out_fence)
+{
+    struct opengpu_hw_native_binned_command command;
+    int ret = opengpu_hw_native_binned_check(gpu, owner, context, false, out_fence);
+
+    if (ret)
+        return ret;
+    mutex_lock(&gpu->hw.submit_lock);
+    ret = opengpu_hw_native_binned_prepare_locked(gpu, owner, context, job_segment, &command);
+    if (!ret)
+        ret = opengpu_hw_native_binned_kick_locked(gpu, owner, context, &command, NULL, 0, 0, out_fence);
     mutex_unlock(&gpu->hw.submit_lock);
     return ret;
 }
@@ -2828,11 +2867,9 @@ int opengpu_hw_protected_tessellation_joint_geometry_profile(const struct opengp
 }
 
 static int opengpu_hw_joint_feedback_begin_locked(struct opengpu_private_snapshot *owner,
-    const struct opengpu_joint_feedback_draw *feedback, struct opengpu_command_events *events,
-    struct opengpu_hw_joint_submission *joint)
+    const struct opengpu_joint_feedback_draw *feedback, struct opengpu_tessellation_scope *scope)
 {
     struct opengpu_feedback_checkpoint checkpoint = feedback->checkpoint;
-    struct opengpu_tessellation_scope scope;
     int ret;
 
     if (feedback->restore && (!checkpoint.paused || checkpoint.status))
@@ -2843,13 +2880,8 @@ static int opengpu_hw_joint_feedback_begin_locked(struct opengpu_private_snapsho
         ret = opengpu_private_snapshot_feedback_control_locked(owner, OPENGPU_TF_ACTION_RESUME,
             &checkpoint);
     if (!ret)
-        ret = opengpu_private_snapshot_feedback_scope_locked(owner, feedback->raster_discard, &scope);
-    if (ret)
-        return ret;
-    events->flags = scope.flags;
-    joint->feedback_program = scope.program;
-    joint->feedback_cookie = scope.cookie;
-    return 0;
+        ret = opengpu_private_snapshot_feedback_scope_locked(owner, feedback->raster_discard, scope);
+    return ret;
 }
 
 static int opengpu_hw_joint_feedback_finish_locked(struct opengpu_device *gpu,
@@ -2871,6 +2903,47 @@ static int opengpu_hw_joint_feedback_finish_locked(struct opengpu_device *gpu,
         return -EIO;
     feedback->checkpoint = checkpoint;
     return 0;
+}
+
+int opengpu_hw_native_binned_feedback(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
+    u32 job_segment, struct opengpu_joint_feedback_draw *feedback, struct dma_fence **out_fence)
+{
+    struct opengpu_protected_tessellation_joint_geometry_profile profile;
+    struct opengpu_hw_native_binned_command command;
+    struct opengpu_tessellation_scope scope;
+    int ret = opengpu_hw_native_binned_check(gpu, owner, context, true, out_fence);
+
+    if (ret)
+        return ret;
+    if (!feedback)
+        return -EINVAL;
+    ret = opengpu_hw_protected_tessellation_joint_geometry_profile(gpu, &profile);
+    if (ret || !profile.transform_feedback || !gpu->hw.native_layered_transport)
+        return -EOPNOTSUPP;
+
+    mutex_lock(&gpu->hw.submit_lock);
+    ret = opengpu_hw_native_binned_prepare_locked(gpu, owner, context, job_segment, &command);
+    if (ret)
+        goto unlock;
+    ret = opengpu_hw_joint_feedback_begin_locked(owner, feedback, &scope);
+    if (!ret) {
+        const struct opengpu_command_events events = {.flags = scope.flags};
+
+        ret = opengpu_hw_native_binned_kick_locked(gpu, owner, context, &command, &events,
+            scope.program, scope.cookie, out_fence);
+    }
+    if (!ret)
+        ret = opengpu_hw_joint_feedback_finish_locked(gpu, owner, feedback, *out_fence);
+    if (ret) {
+        if (opengpu_private_snapshot_feedback_recover_locked(owner))
+            WRITE_ONCE(gpu->hw.wedged, true);
+        dma_fence_put(*out_fence);
+        *out_fence = NULL;
+    }
+unlock:
+    mutex_unlock(&gpu->hw.submit_lock);
+    return ret;
 }
 
 static int opengpu_hw_protected_tessellation_joint_geometry_submit(struct opengpu_device *gpu,
@@ -2925,8 +2998,16 @@ static int opengpu_hw_protected_tessellation_joint_geometry_submit(struct opengp
         ret = opengpu_private_snapshot_invalidate_locked(owner, gpu, context);
     if (!ret && compute)
         ret = opengpu_private_snapshot_invalidate_locked(compute->owner, gpu, context);
-    if (!ret && feedback)
-        ret = opengpu_hw_joint_feedback_begin_locked(owner, feedback, &events, &joint);
+    if (!ret && feedback) {
+        struct opengpu_tessellation_scope scope;
+
+        ret = opengpu_hw_joint_feedback_begin_locked(owner, feedback, &scope);
+        if (!ret) {
+            events.flags = scope.flags;
+            joint.feedback_program = scope.program;
+            joint.feedback_cookie = scope.cookie;
+        }
+    }
     if (!ret)
         ret = opengpu_hw_unified_submit_locked(gpu, NULL, &events, command.opcode,
             command.source, command.destination, command.bytes, command.pattern, 0,

@@ -571,6 +571,9 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
             args->value |= OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY;
             if (geometry.checked_textures && gpu->hw.native_compressed_texture_formats)
                 args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES;
+            if (geometry.transform_feedback && gpu->mmu.enabled && gpu->hw.native_layered_transport &&
+                gpu->hw.native_sources.available && gpu->hw.native_descriptor_preflight)
+                args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_VERTEX_FEEDBACK;
         }
         if (gpu->hw.native_sample_transport && gpu->hw.native_descriptor_preflight)
             args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES;
@@ -1952,11 +1955,8 @@ struct dma_fence *opengpu_job_run(struct opengpu_sched_job *job)
         return opengpu_protected_tessellation_job_run(job);
     if (job->type == OPENGPU_SCHED_TESSELLATION)
         return opengpu_tessellation_job_run(job);
-    if (job->type == OPENGPU_SCHED_NATIVE_BINNED) {
-        ret = opengpu_hw_native_binned_async(job->gpu, job->native_owner,
-            job->context, job->native_job_segment, &fence);
-        return ret ? ERR_PTR(ret) : fence;
-    }
+    if (job->type == OPENGPU_SCHED_NATIVE_BINNED)
+        return opengpu_native_binned_job_run(job);
     if (job->type == OPENGPU_SCHED_COMPUTE) {
         /* Run the kernel from a private code mapping so instruction fetch
          * translates under this ASID.  Identity leaves are not executable, so

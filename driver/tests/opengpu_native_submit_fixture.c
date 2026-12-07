@@ -334,7 +334,11 @@ static void *native_memcpy(void *to,const void *from,size_t bytes)
  * pre-enqueue quarantine container without changing its production lifetime. */
 static void *native_submission_alloc(size_t bytes,int flags)
 {void *p=kzalloc(bytes,flags);if(p && bytes==sizeof(struct opengpu_sched_job))running->submission_allocation=p;return p;}
+int opengpu_hw_native_binned_async(struct opengpu_device *,struct opengpu_private_snapshot *,
+    const struct opengpu_render_context *,u32,struct dma_fence **);
 #ifdef OPENGPU_NATIVE_MMIO
+int opengpu_hw_native_binned_feedback(struct opengpu_device *,struct opengpu_private_snapshot *,
+    const struct opengpu_render_context *,u32,struct opengpu_joint_feedback_draw *,struct dma_fence **);
 int opengpu_hw_protected_tessellation_joint_profile(const struct opengpu_device *,
     struct opengpu_protected_tessellation_joint_profile *);
 int opengpu_hw_protected_tessellation_joint_async(struct opengpu_device *,
@@ -351,6 +355,14 @@ int opengpu_hw_protected_tessellation_joint_geometry_feedback(struct opengpu_dev
     struct opengpu_tessellation_joint_geometry_completion *,struct opengpu_joint_feedback_draw *,
     struct dma_fence **);
 #else
+static int opengpu_hw_native_binned_feedback(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
+    u32 segment, struct opengpu_joint_feedback_draw *feedback, struct dma_fence **fence)
+{
+    (void)gpu; (void)owner; (void)context; (void)segment; (void)feedback; (void)fence;
+    return -EOPNOTSUPP;
+}
+
 static int opengpu_hw_protected_tessellation_joint_profile(const struct opengpu_device *gpu,
     struct opengpu_protected_tessellation_joint_profile *profile)
 {
@@ -459,8 +471,8 @@ static int opengpu_hw_unified_submit_locked(struct opengpu_device *gpu,
     (*output)->refs=1;(*output)->seqno=++running->next_seq;running->hardware=*output;
     return 0;
 }
-#endif
 #include "native_enqueue_under_test.inc"
+#endif
 static u32 native_profile_read(void *opaque,u32 address)
 {
     struct native_kernel_profile *p=opaque;
@@ -636,6 +648,8 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
             value = OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY;
             if (p->joint_geometry.checked_textures && p->compressed_formats)
                 value |= OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES;
+            if (p->joint_geometry.transform_feedback)
+                value |= OPENGPU_DRIVER_FEATURE_NATIVE_VERTEX_FEEDBACK;
             if (opengpu_native_sample_center_coverage(&p->limits))
                 value |= OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES;
         } else if (!p->joint.available)
@@ -810,7 +824,8 @@ int native_kernel_run(struct native_kernel_session *s,unsigned index)
         if(!ret)mutex_unlock(&s->gpu.hw.submit_lock);
         return ret;
     }
-    return opengpu_hw_native_binned_async(&s->gpu,j->native_owner,j->context,j->native_job_segment,&fence);
+    fence=opengpu_native_binned_job_run(j);
+    return IS_ERR(fence)?PTR_ERR(fence):0;
 }
 /* CPU control peer only. Final active execution uses actual DUT held/retired
  * receipts and the real hardware drain, never this synthetic completion. */
