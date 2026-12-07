@@ -81,7 +81,9 @@ static void *compile(const char *vertex,const char *fragment,const char *prefix,
         graphics_uniform_destroy(f); return nullptr;
     }
     auto *program = f->program;
-    if(!program->IsES||program->data->Version!=(v2?320:310)||
+    const unsigned version = program->data->Version;
+    const bool supported = v2 ? version == 320 : version == 300 || version == 310;
+    if(!program->IsES||!supported||
        (v2&&!native_fragment_reflect_v2(program,&f->reflection))){graphics_uniform_destroy(f);return nullptr;}
     exec_list_make_empty(&program->EmptyUniformLocations);
     pipe_screen screen = {};

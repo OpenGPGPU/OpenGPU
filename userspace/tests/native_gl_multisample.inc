@@ -107,6 +107,16 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
             assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_SAMPLEMODE_WORD] == mode);
         }
         const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+        if (rate) {
+            const struct drm_opengpu_compute_uniform_view *defaults = &plan->draw.fragment_uniforms.defaults;
+            /* The pinned Mesa linker puts the window-position transform in the first vec4. */
+            const unsigned count_offset = 4 * sizeof(uint32_t);
+            uint32_t samples;
+            assert(defaults->handle && defaults->bytes >= count_offset + sizeof(samples) &&
+                   defaults->offset + defaults->bytes <= bos[defaults->handle].size);
+            memcpy(&samples, bos[defaults->handle].data + defaults->offset + count_offset, sizeof(samples));
+            assert(samples == public_sample_count);
+        }
         size_t vertex_bytes;
         public_multisample_vertices(&vertex_bytes);
         assert(!plan->draw.indices.handle && plan->draw.bindings[0].offset == GL_ATTRIBUTE_OFFSET &&
@@ -148,7 +158,7 @@ static int wait_public_multisample(unsigned handle, int *status)
                 public_fragment_textures, ARRAY_SIZE(public_fragment_textures));
         native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
                                      public_sample_images, ARRAY_SIZE(public_sample_images),
-                                     public_sample_case != GL_SAMPLE_RATE_DRAW);
+                                     public_sample_case != GL_SAMPLE_RATE_DRAW || public_sample_count > 1);
     }
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
@@ -213,7 +223,7 @@ static void public_coverage_draw(void)
                                  "attribute vec4 a0; void main(){gl_Position=a0;}";
     const char *fragment = rate ?
         "#version 130\n#extension GL_ARB_sample_shading : require\n"
-        "void main(){vec4 c=vec4(gl_SamplePosition,float(gl_SampleID)*0.25,1.0);"
+        "void main(){vec4 c=vec4(gl_SamplePosition,float(gl_SampleID+gl_NumSamples)*0.125,1.0);"
         "gl_SampleMask[0]=5;"
         "gl_FragData[0]=c;gl_FragData[1]=c.zxyw;gl_FragData[2]=c.yzxw;gl_FragData[3]=c.wxyz;}" :
         textured ?
@@ -309,6 +319,16 @@ static void public_coverage_draw(void)
     glDeleteProgram(program);
 }
 
+static void read_public_single_sample(void)
+{
+    GLubyte pixels[WIDTH * HEIGHT][4];
+    const GLubyte expected[] = {128, 128, 32, 255};
+    glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    assert(glGetError() == GL_NO_ERROR);
+    for (unsigned i = 0; i < ARRAY_SIZE(pixels); ++i)
+        assert(!memcmp(pixels[i], expected, sizeof(expected)));
+}
+
 static void resolve_public_samples(GLuint framebuffer)
 {
     gl_framebuffer_blit_fn blit = (gl_framebuffer_blit_fn)_glapi_get_proc_address("glBlitFramebufferEXT");
@@ -332,6 +352,7 @@ static void resolve_public_samples(GLuint framebuffer)
         glBindFramebuffer(GL_READ_FRAMEBUFFER, destination);
         GLubyte pixels[GL_RESOLVE_SIZE * GL_RESOLVE_SIZE][4];
         const GLubyte untouched[] = {0, 255, 0, 255}, dark[] = {0, 0, 0, 0}, covered[] = {128, 0, 0, 96};
+        const GLubyte sample_rate_colors[][4] = {{32, 32, 32, 128}, {32, 64, 80, 128}};
         const GLubyte center_colors[][4] = {{96, 0, 0, 64}, {159, 0, 0, 64}};
         glReadPixels(0, 0, GL_RESOLVE_SIZE, GL_RESOLVE_SIZE, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         assert(glGetError() == GL_NO_ERROR);
@@ -344,6 +365,8 @@ static void resolve_public_samples(GLuint framebuffer)
                         expected = (x == 2 || x == 3) && y > 1 ? center_colors[x - 2] : dark;
                     else if (public_sample_case == GL_SAMPLE_TEXTURE_DRAW)
                         expected = public_color_texels[((y - 1) / 2) * 2 + (x - 1) / 2];
+                    else if (public_sample_case == GL_SAMPLE_RATE_DRAW)
+                        expected = sample_rate_colors[public_sample_count == 4];
                     else
                         expected = x < first_covered_column ? dark : covered;
                 }
@@ -443,11 +466,12 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
             public_stencil_setup();
         public_coverage_draw();
         assert(sample_expected.submits == 1 && sample_expected.waits == 1);
-        if ((!rate && public_sample_count == 4) || center) {
+        if (public_sample_count == 4 || center || (rate && public_sample_count == 2)) {
             public_sample_resolve = true;
             resolve_public_samples(framebuffer);
             assert(sample_expected.submits == 2 && sample_expected.waits == 2);
-        }
+        } else if (rate && sample_live_directory)
+            read_public_single_sample();
         glDeleteFramebuffers(1, &framebuffer);
         glDeleteRenderbuffers(ARRAY_SIZE(images), images);
         assert(glGetError() == GL_NO_ERROR);
@@ -469,8 +493,8 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
                 glsl_major, glsl_minor);
         return 2;
     }
-    if (sample_live_directory && rate)
-        printf("Public OpenGL %ux sample-rate draw completed with observed cleanup.\n", public_sample_count);
+    if (sample_live_directory && rate && public_sample_count == 1)
+        puts("Public OpenGL 1x sample-rate draw completed with device readback.");
     else if (sample_live_directory)
         printf("Public OpenGL %ux draw and resolve completed with device readback.\n", public_sample_count);
     else if (argc >= 3)
