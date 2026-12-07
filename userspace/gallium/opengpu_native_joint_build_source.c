@@ -328,6 +328,7 @@ static void state(struct opengpu_native_joint_build_source *s, unsigned index, u
     f[F(TESTS_DEPTHWRITE)] = depth->write;
     f[F(FRAGMENT_VERSION)]=m->abi_version;f[F(FRAGMENT_IDENTITY_CONTEXT)]=s->d.context;
     f[F(FRAGMENT_IDENTITY_PASS)]=s->d.pass;f[F(FRAGMENT_IDENTITY_GENERATION)]=s->d.generation;
+    f[F(INTERPOLATIONPROGRAMVERSION)]=s->program.fragment_interpolation_version;
     f[F(FRAGMENT_SAMPLEMODE)]=s->frame.tile.sample_mode;f[F(FRAGMENT_VARYINGSLOTS)]=m->varying_slots;
     f[F(FRAGMENT_COLORSLOTS)]=m->color_slots;f[F(FRAGMENT_COLORMASK)]=m->output_color_mask;
     for(unsigned i=0;i<4;i++)f[F(FRAGMENT_COLORTYPES0)+i]=m->color_types[i];

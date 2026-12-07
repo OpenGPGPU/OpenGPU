@@ -15,6 +15,7 @@
 #include "opengpu_native_uniform_snapshot.h"
 #include "opengpu_native_advanced_blend_gfs.h"
 #include "opengpu_typed_fragment_state_abi.h"
+#include "opengpu_native_sample_transport_abi.h"
 #include "opengpu_compute_texture_format_info.h"
 #include "opengpu_native_binned_abi.h"
 #include "opengpu_private_snapshot.h"
@@ -336,9 +337,12 @@ static bool jg_fragment_semantics(const void *f,
 {
     u32 payload=jg_get(f,JF(VERSION)),blend=jg_get(f,JF(BLEND_VERSION));
     u32 abi=jg_get(f,JF(FRAGMENT_VERSION));
+    u32 interpolation=jg_get(f,JF(INTERPOLATIONPROGRAMVERSION));
     u32 varyings=jg_get(f,JF(FRAGMENT_VARYINGSLOTS)),colors=jg_get(f,JF(FRAGMENT_COLORSLOTS));
     u64 centroid=jg_wide(f,JF(FRAGMENT_CENTROIDMASK));
-    if(jg_get(f,JF(TESTS_VERSION))!=1 ||
+    if((interpolation && (!s->profile.sample_inputs ||
+        interpolation!=OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION)) ||
+        jg_get(f,JF(TESTS_VERSION))!=1 ||
         !((payload==1 && blend!=2 && blend!=3) || (payload==2 && blend==2) ||
           (s->profile.advanced_blend && payload==3 && blend==3)))return false;
     if(jg_get(f,JF(ENGINECOUNT))!=s->profile.engines || varyings>16 || colors>4 ||
@@ -394,6 +398,7 @@ static int jg_preflight(struct jg_capture *c,u32 *domain)
 {
     struct opengpu_protected_tessellation_joint_geometry_source *s=&c->s;
     u32 n=jg_get(s->job,17),stride=jg_get(s->job,20);
+    u8 fragment_rules[sizeof(opengpu_tessellation_fragment_state_word_rules)];
     int ret;
     if(!opengpu_protected_tessellation_joint_geometry_job_canonical(s->job,512,false) ||
         jg_get(s->job,24)!=s->context || jg_get(s->job,25)!=s->generation || jg_get(s->job,26)!=s->pass ||
@@ -418,13 +423,16 @@ static int jg_preflight(struct jg_capture *c,u32 *domain)
     if(!ret)ret=jg_indices(s->draw_count,&c->geometry_draw_first);
     if(!ret)ret=jg_indices(s->invocation_count,&c->geometry_invocation_first);
     if(ret)return ret;
+    memcpy(fragment_rules,opengpu_tessellation_fragment_state_word_rules,sizeof(fragment_rules));
+    if(s->profile.sample_inputs)
+        fragment_rules[JF(INTERPOLATIONPROGRAMVERSION)]=OPENGPU_TYPED_FRAGMENT_STATE_INTERPOLATIONPROGRAMVERSION_BITS;
     for(u32 i=0;i<s->state_plan_count;i++) {
         const struct opengpu_protected_tessellation_state_plan *p=&s->state_plans[i];
         if(p->reserved || p->state_handle>=s->state_plan_count || c->state_index[p->state_handle])return -EINVAL;
         c->state_index[p->state_handle]=i+1;
         const u8 *f=(const u8 *)s->states+(size_t)p->state_handle*512;
         u32 abi=jg_get(f,JF(FRAGMENT_VERSION));
-        if(!opengpu_tessellation_canonical_words_n(f,512,opengpu_tessellation_fragment_state_word_rules,128) ||
+        if(!opengpu_tessellation_canonical_words_n(f,512,fragment_rules,sizeof(fragment_rules)) ||
             jg_get(f,0)!=0x47465301u || jg_get(f,1)!=512 || jg_get(f,2)!=1 || jg_get(f,3)!=4 ||
             jg_get(f,JF(HEADER_HANDLE))!=p->state_handle || jg_get(f,JF(HEADER_CONTEXT))!=s->context ||
             jg_get(f,JF(HEADER_PASS))!=s->pass || jg_get(f,JF(HEADER_GENERATION))!=s->generation ||
@@ -868,7 +876,9 @@ int opengpu_protected_tessellation_joint_geometry_build(struct opengpu_private_s
             .capacity=128,.stage=1,.version=jg_get(f,JF(FRAGMENT_VERSION)),
             .varyings=jg_get(f,JF(FRAGMENT_VARYINGSLOTS)),.colors=jg_get(f,JF(FRAGMENT_COLORSLOTS)),
             .scalar_fpu=s->profile.scalar_fpu,.owned_uniforms=ur.present[1],
-            .geometry_inputs=true,.sample_inputs=jg_get(f,JF(FRAGMENT_VERSION))==7,
+            .geometry_inputs=true,.sample_inputs=s->profile.sample_inputs,
+            .fragment_interpolation=jg_get(f,JF(INTERPOLATIONPROGRAMVERSION))==
+                OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION,
             .geometry_pixel_mask=jg_get(f,JF(FRAGMENT_VERSION))==10 && s->profile.geometry_pixel_mask};
         if (s->textures)
             opengpu_six_stage_texture_authorize_units(&s->textures->maps[OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT],

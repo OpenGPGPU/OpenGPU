@@ -12,7 +12,8 @@ int opengpu_native_fragment_metadata_init_v3(const struct opengpu_native_fragmen
        (r->static_inputs&~INPUT_BITS)||
        (r->advanced_blend_modes&~(OPENGPU_NATIVE_ADVANCED_BLEND_EQUATIONS<<1))||
        c->thread_capacity!=128||c->varying_slots>16||
-       c->color_slots>4||c->geometry_transport!=1||c->sample_transport>1||c->geometry_pixel_mask_transport>1)return -1;
+       c->color_slots>4||c->geometry_transport!=1||c->sample_transport>1||c->geometry_pixel_mask_transport>1||
+       c->fragment_interpolation>1||(c->fragment_interpolation&&!c->sample_transport))return -1;
     m.requires_sample_owner=!!(r->static_inputs&OPENGPU_FRAGMENT_V3_SAMPLE_INPUTS);
     if((m.requires_sample_owner&&!c->sample_transport)||
        (m.requires_sample_owner&&c->geometry_pixel_mask_transport))return -1;
@@ -57,7 +58,9 @@ static int le(FILE *f,uint32_t w)
 { unsigned char b[4]={(unsigned char)w,(unsigned char)(w>>8),(unsigned char)(w>>16),(unsigned char)(w>>24)};return fwrite(b,1,4,f)==4?0:-1; }
 int opengpu_native_fragment_write_v3(const char *path,const struct opengpu_native_fragment_program_v3 *p)
 {
-    if(!path||!p||!p->words||p->words>512||!opengpu_native_fragment_metadata_valid_v3(&p->metadata))return -1;
+    /* The diagnostic OGNSF003 container has no interpolation state word. */
+    if(!path||!p||!p->words||p->words>512||p->interpolation_version||
+       !opengpu_native_fragment_metadata_valid_v3(&p->metadata))return -1;
     const struct opengpu_native_fragment_metadata_v2 *m=&p->metadata;
     uint32_t h[42]={3,m->abi_version,m->input_arrays,m->array_stride,m->prefix_bytes,m->used_sysvals,
         m->output_color_mask,m->writes_depth,m->writes_sample_mask,m->requires_sample_owner,
@@ -117,7 +120,8 @@ int opengpu_native_fragment_compile_checked_texture_v3(const void *tokens,unsign
 {
     struct opengpu_native_fragment_program_v3 p={0};struct opengpu_native_uniform_program machine;
     if(!out||opengpu_native_fragment_metadata_init_v3(r,c,&p.metadata)||
-       opengpu_native_fragment_emit_metadata(tokens,words,&p.metadata,&machine,texture,r->advanced_blend_modes)||
+       opengpu_native_fragment_emit_metadata(tokens,words,&p.metadata,&machine,texture,r->advanced_blend_modes,
+           c->fragment_interpolation,&p.interpolation_version)||
        !opengpu_native_fragment_metadata_valid_v3(&p.metadata))return -1;
     p.words=machine.words;memcpy(p.code,machine.code,p.words*4);*out=p;return 0;
 }

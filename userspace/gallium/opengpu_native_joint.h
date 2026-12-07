@@ -20,6 +20,7 @@ struct opengpu_native_joint_description {
     struct opengpu_native_uniform_program vertex;
     struct opengpu_native_tess_program tess[2];
     struct opengpu_native_fragment_program_v2 fragment;
+    uint32_t fragment_interpolation_version;
     struct drm_opengpu_native_program_view code[4];
     struct drm_opengpu_native_uniform_stage uniforms[4];
     struct opengpu_native_joint_component vertex_components[64];

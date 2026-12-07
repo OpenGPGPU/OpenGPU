@@ -68,7 +68,8 @@ static struct opengpu_native_joint_build_source *geometry_build_source_create(
         !opengpu_native_fragment_metadata_valid_v3(&five.fragment.metadata))
         goto fail;
     const unsigned abi = five.fragment.metadata.abi_version;
-    if (abi != 5 && !(sample_inputs && abi == 7) && !(pixel_mask && abi == 10)) {
+    if ((abi != 5 && !(sample_inputs && abi == 7) && !(pixel_mask && abi == 10)) ||
+        (five.fragment.interpolation_version && !sample_inputs)) {
         error = ENOTSUP;
         goto fail;
     }
@@ -78,6 +79,7 @@ static struct opengpu_native_joint_build_source *geometry_build_source_create(
         .vertex = five.vertex,
         .tess = {five.tess[0], five.tess[1]},
         .fragment.metadata = five.fragment.metadata,
+        .fragment_interpolation_version = five.fragment.interpolation_version,
         .code = {five.code[0], five.code[1], five.code[2], five.code[4]},
         .uniforms = {five.uniforms[0], five.uniforms[1], five.uniforms[2], five.uniforms[4]},
     };

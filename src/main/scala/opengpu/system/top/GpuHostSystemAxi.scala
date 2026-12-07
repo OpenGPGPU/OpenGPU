@@ -760,6 +760,10 @@ class GpuHostSystemAxi(
         )
       )
     }
+    val jointGeometryInterpolation =
+      jointTessellationGeometryNative && tessellationSampleShading && nativeBinnedGraphics.exists(
+        _.fragmentInterpolation
+      )
     val jointGeometryTessellation = Option.when(jointTessellationGeometryNative) {
       val n = nativeBinnedGraphics.get
       TessellationPatchReplyQualification.withPort(io.jointPatchReplies)(
@@ -786,7 +790,8 @@ class GpuHostSystemAxi(
             geometryMaskControl = jointGeometryMaskControl,
             transformFeedback = jointGeometryFeedback,
             checkedTextures = jointGeometryCheckedTextures,
-            groupedTexture = jointGeometryCheckedTextures
+            groupedTexture = jointGeometryCheckedTextures,
+            fragmentInterpolationAvailable = jointGeometryInterpolation
           )
         )
       )
@@ -816,7 +821,8 @@ class GpuHostSystemAxi(
               tessellationImageAvailable = tessellationFragmentImages,
               evaluationPatchAvailable = jointTessellationNative || jointTessellationGeometryNative,
               tessellationInfoAvailable = jointTessellationNative || jointTessellationGeometryNative,
-              fragmentInterpolationAvailable = nativeBinnedGraphics.exists(_.fragmentInterpolation)
+              fragmentInterpolationAvailable = nativeBinnedGraphics.exists(_.fragmentInterpolation),
+              tessellationFragmentInterpolationAvailable = jointGeometryInterpolation
             )
           )
         )

@@ -3,6 +3,7 @@
 
 import functools
 from fractions import Fraction
+from itertools import product
 import math
 import operator
 import struct
@@ -1042,8 +1043,9 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     elif attachment_version == 2:
         compressed_fragment_line = checked_texture_graph(memory, satp, identity, geometry, words, row)
     gng = words(geometry[12], 256)
-    output_topology = 2 if 'depth' in row else int(row.get('wideRasterShape') == 'line')
-    output_vertices = 3 if 'depth' in row else 2
+    triangle_output = 'depth' in row or row.get('jointSampleInputs', False)
+    output_topology = 2 if triangle_output else int(row.get('wideRasterShape') == 'line')
+    output_vertices = 3 if triangle_output else 2
     require(gng[:6] == (0x474e4701, 1024, 1, *identity) and
             gng[6:10] == (1 if point else 3 if domain else 2, 1, output_topology, output_vertices) and
             gng[14:16] == (16, 1) and gng[23] == 2, 'published GS program changed topology or uniform ABI')
@@ -1063,6 +1065,11 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     fragment_abi = 7 if row.get('jointSampleInputs', False) else (10 if pixel_mask or abi10_profile else 5)
     require(state[0] == 0x47465301 and state[56] == fragment_abi and
             state[39] == sample_mode and state[118] == 1, 'published GFS lost its GS-linked ABI or sample mode')
+    if row.get('jointSampleInputs', False):
+        fragment_words = struct.unpack(f'<{len(code[4]) // 4}I', code[4])
+        selectors = {(word >> 12) & 7 for word in fragment_words if word & 0x7f == 0x2b and word >> 26 == 34}
+        require(state[117] == 1 and {0, 2, 3} <= selectors,
+                'original fragment GEM or protected GFS lost the center, sample or offset query')
     if indexed_blend:
         verify_indexed_blend_state(frame, state)
     if advanced_blend:
@@ -1752,11 +1759,18 @@ def advanced_hsl(mode, source, destination):
     return adjusted
 
 
-def advanced_blend_sample(mode, srgb, destination=None, *, sample=None):
+def advanced_blend_sample(mode, srgb, destination=None, *, sample_location=None):
     signature = functools.reduce(operator.xor, STAGE_SUMS)
     red, = struct.unpack('<f', struct.pack('<I', 0x3e400000 | (signature & 7)))
-    green, blue = ((0.375, 0.0625) if sample is None else
-                   (0.375 if sample & 2 else 0.125, sample * 0.125))
+    green, blue = 0.375, 0.0625
+    if sample_location is not None:
+        pixel_x, sample = sample_location
+        # The triangle's varying is 1/8 at window x=1 and 3/8 at x=3.
+        position_y = (1, 1, 3, 3)[sample] / 4
+        selected_x = (1, 3, 1, 3)[sample ^ 1] / 4
+        center = 0.125 + (pixel_x - 0.5) * 0.125
+        green = 0.125 + (pixel_x + selected_x - 1) * 0.125 + center * 0.125 + position_y * 0.0625
+        blue = (center + (position_y - 0.5) * 0.125) * 0.5 + sample * 0.125
     source = (red, green, blue, 0.5)
     if destination is None:
         destination = advanced_blend_clear(srgb)
@@ -1777,13 +1791,15 @@ def verify_advanced_blend_image(actual, mode, srgb, previous=None, *, joint_samp
     clear = advanced_blend_clear(srgb)
     size = len(clear)
     samples = 4
-    pixel = (POINT_Y * IMAGE_WIDTH + POINT_X) * samples
+    pixels = ((1, 1), (2, 1), (1, 2)) if joint_sample_inputs else ((POINT_X, POINT_Y),)
     untouched = bytearray(actual)
-    for sample in (0, 2):
-        offset = (pixel + sample) * size
+    for (x, y), sample in product(pixels, (0, 2)):
+        offset = ((y * IMAGE_WIDTH + x) * samples + sample) * size
         destination = previous[offset:offset + size] if previous is not None else clear
-        shaded = advanced_blend_sample(mode, srgb, destination, sample=sample if joint_sample_inputs else None)
+        shaded = advanced_blend_sample(mode, srgb, destination,
+                                       sample_location=(x, sample) if joint_sample_inputs else None)
         observed = actual[offset:offset + size]
+        location = (x, y, sample) if joint_sample_inputs else sample
         if srgb:
             require(observed == shaded, f'advanced {mode} sRGB sample {sample} differs: {observed.hex()} != {shaded.hex()}')
         else:
@@ -1793,7 +1809,7 @@ def verify_advanced_blend_image(actual, mode, srgb, previous=None, *, joint_samp
             # composed RGB operation order. Alpha stays exact.
             require(actual_words[3] == expected_words[3] and all(
                 abs(got - want) <= 8 for got, want in zip(actual_words[:3], expected_words[:3])),
-                f'advanced {mode} float sample {sample} differs: {actual_words} != {expected_words}')
+                f'advanced {mode} float sample {location} differs: {actual_words} != {expected_words}')
         untouched[offset:offset + size] = clear
     require(bytes(untouched) == (clear * (IMAGE_WIDTH * IMAGE_HEIGHT * samples)).ljust(4096, b'\xa5'),
             'advanced blend changed an unshaded sample or allocation guard')

@@ -288,6 +288,7 @@ static int declaration_v2(struct build *b,const struct tgsi_full_declaration *d)
     unsigned first=d->Range.First,last=d->Range.Last,name=d->Semantic.Name,mask=d->Declaration.UsageMask;
     const bool ordinary_sample=b->v2->abi_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE;
     const bool ordinary_pixel=b->v2->abi_version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD;
+    const bool joint_sample_interpolation=b->v2->abi_version==7&&b->fragment_interpolation;
     const bool sample_inputs=ordinary_sample||b->v2->abi_version==7||b->v2->abi_version==9;
     if(!d->Declaration.Semantic||last>=32||first>last||!mask||d->Semantic.StreamX||d->Semantic.StreamY||
        d->Semantic.StreamZ||d->Semantic.StreamW)return -1;
@@ -318,9 +319,11 @@ static int declaration_v2(struct build *b,const struct tgsi_full_declaration *d)
                     uint64_t bits=(uint64_t)mask<<(4*index);
                     if(mode==TGSI_INTERPOLATE_CONSTANT)b->v2->flat_mask|=bits;
                     if(loc==TGSI_INTERPOLATE_LOC_CENTROID){
-                        if(ordinary_sample)b->sampled_centroid_varyings|=bits;
+                        if(ordinary_sample||joint_sample_interpolation)b->sampled_centroid_varyings|=bits;
                         else b->v2->centroid_mask|=bits;
                     }
+                    if(joint_sample_interpolation&&mode==TGSI_INTERPOLATE_PERSPECTIVE&&
+                       loc==TGSI_INTERPOLATE_LOC_CENTER)b->center_inputs|=bits;
                     if(ordinary_sample&&loc==TGSI_INTERPOLATE_LOC_SAMPLE)b->sample_varyings|=bits;
                 }else if(name==TGSI_SEMANTIC_PCOORD){
                     /* Actual Mesa ESSL PointCoord is PCOORD/PERSPECTIVE at
@@ -455,7 +458,7 @@ static int source_v2(struct build *b,unsigned file,unsigned i,unsigned c,unsigne
         bit=OPENGPU_FRAGMENT_VARYING;
         b->p.varying_mask|=component;
         if(b->sampled_centroid_varyings&component){
-            /* ABI6's ordinary arrays carry sample-location values. */
+            /* Per-sample arrays carry sample-location values. */
             b->v2->used_sysvals|=bit;
             interpolate(b,interpolation_centroid,array-6,to,0);
             return 0;
@@ -898,7 +901,8 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     struct opengpu_native_uniform_program *out,unsigned next_stage,
     struct opengpu_native_fragment_metadata_v2 *v2,
     const struct opengpu_native_tess_texture_link *texture,bool fragment_interpolation,
-    struct opengpu_native_ordinary_fragment *ordinary, unsigned advanced_blend_modes)
+    struct opengpu_native_ordinary_fragment *ordinary, unsigned advanced_blend_modes,
+    uint32_t *interpolation_version)
 {
     struct build b = {.payload_offset = -1}; struct tgsi_parse_context parse; int ended = 0;
     unsigned observed_blend_modes = 0;
@@ -976,21 +980,24 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         ordinary->center_varyings=b.default_varyings&~(b.sample_varyings|v2->flat_mask);
         ordinary->interpolation_version=b.interpolation_version;
     }
+    if(interpolation_version)*interpolation_version=b.interpolation_version;
     *out = b.p; return 0;
 }
 
 static int emit_next(const void *tokens,const struct opengpu_native_uniform_layout *layout,
     struct opengpu_native_uniform_program *out,unsigned next_stage)
-{ return emit_mode(tokens,layout,out,next_stage,NULL,NULL,false,NULL,0); }
+{ return emit_mode(tokens,layout,out,next_stage,NULL,NULL,false,NULL,0,NULL); }
 int opengpu_native_fragment_emit_metadata(const void *tokens,unsigned token_words,
     struct opengpu_native_fragment_metadata_v2 *metadata,struct opengpu_native_uniform_program *out,
-    const struct opengpu_native_tess_texture_link *texture, unsigned advanced_blend_modes)
+    const struct opengpu_native_tess_texture_link *texture, unsigned advanced_blend_modes,
+    bool fragment_interpolation, uint32_t *interpolation_version)
 {
     struct tgsi_header h;
     if(!tokens||!metadata||!out||token_words<3||token_words>4098)return -1;
     memcpy(&h,tokens,4);if(h.HeaderSize!=2||h.BodySize!=token_words-2)return -1;
     struct opengpu_native_uniform_layout layout={1,128,0,metadata->varying_slots,metadata->color_slots};
-    return emit_mode(tokens,&layout,out,0,metadata,texture,false,NULL,advanced_blend_modes);
+    return emit_mode(tokens,&layout,out,0,metadata,texture,fragment_interpolation,NULL,advanced_blend_modes,
+        interpolation_version);
 }
 
 static int compile_ordinary_fragment(const void *tokens,unsigned token_words,unsigned version,
@@ -1018,7 +1025,7 @@ static int compile_ordinary_fragment(const void *tokens,unsigned token_words,uns
         .requires_sample_owner=per_sample,.thread_capacity=sample.capacity,
         .varying_slots=layout.varyings,.color_slots=layout.colors}};
     struct opengpu_native_uniform_program program;
-    if(emit_mode(tokens,&layout,&program,0,&compiled.program.metadata,textures,fragment_interpolation,&compiled,0))return -1;
+    if(emit_mode(tokens,&layout,&program,0,&compiled.program.metadata,textures,fragment_interpolation,&compiled,0,NULL))return -1;
     if(center_inputs&~compiled.center_varyings)return -1;
     compiled.program.metadata.flat_mask&=program.varying_mask;
     compiled.program.metadata.centroid_mask&=program.varying_mask;
@@ -1053,7 +1060,7 @@ int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token
     memcpy(&h,tokens,4);
     if(h.HeaderSize!=2||h.BodySize!=token_words-2)return -1;
     struct opengpu_native_uniform_layout layout={1,128,0,c->varying_slots,c->color_slots};
-    if(emit_mode(tokens,&layout,&program,0,&p.metadata,NULL,false,NULL,0)||!opengpu_native_fragment_metadata_valid_v2(&p.metadata))return -1;
+    if(emit_mode(tokens,&layout,&program,0,&p.metadata,NULL,false,NULL,0,NULL)||!opengpu_native_fragment_metadata_valid_v2(&p.metadata))return -1;
     p.words=program.words;memcpy(p.code,program.code,p.words*4);*out=p;return 0;
 }
 static int compile_next(const void *tokens, unsigned stage,
@@ -1093,7 +1100,7 @@ static int compile_next(const void *tokens, unsigned stage,
     }
     tgsi_parse_free(&parse);
     if (failed || (next_stage != PIPE_SHADER_FRAGMENT && next_count != 1) ||
-        emit_mode(tokens, &layout, &program, next_stage, NULL, texture, false, NULL, 0)) return -1;
+        emit_mode(tokens, &layout, &program, next_stage, NULL, texture, false, NULL, 0, NULL)) return -1;
     *out_layout = layout; *out_program = program; return 0;
 }
 

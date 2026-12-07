@@ -15,7 +15,8 @@ class TessellationImageBankMux(
     shared: SharedCuShaderConfig,
     engines: Int,
     payload: Option[ShaderPayloadConfig],
-    fragmentImageAvailable: Boolean = false
+    fragmentImageAvailable: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   require(engines >= 1 && engines <= 4)
   private val sharedConfig = shared; private val payloadConfig = payload
@@ -29,7 +30,8 @@ class TessellationImageBankMux(
           p,
           sharedConfig,
           payloadConfig,
-          fragmentImageAvailable = fragmentImageAvailable
+          fragmentImageAvailable = fragmentImageAvailable,
+          fragmentInterpolationAvailable = fragmentInterpolationAvailable
         )
       )
     )
@@ -41,7 +43,8 @@ class TessellationImageBankMux(
           p,
           sharedConfig,
           payloadConfig,
-          fragmentImageAvailable = fragmentImageAvailable
+          fragmentImageAvailable = fragmentImageAvailable,
+          fragmentInterpolationAvailable = fragmentInterpolationAvailable
         )
       )
     )

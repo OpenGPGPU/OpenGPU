@@ -804,13 +804,16 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
     var samplePlanes = 0
     var ordinarySubmit = false
     var jointSubmit = false
+    var jointInterpolation = false
     for (line <- lines) {
       if (line.matches("""\s*inst .+ of NativeRgba8TextureSharedPool(?:_\d+)? .*""")) sharedPools += 1
       if (line.matches("""\s*inst .+ of FragmentSamplePlaneSequencer(?:_\d+)? .*""")) samplePlanes += 1
       ordinarySubmit ||= line.contains("host.io.binSubmit")
       jointSubmit ||= line.contains("host.io.jointTessellationGeometrySubmit")
+      jointInterpolation ||= line.contains("io.tessellation.fragmentInterpolationVersion") &&
+        line.contains("router.io.clients[1].fragmentInterpolationVersion")
     }
-    assert(sharedPools == 1 && ordinarySubmit && jointSubmit)
+    assert(sharedPools == 1 && ordinarySubmit && jointSubmit && jointInterpolation)
     // Chisel shares each rasterizer definition across the four engines.
     assert(samplePlanes == 2)
   }

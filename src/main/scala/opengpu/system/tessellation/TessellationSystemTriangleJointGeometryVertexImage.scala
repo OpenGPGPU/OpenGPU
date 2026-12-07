@@ -30,7 +30,8 @@ class TessellationSystemTriangleJointGeometryVertexImage(
     enabled: Boolean = false,
     transformFeedback: Boolean = false,
     checkedTextures: Boolean = false,
-    groupedTexture: Boolean = false
+    groupedTexture: Boolean = false,
+    fragmentInterpolationAvailable: Boolean = false
 ) extends Module {
   require(config.lanes == 16 && config.warps == 8 && config.xLen == 32 && shared.numComputeUnits == 2)
   require(p.input.attributes == 16 && p.input.bindings == 16 && p.varyings == 16 && f.varyings == 16 && f.colors == 4)
@@ -58,7 +59,8 @@ class TessellationSystemTriangleJointGeometryVertexImage(
       fragmentImageAvailable,
       transformFeedback,
       groupedTexture,
-      checkedTextures
+      checkedTextures,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   private val owner = Module(
@@ -124,7 +126,8 @@ class TessellationSystemTriangleJointGeometryVertexImage(
       nativeGeometryAvailable = true,
       allowEmptyStates = true,
       checkedTextures = checkedTextures,
-      groupedTexture = groupedTexture
+      groupedTexture = groupedTexture,
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
   if (groupedTexture) io.textureGroups.get <> image.io.textureGroups.get
