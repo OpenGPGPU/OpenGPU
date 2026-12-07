@@ -98,7 +98,6 @@ static void joint_init(struct joint_fixture *f,struct opengpu_device *gpu,u32 do
 #ifndef OPENGPU_JOINT_GEOMETRY_SOURCE
 #define OPENGPU_JOINT_GEOMETRY_SOURCE "../opengpu_protected_tessellation_joint_geometry.c"
 #endif
-#include "../opengpu_six_stage_texture_snapshot.c"
 #include OPENGPU_JOINT_GEOMETRY_SOURCE
 struct opengpu_kernel_launch;
 struct opengpu_command_events {u32 flags,wait_event,signal_event;};
