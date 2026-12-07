@@ -157,7 +157,7 @@ static int sources(unsigned op, bool v2, bool fragment_interpolation, bool ordin
     case TGSI_OPCODE_INTERP_CENTROID: return v2 ? 1 : -1;
     case TGSI_OPCODE_INTERP_SAMPLE: case TGSI_OPCODE_INTERP_OFFSET:
         return fragment_interpolation ? 2 : -1;
-    case TGSI_OPCODE_ADD: case TGSI_OPCODE_MUL: return 2;
+    case TGSI_OPCODE_ADD: case TGSI_OPCODE_MUL: case TGSI_OPCODE_MAX: return 2;
     case TGSI_OPCODE_UCMP: case TGSI_OPCODE_MAD: case TGSI_OPCODE_FMA: return 3;
     case TGSI_OPCODE_UADD: case TGSI_OPCODE_UMUL: case TGSI_OPCODE_XOR:
     case TGSI_OPCODE_AND: case TGSI_OPCODE_OR: case TGSI_OPCODE_SHL: case TGSI_OPCODE_USHR: return 2;
@@ -807,6 +807,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         break;
     case TGSI_OPCODE_ADD: f3 = 1; break;
     case TGSI_OPCODE_MUL: fn = 0x24; f3 = 1; break;
+    case TGSI_OPCODE_MAX: fn = 0x06; f3 = 1; break;
     case TGSI_OPCODE_UCMP: case TGSI_OPCODE_MAD: case TGSI_OPCODE_FMA: break;
     case TGSI_OPCODE_UADD: break;
     case TGSI_OPCODE_UMIN: if (!b->texture) return -1; fn = 0x04; break;

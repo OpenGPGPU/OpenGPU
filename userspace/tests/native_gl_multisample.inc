@@ -5,10 +5,12 @@ typedef void (GL_APIENTRYP gl_framebuffer_blit_fn)(GLint, GLint, GLint, GLint, G
                                                 GLbitfield, GLenum);
 typedef void (GL_APIENTRYP gl_clear_depth_fn)(double);
 typedef void (GL_APIENTRYP gl_active_stencil_face_fn)(GLenum);
+typedef void (GL_APIENTRYP gl_min_sample_shading_fn)(GLfloat);
 
 enum { GL_RESOLVE_SIZE = 6, GL_PROTECTED_DEPTH_SLOT = 4, GL_STENCIL_TEST_TWO_SIDE_EXT = 0x8910 };
 enum public_multisample_case {
     GL_SAMPLE_COVERAGE_DRAW, GL_SAMPLE_STENCIL_DRAW, GL_SAMPLE_CENTER_DRAW, GL_SAMPLE_TEXTURE_DRAW,
+    GL_SAMPLE_RATE_DRAW,
 };
 static unsigned public_sample_count;
 static enum public_multisample_case public_sample_case;
@@ -91,13 +93,19 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
         assert(public_resolve_source == public_sample_images[0] && public_resolve_destination);
     } else {
         const bool center = public_sample_case == GL_SAMPLE_CENTER_DRAW;
+        const bool rate = public_sample_case == GL_SAMPLE_RATE_DRAW;
         const unsigned raster_mask = center ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_WORD :
-            !textured && public_sample_count == 4 ? 0x1e : 0;
+            !textured && !rate && public_sample_count == 4 ? 0x1e : 0;
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_RASTERMASK_WORD] == raster_mask);
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_STENCILENABLE_WORD] ==
                (center || public_sample_case == GL_SAMPLE_STENCIL_DRAW));
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD] ==
-               (!center && !textured && public_sample_count > 1 ? 2u : 1u));
+               (!center && !textured && !rate && public_sample_count > 1 ? 2u : 1u));
+        if (rate) {
+            assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD] ==
+                   OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE);
+            assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_SAMPLEMODE_WORD] == mode);
+        }
         const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
         size_t vertex_bytes;
         public_multisample_vertices(&vertex_bytes);
@@ -139,7 +147,8 @@ static int wait_public_multisample(unsigned handle, int *status)
             native_sample_gl_textures_live(session, sample_live_directory,
                 public_fragment_textures, ARRAY_SIZE(public_fragment_textures));
         native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
-                                     public_sample_images, ARRAY_SIZE(public_sample_images), true);
+                                     public_sample_images, ARRAY_SIZE(public_sample_images),
+                                     public_sample_case != GL_SAMPLE_RATE_DRAW);
     }
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
@@ -198,8 +207,15 @@ static void public_coverage_draw(void)
 {
     const bool center = public_sample_case == GL_SAMPLE_CENTER_DRAW;
     const bool textured = public_sample_case == GL_SAMPLE_TEXTURE_DRAW;
+    const bool rate = public_sample_case == GL_SAMPLE_RATE_DRAW;
+    const bool coverage = !textured && !rate;
     const char *vertex = "attribute vec4 a0; void main(){gl_Position=a0;}";
-    const char *fragment = textured ?
+    const char *fragment = rate ?
+        "#version 120\n#extension GL_ARB_sample_shading : require\n"
+        "void main(){vec4 c=vec4(gl_SamplePosition,float(gl_SampleID)*0.25,1.0);"
+        "gl_SampleMask[0]=5;"
+        "gl_FragData[0]=c;gl_FragData[1]=c.zxyw;gl_FragData[2]=c.yzxw;gl_FragData[3]=c.wxyz;}" :
+        textured ?
         "uniform sampler2D colorImage, depthImage;"
         "void main(){vec2 p=gl_FragCoord.xy*0.25;"
         "vec4 c=texture2D(colorImage,p);float d=texture2D(depthImage,p).r;"
@@ -248,9 +264,19 @@ static void public_coverage_draw(void)
     glEnableVertexAttribArray(0);
 
     glEnable(GL_MULTISAMPLE_EXT);
-    if (!textured) {
+    if (coverage) {
         glEnable(GL_SAMPLE_COVERAGE);
         glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    }
+    if (rate) {
+        gl_min_sample_shading_fn minimum =
+            (gl_min_sample_shading_fn)_glapi_get_proc_address("glMinSampleShadingARB");
+        assert(minimum);
+        glEnable(GL_SAMPLE_SHADING_OES);
+        minimum(1.0f);
+        GLfloat actual;
+        glGetFloatv(GL_MIN_SAMPLE_SHADING_VALUE_OES, &actual);
+        assert(glGetError() == GL_NO_ERROR && glIsEnabled(GL_SAMPLE_SHADING_OES) && actual == 1.0f);
     }
     glSampleCoverage(center ? 0.0f : 0.25f, center ? GL_FALSE : GL_TRUE);
     if (center) {
@@ -268,7 +294,7 @@ static void public_coverage_draw(void)
     glGetFloatv(GL_SAMPLE_COVERAGE_VALUE, &fraction);
     glGetBooleanv(GL_SAMPLE_COVERAGE_INVERT, &invert);
     assert(fraction == (center ? 0.0f : 0.25f) && invert == (center ? GL_FALSE : GL_TRUE) &&
-           glIsEnabled(GL_SAMPLE_COVERAGE) == !textured && glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE) == !textured);
+           glIsEnabled(GL_SAMPLE_COVERAGE) == coverage && glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE) == coverage);
     glDisable(GL_DITHER);
     glEnable(GL_DEPTH_TEST);
     glViewport(0, 0, WIDTH, HEIGHT);
@@ -336,8 +362,9 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     public_sample_count = argv[1][0] - '0';
     public_sample_case = test;
     const bool center = test == GL_SAMPLE_CENTER_DRAW;
+    const bool rate = test == GL_SAMPLE_RATE_DRAW;
     assert(test != GL_SAMPLE_TEXTURE_DRAW || (argc >= 3 && public_sample_count == 4));
-    assert(center ? argc >= 3 && public_sample_count > 1 : argc < 4 || public_sample_count == 4);
+    assert(center ? argc >= 3 && public_sample_count > 1 : rate || argc < 4 || public_sample_count == 4);
     if (argc >= 3) {
         assert(!native_sample_preflight_profile(argv[2], &sample_profile));
         assert(!center || opengpu_native_sample_center_coverage(&sample_profile.limits));
@@ -354,6 +381,10 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
     const char *ext = (const char *)glGetString(GL_EXTENSIONS);
     assert(ext && !!strstr(ext, "GL_EXT_framebuffer_multisample ") == (argc >= 3));
+    const bool sample_shading = argc >= 3 && opengpu_native_sample_center_coverage(&sample_profile.limits);
+    assert(!!strstr(ext, "GL_ARB_sample_shading ") == sample_shading);
+    if (rate && argc >= 3)
+        assert(sample_shading);
     if (test == GL_SAMPLE_STENCIL_DRAW)
         assert(strstr(ext, "GL_EXT_stencil_two_side ") && strstr(ext, "GL_EXT_stencil_wrap "));
     if (argc >= 3) {
@@ -408,7 +439,7 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
             public_stencil_setup();
         public_coverage_draw();
         assert(sample_expected.submits == 1 && sample_expected.waits == 1);
-        if (public_sample_count == 4 || center) {
+        if ((!rate && public_sample_count == 4) || center) {
             public_sample_resolve = true;
             resolve_public_samples(framebuffer);
             assert(sample_expected.submits == 2 && sample_expected.waits == 2);
@@ -428,7 +459,9 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
         assert(!native_kernel_session_destroy(session));
     }
     no_leaks();
-    if (sample_live_directory)
+    if (sample_live_directory && rate)
+        printf("Public OpenGL %ux sample-rate draw completed with observed cleanup.\n", public_sample_count);
+    else if (sample_live_directory)
         printf("Public OpenGL %ux draw and resolve completed with device readback.\n", public_sample_count);
     else if (argc >= 3)
         printf("Public OpenGL %ux sample state and original submission passed modeled retirement.\n",

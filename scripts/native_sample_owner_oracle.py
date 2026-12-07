@@ -793,6 +793,21 @@ def public_gl_textured_pixel(slot, x, y):
             bytes((d, r, g, 255)), struct.pack('<I', 0x5a800000))[slot]
 
 
+def public_gl_sample_rate_pixel(slot, samples):
+    positions = {1: ((2, 2),), 2: ((1, 1), (3, 3)), 4: ((1, 1), (3, 1), (1, 3), (3, 3))}
+    outputs = ((0, 1, 2, 3), (2, 0, 1, 3), (1, 2, 0, 3), (3, 0, 1, 2))
+    pixel = bytearray()
+    for sample, (x, y) in enumerate(positions[samples]):
+        if not (0b0101 & (1 << sample)):
+            pixel.extend(struct.pack('<I', 0x5affffff) if slot == 4 else bytes(4))
+        elif slot == 4:
+            pixel.extend(struct.pack('<I', 0x5a800000))
+        else:
+            components = (x, y, sample, 4)
+            pixel.extend(round(components[index] * 255 / 4) for index in outputs[slot])
+    return bytes(pixel)
+
+
 def verify_public_gl_texture_inputs(initial, space, writable, state, catalog, inputs):
     require(isinstance(inputs, list) and len(inputs) == 2 and
             field(state, catalog, 'fragment.resources.version') == 1,
@@ -885,7 +900,7 @@ def public_gl_draw_completion(initial, returned, command, space, job, get, verte
 
 
 def verify_public_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                   *, stencil=False, center=False, textured=False, samples=4,
+                                   *, stencil=False, center=False, textured=False, sample_rate=False, samples=4,
                                    owner_profile=SAMPLE_RASTER_MASK_PROFILE):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
                                                              owner_profile=owner_profile, samples=samples)
@@ -897,7 +912,8 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
     def vertex(name):
         return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
 
-    expected_state = ((4, 2, 15, 0, 1, 1, 0, 1, 0) if textured else
+    expected_state = ((6, samples.bit_length() - 1, 15, 0, 1, 1, 0, 1, 0) if sample_rate else
+                      (4, 2, 15, 0, 1, 1, 0, 1, 0) if textured else
                       (4, samples.bit_length() - 1, 15, 1, 1, 1, 6, 1, 1) if center else
                       (4, 2, 15, 0x1e, 2, 1, 0, 1, int(stencil)))
     require(tuple(field(state, sc, name) for name in (
@@ -944,17 +960,20 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
         span = public_multisample_writable(space, writable, base, get(view + 'LIMIT'))
         stencil_slot = stencil and slot == 4
         row_bytes = 16 * samples
-        require(span == (physical, physical + 192 + row_bytes) and size >= 256 and
+        pitch = row_bytes if samples == 1 and slot == 4 else 64
+        extent = 3 * pitch + row_bytes
+        require(span == (physical, physical + extent) and size >= (extent if sample_rate else 256) and
                 tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'STORE')) ==
-                (4, 4, 64, 1, 1), f'wrong original GL multisample image at slot {slot}')
+                (4, 4, pitch, 1, 1), f'wrong original GL multisample image at slot {slot}')
         before = public_multisample_stencil(False) if stencil_slot else clear * (16 * samples)
         expected = (b''.join(public_gl_textured_pixel(slot, x, y) * samples for y in range(4) for x in range(4))
                     if textured else
                     b''.join(public_center_pixel(slot, x, y) * samples for y in range(4) for x in range(4))
                     if center else public_multisample_stencil(True) if stencil_slot else
+                    public_gl_sample_rate_pixel(slot, samples) * 16 if sample_rate else
                     public_multisample_pixels(clear, shade, stencil))
         for y in range(4):
-            start = physical + y * 64
+            start = physical + y * pitch
             row = slice(y * row_bytes, (y + 1) * row_bytes)
             allowed.append((start, start + row_bytes))
             require(initial.read(start, row_bytes) == before[row], f'wrong GL clear at slot {slot}, row {y}')
