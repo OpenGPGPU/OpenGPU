@@ -435,30 +435,47 @@
 ### P20–P25 联合验证
 
 按依赖顺序在一个 topic 分支上准备源码，保留各项逻辑提交。先用原 Mesa
-前端和 Gallium/DRM 捕获做聚焦预检，再从同一个源码提交构建本批次需要的
-模型。每种配置编译一次，依次运行该配置覆盖的用例，并使用既有工具校验
-RTL、执行器与源码绑定。固定同一份 Mesa 工具链。相关软件变化只重建受影响的
-producer 和执行器。RTL、配置或其他已绑定输入变化时，按既有校验重建受影响的模型。
+前端和 Gallium/DRM 捕获做聚焦预检。统一的双 CU Verilator 模型编译一次，
+GSS6 和 GJP5 的回放依次使用同一个可执行文件。固定同一份 Mesa 工具链并校验
+RTL、执行器与源码的绑定。相关软件变化只重建受影响的 producer 和执行器。
+RTL、配置或其他已绑定输入变化时，按既有校验重建受影响的模型。
 
-| 中间验证配置 | 同批次用例 |
+| 提交路径 | 同批次用例 |
 |---|---|
 | GSS6 | P20 普通 OpenGL/Gallium 逐样本和插值、遮罩、深度、MRT 与 resolve，以及 P24 和 P25 的普通绘制、资源查询与公开 API 用例 |
 | GJP5 启用高级混合 | P21 高级混合和 indexed MRT，P22 五阶段纹理，P23 压缩格式与故障恢复，P24 联合光栅状态，P25 多阶段资源极限与组合 |
 
-中间验证模型从同一源码提交各自生成。最终目标配置须同时提供逐样本与联合几何传输，
-在同一个双 CU DUT 上验证两条提交路径、允许组合的片元状态及共享资源的退役和清理。
-公开 API、正确性和 640×480、60 FPS 仍按各工作包的原验收条件计数。批次完成相关本地
-验证后走受保护的 PR 流程。[GSS6 构建和回放](SAMPLE_RATE_SHADING.md#public-opengl-center-rasterization-into-multisample-buffers) ·
-[GJP5 构建和回放](NATIVE_ADVANCED_BLEND_ABI.md#protected-gallium-advanced-blending)
+双 CU、640×480 的断言开启模型保留四个引擎和 128 KiB L2。一次复位后的
+联合探测验证了包含 GCR1、GSS6 和 GJP5 的 116 个发现字及五个辅助寄存器，
+普通入口从同一个可执行文件验证了它使用的 112 个发现字。Linux 探测和 Gallium
+的 CPU 测试拒绝错误的逐样本版本及缺少高级混合的联合配置。
 
-统一候选配置同时发布 GCR1、GSS6 和启用高级混合的 GJP5 发现记录，并保留
-双 CU、四个引擎和原有全容量配置。小帧 RTL 展开验证两条提交路径接入同一个纹理池。
-Linux 探测和 Gallium 的 CPU 测试接受准确的组合记录，并拒绝错误的逐样本版本或
-缺少高级混合的联合配置。当前联合几何逐绘制仍使用像素频率 ABI 10。整机交替执行
-及单笔联合绘制中的逐样本着色待验收。
+同一份 Verilator 可执行文件先后通过两条原 Mesa/Gallium 回放。GJP5 的
+isoline PATCHES 绘制以 78,135 个服务周期完成 RGBA32F Multiply 混合，
+通过多样本像素、内存保护区及退役校验。GSS6 的 OpenGL D16 写入和 Gallium
+比较采样在同一 GSS6 上下文内分别以 25,675 和 99,856 个周期退役。原 mip、
+两次 GNY2 完成、像素读回和上下文清理均通过校验。两条路径各自启动了一次 DUT。
+模型构建使用 `bb256f58e`，回放使用 `9869fc368`。
 
-`PrepareProtectedJointOwnerHost --compact-joint-geometry-samples` 生成经验证的小帧 FIRRTL。
-同一入口的 `--joint-geometry-samples` 选择双 CU、640×480 的候选配置。
+当前 GJP5 绘制使用像素频率 ABI 10。同一上下文切换两条路径、单笔联合绘制中的
+逐样本着色、其余公开 API 和 640×480、60 FPS 仍按各工作包的原验收条件计数。
+批次完成相关本地验证后走受保护的 PR 流程。
+
+使用仓库锁定的 firtool 和 [Mesa 工具链及生产器](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)。
+`BRIDGE` 的参数向量启动 `native-gl-vertex --depth-texture {ipc}/profile.bin {ipc}`。
+
+```sh
+DUT="$PWD/.artifacts/p20-p25-owner"
+python3 -B scripts/prepare_joint_geometry_verilator.py --sample-transport \
+  --output "$DUT" --firtool "$FIRTOOL" --jobs 8 --build-memory-mib 32768
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" \
+  --ordinary-advanced-blend isoline --advanced-blend-equation multiply --timeout 10800
+python3 -B scripts/native_sample_owner_controller.py --public-gl-depth-texture \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
 
 ```sh
 sbt -batch -J-Xmx14G -Dopengpu.productQualification=0 \
