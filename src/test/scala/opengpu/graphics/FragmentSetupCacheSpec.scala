@@ -124,7 +124,7 @@ class FragmentSetupCacheSpec extends AnyFlatSpec {
             // Existing preparation exports private scratch even when inactive.
             // Consumers use it only under centroidActive. Raw offers, including
             // these scratch bits, are still checked for held-offer stability.
-            case "centroidWeights" | "centroidDenominators" =>
+            case "centroidWeights" | "centroidDenominators" | "linearCentroidWeights" =>
               for (i <- 0 until 4 if a.centroidActive.peek().litValue.testBit(i))
                 same(value.asInstanceOf[Vec[Data]](i), b.elements(name).asInstanceOf[Vec[Data]](i), s"$name[$i]")
             case _ => same(value, b.elements(name), name)
@@ -165,7 +165,8 @@ class FragmentSetupCacheSpec extends AnyFlatSpec {
     simulate(new FragmentSetupCachePair) { d =>
       val t = new Driver(d)
       t.run(false); t.run(true, seed = 7, shift = 1)
-      t.run(true, mode = 2, centroid = true, seed = 17)
+      t.input(mode = 2, centroid = true, seed = 17); d.io.in.bits.linearMask.poke(1.U)
+      t.submit(); val linear = t.finish(); assert(linear._2 < linear._1)
       // Reciprocal W, flat qualifiers and all varying payload remain current
       // request state even when the pure depth/area setup key matches.
       t.input(seed = 23); d.io.in.bits.primitive.vertices(1).reciprocalW.significand.poke("hc00000".U)
