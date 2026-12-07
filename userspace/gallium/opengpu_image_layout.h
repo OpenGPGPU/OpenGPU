@@ -115,9 +115,20 @@ static inline int opengpu_gallium_compressed_sampler_format(enum pipe_format for
     }
 }
 
+static inline bool opengpu_gallium_depth16_attachment_format(enum pipe_format format,
+    enum pipe_texture_target target, unsigned samples, unsigned storage_samples, unsigned bindings)
+{
+    return format == PIPE_FORMAT_Z16_UNORM && target == PIPE_TEXTURE_2D &&
+        samples <= 1 && storage_samples <= 1 && (bindings & PIPE_BIND_DEPTH_STENCIL) &&
+        !(bindings & ~(PIPE_BIND_DEPTH_STENCIL | PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR));
+}
+
 static inline bool opengpu_gallium_sampled_mip_format(enum pipe_format format,
     enum pipe_texture_target target, unsigned samples, unsigned storage_samples, unsigned bindings)
 {
+    if ((bindings & PIPE_BIND_SAMPLER_VIEW) &&
+        opengpu_gallium_depth16_attachment_format(format, target, samples, storage_samples, bindings))
+        return true;
     if (samples > 1 || storage_samples > 1 || !(bindings & PIPE_BIND_SAMPLER_VIEW) ||
         (bindings & ~(PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR)))
         return false;
@@ -134,7 +145,9 @@ static inline bool opengpu_gallium_sampled_mip_format(enum pipe_format format,
 static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource *r,
     struct opengpu_image_layout *out)
 {
-    if (!opengpu_gallium_sampled_mip_format(r->format, r->target, r->nr_samples, r->nr_storage_samples, r->bind) ||
+    if ((!opengpu_gallium_sampled_mip_format(r->format, r->target, r->nr_samples, r->nr_storage_samples, r->bind) &&
+         !opengpu_gallium_depth16_attachment_format(r->format, r->target, r->nr_samples,
+             r->nr_storage_samples, r->bind)) ||
         !r->width0 || r->width0 > 2048 || !r->height0 || r->height0 > 2048 ||
         !r->array_size || r->array_size > 256 || r->last_level >= 16)
         return false;

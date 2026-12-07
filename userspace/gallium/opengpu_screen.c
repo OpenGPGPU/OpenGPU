@@ -104,6 +104,7 @@ int opengpu_native_color_format(enum pipe_format format)
 int opengpu_native_depth_format(enum pipe_format format)
 {
     switch (format) {
+    case PIPE_FORMAT_Z16_UNORM: return 1;
     case PIPE_FORMAT_Z24X8_UNORM: return 2;
     case PIPE_FORMAT_Z24_UNORM_S8_UINT: return 4;
     default: return -1;
@@ -126,6 +127,8 @@ static const struct opengpu_native_frame_limits *native_attachment_limits(struct
     enum pipe_format format, unsigned samples, unsigned bindings)
 {
     const struct opengpu_screen *gpu = oscreen(screen);
+    if (format == PIPE_FORMAT_Z16_UNORM)
+        return NULL;
     if ((bindings & PIPE_BIND_DEPTH_STENCIL) && samples > 1) {
         if (gpu->sample_frame.width && opengpu_native_depth_format(format) >= 0)
             return &gpu->sample_frame;
@@ -459,6 +462,10 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
 {
     (void)screen;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (format == PIPE_FORMAT_Z16_UNORM && (bindings & PIPE_BIND_DEPTH_STENCIL))
+        return opengpu_screen_fragment_textures(screen) &&
+            opengpu_gallium_depth16_attachment_format(format, target, sample_count,
+                storage_sample_count, bindings);
     if (sample_count > 1 && opengpu_screen_joint_textures(screen) &&
         opengpu_gallium_sampled_multisample_format(format, target, sample_count, storage_sample_count, bindings))
         return sample_count <= opengpu_screen_joint_frame_limits(screen)->samples;
@@ -597,12 +604,15 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
             !opengpu_gallium_sampled_multisample_layout(templ, &image))
             return NULL;
         bytes = image.bytes;
-    } else if (opengpu_gallium_sampled_mip_format(templ->format, templ->target, templ->nr_samples,
-                   templ->nr_storage_samples, templ->bind)) {
+    } else if (opengpu_gallium_sampled_mip_format(templ->format, templ->target,
+                   templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
+               opengpu_gallium_depth16_attachment_format(templ->format, templ->target,
+                   templ->nr_samples, templ->nr_storage_samples, templ->bind)) {
         if (!screen_is_format_supported(screen, templ->format, templ->target,
                 templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
             !opengpu_gallium_sampled_mip_layout(templ, &image))
             return NULL;
+        joint_depth = !!(templ->bind & PIPE_BIND_DEPTH_STENCIL);
         bytes = image.bytes;
     } else
 #endif
