@@ -11,11 +11,18 @@ enum { GL_RESOLVE_SIZE = 6, GL_PROTECTED_DEPTH_SLOT = 4 };
 enum public_multisample_case {
     GL_SAMPLE_COVERAGE_DRAW, GL_SAMPLE_STENCIL_DRAW, GL_SAMPLE_CENTER_DRAW, GL_SAMPLE_TEXTURE_DRAW,
     GL_SAMPLE_RATE_DRAW, GLES_SAMPLE_RATE_DRAW, GLES_SAMPLE_INTERPOLATION_DRAW,
+    GLES_SAMPLE_MINIMUM_ZERO_DRAW, GLES_SAMPLE_MINIMUM_HALF_DRAW,
 };
+
+static bool public_sample_minimum_case(enum public_multisample_case test)
+{
+    return test == GLES_SAMPLE_MINIMUM_ZERO_DRAW || test == GLES_SAMPLE_MINIMUM_HALF_DRAW;
+}
 
 static bool public_gles_sample_case(enum public_multisample_case test)
 {
-    return test == GLES_SAMPLE_RATE_DRAW || test == GLES_SAMPLE_INTERPOLATION_DRAW;
+    return test == GLES_SAMPLE_RATE_DRAW || test == GLES_SAMPLE_INTERPOLATION_DRAW ||
+           public_sample_minimum_case(test);
 }
 
 static bool public_sample_rate_case(enum public_multisample_case test)
@@ -123,8 +130,10 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD] ==
                (!center && !textured && !rate && public_sample_count > 1 ? 2u : 1u));
         if (rate) {
-            assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD] ==
-                   OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE);
+            const unsigned version = public_sample_case == GLES_SAMPLE_MINIMUM_ZERO_DRAW ?
+                OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD :
+                OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE;
+            assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD] == version);
             assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_SAMPLEMODE_WORD] == mode);
         }
         const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
@@ -147,7 +156,7 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
                 fprintf(stderr, "Public GLES interpolation emitted selector mask %#x.\n", modes);
             assert(modes == 0xf);
         }
-        if (rate) {
+        if (rate && !public_sample_minimum_case(public_sample_case)) {
             const struct drm_opengpu_compute_uniform_view *defaults = &plan->draw.fragment_uniforms.defaults;
             /* The pinned Mesa linker puts the window-position transform in the first vec4. */
             const unsigned count_offset = 4 * sizeof(uint32_t);
@@ -284,7 +293,12 @@ static void public_coverage_draw(void)
         "interpolateAtOffset(centroidValue,offset).y,1.0);"
         "c2=vec4(gl_SamplePosition,float(gl_SampleID+gl_NumSamples)*0.125,float(gl_SampleMaskIn[0])*0.0625);"
         "c3=vec4(centerValue.y,sampleValue.y,centroidValue.y,1.0);"
-        "gl_SampleMask[0]=gl_SampleMaskIn[0]&11;}" :
+        "gl_SampleMask[0]=gl_SampleMaskIn[0]&11;}" : public_sample_minimum_case(public_sample_case) ?
+        "#version 300 es\nprecision highp float;\n"
+        "layout(location=0) out vec4 c0;layout(location=1) out vec4 c1;"
+        "layout(location=2) out vec4 c2;layout(location=3) out vec4 c3;"
+        "void main(){vec2 p=gl_FragCoord.xy*0.25;vec4 c=vec4(p*p,0.25,1.0);"
+        "c0=c;c1=c.zxyw;c2=c.yzxw;c3=c.wxyz;}" :
         gles ?
         "#version 300 es\n#extension GL_OES_sample_variables : require\nprecision highp float;\n"
         "layout(location=0) out vec4 c0;layout(location=1) out vec4 c1;"
@@ -360,10 +374,12 @@ static void public_coverage_draw(void)
                                                                     "glMinSampleShadingARB");
         assert(minimum);
         glEnable(GL_SAMPLE_SHADING_OES);
-        minimum(1.0f);
+        const GLfloat fraction = public_sample_case == GLES_SAMPLE_MINIMUM_ZERO_DRAW ? 0.0f :
+            public_sample_case == GLES_SAMPLE_MINIMUM_HALF_DRAW ? 0.5f : 1.0f;
+        minimum(fraction);
         GLfloat actual;
         glGetFloatv(GL_MIN_SAMPLE_SHADING_VALUE_OES, &actual);
-        assert(glGetError() == GL_NO_ERROR && glIsEnabled(GL_SAMPLE_SHADING_OES) && actual == 1.0f);
+        assert(glGetError() == GL_NO_ERROR && glIsEnabled(GL_SAMPLE_SHADING_OES) && actual == fraction);
     }
     glSampleCoverage(center ? 0.0f : 0.25f, center ? GL_FALSE : GL_TRUE);
     if (center) {
@@ -438,6 +454,23 @@ static void read_public_single_sample(void)
     }
 }
 
+static void public_minimum_readback(unsigned x, unsigned y, GLubyte pixel[4])
+{
+    const bool per_sample = public_sample_case == GLES_SAMPLE_MINIMUM_HALF_DRAW;
+    const unsigned origin[] = {4 * x, 4 * y};
+    for (unsigned i = 0; i < ARRAY_SIZE(origin); ++i) {
+        /* The shader squares the window position divided by four. Use
+         * sixteenths to evaluate its two X or Y sample locations exactly. */
+        const unsigned low = origin[i] + (per_sample ? 1 : 2);
+        const unsigned high = origin[i] + (per_sample ? 3 : 2);
+        const unsigned a = (low * low * 255 + 128) / 256;
+        const unsigned b = (high * high * 255 + 128) / 256;
+        pixel[i] = (a + b + 1) / 2;
+    }
+    pixel[2] = 64;
+    pixel[3] = 255;
+}
+
 static void resolve_public_samples(GLuint framebuffer, bool gles)
 {
     gl_framebuffer_blit_fn blit = (gl_framebuffer_blit_fn)_glapi_get_proc_address(gles ?
@@ -473,15 +506,18 @@ static void resolve_public_samples(GLuint framebuffer, bool gles)
             for (unsigned x = 0; x < GL_RESOLVE_SIZE; x++) {
                 const unsigned first_covered_column = public_sample_case == GL_SAMPLE_STENCIL_DRAW ? WIDTH : 2;
                 const GLubyte *expected = untouched;
-                GLubyte interpolated[4];
+                GLubyte computed[4];
                 if (x >= origin && x < origin + WIDTH && y >= origin && y < origin + HEIGHT - 1) {
                     if (public_sample_case == GL_SAMPLE_CENTER_DRAW)
                         expected = (x == 2 || x == 3) && y > 1 ? center_colors[x - 2] : dark;
                     else if (public_sample_case == GL_SAMPLE_TEXTURE_DRAW)
                         expected = public_color_texels[((y - 1) / 2) * 2 + (x - 1) / 2];
                     else if (public_sample_case == GLES_SAMPLE_INTERPOLATION_DRAW) {
-                        public_interpolation_readback(x - origin, y - origin, interpolated);
-                        expected = interpolated;
+                        public_interpolation_readback(x - origin, y - origin, computed);
+                        expected = computed;
+                    } else if (public_sample_minimum_case(public_sample_case)) {
+                        public_minimum_readback(x - origin, y - origin, computed);
+                        expected = computed;
                     } else if (public_sample_rate_case(public_sample_case))
                         expected = sample_rate_colors[public_sample_count == 4];
                     else
@@ -593,8 +629,9 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     assert(argc >= 2 && argc <= 4 && !getenv("MESA_GL_VERSION_OVERRIDE") &&
            !getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
            !getenv("MESA_EXTENSION_OVERRIDE"));
-    assert(!strcmp(argv[1], "1") || !strcmp(argv[1], "2") || !strcmp(argv[1], "4"));
-    public_sample_count = argv[1][0] - '0';
+    const bool minimum = public_sample_minimum_case(test);
+    assert(minimum || !strcmp(argv[1], "1") || !strcmp(argv[1], "2") || !strcmp(argv[1], "4"));
+    public_sample_count = minimum ? 4 : argv[1][0] - '0';
     public_sample_case = test;
     const bool center = test == GL_SAMPLE_CENTER_DRAW;
     const bool gles = public_gles_sample_case(test);
@@ -625,8 +662,9 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     assert(glsl && sscanf(glsl, version_format, &glsl_major, &glsl_minor) == 2);
     const bool sample_glsl = gles ? glsl_major >= 3 :
         glsl_major > 1 || (glsl_major == 1 && glsl_minor >= 30);
-    const bool sample_shading =
-        sample_glsl && argc >= 3 && opengpu_native_sample_center_coverage(&sample_profile.limits);
+    const bool native_sample_shading = argc >= 3 && opengpu_native_sample_center_coverage(&sample_profile.limits);
+    assert(screen->get_param(screen, PIPE_CAP_FORCE_PERSAMPLE_INTERP) == native_sample_shading);
+    const bool sample_shading = sample_glsl && native_sample_shading;
     if (!gles)
         assert(!!strstr(ext, "GL_ARB_sample_shading ") == sample_shading);
     const bool sample_extensions = !gles ||

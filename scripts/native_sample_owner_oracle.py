@@ -881,10 +881,30 @@ def public_gles_interpolation_pixel(slot, x, y, samples):
     return bytes(pixel)
 
 
-def public_gl_sample_rate_image(slot, samples, interpolation):
-    if interpolation:
+PUBLIC_MINIMUM_SAMPLE_TESTS = ('minimum-zero', 'minimum-half')
+PUBLIC_SAMPLE_TESTS = ('rate', 'interpolation', *PUBLIC_MINIMUM_SAMPLE_TESTS)
+
+
+def public_gles_minimum_sample_pixel(slot, x, y, per_sample):
+    if slot == 4:
+        return struct.pack('<I', 0x5a800000) * 4
+    locations = sample_locations(4) if per_sample else ((.5, .5),) * 4
+    output = ((0, 1, 2, 3), (2, 0, 1, 3), (1, 2, 0, 3), (3, 0, 1, 2))[slot]
+    pixel = bytearray()
+    for dx, dy in locations:
+        color = (((x + dx) / 4) ** 2, ((y + dy) / 4) ** 2, .25, 1)
+        pixel.extend(round(color[channel] * 255) for channel in output)
+    return bytes(pixel)
+
+
+def public_gl_sample_test_image(slot, samples, sample_test):
+    if sample_test == 'rate':
+        return public_gl_sample_rate_pixel(slot, samples) * 16
+    if sample_test == 'interpolation':
         return b''.join(public_gles_interpolation_pixel(slot, x, y, samples) for y in range(4) for x in range(4))
-    return public_gl_sample_rate_pixel(slot, samples) * 16
+    require(sample_test in PUBLIC_MINIMUM_SAMPLE_TESTS and samples == 4, 'wrong public GLES minimum sample test')
+    per_sample = sample_test == 'minimum-half'
+    return b''.join(public_gles_minimum_sample_pixel(slot, x, y, per_sample) for y in range(4) for x in range(4))
 
 
 def verify_public_gl_sample_count(initial, space, description, root, writable, samples):
@@ -998,8 +1018,8 @@ def public_gl_draw_completion(initial, returned, command, space, job, get, verte
 
 
 def verify_public_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                   *, stencil=False, center=False, textured=False, sample_rate=False, samples=4,
-                                   owner_profile=SAMPLE_RASTER_MASK_PROFILE, interpolation=False):
+                                   *, stencil=False, center=False, textured=False, sample_test=None, samples=4,
+                                   owner_profile=SAMPLE_RASTER_MASK_PROFILE):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
                                                              owner_profile=owner_profile, samples=samples)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -1010,7 +1030,8 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
     def vertex(name):
         return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
 
-    expected_state = ((6, samples.bit_length() - 1, 15, 0, 1, 1, 0, 1, 0) if sample_rate else
+    version = 4 if sample_test == 'minimum-zero' else 6
+    expected_state = ((version, samples.bit_length() - 1, 15, 0, 1, 1, 0, 1, 0) if sample_test else
                       (4, 2, 15, 0, 1, 1, 0, 1, 0) if textured else
                       (4, samples.bit_length() - 1, 15, 1, 1, 1, 6, 1, 1) if center else
                       (4, 2, 15, 0x1e, 2, 1, 0, 1, int(stencil)))
@@ -1020,12 +1041,12 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
         expected_state, 'OpenGL coverage, fragment rate or test state changed')
     if textured:
         verify_public_gl_texture_inputs(initial, space, writable, state, sc, description.get('textures'))
-    if sample_rate:
+    if sample_test in ('rate', 'interpolation'):
         require(field(state, sc, 'fragment.uniforms.version') == 1, 'OpenGL gl_NumSamples has no uniform root')
         verify_public_gl_sample_count(initial, space, description,
                                       field(state, sc, 'fragment.uniforms.address'), writable, samples)
     points = ((-1, -1), (3, -1), (-1, 3))
-    if interpolation:
+    if sample_test == 'interpolation':
         verify_mixed_interpolation_program(state, sc, programs[1])
         points = ((-11 / 16, -1), (1, -1), (-11 / 16, 1))
     if stencil:
@@ -1067,7 +1088,7 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
         row_bytes = 16 * samples
         pitch = row_bytes if samples == 1 and slot == 4 else 64
         extent = 3 * pitch + row_bytes
-        require(span == (physical, physical + extent) and size >= (extent if sample_rate else 256) and
+        require(span == (physical, physical + extent) and size >= (extent if sample_test else 256) and
                 tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'STORE')) ==
                 (4, 4, pitch, 1, 1), f'wrong original GL multisample image at slot {slot}')
         before = public_multisample_stencil(False) if stencil_slot else clear * (16 * samples)
@@ -1075,7 +1096,7 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
                     if textured else
                     b''.join(public_center_pixel(slot, x, y) * samples for y in range(4) for x in range(4))
                     if center else public_multisample_stencil(True) if stencil_slot else
-                    public_gl_sample_rate_image(slot, samples, interpolation) if sample_rate else
+                    public_gl_sample_test_image(slot, samples, sample_test) if sample_test else
                     public_multisample_pixels(clear, shade, stencil))
         for y in range(4):
             start = physical + y * pitch
@@ -1249,8 +1270,8 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
 
 
 def verify_public_multisample_resolve(initial, returned, description, capture_data, observed_profile, source_allocation,
-                                      *, stencil=False, center=False, textured=False, sample_rate=False, samples=4,
-                                      owner_profile=SAMPLE_RASTER_MASK_PROFILE, same_rect=False, interpolation=False):
+                                      *, stencil=False, center=False, textured=False, sample_test=None, samples=4,
+                                      owner_profile=SAMPLE_RASTER_MASK_PROFILE, same_rect=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 0,
                                                              owner_profile=owner_profile, samples=samples, epoch=2)
     require(description['source'] == source_allocation and get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
@@ -1272,7 +1293,7 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
                 space.physical(base, length, writable=write) == offset, 'wrong clipped GL resolve image view')
         if write:
             public_multisample_writable(space, writable, base, limit)
-    expected_source = (public_gl_sample_rate_image(0, samples, interpolation) if sample_rate else
+    expected_source = (public_gl_sample_test_image(0, samples, sample_test) if sample_test else
                        b''.join(public_gl_textured_pixel(0, x, y) * samples for y in range(4) for x in range(4))
                        if textured else
                        b''.join(public_center_pixel(0, x, y) * samples for y in range(4) for x in range(4))
@@ -1291,7 +1312,7 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
     if returned is not None:
         first = 3 if stencil else 1
         for y, (start, end) in enumerate(pixels):
-            if sample_rate:
+            if sample_test:
                 row = expected_source[y * row_bytes:(y + 1) * row_bytes]
                 expected = b''.join(resolve_rgba8_pixel(row[x:x + 4 * samples], samples)
                                     for x in range(0, row_bytes, 4 * samples))
