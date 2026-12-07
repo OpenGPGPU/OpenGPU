@@ -64,6 +64,10 @@ static struct {
     bool coverage, qualifiers, forced_interpolation, array_attachments;
 } sample_expected;
 static struct {
+    unsigned handle, slot, format, bytes;
+} sample_format_views[2];
+static unsigned sample_format_case;
+static struct {
     unsigned source, destination, width, height, sample_mode, slot, format, submits;
     uint64_t source_offset, destination_offset, source_bytes, destination_bytes;
 } resolve_expected;
@@ -2143,6 +2147,47 @@ static void verify_sample_array_views(const struct drm_opengpu_submit_native_bin
     }
 }
 
+static void verify_sample_format_views(const struct drm_opengpu_submit_native_binned *request)
+{
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    assert(list && list->count == ARRAY_SIZE(sample_format_views) &&
+           list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
+    unsigned seen = 0;
+    for (unsigned entry = 0; entry < list->count; ++entry) {
+        const struct drm_opengpu_joint_texture_binding *binding = &entries[entry].binding;
+        const struct drm_opengpu_compute_texture_view *view = &binding->view;
+        const struct drm_opengpu_compute_uniform_view *texels = &binding->texels;
+        const unsigned i = binding->unit == sample_format_views[0].slot ? 0 : 1;
+        const unsigned bytes = sample_format_views[i].bytes, base_depth = i ? 2 : 1;
+        assert(binding->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT &&
+               binding->unit == sample_format_views[i].slot && !(seen & (1u << i)));
+        seen |= 1u << i;
+        assert(view->target == (i ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_3D : OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D) &&
+               view->format == sample_format_views[i].format && view->depth == base_depth &&
+               view->width == 2 && view->height == 2 && view->layers == 1 && !view->base_level &&
+               view->max_level == 1 && view->level_count == 2 && !view->compare_enable &&
+               view->mag_filter == PIPE_TEX_FILTER_LINEAR &&
+               view->min_filter == OPENGPU_TEXTURE_SAMPLER_MIN_LINEAR_MIPMAP_LINEAR);
+        assert(texels->handle == sample_format_views[i].handle && !texels->offset &&
+               texels->bytes == 128 * base_depth + bytes);
+        for (unsigned mip = 0; mip < 2; ++mip) {
+            const struct drm_opengpu_compute_texture_level *level = &view->levels[mip];
+            const unsigned extent = 2 >> mip, depth = mip ? 1 : base_depth;
+            assert(level->level == mip && level->width == extent && level->height == extent &&
+                   level->depth == depth && level->layers == 1 && level->block_bytes == bytes &&
+                   level->row_pitch == 64 && !level->layer_pitch &&
+                   level->slice_pitch == (i ? extent * 64 : 0) &&
+                   level->offset == (mip ? 128 * base_depth : 0));
+            const uint8_t *map = (const void *)(bos[texels->handle].data + level->offset);
+            for (unsigned z = 0; z < depth; ++z)
+                for (unsigned y = 0; y < extent; ++y)
+                    for (unsigned x = 0; x < extent * bytes; ++x)
+                        assert(map[z * extent * 64 + y * 64 + x] == 0x80 + 16 * mip + z);
+        }
+    }
+}
+
 static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_binned *request)
 {
     const struct opengpu_native_binned_draw *draw = (const void *)(uintptr_t)request->draws;
@@ -2150,11 +2195,14 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
     const struct opengpu_native_layered_frame *frame = (const void *)(uintptr_t)request->frame;
     const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
     const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
-    assert(request->version == (sample_expected.arrays[0] ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION :
-                                                            OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION) &&
+    const bool has_textures = sample_expected.arrays[0] || sample_format_views[0].handle;
+    assert(request->version == (has_textures ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION :
+                                               OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION) &&
            request->plan_count == 1 && request->out_syncobj);
     if (sample_expected.arrays[0])
         verify_sample_array_views(request);
+    if (sample_format_views[0].handle)
+        verify_sample_format_views(request);
     const unsigned linear = OPENGPU_NATIVE_BINNED_DRAW_LINEARMASK_WORD;
     assert(((uint64_t)draw->words[linear] | (uint64_t)draw->words[linear + 1] << 32) == sample_expected.linear_mask);
     assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD] == sample_expected.fragment_version &&
@@ -2366,7 +2414,62 @@ enum sample_draw_variant {
     SAMPLE_DRAW_FORCED_QUALIFIERS,
     SAMPLE_DRAW_SCREEN_LINEAR,
     SAMPLE_DRAW_TEXTURE_ARRAYS,
+    SAMPLE_DRAW_TEXTURE_FORMATS,
 };
+
+static void bind_sample_format_views(struct pipe_context *pipe, void *linked)
+{
+    static const enum pipe_format packed[] = {PIPE_FORMAT_R11G11B10_FLOAT, PIPE_FORMAT_R9G9B9E5_FLOAT};
+    static const unsigned packed_native[] = {OPENGPU_TEXTURE_FORMAT_R11F_G11F_B10F, OPENGPU_TEXTURE_FORMAT_RGB9_E5};
+    static const enum pipe_format snorm[] = {
+        PIPE_FORMAT_R8_SNORM, PIPE_FORMAT_R8G8_SNORM, PIPE_FORMAT_R8G8B8_SNORM, PIPE_FORMAT_R8G8B8A8_SNORM,
+    };
+    static const unsigned snorm_native[] = {
+        OPENGPU_TEXTURE_FORMAT_R8_SNORM, OPENGPU_TEXTURE_FORMAT_RG8_SNORM,
+        OPENGPU_TEXTURE_FORMAT_RGB8_SNORM, OPENGPU_TEXTURE_FORMAT_RGBA8_SNORM,
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(sample_format_views); ++i) {
+        const unsigned c = sample_format_case;
+        const enum pipe_format format = i ? snorm[c] : packed[c % ARRAY_SIZE(packed)];
+        const unsigned native = i ? snorm_native[c] : packed_native[c % ARRAY_SIZE(packed_native)];
+        const unsigned bytes = i ? c + 1 : 4;
+        const struct pipe_resource shape = {.target = i ? PIPE_TEXTURE_3D : PIPE_TEXTURE_2D, .format = format,
+            .width0 = 2, .height0 = 2, .depth0 = i ? 2 : 1, .array_size = 1, .last_level = 1,
+            .bind = PIPE_BIND_SAMPLER_VIEW};
+        struct pipe_resource *texture = pipe->screen->resource_create(pipe->screen, &shape);
+        assert(texture);
+        for (unsigned mip = 0; mip < 2; ++mip) {
+            const unsigned extent = 2 >> mip, pitch = extent * bytes;
+            const unsigned depth = mip ? 1 : shape.depth0;
+            struct pipe_box box = {.width = extent, .height = extent, .depth = 1};
+            for (unsigned z = 0; z < depth; ++z) {
+                uint8_t texels[16];
+                memset(texels, 0x80 + 16 * mip + z, sizeof(texels));
+                box.z = z;
+                pipe->texture_subdata(pipe, texture, mip, 0, &box, texels, pitch, pitch * extent);
+            }
+        }
+        const struct pipe_sampler_view template = {.format = format, .target = shape.target,
+            .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_Y,
+            .swizzle_b = PIPE_SWIZZLE_Z, .swizzle_a = PIPE_SWIZZLE_W, .u.tex = {.last_level = 1}};
+        struct pipe_sampler_view *view = pipe->create_sampler_view(pipe, texture, &template);
+        const struct pipe_sampler_state sampler = {.wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+            .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE, .wrap_r = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+            .min_img_filter = PIPE_TEX_FILTER_LINEAR, .mag_img_filter = PIPE_TEX_FILTER_LINEAR,
+            .min_mip_filter = PIPE_TEX_MIPFILTER_LINEAR, .max_lod = 1.0f};
+        void *state = pipe->create_sampler_state(pipe, &sampler);
+        const int slot = graphics_uniform_fragment_sampler_slot(linked, i ? 9 : 2);
+        assert(view && state && slot >= 0);
+        sample_format_views[i].handle = handle_of(texture);
+        sample_format_views[i].slot = slot;
+        sample_format_views[i].format = native;
+        sample_format_views[i].bytes = bytes;
+        pipe_resource_reference(&texture, NULL);
+        pipe->bind_sampler_states(pipe, PIPE_SHADER_FRAGMENT, slot, 1, &state);
+        pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, slot, 1, 0, true, &view);
+        pipe->delete_sampler_state(pipe, state);
+    }
+}
 
 static void bind_sample_texture_arrays(struct pipe_context *pipe, void *linked)
 {
@@ -2443,7 +2546,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
 {
     struct pipe_screen *screen = pipe->screen;
     const bool texture_arrays = variant == SAMPLE_DRAW_TEXTURE_ARRAYS;
-    const bool coverage = variant != SAMPLE_DRAW_RATE && !texture_arrays;
+    const bool texture_formats = variant == SAMPLE_DRAW_TEXTURE_FORMATS;
+    const bool coverage = variant != SAMPLE_DRAW_RATE && !texture_arrays && !texture_formats;
     const bool array_attachments = texture_arrays && samples == 1;
     const bool has_depth = coverage || array_attachments;
     const bool pixel_mask = variant == SAMPLE_DRAW_PIXEL_MASK;
@@ -2474,6 +2578,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         [SAMPLE_DRAW_PIXEL_MASK] = "pixel-sample-output.frag",
         [SAMPLE_DRAW_DISCARD] = "discard-depth.frag",
         [SAMPLE_DRAW_TEXTURE_ARRAYS] = "texture-arrays.frag",
+        [SAMPLE_DRAW_TEXTURE_FORMATS] = "texture-formats.frag",
     };
     path(fragment, directory, screen_linear ? "screen-linear-locations.frag" :
         qualifiers ? "sample-qualifier-locations.frag" : fragments[variant]);
@@ -2487,6 +2592,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     pipe->bind_fs_state(pipe, fs);
     if (texture_arrays)
         bind_sample_texture_arrays(pipe, linked);
+    if (texture_formats)
+        bind_sample_format_views(pipe, linked);
 
     struct pipe_framebuffer_state fb = {.width = WIDTH, .height = HEIGHT, .samples = samples,
         .nr_cbufs = coverage ? 2 : 1};
@@ -2608,6 +2715,13 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         }
         memset(sample_expected.arrays, 0, sizeof(sample_expected.arrays));
     }
+    if (texture_formats) {
+        for (unsigned i = 0; i < ARRAY_SIZE(sample_format_views); ++i) {
+            pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, sample_format_views[i].slot, 0, 1, false, NULL);
+            pipe->bind_sampler_states(pipe, PIPE_SHADER_FRAGMENT, sample_format_views[i].slot, 1, NULL);
+        }
+        memset(sample_format_views, 0, sizeof(sample_format_views));
+    }
     pipe->set_sample_mask(pipe, ~0u);
     pipe->set_vertex_buffers(pipe, 0, 0, 1, false, NULL);
     pipe_resource_reference(&vertices.resource, NULL);
@@ -2656,6 +2770,10 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     } else if (live_directory) {
         assert(live_resolve);
         sample_resolve_case(pipe, live_resolve);
+    } else if (variant == SAMPLE_DRAW_TEXTURE_FORMATS) {
+        for (sample_format_case = 0; sample_format_case < 4; ++sample_format_case)
+            sample_draw_case(pipe, sources, 4, variant, ~0u);
+        assert(sample_expected.submits == 8 && sample_expected.waits == 8);
     } else if (variant == SAMPLE_DRAW_SCREEN_LINEAR || variant == SAMPLE_DRAW_TEXTURE_ARRAYS) {
         for (unsigned samples = 1; samples <= 4; samples *= 2)
             sample_draw_case(pipe, sources, samples, variant, ~0u);
@@ -2715,6 +2833,10 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     }
     if (variant == SAMPLE_DRAW_TEXTURE_ARRAYS) {
         puts("Gallium array layer clears preserved neighboring layers and pitches; protected draw and sampling admission passed.");
+        return 0;
+    }
+    if (variant == SAMPLE_DRAW_TEXTURE_FORMATS) {
+        puts("Gallium packed float LOD and SNORM volume gradient draws passed protected admission and modeled retirement.");
         return 0;
     }
     puts("Gallium indexed sample draws passed DRM discovery, protected submission and modeled retirement at 1x, 2x and 4x.");
@@ -2815,6 +2937,8 @@ int main(int argc, char **argv)
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_SCREEN_LINEAR, NULL, 0);
     if (argc == 4 && !strcmp(argv[1], "--sample-texture-arrays-preflight"))
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_TEXTURE_ARRAYS, NULL, 0);
+    if (argc == 4 && !strcmp(argv[1], "--sample-texture-formats-preflight"))
+        return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_TEXTURE_FORMATS, NULL, 0);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--sample-resolve-live")) {
         const char *name = argc == 4 ? "rgba8" : argv[4];
         for (unsigned i = 0; i < sizeof(sample_resolves) / sizeof(sample_resolves[0]); ++i)
