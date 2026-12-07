@@ -531,12 +531,17 @@ kernel validates the original vertex program and disjoint target views and
 commits the cursor after the render fence and GTF1 pause and eviction.
 The Linux ASan/UBSan MMIO preflight exercised GSS6 capture, textures, raster
 discard, append and stale retirement recovery alongside the existing GJP
-path. The preflight uses a CPU control peer. Device capture and public GLES
-shader execution are pending.
+path. Gallium reads the committed GTF1 primitive counter for
+`PIPE_QUERY_PRIMITIVES_EMITTED`. The GJP feedback CPU preflight checked the
+count across pause and resume, rejection of a failed draw result, and a
+successful new query after resetting the target. Device capture and public
+GLES shader execution are pending.
 
 ```sh
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py
 ```
+
+[Gallium feedback CPU preflight](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#joint-gs-transform-feedback)
 
 The pinned Mesa state tracker can select the three OES sample extensions
 from GSS6's sample shading, sample variables and explicit interpolation.
@@ -547,6 +552,15 @@ Public GLES extension exposure still requires an actual GLES 3.0 context.
 Run the public GLES producer with the combined `indexed-float-depth.bin`
 profile to reproduce the negotiated context.
 [Producer setup](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes) · [Combined profile](INDEXED_DRAW_BUFFER_BLEND.md#public-opengl-indexed-blend)
+
+```sh
+"$OUT/producer/native-gl-vertex" --multisample-rate-gles 4 "$OUT/indexed-float-depth.bin"
+```
+
+This preflight reports exit status 2 on the modeled default ES 2.0 context
+with zero stream-output buffers. Its ESSL 3.00 draw checks the same sample
+ID, position, count, output mask, four color attachments and resolve as the
+desktop fixture once the default context exposes the OES sample extensions.
 
 Run the public producer without a DUT first to check availability and, once
 exposed, the original OpenGL submission. The rate fixture checks the shader's
