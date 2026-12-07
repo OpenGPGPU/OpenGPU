@@ -244,8 +244,16 @@ static int visibility_query_operate(struct opengpu_file *render_file,
             args->result = query->value;
         return 0;
     case OPENGPU_VISIBILITY_QUERY_DESTROY:
-        if (queries->active == query)
-            return -EBUSY;
+        if (queries->active == query) {
+            ret = opengpu_context_quiesce(render_file, context);
+            if (ret && context->last_fence)
+                return ret;
+            mutex_lock(&context->gpu->hw.submit_lock);
+            ret = visibility_query_finish_locked(context, NULL);
+            mutex_unlock(&context->gpu->hw.submit_lock);
+            if (queries->active)
+                return ret;
+        }
         idr_remove(&queries->objects, args->query_id);
         kfree(query);
         return 0;
