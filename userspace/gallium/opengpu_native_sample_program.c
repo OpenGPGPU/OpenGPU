@@ -17,7 +17,7 @@ struct opengpu_native_sample_program {
     struct pipe_context *context;
     struct opengpu_native_graphics_program *pixel, *sample, *sample_with_center_inputs;
     struct opengpu_native_sample_variant *pending_sample;
-    uint32_t texture_slots, shadow_slots;
+    uint32_t texture_slots, shadow_slots, texture_1d_slots;
 };
 
 enum sample_input_location {
@@ -99,6 +99,7 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
     if (can_sample) {
         program->texture_slots = sampled.texture_slots;
         program->shadow_slots = sampled.shadow_slots;
+        program->texture_1d_slots = sampled.texture_1d_slots;
     }
     if(static_sample&&!sampled.center_varyings){
         program->sample=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&sampled);
@@ -130,6 +131,7 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
             if(compiled) {
                 program->texture_slots = pixel.texture_slots;
                 program->shadow_slots = pixel.shadow_slots;
+                program->texture_1d_slots = pixel.texture_1d_slots;
                 program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&pixel);
             } else
                 errno = ENOTSUP;
@@ -163,9 +165,10 @@ struct opengpu_native_sample_program *opengpu_native_sample_program_create_textu
 }
 
 uint32_t opengpu_native_sample_program_texture_slots(const struct opengpu_native_sample_program *program,
-    uint32_t *shadow_slots)
+    uint32_t *shadow_slots, uint32_t *texture_1d_slots)
 {
     *shadow_slots = program->shadow_slots;
+    *texture_1d_slots = program->texture_1d_slots;
     return program->texture_slots;
 }
 

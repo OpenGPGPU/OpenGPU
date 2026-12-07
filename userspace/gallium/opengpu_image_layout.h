@@ -118,7 +118,7 @@ static inline int opengpu_gallium_compressed_sampler_format(enum pipe_format for
 static inline bool opengpu_gallium_depth16_attachment_format(enum pipe_format format,
     enum pipe_texture_target target, unsigned samples, unsigned storage_samples, unsigned bindings)
 {
-    return format == PIPE_FORMAT_Z16_UNORM && target == PIPE_TEXTURE_2D &&
+    return format == PIPE_FORMAT_Z16_UNORM && (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) &&
         samples <= 1 && storage_samples <= 1 && (bindings & PIPE_BIND_DEPTH_STENCIL) &&
         !(bindings & ~(PIPE_BIND_DEPTH_STENCIL | PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR));
 }
@@ -138,7 +138,8 @@ static inline bool opengpu_gallium_sampled_mip_format(enum pipe_format format,
     return ((target == PIPE_TEXTURE_CUBE_ARRAY || target == PIPE_TEXTURE_3D) && format == PIPE_FORMAT_R8G8B8A8_UNORM) ||
         (target == PIPE_TEXTURE_2D && (format == PIPE_FORMAT_R8G8B8A8_UINT || format == PIPE_FORMAT_R9G9B9E5_FLOAT)) ||
         ((target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) && format == PIPE_FORMAT_S8_UINT) ||
-        ((target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY || target == PIPE_TEXTURE_CUBE_ARRAY) &&
+        ((target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY ||
+          target == PIPE_TEXTURE_CUBE_ARRAY) &&
             format == PIPE_FORMAT_Z16_UNORM);
 }
 
@@ -157,7 +158,8 @@ static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource
     if (volume ? (!r->depth0 || r->depth0 > 256 || r->width0 > 256 || r->height0 > 256 ||
                   r->array_size != 1) : r->depth0 != 1)
         return false;
-    if ((r->target == PIPE_TEXTURE_2D && r->array_size != 1) ||
+    if ((r->target == PIPE_TEXTURE_1D && (r->height0 != 1 || r->array_size != 1)) ||
+        (r->target == PIPE_TEXTURE_2D && r->array_size != 1) ||
         (cube && r->array_size != 6) ||
         ((cube || cube_array) && (r->width0 != r->height0 || r->array_size % 6)))
         return false;

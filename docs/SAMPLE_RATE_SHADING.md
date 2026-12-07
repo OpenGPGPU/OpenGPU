@@ -1053,8 +1053,17 @@ view. Every readback row contained grayscale values 0, 128, 255 and 255,
 each with alpha 255. The oracle checked the original shader and vertex
 bytes, mip bounds, all allocation guards, both GNY2 completions, and the
 observed PTE and context cleanup. The draws retired in 25,675 and 99,856
-service cycles. Public shadow-comparison controls, public per-sample
-shader interfaces, and 640×480 at 60 FPS remain pending.
+service cycles.
+
+Linux ASan/UBSan preflight used the original OpenGL texture parameters to
+select linear `LEQUAL` and `GEQUAL` on 1D and 2D D16 textures. All four cases
+verified the sampler state, original renderable mip and protected submissions.
+The 1D path uses a one-row descriptor and also passed a nearest framebuffer
+blit into mip 1. The fixture supplies Mesa's shadow capability for this check.
+Default capability exposure and device readback for these four cases remain
+pending. Public per-sample shader interfaces and 640×480 at 60 FPS also
+remain pending.
+[Depth-texture specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_depth_texture.txt) · [Comparison specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_shadow.txt)
 
 Use the [assertion-enabled GSS6 owner](#public-opengl-center-rasterization-into-multisample-buffers)
 and the [pinned Mesa producer](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes).
@@ -1068,6 +1077,29 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-depth-texture \
   --executor-qualification "$GSS6/executors/native-sample/qualification.json" \
   --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
   --executor-checker-python "$(command -v python3)" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
+Use the combined `joint-samples.bin` profile from the public shading
+language checks to reproduce the texture parameter preflight.
+
+```sh
+for comparison in lequal gequal; do
+  "$OUT/producer/native-gl-vertex" --depth-texture-public-1d "$comparison" "$OUT/joint-samples.bin"
+  "$OUT/producer/native-gl-vertex" --depth-texture-public "$comparison" "$OUT/joint-samples.bin"
+done
+```
+
+For device readback, mount the active IPC directory for the same producer
+and pass `{ipc}/profile.bin {ipc}` after the comparison argument. Match the
+bridge target and comparison function to `TARGET` and `COMPARE` in the
+controller. This uses the shared model built for the sample qualification.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-depth-texture \
+  --depth-texture-target "$TARGET" --shadow-compare "$COMPARE" \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 

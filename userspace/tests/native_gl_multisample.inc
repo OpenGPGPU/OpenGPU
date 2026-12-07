@@ -568,6 +568,8 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
 }
 
 static unsigned depth_texture_writer, depth_draw_colors[2];
+static unsigned depth_texture_height;
+static GLenum depth_comparison;
 static struct drm_opengpu_compute_uniform_view depth_texture_view;
 static void (*draw_before_compare)(struct pipe_context *, const struct pipe_draw_info *, unsigned,
     const struct pipe_draw_indirect_info *, const struct pipe_draw_start_count_bias *, unsigned);
@@ -588,7 +590,8 @@ static int submit_depth_texture_draw(unsigned long ioctl, void *argument)
         if (view->role == OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE && view->index == 0)
             depth_draw_colors[pass] = view->gem_handle;
         if (view->role == OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE && view->index == GL_PROTECTED_DEPTH_SLOT) {
-            assert(!pass && !depth_texture_writer && view->offset == 512 && view->bytes == 200);
+            assert(!pass && !depth_texture_writer && view->offset == 64 * (depth_texture_height == 1 ? 1 : 8) &&
+                view->bytes == 64 * (depth_texture_height - 1) + WIDTH * sizeof(GLushort));
             depth_texture_writer = view->gem_handle;
         }
     }
@@ -601,10 +604,13 @@ static int submit_depth_texture_draw(unsigned long ioctl, void *argument)
         assert(entry->binding.stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && !entry->binding.unit &&
             view->format == OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16 && view->base_level == 1 &&
             view->max_level == 1 && view->level_count == 1 && view->compare_enable &&
-            view->compare_function == OPENGPU_TEXTURE_SAMPLER_COMPARE_LEQUAL);
+            view->compare_function == (depth_comparison == GL_GEQUAL ? OPENGPU_TEXTURE_SAMPLER_COMPARE_GEQUAL :
+                                                                      OPENGPU_TEXTURE_SAMPLER_COMPARE_LEQUAL));
         depth_texture_view = entry->binding.texels;
-        assert(depth_texture_view.handle == depth_texture_writer && depth_texture_view.offset == 512 &&
-            depth_texture_view.bytes == 200 && view->levels[0].row_pitch == 64);
+        assert(depth_texture_view.handle == depth_texture_writer &&
+            depth_texture_view.offset == 64 * (depth_texture_height == 1 ? 1 : 8) &&
+            depth_texture_view.bytes == 64 * (depth_texture_height - 1) + WIDTH * sizeof(GLushort) &&
+            view->levels[0].row_pitch == 64 && view->levels[0].height == depth_texture_height);
     }
     assert(!native_kernel_syncobj_register(session, request->out_syncobj));
     const int error = native_kernel_submit(session, request, NULL, NULL);
@@ -658,7 +664,18 @@ static void draw_with_gallium_comparison(struct pipe_context *pipe, const struct
     pipe->delete_sampler_state(pipe, sampler);
 }
 
-static int public_gl_depth_texture(int argc, char **argv)
+static int (*shadow_fixture_get_param)(struct pipe_screen *, enum pipe_cap);
+
+/* Exercise Mesa's compatibility API under an explicit test capability. */
+static int shadow_capable_fixture(struct pipe_screen *screen, enum pipe_cap cap)
+{
+    return cap == PIPE_CAP_TEXTURE_SHADOW_MAP ? 1 : shadow_fixture_get_param(screen, cap);
+}
+
+typedef void (GL_APIENTRYP gl_tex_image_1d_fn)(GLenum, GLint, GLint, GLsizei, GLint, GLenum, GLenum, const void *);
+typedef void (GL_APIENTRYP gl_framebuffer_texture_1d_fn)(GLenum, GLenum, GLenum, GLuint, GLint);
+
+static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum comparison)
 {
     assert((argc == 2 || argc == 3) && !getenv("MESA_GL_VERSION_OVERRIDE") &&
         !getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
@@ -668,11 +685,21 @@ static int public_gl_depth_texture(int argc, char **argv)
         sample_live_directory = argv[2];
     struct pipe_screen *screen = sample_preflight_screen();
     assert(screen && opengpu_screen_fragment_textures(screen));
+    const bool single_row = target == GL_TEXTURE_1D;
+    const bool api_comparison = comparison != GL_NONE;
+    depth_texture_height = single_row ? 1 : HEIGHT;
+    depth_comparison = comparison;
+    if (api_comparison) {
+        shadow_fixture_get_param = screen->get_param;
+        screen->get_param = shadow_capable_fixture;
+    }
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
     struct st_context_attribs attribs = {.profile = ST_PROFILE_DEFAULT, .major = 1};
     enum st_context_error error = ST_CONTEXT_SUCCESS;
     struct st_context_iface *context = st_api_create_context(&manager, &attribs, &error, NULL);
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
+    if (api_comparison)
+        assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_shadow "));
     session = sample_preflight_open_session(opengpu_gallium_context_id(context->pipe));
     assert(session);
     native_original_allocate = allocate;
@@ -688,27 +715,40 @@ static int public_gl_depth_texture(int argc, char **argv)
         mip[i] = 0x1357;
     GLuint texture;
     glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, 8, 8, 0,
-        GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, base);
-    glTexImage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT16, WIDTH, HEIGHT, 0,
-        GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, mip);
+    glBindTexture(target, texture);
+    glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, 1);
+    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    gl_framebuffer_texture_1d_fn attach_1d = NULL;
+    if (single_row) {
+        gl_tex_image_1d_fn image_1d = (gl_tex_image_1d_fn)_glapi_get_proc_address("glTexImage1D");
+        attach_1d = (gl_framebuffer_texture_1d_fn)_glapi_get_proc_address("glFramebufferTexture1D");
+        assert(image_1d && attach_1d);
+        image_1d(target, 0, GL_DEPTH_COMPONENT16, 8, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, base);
+        image_1d(target, 1, GL_DEPTH_COMPONENT16, WIDTH, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, mip);
+    } else {
+        glTexImage2D(target, 0, GL_DEPTH_COMPONENT16, 8, 8, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, base);
+        glTexImage2D(target, 1, GL_DEPTH_COMPONENT16, WIDTH, HEIGHT, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, mip);
+    }
     assert(glGetError() == GL_NO_ERROR);
 
     GLuint frames[2], colors[2];
     glGenFramebuffers(ARRAY_SIZE(frames), frames);
     glBindFramebuffer(GL_FRAMEBUFFER, frames[0]);
-    colors[0] = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, HEIGHT);
+    colors[0] = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, depth_texture_height);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colors[0]);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, texture, 1);
+    if (single_row)
+        attach_1d(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, target, texture, 1);
+    else
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, target, texture, 1);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
 
     GLuint source;
     glGenFramebuffers(1, &source);
     glBindFramebuffer(GL_FRAMEBUFFER, source);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+    if (single_row)
+        attach_1d(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, target, texture, 0);
+    else
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, target, texture, 0);
     const GLenum no_color = GL_NONE;
     glDrawBuffers(1, &no_color);
     glReadBuffer(GL_NONE);
@@ -716,17 +756,20 @@ static int public_gl_depth_texture(int argc, char **argv)
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frames[0]);
     gl_framebuffer_blit_fn blit = (gl_framebuffer_blit_fn)_glapi_get_proc_address("glBlitFramebuffer");
     assert(blit);
-    blit(0, 0, 8, 8, 0, 0, WIDTH, HEIGHT, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    blit(0, 0, 8, single_row ? 1 : 8, 0, 0, WIDTH, depth_texture_height, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, frames[0]);
-    glReadPixels(0, 0, WIDTH, HEIGHT, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, mip);
-    for (unsigned i = 0; i < ARRAY_SIZE(mip); ++i)
+    glReadPixels(0, 0, WIDTH, depth_texture_height, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, mip);
+    for (unsigned i = 0; i < WIDTH * depth_texture_height; ++i)
         assert(mip[i] == 0x2468);
     assert(glGetError() == GL_NO_ERROR);
     glDeleteFramebuffers(1, &source);
 
     const char *vertex = "attribute vec4 a0; void main(){gl_Position=a0;}";
     GLuint producer = link_gl_program(vertex, "void main(){gl_FragColor=vec4(1.0);gl_FragDepth=0.0;}", 1, NULL);
-    GLuint consumer = link_gl_program(vertex,
+    GLuint consumer = link_gl_program(vertex, single_row ?
+        "uniform sampler1DShadow depthImage;"
+        "void main(){float s=shadow1D(depthImage,vec3(gl_FragCoord.x*0.25+0.125,0.0,0.5)).r;"
+        "gl_FragColor=vec4(s,s,s,1.0);}" :
         "uniform sampler2DShadow depthImage;"
         "void main(){float s=shadow2D(depthImage,vec3(gl_FragCoord.x*0.25+0.125,0.5,0.5)).r;"
         "gl_FragColor=vec4(s,s,s,1.0);}", 1, NULL);
@@ -739,7 +782,7 @@ static int public_gl_depth_texture(int argc, char **argv)
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, (const void *)(uintptr_t)GL_ATTRIBUTE_OFFSET);
     glEnableVertexAttribArray(0);
     glDisable(GL_DITHER);
-    glViewport(0, 0, WIDTH, HEIGHT);
+    glViewport(0, 0, WIDTH, depth_texture_height);
     glClearColor(0, 0, 0, 0);
     gl_clear_depth_fn clear_depth = (gl_clear_depth_fn)_glapi_get_proc_address("glClearDepth");
     assert(clear_depth);
@@ -748,7 +791,7 @@ static int public_gl_depth_texture(int argc, char **argv)
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_ALWAYS);
     glEnable(GL_SCISSOR_TEST);
-    glScissor(0, 0, WIDTH / 2, HEIGHT);
+    glScissor(0, 0, WIDTH / 2, depth_texture_height);
     glUseProgram(producer);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glFinish();
@@ -763,14 +806,30 @@ static int public_gl_depth_texture(int argc, char **argv)
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
     glClear(GL_COLOR_BUFFER_BIT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 1);
+    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    if (api_comparison) {
+        GLint mode, func;
+        glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        if (!single_row)
+            glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(target, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+        glTexParameteri(target, GL_TEXTURE_COMPARE_FUNC, comparison);
+        glGetTexParameteriv(target, GL_TEXTURE_COMPARE_MODE, &mode);
+        glGetTexParameteriv(target, GL_TEXTURE_COMPARE_FUNC, &func);
+        assert(glGetError() == GL_NO_ERROR && mode == GL_COMPARE_REF_TO_TEXTURE && func == (GLint)comparison);
+    }
     glUseProgram(consumer);
     glUniform1i(glGetUniformLocation(consumer, "depthImage"), 0);
-    draw_before_compare = context->pipe->draw_vbo;
-    context->pipe->draw_vbo = draw_with_gallium_comparison;
+    if (!api_comparison) {
+        draw_before_compare = context->pipe->draw_vbo;
+        context->pipe->draw_vbo = draw_with_gallium_comparison;
+    }
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    context->pipe->draw_vbo = draw_before_compare;
+    if (!api_comparison)
+        context->pipe->draw_vbo = draw_before_compare;
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 2 && sample_expected.waits == 2);
     if (sample_live_directory) {
@@ -778,7 +837,8 @@ static int public_gl_depth_texture(int argc, char **argv)
         glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         for (unsigned i = 0; i < ARRAY_SIZE(pixels); ++i) {
             const unsigned column = i % WIDTH;
-            const GLubyte expected = column == 0 ? 0 : column == 1 ? 128 : 255;
+            const bool lit = (column > 1) != (comparison == GL_GEQUAL);
+            const GLubyte expected = column == 1 ? 128 : (lit ? 255 : 0);
             assert(pixels[i][0] == expected && pixels[i][1] == expected && pixels[i][2] == expected &&
                 pixels[i][3] == 255);
         }
@@ -795,6 +855,8 @@ static int public_gl_depth_texture(int argc, char **argv)
     assert(glGetError() == GL_NO_ERROR && st_api_make_current(NULL, NULL, NULL));
     context->destroy(context);
     manager.destroy(&manager);
+    if (api_comparison)
+        screen->get_param = shadow_fixture_get_param;
     screen->destroy(screen);
     for (unsigned h = 1; h < next_bo; h++)
         if (bos[h].native_owned)
@@ -802,7 +864,11 @@ static int public_gl_depth_texture(int argc, char **argv)
     assert(!native_kernel_session_destroy(session));
     native_kernel_profile_destroy(profile);
     no_leaks();
-    puts(sample_live_directory ? "OpenGL D16 draw and Gallium comparison completed with device readback." :
-        "OpenGL D16 draw and Gallium comparison passed modeled retirement.");
+    const char *result = sample_live_directory ? "completed with device readback" : "passed modeled retirement";
+    if (api_comparison)
+        printf("OpenGL %s D16 draw and API %s comparison %s.\n", single_row ? "1D" : "2D",
+               comparison == GL_GEQUAL ? "GEQUAL" : "LEQUAL", result);
+    else
+        printf("OpenGL D16 draw and Gallium comparison %s.\n", result);
     return 0;
 }

@@ -2717,12 +2717,10 @@ static struct pipe_surface *create_surface(struct pipe_context *ctx,
     struct pipe_surface *surf;
     bool native_attachment = false, mip_attachment = false;
 
-    /* Surfaces retain the backing format and select one 2D level. Only
-     * the native D16 path carries a renderable mip offset. */
+    /* Surfaces retain the backing format. The native D16 path also
+     * supports a renderable mip offset and single-row depth textures. */
     if (!ctx || !ctx->screen || !resource || !templ ||
         resource->screen != ctx->screen ||
-        (resource->target != PIPE_TEXTURE_2D &&
-         resource->target != PIPE_TEXTURE_RECT) ||
         !resource->width0 || resource->width0 > UINT16_MAX ||
         !resource->height0 ||
         resource->depth0 != 1 || resource->array_size != 1 ||
@@ -2735,6 +2733,9 @@ static struct pipe_surface *create_surface(struct pipe_context *ctx,
     native_attachment = image->joint_color || image->joint_depth;
     mip_attachment = image->joint_depth && resource->format == PIPE_FORMAT_Z16_UNORM;
 #endif
+    if (resource->target != PIPE_TEXTURE_2D && resource->target != PIPE_TEXTURE_RECT &&
+        !(resource->target == PIPE_TEXTURE_1D && mip_attachment))
+        return NULL;
     if (resource->last_level && !mip_attachment)
         return NULL;
     if (native_attachment) {
@@ -5110,7 +5111,7 @@ _Static_assert(PIPE_FUNC_NEVER == OPENGPU_TEXTURE_SAMPLER_COMPARE_NEVER &&
     PIPE_FUNC_ALWAYS == OPENGPU_TEXTURE_SAMPLER_COMPARE_ALWAYS,
     "Gallium and GXS comparison functions use the same encoding");
 
-static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool shadow,
+static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool shadow, bool single_row,
     struct opengpu_native_joint_texture_binding *binding)
 {
     const bool integer = binding->view.format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 ||
@@ -5128,7 +5129,8 @@ static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool s
         (nearest_only && (state->min_img_filter != PIPE_TEX_FILTER_NEAREST ||
             state->mag_img_filter != PIPE_TEX_FILTER_NEAREST || state->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)))
         return false;
-    const int wrap_s = joint_sampler_wrap(state->wrap_s), wrap_t = joint_sampler_wrap(state->wrap_t);
+    const int wrap_s = joint_sampler_wrap(state->wrap_s);
+    const int wrap_t = single_row ? OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_EDGE : joint_sampler_wrap(state->wrap_t);
     const int wrap_r = volume ? joint_sampler_wrap(state->wrap_r) : 0;
     if (wrap_s < 0 || wrap_t < 0 || wrap_r < 0)
         return false;
@@ -5308,7 +5310,8 @@ static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned st
         return false;
     const bool valid = opengpu_resource(texture)->image.levels ? capture_joint_mips(view, target, &binding) :
         target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D && capture_joint_simple_2d(view, &binding);
-    if (!valid || !capture_joint_sampler(&ctx->joint_samplers[stage][slot], shadow, &binding))
+    if (!valid || !capture_joint_sampler(&ctx->joint_samplers[stage][slot], shadow,
+            view->target == PIPE_TEXTURE_1D, &binding))
         return false;
     *out = binding;
     return true;
@@ -5317,8 +5320,8 @@ static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned st
 static int capture_sample_textures(const struct opengpu_context *ctx,
     struct drm_opengpu_joint_texture_bindings *list)
 {
-    uint32_t shadows;
-    const uint32_t slots = opengpu_native_sample_program_texture_slots(ctx->sample_program, &shadows);
+    uint32_t shadows, textures_1d;
+    const uint32_t slots = opengpu_native_sample_program_texture_slots(ctx->sample_program, &shadows, &textures_1d);
     if (!slots)
         return 0;
     const unsigned version = OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION;
@@ -5332,7 +5335,9 @@ static int capture_sample_textures(const struct opengpu_context *ctx,
         if (!(slots & bit))
             continue;
         struct opengpu_native_joint_texture_binding binding;
-        if (!joint_texture_binding(ctx, PIPE_SHADER_FRAGMENT, slot, slot,
+        const struct pipe_sampler_view *view = ctx->joint_views[PIPE_SHADER_FRAGMENT][slot];
+        const unsigned expected = textures_1d & bit ? PIPE_TEXTURE_1D : PIPE_TEXTURE_2D;
+        if (!view || view->target != expected || !joint_texture_binding(ctx, PIPE_SHADER_FRAGMENT, slot, slot,
                 OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D, shadows & bit, &binding)) {
             free(entries);
             errno = ENOTSUP;
@@ -6373,8 +6378,6 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
 
     if (!info || !(src = info->src.resource) || !(dst = info->dst.resource) ||
         src->screen != pipe->screen || dst->screen != pipe->screen ||
-        (src->target != PIPE_TEXTURE_2D && src->target != PIPE_TEXTURE_RECT) ||
-        (dst->target != PIPE_TEXTURE_2D && dst->target != PIPE_TEXTURE_RECT) ||
         src->nr_samples > 1 || src->nr_storage_samples > 1 ||
         dst->nr_samples > 1 || dst->nr_storage_samples > 1 ||
         info->src.level > src->last_level || info->dst.level > dst->last_level ||
@@ -6389,7 +6392,11 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
     }
     const bool depth16 = info->src.format == PIPE_FORMAT_Z16_UNORM && info->dst.format == info->src.format &&
         src->format == info->src.format && dst->format == info->dst.format;
-    if (!depth16 && (info->src.level || info->dst.level)) {
+    if ((src->target != PIPE_TEXTURE_2D && src->target != PIPE_TEXTURE_RECT &&
+         !(depth16 && src->target == PIPE_TEXTURE_1D)) ||
+        (dst->target != PIPE_TEXTURE_2D && dst->target != PIPE_TEXTURE_RECT &&
+         !(depth16 && dst->target == PIPE_TEXTURE_1D)) ||
+        (!depth16 && (info->src.level || info->dst.level))) {
         errno = EOPNOTSUPP;
         return -1;
     }

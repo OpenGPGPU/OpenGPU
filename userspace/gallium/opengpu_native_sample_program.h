@@ -12,7 +12,8 @@ struct opengpu_native_sample_program;
 struct opengpu_native_sample_program *opengpu_native_sample_program_create(struct pipe_context *,const void *,const void *);
 struct opengpu_native_sample_program *opengpu_native_sample_program_create_textured(struct pipe_context *,
     const void *,const void *);
-uint32_t opengpu_native_sample_program_texture_slots(const struct opengpu_native_sample_program *,uint32_t *shadow_slots);
+uint32_t opengpu_native_sample_program_texture_slots(const struct opengpu_native_sample_program *,
+    uint32_t *shadow_slots, uint32_t *texture_1d_slots);
 void opengpu_native_sample_program_destroy(struct opengpu_native_sample_program *);
 /* Capture the code selected by the bound Gallium minimum for this raster
  * sample mode. The program and context own the views through submission. */
