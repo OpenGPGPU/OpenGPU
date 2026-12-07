@@ -810,9 +810,33 @@ def public_gl_sample_rate_pixel(slot, samples):
         elif slot == 4:
             pixel.extend(struct.pack('<I', 0x5a800000))
         else:
-            components = (x, y, sample, 4)
-            pixel.extend(round(components[index] * 255 / 4) for index in outputs[slot])
+            components = (x * 2, y * 2, sample + samples, 8)
+            pixel.extend(round(components[index] * 255 / 8) for index in outputs[slot])
     return bytes(pixel)
+
+
+def public_gl_sample_rate_resolve_pixel(samples):
+    pixel = public_gl_sample_rate_pixel(0, samples)
+    return bytes((sum(pixel[channel::4]) + samples // 2) // samples for channel in range(4))
+
+
+def verify_public_gl_sample_count(initial, space, description, root, writable, samples):
+    defaults = description['defaults']
+    require(len(defaults) == 2 and defaults[0] is None, 'wrong OpenGL sample-count uniform stage')
+    view = defaults[1]
+    source, allocation = original_gem(initial, view['allocation'])
+    offset, size = uint(view['offset']), uint(view['bytes'])
+    require(20 <= size <= 4096 and offset % 4 == size % 4 == 0 and offset + size <= allocation,
+            'wrong original gl_NumSamples uniform window')
+    source += offset
+    words = struct.unpack('<16I', space.read(root, 64))
+    require(words[:13] == (0x47555201, 64, 1, *GALLIUM_SAMPLE_IDENTITY, 1, 0, 0, 0, 0, 0, 0) and
+            words[14:] == (1, 0), 'wrong protected gl_NumSamples fragment uniform root')
+    private = gl_uniform_snapshot(space, words[13], 31, 1, size)
+    data = initial.read(source, size)
+    require(data[16:20] == struct.pack('<I', samples) and initial.read(private, size) == data and
+            all(end <= base or start >= base + size for base in (source, private) for start, end in writable),
+            'OpenGL sample count or protected uniform permissions changed')
 
 
 def verify_public_gl_texture_inputs(initial, space, writable, state, catalog, inputs):
@@ -929,6 +953,10 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
         expected_state, 'OpenGL coverage, fragment rate or test state changed')
     if textured:
         verify_public_gl_texture_inputs(initial, space, writable, state, sc, description.get('textures'))
+    if sample_rate:
+        require(field(state, sc, 'fragment.uniforms.version') == 1, 'OpenGL gl_NumSamples has no uniform root')
+        verify_public_gl_sample_count(initial, space, description,
+                                      field(state, sc, 'fragment.uniforms.address'), writable, samples)
     points = ((-1, -1), (3, -1), (-1, 3))
     if stencil:
         for face, values in (('front', (4, 0xda, 0x0b, 0x0f, 2, 6, 5)),
@@ -1095,7 +1123,7 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
 
 
 def verify_public_multisample_resolve(initial, returned, description, capture_data, observed_profile, source_allocation,
-                                      *, stencil=False, center=False, textured=False, samples=4,
+                                      *, stencil=False, center=False, textured=False, sample_rate=False, samples=4,
                                       owner_profile=SAMPLE_RASTER_MASK_PROFILE):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 0,
                                                              owner_profile=owner_profile, samples=samples, epoch=2)
@@ -1117,7 +1145,8 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
                 space.physical(base, length, writable=write) == offset, 'wrong clipped GL resolve image view')
         if write:
             public_multisample_writable(space, writable, base, limit)
-    expected_source = (b''.join(public_gl_textured_pixel(0, x, y) * samples for y in range(4) for x in range(4))
+    expected_source = (public_gl_sample_rate_pixel(0, samples) * 16 if sample_rate else
+                       b''.join(public_gl_textured_pixel(0, x, y) * samples for y in range(4) for x in range(4))
                        if textured else
                        b''.join(public_center_pixel(0, x, y) * samples for y in range(4) for x in range(4))
                        if center else public_multisample_pixels(bytes(4), bytes((255, 0, 0, 191)), stencil))
@@ -1135,10 +1164,11 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
     if returned is not None:
         first = 3 if stencil else 1
         for y, (start, end) in enumerate(pixels):
-            expected = (b''.join(public_gl_textured_pixel(0, x, y) for x in range(4)) if textured else
+            expected = (public_gl_sample_rate_resolve_pixel(samples) * 4 if sample_rate else
+                        b''.join(public_gl_textured_pixel(0, x, y) for x in range(4)) if textured else
                         b''.join(public_center_pixel(0, x, y) for x in range(4)) if center else
                         bytes(4 * first) + bytes((128, 0, 0, 96)) * (4 - first))
-            require(returned.read(start, end - start) == expected, 'wrong resolved GL colors after late tests')
+            require(returned.read(start, end - start) == expected, 'wrong resolved GL colors')
         verify_sample_completion(returned.read(completion[0], 16384),
             {'commandId': command, 'status': 0, 'issuedDraws': 0, 'completedDraws': 0,
              'frame.images.images.tiles': 1, 'frame.images.images.status': 0,

@@ -102,7 +102,7 @@ def gl_readback_payload(after, allocations):
 
 def continued_gl_job(directory, results, bridge, running, observed, timeout, first_source,
                      first_command, satp, draw_image, draw_image_digest, *,
-                     owner_profile, samples, stencil, center, textured, depth_texture):
+                     owner_profile, samples, stencil, center, textured, sample_rate, depth_texture):
     from compute_owner_oracle import verify_continued_memory
     from native_sample_graphics_protocol import admission_bytes
 
@@ -130,7 +130,8 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
     else:
         verify_second = partial(verify_public_multisample_resolve, description=description,
             capture_data=capture_data, observed_profile=observed, source_allocation=first_source,
-            stencil=stencil, center=center, textured=textured, samples=samples, owner_profile=owner_profile)
+            stencil=stencil, center=center, textured=textured, sample_rate=sample_rate,
+            samples=samples, owner_profile=owner_profile)
         images = (description['destination'],)
     with SparseMemory(draw_image) as previous, SparseMemory(upload) as added, SparseMemory(baseline) as before:
         verify_continued_memory(previous, added, before, mappings.read_bytes(), satp)
@@ -305,7 +306,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     first_source, command_id, registers[0x14c], draw_image, draw_image_digest,
                     owner_profile=owner_profile, samples=args.samples or 4,
                     stencil=public_multisample == 'stencil', center=public_multisample == 'center',
-                    textured=public_multisample == 'textures', depth_texture=depth_texture)
+                    textured=public_multisample == 'textures', sample_rate=public_multisample == 'rate',
+                    depth_texture=depth_texture)
                 require([digest(path) for path in guarded] == identities, 'first OpenGL draw inputs changed')
                 records = 2
             atomic(directory / 'oracle-authorized.response', cleanup_authorization(records))
@@ -429,9 +431,10 @@ def main():
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_public_multisample_draw, sample_rate=True, samples=samples, owner_profile=profile),
-            context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
-        print(f'Public OpenGL {samples}x sample shading matched sample positions, IDs, output masks, color/depth '
-              'images, device retirement and context cleanup.')
+            context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=samples == 1,
+            public_multisample='rate' if samples > 1 else None)
+        print(f'Public OpenGL {samples}x sample shading matched sample counts, positions, IDs, output masks, '
+              'color/depth images and API readback, with device retirement and context cleanup.')
         return
 
     if args.public_gl_depth_texture:

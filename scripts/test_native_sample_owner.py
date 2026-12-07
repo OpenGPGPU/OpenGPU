@@ -44,6 +44,16 @@ def joint_sample_profiles():
 
 
 class SampleProtocolTests(unittest.TestCase):
+    def test_public_sample_rate_readback_includes_effective_count_and_mask(self):
+        from native_sample_owner_oracle import public_gl_sample_rate_pixel, public_gl_sample_rate_resolve_pixel
+
+        self.assertEqual(public_gl_sample_rate_pixel(0, 1), bytes((128, 128, 32, 255)))
+        self.assertEqual(public_gl_sample_rate_pixel(0, 2), bytes((64, 64, 64, 255, 0, 0, 0, 0)))
+        self.assertEqual(public_gl_sample_rate_pixel(0, 4), bytes((
+            64, 64, 128, 255, 0, 0, 0, 0, 64, 191, 191, 255, 0, 0, 0, 0)))
+        self.assertEqual(public_gl_sample_rate_resolve_pixel(2), bytes((32, 32, 32, 128)))
+        self.assertEqual(public_gl_sample_rate_resolve_pixel(4), bytes((32, 64, 80, 128)))
+
     def test_shared_bridge_binds_both_observations(self):
         sample, joint = joint_sample_profiles()
         wire = protocol.bridge_profile_bytes(sample, owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE, joint_profile=joint)

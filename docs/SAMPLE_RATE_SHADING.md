@@ -489,6 +489,21 @@ texture LOD, texture array and transform feedback support, among other checks.
 Mesa 22.3.6 also uses the desktop `ARB_gpu_shader5` capability when selecting
 the three OES sample extensions. [Producer setup](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)
 
+Run the public producer without a DUT first to check availability and, once
+exposed, the original OpenGL submission. The rate fixture checks the shader's
+`gl_NumSamples` against the framebuffer sample count and checks protected
+submission of the original draw and the 2× or 4× resolve. The device replay
+also reads back the original attachment at 1× or its scissored resolve at
+2× or 4×. Use `--public-gl-sample-rate --samples COUNT` with a bridge running
+`native-gl-vertex --multisample-rate COUNT {ipc}/profile.bin {ipc}`.
+
+A diagnostic supplied a test-only GLSL 1.30 capability and reused the
+assertion-enabled dual-CU GSS6 model at `3dc1bacc4`. The original 4× OpenGL
+draw and resolve used one context. Both commands retired, and the sample
+inputs, output mask, color and depth images, allocation guards, all 36 API
+readback pixels and context cleanup matched. The public capability check
+below uses the default Mesa context.
+
 ```sh
 PYTHONPATH=scripts python3 -B - "$OUT/joint-samples.bin" <<'PY'
 from pathlib import Path
@@ -501,7 +516,28 @@ Path(sys.argv[1]).write_bytes(bridge_profile_bytes(sample,
     owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE, joint_profile=joint))
 PY
 "$OUT/producer/native-gl-vertex" "$OUT/joint-samples.bin"
-"$OUT/producer/native-gl-vertex" --multisample-rate 4 "$OUT/joint-samples.bin"
+for samples in 1 2 4; do
+  "$OUT/producer/native-gl-vertex" --multisample-rate "$samples" "$OUT/joint-samples.bin"
+done
+```
+
+The standalone Mesa compiler also linked the mixed interpolation pair with
+the OES extensions under ESSL 3.00. Linux ASan/UBSan preflight passed its
+protected Gallium submissions at 1×, 2× and 4× and the forced 4× variant.
+This exercises the ESSL 3.00 shader and protected CPU admission. Public
+GLES context negotiation remains pending.
+
+Use the Gallium producer from the preceding section and the combined
+`joint-samples.bin` profile.
+
+```sh
+cp -R userspace/tests/native_sample_essl "$OUT/essl300"
+for stage in vert frag; do
+  sed -E 's/^#version 310 es$/#version 300 es/; s/layout\(location=1[345]\) //' \
+    "userspace/tests/native_sample_essl/sample-qualifier-locations.$stage" \
+    > "$OUT/essl300/sample-qualifier-locations.$stage"
+done
+"$OUT/build/native-five-geometry" --sample-draw-preflight "$OUT/essl300" "$OUT/joint-samples.bin"
 ```
 
 ## Raster sample masks
