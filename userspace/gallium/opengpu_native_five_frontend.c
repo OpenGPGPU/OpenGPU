@@ -24,5 +24,5 @@ struct opengpu_native_five_program *opengpu_native_five_program_create_driver(st
 {
     struct opengpu_native_five_input input = {0};
     if (opengpu_native_five_link_capture(link, &input)) { errno = EINVAL; return NULL; }
-    return opengpu_native_five_compile_driver(pipe, &input, vertices, NULL);
+    return opengpu_native_five_compile_driver(pipe, &input, vertices, OPENGPU_FRAGMENT_RATE_FROM_SHADER, NULL);
 }

@@ -172,7 +172,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
                  tessellation_mode=None, paired_recovery=False, compressed_recovery=False,
                  indexed_blend=False, advanced_blend=None,
-                 advanced_srgb=False, advanced_barrier=False, polygon_offset=False, joint_sample_inputs=False):
+                 advanced_srgb=False, advanced_barrier=False, polygon_offset=False, joint_sample_inputs=None):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     if ordinary:
@@ -1065,7 +1065,9 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     fragment_abi = 7 if row.get('jointSampleInputs', False) else (10 if pixel_mask or abi10_profile else 5)
     require(state[0] == 0x47465301 and state[56] == fragment_abi and
             state[39] == sample_mode and state[118] == 1, 'published GFS lost its GS-linked ABI or sample mode')
-    if row.get('jointSampleInputs', False):
+    if row.get('jointSampleInputs') == 'minimum':
+        require(state[117] == 0, 'forced sample interpolation unexpectedly queried pixel-center inputs')
+    elif row.get('jointSampleInputs'):
         fragment_words = struct.unpack(f'<{len(code[4]) // 4}I', code[4])
         selectors = {(word >> 12) & 7 for word in fragment_words if word & 0x7f == 0x2b and word >> 26 == 34}
         require(state[117] == 1 and {0, 2, 3} <= selectors,
@@ -1759,18 +1761,23 @@ def advanced_hsl(mode, source, destination):
     return adjusted
 
 
-def advanced_blend_sample(mode, srgb, destination=None, *, sample_location=None):
+def advanced_blend_sample(mode, srgb, destination=None, *, sample_location=None, minimum_samples=False):
     signature = functools.reduce(operator.xor, STAGE_SUMS)
     red, = struct.unpack('<f', struct.pack('<I', 0x3e400000 | (signature & 7)))
     green, blue = 0.375, 0.0625
     if sample_location is not None:
-        pixel_x, sample = sample_location
+        pixel_x, pixel_y, sample = sample_location
         # The triangle's varying is 1/8 at window x=1 and 3/8 at x=3.
         position_y = (1, 1, 3, 3)[sample] / 4
-        selected_x = (1, 3, 1, 3)[sample ^ 1] / 4
-        center = 0.125 + (pixel_x - 0.5) * 0.125
-        green = 0.125 + (pixel_x + selected_x - 1) * 0.125 + center * 0.125 + position_y * 0.0625
-        blue = (center + (position_y - 0.5) * 0.125) * 0.5 + sample * 0.125
+        if minimum_samples:
+            position_x = (1, 3, 1, 3)[sample] / 4
+            green = 0.125 + (pixel_x + position_x - 1) * 0.125 + (pixel_y + position_y - 1.125) * 0.0625
+            blue = green * 0.5
+        else:
+            selected_x = (1, 3, 1, 3)[sample ^ 1] / 4
+            center = 0.125 + (pixel_x - 0.5) * 0.125
+            green = 0.125 + (pixel_x + selected_x - 1) * 0.125 + center * 0.125 + position_y * 0.0625
+            blue = (center + (position_y - 0.5) * 0.125) * 0.5 + sample * 0.125
     source = (red, green, blue, 0.5)
     if destination is None:
         destination = advanced_blend_clear(srgb)
@@ -1797,7 +1804,8 @@ def verify_advanced_blend_image(actual, mode, srgb, previous=None, *, joint_samp
         offset = ((y * IMAGE_WIDTH + x) * samples + sample) * size
         destination = previous[offset:offset + size] if previous is not None else clear
         shaded = advanced_blend_sample(mode, srgb, destination,
-                                       sample_location=(x, sample) if joint_sample_inputs else None)
+                                       sample_location=(x, y, sample) if joint_sample_inputs else None,
+                                       minimum_samples=joint_sample_inputs == 'minimum')
         observed = actual[offset:offset + size]
         location = (x, y, sample) if joint_sample_inputs else sample
         if srgb:

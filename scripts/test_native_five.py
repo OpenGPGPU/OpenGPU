@@ -224,7 +224,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            multisample_textures=False, border_textures=False, sampler_arrays=False,
                            shadow_gather_textures=False, compressed_textures=False, compressed_format_matrix=False,
                            indexed_blend=False, advanced_blend=None, texture_extents=False, volume_extent=False,
-                           varying_capacity=False, joint_sample_inputs=False):
+                           varying_capacity=False, joint_sample_inputs=None):
     sampler_arrays = sampler_arrays or varying_capacity
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     wide_line = os.getenv('OPENGPU_TEST_WIDE_RASTER_SHAPE') == 'line'
@@ -296,7 +296,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
             sample_colors = '0.375,0.0625'
             if joint_sample_inputs:
                 text = text.replace('void main()', 'layout(location=0) smooth in float signal;\nvoid main()')
-                sample_colors = (
+                sample_colors = 'signal, signal * 0.5' if joint_sample_inputs == 'minimum' else (
                     'interpolateAtSample(signal, gl_SampleID ^ 1) + signal * 0.125 + gl_SamplePosition.y * 0.0625,'
                     'interpolateAtOffset(signal, vec2(gl_SamplePosition.y - 0.5, 0.0)) * 0.5 + float(gl_SampleID) * 0.125')
             fragment.write_text(text
@@ -570,11 +570,12 @@ gl_PrimitiveID=gl_PrimitiveIDIn;gl_Layer=0;EmitVertex();EndPrimitive();'''))
             text = geometry.read_text().replace('void main()', 'layout(location=0) smooth out float signal;\nvoid main()')
             emit = 'EmitVertex();EndPrimitive();'
             assert text.count(emit) == 1
-            geometry.write_text(text.replace(emit, '''uvec4 triangle_payload=forwarded;
+            top_signal = '0.25' if joint_sample_inputs == 'minimum' else '0.125'
+            geometry.write_text(text.replace(emit, f'''uvec4 triangle_payload=forwarded;
 gl_Position=vec4(-0.5,-0.4375,0.0,1.0);signal=0.125;EmitVertex();
 gl_Position=vec4(0.5,-0.4375,0.0,1.0);signal=0.375;forwarded=triangle_payload;
 gl_PrimitiveID=gl_PrimitiveIDIn;gl_Layer=0;EmitVertex();
-gl_Position=vec4(-0.5,0.5625,0.0,1.0);signal=0.125;forwarded=triangle_payload;
+gl_Position=vec4(-0.5,0.5625,0.0,1.0);signal={top_signal};forwarded=triangle_payload;
 gl_PrimitiveID=gl_PrimitiveIDIn;gl_Layer=0;EmitVertex();EndPrimitive();'''))
 
 def check_geometry_handoff(prefix):
@@ -686,8 +687,8 @@ def main():
                                    help='generate original fragment exports for float, sRGB and integer MRT')
     geometry_textures.add_argument('--geometry-advanced-blend', nargs='?', const='multiply', choices=ADVANCED_BLEND_EQUATIONS,
                                    help='generate an original equation-qualified float fragment output')
-    ap.add_argument('--geometry-joint-sample-inputs', action='store_true',
-                    help='use sample ID and position in the advanced blend output')
+    ap.add_argument('--geometry-joint-sample-inputs', nargs='?', const='qualifiers', choices=('qualifiers', 'minimum'),
+                    help='generate the advanced blend fixture for shader qualifiers or Gallium minimum sample shading')
     ap.add_argument('--geometry-patch-endpoints', action='store_true',
                     help='generate the original TES endpoint and source mutation shaders')
     ap.add_argument('--geometry-full-input-patch', action='store_true',

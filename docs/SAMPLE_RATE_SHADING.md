@@ -705,6 +705,39 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
   --joint-sample-inputs --joint-then-sample --timeout 10800
 ```
 
+### Minimum sample shading for joint draws
+
+Gallium selects the invocation rate and input locations from the current
+draw state. A request for more than one invocation selects ABI7 on a
+multisample target. Smooth inputs use the pixel center until the
+rasterizer requests per-sample interpolation. The same linked shader
+can return to its cached pixel-frequency ABI10 program.
+
+Linux ASan/UBSan preflight with modeled GJP6 discovery verified all
+three variants and checked program reuse as the minimum changed.
+The protected submission contained the selected ABI7 program and
+retained the original five Mesa shader GEMs in private RX. The original
+shader-qualifier recipe passed the same source checks. DUT pixels for the
+minimum-sample recipe remain pending.
+
+Use the shared GJP6 executable above with `--joint-sample-inputs minimum`
+to check the sample-dependent colors of a 4×4 triangle. The producer
+first changes the rate and interpolation state on the same shader.
+The image oracle checks the two shaded samples at each covered pixel,
+the untouched samples and the allocation guard.
+
+For host preflight, build the fixture with `scripts/test_native_five.py
+--joint-geometry-producer --sanitize --geometry-pixel-mask
+--geometry-advanced-blend multiply --geometry-joint-sample-inputs minimum`.
+Pass an OGNP0004 GSS6/GJP6 packet and an empty session directory to the
+built producer. These arguments preserve the pending fence for inspection
+after checked BUILD.
+
+```sh
+OPENGPU_TEST_JOINT_SAMPLE_INPUTS=minimum OPENGPU_TEST_JOINT_CPU_PREFLIGHT=1 \
+  "$OUT/native-five-geometry" "$OUT/sources" "$PROFILE" "$SESSION" --ordinary-advanced-blend-0
+```
+
 ## Public OpenGL sample coverage and resolve
 
 Mesa 22.3.6 compatibility contexts reported four supported samples on the

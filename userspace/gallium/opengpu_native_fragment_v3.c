@@ -13,8 +13,10 @@ int opengpu_native_fragment_metadata_init_v3(const struct opengpu_native_fragmen
        (r->advanced_blend_modes&~(OPENGPU_NATIVE_ADVANCED_BLEND_EQUATIONS<<1))||
        c->thread_capacity!=128||c->varying_slots>16||
        c->color_slots>4||c->geometry_transport!=1||c->sample_transport>1||c->geometry_pixel_mask_transport>1||
-       c->fragment_interpolation>1||(c->fragment_interpolation&&!c->sample_transport))return -1;
-    m.requires_sample_owner=!!(r->static_inputs&OPENGPU_FRAGMENT_V3_SAMPLE_INPUTS);
+       c->fragment_interpolation>1||(c->fragment_interpolation&&!c->sample_transport)||
+       c->sample_rate>=OPENGPU_FRAGMENT_RATE_VARIANTS)return -1;
+    m.requires_sample_owner=c->sample_rate!=OPENGPU_FRAGMENT_RATE_FROM_SHADER||
+        !!(r->static_inputs&OPENGPU_FRAGMENT_V3_SAMPLE_INPUTS);
     if((m.requires_sample_owner&&!c->sample_transport)||
        (m.requires_sample_owner&&c->geometry_pixel_mask_transport))return -1;
     m.abi_version=c->geometry_pixel_mask_transport?10:m.requires_sample_owner?7:5;
@@ -36,7 +38,7 @@ int opengpu_native_fragment_metadata_valid_v3(const struct opengpu_native_fragme
        m->prefix_bytes!=(m->input_arrays+4*m->color_slots+2)*512||
        m->requires_primitive_owner||m->requires_geometry_owner!=1||
        m->requires_sample_owner!=(uint32_t)(m->abi_version==7)||
-       m->requires_sample_owner!=!!(m->static_inputs&OPENGPU_FRAGMENT_V3_SAMPLE_INPUTS)||
+       ((m->static_inputs&OPENGPU_FRAGMENT_V3_SAMPLE_INPUTS)&&!m->requires_sample_owner)||
        (m->static_inputs&~INPUT_BITS)||(m->used_sysvals&~INPUT_BITS)||
        ((m->used_sysvals&(1u|2u))&&m->abi_version!=7)||
        ((m->used_sysvals&~16u)&~m->static_inputs)||
@@ -121,7 +123,8 @@ int opengpu_native_fragment_compile_checked_texture_v3(const void *tokens,unsign
     struct opengpu_native_fragment_program_v3 p={0};struct opengpu_native_uniform_program machine;
     if(!out||opengpu_native_fragment_metadata_init_v3(r,c,&p.metadata)||
        opengpu_native_fragment_emit_metadata(tokens,words,&p.metadata,&machine,texture,r->advanced_blend_modes,
-           c->fragment_interpolation,&p.interpolation_version)||
+           c->fragment_interpolation,c->sample_rate==OPENGPU_FRAGMENT_RATE_PER_SAMPLE_INTERPOLATE,
+           &p.interpolation_version)||
        !opengpu_native_fragment_metadata_valid_v3(&p.metadata))return -1;
     p.words=machine.words;memcpy(p.code,machine.code,p.words*4);*out=p;return 0;
 }

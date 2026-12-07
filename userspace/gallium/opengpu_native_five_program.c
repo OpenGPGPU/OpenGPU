@@ -67,6 +67,7 @@ static int link_feedback_outputs(struct opengpu_native_five_description *program
 static struct opengpu_native_five_program *native_five_compile(struct pipe_context *pipe,
     const struct opengpu_native_five_input *input, unsigned vertices, unsigned context,
     bool sample_inputs, bool geometry_pixel_mask, bool checked_textures, bool fragment_interpolation,
+    enum opengpu_native_fragment_sample_rate sample_rate,
     struct opengpu_native_five_geometry_code *geometry_code)
 {
     if(!pipe||!input||!context||!vertices||vertices>32){errno=EINVAL;return NULL;}
@@ -165,13 +166,14 @@ static struct opengpu_native_five_program *native_five_compile(struct pipe_conte
     }
     /* Validate original FS packets before inspecting their GENERIC semantics.
      * Final re-emission uses GS->FS prefix, independent of VS->TC. */
-    const bool sampled_fragment = sample_inputs &&
+    const bool sampled_fragment = sample_rate != OPENGPU_FRAGMENT_RATE_FROM_SHADER ||
         (captured.fragment.static_inputs & OPENGPU_FRAGMENT_V3_SAMPLE_INPUTS);
     struct opengpu_native_fragment_config_v3 fs = {
         .thread_capacity = 128, .varying_slots = 16, .color_slots = 4,
         .geometry_transport = true, .sample_transport = sample_inputs,
         .geometry_pixel_mask_transport = geometry_pixel_mask && !sampled_fragment,
         .fragment_interpolation = fragment_interpolation,
+        .sample_rate = sample_rate,
     };
     const struct opengpu_native_tess_texture_link *fragment_texture =
         captured.textures[4].samplers ? &captured.textures[4] : NULL;
@@ -252,7 +254,7 @@ struct opengpu_native_five_program *opengpu_native_five_compile_options(struct p
     if(opengpu_native_sample_context_runtime(pipe,&runtime,&context))return NULL;
     if(runtime.limits.capacity!=128){errno=ENOTSUP;return NULL;}
     return native_five_compile(pipe,input,vertices,context,!selected.geometry_pixel_mask_transport,
-        selected.geometry_pixel_mask_transport,false,false,NULL);
+        selected.geometry_pixel_mask_transport,false,false,OPENGPU_FRAGMENT_RATE_FROM_SHADER,NULL);
 }
 
 struct opengpu_native_five_program *opengpu_native_five_compile(struct pipe_context *pipe,const struct opengpu_native_five_input *input,unsigned vertices){
@@ -297,6 +299,7 @@ int opengpu_native_five_source_describe(const struct opengpu_native_five_source 
 
 struct opengpu_native_five_program *opengpu_native_five_compile_driver(struct pipe_context *pipe,
     const struct opengpu_native_five_input *input, unsigned vertices,
+    enum opengpu_native_fragment_sample_rate sample_rate,
     struct opengpu_native_five_geometry_code *geometry_code)
 {
     struct opengpu_native_joint_geometry_runtime runtime;
@@ -306,7 +309,11 @@ struct opengpu_native_five_program *opengpu_native_five_compile_driver(struct pi
     int fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen));
     if (opengpu_native_joint_geometry_runtime_query(fd, &runtime))
         return NULL;
+    if (sample_rate != OPENGPU_FRAGMENT_RATE_FROM_SHADER && !runtime.sample_inputs) {
+        errno = ENOTSUP;
+        return NULL;
+    }
     return native_five_compile(pipe, input, vertices, context, runtime.sample_inputs, runtime.geometry_pixel_mask,
-        runtime.checked_textures, runtime.sample_inputs,
+        runtime.checked_textures, runtime.sample_inputs, sample_rate,
         runtime.transform_feedback && input->feedback.buffers ? geometry_code : NULL);
 }

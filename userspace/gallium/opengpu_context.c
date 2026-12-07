@@ -204,7 +204,7 @@ struct opengpu_context {
     struct pipe_sampler_view *joint_views[5][OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
     struct pipe_sampler_state joint_samplers[5][OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
     uint32_t joint_sampler_masks[5];
-    struct opengpu_native_five_program *joint_program;
+    struct opengpu_native_five_program *joint_programs[OPENGPU_FRAGMENT_RATE_VARIANTS];
     struct opengpu_shader *sample_shaders[2];
     struct opengpu_native_sample_program *sample_program;
     unsigned joint_patch_vertices;
@@ -1827,14 +1827,21 @@ static int prepare_joint_feedback_capture(struct opengpu_context *ctx,
     return 0;
 }
 
+static void release_joint_programs(struct opengpu_context *ctx)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(ctx->joint_programs); ++i) {
+        opengpu_native_five_program_destroy(ctx->joint_programs[i]);
+        ctx->joint_programs[i] = NULL;
+    }
+}
+
 static void bind_joint_stage(struct opengpu_context *ctx, enum pipe_shader_type stage,
     struct opengpu_native_five_stage *shader)
 {
     if (ctx->joint_stages[stage] == shader)
         return;
     ctx->joint_stages[stage] = shader;
-    opengpu_native_five_program_destroy(ctx->joint_program);
-    ctx->joint_program = NULL;
+    release_joint_programs(ctx);
 }
 
 static void set_joint_patch_vertices(struct pipe_context *pipe, uint8_t vertices)
@@ -1843,8 +1850,7 @@ static void set_joint_patch_vertices(struct pipe_context *pipe, uint8_t vertices
     if (ctx->joint_patch_vertices == vertices)
         return;
     ctx->joint_patch_vertices = vertices;
-    opengpu_native_five_program_destroy(ctx->joint_program);
-    ctx->joint_program = NULL;
+    release_joint_programs(ctx);
 }
 
 static void delete_joint_stage(struct opengpu_context *ctx, struct opengpu_native_five_stage *shader)
@@ -1900,6 +1906,24 @@ static void delete_joint_shader(struct pipe_context *pipe, void *shader)
     delete_joint_stage(octx(pipe), shader);
 }
 
+static enum opengpu_native_fragment_sample_rate joint_fragment_rate(const struct opengpu_context *ctx,
+    const struct opengpu_native_fragment_reflection_v3 *fragment)
+{
+    const bool force_interpolation = ctx->rast.force_persample_interp;
+    if (!ctx->rast.multisample || ctx->rast.rasterizer_discard ||
+        (!force_interpolation && (ctx->native_min_samples <= 1 ||
+                                  (fragment->static_inputs & OPENGPU_FRAGMENT_V3_SAMPLE_INPUTS))))
+        return OPENGPU_FRAGMENT_RATE_FROM_SHADER;
+
+    for (unsigned i = 0; i < ARRAY_SIZE(ctx->cbufs); ++i) {
+        const struct pipe_surface *surface = ctx->cbufs[i];
+        if (surface && surface->texture && surface->texture->nr_samples > 1)
+            return force_interpolation ? OPENGPU_FRAGMENT_RATE_PER_SAMPLE_INTERPOLATE :
+                                         OPENGPU_FRAGMENT_RATE_PER_SAMPLE;
+    }
+    return OPENGPU_FRAGMENT_RATE_FROM_SHADER;
+}
+
 struct opengpu_native_five_source *opengpu_native_five_context_source(struct pipe_context *pipe)
 {
     if (!pipe) { errno = EINVAL; return NULL; }
@@ -1910,7 +1934,10 @@ struct opengpu_native_five_source *opengpu_native_five_context_source(struct pip
         if (!stages[i] || !stages[i]->linked) { errno = EINVAL; return NULL; }
     if (stages[PIPE_SHADER_VERTEX]->next != PIPE_SHADER_TESS_CTRL ||
         stages[PIPE_SHADER_TESS_EVAL]->next != PIPE_SHADER_GEOMETRY) { errno = EINVAL; return NULL; }
-    if (!ctx->joint_program) {
+    const enum opengpu_native_fragment_sample_rate rate =
+        joint_fragment_rate(ctx, &stages[PIPE_SHADER_FRAGMENT]->fragment);
+    struct opengpu_native_five_program **program = &ctx->joint_programs[rate];
+    if (!*program) {
         struct opengpu_native_five_input input = {
             .fragment = stages[PIPE_SHADER_FRAGMENT]->fragment,
             .feedback = stages[PIPE_SHADER_GEOMETRY]->feedback,
@@ -1927,12 +1954,12 @@ struct opengpu_native_five_source *opengpu_native_five_context_source(struct pip
             input.words[i] = stages[i]->words;
             input.textures[i] = stages[i]->textures;
         }
-        ctx->joint_program = opengpu_native_five_compile_driver(pipe, &input, ctx->joint_patch_vertices,
+        *program = opengpu_native_five_compile_driver(pipe, &input, ctx->joint_patch_vertices, rate,
             &stages[PIPE_SHADER_GEOMETRY]->geometry_code);
-        if (!ctx->joint_program)
+        if (!*program)
             return NULL;
     }
-    return opengpu_native_five_source_create_bound(ctx->joint_program);
+    return opengpu_native_five_source_create_bound(*program);
 }
 #endif
 
@@ -5907,7 +5934,8 @@ static int submit_joint_draw(struct opengpu_context *ctx, const struct pipe_draw
     }
     if (opengpu_native_joint_capture_draw(&ctx->base, info, draw, shader->vertex_layout.attributes, &catalog))
         return -1;
-    int status = capture_joint_raster(ctx, &catalog.raster, feedback, false, &discard);
+    int status = capture_joint_raster(ctx, &catalog.raster, feedback, shader->fragment.metadata.requires_sample_owner,
+        &discard);
     if (status)
         return status < 0 ? status : 0;
     if (++ctx->joint_pass == 0)
@@ -7796,7 +7824,7 @@ static void context_destroy(struct pipe_context *pipe)
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     pipe->screen->fence_reference(pipe->screen, &ctx->joint_fence, NULL);
     opengpu_native_sample_program_destroy(ctx->sample_program);
-    opengpu_native_five_program_destroy(ctx->joint_program);
+    release_joint_programs(ctx);
     while (ctx->joint_captures)
         joint_feedback_remove(ctx, &ctx->joint_captures);
     for (unsigned i = 0; i < ARRAY_SIZE(ctx->joint_targets); i++)
