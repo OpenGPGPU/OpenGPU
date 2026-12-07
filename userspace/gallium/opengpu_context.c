@@ -2744,30 +2744,36 @@ static struct pipe_surface *create_surface(struct pipe_context *ctx,
                             const struct pipe_surface *templ)
 {
     struct pipe_surface *surf;
-    bool native_attachment = false, mip_attachment = false;
+    bool native_attachment = false, mip_attachment = false, layer_attachment = false;
 
-    /* Native depth and color textures can select a mip of the original backing. */
+    /* A native attachment selects one image of the original backing. */
     if (!ctx || !ctx->screen || !resource || !templ ||
         resource->screen != ctx->screen ||
         !resource->width0 || resource->width0 > UINT16_MAX ||
         !resource->height0 ||
-        resource->depth0 != 1 || resource->array_size != 1 ||
+        resource->depth0 != 1 ||
         templ->u.tex.level > resource->last_level ||
-        templ->u.tex.first_layer ||
-        templ->u.tex.last_layer)
+        templ->u.tex.first_layer != templ->u.tex.last_layer ||
+        templ->u.tex.first_layer >= resource->array_size)
         return NULL;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     const struct opengpu_resource *image = opengpu_resource(resource);
     native_attachment = image->joint_color || image->joint_depth;
     mip_attachment = (image->joint_depth && opengpu_gallium_depth_texture_format(resource->format) >= 0) ||
-        (image->joint_color && opengpu_gallium_color_mip_format(resource->format) && resource->nr_samples <= 1);
+        (image->joint_color && opengpu_gallium_color_texture_attachment_format(resource->format,
+            resource->target, resource->nr_samples, resource->nr_storage_samples, resource->bind));
+    layer_attachment = mip_attachment && opengpu_gallium_layer_attachment_target(resource->target) &&
+        templ->u.tex.level < image->image.levels &&
+        templ->u.tex.first_layer < image->image.level[templ->u.tex.level].planes;
 #endif
     if (templ->format != resource->format &&
         !(native_attachment && resource->format == PIPE_FORMAT_R8G8B8A8_SRGB &&
           templ->format == PIPE_FORMAT_R8G8B8A8_UNORM))
         return NULL;
     if (resource->target != PIPE_TEXTURE_2D && resource->target != PIPE_TEXTURE_RECT &&
-        !(resource->target == PIPE_TEXTURE_1D && mip_attachment))
+        !(resource->target == PIPE_TEXTURE_1D && mip_attachment) && !layer_attachment)
+        return NULL;
+    if (!layer_attachment && (resource->array_size != 1 || templ->u.tex.first_layer))
         return NULL;
     if (resource->last_level && !mip_attachment)
         return NULL;
@@ -2930,7 +2936,8 @@ static int clear_joint_color(struct opengpu_context *ctx, const struct pipe_surf
     const unsigned sample_bytes = util_format_get_blocksize(surface->format);
     if (!width || !height)
         return 0;
-    if (!color || x > level->width || width > level->width - x ||
+    const unsigned layer = surface->u.tex.first_layer;
+    if (!color || layer >= level->planes || x > level->width || width > level->width - x ||
         y > level->height || height > level->height - y) {
         errno = EINVAL;
         return -1;
@@ -2940,8 +2947,9 @@ static int clear_joint_color(struct opengpu_context *ctx, const struct pipe_surf
         return -1;
     union util_color packed;
     util_pack_color_union(surface->format, &packed, color);
+    const uint64_t offset = opengpu_gallium_image_plane_offset(level, layer);
     for (unsigned row = y; row < y + height; ++row) {
-        uint8_t *destination = map + level->offset + (size_t)row * level->row_pitch +
+        uint8_t *destination = map + offset + (size_t)row * level->row_pitch +
             (size_t)x * pixel_bytes;
         for (size_t byte = 0; byte < (size_t)width * pixel_bytes; byte += sample_bytes)
             memcpy(destination + byte, &packed, sample_bytes);
@@ -2950,9 +2958,10 @@ static int clear_joint_color(struct opengpu_context *ctx, const struct pipe_surf
 }
 
 static int clear_native_depth(struct opengpu_context *ctx, struct opengpu_resource *resource, unsigned mip,
-    unsigned flags, double depth, unsigned stencil, unsigned x, unsigned y, unsigned width, unsigned height)
+    unsigned layer, unsigned flags, double depth, unsigned stencil,
+    unsigned x, unsigned y, unsigned width, unsigned height)
 {
-    if (mip >= resource->image.levels) {
+    if (mip >= resource->image.levels || layer >= resource->image.level[mip].planes) {
         errno = EINVAL;
         return -1;
     }
@@ -2968,8 +2977,9 @@ static int clear_native_depth(struct opengpu_context *ctx, struct opengpu_resour
     uint8_t *map = pipe_opengpu_resource_map(resource->gpu);
     if (!map)
         return -1;
+    const uint64_t offset = opengpu_gallium_image_plane_offset(level, layer);
     for (unsigned row = y; row < y + height; ++row) {
-        uint8_t *samples = map + level->offset + (size_t)row * level->row_pitch + (size_t)x * pixel_bytes;
+        uint8_t *samples = map + offset + (size_t)row * level->row_pitch + (size_t)x * pixel_bytes;
         for (size_t i = 0; i < (size_t)width * pixel_bytes; i += sample_bytes) {
             uint64_t old = 0;
             if (partial)
@@ -3381,7 +3391,7 @@ static void clear_depth_stencil(struct pipe_context *pipe,
     if ((!native_only &&
          ((format != PIPE_FORMAT_Z24_UNORM_S8_UINT && format != PIPE_FORMAT_Z24X8_UNORM) ||
           (dst->format != PIPE_FORMAT_Z24_UNORM_S8_UINT && dst->format != PIPE_FORMAT_Z24X8_UNORM))) ||
-        dst->u.tex.first_layer || dst->u.tex.last_layer ||
+        dst->u.tex.first_layer != dst->u.tex.last_layer ||
         x > dst->width || width > dst->width - x ||
         y > dst->height || height > dst->height - y) {
         errno = EINVAL;
@@ -3391,12 +3401,13 @@ static void clear_depth_stencil(struct pipe_context *pipe,
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     struct opengpu_resource *resource = opengpu_resource(dst->texture);
     if (resource->joint_depth) {
-        if (clear_native_depth(ctx, resource, dst->u.tex.level, flags, depth, stencil, x, y, width, height))
+        if (clear_native_depth(ctx, resource, dst->u.tex.level, dst->u.tex.first_layer,
+                flags, depth, stencil, x, y, width, height))
             gpu_failed("native depth/stencil clear failed");
         return;
     }
 #endif
-    if (native_only || dst->u.tex.level ||
+    if (native_only || dst->u.tex.level || dst->u.tex.first_layer ||
         x > dst->texture->width0 || width > dst->texture->width0 - x ||
         y > dst->texture->height0 || height > dst->texture->height0 - y) {
         errno = EINVAL;
@@ -5054,6 +5065,7 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
         if (!advanced && blend->blend_enable)
             blend_state->mode = OPENGPU_NATIVE_JOINT_BLEND_INDEXED;
         const struct opengpu_image_level *level = &resource->image.level[surface->u.tex.level];
+        const uint64_t offset = opengpu_gallium_image_plane_offset(level, surface->u.tex.first_layer);
         const unsigned format = opengpu_buffer_sampler_format(surface->format);
         request.samples = samples;
         request.color_mask |= 1u << i;
@@ -5061,7 +5073,7 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
         frame->attachments[i] = (struct opengpu_native_joint_attachment){
             .format = format, .channel_mask = blend->colormask,
             .image = {
-                .view = {surface->texture, level->offset, level->plane_pitch},
+                .view = {surface->texture, offset, level->plane_pitch},
                 .row_pitch = level->row_pitch, .store = 1,
             },
         };
@@ -5078,7 +5090,8 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
         if (!texture || texture->screen != ctx->base.screen ||
             ctx->width > surface->width || ctx->height > surface->height ||
             samples != request.samples ||
-            opengpu_native_joint_depth_attachment(texture, surface->u.tex.level, &frame->attachments[4])) {
+            opengpu_native_joint_depth_attachment(texture, surface->u.tex.level, surface->u.tex.first_layer,
+                &frame->attachments[4])) {
             errno = ENOTSUP;
             return -1;
         }
@@ -5466,7 +5479,7 @@ static struct opengpu_native_frame_gem native_frame_view(const struct opengpu_na
     };
 }
 
-static int capture_sample_image(struct pipe_resource *texture, unsigned mip, bool depth, unsigned samples,
+static int capture_sample_image(struct pipe_resource *texture, unsigned mip, unsigned layer, bool depth, unsigned samples,
     struct opengpu_native_frame_image *image)
 {
     const struct opengpu_resource *resource = opengpu_resource(texture);
@@ -5480,14 +5493,14 @@ static int capture_sample_image(struct pipe_resource *texture, unsigned mip, boo
     struct opengpu_native_joint_view view = {texture, 0, 0};
     unsigned pitch;
     if ((depth && resource->joint_depth) || (!depth && resource->joint_color)) {
-        if (mip >= resource->image.levels)
+        if (mip >= resource->image.levels || layer >= resource->image.level[mip].planes)
             goto unsupported;
         const struct opengpu_image_level *level = &resource->image.level[mip];
-        view.offset = level->offset;
+        view.offset = opengpu_gallium_image_plane_offset(level, layer);
         view.bytes = level->plane_pitch;
         pitch = level->row_pitch;
     } else {
-        if (samples != 1 || mip)
+        if (samples != 1 || mip || layer)
             goto unsupported;
         pitch = pipe_opengpu_resource_pitch(resource->gpu);
         if (!pitch && row_bytes <= UINT32_MAX)
@@ -5522,7 +5535,8 @@ static int capture_sample_attachment(const struct opengpu_context *ctx, struct p
         errno = ENOTSUP;
         return -1;
     }
-    if (capture_sample_image(texture, surface->u.tex.level, depth, samples, &attachment->image))
+    if (capture_sample_image(texture, surface->u.tex.level, surface->u.tex.first_layer,
+            depth, samples, &attachment->image))
         return -1;
     /* The framebuffer is the intersection of its attachments. Preserve the
      * original row pitch and stop the view at the last pixel of that area. */
@@ -6410,8 +6424,8 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
     view->format = format;
     view->channel_mask = depth ? 0 : PIPE_MASK_RGBA;
     const unsigned pixel_bytes = util_format_get_blocksize(src->format);
-    if (capture_sample_image(src, 0, depth, samples, &view->image) ||
-        capture_sample_image(dst, info->dst.level, depth, 1, &view->resolve) ||
+    if (capture_sample_image(src, 0, 0, depth, samples, &view->image) ||
+        capture_sample_image(dst, info->dst.level, 0, depth, 1, &view->resolve) ||
         sample_resolve_subview(&view->image, sx, sy, width, height, pixel_bytes * samples) ||
         sample_resolve_subview(&view->resolve, dx, dy, width, height, pixel_bytes))
         return -1;

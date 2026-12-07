@@ -40,26 +40,32 @@ static void check_attachment_mip_build(const struct opengpu_native_joint_build_r
          OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8, OPENGPU_TEXTURE_FORMAT_RGBA8, 4, false},
         {PIPE_TEXTURE_1D, PIPE_FORMAT_Z32_FLOAT, OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT32F, 3, 4, true},
         {PIPE_TEXTURE_2D, PIPE_FORMAT_Z32_FLOAT_S8X24_UINT, OPENGPU_TEXTURE_FORMAT_DEPTH32F_STENCIL8, 5, 8, true},
+        {PIPE_TEXTURE_CUBE, PIPE_FORMAT_R8G8B8A8_UNORM,
+         OPENGPU_TEXTURE_FORMAT_RGBA8, OPENGPU_TEXTURE_FORMAT_RGBA8, 4, false},
+        {PIPE_TEXTURE_2D_ARRAY, PIPE_FORMAT_Z32_FLOAT_S8X24_UINT, OPENGPU_TEXTURE_FORMAT_DEPTH32F_STENCIL8, 5, 8, true},
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         const bool single_row = cases[i].target == PIPE_TEXTURE_1D;
         const bool depth = cases[i].depth;
+        const unsigned planes = cases[i].target == PIPE_TEXTURE_CUBE ? 6 :
+            cases[i].target == PIPE_TEXTURE_2D_ARRAY ? 4 : 1;
+        const unsigned layer = planes > 1 ? 2 : 0;
         const struct pipe_resource templ = {
             .target = cases[i].target, .format = cases[i].storage,
             .bind = (depth ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET) | PIPE_BIND_SAMPLER_VIEW,
-            .width0 = 8, .height0 = single_row ? 1 : 8, .depth0 = 1, .array_size = 1, .last_level = 1,
+            .width0 = 8, .height0 = single_row ? 1 : 8, .depth0 = 1, .array_size = planes, .last_level = 1,
         };
         const unsigned base_pitch = (templ.width0 * cases[i].bytes + 63u) & ~63u;
         const unsigned base_bytes = base_pitch * templ.height0;
         const unsigned mip_height = single_row ? 1 : 4;
         const struct opengpu_image_layout layout = {
-            .bytes = base_bytes + 64 * mip_height, .format = cases[i].native_storage,
+            .bytes = planes * (base_bytes + 64 * mip_height), .format = cases[i].native_storage,
             .block_bytes = cases[i].bytes, .block_width = 1, .block_height = 1, .levels = 2,
             .level = {
                 {.width = templ.width0, .height = templ.height0, .row_pitch = base_pitch,
-                 .plane_pitch = base_bytes, .planes = 1},
-                {.offset = base_bytes, .width = 4, .height = mip_height, .row_pitch = 64,
-                 .plane_pitch = 64 * mip_height, .planes = 1},
+                 .plane_pitch = base_bytes, .planes = planes},
+                {.offset = base_bytes * planes, .width = 4, .height = mip_height, .row_pitch = 64,
+                 .plane_pitch = 64 * mip_height, .planes = planes},
             },
         };
         /* This CPU BUILD fixture attaches private texture metadata to a retained mock GEM. */
@@ -70,23 +76,26 @@ static void check_attachment_mip_build(const struct opengpu_native_joint_build_r
         texture->bind = templ.bind;
         texture->width0 = templ.width0;
         texture->height0 = templ.height0;
+        texture->array_size = planes;
         texture->last_level = templ.last_level;
         struct opengpu_resource *resource = opengpu_resource(texture);
         resource->image = layout;
         resource->joint_color = !depth;
         resource->joint_depth = depth;
         const struct opengpu_image_level *mip = &layout.level[1];
+        const unsigned offset = mip->offset + layer * mip->plane_pitch;
 
         struct opengpu_native_joint_build_request request = *original;
         request.frame.height = mip->height;
         const unsigned slot = depth ? 4 : 0;
         struct opengpu_native_joint_attachment *attachment = &request.frame.attachments[slot];
         if (depth) {
-            assert(!opengpu_native_joint_depth_attachment(texture, 1, attachment));
+            assert(!opengpu_native_joint_depth_attachment(texture, 1, layer, attachment));
+            assert(opengpu_native_joint_depth_attachment(texture, 1, planes, attachment) == -1);
         } else {
             attachment->format = cases[i].format;
             attachment->image = (struct opengpu_native_joint_image){
-                .view = {texture, mip->offset, mip->plane_pitch}, .row_pitch = mip->row_pitch, .store = 1,
+                .view = {texture, offset, mip->plane_pitch}, .row_pitch = mip->row_pitch, .store = 1,
             };
         }
         struct opengpu_native_joint_build_source *build = opengpu_native_joint_build_source_create(&request);
@@ -102,14 +111,14 @@ static void check_attachment_mip_build(const struct opengpu_native_joint_build_r
             const struct opengpu_native_frame_resource *image = &frame->resources[j];
             if (image->role == OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE && image->index == slot) {
                 assert(image->gem_handle == pipe_opengpu_resource_handle(resource->gpu) &&
-                    image->offset == mip->offset && image->bytes == mip->plane_pitch);
+                    image->offset == offset && image->bytes == mip->plane_pitch);
                 ++matches;
             }
         }
         assert(matches == 1);
         opengpu_native_joint_build_source_destroy(build);
         const unsigned retained = texture->reference.count;
-        for (unsigned bad = 0; bad < 5; ++bad) {
+        for (unsigned bad = 0; bad < 7; ++bad) {
             struct opengpu_native_joint_build_request invalid = request;
             struct opengpu_native_joint_attachment *wrong = &invalid.frame.attachments[slot];
             switch (bad) {
@@ -118,13 +127,15 @@ static void check_attachment_mip_build(const struct opengpu_native_joint_build_r
             case 2: wrong->image.view.bytes -= 16; break;
             case 3: wrong->format = depth ? 2 : OPENGPU_TEXTURE_FORMAT_RGB10_A2; break;
             case 4: invalid.frame.width = mip->width + 1; break;
+            case 5: wrong->image.view.bytes += mip->plane_pitch; break;
+            case 6: wrong->image.view.offset = layout.bytes; break;
             }
             assert(!opengpu_native_joint_build_source_create(&invalid));
             assert(texture->reference.count == retained);
         }
         pipe_resource_reference(&texture, NULL);
     }
-    puts("Joint mip BUILD retains typed color, linear sRGB and floating-depth views and rejects forged windows.");
+    puts("Joint mip BUILD retains typed color and depth views, including a cube face and an array layer.");
 }
 
 void native_joint_test(struct opengpu_native_joint_link *link,const char *output,unsigned full,unsigned vs_slot,unsigned fs_slot)

@@ -129,8 +129,8 @@ extern "C" {
 int opengpu_native_joint_capture_draw(struct pipe_context *, const struct pipe_draw_info *,
     const struct pipe_draw_start_count_bias *, unsigned attributes,
     struct opengpu_native_joint_catalog_draw *);
-/* Borrow the selected original depth mip through bundle creation. */
-int opengpu_native_joint_depth_attachment(struct pipe_resource *, unsigned mip,
+/* Borrow the selected depth image of the original resource through bundle creation. */
+int opengpu_native_joint_depth_attachment(struct pipe_resource *, unsigned mip, unsigned layer,
     struct opengpu_native_joint_attachment *);
 /* Pure source preparation. No verified profile, permission, ioctl, kernel
  * pointer, VA, CPU patch data or execution result is accepted or generated.

@@ -110,18 +110,23 @@ static int gem(struct opengpu_native_joint_build_source *s,const struct opengpu_
     *out=(struct opengpu_native_frame_gem){p.handle,p.offset,p.bytes};return 0;
 }
 
-int opengpu_native_joint_depth_attachment(struct pipe_resource *texture, unsigned mip,
+int opengpu_native_joint_depth_attachment(struct pipe_resource *texture, unsigned mip, unsigned layer,
     struct opengpu_native_joint_attachment *out)
 {
-    if (!texture || !out || (texture->target != PIPE_TEXTURE_1D && texture->target != PIPE_TEXTURE_2D) ||
+    if (!texture || !out ||
         !(texture->bind & PIPE_BIND_DEPTH_STENCIL) || !texture->width0 || !texture->height0 ||
-        texture->depth0 != 1 || texture->array_size != 1 || mip > texture->last_level)
+        texture->depth0 != 1 || mip > texture->last_level || layer >= texture->array_size)
+        goto invalid;
+    const bool layered = opengpu_gallium_layer_attachment_target(texture->target);
+    if (!layered && (texture->array_size != 1 ||
+        (texture->target != PIPE_TEXTURE_1D && texture->target != PIPE_TEXTURE_2D)))
         goto invalid;
     struct opengpu_resource *resource = opengpu_resource(texture);
     const unsigned format = opengpu_joint_depth_format(texture->format);
     const unsigned samples = texture->nr_samples ? texture->nr_samples : 1;
     const unsigned storage = texture->nr_storage_samples ? texture->nr_storage_samples : 1;
-    if (!format || samples != storage || (samples != 1 && samples != 2 && samples != 4))
+    if (!format || samples != storage || (samples != 1 && samples != 2 && samples != 4) ||
+        (layered && (!resource->joint_depth || samples != 1)))
         goto invalid;
 
     const unsigned width = u_minify(texture->width0, mip), height = u_minify(texture->height0, mip);
@@ -134,12 +139,13 @@ int opengpu_native_joint_depth_attachment(struct pipe_resource *texture, unsigne
             goto invalid;
         const struct opengpu_image_level *level = &resource->image.level[mip];
         const uint64_t allocation = pipe_opengpu_resource_size(resource->gpu);
-        if (level->width != width || level->height != height || level->planes != 1 ||
+        const uint64_t offset = opengpu_gallium_image_plane_offset(level, layer);
+        if (level->width != width || level->height != height || level->planes != texture->array_size ||
             level->row_pitch < (uint64_t)width * pixel_bytes ||
             (uint64_t)level->row_pitch * height != level->plane_pitch ||
-            level->offset > allocation || level->plane_pitch > allocation - level->offset)
+            offset > allocation || level->plane_pitch > allocation - offset)
             goto invalid;
-        image.view = (struct opengpu_native_joint_view){texture, level->offset, level->plane_pitch};
+        image.view = (struct opengpu_native_joint_view){texture, offset, level->plane_pitch};
         image.row_pitch = level->row_pitch;
     } else {
         if (samples != 1 || mip || texture->target != PIPE_TEXTURE_2D || opengpu_fp32_depth_format(texture->format))
@@ -160,21 +166,23 @@ invalid:
     return -1;
 }
 
-static bool color_image_matches_mip(const struct opengpu_resource *resource,
-    const struct opengpu_native_joint_image *image, unsigned format, unsigned width, unsigned height)
+static const struct opengpu_image_level *find_attachment_plane(const struct opengpu_image_layout *layout,
+    uint64_t offset, unsigned *mip, unsigned *layer)
 {
-    const struct opengpu_image_layout *layout = &resource->image;
-    const bool linear_srgb = layout->format == OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8 &&
-        format == OPENGPU_TEXTURE_FORMAT_RGBA8;
-    if (!resource->joint_color || (format != layout->format && !linear_srgb))
-        return false;
-    for (unsigned mip = 0; mip < layout->levels; ++mip) {
-        const struct opengpu_image_level *level = &layout->level[mip];
-        if (image->view.offset == level->offset)
-            return width <= level->width && height <= level->height &&
-                image->row_pitch == level->row_pitch && image->view.bytes == level->plane_pitch;
+    for (unsigned i = 0; i < layout->levels; ++i) {
+        const struct opengpu_image_level *level = &layout->level[i];
+        if (offset < level->offset)
+            break;
+        const uint64_t relative = offset - level->offset;
+        if (level->plane_pitch && relative < (uint64_t)level->plane_pitch * level->planes) {
+            if (relative % level->plane_pitch)
+                break;
+            *mip = i;
+            *layer = relative / level->plane_pitch;
+            return level;
+        }
     }
-    return false;
+    return NULL;
 }
 
 static int image_gem(struct opengpu_native_joint_build_source *s,
@@ -183,27 +191,35 @@ static int image_gem(struct opengpu_native_joint_build_source *s,
 {
     const struct opengpu_native_joint_view *view = &image->view;
     if (view->resource && view->resource->target != PIPE_BUFFER) {
+        const enum pipe_texture_target target = view->resource->target;
         if (view->resource->screen != s->context->screen ||
-            (view->resource->target != PIPE_TEXTURE_2D && view->resource->target != PIPE_TEXTURE_1D))
+            (target != PIPE_TEXTURE_2D && target != PIPE_TEXTURE_1D &&
+             !opengpu_gallium_layer_attachment_target(target)))
             return -1;
         const struct opengpu_resource *resource = opengpu_resource(view->resource);
         const unsigned storage_samples = resource->base.nr_storage_samples ? resource->base.nr_storage_samples : 1;
         if (samples != storage_samples || width > resource->base.width0 || height > resource->base.height0)
             return -1;
+        unsigned mip = 0, layer = 0;
+        if (resource->joint_color || resource->joint_depth) {
+            const struct opengpu_image_level *level = find_attachment_plane(&resource->image, view->offset,
+                &mip, &layer);
+            if (!level || width > level->width || height > level->height ||
+                image->row_pitch != level->row_pitch || view->bytes != level->plane_pitch)
+                return -1;
+        }
         if (depth) {
             struct opengpu_native_joint_attachment original;
-            unsigned mip = 0;
-            if (resource->joint_depth) {
-                while (mip < resource->image.levels && resource->image.level[mip].offset != view->offset)
-                    ++mip;
-            }
-            if (opengpu_native_joint_depth_attachment(view->resource, mip, &original) ||
-                width > u_minify(resource->base.width0, mip) || height > u_minify(resource->base.height0, mip) ||
+            if (opengpu_native_joint_depth_attachment(view->resource, mip, layer, &original) ||
                 format != original.format || image->row_pitch != original.image.row_pitch ||
                 view->offset != original.image.view.offset || view->bytes != original.image.view.bytes)
                 return -1;
-        } else if (!color_image_matches_mip(resource, image, format, width, height))
-            return -1;
+        } else {
+            const bool linear_srgb = resource->image.format == OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8 &&
+                format == OPENGPU_TEXTURE_FORMAT_RGBA8;
+            if (!resource->joint_color || (format != resource->image.format && !linear_srgb))
+                return -1;
+        }
     }
     struct drm_opengpu_compute_uniform_view resolved;
     if (hold_original(s, view, &resolved))

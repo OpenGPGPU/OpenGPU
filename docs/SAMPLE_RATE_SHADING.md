@@ -1155,9 +1155,9 @@ sbt 'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "sample all
 
 The ordinary fragment compiler preserves each sampler's target along with
 its original Gallium slot. The protected draw uses the same per-mip face
-and layer views as joint geometry. Mesa queries resource bindings with the
-requested target, so sampler-only cube maps and arrays get allocations
-without a render-target binding.
+and layer views as joint geometry. Mesa queries bindings for the requested
+target. The ordinary and joint attachment paths select one face or array
+layer of a single-sample color or depth mip on the original backing.
 
 Linux ASan/UBSan preflight with combined GSS6 and GJP6 discovery passed the
 default GLES packed cube draw with nearest filtering and nearest mip
@@ -1166,17 +1166,26 @@ row and face pitches, the byte range and modeled retirement. An original
 Mesa ESSL shader used explicit LOD for a packed 2D array and comparison
 sampling for a D16 array in the same ordinary draw. Its six Gallium
 submissions at 1×, 2× and 4× checked the original pair of two-layer mip
-views, the comparison state and retirement. Existing RTL cube Jacobian,
-seam, and array-layer sampling checks passed.
+views, the comparison state and modeled retirement. Existing RTL cube
+Jacobian, seam, and array-layer sampling checks passed.
 
-Cube comparison sampling, nonseamless linear cube filtering, rendering to
-faces or array layers, and public device readback remain pending. The
-public texture-array extension and the desktop and GLES shading version
-gates still require their existing prerequisites.
+The default GLES RGBA8 cube framebuffer passed protected draw admission
+to a nonzero face at mip 1, API clear and readback, and sampling from the
+original GEM afterward. All other faces and mip 0 retained their uploaded
+bytes. The Gallium array fixture passed RGB10_A2 and D16 clears of layer 2
+at mip 1, preserved the surrounding planes and row padding, and sampled
+the two original resources. Its 1× draw submitted separate RGBA32F and D16
+array attachments, with the frame views bounded to the selected layer.
+The [joint CPU BUILD fixture](NATIVE_JOINT_BUILD_SOURCE.md#reproduction)
+verified a cube color face and a depth array layer.
+
+Cube comparison sampling, nonseamless linear cube filtering, device rendering
+to faces and layers, and public device readback remain pending. The shading
+version gates and public texture-array extension still require their prerequisites.
 [Depth cube specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_depth_texture_cube_map.txt) · [Texture array specification](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_array.txt)
 
 Use the same `--visibility-preflight` command as the packed 2D check for
-the public cube draw. Use the same combined profile for the Gallium arrays.
+the public cube draws. Use the same combined profile for the Gallium arrays.
 
 ```sh
 python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/geometry"

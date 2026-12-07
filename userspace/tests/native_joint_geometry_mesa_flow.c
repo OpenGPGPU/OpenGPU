@@ -30,7 +30,7 @@ enum { WIDTH = 4, HEIGHT = 4, IMAGE_PITCH = 192,
     IMAGE_OFFSET = 64, UBO_STRIDE = 16448, UBO_BYTES = 16384, DEFAULT_WORDS = 1024,
     SHARED_TCS_BINDING = 23, SHARED_TES_BINDING = 35, REBOUND_FS_WINDOW = 72,
     WIDE_ATTRIBUTES = 16, AUX_VERTEX_BYTES = (WIDE_ATTRIBUTES - 1) * 4 * sizeof(uint32_t),
-    PATCH_CONTROL_POINTS = 32 };
+    PATCH_CONTROL_POINTS = 32, ARRAY_RENDER_LAYER = 2 };
 /* The retained compiler API uses native stage IDs in linked order. */
 static const unsigned stages[] = {0, 4, 5, 3, 1};
 static const enum pipe_shader_type pipe_stages[] = {PIPE_SHADER_VERTEX, PIPE_SHADER_TESS_CTRL,
@@ -61,7 +61,7 @@ static struct {
     unsigned submits, waits, syncobj;
     uint64_t linear_mask;
     unsigned arrays[2], array_slots[2];
-    bool coverage, qualifiers, forced_interpolation;
+    bool coverage, qualifiers, forced_interpolation, array_attachments;
 } sample_expected;
 static struct {
     unsigned source, destination, width, height, sample_mode, slot, format, submits;
@@ -2131,7 +2131,8 @@ static void verify_sample_array_views(const struct drm_opengpu_submit_native_bin
                    level->row_pitch == 64 && level->layer_pitch == size * 64 && level->block_bytes == bytes &&
                    level->offset == (mip ? 448 : 0));
             for (unsigned layer = 0; layer < 2; ++layer) {
-                const uint8_t expected = 16 * mip + 64 * i + layer + 1;
+                const uint8_t expected = mip && layer + 1 == ARRAY_RENDER_LAYER ? 0 :
+                    16 * mip + 64 * i + layer + 1;
                 const uint8_t *data = (const void *)(bos[texels->handle].data + texels->offset +
                                                     level->offset + layer * level->layer_pitch);
                 for (unsigned y = 0; y < size; ++y)
@@ -2166,7 +2167,7 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
     assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_DEPTHENABLE_WORD] == !!sample_expected.depth &&
            state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_DEPTHWRITE_WORD] == !!sample_expected.depth &&
            frame->words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_DEPTH_FORMAT_WORD] ==
-               (sample_expected.depth ? 4u : 0u));
+               (sample_expected.array_attachments ? 1u : sample_expected.depth ? 4u : 0u));
     assert(plan->draw.bindings[0].handle == sample_expected.vertex &&
            plan->draw.bindings[0].offset == 64 &&
            plan->draw.indices.handle == sample_expected.indices && plan->draw.indices.offset == 2 &&
@@ -2187,6 +2188,12 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
         assert(image->index == 4 || image->index < ARRAY_SIZE(sample_expected.color));
         const unsigned expected = image->index == 4 ? sample_expected.depth : sample_expected.color[image->index];
         assert(expected && image->gem_handle == expected && image->access == 3);
+        if (sample_expected.array_attachments) {
+            /* Mip 0 contains three 8x8 planes; mip 1 selects the last 4x4 plane. */
+            const bool depth = image->index == 4;
+            assert(image->offset == (depth ? 2048u : 3584u));
+            assert(image->bytes == (HEIGHT - 1) * 64 + WIDTH * (depth ? 2u : 16u));
+        }
         found++;
     }
     assert(found == 1u + !!sample_expected.color[1] + !!sample_expected.depth);
@@ -2367,10 +2374,12 @@ static void bind_sample_texture_arrays(struct pipe_context *pipe, void *linked)
         const enum pipe_format format = sample_array_formats[i];
         const struct pipe_resource shape = {.target = PIPE_TEXTURE_2D_ARRAY, .format = format,
             .width0 = 2, .height0 = 2, .depth0 = 1, .array_size = 4, .last_level = 1,
-            .bind = PIPE_BIND_SAMPLER_VIEW};
+            .bind = PIPE_BIND_SAMPLER_VIEW | (i ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET)};
         struct pipe_resource *texture = pipe->screen->resource_create(pipe->screen, &shape);
         assert(texture);
         sample_expected.arrays[i] = handle_of(texture);
+        struct bo *backing = &bos[sample_expected.arrays[i]];
+        memset(backing->data, 0xa5, backing->size);
         const unsigned bytes = i ? 2 : 4;
         for (unsigned mip = 0; mip < 2; ++mip) {
             const unsigned size = 2 >> mip, pitch = size * bytes;
@@ -2380,6 +2389,30 @@ static void bind_sample_texture_arrays(struct pipe_context *pipe, void *linked)
                 memset(data, 16 * mip + 64 * i + layer, sizeof(data));
                 box.z = layer;
                 pipe->texture_subdata(pipe, texture, mip, 0, &box, data, pitch, pitch * size);
+            }
+        }
+        struct pipe_surface attachment = {.format = format,
+            .u.tex = {.level = 1, .first_layer = ARRAY_RENDER_LAYER - 1, .last_layer = ARRAY_RENDER_LAYER}};
+        assert(!pipe->create_surface(pipe, texture, &attachment));
+        attachment.u.tex.first_layer = ARRAY_RENDER_LAYER;
+        struct pipe_surface *surface = pipe->create_surface(pipe, texture, &attachment);
+        assert(surface);
+        if (i) {
+            pipe->clear_depth_stencil(pipe, surface, PIPE_CLEAR_DEPTH, 0, 0, 0, 0, 1, 1, false);
+        } else {
+            const union pipe_color_union black = {0};
+            pipe->clear_render_target(pipe, surface, &black, 0, 0, 1, 1, false);
+        }
+        pipe_surface_reference(&surface, NULL);
+        for (unsigned mip = 0; mip < 2; ++mip) {
+            const unsigned size = 2 >> mip;
+            for (unsigned layer = 0; layer < shape.array_size; ++layer) {
+                const uint8_t expected = mip && layer == ARRAY_RENDER_LAYER ? 0 : 16 * mip + 64 * i + layer;
+                for (unsigned row = 0; row < size; ++row) {
+                    const unsigned offset = mip * 512 + (layer * size + row) * 64;
+                    for (unsigned x = 0; x < 64; ++x)
+                        assert((uint8_t)backing->data[offset + x] == (x < size * bytes ? expected : 0xa5));
+                }
             }
         }
         const struct pipe_sampler_view template = {.format = format, .target = PIPE_TEXTURE_2D_ARRAY,
@@ -2411,6 +2444,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     struct pipe_screen *screen = pipe->screen;
     const bool texture_arrays = variant == SAMPLE_DRAW_TEXTURE_ARRAYS;
     const bool coverage = variant != SAMPLE_DRAW_RATE && !texture_arrays;
+    const bool array_attachments = texture_arrays && samples == 1;
+    const bool has_depth = coverage || array_attachments;
     const bool pixel_mask = variant == SAMPLE_DRAW_PIXEL_MASK;
     const bool forced_interpolation = variant == SAMPLE_DRAW_FORCED_QUALIFIERS;
     const bool screen_linear = variant == SAMPLE_DRAW_SCREEN_LINEAR;
@@ -2458,10 +2493,20 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     struct pipe_resource templ = {.target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_R32G32B32A32_FLOAT,
         .width0 = WIDTH, .height0 = HEIGHT, .depth0 = 1, .array_size = 1,
         .nr_samples = samples, .nr_storage_samples = samples, .bind = PIPE_BIND_RENDER_TARGET};
+    struct pipe_surface surface = {0};
+    if (array_attachments) {
+        templ.target = PIPE_TEXTURE_2D_ARRAY;
+        templ.width0 *= 2;
+        templ.height0 *= 2;
+        templ.array_size = 3;
+        templ.last_level = 1;
+        surface.u.tex.level = 1;
+        surface.u.tex.first_layer = surface.u.tex.last_layer = ARRAY_RENDER_LAYER;
+    }
     for (unsigned i = 0; i < fb.nr_cbufs; ++i) {
         templ.format = coverage && i == 0 ? PIPE_FORMAT_R8G8B8A8_UNORM : PIPE_FORMAT_R32G32B32A32_FLOAT;
         struct pipe_resource *image = screen->resource_create(screen, &templ);
-        const struct pipe_surface surface = {.format = templ.format};
+        surface.format = templ.format;
         assert(image);
         sample_expected.color[i] = handle_of(image);
         memset(bos[sample_expected.color[i]].data, 0xa5, bos[sample_expected.color[i]].size);
@@ -2469,12 +2514,13 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         assert(fb.cbufs[i]);
         pipe_resource_reference(&image, NULL);
     }
-    if (coverage) {
-        templ.format = PIPE_FORMAT_Z24_UNORM_S8_UINT;
+    sample_expected.depth = 0;
+    if (has_depth) {
+        templ.format = coverage ? PIPE_FORMAT_Z24_UNORM_S8_UINT : PIPE_FORMAT_Z16_UNORM;
         templ.bind = PIPE_BIND_DEPTH_STENCIL;
         assert(!screen->is_format_supported(screen, templ.format, templ.target, 4, 2, templ.bind));
         struct pipe_resource *image = screen->resource_create(screen, &templ);
-        const struct pipe_surface surface = {.format = templ.format};
+        surface.format = templ.format;
         assert(image);
         sample_expected.depth = handle_of(image);
         memset(bos[sample_expected.depth].data, 0xa5, bos[sample_expected.depth].size);
@@ -2484,8 +2530,9 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     }
     pipe->set_framebuffer_state(pipe, &fb);
     union pipe_color_union color = {.f = {0.25f, 0.5f, 0.75f, 1}};
-    pipe->clear(pipe, (coverage ? PIPE_CLEAR_COLOR0 | PIPE_CLEAR_COLOR1 | PIPE_CLEAR_DEPTHSTENCIL : PIPE_CLEAR_COLOR0),
-        NULL, &color, 0.75, 0x5a);
+    const unsigned clear_flags = PIPE_CLEAR_COLOR0 | (coverage ? PIPE_CLEAR_COLOR1 : 0) |
+        (has_depth ? PIPE_CLEAR_DEPTHSTENCIL : 0);
+    pipe->clear(pipe, clear_flags, NULL, &color, 0.75, 0x5a);
     if (coverage) {
         const uint32_t rgba8 = 0xffbf8040u, packed_depth = 0x5abfffffu;
         for (unsigned sample = 0; sample < samples; ++sample) {
@@ -2503,8 +2550,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     const struct pipe_rasterizer_state rast = {.front_ccw = 1, .half_pixel_center = 1, .multisample = 1,
         .force_persample_interp = forced_interpolation,
         .depth_clip_near = 1, .depth_clip_far = 1};
-    const struct pipe_depth_stencil_alpha_state dsa = {.depth_enabled = coverage, .depth_func = PIPE_FUNC_LESS,
-        .depth_writemask = coverage};
+    const struct pipe_depth_stencil_alpha_state dsa = {.depth_enabled = has_depth, .depth_func = PIPE_FUNC_LESS,
+        .depth_writemask = has_depth};
     void *bs = pipe->create_blend_state(pipe, &blend), *rs = pipe->create_rasterizer_state(pipe, &rast);
     void *ds = pipe->create_depth_stencil_alpha_state(pipe, &dsa);
     assert(bs && rs && ds);
@@ -2530,6 +2577,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     sample_expected.vertex = handle_of(vertices.resource);
     sample_expected.indices = handle_of(indices.resource);
     sample_expected.coverage = coverage;
+    sample_expected.array_attachments = array_attachments;
     sample_expected.qualifiers = qualifiers;
     sample_expected.linear_mask = screen_linear ? (UINT64_C(3) << 52) | (UINT64_C(1) << 56) : 0;
     sample_expected.forced_interpolation = forced_interpolation;
@@ -2666,7 +2714,7 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
         return 0;
     }
     if (variant == SAMPLE_DRAW_TEXTURE_ARRAYS) {
-        puts("Gallium color and shadow array mip views passed protected admission at 1x, 2x and 4x.");
+        puts("Gallium array layer clears preserved neighboring layers and pitches; protected draw and sampling admission passed.");
         return 0;
     }
     puts("Gallium indexed sample draws passed DRM discovery, protected submission and modeled retirement at 1x, 2x and 4x.");

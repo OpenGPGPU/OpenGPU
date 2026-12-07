@@ -23,7 +23,12 @@ static struct color_mip_view_fixture {
     bool linear, rgb;
 } color_mip_view;
 
-static bool packed_cube;
+static struct {
+    uint32_t format, handle;
+    bool drawing_to_face;
+} cube_fixture;
+enum { CUBE_RENDER_FACE = 3 };
+static const uint32_t cube_clear_texel = UINT32_C(0xff0000ff);
 static const uint32_t cube_face_texels[] = {
     0xc00003ff, 0x400ffc00, 0x3ff00000, 0xc000a012, 0x90502203, 0x1820b1c9,
 };
@@ -66,7 +71,7 @@ static void verify_color_mip_view(const struct drm_opengpu_submit_native_binned 
     }
 }
 
-static void verify_packed_cube_view(const struct drm_opengpu_submit_native_binned *request)
+static void verify_cube_view(const struct drm_opengpu_submit_native_binned *request)
 {
     assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
     const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
@@ -76,12 +81,13 @@ static void verify_packed_cube_view(const struct drm_opengpu_submit_native_binne
     const struct drm_opengpu_compute_texture_view *view = &binding->view;
     const struct drm_opengpu_compute_uniform_view *texels = &binding->texels;
     assert(binding->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && !binding->unit);
-    assert(view->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE && view->format == OPENGPU_TEXTURE_FORMAT_RGB10_A2 &&
+    assert(view->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE && view->format == cube_fixture.format &&
         view->width == 2 && view->height == 2 && view->layers == 1 && !view->base_level &&
         view->max_level == 1 && view->level_count == 2 && view->mag_filter == PIPE_TEX_FILTER_NEAREST &&
         view->min_filter == OPENGPU_TEXTURE_SAMPLER_MIN_NEAREST_MIPMAP_NEAREST);
     assert(!texels->offset && texels->bytes == 6 * 128 + 5 * 64 + sizeof(uint32_t) &&
            texels->handle && texels->handle < next_bo && bos[texels->handle].data);
+    assert(!cube_fixture.handle || texels->handle == cube_fixture.handle);
     for (unsigned mip = 0; mip < 2; ++mip) {
         const unsigned size = 2 >> mip;
         const struct drm_opengpu_compute_texture_level *level = &view->levels[mip];
@@ -94,7 +100,10 @@ static void verify_packed_cube_view(const struct drm_opengpu_submit_native_binne
                     uint32_t actual;
                     memcpy(&actual, bos[texels->handle].data + level->offset + face * level->layer_pitch +
                            y * level->row_pitch + x * sizeof(actual), sizeof(actual));
-                    assert(actual == (cube_face_texels[face] ^ (mip ? 0x10002u : y * 2 + x)));
+                    const bool cleared = cube_fixture.handle && mip == 1 && face == CUBE_RENDER_FACE;
+                    const uint32_t expected = cleared ? cube_clear_texel :
+                        cube_face_texels[face] ^ (mip ? 0x10002u : y * 2 + x);
+                    assert(actual == expected);
                 }
     }
 }
@@ -109,8 +118,23 @@ static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
         assert(mode == 0 || mode == 2);
         if (color_mip_view.texels)
             verify_color_mip_view(request);
-        if (packed_cube)
-            verify_packed_cube_view(request);
+        if (cube_fixture.format)
+            verify_cube_view(request);
+        if (cube_fixture.drawing_to_face) {
+            const struct opengpu_native_frame_resource *views = (const void *)(uintptr_t)request->resources;
+            assert(request->plan_count == 1 && !mode &&
+                frame->words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT_WORD] ==
+                    OPENGPU_TEXTURE_FORMAT_RGBA8 &&
+                frame->words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_VIEWS0_ROWPITCH_WORD] == 64);
+            for (unsigned i = 0; i < request->resource_count; ++i) {
+                if (views[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE || views[i].index)
+                    continue;
+                assert(views[i].offset == 6 * 128 + CUBE_RENDER_FACE * 64 &&
+                    views[i].bytes == sizeof(uint32_t) && !cube_fixture.handle);
+                cube_fixture.handle = views[i].gem_handle;
+            }
+            assert(cube_fixture.handle);
+        }
         if (visibility_fixture.packed_draw) {
             const struct opengpu_native_frame_resource *views = (const void *)(uintptr_t)request->resources;
             assert(request->plan_count == 1 && !mode &&
@@ -503,7 +527,7 @@ static void public_packed_texture_views(GLuint draw_framebuffer, bool es)
     glDeleteProgram(sample);
 }
 
-static void public_packed_cube(void)
+static void public_cube_views(GLuint draw_framebuffer, bool packed)
 {
     GLint limit;
     glGetIntegerv(GL_MAX_CUBE_MAP_TEXTURE_SIZE, &limit);
@@ -518,22 +542,50 @@ static void public_packed_cube(void)
     glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    const GLenum type = packed ? GL_UNSIGNED_INT_2_10_10_10_REV : GL_UNSIGNED_BYTE;
     for (unsigned face = 0; face < ARRAY_SIZE(cube_face_texels); ++face) {
         const uint32_t value = cube_face_texels[face];
         const uint32_t level0[] = {value, value ^ 1u, value ^ 2u, value ^ 3u};
         const uint32_t level1 = value ^ 0x10002u;
         const GLenum target = GL_TEXTURE_CUBE_MAP_POSITIVE_X + face;
-        glTexImage2D(target, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, level0);
-        glTexImage2D(target, 1, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, &level1);
+        glTexImage2D(target, 0, GL_RGBA, 2, 2, 0, GL_RGBA, type, level0);
+        glTexImage2D(target, 1, GL_RGBA, 1, 1, 0, GL_RGBA, type, &level1);
     }
     assert(glGetError() == GL_NO_ERROR);
+    if (!packed) {
+        GLuint framebuffer;
+        glGenFramebuffers(1, &framebuffer);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X + CUBE_RENDER_FACE,
+            texture, 1);
+        assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+        glViewport(0, 0, 1, 1);
+        const GLuint writer = link_gl_program("attribute vec4 a0; void main(){gl_Position=a0;}",
+            "precision highp float; void main(){gl_FragColor=vec4(0.0,1.0,0.0,1.0);}", 1, NULL);
+        glUseProgram(writer);
+        const unsigned before = sample_expected.submits;
+        cube_fixture.drawing_to_face = true;
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFinish();
+        cube_fixture.drawing_to_face = false;
+        assert(sample_expected.submits == before + 1 && glGetError() == GL_NO_ERROR);
+        glClearColor(1, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        uint32_t pixel = 0;
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &pixel);
+        assert(pixel == cube_clear_texel && glGetError() == GL_NO_ERROR);
+        glBindFramebuffer(GL_FRAMEBUFFER, draw_framebuffer);
+        glViewport(0, 0, WIDTH, HEIGHT);
+        glDeleteFramebuffers(1, &framebuffer);
+        glDeleteProgram(writer);
+    }
     glUseProgram(program);
     const unsigned before = sample_expected.submits;
-    packed_cube = true;
+    cube_fixture.format = packed ? OPENGPU_TEXTURE_FORMAT_RGB10_A2 : OPENGPU_TEXTURE_FORMAT_RGBA8;
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glFinish();
     assert(sample_expected.submits == before + 1 && glGetError() == GL_NO_ERROR);
-    packed_cube = false;
+    memset(&cube_fixture, 0, sizeof(cube_fixture));
     glUseProgram(0);
     glDeleteProgram(program);
     glDeleteTextures(1, &texture);
@@ -710,7 +762,8 @@ static int public_visibility_preflight(const char *path)
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, es_color);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     public_packed_texture_views(framebuffer, true);
-    public_packed_cube();
+    public_cube_views(framebuffer, true);
+    public_cube_views(framebuffer, false);
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(1, &es_color);
     glDeleteBuffers(1, &es_buffer);
@@ -728,5 +781,6 @@ static int public_visibility_preflight(const char *path)
            fp32_filtering ? "linear" : "nearest");
     puts("Public packed RGB/RGBA uploads and packed mip rendering retained the original 10:10:10:2 texels.");
     puts("Public GLES cube sampling retained all original packed faces at both mip levels.");
+    puts("Public GLES RGBA8 cube face draw and clear retained the original mip, adjacent faces and other level.");
     return 0;
 }
