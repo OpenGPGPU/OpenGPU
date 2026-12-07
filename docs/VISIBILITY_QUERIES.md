@@ -156,8 +156,6 @@ Two contexts exercised counted and conservative queries concurrently.
 The checks cover a count exceeding 32 bits, interrupted ordering, failed
 publication, stale cookie rejection, reuse, and teardown with an active
 scope. The ARM64 driver module built against a configured kernel tree.
-Device execution through this ioctl and Gallium query callbacks remain
-pending.
 
 ```sh
 python3 -B scripts/test_compute_feature_query.py
@@ -165,6 +163,33 @@ python3 -B scripts/test_compute_host.py --sample-stage
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_compute_host.py  # Linux ASan and UBSan
 make -C "$KDIR" M="$PWD/driver" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules
 ```
+
+### Public occlusion query preflight
+
+Gallium enables occlusion on the checked GSS6 transport when DRM reports
+both predicate and counted support. A query-scoped ordinary draw uses the
+native sample submission with the render context identity. Joint PATCHES
+keep their existing submission and context identity. Gallium ends and
+collects a segment when Mesa pauses queries for internal rendering, starts
+a fresh segment on resume, and combines results with saturating 64-bit
+addition or Boolean OR.
+
+The default Mesa compatibility context exposed `ARB_occlusion_query` and
+`ARB_occlusion_query2` with modeled DRM discovery. Linux ASan/UBSan preflight
+submitted original 1× and 4× draws, skipped accumulation for a draw during
+a pause, and checked query reuse, Boolean results and saturation with a
+controlled result peer. A failed end released the query and the next scope
+completed. Reuse the public producer and joint sample profile from the
+[sample shading setup](SAMPLE_RATE_SHADING.md#public-shading-language-version-checks).
+
+```sh
+"$OUT/producer/native-gl-vertex" --visibility-preflight "$OUT/joint-samples.bin"
+```
+
+Actual device execution through the DRM query and replay across GSS6 and
+GJP in one scope remain to be qualified.
+
+### Completion and VM ownership
 
 The fourth opcode bit occupies completion bit16. Existing ID bits0..7, low
 opcode bits8..10, status bits11..14 and success bit15 remain unchanged.

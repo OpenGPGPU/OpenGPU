@@ -196,11 +196,13 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-sample-shading-context.patch',
     'scripts/patches/mesa-22.3.6-es-sample-interpolation.patch',
     'scripts/patches/mesa-22.3.6-occlusion-query-capability.patch',
+    'scripts/patches/mesa-22.3.6-occlusion-query-retirement.patch',
     'userspace/tests/cs_callback_flow.c', 'userspace/tests/native_joint_geometry_mesa_flow.c',
     'userspace/tests/native_sample_essl/sample-qualifier-locations.vert',
     'userspace/tests/native_sample_essl/sample-qualifier-locations.frag',
     'userspace/tests/native_gl_vertex_resources.inc', 'userspace/tests/native_gl_uniform_blocks.inc',
-    'userspace/tests/native_gl_instancing.inc', 'userspace/tests/native_gl_multisample.inc')
+    'userspace/tests/native_gl_instancing.inc', 'userspace/tests/native_gl_multisample.inc',
+    'userspace/tests/native_gl_visibility.inc')
 BLIT_CHECKERS = (
     'scripts/qualify_framebuffer_blit_sample_host.py', 'scripts/qualify_framebuffer_blit_host.py',
     'scripts/framebuffer_blit_fixture.py', 'scripts/owner_process_lifetime.py',

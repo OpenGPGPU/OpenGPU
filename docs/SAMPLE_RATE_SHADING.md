@@ -492,14 +492,17 @@ sample variables and explicit interpolation extensions require OpenGL
 ES 3.0 and GLSL ES 3.00. [Desktop sample shading specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_sample_shading.txt) · [GLES sample variables specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_sample_variables.txt) · [GLES interpolation specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_shader_multisample_interpolation.txt)
 
 With modeled GSS6 and GJP6 discovery, the default Mesa 22.3.6 desktop context
-reported OpenGL 1.3 with GLSL 1.20. It reported OpenGL 1.4 when GTO1 also
-advertised fixed-point depth filtering and Gallium exposed `ARB_shadow`.
-Mesa requires the Gallium occlusion query capability for `ARB_occlusion_query`.
-The driver still needs a samples-passed query path for desktop version
-negotiation beyond OpenGL 1.4. The sample-rate fixture exits with status 2
-at GLSL 1.20. A separate preflight context models shadow comparison, counted
-queries and a GLSL 1.30 driver limit. Mesa negotiates a GL 2.x context with
-GLSL 1.20 and keeps public sample shading disabled.
+reported OpenGL 1.3 with GLSL 1.20. Fixed-point depth filtering and Gallium
+`ARB_shadow` raised it to OpenGL 1.4. Adding the modeled predicate and counted
+DRM capabilities enabled both occlusion extensions through Gallium and let
+the default context negotiate OpenGL 2.0. The samples-passed query spanned
+original 1× and 4× draws in one context. [Occlusion query preflight](VISIBILITY_QUERIES.md#public-occlusion-query-preflight)
+
+The default context still reports GLSL 1.20, where the sample-rate fixture
+exits with status 2. Mesa's desktop negotiation requires its GLSL 1.30
+feature floor and the remaining OpenGL 3.0 capabilities. A separate
+diagnostic context with a modeled GLSL 1.30 limit also retains GLSL 1.20 when
+the other negotiated capabilities limit the context to OpenGL 2.x.
 
 The modeled default OpenGL ES context reported ES 2.0. GLES 3.0 negotiation
 still requires format, texture LOD, texture array and transform feedback

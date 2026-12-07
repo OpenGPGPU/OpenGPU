@@ -10,7 +10,7 @@ import subprocess
 from apply_mesa_gles_uniform_patch import (
     CONTEXT_SAMPLE_SHADING_PATCH, ES_SAMPLE_PATCH, ES_SAMPLE_POSTIMAGE, GLES_CONTEXT_POSTIMAGE, GLES_EXTENSIONS_POSTIMAGE,
     OCCLUSION_QUERY_PATCH, PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH, SAMPLE_SHADING_POSTIMAGE,
-    SOURCES, STATE_TRACKER,
+    OVERLAY_SOURCES, QUERY_OBJECT, QUERY_POSTIMAGE, SOURCES, STATE_TRACKER,
 )
 from apply_mesa_uniform_index_patch import BEFORE, AFTER, SOURCE
 
@@ -33,7 +33,7 @@ def main():
              "src/gallium/auxiliary/target-helpers/drm_helper_public.h",
              "src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c",
              "src/gallium/targets/dri/target.c", "src/gallium/targets/dri/meson.build"]
-    paths.extend(str(STATE_TRACKER / name) for name in SOURCES)
+    paths.extend(map(str, OVERLAY_SOURCES))
     for relative in paths:
         data = subprocess.check_output(["git", "show", BASE + ":" + relative], cwd=args.mesa)
         target = mesa / relative
@@ -59,6 +59,7 @@ def main():
     first = {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in mesa.rglob("*") if p.is_file()}
     assert first[str(SOURCE)] == AFTER
+    assert first[str(QUERY_OBJECT)] == QUERY_POSTIMAGE
     for name, (_, after) in SOURCES.items():
         assert first[str(STATE_TRACKER / name)] == after
     run(check)
@@ -90,7 +91,7 @@ def main():
     run(stage)
     assert first == {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
                      for p in mesa.rglob("*") if p.is_file()}
-    for path in (source, context, extensions):
+    for path in (source, context, extensions, mesa / QUERY_OBJECT):
         patched = path.read_bytes()
         edited = patched + b"\n/* local unknown change */\n"
         path.write_bytes(edited)

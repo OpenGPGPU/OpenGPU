@@ -15,7 +15,7 @@ import resource
 import re
 import runpy
 import shutil
-from apply_mesa_gles_uniform_patch import SOURCES as GL_LIMIT_SOURCES, STATE_TRACKER, apply_gles_uniform_patch
+from apply_mesa_gles_uniform_patch import OVERLAY_SOURCES, STATE_TRACKER, apply_gles_uniform_patch
 from native_sample_compiler_inputs import MESA_LIBRARIES,MESA_UNITS,sha256
 from native_joint_geometry_mesa_oracle import (
     ADVANCED_BLEND_EQUATIONS, AMPLIFICATION_LEVELS, BOUNDING_BOX_MODE, DYNAMIC_LEVEL_MODES, FRACTIONAL_COORDINATE_MODES,
@@ -863,17 +863,15 @@ def main():
     if a.public_gl_vertex_producer:
         overlay = out / 'mesa-gles'
         apply_gles_uniform_patch(mesa, overlay=overlay)
-        for name in GL_LIMIT_SOURCES:
-            relative = STATE_TRACKER / name
+        for relative in OVERLAY_SOURCES:
             src = overlay / relative
             private[str(src)] = sha256(src)
-        for name in GL_LIMIT_SOURCES:
-            if not name.endswith('.c'):
+        for relative in OVERLAY_SOURCES:
+            if relative.suffix != '.c':
                 continue
-            relative = STATE_TRACKER / name
             src = overlay / relative
             obj = out / (relative.stem + '.o')
-            run(cc + flags(relative.relative_to('src')) + ['-I' + str(mesa / STATE_TRACKER), '-UNDEBUG',
+            run(cc + flags(relative.relative_to('src')) + ['-I' + str(mesa / relative.parent), '-UNDEBUG',
                 '-ffunction-sections', '-fdata-sections'] + san +
                 ['-MMD', '-MF', obj.with_suffix('.d'), '-c', src, '-o', obj], obj.stem)
             objects.append(obj)

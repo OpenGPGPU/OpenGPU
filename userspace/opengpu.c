@@ -496,3 +496,17 @@ int opengpu_query(int fd, struct drm_opengpu_query *command)
     if (!command) { errno = EINVAL; return -1; }
     return ioctl(fd, DRM_IOCTL_OPENGPU_QUERY, command);
 }
+
+int opengpu_visibility_query_control(int fd, struct drm_opengpu_visibility_query *request)
+{
+    int ret;
+
+    if (!request) {
+        errno = EINVAL;
+        return -1;
+    }
+    do {
+        ret = ioctl(fd, DRM_IOCTL_OPENGPU_VISIBILITY_QUERY, request);
+    } while (ret < 0 && errno == EINTR);
+    return ret;
+}
