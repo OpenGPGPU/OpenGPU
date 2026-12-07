@@ -714,12 +714,12 @@ def gl_instanced_vertices():
     return struct.pack('<32f', *(value for x, y in points for value in (x, y, 0, 1)))
 
 
-def public_multisample_job(initial, description, capture_data, observed_profile, draw_count, *, owner_profile, samples):
+def public_gl_sample_job(initial, description, capture_data, observed_profile, draw_count, *,
+                         owner_profile, samples, epoch=1):
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'OpenGL multisample command changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
     job = space.read(registers[0xf4], 512)
-    epoch = 1 if draw_count else 2
     require(struct.unpack_from('<3I', job) == (0x474e4a02, 512, 2) and
             struct.unpack_from('<I', job, 17 * 4)[0] == draw_count and
             struct.unpack_from('<3I', job, 24 * 4) == (1, epoch, epoch),
@@ -837,11 +837,56 @@ def verify_public_gl_texture_inputs(initial, space, writable, state, catalog, in
                     'original OpenGL texture upload changed')
 
 
+def public_gl_draw_inputs(initial, space, writable, description, programs, vertex, fragment_pc, vertices):
+    require(vertex('ATTRIBUTESLOTS') == 1 and vertex('INPUT_COUNT') * 16 == len(vertices) and
+            vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0 and
+            vertex('INPUT_ATTRIBUTES0_ENABLED') == 1 and vertex('INPUT_ATTRIBUTES0_COMPONENTS') == 4 and
+            vertex('INPUT_ATTRIBUTES0_BINDINGINDEX') == vertex('INPUT_ATTRIBUTES0_FORMAT') ==
+            vertex('INPUT_ATTRIBUTES0_OFFSET') == 0 and vertex('INPUT_BINDINGS0_STRIDE') == 16,
+            'wrong original OpenGL vertex input')
+
+    def original_read(allocation, offset, data):
+        start, size = original_gem(initial, allocation)
+        require(offset + len(data) <= size and initial.read(start + offset, len(data)) == data and
+                all(b <= start or a >= start + size for a, b in writable),
+                'OpenGL original shader or vertex source changed bytes or permissions')
+        return start + offset
+
+    require(len(programs) == len(description['programs']) == 2 and len(description['bindings']) == 1,
+            'missing original OpenGL programs or vertex buffer')
+    for code, view, pc in zip(programs, description['programs'], (vertex('SHADERPC'), fragment_pc), strict=True):
+        require(0 < len(code) == view['codeBytes'] <= 2048 and len(code) % 4 == view['entry'] == 0,
+                'wrong original OpenGL program view')
+        original_read(view['allocation'], uint(view['offset']), code)
+        require(initial.read(space.physical(pc, len(code), executable=True), len(code)) == code,
+                'protected RX does not contain the original OpenGL program')
+    base = vertex('INPUT_BINDINGS0_BASE')
+    require(vertex('INPUT_BINDINGS0_LIMIT') == base + len(vertices) and
+            space.physical(base, len(vertices)) == original_read(description['bindings'][0], 64, vertices),
+            'protected draw moved the original OpenGL vertices')
+
+
+def public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, pixels):
+    work = [(get(prefix + 'BASE'), get(prefix + 'LIMIT')) for prefix in
+            ('FRAME_BINS_PRODUCER_ARENA_', 'FRAME_BINS_BINS_POOL_', *(f'FRAME_SCRATCH{i}_' for i in range(4)))]
+    work.extend(((get('FRAME_BINS_BINS_DIRECTORYBASE'), get('FRAME_BINS_BINS_DIRECTORYLIMIT')),
+                 (vertex('SCRATCH_BASE'), vertex('SCRATCH_LIMIT'))))
+    completion_va = struct.unpack_from('<I', job, 48 * 4)[0]
+    work.append((completion_va, completion_va + 16384))
+    allowed = pixels + [public_multisample_writable(space, writable, a, b) for a, b in work]
+    if returned is not None:
+        verify_sample_completion(returned.read(allowed[-1][0], 16384),
+            {'commandId': command, 'status': 0, 'issuedDraws': 1, 'completedDraws': 1,
+             'frame.draws': 1, 'frame.images.images.tiles': 1, 'frame.images.images.status': 0,
+             'frame.images.images.faultValid': 0})
+        verify_guards(initial, returned, allowed)
+
+
 def verify_public_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
                                    *, stencil=False, center=False, textured=False, samples=4,
                                    owner_profile=SAMPLE_RASTER_MASK_PROFILE):
-    command, space, job, get, writable = public_multisample_job(initial, description, capture_data, observed_profile, 1,
-                                                                owner_profile=owner_profile, samples=samples)
+    command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
+                                                             owner_profile=owner_profile, samples=samples)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
     dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
     sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
@@ -875,34 +920,9 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
             require(tuple(field(state, sc, f'tests.{face}.{name}') for name in
                           ('function', 'reference', 'readMask', 'writeMask', 'fail', 'depthFail', 'depthPass')) ==
                     (6, 0, 0xff, 0xff, 0, 0, 3), f'wrong OpenGL center {face} stencil state')
-    require(vertex('ATTRIBUTESLOTS') == 1 and vertex('INPUT_COUNT') == len(points) and
-            vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0 and
-            vertex('INPUT_ATTRIBUTES0_ENABLED') == 1 and vertex('INPUT_ATTRIBUTES0_COMPONENTS') == 4 and
-            vertex('INPUT_ATTRIBUTES0_BINDINGINDEX') == vertex('INPUT_ATTRIBUTES0_FORMAT') ==
-            vertex('INPUT_ATTRIBUTES0_OFFSET') == 0 and vertex('INPUT_BINDINGS0_STRIDE') == 16,
-            'wrong original GL multisample vertex input')
-
-    def original_read(allocation, offset, data):
-        start, size = original_gem(initial, allocation)
-        require(offset + len(data) <= size and initial.read(start + offset, len(data)) == data and
-                all(b <= start or a >= start + size for a, b in writable),
-                'OpenGL original shader or vertex source changed bytes or permissions')
-        return start + offset
-
-    require(len(programs) == len(description['programs']) == 2 and len(description['bindings']) == 1,
-            'missing original GL multisample programs or vertex buffer')
-    for code, view, pc in zip(programs, description['programs'],
-                              (vertex('SHADERPC'), field(state, sc, 'fragment.shaderPc')), strict=True):
-        require(0 < len(code) == view['codeBytes'] <= 2048 and len(code) % 4 == view['entry'] == 0,
-                'wrong original GL multisample program view')
-        original_read(view['allocation'], uint(view['offset']), code)
-        require(initial.read(space.physical(pc, len(code), executable=True), len(code)) == code,
-                'protected RX does not contain the original GL multisample program')
     vertices = b''.join(struct.pack('<4f', x, y, x / 2 if center else 0, 1) for x, y in points)
-    base = vertex('INPUT_BINDINGS0_BASE')
-    require(vertex('INPUT_BINDINGS0_LIMIT') == base + len(vertices) and
-            space.physical(base, len(vertices)) == original_read(description['bindings'][0], 64, vertices),
-            'protected draw moved the original GL vertices')
+    public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
+                          field(state, sc, 'fragment.shaderPc'), vertices)
 
     allowed = []
     shades = tuple(bytes(color) for color in ((255, 0, 0, 191), (0, 255, 0, 64), (0, 0, 255, 128),
@@ -940,27 +960,117 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
                 require(returned.read(start, row_bytes) == expected[row],
                         f'GL multisample slot {slot}, row {y} disagreed with coverage and late tests')
 
-    work = [(get(prefix + 'BASE'), get(prefix + 'LIMIT')) for prefix in
-            ('FRAME_BINS_PRODUCER_ARENA_', 'FRAME_BINS_BINS_POOL_', *(f'FRAME_SCRATCH{i}_' for i in range(4)))]
-    work.extend(((get('FRAME_BINS_BINS_DIRECTORYBASE'), get('FRAME_BINS_BINS_DIRECTORYLIMIT')),
-                 (vertex('SCRATCH_BASE'), vertex('SCRATCH_LIMIT'))))
-    completion_va = struct.unpack_from('<I', job, 48 * 4)[0]
-    work.append((completion_va, completion_va + 16384))
-    allowed.extend(public_multisample_writable(space, writable, a, b) for a, b in work)
-    if returned is not None:
-        verify_sample_completion(returned.read(allowed[-1][0], 16384),
-            {'commandId': command, 'status': 0, 'issuedDraws': 1, 'completedDraws': 1,
-             'frame.draws': 1, 'frame.images.images.tiles': 1, 'frame.images.images.status': 0,
-             'frame.images.images.faultValid': 0})
-        verify_guards(initial, returned, allowed)
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
+    return command
+
+
+def verify_depth_comparison_view(initial, space, writable, view, original_depth, root_va, identity):
+    require(view == {'allocation': original_depth, 'offset': 512, 'bytes': 200},
+            'shadow shader did not bind the original rendered D16 mip')
+    root = struct.unpack('<32I', space.read(root_va, 128))
+    require(root[:8] == (0x47585201, 128, 1, *identity, 1, 1) and
+            root[8:18] == (root_va + 128, root_va + 192, 0, root_va + 192, root_va + 320, 0,
+                           root_va + 320, 0, root_va + 384, 0) and not any(root[18:]),
+            'wrong comparison texture root or private table bounds')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:10] == (0x47584201, 64, 1, *identity, 1, 0, 0, 0) and not any(binding[10:]),
+            'wrong protected fragment comparison binding')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    sampler = struct.unpack('<16I', space.read(root[14], 64))
+    require(image[:15] == (0x47584901, 128, 1, *identity, 0, 0, 49, 1, 1, 8, 8, 1, 1) and
+            image[19] == root[16] and image[21:23] == (0, 0) and image[20] >= image[19] + 256 and
+            sampler[:12] == (0x47585301, 64, 1, *identity, 0, 1, 1, 1, 1, 0) and sampler[14:] == (1, 3),
+            'wrong D16 mip range or linear LEQUAL comparison sampler')
+    base = image[15]
+    level = struct.unpack('<32I', space.read(image[19] + 128, 128))
+    start, size = original_gem(initial, original_depth)
+    require(view['offset'] + view['bytes'] <= size and image[16:18] == (base + view['bytes'], 0) and
+            level[:9] == (0x47584c01, 128, 1, *identity, 1, 0, 1) and
+            level[9:19] == (base, base + view['bytes'], 0, base, 4, 4, 1, 1, 64, 0) and
+            level[24] == 2 and space.physical(base, view['bytes']) == start + view['offset'] and
+            all(b <= start or a >= start + size for a, b in writable),
+            'wrong read-only mapping or layout for the original D16 mip')
+    for row in range(4):
+        require(space.read(base + row * 64, 8) == struct.pack('<4H', 0, 0, 65535, 65535),
+                'comparison input did not contain the device-written D16 values')
+
+
+def verify_gl_depth_texture_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                 *, owner_profile, original_depth=None):
+    comparison = original_depth is not None
+    epoch = 2 if comparison else 1
+    command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
+        owner_profile=owner_profile, samples=1, epoch=epoch)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    require(tuple(field(state, sc, name) for name in (
+        'fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'rasterMask',
+        'fragment.allowDepthOverride', 'tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite',
+        'tests.stencilEnable', 'fragment.resources.version')) ==
+        ((4, 0, 15, 0, 0, 0, 0, 0, 0, 1) if comparison else (4, 0, 15, 0, 1, 1, 6, 1, 0, 0)),
+        'wrong fragment state for D16 rendering or comparison')
+    require(field(draw, dc, 'DRAW_RASTER_SCISSORENABLE') == int(not comparison),
+            'wrong scissor enable for the D16 producer or comparison draw')
+    if not comparison:
+        require(tuple(field(draw, dc, 'DRAW_RASTER_SCISSOR' + name) for name in ('MINX', 'MINY', 'MAXX', 'MAXY')) ==
+                (0, 0, 2, 4), 'wrong scissor for drawing the depth step')
+    vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
+                          field(state, sc, 'fragment.shaderPc'), vertices)
+    require(get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
+            get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_ENABLED') == 1 and
+            get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_CHANNELMASK') == 15 and
+            get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == int(not comparison),
+            'wrong RGBA8 color or D16 attachment format')
+    if comparison:
+        verify_depth_comparison_view(initial, space, writable, description['depthTexture'], original_depth,
+                                     field(state, sc, 'fragment.resources.address'), (1, epoch, epoch))
+
+    colors = description['colors']
+    require(len(colors) == (1 if comparison else 2), 'wrong number of original depth draw attachments')
+    color_row = (b''.join(bytes((gray, gray, gray, 255)) for gray in (0, 128, 255, 255))
+                 if comparison else b'\xff' * 8 + bytes(8))
+    images = [(0, colors[0], 0, bytes(16), color_row)]
+    if not comparison:
+        images.append((4, colors[1], 512, b'\xff' * 8, struct.pack('<4H', 0, 0, 65535, 65535)))
+        start, _ = original_gem(initial, colors[1])
+        require(all(initial.read(start + row * 64, 16) == struct.pack('<H', 0x2468) * 8 for row in range(8)),
+                'D16 mip clear overwrote the original base level')
+    allowed = []
+    for slot, allocation, offset, clear, expected in images:
+        view = f'FRAME_IMAGE_VIEWS{slot}_'
+        start, size = original_gem(initial, allocation)
+        start += offset
+        extent = 192 + len(clear)
+        require(offset + extent <= size and
+                tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'STORE')) ==
+                (4, 4, 64, 1, 1) and public_multisample_writable(space, writable, get(view + 'BASE'),
+                    get(view + 'LIMIT')) == (start, start + extent),
+                'wrong D16 producer or comparison attachment view')
+        for y in range(4):
+            row = start + 64 * y
+            allowed.append((row, row + len(clear)))
+            actual = initial.read(row, len(clear))
+            require(actual == clear, f'wrong clear in slot {slot}, row {y}: expected {clear.hex()}, got {actual.hex()}')
+            if returned is not None:
+                actual = returned.read(row, len(expected))
+                require(actual == expected, f'wrong D16 draw slot {slot}, row {y}: '
+                        f'expected {expected.hex()}, got {actual.hex()}')
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
     return command
 
 
 def verify_public_multisample_resolve(initial, returned, description, capture_data, observed_profile, source_allocation,
                                       *, stencil=False, center=False, textured=False, samples=4,
                                       owner_profile=SAMPLE_RASTER_MASK_PROFILE):
-    command, space, job, get, writable = public_multisample_job(initial, description, capture_data, observed_profile, 0,
-                                                                owner_profile=owner_profile, samples=samples)
+    command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 0,
+                                                             owner_profile=owner_profile, samples=samples, epoch=2)
     require(description['source'] == source_allocation and get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
             get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_LOADOP') == 0 and
             all(get(f'FRAME_IMAGE_RESOLVES{i}_ENABLE') == (i == 0) for i in range(6)),

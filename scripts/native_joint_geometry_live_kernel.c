@@ -233,20 +233,19 @@ void native_sample_gl_textures_live(struct native_kernel_session *session, const
     live_require(!native_mmio_close(file, path, temporary), "GL fragment texture input publication");
 }
 
-void native_sample_gl_vertex_live(struct native_kernel_session *session, const char *directory,
+static void publish_sample_gl_draw(struct native_kernel_session *session, unsigned index,
     const struct drm_opengpu_native_draw_plan *plan, unsigned bindings, const unsigned *colors, unsigned count,
-    bool resolve_follows)
+    const struct drm_opengpu_compute_uniform_view *depth_texture)
 {
-    live_set_directory(directory);
     char path[4096], *temporary;
-    live_path(path, "gl-vertex-inputs.json");
+    live_path(path, index ? "shadow-inputs.json" : "gl-vertex-inputs.json");
     FILE *f = native_mmio_file(path, &temporary);
     live_require(f != NULL, "GL vertex input publication");
     live_require(bindings <= OPENGPU_NATIVE_VERTEX_BINDINGS, "GL vertex binding count");
     fputs("{\"programs\":[", f);
-    sample_live_program(f, session, &plan->vertex_program, "original-vs.words");
+    sample_live_program(f, session, &plan->vertex_program, index ? "shadow-vs.words" : "original-vs.words");
     fputc(',', f);
-    sample_live_program(f, session, &plan->fragment_program, "original-fs.words");
+    sample_live_program(f, session, &plan->fragment_program, index ? "shadow-fs.words" : "original-fs.words");
     fputs("],\"bindings\":[", f);
     for (unsigned i = 0; i < bindings; i++) {
         if (i)
@@ -289,8 +288,20 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
         }
         fputc(']', f);
     }
-    publish_sample_inputs(session, 0, f, path, temporary);
-    if (resolve_follows) {
+    if (depth_texture) {
+        fputs(",\"depthTexture\":", f);
+        sample_buffer_view(f, session, depth_texture);
+    }
+    publish_sample_inputs(session, index, f, path, temporary);
+}
+
+void native_sample_gl_vertex_live(struct native_kernel_session *session, const char *directory,
+    const struct drm_opengpu_native_draw_plan *plan, unsigned bindings, const unsigned *colors, unsigned count,
+    bool continued)
+{
+    live_set_directory(directory);
+    publish_sample_gl_draw(session, 0, plan, bindings, colors, count, NULL);
+    if (continued) {
         live_sample_export(session);
         sample_draw_frontier = next_dma;
         live_sample_capture(session, 0);
@@ -299,6 +310,22 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
         return;
     }
     live_run_record(session);
+    sample_gl_readback(session, colors, count);
+}
+
+void native_sample_gl_shadow_live(struct native_kernel_session *session, const char *directory,
+    const struct drm_opengpu_native_draw_plan *plan, const struct drm_opengpu_compute_uniform_view *texture,
+    const unsigned *colors, unsigned count)
+{
+    const struct native_kernel_record *draw = native_session_record(session, 0);
+    live_require(sample_draw_frontier && session->record_count == 2 && draw && draw->verified && !draw->freed,
+                 "shadow draw requires its original retired depth writer");
+    live_set_directory(directory);
+    live_publish_append(session, sample_draw_frontier, "record-1.append.memory", "record-1.append.ptes");
+    publish_sample_gl_draw(session, 1, plan, 1, colors, count, texture);
+    live_sample_capture(session, 1);
+    live_sample_observe(session, 1);
+    live_sample_finish(session, 2);
     sample_gl_readback(session, colors, count);
 }
 #endif

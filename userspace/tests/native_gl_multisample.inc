@@ -437,3 +437,243 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
         puts("The legacy OpenGL context omitted the multisample renderbuffer extension.");
     return 0;
 }
+
+static unsigned depth_texture_writer, depth_draw_colors[2];
+static struct drm_opengpu_compute_uniform_view depth_texture_view;
+static void (*draw_before_compare)(struct pipe_context *, const struct pipe_draw_info *, unsigned,
+    const struct pipe_draw_indirect_info *, const struct pipe_draw_start_count_bias *, unsigned);
+
+static int submit_depth_texture_draw(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED);
+    struct drm_opengpu_submit_native_binned *request = argument;
+    const unsigned pass = sample_expected.submits;
+    assert(pass < ARRAY_SIZE(depth_draw_colors) && request->plan_count == 1);
+    assert(request->version == (pass ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION :
+                                      OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION));
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+    const struct opengpu_native_frame_resource *resources = (const void *)(uintptr_t)request->resources;
+    sample_live_plan = plan->draw;
+    for (unsigned i = 0; i < request->resource_count; ++i) {
+        const struct opengpu_native_frame_resource *view = &resources[i];
+        if (view->role == OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE && view->index == 0)
+            depth_draw_colors[pass] = view->gem_handle;
+        if (view->role == OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE && view->index == GL_PROTECTED_DEPTH_SLOT) {
+            assert(!pass && !depth_texture_writer && view->offset == 512 && view->bytes == 200);
+            depth_texture_writer = view->gem_handle;
+        }
+    }
+    assert(depth_texture_writer && depth_draw_colors[pass]);
+    if (pass) {
+        const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+        assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+        const struct drm_opengpu_joint_texture_binding_v2 *entry = (const void *)(uintptr_t)list->bindings;
+        const struct drm_opengpu_compute_texture_view *view = &entry->binding.view;
+        assert(entry->binding.stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && !entry->binding.unit &&
+            view->format == OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16 && view->base_level == 1 &&
+            view->max_level == 1 && view->level_count == 1 && view->compare_enable &&
+            view->compare_function == OPENGPU_TEXTURE_SAMPLER_COMPARE_LEQUAL);
+        depth_texture_view = entry->binding.texels;
+        assert(depth_texture_view.handle == depth_texture_writer && depth_texture_view.offset == 512 &&
+            depth_texture_view.bytes == 200 && view->levels[0].row_pitch == 64);
+    }
+    assert(!native_kernel_syncobj_register(session, request->out_syncobj));
+    const int error = native_kernel_submit(session, request, NULL, NULL);
+    if (error) {
+        errno = -error;
+        return -1;
+    }
+    assert(request->fence_seqno);
+    sample_expected.syncobj = request->out_syncobj;
+    sample_expected.submits++;
+    return 0;
+}
+
+static int wait_depth_texture_draw(unsigned handle, int *status)
+{
+    if (!sample_live_directory)
+        return sample_fixture_wait(handle, status);
+    assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
+    if (sample_expected.waits == 0) {
+        const unsigned images[] = {depth_draw_colors[0], depth_texture_writer};
+        native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
+            images, ARRAY_SIZE(images), true);
+    } else {
+        assert(sample_expected.waits == 1);
+        native_sample_gl_shadow_live(session, sample_live_directory, &sample_live_plan, &depth_texture_view,
+            &depth_draw_colors[1], 1);
+    }
+    *status = native_kernel_syncobj_status(session, handle);
+    assert(*status == 1);
+    sample_expected.waits++;
+    return 0;
+}
+
+static void draw_with_gallium_comparison(struct pipe_context *pipe, const struct pipe_draw_info *info,
+    unsigned drawid, const struct pipe_draw_indirect_info *indirect,
+    const struct pipe_draw_start_count_bias *draws, unsigned count)
+{
+    const struct pipe_sampler_state comparison = {
+        .wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE, .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+        .min_img_filter = PIPE_TEX_FILTER_LINEAR, .mag_img_filter = PIPE_TEX_FILTER_LINEAR,
+        .min_mip_filter = PIPE_TEX_MIPFILTER_NONE, .max_lod = 1000.0f,
+        .compare_mode = PIPE_TEX_COMPARE_R_TO_TEXTURE, .compare_func = PIPE_FUNC_LEQUAL,
+    };
+    /* Mesa supplies the linked shadow shader and its original view. This
+     * exercise drives the comparison directly through Gallium. */
+    void *sampler = pipe->create_sampler_state(pipe, &comparison);
+    assert(sampler);
+    pipe->bind_sampler_states(pipe, PIPE_SHADER_FRAGMENT, 0, 1, &sampler);
+    draw_before_compare(pipe, info, drawid, indirect, draws, count);
+    pipe->bind_sampler_states(pipe, PIPE_SHADER_FRAGMENT, 0, 1, NULL);
+    pipe->delete_sampler_state(pipe, sampler);
+}
+
+static int public_gl_depth_texture(int argc, char **argv)
+{
+    assert((argc == 2 || argc == 3) && !getenv("MESA_GL_VERSION_OVERRIDE") &&
+        !getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
+        !getenv("MESA_EXTENSION_OVERRIDE"));
+    assert(!native_sample_preflight_profile(argv[1], &sample_profile));
+    native_parameter_query = sample_preflight_parameter;
+    if (argc == 3)
+        sample_live_directory = argv[2];
+    struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
+    assert(screen && opengpu_screen_fragment_textures(screen));
+    struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
+    struct st_context_attribs attribs = {.profile = ST_PROFILE_DEFAULT, .major = 1};
+    enum st_context_error error = ST_CONTEXT_SUCCESS;
+    struct st_context_iface *context = st_api_create_context(&manager, &attribs, &error, NULL);
+    assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
+    session = native_sample_preflight_session(opengpu_gallium_context_id(context->pipe), &sample_profile);
+    assert(session);
+    native_original_allocate = allocate;
+    native_original_close = close_original;
+    native_original_refcount = references;
+    resource_ioctl = submit_depth_texture_draw;
+    native_sync_wait = wait_depth_texture_draw;
+
+    GLushort base[8 * 8], mip[WIDTH * HEIGHT];
+    for (unsigned i = 0; i < ARRAY_SIZE(base); ++i)
+        base[i] = 0x2468;
+    for (unsigned i = 0; i < ARRAY_SIZE(mip); ++i)
+        mip[i] = 0x1357;
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, 8, 8, 0,
+        GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, base);
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT16, WIDTH, HEIGHT, 0,
+        GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, mip);
+    assert(glGetError() == GL_NO_ERROR);
+
+    GLuint frames[2], colors[2];
+    glGenFramebuffers(ARRAY_SIZE(frames), frames);
+    glBindFramebuffer(GL_FRAMEBUFFER, frames[0]);
+    colors[0] = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, HEIGHT);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colors[0]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, texture, 1);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+
+    GLuint source;
+    glGenFramebuffers(1, &source);
+    glBindFramebuffer(GL_FRAMEBUFFER, source);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+    const GLenum no_color = GL_NONE;
+    glDrawBuffers(1, &no_color);
+    glReadBuffer(GL_NONE);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frames[0]);
+    gl_framebuffer_blit_fn blit = (gl_framebuffer_blit_fn)_glapi_get_proc_address("glBlitFramebuffer");
+    assert(blit);
+    blit(0, 0, 8, 8, 0, 0, WIDTH, HEIGHT, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, frames[0]);
+    glReadPixels(0, 0, WIDTH, HEIGHT, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, mip);
+    for (unsigned i = 0; i < ARRAY_SIZE(mip); ++i)
+        assert(mip[i] == 0x2468);
+    assert(glGetError() == GL_NO_ERROR);
+    glDeleteFramebuffers(1, &source);
+
+    const char *vertex = "attribute vec4 a0; void main(){gl_Position=a0;}";
+    GLuint producer = link_gl_program(vertex, "void main(){gl_FragColor=vec4(1.0);gl_FragDepth=0.0;}", 1, NULL);
+    GLuint consumer = link_gl_program(vertex,
+        "uniform sampler2DShadow depthImage;"
+        "void main(){float s=shadow2D(depthImage,vec3(gl_FragCoord.x*0.25+0.125,0.5,0.5)).r;"
+        "gl_FragColor=vec4(s,s,s,1.0);}", 1, NULL);
+    GLuint buffer;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    float data[GL_ATTRIBUTE_OFFSET / sizeof(float) + ARRAY_SIZE(gl_positions)] = {0};
+    memcpy(data + GL_ATTRIBUTE_OFFSET / sizeof(float), gl_positions, sizeof(gl_positions));
+    glBufferData(GL_ARRAY_BUFFER, sizeof(data), data, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, (const void *)(uintptr_t)GL_ATTRIBUTE_OFFSET);
+    glEnableVertexAttribArray(0);
+    glDisable(GL_DITHER);
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0, 0, 0, 0);
+    gl_clear_depth_fn clear_depth = (gl_clear_depth_fn)_glapi_get_proc_address("glClearDepth");
+    assert(clear_depth);
+    clear_depth(1.0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_ALWAYS);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, WIDTH / 2, HEIGHT);
+    glUseProgram(producer);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, frames[1]);
+    /* The continuation appends the initialized comparison target to device
+     * memory after the first draw retires. */
+    colors[1] = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, HEIGHT);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colors[1]);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glUseProgram(consumer);
+    glUniform1i(glGetUniformLocation(consumer, "depthImage"), 0);
+    draw_before_compare = context->pipe->draw_vbo;
+    context->pipe->draw_vbo = draw_with_gallium_comparison;
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    context->pipe->draw_vbo = draw_before_compare;
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 2 && sample_expected.waits == 2);
+    if (sample_live_directory) {
+        GLubyte pixels[WIDTH * HEIGHT][4];
+        glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        for (unsigned i = 0; i < ARRAY_SIZE(pixels); ++i) {
+            const unsigned column = i % WIDTH;
+            const GLubyte expected = column == 0 ? 0 : column == 1 ? 128 : 255;
+            assert(pixels[i][0] == expected && pixels[i][1] == expected && pixels[i][2] == expected &&
+                pixels[i][3] == 255);
+        }
+        assert(glGetError() == GL_NO_ERROR);
+    }
+
+    glUseProgram(0);
+    glDeleteProgram(consumer);
+    glDeleteProgram(producer);
+    glDeleteBuffers(1, &buffer);
+    glDeleteFramebuffers(ARRAY_SIZE(frames), frames);
+    glDeleteRenderbuffers(ARRAY_SIZE(colors), colors);
+    glDeleteTextures(1, &texture);
+    assert(glGetError() == GL_NO_ERROR && st_api_make_current(NULL, NULL, NULL));
+    context->destroy(context);
+    manager.destroy(&manager);
+    screen->destroy(screen);
+    for (unsigned h = 1; h < next_bo; h++)
+        if (bos[h].native_owned)
+            maybe_free(h);
+    assert(!native_kernel_session_destroy(session));
+    no_leaks();
+    puts(sample_live_directory ? "OpenGL D16 draw and Gallium comparison completed with device readback." :
+        "OpenGL D16 draw and Gallium comparison passed modeled retirement.");
+    return 0;
+}

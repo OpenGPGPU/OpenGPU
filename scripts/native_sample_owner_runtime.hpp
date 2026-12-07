@@ -81,12 +81,12 @@ template<class Sim>
 void active_sample_owner(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
     const SampleCapture &first,const std::filesystem::path &output,const std::filesystem::path &session,
     std::chrono::milliseconds timeout,const std::function<uint64_t()> &after_retirement={},
-    bool resolve_follows=false) {
+    bool continued=false) {
   first.validate(true);
   const auto profile=probe_sample_profile(sim,agent,bus);
-  const unsigned count=resolve_follows?2:1;
+  const unsigned count=continued?2:1;
   std::optional<native_frame::ExecutionProgress> progress;
-  if(resolve_follows)progress.emplace(output);
+  if(continued)progress.emplace(output);
   PtePages pte;
   for(unsigned index=0;index<count;index++) {
     const auto stem="record-"+std::to_string(index);
@@ -97,7 +97,7 @@ void active_sample_owner(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memor
       capture=SampleCapture::read(parsed,true);
       const auto satp=owner_enqueued_satp(capture);
       require(satp==owner_enqueued_satp(first) && capture.command_id!=first.command_id && agent.drained(),
-        "GL resolve must follow its original draw in the same drained context");
+        "second OpenGL command must follow its original draw in the same drained context");
       append_joint_memory(memory,pte,satp,session,session/(stem+".append.memory"),
         session/(stem+".append.ptes"),timeout);
       const auto baseline=output/(stem+".before.memory");
