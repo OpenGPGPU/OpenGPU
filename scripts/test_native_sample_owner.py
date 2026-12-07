@@ -13,7 +13,7 @@ import unittest
 import native_sample_owner_protocol as protocol
 from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE,
     SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_CENTER_COVERAGE_PROFILE, IMAGE_FLOAT_PROFILE,
-    SAMPLE_JOINT_GEOMETRY_PROFILE, NATIVE_SAMPLE_FACTORY_CONTRACTS)
+    SAMPLE_JOINT_GEOMETRY_PROFILE)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def profile(owner_profile=SAMPLE_PROFILE):
     """Explicit CPU fixture. Never passed off as a live DUT probe."""
     caps = sum(1 << bit for bit in (6, 22, 23, 25, 29)) | 128 << 8
-    stage,words=NATIVE_SAMPLE_FACTORY_CONTRACTS[owner_profile]
+    stage,words=protocol.REPLAY_CONTRACTS[owner_profile]
     return dict(schema=protocol.SCHEMA, ownerProfile=owner_profile,
         ownerResourceStage=stage, ownerResourceVersion=2, fullResourceQualification=False,
         resetCount=1, sourceQualificationRequired=True, gpuExecution=False,
