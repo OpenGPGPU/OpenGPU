@@ -209,6 +209,7 @@ struct opengpu_context {
     bool joint_textures, fragment_textures;
     struct pipe_query *visibility_queries, *active_visibility_query;
     bool visibility_queries_paused;
+    bool discard_conditional_rendering;
     struct opengpu_native_five_stage *joint_stages[5];
     struct pipe_sampler_view *joint_views[5][OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
     struct pipe_sampler_state joint_samplers[5][OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
@@ -330,6 +331,16 @@ static void reject(const char *why)
 static void gpu_failed(const char *why)
 {
     fprintf(stderr, "opengpu: %s (%s)\n", why, strerror(errno));
+}
+
+static bool conditional_render_discards(const struct opengpu_context *ctx)
+{
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    return ctx->discard_conditional_rendering;
+#else
+    (void)ctx;
+    return false;
+#endif
 }
 
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
@@ -3345,7 +3356,8 @@ static void clear_depth_stencil(struct pipe_context *pipe,
     struct pipe_surface storage;
     enum pipe_format format;
 
-    (void)render_condition_enabled;
+    if (render_condition_enabled && conditional_render_discards(ctx))
+        return;
     if (!dst || !dst->texture || !width || !height)
         return;
     if (wait_joint_draw(ctx)) {
@@ -3420,6 +3432,8 @@ static void clear(struct pipe_context *pipe, unsigned buffers,
     struct pipe_opengpu_fence *fence = NULL;
     unsigned x = 0, y = 0, maxx = ctx->width, maxy = ctx->height;
 
+    if (conditional_render_discards(ctx))
+        return;
     if (scissor) {
         x = scissor->minx;
         y = scissor->miny;
@@ -6106,21 +6120,27 @@ static void draw_vbo(struct pipe_context *pipe,
                      unsigned num_draws)
 {
     opengpu_draw_body body = draw_restart_impl;
-    if (wait_joint_draw(octx(pipe))) {
+    struct opengpu_context *ctx = octx(pipe);
+
+    if (conditional_render_discards(ctx)) {
+        draw_with_index_ownership(pipe, info, drawid_offset, indirect, draws, num_draws, NULL);
+        return;
+    }
+    if (wait_joint_draw(ctx)) {
         gpu_failed("pending joint draw before draw");
         body = NULL;
     }
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     else if (info->mode == PIPE_PRIM_PATCHES) {
         body = draw_joint_patches;
-    } else if (octx(pipe)->joint_target_count || octx(pipe)->joint_feedback_error) {
+    } else if (ctx->joint_target_count || ctx->joint_feedback_error) {
         reject("joint stream output requires PATCHES");
         body = NULL;
-    } else if (uses_native_sample_draw(octx(pipe), info)) {
+    } else if (uses_native_sample_draw(ctx, info)) {
         body = draw_native_samples;
     }
     if (!body)
-        visibility_query_draw_failed(octx(pipe));
+        visibility_query_draw_failed(ctx);
 #endif
     draw_with_index_ownership(pipe, info, drawid_offset, indirect, draws, num_draws, body);
 }
@@ -6631,6 +6651,17 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
 
 static void blit(struct pipe_context *pipe, const struct pipe_blit_info *info)
 {
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    struct pipe_blit_info unconditional;
+    if (info && info->render_condition_enable &&
+        pipe->screen->get_param(pipe->screen, PIPE_CAP_CONDITIONAL_RENDER)) {
+        if (conditional_render_discards(octx(pipe)))
+            return;
+        unconditional = *info;
+        unconditional.render_condition_enable = false;
+        info = &unconditional;
+    }
+#endif
     if (wait_joint_draw(octx(pipe))) {
         gpu_failed("pending joint draw before blit");
         return;
@@ -6852,6 +6883,16 @@ static bool get_query_result(struct pipe_context *pipe, struct pipe_query *query
     else
         result->b = query->value != 0;
     return true;
+}
+
+static void render_condition(struct pipe_context *pipe, struct pipe_query *query,
+                             bool condition, enum pipe_render_cond_flag mode)
+{
+    struct opengpu_context *ctx = octx(pipe);
+
+    /* The query has retired at END. All modes use its whole-frame result. */
+    (void)mode;
+    ctx->discard_conditional_rendering = query && query->ready && (query->value != 0) == condition;
 }
 
 static void destroy_query(struct pipe_context *pipe, struct pipe_query *query)
@@ -7618,8 +7659,9 @@ static void clear_render_target(struct pipe_context *pipe,
                                 unsigned width, unsigned height,
                                 bool render_condition_enabled)
 {
-    (void)render_condition_enabled;
     struct opengpu_context *ctx = octx(pipe);
+    if (render_condition_enabled && conditional_render_discards(ctx))
+        return;
     if (wait_joint_draw(ctx)) {
         gpu_failed("pending joint draw before target clear");
         return;
@@ -7850,6 +7892,8 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
     uint32_t items, axis;
     uint64_t product = 1;
     unsigned i, used_constants = 0, buffer_views = 0;
+    if (conditional_render_discards(ctx))
+        return;
     if (wait_joint_draw(ctx))
         goto fail;
     if (!info || !ctx->cs || ctx->cs_binding_error || ctx->cs_sampler_error ||
@@ -8176,6 +8220,7 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
     ctx->base.end_query = end_query;
     ctx->base.get_query_result = get_query_result;
     ctx->base.destroy_query = destroy_query;
+    ctx->base.render_condition = render_condition;
 #endif
     ctx->base.set_active_query_state = set_active_query_state;
     ctx->base.set_clip_state = set_clip_state;

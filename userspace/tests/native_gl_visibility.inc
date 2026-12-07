@@ -3,7 +3,7 @@
 static struct {
     uint64_t features, pending;
     uint32_t context, active;
-    unsigned begins, ends;
+    unsigned begins, ends, resolves;
     bool fail_end;
     struct {
         uint32_t target;
@@ -24,11 +24,13 @@ static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
 {
     if (ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED) {
         struct drm_opengpu_submit_native_binned *request = argument;
-        assert(request->context_id == visibility_fixture.context && request->plan_count == 1);
+        assert(request->context_id == visibility_fixture.context && request->plan_count <= 1);
         const struct opengpu_native_layered_frame *frame = (const void *)(uintptr_t)request->frame;
         const unsigned mode = frame->words[OPENGPU_NATIVE_LAYERED_FRAME_FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE_WORD];
         assert(mode == 0 || mode == 2);
-        if (visibility_fixture.active)
+        if (!request->plan_count)
+            ++visibility_fixture.resolves;
+        else if (visibility_fixture.active)
             visibility_fixture.pending += WIDTH * HEIGHT * (1u << mode);
         assert(!native_kernel_syncobj_register(session, request->out_syncobj));
         assert(!native_kernel_submit(session, request, NULL, NULL) && request->fence_seqno);
@@ -89,6 +91,105 @@ static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
     return 0;
 }
 
+static void check_conditional_pixel(const GLubyte color[4], GLfloat depth, GLuint stencil)
+{
+    GLubyte actual_color[4];
+    GLfloat actual_depth;
+    GLuint actual_stencil;
+
+    glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, actual_color);
+    glReadPixels(1, 1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &actual_depth);
+    glReadPixels(1, 1, 1, 1, GL_STENCIL_INDEX, GL_UNSIGNED_INT, &actual_stencil);
+    assert(glGetError() == GL_NO_ERROR && !memcmp(actual_color, color, sizeof(actual_color)) &&
+        actual_depth == depth && actual_stencil == stencil);
+}
+
+static void public_conditional_draws(GLuint target, const GLuint color[2], GLuint empty, GLuint covered)
+{
+    const PFNGLBEGINCONDITIONALRENDERNVPROC begin = (PFNGLBEGINCONDITIONALRENDERNVPROC)
+        _glapi_get_proc_address("glBeginConditionalRenderNV");
+    const PFNGLENDCONDITIONALRENDERNVPROC end = (PFNGLENDCONDITIONALRENDERNVPROC)
+        _glapi_get_proc_address("glEndConditionalRenderNV");
+    const gl_framebuffer_blit_fn blit = (gl_framebuffer_blit_fn)
+        _glapi_get_proc_address("glBlitFramebufferEXT");
+    const gl_clear_depth_fn clear_depth = (gl_clear_depth_fn)_glapi_get_proc_address("glClearDepth");
+    assert(begin && end && blit && clear_depth);
+    const GLubyte red[] = {255, 0, 0, 255}, green[] = {0, 255, 0, 255};
+    const GLenum modes[] = {GL_QUERY_WAIT_NV, GL_QUERY_NO_WAIT_NV,
+                            GL_QUERY_BY_REGION_WAIT_NV, GL_QUERY_BY_REGION_NO_WAIT_NV};
+    GLuint source, counted;
+    glGenQueries(1, &counted);
+    const GLuint source_color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, HEIGHT);
+    glGenFramebuffers(1, &source);
+    glBindFramebuffer(GL_FRAMEBUFFER, source);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, source_color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(0, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindFramebuffer(GL_FRAMEBUFFER, target);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color[0]);
+    const GLuint depth = new_sample_renderbuffer(NULL, GL_DEPTH24_STENCIL8, 1, WIDTH, HEIGHT);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+
+    for (unsigned i = 0; i < ARRAY_SIZE(modes); ++i) {
+        const unsigned draws = sample_expected.submits;
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
+        glClearColor(1, 0, 0, 1);
+        clear_depth(1);
+        glClearStencil(0x35);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        glClearColor(0, 0, 1, 1);
+        clear_depth(0);
+        glClearStencil(0x7a);
+        glBeginQuery(GL_SAMPLES_PASSED, counted);
+        begin(empty, modes[i]);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        blit(0, 0, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        end();
+        glEndQuery(GL_SAMPLES_PASSED);
+        GLuint result;
+        glGetQueryObjectuiv(counted, GL_QUERY_RESULT, &result);
+        assert(!result && sample_expected.submits == draws && glGetError() == GL_NO_ERROR);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, target);
+        check_conditional_pixel(red, 1, 0x35);
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
+        glBeginQuery(GL_SAMPLES_PASSED, counted);
+        begin(covered, modes[i]);
+        glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        blit(0, 0, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        end();
+        glEndQuery(GL_SAMPLES_PASSED);
+        glGetQueryObjectuiv(counted, GL_QUERY_RESULT, &result);
+        assert(result == WIDTH * HEIGHT && sample_expected.submits == draws + 1 &&
+            glGetError() == GL_NO_ERROR);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, target);
+        check_conditional_pixel(green, 0, 0x7a);
+    }
+
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
+    glFramebufferRenderbuffer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color[1]);
+    assert(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    const unsigned before_resolve = visibility_fixture.resolves;
+    begin(empty, GL_QUERY_WAIT_NV);
+    blit(0, 0, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    end();
+    assert(visibility_fixture.resolves == before_resolve && glGetError() == GL_NO_ERROR);
+    begin(covered, GL_QUERY_WAIT_NV);
+    blit(0, 0, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    end();
+    assert(visibility_fixture.resolves == before_resolve + 1 && glGetError() == GL_NO_ERROR);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, target);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+    glDeleteQueries(1, &counted);
+    glDeleteFramebuffers(1, &source);
+    glDeleteRenderbuffers(1, &depth);
+    glDeleteRenderbuffers(1, &source_color);
+}
+
 static int public_visibility_preflight(const char *path)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE") &&
@@ -97,7 +198,8 @@ static int public_visibility_preflight(const char *path)
     native_parameter_query = visibility_fixture_parameter;
     visibility_fixture.features = OPENGPU_DRIVER_FEATURE_NATIVE_VISIBILITY_QUERY;
     struct pipe_screen *screen = sample_preflight_screen();
-    assert(!screen->get_param(screen, PIPE_CAP_OCCLUSION_QUERY));
+    assert(!screen->get_param(screen, PIPE_CAP_OCCLUSION_QUERY) &&
+           !screen->get_param(screen, PIPE_CAP_CONDITIONAL_RENDER));
     screen->destroy(screen);
     visibility_fixture.features |= OPENGPU_DRIVER_FEATURE_NATIVE_COUNTED_VISIBILITY_QUERY;
     screen = sample_preflight_screen();
@@ -108,7 +210,8 @@ static int public_visibility_preflight(const char *path)
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
     assert(extensions && strstr(extensions, "GL_ARB_occlusion_query ") &&
-           strstr(extensions, "GL_ARB_occlusion_query2 "));
+           strstr(extensions, "GL_ARB_occlusion_query2 ") &&
+           strstr(extensions, "GL_NV_conditional_render "));
     printf("Default OpenGL %s, GLSL %s, with the modeled query capabilities.\n",
            (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION));
     visibility_fixture.context = opengpu_gallium_context_id(context->pipe);
@@ -200,6 +303,7 @@ static int public_visibility_preflight(const char *path)
     assert(pipe->get_query_result(pipe, conservative, true, &exact) && exact.b);
     pipe->destroy_query(pipe, conservative);
 
+    public_conditional_draws(framebuffer, color, queries[0], queries[1]);
     glDeleteQueries(ARRAY_SIZE(queries), queries);
     glUseProgram(0);
     glDeleteProgram(program);
@@ -217,5 +321,6 @@ static int public_visibility_preflight(const char *path)
     native_kernel_profile_destroy(profile);
     no_leaks();
     puts("Public OpenGL occlusion and Gallium query preflight: original 1x/4x draws, pause, saturation and error recovery passed with modeled query retirement.");
+    puts("Public conditional rendering: all four modes, draw submission, clear, blit pixels and multisample resolve passed the CPU preflight.");
     return 0;
 }
