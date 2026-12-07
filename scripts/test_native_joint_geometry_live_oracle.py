@@ -294,6 +294,27 @@ class JointGeometryLiveOracle(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exact protected geometry profile'):
             profile_words(source, checked_textures=True, advanced_blend=True)
 
+    def test_combined_discovery_requires_complete_ordered_sample_and_geometry_banks(self):
+        from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_WORDS
+
+        source = profile()
+        source['registers'][1]['value'] |= 1 << 18
+        source['words'] = [dict(word) for word in SAMPLE_JOINT_GEOMETRY_WORDS] + [
+            dict(address=0x600 + 4 * i, value=value | (1 << 8 if i == 1 else 0))
+            for i, value in enumerate(CHECKED_TEXTURE_PROFILE)]
+        flags = dict(checked_textures=True, advanced_blend=True, sample_transport=True)
+        verified = profile_words(source, **flags)
+        self.assertEqual(len(verified.discovery), 121)
+        with self.assertRaises(ValueError):
+            profile_words(source, checked_textures=True, advanced_blend=True)
+        for address in (0x368, 0x398, 0x52c, 0x604):
+            with self.subTest(address=address):
+                word = next(row for row in source['words'] if row['address'] == address)
+                word['value'] ^= 1
+                with self.assertRaisesRegex(ValueError, 'exact joint sample profile'):
+                    profile_words(source, **flags)
+                word['value'] ^= 1
+
     def test_feedback_trace_binds_command_and_control_extent(self):
         def packet(opcode, record):
             trace = ((1, 0xc4, 9, 0), (1, 0xc8, opcode, 0), (1, 0x11c, 1, 0))
@@ -800,13 +821,15 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 schema=controller.VERILATOR_EXECUTOR, backend='verilator', head=revision,
                 executable=str(executable), executable_sha256=controller.digest(executable),
                 generation_sha256=controller.digest(generation_path), profile_sha256=controller.digest(profile_path))))
-            with (patch.object(controller, 'ROOT', root), patch.object(controller, 'VERILATOR_DRIVER', ('driver.cpp',)),
+            with (patch.object(controller, 'ROOT', root), patch.object(controller, 'driver_sources', return_value=('driver.cpp',)),
                   patch.object(controller, 'VERILATOR_INCLUDES', ()), patch.object(controller, 'check_source') as check):
                 for required in (False, True):
-                    selected, _, has_gab1 = controller.verilator_qualification(root, rtl, require_advanced_blend=required)
+                    selected, _, has_gab1, has_sample = controller.verilator_qualification(
+                        root, rtl, require_advanced_blend=required)
                     self.assertEqual(selected, executable)
                     self.assertTrue(has_gab1)
-                check.assert_called_with(revision)
+                    self.assertFalse(has_sample)
+                check.assert_called_with(revision, sample_transport=False)
                 generation_path.write_text(json.dumps(dict(generation, advanced_blend=False)))
                 with self.assertRaisesRegex(ValueError, 'requires a GAB1 GJP5 model'):
                     controller.verilator_qualification(root, rtl, require_advanced_blend=True)

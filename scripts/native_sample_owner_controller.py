@@ -28,7 +28,8 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_multisample_resolve)
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 from owner_resource_contract import (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE, SAMPLE_RASTER_MASK_PROFILE,
-                                     SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_CENTER_COVERAGE_PROFILE)
+                                     SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_CENTER_COVERAGE_PROFILE,
+                                     SAMPLE_JOINT_GEOMETRY_PROFILE)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -162,9 +163,19 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
-    checker = args.executor_checker.resolve(strict=True)
-    require(checker == ROOT / 'scripts/prepare_owner_executor.py', 'sample controller requires its original guarded source checker')
-    checker_python = regular(args.executor_checker_python.resolve(strict=True))
+    joint_rtl = getattr(args, 'joint_verilator_rtl', None)
+    require((joint_rtl is not None) == (owner_profile == SAMPLE_JOINT_GEOMETRY_PROFILE),
+            'joint sample replays require the matching shared Verilator RTL and profile')
+    if joint_rtl is not None:
+        from qualify_native_joint_geometry_live import VERILATOR_LOCK, verilator_qualification
+        joint_rtl = joint_rtl.resolve(strict=True)
+        require(qualification == qualification.parent.resolve(strict=True) / 'executor.json' and backend in (None, 'verilator'),
+                'wrong shared Verilator qualification')
+    else:
+        require(args.executor_checker and args.executor_checker_python, 'sample replay requires its guarded source checker')
+        checker = args.executor_checker.resolve(strict=True)
+        require(checker == ROOT / 'scripts/prepare_owner_executor.py', 'sample controller requires its original guarded source checker')
+        checker_python = regular(args.executor_checker_python.resolve(strict=True))
     command = strict_json(regular(args.bridge_command))
     require(type(command) is list and command and all(type(x) is str and x for x in command) and
             any('{ipc}' in x for x in command), 'bridge command must consume exact active IPC directory')
@@ -190,6 +201,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     backend_args = [] if backend is None else ['--backend', backend]
 
     def qualified(log):
+        if joint_rtl is not None:
+            selected, _, _, sample_transport = verilator_qualification(qualification.parent, joint_rtl)
+            require(selected == executor and sample_transport, 'replay requires the exact shared GSS6/GJP5 executor')
+            return
         if backend is not None:
             require(strict_json(qualification).get('backend', 'flashsim') == backend,
                     'sample executor backend changed')
@@ -199,10 +214,17 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
 
     try:
         with (directory / 'probe.log').open('w') as log:
+            probe_mode = '--probe-profile'
+            if joint_rtl is not None:
+                lock = regular(qualification.parent / VERILATOR_LOCK).open('rb')
+                locks.append(lock)
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                probe_mode = '--probe-sample-profile'
+            else:
+                qualified(log)
+                locks = lock_owner(qualification, owner_profile=owner_profile)
             qualified(log)
-            locks = lock_owner(qualification, owner_profile=owner_profile)
-            qualified(log)
-            subprocess.run([executor, '--probe-profile', directory / 'profile.json'], env=env,
+            subprocess.run([executor, probe_mode, directory / 'profile.json'], env=env,
                 stdout=log, stderr=subprocess.STDOUT, timeout=args.timeout, check=True)
         observed = strict_json(directory / 'profile.json')
         atomic(directory / 'profile.bin', profile_bytes(observed, owner_profile=owner_profile))
@@ -338,8 +360,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--executor', type=Path, required=True)
     parser.add_argument('--executor-qualification', type=Path, required=True)
-    parser.add_argument('--executor-checker', type=Path, required=True)
-    parser.add_argument('--executor-checker-python', type=Path, required=True)
+    parser.add_argument('--executor-checker', type=Path)
+    parser.add_argument('--executor-checker-python', type=Path)
+    parser.add_argument('--joint-verilator-rtl', type=Path,
+                        help='use the GSS6/GJP5 Verilator model for a public GL multisample or depth texture replay')
     parser.add_argument('--bridge-command', type=Path, required=True, help='argv JSON, {ipc} placeholder, no shell')
     parser.add_argument('--bridge-container-name', help='exact owned Docker --name; exit is proved before deleting IPC')
     parser.add_argument('--program', help='original OGNSF file; may contain {ipc} for a live compiler')
@@ -386,11 +410,13 @@ def main():
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
+    if args.joint_verilator_rtl and not (args.public_gl_depth_texture or args.public_gl_multisample):
+        parser.error('the shared Verilator executor requires a public GL multisample or depth texture replay')
 
     if args.public_gl_depth_texture:
         if args.program or args.samples:
             parser.error('the GL depth texture case uses its own programs and sample count')
-        profile = SAMPLE_CENTER_COVERAGE_PROFILE
+        profile = SAMPLE_JOINT_GEOMETRY_PROFILE if args.joint_verilator_rtl else SAMPLE_CENTER_COVERAGE_PROFILE
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_gl_depth_texture_draw, owner_profile=profile),
@@ -406,9 +432,12 @@ def main():
         stencil = args.public_gl_multisample == 'stencil'
         textured = args.public_gl_multisample == 'textures'
         sample_count = args.samples or 4
-        profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
-        require(profile == SAMPLE_CENTER_COVERAGE_PROFILE or (not center and profile == SAMPLE_RASTER_MASK_PROFILE),
-                'public GL multisample requires the exact raster mode on the qualified sample owner')
+        if args.joint_verilator_rtl:
+            profile = SAMPLE_JOINT_GEOMETRY_PROFILE
+        else:
+            profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
+            require(profile == SAMPLE_CENTER_COVERAGE_PROFILE or (not center and profile == SAMPLE_RASTER_MASK_PROFILE),
+                    'public GL multisample requires the exact raster mode on the qualified sample owner')
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_public_multisample_draw, stencil=stencil, center=center, textured=textured,

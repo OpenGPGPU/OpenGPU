@@ -1,5 +1,6 @@
 /* Production MMIO composition test. The control peer executes no GPU code. */
 #define OPENGPU_NATIVE_MMIO 1
+#define OPENGPU_NATIVE_PROFILE_STORAGE_WORDS 121
 struct opengpu_device;
 struct native_mmio_state;
 static void test_cleanup_peer(struct opengpu_device *,const char *,unsigned);
@@ -1133,11 +1134,51 @@ static void test_feedback_drm_capture(void)
     puts("GJP4 feedback DRM: original GEM lifetime, ordering, append, discard, cancellation and fault reuse PASS (CPU peer)");
 }
 
+static void test_combined_geometry_sample_profile(void)
+{
+    struct native_kernel_profile_word words[116], base[96], registers[5];
+    native_test_profile_words(base,registers);
+    native_test_joint_geometry_profile_words(words,registers);
+    memmove(words+80,words+72,24*sizeof(*words));
+    memcpy(words+72,base+72,8*sizeof(*words));
+    const u32 samples[]={OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC,
+        OPENGPU_NATIVE_SAMPLE_TRANSPORT_WORDS, OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_VERSION,
+        OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_FEATURES, OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_INPUT_VERSIONS,
+        OPENGPU_NATIVE_SAMPLE_TRANSPORT_LIMITS, OPENGPU_NATIVE_SAMPLE_TRANSPORT_OUTPUT_CONTROL_MASK,
+        OPENGPU_NATIVE_SAMPLE_TRANSPORT_SAMPLE_MODES};
+    for (unsigned i=0;i<8;++i)
+        words[104+i]=(struct native_kernel_profile_word){OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES+4*i,samples[i]};
+    for (unsigned i=0;i<4;++i)
+        words[112+i]=(struct native_kernel_profile_word){OPENGPU_JOINT_GEOMETRY_PROFILE_BASE+4*i,
+            opengpu_tessellation_joint_geometry_profile_word(OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION,true,i)};
+    words[2].value=OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
+    registers[1].value|=GPU_CAP_UNIFIED_RESET;
+    struct native_kernel_profile *profile=native_kernel_joint_geometry_profile_create(words,116,registers,5);
+    assert(profile && profile->joint_geometry.checked_textures && profile->joint_geometry.advanced_blend);
+    u64 value;
+    for (unsigned i=0;i<OPENGPU_PARAM_NATIVE_SAMPLE_WORDS;++i) {
+        assert(!native_kernel_profile_query(profile,OPENGPU_PARAM_NATIVE_SAMPLE_BASE+i,&value));
+        const struct native_kernel_profile_word expected=i<112 ? words[i] : registers[i-112];
+        assert(expected.address==opengpu_native_sample_discovery_register(i) && value==expected.value);
+    }
+    struct native_kernel_session *session=native_kernel_session_create_profile(17,profile);
+    assert(session && session->gpu.hw.native_sample_transport && session->gpu.hw.native_layered_transport &&
+        session->gpu.hw.joint_geometry.available);
+    assert(!native_kernel_session_destroy(session));
+    native_kernel_profile_destroy(profile);
+    words[107].value^=1;
+    assert(!native_kernel_joint_geometry_profile_create(words,116,registers,5));
+    words[107].value^=1;
+    words[14].value=1024;
+    assert(!native_kernel_joint_geometry_profile_create(words,116,registers,5));
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2);char memory[4096],capture[2][4096],retire[2][4096];
     test_feedback_completion();
     test_feedback_drm_capture();
+    test_combined_geometry_sample_profile();
     unsigned timeout;assert(!unsetenv("OPENGPU_NATIVE_HOST_TIMEOUT"));
     assert(!native_mmio_timeout_seconds(&timeout) && timeout==300);
     const char *valid[]={"1","3600","86400"};const unsigned expected[]={1,3600,86400};

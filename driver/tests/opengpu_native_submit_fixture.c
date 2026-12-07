@@ -124,6 +124,14 @@ struct native_kernel_profile {struct native_kernel_profile_word words[OPENGPU_NA
     struct opengpu_protected_tessellation_joint_profile joint;
     struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry;
 };
+static struct native_kernel_profile_word native_kernel_sample_profile_word(const struct native_kernel_profile *p,
+    unsigned index)
+{
+    /* GJP5 sits between GSS6 and the auxiliary observations in the combined table. */
+    if (p->joint_geometry.available && index >= OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS)
+        index += OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS;
+    return p->words[index];
+}
 enum native_joint_uniform_source {
     NATIVE_JOINT_UNIFORM_NONE, NATIVE_JOINT_UNIFORM_RANGE,
     NATIVE_JOINT_UNIFORM_VERTEX, NATIVE_JOINT_UNIFORM_FRAGMENT,
@@ -553,6 +561,7 @@ struct native_kernel_profile *native_kernel_joint_geometry_profile_create(
         {OPENGPU_NATIVE_ADVANCED_BLEND_CAPABILITIES,OPENGPU_NATIVE_ADVANCED_BLEND_WORDS},
         {OPENGPU_NATIVE_PREFLIGHT_CAPABILITIES,8},{0x300,8},
         {OPENGPU_NATIVE_GEOMETRY_TRANSPORT_CAPABILITIES,8},
+        {OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES,OPENGPU_NATIVE_SAMPLE_TRANSPORT_WORDS},
         {OPENGPU_JOINT_GEOMETRY_PROFILE_BASE,OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS},
     };
     static const u32 extra[] = {
@@ -561,9 +570,11 @@ struct native_kernel_profile *native_kernel_joint_geometry_profile_create(
     size_t index=0;
     if(!words || !registers || register_count!=sizeof(extra)/sizeof(extra[0]) ||
         count>OPENGPU_NATIVE_PROFILE_STORAGE_WORDS-register_count)return NULL;
-    const bool advanced_words = count == 100 + OPENGPU_NATIVE_ADVANCED_BLEND_WORDS;
+    const bool sample_words = count == OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS + OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS;
+    const bool advanced_words = sample_words || count == 100 + OPENGPU_NATIVE_ADVANCED_BLEND_WORDS;
     for(size_t block=0;block<sizeof(blocks)/sizeof(blocks[0]);++block) {
         if(!advanced_words && blocks[block].base==OPENGPU_NATIVE_ADVANCED_BLEND_CAPABILITIES)continue;
+        if(!sample_words && blocks[block].base==OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES)continue;
         for(u32 offset=0;offset<blocks[block].words;++offset)
             if(index>=count || words[index++].address!=blocks[block].base+4u*offset)return NULL;
     }
@@ -583,18 +594,26 @@ struct native_kernel_profile *native_kernel_joint_geometry_profile_create(
         OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_GEOMETRY_V1|
         OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1);
     p->capabilities=native_profile_read(p,GPU_REG_CAPABILITIES);
-    bool layered=false;
+    bool layered=false,sample=false;
     struct opengpu_compute_shared_limits shared;
-    bool geometry_ok=opengpu_native_geometry_transport_limits_impl(id,source_flags,p->capabilities,0xfffffu,
-        0x1000,p,native_profile_read,&p->limits,&layered);
+    bool geometry_ok=sample_words ?
+        opengpu_read_native_sample_transport_limits(id,flags,p->capabilities,0x1000,
+            p,native_profile_read,&p->limits,&layered,&sample) :
+        opengpu_native_geometry_transport_limits_impl(id,source_flags,p->capabilities,0xfffffu,
+            0x1000,p,native_profile_read,&p->limits,&layered);
     bool advanced_ok=opengpu_read_native_advanced_blend_support(id,flags,p->capabilities,0x1000,
         p,native_profile_read,&p->advanced) && p->advanced==advanced_words;
     bool profile_ok=opengpu_read_tessellation_joint_geometry_profile(flags,p->capabilities,0x1000,&p->limits,
-        p->advanced,false,p,native_profile_read,&p->joint_geometry);
+        p->advanced,sample,p,native_profile_read,&p->joint_geometry);
     bool shared_ok=opengpu_read_compute_shared_limits(id,0x1000,flags,p,native_profile_read,&shared);
     u32 expected_flags=0x8b67ffu | (p->joint_geometry.checked_textures ?
         OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1 : 0u) |
         (p->advanced ? OPENGPU_COMPUTE_RESOURCE_NATIVE_ADVANCED_BLEND_V1 : 0u);
+    if(sample_words) {
+        expected_flags=OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
+        if(!sample || !p->joint_geometry.checked_textures || native_profile_read(p,0x398)!=128*1024)
+            goto fail;
+    }
     if((id&0xffff0000u)!=0x47550000u || flags!=expected_flags ||
         !geometry_ok || !layered || !advanced_ok || !profile_ok ||
         !opengpu_protected_tessellation_joint_geometry_profile_valid(&p->joint_geometry) ||
@@ -654,7 +673,8 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
         value=p->joint_geometry.available?p->limits.frame.words[param-OPENGPU_PARAM_TESS_JOINT_GEOMETRY_FRAME_BASE]:0;
     else if(param>=OPENGPU_PARAM_NATIVE_SAMPLE_BASE &&
         param<OPENGPU_PARAM_NATIVE_SAMPLE_BASE+OPENGPU_PARAM_NATIVE_SAMPLE_WORDS)
-        value=0;
+        value=opengpu_native_sample_center_coverage(&p->limits) ?
+            native_kernel_sample_profile_word(p,param-OPENGPU_PARAM_NATIVE_SAMPLE_BASE).value : 0;
     else return -EINVAL;
     *output=value;return 0;
 }
@@ -679,6 +699,11 @@ struct native_kernel_session *native_kernel_session_create_profile(uint32_t id,c
     s->gpu.hw.native_sources.available=p->limits.available;
     s->gpu.hw.native_sources.capacity=p->limits.capacity;s->gpu.hw.native_sources.engines=p->limits.engines;
     s->gpu.hw.native_sources.frame=p->limits.frame;s->gpu.hw.native_advanced_blend_transport=p->advanced;
+    if (opengpu_native_sample_center_coverage(&p->limits)) {
+        s->gpu.hw.native_sources=p->limits;
+        s->gpu.hw.native_layered_transport=true;
+        s->gpu.hw.native_sample_transport=true;
+    }
     s->joint_geometry_profile=p->joint_geometry;
     s->gpu.hw.native_compressed_texture_formats=p->compressed_formats;
 #ifdef OPENGPU_NATIVE_MMIO

@@ -37,10 +37,13 @@ from native_joint_geometry_mesa_oracle import (
 )
 from native_sample_graphics_controller import wait_cleanup
 from native_sample_owner_controller import atomic, regular, wait_file
+from native_sample_owner_protocol import profile_bytes
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
+from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_PROFILE
 from prepare_joint_geometry_verilator import (
-    DRIVER as VERILATOR_DRIVER, EXECUTOR as VERILATOR_EXECUTOR, GENERATION as VERILATOR_GENERATION,
+    EXECUTOR as VERILATOR_EXECUTOR, GENERATION as VERILATOR_GENERATION,
     INCLUDES as VERILATOR_INCLUDES, LOCK as VERILATOR_LOCK, PREFIX, TOP, bounded, check_source,
+    driver_sources,
 )
 from qualify_native_joint_live import build_executor, driver_qualification
 from qualify_native_product_compiled import tree_hashes
@@ -306,25 +309,28 @@ def verilator_qualification(build, rtl, *, require_advanced_blend=False):
     generation = strict_json(generation_path)
     revision = generation.get('head', '')
     advanced_blend = generation.get('advanced_blend', False)
+    sample_transport = generation.get('sample_transport', False)
     require(receipt.get('schema') == VERILATOR_EXECUTOR and
             receipt.get('backend') == 'verilator' and receipt.get('head') == revision and
             generation.get('schema') == VERILATOR_GENERATION and
             generation.get('top') == TOP and generation.get('rtl') == str(rtl) and
-            type(advanced_blend) is bool and
+            type(advanced_blend) is bool and type(sample_transport) is bool and
+            (not sample_transport or advanced_blend) and
             receipt.get('executable') == str(executable), 'wrong GJP5 Verilator build')
     require(not require_advanced_blend or advanced_blend, 'advanced blend draw requires a GAB1 GJP5 model')
 
-    check_source(revision)
+    check_source(revision, sample_transport=sample_transport)
+    sources = driver_sources(sample_transport)
     driver_inputs = {
-        ROOT / name: digest(regular(ROOT / name)) for name in (*VERILATOR_DRIVER, *VERILATOR_INCLUDES)
+        ROOT / name: digest(regular(ROOT / name)) for name in (*sources, *VERILATOR_INCLUDES)
     }
     recorded_driver = generation.get('driver_sha256')
     require(type(recorded_driver) is dict, 'missing Verilator native owner driver sources')
-    main_driver = Path(VERILATOR_DRIVER[0]).parts
+    main_driver = Path(sources[0]).parts
     origins = [path.parents[len(main_driver) - 1] for name in recorded_driver
                if (path := Path(name)).is_absolute() and path.parts[-len(main_driver):] == main_driver]
     require(len(origins) == 1, 'invalid Verilator driver source root')
-    build_drivers = {origins[0] / name: driver_inputs[ROOT / name] for name in VERILATOR_DRIVER}
+    build_drivers = {origins[0] / name: driver_inputs[ROOT / name] for name in sources}
     require(recorded_driver == {str(path): expected for path, expected in build_drivers.items()} and
             all(path.resolve() == path for path in build_drivers),
             'Verilator model used different native owner driver sources')
@@ -343,9 +349,18 @@ def verilator_qualification(build, rtl, *, require_advanced_blend=False):
         receipt_path: digest(receipt_path), generation_path: receipt.get('generation_sha256'),
         profile_path: receipt.get('profile_sha256'), executable: receipt.get('executable_sha256'),
     }
+    if sample_transport:
+        sample_path = regular(build / 'sample-profile.json')
+        inputs[sample_path] = receipt.get('sample_profile_sha256')
     check_inputs(inputs)
-    profile_words(strict_json(profile_path), checked_textures=True, advanced_blend=advanced_blend)
-    return executable, inputs, advanced_blend
+    checked = profile_words(strict_json(profile_path), checked_textures=True, advanced_blend=advanced_blend,
+                            sample_transport=sample_transport)
+    if sample_transport:
+        sample = strict_json(sample_path)
+        profile_bytes(sample, owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE)
+        require(tuple((row['address'], row['value']) for row in sample['registers']) == checked.registers,
+                'joint and sample probes observed different auxiliary registers')
+    return executable, inputs, advanced_blend, sample_transport
 
 
 def observe_texture_formats(build, directory, identities):
@@ -952,8 +967,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         with regular(build / lock_name).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             model_advanced_blend = advanced_blend is not None
+            model_sample_transport = False
             if verilator:
-                executable, identities, model_advanced_blend = verilator_qualification(
+                executable, identities, model_advanced_blend, model_sample_transport = verilator_qualification(
                     build, dut, require_advanced_blend=model_advanced_blend)
             else:
                 executable, identities = driver_qualification(build, dut)
@@ -972,7 +988,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                 require(probe.wait(timeout=timeout) == 0, 'protected geometry DUT discovery failed')
             discovery = profile_words(strict_json(regular(profile)), pixel_mask=pixel_mask or gjp3_profile,
                                       feedback=gjp4_profile, full_capacity=full_capacity, checked_textures=gjp5,
-                                      advanced_blend=model_advanced_blend)
+                                      advanced_blend=model_advanced_blend, sample_transport=model_sample_transport)
             compressed_view = compressed_textures or (texture_extents and ordinary_domain != 1)
             formats = observe_texture_formats(build, directory, identities) if compressed_view else b''
             atomic(directory / 'profile.bin', discovery.packet() + formats)
