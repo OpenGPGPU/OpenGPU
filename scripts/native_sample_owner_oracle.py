@@ -429,6 +429,14 @@ def qualifier_draw_sample(slot, x, y, sample, samples, clear, *, screen_linear=F
                        (x + centroid_x) / 2 - 1, (y + .5 + offset_y) / 2 - 1)
 
 
+def verify_mixed_interpolation_program(state, catalog, program):
+    require(field(state, catalog, 'interpolationProgramVersion') == 1,
+            'mixed interpolation program was not enabled')
+    modes = {(word >> 12) & 7 for (word,) in struct.iter_unpack('<I', program)
+             if word & 0xfc00007f == 0x8800002b}
+    require(modes == {0, 1, 2, 3}, 'mixed interpolation shader omitted a location query')
+
+
 def verify_gallium_draw(initial, returned, description, programs, capture_data, observed_profile, *,
                         masked=False, pixel_mask=False, discard=False, qualifier_samples=None, owner_profile=None,
                         identity=GALLIUM_SAMPLE_IDENTITY, screen_linear=False):
@@ -487,8 +495,6 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
             tuple(field(state, sc, name) for name in ('fragment.version', 'fragment.sampleMode', 'fragment.colorMask',
                   'tests.version', 'tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite')) ==
             (version, mode, 3, 2 if mode else 1, 1, 0, 1), 'sample-rate, alpha-to-coverage or depth state changed')
-    if qualifiers:
-        require(field(state, sc, 'interpolationProgramVersion') == 1, 'mixed interpolation program was not enabled')
     require(field(state, sc, 'rasterMask') == raster, 'ordinary draw raster sample mask changed')
 
     def original_view(allocation, offset, expected):
@@ -509,9 +515,7 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
         require(initial.read(private, len(program)) == program, 'private RX changed the original sample program')
 
     if qualifiers:
-        modes = {(word >> 12) & 7 for (word,) in struct.iter_unpack('<I', programs[1])
-                 if word & 0xfc00007f == 0x8800002b}
-        require(modes == {0, 1, 2, 3}, 'mixed interpolation shader omitted a location query')
+        verify_mixed_interpolation_program(state, sc, programs[1])
         triangle = struct.pack('<12f', -3, -1, 0, 1, 2, -2, 0, 2, -12, 4, 0, 4) if screen_linear else \
             struct.pack('<12f', -1, -1, 0, 1, 1, -1, 0, 1, -1, 0, 0, 1)
     else:
@@ -843,9 +847,44 @@ def public_gl_sample_rate_pixel(slot, samples):
     return bytes(pixel)
 
 
-def public_gl_sample_rate_resolve_pixel(samples):
-    pixel = public_gl_sample_rate_pixel(0, samples)
+def resolve_rgba8_pixel(pixel, samples):
     return bytes((sum(pixel[channel::4]) + samples // 2) // samples for channel in range(4))
+
+
+def public_gl_sample_rate_resolve_pixel(samples):
+    return resolve_rgba8_pixel(public_gl_sample_rate_pixel(0, samples), samples)
+
+
+def public_gles_interpolation_pixel(slot, x, y, samples):
+    # The triangle has window vertices (5/8, 0), (4, 0) and (5/8, 4).
+    # Centroid selects the first geometrically covered sample before the shader mask.
+    locations = sample_locations(samples)
+    covered = tuple(x + dx > .625 and 4 * (x + dx - .625) + 3.375 * (y + dy) < 13.5
+                    for dx, dy in locations)
+    pixel = bytearray()
+    for sample, (dx, dy) in enumerate(locations):
+        if not covered[sample] or not (0b1011 & (1 << sample)):
+            pixel.extend(struct.pack('<I', 0x5affffff) if slot == 4 else bytes(4))
+        elif slot == 4:
+            pixel.extend(struct.pack('<I', 0x5a800000))
+        else:
+            cx, cy = locations[covered.index(True)]
+            selected, _ = locations[sample ^ (samples - 1)]
+            # The vertex shader's linear varying is the window coordinate divided by eight.
+            color = (
+                ((x + .5) / 8, (x + dx) / 8, (x + cx) / 8, 1),
+                ((x + cx) / 8, (x + selected) / 8, (y + .3125 + dy * .5) / 8, 1),
+                (dx, dy, (sample + samples) / 8, (1 << sample) / 16),
+                ((y + .5) / 8, (y + dy) / 8, (y + cy) / 8, 1),
+            )[slot]
+            pixel.extend(round(component * 255) for component in color)
+    return bytes(pixel)
+
+
+def public_gl_sample_rate_image(slot, samples, interpolation):
+    if interpolation:
+        return b''.join(public_gles_interpolation_pixel(slot, x, y, samples) for y in range(4) for x in range(4))
+    return public_gl_sample_rate_pixel(slot, samples) * 16
 
 
 def verify_public_gl_sample_count(initial, space, description, root, writable, samples):
@@ -960,7 +999,7 @@ def public_gl_draw_completion(initial, returned, command, space, job, get, verte
 
 def verify_public_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
                                    *, stencil=False, center=False, textured=False, sample_rate=False, samples=4,
-                                   owner_profile=SAMPLE_RASTER_MASK_PROFILE):
+                                   owner_profile=SAMPLE_RASTER_MASK_PROFILE, interpolation=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
                                                              owner_profile=owner_profile, samples=samples)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -986,6 +1025,9 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
         verify_public_gl_sample_count(initial, space, description,
                                       field(state, sc, 'fragment.uniforms.address'), writable, samples)
     points = ((-1, -1), (3, -1), (-1, 3))
+    if interpolation:
+        verify_mixed_interpolation_program(state, sc, programs[1])
+        points = ((-11 / 16, -1), (1, -1), (-11 / 16, 1))
     if stencil:
         for face, values in (('front', (4, 0xda, 0x0b, 0x0f, 2, 6, 5)),
                              ('back', (5, 0xb1, 0x07, 0xf0, 5, 1, 2))):
@@ -1033,7 +1075,7 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
                     if textured else
                     b''.join(public_center_pixel(slot, x, y) * samples for y in range(4) for x in range(4))
                     if center else public_multisample_stencil(True) if stencil_slot else
-                    public_gl_sample_rate_pixel(slot, samples) * 16 if sample_rate else
+                    public_gl_sample_rate_image(slot, samples, interpolation) if sample_rate else
                     public_multisample_pixels(clear, shade, stencil))
         for y in range(4):
             start = physical + y * pitch
@@ -1208,7 +1250,7 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
 
 def verify_public_multisample_resolve(initial, returned, description, capture_data, observed_profile, source_allocation,
                                       *, stencil=False, center=False, textured=False, sample_rate=False, samples=4,
-                                      owner_profile=SAMPLE_RASTER_MASK_PROFILE, same_rect=False):
+                                      owner_profile=SAMPLE_RASTER_MASK_PROFILE, same_rect=False, interpolation=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 0,
                                                              owner_profile=owner_profile, samples=samples, epoch=2)
     require(description['source'] == source_allocation and get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
@@ -1230,7 +1272,7 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
                 space.physical(base, length, writable=write) == offset, 'wrong clipped GL resolve image view')
         if write:
             public_multisample_writable(space, writable, base, limit)
-    expected_source = (public_gl_sample_rate_pixel(0, samples) * 16 if sample_rate else
+    expected_source = (public_gl_sample_rate_image(0, samples, interpolation) if sample_rate else
                        b''.join(public_gl_textured_pixel(0, x, y) * samples for y in range(4) for x in range(4))
                        if textured else
                        b''.join(public_center_pixel(0, x, y) * samples for y in range(4) for x in range(4))
@@ -1249,10 +1291,14 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
     if returned is not None:
         first = 3 if stencil else 1
         for y, (start, end) in enumerate(pixels):
-            expected = (public_gl_sample_rate_resolve_pixel(samples) * 4 if sample_rate else
-                        b''.join(public_gl_textured_pixel(0, x, y) for x in range(4)) if textured else
-                        b''.join(public_center_pixel(0, x, y) for x in range(4)) if center else
-                        bytes(4 * first) + bytes((128, 0, 0, 96)) * (4 - first))
+            if sample_rate:
+                row = expected_source[y * row_bytes:(y + 1) * row_bytes]
+                expected = b''.join(resolve_rgba8_pixel(row[x:x + 4 * samples], samples)
+                                    for x in range(0, row_bytes, 4 * samples))
+            else:
+                expected = (b''.join(public_gl_textured_pixel(0, x, y) for x in range(4)) if textured else
+                            b''.join(public_center_pixel(0, x, y) for x in range(4)) if center else
+                            bytes(4 * first) + bytes((128, 0, 0, 96)) * (4 - first))
             require(returned.read(start, end - start) == expected, 'wrong resolved GL colors')
         verify_sample_completion(returned.read(completion[0], 16384),
             {'commandId': command, 'status': 0, 'issuedDraws': 0, 'completedDraws': 0,

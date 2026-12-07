@@ -865,6 +865,34 @@ For the shared model, pass its `verilator/model/native_product_driver`,
 `--executor-qualification` and `--joint-verilator-rtl`. The Verilator
 qualification validates those inputs directly.
 
+### Public GLES mixed interpolation
+
+The default Mesa GLES 3.0 producer passed the Linux ASan/UBSan preflight
+at 1×, 2× and 4× on the modeled GSS6/GJP6 profile. The original ESSL 3.00
+shader uses per-sample inputs with API sample shading disabled, so its
+unqualified varying retains center interpolation. The test checks all
+four location selectors in the submitted fragment program and the
+scissored GLES resolve at 2× and 4×.
+
+The 4×4 triangle starts at window X = 5/8. The center of the first column
+lies outside the primitive, while the high-X samples lie inside it.
+Separate channels expose the center, sample and centroid locations, an
+explicitly selected sample and a position-dependent offset. The device
+oracle checks the four color attachments, packed depth, resolve pixels,
+allocation guards and retirement on the shared GSS6/GJP6 model. Device
+replay is pending.
+
+```sh
+for samples in 1 2 4; do
+  "$OUT/producer/native-gl-vertex" --multisample-interpolation-gles "$samples" "$OUT/indexed-float-depth.bin"
+done
+```
+
+Use `--public-gles-sample-interpolation --samples COUNT` with the same
+shared executor and configure the bridge to run
+`native-gl-vertex --multisample-interpolation-gles COUNT {ipc}/profile.bin {ipc}`.
+[Profile and public producer setup](#public-shading-language-version-checks)
+
 ### Sample inputs during a joint geometry draw
 
 GJP6 publishes the protected ABI7 fragment inputs alongside GSS6, GAB1 and
