@@ -169,6 +169,18 @@ python3 -B scripts/test_native_joint_build.py --sanitize --negative-controls \
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_frame.py
 ```
 
+The focused color-mip case uses an original Mesa program with a float
+fragment output. CPU BUILD retains the original mock GEM window for 2D
+RGBA16F and RGBA32F mip 1 and a 1D linear view of an sRGB mip. It rejects
+wrong offsets, pitches, spans, formats and extents, then checks that each
+rejection releases its references. Device rendering to these views
+remains pending.
+
+```sh
+python3 -B scripts/test_native_joint_build.py --sanitize --extra-case color-mips \
+  --build "$OUT/color-mips" --legacy-source "$OUT/reference-uniform.c"
+```
+
 The Mesa command requires `OPENGPU_MESA_DIR`, `OPENGPU_MESA_BUILD`,
 `OPENGPU_DRM_INCLUDE`, the original SDK `LD_LIBRARY_PATH`, and
 `OPENGPU_MESA_LINK_LIBS` naming zlib and the original expat library. Use image
