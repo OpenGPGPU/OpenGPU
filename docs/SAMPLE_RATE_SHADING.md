@@ -549,7 +549,14 @@ submitted an original ESSL 3.00 draw at 1×, 2× and 4×. It checked the
 framebuffer sample count, sample ID and position, shader mask input and output, four
 attachments and the protected resolve submission at 2× and 4×. The GLES
 blit uses identical source and destination rectangles and clips the last
-row with scissor. Device pixels and retirement remain pending.
+row with scissor.
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `bd1dfe20b` passed the 4×
+GLES draw and resolve in one protected context. Independent checks matched
+the original fragment outputs in all four RGBA8 attachments, packed D24S8,
+the scissored resolve, allocation guards and all API readback pixels.
+Both commands retired and context cleanup was acknowledged. The 1× and 2×
+GLES device checks are pending.
 [Producer setup](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes) · [Combined profile](INDEXED_DRAW_BUFFER_BLEND.md#public-opengl-indexed-blend)
 
 ```sh
