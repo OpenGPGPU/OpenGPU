@@ -372,7 +372,7 @@ def verilator_qualification(build, rtl, *, require_advanced_blend=False):
     return executable, inputs, advanced_blend, sample_transport
 
 
-def observe_texture_formats(build, directory, identities):
+def observe_graphics_capabilities(build, directory, identities, *, screen_linear=False):
     model = build / 'model'
     root_lines = [line.split('=', 1)[1].strip() for line in regular(model / f'{PREFIX}.mk').read_text().splitlines()
                   if line.startswith('VERILATOR_ROOT =')]
@@ -383,17 +383,21 @@ def observe_texture_formats(build, directory, identities):
     objects = [regular(model / name) for name in (f'{PREFIX}__ALL.a', 'verilated.o', 'verilated_dpi.o',
                                                   'verilated_threads.o')]
     compile_inputs = {path: digest(regular(path)) for path in (source, *objects)}
-    binary = directory / 'texture-format-probe'
+    name = 'fragment-input-probe' if screen_linear else 'texture-format-probe'
+    binary = directory / name
     flags = ['-Wl,-ld_classic'] if sys.platform == 'darwin' else []
     bounded(['c++', '-std=c++17', '-O1', '-pthread', '-I', str(model), '-I', str(include), '-I',
              str(include / 'vltstd'), str(source), *map(str, objects), *flags, '-o', str(binary)],
-            8192, 600, directory / 'texture-probe-build.log')
+            8192, 600, directory / (name + '-build.log'))
     check_inputs(compile_inputs)
-    packet = directory / 'texture-formats.bin'
-    bounded([str(binary), str(packet)], 4096, 180, directory / 'texture-probe.log')
+    packet = directory / ('fragment-input.bin' if screen_linear else 'texture-formats.bin')
+    mode = ['--screen-linear'] if screen_linear else []
+    bounded([str(binary), str(packet), *mode], 4096, 180, directory / (name + '.log'))
     data = regular(packet).read_bytes()
-    require(data[:8] == b'OGGTF001' and len(data) == 40, 'invalid observed texture format packet')
-    identities.update({path: digest(regular(path)) for path in (source, binary, packet)})
+    magic, size = (b'OGGFI001', 24) if screen_linear else (b'OGGTF001', 40)
+    require(data[:8] == magic and len(data) == size, 'invalid observed graphics capability packet')
+    identities.update(compile_inputs)
+    identities.update({path: digest(regular(path)) for path in (binary, packet)})
     return data
 
 
@@ -1073,7 +1077,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                       advanced_blend=model_advanced_blend, sample_transport=model_sample_transport,
                                       joint_sample_inputs=True if joint_sample_inputs else None)
             compressed_view = compressed_textures or (texture_extents and ordinary_domain != 1)
-            formats = observe_texture_formats(build, directory, identities) if compressed_view else b''
+            formats = observe_graphics_capabilities(build, directory, identities) if compressed_view else b''
             atomic(directory / 'profile.bin', discovery.packet() + formats)
             (directory / 'session').mkdir()
             identities.update({path: digest(path) for path in (profile, directory / 'profile.bin')})

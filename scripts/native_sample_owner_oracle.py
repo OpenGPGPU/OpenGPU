@@ -391,7 +391,7 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
     return command
 
 
-def qualifier_draw_sample(slot, x, y, sample, samples, clear):
+def qualifier_draw_sample(slot, x, y, sample, samples, clear, *, screen_linear=False):
     # The triangle covers x + 2*y < 4. The lowest covered sample is the centroid.
     locations = sample_locations(samples)
     covered = tuple(x + dx + 2 * (y + dy) < 4 for dx, dy in locations)
@@ -405,6 +405,24 @@ def qualifier_draw_sample(slot, x, y, sample, samples, clear):
     centroid_x = locations[covered.index(True)][0]
     selected_x = locations[sample & 2][0]
     offset_y = (dy - .5) * .5
+    if screen_linear:
+        centroid_y = locations[covered.index(True)][1]
+        selected_y = locations[sample & 2][1]
+
+        def interpolate(px, py, component, *, perspective=False):
+            # Before clipping, the projected vertices are (-4,0), (4,0), (-4,4).
+            right, top = (px + 4) / 8, py / 4
+            weights = (1 - right - top, right, top)
+            if perspective:
+                weights = tuple(w / clip_w for w, clip_w in zip(weights, (1, 2, 4), strict=True))
+            values = ((-3, 2, -12), (-1, -2, 4))[component]
+            return sum(w * v for w, v in zip(weights, values, strict=True)) / sum(weights)
+
+        return struct.pack('<4f', interpolate(x + .5, y + .5, 0),
+                           interpolate(x + dx, y + dy, 0, perspective=True) +
+                           2 * interpolate(x + selected_x, y + selected_y, 0),
+                           interpolate(x + centroid_x, y + centroid_y, 0),
+                           interpolate(x + .5, y + .5 + offset_y, 1))
     sample_x = (x + dx) / 2 - 1
     explicit_x = (x + selected_x) / 2 - 1
     return struct.pack('<4f', (x + .5) / 2 - 1, sample_x + 2 * explicit_x,
@@ -413,7 +431,7 @@ def qualifier_draw_sample(slot, x, y, sample, samples, clear):
 
 def verify_gallium_draw(initial, returned, description, programs, capture_data, observed_profile, *,
                         masked=False, pixel_mask=False, discard=False, qualifier_samples=None, owner_profile=None,
-                        identity=GALLIUM_SAMPLE_IDENTITY):
+                        identity=GALLIUM_SAMPLE_IDENTITY, screen_linear=False):
     """Check an indexed Gallium draw with two MRTs and packed depth."""
     if pixel_mask:
         profile, version, raster, mask_in, covered, rgba8 = SAMPLE_PIXEL_MASK_PROFILE, 8, 0x1b, 11, 0b0010, '404040bf'
@@ -424,6 +442,7 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
     else:
         profile, version, raster, mask_in, covered, rgba8 = SAMPLE_INTERPOLATION_PROFILE, 6, 0, 0, 0b0001, '40404080'
     qualifiers = qualifier_samples is not None
+    require(not screen_linear or qualifiers, 'screen-linear draws require the mixed interpolation fixture')
     samples = qualifier_samples if qualifiers else 4
     if qualifiers:
         require(owner_profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE,
@@ -455,6 +474,8 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
     def vertex(name):
         return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
 
+    linear_mask = (3 << 52) | (1 << 56) if screen_linear else 0
+    require(field(draw, dc, 'LINEARMASK') == linear_mask, 'ordinary draw screen-linear component mask changed')
     require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and
             get('LAYERED_LAYERS') == get('FRAME_BINS_BINS_TILECOUNT') == 1 and
             get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == mode and
@@ -491,7 +512,8 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
         modes = {(word >> 12) & 7 for (word,) in struct.iter_unpack('<I', programs[1])
                  if word & 0xfc00007f == 0x8800002b}
         require(modes == {0, 1, 2, 3}, 'mixed interpolation shader omitted a location query')
-        triangle = struct.pack('<12f', -1, -1, 0, 1, 1, -1, 0, 1, -1, 0, 0, 1)
+        triangle = struct.pack('<12f', -3, -1, 0, 1, 2, -2, 0, 2, -12, 4, 0, 4) if screen_linear else \
+            struct.pack('<12f', -1, -1, 0, 1, 1, -1, 0, 1, -1, 0, 0, 1)
     else:
         triangle = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
     index_bytes = struct.pack('<4H', 0xbeef, 1, 2, 3)
@@ -539,13 +561,19 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
                 for x in range(4):
                     for sample in range(samples):
                         if qualifiers:
-                            expected = qualifier_draw_sample(slot, x, y, sample, samples, old)
+                            expected = qualifier_draw_sample(slot, x, y, sample, samples, old,
+                                                             screen_linear=screen_linear)
                         else:
                             # The discard shader also rejects the first column.
                             expected = new if covered & (1 << sample) and (not discard or x) else old
                         start = (x * samples + sample) * len(old)
                         got = actual[start:start + len(old)]
-                        require(got == expected, f'returned image {slot} pixel ({x}, {y}) sample {sample}: '
+                        matches = got == expected
+                        if screen_linear and slot == 1 and expected != old:
+                            # Compare FP32 reconstruction after clipping against the original barycentrics.
+                            matches = all(abs(a - b) <= 2e-5 for a, b in zip(
+                                struct.unpack('<4f', got), struct.unpack('<4f', expected), strict=True))
+                        require(matches, f'returned image {slot} pixel ({x}, {y}) sample {sample}: '
                                 f'got {got.hex()}, expected {expected.hex()}')
     for prefix in ('FRAME_BINS_PRODUCER_ARENA_', 'FRAME_BINS_BINS_POOL_',
                    *(f'FRAME_SCRATCH{engine}_' for engine in range(4))):

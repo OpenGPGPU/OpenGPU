@@ -43,6 +43,8 @@ void opengpu_frontend_compiler_limits(gl_context *ctx)
     ctx->Const.MaxUniformBlockSize = 16384;
     ctx->Const.NativeIntegers = true;
     ctx->Extensions.OES_sample_variables = true;
+    // Mesa 22.3.6 uses this extension-table flag for the GLES noperspective qualifier.
+    ctx->Extensions.EXT_gpu_shader4 = true;
     ctx->Const.MaxDrawBuffers=4;ctx->Const.MaxVarying=16;
     ctx->Const.Program[MESA_SHADER_FRAGMENT].MaxInputComponents=64;
     pipe_screen screen = {};

@@ -160,15 +160,18 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
 
 
 def run(args, *, owner_profile, input_name, source_paths, verify_case, context, backend=None,
-        geometry_feedback=False, gl_color_readback=False, public_multisample=None, depth_texture=False):
+        geometry_feedback=False, gl_color_readback=False, public_multisample=None, depth_texture=False,
+        screen_linear=False):
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
     joint_rtl = getattr(args, 'joint_verilator_rtl', None)
     require((joint_rtl is not None) == (owner_profile == SAMPLE_JOINT_GEOMETRY_PROFILE),
             'joint sample replays require the matching shared Verilator RTL and profile')
+    require(not screen_linear or joint_rtl is not None, 'screen-linear replay requires the shared Verilator model')
     if joint_rtl is not None:
-        from qualify_native_joint_geometry_live import VERILATOR_LOCK, verilator_qualification
+        from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs,
+            observe_graphics_capabilities, verilator_qualification)
         joint_rtl = joint_rtl.resolve(strict=True)
         require(qualification == qualification.parent.resolve(strict=True) / 'executor.json' and backend in (None, 'verilator'),
                 'wrong shared Verilator qualification')
@@ -198,6 +201,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     def terminate(_signal, _frame):
         raise KeyboardInterrupt('sample qualification terminated')
     previous = signal.signal(signal.SIGTERM, terminate)
+    capability_inputs = {}
 
     backend_args = [] if backend is None else ['--backend', backend]
 
@@ -205,6 +209,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if joint_rtl is not None:
             selected, _, _, sample_transport = verilator_qualification(qualification.parent, joint_rtl)
             require(selected == executor and sample_transport, 'replay requires the exact shared GSS6/GJP5 executor')
+            check_inputs(capability_inputs)
             return
         if backend is not None:
             require(strict_json(qualification).get('backend', 'flashsim') == backend,
@@ -229,8 +234,11 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 stdout=log, stderr=subprocess.STDOUT, timeout=args.timeout, check=True)
         observed = strict_json(directory / 'profile.json')
         joint_profile = strict_json(regular(qualification.parent / 'profile.json')) if joint_rtl is not None else None
-        atomic(directory / 'profile.bin', bridge_profile_bytes(observed, owner_profile=owner_profile,
-                                                              joint_profile=joint_profile))
+        packet = bridge_profile_bytes(observed, owner_profile=owner_profile, joint_profile=joint_profile)
+        if screen_linear:
+            packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
+                                                    screen_linear=True)
+        atomic(directory / 'profile.bin', packet)
         with (directory / 'bridge.log').open('w') as log, (directory / 'execution.log').open('w') as output:
             bridge = subprocess.Popen([x.replace('{ipc}', str(directory)) for x in command], env=env,
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -384,6 +392,8 @@ def main():
                       help='replay an indexed 4x draw with sample discard, coverage, mask and depth')
     mode.add_argument('--gallium-sample-qualifiers', action='store_true',
                       help='replay an indexed draw with center, centroid and sample interpolation')
+    mode.add_argument('--gallium-screen-linear', action='store_true',
+                      help='replay a clipped draw with screen-linear and perspective interpolation')
     mode.add_argument('--public-gl-vertex-capacity', action='store_true',
                       help='replay the original GLES draw using all sixteen vertex attributes and bindings')
     mode.add_argument('--public-gl-draw-buffers', action='store_true',
@@ -417,9 +427,11 @@ def main():
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
     shared_profile = SAMPLE_JOINT_GEOMETRY_PROFILE if args.joint_verilator_rtl else None
+    if args.gallium_screen_linear and not shared_profile:
+        parser.error('screen-linear interpolation requires shared Verilator discovery')
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
     if shared_profile and not (args.public_gl_depth_texture or args.public_gl_multisample or
-                               args.public_gl_sample_rate or args.gallium_sample_qualifiers or
+                               args.public_gl_sample_rate or args.gallium_sample_qualifiers or args.gallium_screen_linear or
                                args.gallium_resolve or draw):
         parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
 
@@ -509,7 +521,7 @@ def main():
               'GNY2 and observed context cleanup: PASS')
         return
 
-    if args.gallium_sample_qualifiers:
+    if args.gallium_sample_qualifiers or args.gallium_screen_linear:
         if args.program or not args.samples:
             parser.error('mixed interpolation requires --samples and the original Gallium producer')
         profile = shared_profile or strict_json(regular(args.executor_qualification.absolute())).get('profile')
@@ -518,9 +530,11 @@ def main():
                 'mixed interpolation requires a qualified sample interpolation owner')
         run(args, owner_profile=profile, input_name='draw-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=partial(verify_gallium_draw, qualifier_samples=args.samples, owner_profile=profile),
-            context=GALLIUM_SAMPLE_IDENTITY)
-        print(f'Original Gallium {args.samples}x mixed interpolation matched both images, packed depth, '
+            verify_case=partial(verify_gallium_draw, qualifier_samples=args.samples, owner_profile=profile,
+                                screen_linear=args.gallium_screen_linear),
+            context=GALLIUM_SAMPLE_IDENTITY, screen_linear=args.gallium_screen_linear)
+        kind = 'clipped screen-linear and perspective' if args.gallium_screen_linear else 'mixed'
+        print(f'Original Gallium {args.samples}x {kind} interpolation matched both images, packed depth, '
               'GNY2, guards and observed context cleanup: PASS')
         return
 
