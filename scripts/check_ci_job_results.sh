@@ -3,6 +3,7 @@
 set -euo pipefail
 
 [ "${SNAPSHOT_CURRENT:-}" = true ] || exit 1
+[ "${HOST_TESTS_RESULT:-}" = success ] || exit 1
 [ "${CHECKS_RESULT:-}" = success ] || exit 1
 [ -n "${SELECTED:-}" ] || exit 1
 if [ "$SELECTED" = NONE ]; then

@@ -135,21 +135,12 @@ jobs:
           echo 'Scalafmt reproduced the bulk Scala diff byte for byte from the PR base.' >> "$GITHUB_STEP_SUMMARY"
         fi
 
-  checks:
+  host-tests:
     needs: [lint-fix]
     # Drafts need the same bounded feedback; readiness is enforced by ci-ok.
     if: needs.lint-fix.outputs.changed == 'false' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.state == 'open'
     runs-on: ubuntu-latest
-    # Budget host checks plus a fresh compile of every main and test source.
     timeout-minutes: 25
-    outputs:
-      selected: ${{ steps.select.outputs.selected }}
-      suites: ${{ steps.select.outputs.suites }}
-      affected: ${{ steps.select.outputs.affected }}
-      partitions: ${{ steps.partitions.outputs.partitions }}
-    env:
-      JAVA_OPTS: -Xms1G -Xmx6G -Xss6M -XX:+UseG1GC -Dfile.encoding=UTF-8
-      JVM_OPTS: -Xms1G -Xmx6G -Xss6M -XX:+UseG1GC -Dfile.encoding=UTF-8
     steps:
     - uses: actions/checkout@v4
       with:
@@ -166,7 +157,34 @@ jobs:
         python3 -m venv .artifacts/host-tests-venv
         trap 'rm -rf -- .artifacts/host-tests-venv' EXIT
         .artifacts/host-tests-venv/bin/python -m pip install --no-cache-dir --disable-pip-version-check -r scripts/requirements-host-tests.txt
-        PATH="$PWD/.artifacts/host-tests-venv/bin:$PATH" bash scripts/test_scripts.sh
+        export PATH="$PWD/.artifacts/host-tests-venv/bin:$PATH"
+        bash scripts/test_scripts.sh
+
+  checks:
+    needs: [lint-fix]
+    if: needs.lint-fix.outputs.changed == 'false' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.state == 'open'
+    runs-on: ubuntu-latest
+    # Budget a fresh compile of every main and test source and case registration.
+    timeout-minutes: 25
+    outputs:
+      selected: ${{ steps.select.outputs.selected }}
+      suites: ${{ steps.select.outputs.suites }}
+      affected: ${{ steps.select.outputs.affected }}
+      partitions: ${{ steps.partitions.outputs.partitions }}
+    env:
+      JAVA_OPTS: -Xms1G -Xmx6G -Xss6M -XX:+UseG1GC -Dfile.encoding=UTF-8
+      JVM_OPTS: -Xms1G -Xmx6G -Xss6M -XX:+UseG1GC -Dfile.encoding=UTF-8
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+        fetch-depth: 0
+        submodules: recursive
+    - name: Set up test-planning Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
     - name: Select PR unit regressions
       id: select
       env:
@@ -416,7 +434,7 @@ jobs:
   ci-ok:
     name: ${{ github.event.pull_request.draft && 'ci-draft' || 'ci-ok' }}
     if: always()
-    needs: [checks, unit-tests, affected-tests]
+    needs: [host-tests, checks, unit-tests, affected-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -444,6 +462,7 @@ jobs:
     - name: Aggregate job results
       env:
         SNAPSHOT_CURRENT: ${{ steps.snapshot.outputs.current }}
+        HOST_TESTS_RESULT: ${{ needs.host-tests.result }}
         CHECKS_RESULT: ${{ needs.checks.result }}
         SELECTED: ${{ needs.checks.outputs.selected }}
         UNIT_RESULT: ${{ needs.unit-tests.result }}
