@@ -570,12 +570,14 @@ int main(int argc, char **argv)
     if (argc >= 2 && !strcmp(argv[1], "--multisample-rate"))
         return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_RATE_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--depth-texture"))
-        return public_gl_depth_texture(argc - 1, argv + 1, GL_TEXTURE_2D, GL_NONE);
+        return public_gl_depth_texture(argc - 1, argv + 1, GL_TEXTURE_2D, GL_NONE, 16);
     if (argc >= 4 && (!strcmp(argv[1], "--depth-texture-public-1d") || !strcmp(argv[1], "--depth-texture-public"))) {
         assert(!strcmp(argv[2], "lequal") || !strcmp(argv[2], "gequal"));
-        return public_gl_depth_texture(argc - 2, argv + 2,
+        const bool depth24 = argc >= 5 && !strcmp(argv[3], "d24");
+        const int start = depth24 ? 3 : 2;
+        return public_gl_depth_texture(argc - start, argv + start,
             !strcmp(argv[1], "--depth-texture-public-1d") ? GL_TEXTURE_1D : GL_TEXTURE_2D,
-            !strcmp(argv[2], "lequal") ? GL_LEQUAL : GL_GEQUAL);
+            !strcmp(argv[2], "lequal") ? GL_LEQUAL : GL_GEQUAL, depth24 ? 24 : 16);
     }
     if (argc >= 2 && !strcmp(argv[1], "--draw-buffers"))
         gl_case = GL_DRAW_BUFFERS;

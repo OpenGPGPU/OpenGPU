@@ -467,15 +467,18 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
 {
     (void)screen;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-    if (format == PIPE_FORMAT_Z16_UNORM && (bindings & PIPE_BIND_DEPTH_STENCIL))
+    const bool depth_texture = (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) &&
+        opengpu_gallium_depth_texture_format(format) >= 0;
+    if ((bindings & PIPE_BIND_DEPTH_STENCIL) &&
+        (format == PIPE_FORMAT_Z16_UNORM ||
+         (depth_texture && (target == PIPE_TEXTURE_1D || (bindings & PIPE_BIND_SAMPLER_VIEW)))))
         return opengpu_screen_fragment_textures(screen) &&
-            opengpu_gallium_depth16_attachment_format(format, target, sample_count,
+            opengpu_gallium_depth_texture_attachment_format(format, target, sample_count,
                 storage_sample_count, bindings);
     if (sample_count > 1 && opengpu_screen_joint_textures(screen) &&
         opengpu_gallium_sampled_multisample_format(format, target, sample_count, storage_sample_count, bindings))
         return sample_count <= opengpu_screen_joint_frame_limits(screen)->samples;
-    if ((opengpu_screen_joint_textures(screen) || ((target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) &&
-            format == PIPE_FORMAT_Z16_UNORM && opengpu_screen_fragment_textures(screen))) &&
+    if ((opengpu_screen_joint_textures(screen) || (depth_texture && opengpu_screen_fragment_textures(screen))) &&
         opengpu_gallium_sampled_mip_format(format, target, sample_count, storage_sample_count, bindings))
         return opengpu_gallium_compressed_sampler_format(format) < 0 ||
             pipe_opengpu_screen_native_compressed_textures(oscreen(screen)->gpu);
@@ -593,6 +596,11 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     const struct opengpu_native_frame_limits *limits = native_attachment_limits(screen, templ->format,
         templ->nr_samples, templ->bind);
+    const bool depth_mips = (templ->format == PIPE_FORMAT_Z16_UNORM || templ->target == PIPE_TEXTURE_1D ||
+        templ->last_level || (templ->bind & PIPE_BIND_SAMPLER_VIEW)) &&
+        opengpu_gallium_depth_texture_attachment_format(templ->format, templ->target,
+            templ->nr_samples, templ->nr_storage_samples, templ->bind) &&
+        opengpu_screen_fragment_textures(screen);
     if (limits) {
         const int depth_format = opengpu_native_depth_format(templ->format);
         int format = depth_format >= 0 ? depth_format : opengpu_native_color_format(templ->format);
@@ -611,8 +619,7 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
         bytes = image.bytes;
     } else if (opengpu_gallium_sampled_mip_format(templ->format, templ->target,
                    templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
-               opengpu_gallium_depth16_attachment_format(templ->format, templ->target,
-                   templ->nr_samples, templ->nr_storage_samples, templ->bind)) {
+               depth_mips) {
         if (!screen_is_format_supported(screen, templ->format, templ->target,
                 templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
             !opengpu_gallium_sampled_mip_layout(templ, &image))
