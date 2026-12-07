@@ -410,6 +410,21 @@ static void clear_color_mip(GLenum target, GLuint texture, GLuint draw_framebuff
     glDeleteFramebuffers(1, &framebuffer);
 }
 
+#define PUBLIC_FRAGMENT_LOD "#version 120\n#extension GL_ARB_shader_texture_lod : require\n"
+
+static void public_fragment_lod_draw(const char *fragment)
+{
+    const GLuint program = link_gl_program("#version 120\nattribute vec4 a0; void main(){gl_Position=a0;}",
+        fragment, 1, NULL);
+    glUseProgram(program);
+    const unsigned before = sample_expected.submits;
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(sample_expected.submits == before + 1 && glGetError() == GL_NO_ERROR);
+    glUseProgram(0);
+    glDeleteProgram(program);
+}
+
 static void public_srgb_texture_views(GLenum target, GLuint draw_framebuffer)
 {
     const GLubyte base[4][4][4] = {0};
@@ -453,6 +468,12 @@ static void public_srgb_texture_views(GLenum target, GLuint draw_framebuffer)
         assert(sample_expected.submits == before + i + 1 && glGetError() == GL_NO_ERROR);
     }
     color_mip_view = (struct color_mip_view_fixture){0};
+    glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0);
+    public_fragment_lod_draw(single_row ?
+        PUBLIC_FRAGMENT_LOD "uniform sampler1D image;"
+        "void main(){gl_FragColor=texture1DProjGradARB(image,vec2(gl_FragCoord.x,2.0),0.5,0.0);}" :
+        PUBLIC_FRAGMENT_LOD "uniform sampler2D image;"
+        "void main(){gl_FragColor=texture2DProjLod(image,vec3(gl_FragCoord.xy,2.0),1.0);}");
     glDeleteTextures(1, &texture);
     glUseProgram(0);
     glDeleteProgram(program);
@@ -702,6 +723,9 @@ static void public_volume_texture(void)
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glFinish();
     assert(sample_expected.submits == before + 1 && glGetError() == GL_NO_ERROR);
+    public_fragment_lod_draw(PUBLIC_FRAGMENT_LOD "uniform sampler3D image;"
+        "void main(){vec3 p=vec3(gl_FragCoord.xy*0.25,0.75);"
+        "gl_FragColor=texture3DGradARB(image,p,vec3(0.25,0.0,0.5),vec3(0.0,0.25,0.75));}");
     glUseProgram(0);
     glDeleteProgram(program);
     glDeleteTextures(1, &texture);
@@ -772,14 +796,16 @@ static void public_array_texture(GLenum target, GLuint draw_framebuffer)
     glDeleteTextures(1, &texture);
 }
 
-static void public_cube_views(GLuint draw_framebuffer, bool packed)
+static void public_cube_views(GLuint draw_framebuffer, bool packed, bool es)
 {
     GLint limit;
     glGetIntegerv(GL_MAX_CUBE_MAP_TEXTURE_SIZE, &limit);
     assert(limit == 2048 && glGetError() == GL_NO_ERROR);
-    const GLuint program = link_gl_program("attribute vec4 a0; void main(){gl_Position=a0;}",
+    const char *positions = "attribute vec4 a0; void main(){gl_Position=a0;}";
+    const char *writer = "void main(){gl_FragColor=vec4(0.0,1.0,0.0,1.0);}";
+    const GLuint program = es ? link_gl_program(positions,
         "precision highp float; uniform samplerCube image;"
-        "void main(){gl_FragColor=textureCube(image,vec3(1.0,gl_FragCoord.xy*0.25-0.5));}", 1, NULL);
+        "void main(){gl_FragColor=textureCube(image,vec3(1.0,gl_FragCoord.xy*0.25-0.5));}", 1, NULL) : 0;
     GLuint texture;
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_CUBE_MAP, texture);
@@ -805,9 +831,9 @@ static void public_cube_views(GLuint draw_framebuffer, bool packed)
             texture, 1);
         assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
         glViewport(0, 0, 1, 1);
-        const GLuint writer = link_gl_program("attribute vec4 a0; void main(){gl_Position=a0;}",
-            "precision highp float; void main(){gl_FragColor=vec4(0.0,1.0,0.0,1.0);}", 1, NULL);
-        glUseProgram(writer);
+        const GLuint color_writer = link_gl_program(positions, es ?
+            "precision highp float; void main(){gl_FragColor=vec4(0.0,1.0,0.0,1.0);}" : writer, 1, NULL);
+        glUseProgram(color_writer);
         cube_fixture.handle = public_color_attachment_draw(OPENGPU_TEXTURE_FORMAT_RGBA8,
             6 * 128 + CUBE_RENDER_FACE * 64, sizeof(uint32_t));
         glClearColor(1, 0, 0, 1);
@@ -818,17 +844,22 @@ static void public_cube_views(GLuint draw_framebuffer, bool packed)
         glBindFramebuffer(GL_FRAMEBUFFER, draw_framebuffer);
         glViewport(0, 0, WIDTH, HEIGHT);
         glDeleteFramebuffers(1, &framebuffer);
-        glDeleteProgram(writer);
+        glDeleteProgram(color_writer);
     }
-    glUseProgram(program);
-    const unsigned before = sample_expected.submits;
     cube_fixture.format = packed ? OPENGPU_TEXTURE_FORMAT_RGB10_A2 : OPENGPU_TEXTURE_FORMAT_RGBA8;
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glFinish();
-    assert(sample_expected.submits == before + 1 && glGetError() == GL_NO_ERROR);
+    if (es) {
+        glUseProgram(program);
+        const unsigned before = sample_expected.submits;
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFinish();
+        assert(sample_expected.submits == before + 1 && glGetError() == GL_NO_ERROR);
+        glUseProgram(0);
+        glDeleteProgram(program);
+    } else {
+        public_fragment_lod_draw(PUBLIC_FRAGMENT_LOD "uniform samplerCube image;"
+            "void main(){gl_FragColor=textureCubeLod(image,vec3(1.0,gl_FragCoord.xy*0.25-0.5),1.0);}");
+    }
     memset(&cube_fixture, 0, sizeof(cube_fixture));
-    glUseProgram(0);
-    glDeleteProgram(program);
     glDeleteTextures(1, &texture);
 }
 
@@ -957,7 +988,8 @@ static int public_visibility_preflight(const char *path)
            strstr(extensions, "GL_ARB_occlusion_query2 ") &&
            strstr(extensions, "GL_NV_conditional_render "));
     assert(strstr(extensions, "GL_EXT_texture_sRGB ") && strstr(extensions, "GL_EXT_texture_sRGB_decode "));
-    assert(strstr(extensions, "GL_ARB_texture_float ") && strstr(extensions, "GL_EXT_texture_array "));
+    assert(strstr(extensions, "GL_ARB_texture_float ") && strstr(extensions, "GL_EXT_texture_array ") &&
+           strstr(extensions, "GL_ARB_shader_texture_lod "));
     GLint layers;
     glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &layers);
     assert(glGetError() == GL_NO_ERROR && layers == PUBLIC_ARRAY_LAYERS);
@@ -1055,6 +1087,7 @@ static int public_visibility_preflight(const char *path)
     public_volume_texture();
     public_array_texture(GL_TEXTURE_1D_ARRAY, framebuffer);
     public_array_texture(GL_TEXTURE_2D_ARRAY, framebuffer);
+    public_cube_views(framebuffer, false, false);
     glDeleteQueries(ARRAY_SIZE(queries), queries);
     glUseProgram(0);
     glDeleteProgram(program);
@@ -1073,7 +1106,8 @@ static int public_visibility_preflight(const char *path)
     st_init_extensions(screen, &es_limits, &es_formats, &es_options, API_OPENGLES2);
     assert(es_formats.ARB_texture_rg && es_formats.EXT_packed_float &&
            es_formats.EXT_texture_snorm && es_formats.EXT_texture_shared_exponent &&
-           es_formats.EXT_texture_array && es_limits.MaxArrayTextureLayers == PUBLIC_ARRAY_LAYERS);
+           es_formats.EXT_texture_array && es_limits.MaxArrayTextureLayers == PUBLIC_ARRAY_LAYERS &&
+           es_formats.ARB_shader_texture_lod);
     const bool depth_cube = screen->get_param(screen, PIPE_CAP_TEXTURE_SHADOW_MAP) != 0;
     assert(es_formats.OES_depth_texture_cube_map == depth_cube);
     assert(!screen->is_format_supported(screen, PIPE_FORMAT_R11G11B10_FLOAT, PIPE_TEXTURE_2D,
@@ -1104,8 +1138,8 @@ static int public_visibility_preflight(const char *path)
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     public_packed_texture_views(framebuffer, true);
     public_rg_views(framebuffer);
-    public_cube_views(framebuffer, true);
-    public_cube_views(framebuffer, false);
+    public_cube_views(framebuffer, true, true);
+    public_cube_views(framebuffer, false, true);
     if (depth_cube)
         public_depth_cube_views(framebuffer);
     glDeleteFramebuffers(1, &framebuffer);

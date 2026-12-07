@@ -505,11 +505,11 @@ using the completed query result.
 With the combined FP32 and GDB1 profile, the same preflight exposes
 floating-point depth and indexed draw-buffer blending together. The default
 context reports OpenGL 2.1 and GLSL 1.20. Its extension list shows the
-remaining desktop prerequisites for texture LOD, R/RG textures, RGTC,
-framebuffer sRGB control, packed floating-point color and transform
-feedback. It exposes `GL_EXT_texture_array`. Run `--visibility-preflight` with the
-`indexed-float-depth.bin` profile to reproduce the default context and
-the combined query, conditional-rendering and texture checks.
+remaining desktop prerequisites for R/RG textures, RGTC, framebuffer sRGB
+control, packed floating-point color and transform feedback. It exposes
+`GL_EXT_texture_array` and `GL_ARB_shader_texture_lod`. Run
+`--visibility-preflight` with the `indexed-float-depth.bin` profile to reproduce
+the default context and the combined query, conditional-rendering and texture checks.
 [Indexed blend profile and checks](INDEXED_DRAW_BUFFER_BLEND.md#public-opengl-indexed-blend)
 
 The sample-rate fixture exits with status 2 at GLSL 1.20. Mesa's desktop
@@ -523,8 +523,9 @@ packed 2:10:10:10 uploads and `GL_EXT_texture_rg` and reported four color
 attachments on that context. The Mesa ES capability checks accepted R/RG,
 filterable R11F_G11F_B10F, the four 8-bit SNORM texture formats and
 renderable depth cube textures. The same screen reports the 256-layer
-texture array limit to the GLES state tracker. ES 3.0 negotiation still
-requires fragment texture LOD and transform feedback.
+texture array limit and fragment texture LOD to the GLES state tracker.
+The remaining ES 3.0 negotiation requirement is transform feedback for
+ordinary vertex draws.
 The pinned Mesa state tracker can select the three OES sample extensions
 from GSS6's sample shading, sample variables and explicit interpolation.
 The CPU capability matrix verified selection with modeled ESSL 3.00 and
@@ -1205,6 +1206,22 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --bu
 sbt 'testOnly opengpu.graphics.TextureImageSampleUnitSpec -- -z "array layers" -z "cube Jacobians"' \
     'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "filter seamless cube edges"'
 ```
+
+#### Explicit fragment texture LOD and gradients
+
+The checked fragment texture capability exposes `GL_ARB_shader_texture_lod`
+on desktop and satisfies Mesa's fragment texture LOD requirement for ES 3.0.
+On the modeled GSS6 and GJP6 screen, the default desktop context submitted
+projected 1D gradients, projected 2D LOD, 3D gradients and cube LOD. The cube
+draw retained its original mip and face backing. The tests used
+`--visibility-preflight` with the combined profile above.
+[Shader texture LOD specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_shader_texture_lod.txt)
+
+The joint checked-texture preflight passed with a gradient fragment shader
+in isoline, triangle and quad. Each case retained the 96 original read-only
+binding entries. Independent device pixel readback is pending for these
+public and joint gradient draws.
+[Joint preflight commands](NATIVE_TEXTURE_BINDING_CAPACITY.md#six-stage-checked-texture-namespace)
 
 #### Public GLES depth cube textures
 
