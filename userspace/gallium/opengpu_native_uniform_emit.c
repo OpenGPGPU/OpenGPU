@@ -203,6 +203,7 @@ static enum pipe_texture_target direct_sampler_target(unsigned target)
     case TGSI_TEXTURE_2D: case TGSI_TEXTURE_SHADOW2D: return PIPE_TEXTURE_2D;
     case TGSI_TEXTURE_2D_ARRAY: case TGSI_TEXTURE_SHADOW2D_ARRAY: return PIPE_TEXTURE_2D_ARRAY;
     case TGSI_TEXTURE_CUBE: return PIPE_TEXTURE_CUBE;
+    case TGSI_TEXTURE_3D: return PIPE_TEXTURE_3D;
     default: return PIPE_MAX_TEXTURE_TYPES;
     }
 }

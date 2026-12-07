@@ -139,6 +139,8 @@ static inline int opengpu_gallium_compressed_sampler_format(enum pipe_format for
 static inline bool opengpu_gallium_color_mip_format(enum pipe_format format)
 {
     switch (format) {
+    case PIPE_FORMAT_R8_UNORM:
+    case PIPE_FORMAT_R8G8_UNORM:
     case PIPE_FORMAT_R10G10B10A2_UNORM:
     case PIPE_FORMAT_R8G8B8A8_SRGB:
     case PIPE_FORMAT_R16_FLOAT:
@@ -155,13 +157,32 @@ static inline bool opengpu_gallium_color_mip_format(enum pipe_format format)
     }
 }
 
+static inline bool opengpu_gallium_sample_only_color_mip_format(enum pipe_format format)
+{
+    switch (format) {
+    case PIPE_FORMAT_R8_SNORM:
+    case PIPE_FORMAT_R8G8_SNORM:
+    case PIPE_FORMAT_R8G8B8_SNORM:
+    case PIPE_FORMAT_R8G8B8A8_SNORM:
+    case PIPE_FORMAT_R11G11B10_FLOAT:
+    case PIPE_FORMAT_R9G9B9E5_FLOAT:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static inline bool opengpu_gallium_fragment_mip_format(enum pipe_format format, enum pipe_texture_target target)
 {
-    const bool typed = opengpu_gallium_depth_texture_format(format) >= 0 ||
-        opengpu_gallium_color_mip_format(format);
+    const bool color = opengpu_gallium_color_mip_format(format) ||
+        opengpu_gallium_sample_only_color_mip_format(format);
+    const bool depth = opengpu_gallium_depth_texture_format(format) >= 0;
+    const bool rgb8 = format == PIPE_FORMAT_R8G8B8A8_UNORM || format == PIPE_FORMAT_R8G8B8_UNORM;
+    if (target == PIPE_TEXTURE_3D)
+        return color || rgb8;
     if (opengpu_gallium_layer_attachment_target(target))
-        return typed || format == PIPE_FORMAT_R8G8B8A8_UNORM || format == PIPE_FORMAT_R8G8B8_UNORM;
-    return (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) && typed;
+        return color || depth || rgb8;
+    return (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) && (color || depth);
 }
 
 static inline int opengpu_gallium_mip_sampler_format(enum pipe_format format)
@@ -207,8 +228,8 @@ static inline bool opengpu_gallium_sampled_mip_format(enum pipe_format format,
     if (opengpu_gallium_compressed_sampler_format(format) >= 0)
         return target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY ||
             target == PIPE_TEXTURE_CUBE || target == PIPE_TEXTURE_CUBE_ARRAY;
-    return ((target == PIPE_TEXTURE_CUBE_ARRAY || target == PIPE_TEXTURE_3D) && format == PIPE_FORMAT_R8G8B8A8_UNORM) ||
-        (target == PIPE_TEXTURE_2D && (format == PIPE_FORMAT_R8G8B8A8_UINT || format == PIPE_FORMAT_R9G9B9E5_FLOAT)) ||
+    return (target == PIPE_TEXTURE_CUBE_ARRAY && format == PIPE_FORMAT_R8G8B8A8_UNORM) ||
+        (target == PIPE_TEXTURE_2D && format == PIPE_FORMAT_R8G8B8A8_UINT) ||
         ((target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) && format == PIPE_FORMAT_S8_UINT) ||
         opengpu_gallium_fragment_mip_format(format, target) ||
         ((target == PIPE_TEXTURE_2D_ARRAY || target == PIPE_TEXTURE_CUBE_ARRAY) &&
