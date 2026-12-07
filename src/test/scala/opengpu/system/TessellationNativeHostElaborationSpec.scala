@@ -42,27 +42,34 @@ object PrepareProtectedJointOwnerHost {
   private[system] def geometryFeedbackProfile: NativeAlignmentHostConfig =
     compactGeometry(NativeAlignmentHostProfile.protectedJointGeometryFeedbackTarget)
 
+  private[system] def geometrySamplesProfile: NativeAlignmentHostConfig =
+    compactGeometry(OwnerResourceProfile.sampleJointGeometryStage)
+
   def main(args: Array[String]): Unit = {
     val fullFactory = args.length == 2 && args(1) == "--full-factory"
     val jointGeometry = args.length == 2 && args(1) == "--joint-geometry"
     val jointGeometryFeedback = args.length == 2 && args(1) == "--joint-geometry-feedback"
+    val jointGeometrySamples = args.length == 2 && args(1) == "--joint-geometry-samples"
     val compactGeometry = args.length == 2 && args(1) == "--compact-joint-geometry"
     val compactGeometryPixelMask = args.length == 2 && args(1) == "--compact-joint-geometry-pixel-mask"
     val compactGeometryFeedback = args.length == 2 && args(1) == "--compact-joint-geometry-feedback"
     val compactGeometryTextures = args.length == 2 && args(1) == "--compact-joint-geometry-checked-textures"
     val compactAdvancedBlend = args.length == 2 && args(1) == "--compact-joint-geometry-advanced-blend"
+    val compactGeometrySamples = args.length == 2 && args(1) == "--compact-joint-geometry-samples"
     val jointPatchReplies = args.length == 2 && args(1) == "--joint-patch-replies"
     val compactPatchReplies = args.length == 2 && args(1) == "--compact-joint-patch-replies"
-    val fullCapacity = fullFactory || jointGeometry || jointGeometryFeedback || jointPatchReplies
+    val fullCapacity = fullFactory || jointGeometry || jointGeometryFeedback || jointPatchReplies || jointGeometrySamples
     require(
       args.length == 1 || fullCapacity || compactGeometry || compactGeometryPixelMask || compactGeometryFeedback ||
-        compactPatchReplies || compactGeometryTextures || compactAdvancedBlend,
+        compactPatchReplies || compactGeometryTextures || compactAdvancedBlend || compactGeometrySamples,
       "pass a new protected joint FIRRTL path and an optional protected profile flag"
     )
     val output = Paths.get(args(0))
     require(!Files.exists(output), "protected joint FIRRTL output already exists")
     val config =
-      if (compactAdvancedBlend) {
+      if (jointGeometrySamples) OwnerResourceProfile.sampleJointGeometryStage
+      else if (compactGeometrySamples) geometrySamplesProfile
+      else if (compactAdvancedBlend) {
         val base = geometryFeedbackProfile
         base.copy(
           native =
@@ -81,7 +88,7 @@ object PrepareProtectedJointOwnerHost {
     PrepareOwnerResourceImageFloatHost.writeFirrtl(
       new NativeAlignmentHostSystemAxi(
         config,
-        useBlackBoxes = fullCapacity || compactGeometryTextures || compactAdvancedBlend,
+        useBlackBoxes = fullCapacity || compactGeometryTextures || compactAdvancedBlend || compactGeometrySamples,
         exposePerformance = fullCapacity,
         exposeJointPatchReplies = jointPatchReplies || compactPatchReplies
       ),
@@ -745,5 +752,33 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
     val connections = finalConnections.result()
     assert(sharedPools == 1 && geometryCancel)
     assert(connections.exists(_.contains(".client[13]")), connections.take(4).mkString("\n"))
+  }
+
+  it should "elaborate native sample transport and checked joint geometry on one owner" in {
+    val full = OwnerResourceProfile.sampleJointGeometryStage
+    val ordinary = OwnerResourceProfile.sampleCenterCoverageStage
+    val registers = full.requiredDiscovery.toMap
+    assert(full.graphics == ordinary.graphics && full.native == ordinary.native && full.execution == ordinary.execution)
+    assert(full.computeUnits == 2 && full.requiredDiscovery.size == 116)
+    assert(full.nativeSampleTransport && full.jointGeometryCheckedTextures)
+    assert(registers(0x368) == BigInt("1bfe7ff", 16))
+    assert(registers(0x520) == BigInt("47535306", 16))
+    assert(registers(0x600) == BigInt("474a5005", 16))
+    assert(registers(0x604) == BigInt("80fdff", 16))
+    intercept[IllegalArgumentException] { full.copy(jointGeometryCheckedTextures = false) }
+    intercept[IllegalArgumentException] { full.copy(tessellationSampleShading = true) }
+
+    val profile = PrepareProtectedJointOwnerHost.geometrySamplesProfile
+    val circuit = circt.stage.ChiselStage.elaborate(new NativeAlignmentHostSystemAxi(profile, useBlackBoxes = true))
+    val lines = circuit.lazilySerialize.iterator.flatMap(_.linesIterator)
+    var sharedPools = 0
+    var ordinarySubmit = false
+    var jointSubmit = false
+    for (line <- lines) {
+      if (line.matches("""\s*inst .+ of NativeRgba8TextureSharedPool(?:_\d+)? .*""")) sharedPools += 1
+      ordinarySubmit ||= line.contains("host.io.binSubmit")
+      jointSubmit ||= line.contains("host.io.jointTessellationGeometrySubmit")
+    }
+    assert(sharedPools == 1 && ordinarySubmit && jointSubmit)
   }
 }

@@ -9,6 +9,7 @@
 #include "opengpu_native_geometry_transport_abi.h"
 #include "opengpu_protected_tessellation_joint_abi.h"
 #include "opengpu_protected_tessellation_joint_geometry_abi.h"
+#include "opengpu_native_sample_transport_features.h"
 #include "opengpu_transform_feedback_transport.h"
 
 enum opengpu_tessellation_joint_report_kind {
@@ -198,6 +199,7 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
         GPU_CAP_COMPUTE_SCALAR_FPU | GPU_CAP_SHADER_CONFIG_INFO | GPU_CAP_NATIVE_PIXEL_FORMATS;
     u32 words[OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS], i, version;
     bool advanced_blend, feedback;
+    const bool combined = flags == OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
 
     if (!out)
         return false;
@@ -205,7 +207,9 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
         *out = (struct opengpu_protected_tessellation_joint_geometry_profile){0};
         return true;
     }
-    if (!read_reg || !native || !native->available || sample_transport ||
+    if (!read_reg || !native || !native->available || sample_transport != combined ||
+        ((flags & OPENGPU_NATIVE_SAMPLE_TRANSPORT_PRESENCE) && !combined) ||
+        (combined && native->sample_words[0] != OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC) ||
         (capabilities & transport) != transport ||
         ((capabilities & GPU_CAP_FRAGMENT_BATCH_MASK) >> GPU_CAP_FRAGMENT_BATCH_SHIFT) != 128 ||
         (flags & required) != required ||
@@ -218,6 +222,7 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
         words[i] = read_reg(registers, base + 4u * i);
     if (!opengpu_decode_tessellation_joint_geometry_profile(words, &version, &advanced_blend) ||
         (advanced_blend && !advanced_blend_transport) ||
+        (combined && (!advanced_blend || version != OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION)) ||
         native->geometry_words[0] != OPENGPU_NATIVE_GEOMETRY_TRANSPORT_MAGIC)
         return false;
     if (native->lanes != 16 || native->warps != 8 || native->engines != 4 ||

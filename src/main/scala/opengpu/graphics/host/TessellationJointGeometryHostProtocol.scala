@@ -217,6 +217,7 @@ object TessellationJointGeometryHostProtocol {
             q.owners == targetProfile.payloadOwners && q.ports == targetProfile.payloadPorts
         ) &&
         !sampleInputs && scalarFpu &&
+        (!native.sampleShading || (checkedTextures && native.rasterCenterCoverage)) &&
         (!transformFeedback || (geometryMaskControl && native.transformFeedback)) &&
         (!checkedTextures || (transformFeedback && native.groupedTexture))
     ) {

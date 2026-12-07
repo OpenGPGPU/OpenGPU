@@ -167,7 +167,19 @@ static void geometry_profile_test(void)
     assert(profile.available && profile.version == 4 && profile.checked_textures && profile.advanced_blend);
     assert(opengpu_tessellation_joint_geometry_profile_word(profile.version, profile.advanced_blend, 1) ==
         regs.profile[1]);
+    native.sample_words[0] = 0x47535306u;
+    assert(opengpu_read_tessellation_joint_geometry_profile(0x1bfe7ffu, feedback_caps, 0x610,
+        &native, true, true, &regs, geometry_read, &profile));
+    assert(profile.available && profile.checked_textures && profile.advanced_blend && !profile.sample_inputs);
+    assert(!opengpu_read_tessellation_joint_geometry_profile(0x1bfe7ffu, feedback_caps, 0x610,
+        &native, true, false, &regs, geometry_read, &profile));
+    native.sample_words[0] = 0x47535305u;
+    assert(!opengpu_read_tessellation_joint_geometry_profile(0x1bfe7ffu, feedback_caps, 0x610,
+        &native, true, true, &regs, geometry_read, &profile));
+    native.sample_words[0] = 0x47535306u;
     regs.profile[1] &= ~(1u << OPENGPU_JOINT_GEOMETRY_PROFILE_FLAG_ADVANCED_BLEND_BIT);
+    assert(!opengpu_read_tessellation_joint_geometry_profile(0x1bfe7ffu, feedback_caps, 0x610,
+        &native, true, true, &regs, geometry_read, &profile));
 
     native.lanes = 8;
     assert(!opengpu_read_tessellation_joint_geometry_profile(flags, caps, 0x610,

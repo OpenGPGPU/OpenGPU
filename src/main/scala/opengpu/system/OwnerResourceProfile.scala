@@ -90,6 +90,18 @@ object OwnerResourceProfile {
   val sampleCenterCoverageStage: NativeAlignmentHostConfig =
     samplePixelMaskStage.copy(native = samplePixelMaskStage.native.copy(rasterCenterCoverage = true))
 
+  // The ordinary transport carries sample planes. Joint geometry uses its
+  // existing pixel-rate fragment input through the same resource fabric.
+  val sampleJointGeometryStage: NativeAlignmentHostConfig = sampleCenterCoverageStage.copy(
+    imageFloatExchange = true,
+    tessellationSampleShading = false,
+    tessellationUniforms = true,
+    jointTessellationGeometryNative = true,
+    jointGeometryMaskControl = true,
+    jointGeometryFeedback = true,
+    jointGeometryCheckedTextures = true
+  )
+
   val imageFloatStageId = id + "-image-float-stage"
   val imageFloatStageName = "geometry-compute-sample-image-float"
   // Separate source-selected factory. Existing sample discovery stays frozen.

@@ -4,6 +4,13 @@
 #include "opengpu_native_geometry_transport_features.h"
 #include "opengpu_native_sample_transport_abi.h"
 
+#define OPENGPU_NATIVE_SAMPLE_RESOURCE_FLAGS 0x1fffffu
+#define OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS \
+    ((OPENGPU_NATIVE_SAMPLE_RESOURCE_FLAGS & \
+      ~(OPENGPU_COMPUTE_RESOURCE_TESSELLATION_COMMANDS | OPENGPU_COMPUTE_RESOURCE_TESSELLATION_FEEDBACK)) | \
+     OPENGPU_COMPUTE_RESOURCE_IMAGE_FLOAT_EXCHANGE | OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_GEOMETRY_V1 | \
+     OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1)
+
 #define OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS 112u
 #define OPENGPU_NATIVE_SAMPLE_AUXILIARY_WORDS 5u
 
@@ -38,18 +45,21 @@ static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,
     struct opengpu_native_source_limits value={0};
     bool geometry=false;
     u32 words[8],i,shader;
-    const u32 float_flags=0x1fffffu|OPENGPU_COMPUTE_RESOURCE_IMAGE_FLOAT_EXCHANGE;
+    const u32 float_flags=OPENGPU_NATIVE_SAMPLE_RESOURCE_FLAGS|OPENGPU_COMPUTE_RESOURCE_IMAGE_FLOAT_EXCHANGE;
+    const bool joint_geometry=flags==OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
     if(!limits || !layered || !sample)return false;
     if(!(flags&OPENGPU_NATIVE_SAMPLE_TRANSPORT_PRESENCE)){
         if(!opengpu_read_native_geometry_transport_limits(id,flags,caps,mmio_bytes,context,read_reg,
                 &value,&geometry))return false;
         *limits=value;*layered=geometry;*sample=false;return true;
     }
-    if((id&0xffffu)<GPU_ABI_COMPUTE_RESOURCE_VERSION || (flags!=0x1fffffu && flags!=float_flags) ||
+    if((id&0xffffu)<GPU_ABI_COMPUTE_RESOURCE_VERSION ||
+        (flags!=OPENGPU_NATIVE_SAMPLE_RESOURCE_FLAGS && flags!=float_flags && !joint_geometry) ||
         (caps&required)!=required ||
         ((caps&GPU_CAP_FRAGMENT_BATCH_MASK)>>GPU_CAP_FRAGMENT_BATCH_SHIFT)!=128 ||
         !read_reg || mmio_bytes<0x540)return false;
     words[0]=read_reg(context,OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES);
+    if(joint_geometry && words[0]!=OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC)return false;
     if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC){
         expected[2]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_VERSION;
         expected[3]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_FEATURES;
