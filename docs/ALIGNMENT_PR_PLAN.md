@@ -458,6 +458,13 @@ isoline PATCHES 绘制以 78,135 个服务周期完成 RGBA32F Multiply 混合�
 两次 GNY2 完成、像素读回和上下文清理均通过校验。两条路径各自启动了一次 DUT。
 模型构建使用 `bb256f58e`，回放使用 `9869fc368`。
 
+双 CU 共享模型 `3dc1bacc4` 上的 11 项普通 GSS6 回放全部通过。原 Gallium
+提交覆盖 1×、2×、4× 混合插值、四个 4× 绘制用例以及 RGBA8 平均、
+RGBA32F 平均与 sample-zero、D24S8 sample-zero 的四瓦片 resolve。
+回放源码为 `9b3c0da7e`。各用例检查独立图像或源样本、分配保护区、GNY2
+退役与上下文清理，每项独立启动同一可执行文件。
+[普通 Gallium 回放参数](SAMPLE_RATE_SHADING.md#ordinary-gallium-sample-submission)
+
 当前 GJP5 绘制使用像素频率 ABI 10。同一上下文切换两条路径、单笔联合绘制中的
 逐样本着色和其余公开 API 仍按各工作包的原验收条件计数。P37 在这些功能验收后
 使用最终配置验证六场景 2 CU、640×480、60 FPS。批次完成相关本地验证后走受保护的 PR 流程。

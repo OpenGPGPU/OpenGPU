@@ -472,6 +472,17 @@ original GEMs and private RX, the original biased index view, and all samples
 in RGBA8, RGBA32F and D24S8. It checks retirement after the images and guards
 match and requires acknowledged cleanup.
 
+For the [shared GSS6/GJP5 model](ALIGNMENT_PR_PLAN.md#p20p25-联合验证), pass
+`--executor "$DUT/verilator/model/native_product_driver"`,
+`--executor-qualification "$DUT/verilator/executor.json"` and
+`--joint-verilator-rtl "$DUT/rtl"` to the same controller. The mixed cases
+use `--gallium-sample-qualifiers --samples COUNT` and the bridge command
+`native-five-geometry --sample-qualifiers-live userspace/tests/native_sample_essl {ipc}/profile.bin {ipc} COUNT`
+for each of 1, 2 and 4 samples. The other 4× draws use
+`--gallium-draw-mask`, `--gallium-draw-pixel-mask` or `--gallium-draw-discard`
+with the respective `--sample-draw-mask-live`, `--sample-draw-pixel-mask-live` or
+`--sample-draw-discard-live` bridge option.
+
 ### Public shading language version checks
 
 Gallium reports sample shading on the checked GSS6 transport. The Mesa
