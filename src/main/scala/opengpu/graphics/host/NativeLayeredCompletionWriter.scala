@@ -19,8 +19,15 @@ object NativeLayeredCompletionEncoding {
     require(width > 0 && width <= 512 && word % 16 + words <= 16)
   }
   def fields(d: NativeLayeredCompletionCapture): Seq[Field] = {
+    // Screen-linear draws can carry the mask in a bin restart. Append it
+    // after the original GNY2 fields to preserve their published offsets.
+    val linearMask = d.frame.images.producer.restart.primitive.clipped.linearMask
+    val (extension, original) = WindowPrimitiveRecordLayout.leaves(d).partition { case (_, value) =>
+      value eq linearMask
+    }
+    require(extension.size == 1)
     var word = 3
-    WindowPrimitiveRecordLayout.leaves(d).map { case (name, value) =>
+    (original ++ extension).map { case (name, value) =>
       val n = (value.getWidth + 31) / 32
       if (word % 16 + n > 16) word = (word + 15) / 16 * 16
       val f = Field(name, word, value); word += n; f

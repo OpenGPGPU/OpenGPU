@@ -910,6 +910,7 @@
 {"name":"identity.generation","word":775,"bits":32,"signed":false},
 {"name":"identity.pass","word":776,"bits":32,"signed":false},
 {"name":"issuedDraws","word":777,"bits":32,"signed":false},
-{"name":"status","word":778,"bits":3,"signed":false}
+{"name":"status","word":778,"bits":3,"signed":false},
+{"name":"frame.images.producer.restart.primitive.clipped.linearMask","word":779,"bits":64,"signed":false}
 ]}
 }

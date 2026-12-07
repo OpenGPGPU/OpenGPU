@@ -91,11 +91,11 @@ class OrdinaryGny2Tests(unittest.TestCase):
                 wrong=bytearray(data);value,=struct.unpack_from('<I',data,word*4)
                 struct.pack_into('<I',wrong,word*4,value^0x80000000)
                 with self.assertRaises(ValueError):oracle.verify(bytes(wrong),command_id=1,context=17)
-        self.assertEqual(counts,{'frame.sourceFault.':108,'frame.images.producer.restart.':336,
+        self.assertEqual(counts,{'frame.sourceFault.':108,'frame.images.producer.restart.':337,
                                  'frame.images.images.fault.':111})
 
     def test_catalog_has_no_unknown_missing_overlapping_or_out_of_bounds_fields(self):
-        self.assertEqual(len(oracle.classify_layout(self.catalog)),628)
+        self.assertEqual(len(oracle.classify_layout(self.catalog)),629)
         for mutation in ('unknown','duplicate','missing','overlap','outside','crossline','negative','huge','snapshot','recordWidth'):
             changed=copy.deepcopy(self.catalog)
             if mutation=='unknown':changed['fields'][0]['name']='unknown.new.counter'

@@ -78,7 +78,7 @@ def _layout():
             '0x474e5902', 2, 4096, 16384):
         raise ValueError('unsupported GNY2 catalog header')
     fields = catalog['fields']
-    if len(fields) != 628:
+    if len(fields) != 629:
         raise ValueError('unsupported GNY2 catalog field count')
     expected_names = set(_values(1, 1))
     names, occupied, layout = set(), {0, 1, 2}, []
@@ -100,8 +100,8 @@ def _layout():
         names.add(name)
         occupied.update(slots)
         layout.append((name, word, bits, signed))
-    if (zero_count != 555 or expected_names - names or
-            len(expected_names) != 73 or len(occupied) != 766):
+    if (zero_count != 556 or expected_names - names or
+            len(expected_names) != 73 or len(occupied) != 768):
         raise ValueError('incomplete GNY2 oracle classification')
     return tuple(layout)
 
@@ -128,7 +128,7 @@ def _expected_words(command_id, samples, *, width=4, height=4, tiles=1, resolved
 def verify(data: bytes, command_id: int, samples: int, *, width=4, height=4, tiles=1, resolved_bytes=0):
     """Raise ValueError unless all 4096 little-endian GNY2 words are exact.
 
-    In particular this checks all 628 fields, the full 145-bit counters and
+    In particular this checks all 629 fields, the full 145-bit counters and
     zero fault/restart payloads, plus reserved words and high field padding.
     Returns None on success; it does not qualify cycles, clocks or FPS.
     """

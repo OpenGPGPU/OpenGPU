@@ -19,7 +19,7 @@ CATALOG = Path(__file__).resolve().parents[1] / 'docs/abi/native-layered-graphic
 # successful non-exhausted recipe. Exact counts reject a new/unclassified tree.
 ZERO_SNAPSHOTS = {
     'frame.sourceFault.': 108,  # NativeLayeredVertexBinImagePipeline: sourceFailure only
-    'frame.images.producer.restart.': 336,  # WindowPrimitiveBinProducer: status==2 only
+    'frame.images.producer.restart.': 337,  # WindowPrimitiveBinProducer: status==2 only
     'frame.images.images.fault.': 111,  # LayeredTileChainScheduler: source/childFault only
 }
 
@@ -177,7 +177,7 @@ def classify_layout(catalog):
     require((catalog.get('magic'), catalog.get('version'), catalog.get('words'), catalog.get('bytes')) ==
             ('0x474e5902', 2, 4096, 16384), 'unsupported GNY2 envelope')
     fields = catalog.get('fields', [])
-    require(len(fields) == 628, 'unsupported GNY2 field count')
+    require(len(fields) == 629, 'unsupported GNY2 field count')
     known = set(values(1, 1))
     names, occupied, layout = set(), {0, 1, 2}, []
     snapshots = dict.fromkeys(ZERO_SNAPSHOTS, 0)
@@ -195,7 +195,7 @@ def classify_layout(catalog):
             snapshots[matched[0]] += 1
         names.add(name); occupied.update(slots); layout.append((name, word, bits, signed))
     require(snapshots == ZERO_SNAPSHOTS and not known.difference(names) and
-            len(known) == 73 and len(occupied) == 766, 'incomplete GNY2 field/zero classification')
+            len(known) == 73 and len(occupied) == 768, 'incomplete GNY2 field/zero classification')
     # The completion's restart snapshot has the actual WindowPrimitiveRecord
     # type. Cross-check every independently censused full-p16 leaf width,
     # without using its completion placement as the GWP record placement.
@@ -203,7 +203,10 @@ def classify_layout(catalog):
     actual_widths = {name[len(restart):]: bits for name, _, bits, _ in layout
                      if name.startswith(restart) and not name.startswith(restart+'geometry.')}
     expected_widths = {name: bits for name, _, bits in record_layout()[0]}
+    expected_widths['primitive.clipped.linearMask'] = 64
     require(actual_widths == expected_widths, 'catalog differs from the complete full-p16 record width census')
+    require((restart + 'primitive.clipped.linearMask', 779, 64, False) in layout,
+            'screen-linear restart mask moved from its published GNY2 extension')
     return tuple(layout)
 
 

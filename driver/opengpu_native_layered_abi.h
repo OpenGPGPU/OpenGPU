@@ -1842,6 +1842,8 @@ struct opengpu_native_layered_frame { opengpu_native_layered_word words[OPENGPU_
 #define OPENGPU_NATIVE_LAYERED_COMPLETION_ISSUEDDRAWS_BITS 32u
 #define OPENGPU_NATIVE_LAYERED_COMPLETION_STATUS_WORD 778u
 #define OPENGPU_NATIVE_LAYERED_COMPLETION_STATUS_BITS 3u
+#define OPENGPU_NATIVE_LAYERED_COMPLETION_FRAME_IMAGES_PRODUCER_RESTART_PRIMITIVE_CLIPPED_LINEARMASK_WORD 779u
+#define OPENGPU_NATIVE_LAYERED_COMPLETION_FRAME_IMAGES_PRODUCER_RESTART_PRIMITIVE_CLIPPED_LINEARMASK_BITS 64u
 struct opengpu_native_layered_completion { opengpu_native_layered_word words[OPENGPU_NATIVE_LAYERED_COMPLETION_WORDS]; };
 
 /* Canonical bytes only; semantic view permissions, lifetime, layout/link
@@ -2970,6 +2972,8 @@ static inline int opengpu_native_layered_wire_valid(unsigned kind, const opengpu
             case 776u: break;
             case 777u: break;
             case 778u: if (w[i] & 0xfffffff8u) return 0; break;
+            case 779u: break;
+            case 780u: break;
             default: if (w[i]) return 0; break;
             }
         }

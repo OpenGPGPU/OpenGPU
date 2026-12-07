@@ -79,8 +79,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/test_prepare_owner_executor.py
 constructs all 4096 expected GNY2 words from the committed ABI catalog for the
 fixed live 4×4 ordinary-point recipe: one full-frame primitive, identities
 7/8/9, four RGBA32F and D32F clear/store views, and 1/2/4 samples. It checks all
-628 fields, including the complete zero fault/restart trees, full 145-bit
-counters, high field padding and 3330 reserved words. The original enqueue ID
+629 fields, including the complete zero fault/restart trees, full 145-bit
+counters, high field padding and 3328 reserved words. The original enqueue ID
 must come from the captured submission, and the caller must separately verify
 the recipe, images, immutable guards and successful held publication.
 

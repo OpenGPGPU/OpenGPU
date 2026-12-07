@@ -13,13 +13,13 @@ def fixture(command=37, samples=1, **frame):
 class Gny2OracleTests(unittest.TestCase):
     def test_complete_layout_and_fixed_recipe(self):
         layout = oracle._layout()
-        self.assertEqual(len(layout), 628)
+        self.assertEqual(len(layout), 629)
         occupied = {0, 1, 2}
         for _, word, bits, _ in layout:
             occupied.update(range(word, word + (bits + 31) // 32))
-        self.assertEqual(len(occupied), 766)
-        self.assertEqual(4096 - len(occupied), 3330)
-        self.assertEqual(max(occupied), 778)
+        self.assertEqual(len(occupied), 768)
+        self.assertEqual(4096 - len(occupied), 3328)
+        self.assertEqual(max(occupied), 780)
         for command in (1, 37, 255):
             for samples in (1, 2, 4):
                 data = fixture(command, samples)
@@ -35,7 +35,7 @@ class Gny2OracleTests(unittest.TestCase):
                 self.assertEqual(words[fields['frame.images.images.storedBytes'][0]], 1088*samples)
 
     def test_every_used_and_reserved_word_mutation_rejected(self):
-        # Exercise every one of the 766 used and 3330 reserved words, including
+        # Exercise every one of the 768 used and 3328 reserved words, including
         # header, narrow high padding, zero fault trees and the entire tail.
         original = fixture()
         for word in range(4096):

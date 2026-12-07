@@ -43,6 +43,12 @@ class NativeLayeredCompletionWriterSpec extends AnyFlatSpec {
     assert(p.clipPolygonCoverage)
     checkPublication(p)
   }
+  it should "append the screen-linear restart mask after the published GNY2 counters" in {
+    val offsets = schema.map(f => f.name -> (f.word, f.bits)).toMap
+    assert(offsets("issuedDraws") == ((777, 32)))
+    assert(offsets("status") == ((778, 3)))
+    assert(offsets("frame.images.producer.restart.primitive.clipped.linearMask") == ((779, 64)))
+  }
   private def checkPublication(p: VertexShaderStageConfig): Unit = {
     simulate(new Harness(p)) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
