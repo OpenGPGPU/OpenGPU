@@ -440,6 +440,8 @@ gl_Position = position;
             )
             gather, offsets = gather_forms[index]
             fragment_sample = sample
+            if checked_textures:
+                fragment_sample = 'textureGrad(stage_image,vec2(0.5),vec2(0.25,0.0),vec2(0.0,0.25))'
             evaluation_fetch = control_sample = None
             if volume:
                 fetch = 'texelFetch(stage_image,ivec3(255),0)'

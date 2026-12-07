@@ -269,7 +269,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
         } else if (token.Type == TGSI_TOKEN_TYPE_INSTRUCTION) {
             struct tgsi_instruction i;
             memcpy(&i, t + pos, 4);
-            const bool gradients = i.Opcode == TGSI_OPCODE_TXD && ordinary_fragment;
+            const bool gradients = i.Opcode == TGSI_OPCODE_TXD && stage && checked_texture;
             const bool bias = i.Opcode == TGSI_OPCODE_TXB || i.Opcode == TGSI_OPCODE_TXB2;
             const unsigned texture_opcode = gradients || bias ? TGSI_OPCODE_TEX : i.Opcode;
             const bool texture = i.Texture && checked_texture && opengpu_checked_texture_function(texture_opcode);
@@ -703,8 +703,7 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     const struct tgsi_full_src_register *sampler = &in->Src[source_count - 1];
     const struct tgsi_full_src_register *coord = &in->Src[0];
     unsigned unit;
-    if (!function || (gradients && !b->direct_textures) ||
-        !opengpu_checked_texture_operand(sampler, b->texture, &b->texture_views,
+    if (!function || !opengpu_checked_texture_operand(sampler, b->texture, &b->texture_views,
         b->samplers, in->Texture.Texture, &unit))
         return -1;
     if (b->direct_textures) {

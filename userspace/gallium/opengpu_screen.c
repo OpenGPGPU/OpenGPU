@@ -183,6 +183,7 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return opengpu_screen_fragment_textures(screen) &&
             pipe_opengpu_screen_native_fp32_filtering(oscreen(screen)->gpu);
     case PIPE_CAP_TEXTURE_HALF_FLOAT_LINEAR:
+    case PIPE_CAP_FRAGMENT_SHADER_TEXTURE_LOD:
         return opengpu_screen_fragment_textures(screen);
     case PIPE_CAP_INDEP_BLEND_ENABLE:
     case PIPE_CAP_INDEP_BLEND_FUNC:

@@ -242,8 +242,10 @@ static void check_array_layer_limit(void)
     struct opengpu_screen screen = {.sample_frame = {.width = 640}};
     const enum pipe_texture_target targets[] = {PIPE_TEXTURE_1D_ARRAY, PIPE_TEXTURE_2D_ARRAY};
     assert(!screen_get_param(&screen.base, PIPE_CAP_MAX_TEXTURE_ARRAY_LAYERS));
+    assert(!screen_get_param(&screen.base, PIPE_CAP_FRAGMENT_SHADER_TEXTURE_LOD));
     fragment_textures = true;
     assert(screen_get_param(&screen.base, PIPE_CAP_MAX_TEXTURE_ARRAY_LAYERS) == 256);
+    assert(screen_get_param(&screen.base, PIPE_CAP_FRAGMENT_SHADER_TEXTURE_LOD));
     for (unsigned i = 0; i < sizeof(targets) / sizeof(targets[0]); ++i) {
         struct pipe_resource info = {.format = PIPE_FORMAT_R32_UINT, .target = targets[i],
             .width0 = 2, .height0 = i + 1, .depth0 = 1, .array_size = 256,
