@@ -85,6 +85,8 @@ void active_sample_owner(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memor
   first.validate(true);
   const auto profile=probe_sample_profile(sim,agent,bus);
   const unsigned count=resolve_follows?2:1;
+  std::optional<native_frame::ExecutionProgress> progress;
+  if(resolve_follows)progress.emplace(output);
   PtePages pte;
   for(unsigned index=0;index<count;index++) {
     const auto stem="record-"+std::to_string(index);
@@ -107,7 +109,9 @@ void active_sample_owner(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memor
     match_profile(capture,profile);
     verify_readonly(memory,memory,capture.writable);
     pte.observe(memory,capture);
-    auto held=hold_record(sim,agent,bus,memory,capture,true);
+    if(progress)progress->begin(stem,index+1,count,capture.max_cycles,
+      native_frame::progress_counters(0,bus.cycles,agent.traffic));
+    auto held=hold_record(sim,agent,bus,memory,capture,true,progress?&*progress:nullptr);
     atomic_json(session/(stem+".held.json"),[&](auto &out){
       sample_receipt_json(out,held.result,capture.command_id,bus.cycles,false,index);
     });
@@ -118,6 +122,7 @@ void active_sample_owner(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memor
     atomic_json(session/(stem+".retired.json"),[&](auto &out){
       sample_receipt_json(out,result,capture.command_id,bus.cycles,true,index);
     });
+    if(progress)progress->finish(native_frame::progress_counters(result.cycles,bus.cycles,agent.traffic));
   }
   const auto expected_write_faults=after_retirement?after_retirement():0;
   // The live producer may request PTE release only after the controller has
