@@ -40,6 +40,7 @@ def write_bodies(out):
         'joint_submit':'int opengpu_hw_protected_tessellation_joint_async(',
         'joint_geometry_profile':'int opengpu_hw_protected_tessellation_joint_geometry_profile(',
         'joint_geometry_submit':'static int opengpu_hw_joint_feedback_begin_locked(',
+        'binned_feedback':'int opengpu_hw_native_binned_feedback(',
     }
     for name,start in functions.items():
         first=hw.index(start)

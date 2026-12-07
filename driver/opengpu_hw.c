@@ -2905,47 +2905,6 @@ static int opengpu_hw_joint_feedback_finish_locked(struct opengpu_device *gpu,
     return 0;
 }
 
-int opengpu_hw_native_binned_feedback(struct opengpu_device *gpu,
-    struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
-    u32 job_segment, struct opengpu_joint_feedback_draw *feedback, struct dma_fence **out_fence)
-{
-    struct opengpu_protected_tessellation_joint_geometry_profile profile;
-    struct opengpu_hw_native_binned_command command;
-    struct opengpu_tessellation_scope scope;
-    int ret = opengpu_hw_native_binned_check(gpu, owner, context, true, out_fence);
-
-    if (ret)
-        return ret;
-    if (!feedback)
-        return -EINVAL;
-    ret = opengpu_hw_protected_tessellation_joint_geometry_profile(gpu, &profile);
-    if (ret || !profile.transform_feedback || !gpu->hw.native_layered_transport)
-        return -EOPNOTSUPP;
-
-    mutex_lock(&gpu->hw.submit_lock);
-    ret = opengpu_hw_native_binned_prepare_locked(gpu, owner, context, job_segment, &command);
-    if (ret)
-        goto unlock;
-    ret = opengpu_hw_joint_feedback_begin_locked(owner, feedback, &scope);
-    if (!ret) {
-        const struct opengpu_command_events events = {.flags = scope.flags};
-
-        ret = opengpu_hw_native_binned_kick_locked(gpu, owner, context, &command, &events,
-            scope.program, scope.cookie, out_fence);
-    }
-    if (!ret)
-        ret = opengpu_hw_joint_feedback_finish_locked(gpu, owner, feedback, *out_fence);
-    if (ret) {
-        if (opengpu_private_snapshot_feedback_recover_locked(owner))
-            WRITE_ONCE(gpu->hw.wedged, true);
-        dma_fence_put(*out_fence);
-        *out_fence = NULL;
-    }
-unlock:
-    mutex_unlock(&gpu->hw.submit_lock);
-    return ret;
-}
-
 static int opengpu_hw_protected_tessellation_joint_geometry_submit(struct opengpu_device *gpu,
     struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
     u32 job_segment, struct opengpu_tessellation_joint_geometry_completion *completion,
@@ -3061,4 +3020,45 @@ int opengpu_hw_protected_tessellation_joint_geometry_pair_async(struct opengpu_d
         return -EOPNOTSUPP;
     return opengpu_hw_protected_tessellation_joint_geometry_submit(gpu, owner, context,
         job_segment, completion, compute, NULL, geometry_fence, compute_fence);
+}
+
+int opengpu_hw_native_binned_feedback(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
+    u32 job_segment, struct opengpu_joint_feedback_draw *feedback, struct dma_fence **out_fence)
+{
+    struct opengpu_protected_tessellation_joint_geometry_profile profile;
+    struct opengpu_hw_native_binned_command command;
+    struct opengpu_tessellation_scope scope;
+    int ret = opengpu_hw_native_binned_check(gpu, owner, context, true, out_fence);
+
+    if (ret)
+        return ret;
+    if (!feedback)
+        return -EINVAL;
+    ret = opengpu_hw_protected_tessellation_joint_geometry_profile(gpu, &profile);
+    if (ret || !profile.transform_feedback || !gpu->hw.native_layered_transport)
+        return -EOPNOTSUPP;
+
+    mutex_lock(&gpu->hw.submit_lock);
+    ret = opengpu_hw_native_binned_prepare_locked(gpu, owner, context, job_segment, &command);
+    if (ret)
+        goto unlock;
+    ret = opengpu_hw_joint_feedback_begin_locked(owner, feedback, &scope);
+    if (!ret) {
+        const struct opengpu_command_events events = {.flags = scope.flags};
+
+        ret = opengpu_hw_native_binned_kick_locked(gpu, owner, context, &command, &events,
+            scope.program, scope.cookie, out_fence);
+    }
+    if (!ret)
+        ret = opengpu_hw_joint_feedback_finish_locked(gpu, owner, feedback, *out_fence);
+    if (ret) {
+        if (opengpu_private_snapshot_feedback_recover_locked(owner))
+            WRITE_ONCE(gpu->hw.wedged, true);
+        dma_fence_put(*out_fence);
+        *out_fence = NULL;
+    }
+unlock:
+    mutex_unlock(&gpu->hw.submit_lock);
+    return ret;
 }
