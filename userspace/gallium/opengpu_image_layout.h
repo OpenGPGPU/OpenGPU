@@ -21,6 +21,16 @@ static inline uint32_t opengpu_gallium_block_count(uint32_t texels, uint32_t foo
     return footprint ? (texels + footprint - 1u) / footprint : texels;
 }
 
+static inline uint64_t opengpu_gallium_image_plane_offset(const struct opengpu_image_level *level, unsigned plane)
+{
+    return level->offset + (uint64_t)plane * level->plane_pitch;
+}
+
+static inline bool opengpu_gallium_layer_attachment_target(enum pipe_texture_target target)
+{
+    return target == PIPE_TEXTURE_CUBE || target == PIPE_TEXTURE_2D_ARRAY;
+}
+
 /* Transfers use texel coordinates. Interior edges align to complete blocks,
  * and the outer edges may include the last partial block. */
 static inline bool opengpu_gallium_image_region(const struct opengpu_image_layout *image,
@@ -36,7 +46,7 @@ static inline bool opengpu_gallium_image_region(const struct opengpu_image_layou
         return false;
     const unsigned columns = opengpu_gallium_block_count(box->width, bw);
     const unsigned rows = opengpu_gallium_block_count(box->height, bh);
-    *offset = level->offset + (uint64_t)box->z * level->plane_pitch + (uint64_t)(box->y / bh) * level->row_pitch +
+    *offset = opengpu_gallium_image_plane_offset(level, box->z) + (uint64_t)(box->y / bh) * level->row_pitch +
         (uint64_t)(box->x / bw) * image->block_bytes;
     *end = *offset + (uint64_t)(box->depth - 1) * level->plane_pitch +
         (uint64_t)(rows - 1) * level->row_pitch + (uint64_t)columns * image->block_bytes;
@@ -149,7 +159,7 @@ static inline bool opengpu_gallium_fragment_mip_format(enum pipe_format format, 
 {
     const bool typed = opengpu_gallium_depth_texture_format(format) >= 0 ||
         opengpu_gallium_color_mip_format(format);
-    if (target == PIPE_TEXTURE_CUBE || target == PIPE_TEXTURE_2D_ARRAY)
+    if (opengpu_gallium_layer_attachment_target(target))
         return typed || format == PIPE_FORMAT_R8G8B8A8_UNORM || format == PIPE_FORMAT_R8G8B8_UNORM;
     return (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) && typed;
 }
@@ -166,7 +176,8 @@ static inline bool opengpu_gallium_depth_texture_attachment_format(enum pipe_for
     enum pipe_texture_target target, unsigned samples, unsigned storage_samples, unsigned bindings)
 {
     return opengpu_gallium_depth_texture_format(format) >= 0 &&
-        (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) &&
+        (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D ||
+         opengpu_gallium_layer_attachment_target(target)) &&
         samples <= 1 && storage_samples <= 1 && (bindings & PIPE_BIND_DEPTH_STENCIL) &&
         !(bindings & ~(PIPE_BIND_DEPTH_STENCIL | PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR));
 }
@@ -174,8 +185,11 @@ static inline bool opengpu_gallium_depth_texture_attachment_format(enum pipe_for
 static inline bool opengpu_gallium_color_texture_attachment_format(enum pipe_format format,
     enum pipe_texture_target target, unsigned samples, unsigned storage_samples, unsigned bindings)
 {
-    return opengpu_gallium_color_mip_format(format) &&
-        (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) &&
+    const bool typed = opengpu_gallium_color_mip_format(format);
+    const bool renderable = opengpu_gallium_layer_attachment_target(target) ?
+        (typed || format == PIPE_FORMAT_R8G8B8A8_UNORM) :
+        (typed && (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D));
+    return renderable &&
         samples <= 1 && storage_samples <= 1 && (bindings & PIPE_BIND_RENDER_TARGET) &&
         !(bindings & ~(PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR));
 }

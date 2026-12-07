@@ -173,9 +173,11 @@ The focused color-mip case uses an original Mesa program with a float
 fragment output. CPU BUILD retains the original mock GEM window for 2D
 RGBA16F and RGBA32F mip 1 and a 1D linear view of an sRGB mip. It also
 retains the selected 1D D32F and 2D D32FS8 depth mip, including the actual
-row pitch and full plane window. The fixture rejects wrong offsets,
-pitches, spans, formats and extents, and checks reference release after
-each rejection. Device rendering to these views remains pending.
+row pitch and full plane window. The RGBA8 cube face and D32FS8 array
+layer cases select a nonzero plane at mip 1 of the original mock GEM.
+The fixture rejects misaligned offsets, windows crossing a plane boundary,
+and incorrect pitches, formats and extents. It verifies reference release
+after each rejection. Device rendering to these views remains pending.
 
 ```sh
 python3 -B scripts/test_native_joint_build.py --sanitize --extra-case color-mips \

@@ -488,12 +488,12 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
     if (fp32_depth && (!opengpu_screen_fragment_textures(screen) ||
         !pipe_opengpu_screen_native_fp32_filtering(oscreen(screen)->gpu)))
         return false;
-    const bool depth_texture = (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) &&
-        opengpu_gallium_depth_texture_format(format) >= 0;
     if ((bindings & PIPE_BIND_DEPTH_STENCIL) &&
         (format == PIPE_FORMAT_Z16_UNORM ||
          (fp32_depth && sample_count <= 1 && storage_sample_count <= 1) ||
-         (depth_texture && (target == PIPE_TEXTURE_1D || (bindings & PIPE_BIND_SAMPLER_VIEW)))))
+         (opengpu_gallium_depth_texture_format(format) >= 0 &&
+          (target == PIPE_TEXTURE_1D || opengpu_gallium_layer_attachment_target(target) ||
+           (target == PIPE_TEXTURE_2D && (bindings & PIPE_BIND_SAMPLER_VIEW))))))
         return opengpu_screen_fragment_textures(screen) &&
             opengpu_gallium_depth_texture_attachment_format(format, target, sample_count,
                 storage_sample_count, bindings);
@@ -625,7 +625,8 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
     const bool color_mips = opengpu_gallium_color_texture_attachment_format(templ->format, templ->target,
         templ->nr_samples, templ->nr_storage_samples, templ->bind) && opengpu_screen_fragment_textures(screen);
     const bool depth_mips = (templ->format == PIPE_FORMAT_Z16_UNORM || opengpu_fp32_depth_format(templ->format) ||
-        templ->target == PIPE_TEXTURE_1D || templ->last_level || (templ->bind & PIPE_BIND_SAMPLER_VIEW)) &&
+        templ->target == PIPE_TEXTURE_1D || opengpu_gallium_layer_attachment_target(templ->target) ||
+        templ->last_level || (templ->bind & PIPE_BIND_SAMPLER_VIEW)) &&
         opengpu_gallium_depth_texture_attachment_format(templ->format, templ->target,
             templ->nr_samples, templ->nr_storage_samples, templ->bind) &&
         opengpu_screen_fragment_textures(screen);

@@ -143,6 +143,15 @@ static void check_color_mip_layouts(void)
         {PIPE_FORMAT_R32G32B32_FLOAT, OPENGPU_TEXTURE_FORMAT_RGB32F, 12},
         {PIPE_FORMAT_R32G32B32A32_FLOAT, OPENGPU_TEXTURE_FORMAT_RGBA32F, 16},
     };
+    const struct {
+        enum pipe_texture_target target;
+        unsigned height, planes;
+    } shapes[] = {
+        {PIPE_TEXTURE_1D, 1, 1},
+        {PIPE_TEXTURE_2D, 4, 1},
+        {PIPE_TEXTURE_CUBE, 4, 6},
+        {PIPE_TEXTURE_2D_ARRAY, 4, 3},
+    };
     assert(!screen_get_param(&screen.base, PIPE_CAP_TEXTURE_FLOAT_LINEAR));
     assert(!screen_get_param(&screen.base, PIPE_CAP_TEXTURE_HALF_FLOAT_LINEAR));
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
@@ -152,21 +161,25 @@ static void check_color_mip_layouts(void)
         assert(!resource_create(&screen.base, &info));
         fragment_textures = true;
         assert(!screen_is_format_supported(&screen.base, info.format, PIPE_TEXTURE_2D, 2, 2, info.bind));
-        assert(!screen_is_format_supported(&screen.base, info.format, PIPE_TEXTURE_CUBE, 0, 0, info.bind));
-        for (unsigned two_dimensions = 0; two_dimensions < 2; ++two_dimensions) {
-            info.target = two_dimensions ? PIPE_TEXTURE_2D : PIPE_TEXTURE_1D;
-            info.height0 = two_dimensions ? 4 : 1;
+        for (unsigned shape = 0; shape < sizeof(shapes) / sizeof(shapes[0]); ++shape) {
+            info.target = shapes[shape].target;
+            info.height0 = shapes[shape].height;
+            info.array_size = shapes[shape].planes;
             assert(screen_is_format_supported(&screen.base, info.format, info.target, 0, 0, info.bind));
             struct pipe_resource *resource = resource_create(&screen.base, &info);
             assert(resource && opengpu_resource(resource)->joint_color);
             const struct opengpu_image_layout *layout = &opengpu_resource(resource)->image;
             assert(layout->format == cases[i].native && layout->block_bytes == cases[i].bytes &&
-                layout->levels == 2 && layout->level[1].offset == 64 * info.height0 &&
-                layout->level[1].row_pitch == 64);
+                layout->levels == 2 && layout->level[1].offset == 64 * info.height0 * info.array_size &&
+                layout->level[1].row_pitch == 64 && layout->level[1].planes == info.array_size);
             check_private_image_handle_queries(resource, 0, 1);
             resource_destroy(&screen.base, resource);
         }
     }
+    info.target = PIPE_TEXTURE_CUBE;
+    info.height0 = 4;
+    info.array_size = 5;
+    assert(!resource_create(&screen.base, &info));
     assert(!screen_get_param(&screen.base, PIPE_CAP_TEXTURE_FLOAT_LINEAR));
     assert(screen_get_param(&screen.base, PIPE_CAP_TEXTURE_HALF_FLOAT_LINEAR));
     fp32_filtering = true;
