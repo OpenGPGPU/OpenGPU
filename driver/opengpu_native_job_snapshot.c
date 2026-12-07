@@ -48,11 +48,11 @@ static bool header(const void *record,u32 magic,u32 bytes)
     for(;i<16;++i)if(get(record,i))return false;
     return true;
 }
-static bool layered_header(const void *record,u32 magic,u32 version,u32 bytes)
+static bool layered_header(const void *record,u32 magic,u32 version,u32 bytes,u32 first_reserved)
 {
     if(get(record,0)!=magic || get(record,1)!=bytes || get(record,2)!=version)return false;
     for(u32 i=3;i<8;++i)if(get(record,i)!=(i<6?16u:4u))return false;
-    for(u32 i=8;i<16;++i)if(get(record,i))return false;
+    for(u32 i=first_reserved;i<16;++i)if(get(record,i))return false;
     return true;
 }
 static bool all_zero(const void *raw,size_t bytes)
@@ -84,11 +84,12 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
     if(!owner || !s || !copy || !copy->copy || !copy->resolve || !out ||
         !s->job || !s->frame || !s->states || !s->states_bytes || (s->states_bytes%512) ||
         (u64)s->states_bytes>(1ULL<<32) || !s->capacity || s->capacity>255 || !s->engines || s->engines>4 ||
-        (s->layered ? !layered_header(s->job,OPENGPU_NATIVE_LAYERED_JOB_MAGIC,2,512) :
+        (s->layered ? !layered_header(s->job,OPENGPU_NATIVE_LAYERED_JOB_MAGIC,2,512,8) :
          !header(s->job,OPENGPU_NATIVE_BINNED_JOB_MAGIC,512)))return -EINVAL;
     if((s->sample_inputs && !s->layered) ||
        (s->alpha_to_coverage && !s->sample_inputs) ||
        (s->fragment_interpolation && !s->alpha_to_coverage) ||
+       (s->screen_linear && !s->fragment_interpolation) ||
        (s->raster_sample_mask && !s->fragment_interpolation) ||
        (s->fragment_pixel_mask && !s->raster_sample_mask) ||
        (s->raster_center_coverage && !s->fragment_pixel_mask) ||
@@ -154,9 +155,17 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         plans[p->draw_index]=p;d=draws+(size_t)p->draw_index*stride;f=states+(size_t)p->state_handle*512;
         const bool gs=s->layered && get(d,0)==OPENGPU_NATIVE_GEOMETRY_DRAW_MAGIC;
         const bool pixel_mask=get(f,F(FRAGMENT_VERSION))==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION;
+        const u32 linear_word=OPENGPU_NATIVE_BINNED_DRAW_LINEARMASK_WORD;
+        const u64 linear=get(d,linear_word)|((u64)get(d,linear_word+1)<<32);
+        const u32 slots=get(f,F(FRAGMENT_VARYINGSLOTS));
+        const void *link=gs?(const void *)s->layered_plans[i].geometry_metadata:d;
+        const u32 flat_word=gs?OPENGPU_NATIVE_GEOMETRY_PROGRAM_FLATMASK_WORD:D(VERTEX_GEOMETRY_FLATMASK);
+        const u64 flat=get(link,flat_word)|((u64)get(link,flat_word+1)<<32);
         if(gs && (pixel_mask || s->fragment_textures))goto done;
-        if((gs ? !layered_header(d,OPENGPU_NATIVE_GEOMETRY_DRAW_MAGIC,2,2048) :
-            !header(d,OPENGPU_NATIVE_BINNED_DRAW_MAGIC,2048)) || get(d,D(STATE))!=p->state_handle ||
+        if(!layered_header(d,gs?OPENGPU_NATIVE_GEOMETRY_DRAW_MAGIC:OPENGPU_NATIVE_BINNED_DRAW_MAGIC,
+                gs?2:1,2048,s->screen_linear?linear_word+2:8) ||
+            (linear && (slots>16 || (slots<16 && (linear>>(slots*4))) || (linear&flat))) ||
+            get(d,D(STATE))!=p->state_handle ||
             !identity(d,D(VERTEX_GEOMETRY_VERTEX_INPUT_IDENTITY_CONTEXT),D(VERTEX_GEOMETRY_VERTEX_INPUT_IDENTITY_PASS),
                 D(VERTEX_GEOMETRY_VERTEX_INPUT_IDENTITY_GENERATION),s) ||
             get(d,D(VERTEX_GEOMETRY_VERTEX_SHADERPC)) || get(d,D(VERTEX_GEOMETRY_VERTEX_SAMPLER_BASE)) ||

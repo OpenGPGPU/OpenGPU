@@ -20,6 +20,7 @@ class NativeBinnedGraphicsFrameRecord extends Bundle {
 }
 class NativeBinnedGraphicsDrawRecord extends Bundle {
   val header = new NativeBinnedGraphicsHeader; val draw = new VertexBinDraw(VertexShaderStageConfig())
+  val linearMask = UInt(64.W)
 }
 
 /** GNJ1/GNF1/GND1 are separate from both legacy bin jobs (GBJ1) and the existing GTJ1/GTI1/GTD1 ABI. Fields use
@@ -83,7 +84,8 @@ object NativeBinnedGraphicsLayout {
   def frameFields(d: NativeBinnedGraphicsFrameRecord): Seq[NativeTypedGraphicsLayout.Field] =
     headerFields(d.header) ++ payloadFields("frame.", d.frame)
   def drawFields(d: NativeBinnedGraphicsDrawRecord): Seq[NativeTypedGraphicsLayout.Field] =
-    headerFields(d.header) ++ payloadFields("draw.", d.draw)
+    headerFields(d.header) ++ Seq(NativeTypedGraphicsLayout.Field("linearMask", 8, d.linearMask)) ++
+      payloadFields("draw.", d.draw)
   def headerLegal(h: NativeBinnedGraphicsHeader): Bool =
     h.attributes === 16.U && h.bindings === 16.U && h.varyings === 16.U && h.colors === 4.U && h.engineViews === 4.U
   def fit(d: VertexBinDraw, p: VertexShaderStageConfig): Bool = {

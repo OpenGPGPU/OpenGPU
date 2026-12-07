@@ -695,6 +695,9 @@ int opengpu_hw_init(struct opengpu_device *gpu, struct platform_device *pdev)
             &gpu->hw.native_sources))
         return dev_err_probe(gpu->dev, -EINVAL,
                              "invalid protected native source profile record\n");
+    gpu->hw.native_screen_linear = gpu->hw.native_sample_transport &&
+        opengpu_read_native_screen_linear(&gpu->hw.native_sources, gpu->hw.regs_size,
+                                          gpu, opengpu_mmio_read_callback);
     if (!opengpu_read_tessellation_joint_profile(gpu->hw.compute_resource_flags,
             gpu->hw.capabilities, gpu->hw.regs_size, &gpu->hw.native_sources,
             gpu->hw.native_advanced_blend_transport, gpu->hw.native_sample_transport,

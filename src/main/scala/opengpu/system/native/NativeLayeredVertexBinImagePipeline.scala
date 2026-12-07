@@ -8,6 +8,7 @@ import opengpu.graphics._
 
 class NativeLayeredVertexDraw(p: VertexShaderStageConfig, idWidth: Int) extends Bundle {
   val draw = new VertexBinDraw(p); val geometry = Valid(new NativeGeometryProgram)
+  val linearMask = UInt((4 * p.varyings).W)
   val commandId = UInt(idWidth.W); val taskId = UInt(32.W)
 }
 class NativeLayeredVertexBinImageCompletion(p: VertexShaderStageConfig) extends Bundle {
@@ -233,6 +234,7 @@ class NativeLayeredVertexBinImagePipeline(
   source.io.task.valid := sourceOffered; source.io.task.bits := 0.U.asTypeOf(source.io.task.bits)
   source.io.task.bits.source.draw := draw.draw.vertex.geometry; source.io.task.bits.source.program := draw.geometry.bits
   source.io.task.bits.source.commandId := draw.commandId; source.io.task.bits.source.taskId := draw.taskId
+  source.io.task.bits.linearMask := draw.linearMask
   source.io.task.bits.viewport := draw.draw.vertex.viewport; source.io.ordinary.get := !draw.geometry.valid
   when(source.io.task.fire) { sourceOffered := false.B; sourceStarted := true.B }
   source.io.cancel := sourceStarted && stop; source.io.completion.ready := sourceStarted && !sourceDone
@@ -337,8 +339,12 @@ class NativeLayeredVertexBinImagePipeline(
       val sourceLegal = Mux(
         draw.geometry.valid,
         NativeGeometryVertexBinDescriptor.legal(gs, descriptor.bins, g, p),
-        VertexBinDescriptor.legal(draw.draw, descriptor.bins, g)
-      )
+        VertexBinDescriptor.legal(draw.draw, descriptor.bins, g) && ScreenLinearInterpolation.legal(
+          draw.linearMask,
+          draw.draw.vertex.geometry.vertex.varyingSlots,
+          draw.draw.vertex.geometry.flatMask
+        )
+      ) && (fragmentInterpolationAvailable.B || !draw.linearMask.orR)
       val stateLegal =
         descriptor.states.base.pad(64) + (draw.draw.state.pad(64) << 9) + 512.U <= descriptor.states.limit &&
           draw.draw.raster.sampleMode === descriptor.image.image.pixels.colors.sampleMode

@@ -13,7 +13,10 @@ class NativeLayeredGraphicsJobReaderSpec extends AnyFlatSpec {
   import WindowRecordTest.zero
   import NativeTypedGraphicsLayout.Field
   private val p = VertexShaderStageConfig()
-  private class Harness(preserveChildFaultAfterCancel: Boolean = false) extends Module {
+  private class Harness(
+      preserveChildFaultAfterCancel: Boolean = false,
+      fragmentInterpolationAvailable: Boolean = false
+  ) extends Module {
     val r = Module(
       new NativeBinnedGraphicsJobReader(
         GpuConfig(lanes = 2, warps = 2),
@@ -24,12 +27,14 @@ class NativeLayeredGraphicsJobReaderSpec extends AnyFlatSpec {
         preflightDescriptors = true,
         nativeGeometry = true,
         nativeLayered = true,
-        preserveChildFaultAfterCancel = preserveChildFaultAfterCancel
+        preserveChildFaultAfterCancel = preserveChildFaultAfterCancel,
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable
       )
     )
     val io = IO(new Bundle {
       val submit = chiselTypeOf(r.io.submit); val begin = chiselTypeOf(r.io.begin)
       val l = Output(chiselTypeOf(r.io.layeredBegin.get)); val geometry = Output(chiselTypeOf(r.io.geometry.get))
+      val linearMask = Output(chiselTypeOf(r.io.linearMask.get))
       val draw = chiselTypeOf(r.io.draw); val end = chiselTypeOf(r.io.end)
       val dc = chiselTypeOf(r.io.drawCompletion); val pc = chiselTypeOf(r.io.passCompletion)
       val out = chiselTypeOf(r.io.completion); val req = chiselTypeOf(r.io.memoryRequest);
@@ -38,6 +43,7 @@ class NativeLayeredGraphicsJobReaderSpec extends AnyFlatSpec {
       val cv = Output(new NativeLayeredCompletionView); val allowed = Output(Bool())
     })
     r.io.submit <> io.submit; io.begin <> r.io.begin; io.l := r.io.layeredBegin.get; io.geometry := r.io.geometry.get
+    io.linearMask := r.io.linearMask.get
     io.draw <> r.io.draw; io.end <> r.io.end; r.io.drawCompletion <> io.dc; r.io.passCompletion <> io.pc
     io.out <> r.io.completion; io.req <> r.io.memoryRequest; r.io.memoryResponse <> io.reply
     r.io.cancel := io.cancel; io.cancelCore := r.io.cancelCore; io.busy := r.io.busy
@@ -50,6 +56,7 @@ class NativeLayeredGraphicsJobReaderSpec extends AnyFlatSpec {
     val df = NativeBinnedGraphicsLayout.drawFields(new NativeBinnedGraphicsDrawRecord)
     val sf = TypedFragmentStateLayout.fields(new TypedFragmentState(FragmentShaderConfig()))
     val memory = mutable.Map.empty[BigInt, BigInt]; val reads = mutable.ArrayBuffer.empty[BigInt]
+    val linearMasks = mutable.ArrayBuffer.empty[BigInt]
     val pending = mutable.ArrayBuffer.empty[(Int, Int, BigInt)]
     var response: Option[(Int, BigInt)] = None; var drawReply: Option[Int] = None
     var label = "initial"; var cycle = 0; var begins = 0; var draws = 0; var ends = 0; var holdBegin = false
@@ -71,6 +78,7 @@ class NativeLayeredGraphicsJobReaderSpec extends AnyFlatSpec {
     def prepare(): Unit = {
       assert(pending.isEmpty && response.isEmpty && drawReply.isEmpty)
       zero(d.io); memory.clear(); reads.clear(); fault = Set.empty; begins = 0; draws = 0; ends = 0; held = None;
+      linearMasks.clear()
       holdBegin = false
       holdDrawReply = false; holdPass = false; drawStatus = 0; passStatus = 0
       val header = Map[String, BigInt](
@@ -276,6 +284,7 @@ class NativeLayeredGraphicsJobReaderSpec extends AnyFlatSpec {
       if (d.io.dc.valid.peek().litToBoolean && d.io.dc.ready.peek().litToBoolean) drawReply = None
       if (d.io.draw.valid.peek().litToBoolean && d.io.draw.ready.peek().litToBoolean) {
         assert(drawReply.isEmpty)
+        linearMasks += d.io.linearMask.peek().litValue
         d.io.geometry.valid.expect((draws != 0).B); drawReply = Some(draws); draws += 1
       }
       if (d.io.end.valid.peek().litToBoolean && d.io.end.ready.peek().litToBoolean) ends += 1
@@ -327,9 +336,12 @@ class NativeLayeredGraphicsJobReaderSpec extends AnyFlatSpec {
     }
   }
   it should "preflight mixed GND1 GND2 and all GFS before granting GNY2 ownership and preserve all layer metadata" in {
-    simulate(new Harness) { d =>
+    simulate(new Harness(fragmentInterpolationAvailable = true)) { d =>
       val t = new Driver(d)
-      t.prepare(); t.holdBegin = true; t.submit();
+      t.prepare()
+      t.set(0x4000, t.df, "linearMask", 2)
+      t.set(0x5000, t.df, "linearMask", 128)
+      t.holdBegin = true; t.submit();
       t.until("all-reference preflight")(d.io.begin.valid.peek().litToBoolean)
       assert(t.begins == 0 && t.draws == 0); d.io.allowed.expect(false.B)
       d.io.l.image.layers.expect(256.U); d.io.l.bins.bins.tileCount.expect(65536.U)
@@ -342,6 +354,15 @@ class NativeLayeredGraphicsJobReaderSpec extends AnyFlatSpec {
       for (_ <- 0 until 11) { t.tick(); assert(d.io.l.peek().litValue == held); d.io.allowed.expect(false.B) }
       t.holdBegin = false; t.tick(); d.io.allowed.expect(true.B); d.io.cv.base.expect(0xc00000.U); t.complete(0, 1);
       assert(t.draws == 3)
+      assert(t.linearMasks.toSeq == Seq(2, 128, 0))
+      for ((base, mask) <- Seq(0x4000 -> BigInt(16), 0x5000 -> BigInt(256))) {
+        t.prepare(); t.set(base, t.df, "linearMask", mask); t.submit(); t.complete(1)
+        assert(t.draws == 0); d.io.allowed.expect(false.B)
+      }
+      t.prepare(); t.set(0x4000, t.df, "linearMask", 2)
+      t.set(0x4000, t.df, "draw.vertex.geometry.flatMask", 2)
+      t.submit(); t.complete(1)
+      assert(t.draws == 0); d.io.allowed.expect(false.B)
       for (
         (word, value) <- Seq(
           0 -> BigInt("474e4a01", 16),

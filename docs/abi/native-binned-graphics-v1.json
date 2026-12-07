@@ -269,6 +269,7 @@
     {"name":"header.varyings","word":5,"bits":32,"signed":false},
     {"name":"header.colors","word":6,"bits":32,"signed":false},
     {"name":"header.engineViews","word":7,"bits":32,"signed":false},
+    {"name":"linearMask","word":8,"bits":64,"signed":false},
     {"name":"draw.raster.cullMode","word":16,"bits":2,"signed":false},
     {"name":"draw.raster.frontFaceCCW","word":17,"bits":1,"signed":false},
     {"name":"draw.raster.lineWidth","word":18,"bits":32,"signed":false},

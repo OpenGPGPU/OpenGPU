@@ -269,6 +269,11 @@ int pipe_opengpu_screen_native_fragment_textures(const struct pipe_opengpu_scree
     return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES);
 }
 
+int pipe_opengpu_screen_native_screen_linear(const struct pipe_opengpu_screen *screen)
+{
+    return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_SCREEN_LINEAR);
+}
+
 uint32_t pipe_opengpu_screen_shader_config(const struct pipe_opengpu_screen *screen)
 {
     return screen ? screen->shader_config : 0;

@@ -14,7 +14,7 @@ struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sa
     struct opengpu_native_source_limits native_sources;
     u32 native_sample_discovery[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS];
     bool native_compressed_texture_formats;
-    bool native_sample_transport, native_descriptor_preflight;
+    bool native_sample_transport, native_descriptor_preflight, native_screen_linear;
 } hw; };
 struct drm_device { struct opengpu_device *dev; };
 struct drm_file { int unused; };

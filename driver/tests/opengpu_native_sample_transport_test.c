@@ -65,6 +65,14 @@ int main(void)
     assert(opengpu_native_sample_alpha_to_coverage(&out) && opengpu_native_sample_fragment_interpolation(&out));
     assert(!opengpu_native_sample_raster_mask(&out));
     assert(!memcmp(out.sample_words,interpolation,sizeof(interpolation)));
+    const u32 fragment[]={0x47464901,4,0x1e,0x70f};
+    memcpy(registers+0x1c0/4,fragment,sizeof(fragment));
+    assert(!opengpu_read_native_screen_linear(&out,0x540,registers,read_word));
+    registers[0x1cc/4]|=16u;
+    assert(!opengpu_read_native_screen_linear(&out,0x1cf,registers,read_word));
+    assert(opengpu_read_native_screen_linear(&out,0x540,registers,read_word));
+    registers[0x1c0/4]^=1u;
+    assert(!opengpu_read_native_screen_linear(&out,0x540,registers,read_word));
     for(unsigned word=0;word<8;++word)for(unsigned bit=0;bit<32;++bit){
         valid();memcpy(registers+0x520/4,interpolation,sizeof(interpolation));registers[0x520/4+word]^=1u<<bit;
         memset(&out,0x5a,sizeof(out));before=out;layered=false;sample=true;

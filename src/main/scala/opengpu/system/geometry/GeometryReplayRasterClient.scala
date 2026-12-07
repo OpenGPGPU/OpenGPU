@@ -64,7 +64,7 @@ class GeometryReplayRasterClient(
   scissor.scissorMaxY := clamp(hiY.zext.pad(34).min(saved.originY.pad(34) + saved.tileHeight.zext.pad(34)), height)
   raster.io.in.valid := offered; raster.io.in.bits.primitive := saved.replay.record.primitive
   raster.io.in.bits.state := scissor; raster.io.in.bits.centroidMask := saved.centroidMask
-  raster.io.in.bits.linearMask := 0.U
+  raster.io.in.bits.linearMask := saved.replay.record.primitive.clipped.linearMask
   private val resolution =
     PolygonDepthResolution.evaluate(saved.depthFormat, saved.replay.record.primitive.vertices.map(_.windowDepth))
   raster.io.in.bits.depthRoundTowardZero := TypedDepthFormat.floating(saved.depthFormat)

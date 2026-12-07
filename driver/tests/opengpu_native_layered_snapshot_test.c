@@ -179,12 +179,26 @@ static void layered_sample_inputs(struct graph_records *g,struct opengpu_device 
     g->states[coverage_state]=0x102;
     graph_reject(gpu,context,&g->source,-EINVAL);
     g->states[coverage_state]=2;
+    const u32 linear=OPENGPU_NATIVE_BINNED_DRAW_LINEARMASK_WORD;
+    const u32 flat=OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_FLATMASK_WORD;
+    const u32 saved_flat=g->draws[flat];
+    g->draws[linear]=2;
+    graph_reject(gpu,context,&g->source,-EINVAL);
+    g->source.fragment_interpolation=true;
+    g->source.screen_linear=true;
+    g->draws[flat]|=2;
+    graph_reject(gpu,context,&g->source,-EINVAL);
+    g->draws[flat]=saved_flat&~2u;
+    g->draws[GRAPH_STRIDE/4+linear+1]=0x80000000u;
     struct opengpu_private_snapshot *owner=opengpu_private_snapshot_create(gpu,context);
     u32 segment,job;assert(!IS_ERR(owner));
     assert(!opengpu_native_job_snapshot_build(owner,&g->source,&graph_callbacks,&segment));
     assert(!opengpu_private_snapshot_prepare(owner) && !opengpu_private_snapshot_publish(owner));
     assert(!opengpu_private_snapshot_address(owner,segment,&job));
     u32 frame=graph_read(&context->vm,job+21*4,3),states=graph_read(&context->vm,frame+292*4,3);
+    u32 draws=graph_read(&context->vm,job+16*4,3);
+    assert(graph_read(&context->vm,draws+linear*4,3)==2);
+    assert(graph_read(&context->vm,draws+GRAPH_STRIDE+(linear+1)*4,3)==0x80000000u);
     assert(graph_read(&context->vm,frame+291*4,3)==stride);
     assert(graph_read(&context->vm,states+coverage_state*4,3)==2);
     for(u32 state=0;state<2;state++){
@@ -200,6 +214,10 @@ static void layered_sample_inputs(struct graph_records *g,struct opengpu_device 
         }
     }
     assert(!opengpu_private_snapshot_retire(owner));graph_retired(gpu,context);
+    g->draws[linear]=0;g->draws[flat]=saved_flat;
+    g->draws[GRAPH_STRIDE/4+linear+1]=0;
+    g->source.screen_linear=false;
+    g->source.fragment_interpolation=false;
     g->source.alpha_to_coverage=false;
     g->source.sample_inputs=false;
     g->states[coverage_state]=previous_tests;

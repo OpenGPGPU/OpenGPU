@@ -100,6 +100,7 @@ class MemoryNativeLayeredGraphicsPipeline(
   reader.io.begin.ready := renderer.io.begin.ready
   renderer.io.draw.valid := reader.io.draw.valid; renderer.io.draw.bits.draw := reader.io.draw.bits
   renderer.io.draw.bits.geometry := reader.io.geometry.get; renderer.io.draw.bits.commandId := command;
+  renderer.io.draw.bits.linearMask := reader.io.linearMask.get
   renderer.io.draw.bits.taskId := drawIndex
   reader.io.draw.ready := renderer.io.draw.ready; when(reader.io.draw.fire) { drawIndex := drawIndex + 1.U }
   renderer.io.end <> reader.io.end

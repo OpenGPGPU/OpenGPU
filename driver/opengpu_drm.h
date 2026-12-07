@@ -309,6 +309,8 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES (1ull << 48)
 /* Checked direct fragment texture bindings on the layered sample transport. */
 #define OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES (1ull << 49)
+/* Per-component screen-linear interpolation on protected layered graphics draws. */
+#define OPENGPU_DRIVER_FEATURE_NATIVE_SCREEN_LINEAR (1ull << 50)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u

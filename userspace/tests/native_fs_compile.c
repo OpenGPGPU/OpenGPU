@@ -5,13 +5,41 @@
 #include "opengpu_native_sample_transport_abi.h"
 #include "opengpu_native_uniform_emit.h"
 #include "tgsi/tgsi_parse.h"
+#include "tgsi/tgsi_text.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+static void check_screen_linear(void)
+{
+    static const char shader[] =
+        "FRAG\n"
+        "DCL IN[0], GENERIC[15], LINEAR\n"
+        "DCL IN[1], GENERIC[2], PERSPECTIVE\n"
+        "DCL IN[2], GENERIC[4], CONSTANT\n"
+        "DCL OUT[0], COLOR\n"
+        "  0: MOV OUT[0].x, IN[0].xxxx\n"
+        "  1: MOV OUT[0].y, IN[1].yyyy\n"
+        "  2: MOV OUT[0].zw, IN[2]\n"
+        "  3: END\n";
+    struct tgsi_token tokens[128];
+    assert(tgsi_text_translate(shader,tokens,128));
+    const unsigned words=tgsi_num_tokens(tokens);
+    const unsigned versions[]={4,6};
+    const uint64_t linear=UINT64_C(1)<<60,flat=UINT64_C(12)<<16,perspective=UINT64_C(1)<<9;
+    struct opengpu_native_ordinary_fragment fragment;
+    for(unsigned i=0;i<2;i++){
+        assert(!opengpu_native_fragment_uniform_compile_ordinary(tokens,words,versions[i],true,0,&fragment));
+        assert(fragment.linear_mask==linear && fragment.program.metadata.flat_mask==flat);
+        assert(fragment.program.metadata.varying_mask==(linear|flat|perspective));
+        assert(opengpu_native_fragment_uniform_compile_ordinary(tokens,words,versions[i],false,0,&fragment));
+    }
+}
+
 static int compile_ordinary(const void *tokens,unsigned count,const char *path,bool interpolation)
 {
+    if(interpolation)check_screen_linear();
     struct opengpu_native_ordinary_fragment compiled;
     const unsigned expected_version = interpolation ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION : 0;
     if(opengpu_native_fragment_uniform_compile_ordinary(tokens,count,6,true,0,&compiled) ||
@@ -22,9 +50,9 @@ static int compile_ordinary(const void *tokens,unsigned count,const char *path,b
     if(interpolation)assert(m->varying_mask==(UINT64_C(3)<<60) && !m->flat_mask && !m->centroid_mask);
     assert(!m->requires_uniform_owner && !compiled.sample_varyings);
     assert(opengpu_native_shader_validate_words_primitive_inputs_profile(program->code,program->words,
-        m->prefix_bytes,128,1,6,0,16,4,true,false,false,true,false,true));
+        m->prefix_bytes,128,1,6,0,16,4,true,false,false,true,false,NULL,true));
     assert(opengpu_native_shader_validate_words_primitive_inputs_profile(program->code,program->words,
-        m->prefix_bytes,128,1,6,0,16,4,true,false,false,true,false,false)==!interpolation);
+        m->prefix_bytes,128,1,6,0,16,4,true,false,false,true,false,NULL,false)==!interpolation);
     struct opengpu_native_fs_program packet={.metadata={
         .abi_version=m->abi_version,.input_arrays=m->input_arrays,.array_stride=m->array_stride,
         .prefix_bytes=m->prefix_bytes,.used_sysvals=m->used_sysvals,.output_color_mask=m->output_color_mask,

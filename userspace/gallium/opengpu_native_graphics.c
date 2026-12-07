@@ -14,7 +14,7 @@ struct opengpu_native_graphics_program {
     struct opengpu_native_uniform_layout layout[2];
     struct opengpu_native_uniform_program shader[2];
     struct pipe_opengpu_resource *code[2];
-    uint64_t fragment_flat_mask, fragment_centroid_mask;
+    uint64_t fragment_flat_mask, fragment_centroid_mask, fragment_linear_mask;
     unsigned fragment_version, fragment_writes_depth, interpolation_version;
 };
 
@@ -62,6 +62,7 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_c
             program->fragment_version=metadata->abi_version;
             program->fragment_writes_depth=metadata->writes_depth;
             program->fragment_centroid_mask=metadata->centroid_mask;
+            program->fragment_linear_mask=ordinary->linear_mask;
             program->interpolation_version=ordinary->interpolation_version;
         } else if (opengpu_native_uniform_compile(tokens[stage],stage,program->runtime.shader.capacity,
                 &program->layout[stage],&program->shader[stage])) { errno=ENOTSUP;goto fail; }
@@ -116,6 +117,7 @@ int opengpu_native_graphics_program_sources_checked(struct pipe_context *pipe,
     result.color_mask=program->shader[1].color_mask;
     result.fragment_flat_mask=program->fragment_flat_mask;
     result.fragment_centroid_mask=program->fragment_centroid_mask;
+    result.fragment_linear_mask=program->fragment_linear_mask;
     result.fragment_version=program->fragment_version;
     result.fragment_writes_depth=program->fragment_writes_depth;
     result.interpolation_version=program->interpolation_version;

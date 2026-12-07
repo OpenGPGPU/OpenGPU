@@ -4,8 +4,13 @@ import chisel3._
 import chisel3.util._
 import opengpu.core.memory.L2SramArray
 
+private[opengpu] object ScreenLinearInterpolation {
+  def legal(mask: UInt, slots: UInt, flat: UInt): Bool = !(mask >> (slots << 2)).orR && !(mask & flat).orR
+}
+
 class ClippedPrimitive(p: VertexShaderStageConfig) extends Bundle {
   val primitive = new AssembledPrimitive(p)
+  val linearMask = UInt((4 * p.varyings).W)
   val partIndex = UInt(3.W); val partCount = UInt(4.W)
   val generated = UInt(3.W); val clipped = Bool()
   val sourceProvokingOrdinal = UInt(32.W); val sourceProvokingVertexId = UInt(32.W)
@@ -76,8 +81,8 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
         complete = Value
   }
   private val phase = RegInit(State.idle)
-  private val linearMask = Reg(UInt((4 * p.varyings).W))
   private val output = Reg(new ClippedPrimitive(p)); private val result = Reg(new PrimitiveClipCompletion)
+  private val linearMask = output.linearMask
   private val flat = Reg(Vec(p.varyings, Vec(4, UInt(32.W))))
   private val previous = Reg(new StoredClipVertex(p)); private val current = Reg(new StoredClipVertex(p))
   private val intersection = Reg(new StoredClipVertex(p)); private val buffer = Reg(new StoredClipVertex(p))
@@ -288,7 +293,8 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
           .reduce(_ || _)
         when(
           !kindValid || !modeValid || !recordsValid || metadata.varyingSlots > p.varyings.U ||
-            ((metadata.flatMask | linearMask) >> (metadata.varyingSlots << 2)).orR || (metadata.flatMask & linearMask).orR
+            (metadata.flatMask >> (metadata.varyingSlots << 2)).orR ||
+            !ScreenLinearInterpolation.legal(linearMask, metadata.varyingSlots, metadata.flatMask)
         ) {
           status := 1.U; phase := State.abort
         }.elsewhen(!finite) { status := 7.U; phase := State.abort }

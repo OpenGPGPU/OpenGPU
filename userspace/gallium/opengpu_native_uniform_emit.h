@@ -39,6 +39,7 @@ int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token
 struct opengpu_native_ordinary_fragment {
     struct opengpu_native_fragment_program_v2 program;
     uint64_t sample_varyings, center_varyings;
+    uint64_t linear_mask;
     unsigned interpolation_version;
     uint32_t texture_slots, shadow_slots;
 };

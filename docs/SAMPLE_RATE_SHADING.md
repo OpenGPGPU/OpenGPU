@@ -574,8 +574,24 @@ interpolates each selected value multiplied by clip-space W and normalizes
 at the surviving vertices. It retains the extended exponent across clipping
 planes, including at intermediate vertices where W is zero. Verilator
 checks covered unequal W, negative W, reversed edges and a homogeneous
-product exceeding the FP32 range. The application path still requires Mesa
-linkage and a protected draw contract to deliver the qualifier mask.
+product exceeding the FP32 range.
+
+The Gallium ordinary fragment compiler retains the mask beside the linked
+program. The protected layered draw uses GND words 8–9 for the mask and
+checks it against the fragment slot count and flat components. The GFI1
+feature bit enables this encoding alongside the existing GSS and GJP
+profiles. The clipper and viewport retain the mask through the bin record
+into replay and explicit fragment interpolation. Record versions 3 and 4
+carry a nonzero mask in words 11–12. A zero mask uses the existing record
+formats.
+
+Eight focused Verilator cases passed the draw-reader and record-transfer
+checks, including flat overlap, out-of-span components and cancelled memory
+faults. The shared dual-CU owner elaborated. Linux ASan/UBSan tests passed
+discovery and protected capture for ordinary and geometry draws, and the
+Mesa emitter retained mixed linear, flat and perspective inputs for both
+ABI4 and ABI6. Device image checks with an application-linked screen-linear
+shader and default public context negotiation remain pending.
 [GLSL 1.30, interpolation qualifiers](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.1.30.pdf) · [OpenGL primitive clipping](https://registry.khronos.org/OpenGL/specs/gl/glspec45.core.pdf)
 
 ```sh
@@ -584,6 +600,13 @@ sbt -batch -Dopengpu.simBackend=verilator -Dopengpu.simJobs=2 \
   'testOnly opengpu.graphics.Fp32StreamingFragmentInterpolatorSpec -- -z screen-linear' \
   'testOnly opengpu.graphics.Fp32PrimitiveRasterStageSpec -- -z screen-linear' \
   'testOnly opengpu.graphics.PrimitiveClipStageSpec opengpu.graphics.VertexClipPipelineSpec opengpu.system.GeometryPrimitiveClipClientSpec'
+sbt -batch -J-Xmx14g -Dopengpu.productQualification=0 \
+  'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "sample inputs for checked joint geometry on the shared owner"'
+sbt -batch -Dopengpu.simBackend=verilator -Dopengpu.simJobs=2 \
+  'testOnly opengpu.graphics.WindowPrimitiveRecordsSpec opengpu.graphics.WindowPrimitiveRecordFaultPrioritySpec opengpu.graphics.NativeLayeredGraphicsJobReaderSpec'
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_sample_transport.py
+python3 -B scripts/test_native_layered_snapshot.py --sanitize
+python3 -B scripts/test_native_sample_essl.py --sanitize --build "$OUT/fs-build" --artifacts "$OUT/fs-results"
 ```
 
 ## Raster sample masks

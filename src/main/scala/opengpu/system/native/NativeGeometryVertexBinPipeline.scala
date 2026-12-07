@@ -50,6 +50,7 @@ object NativeGeometryVertexBinDescriptor {
     NativeGeometryProgramLayout.topologyMatches(gs, ordinary.vertex.geometry.topology) &&
     gs.identity.asUInt === ordinary.vertex.geometry.vertex.input.identity.asUInt &&
     gs.vertexVaryingSlots === ordinary.vertex.geometry.vertex.varyingSlots &&
+    ScreenLinearInterpolation.legal(draw.vertex.linearMask, gs.fragmentVaryingSlots, gs.flatMask) &&
     !aliases(gs.code.base, gs.code.limit) &&
     !(gs.uniforms.version =/= 0.U && aliases(gs.uniforms.address, gs.uniforms.address.pad(33) + 64.U))
   }
