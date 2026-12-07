@@ -562,6 +562,14 @@ with zero stream-output buffers. Its ESSL 3.00 draw checks the same sample
 ID, position, count, output mask, four color attachments and resolve as the
 desktop fixture once the default context exposes the OES sample extensions.
 
+Use `--public-gles-sample-rate --samples COUNT` for device replay with the
+[shared GSS6/GJP6 model](#sample-inputs-during-a-joint-geometry-draw).
+Set the bridge command to
+`native-gl-vertex --multisample-rate-gles COUNT {ipc}/profile.bin {ipc}`.
+The controller includes the texture and filtering capabilities measured on
+that model and uses the desktop fixture's independent pixel and retirement
+checks.
+
 Run the public producer without a DUT first to check availability and, once
 exposed, the original OpenGL submission. The rate fixture checks the shader's
 `gl_NumSamples` against the framebuffer sample count and checks protected
