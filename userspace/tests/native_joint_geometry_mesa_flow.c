@@ -555,6 +555,10 @@ static void feedback_capture_draw(struct pipe_context *pipe, const struct pipe_d
     }
     pipe_resource_reference(&output.resource, NULL);
     pipe->set_stream_output_targets(pipe, 3, targets, start);
+    assert(!pipe->create_query(pipe, PIPE_QUERY_PRIMITIVES_EMITTED, 1));
+    struct pipe_query *written = pipe->create_query(pipe, PIPE_QUERY_PRIMITIVES_EMITTED, 0);
+    union pipe_query_result primitives = {0};
+    assert(written && pipe->begin_query(pipe, written));
     struct pipe_draw_info repeat = *info;
     repeat.take_index_buffer_ownership = false;
     pipe->draw_vbo(pipe, info, 0, NULL, draw, 1);
@@ -562,6 +566,7 @@ static void feedback_capture_draw(struct pipe_context *pipe, const struct pipe_d
     const unsigned id = peer.id;
     for (unsigned i = 0; i < 3; i++)
         assert(pipe->stream_output_target_offset(targets[i]) == 16);
+    assert(!pipe->get_query_result(pipe, written, false, &primitives));
 
     pipe->set_stream_output_targets(pipe, 0, NULL, NULL);
     assert(peer.operations[OPENGPU_JOINT_FEEDBACK_PAUSE] == 1);
@@ -583,12 +588,16 @@ static void feedback_capture_draw(struct pipe_context *pipe, const struct pipe_d
     assert(peer.submits == 2 && peer.id == id && peer.operations[OPENGPU_JOINT_FEEDBACK_RESUME] == 1);
     for (unsigned i = 0; i < 3; i++)
         assert(pipe->stream_output_target_offset(targets[i]) == 32);
+    assert(pipe->end_query(pipe, written) &&
+           pipe->get_query_result(pipe, written, false, &primitives) && primitives.u64 == 2);
 
     pipe->bind_rasterizer_state(pipe, raster);
     pipe->delete_rasterizer_state(pipe, discard_state);
+    assert(pipe->begin_query(pipe, written));
     peer.expected = (struct feedback_draw_expectation){.restore = true, .error = -EIO};
     pipe->draw_vbo(pipe, &repeat, 0, NULL, draw, 1);
     assert(peer.submits == 3 && errno == EIO);
+    assert(!pipe->end_query(pipe, written) && !pipe->get_query_result(pipe, written, true, &primitives));
     pipe->set_stream_output_targets(pipe, 0, NULL, NULL);
     assert(peer.operations[OPENGPU_JOINT_FEEDBACK_END] == 1);
     for (unsigned i = 0; i < 3; i++)
@@ -611,11 +620,17 @@ static void feedback_capture_draw(struct pipe_context *pipe, const struct pipe_d
     pipe->set_framebuffer_state(pipe, framebuffer);
     pipe->set_stream_output_targets(pipe, 3, targets, start);
     peer.expected = (struct feedback_draw_expectation){0};
+    assert(pipe->begin_query(pipe, written));
     pipe->draw_vbo(pipe, &repeat, 0, NULL, draw, 1);
     assert(peer.submits == 4 && peer.id == id && peer.operations[OPENGPU_JOINT_FEEDBACK_BEGIN] == 2);
     for (unsigned i = 0; i < 3; i++)
         assert(pipe->stream_output_target_offset(targets[i]) == 16);
     pipe->set_stream_output_targets(pipe, 0, NULL, NULL);
+    assert(pipe->end_query(pipe, written) &&
+           pipe->get_query_result(pipe, written, true, &primitives) && primitives.u64 == 1);
+    assert(pipe->begin_query(pipe, written) && pipe->end_query(pipe, written) &&
+           pipe->get_query_result(pipe, written, true, &primitives) && primitives.u64 == 0);
+    pipe->destroy_query(pipe, written);
     for (unsigned i = 0; i < 3; i++)
         pipe_so_target_reference(&targets[i], NULL);
     assert(peer.operations[OPENGPU_JOINT_FEEDBACK_CREATE] == 1 &&
