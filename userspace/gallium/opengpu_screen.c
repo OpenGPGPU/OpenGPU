@@ -101,8 +101,6 @@ int opengpu_native_color_format(enum pipe_format format)
 
 int opengpu_native_depth_format(enum pipe_format format)
 {
-    if (format == PIPE_FORMAT_Z16_UNORM)
-        return 1;
     const unsigned joint = opengpu_joint_depth_format(format);
     return joint ? (int)joint : -1;
 }

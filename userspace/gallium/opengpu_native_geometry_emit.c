@@ -452,7 +452,7 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
     const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
     const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_SHADOWCUBE_ARRAY;
-    const bool has_z = cube_array || in->Texture.Texture == TGSI_TEXTURE_CUBE || in->Texture.Texture == TGSI_TEXTURE_3D;
+    const bool has_z = opengpu_checked_texture_cube(in->Texture.Texture) || in->Texture.Texture == TGSI_TEXTURE_3D;
     const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_SHADOW2D_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY_MSAA;

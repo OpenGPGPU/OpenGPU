@@ -42,6 +42,7 @@ static inline unsigned opengpu_joint_depth_format(enum pipe_format format)
 {
     /* TypedDepthFormat in the native image and raster descriptors. */
     switch (format) {
+    case PIPE_FORMAT_Z16_UNORM: return 1;
     case PIPE_FORMAT_Z24X8_UNORM: return 2;
     case PIPE_FORMAT_Z32_FLOAT: return 3;
     case PIPE_FORMAT_Z24_UNORM_S8_UINT: return 4;
