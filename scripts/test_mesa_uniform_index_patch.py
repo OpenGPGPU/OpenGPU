@@ -9,7 +9,8 @@ import subprocess
 
 from apply_mesa_gles_uniform_patch import (
     CONTEXT_SAMPLE_SHADING_PATCH, ES_SAMPLE_PATCH, ES_SAMPLE_POSTIMAGE, GLES_CONTEXT_POSTIMAGE, GLES_EXTENSIONS_POSTIMAGE,
-    DEPTH_CUBE_PATCH, ES_TEXTURE_FORMATS_PATCH, ES_TEXTURE_FORMATS_POSTIMAGE,
+    DEPTH_CUBE_PATCH, DEPTH_CUBE_POSTIMAGE, ES_TEXTURE_FORMATS_PATCH, ES_TEXTURE_FORMATS_POSTIMAGE,
+    ES_VERTEX_FEEDBACK_PATCH,
     OCCLUSION_QUERY_PATCH, OCCLUSION_QUERY_POSTIMAGE,
     PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH, SAMPLE_SHADING_POSTIMAGE,
     OVERLAY_SOURCES, QUERY_OBJECT, QUERY_POSTIMAGE, SOURCES, STATE_TRACKER, TEXTURE_OBJECT, TEXTURE_POSTIMAGE,
@@ -72,6 +73,11 @@ def main():
     extensions = mesa / STATE_TRACKER / "st_extensions.c"
     context = mesa / STATE_TRACKER / "st_context.c"
     reverse = ["patch", "-p1", "--batch", "--fuzz=0", "--reverse", "--directory", str(mesa), "--input"]
+    run([*reverse, str(ES_VERTEX_FEEDBACK_PATCH)])
+    assert hashlib.sha256(extensions.read_bytes()).hexdigest() == DEPTH_CUBE_POSTIMAGE
+    run(stage)
+    assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
+    run([*reverse, str(ES_VERTEX_FEEDBACK_PATCH)])
     run([*reverse, str(DEPTH_CUBE_PATCH)])
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == ES_TEXTURE_FORMATS_POSTIMAGE
     run([*reverse, str(ES_TEXTURE_FORMATS_PATCH)])
@@ -82,6 +88,7 @@ def main():
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
     run([*reverse, str(CONTEXT_SAMPLE_SHADING_PATCH)])
     assert hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE
+    run([*reverse, str(ES_VERTEX_FEEDBACK_PATCH)])
     run([*reverse, str(DEPTH_CUBE_PATCH)])
     run([*reverse, str(ES_TEXTURE_FORMATS_PATCH)])
     run([*reverse, str(OCCLUSION_QUERY_PATCH)])
@@ -92,6 +99,7 @@ def main():
     run(stage)
     assert hashlib.sha256(context.read_bytes()).hexdigest() == SOURCES["st_context.c"][1]
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
+    run([*reverse, str(ES_VERTEX_FEEDBACK_PATCH)])
     run([*reverse, str(DEPTH_CUBE_PATCH)])
     run([*reverse, str(ES_TEXTURE_FORMATS_PATCH)])
     run([*reverse, str(OCCLUSION_QUERY_PATCH)])

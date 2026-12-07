@@ -990,6 +990,7 @@ static int public_visibility_preflight(const char *path)
     assert(strstr(extensions, "GL_EXT_texture_sRGB ") && strstr(extensions, "GL_EXT_texture_sRGB_decode "));
     assert(strstr(extensions, "GL_ARB_texture_float ") && strstr(extensions, "GL_EXT_texture_array ") &&
            strstr(extensions, "GL_ARB_shader_texture_lod "));
+    assert(!strstr(extensions, "GL_EXT_transform_feedback "));
     GLint layers;
     glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &layers);
     assert(glGetError() == GL_NO_ERROR && layers == PUBLIC_ARRAY_LAYERS);
