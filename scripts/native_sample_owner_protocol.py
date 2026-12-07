@@ -3,19 +3,26 @@
 import struct
 
 from compute_owner_protocol import uint, required_flags, strict_json, checked_cleanup
-from owner_resource_contract import SAMPLE_PROFILE, NATIVE_SAMPLE_FACTORY_CONTRACTS
+from owner_resource_contract import (
+    NATIVE_SAMPLE_FACTORY_CONTRACTS, SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_GEOMETRY_STAGE,
+    SAMPLE_JOINT_GEOMETRY_WORDS, SAMPLE_PROFILE,
+)
 
 SCHEMA = 'opengpu-native-sample-owner-profile-v1'
 AUXILIARY = (0, 0x60, 0x68, 0x320, 0x158)
+REPLAY_CONTRACTS = {
+    **NATIVE_SAMPLE_FACTORY_CONTRACTS,
+    SAMPLE_JOINT_GEOMETRY_PROFILE: (SAMPLE_JOINT_GEOMETRY_STAGE, SAMPLE_JOINT_GEOMETRY_WORDS),
+}
 
 
 def profile_bytes(profile, *, owner_profile=SAMPLE_PROFILE):
     if type(profile) is not dict:
         raise ValueError('sample profile must be an object')
     name=owner_profile
-    if type(name) is not str or name not in NATIVE_SAMPLE_FACTORY_CONTRACTS:
+    if type(name) is not str or name not in REPLAY_CONTRACTS:
         raise ValueError('unknown complete sample factory')
-    stage,expected_words=NATIVE_SAMPLE_FACTORY_CONTRACTS[name]
+    stage,expected_words=REPLAY_CONTRACTS[name]
     required_flags(profile, dict(schema=SCHEMA, ownerProfile=name,
         ownerResourceStage=stage, ownerResourceVersion=2, fullResourceQualification=False,
         resetCount=1, sourceQualificationRequired=True, gpuExecution=False,
@@ -52,7 +59,7 @@ def _held_payload(value,owner_profile,record):
     if type(value) is not dict:
         raise ValueError('sample receipt must be an object')
     name=owner_profile
-    if type(name) is not str or name not in NATIVE_SAMPLE_FACTORY_CONTRACTS:
+    if type(name) is not str or name not in REPLAY_CONTRACTS:
         raise ValueError('unknown complete sample receipt factory')
     if type(record) is not int or record not in (0, 1):
         raise ValueError('invalid sample receipt record')
