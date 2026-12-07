@@ -465,8 +465,13 @@ RGBA32F 平均与 sample-zero、D24S8 sample-zero 的四瓦片 resolve。
 退役与上下文清理，每项独立启动同一可执行文件。
 [普通 Gallium 回放参数](SAMPLE_RATE_SHADING.md#ordinary-gallium-sample-submission)
 
-当前 GJP5 绘制使用像素频率 ABI 10。同一上下文切换两条路径、单笔联合绘制中的
-逐样本着色和其余公开 API 仍按各工作包的原验收条件计数。P37 在这些功能验收后
+同一 GSS6/GJP5 可执行文件也通过了同一保护上下文内的两笔原 Gallium 绘制。
+GJP5 的 isoline PATCHES 以 78,135 个服务周期退役，随后普通 4× GSS6 绘制以
+43,739 个周期退役。独立像素、原分配保护区及上下文清理均通过。
+GJP6 另外通过了 ABI7 单笔联合绘制的最低采样率与 Multiply 混合验证。
+[联合逐样本结果与复现](SAMPLE_RATE_SHADING.md#minimum-sample-shading-for-joint-draws)
+
+各工作包继续按原有验收条件关闭。P37 在这些功能验收后
 使用最终配置验证六场景 2 CU、640×480、60 FPS。批次完成相关本地验证后走受保护的 PR 流程。
 
 使用仓库锁定的 firtool 和 [Mesa 工具链及生产器](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)。
@@ -478,7 +483,7 @@ python3 -B scripts/prepare_joint_geometry_verilator.py --sample-transport \
   --output "$DUT" --firtool "$FIRTOOL" --jobs 8 --build-memory-mib 32768
 python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
   --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" \
-  --ordinary-advanced-blend isoline --advanced-blend-equation multiply --timeout 10800
+  --ordinary-advanced-blend isoline --advanced-blend-equation multiply --joint-then-sample --timeout 10800
 python3 -B scripts/native_sample_owner_controller.py --public-gl-depth-texture \
   --executor "$DUT/verilator/model/native_product_driver" \
   --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
