@@ -16,7 +16,7 @@ class NativeVisibilityQueryHostProbe(
 ) extends GpuHostTestSupport {
   private val address = BigInt(0x30000000); private val physical = BigInt(0x18000000)
   private val context = BigInt(0x71000007) // Intentionally differs from descriptor identity7.
-  private var cookie = 0; private var conservative = false; private var root = BigInt(0)
+  private var cookie = 0; private var conservative = false; private var counted = false; private var root = BigInt(0)
   private var prepared = false; private var running = false; private var pendingEnd = false; private var frameStatus = 0
   private var frameValue = true
   private var checkedFrames = 0; private var commands = 0; private var abortedScopes = 0
@@ -43,7 +43,7 @@ class NativeVisibilityQueryHostProbe(
     axiWrite(d, GpuCommandMmioRegs.SOURCE, address.toInt)
     axiWrite(d, GpuCommandMmioRegs.DESTINATION, (address + 64).toInt)
     axiWrite(d, GpuCommandMmioRegs.BYTES, 64)
-    axiWrite(d, GpuCommandMmioRegs.PATTERN, if (conservative) 2 else 0)
+    axiWrite(d, GpuCommandMmioRegs.PATTERN, if (counted) 4 else if (conservative) 2 else 0)
     axiWrite(d, GpuCommandMmioRegs.WIDTH, context.toInt); axiWrite(d, GpuCommandMmioRegs.HEIGHT, cookie)
     axiWrite(d, GpuCommandMmioRegs.FLAGS, 0); axiWrite(d, GpuCommandMmioRegs.SUBMIT, 1)
   }
@@ -77,22 +77,22 @@ class NativeVisibilityQueryHostProbe(
     assert(running && !pendingEnd); stage(1); pendingEnd = true
   }
   private def verifyRecord(available: Boolean, value: Boolean, status: Int): Unit = {
+    assert(!counted || !value, "the counted MMIO fixture uses an empty scope")
     val expected = Seq(
-      VisibilityQueryRecord.magic,
+      if (counted) BigInt(0x47514f02) else BigInt(0x47514f01),
       BigInt(64),
       context,
       BigInt(cookie),
       BigInt((status << 2) | (if (conservative) 2 else 0) | (if (available) 1 else 0)),
-      BigInt(if (value) 1 else 0),
-      root
-    ) ++ Seq.fill(9)(BigInt(0))
+      BigInt(if (value) 1 else 0)
+    ) ++ (if (counted) Seq(BigInt(0), root) else Seq(root))
     assert(
-      (0 until 16).map(i => word(physical + i * 4)) == expected,
+      (0 until 16).map(i => word(physical + i * 4)) == expected.padTo(16, BigInt(0)),
       s"query GPU record disagrees with MMIO cookie=$cookie status=$status"
     )
   }
-  private def begin(): Unit = {
-    cookie += 1; conservative = cookie % 2 == 0
+  private def begin(countSamples: Boolean = false): Unit = {
+    cookie += 1; counted = countSamples; conservative = !counted && cookie % 2 == 0
     query(0, 0, available = false, value = false)
     verifyRecord(available = false, value = false, status = 0); running = true
   }
@@ -105,7 +105,7 @@ class NativeVisibilityQueryHostProbe(
     query(3, status, available = true, value = value)
   }
   private def resetDuringRecordStore(): Unit = {
-    cookie += 1; conservative = false; stage(0)
+    cookie += 1; conservative = false; counted = false; stage(0)
     var requested = false
     serviceMemoryMaster(
       d,
@@ -135,7 +135,7 @@ class NativeVisibilityQueryHostProbe(
         assert(axiRead(d, NativeVisibilityQueryCapabilities.base + i * 4) == expected)
       axiWrite(d, NativeVisibilityQueryCapabilities.base, 0, expectedResponse = 2)
       resetDuringRecordStore()
-      begin(); finish(0, value = false); emptyScopes += 1; prepared = true
+      begin(countSamples = true); finish(0, value = false); emptyScopes += 1; prepared = true
     }
     begin(); frameStatus = 0
   }

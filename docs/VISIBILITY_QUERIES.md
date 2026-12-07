@@ -44,6 +44,8 @@ write acknowledgement. Poll/result reject active objects immediately and
 never block the command stream waiting for a future end command. Cookie and
 root checks reject stale record reuse.
 
+The Boolean GQO1 record uses these fields.
+
 | Record word | Meaning |
 | --- | --- |
 | 0 | GQO1 magic `0x47514f01` |
@@ -105,22 +107,31 @@ submit native query commands or implement Linux/Gallium query support.
 
 `visibilityQueries=true` enables the complete query path on a native typed or
 native binned host. Other profiles do not expose query discovery. GQV1 has
-eight read-only words at `0x240..0x25f`: magic `0x47515601`, word count8,
-packed opcodes `0x0b0a0908`, GQO1 magic, record bytes64, active contexts8,
-completion format and feature mask31. The generated
-[ABI manifest](abi/native-visibility-query-v1.json) and
-[C header](../driver/opengpu_visibility_query_abi.h) come from
-`EmitNativeVisibilityQueryAbi`; `--check` rejects drift.
+eight read-only words at `0x240..0x25f`. It reports magic `0x47515601`, word
+count 8, packed opcodes `0x0b0a0908`, GQO1 magic, record size 64 bytes, eight
+active contexts, the completion format and feature mask 63. Feature bit 5
+exposes counted queries. `EmitNativeVisibilityQueryAbi --check` verifies the
+generated artifacts. [ABI manifest](abi/native-visibility-query-v1.json) ·
+[C header](../driver/opengpu_visibility_query_abi.h)
 
 Unified commands8/9/10/11 are begin/end/poll/result. `SOURCE` is the record
 virtual address; `DESTINATION` and `PATTERN[0]` are the33-bit allocation limit.
-`PATTERN[1]` selects the conservative target. `BYTES` must be64; `WIDTH` is
-the opaque query context and `HEIGHT` the reuse cookie. Higher pattern bits
-and dependency/event flags are rejected before memory access. Native draw
-commands carry that same opaque query context in `WIDTH`; it is independent
-of the graphics descriptor identity. The host snapshots context/root at draw
-admission and attributes actual passing-sample events and pre-quad job faults
-to that snapshot.
+`PATTERN[1]` selects the conservative target and `PATTERN[2]` selects counting.
+The counted target requires a clear conservative bit. `BYTES` must be 64.
+`WIDTH` carries the opaque query context and `HEIGHT` carries the reuse
+cookie. Higher pattern bits and dependency/event flags are rejected before
+memory access. Draw commands carry the opaque query context. The host
+captures the context and root at draw admission for passing-sample events and
+pre-quad job faults.
+
+The counted target publishes a 64-byte GQO2 record with magic `0x47514f02`.
+The layout matches GQO1 through the flags word. Words 5 and 6 contain the
+low and high halves of the unsigned count, word 7 contains the VM root, and
+words 8–15 are zero. Each matching successful late sample event contributes
+its passing-sample count. Simultaneous producers add to the same scope and
+the result saturates at 64 bits. Unavailable and faulted records carry a
+zero count. GQO1 remains available for ordinary and conservative predicates
+on the same engine.
 
 The fourth opcode bit occupies completion bit16. Existing ID bits0..7, low
 opcode bits8..10, status bits11..14 and success bit15 remain unchanged.
@@ -158,3 +169,22 @@ exact. The earlier eight component/pixel checks and standalone synthesis apply
 only to their recorded exact dependencies. Across these scopes43 distinct
 checks pass. No API conformance,full-capacity runtime,frame-rate or whole-host
 timing claim follows from this milestone.
+
+## Counted query validation
+
+The component checks verified the sum of simultaneous sample producers,
+Boolean scopes running alongside counted scopes, high-half result handling
+and zero counts on faults. The real 4× pixel-backend fixture published a
+count of five passing samples with color writes disabled. The test exercised
+depth rejection, shader discard, helper lanes and sample masks. The focused
+AXI discovery check observed the counted feature beside texture operations
+and the other query blocks. Linux submission and Gallium query callbacks
+remain pending.
+
+```sh
+sbt -batch -Dopengpu.productQualification=0 \
+  'Test / testOnly opengpu.graphics.NativeVisibilityQueryEngineSpec opengpu.graphics.NativeVisibilityQueryPixelSpec' \
+  'Test / testOnly opengpu.system.NativeTextureOperationCapabilitiesAxiSpec -- -z "native=true external=true lanes=16 warps=8 queries=true limits=true"'
+python3 -B scripts/test_visibility_query_completion.py
+python3 -B scripts/test_native_sample_graphics.py
+```

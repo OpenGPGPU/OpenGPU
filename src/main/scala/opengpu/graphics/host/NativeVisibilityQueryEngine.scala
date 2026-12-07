@@ -17,7 +17,7 @@ class VisibilityQueryCommand extends Bundle {
   val action = UInt(2.W)
   val address = UInt(32.W); val limit = UInt(33.W)
   val context = UInt(32.W); val cookie = UInt(32.W)
-  val conservative = Bool(); val tag = UInt(32.W)
+  val conservative = Bool(); val counted = Bool(); val tag = UInt(32.W)
 }
 class VisibilityQueryReply extends Bundle {
   val tag = UInt(32.W); val context = UInt(32.W); val cookie = UInt(32.W)
@@ -38,15 +38,16 @@ class VisibilityQueryJobFault extends Bundle {
 
 object VisibilityQueryRecord {
   val magic = BigInt("47514f01", 16) // GQO1
+  val countedMagic = BigInt("47514f02", 16) // GQO2
   val bytes = 64
 }
 
-/** Boolean occlusion queries with GPU-memory result lifetime.
+/** Boolean and counted occlusion queries with GPU-memory result lifetime.
   *
   * The caller orders begin/end against complete render drain and does not dispatch following draws until the begin
   * reply. Sample events are accepted independently of command/result backpressure. Exact visibility also serves the
-  * conservative target. End writes one complete result line and releases its active slot only after acknowledgement;
-  * unread completed records consume no active slots. The memory owner uses memorySatp, not a changing host root.
+  * conservative target. Counted scopes accumulate the exact late passing samples and saturate at 64 bits. End writes
+  * one complete result line and releases its active slot after acknowledgement. The memory owner uses memorySatp.
   *
   * Reset stops command admission, preserves irrevocable memory offers and clears active contexts only after rendering
   * and this memory command drain. Its reset event invalidates unfinished query objects, like aborted jobs; software
@@ -71,7 +72,7 @@ class NativeVisibilityQueryEngine(config: GpuConfig = GpuConfig(), contexts: Int
   private class Active extends Bundle {
     val context = UInt(32.W); val root = UInt(32.W)
     val address = UInt(32.W); val cookie = UInt(32.W); val conservative = Bool()
-    val seen = Bool(); val fault = UInt(3.W)
+    val counted = Bool(); val count = UInt(64.W); val fault = UInt(3.W)
   }
   private val live = RegInit(VecInit(Seq.fill(contexts)(false.B)))
   private val active = Reg(Vec(contexts, new Active))
@@ -111,18 +112,23 @@ class NativeVisibilityQueryEngine(config: GpuConfig = GpuConfig(), contexts: Int
   io.command.ready := phase === State.idle && replies.io.enq.ready && !io.cancel &&
     !resetPending && (!boundary || io.renderIdle)
 
-  private def record(available: Bool, value: Bool, fault: UInt): UInt = {
+  private def record(available: Bool, count: UInt, fault: UInt): UInt = {
+    val counted = io.command.bits.counted
+    val value = count.pad(64)
     val words = Wire(Vec(16, UInt(32.W))); words.foreach(_ := 0.U)
-    words(0) := VisibilityQueryRecord.magic.U; words(1) := VisibilityQueryRecord.bytes.U
+    words(0) := Mux(counted, VisibilityQueryRecord.countedMagic.U, VisibilityQueryRecord.magic.U)
+    words(1) := VisibilityQueryRecord.bytes.U
     words(2) := io.command.bits.context; words(3) := io.command.bits.cookie
     words(4) := (fault.pad(32) << 2) | (io.command.bits.conservative.asUInt << 1) | available.asUInt
-    words(5) := value; words(6) := io.satp
+    words(5) := Mux(counted, value(31, 0), value.orR)
+    words(6) := Mux(counted, value(63, 32), io.satp)
+    words(7) := Mux(counted, io.satp, 0.U)
     words.asUInt
   }
 
   when(io.command.fire) {
     val q = io.command.bits
-    val invalid = q.address(5, 0).orR || q.limit > (BigInt(1) << 32).U ||
+    val invalid = (q.counted && q.conservative) || q.address(5, 0).orR || q.limit > (BigInt(1) << 32).U ||
       q.address.pad(33) + VisibilityQueryRecord.bytes.U > q.limit
     command := q; root := io.satp; interrupted := false.B
     response := 0.U.asTypeOf(response)
@@ -134,18 +140,22 @@ class NativeVisibilityQueryEngine(config: GpuConfig = GpuConfig(), contexts: Int
         when(hasActive || alias.asUInt.orR) { response.status := 5.U }
           .elsewhen(!free.asUInt.orR) { response.status := 6.U }
           .otherwise {
-            slot := freeSlot; write := true.B; payload := record(false.B, false.B, 0.U)
+            slot := freeSlot; write := true.B; payload := record(false.B, 0.U, 0.U)
             phase := State.issue
           }
       }
       .elsewhen(q.action === VisibilityQueryAction.end) {
         val a = active(selectedSlot)
-        when(!hasActive || a.address =/= q.address || a.cookie =/= q.cookie || a.conservative =/= q.conservative) {
+        when(
+          !hasActive || a.address =/= q.address || a.cookie =/= q.cookie ||
+            a.conservative =/= q.conservative || a.counted =/= q.counted
+        ) {
           response.status := 5.U
         }.otherwise {
           slot := selectedSlot; write := true.B
-          payload := record(true.B, a.seen && a.fault === 0.U, a.fault)
-          response.available := true.B; response.value := a.seen && a.fault === 0.U
+          val count = Mux(a.fault === 0.U, a.count, 0.U)
+          payload := record(true.B, count, a.fault)
+          response.available := true.B; response.value := count.orR
           response.status := a.fault; phase := State.issue
         }
       }
@@ -179,16 +189,21 @@ class NativeVisibilityQueryEngine(config: GpuConfig = GpuConfig(), contexts: Int
         assert(!live(slot))
         live(slot) := true.B; active(slot).context := command.context; active(slot).root := root
         active(slot).address := command.address; active(slot).cookie := command.cookie
-        active(slot).conservative := command.conservative; active(slot).seen := false.B; active(slot).fault := 0.U
+        active(slot).conservative := command.conservative; active(slot).counted := command.counted
+        active(slot).count := 0.U; active(slot).fault := 0.U
       }
       when(command.action === VisibilityQueryAction.end) { live(slot) := false.B }
     }.elsewhen(!failed && !stopped) {
       val words = io.memoryResponse.bits.readData.asTypeOf(Vec(16, UInt(32.W)))
       val available = words(4)(0); val fault = words(4)(4, 2)
-      val badEncoding = words(0) =/= VisibilityQueryRecord.magic.U || words(1) =/= VisibilityQueryRecord.bytes.U ||
-        words(4)(31, 5).orR || words(5) > 1.U || (!available && words(5).orR) ||
-        (fault =/= 0.U && words(5).orR) || words.slice(7, 16).map(_.orR).reduce(_ || _)
-      val badIdentity = words(2) =/= command.context || words(3) =/= command.cookie || words(6) =/= root
+      val magic = Mux(command.counted, VisibilityQueryRecord.countedMagic.U, VisibilityQueryRecord.magic.U)
+      val value = words(5).orR || (command.counted && words(6).orR)
+      val badMode = Mux(command.counted, words(4)(1), words(5) > 1.U || words(7).orR)
+      val badEncoding = words(0) =/= magic || words(1) =/= VisibilityQueryRecord.bytes.U ||
+        words(4)(31, 5).orR || badMode || ((!available || fault =/= 0.U) && value) ||
+        words.slice(8, 16).map(_.orR).reduce(_ || _)
+      val badIdentity = words(2) =/= command.context || words(3) =/= command.cookie ||
+        Mux(command.counted, words(7), words(6)) =/= root
       response.status := Mux(
         badEncoding,
         1.U,
@@ -196,21 +211,25 @@ class NativeVisibilityQueryEngine(config: GpuConfig = GpuConfig(), contexts: Int
       )
       response.available := available && !badEncoding && !badIdentity
       response.value := command.action === VisibilityQueryAction.result && available && !badEncoding &&
-        !badIdentity && fault === 0.U && words(5)(0)
+        !badIdentity && fault === 0.U && value
     }
     phase := State.publish
   }
 
   for (i <- 0 until contexts) {
+    val a = active(i)
     val hits =
-      io.samples.map(e => e.valid && live(i) && e.bits.context === active(i).context && e.bits.root === active(i).root)
-    when(
-      hits
-        .zip(io.samples)
-        .map { case (hit, e) => hit && e.bits.status === 0.U && e.bits.passingSamples.orR }
-        .reduce(_ || _)
-    ) {
-      active(i).seen := true.B
+      io.samples.map(e => e.valid && live(i) && e.bits.context === a.context && e.bits.root === a.root)
+    val passed = hits
+      .zip(io.samples)
+      .map { case (hit, e) =>
+        Mux(hit && e.bits.status === 0.U, e.bits.passingSamples, 0.U)
+      }
+      .reduce(_ +& _)
+    val sum = a.count +& passed
+    val saturated = Mux(sum(64), ((BigInt(1) << 64) - 1).U, sum(63, 0))
+    when(passed.orR) {
+      a.count := Mux(a.counted, saturated, 1.U)
     }
     val failures =
       io.samples.zip(hits).map { case (e, hit) => (hit && e.bits.status =/= 0.U && e.bits.status =/= 4.U) -> 3.U(3.W) }

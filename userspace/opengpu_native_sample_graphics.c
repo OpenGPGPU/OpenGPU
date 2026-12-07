@@ -2,6 +2,7 @@
 #include "opengpu_native_sample_graphics.h"
 #include "../driver/opengpu_native_frame_internal.h"
 #include "../driver/opengpu_shader_resources.h"
+#include "../driver/opengpu_visibility_query_abi.h"
 #include <errno.h>
 #include <string.h>
 
@@ -47,7 +48,7 @@ static const struct opengpu_native_sample_word expected[OPENGPU_NATIVE_SAMPLE_DI
     {0x250u, 0x40u},
     {0x254u, 0x8u},
     {0x258u, 0x1001001u},
-    {0x25cu, 0x1fu},
+    {0x25cu, 0x3fu},
     {0x260u, 0x47464301u},
     {0x264u, 0x8u},
     {0x268u, 0x1003010cu},
@@ -153,8 +154,10 @@ int opengpu_native_sample_runtime_decode(const struct opengpu_native_sample_word
             address<=OPENGPU_NATIVE_SAMPLE_TRANSPORT_REG_SAMPLE_MODES;
         const bool joint_flags=address==OPENGPU_COMPUTE_RESOURCE_REG_FLAGS &&
             words[i].value==OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
+        const bool query_features=address==OPENGPU_QUERY_CAPABILITIES+4u*OPENGPU_QUERY_CAPABILITY_FEATURES_WORD;
+        const uint32_t observed=words[i].value | (query_features ? OPENGPU_QUERY_COUNTED : 0u);
         /* The exact sample-bank version and features are checked by the shared probe. */
-        if (words[i].address!=address || (!sample_bank && !joint_flags && words[i].value!=expected[i].value))
+        if (words[i].address!=address || (!sample_bank && !joint_flags && observed!=expected[i].value))
             return -EPROTO;
     }
     for (unsigned i=0;i<5;++i) if(words[112+i].address!=auxiliary[i]) return -EPROTO;

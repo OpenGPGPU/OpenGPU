@@ -1,5 +1,6 @@
 /* CPU-only private contract/encoder checks; no shader or GPU executes. */
 #include "opengpu_native_sample_graphics.h"
+#include "opengpu_visibility_query_abi.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -43,7 +44,17 @@ static void discovery(void)
     for(unsigned i=0;i<112;i++)for(unsigned bit=0;bit<32;bit++){
         memcpy(observed,profile,sizeof(observed));observed[i].value^=1u<<bit;
         memset(&out,0xa5,sizeof(out));before=out;
-        assert(opengpu_native_sample_runtime_decode(observed,117,&out)<0 && !memcmp(&out,&before,sizeof(out)));
+        const bool legacy_query_features = observed[i].address ==
+            OPENGPU_QUERY_CAPABILITIES + 4u * OPENGPU_QUERY_CAPABILITY_FEATURES_WORD &&
+            (1u << bit) == OPENGPU_QUERY_COUNTED;
+        const int error = opengpu_native_sample_runtime_decode(observed,117,&out);
+        if (legacy_query_features) {
+            assert(!error && out.observed[i].value == observed[i].value);
+            assert(!opengpu_native_sample_runtime_validate(&out));
+        } else {
+            assert(error < 0 && !memcmp(&out,&before,sizeof(out)));
+        }
+        out = before;
         memcpy(observed,profile,sizeof(observed));observed[i].address^=1u<<bit;
         assert(opengpu_native_sample_runtime_decode(observed,117,&out)<0 && !memcmp(&out,&before,sizeof(out)));
     }

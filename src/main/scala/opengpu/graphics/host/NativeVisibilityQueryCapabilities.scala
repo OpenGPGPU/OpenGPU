@@ -6,6 +6,9 @@ object NativeVisibilityQueryCapabilities {
   val magic = BigInt("47515601", 16)
   val activeContexts = 8
   val opcodeHighBit = 16
+  val featuresWord = 7
+  val countedPatternBit = 2
+  val countedFeature = BigInt(32)
   // Word6: format version, opcode extension bit, value bit, available bit.
   val completionFormat = BigInt(1) | (BigInt(opcodeHighBit) << 8) | (BigInt(1) << 24)
   val words: Seq[BigInt] = Seq(
@@ -16,6 +19,6 @@ object NativeVisibilityQueryCapabilities {
     VisibilityQueryRecord.bytes,
     activeContexts,
     completionFormat,
-    BigInt(31)
+    BigInt(31) | countedFeature
   )
 }
