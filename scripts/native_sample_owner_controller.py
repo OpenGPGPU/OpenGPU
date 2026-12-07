@@ -405,13 +405,29 @@ def main():
     mode.add_argument('--public-gl-multisample-textures', dest='public_gl_multisample',
                       action='store_const', const='textures',
                       help='replay a 4x OpenGL draw using the original color and depth textures')
+    mode.add_argument('--public-gl-sample-rate', action='store_true',
+                      help='replay OpenGL sample shading and shader sample I/O')
     mode.add_argument('--public-gl-depth-texture', action='store_true',
                       help='draw into a D16 texture mip with OpenGL and compare it through a Gallium sampler')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
-    if args.joint_verilator_rtl and not (args.public_gl_depth_texture or args.public_gl_multisample):
-        parser.error('the shared Verilator executor requires a public GL multisample or depth texture replay')
+    if args.joint_verilator_rtl and not (args.public_gl_depth_texture or args.public_gl_multisample or
+                                       args.public_gl_sample_rate):
+        parser.error('the shared Verilator executor requires a public GL multisample, sample-rate or depth texture replay')
+
+    if args.public_gl_sample_rate:
+        if args.program:
+            parser.error('the OpenGL sample-rate draw uses its own programs')
+        profile = SAMPLE_JOINT_GEOMETRY_PROFILE if args.joint_verilator_rtl else SAMPLE_CENTER_COVERAGE_PROFILE
+        samples = args.samples or 4
+        run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
+            source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
+            verify_case=partial(verify_public_multisample_draw, sample_rate=True, samples=samples, owner_profile=profile),
+            context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
+        print(f'Public OpenGL {samples}x sample shading matched sample positions, IDs, output masks, color/depth '
+              'images, device retirement and context cleanup.')
+        return
 
     if args.public_gl_depth_texture:
         if args.program or args.samples:

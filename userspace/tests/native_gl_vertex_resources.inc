@@ -563,6 +563,8 @@ int main(int argc, char **argv)
         return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_CENTER_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--multisample-textures"))
         return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_TEXTURE_DRAW);
+    if (argc >= 2 && !strcmp(argv[1], "--multisample-rate"))
+        return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_RATE_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--depth-texture"))
         return public_gl_depth_texture(argc - 1, argv + 1);
     if (argc >= 2 && !strcmp(argv[1], "--draw-buffers"))
