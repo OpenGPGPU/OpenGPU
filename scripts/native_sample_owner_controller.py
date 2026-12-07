@@ -164,7 +164,8 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
 
 def run(args, *, owner_profile, input_name, source_paths, verify_case, context, backend=None,
         geometry_feedback=False, gl_color_readback=False, public_multisample=None, depth_texture=False,
-        screen_linear=False, depth_rows=4, depth_bits=16, shadow_compare='lequal', legacy_clamp=False):
+        screen_linear=False, depth_rows=4, depth_bits=16, shadow_compare='lequal', legacy_clamp=False,
+        gles_sample_rate=False):
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
@@ -175,6 +176,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     require(not screen_linear or joint_rtl is not None, 'screen-linear replay requires the shared Verilator model')
     require(shadow_compare != 'none' or joint_rtl is not None,
             'fixed-depth filtering replay requires the shared Verilator model')
+    require(not gles_sample_rate or joint_rtl is not None,
+            'GLES sample-rate replay requires the shared Verilator model')
     if joint_rtl is not None:
         from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs,
             observe_graphics_capabilities, verilator_qualification)
@@ -214,7 +217,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     def qualified(log):
         if joint_rtl is not None:
             selected, _, _, sample_transport = verilator_qualification(qualification.parent, joint_rtl)
-            require(selected == executor and sample_transport, 'replay requires the exact shared GSS6/GJP5 executor')
+            require(selected == executor and sample_transport,
+                    'replay requires the exact shared GSS6 and joint geometry executor')
             check_inputs(capability_inputs)
             return
         if backend is not None:
@@ -244,7 +248,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if screen_linear:
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='fragment-input')
-        if shadow_compare == 'none' or default_shadow:
+        if shadow_compare == 'none' or default_shadow or gles_sample_rate:
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='fixed-depth-filtering')
         atomic(directory / 'profile.bin', packet)
@@ -397,7 +401,7 @@ def main():
     parser.add_argument('--executor-checker', type=Path)
     parser.add_argument('--executor-checker-python', type=Path)
     parser.add_argument('--joint-verilator-rtl', type=Path,
-                        help='use the shared GSS6/GJP5 Verilator model and joint discovery for the original producer')
+                        help='use shared GSS6 and joint geometry discovery for the original producer')
     parser.add_argument('--bridge-command', type=Path, required=True, help='argv JSON, {ipc} placeholder, no shell')
     parser.add_argument('--bridge-container-name', help='exact owned Docker --name; exit is proved before deleting IPC')
     parser.add_argument('--program', help='original OGNSF file; may contain {ipc} for a live compiler')
@@ -441,8 +445,10 @@ def main():
     mode.add_argument('--public-gl-multisample-textures', dest='public_gl_multisample',
                       action='store_const', const='textures',
                       help='replay a 4x OpenGL draw using the original color and depth textures')
-    mode.add_argument('--public-gl-sample-rate', action='store_true',
+    mode.add_argument('--public-gl-sample-rate', action='store_const', const='desktop',
                       help='replay OpenGL sample shading and shader sample I/O')
+    mode.add_argument('--public-gles-sample-rate', dest='public_gl_sample_rate', action='store_const', const='gles',
+                      help='replay default OpenGL ES sample shading using the shared Verilator model')
     mode.add_argument('--public-gl-depth-texture', action='store_true',
                       help='draw into a depth texture mip with OpenGL and replay sampling')
     parser.add_argument('--depth-texture-target', choices=('1d', '2d'),
@@ -468,6 +474,9 @@ def main():
         parser.error('ordinary depth filtering requires shared Verilator discovery and edge clamping')
     if args.default_shadow_capability and (not shared_profile or args.shadow_compare not in ('lequal', 'gequal')):
         parser.error('default shadow capability requires shared Verilator discovery and an OpenGL comparison function')
+    gles_sample_rate = args.public_gl_sample_rate == 'gles'
+    if gles_sample_rate and not shared_profile:
+        parser.error('GLES sample-rate replay requires shared Verilator discovery')
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
     if shared_profile and not (args.public_gl_depth_texture or args.public_gl_multisample or
                                args.public_gl_sample_rate or args.gallium_sample_qualifiers or args.gallium_screen_linear or
@@ -483,8 +492,9 @@ def main():
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_public_multisample_draw, sample_rate=True, samples=samples, owner_profile=profile),
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=samples == 1,
-            public_multisample='rate' if samples > 1 else None)
-        print(f'Public OpenGL {samples}x sample shading matched sample counts, positions, IDs, output masks, '
+            public_multisample='rate' if samples > 1 else None, gles_sample_rate=gles_sample_rate)
+        api = 'OpenGL ES' if gles_sample_rate else 'OpenGL'
+        print(f'Public {api} {samples}x sample shading matched sample counts, positions, IDs, output masks, '
               'color/depth images and API readback, with device retirement and context cleanup.')
         return
 
