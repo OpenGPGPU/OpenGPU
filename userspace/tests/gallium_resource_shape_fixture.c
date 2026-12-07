@@ -12,7 +12,7 @@ static unsigned allocations;
 static unsigned buffer_allocations, image_allocations, linear_allocations;
 static unsigned fd_exports;
 static int typed_images;
-static bool compressed_textures, fragment_textures, fp32_filtering;
+static bool compressed_textures, fragment_textures, fp32_filtering, vertex_feedback;
 static struct pipe_opengpu_resource backing;
 struct pipe_opengpu_resource *pipe_opengpu_resource_create(struct pipe_opengpu_screen *s, uint32_t bytes)
 { (void)s; ++allocations; ++buffer_allocations; backing.bytes=bytes; backing.pitch=0; return &backing; }
@@ -57,6 +57,8 @@ int pipe_opengpu_screen_native_indexed_blend(const struct pipe_opengpu_screen *s
 { (void)s; return 0; }
 int pipe_opengpu_screen_native_visibility_query(const struct pipe_opengpu_screen *s)
 { (void)s; return 0; }
+int pipe_opengpu_screen_native_vertex_feedback(const struct pipe_opengpu_screen *s)
+{ (void)s; return vertex_feedback; }
 
 const struct util_format_description *util_format_description(enum pipe_format format)
 {
@@ -118,6 +120,20 @@ static void check_graphics_resource_limits(void)
         assert(screen_get_shader_param(&joint.base, stage, PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS) == 16);
         joint.joint_textures = false;
     }
+    vertex_feedback = true;
+    joint.joint_feedback = true;
+    assert(!screen_get_param(&legacy.base, PIPE_CAP_MAX_STREAM_OUTPUT_BUFFERS));
+    assert(!screen_get_param(&sample.base, PIPE_CAP_MAX_STREAM_OUTPUT_BUFFERS));
+    assert(!screen_get_param(&joint.base, PIPE_CAP_MAX_STREAM_OUTPUT_BUFFERS));
+    sample.joint_frame = joint.joint_frame;
+    sample.joint_feedback = true;
+    assert(screen_get_param(&sample.base, PIPE_CAP_MAX_STREAM_OUTPUT_BUFFERS) == 4);
+    assert(screen_get_param(&sample.base, PIPE_CAP_MAX_STREAM_OUTPUT_SEPARATE_COMPONENTS) == 4);
+    assert(screen_get_param(&sample.base, PIPE_CAP_MAX_STREAM_OUTPUT_INTERLEAVED_COMPONENTS) == 64);
+    assert(screen_get_param(&sample.base, PIPE_CAP_ESSL_FEATURE_LEVEL) == 300);
+    vertex_feedback = false;
+    assert(!screen_get_param(&sample.base, PIPE_CAP_MAX_STREAM_OUTPUT_BUFFERS));
+    assert(screen_get_param(&sample.base, PIPE_CAP_ESSL_FEATURE_LEVEL) == 100);
 }
 
 static void check_color_mip_layouts(void)
