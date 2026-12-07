@@ -92,7 +92,8 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
                 public_resolve_source = images[i].gem_handle;
             } else if (images[i].role == OPENGPU_NATIVE_FRAME_RESOURCE_RESOLVE) {
                 assert(!public_resolve_destination && !images[i].index && images[i].access == 2);
-                assert(images[i].offset == 68 && images[i].bytes == 144);
+                const unsigned offset = public_sample_case == GLES_SAMPLE_RATE_DRAW ? 0 : 68;
+                assert(images[i].offset == offset && images[i].bytes == 144);
                 public_resolve_destination = images[i].gem_handle;
             }
         }
@@ -360,8 +361,11 @@ static void resolve_public_samples(GLuint framebuffer, bool gles)
     glClear(GL_COLOR_BUFFER_BIT);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
     glEnable(GL_SCISSOR_TEST);
-    glScissor(1, 1, WIDTH, HEIGHT - 1);
-    blit(0, 0, WIDTH, HEIGHT, 1, 1, WIDTH + 1, HEIGHT + 1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    /* GLES requires identical rectangles when resolving a multisample source. */
+    const unsigned origin = gles ? 0 : 1;
+    glScissor(origin, origin, WIDTH, HEIGHT - 1);
+    blit(0, 0, WIDTH, HEIGHT, origin, origin, WIDTH + origin, HEIGHT + origin,
+         GL_COLOR_BUFFER_BIT, GL_NEAREST);
     glDisable(GL_SCISSOR_TEST);
     glFinish();
     assert(glGetError() == GL_NO_ERROR);
@@ -377,7 +381,7 @@ static void resolve_public_samples(GLuint framebuffer, bool gles)
             for (unsigned x = 0; x < GL_RESOLVE_SIZE; x++) {
                 const unsigned first_covered_column = public_sample_case == GL_SAMPLE_STENCIL_DRAW ? WIDTH : 2;
                 const GLubyte *expected = untouched;
-                if (x >= 1 && x <= WIDTH && y >= 1 && y < HEIGHT) {
+                if (x >= origin && x < origin + WIDTH && y >= origin && y < origin + HEIGHT - 1) {
                     if (public_sample_case == GL_SAMPLE_CENTER_DRAW)
                         expected = (x == 2 || x == 3) && y > 1 ? center_colors[x - 2] : dark;
                     else if (public_sample_case == GL_SAMPLE_TEXTURE_DRAW)

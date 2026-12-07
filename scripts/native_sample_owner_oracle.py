@@ -1208,7 +1208,7 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
 
 def verify_public_multisample_resolve(initial, returned, description, capture_data, observed_profile, source_allocation,
                                       *, stencil=False, center=False, textured=False, sample_rate=False, samples=4,
-                                      owner_profile=SAMPLE_RASTER_MASK_PROFILE):
+                                      owner_profile=SAMPLE_RASTER_MASK_PROFILE, same_rect=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 0,
                                                              owner_profile=owner_profile, samples=samples, epoch=2)
     require(description['source'] == source_allocation and get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
@@ -1220,8 +1220,9 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
     require(all(b <= source or a >= source + description['source']['bytes'] for a, b in writable),
             'original GL multisample resolve input was writable')
     row_bytes = 16 * samples
+    destination_view = destination + (0 if same_rect else 68)
     for view, offset, length, write in (('FRAME_IMAGE_VIEWS0_', source, 128 + row_bytes, False),
-                                        ('FRAME_IMAGE_RESOLVES0_DESTINATION_', destination + 68, 144, True)):
+                                        ('FRAME_IMAGE_RESOLVES0_DESTINATION_', destination_view, 144, True)):
         base, limit = get(view + 'BASE'), get(view + 'LIMIT')
         require(tuple(get(view + name) for name in
                       ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE', 'STORE')) ==
@@ -1244,7 +1245,7 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
         get('FRAME_BINS_BINS_DIRECTORYBASE'), get('FRAME_BINS_BINS_DIRECTORYLIMIT'))
     completion_va = struct.unpack_from('<I', job, 48 * 4)[0]
     completion = public_multisample_writable(space, writable, completion_va, completion_va + 16384)
-    pixels = [(destination + 68 + row * 64, destination + 84 + row * 64) for row in range(3)]
+    pixels = [(destination_view + row * 64, destination_view + row * 64 + 16) for row in range(3)]
     if returned is not None:
         first = 3 if stencil else 1
         for y, (start, end) in enumerate(pixels):

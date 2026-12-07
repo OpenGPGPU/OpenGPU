@@ -103,7 +103,7 @@ def gl_readback_payload(after, allocations):
 def continued_gl_job(directory, results, bridge, running, observed, timeout, first_source,
                      first_command, satp, draw_image, draw_image_digest, *,
                      owner_profile, samples, stencil, center, textured, sample_rate, depth_texture,
-                     depth_rows, depth_bits, shadow_compare, legacy_clamp):
+                     depth_rows, depth_bits, shadow_compare, legacy_clamp, gles_sample_rate=False):
     from compute_owner_oracle import verify_continued_memory
     from native_sample_graphics_protocol import admission_bytes
 
@@ -134,7 +134,7 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
         verify_second = partial(verify_public_multisample_resolve, description=description,
             capture_data=capture_data, observed_profile=observed, source_allocation=first_source,
             stencil=stencil, center=center, textured=textured, sample_rate=sample_rate,
-            samples=samples, owner_profile=owner_profile)
+            samples=samples, owner_profile=owner_profile, same_rect=gles_sample_rate)
         images = (description['destination'],)
     with SparseMemory(draw_image) as previous, SparseMemory(upload) as added, SparseMemory(baseline) as before:
         verify_continued_memory(previous, added, before, mappings.read_bytes(), satp)
@@ -329,7 +329,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     stencil=public_multisample == 'stencil', center=public_multisample == 'center',
                     textured=public_multisample == 'textures', sample_rate=public_multisample == 'rate',
                     depth_texture=depth_texture, depth_rows=depth_rows, depth_bits=depth_bits,
-                    shadow_compare=shadow_compare, legacy_clamp=legacy_clamp)
+                    shadow_compare=shadow_compare, legacy_clamp=legacy_clamp, gles_sample_rate=gles_sample_rate)
                 require([digest(path) for path in guarded] == identities, 'first OpenGL draw inputs changed')
                 records = 2
             atomic(directory / 'oracle-authorized.response', cleanup_authorization(records))

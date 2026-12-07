@@ -517,25 +517,25 @@ negotiation requires its GLSL 1.30 feature floor. A separate
 diagnostic context with a modeled GLSL 1.30 limit also retains GLSL 1.20 when
 the other negotiated capabilities limit the context to OpenGL 2.x.
 
-The default OpenGL ES context with the modeled sample, joint, FP32 and
-indexed-blend discovery profile reported ES 2.0 and ESSL 1.00. Mesa exposed
-packed 2:10:10:10 uploads and `GL_EXT_texture_rg` and reported four color
-attachments on that context. The Mesa ES capability checks accepted R/RG,
-filterable R11F_G11F_B10F, the four 8-bit SNORM texture formats and
-renderable depth cube textures. The same screen reports the 256-layer
-texture array limit and fragment texture LOD to the GLES state tracker.
-The remaining ES 3.0 negotiation requirement is Gallium transform feedback
-for ordinary vertex draws. The version-4 protected layered DRM submission
+The default Mesa 22.3.6 GLES context negotiated ES 3.0 and ESSL 3.00 with
+modeled GSS6, GJP6, FP32 and indexed-blend discovery. Gallium exposes
+ordinary vertex feedback only when both the sample and joint profiles
+admit the feature through DRM. The OpenGL desktop extension requires the
+primitives-generated query in addition to the primitives-written query.
+
+The version-4 protected layered DRM submission for vertex feedback
 accepts an active feedback object and optional direct fragment textures. The
 kernel validates the original vertex program and disjoint target views and
 commits the cursor after the render fence and GTF1 pause and eviction.
 The Linux ASan/UBSan MMIO preflight exercised GSS6 capture, textures, raster
 discard, append and stale retirement recovery alongside the existing GJP
 path. Gallium reads the committed GTF1 primitive counter for
-`PIPE_QUERY_PRIMITIVES_EMITTED`. The GJP feedback CPU preflight checked the
-count across pause and resume, rejection of a failed draw result, and a
-successful new query after resetting the target. Device capture and public
-GLES shader execution are pending.
+`PIPE_QUERY_PRIMITIVES_EMITTED`. The public GLES CPU preflight captured
+`gl_Position` and a capture-only varying in both separate and interleaved
+layouts. It checked the original buffer ranges, pause and resume, raster
+discard, two written primitives and the application mapping with intact
+guards. The test models retirement and capture bytes with a CPU control
+peer. Device capture remains pending.
 
 ```sh
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py
@@ -543,24 +543,20 @@ OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py
 
 [Gallium feedback CPU preflight](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#joint-gs-transform-feedback)
 
-The pinned Mesa state tracker can select the three OES sample extensions
-from GSS6's sample shading, sample variables and explicit interpolation.
-The CPU capability matrix verified selection with modeled ESSL 3.00 and
-desktop GPU Shader 5 disabled. It also verified rejection with ESSL 1.00
-or sample shading absent and preserved the existing Shader 5 path.
-Public GLES extension exposure still requires an actual GLES 3.0 context.
-Run the public GLES producer with the combined `indexed-float-depth.bin`
-profile to reproduce the negotiated context.
+The default GLES preflight exposed all three OES sample extensions and
+submitted an original ESSL 3.00 draw at 1×, 2× and 4×. It checked the
+framebuffer sample count, shader sample inputs and output mask, four
+attachments and the protected resolve submission at 2× and 4×. The GLES
+blit uses identical source and destination rectangles and clips the last
+row with scissor. Device pixels and retirement remain pending.
 [Producer setup](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes) · [Combined profile](INDEXED_DRAW_BUFFER_BLEND.md#public-opengl-indexed-blend)
 
 ```sh
-"$OUT/producer/native-gl-vertex" --multisample-rate-gles 4 "$OUT/indexed-float-depth.bin"
+"$OUT/producer/native-gl-vertex" --vertex-feedback-preflight "$OUT/indexed-float-depth.bin"
+for samples in 1 2 4; do
+  "$OUT/producer/native-gl-vertex" --multisample-rate-gles "$samples" "$OUT/indexed-float-depth.bin"
+done
 ```
-
-This preflight reports exit status 2 on the modeled default ES 2.0 context
-with zero stream-output buffers. Its ESSL 3.00 draw checks the same sample
-ID, position, count, output mask, four color attachments and resolve as the
-desktop fixture once the default context exposes the OES sample extensions.
 
 Use `--public-gles-sample-rate --samples COUNT` for device replay with the
 [shared GSS6/GJP6 model](#sample-inputs-during-a-joint-geometry-draw).
