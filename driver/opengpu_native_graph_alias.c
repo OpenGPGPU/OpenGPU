@@ -3,9 +3,10 @@
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 #include "opengpu_native_graph_alias.h"
+#include "opengpu_six_stage_texture_snapshot.h"
 
 enum alias_role { ALIAS_INPUT,ALIAS_VERTEX_SCRATCH,ALIAS_FRONTEND,ALIAS_IMAGE,
-                  ALIAS_FRAGMENT_SCRATCH,ALIAS_ROLES };
+                  ALIAS_READ_IMAGE,ALIAS_FRAGMENT_SCRATCH,ALIAS_TEXTURE,ALIAS_COMPLETION,ALIAS_ROLES };
 struct alias_span {u64 first,end;enum alias_role role;};
 static int alias_view(struct alias_span *spans,size_t *count,u32 handle,u64 offset,u64 bytes,
     enum alias_role role,opengpu_native_frame_resolve resolve,void *context)
@@ -41,6 +42,11 @@ static void alias_sort(struct alias_span *spans,size_t count)
 }
 static bool alias_conflict(enum alias_role a,enum alias_role b)
 {
+    if(a==ALIAS_TEXTURE || b==ALIAS_TEXTURE){
+        const enum alias_role other=a==ALIAS_TEXTURE?b:a;
+        return other!=ALIAS_INPUT && other!=ALIAS_READ_IMAGE && other!=ALIAS_TEXTURE;
+    }
+    if(a==ALIAS_COMPLETION || b==ALIAS_COMPLETION)return false;
     /* Component frame validation handles all GNF-to-GNF pairs. Draw sources
      * are fully consumed before fragment replay: WindowPrimitiveBinReplayPass
      * never seals an early tile and ends bins only after producer completion.
@@ -48,8 +54,8 @@ static bool alias_conflict(enum alias_role a,enum alias_role b)
      * Preserve those legal reuse cases; GNC2 separately forbids VS/image alias. */
     if(a>=ALIAS_FRONTEND && b>=ALIAS_FRONTEND)return false;
     if(a==ALIAS_FRONTEND || b==ALIAS_FRONTEND)return true;
-    if((a==ALIAS_VERTEX_SCRATCH && (b==ALIAS_INPUT || b==ALIAS_IMAGE)) ||
-       (b==ALIAS_VERTEX_SCRATCH && (a==ALIAS_INPUT || a==ALIAS_IMAGE)))return true;
+    if((a==ALIAS_VERTEX_SCRATCH && (b==ALIAS_INPUT || b==ALIAS_IMAGE || b==ALIAS_READ_IMAGE)) ||
+       (b==ALIAS_VERTEX_SCRATCH && (a==ALIAS_INPUT || a==ALIAS_IMAGE || a==ALIAS_READ_IMAGE)))return true;
     return false;
 }
 int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
@@ -62,7 +68,12 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
     int ret=0;
     if(!s || !resolve || (s->plan_count && (s->layered ? !s->layered_plans : !s->plans)) ||
        (s->resource_count && !s->resources))return -EINVAL;
-    maximum=(u64)s->plan_count*19u+s->resource_count;
+    const u32 fragment=OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT;
+    const struct opengpu_six_stage_texture_stage_source *textures=
+        s->fragment_textures?&s->fragment_textures->stages[fragment]:NULL;
+    if(textures && (!textures->bindings || !textures->binding_count ||
+       textures->binding_count>OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE))return -EINVAL;
+    maximum=(u64)s->plan_count*19u+s->resource_count+(textures?textures->binding_count+1u:0);
     if(maximum>(u64)(~(size_t)0)/sizeof(*spans))return -ERANGE;
     if(!maximum)return 0;
     spans=kvzalloc((size_t)maximum*sizeof(*spans),GFP_KERNEL);if(!spans)return -ENOMEM;
@@ -81,7 +92,8 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
         enum alias_role role;
         switch(v->role){
         case OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE:
-        case OPENGPU_NATIVE_FRAME_RESOURCE_RESOLVE:role=ALIAS_IMAGE;break;
+        case OPENGPU_NATIVE_FRAME_RESOURCE_RESOLVE:
+            role=(v->access&OPENGPU_NATIVE_FRAME_RESOURCE_WRITE)?ALIAS_IMAGE:ALIAS_READ_IMAGE;break;
         case OPENGPU_NATIVE_FRAME_RESOURCE_PRIMITIVES:
         case OPENGPU_NATIVE_FRAME_RESOURCE_POOL:
         case OPENGPU_NATIVE_FRAME_RESOURCE_DIRECTORY:role=ALIAS_FRONTEND;break;
@@ -89,6 +101,18 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
         default:ret=-EINVAL;goto done;
         }
         ret=alias_view(spans,&count,v->gem_handle,v->offset,v->bytes,role,resolve,context);
+        if(ret)goto done;
+    }
+    if(textures){
+        const u32 mask=s->fragment_textures->maps[fragment].active_mask;
+        for(i=0;i<textures->binding_count;i++){
+            if(!(mask&(1u<<i)))continue;
+            const struct drm_opengpu_compute_uniform_view *v=&textures->bindings[i].texels;
+            ret=alias_view(spans,&count,v->handle,v->offset,v->bytes,ALIAS_TEXTURE,resolve,context);
+            if(ret)goto done;
+        }
+        ret=alias_view(spans,&count,s->completion.handle,s->completion.offset,s->completion.bytes,
+            ALIAS_COMPLETION,resolve,context);
         if(ret)goto done;
     }
     alias_sort(spans,count);

@@ -112,6 +112,107 @@ static void sample_submit_gate(void)
     }
     puts("sample submit: ABI6/7/8, alpha-to-coverage, interpolation and raster mask snapshot gates PASS (CPU only)");
 }
+
+static void fragment_texture_submit_gate(void)
+{
+    struct native_kernel_session *session = native_kernel_session_create(7);
+    assert(session);
+    test_next_handle = 0;
+    const u32 vertex = test_gem(session, 4096).handle;
+    ((u32 *)original_handle(session, vertex)->backing.cpu)[0] = OPENGPU_SHADER_CEASE;
+    const u32 defaults = test_gem(session, 4096).handle;
+    struct native_test_record record;
+    test_record_init(session, &record, vertex, defaults);
+    record.job[0] = 0x474e4a02;
+    record.job[2] = 2;
+    record.job[54] = 1;
+    record.encoded.frame.words[0] = 0x474e4603;
+    record.encoded.frame.words[2] = 3;
+    record.encoded.frame.words[299] = 3;
+    record.encoded.frame.words[320] = 1;
+    record.encoded.frame.words[321] = 1;
+    record.encoded.frame.words[322] = 4096;
+    record.state[56] = 4;
+
+    struct drm_opengpu_native_layered_draw_plan plan = {.draw = record.plan};
+    const u32 fragment = test_gem(session, 4096).handle;
+    u32 *code = original_handle(session, fragment)->backing.cpu;
+    code[0] = 0x01007557u; /* VLMAX, e32 */
+    code[1] = 0x5e01b157u; /* vmv.v.i v2, 3 */
+    code[2] = 0x5e003257u; /* vmv.v.i v4, 0 */
+    for (u32 pair = 0; pair < 8; ++pair)
+        code[3 + pair] = 3u << 26 | 1u << 25 | 4u << 20 | 4u << 15 | pair << 12 | 0x2bu;
+    code[11] = 4u << 26 | 1u << 25 | 4u << 20 | 2u << 15 | 3u << 7 | 0x2bu;
+    code[12] = OPENGPU_SHADER_CEASE;
+    plan.draw.fragment_program = (struct drm_opengpu_native_program_view){.handle = fragment, .bytes = 52};
+    const u32 texels = test_gem(session, 4096).handle;
+    ((u32 *)original_handle(session, texels)->backing.cpu)[16] = 0x7f443322u;
+    struct drm_opengpu_joint_texture_binding texture = {
+        .stage = OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT, .unit = 3,
+        .texels = {.handle = texels, .offset = 64, .bytes = 64},
+        .view = {.format = OPENGPU_TEXTURE_FORMAT_RGBA8, .width = 4, .height = 4,
+            .depth = 1, .layers = 1, .level_count = 1,
+            .levels = {{.width = 4, .height = 4, .depth = 1, .layers = 1, .row_pitch = 16, .block_bytes = 4}}},
+    };
+    struct drm_opengpu_joint_texture_bindings list = {.bindings = (uintptr_t)&texture, .count = 1};
+    struct drm_opengpu_native_completion_view completion = {
+        .view = {.handle = test_gem(session, 16384).handle, .bytes = 16384},
+    };
+    struct drm_opengpu_submit_native_binned *submit = &record.submit;
+    submit->version = OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION;
+    submit->plans = (uintptr_t)&plan;
+    submit->plan_stride = sizeof(plan);
+    submit->reserved[0] = (uintptr_t)&completion;
+    submit->reserved[1] = (uintptr_t)&list;
+    session->gpu.hw.native_layered_transport = true;
+    assert(native_kernel_submit(session, submit, NULL, NULL) == -EOPNOTSUPP);
+    session->gpu.hw.native_sample_transport = true;
+    const u32 identity = submit->fence_seqno;
+
+    texture.stage = OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX;
+    assert(native_kernel_submit(session, submit, NULL, NULL) == -EINVAL);
+    texture.stage = OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT;
+    texture.unit = 32;
+    assert(native_kernel_submit(session, submit, NULL, NULL) == -EINVAL);
+    texture.unit = 3;
+    submit->version = OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION;
+    submit->reserved[1] = 0;
+    assert(native_kernel_submit(session, submit, NULL, NULL) == -EINVAL);
+    submit->version = OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION;
+    submit->reserved[1] = (uintptr_t)&list;
+    texture.texels.handle = completion.view.handle;
+    assert(native_kernel_submit(session, submit, NULL, NULL) == -EINVAL);
+    texture.texels.handle = texels;
+    const u32 fetch = code[11];
+    code[11] = (fetch & 0x03ffffffu) | OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION << 26;
+    assert(native_kernel_submit(session, submit, NULL, NULL) == -EINVAL);
+    code[11] = fetch;
+    assert(!session->count && submit->fence_seqno == identity &&
+        native_kernel_original_refcount(session, texels) == 1);
+
+    assert(!native_kernel_submit(session, submit, NULL, NULL) && session->count == 1);
+    struct opengpu_sched_job *job = native_record(session, 0);
+    u32 job_va;
+    assert(!opengpu_private_snapshot_native_layered_job_address(job->native_owner, job->native_job_segment, &job_va));
+    const u32 frame = test_read_va(session, job_va + 21 * 4);
+    const u32 state = test_read_va(session, frame + 292 * 4);
+    const u32 root = test_read_va(session, state + 127 * 4);
+    assert(test_read_va(session, state + 126 * 4) == 1 && test_read_va(session, root) == 0x47585201u &&
+        test_read_va(session, root + 6 * 4) == 1 && test_read_va(session, root + 7 * 4) == 4);
+    const u32 table = test_read_va(session, root + 8 * 4);
+    assert(!test_read_va(session, table) && test_read_va(session, table + 3 * 64) == 0x47584201u);
+    const u32 images = test_read_va(session, root + 11 * 4);
+    const u32 address = test_read_va(session, images + 3 * 128 + 15 * 4);
+    const struct opengpu_buffer *l1 = vm_live_l1(&session->context.vm, address / MMU_SUPERPAGE_SIZE);
+    assert(l1 && (((u32 *)l1->cpu)[(address % MMU_SUPERPAGE_SIZE) / 4096] & 14u) == 2u &&
+        test_read_va(session, address) == 0x7f443322u);
+    assert(!native_kernel_original_close(session, texels) && native_kernel_original_refcount(session, texels));
+    assert(!native_kernel_run(session, 0) && !native_kernel_retire(session, 0, 0));
+    assert(!native_kernel_original_refcount(session, texels));
+    assert(!native_kernel_session_destroy(session) && !live_allocations && !fixture_buffers);
+    puts("layered fragment texture submit: sparse direct slots, completion isolation, read-only GEM and retire PASS");
+}
+
 static void compiled_geometry_submit(const char *const paths[4])
 {
     const struct opengpu_native_binned_host_caps caps = {{
@@ -205,6 +306,7 @@ int main(int argc,char **argv)
     assert(native_kernel_original_refcount(s,1)==0 && native_kernel_original_refcount(s,output.handle)==0);
     assert(!native_kernel_session_destroy(s));assert(!live_allocations && !fixture_buffers);free(plan);free(r);
     sample_submit_gate();
+    fragment_texture_submit_gate();
     if(argc==5)compiled_geometry_submit((const char *const *)(argv+1));
     puts("layered submit: actual version2 ioctl/scheduler/GS GUR2/RX/GNY lease, strict legacy/version/view gates and original GEM close refs PASS (CPU only; modeled hardware kick)");
     return 0;

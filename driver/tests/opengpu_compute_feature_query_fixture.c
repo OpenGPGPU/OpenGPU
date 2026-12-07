@@ -14,6 +14,7 @@ struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sa
     struct opengpu_native_source_limits native_sources;
     u32 native_sample_discovery[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS];
     bool native_compressed_texture_formats;
+    bool native_sample_transport, native_descriptor_preflight;
 } hw; };
 struct drm_device { struct opengpu_device *dev; };
 struct drm_file { int unused; };
@@ -31,6 +32,16 @@ int main(void)
 {
     struct opengpu_device gpu={0};struct drm_device drm={.dev=&gpu};struct drm_file file={0};
     struct drm_opengpu_param p={.param=OPENGPU_PARAM_DRIVER_FEATURES};
+    for (unsigned sample = 0; sample < 2; ++sample)
+        for (unsigned preflight = 0; preflight < 2; ++preflight) {
+            gpu.hw.native_sample_transport = sample;
+            gpu.hw.native_descriptor_preflight = preflight;
+            assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
+            assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES) ==
+                (sample && preflight));
+        }
+    gpu.hw.native_sample_transport = false;
+    gpu.hw.native_descriptor_preflight = false;
     struct drm_opengpu_param line_width = {.param = OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH, .value = ~0ull};
     assert(!opengpu_compute_get_param_ioctl(&drm, &line_width, &file) && !line_width.value);
     gpu.hw.native_raster_line_width = 0x01014001u;

@@ -307,6 +307,8 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURE_RESOURCES (1ull << 47)
 /* The protected graphics sampler accepts the full discovered compressed catalog. */
 #define OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES (1ull << 48)
+/* Checked direct fragment texture bindings on the layered sample transport. */
+#define OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES (1ull << 49)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u
@@ -781,6 +783,7 @@ struct drm_opengpu_native_draw_plan {
  * an inline one-time copy, not a nested userspace pointer or raw GPU address.
  * An ordinary GND1 must supply an entirely zero geometry extension. */
 #define OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION 2u
+#define OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION 3u
 struct drm_opengpu_native_completion_view {
     struct drm_opengpu_compute_uniform_view view;
     __u32 reserved[2];
@@ -800,10 +803,10 @@ struct drm_opengpu_submit_native_binned {
      * choose generated fields; caller-selected relocation offsets are forbidden. */
     __aligned_u64 resources;
     __u32 resource_count, resource_stride;
-    /* Version 1: both zero. Version 2: reserved[0] points to a
-     * drm_opengpu_native_completion_view (24 bytes) for exact writable GNY2;
-     * reserved[1] remains zero. No publication is allowed until the actual
-     * GNC5/native-GS/layered route is independently discovered and checked. */
+    /* Version 1: both zero. Versions 2 and 3: reserved[0] points to a
+     * drm_opengpu_native_completion_view (24 bytes) for exact writable GNY2.
+     * Version 3: reserved[1] points to drm_opengpu_joint_texture_bindings,
+     * restricted to direct fragment slots on an ordinary layered draw. */
     __aligned_u64 reserved[2];
 };
 

@@ -5,6 +5,7 @@
 #include "opengpu_native_frame_snapshot.h"
 #include "opengpu_drm.h"
 struct opengpu_private_snapshot;
+struct opengpu_six_stage_texture_source;
 /* One-time kernel copies. Original GEMs are retained and all producer fences
  * have completed before build; callbacks resolve/copy only those local refs.
  * Metadata may contain no raw GPU address. Identity comes from the accepted
@@ -27,7 +28,7 @@ struct opengpu_native_job_source {
     bool layered;
     const struct drm_opengpu_native_layered_draw_plan *layered_plans;
     struct drm_opengpu_compute_uniform_view completion;
-
+    const struct opengpu_six_stage_texture_source *fragment_textures;
 };
 static inline const struct drm_opengpu_native_draw_plan *
 opengpu_native_job_draw_plan(const struct opengpu_native_job_source *s,u32 i)

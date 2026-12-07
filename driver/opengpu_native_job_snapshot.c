@@ -17,6 +17,7 @@
 #include "opengpu_native_binned_abi.h"
 #include "opengpu_typed_fragment_state_abi.h"
 #include "opengpu_native_sample_transport_features.h"
+#include "opengpu_six_stage_texture_snapshot.h"
 #include "opengpu_private_snapshot.h"
 #define J(n) OPENGPU_NATIVE_BINNED_JOB_##n##_WORD
 #define D(n) OPENGPU_NATIVE_BINNED_DRAW_DRAW_##n##_WORD
@@ -31,6 +32,13 @@ static void put(void *record,u32 word,u32 value)
 {
     unsigned char *p=(unsigned char *)record+4u*word;
     p[0]=value;p[1]=value>>8;p[2]=value>>16;p[3]=value>>24;
+}
+
+static int native_job_resolve_texture(void *context,const struct drm_opengpu_compute_uniform_view *view,
+    struct opengpu_native_frame_backing *backing)
+{
+    const struct opengpu_native_job_copy *copy=context;
+    return copy->resolve(copy->context,view->handle,backing);
 }
 static bool header(const void *record,u32 magic,u32 bytes)
 {
@@ -70,7 +78,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
     const struct opengpu_native_job_source *s,const struct opengpu_native_job_copy *copy,u32 *out)
 {
     const struct drm_opengpu_native_draw_plan **plans=NULL;
-    u32 *first=NULL,count,stride,state_count,i,draw_segment=0,state_segment,frame_segment,job_segment;
+    u32 *first=NULL,count,stride,state_count,i,draw_segment=0,state_segment,frame_segment,job_segment,texture_root=0;
     unsigned char *draws=NULL,*states=NULL;
     int ret=-EINVAL;
     if(!owner || !s || !copy || !copy->copy || !copy->resolve || !out ||
@@ -84,6 +92,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
        (s->raster_sample_mask && !s->fragment_interpolation) ||
        (s->fragment_pixel_mask && !s->raster_sample_mask) ||
        (s->raster_center_coverage && !s->fragment_pixel_mask) ||
+       (s->fragment_textures && (!s->layered || !s->sample_inputs || !s->plan_count)) ||
        (s->layered && (s->plans || !s->completion.handle)) ||
        (!s->layered && (s->layered_plans || !all_zero(&s->completion,sizeof(s->completion)))))return -EINVAL;
     count=get(s->job,J(JOB_DRAWCOUNT));stride=get(s->job,J(JOB_DRAWSTRIDE));
@@ -145,7 +154,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         plans[p->draw_index]=p;d=draws+(size_t)p->draw_index*stride;f=states+(size_t)p->state_handle*512;
         const bool gs=s->layered && get(d,0)==OPENGPU_NATIVE_GEOMETRY_DRAW_MAGIC;
         const bool pixel_mask=get(f,F(FRAGMENT_VERSION))==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION;
-        if(gs && pixel_mask)goto done;
+        if(gs && (pixel_mask || s->fragment_textures))goto done;
         if((gs ? !layered_header(d,OPENGPU_NATIVE_GEOMETRY_DRAW_MAGIC,2,2048) :
             !header(d,OPENGPU_NATIVE_BINNED_DRAW_MAGIC,2048)) || get(d,D(STATE))!=p->state_handle ||
             !identity(d,D(VERTEX_GEOMETRY_VERTEX_INPUT_IDENTITY_CONTEXT),D(VERTEX_GEOMETRY_VERTEX_INPUT_IDENTITY_PASS),
@@ -178,6 +187,14 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
             put(d,D(VERTEX_GEOMETRY_VERTEX_UNIFORMS_VERSION),1);
         if(p->fragment_uniforms.active_mask || p->fragment_uniforms.defaults.handle)
             put(f,F(FRAGMENT_UNIFORMS_VERSION),1);
+    }
+    if(s->fragment_textures){
+        struct opengpu_native_job_copy callbacks=*copy;
+        ret=opengpu_native_fragment_texture_snapshot_append(owner,s->fragment_textures,
+            s->context,s->pass,s->generation,native_job_resolve_texture,&callbacks,&texture_root);
+        if(ret)goto done;
+        for(i=0;i<state_count;++i)
+            if(first[i])put(states+(size_t)i*512,F(FRAGMENT_RESOURCES_VERSION),1);
     }
     ret=opengpu_private_snapshot_append(owner,states,s->states_bytes,&state_segment);
     if(ret)goto done;
@@ -230,10 +247,16 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         profile.primitive_inputs=profile.version==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION;
         profile.fragment_interpolation=get(f,F(INTERPOLATIONPROGRAMVERSION))==
             OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION;
+        if(s->fragment_textures){
+            profile.fragment_texture_root=true;
+            profile.texture_units[0]=s->fragment_textures->maps[OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT].active_mask;
+        }
         ret=opengpu_native_program_snapshot_append(owner,&p->fragment_program,&profile,copy->copy,copy->context,&program);
         if(!ret)ret=reloc(owner,state_segment,(u64)p->state_handle*512,F(FRAGMENT_SHADERPC),program.segment,program.entry_offset,false);
         if(!ret && roots.present[1])ret=reloc(owner,state_segment,(u64)p->state_handle*512,
             F(FRAGMENT_UNIFORMS_ADDRESS),roots.segment,roots.root_offset[1],false);
+        if(!ret && s->fragment_textures)ret=reloc(owner,state_segment,(u64)p->state_handle*512,
+            F(FRAGMENT_RESOURCES_ADDRESS),texture_root,0,false);
         if(ret)goto done;
     }
     ret=(s->layered?opengpu_native_frame_snapshot_append_layered_complete:opengpu_native_frame_snapshot_append_complete)(owner,s->frame,state_segment,s->states_bytes,

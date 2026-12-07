@@ -78,8 +78,8 @@ static inline bool opengpu_build_texture_tables(unsigned char *dst,
         return false;
     /* Reserve a two-line slot for each sampler in a stage with border colors.
      * Handles stay in 64-byte units and never alias a color payload. */
-    const u32 sampler_stride = map ? opengpu_six_stage_texture_sampler_stride(entries, count) :
-                                    OPENGPU_TEXTURE_SAMPLER_BYTES;
+    const u32 sampler_stride = map || stage != OPENGPU_COMPUTE_TEXTURE_STAGE ?
+        opengpu_six_stage_texture_sampler_stride(entries, count) : OPENGPU_TEXTURE_SAMPLER_BYTES;
     const unsigned long long bytes = opengpu_texture_table_bytes(count, sampler_stride);
     if (capacity < bytes || (gpu_base & 63u) ||
         (unsigned long long)gpu_base + bytes > (1ULL << 32))
@@ -102,7 +102,7 @@ static inline bool opengpu_build_texture_tables(unsigned char *dst,
     }
     if (root.buffer_only) root.samplers_base=0, root.samplers_limit=0;
     if (map ? !opengpu_encode_six_stage_texture_root(root_words, &root, stage, map) :
-              !opengpu_encode_compute_texture_root(root_words, &root))
+              !opengpu_encode_texture_root(root_words, &root, stage))
         return false;
     for (u32 i = 0; i < count; ++i) {
         struct opengpu_compute_texture_image_config image;
@@ -158,7 +158,8 @@ static inline bool opengpu_build_texture_tables(unsigned char *dst,
         if (map)
             (void)opengpu_encode_six_stage_texture_binding(words, &binding, stage);
         else
-            (void)opengpu_encode_compute_texture_binding(words, &binding);
+            (void)opengpu_encode_texture_binding_record(words, &binding, 0x47584201u,
+                stage, OPENGPU_COMPUTE_TEXTURE_MAX_BINDINGS);
         opengpu_compute_texture_store_words(dst + binding_off + 64ULL*i, words, OPENGPU_COMPUTE_TEXTURE_BINDING_WORDS);
         (void)opengpu_encode_compute_texture_image(words, &image);
         opengpu_compute_texture_store_words(dst + image_off + 128ULL*i, words, OPENGPU_COMPUTE_TEXTURE_IMAGE_WORDS);
