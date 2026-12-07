@@ -236,10 +236,13 @@ std::vector<Command> probe_joint_geometry_profile(Sim &sim,Agent &agent,ReplayBu
   require(flags&OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_GEOMETRY_V1,
     "actual DUT lacks the joint geometry discovery record");
   const bool advanced_blend=flags&OPENGPU_COMPUTE_RESOURCE_NATIVE_ADVANCED_BLEND_V1;
-  require(flags==JointGeometryCapture::resource_flags(bus.read(OPENGPU_JOINT_GEOMETRY_PROFILE_BASE),advanced_blend),
+  const bool sample_transport=flags==JointGeometryCapture::sample_joint_resource_flags;
+  const auto magic=bus.read(OPENGPU_JOINT_GEOMETRY_PROFILE_BASE);
+  require(sample_transport ? magic==OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC :
+    flags==JointGeometryCapture::resource_flags(magic,advanced_blend),
     "actual DUT has incompatible joint geometry discovery flags");
   std::vector<Command> words;
-  for(const auto address:JointGeometryCapture::discovery_addresses(advanced_blend))
+  for(const auto address:JointGeometryCapture::discovery_addresses(advanced_blend,sample_transport))
     words.push_back({address,bus.read(address)});
   JointGeometryCapture::validate_discovery(words);
   require(agent.drained() && !sim.model->io_m_irq &&

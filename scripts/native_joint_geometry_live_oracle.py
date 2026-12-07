@@ -4,6 +4,7 @@ import struct
 
 from compute_owner_protocol import required_flags, uint
 from native_graphics_uniform_oracle import require
+from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_WORDS
 
 WORDS = 46
 RECORDS = 3
@@ -113,11 +114,11 @@ class GeometryProfile:
 
 
 def profile_words(profile, *, pixel_mask=False, feedback=False, full_capacity=False, checked_textures=False,
-                  advanced_blend=False):
+                  advanced_blend=False, sample_transport=False):
     required_flags(profile, dict(schema='opengpu-protected-joint-geometry-owner-profile-v1',
                                  resetCount=1, gpuExecution=False))
     sections = []
-    discovery_count = 108 if advanced_blend else 100
+    discovery_count = 116 if sample_transport else 108 if advanced_blend else 100
     for key, count in (('words', discovery_count), ('registers', 5)):
         rows = profile.get(key)
         require(type(rows) is list and len(rows) == count, 'incomplete joint geometry discovery from DUT')
@@ -137,6 +138,12 @@ def profile_words(profile, *, pixel_mask=False, feedback=False, full_capacity=Fa
         expected = (expected[0], expected[1] | 1 << 8, *expected[2:])
         require(words[72:80] == tuple((0x4c0 + 4 * i, word) for i, word in enumerate(ADVANCED_BLEND_DISCOVERY)),
                 'DUT discovery lacks the exact GAB1 advanced blend record')
+    if sample_transport:
+        require(checked_textures and advanced_blend, 'joint sample discovery requires advanced blend and checked geometry')
+        resource_flags = 0x1bfe7ff
+        sample = tuple((word['address'], word['value']) for word in SAMPLE_JOINT_GEOMETRY_WORDS)
+        require(words == sample + tuple((0x600 + 4 * i, word) for i, word in enumerate(expected)),
+                'DUT discovery lacks the exact joint sample profile')
     require(tuple(values.get(0x600 + 4 * index) for index in range(4)) == expected and
             values.get(0x368) == resource_flags and values.get(0x398) in (1024, 131072) and
             values.get(0x160) == 0x474e4305 and
