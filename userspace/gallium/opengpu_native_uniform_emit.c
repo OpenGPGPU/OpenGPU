@@ -29,7 +29,7 @@ struct build {
     struct opengpu_native_fragment_metadata_v2 *v2;
     const struct opengpu_native_tess_texture_link *texture;
     uint32_t samplers;
-    uint32_t texture_slots, shadow_slots, texture_1d_slots;
+    struct opengpu_native_fragment_samplers direct_samplers;
     struct opengpu_checked_texture_views texture_views;
     uint64_t sample_varyings, sampled_centroid_varyings;
     uint64_t default_varyings, explicit_centroid_varyings, center_inputs;
@@ -194,6 +194,17 @@ static unsigned direct_texture_target(unsigned target)
     if (target == TGSI_TEXTURE_SHADOW1D)
         return TGSI_TEXTURE_SHADOW2D;
     return target;
+}
+
+static enum pipe_texture_target direct_sampler_target(unsigned target)
+{
+    switch (target) {
+    case TGSI_TEXTURE_1D: case TGSI_TEXTURE_SHADOW1D: return PIPE_TEXTURE_1D;
+    case TGSI_TEXTURE_2D: case TGSI_TEXTURE_SHADOW2D: return PIPE_TEXTURE_2D;
+    case TGSI_TEXTURE_2D_ARRAY: case TGSI_TEXTURE_SHADOW2D_ARRAY: return PIPE_TEXTURE_2D_ARRAY;
+    case TGSI_TEXTURE_CUBE: return PIPE_TEXTURE_CUBE;
+    default: return PIPE_MAX_TEXTURE_TYPES;
+    }
 }
 
 /* Count and validate every optional token before calling Mesa's real parser. */
@@ -679,6 +690,7 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     const bool single_row = target != hardware;
     const bool gradients = operation == TGSI_OPCODE_TXD;
     const unsigned function = gradients ? 4 : opengpu_checked_texture_emit_function(operation, target);
+    const unsigned reference_channel = opengpu_checked_texture_reference_channel(hardware);
     const bool gather = function == OPENGPU_CHECKED_GATHER;
     const unsigned source_count = gradients ? 4 : opengpu_checked_texture_sources(operation);
     const struct tgsi_full_src_register *sampler = &in->Src[source_count - 1];
@@ -689,22 +701,22 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         b->samplers, in->Texture.Texture, &unit))
         return -1;
     if (b->direct_textures) {
-        const bool shadow = hardware == TGSI_TEXTURE_SHADOW2D;
-        if (sampler->Register.Indirect || (!shadow && hardware != TGSI_TEXTURE_2D))
+        const enum pipe_texture_target pipe_target = direct_sampler_target(target);
+        const bool shadow = reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
+        struct opengpu_native_fragment_samplers *bindings = &b->direct_samplers;
+        if (sampler->Register.Indirect || pipe_target == PIPE_MAX_TEXTURE_TYPES)
             return -1;
         const uint32_t bit = UINT32_C(1) << unit;
-        if ((b->texture_slots & bit) && (!!(b->shadow_slots & bit) != shadow ||
-            !!(b->texture_1d_slots & bit) != single_row))
+        if ((bindings->used & bit) && (bindings->targets[unit] != pipe_target ||
+            !!(bindings->shadows & bit) != shadow))
             return -1;
-        b->texture_slots |= bit;
+        bindings->used |= bit;
+        bindings->targets[unit] = pipe_target;
         if (shadow)
-            b->shadow_slots |= bit;
-        if (single_row)
-            b->texture_1d_slots |= bit;
+            bindings->shadows |= bit;
     }
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
     const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
-    const unsigned reference_channel = opengpu_checked_texture_reference_channel(hardware);
     const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
     const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_SHADOWCUBE_ARRAY;
@@ -748,19 +760,23 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
             return -1;
         custom1_vector(b, 3, 2, 0, shadow ? 26 : 27, lod);
         if (gradients) {
-            /* Words 7–12 retain the original XY gradients supplied by Mesa.
-             * A one-row texture has only an S gradient. */
+            /* Words 7–12 retain Mesa's direction gradients. Array layers
+             * are discrete, and a one-row texture has only an S gradient. */
             splat(b, 28, 0);
             if (source(b, &in->Src[1], 0, 26, false) ||
                 (!single_row && source(b, &in->Src[1], 1, 27, false)))
                 return -1;
             custom1_vector(b, 3, 3, 0, 28, 26);
-            custom1_vector(b, 3, 4, 0, single_row ? 28 : 27, 28);
+            if (has_z && source(b, &in->Src[1], 2, 26, false))
+                return -1;
+            custom1_vector(b, 3, 4, 0, single_row ? 28 : 27, has_z ? 26 : 28);
             if (source(b, &in->Src[2], 0, 26, false) ||
                 (!single_row && source(b, &in->Src[2], 1, 27, false)))
                 return -1;
             custom1_vector(b, 3, 5, 0, 26, single_row ? 28 : 27);
-            custom1_vector(b, 3, 6, 0, 28, 28);
+            if (has_z && source(b, &in->Src[2], 2, 26, false))
+                return -1;
+            custom1_vector(b, 3, 6, 0, has_z ? 26 : 28, 28);
             custom1_vector(b, 3, 7, 0, 28, 28);
         } else {
             if (shadow && explicit_lod) splat(b, 27, 0);
@@ -1062,9 +1078,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     if (!ended || b.failed || observed_blend_modes != advanced_blend_modes ||
         (layout->stage && !v2 && !b.p.color_mask)) return -1;
     if(ordinary){
-        ordinary->texture_slots = b.texture_slots;
-        ordinary->shadow_slots = b.shadow_slots;
-        ordinary->texture_1d_slots = b.texture_1d_slots;
+        ordinary->samplers = b.direct_samplers;
         ordinary->sample_varyings=b.sample_varyings&b.p.varying_mask;
         ordinary->center_varyings=b.default_varyings&~(b.sample_varyings|v2->flat_mask);
         ordinary->linear_mask=b.linear_mask&b.p.varying_mask;

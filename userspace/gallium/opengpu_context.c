@@ -28,6 +28,7 @@
 #include "opengpu_native_advanced_blend_abi.h"
 #include "opengpu_native_five_stage.h"
 #include "opengpu_native_joint_build_source.h"
+#include "opengpu_native_uniform_emit.h"
 #include "opengpu_texture_image_level_abi.h"
 #include "opengpu_texture_sampler_abi.h"
 #include "opengpu_typed_fragment_state_abi.h"
@@ -5163,11 +5164,13 @@ static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool s
         format == OPENGPU_TEXTURE_FORMAT_RGB32F || format == OPENGPU_TEXTURE_FORMAT_RGBA32F ||
         format == OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT32F || format == OPENGPU_TEXTURE_FORMAT_DEPTH32F_STENCIL8;
     const bool nearest_only = integer || (!shadow && (fp32 ? !fp32_filtering : depth && !fixed_depth_filtering));
+    const bool linear_image = state->min_img_filter == PIPE_TEX_FILTER_LINEAR ||
+        state->mag_img_filter == PIPE_TEX_FILTER_LINEAR;
     if (state->unnormalized_coords || state->max_anisotropy > 1 || state->lod_bias ||
         state->reduction_mode != PIPE_TEX_REDUCTION_WEIGHTED_AVERAGE ||
         state->compare_mode != (shadow ? PIPE_TEX_COMPARE_R_TO_TEXTURE : PIPE_TEX_COMPARE_NONE) ||
         (shadow && !depth) || state->min_mip_filter > PIPE_TEX_MIPFILTER_NONE ||
-        (cube && !state->seamless_cube_map) ||
+        (cube && linear_image && !state->seamless_cube_map) ||
         (nearest_only && (state->min_img_filter != PIPE_TEX_FILTER_NEAREST ||
             state->mag_img_filter != PIPE_TEX_FILTER_NEAREST || state->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR)))
         return false;
@@ -5373,8 +5376,9 @@ static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned st
 static int capture_sample_textures(const struct opengpu_context *ctx,
     struct drm_opengpu_joint_texture_bindings *list)
 {
-    uint32_t shadows, textures_1d;
-    const uint32_t slots = opengpu_native_sample_program_texture_slots(ctx->sample_program, &shadows, &textures_1d);
+    const struct opengpu_native_fragment_samplers *samplers =
+        opengpu_native_sample_program_samplers(ctx->sample_program);
+    const uint32_t slots = samplers->used;
     if (!slots)
         return 0;
     const unsigned version = OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION;
@@ -5389,9 +5393,9 @@ static int capture_sample_textures(const struct opengpu_context *ctx,
             continue;
         struct opengpu_native_joint_texture_binding binding;
         const struct pipe_sampler_view *view = ctx->joint_views[PIPE_SHADER_FRAGMENT][slot];
-        const unsigned expected = textures_1d & bit ? PIPE_TEXTURE_1D : PIPE_TEXTURE_2D;
+        const enum pipe_texture_target expected = samplers->targets[slot];
         if (!view || view->target != expected || !joint_texture_binding(ctx, PIPE_SHADER_FRAGMENT, slot, slot,
-                OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D, shadows & bit, &binding)) {
+                opengpu_gallium_sampled_mip_target(expected), samplers->shadows & bit, &binding)) {
             free(entries);
             errno = ENOTSUP;
             return -1;
