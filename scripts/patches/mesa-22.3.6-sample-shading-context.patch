@@ -1,0 +1,14 @@
+--- a/src/mesa/state_tracker/st_context.c
++++ b/src/mesa/state_tracker/st_context.c
+@@ -776,6 +776,11 @@
+    _mesa_override_extensions(ctx);
+    _mesa_compute_version(ctx);
+
++   /* Version negotiation may lower the GLSL limit after st_init_extensions. */
++   if (_mesa_is_desktop_gl(ctx) &&
++       (ctx->Version < 20 || ctx->Const.GLSLVersion < 130))
++      ctx->Extensions.ARB_sample_shading = GL_FALSE;
++
+    if (ctx->Version == 0) {
+       /* This can happen when a core profile was requested, but the driver
+        * does not support some features of GL 3.1 or later.

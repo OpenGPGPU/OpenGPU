@@ -8,7 +8,8 @@ from pathlib import Path
 import subprocess
 
 from apply_mesa_gles_uniform_patch import (
-    GLES_EXTENSIONS_POSTIMAGE, PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH,
+    CONTEXT_SAMPLE_SHADING_PATCH, ES_SAMPLE_PATCH, GLES_CONTEXT_POSTIMAGE, GLES_EXTENSIONS_POSTIMAGE,
+    PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH, SAMPLE_SHADING_POSTIMAGE,
     SOURCES, STATE_TRACKER,
 )
 from apply_mesa_uniform_index_patch import BEFORE, AFTER, SOURCE
@@ -65,18 +66,25 @@ def main():
     assert first == {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
                      for p in mesa.rglob("*") if p.is_file()}
     extensions = mesa / STATE_TRACKER / "st_extensions.c"
+    context = mesa / STATE_TRACKER / "st_context.c"
     reverse = ["patch", "-p1", "--batch", "--fuzz=0", "--reverse", "--directory", str(mesa), "--input"]
+    run([*reverse, str(CONTEXT_SAMPLE_SHADING_PATCH)])
+    assert hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE
+    run([*reverse, str(ES_SAMPLE_PATCH)])
+    assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SAMPLE_SHADING_POSTIMAGE
     run([*reverse, str(SAMPLE_SHADING_PATCH)])
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == PUBLIC_BLOCKS_POSTIMAGE
     run(stage)
+    assert hashlib.sha256(context.read_bytes()).hexdigest() == SOURCES["st_context.c"][1]
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
+    run([*reverse, str(ES_SAMPLE_PATCH)])
     run([*reverse, str(SAMPLE_SHADING_PATCH)])
     run([*reverse, str(PUBLIC_BLOCK_PATCH)])
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == GLES_EXTENSIONS_POSTIMAGE
     run(stage)
     assert first == {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
                      for p in mesa.rglob("*") if p.is_file()}
-    for path in (source, extensions):
+    for path in (source, context, extensions):
         patched = path.read_bytes()
         edited = patched + b"\n/* local unknown change */\n"
         path.write_bytes(edited)
@@ -88,7 +96,7 @@ def main():
     (out / "commands.json").write_text(json.dumps(commands, indent=2) + "\n")
     (out / "result.json").write_text(json.dumps({"status": "PASS", "Mesa_base": BASE,
         "before": BEFORE, "after": AFTER, "cases": ["unstaged rejected", "production stage",
-        "exact postimages", "idempotent full stage", "upgrade prior uniform block and GLES staging",
+        "exact postimages", "idempotent full stage", "upgrade earlier context and extension patches",
         "unknown source rejected unchanged", "wrong version rejected"]}, indent=2) + "\n")
     print("Mesa production uniform staging checks PASS")
 

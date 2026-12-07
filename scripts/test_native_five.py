@@ -891,7 +891,8 @@ def main():
             extra += ['-DOPENGPU_GALLIUM_JOINT_GEOMETRY=1']
         if a.public_gl_vertex_producer and unit == 'userspace/tests/native_joint_geometry_mesa_flow.c':
             extra += ['-DOPENGPU_TEST_GL_VERTEX_RESOURCES=1']
-            # The public fixture uses the state tracker's headers and dispatch.
+            # Match the patched state tracker prototypes used by this producer.
+            extra += ['-I' + str(overlay / STATE_TRACKER.parent)]
             extra += [flag for flag in flags('mesa/state_tracker/st_context.c') if flag.startswith(('-I', '-DHAVE_'))]
         if unit == GEOMETRY_KERNEL:
             extra += ['-DOPENGPU_MESA_JOINT_GEOMETRY=1', '-I' + str(ROOT / 'driver/tests')]
