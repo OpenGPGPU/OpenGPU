@@ -150,6 +150,8 @@ static int sources(unsigned op, bool v2, bool fragment_interpolation, bool ordin
     if (ordinary_fragment) {
         if (op == TGSI_OPCODE_KILL) return 0;
         if (op == TGSI_OPCODE_KILL_IF) return 1;
+        if (op == TGSI_OPCODE_DDX || op == TGSI_OPCODE_DDY ||
+            op == TGSI_OPCODE_DDX_FINE || op == TGSI_OPCODE_DDY_FINE) return 1;
     }
     if (compare_opcode(op).function) return 2;
     switch (op) {
@@ -244,16 +246,22 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
         } else if (token.Type == TGSI_TOKEN_TYPE_INSTRUCTION) {
             struct tgsi_instruction i;
             memcpy(&i, t + pos, 4);
-            const bool texture = i.Texture && checked_texture && opengpu_checked_texture_function(i.Opcode);
+            const bool gradients = i.Opcode == TGSI_OPCODE_TXD && ordinary_fragment;
+            const unsigned texture_opcode = gradients ? TGSI_OPCODE_TEX : i.Opcode;
+            const bool texture = i.Texture && checked_texture && opengpu_checked_texture_function(texture_opcode);
             const bool conditional_discard = i.Opcode == TGSI_OPCODE_KILL_IF;
             const bool no_destination = i.Opcode == TGSI_OPCODE_END || i.Opcode == TGSI_OPCODE_KILL || conditional_discard;
-            int count = texture ? (int)opengpu_checked_texture_sources(i.Opcode) :
+            const bool saturate = ordinary_fragment &&
+                (exact_fragment_operation(i.Opcode) || i.Opcode == TGSI_OPCODE_MAX);
+            int count = texture ? (gradients ? 4 : (int)opengpu_checked_texture_sources(i.Opcode)) :
                 i.Opcode == TGSI_OPCODE_UARL ? 1 :
                 checked_texture && i.Opcode == TGSI_OPCODE_UMIN ? 2 :
                 sources(i.Opcode, v2, fragment_interpolation, ordinary_fragment);
             n = i.NrTokens + 1;
             if (count < 0 || i.NumSrcRegs != (unsigned)count || i.NumDstRegs != !no_destination ||
-                (i.Precise && v2 && !exact_fragment_operation(i.Opcode)) || i.Saturate || i.Label || (i.Texture && !texture) || i.Memory || i.Padding || n > end - pos)
+                (i.Precise && v2 && !exact_fragment_operation(i.Opcode)) ||
+                (i.Saturate && !saturate) || i.Label || (i.Texture && !texture) ||
+                i.Memory || i.Padding || n > end - pos)
                 return -1;
             unsigned q = pos + 1;
             if (texture) {
@@ -263,7 +271,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
                 memcpy(&detail, t + q++, 4);
                 if (ordinary_fragment)
                     detail.Texture = direct_texture_target(detail.Texture);
-                if (!opengpu_checked_texture_token(i.Opcode, &detail) ||
+                if (!opengpu_checked_texture_token(texture_opcode, &detail) ||
                     !opengpu_checked_texture_offsets(t + q, pos + n - q, detail.NumOffsets))
                     return -1;
                 q += detail.NumOffsets;
@@ -669,12 +677,15 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     const unsigned target = in->Texture.Texture;
     const unsigned hardware = b->direct_textures ? direct_texture_target(target) : target;
     const bool single_row = target != hardware;
-    const unsigned function = opengpu_checked_texture_emit_function(operation, in->Texture.Texture);
+    const bool gradients = operation == TGSI_OPCODE_TXD;
+    const unsigned function = gradients ? 4 : opengpu_checked_texture_emit_function(operation, target);
     const bool gather = function == OPENGPU_CHECKED_GATHER;
-    const struct tgsi_full_src_register *sampler = &in->Src[opengpu_checked_texture_sources(operation) - 1];
+    const unsigned source_count = gradients ? 4 : opengpu_checked_texture_sources(operation);
+    const struct tgsi_full_src_register *sampler = &in->Src[source_count - 1];
     const struct tgsi_full_src_register *coord = &in->Src[0];
     unsigned unit;
-    if (!function || !opengpu_checked_texture_operand(sampler, b->texture, &b->texture_views,
+    if (!function || (gradients && !b->direct_textures) ||
+        !opengpu_checked_texture_operand(sampler, b->texture, &b->texture_views,
         b->samplers, in->Texture.Texture, &unit))
         return -1;
     if (b->direct_textures) {
@@ -736,14 +747,31 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         if (explicit_lod && source(b, coord + separate_lod, separate_lod ? 0 : 3, lod, false))
             return -1;
         custom1_vector(b, 3, 2, 0, shadow ? 26 : 27, lod);
-        if (shadow && explicit_lod) splat(b, 27, 0);
-        if (multisample && source(b, coord, 3, 26, false))
-            return -1;
-        custom1_vector(b, 3, 3, 0, multisample ? 26 : 27, 27);
-        for (unsigned pair = 4; pair < 8; ++pair)
-            custom1_vector(b, 3, pair, 0, 27, 27);
-        if (sample_lod || shadow)
-            splat(b, 27, (sample_lod ? 1u : 0u) | (shadow ? 4u : 0u));
+        if (gradients) {
+            /* Words 7–12 retain the original XY gradients supplied by Mesa.
+             * A one-row texture has only an S gradient. */
+            splat(b, 28, 0);
+            if (source(b, &in->Src[1], 0, 26, false) ||
+                (!single_row && source(b, &in->Src[1], 1, 27, false)))
+                return -1;
+            custom1_vector(b, 3, 3, 0, 28, 26);
+            custom1_vector(b, 3, 4, 0, single_row ? 28 : 27, 28);
+            if (source(b, &in->Src[2], 0, 26, false) ||
+                (!single_row && source(b, &in->Src[2], 1, 27, false)))
+                return -1;
+            custom1_vector(b, 3, 5, 0, 26, single_row ? 28 : 27);
+            custom1_vector(b, 3, 6, 0, 28, 28);
+            custom1_vector(b, 3, 7, 0, 28, 28);
+        } else {
+            if (shadow && explicit_lod) splat(b, 27, 0);
+            if (multisample && source(b, coord, 3, 26, false))
+                return -1;
+            custom1_vector(b, 3, 3, 0, multisample ? 26 : 27, 27);
+            for (unsigned pair = 4; pair < 8; ++pair)
+                custom1_vector(b, 3, pair, 0, 27, 27);
+        }
+        if (sample_lod || shadow || gradients)
+            splat(b, 27, (gradients ? 2u : sample_lod ? 1u : 0u) | (shadow ? 4u : 0u));
     }
     if (sampler->Register.Indirect) {
         if (!b->sampler_address_defined) return -1;
@@ -786,6 +814,19 @@ static int discard_instruction(struct build *b, const struct tgsi_full_instructi
     return 0;
 }
 
+static void fragment_quad_difference(struct build *b, unsigned to, unsigned value, bool horizontal)
+{
+    const unsigned axis = horizontal ? 1 : 2;
+    /* Quads are TL/TR/BL/BR. Form paired lane indices, then subtract the
+     * gathered values as FP32. The integer derivative opcode subtracts bits. */
+    word(b, vec(0x14, 2, 27, 17, 0));                 /* vid.v */
+    word(b, vec(9, 3, 28, (~axis) & 31u, 27));        /* vand.vi */
+    word(b, vec(10, 3, 27, axis, 28));                /* vor.vi */
+    word(b, vec(0x0c, 0, to, 28, value));             /* vrgather.vv */
+    word(b, vec(0x0c, 0, 29, 27, value));
+    word(b, vec(0x02, 1, to, to, 29));                /* vfsub.vv */
+}
+
 static int instruction(struct build *b, const struct tgsi_full_instruction *in)
 {
     unsigned op = in->Instruction.Opcode; if (op == TGSI_OPCODE_END) return 1;
@@ -795,6 +836,8 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     const struct tgsi_dst_register *dst = &in->Dst[0].Register;
     int i = dst->Index; unsigned mask = dst->WriteMask, fn = 0, f3 = 0,convert=99;
     unsigned interpolation=0;
+    const bool horizontal = op == TGSI_OPCODE_DDX || op == TGSI_OPCODE_DDX_FINE;
+    const bool derivative = horizontal || op == TGSI_OPCODE_DDY || op == TGSI_OPCODE_DDY_FINE;
     if (i < 0 || i >= 32 || !mask) return -1;
     if (op == TGSI_OPCODE_UARL) {
         if (dst->File != TGSI_FILE_ADDRESS || mask != 1u || !(b->address_decl & (1u << i)))
@@ -824,11 +867,12 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         return -1;
     switch (op) {
     case TGSI_OPCODE_TEX: case TGSI_OPCODE_TEX2: case TGSI_OPCODE_TXL: case TGSI_OPCODE_TXL2: case TGSI_OPCODE_TXF:
-    case TGSI_OPCODE_TXF_LZ: case TGSI_OPCODE_TXQ: case TGSI_OPCODE_TG4:
+    case TGSI_OPCODE_TXF_LZ: case TGSI_OPCODE_TXQ: case TGSI_OPCODE_TG4: case TGSI_OPCODE_TXD:
         if (!in->Instruction.Texture)
             return -1;
         break;
-    case TGSI_OPCODE_MOV: break;
+    case TGSI_OPCODE_MOV: case TGSI_OPCODE_DDX: case TGSI_OPCODE_DDY:
+    case TGSI_OPCODE_DDX_FINE: case TGSI_OPCODE_DDY_FINE: break;
     case TGSI_OPCODE_INTERP_CENTROID:
         if(b->fragment_interpolation)interpolation=interpolation_centroid;
         else if(!b->v2 || b->v2->abi_version!=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD ||
@@ -880,7 +924,8 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         }
         const unsigned first = alu_source(b, &in->Src[0], c, 26, centroid);
         if (!first) return -1;
-        if (op == TGSI_OPCODE_MOV || centroid) copy(b, 22 + c, first);
+        if (derivative) fragment_quad_difference(b, 22 + c, first, horizontal);
+        else if (op == TGSI_OPCODE_MOV || centroid) copy(b, 22 + c, first);
         else if (compare.function) {
             const unsigned second = alu_source(b, &in->Src[1], c, 27, false);
             if (!second) return -1;
@@ -904,7 +949,15 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
             word(b, vec(fn, f3, 22 + c, second, first));
         }
     }
+    if (in->Instruction.Saturate) {
+        splat(b, 26, 0);
+        splat(b, 27, 0x3f800000u);
+    }
     for (unsigned c = 0; c < 4; c++) if (mask & (1u << c)) {
+        if (in->Instruction.Saturate) {
+            word(b, vec(0x06, 1, 22 + c, 26, 22 + c));   /* vfmax.vv */
+            word(b, vec(0x04, 1, 22 + c, 27, 22 + c));   /* vfmin.vv */
+        }
         if (dst->File == TGSI_FILE_TEMPORARY) {
             if (!b->temp[i][c]) { if (b->next > 21) return -1; b->temp[i][c] = b->next++; }
             copy(b, b->temp[i][c], 22 + c);

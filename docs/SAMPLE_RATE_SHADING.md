@@ -1131,6 +1131,31 @@ Add `--depth-texture-bits 24` to the device replay command above and place
 24-bit depth value and checks the mip offset, row pitch, original allocation
 and guards before checking pixel readback, retirement and cleanup.
 
+#### Legacy clamp with mip selection
+
+Mesa lowers compatibility-profile `GL_CLAMP` to shader saturation and a
+border sampler for linear filtering. The native fragment compiler computes
+FP32 differences across the original quad coordinates and passes both
+gradients to the checked texture instruction. The address uses the saturated
+coordinate. The fixture retains two mips. Its first quad selects mip 1 from
+the original coordinates, and the first pixel uses the configured depth
+border in the linear comparison. [OpenGL 2.1 texture wrap and filtering](https://registry.khronos.org/OpenGL/specs/gl/glspec21.pdf)
+
+Linux ASan/UBSan preflight passed the D16 1D `GEQUAL` and D24 2D `LEQUAL`
+cases with the fixture's Mesa shadow capability. It checked the original
+GEM, both mip offsets, the border color, and protected submission and modeled
+retirement. Device pixel readback for these clamp cases remains pending.
+
+```sh
+"$OUT/producer/native-gl-vertex" --depth-texture-public-1d gequal clamp "$OUT/joint-samples.bin"
+"$OUT/producer/native-gl-vertex" --depth-texture-public lequal d24 clamp "$OUT/joint-samples.bin"
+```
+
+For device replay, add `--depth-texture-clamp` to the controller command and
+place `clamp` just before the profile path in the bridge. The oracle checks
+both original mip levels and every output pixel, including the border tap
+and the mip selected by the coordinate gradient.
+
 ## Protected fragment fused rounding
 
 Original Mesa 22.3.6 ESSL passed the assertion-enabled two-CU GSS4
