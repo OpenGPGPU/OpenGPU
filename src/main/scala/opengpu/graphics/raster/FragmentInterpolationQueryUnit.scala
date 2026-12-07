@@ -10,6 +10,7 @@ class FragmentInterpolationQuad(p: VertexShaderStageConfig, g: GraphicsConfig) e
   val primitive = new WindowPrimitive(p)
   val quad = new RasterQuad(g)
   val sampleMode = UInt(2.W)
+  val linearMask = UInt((p.varyings * 4).W)
 }
 
 class FragmentInterpolationQuery(tagWidth: Int) extends Bundle {
@@ -93,6 +94,7 @@ class FragmentInterpolationQueryUnit(p: VertexShaderStageConfig, g: GraphicsConf
   private val slot = if (p.varyings == 1) 0.U else component(componentBits - 1, 2)
   private val channel = component(1, 0)
   private val flat = primitive.kind === 0.U || primitive.flatMask(component)
+  private val linear = retained.linearMask(component)
   private val sampleCount = (1.U(3.W) << retained.sampleMode)(2, 0)
   private val singleSample = retained.sampleMode === 0.U
   private val validSample = request.sampleIndex >= 0.S && request.sampleIndex.asUInt < sampleCount
@@ -150,13 +152,14 @@ class FragmentInterpolationQueryUnit(p: VertexShaderStageConfig, g: GraphicsConf
   private val denominator = Reg(new ClipFloat)
   private val step = Reg(UInt(3.W))
   private val vertex = Mux(step < 3.U, step(1, 0), 0.U)
+  private val rawWeight = FragmentEdgeFloat(selectedEdges(vertex))
 
   private val math = Module(new ClipFloatStreamingAddMul(3))
   math.io.cancel := false.B
-  math.io.in.valid := phase === Phase.weight
+  math.io.in.valid := phase === Phase.weight && !linear
   math.io.in.bits.tag := step
   math.io.in.bits.operation := Mux(step < 3.U, ClipFloatOperation.multiply.U, ClipFloatOperation.add.U)
-  math.io.in.bits.a := Mux(step < 3.U, FragmentEdgeFloat(selectedEdges(vertex)), Mux(step === 3.U, weights(0), sum))
+  math.io.in.bits.a := Mux(step < 3.U, rawWeight, Mux(step === 3.U, weights(0), sum))
   math.io.in.bits.b := Mux(
     step < 3.U,
     Mux(vertex < primitive.vertexCount, window(vertex).reciprocalW, ClipFloat.zero),
@@ -180,6 +183,8 @@ class FragmentInterpolationQueryUnit(p: VertexShaderStageConfig, g: GraphicsConf
     is(Phase.check) {
       val validQuad = Msaa.validModeWord(retained.sampleMode, g.maxSampleCount) && primitive.kind <= 2.U &&
         primitive.vertexCount === primitive.kind +& 1.U && primitive.varyingSlots <= p.varyings.U &&
+        !(retained.linearMask >> (primitive.varyingSlots << 2)).orR &&
+        !(retained.linearMask & primitive.flatMask).orR &&
         request.component < (primitive.varyingSlots << 2) && lane.area =/= 0.S &&
         (centers(0) +& centers(1) +& centers(2)) === lane.area && !(lane.coverageMask >> sampleCount).orR
       when(stop) { finish(FragmentInterpolationQueryStatus.cancelled) }
@@ -200,7 +205,17 @@ class FragmentInterpolationQueryUnit(p: VertexShaderStageConfig, g: GraphicsConf
           .otherwise { selectedEdges := VecInit(edges); step := 0.U; phase := Phase.weight }
       }
     }
-    is(Phase.weight) { when(math.io.in.fire) { phase := Phase.weighted } }
+    is(Phase.weight) {
+      when(linear) {
+        when(stop) { finish(FragmentInterpolationQueryStatus.cancelled) }.otherwise {
+          weights(vertex) := Mux(vertex < primitive.vertexCount, rawWeight, ClipFloat.zero)
+          when(step === 2.U) {
+            denominator := FragmentEdgeFloat(lane.area)
+            phase := Phase.evaluate
+          }.otherwise { step := step + 1.U }
+        }
+      }.elsewhen(math.io.in.fire) { phase := Phase.weighted }
+    }
     is(Phase.weighted) {
       when(math.io.out.fire) {
         val response = math.io.out.bits

@@ -33,6 +33,7 @@ object Fp32RasterState {
 class Fp32TriangleRasterRequest(p: VertexShaderStageConfig) extends Bundle {
   val primitive = new WindowPrimitive(p); val state = new Fp32RasterState
   val centroidMask = UInt((p.varyings * 4).W)
+  val linearMask = UInt((p.varyings * 4).W)
 
   /** Immutable attachment policy; floating formats quantize final depth toward zero. */
   val depthRoundTowardZero = Bool()

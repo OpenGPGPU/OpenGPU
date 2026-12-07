@@ -82,6 +82,8 @@ class Fp32FragmentPreparation(
       io.out.bits.denominators(i) := prepared(i).denominators(i)
       io.out.bits.centroidWeights(i) := prepared(i).centroidWeights(i)
       io.out.bits.centroidDenominators(i) := prepared(i).centroidDenominators(i)
+      io.out.bits.linearWeights(i) := prepared(i).linearWeights(i)
+      io.out.bits.linearCentroidWeights(i) := prepared(i).linearCentroidWeights(i)
       io.out.bits.laneOperations(i) := prepared(i).laneOperations(i)
       io.out.bits.laneArithmeticStatus(i) := prepared(i).laneArithmeticStatus(i)
       io.out.bits.lanePackingStatus(i) := prepared(i).lanePackingStatus(i)

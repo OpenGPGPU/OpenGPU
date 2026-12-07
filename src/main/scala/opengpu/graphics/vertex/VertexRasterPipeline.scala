@@ -129,6 +129,7 @@ class VertexRasterPipeline(
   raster.io.in.valid := active && !stop && source.io.out.valid && raster.io.in.ready
   raster.io.in.bits.primitive := source.io.out.bits; raster.io.in.bits.state := descriptor.raster
   raster.io.in.bits.centroidMask := centroidMask
+  raster.io.in.bits.linearMask := 0.U
   private val resolution = PolygonDepthResolution.evaluate(depthFormat, source.io.out.bits.vertices.map(_.windowDepth))
   raster.io.in.bits.depthRoundTowardZero := TypedDepthFormat.floating(depthFormat)
   raster.io.in.bits.depthOffset.enabled := descriptor.raster.polygonOffsetEnable && resolution.available

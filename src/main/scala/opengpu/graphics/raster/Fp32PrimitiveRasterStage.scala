@@ -194,6 +194,7 @@ class Fp32PrimitiveRasterStage(
   interpolation.io.in.bits.sampleDepthEnable := !plane.bits.perSample;
   interpolation.io.in.bits.sampleMode := settings.sampleMode
   interpolation.io.in.bits.centroidMask := Mux(plane.bits.perSample, 0.U, descriptor.centroidMask)
+  interpolation.io.in.bits.linearMask := descriptor.linearMask
   interpolation.io.in.bits.depthRoundTowardZero := descriptor.depthRoundTowardZero
   interpolation.io.in.bits.depthOffset := depthOffset
   interpolation.io.cancel := active && (stop || rasterFault); interpolation.io.completion.ready := phase === State.run
@@ -205,6 +206,7 @@ class Fp32PrimitiveRasterStage(
     context.primitive := descriptor.primitive
     context.quad := coordinates.io.deq.bits.originalQuad.get
     context.sampleMode := settings.sampleMode
+    context.linearMask := descriptor.linearMask
     io.out.bits.polygonCoverage.get := 0.U.asTypeOf(io.out.bits.polygonCoverage.get)
     if (rasterSampleMask && p.clipPolygonCoverage) {
       val polygon = descriptor.primitive.clipPolygon.get
@@ -310,6 +312,8 @@ class Fp32PrimitiveRasterStage(
         primitive.kind <= 2.U && (!trianglesOnly.B || primitive.kind === 2.U) && primitive.vertexCount === primitive.kind +& 1.U && topology && primitive.provokingVertex < primitive.vertexCount &&
           primitive.varyingSlots <= p.varyings.U && !(primitive.flatMask >> (primitive.varyingSlots << 2)).orR &&
           !(descriptor.centroidMask >> (primitive.varyingSlots << 2)).orR &&
+          !(descriptor.linearMask >> (primitive.varyingSlots << 2)).orR &&
+          !(descriptor.linearMask & primitive.flatMask).orR &&
           descriptor.primitive.clipped.partCount >= 1.U && descriptor.primitive.clipped.partCount <= 7.U && descriptor.primitive.clipped.partIndex < descriptor.primitive.clipped.partCount
       val records = (0 until 3)
         .map { i =>

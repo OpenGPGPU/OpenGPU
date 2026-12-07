@@ -13,7 +13,14 @@ private class FragmentEdgeFloatHarness extends Module {
 private[graphics] object FragmentInterpolationReference {
   import Fp32ViewportReference._
   case class Sample(edges: Vector[BigInt], area: BigInt, mask: Int = 1, x: Int = 0, y: Int = 0)
-  case class Data(inv: Vector[E], depth: Vector[BigInt], values: Vector[Vector[BigInt]], flat: BigInt, slots: Int)
+  case class Data(
+      inv: Vector[E],
+      depth: Vector[BigInt],
+      values: Vector[Vector[BigInt]],
+      flat: BigInt,
+      slots: Int,
+      linear: BigInt = 0
+  )
   case class Lane(reciprocal: E, depth: BigInt, values: Vector[BigInt], valid: Boolean)
   def edge(n: BigInt): E = {
     if (n == 0) return E()
@@ -33,15 +40,19 @@ private[graphics] object FragmentInterpolationReference {
   }
   def lane(d: Data, s: Sample): Lane = {
     def sum(v: Vector[E]): E = calc(calc(v(0), v(1), 0), v(2), 0)
-    val weights = s.edges.zip(d.inv).map { case (e, w) => calc(edge(e), w, 2) }; val denominator = sum(weights)
+    val linearWeights = s.edges.map(edge)
+    val weights = linearWeights.zip(d.inv).map { case (e, w) => calc(e, w, 2) }; val denominator = sum(weights)
     val inv = calc(denominator, edge(s.area), 3); val valid = inv.sig != 0 && !inv.sign
     val z = clamp(pack(linearDepth(s.edges, s.area, d.depth)))
     val values = Vector.tabulate(d.values.head.size) { c =>
       if (c >= 4 * d.slots) BigInt(0)
       else if (d.flat.testBit(c)) d.values(0)(c)
-      else if (!valid) BigInt(0)
+      else if (!valid && !d.linear.testBit(c)) BigInt(0)
       else if (d.values.exists(v => ((v(c) >> 23) & 255) == 255)) BigInt("7fc00000", 16)
-      else pack(calc(sum(weights.zip(d.values).map { case (w, v) => calc(w, decode(v(c)), 2) }), denominator, 3))
+      else {
+        val (w, divisor) = if (d.linear.testBit(c)) (linearWeights, edge(s.area)) else (weights, denominator)
+        pack(calc(sum(w.zip(d.values).map { case (a, v) => calc(a, decode(v(c)), 2) }), divisor, 3))
+      }
     }
     Lane(inv, z, values, valid)
   }
@@ -118,6 +129,7 @@ class Fp32FragmentInterpolatorSpec extends AnyFlatSpec {
       a.sequence.poke(sequence.U); a.primitiveId.poke(17.U); a.instanceId.poke(2.U); a.baseInstance.poke(3.U)
       a.kind.poke(2.U); a.topology.poke(4.U); a.vertexCount.poke(3.U); a.provokingVertex.poke(2.U)
       a.varyingSlots.poke(values.slots.U); a.flatMask.poke(values.flat.U)
+      q.linearMask.poke(values.linear.U)
       q.primitive.clipped.partCount.poke(2.U); q.primitive.clipped.partIndex.poke(1.U)
       for (i <- 0 until 3) {
         val r = a.vertices(i); r.identity.context.poke(7.U); r.identity.pass.poke(8.U); r.identity.generation.poke(9.U)
@@ -174,6 +186,8 @@ class Fp32FragmentInterpolatorSpec extends AnyFlatSpec {
     simulate(new Fp32FragmentInterpolator(p, g)) { d =>
       val t = new Driver(d)
       t.run(); t.run(ss = samples.map(s => s.copy(edges = s.edges.map(-_), area = -s.area)))
+      val extrapolation = samples(2).copy(edges = Vector[BigInt](100, 0, -94))
+      t.run(data().copy(linear = BigInt(0x12)), samples.updated(2, extrapolation))
       t.run(data().copy(slots = 1, flat = 9)); t.run(data().copy(slots = 0, flat = 0))
       val extreme = data().copy(inv = Vector(E(false, 149, 0x800000), E(false, -127, 0x800000), E(false, 20, 0x800000)))
       t.run(extreme, samples.updated(2, samples(0).copy(mask = 0)))
@@ -195,7 +209,8 @@ class Fp32FragmentInterpolatorSpec extends AnyFlatSpec {
         inv = Vector(1.0, 0.5, 2.0).map(x => decode(fp(x))),
         depth = Vector(0.125, 0.5, 0.875).map(fp),
         values = Vector.tabulate(3, 64)((v, c) => fp((v + 1) * (c + 1) / 64.0)),
-        flat = BigInt("aaaaaaaaaaaaaaaa", 16)
+        flat = BigInt("aaaaaaaaaaaaaaaa", 16),
+        linear = (BigInt(1) << 62) | 1
       )
       val area = BigInt(1024) * 1024
       def edges(x: Int, y: Int): Vector[BigInt] = Vector(area - 1024 * x - 1024 * y, BigInt(1024) * x, BigInt(1024) * y)
