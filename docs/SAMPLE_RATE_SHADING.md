@@ -517,16 +517,21 @@ negotiation requires its GLSL 1.30 feature floor. A separate
 diagnostic context with a modeled GLSL 1.30 limit also retains GLSL 1.20 when
 the other negotiated capabilities limit the context to OpenGL 2.x.
 
-The modeled default OpenGL ES context reported ES 2.0. GLES 3.0 negotiation
-still requires format, texture LOD, texture array and transform feedback
-support, among other checks.
+The default OpenGL ES context with the modeled sample, joint, FP32 and
+indexed-blend discovery profile reported ES 2.0 and ESSL 1.00. Mesa's ES 3.0
+negotiation still lacked fragment texture LOD, R/RG textures, packed
+floating-point color, texture arrays, transform feedback, signed normalized
+textures, cube depth textures and 2:10:10:10 texture types. Mesa reported four
+color attachments on the same context.
 The pinned Mesa state tracker can select the three OES sample extensions
 from GSS6's sample shading, sample variables and explicit interpolation.
 The CPU capability matrix verified selection with modeled ESSL 3.00 and
 desktop GPU Shader 5 disabled. It also verified rejection with ESSL 1.00
 or sample shading absent and preserved the existing Shader 5 path.
 Public GLES extension exposure still requires an actual GLES 3.0 context.
-[Producer setup](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)
+Run the public GLES producer with the combined `indexed-float-depth.bin`
+profile to reproduce the negotiated context.
+[Producer setup](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes) · [Combined profile](INDEXED_DRAW_BUFFER_BLEND.md#public-opengl-indexed-blend)
 
 Run the public producer without a DUT first to check availability and, once
 exposed, the original OpenGL submission. The rate fixture checks the shader's
