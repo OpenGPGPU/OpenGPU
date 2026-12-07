@@ -272,6 +272,43 @@ int opengpu_private_snapshot_enable_feedback(struct opengpu_private_snapshot *ow
     return 0;
 }
 
+int opengpu_private_snapshot_bind_feedback(struct opengpu_private_snapshot *owner,
+    const struct opengpu_native_feedback_source *source)
+{
+    if (!source || !source->cookie || !source->program ||
+        !opengpu_feedback_layout_valid(&source->layout))
+        return -EINVAL;
+
+    const struct opengpu_feedback_layout *layout = &source->layout;
+    struct opengpu_private_feedback_capture capture = {
+        .program = source->program, .cookie = source->cookie, .kind = layout->kind,
+        .buffers = layout->buffers, .interleaved = layout->interleaved,
+    };
+    const u64 page_mask = ~((u64)OPENGPU_MMU_PAGE_SIZE - 1);
+
+    memcpy(capture.components, layout->components, sizeof(capture.components));
+    memcpy(capture.selectors, layout->selectors, sizeof(capture.selectors));
+    for (unsigned i = 0; i < layout->buffers; i++) {
+        const u64 base = layout->views[i].base, limit = layout->views[i].limit;
+        const u64 physical = base & page_mask;
+        const u64 mapped = ((limit + OPENGPU_MMU_PAGE_SIZE - 1) & page_mask) - physical;
+        u32 resource;
+        int ret;
+
+        if (base == limit || mapped > (size_t)-1)
+            return -ERANGE;
+        ret = opengpu_private_snapshot_resource(owner, mapped, &resource);
+        if (!ret)
+            ret = opengpu_private_snapshot_resource_map(owner, resource, 0, physical, mapped, true);
+        if (ret)
+            return ret;
+        capture.targets[i].resource = resource;
+        capture.targets[i].offset = base - physical;
+        capture.targets[i].bytes = limit - base;
+    }
+    return opengpu_private_snapshot_enable_feedback(owner, &capture);
+}
+
 static int snapshot_acquire(struct opengpu_private_snapshot *owner,
     struct snapshot_segment *segment)
 {

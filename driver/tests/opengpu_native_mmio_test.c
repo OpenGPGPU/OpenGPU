@@ -956,7 +956,7 @@ static void test_feedback_draw_peer(struct opengpu_device *gpu)
     struct native_mmio_state *m = native_mmio_state(gpu);
     const struct native_joint_job *joint =
         container_of(feedback_capture_record->job, struct native_joint_job, job);
-    const struct opengpu_joint_geometry_feedback_source *source = &joint->feedback->source;
+    const struct opengpu_native_feedback_source *source = &joint->feedback->source;
     const struct native_kernel_held_receipt held = test_joint_geometry_held(running,
         feedback_capture_record->index, feedback_draw_fault ? NATIVE_JOINT_WRITE_FAULT : NATIVE_JOINT_RENDER);
 

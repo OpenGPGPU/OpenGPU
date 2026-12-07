@@ -68,6 +68,65 @@ static void layered_init(struct graph_records *g,struct drm_opengpu_native_layer
     g->source.completion=(struct drm_opengpu_compute_uniform_view){.handle=output,.bytes=16384};
     graph_original_contents(0);layered_original_code(0);
 }
+static void layered_vertex_feedback(struct graph_records *g, struct opengpu_device *gpu,
+    struct opengpu_render_context *context)
+{
+    struct opengpu_native_job_source source = g->source;
+    const struct drm_opengpu_native_layered_draw_plan plan = source.layered_plans[1];
+    const struct drm_opengpu_native_program_view *program = &plan.draw.vertex_program;
+    assert(!plan.draw.draw_index);
+    source.layered_plans = &plan;
+    source.plan_count = 1;
+    source.draws_bytes = GRAPH_STRIDE;
+
+    u32 job[128], draw[GRAPH_STRIDE / 4];
+    memcpy(job, source.job, sizeof(job));
+    memcpy(draw, source.draws, sizeof(draw));
+    job[OPENGPU_NATIVE_BINNED_JOB_JOB_DRAWCOUNT_WORD] = 1;
+    draw[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_TOPOLOGY_WORD] = 4;
+    source.job = job;
+    source.draws = draw;
+
+    const u32 target = graph_alloc(gpu, 8192);
+    const u32 base = graph_original[target].dma + 4092;
+    struct opengpu_native_feedback_source feedback = {
+        .layout = {.kind = 2, .buffers = 1, .interleaved = true, .components = {4},
+            .selectors = {0, 1, 2, 3}, .views = {{base, (u64)base + 64}}},
+        .program_physical = graph_original[program->handle].dma + program->offset,
+        .program_bytes = program->bytes, .program_entry = program->entry_offset,
+        .cookie = 3, .program = 3,
+    };
+    source.feedback = &feedback;
+
+    struct opengpu_private_snapshot *owner = opengpu_private_snapshot_create(gpu, context);
+    u32 job_segment;
+    assert(!IS_ERR(owner) && !opengpu_native_job_snapshot_build(owner, &source, &graph_callbacks, &job_segment));
+    assert(opengpu_private_snapshot_has_feedback(owner));
+    assert(!opengpu_private_snapshot_prepare(owner) && !opengpu_private_snapshot_publish(owner));
+    struct opengpu_feedback_layout published;
+    assert(!snapshot_feedback_views(owner, &owner->feedback->capture, &published));
+    assert(published.kind == 2 && published.selectors[3] == 3 &&
+        published.views[0].limit - published.views[0].base == 64);
+    assert(graph_translate(&context->vm, published.views[0].base, 7) == base &&
+        graph_translate(&context->vm, published.views[0].limit - 1, 7) == base + 63);
+    assert(!opengpu_private_snapshot_retire(owner));
+    graph_retired(gpu, context);
+
+    feedback.program_physical += 4;
+    graph_reject(gpu, context, &source, -EINVAL);
+    feedback.program_physical -= 4;
+    feedback.layout.kind = 1;
+    graph_reject(gpu, context, &source, -EINVAL);
+    feedback.layout.kind = 2;
+    const u32 aliased_targets[] = {program->handle, graph_ubo[0], plan.draw.bindings[0].handle,
+        source.completion.handle};
+    for (unsigned i = 0; i < sizeof(aliased_targets) / sizeof(aliased_targets[0]); i++) {
+        feedback.layout.views[0].base = graph_original[aliased_targets[i]].dma;
+        feedback.layout.views[0].limit = (u64)feedback.layout.views[0].base + 128;
+        graph_reject(gpu, context, &source, -EINVAL);
+    }
+}
+
 static void layered_oracle(struct opengpu_private_snapshot *owner,u32 segment,
                            const struct graph_records *g,u32 revision)
 {
@@ -234,6 +293,7 @@ int main(void)
     gpu.hw.capabilities=GPU_CAP_UNIFIED_COMMANDS;
     assert(g && plans && !opengpu_mmu_init(&gpu) && !opengpu_mmu_vm_create(&gpu,&context.vm));
     copy_gpu=&gpu;layered_init(g,plans,&gpu);
+    layered_vertex_feedback(g,&gpu,&context);
     struct opengpu_private_snapshot *first=opengpu_private_snapshot_create(&gpu,&context);u32 a;
     assert(!IS_ERR(first));int result=opengpu_native_job_snapshot_build(first,&g->source,&graph_callbacks,&a);
     if(result)fprintf(stderr,"layered initial build %d copies %u resolves %u\n",result,graph_copies,graph_resolves);

@@ -4,9 +4,10 @@
 #include <linux/vmalloc.h>
 #include "opengpu_native_graph_alias.h"
 #include "opengpu_six_stage_texture_snapshot.h"
+#include "opengpu_protected_feedback.h"
 
 enum alias_role { ALIAS_INPUT,ALIAS_VERTEX_SCRATCH,ALIAS_FRONTEND,ALIAS_IMAGE,
-                  ALIAS_READ_IMAGE,ALIAS_FRAGMENT_SCRATCH,ALIAS_TEXTURE,ALIAS_COMPLETION,ALIAS_ROLES };
+                  ALIAS_READ_IMAGE,ALIAS_FRAGMENT_SCRATCH,ALIAS_TEXTURE,ALIAS_COMPLETION,ALIAS_FEEDBACK,ALIAS_ROLES };
 struct alias_span {u64 first,end;enum alias_role role;};
 static int alias_view(struct alias_span *spans,size_t *count,u32 handle,u64 offset,u64 bytes,
     enum alias_role role,opengpu_native_frame_resolve resolve,void *context)
@@ -42,6 +43,7 @@ static void alias_sort(struct alias_span *spans,size_t count)
 }
 static bool alias_conflict(enum alias_role a,enum alias_role b)
 {
+    if(a==ALIAS_FEEDBACK || b==ALIAS_FEEDBACK)return a!=b;
     if(a==ALIAS_TEXTURE || b==ALIAS_TEXTURE){
         const enum alias_role other=a==ALIAS_TEXTURE?b:a;
         return other!=ALIAS_INPUT && other!=ALIAS_READ_IMAGE && other!=ALIAS_TEXTURE;
@@ -71,9 +73,13 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
     const u32 fragment=OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT;
     const struct opengpu_six_stage_texture_stage_source *textures=
         s->fragment_textures?&s->fragment_textures->stages[fragment]:NULL;
+    const struct opengpu_feedback_layout *feedback=s->feedback?&s->feedback->layout:NULL;
     if(textures && (!textures->bindings || !textures->binding_count ||
        textures->binding_count>OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE))return -EINVAL;
-    maximum=(u64)s->plan_count*19u+s->resource_count+(textures?textures->binding_count+1u:0);
+    if(feedback && !opengpu_feedback_layout_valid(feedback))return -EINVAL;
+    maximum=(u64)s->plan_count*19u+s->resource_count+(textures?textures->binding_count:0)+
+        ((textures || feedback)?1u:0u);
+    if(feedback)maximum+=feedback->buffers+(u64)s->plan_count*2u*(OPENGPU_NATIVE_UNIFORM_BLOCKS+2u);
     if(maximum>(u64)(~(size_t)0)/sizeof(*spans))return -ERANGE;
     if(!maximum)return 0;
     spans=kvzalloc((size_t)maximum*sizeof(*spans),GFP_KERNEL);if(!spans)return -ENOMEM;
@@ -85,6 +91,22 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
             ret=alias_view(spans,&count,v->handle,v->offset,v->bytes,
                 j==18?ALIAS_VERTEX_SCRATCH:ALIAS_INPUT,resolve,context);
             if(ret)goto done;
+        }
+        if(feedback){
+            const struct drm_opengpu_native_program_view *programs[]={&p->vertex_program,&p->fragment_program};
+            const struct drm_opengpu_native_uniform_stage *uniforms[]={&p->vertex_uniforms,&p->fragment_uniforms};
+            for(unsigned stage=0;stage<2;stage++){
+                const struct drm_opengpu_native_program_view *program=programs[stage];
+                ret=alias_view(spans,&count,program->handle,program->offset,program->bytes,
+                    ALIAS_INPUT,resolve,context);
+                if(ret)goto done;
+                for(unsigned block=0;block<=OPENGPU_NATIVE_UNIFORM_BLOCKS;block++){
+                    const struct drm_opengpu_compute_uniform_view *v=block==OPENGPU_NATIVE_UNIFORM_BLOCKS?
+                        &uniforms[stage]->defaults:&uniforms[stage]->blocks[block];
+                    ret=alias_view(spans,&count,v->handle,v->offset,v->bytes,ALIAS_INPUT,resolve,context);
+                    if(ret)goto done;
+                }
+            }
         }
     }
     for(i=0;i<s->resource_count;i++){
@@ -111,9 +133,20 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
             ret=alias_view(spans,&count,v->handle,v->offset,v->bytes,ALIAS_TEXTURE,resolve,context);
             if(ret)goto done;
         }
+    }
+    if(textures || feedback){
         ret=alias_view(spans,&count,s->completion.handle,s->completion.offset,s->completion.bytes,
             ALIAS_COMPLETION,resolve,context);
         if(ret)goto done;
+    }
+    if(feedback){
+        for(i=0;i<feedback->buffers;i++){
+            const u64 first=feedback->views[i].base,end=feedback->views[i].limit;
+            if(first==end){ret=-EINVAL;goto done;}
+            for(j=0;j<i;j++)
+                if(first<feedback->views[j].limit && feedback->views[j].base<end){ret=-EINVAL;goto done;}
+            spans[count++]=(struct alias_span){first&~63ULL,(end+63u)&~63ULL,ALIAS_FEEDBACK};
+        }
     }
     alias_sort(spans,count);
     for(size_t n=0;n<count;n++){

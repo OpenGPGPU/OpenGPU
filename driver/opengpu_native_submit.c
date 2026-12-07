@@ -53,7 +53,7 @@ static int joint_retain_textures(struct native_sources *sources, const struct jo
 
 struct opengpu_joint_feedback_object {
     struct opengpu_joint_feedback_object *next;
-    struct opengpu_joint_geometry_feedback_source source;
+    struct opengpu_native_feedback_source source;
     struct drm_gem_object *program, *targets[OPENGPU_TF_BINDINGS];
     struct dma_fence *last_fence, *discard_fence;
     struct opengpu_feedback_checkpoint checkpoint;
