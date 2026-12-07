@@ -143,6 +143,7 @@ class TessellationSystemIsolineViewport(
     .getOrElse(false.B)
   private val stop = cancelled || result.status =/= 0.U || mapFault || clipFault || prepFault || feedbackFault
   source.io.cancel := active && stop; clip.io.cancel := active && stop; prep.io.cancel := active && stop
+  clip.io.linearMask := 0.U
   private val sequence = task.firstSequence +& source.io.out.bits.sequence
   private val primitiveId = task.firstPrimitiveId +& source.io.out.bits.sequence
   private val overflow = sequence(64) || primitiveId(32)

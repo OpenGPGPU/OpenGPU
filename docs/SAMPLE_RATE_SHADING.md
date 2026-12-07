@@ -569,17 +569,21 @@ can share the same quad.
 
 Focused Verilator tests passed mixed qualifiers across the full 64-component
 varying interface, point and line requests, 1×, 2× and 4× sample locations,
-invalid perspective at helper centers, and cancellation and reuse. The
-screen-linear inputs to this stage are already clipped. The clipper and
-Mesa/DRM draw contract still need to supply those values and the qualifier
-mask before public `noperspective` can be exposed.
-[GLSL 1.30, interpolation qualifiers](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.1.30.pdf)
+invalid perspective at helper centers, and cancellation and reuse. The clipper
+interpolates each selected value multiplied by clip-space W and normalizes
+at the surviving vertices. It retains the extended exponent across clipping
+planes, including at intermediate vertices where W is zero. Verilator
+checks covered unequal W, negative W, reversed edges and a homogeneous
+product exceeding the FP32 range. The application path still requires Mesa
+linkage and a protected draw contract to deliver the qualifier mask.
+[GLSL 1.30, interpolation qualifiers](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.1.30.pdf) · [OpenGL primitive clipping](https://registry.khronos.org/OpenGL/specs/gl/glspec45.core.pdf)
 
 ```sh
 sbt -batch -Dopengpu.simBackend=verilator -Dopengpu.simJobs=2 \
   'testOnly opengpu.graphics.Fp32FragmentInterpolatorSpec opengpu.graphics.FragmentInterpolationQueryUnitSpec opengpu.graphics.FragmentInterpolationBatchSpec' \
   'testOnly opengpu.graphics.Fp32StreamingFragmentInterpolatorSpec -- -z screen-linear' \
-  'testOnly opengpu.graphics.Fp32PrimitiveRasterStageSpec -- -z screen-linear'
+  'testOnly opengpu.graphics.Fp32PrimitiveRasterStageSpec -- -z screen-linear' \
+  'testOnly opengpu.graphics.PrimitiveClipStageSpec opengpu.graphics.VertexClipPipelineSpec opengpu.system.GeometryPrimitiveClipClientSpec'
 ```
 
 ## Raster sample masks

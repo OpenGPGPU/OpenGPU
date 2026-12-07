@@ -94,6 +94,7 @@ class VertexClipPipeline(
   source.io.draw.valid := sourceOffered; source.io.draw.bits := descriptor
   when(source.io.draw.fire) { sourceOffered := false.B; sourceStarted := true.B }
   source.io.cancel := active && sourceStarted && stop; clipper.io.cancel := active && stop
+  clipper.io.linearMask := 0.U
   // The clipper's ready is independent of valid. Admit only into its private
   // idle slot, so an unaccepted child offer is never withdrawn by cancellation.
   clipper.io.in.valid := active && !stop && source.io.out.valid && clipper.io.in.ready

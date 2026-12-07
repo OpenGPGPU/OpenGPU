@@ -22,6 +22,7 @@ class PrimitiveClipCompletion extends Bundle {
 }
 private class StoredClipVertex(p: VertexShaderStageConfig) extends Bundle {
   val vertex = new ShadedVertexRecord(p); val generated = Bool()
+  val linearHigh = Vec(p.varyings, Vec(4, UInt(((new ClipFloat).getWidth - 32).W)))
 }
 object PrimitiveClipStage {
   val MaxVertices = 9 // Triangle plus at most one vertex per canonical plane.
@@ -42,12 +43,16 @@ object PrimitiveClipStage {
   * arithmetic or duplicate polygon intersections. No artificial positive-w epsilon is introduced.
   *
   * Nonfinite positions or an internal arithmetic/capacity failure return status 7 without publishing incomplete
-  * geometry. Smooth varying special values follow the scalar math units; flat words retain their bits.
+  * geometry. Smooth varying special values follow the scalar math units; flat words retain their bits. Screen-linear
+  * components are clipped as homogeneous products (value times W), with extended exponents retained until the final
+  * vertices are exported. Intermediate vertices can cross W=0 without a premature division.
   */
 class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(), useSramBlackBoxes: Boolean = false)
     extends Module {
   import PrimitiveClipStage._
   private val storedBits = (new StoredClipVertex(p)).getWidth
+  private val ordinaryBits = (new ShadedVertexRecord(p)).getWidth + 1
+  private val ordinaryChunks = (ordinaryBits + 63) / 64
   private val chunks = (storedBits + 63) / 64
   private val bankRows = MaxVertices * chunks
   private val rows = 1 << log2Ceil(bankRows * 2)
@@ -57,18 +62,21 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
   private val chunkWidth = math.max(1, log2Ceil(chunks))
   val io = IO(new Bundle {
     val in = Flipped(Decoupled(new AssembledPrimitive(p)))
+    val linearMask = Input(UInt((4 * p.varyings).W))
     val out = Decoupled(new ClippedPrimitive(p))
     val completion = Decoupled(new PrimitiveClipCompletion)
     val cancel = Input(Bool()); val busy = Output(Bool())
   })
   private object State extends ChiselEnum {
-    val idle, validate, initialize, initialized, planeStart, loadPrevious, loadCurrent, classify, edgeAdvance,
-        planeAdvance, distanceInside, haveInside, distanceOutside, haveOutside, denominator, haveDenominator,
-        weightInside, haveWeightInside, weightOutside, haveWeightOutside, interpolateField, productOutside, combine,
-        storeField, intersectionReady, appendVertex, appended, exportStart, exportLoad, exportLoaded, emit, readIssue,
-        readReply, writeChunk, waitMath, abort, finish, complete = Value
+    val idle, validate, initialize, scaleInitial, saveInitialScale, initialized, planeStart, loadPrevious, loadCurrent,
+        classify, edgeAdvance, planeAdvance, distanceInside, haveInside, distanceOutside, haveOutside, denominator,
+        haveDenominator, weightInside, haveWeightInside, weightOutside, haveWeightOutside, interpolateField,
+        productOutside, combine, storeField, intersectionReady, appendVertex, appended, exportStart, exportLoad,
+        exportLoaded, normalizeExport, saveExportValue, emit, readIssue, readReply, writeChunk, waitMath, abort, finish,
+        complete = Value
   }
   private val phase = RegInit(State.idle)
+  private val linearMask = Reg(UInt((4 * p.varyings).W))
   private val output = Reg(new ClippedPrimitive(p)); private val result = Reg(new PrimitiveClipCompletion)
   private val flat = Reg(Vec(p.varyings, Vec(4, UInt(32.W))))
   private val previous = Reg(new StoredClipVertex(p)); private val current = Reg(new StoredClipVertex(p))
@@ -116,6 +124,7 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
   private val memories = Seq.fill(segments)(Module(new L2SramArray(segmentRows, 64, useSramBlackBoxes)))
   private val memoryBase = Reg(UInt(addressWidth.W)); private val chunk = RegInit(0.U(chunkWidth.W))
   private val memoryBits = Reg(UInt((chunks * 64).W)); private val memoryReturn = Reg(State())
+  private val lastChunk = Mux(linearMask.orR, (chunks - 1).U, (ordinaryChunks - 1).U)
   private val address = memoryBase + chunk
   private val selected = if (segments == 1) 0.U else address(addressWidth - 1, 8)
   private val readSegment = RegInit(0.U(math.max(1, log2Ceil(segments)).W))
@@ -134,7 +143,8 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
   }
   private def store(index: UInt, which: Bool, value: StoredClipVertex, next: State.Type): Unit = {
     memoryBase := index * chunks.U + Mux(which, bankRows.U, 0.U); chunk := 0.U;
-    memoryBits := value.asUInt.pad(chunks * 64); memoryReturn := next; phase := State.writeChunk
+    memoryBits := Cat(value.linearHigh.asUInt, value.generated, value.vertex.asUInt).pad(chunks * 64)
+    memoryReturn := next; phase := State.writeChunk
   }
   private def fail(): Unit = { when(status === 0.U && !io.cancel) { status := 7.U }; phase := State.abort }
   private def enqueue(first: Int, last: Option[Int] = None): Unit = {
@@ -151,13 +161,34 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
     out
   }
   private val insideWord = fieldWord(insideEndpoint); private val outsideWord = fieldWord(outsideEndpoint)
+  private val lastField = 3.U + (metadata.varyingSlots << 2)
+  private val fieldLinear = WireDefault(false.B)
+  for (v <- 0 until p.varyings; c <- 0 until 4) when(field === (4 + v * 4 + c).U) {
+    fieldLinear := linearMask(v * 4 + c)
+  }
+  private def extendedWord(v: StoredClipVertex, low: UInt): ClipFloat = {
+    val high = WireDefault(0.U(v.linearHigh(0)(0).getWidth.W))
+    for (slot <- 0 until p.varyings; c <- 0 until 4) when(field === (4 + slot * 4 + c).U) {
+      high := v.linearHigh(slot)(c)
+    }
+    Cat(high, low).asTypeOf(new ClipFloat)
+  }
+  private def saveExtended(v: StoredClipVertex, value: ClipFloat): Unit = {
+    val bits = value.asUInt
+    for (slot <- 0 until p.varyings; c <- 0 until 4) when(field === (4 + slot * 4 + c).U) {
+      v.vertex.varyings(slot)(c) := bits(31, 0)
+      v.linearHigh(slot)(c) := bits(value.getWidth - 1, 32)
+    }
+  }
   private val insideW = ClipFloat.fromFp32(insideEndpoint.vertex.position(3))
   private val insideCoordinate = ClipFloat.fromFp32(insideEndpoint.vertex.position(plane >> 1))
   private val outsideW = ClipFloat.fromFp32(outsideEndpoint.vertex.position(3))
   private val outsideCoordinate = ClipFloat.fromFp32(outsideEndpoint.vertex.position(plane >> 1))
-  private val insideNumber = ClipFloat.fromFp32(insideWord); private val outsideNumber = ClipFloat.fromFp32(outsideWord)
+  private val insideNumber = Mux(fieldLinear, extendedWord(insideEndpoint, insideWord), ClipFloat.fromFp32(insideWord))
+  private val outsideNumber =
+    Mux(fieldLinear, extendedWord(outsideEndpoint, outsideWord), ClipFloat.fromFp32(outsideWord))
   private val initialValue = Wire(new StoredClipVertex(p))
-  initialValue.generated := false.B; initialValue.vertex := metadata.vertices(initial)
+  initialValue := 0.U.asTypeOf(initialValue); initialValue.vertex := metadata.vertices(initial)
   for (v <- 0 until p.varyings; c <- 0 until 4)
     initialValue.vertex.varyings(v)(c) := Mux(
       v.U >= metadata.varyingSlots,
@@ -173,8 +204,16 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
     for (v <- 0 until p.varyings; c <- 0 until 4) when(field === (4 + v * 4 + c).U) {
       intersection.vertex.varyings(v)(c) := word
     }
-    when(field === 3.U + (metadata.varyingSlots << 2)) { phase := State.intersectionReady }
+    nextIntersectionField()
+  }
+  private def nextIntersectionField(): Unit = {
+    when(field === lastField) { phase := State.intersectionReady }
       .otherwise { field := field + 1.U; phase := State.interpolateField }
+  }
+  private def advanceExport(): Unit = {
+    when(exportSlot === metadata.vertexCount - 1.U) { phase := State.emit }.otherwise {
+      exportSlot := exportSlot + 1.U; phase := State.exportLoad
+    }
   }
   private val snapped = WireDefault(intersection)
   private val paired = Mux(line, plane === 5.U, plane >= 1.U)
@@ -203,6 +242,7 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
       is(State.idle) {
         when(io.in.fire) {
           output := 0.U.asTypeOf(output); output.primitive := io.in.bits
+          linearMask := io.linearMask
           output.sourceProvokingOrdinal := io.in.bits.vertices(io.in.bits.provokingVertex).ordinal
           output.sourceProvokingVertexId := io.in.bits.vertices(io.in.bits.provokingVertex).vertexId
           flat := io.in.bits.vertices(io.in.bits.provokingVertex).varyings
@@ -247,7 +287,8 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
           )
           .reduce(_ || _)
         when(
-          !kindValid || !modeValid || !recordsValid || metadata.varyingSlots > p.varyings.U || (metadata.flatMask >> (metadata.varyingSlots << 2)).orR
+          !kindValid || !modeValid || !recordsValid || metadata.varyingSlots > p.varyings.U ||
+            ((metadata.flatMask | linearMask) >> (metadata.varyingSlots << 2)).orR || (metadata.flatMask & linearMask).orR
         ) {
           status := 1.U; phase := State.abort
         }.elsewhen(!finite) { status := 7.U; phase := State.abort }
@@ -279,7 +320,25 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
           }
       }
       is(State.initialize) {
-        store(initial, false.B, initialValue, State.initialized)
+        when(linearMask.orR) {
+          buffer := initialValue; field := 4.U; phase := State.scaleInitial
+        }.otherwise { store(initial, false.B, initialValue, State.initialized) }
+      }
+      is(State.scaleInitial) {
+        when(field > lastField) { store(initial, false.B, buffer, State.initialized) }
+          .elsewhen(fieldLinear) {
+            calculate(
+              ClipFloat.fromFp32(fieldWord(buffer)),
+              ClipFloat.fromFp32(buffer.vertex.position(3)),
+              ClipFloatOperation.multiply,
+              State.saveInitialScale
+            )
+          }
+          .otherwise { field := field + 1.U }
+      }
+      is(State.saveInitialScale) {
+        saveExtended(buffer, mathValue)
+        field := field + 1.U; phase := State.scaleInitial
       }
       is(State.initialized) {
         when(initial === metadata.vertexCount - 1.U) { phase := State.planeStart }.otherwise {
@@ -338,7 +397,10 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
       is(State.haveWeightOutside) { weightB := mathValue; field := 0.U; phase := State.interpolateField }
       is(State.interpolateField) {
         when(fieldFlat) { saveField(flatWord) }
-          .elsewhen(insideWord === outsideWord) { saveField(insideWord) }
+          .elsewhen(fieldLinear && insideNumber.asUInt === outsideNumber.asUInt) {
+            saveExtended(intersection, insideNumber); nextIntersectionField()
+          }
+          .elsewhen(!fieldLinear && insideWord === outsideWord) { saveField(insideWord) }
           .otherwise { calculate(insideNumber, weightA, ClipFloatOperation.multiply, State.productOutside) }
       }
       is(State.productOutside) {
@@ -350,9 +412,9 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
         val low = Mux(less(insideWord, outsideWord), insideWord, outsideWord)
         val high = Mux(less(insideWord, outsideWord), outsideWord, insideWord)
         val word = Mux(finite && less(mathPacked, low), low, Mux(finite && less(high, mathPacked), high, mathPacked))
-        when(field < 4.U && (mathValue.special =/= 0.U || word(30, 23) === 255.U)) { fail() }.otherwise {
-          saveField(word)
-        }
+        when(fieldLinear) { saveExtended(intersection, mathValue); nextIntersectionField() }
+          .elsewhen(field < 4.U && (mathValue.special =/= 0.U || word(30, 23) === 255.U)) { fail() }
+          .otherwise { saveField(word) }
       }
       is(State.intersectionReady) {
         when(!copied) { intersection := snapped; intersections := intersections + 1.U }
@@ -397,10 +459,34 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
       is(State.exportLoaded) {
         output.primitive.vertices(exportSlot) := buffer.vertex
         output.generated := output.generated | Mux(buffer.generated, 1.U(3.W) << exportSlot, 0.U)
-        when(buffer.vertex.position(3)(30, 0) === 0.U) { zeroW := true.B }
-        when(exportSlot === metadata.vertexCount - 1.U) { phase := State.emit }.otherwise {
-          exportSlot := exportSlot + 1.U; phase := State.exportLoad
+        val atEye = buffer.vertex.position(3)(30, 0) === 0.U
+        when(atEye) {
+          zeroW := true.B
+          for (v <- 0 until p.varyings; c <- 0 until 4) when(linearMask(v * 4 + c)) {
+            output.primitive.vertices(exportSlot).varyings(v)(c) := 0.U
+          }
         }
+        when(linearMask.orR && !atEye) {
+          field := 4.U; phase := State.normalizeExport
+        }.otherwise { advanceExport() }
+      }
+      is(State.normalizeExport) {
+        when(field > lastField) { advanceExport() }
+          .elsewhen(fieldLinear) {
+            calculate(
+              extendedWord(buffer, fieldWord(buffer)),
+              ClipFloat.fromFp32(buffer.vertex.position(3)),
+              ClipFloatOperation.divide,
+              State.saveExportValue
+            )
+          }
+          .otherwise { field := field + 1.U }
+      }
+      is(State.saveExportValue) {
+        for (v <- 0 until p.varyings; c <- 0 until 4) when(field === (4 + v * 4 + c).U) {
+          output.primitive.vertices(exportSlot).varyings(v)(c) := mathPacked
+        }
+        field := field + 1.U; phase := State.normalizeExport
       }
       is(State.emit) {
         when(io.out.fire) {
@@ -413,13 +499,16 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
       is(State.readIssue) { readSegment := selected; phase := State.readReply }
       is(State.readReply) {
         val assembled = memoryBits | (readWord << (chunk << 6)); memoryBits := assembled
-        when(chunk === (chunks - 1).U) {
-          buffer := assembled(storedBits - 1, 0).asTypeOf(new StoredClipVertex(p)); phase := memoryReturn
+        when(chunk === lastChunk) {
+          buffer.vertex := assembled(ordinaryBits - 2, 0).asTypeOf(buffer.vertex)
+          buffer.generated := assembled(ordinaryBits - 1)
+          buffer.linearHigh := assembled(storedBits - 1, ordinaryBits).asTypeOf(buffer.linearHigh)
+          phase := memoryReturn
         }
           .otherwise { chunk := chunk + 1.U; phase := State.readIssue }
       }
       is(State.writeChunk) {
-        when(chunk === (chunks - 1).U) { phase := memoryReturn }.otherwise { chunk := chunk + 1.U }
+        when(chunk === lastChunk) { phase := memoryReturn }.otherwise { chunk := chunk + 1.U }
       }
       is(State.waitMath) {
         when(arithmetic.io.out.fire && arithmetic.io.out.bits.error === 0.U) { phase := mathReturn }
