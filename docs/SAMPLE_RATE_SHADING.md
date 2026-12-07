@@ -506,8 +506,8 @@ With the combined FP32 and GDB1 profile, the same preflight exposes
 floating-point depth and indexed draw-buffer blending together. The default
 context reports OpenGL 2.1 and GLSL 1.20. Its extension list shows the
 remaining desktop prerequisites for texture LOD, R/RG textures, RGTC,
-framebuffer sRGB control, packed floating-point color, texture arrays
-and transform feedback. Run `--visibility-preflight` with the
+framebuffer sRGB control, packed floating-point color and transform
+feedback. It exposes `GL_EXT_texture_array`. Run `--visibility-preflight` with the
 `indexed-float-depth.bin` profile to reproduce the default context and
 the combined query, conditional-rendering and texture checks.
 [Indexed blend profile and checks](INDEXED_DRAW_BUFFER_BLEND.md#public-opengl-indexed-blend)
@@ -522,8 +522,9 @@ indexed-blend discovery profile reported ES 2.0 and ESSL 1.00. Mesa exposed
 packed 2:10:10:10 uploads and `GL_EXT_texture_rg` and reported four color
 attachments on that context. The Mesa ES capability checks accepted R/RG,
 filterable R11F_G11F_B10F, the four 8-bit SNORM texture formats and
-renderable depth cube textures. ES 3.0 negotiation still lacked fragment
-texture LOD, texture arrays and transform feedback.
+renderable depth cube textures. The same screen reports the 256-layer
+texture array limit to the GLES state tracker. ES 3.0 negotiation still
+requires fragment texture LOD and transform feedback.
 The pinned Mesa state tracker can select the three OES sample extensions
 from GSS6's sample shading, sample variables and explicit interpolation.
 The CPU capability matrix verified selection with modeled ESSL 3.00 and
@@ -1152,7 +1153,7 @@ sbt 'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "sample all
     'testOnly opengpu.graphics.TypedSampleResolveSpec -- -z "resolve every typed format"'
 ```
 
-### Ordinary cube and 2D array sampling
+### Ordinary cube and texture array sampling
 
 The ordinary fragment compiler preserves each sampler's target along with
 its original Gallium slot. The protected draw uses the same per-mip face
@@ -1180,15 +1181,24 @@ array attachments, with the frame views bounded to the selected layer.
 The [joint CPU BUILD fixture](NATIVE_JOINT_BUILD_SOURCE.md#reproduction)
 verified a cube color face and a depth array layer.
 
-Device rendering to faces and layers, nonseamless linear filtering and
-public device readback remain pending. The shading version gates and public
-texture-array extension still require their prerequisites.
+Default desktop OpenGL exposes `GL_EXT_texture_array` with 256 layers.
+The Linux ASan/UBSan preflight uploaded two mips of both 1D and 2D RGBA8
+arrays, attached layer 255 of mip 1 through `glFramebufferTextureLayerEXT`,
+and checked the protected draw, clear and API readback. GLSL 1.20 sampled
+both arrays from the original allocations. The preflight checked both
+mips, every layer, row and layer pitches, and modeled draw retirement.
+The resource-shape test checked the same limit for integer sampler storage
+and rejected 257 layers.
 [Texture array specification](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_array.txt)
 
+Device rendering to faces and layers, nonseamless linear filtering,
+device readback and public GLES array shaders remain pending.
+
 Use the same `--visibility-preflight` command as the packed 2D check for
-the public cube draws. Use the same combined profile for the Gallium arrays.
+the public cube and array draws. Use the same combined profile for the Gallium arrays.
 
 ```sh
+python3 -B scripts/test_gallium_resource_shapes.py
 python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/geometry"
 "$OUT/geometry/native-five-geometry" --sample-texture-arrays-preflight \
   userspace/tests/native_sample_essl "$OUT/indexed-float-depth.bin"

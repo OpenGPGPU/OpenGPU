@@ -438,7 +438,8 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
 {
     const struct tgsi_dst_register *dest=&in->Dst[0].Register;
     const struct tgsi_full_src_register *coord=&in->Src[0];
-    const unsigned op=in->Instruction.Opcode, function=opengpu_checked_texture_emit_function(op,in->Texture.Texture);
+    const unsigned target = in->Texture.Texture;
+    const unsigned op=in->Instruction.Opcode, function=opengpu_checked_texture_emit_function(op,target);
     const bool gather=function==OPENGPU_CHECKED_GATHER;
     const struct tgsi_full_src_register *sampler=&in->Src[opengpu_checked_texture_sources(op)-1];
     unsigned unit, control=0;
@@ -446,30 +447,30 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
 
     if(!function||!dest->WriteMask||!opengpu_checked_texture_operand(sampler,b->texture,&b->texture_views,
         b->samplers,in->Texture.Texture,&unit))return -1;
-    const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
-    const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
-    const unsigned reference_channel = opengpu_checked_texture_reference_channel(in->Texture.Texture);
+    const bool buffer = target == TGSI_TEXTURE_BUFFER;
+    const bool single_row = opengpu_checked_texture_single_row(target);
+    const bool multisample = opengpu_checked_texture_multisample(target);
+    const unsigned reference_channel = opengpu_checked_texture_reference_channel(target);
     const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
-    const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY ||
-        in->Texture.Texture == TGSI_TEXTURE_SHADOWCUBE_ARRAY;
-    const bool has_z = opengpu_checked_texture_cube(in->Texture.Texture) || in->Texture.Texture == TGSI_TEXTURE_3D;
-    const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY ||
-        in->Texture.Texture == TGSI_TEXTURE_SHADOW2D_ARRAY ||
-        in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY_MSAA;
+    const bool has_z = opengpu_checked_texture_cube(target) || target == TGSI_TEXTURE_3D;
+    const bool array = opengpu_checked_texture_array(target);
     if(gather){
         if(gather_parameters(b,in))return -1;
         control=27;
     }else if(function==6){
-        if(dest->WriteMask&~opengpu_checked_texture_size_mask(in->Texture.Texture))return -1;
+        if(dest->WriteMask&~opengpu_checked_texture_size_mask(target))return -1;
         if(!buffer&&!multisample){
             if(source(b,coord,0,27,&unused))return -1;
             control=27;
         }
     }else {
-        if(source(b,coord,0,26,&unused)||(!buffer&&source(b,coord,1,27,&unused)))return -1;
+        if (source(b, coord, 0, 26, &unused) || (!buffer && !single_row && source(b, coord, 1, 27, &unused)))
+            return -1;
+        if (single_row)
+            constant(b, 27, function == 5 ? 0 : 0x3f000000u);
         put(b,geo(3,0,26,buffer?0:27));
         if ((has_z && source(b,coord,2,26,&unused)) ||
-            (array && source(b,coord,cube_array ? 3 : 2,27,&unused)))return -1;
+            (array && source(b, coord, opengpu_checked_texture_layer_channel(target), 27, &unused)))return -1;
         put(b,geo(3,0,has_z ? 26 : 0,array ? 27 : 0)|(1u<<12));
         const bool separate_lod = op == TGSI_OPCODE_TXL2;
         const bool sample_lod = op == TGSI_OPCODE_TXL || separate_lod;
@@ -495,7 +496,8 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
     }else constant(b,26,unit);
     for(unsigned component=0;component<4;++component){
         if(!(dest->WriteMask&(1u<<component)))continue;
-        put(b,geo(function,22+component,26,control)|((shadow ? 0 : component)<<12));
+        const unsigned source_component = opengpu_checked_texture_result_component(target, function, shadow, component);
+        put(b,geo(function,22+component,26,control)|(source_component<<12));
         if(assign(b,dest,component,22+component,(struct value){0}))return -1;
     }
     return b->failed?-1:0;

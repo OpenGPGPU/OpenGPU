@@ -5379,8 +5379,9 @@ static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned st
     const bool fixed_depth_filtering =
         pipe_opengpu_screen_native_fixed_depth_filtering(opengpu_screen_gpu(ctx->base.screen));
     const bool fp32_filtering = pipe_opengpu_screen_native_fp32_filtering(opengpu_screen_gpu(ctx->base.screen));
+    const bool single_row = view->target == PIPE_TEXTURE_1D || view->target == PIPE_TEXTURE_1D_ARRAY;
     if (!valid || !capture_joint_sampler(&ctx->joint_samplers[stage][slot], shadow,
-            view->target == PIPE_TEXTURE_1D, fixed_depth_filtering, fp32_filtering, &binding))
+            single_row, fixed_depth_filtering, fp32_filtering, &binding))
         return false;
     *out = binding;
     return true;

@@ -26,9 +26,16 @@ static inline uint64_t opengpu_gallium_image_plane_offset(const struct opengpu_i
     return level->offset + (uint64_t)plane * level->plane_pitch;
 }
 
+enum { OPENGPU_GALLIUM_TEXTURE_ARRAY_LAYERS = 256 };
+
+static inline bool opengpu_gallium_texture_array_target(enum pipe_texture_target target)
+{
+    return target == PIPE_TEXTURE_1D_ARRAY || target == PIPE_TEXTURE_2D_ARRAY;
+}
+
 static inline bool opengpu_gallium_layer_attachment_target(enum pipe_texture_target target)
 {
-    return target == PIPE_TEXTURE_CUBE || target == PIPE_TEXTURE_2D_ARRAY;
+    return target == PIPE_TEXTURE_CUBE || opengpu_gallium_texture_array_target(target);
 }
 
 /* Transfers use texel coordinates. Interior edges align to complete blocks,
@@ -83,7 +90,7 @@ static inline bool opengpu_gallium_sampled_multisample_layout(const struct pipe_
     if (!opengpu_gallium_sampled_multisample_format(r->format, r->target, r->nr_samples, r->nr_storage_samples, r->bind) ||
         !r->width0 || r->width0 > 2048 || !r->height0 || r->height0 > 2048 ||
         r->depth0 != 1 || r->last_level || !r->array_size ||
-        (r->target == PIPE_TEXTURE_2D ? r->array_size != 1 : r->array_size > 256))
+        (r->target == PIPE_TEXTURE_2D ? r->array_size != 1 : r->array_size > OPENGPU_GALLIUM_TEXTURE_ARRAY_LAYERS))
         return false;
     const unsigned texel_bytes = OPENGPU_TEXTURE_FORMAT_RGBA8_BYTES;
     const unsigned row_pitch = (r->width0 * texel_bytes + 63u) & ~63u;
@@ -142,6 +149,7 @@ static inline bool opengpu_gallium_color_mip_format(enum pipe_format format)
     switch (format) {
     case PIPE_FORMAT_R8_UNORM:
     case PIPE_FORMAT_R8G8_UNORM:
+    case PIPE_FORMAT_R8G8B8_UNORM:
     case PIPE_FORMAT_R10G10B10A2_UNORM:
     case PIPE_FORMAT_R8G8B8A8_SRGB:
     case PIPE_FORMAT_R16_FLOAT:
@@ -178,11 +186,16 @@ static inline bool opengpu_gallium_fragment_mip_format(enum pipe_format format, 
     const bool color = opengpu_gallium_color_mip_format(format) ||
         opengpu_gallium_sample_only_color_mip_format(format);
     const bool depth = opengpu_gallium_depth_texture_format(format) >= 0;
-    const bool rgb8 = format == PIPE_FORMAT_R8G8B8A8_UNORM || format == PIPE_FORMAT_R8G8B8_UNORM;
+    const bool rgba8 = format == PIPE_FORMAT_R8G8B8A8_UNORM;
+    if (opengpu_gallium_texture_array_target(target)) {
+        const int native = opengpu_buffer_sampler_format(format);
+        if (native >= 0 && opengpu_compute_texture_formats[native].kind)
+            return true;
+    }
     if (target == PIPE_TEXTURE_3D)
-        return color || rgb8;
+        return color || rgba8;
     if (opengpu_gallium_layer_attachment_target(target))
-        return color || depth || rgb8;
+        return color || depth || rgba8;
     return (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) && (color || depth);
 }
 
@@ -243,6 +256,7 @@ static inline unsigned opengpu_gallium_sampled_mip_target(enum pipe_texture_targ
     case PIPE_TEXTURE_CUBE: return OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE;
     case PIPE_TEXTURE_CUBE_ARRAY: return OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
     case PIPE_TEXTURE_3D: return OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_3D;
+    case PIPE_TEXTURE_1D_ARRAY:
     case PIPE_TEXTURE_2D_ARRAY: return OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY;
     default: return OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
     }
@@ -257,7 +271,7 @@ static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource
          !opengpu_gallium_color_texture_attachment_format(r->format, r->target, r->nr_samples,
              r->nr_storage_samples, r->bind)) ||
         !r->width0 || r->width0 > 2048 || !r->height0 || r->height0 > 2048 ||
-        !r->array_size || r->array_size > 256 || r->last_level >= 16)
+        !r->array_size || r->array_size > OPENGPU_GALLIUM_TEXTURE_ARRAY_LAYERS || r->last_level >= 16)
         return false;
     const bool cube = r->target == PIPE_TEXTURE_CUBE;
     const bool cube_array = r->target == PIPE_TEXTURE_CUBE_ARRAY;
@@ -266,6 +280,7 @@ static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource
                   r->array_size != 1) : r->depth0 != 1)
         return false;
     if ((r->target == PIPE_TEXTURE_1D && (r->height0 != 1 || r->array_size != 1)) ||
+        (r->target == PIPE_TEXTURE_1D_ARRAY && r->height0 != 1) ||
         (r->target == PIPE_TEXTURE_2D && r->array_size != 1) ||
         (cube && r->array_size != 6) ||
         ((cube || cube_array) && (r->width0 != r->height0 || r->array_size % 6)))

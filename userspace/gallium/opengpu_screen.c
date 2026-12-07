@@ -232,6 +232,10 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return 1;
     case PIPE_CAP_MAX_TEXTURE_2D_SIZE:
         return 2048;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    case PIPE_CAP_MAX_TEXTURE_ARRAY_LAYERS:
+        return opengpu_screen_fragment_textures(screen) ? OPENGPU_GALLIUM_TEXTURE_ARRAY_LAYERS : 0;
+#endif
     case PIPE_CAP_MAX_TEXTURE_3D_LEVELS:
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
         if (opengpu_screen_fragment_textures(screen))
