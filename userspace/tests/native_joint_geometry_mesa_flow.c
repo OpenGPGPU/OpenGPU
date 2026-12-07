@@ -46,6 +46,7 @@ static const char *ordinary_session;
 static bool ordinary_preflight, ordinary_indexed_blend;
 static unsigned ordinary_advanced_blend;
 static bool ordinary_blend_barrier;
+static bool ordinary_followup_sample;
 static unsigned ordinary_draw_index;
 static bool ordinary_compressed_fault;
 static bool ordinary_compressed_recovery;
@@ -188,7 +189,7 @@ static int ordinary_wait(unsigned handle, int *status)
     if (ordinary_preflight || (ordinary_blend_barrier && ordinary_waits == 1))
         return -ETIME;
     const bool fault = ordinary_compressed_fault || (ordinary_compressed_recovery && ordinary_waits == 1);
-    if (ordinary_blend_barrier) {
+    if (ordinary_followup_sample || ordinary_blend_barrier) {
         joint_geometry_live_continuation_draw(session, ordinary_session, ordinary_draw_index, false);
     } else if (ordinary_compressed_recovery) {
         joint_geometry_live_continuation_draw(session, ordinary_session, ordinary_waits - 1, fault);
@@ -1606,6 +1607,14 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         pipe->delete_depth_stencil_alpha_state(pipe, depth_state);
         pipe_surface_reference(&framebuffers[0].zsbuf, NULL);
     }
+    if (ordinary_followup_sample) {
+        pipe->bind_rasterizer_state(pipe, NULL);
+        pipe->bind_gs_state(pipe, NULL);
+        pipe->bind_tes_state(pipe, NULL);
+        pipe->bind_tcs_state(pipe, NULL);
+        pipe->bind_fs_state(pipe, NULL);
+        pipe->bind_vs_state(pipe, NULL);
+    }
     pipe->delete_rasterizer_state(pipe, rast_state);
     void (*destroy[])(struct pipe_context *, void *) = {
         pipe->delete_vs_state, pipe->delete_tcs_state, pipe->delete_tes_state,
@@ -1619,7 +1628,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     pipe_resource_reference(&vertices.resource, NULL);
     pipe_resource_reference(&indices.resource, NULL);
     pipe_resource_reference(&extra.resource, NULL);
-    if (!feedback)
+    if (!feedback && !ordinary_followup_sample)
         printf("ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=%u\n",
             blend_barrier || ordinary_compressed_recovery ? 2u : 1u);
 }
@@ -2053,6 +2062,13 @@ static int sample_preflight_submit(unsigned long ioctl, void *arg)
     return 0;
 }
 
+static int submit_joint_or_sample(unsigned long ioctl, void *arg)
+{
+    if (ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED)
+        return sample_preflight_submit(ioctl, arg);
+    return submit_geometry(ioctl, arg);
+}
+
 static int sample_fixture_wait(unsigned handle, int *status)
 {
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
@@ -2062,7 +2078,7 @@ static int sample_fixture_wait(unsigned handle, int *status)
         native_sample_resolve_live(session, sample_live_directory, resolve_expected.source, resolve_expected.destination);
     else
         native_sample_draw_live(session, sample_live_directory, &sample_live_plan, sample_expected.color,
-            sample_expected.depth);
+            sample_expected.depth, ordinary_followup_sample ? 1 : 0);
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     sample_expected.waits++;
@@ -2722,6 +2738,10 @@ int main(int argc, char **argv)
     const bool feedback = feedback_draw || feedback_live >= 0;
     if ((feedback_draw && !cpu_preflight) || (feedback_live >= 0 && cpu_preflight) || (feedback && gjp3_profile))
         return 2;
+    ordinary_followup_sample = getenv("OPENGPU_TEST_JOINT_THEN_SAMPLE") != NULL;
+    if (ordinary_followup_sample && (cpu_preflight || ordinary_domain < 0 || !advanced_blend || feedback ||
+        getenv("OPENGPU_TEST_ADVANCED_BLEND_BARRIER")))
+        return 2;
     enum patch_recipe patch = PATCH_DEFAULT;
     if (full_patch_preflight || full_patch_run)
         patch = PATCH_FULL;
@@ -2754,7 +2774,7 @@ int main(int argc, char **argv)
     native_original_allocate = allocate;
     native_original_close = close_original;
     native_original_refcount = references;
-    resource_ioctl = submit_geometry;
+    resource_ioctl = ordinary_followup_sample ? submit_joint_or_sample : submit_geometry;
     if (ordinary_domain >= 0 || feedback_link) {
         if (feedback_link)
             check_feedback_link(pipe, argv[1]);
@@ -2762,6 +2782,15 @@ int main(int argc, char **argv)
             submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight, attribute_capacity,
                 patch, feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append, texture_recipe,
                 blend_domain >= 0, advanced_blend, varying_capacity);
+        if (ordinary_followup_sample) {
+            const struct opengpu_native_sample_runtime *runtime = opengpu_screen_sample_runtime(screen);
+            assert(runtime && opengpu_native_sample_center_coverage(&runtime->limits) && pipe->set_min_samples);
+            sample_live_directory = argv[3];
+            native_sync_wait = sample_fixture_wait;
+            sample_draw_case(pipe, "userspace/tests/native_sample_essl", 4, SAMPLE_DRAW_QUALIFIERS, ~0u);
+            assert(sample_expected.submits == 1 && sample_expected.waits == 1);
+            puts("GALLIUM_JOINT_THEN_SAMPLE_DUT_CLEANUP records=2");
+        }
         pipe->destroy(pipe);
         screen->destroy(screen);
         assert(!native_kernel_session_destroy(session));

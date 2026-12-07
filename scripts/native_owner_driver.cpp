@@ -4,6 +4,7 @@
 #include "native_sample_owner_runtime.hpp"
 #endif
 #include <cstdlib>
+#include <type_traits>
 
 static std::chrono::milliseconds native_response_timeout() {
   const char *text=std::getenv("OPENGPU_NATIVE_HOST_TIMEOUT");
@@ -89,14 +90,20 @@ int main(int argc,char **argv) {
     }
     const bool joint=mode=="--active-joint-owner-series";
     const bool continuation=mode=="--active-joint-geometry-continuation";
-    const bool joint_geometry=mode=="--active-joint-geometry-owner-series" || continuation;
+#ifdef OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE
+    const bool joint_then_sample=mode=="--active-joint-then-sample";
+#else
+    constexpr bool joint_then_sample=false;
+#endif
+    const bool joint_geometry=mode=="--active-joint-geometry-owner-series" || continuation || joint_then_sample;
     if(mode=="--active-series" || mode=="--active-owner-series" || joint || joint_geometry) {
       const bool cleanup=mode!="--active-series";
       require(argc==6,"usage: native_owner_driver --active[-owner|-joint-owner|-joint-geometry-owner]-series "
-          "UNION.memory NEW_OUTPUT_DIR SESSION_DIR COUNT (or --active-joint-geometry-continuation with count 2)");
+          "UNION.memory NEW_OUTPUT_DIR SESSION_DIR COUNT (or --active-joint-geometry-continuation/"
+          "--active-joint-then-sample with count 2)");
       size_t used=0;const auto count=std::stoull(argv[5],&used);
       require(used==std::string(argv[5]).size() && count>=((joint || joint_geometry)?1u:2u) && count<=0xffffffffu,"invalid active record count");
-      require(!continuation || count==2,"joint geometry continuation requires two original draws");
+      require(!(continuation || joint_then_sample) || count==2,"joint geometry continuation requires two original draws");
       const std::filesystem::path output=argv[3],session=argv[4];
       require(std::filesystem::is_directory(session) && !std::filesystem::is_symlink(session),"invalid active session directory");
       require(!std::filesystem::exists(output),"owner replay output already exists");
@@ -109,6 +116,15 @@ int main(int argc,char **argv) {
         Simulation sim(argc,argv);
         sim.reset(joint || joint_geometry ? Simulation::SramPresence::functional : Simulation::SramPresence::required);
         Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
+#ifdef OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE
+        if constexpr(std::decay_t<decltype(first)>::geometry_completion) {
+          if(joint_then_sample) {
+            active_joint_then_sample(sim,agent,bus,memory,first,output,session,response_timeout);
+            sim.model->final();
+            return;
+          }
+        }
+#endif
         PtePages pte;
         const auto [read_faults,write_faults]=active_records(sim,agent,bus,memory,output,session,first,count,std::cout,
           response_timeout,cleanup?&pte:nullptr,continuation);

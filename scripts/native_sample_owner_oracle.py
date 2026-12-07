@@ -14,7 +14,7 @@ from compute_owner_oracle import SparseMemory
 from compute_owner_protocol import required_flags, uint
 from native_sample_owner_protocol import profile_bytes
 from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE,
-                                     SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE)
+                                     SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_JOINT_GEOMETRY_PROFILE)
 
 ROOT = Path(__file__).resolve().parents[1]
 ALPHA_COVERAGE_CASE = 'alpha-to-coverage'
@@ -409,7 +409,8 @@ def qualifier_draw_sample(slot, x, y, sample, samples, clear):
 
 
 def verify_gallium_draw(initial, returned, description, programs, capture_data, observed_profile, *,
-                        masked=False, pixel_mask=False, discard=False, qualifier_samples=None, owner_profile=None):
+                        masked=False, pixel_mask=False, discard=False, qualifier_samples=None, owner_profile=None,
+                        identity=GALLIUM_SAMPLE_IDENTITY):
     """Check an indexed Gallium draw with two MRTs and packed depth."""
     if pixel_mask:
         profile, version, raster, mask_in, covered, rgba8 = SAMPLE_PIXEL_MASK_PROFILE, 8, 0x1b, 11, 0b0010, '404040bf'
@@ -422,7 +423,8 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
     qualifiers = qualifier_samples is not None
     samples = qualifier_samples if qualifiers else 4
     if qualifiers:
-        require(owner_profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE),
+        require(owner_profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE,
+                                  SAMPLE_JOINT_GEOMETRY_PROFILE),
                 'mixed interpolation requires the supported fragment interpolation program')
         profile = owner_profile
     mode = {1: 0, 2: 1, 4: 2}[samples]
@@ -432,7 +434,7 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
     job = space.read(registers[0xf4], 512)
     draw_va, draw_count = struct.unpack_from('<2I', job, 16 * 4)
     require(struct.unpack_from('<3I', job) == (0x474e4a02, 512, 2) and draw_count == 1 and
-            struct.unpack_from('<3I', job, 24 * 4) == GALLIUM_SAMPLE_IDENTITY,
+            struct.unpack_from('<3I', job, 24 * 4) == identity,
             'wrong ordinary Gallium sample job')
     frame = space.read(struct.unpack_from('<I', job, 21 * 4)[0], 2048)
     draw = space.read(draw_va, 2048)

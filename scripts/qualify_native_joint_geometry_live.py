@@ -14,7 +14,8 @@ import uuid
 
 from build_native_flashsim import digest
 from build_native_joint_geometry_live_producer import producer_sources
-from compute_owner_protocol import strict_json
+from compute_owner_oracle import verify_continued_memory
+from compute_owner_protocol import strict_json, uint
 from native_graphics_uniform_oracle import SparseMemory, require
 from native_joint_geometry_live_oracle import (
     FRAGMENT_READ_FAULT, PATCH_REPLY_FAILURES, PATCH_REPLY_RECOVERY, PATCH_REPLY_SOURCES, READ_FAULT_MODES, RECORDS,
@@ -36,8 +37,10 @@ from native_joint_geometry_mesa_oracle import (
     verify_texture_extent_programs,
 )
 from native_sample_graphics_controller import wait_cleanup
+from native_sample_graphics_protocol import admission_bytes
 from native_sample_owner_controller import atomic, regular, wait_file
-from native_sample_owner_protocol import profile_bytes
+from native_sample_owner_oracle import capture as sample_capture, verify_gallium_draw
+from native_sample_owner_protocol import held_bytes as sample_held_bytes, profile_bytes, retired_bytes as sample_retired_bytes
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
 from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_PROFILE
 from prepare_joint_geometry_verilator import (
@@ -107,7 +110,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
                    producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False, texture_extents=False,
-                   varying_capacity=False):
+                   varying_capacity=False, joint_then_sample=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     if producer_memory_mib is None:
@@ -146,6 +149,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             environment['OPENGPU_TEST_ADVANCED_BLEND_SRGB'] = '1'
         if advanced_barrier:
             environment['OPENGPU_TEST_ADVANCED_BLEND_BARRIER'] = '1'
+    if joint_then_sample:
+        environment['OPENGPU_TEST_JOINT_THEN_SAMPLE'] = '1'
     if mesa_root is not None:
         dependencies = mesa_root / 'depends'
         mesa, build, sdk = (dependencies / path for path in ('mesa', 'mesa-build', 'aarch64-root'))
@@ -424,6 +429,57 @@ def check_producer_build(directory, identities, *, sanitize=True, mesa=False, ve
                        (directory / 'build/producer-build.json', executable)})
 
 
+def exchange_followup_sample(session, results, bridge, running, profile, identities, timeout,
+                             previous, satp, first_command, identity):
+    stem = 'record-1'
+    upload = session / (stem + '.append.memory')
+    mappings = session / (stem + '.append.ptes')
+    packet = session / (stem + '.capture')
+    layout = session / 'draw-inputs.json'
+    programs = (session / 'original-vs.words', session / 'original-fs.words')
+    baseline = results / (stem + '.before.memory')
+    for path in (upload, mappings, packet, layout, baseline, *programs):
+        wait_file(path, bridge, running, timeout)
+        identities[path] = digest(regular(path))
+    data, description = packet.read_bytes(), strict_json(layout)
+    sources = tuple(path.read_bytes() for path in programs)
+    owner = SAMPLE_JOINT_GEOMETRY_PROFILE
+    command, regs, writable = sample_capture(data, profile, owner_profile=owner)
+    require(command != first_command and regs[0x14c] == regs[0x150] == satp,
+            'follow-up sample capture changed its Sv32 context or reused the joint command')
+    with SparseMemory(previous) as old, SparseMemory(upload) as added, SparseMemory(baseline) as before:
+        verify_continued_memory(old, added, before, mappings.read_bytes(), satp)
+        require(all(start >= added.ranges[0][0] for start, _ in writable),
+                'follow-up sample draw acquired write authority over the retired draw')
+        verify_gallium_draw(before, None, description, sources, data, profile,
+                            qualifier_samples=4, owner_profile=owner, identity=identity)
+    check_inputs(identities)
+    atomic(session / (stem + '.admit'), admission_bytes(data))
+
+    held_path = session / (stem + '.held.json')
+    wait_file(held_path, bridge, running, timeout)
+    held = strict_json(held_path)
+    require(held.get('commandId') == command and held.get('gnx', [])[6:9] == list(identity),
+            'follow-up sample completion changed its expected context, pass or generation')
+    atomic(session / (stem + '.held.response'), sample_held_bytes(held, owner_profile=owner, record=1))
+    retired_path = session / (stem + '.retired.json')
+    result = results / (stem + '.memory')
+    for path in (retired_path, session / (stem + '.retire'), result):
+        wait_file(path, bridge, running, timeout)
+        identities[path] = digest(regular(path))
+    retired = strict_json(retired_path)
+    response = sample_retired_bytes(retired, held, owner_profile=owner, record=1)
+    require(uint(retired.get('serviceCycles'), 64) > 0 and uint(retired.get('writeBusBytes'), 64) > 0,
+            'follow-up sample draw did not observe service and output writes')
+    with SparseMemory(baseline) as before, SparseMemory(result) as after:
+        verify_gallium_draw(before, after, description, sources, data, profile,
+                            qualifier_samples=4, owner_profile=owner, identity=identity)
+    check_inputs(identities)
+    atomic(session / (stem + '.retired.response'), response)
+    print(f'Original Mesa sample record 1 retired in {retired["serviceCycles"]} service cycles', flush=True)
+    return retired
+
+
 def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False,
              uniform_recovery=False, uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
              instance_divisor=False, pixel_mask=False, abi10_profile=False, ordinary_domain=None,
@@ -435,7 +491,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              multisample_textures=False, border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
              compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
              indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
-             wide_raster_shape=None, polygon_offset=False, texture_extents=False, varying_capacity=False):
+             wide_raster_shape=None, polygon_offset=False, texture_extents=False, varying_capacity=False,
+             sample_followup_profile=None):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -459,6 +516,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          advanced_barrier=advanced_barrier, polygon_offset=polygon_offset)
         else:
             context, rows = original_records(inputs, initial, recovery=recovery)
+    if sample_followup_profile is not None:
+        require(len(rows) == 1, 'sample follow-up requires one original joint draw')
     identities.update({path: digest(path) for path in (layout, memory, first)})
     running = start(memory, results, session)
 
@@ -546,6 +605,9 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         require(regs[0x14c] == original_satp, 'compressed recovery changed its Sv32 root or ASID')
                     else:
                         original_satp = regs[0x14c]
+                if sample_followup_profile is not None:
+                    original_satp = regs[0x14c]
+                    require(regs[0x150] == original_satp, 'joint draw used different vector and instruction roots')
                 tags = {command, pair.command} if pair else {command}
                 require(not tags & commands, 'geometry or compute command identity was reused')
                 owned_writable((row,) if advanced_barrier else rows, row, writable)
@@ -737,14 +799,22 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 producer = 'Original Mesa' if mesa else 'Synthetic'
                 print(f'{producer} geometry record {index} retired in {retired["serviceCycles"]} service cycles',
                       flush=True)
+        count = len(rows)
+        if sample_followup_profile is not None:
+            identity = (context, rows[0]['pass'] + 1, rows[0]['generation'] + 1)
+            sample_retired = exchange_followup_sample(
+                session, results, bridge, running, sample_followup_profile,
+                identities, timeout, previous, original_satp, command, identity)
+            retired_records.append(sample_retired)
+            count += 1
         check_inputs(identities)
-        atomic(session / 'oracle-authorized.response', b'OGJBA001' + struct.pack('<I', len(rows)))
+        atomic(session / 'oracle-authorized.response', b'OGJBA001' + struct.pack('<I', count))
         wait_cleanup(session / 'cleanup.json', bridge, running, timeout)
-        cleanup_checked(strict_json(session / 'cleanup.json'), len(rows))
-        require(running.wait(timeout=timeout) == 0, 'DUT rejected synthetic geometry cleanup')
+        cleanup_checked(strict_json(session / 'cleanup.json'), count)
+        require(running.wait(timeout=timeout) == 0, 'DUT rejected native context cleanup')
         check_inputs(identities)
-        atomic(session / 'final-authorized.response', b'OGJOK001' + struct.pack('<I', len(rows)))
-        require(bridge.wait(timeout=timeout) == 0, 'synthetic producer rejected final release')
+        atomic(session / 'final-authorized.response', b'OGJOK001' + struct.pack('<I', count))
+        require(bridge.wait(timeout=timeout) == 0, 'native producer rejected final release')
         return retired_records
     finally:
         stop_group(running)
@@ -800,13 +870,15 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         compressed_recovery=False, compressed_format_set=None,
         indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
         verilator=False, producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False,
-        texture_extents=False, varying_capacity=False):
+        texture_extents=False, varying_capacity=False, joint_then_sample=False):
     sampler_arrays = sampler_arrays or varying_capacity
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
                         compressed_textures or texture_extents)
     gjp5 = checked_textures or indexed_blend or advanced_blend is not None
     require(not advanced_barrier or advanced_blend, 'framebuffer blend barrier requires original advanced draws')
+    require(not joint_then_sample or (verilator and advanced_blend and ordinary_domain is not None and not advanced_barrier),
+            'sample follow-up requires one original GJP5 advanced blend draw on the shared Verilator model')
     require(not verilator or gjp5, 'the Verilator executor requires a GJP5 replay')
     require(not wide_raster_shape or (wide_raster_shape in ('point', 'line') and verilator and
                                      gather_textures and ordinary_domain is not None),
@@ -900,7 +972,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             'feedback capture requires one original GJP4 domain')
     require(uniform_stage in UNIFORM_TARGETS and (uniform_recovery or uniform_stage == 'gs'),
             'unsupported original uniform recovery stage')
-    if paired_recovery:
+    if joint_then_sample:
+        count, success = 2, 'GALLIUM_JOINT_THEN_SAMPLE_DUT_CLEANUP records=2'
+    elif paired_recovery:
         count, success = PAIRED_RECOVERY_RECORDS, MESA_PAIRED_RECOVERY_SUCCESS
     elif cross_context:
         count, success = CONTEXT_SWITCH_RECORDS, MESA_CONTEXT_SWITCH_SUCCESS
@@ -971,6 +1045,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     build, dut, require_advanced_blend=model_advanced_blend)
             else:
                 executable, identities = driver_qualification(build, dut)
+            require(not joint_then_sample or model_sample_transport,
+                    'sample follow-up requires checked GJP5 and GSS6 discovery on one model')
+            sample_followup_profile = strict_json(regular(build / 'sample-profile.json')) if joint_then_sample else None
             identities.update({path: digest(path) for path in producer_sources()})
             identities.update({ROOT / name: digest(ROOT / name) for name in
                                ('scripts/qualify_native_joint_geometry_live.py',
@@ -1014,14 +1091,18 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     border_textures=border_textures, sampler_arrays=sampler_arrays, indexed_blend=indexed_blend,
                     advanced_blend=advanced_blend, advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
                     producer_memory_mib=producer_memory_mib, wide_raster_shape=wide_raster_shape,
-                    polygon_offset=polygon_offset, texture_extents=texture_extents, varying_capacity=varying_capacity)
+                    polygon_offset=polygon_offset, texture_extents=texture_extents, varying_capacity=varying_capacity,
+                    joint_then_sample=joint_then_sample)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
                     nonlocal running
                     feedback_mode = '--active-joint-feedback-append' if feedback_append else '--active-joint-feedback'
-                    geometry_mode = ('--active-joint-geometry-continuation' if advanced_barrier or compressed_recovery else
-                                     '--active-joint-geometry-owner-series')
+                    geometry_mode = '--active-joint-geometry-owner-series'
+                    if joint_then_sample:
+                        geometry_mode = '--active-joint-then-sample'
+                    elif advanced_barrier or compressed_recovery:
+                        geometry_mode = '--active-joint-geometry-continuation'
                     args = ([executable, feedback_mode, memory, results, session] if feedback_capture else
                             [executable, geometry_mode, memory, results, session, str(count)])
                     running = subprocess.Popen(args, stdout=run_log,
@@ -1058,7 +1139,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        border_textures=border_textures, sampler_arrays=sampler_arrays,
                                        indexed_blend=indexed_blend, advanced_blend=advanced_blend,
                                        advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
-                                       texture_extents=texture_extents, varying_capacity=varying_capacity)
+                                       texture_extents=texture_extents, varying_capacity=varying_capacity,
+                                       sample_followup_profile=sample_followup_profile)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -1171,6 +1253,8 @@ def main():
     parser.add_argument('--advanced-blend-srgb', action='store_true')
     parser.add_argument('--advanced-blend-barrier', action='store_true',
                         help='blend twice into the same frame across a Gallium framebuffer barrier')
+    parser.add_argument('--joint-then-sample', action='store_true',
+                        help='follow one original advanced draw with a 4x sample-qualified Gallium draw in the same context')
     fixture.add_argument('--ordinary-sampler-arrays', choices=MESA_DOMAINS,
                          help='replay Gallium stage sampler arrays on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-sampler-array-attributes', choices=MESA_DOMAINS,
@@ -1271,6 +1355,9 @@ def main():
     advanced_blend = (args.advanced_blend_equation or 'multiply') if args.ordinary_advanced_blend else None
     if not advanced_blend and (args.advanced_blend_equation or args.advanced_blend_srgb or args.advanced_blend_barrier):
         parser.error('advanced blend options require --ordinary-advanced-blend')
+    if args.joint_then_sample and (not (args.verilator and advanced_blend) or
+                                  args.advanced_blend_barrier or args.build_only):
+        parser.error('--joint-then-sample requires --verilator and one --ordinary-advanced-blend draw')
     if args.reuse_shared_model and not (args.build_only and args.shared_model):
         parser.error('--reuse-shared-model requires --build-only and --shared-model')
     if args.shard_cache is not None and not args.build_only:
@@ -1394,8 +1481,11 @@ def main():
         advanced_srgb=args.advanced_blend_srgb, advanced_barrier=args.advanced_blend_barrier, verilator=args.verilator,
         producer_memory_mib=args.producer_memory_mib, wide_raster_shape=args.wide_raster_shape,
         polygon_offset=args.polygon_offset, texture_extents=texture_extents,
-        varying_capacity=args.ordinary_varying_capacity)
-    if indexed_blend:
+        varying_capacity=args.ordinary_varying_capacity, joint_then_sample=args.joint_then_sample)
+    if args.joint_then_sample:
+        print('Original Gallium PATCHES and sample-qualified draws verified pixels, retained memory, '
+              'and acknowledged retirement and cleanup in one protected context.')
+    elif indexed_blend:
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified indexed blend, '
               'four mixed-format multisampled attachments, allocation guards and acknowledged retirement on GJP5.')
     elif args.advanced_blend_barrier:

@@ -77,6 +77,51 @@ inline void admit_sample_capture(const std::filesystem::path &path,const std::fi
   require(admission.peek()==EOF,"sample admission has trailing bytes");
 }
 
+inline SampleCapture continue_sample_record(Memory &memory,PtePages &pte,const Agent &agent,
+    const Capture &previous,const std::filesystem::path &output,const std::filesystem::path &session,
+    std::chrono::milliseconds timeout,unsigned index) {
+  const auto stem="record-"+std::to_string(index);
+  const auto data=subsequent_sample_capture(session/(stem+".capture"),session,timeout);
+  std::istringstream parsed(data);
+  auto capture=SampleCapture::read(parsed,true);
+  const auto satp=owner_enqueued_satp(capture);
+  require(satp==owner_enqueued_satp(previous) && capture.command_id!=previous.command_id && agent.drained(),
+    "continued sample command must follow its original draw in the same drained context");
+  append_joint_memory(memory,pte,satp,session,session/(stem+".append.memory"),
+    session/(stem+".append.ptes"),timeout);
+  const auto baseline=output/(stem+".before.memory");
+  const auto temporary=baseline.string()+".tmp";
+  memory.write(temporary);
+  std::filesystem::rename(temporary,baseline);
+  admit_sample_capture(session/(stem+".admit"),session,timeout,index,data);
+  return capture;
+}
+
+template<class Sim>
+void run_sample_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,PtePages &pte,
+    const ProfileObservation &profile,const SampleCapture &capture,const std::filesystem::path &output,
+    const std::filesystem::path &session,std::chrono::milliseconds timeout,unsigned index,unsigned count,
+    native_frame::ExecutionProgress *progress) {
+  const auto stem="record-"+std::to_string(index);
+  match_profile(capture,profile);
+  verify_readonly(memory,memory,capture.writable);
+  pte.observe(memory,capture);
+  if(progress)progress->begin(stem,index+1,count,capture.max_cycles,
+    native_frame::progress_counters(0,bus.cycles,agent.traffic));
+  auto held=hold_record(sim,agent,bus,memory,capture,true,progress);
+  atomic_json(session/(stem+".held.json"),[&](auto &out){
+    sample_receipt_json(out,held.result,capture.command_id,bus.cycles,false,index);
+  });
+  wait_input(session/(stem+".retire"),session,timeout);
+  const auto retirement=Retirement::read((session/(stem+".retire")).string());
+  const auto result=retire_record(sim,agent,bus,memory,capture,held,&retirement);
+  memory.write((output/(stem+".memory")).string());
+  atomic_json(session/(stem+".retired.json"),[&](auto &out){
+    sample_receipt_json(out,result,capture.command_id,bus.cycles,true,index);
+  });
+  if(progress)progress->finish(native_frame::progress_counters(result.cycles,bus.cycles,agent.traffic));
+}
+
 template<class Sim>
 void active_sample_owner(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
     const SampleCapture &first,const std::filesystem::path &output,const std::filesystem::path &session,
@@ -88,45 +133,30 @@ void active_sample_owner(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memor
   std::optional<native_frame::ExecutionProgress> progress;
   if(continued)progress.emplace(output);
   PtePages pte;
-  for(unsigned index=0;index<count;index++) {
-    const auto stem="record-"+std::to_string(index);
-    auto capture=first;
-    if(index) {
-      const auto data=subsequent_sample_capture(session/(stem+".capture"),session,timeout);
-      std::istringstream parsed(data);
-      capture=SampleCapture::read(parsed,true);
-      const auto satp=owner_enqueued_satp(capture);
-      require(satp==owner_enqueued_satp(first) && capture.command_id!=first.command_id && agent.drained(),
-        "second OpenGL command must follow its original draw in the same drained context");
-      append_joint_memory(memory,pte,satp,session,session/(stem+".append.memory"),
-        session/(stem+".append.ptes"),timeout);
-      const auto baseline=output/(stem+".before.memory");
-      const auto temporary=baseline.string()+".tmp";
-      memory.write(temporary);
-      std::filesystem::rename(temporary,baseline);
-      admit_sample_capture(session/(stem+".admit"),session,timeout,index,data);
-    }
-    match_profile(capture,profile);
-    verify_readonly(memory,memory,capture.writable);
-    pte.observe(memory,capture);
-    if(progress)progress->begin(stem,index+1,count,capture.max_cycles,
-      native_frame::progress_counters(0,bus.cycles,agent.traffic));
-    auto held=hold_record(sim,agent,bus,memory,capture,true,progress?&*progress:nullptr);
-    atomic_json(session/(stem+".held.json"),[&](auto &out){
-      sample_receipt_json(out,held.result,capture.command_id,bus.cycles,false,index);
-    });
-    wait_input(session/(stem+".retire"),session,timeout);
-    const auto retirement=Retirement::read((session/(stem+".retire")).string());
-    const auto result=retire_record(sim,agent,bus,memory,capture,held,&retirement);
-    memory.write((output/(stem+".memory")).string());
-    atomic_json(session/(stem+".retired.json"),[&](auto &out){
-      sample_receipt_json(out,result,capture.command_id,bus.cycles,true,index);
-    });
-    if(progress)progress->finish(native_frame::progress_counters(result.cycles,bus.cycles,agent.traffic));
+  run_sample_record(sim,agent,bus,memory,pte,profile,first,output,session,timeout,0,count,progress?&*progress:nullptr);
+  if(continued) {
+    const auto second=continue_sample_record(memory,pte,agent,first,output,session,timeout,1);
+    run_sample_record(sim,agent,bus,memory,pte,profile,second,output,session,timeout,1,count,&*progress);
   }
   const auto expected_write_faults=after_retirement?after_retirement():0;
   // The live producer may request PTE release only after the controller has
   // independently checked stored samples, images, GNY2 and all original bytes.
   cleanup_records(sim,agent,bus,memory,session,pte,count,timeout,0,expected_write_faults);
+}
+
+template<class Sim>
+void active_joint_then_sample(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
+    const JointGeometryCapture &first,const std::filesystem::path &output,const std::filesystem::path &session,
+    std::chrono::milliseconds timeout) {
+  require(!first.companion && !first.cancel_read && !first.write_fault &&
+    first.uniform_read_fault==JointUniformReadFault::none && !first.patch_status,
+    "shared-context replay requires an ordinary successful joint geometry draw");
+  const auto profile=probe_sample_profile(sim,agent,bus);
+  PtePages pte;
+  const auto [read_faults,write_faults]=active_records(sim,agent,bus,memory,output,session,first,1,std::cout,timeout,&pte);
+  const auto second=continue_sample_record(memory,pte,agent,first,output,session,timeout,1);
+  native_frame::ExecutionProgress progress(output);
+  run_sample_record(sim,agent,bus,memory,pte,profile,second,output,session,timeout,1,2,&progress);
+  cleanup_records(sim,agent,bus,memory,session,pte,2,timeout,read_faults,write_faults);
 }
 } // namespace native_owner

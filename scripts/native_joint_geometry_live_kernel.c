@@ -34,6 +34,8 @@ static struct {
     dma_addr_t frontier;
 } live_feedback;
 
+static void live_prepare_continuation(struct native_kernel_session *s, const char *directory, unsigned index);
+
 #ifdef OPENGPU_MESA_JOINT_GEOMETRY
 static void live_publish_append(struct native_kernel_session *s, dma_addr_t frontier,
     const char *uploads, const char *mappings);
@@ -142,9 +144,11 @@ static void sample_live_program(FILE *layout, struct native_kernel_session *sess
 }
 
 void native_sample_draw_live(struct native_kernel_session *session, const char *directory,
-    const struct drm_opengpu_native_draw_plan *plan, const unsigned colors[2], unsigned depth)
+    const struct drm_opengpu_native_draw_plan *plan, const unsigned colors[2], unsigned depth, unsigned index)
 {
     live_set_directory(directory);
+    if (index)
+        live_prepare_continuation(session, directory, index);
     char path[4096], *temporary;
     live_path(path, "draw-inputs.json");
     FILE *f = native_mmio_file(path, &temporary);
@@ -164,8 +168,14 @@ void native_sample_draw_live(struct native_kernel_session *session, const char *
     }
     sample_original_allocation(f, session, depth);
     fputc(']', f);
-    publish_sample_inputs(session, 0, f, path, temporary);
-    live_run_record(session);
+    publish_sample_inputs(session, index, f, path, temporary);
+    if (!index) {
+        live_run_record(session);
+        return;
+    }
+    live_sample_capture(session, index);
+    live_sample_observe(session, index);
+    joint_geometry_live_finish(session, index + 1);
 }
 
 static void sample_buffer_view(FILE *f, struct native_kernel_session *session,
@@ -968,22 +978,27 @@ void joint_geometry_live_finish(struct native_kernel_session *session, unsigned 
     live_end(f);
 }
 
-void joint_geometry_live_continuation_draw(struct native_kernel_session *session, const char *directory,
-    unsigned index, bool fragment_read_fault)
+static void live_prepare_continuation(struct native_kernel_session *session, const char *directory, unsigned index)
 {
     static dma_addr_t frontier;
-    live_require(index < 2 && session->record_count == index + 1 &&
-        (!fragment_read_fault || index == 0), "invalid joint geometry continuation record");
+    live_require(index < 2 && session->record_count == index + 1, "invalid continuation record");
     if (index == 0) {
-        live_require(!frontier, "duplicate first continued geometry draw");
+        live_require(!frontier, "duplicate first continued draw");
         joint_geometry_live_export(session, directory);
         frontier = next_dma;
     } else {
         const struct native_kernel_record *previous = native_session_record(session, 0);
-        live_require(index == 1 && frontier && previous && previous->verified &&
-            !previous->freed, "joint geometry continuation requires a retired first draw");
+        live_require(frontier && previous && previous->verified && !previous->freed,
+            "continuation requires a retired first draw with retained leases");
         live_publish_append(session, frontier, "record-1.append.memory", "record-1.append.ptes");
     }
+}
+
+void joint_geometry_live_continuation_draw(struct native_kernel_session *session, const char *directory,
+    unsigned index, bool fragment_read_fault)
+{
+    live_require(!fragment_read_fault || index == 0, "geometry continuation permits only an initial read fault");
+    live_prepare_continuation(session, directory, index);
     char name[96], path[4096];
     snprintf(name, sizeof(name), "record-%u.capture", index);
     live_path(path, name);
