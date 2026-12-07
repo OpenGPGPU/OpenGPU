@@ -170,7 +170,7 @@ SAMPLE_GENERATED_INCLUDES = frozenset((
        'drain', 'irq', 'enable_irqs', 'quiesce', 'kick', 'set_satp', 'activate_locked',
        'busy', 'wait_idle', 'activate', 'enable', 'flush', 'flush_asid', 'disable',
         'submit', 'invalidate', 'joint_scope', 'joint_profile', 'joint_submit',
-        'joint_geometry_profile', 'joint_geometry_submit', 'feedback_submit'))))
+        'joint_geometry_profile', 'joint_geometry_submit', 'feedback_submit', 'binned_feedback'))))
 SAMPLE_PRODUCER_ROOTS = (
     'scripts/native_sample_live_producer.c', 'scripts/native_sample_submit_producer.c',
     'driver/opengpu_native_frame.c', 'driver/opengpu_native_frame_internal.h',
