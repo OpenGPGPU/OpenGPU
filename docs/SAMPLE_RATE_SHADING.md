@@ -884,10 +884,11 @@ scissored GLES resolve at 2× and 4×.
 The 4×4 triangle starts at window X = 5/8. The center of the first column
 lies outside the primitive, while the high-X samples lie inside it.
 Separate channels expose the center, sample and centroid locations, an
-explicitly selected sample and a position-dependent offset. The device
-oracle checks the four color attachments, packed depth, resolve pixels,
-allocation guards and retirement on the shared GSS6/GJP6 model. Device
-replay is pending.
+explicitly selected sample and a position-dependent offset. The 4× replay
+on the assertion-enabled dual-CU GSS6/GJP6 model at `bd1dfe20b` matched all
+four color attachments, packed depth, GLES resolve readback, and allocation
+guards. The draw and resolve retired in one context and cleanup was
+acknowledged. The 1× and 2× device checks are pending.
 
 ```sh
 for samples in 1 2 4; do
@@ -911,10 +912,11 @@ two sets of shader inputs. [OES sample shading](https://registry.khronos.org/Ope
 
 Linux ASan/UBSan preflight checked the original protected draw and resolve
 at both minimums. The minimum of 0 submitted pixel-frequency ABI4. The
-minimum of 0.5 submitted ABI6, which evaluates all covered samples. The
-device oracle distinguishes pixel-center from sample-location evaluation
-in the four color attachments and in the GLES resolve readback. It also
-checks depth, guards, retirement and cleanup. Device replay is pending.
+minimum of 0.5 submitted ABI6, which evaluates all covered samples. Both
+4× device replays passed on the shared dual-CU model at `bd1dfe20b`.
+Independent checks distinguished pixel-center from sample-location
+evaluation in the four color attachments and resolved GLES pixels. Packed
+depth, allocation guards, retirement and cleanup also matched.
 
 ```sh
 for fraction in zero half; do
@@ -947,7 +949,7 @@ interpolation. The protected path rejected the same shader with an absent
 or unknown interpolation version. The prepared geometry component executed all four
 interpolation instructions with geometry builtins.
 
-The assertion-enabled two-CU GSS6/GJP6 executable from `9dd42fade` replayed
+The assertion-enabled two-CU GSS6/GJP6 executable from `bd1dfe20b` replayed
 both original Gallium draws in one protected context. The ABI7 isoline
 PATCHES draw retired in 103,805 service cycles and the ordinary 4× draw
 retired in 43,739. Independent pixels, the retained original GEMs, allocation
