@@ -129,6 +129,7 @@ static inline int opengpu_gallium_compressed_sampler_format(enum pipe_format for
 static inline bool opengpu_gallium_color_mip_format(enum pipe_format format)
 {
     switch (format) {
+    case PIPE_FORMAT_R10G10B10A2_UNORM:
     case PIPE_FORMAT_R8G8B8A8_SRGB:
     case PIPE_FORMAT_R16_FLOAT:
     case PIPE_FORMAT_R16G16_FLOAT:
