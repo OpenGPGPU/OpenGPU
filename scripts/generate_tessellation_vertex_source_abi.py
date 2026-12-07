@@ -66,7 +66,12 @@ def generate(directory=None):
     gnd = json.loads((directory / 'native-binned-graphics-v1.json').read_text())['draw']
     if (gnd['magic'], gnd['words'], gnd['bytes']) != ('0x474e4401', 512, 2048):
         raise ValueError('unexpected original GND1')
-    array('opengpu_gvs_draw_word_rules', rules([dict(name=f'header{i}', word=i, bits=32, signed=False) for i in range(3)] + gnd['fields'], 512))
+    draw_header = [dict(name=f'header{i}', word=i, bits=32, signed=False) for i in range(3)]
+    draw_rules = rules(draw_header + gnd['fields'], 512)
+    # GVS embeds the original GND1 draw contract. Its header words 8 through
+    # 15 remain reserved when the layered draw path uses them for extensions.
+    draw_rules[8:16] = [0] * 8
+    array('opengpu_gvs_draw_word_rules', draw_rules)
     old = {record['domain']: record for record in uniforms['records']}
     records = sequence['records']
     if [(r['domain'], r['magic'], r['version'], r['uniformVersion']) for r in records] != [
