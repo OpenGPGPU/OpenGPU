@@ -59,6 +59,7 @@ static struct opengpu_native_sample_runtime sample_profile;
 static struct {
     unsigned sample_mode, fragment_version, interpolation_version, raster_mask, color[2], depth, vertex, indices;
     unsigned submits, waits, syncobj;
+    uint64_t linear_mask;
     bool coverage, qualifiers, forced_interpolation;
 } sample_expected;
 static struct {
@@ -2103,6 +2104,8 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
     const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
     const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
     assert(request->version == 2 && request->plan_count == 1 && request->out_syncobj);
+    const unsigned linear = OPENGPU_NATIVE_BINNED_DRAW_LINEARMASK_WORD;
+    assert(((uint64_t)draw->words[linear] | (uint64_t)draw->words[linear + 1] << 32) == sample_expected.linear_mask);
     assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD] == sample_expected.fragment_version &&
            state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_SAMPLEMODE_WORD] == sample_expected.sample_mode &&
            state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD] ==
@@ -2302,6 +2305,7 @@ enum sample_draw_variant {
     SAMPLE_DRAW_DISCARD,
     SAMPLE_DRAW_QUALIFIERS,
     SAMPLE_DRAW_FORCED_QUALIFIERS,
+    SAMPLE_DRAW_SCREEN_LINEAR,
 };
 
 static void sample_draw_case(struct pipe_context *pipe, const char *directory, unsigned samples, enum sample_draw_variant variant,
@@ -2311,7 +2315,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     const bool coverage = variant != SAMPLE_DRAW_RATE;
     const bool pixel_mask = variant == SAMPLE_DRAW_PIXEL_MASK;
     const bool forced_interpolation = variant == SAMPLE_DRAW_FORCED_QUALIFIERS;
-    const bool qualifiers = variant == SAMPLE_DRAW_QUALIFIERS || forced_interpolation;
+    const bool screen_linear = variant == SAMPLE_DRAW_SCREEN_LINEAR;
+    const bool qualifiers = variant == SAMPLE_DRAW_QUALIFIERS || forced_interpolation || screen_linear;
     const float locations[3][4][2] = {
         {{.5f, .5f}}, {{.25f, .25f}, {.75f, .75f}},
         {{.25f, .25f}, {.75f, .25f}, {.25f, .75f}, {.75f, .75f}},
@@ -2327,7 +2332,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         assert(position[0] == locations[sample_mode][sample][0] && position[1] == locations[sample_mode][sample][1]);
     }
     char vertex[4096], fragment[4096];
-    path(vertex, directory, qualifiers ? "sample-qualifier-locations.vert" : "sample-qualifier.vert");
+    path(vertex, directory, screen_linear ? "screen-linear-locations.vert" :
+        qualifiers ? "sample-qualifier-locations.vert" : "sample-qualifier.vert");
     const char *const fragments[] = {
         [SAMPLE_DRAW_RATE] = "minimum-sample-rate.frag",
         [SAMPLE_DRAW_COVERAGE] = "alpha-to-coverage.frag",
@@ -2335,7 +2341,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         [SAMPLE_DRAW_PIXEL_MASK] = "pixel-sample-output.frag",
         [SAMPLE_DRAW_DISCARD] = "discard-depth.frag",
     };
-    path(fragment, directory, qualifiers ? "sample-qualifier-locations.frag" : fragments[variant]);
+    path(fragment, directory, screen_linear ? "screen-linear-locations.frag" :
+        qualifiers ? "sample-qualifier-locations.frag" : fragments[variant]);
     void *linked = graphics_uniform_compile(vertex, fragment, NULL);
     assert(linked);
     struct pipe_shader_state vs_state = {.type = PIPE_SHADER_IR_TGSI, .tokens = graphics_uniform_tokens(linked, 0)};
@@ -2407,8 +2414,10 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     struct opengpu_native_joint_view vertices = view(screen, 48, 64), indices = view(screen, 8, 0);
     const float triangle[] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
     const float qualifier_triangle[] = {-1, -1, 0, 1, 1, -1, 0, 1, -1, 0, 0, 1};
+    const float screen_linear_triangle[] = {-3, -1, 0, 1, 2, -2, 0, 2, -12, 4, 0, 4};
     const uint16_t elements[] = {0xbeef, 1, 2, 3};
-    memcpy(map_view(&vertices), qualifiers ? qualifier_triangle : triangle, sizeof(triangle));
+    memcpy(map_view(&vertices), screen_linear ? screen_linear_triangle :
+        qualifiers ? qualifier_triangle : triangle, sizeof(triangle));
     memcpy(map_view(&indices), elements, sizeof(elements));
     const struct pipe_vertex_buffer vb = {.stride = 16, .buffer_offset = vertices.offset,
         .buffer.resource = vertices.resource};
@@ -2421,6 +2430,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     sample_expected.indices = handle_of(indices.resource);
     sample_expected.coverage = coverage;
     sample_expected.qualifiers = qualifiers;
+    sample_expected.linear_mask = screen_linear ? (UINT64_C(3) << 52) | (UINT64_C(1) << 56) : 0;
     sample_expected.forced_interpolation = forced_interpolation;
     sample_expected.sample_mode = sample_mode;
     sample_expected.interpolation_version = qualifiers ? 1 : 0;
@@ -2490,6 +2500,10 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     } else if (live_directory) {
         assert(live_resolve);
         sample_resolve_case(pipe, live_resolve);
+    } else if (variant == SAMPLE_DRAW_SCREEN_LINEAR) {
+        for (unsigned samples = 1; samples <= 4; samples *= 2)
+            sample_draw_case(pipe, sources, samples, variant, ~0u);
+        assert(sample_expected.submits == 3 && sample_expected.waits == 3);
     } else {
         sample_draw_case(pipe, sources, 1, SAMPLE_DRAW_RATE, ~0u);
         sample_draw_case(pipe, sources, 2, SAMPLE_DRAW_RATE, ~0u);
@@ -2536,6 +2550,10 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
             printf("Gallium %ux sample draw retired with observed GPU mapping cleanup.\n", live_samples);
         else
             puts("Gallium four-tile sample resolve retired with observed GPU mapping cleanup.");
+        return 0;
+    }
+    if (variant == SAMPLE_DRAW_SCREEN_LINEAR) {
+        puts("Gallium screen-linear draws preserved the linked mask through protected admission at 1x, 2x and 4x.");
         return 0;
     }
     puts("Gallium indexed sample draws passed DRM discovery, protected submission and modeled retirement at 1x, 2x and 4x.");
@@ -2632,6 +2650,8 @@ int main(int argc, char **argv)
         return image_extent_preflight();
     if (argc == 4 && !strcmp(argv[1], "--sample-draw-preflight"))
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_COVERAGE, NULL, 0);
+    if (argc == 4 && !strcmp(argv[1], "--sample-screen-linear-preflight"))
+        return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_SCREEN_LINEAR, NULL, 0);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--sample-resolve-live")) {
         const char *name = argc == 4 ? "rgba8" : argv[4];
         for (unsigned i = 0; i < sizeof(sample_resolves) / sizeof(sample_resolves[0]); ++i)
@@ -2651,6 +2671,10 @@ int main(int argc, char **argv)
     if (argc == 6 && !strcmp(argv[1], "--sample-qualifiers-live")) {
         assert(!strcmp(argv[5], "1") || !strcmp(argv[5], "2") || !strcmp(argv[5], "4"));
         return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_QUALIFIERS, NULL, argv[5][0] - '0');
+    }
+    if (argc == 6 && !strcmp(argv[1], "--sample-screen-linear-live")) {
+        assert(!strcmp(argv[5], "1") || !strcmp(argv[5], "2") || !strcmp(argv[5], "4"));
+        return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_SCREEN_LINEAR, NULL, argv[5][0] - '0');
     }
     enum joint_geometry_live_recipe patch_failure = JOINT_GEOMETRY_LIVE_NORMAL;
     if (argc > 4) {

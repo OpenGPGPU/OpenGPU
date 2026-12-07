@@ -590,8 +590,10 @@ checks, including flat overlap, out-of-span components and cancelled memory
 faults. The shared dual-CU owner elaborated. Linux ASan/UBSan tests passed
 discovery and protected capture for ordinary and geometry draws, and the
 Mesa emitter retained mixed linear, flat and perspective inputs for both
-ABI4 and ABI6. Device image checks with an application-linked screen-linear
-shader and default public context negotiation remain pending.
+ABI4 and ABI6. The original Mesa ESSL screen-linear and perspective shader
+pair then passed protected CPU admission at 1×, 2× and 4×. The check
+matched the exact mask emitted for the linked component locations. Device
+image checks and default public context negotiation remain pending.
 [GLSL 1.30, interpolation qualifiers](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.1.30.pdf) · [OpenGL primitive clipping](https://registry.khronos.org/OpenGL/specs/gl/glspec45.core.pdf)
 
 ```sh
@@ -607,6 +609,25 @@ sbt -batch -Dopengpu.simBackend=verilator -Dopengpu.simJobs=2 \
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_sample_transport.py
 python3 -B scripts/test_native_layered_snapshot.py --sanitize
 python3 -B scripts/test_native_sample_essl.py --sanitize --build "$OUT/fs-build" --artifacts "$OUT/fs-results"
+```
+
+For the device image check, build `native-five-geometry` with
+`scripts/test_native_five.py --joint-geometry-producer --sanitize --geometry-pixel-mask`.
+Use the bridge command
+`native-five-geometry --sample-screen-linear-live userspace/tests/native_sample_essl {ipc}/profile.bin {ipc} COUNT`.
+The observer reads GFI1 from the existing Verilated model and forwards that
+record with GSS6/GJP discovery. The oracle evaluates the original triangle
+with unequal clip W and checks both color targets,
+packed depth, memory guards, retirement and cleanup.
+
+Set `COUNT` and the bridge argument to the same sample count for each of 1, 2
+and 4.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --gallium-screen-linear --samples "$COUNT" \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
 ## Raster sample masks

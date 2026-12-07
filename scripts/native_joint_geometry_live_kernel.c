@@ -369,6 +369,12 @@ static u32 live_texture_format_word(void *data, u32 address)
     return words[(address - OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITIES) / 4];
 }
 
+static u32 live_fragment_input_word(void *data, u32 address)
+{
+    const u32 *words = data;
+    return words[(address - OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITIES) / 4];
+}
+
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired,
     bool advanced_blend, bool compressed)
 {
@@ -376,6 +382,8 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS],registers[5];
     unsigned count=100 + (advanced_blend ? OPENGPU_NATIVE_ADVANCED_BLEND_WORDS : 0);
     u32 formats[OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS];
+    u32 fragment[OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_WORDS];
+    bool fragment_observed = false;
     if(path) {
         FILE *f=fopen(path,"rb");
         live_require(f!=NULL,"joint geometry profile open");
@@ -405,6 +413,14 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
             for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS; ++i)
                 formats[i] = live_u32(f);
         }
+        const int suffix = fgetc(f);
+        if (suffix != EOF) {
+            live_require(ungetc(suffix, f) == suffix, "fragment input discovery prefix");
+            live_magic(f, "OGGFI001");
+            for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_WORDS; ++i)
+                fragment[i] = live_u32(f);
+            fragment_observed = true;
+        }
         live_end(f);
     }else {
         native_test_joint_geometry_profile_words(words,registers);
@@ -428,6 +444,11 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
          profile->joint_geometry.version==OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_VERSION)) &&
         profile->joint_geometry.advanced_blend==advanced_blend,
         "joint geometry production profile rejected");
+    if (fragment_observed) {
+        profile->screen_linear = opengpu_read_native_screen_linear(&profile->limits, 0x1000,
+            fragment, live_fragment_input_word);
+        live_require(profile->screen_linear, "live screen-linear discovery rejected");
+    }
     if(paired)live_require(profile->capabilities&GPU_CAP_UNIFIED_RESET,"joint geometry pair requires unified reset");
     if (compressed) {
         live_require(profile->joint_geometry.checked_textures, "compressed textures require checked geometry");

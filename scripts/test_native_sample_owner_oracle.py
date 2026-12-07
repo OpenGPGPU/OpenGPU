@@ -25,6 +25,14 @@ from test_native_sample_gny2_oracle import fixture as completion_fixture
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class ScreenLinearOracleTests(unittest.TestCase):
+    def test_clipped_triangle_mixes_window_and_perspective_weights(self):
+        clear = bytes(16)
+        self.assertEqual(oracle.qualifier_draw_sample(1, 0, 0, 0, 4, clear, screen_linear=True),
+                         struct.pack('<4f', -21 / 16, -543 / 176, -29 / 32, -35 / 32))
+        self.assertEqual(oracle.qualifier_draw_sample(1, 3, 0, 3, 4, clear, screen_linear=True), clear)
+
+
 class SampleByteOracleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

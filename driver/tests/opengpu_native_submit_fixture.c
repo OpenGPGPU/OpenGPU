@@ -120,6 +120,7 @@ static struct native_kernel_session *running;
 #endif
 struct native_kernel_profile {struct native_kernel_profile_word words[OPENGPU_NATIVE_PROFILE_STORAGE_WORDS];
     struct opengpu_native_source_limits limits;u32 capabilities;bool advanced,missing,compressed_formats;
+    bool screen_linear;
     unsigned word_count;
     struct opengpu_protected_tessellation_joint_profile joint;
     struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry;
@@ -639,6 +640,8 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
                 value |= OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES;
         } else if (!p->joint.available)
             value = OPENGPU_DRIVER_FEATURE_NATIVE_BINNED;
+        if (p->screen_linear)
+            value |= OPENGPU_DRIVER_FEATURE_NATIVE_SCREEN_LINEAR;
     }
     else if(param==OPENGPU_PARAM_CAPABILITIES)value=p->capabilities;
     else if(param==OPENGPU_PARAM_SHADER_CONFIG){
@@ -705,6 +708,7 @@ struct native_kernel_session *native_kernel_session_create_profile(uint32_t id,c
         s->gpu.hw.native_sources=p->limits;
         s->gpu.hw.native_layered_transport=true;
         s->gpu.hw.native_sample_transport=true;
+        s->gpu.hw.native_screen_linear=p->screen_linear;
     }
     s->joint_geometry_profile=p->joint_geometry;
     s->gpu.hw.native_compressed_texture_formats=p->compressed_formats;
