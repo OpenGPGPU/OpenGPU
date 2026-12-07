@@ -109,7 +109,11 @@ static void *compile(const char *vertex,const char *fragment,const char *prefix,
     for (unsigned i = 0; i < 2; i++) {
         auto stage = stages[i]; auto *shader = program->_LinkedShaders[stage];
         auto *params = shader->Program->Parameters; auto *nir = shader->Program->nir;
+        if (shader->Program->SamplersUsed)
+            NIR_PASS_V(nir, gl_nir_lower_samplers, program);
         nir_foreach_uniform_variable(var, nir) {
+            if (glsl_type_is_sampler(glsl_without_array(var->type)))
+                continue;
             int location = -1;
             for (unsigned p = 0; p < params->NumParameters; p++)
                 if (var->data.location >= 0 && params->Parameters[p].MainUniformStorageIndex == (unsigned)var->data.location) {
@@ -167,6 +171,14 @@ extern "C" unsigned graphics_uniform_components(void *p, unsigned stage)
 { assert(stage < 2); return static_cast<graphics_program *>(p)->program->_LinkedShaders[stages[stage]]->Program->Parameters->NumParameterValues; }
 extern "C" unsigned graphics_uniform_color_type(void *p, unsigned color)
 { assert(color < 4); return static_cast<graphics_program *>(p)->color_types[color]; }
+extern "C" int graphics_uniform_fragment_sampler_slot(void *p, unsigned binding)
+{
+    const auto *program = static_cast<graphics_program *>(p)->program->_LinkedShaders[MESA_SHADER_FRAGMENT]->Program;
+    for (unsigned slot = 0; slot < ARRAY_SIZE(program->SamplerUnits); ++slot)
+        if ((program->SamplersUsed & (1u << slot)) && program->SamplerUnits[slot] == binding)
+            return slot;
+    return -1;
+}
 extern "C" void graphics_uniform_ubos(void *p, pipe_context *pipe,
     pipe_resource *const resources[36], const unsigned offsets[36], const unsigned sizes[36])
 {

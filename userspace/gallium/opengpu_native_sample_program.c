@@ -17,7 +17,7 @@ struct opengpu_native_sample_program {
     struct pipe_context *context;
     struct opengpu_native_graphics_program *pixel, *sample, *sample_with_center_inputs;
     struct opengpu_native_sample_variant *pending_sample;
-    uint32_t texture_slots, shadow_slots, texture_1d_slots;
+    struct opengpu_native_fragment_samplers samplers;
 };
 
 enum sample_input_location {
@@ -96,11 +96,8 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
     struct opengpu_native_sample_program *program=calloc(1,sizeof(*program));
     if(!program)return NULL;
     program->context=pipe;
-    if (can_sample) {
-        program->texture_slots = sampled.texture_slots;
-        program->shadow_slots = sampled.shadow_slots;
-        program->texture_1d_slots = sampled.texture_1d_slots;
-    }
+    if (can_sample)
+        program->samplers = sampled.samplers;
     if(static_sample&&!sampled.center_varyings){
         program->sample=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&sampled);
         if(!program->sample)goto fail;
@@ -118,9 +115,9 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
         program->sample_with_center_inputs=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&centered);
         if(!program->sample_with_center_inputs)goto fail;
     }else{
-        if (!program->texture_slots)
+        if (!program->samplers.used)
             program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,NULL);
-        if(!program->pixel&&(program->texture_slots||errno==ENOTSUP)){
+        if(!program->pixel&&(program->samplers.used||errno==ENOTSUP)){
             struct opengpu_native_ordinary_fragment pixel;
             bool compiled=!compile(fs,fs_words,
                 OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,interpolation,0,&pixel);
@@ -129,9 +126,7 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
                     OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION,interpolation,0,&pixel) &&
                     pixel.program.metadata.writes_sample_mask;
             if(compiled) {
-                program->texture_slots = pixel.texture_slots;
-                program->shadow_slots = pixel.shadow_slots;
-                program->texture_1d_slots = pixel.texture_1d_slots;
+                program->samplers = pixel.samplers;
                 program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&pixel);
             } else
                 errno = ENOTSUP;
@@ -164,12 +159,10 @@ struct opengpu_native_sample_program *opengpu_native_sample_program_create_textu
     return sample_program_create(pipe,vs,fs,true);
 }
 
-uint32_t opengpu_native_sample_program_texture_slots(const struct opengpu_native_sample_program *program,
-    uint32_t *shadow_slots, uint32_t *texture_1d_slots)
+const struct opengpu_native_fragment_samplers *opengpu_native_sample_program_samplers(
+    const struct opengpu_native_sample_program *program)
 {
-    *shadow_slots = program->shadow_slots;
-    *texture_1d_slots = program->texture_1d_slots;
-    return program->texture_slots;
+    return &program->samplers;
 }
 
 static bool dynamic_sample_rate(struct pipe_context *pipe,unsigned sample_mode)

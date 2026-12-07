@@ -1138,8 +1138,7 @@ texture, cleared one texel and sampled that original GEM. The preflight
 verified both protected resource ranges and the cleared mip bytes on the
 FP32 and fixed-depth profiles with GSS6 and either GJP5 or GJP6. Draw
 retirement was modeled. Existing focused RTL checks passed packed sampling,
-encoding and 1×, 2× and 4× resolve. Public device readback and cube texture
-support remain pending.
+encoding and 1×, 2× and 4× resolve. Public device readback remains pending.
 
 Use the combined `indexed-float-depth.bin` profile from the
 [indexed blend preflight](INDEXED_DRAW_BUFFER_BLEND.md#public-opengl-indexed-blend).
@@ -1150,6 +1149,41 @@ python3 -B scripts/test_gallium_resource_shapes.py
 sbt 'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "sample all storage kinds"' \
     'testOnly opengpu.graphics.PreparedTypedColorEncoderSpec -- -z "encode all36 internal formats"' \
     'testOnly opengpu.graphics.TypedSampleResolveSpec -- -z "resolve every typed format"'
+```
+
+### Ordinary cube and 2D array sampling
+
+The ordinary fragment compiler preserves each sampler's target along with
+its original Gallium slot. The protected draw uses the same per-mip face
+and layer views as joint geometry. Mesa queries resource bindings with the
+requested target, so sampler-only cube maps and arrays get allocations
+without a render-target binding.
+
+Linux ASan/UBSan preflight with combined GSS6 and GJP6 discovery passed the
+default GLES packed cube draw with nearest filtering and nearest mip
+selection. It checked all six faces at both mip levels, the original GEM,
+row and face pitches, the byte range and modeled retirement. An original
+Mesa ESSL shader used explicit LOD for a packed 2D array and comparison
+sampling for a D16 array in the same ordinary draw. Its six Gallium
+submissions at 1×, 2× and 4× checked the original pair of two-layer mip
+views, the comparison state and retirement. Existing RTL cube Jacobian,
+seam, and array-layer sampling checks passed.
+
+Cube comparison sampling, nonseamless linear cube filtering, rendering to
+faces or array layers, and public device readback remain pending. The
+public texture-array extension and the desktop and GLES shading version
+gates still require their existing prerequisites.
+[Depth cube specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_depth_texture_cube_map.txt) · [Texture array specification](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_array.txt)
+
+Use the same `--visibility-preflight` command as the packed 2D check for
+the public cube draw. Use the same combined profile for the Gallium arrays.
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/geometry"
+"$OUT/geometry/native-five-geometry" --sample-texture-arrays-preflight \
+  userspace/tests/native_sample_essl "$OUT/indexed-float-depth.bin"
+sbt 'testOnly opengpu.graphics.TextureImageSampleUnitSpec -- -z "array layers" -z "cube Jacobians"' \
+    'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "filter seamless cube edges"'
 ```
 
 ### Public OpenGL floating-point depth attachments

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "opengpu_native_fragment_v2.h"
+#include "opengpu_six_stage_texture_abi.h"
 /* Internal native SoA ABI v1. This is separate from the legacy draw sandbox. */
 struct opengpu_native_uniform_layout {
     unsigned stage; /* 0 vertex, 1 fragment */
@@ -34,6 +35,10 @@ int opengpu_native_vertex_geometry_compile(const void *tokens, unsigned token_wo
 int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token_words,
     const struct opengpu_native_fragment_reflection_v2 *,const struct opengpu_native_fragment_config_v2 *,
     struct opengpu_native_fragment_program_v2 *);
+struct opengpu_native_fragment_samplers {
+    uint32_t used, shadows;
+    uint8_t targets[OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
+};
 /* In-memory ordinary ABI4/6 with checked uniforms and the full 128/16/4
  * layout. Keep the GSS3 program opt-in outside the serialized FS formats. */
 struct opengpu_native_ordinary_fragment {
@@ -41,7 +46,7 @@ struct opengpu_native_ordinary_fragment {
     uint64_t sample_varyings, center_varyings;
     uint64_t linear_mask;
     unsigned interpolation_version;
-    uint32_t texture_slots, shadow_slots, texture_1d_slots;
+    struct opengpu_native_fragment_samplers samplers;
 };
 int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned token_words,unsigned version,
     bool fragment_interpolation,uint64_t center_inputs,struct opengpu_native_ordinary_fragment *);

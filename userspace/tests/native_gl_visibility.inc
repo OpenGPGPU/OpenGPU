@@ -23,6 +23,11 @@ static struct color_mip_view_fixture {
     bool linear, rgb;
 } color_mip_view;
 
+static bool packed_cube;
+static const uint32_t cube_face_texels[] = {
+    0xc00003ff, 0x400ffc00, 0x3ff00000, 0xc000a012, 0x90502203, 0x1820b1c9,
+};
+
 static int visibility_fixture_parameter(unsigned param, uint64_t *value)
 {
     int ret = sample_preflight_parameter(param, value);
@@ -61,6 +66,39 @@ static void verify_color_mip_view(const struct drm_opengpu_submit_native_binned 
     }
 }
 
+static void verify_packed_cube_view(const struct drm_opengpu_submit_native_binned *request)
+{
+    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    const struct drm_opengpu_joint_texture_binding_v2 *entry = (const void *)(uintptr_t)list->bindings;
+    const struct drm_opengpu_joint_texture_binding *binding = &entry->binding;
+    const struct drm_opengpu_compute_texture_view *view = &binding->view;
+    const struct drm_opengpu_compute_uniform_view *texels = &binding->texels;
+    assert(binding->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && !binding->unit);
+    assert(view->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE && view->format == OPENGPU_TEXTURE_FORMAT_RGB10_A2 &&
+        view->width == 2 && view->height == 2 && view->layers == 1 && !view->base_level &&
+        view->max_level == 1 && view->level_count == 2 && view->mag_filter == PIPE_TEX_FILTER_NEAREST &&
+        view->min_filter == OPENGPU_TEXTURE_SAMPLER_MIN_NEAREST_MIPMAP_NEAREST);
+    assert(!texels->offset && texels->bytes == 6 * 128 + 5 * 64 + sizeof(uint32_t) &&
+           texels->handle && texels->handle < next_bo && bos[texels->handle].data);
+    for (unsigned mip = 0; mip < 2; ++mip) {
+        const unsigned size = 2 >> mip;
+        const struct drm_opengpu_compute_texture_level *level = &view->levels[mip];
+        assert(level->level == mip && level->width == size && level->height == size && level->layers == 1 &&
+            level->offset == mip * 6 * 128 && level->row_pitch == 64 && level->layer_pitch == size * 64 &&
+            level->block_bytes == sizeof(uint32_t));
+        for (unsigned face = 0; face < ARRAY_SIZE(cube_face_texels); ++face)
+            for (unsigned y = 0; y < size; ++y)
+                for (unsigned x = 0; x < size; ++x) {
+                    uint32_t actual;
+                    memcpy(&actual, bos[texels->handle].data + level->offset + face * level->layer_pitch +
+                           y * level->row_pitch + x * sizeof(actual), sizeof(actual));
+                    assert(actual == (cube_face_texels[face] ^ (mip ? 0x10002u : y * 2 + x)));
+                }
+    }
+}
+
 static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
 {
     if (ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED) {
@@ -71,6 +109,8 @@ static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
         assert(mode == 0 || mode == 2);
         if (color_mip_view.texels)
             verify_color_mip_view(request);
+        if (packed_cube)
+            verify_packed_cube_view(request);
         if (visibility_fixture.packed_draw) {
             const struct opengpu_native_frame_resource *views = (const void *)(uintptr_t)request->resources;
             assert(request->plan_count == 1 && !mode &&
@@ -463,6 +503,42 @@ static void public_packed_texture_views(GLuint draw_framebuffer, bool es)
     glDeleteProgram(sample);
 }
 
+static void public_packed_cube(void)
+{
+    GLint limit;
+    glGetIntegerv(GL_MAX_CUBE_MAP_TEXTURE_SIZE, &limit);
+    assert(limit == 2048 && glGetError() == GL_NO_ERROR);
+    const GLuint program = link_gl_program("attribute vec4 a0; void main(){gl_Position=a0;}",
+        "precision highp float; uniform samplerCube image;"
+        "void main(){gl_FragColor=textureCube(image,vec3(1.0,gl_FragCoord.xy*0.25-0.5));}", 1, NULL);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, texture);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    for (unsigned face = 0; face < ARRAY_SIZE(cube_face_texels); ++face) {
+        const uint32_t value = cube_face_texels[face];
+        const uint32_t level0[] = {value, value ^ 1u, value ^ 2u, value ^ 3u};
+        const uint32_t level1 = value ^ 0x10002u;
+        const GLenum target = GL_TEXTURE_CUBE_MAP_POSITIVE_X + face;
+        glTexImage2D(target, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, level0);
+        glTexImage2D(target, 1, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, &level1);
+    }
+    assert(glGetError() == GL_NO_ERROR);
+    glUseProgram(program);
+    const unsigned before = sample_expected.submits;
+    packed_cube = true;
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(sample_expected.submits == before + 1 && glGetError() == GL_NO_ERROR);
+    packed_cube = false;
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1, &texture);
+}
+
 static GLuint bind_visibility_triangle(void)
 {
     GLuint buffer;
@@ -634,6 +710,7 @@ static int public_visibility_preflight(const char *path)
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, es_color);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     public_packed_texture_views(framebuffer, true);
+    public_packed_cube();
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(1, &es_color);
     glDeleteBuffers(1, &es_buffer);
@@ -650,5 +727,6 @@ static int public_visibility_preflight(const char *path)
     printf("Public RGBA16F linear and RGBA32F %s sampling retained the original cleared mip. GLES exposed the corresponding filters.\n",
            fp32_filtering ? "linear" : "nearest");
     puts("Public packed RGB/RGBA uploads and packed mip rendering retained the original 10:10:10:2 texels.");
+    puts("Public GLES cube sampling retained all original packed faces at both mip levels.");
     return 0;
 }

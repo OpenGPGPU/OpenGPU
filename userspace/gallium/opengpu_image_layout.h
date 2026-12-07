@@ -147,8 +147,11 @@ static inline bool opengpu_gallium_color_mip_format(enum pipe_format format)
 
 static inline bool opengpu_gallium_fragment_mip_format(enum pipe_format format, enum pipe_texture_target target)
 {
-    return (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) &&
-        (opengpu_gallium_depth_texture_format(format) >= 0 || opengpu_gallium_color_mip_format(format));
+    const bool typed = opengpu_gallium_depth_texture_format(format) >= 0 ||
+        opengpu_gallium_color_mip_format(format);
+    if (target == PIPE_TEXTURE_CUBE || target == PIPE_TEXTURE_2D_ARRAY)
+        return typed || format == PIPE_FORMAT_R8G8B8A8_UNORM || format == PIPE_FORMAT_R8G8B8_UNORM;
+    return (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) && typed;
 }
 
 static inline int opengpu_gallium_mip_sampler_format(enum pipe_format format)
@@ -198,6 +201,17 @@ static inline bool opengpu_gallium_sampled_mip_format(enum pipe_format format,
             format == PIPE_FORMAT_Z16_UNORM);
 }
 
+static inline unsigned opengpu_gallium_sampled_mip_target(enum pipe_texture_target target)
+{
+    switch (target) {
+    case PIPE_TEXTURE_CUBE: return OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE;
+    case PIPE_TEXTURE_CUBE_ARRAY: return OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
+    case PIPE_TEXTURE_3D: return OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_3D;
+    case PIPE_TEXTURE_2D_ARRAY: return OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY;
+    default: return OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
+    }
+}
+
 static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource *r,
     struct opengpu_image_layout *out)
 {
@@ -220,11 +234,6 @@ static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource
         (cube && r->array_size != 6) ||
         ((cube || cube_array) && (r->width0 != r->height0 || r->array_size % 6)))
         return false;
-    const unsigned target = cube ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE :
-        cube_array ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY :
-        volume ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_3D :
-        r->target == PIPE_TEXTURE_2D_ARRAY ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY :
-        OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
     const int format = opengpu_gallium_mip_sampler_format(r->format);
     if (format < 0 || (unsigned)format >= OPENGPU_TEXTURE_FORMAT_COUNT)
         return false;
@@ -233,7 +242,7 @@ static inline bool opengpu_gallium_sampled_mip_layout(const struct pipe_resource
         .format = format, .block_bytes = storage->block_bytes, .block_4x4 = storage->block_4x4,
         .block_width = storage->block_4x4 ? 4 : storage->block_width,
         .block_height = storage->block_4x4 ? 4 : storage->block_height,
-        .target = target, .levels = r->last_level + 1,
+        .target = opengpu_gallium_sampled_mip_target(r->target), .levels = r->last_level + 1,
     };
     for (unsigned i = 0; i < layout.levels; ++i) {
         unsigned width = r->width0 >> i, height = r->height0 >> i, depth = r->depth0 >> i;
