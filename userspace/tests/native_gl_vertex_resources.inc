@@ -573,19 +573,24 @@ int main(int argc, char **argv)
     if (argc >= 2 && !strcmp(argv[1], "--multisample-rate"))
         return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_RATE_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--depth-texture"))
-        return public_gl_depth_texture(argc - 1, argv + 1, GL_TEXTURE_2D, GL_NONE, 16, false, false);
+        return public_gl_depth_texture(argc - 1, argv + 1, GL_TEXTURE_2D, GL_NONE, GL_SAMPLE_D16, false, false);
     if (argc >= 4 && (!strcmp(argv[1], "--depth-texture-public-1d") || !strcmp(argv[1], "--depth-texture-public"))) {
         const bool filter = !strcmp(argv[2], "none");
         assert(filter || !strcmp(argv[2], "lequal") || !strcmp(argv[2], "gequal"));
-        const bool depth24 = argc >= 5 && !strcmp(argv[3], "d24");
-        int start = depth24 ? 3 : 2;
+        enum public_depth_case depth = GL_SAMPLE_D16;
+        if (argc >= 5) {
+            if (!strcmp(argv[3], "d24")) depth = GL_SAMPLE_D24;
+            if (!strcmp(argv[3], "d32f")) depth = GL_SAMPLE_D32F;
+            if (!strcmp(argv[3], "d32fs8")) depth = GL_SAMPLE_D32FS8;
+        }
+        int start = depth == GL_SAMPLE_D16 ? 2 : 3;
         const bool legacy_clamp = argc > start + 2 && !strcmp(argv[start + 1], "clamp");
         assert(!filter || !legacy_clamp);
         start += legacy_clamp;
         return public_gl_depth_texture(argc - start, argv + start,
             !strcmp(argv[1], "--depth-texture-public-1d") ? GL_TEXTURE_1D : GL_TEXTURE_2D,
             filter ? GL_NONE : !strcmp(argv[2], "lequal") ? GL_LEQUAL : GL_GEQUAL,
-            depth24 ? 24 : 16, legacy_clamp, filter);
+            depth, legacy_clamp, filter);
     }
     if (argc >= 2 && !strcmp(argv[1], "--draw-buffers"))
         gl_case = GL_DRAW_BUFFERS;

@@ -43,6 +43,17 @@ static inline bool opengpu_gallium_image_region(const struct opengpu_image_layou
     return true;
 }
 
+static inline int opengpu_gallium_depth_texture_format(enum pipe_format format)
+{
+    switch (format) {
+    case PIPE_FORMAT_Z16_UNORM: return OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16;
+    case PIPE_FORMAT_Z24X8_UNORM: return OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT24;
+    case PIPE_FORMAT_Z32_FLOAT: return OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT32F;
+    case PIPE_FORMAT_Z32_FLOAT_S8X24_UINT: return OPENGPU_TEXTURE_FORMAT_DEPTH32F_STENCIL8;
+    default: return -1;
+    }
+}
+
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 #include "opengpu_compute_texture_format_info.h"
 #include "opengpu_texture_image_level_abi.h"
@@ -111,15 +122,6 @@ static inline int opengpu_gallium_compressed_sampler_format(enum pipe_format for
     ASTC_FORMAT(12x10);
     ASTC_FORMAT(12x12);
 #undef ASTC_FORMAT
-    default: return -1;
-    }
-}
-
-static inline int opengpu_gallium_depth_texture_format(enum pipe_format format)
-{
-    switch (format) {
-    case PIPE_FORMAT_Z16_UNORM: return OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16;
-    case PIPE_FORMAT_Z24X8_UNORM: return OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT24;
     default: return -1;
     }
 }

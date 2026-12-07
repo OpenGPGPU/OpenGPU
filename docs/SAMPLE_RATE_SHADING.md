@@ -1105,6 +1105,52 @@ replay on the device remains pending.
 Use the same `--visibility-preflight` command as the sRGB check. The
 modeled FP32 profile sets bit 7 of GTO1 word 14 in the capability packet.
 
+### Public OpenGL floating-point depth attachments
+
+The checked fragment texture path and the GTO1 FP32 filtering bit enable
+D32F and D32FS8. A 1D or 2D texture can supply the same original pitched
+GEM and mip to a protected depth attachment and a sampler. Aspect clears
+and same-format blits preserve the other component and unused bits of
+packed D32FS8 storage.
+
+Pinned Mesa 22.3.6 passed the Linux ASan/UBSan preflight through its default
+OpenGL context. Both 2D formats passed mip 1 depth blit and readback, a
+protected draw into the original mip, and subsequent linear, LEQUAL and
+GEQUAL sampling of that mip. D32FS8 also passed separate stencil and depth
+clears and blits, and the draw carried the original stencil test state.
+The 1D D32F LEQUAL case and D16/D24 regressions passed. A modeled device
+without the FP32 bit rejected the float-depth formats.
+
+The CPU peer verified native 2× D32F and 4× D32FS8 resolve admission,
+including the typed format, row pitch, clipped original GEM range and
+modeled retirement. The focused Scala depth/stencil and resolve tests
+passed. Default public draw replay on the device and packed
+aspect-only multisample resolves remain pending.
+
+Use the same Mesa producer and an unextended `joint-samples.bin` from
+[the public language preflight](#public-shading-language-version-checks).
+
+```sh
+python3 -B - "$OUT/joint-samples.bin" "$OUT/float-depth.bin" <<'PY'
+from pathlib import Path
+from struct import pack
+import sys
+gtx = (0x47545801, 8, 3, 0x7ff, 7, 16, 16383, 0x1f)
+gto = (0x47544f01, 16, 1, 0x3000007c, 0x3000007c, 0xff, 15, 7,
+       7, 3, 32, 16, 15, 93, 0xff, 0x0007fff8)
+Path(sys.argv[2]).write_bytes(Path(sys.argv[1]).read_bytes() +
+                             b"OGGTO001" + pack("<24I", *gtx, *gto))
+PY
+for format in d32f d32fs8; do
+  for comparison in none lequal gequal; do
+    "$OUT/producer/native-gl-vertex" --depth-texture-public "$comparison" "$format" "$OUT/float-depth.bin"
+  done
+done
+"$OUT/producer/native-gl-vertex" --depth-texture-public-1d lequal d32f "$OUT/float-depth.bin"
+sbt 'testOnly opengpu.graphics.TypedDepthStencilSpec' \
+    'testOnly opengpu.graphics.TypedSampleResolveSpec -- -z "resolve every typed format"'
+```
+
 ### Rendered D16 texture comparison
 
 Gallium uses the same pitched allocation for an ordinary single-sample 2D

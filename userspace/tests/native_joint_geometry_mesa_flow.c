@@ -2198,13 +2198,14 @@ struct sample_resolve_fixture {
     enum pipe_format format;
     unsigned samples;
     bool sample_zero;
+    unsigned depth_format;
 };
 
 static const struct sample_resolve_fixture sample_resolves[] = {
-    {"rgba8", PIPE_FORMAT_R8G8B8A8_UNORM, 4, false},
-    {"rgba32f", PIPE_FORMAT_R32G32B32A32_FLOAT, 2, false},
-    {"rgba32f-sample0", PIPE_FORMAT_R32G32B32A32_FLOAT, 2, true},
-    {"d24s8", PIPE_FORMAT_Z24_UNORM_S8_UINT, 4, false},
+    {"rgba8", PIPE_FORMAT_R8G8B8A8_UNORM, 4, false, 0},
+    {"rgba32f", PIPE_FORMAT_R32G32B32A32_FLOAT, 2, false, 0},
+    {"rgba32f-sample0", PIPE_FORMAT_R32G32B32A32_FLOAT, 2, true, 0},
+    {"d24s8", PIPE_FORMAT_Z24_UNORM_S8_UINT, 4, false, 4},
 };
 
 static void seed_resolve_source(uint8_t *dst, const struct sample_resolve_fixture *fixture,
@@ -2234,9 +2235,9 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
 {
     const enum pipe_format format = fixture->format;
     const unsigned samples = fixture->samples;
-    const bool depth = format == PIPE_FORMAT_Z24_UNORM_S8_UINT;
+    const bool depth = fixture->depth_format != 0;
     const bool floating = format == PIPE_FORMAT_R32G32B32A32_FLOAT;
-    const unsigned bytes_per_sample = floating ? 16 : 4;
+    const unsigned bytes_per_sample = util_format_get_blocksize(format);
     struct pipe_resource image = {.target = PIPE_TEXTURE_2D, .format = format,
         .width0 = 20, .height0 = 19, .depth0 = 1, .array_size = 1,
         .nr_samples = samples, .nr_storage_samples = samples,
@@ -2248,8 +2249,8 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     struct pipe_resource *destination = pipe->screen->resource_create(pipe->screen, &image);
     assert(source && destination);
     const unsigned source_pitch = (20 * samples * bytes_per_sample + 63u) & ~63u;
-    const unsigned destination_pitch = bytes_per_sample == 16 ? (22 * 16 + 63u) & ~63u :
-        pipe_opengpu_resource_pitch(opengpu_resource(destination)->gpu);
+    const unsigned destination_pitch = floating || opengpu_fp32_depth_format(format) ?
+        (22 * bytes_per_sample + 63u) & ~63u : pipe_opengpu_resource_pitch(opengpu_resource(destination)->gpu);
     assert(destination_pitch >= 22 * bytes_per_sample);
     const unsigned width = 17, height = 17;
     resolve_expected.source = handle_of(source);
@@ -2258,7 +2259,7 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     resolve_expected.height = height;
     resolve_expected.sample_mode = samples == 4 ? 2 : 1;
     resolve_expected.slot = depth ? 4 : 0;
-    resolve_expected.format = depth ? 4 : OPENGPU_TEXTURE_FORMAT_RGBA8;
+    resolve_expected.format = depth ? fixture->depth_format : OPENGPU_TEXTURE_FORMAT_RGBA8;
     if (floating)
         resolve_expected.format = fixture->sample_zero ? OPENGPU_TEXTURE_FORMAT_RGBA32UI : OPENGPU_TEXTURE_FORMAT_RGBA32F;
     resolve_expected.source_offset = 2 * source_pitch + samples * bytes_per_sample;
@@ -2278,7 +2279,8 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     const struct pipe_blit_info blit = {
         .src = {.resource = source, .format = format, .box = {.x = -1, .y = 1, .width = 19, .height = 18, .depth = 1}},
         .dst = {.resource = destination, .format = format, .box = {.x = 1, .y = 2, .width = 19, .height = 18, .depth = 1}},
-        .mask = depth ? PIPE_MASK_ZS : PIPE_MASK_RGBA, .filter = PIPE_TEX_FILTER_NEAREST, .sample0_only = fixture->sample_zero,
+        .mask = depth ? (util_format_has_stencil(util_format_description(format)) ? PIPE_MASK_ZS : PIPE_MASK_Z) :
+            PIPE_MASK_RGBA, .filter = PIPE_TEX_FILTER_NEAREST, .sample0_only = fixture->sample_zero,
         .scissor_enable = true, .scissor = {.minx = 3, .miny = 3, .maxx = 21, .maxy = 20},
     };
     const unsigned before = resolve_expected.submits;
