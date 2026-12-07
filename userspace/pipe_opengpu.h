@@ -40,6 +40,7 @@ int pipe_opengpu_screen_native_screen_linear(const struct pipe_opengpu_screen *s
 int pipe_opengpu_screen_native_fixed_depth_filtering(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_fp32_filtering(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_indexed_blend(const struct pipe_opengpu_screen *screen);
+int pipe_opengpu_screen_native_vertex_feedback(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_visibility_query(const struct pipe_opengpu_screen *screen);
 uint32_t pipe_opengpu_screen_shader_config(const struct pipe_opengpu_screen *screen);
 struct opengpu_native_shader_layout;

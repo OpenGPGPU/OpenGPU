@@ -289,6 +289,11 @@ int pipe_opengpu_screen_native_indexed_blend(const struct pipe_opengpu_screen *s
     return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_INDEXED_BLEND);
 }
 
+int pipe_opengpu_screen_native_vertex_feedback(const struct pipe_opengpu_screen *screen)
+{
+    return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_VERTEX_FEEDBACK);
+}
+
 int pipe_opengpu_screen_native_visibility_query(const struct pipe_opengpu_screen *screen)
 {
     const uint64_t required = OPENGPU_DRIVER_FEATURE_NATIVE_VISIBILITY_QUERY |
