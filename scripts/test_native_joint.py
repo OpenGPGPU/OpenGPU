@@ -86,10 +86,15 @@ def main(*, build_only=False):
     ap.add_argument('--joint-baseline-fixture',type=Path,help='fixed original native_joint_resources.c for exact old-case packet comparisons')
     ap.add_argument('--domains',action='store_true',help='compile separately named original triangle/quad matrix ESSL and checked domain-v1 receipts')
     if not build_only:
-        ap.add_argument('--tess-baseline-source',type=Path,required=True)
+        ap.add_argument('--tess-baseline-source',type=Path)
         ap.add_argument('--negative-controls',action='store_true')
+        if EXTRA_CASES:
+            ap.add_argument('--extra-case', help='run one named linked BUILD case')
     ap.add_argument('--reuse-objects',action='store_true',help='reuse only private objects with exact argv/object/MMD-input SHA receipts from an earlier active build');ap.add_argument('--sanitize',action='store_true');a=ap.parse_args()
     if a.domains and not a.joint_baseline_fixture:ap.error('--domains requires --joint-baseline-fixture')
+    extra_case = getattr(a, 'extra_case', None)
+    if not build_only and not extra_case and not a.tess_baseline_source:
+        ap.error('the complete joint test requires --tess-baseline-source')
     out=a.build.resolve();out.mkdir(parents=True,exist_ok=a.reuse_objects)
     mesa=Path(os.environ['OPENGPU_MESA_DIR']).resolve();mb=Path(os.environ['OPENGPU_MESA_BUILD']).resolve()
     drm=Path(os.environ['OPENGPU_DRM_INCLUDE']).absolute();gpu=mesa.parents[1];libraries=drm.parent/'lib'
@@ -98,7 +103,7 @@ def main(*, build_only=False):
     # are fixed BEFORE compilation. Actual MMD must be a subset, not posthoc.
     bound={str(p.resolve()):sha256(p) for p in source_inputs()}
     baseline=a.legacy_source.resolve(strict=True);bound[str(baseline)]=sha256(baseline)
-    if not build_only:
+    if not build_only and not extra_case:
         tess_baseline=a.tess_baseline_source.resolve(strict=True);bound[str(tess_baseline)]=sha256(tess_baseline)
     if a.joint_baseline_fixture:
         joint_baseline=a.joint_baseline_fixture.resolve(strict=True);bound[str(joint_baseline)]=sha256(joint_baseline)
@@ -198,6 +203,20 @@ def main(*, build_only=False):
         print(f'Mesa joint producer compiled with {len(objects)} objects and {len(dependencies)} bound dependencies.')
         return
     sources=out/'sources';sources.mkdir(exist_ok=a.reuse_objects)
+    if extra_case:
+        write_sources(sources, 'full8', 15, 0, False)
+        write_sources(sources, 'full9', 1, 15, True)
+        for path in sources.iterdir():
+            private[str(path)] = sha256(path)
+        selected = next((case for case in EXTRA_CASES(sources, generated) if case[0] == extra_case), None)
+        if selected is None:
+            ap.error(f'unknown linked BUILD case {extra_case}')
+        name, files, full, vs_slot, fs_slot = selected
+        target = out / name
+        clear_packets(target)
+        run([binary, *files, target, full, vs_slot, fs_slot], 'actual-' + name)
+        print(f'Linked BUILD case passed: {name}')
+        return name
     from test_gallium_graphics_uniforms import write_sources as legacy_sources
     legacy_sources(sources)
     for path in sources.iterdir():private[str(path)]=sha256(path)

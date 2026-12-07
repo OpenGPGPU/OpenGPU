@@ -9,7 +9,7 @@ from test_protected_tessellation_joint import hw_bodies
 
 KERNEL='userspace/tests/native_joint_build_kernel.c'
 
-def domain_cases(sources,generated):
+def build_cases(sources,generated):
     cases=[]
     for name,domain,sample in (('triangle8','triangles',False),('quad9','quads',True)):
         for suffix in ('vert','tesc','tese','frag'):
@@ -17,6 +17,15 @@ def domain_cases(sources,generated):
             if suffix=='tese':text=text.replace('layout(isolines,equal_spacing)',f'layout({domain},equal_spacing,ccw)')
             generated(sources/(name+'.'+suffix),text)
         cases.append((name,[sources/(name+'.'+s) for s in ('vert','tesc','tese','frag')],1,1 if sample else 15,15 if sample else 0))
+    name = 'color-mips'
+    for suffix in ('vert', 'tesc', 'tese'):
+        generated(sources / f'{name}.{suffix}', (sources / f'full8.{suffix}').read_text())
+    fragment = (sources / 'full8.frag').read_text()
+    fragment = fragment.replace('out uvec4 color;', 'out vec4 color;')
+    fragment = fragment.replace('color=values^uvec4(sum^uint(gl_PrimitiveID));',
+                                'color=uintBitsToFloat(values^uvec4(sum^uint(gl_PrimitiveID)));')
+    generated(sources / f'{name}.frag', fragment)
+    cases.append((name, [sources / f'{name}.{suffix}' for suffix in ('vert', 'tesc', 'tese', 'frag')], 6, 15, 0))
     return cases
 
 def build_negative_controls(mutant,sources,out):
@@ -41,9 +50,10 @@ def main():
     original.GPU_UNIT_FLAGS={KERNEL:['-I'+str(original.ROOT/'driver/tests'/name) for name in ('private_snapshot_stubs','mmu_stubs','compute_submit_stubs')]}
     original.GENERATED_INPUTS=hw_bodies()
     original.__doc__=__doc__
-    original.EXTRA_CASES=domain_cases
+    original.EXTRA_CASES=build_cases
     original.EXTRA_NEGATIVE_CONTROLS=build_negative_controls
-    original.main()
+    if original.main():
+        return
     print('NATIVE_JOINT_BUILD_CPU PASS linkedCases8 domains3 original52uniformViews/4code/input/index/scratch/frame; normal+zeroWorkInvocation+noInvocation graphs; independentSourceControls3; ISA=false submit=false')
 
 if __name__=='__main__':main()

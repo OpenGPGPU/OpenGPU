@@ -150,6 +150,23 @@ invalid:
     return -1;
 }
 
+static bool color_image_matches_mip(const struct opengpu_resource *resource,
+    const struct opengpu_native_joint_image *image, unsigned format, unsigned width, unsigned height)
+{
+    const struct opengpu_image_layout *layout = &resource->image;
+    const bool linear_srgb = layout->format == OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8 &&
+        format == OPENGPU_TEXTURE_FORMAT_RGBA8;
+    if (!resource->joint_color || (format != layout->format && !linear_srgb))
+        return false;
+    for (unsigned mip = 0; mip < layout->levels; ++mip) {
+        const struct opengpu_image_level *level = &layout->level[mip];
+        if (image->view.offset == level->offset)
+            return width <= level->width && height <= level->height &&
+                image->row_pitch == level->row_pitch && image->view.bytes == level->plane_pitch;
+    }
+    return false;
+}
+
 static int image_gem(struct opengpu_native_joint_build_source *s,
     const struct opengpu_native_joint_image *image, unsigned format,
     unsigned width, unsigned height, unsigned samples, bool depth, struct opengpu_native_frame_gem *out)
@@ -157,7 +174,8 @@ static int image_gem(struct opengpu_native_joint_build_source *s,
     const struct opengpu_native_joint_view *view = &image->view;
     if (view->resource && view->resource->target != PIPE_BUFFER) {
         if (view->resource->screen != s->context->screen ||
-            view->resource->target != PIPE_TEXTURE_2D)
+            (view->resource->target != PIPE_TEXTURE_2D &&
+             (depth || view->resource->target != PIPE_TEXTURE_1D)))
             return -1;
         const struct opengpu_resource *resource = opengpu_resource(view->resource);
         const unsigned storage_samples = resource->base.nr_storage_samples ? resource->base.nr_storage_samples : 1;
@@ -169,14 +187,8 @@ static int image_gem(struct opengpu_native_joint_build_source *s,
                 format != original.format || image->row_pitch != original.image.row_pitch ||
                 view->offset != original.image.view.offset || view->bytes != original.image.view.bytes)
                 return -1;
-        } else {
-            const struct opengpu_image_level *level = &resource->image.level[0];
-            if (!resource->joint_color || format != resource->image.format ||
-                width > level->width || height > level->height ||
-                image->row_pitch != level->row_pitch || view->offset != level->offset ||
-                view->bytes != level->plane_pitch)
-                return -1;
-        }
+        } else if (!color_image_matches_mip(resource, image, format, width, height))
+            return -1;
     }
     struct drm_opengpu_compute_uniform_view resolved;
     if (hold_original(s, view, &resolved))
