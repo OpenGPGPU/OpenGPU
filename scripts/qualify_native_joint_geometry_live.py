@@ -372,7 +372,7 @@ def verilator_qualification(build, rtl, *, require_advanced_blend=False):
     return executable, inputs, advanced_blend, sample_transport
 
 
-def observe_graphics_capabilities(build, directory, identities, *, screen_linear=False):
+def observe_graphics_capabilities(build, directory, identities, *, kind='texture-formats'):
     model = build / 'model'
     root_lines = [line.split('=', 1)[1].strip() for line in regular(model / f'{PREFIX}.mk').read_text().splitlines()
                   if line.startswith('VERILATOR_ROOT =')]
@@ -383,19 +383,22 @@ def observe_graphics_capabilities(build, directory, identities, *, screen_linear
     objects = [regular(model / name) for name in (f'{PREFIX}__ALL.a', 'verilated.o', 'verilated_dpi.o',
                                                   'verilated_threads.o')]
     compile_inputs = {path: digest(regular(path)) for path in (source, *objects)}
-    name = 'fragment-input-probe' if screen_linear else 'texture-format-probe'
+    option, magic, words = {
+        'texture-formats': ([], b'OGGTF001', 8),
+        'fragment-input': (['--screen-linear'], b'OGGFI001', 4),
+        'fixed-depth-filtering': (['--fixed-depth-filtering'], b'OGGTO001', 24),
+    }[kind]
+    name = kind + '-probe'
     binary = directory / name
     flags = ['-Wl,-ld_classic'] if sys.platform == 'darwin' else []
     bounded(['c++', '-std=c++17', '-O1', '-pthread', '-I', str(model), '-I', str(include), '-I',
              str(include / 'vltstd'), str(source), *map(str, objects), *flags, '-o', str(binary)],
             8192, 600, directory / (name + '-build.log'))
     check_inputs(compile_inputs)
-    packet = directory / ('fragment-input.bin' if screen_linear else 'texture-formats.bin')
-    mode = ['--screen-linear'] if screen_linear else []
-    bounded([str(binary), str(packet), *mode], 4096, 180, directory / (name + '.log'))
+    packet = directory / (kind + '.bin')
+    bounded([str(binary), str(packet), *option], 4096, 180, directory / (name + '.log'))
     data = regular(packet).read_bytes()
-    magic, size = (b'OGGFI001', 24) if screen_linear else (b'OGGTF001', 40)
-    require(data[:8] == magic and len(data) == size, 'invalid observed graphics capability packet')
+    require(data[:8] == magic and len(data) == 8 + 4 * words, 'invalid observed graphics capability packet')
     identities.update(compile_inputs)
     identities.update({path: digest(regular(path)) for path in (binary, packet)})
     return data

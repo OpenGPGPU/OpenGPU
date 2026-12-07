@@ -375,6 +375,19 @@ static u32 live_fragment_input_word(void *data, u32 address)
     return words[(address - OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITIES) / 4];
 }
 
+struct live_texture_discovery {
+    u32 texture[OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_WORDS];
+    u32 operations[OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS];
+};
+
+static u32 live_texture_discovery_word(void *data, u32 address)
+{
+    const struct live_texture_discovery *words = data;
+    if (address >= OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITIES)
+        return words->operations[(address - OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITIES) / 4];
+    return words->texture[(address - OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITIES) / 4];
+}
+
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired,
     bool advanced_blend, bool compressed)
 {
@@ -383,7 +396,9 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
     unsigned count=100 + (advanced_blend ? OPENGPU_NATIVE_ADVANCED_BLEND_WORDS : 0);
     u32 formats[OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS];
     u32 fragment[OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_WORDS];
+    struct live_texture_discovery texture_discovery;
     bool fragment_observed = false;
+    bool texture_observed = false;
     if(path) {
         FILE *f=fopen(path,"rb");
         live_require(f!=NULL,"joint geometry profile open");
@@ -413,13 +428,23 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
             for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS; ++i)
                 formats[i] = live_u32(f);
         }
-        const int suffix = fgetc(f);
-        if (suffix != EOF) {
-            live_require(ungetc(suffix, f) == suffix, "fragment input discovery prefix");
-            live_magic(f, "OGGFI001");
-            for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_WORDS; ++i)
-                fragment[i] = live_u32(f);
-            fragment_observed = true;
+        char suffix[8];
+        size_t read;
+        while ((read = fread(suffix, 1, sizeof(suffix), f))) {
+            live_require(read == sizeof(suffix), "truncated graphics capability prefix");
+            if (!memcmp(suffix, "OGGFI001", sizeof(suffix)) && !fragment_observed) {
+                for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_WORDS; ++i)
+                    fragment[i] = live_u32(f);
+                fragment_observed = true;
+            } else if (!memcmp(suffix, "OGGTO001", sizeof(suffix)) && !texture_observed) {
+                for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_WORDS; ++i)
+                    texture_discovery.texture[i] = live_u32(f);
+                for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS; ++i)
+                    texture_discovery.operations[i] = live_u32(f);
+                texture_observed = true;
+            } else {
+                live_require(false, "unknown or duplicate graphics capability prefix");
+            }
         }
         live_end(f);
     }else {
@@ -448,6 +473,15 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         profile->screen_linear = opengpu_read_native_screen_linear(&profile->limits, 0x1000,
             fragment, live_fragment_input_word);
         live_require(profile->screen_linear, "live screen-linear discovery rejected");
+    }
+    if (texture_observed) {
+        bool preflight = false;
+        live_require(opengpu_read_native_preflight_support(native_profile_read(profile, GPU_REG_ID),
+            native_profile_read(profile, OPENGPU_COMPUTE_RESOURCE_REG_FLAGS), profile->capabilities, 0x1000,
+            profile, native_profile_read, &preflight) && opengpu_native_fixed_depth_filtering_supported(
+                preflight, 0x1000, &texture_discovery, live_texture_discovery_word),
+            "live fixed-depth filtering discovery rejected");
+        profile->fixed_depth_filtering = true;
     }
     if(paired)live_require(profile->capabilities&GPU_CAP_UNIFIED_RESET,"joint geometry pair requires unified reset");
     if (compressed) {

@@ -1108,6 +1108,23 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-depth-texture \
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+#### Linear filtering with depth comparison disabled
+
+Linux ASan/UBSan preflight passed the original OpenGL producer and sampler
+draws for 2D D16, 2D D24 and 1D D24. The texture sampler used linear filters
+with comparison disabled and referenced the depth writer's original mip.
+The default Mesa context exercised these draws with modeled GTX1 and GTO1
+capabilities. Without the filtering capability, the producer reports the
+missing function before drawing.
+
+To replay on a shared GSS6 and GJP6 model with fixed-depth filtering, use the
+controller command above with `COMPARE=none` and `TARGET=2d`. Configure the
+bridge to launch `native-gl-vertex --depth-texture-public none d24
+{ipc}/profile.bin {ipc}` and add `--depth-texture-bits 24` to the controller.
+The controller reads GTX1 and GTO1 from the model before starting Mesa. It
+checks the device-written depth step, the filtered grayscale row, both GNY2
+completions, the original read-only mip mapping and acknowledged cleanup.
+
 #### D24 depth texture mips
 
 Gallium also retains the original pitched Z24X8 storage for 1D and 2D
