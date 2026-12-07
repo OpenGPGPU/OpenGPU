@@ -33,6 +33,50 @@ Feature bits describe independent enable/factors/equations/masks, shared blend
 color, integer bypass and linear-space sRGB blending, respectively. Legacy
 profiles keep the range unmapped. Generated headers publish fields and masks.
 
+## Public OpenGL indexed blend
+
+Linux checks all eight GDB1 words on the verified sample transport before
+reporting DRM feature bit 55. Gallium uses that bit for
+`GL_EXT_draw_buffers2` and `GL_ARB_draw_buffers_blend`. Ordinary sample
+draws use the same four packed control words as joint draws. The color mask
+also follows the original attachment view. [EXT_draw_buffers2](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_draw_buffers2.txt) · [ARB_draw_buffers_blend](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_draw_buffers_blend.txt)
+
+Pinned Mesa 22.3.6 passed the Linux ASan/UBSan preflight with GDB1 and
+floating-depth discovery in the same profile. Two ordinary draws reused
+the original four RGBA8 GEMs and D32FS8 at each of 1×, 2× and 4×. They
+changed the indexed enables, equations, factors, channel masks and shared
+blend color. The preflight checked both version-2 state packets, original
+attachments, depth and stencil enables and modeled retirement. A separate
+4× D24S8 run used GDB1 by itself. The profile without GDB1 withheld both
+extensions. Device replay of the public draws and the product target
+remain pending.
+
+Use the pinned Mesa producer and combined profiles from
+[the sample-rate preflight](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments).
+
+```sh
+python3 -B - "$OUT" <<'PY'
+from pathlib import Path
+from struct import pack
+import sys
+out = Path(sys.argv[1])
+record = b"OGGDB001" + pack("<8I", 0x47444201, 8, 6, 4, 0x7fff, 0x1f, 0x7f, 0)
+for base, result in (("joint-samples", "indexed"), ("float-depth", "indexed-float-depth")):
+    (out / f"{result}.bin").write_bytes((out / f"{base}.bin").read_bytes() + record)
+PY
+"$OUT/producer/native-gl-vertex" --indexed-blend-preflight 4 "$OUT/float-depth.bin"
+"$OUT/producer/native-gl-vertex" --indexed-blend-preflight 4 "$OUT/indexed.bin"
+for samples in 1 2 4; do
+  "$OUT/producer/native-gl-vertex" --indexed-blend-preflight "$samples" "$OUT/indexed-float-depth.bin"
+done
+python3 -B scripts/test_compute_feature_query.py
+sbt 'testOnly opengpu.graphics.TypedFragmentStateReaderSpec -- -z "snapshot version two indexed buffer controls"' \
+    'testOnly opengpu.graphics.IndexedDrawBufferBlendSpec -- -z "parallel=true ports=4"' \
+    'testOnly opengpu.system.NativeDrawBufferBlendCapabilitiesAxiSpec -- -z "native=true lanes=4 warps=2"'
+```
+
+## Native renderer qualification
+
 65 distinct RTL checks pass across resident images, packet expansion, both
 native descriptor readers, staged image admission and AXI discovery, with no
 failed, canceled, ignored or pending cases. Store checks cover all 36 supported
@@ -68,9 +112,8 @@ TC/SLVT with 25% input/output budgets. Core/I/O margins are +263.772/+50.500 ps,
 A completed 127-definition screen with sixteen real SRAMs reports
 core/I/O setup margins of -73.848/+146.447 ps. The subsequent empty-window
 rebind change has no positive complete timing result in this functional
-acceptance record. The 1000 ps target remains unchanged; functional
-integration does not advertise a 1 GHz clock. API integration remains
-required; these results do not close E32-04c, H8, whole-host timing or
+acceptance record. The 1000 ps target still applies. Qualification requires
+public API device replay, E32-04c and H8 acceptance, whole-host timing and
 product FPS.
 
 ```sh

@@ -502,9 +502,18 @@ The same default context exercised the four `NV_conditional_render` modes
 using the completed query result.
 [Occlusion query and conditional rendering preflight](VISIBILITY_QUERIES.md#public-occlusion-query-preflight)
 
-The default context still reports GLSL 1.20, where the sample-rate fixture
-exits with status 2. Mesa's desktop negotiation requires its GLSL 1.30
-feature floor and the remaining OpenGL 3.0 capabilities. A separate
+With the combined FP32 and GDB1 profile, the same preflight exposes
+floating-point depth and indexed draw-buffer blending together. The default
+context reports OpenGL 2.1 and GLSL 1.20. Its extension list shows the
+remaining desktop prerequisites for texture LOD, R/RG textures, RGTC,
+framebuffer sRGB control, packed floating-point color, texture arrays
+and transform feedback. Run `--visibility-preflight` with the
+`indexed-float-depth.bin` profile to reproduce the default context and
+the combined query, conditional-rendering and texture checks.
+[Indexed blend profile and checks](INDEXED_DRAW_BUFFER_BLEND.md#public-opengl-indexed-blend)
+
+The sample-rate fixture exits with status 2 at GLSL 1.20. Mesa's desktop
+negotiation requires its GLSL 1.30 feature floor. A separate
 diagnostic context with a modeled GLSL 1.30 limit also retains GLSL 1.20 when
 the other negotiated capabilities limit the context to OpenGL 2.x.
 

@@ -53,6 +53,8 @@ int pipe_opengpu_screen_native_fixed_depth_filtering(const struct pipe_opengpu_s
 { (void)s; return 0; }
 int pipe_opengpu_screen_native_fp32_filtering(const struct pipe_opengpu_screen *s)
 { (void)s; return fp32_filtering; }
+int pipe_opengpu_screen_native_indexed_blend(const struct pipe_opengpu_screen *s)
+{ (void)s; return 0; }
 int pipe_opengpu_screen_native_visibility_query(const struct pipe_opengpu_screen *s)
 { (void)s; return 0; }
 

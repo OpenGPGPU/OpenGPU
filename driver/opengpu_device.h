@@ -162,6 +162,7 @@ struct opengpu_hw {
     bool native_layered_transport;
     bool native_sample_transport;
     bool native_screen_linear;
+    bool native_indexed_blend;
     struct opengpu_native_source_limits native_sources;
     u32 native_sample_discovery[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS];
     /* Immutable identity of the verified native command's held completion. */

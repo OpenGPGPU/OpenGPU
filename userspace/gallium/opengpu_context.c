@@ -4976,12 +4976,12 @@ discard_raster:
     return 0;
 }
 
-#define JOINT_BLEND_SHIFT(field) OPENGPU_TYPED_FRAGMENT_STATE_BLEND_BUFFER_##field##_SHIFT
-static int capture_joint_blend(const struct pipe_rt_blend_state *rt, unsigned advanced, uint32_t *packed)
+#define NATIVE_BLEND_SHIFT(field) OPENGPU_TYPED_FRAGMENT_STATE_BLEND_BUFFER_##field##_SHIFT
+static int capture_native_blend(const struct pipe_rt_blend_state *rt, unsigned advanced, uint32_t *packed)
 {
-    *packed = (uint32_t)rt->colormask << JOINT_BLEND_SHIFT(CHANNEL_MASK);
+    *packed = (uint32_t)rt->colormask << NATIVE_BLEND_SHIFT(CHANNEL_MASK);
     if (advanced) {
-        *packed |= 1u << JOINT_BLEND_SHIFT(ENABLE) |
+        *packed |= 1u << NATIVE_BLEND_SHIFT(ENABLE) |
             1u << OPENGPU_NATIVE_ADVANCED_BLEND_BUFFER_ADVANCED_SHIFT |
             (advanced - BLEND_MULTIPLY) << OPENGPU_NATIVE_ADVANCED_BLEND_BUFFER_EQUATION_SHIFT;
         return 0;
@@ -4997,14 +4997,14 @@ static int capture_joint_blend(const struct pipe_rt_blend_state *rt, unsigned ad
         errno = ENOTSUP;
         return -1;
     }
-    *packed |= 1u << JOINT_BLEND_SHIFT(ENABLE) |
-        src_rgb << JOINT_BLEND_SHIFT(SRC_RGB) | dst_rgb << JOINT_BLEND_SHIFT(DST_RGB) |
-        src_alpha << JOINT_BLEND_SHIFT(SRC_ALPHA) | dst_alpha << JOINT_BLEND_SHIFT(DST_ALPHA) |
-        (uint32_t)rt->rgb_func << JOINT_BLEND_SHIFT(EQUATION_RGB) |
-        (uint32_t)rt->alpha_func << JOINT_BLEND_SHIFT(EQUATION_ALPHA);
+    *packed |= 1u << NATIVE_BLEND_SHIFT(ENABLE) |
+        src_rgb << NATIVE_BLEND_SHIFT(SRC_RGB) | dst_rgb << NATIVE_BLEND_SHIFT(DST_RGB) |
+        src_alpha << NATIVE_BLEND_SHIFT(SRC_ALPHA) | dst_alpha << NATIVE_BLEND_SHIFT(DST_ALPHA) |
+        (uint32_t)rt->rgb_func << NATIVE_BLEND_SHIFT(EQUATION_RGB) |
+        (uint32_t)rt->alpha_func << NATIVE_BLEND_SHIFT(EQUATION_ALPHA);
     return 0;
 }
-#undef JOINT_BLEND_SHIFT
+#undef NATIVE_BLEND_SHIFT
 
 static int capture_joint_frame(const struct opengpu_context *ctx,
     const struct opengpu_native_five_description *shader,
@@ -5048,7 +5048,7 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
             errno = ENOTSUP;
             return -1;
         }
-        if (capture_joint_blend(blend, advanced, &blend_state->buffers[i]))
+        if (capture_native_blend(blend, advanced, &blend_state->buffers[i]))
             return -1;
         if (!advanced && blend->blend_enable)
             blend_state->mode = OPENGPU_NATIVE_JOINT_BLEND_INDEXED;
@@ -5555,7 +5555,8 @@ static int plan_sample_frame(struct opengpu_native_frame_request *frame, struct 
 }
 
 static int capture_sample_frame(const struct opengpu_context *ctx, const struct opengpu_native_sample_runtime *runtime,
-    struct opengpu_native_sample_frame_request *request, struct opengpu_native_tile_layout *tile)
+    struct opengpu_native_sample_frame_request *request, struct opengpu_native_joint_blend *blend_state,
+    struct opengpu_native_tile_layout *tile)
 {
     struct opengpu_native_frame_request *frame = &request->frame;
     if (!ctx->width || !ctx->height ||
@@ -5565,15 +5566,22 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
     frame->width = ctx->width;
     frame->height = ctx->height;
     frame->caps = &runtime->limits.frame;
+    const bool indexed_blend = pipe_opengpu_screen_native_indexed_blend(opengpu_screen_gpu(ctx->base.screen));
     for (unsigned i = 0; i < ARRAY_SIZE(ctx->cbufs); ++i) {
-        if (!ctx->cbufs[i])
+        struct pipe_surface *surface = ctx->cbufs[i];
+        if (!surface)
             continue;
-        const struct pipe_rt_blend_state *blend = &ctx->blend.rt[ctx->blend.independent_blend_enable ? i : 0];
-        if (blend->blend_enable)
+        struct pipe_rt_blend_state blend = ctx->blend.rt[ctx->blend.independent_blend_enable ? i : 0];
+        if (util_format_is_pure_integer(surface->format) || !blend.colormask)
+            blend.blend_enable = 0;
+        if (blend.blend_enable && !indexed_blend)
             goto unsupported;
-        if (capture_sample_attachment(ctx, ctx->cbufs[i], false, &frame->samples, &frame->attachments[i]))
+        if (capture_native_blend(&blend, 0, &blend_state->buffers[i]) ||
+            capture_sample_attachment(ctx, surface, false, &frame->samples, &frame->attachments[i]))
             return -1;
-        frame->attachments[i].channel_mask = blend->colormask;
+        if (blend.blend_enable)
+            blend_state->mode = OPENGPU_NATIVE_JOINT_BLEND_INDEXED;
+        frame->attachments[i].channel_mask = blend.colormask;
         request->source_pitch[i] = frame->attachments[i].image.gem.bytes;
         frame->color_mask |= 1u << i;
     }
@@ -5589,6 +5597,7 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
         (!center_coverage && (ctx->joint_sample_mask & BITFIELD_MASK(frame->samples)) != BITFIELD_MASK(frame->samples) &&
          !opengpu_native_sample_raster_mask(&runtime->limits)))
         goto unsupported;
+    memcpy(blend_state->constant, ctx->blend_color.color, sizeof(blend_state->constant));
     return plan_sample_frame(frame, tile);
 
 unsupported:
@@ -5638,7 +5647,7 @@ static int encode_sample_stencil(const struct opengpu_context *ctx, uint32_t *st
 }
 
 static int encode_sample_draw_state(const struct opengpu_context *ctx,
-    const struct opengpu_native_joint_raster *raster, unsigned samples,
+    const struct opengpu_native_joint_raster *raster, unsigned samples, const struct opengpu_native_joint_blend *blend,
     struct opengpu_native_draw_encoding *encoding)
 {
     uint32_t *draw = encoding->draw.words;
@@ -5666,6 +5675,13 @@ static int encode_sample_draw_state(const struct opengpu_context *ctx,
     const unsigned sample_mask = ctx->joint_sample_mask & full_coverage;
     if (!STATE(RASTERMASK) && sample_mask != full_coverage)
         STATE(RASTERMASK) = 16u | sample_mask;
+    if (blend->mode == OPENGPU_NATIVE_JOINT_BLEND_INDEXED) {
+        STATE(VERSION) = OPENGPU_TYPED_FRAGMENT_STATE_BLEND_DRAW_VERSION_INDEXED;
+        STATE(BLEND_VERSION) = OPENGPU_TYPED_FRAGMENT_STATE_BLEND_VERSION_INDEXED;
+        memcpy(&STATE(BLEND_BUFFERS0), blend->buffers, sizeof(blend->buffers));
+        for (unsigned i = 0; i < ARRAY_SIZE(blend->constant); ++i)
+            state[OPENGPU_TYPED_FRAGMENT_STATE_BLEND_CONSTANT0_WORD + i] = native_float_word(blend->constant[i]);
+    }
     if (ctx->zsbuf && ctx->dsa.depth_enabled) {
         unsigned function;
         if (hw_compare(ctx->dsa.depth_func, &function)) {
@@ -5807,7 +5823,8 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     struct opengpu_native_sample_frame_request frame_request = {.runtime = runtime};
     struct opengpu_native_frame_request *frame = &frame_request.frame;
     struct opengpu_native_tile_layout tile;
-    if (capture_sample_frame(ctx, runtime, &frame_request, &tile))
+    struct opengpu_native_joint_blend blend = {0};
+    if (capture_sample_frame(ctx, runtime, &frame_request, &blend, &tile))
         return -1;
     if (!ctx->sample_program)
         ctx->sample_program = ctx->fragment_textures
@@ -5866,7 +5883,7 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     struct opengpu_native_draw_encoding encoding;
     struct drm_opengpu_native_layered_draw_plan plan;
     if (opengpu_native_sample_draw_encode(&request, &encoding) ||
-        encode_sample_draw_state(ctx, &raster, frame->samples, &encoding))
+        encode_sample_draw_state(ctx, &raster, frame->samples, &blend, &encoding))
         goto done;
     int error = opengpu_native_sample_ordinary_plan(runtime, &encoding.plan, &plan);
     if (error) {
@@ -5895,6 +5912,10 @@ static bool uses_native_sample_draw(struct opengpu_context *ctx, const struct pi
         return false;
     /* The native commands carry the context identity to the sample counter. */
     if (ctx->active_visibility_query)
+        return true;
+    if (ctx->blend.independent_blend_enable && ctx->cbufs[0] &&
+        opengpu_native_color_format(ctx->cbufs[0]->format) >= 0 &&
+        pipe_opengpu_screen_native_indexed_blend(opengpu_screen_gpu(ctx->base.screen)))
         return true;
     if (info->instance_count != 1 || info->start_instance)
         return true;

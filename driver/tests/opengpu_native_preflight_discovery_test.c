@@ -40,6 +40,31 @@ static void test_compressed_formats(void)
     assert(!opengpu_native_compressed_texture_formats_supported(true, 0x240, &d, read_formats));
 }
 
+static u32 read_indexed_blend(void *context, u32 address)
+{
+    assert(address >= 0x400u && address < 0x420u);
+    return read_register(context, address - 0x400u + 0x4e0u);
+}
+
+static void test_indexed_blend(void)
+{
+    struct device d = {{0x47444201u, 8u, 6u, 4u, 0x7fffu, 0x1fu, 0x7fu, 0u}, 0};
+    assert(!opengpu_native_indexed_blend_supported(false, 0x420, &d, read_indexed_blend));
+    assert(!opengpu_native_indexed_blend_supported(true, 0x41f, &d, read_indexed_blend));
+    assert(!d.reads);
+    assert(opengpu_native_indexed_blend_supported(true, 0x420, &d, read_indexed_blend));
+    assert(d.reads == 8);
+    for (unsigned i = 0; i < 8; ++i) {
+        for (unsigned bit = 0; bit < 32; ++bit) {
+            d.words[i] ^= 1u << bit;
+            d.reads = 0;
+            assert(!opengpu_native_indexed_blend_supported(true, 0x420, &d, read_indexed_blend));
+            assert(d.reads == i + 1);
+            d.words[i] ^= 1u << bit;
+        }
+    }
+}
+
 struct texture_operations {
     u32 texture[8];
     u32 operations[16];
@@ -98,6 +123,7 @@ static void test_fixed_depth_filtering(void)
 int main(void)
 {
     test_compressed_formats();
+    test_indexed_blend();
     test_fixed_depth_filtering();
     /* Literal software contract, independent of the generated encoder. */
     const u32 canonical[8] = { 0x474e5001u, 8u, 512u, 2048u,

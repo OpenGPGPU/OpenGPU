@@ -388,6 +388,12 @@ static u32 live_texture_discovery_word(void *data, u32 address)
     return words->texture[(address - OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITIES) / 4];
 }
 
+static u32 live_indexed_blend_word(void *data, u32 address)
+{
+    const u32 *words = data;
+    return words[(address - OPENGPU_NATIVE_BINNED_BLEND_CAPABILITIES) / 4];
+}
+
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired,
     bool advanced_blend, bool compressed)
 {
@@ -396,9 +402,11 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
     unsigned count=100 + (advanced_blend ? OPENGPU_NATIVE_ADVANCED_BLEND_WORDS : 0);
     u32 formats[OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS];
     u32 fragment[OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_WORDS];
+    u32 blend[OPENGPU_NATIVE_BINNED_BLEND_CAPABILITY_WORDS];
     struct live_texture_discovery texture_discovery;
     bool fragment_observed = false;
     bool texture_observed = false;
+    bool blend_observed = false;
     if(path) {
         FILE *f=fopen(path,"rb");
         live_require(f!=NULL,"joint geometry profile open");
@@ -442,6 +450,10 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
                 for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS; ++i)
                     texture_discovery.operations[i] = live_u32(f);
                 texture_observed = true;
+            } else if (!memcmp(suffix, "OGGDB001", sizeof(suffix)) && !blend_observed) {
+                for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_BLEND_CAPABILITY_WORDS; ++i)
+                    blend[i] = live_u32(f);
+                blend_observed = true;
             } else {
                 live_require(false, "unknown or duplicate graphics capability prefix");
             }
@@ -484,6 +496,11 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         live_require(filters, "live texture filtering discovery rejected");
         profile->fixed_depth_filtering = filters & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING;
         profile->fp32_filtering = filters & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FP32_FILTERING;
+    }
+    if (blend_observed) {
+        profile->indexed_blend = opengpu_native_indexed_blend_supported(
+            opengpu_native_sample_center_coverage(&profile->limits), 0x1000, blend, live_indexed_blend_word);
+        live_require(profile->indexed_blend, "live indexed blend discovery rejected");
     }
     if(paired)live_require(profile->capabilities&GPU_CAP_UNIFIED_RESET,"joint geometry pair requires unified reset");
     if (compressed) {
