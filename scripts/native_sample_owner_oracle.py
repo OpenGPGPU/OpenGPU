@@ -392,8 +392,7 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
 
 
 def qualifier_draw_sample(slot, x, y, sample, samples, clear):
-    # The triangle covers x + 2*y < 4. The lowest covered sample is the
-    # centroid while vec2(0) explicitly asks for the pixel center.
+    # The triangle covers x + 2*y < 4. The lowest covered sample is the centroid.
     locations = sample_locations(samples)
     covered = tuple(x + dx + 2 * (y + dy) < 4 for dx, dy in locations)
     if not covered[sample]:
@@ -404,8 +403,12 @@ def qualifier_draw_sample(slot, x, y, sample, samples, clear):
     if slot == 4:
         return struct.pack('<I', 0x5a800000)
     centroid_x = locations[covered.index(True)][0]
-    return struct.pack('<4f', (x + .5) / 2 - 1, (x + dx) / 2 - 1,
-                       (x + centroid_x) / 2 - 1, (y + .5) / 2 - 1)
+    selected_x = locations[sample & 2][0]
+    offset_y = (dy - .5) * .5
+    sample_x = (x + dx) / 2 - 1
+    explicit_x = (x + selected_x) / 2 - 1
+    return struct.pack('<4f', (x + .5) / 2 - 1, sample_x + 2 * explicit_x,
+                       (x + centroid_x) / 2 - 1, (y + .5 + offset_y) / 2 - 1)
 
 
 def verify_gallium_draw(initial, returned, description, programs, capture_data, observed_profile, *,
@@ -487,7 +490,7 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
     if qualifiers:
         modes = {(word >> 12) & 7 for (word,) in struct.iter_unpack('<I', programs[1])
                  if word & 0xfc00007f == 0x8800002b}
-        require(modes == {0, 1, 3}, 'mixed interpolation shader omitted a location query')
+        require(modes == {0, 1, 2, 3}, 'mixed interpolation shader omitted a location query')
         triangle = struct.pack('<12f', -1, -1, 0, 1, 1, -1, 0, 1, -1, 0, 0, 1)
     else:
         triangle = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
