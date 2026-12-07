@@ -36,13 +36,28 @@ Integer and raw FP32 storage allow only nearest magnification and either nearest
 or nearest-mipmap-nearest minification under this core policy. Normalized,
 sRGB and binary16 storage allow all six minification filters. A mismatched shader
 numeric type fails admission instead of converting signed/unsigned/float values.
-Existing integer component fetch rejects comparison enable. General nonshadow
-sampling ignores comparison enable for color images; nonshadow depth requires
-comparison disabled and nearest-only filters. Shadow sampling requires a depth
-format, floating shader kind and comparison enabled, and permits filtering
-comparison results. All five depth/depth-stencil storage formats are supported;
-3D depth images remain rejected. The admission owner itself performs no filtering
-or LOD math; the floating sampler owns those operations.
+Explicit component fetch rejects comparison enable. General nonshadow sampling
+ignores comparison enable for color images. With comparison disabled, the
+normalized sampler accepts linear and mip filters for fixed-point depth values
+and requires nearest-only filters for floating-point depth. This provides the
+sampling operation used by desktop depth textures. GLES 3.0 texture completeness
+requires nearest-only filters for nonshadow depth at the API boundary.
+[OpenGL 2.1 texturing](https://registry.khronos.org/OpenGL/specs/gl/glspec21.pdf)
+
+Shadow sampling requires a depth format, floating shader kind and comparison
+enabled. The sampler can filter the results of those comparisons. All five
+depth and depth-stencil formats support sampling on admitted 2D, array, and
+cube targets. The floating sampler performs filtering and LOD math.
+
+The protected shader sampler test checks bilinear magnification and
+trilinear mip sampling of D16, D24, and D24S8 against an independent image
+oracle. It checks the swizzled result, selected levels, tap counts, and data
+reads from retained storage.
+
+```sh
+sbt -batch -Dopengpu.productQualification=0 \
+  'Test / testOnly opengpu.graphics.TextureImageSampleUnitSpec -- -z "filter ordinary fixed-depth textures"'
+```
 
 ## GXS1 memory layout
 

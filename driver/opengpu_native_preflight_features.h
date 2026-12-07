@@ -72,4 +72,31 @@ static inline bool opengpu_native_compressed_texture_formats_supported(
             return false;
     return true;
 }
+
+/* GTX1 advertises the optional GTO1 aperture before the driver reads it. */
+static inline bool opengpu_native_fixed_depth_filtering_supported(
+    bool native_preflight, unsigned long long mmio_bytes, void *context,
+    u32 (*read_reg)(void *, u32))
+{
+    const u32 texture = OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITIES;
+    const u32 operations = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITIES;
+    const u32 sample = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_SAMPLE;
+
+    return native_preflight && read_reg &&
+        mmio_bytes >= operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS &&
+        read_reg(context, texture) == OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_MAGIC &&
+        read_reg(context, texture + 4u) == OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_WORDS &&
+        (read_reg(context, texture + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_FEATURES_WORD) &
+            OPENGPU_NATIVE_BINNED_TEXTURE_CAP_OPERATION_DISCOVERY) &&
+        read_reg(context, operations) == OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_MAGIC &&
+        read_reg(context, operations + 4u) == OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS &&
+        read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_VERSION_WORD) ==
+            OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_VERSION &&
+        (read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_SCALAR_FUNCTIONS_WORD) &
+            sample) &&
+        (read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_VECTOR_FUNCTIONS_WORD) &
+            sample) &&
+        (read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_FEATURES_WORD) &
+            OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING);
+}
 #endif

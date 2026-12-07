@@ -246,9 +246,11 @@ class TextureImageSamplerBindingUnitSpec extends AnyFlatSpec {
         val info =
           if (format >= 54) ImageFormatReference.Format(CompressedImageReference.format(format).bytes, 0, false, true)
           else ImageFormatReference.format(ImageFormatReference.names(format))
+        val fixedDepth = Set(49, 50, 52)(format)
         val nearest = mag == 0 && (min == 0 || min == 2)
         val allowed =
-          if (shadow) info.depth && compare == 1 else (!info.depth || compare == 0) && (info.filterable || nearest)
+          if (shadow) info.depth && compare == 1
+          else (!info.depth || compare == 0) && (fixedDepth || info.filterable || nearest)
         t.image(format); t.sampler(min = min, mag = mag, compare = compare); t.invalidate()
         t.query(kind = info.kind, selectBase = true, sampling = true, shadow = shadow);
         t.check(if (allowed) 0 else 6, if (allowed) 0 else 3); t.pop(); cases += 1
@@ -257,7 +259,7 @@ class TextureImageSamplerBindingUnitSpec extends AnyFlatSpec {
       assert(t.memory.seen.size == before)
       t.image(); t.sampler(compare = 1); t.invalidate(); t.query(); t.check(6, 3); t.pop()
       info(
-        s"SAMPLING_COMPARISON_POLICY queries=$cases formats64=true filters6=true magFilters2=true compareAndShadowModes=true colorCompareIgnored=true depthShadowFilters=true nonshadowDepthNearestOnly=true legacyFetchComparisonRejected=true"
+        s"SAMPLING_COMPARISON_POLICY queries=$cases formats64=true filters6=true magFilters2=true compareAndShadowModes=true colorCompareIgnored=true depthShadowFilters=true fixedDepthFilters=true floatingDepthNearestOnly=true legacyFetchComparisonRejected=true"
       )
     }
   }

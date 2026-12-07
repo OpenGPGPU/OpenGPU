@@ -14,6 +14,7 @@ struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sa
     struct opengpu_native_source_limits native_sources;
     u32 native_sample_discovery[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS];
     bool native_compressed_texture_formats;
+    bool native_fixed_depth_filtering;
     bool native_sample_transport, native_descriptor_preflight, native_screen_linear;
 } hw; };
 struct drm_device { struct opengpu_device *dev; };
@@ -42,6 +43,12 @@ int main(void)
         }
     gpu.hw.native_sample_transport = false;
     gpu.hw.native_descriptor_preflight = false;
+    for (unsigned filtering = 0; filtering < 2; ++filtering) {
+        gpu.hw.native_fixed_depth_filtering = filtering;
+        assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
+        assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_FIXED_DEPTH_FILTERING) == filtering);
+    }
+    gpu.hw.native_fixed_depth_filtering = false;
     struct drm_opengpu_param line_width = {.param = OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH, .value = ~0ull};
     assert(!opengpu_compute_get_param_ioctl(&drm, &line_width, &file) && !line_width.value);
     gpu.hw.native_raster_line_width = 0x01014001u;

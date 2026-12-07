@@ -40,9 +40,55 @@ static void test_compressed_formats(void)
     assert(!opengpu_native_compressed_texture_formats_supported(true, 0x240, &d, read_formats));
 }
 
+struct texture_operations {
+    u32 texture[8];
+    u32 operations[16];
+    unsigned int operation_reads;
+};
+
+static u32 read_texture_operations(void *context, u32 address)
+{
+    struct texture_operations *d = context;
+    assert(!(address & 3u));
+    if (address >= 0x200u && address < 0x220u)
+        return d->texture[(address - 0x200u) / 4u];
+    assert(address >= 0x2c0u && address < 0x300u);
+    ++d->operation_reads;
+    return d->operations[(address - 0x2c0u) / 4u];
+}
+
+static void test_fixed_depth_filtering(void)
+{
+    struct texture_operations d = {
+        .texture = {0x47545801u, 8u, 3u, 0x7ffu, 7u, 16u, 16383u, 0x1fu},
+        .operations = {0x47544f01u, 16u, 1u, 0x3000007cu, 0x3000007cu, 0xffu, 15u, 7u,
+                       7u, 3u, 32u, 16u, 15u, 93u, 0x7fu, 0x0007fff8u},
+    };
+    assert(!opengpu_native_fixed_depth_filtering_supported(false, 0x300, &d, read_texture_operations));
+    assert(!opengpu_native_fixed_depth_filtering_supported(true, 0x2ff, &d, read_texture_operations));
+    d.texture[3] ^= 1024u;
+    assert(!opengpu_native_fixed_depth_filtering_supported(true, 0x300, &d, read_texture_operations));
+    assert(!d.operation_reads);
+    d.texture[3] ^= 1024u;
+    assert(opengpu_native_fixed_depth_filtering_supported(true, 0x300, &d, read_texture_operations));
+    for (unsigned int i = 0; i < 3; ++i) {
+        d.operations[i] ^= 1u;
+        assert(!opengpu_native_fixed_depth_filtering_supported(true, 0x300, &d, read_texture_operations));
+        d.operations[i] ^= 1u;
+    }
+    for (unsigned int i = 3; i < 5; ++i) {
+        d.operations[i] ^= 1u << 4;
+        assert(!opengpu_native_fixed_depth_filtering_supported(true, 0x300, &d, read_texture_operations));
+        d.operations[i] ^= 1u << 4;
+    }
+    d.operations[14] = 0x3fu;
+    assert(!opengpu_native_fixed_depth_filtering_supported(true, 0x300, &d, read_texture_operations));
+}
+
 int main(void)
 {
     test_compressed_formats();
+    test_fixed_depth_filtering();
     /* Literal software contract, independent of the generated encoder. */
     const u32 canonical[8] = { 0x474e5001u, 8u, 512u, 2048u,
                               2048u, 512u, 15u, 0u };

@@ -38,8 +38,8 @@ object TextureSamplerState {
     !s.compareEnable && (filterable || nearestOnly(s))
   }
 
-  /** General sampling admits filtering of comparison results for depth images. The existing explicit-fetch contract
-    * above remains comparison-free.
+  /** General sampling admits filtering of fixed-point depth values and depth comparison results. The explicit-fetch
+    * path retains its own storage filterability rules.
     */
   def compatibleSampling(s: TextureSamplerState, format: UInt, expectedType: UInt, shadow: Bool): Bool = {
     val kindMatches = TextureImageFormat.valid(format) && expectedType === TextureImageFormat.kind(format)
@@ -47,7 +47,7 @@ object TextureSamplerState {
     kindMatches && Mux(depth, s.compareEnable === shadow, !shadow) && Mux(
       shadow,
       depth && expectedType === 0.U,
-      TextureImageFormat.filterable(format) || nearestOnly(s)
+      TextureImageFormat.sampleFilterable(format) || nearestOnly(s)
     )
   }
 }
