@@ -192,6 +192,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/native_joint_geometry_live_bridge.h', 'scripts/native_joint_geometry_live_kernel.c',
     'scripts/apply_mesa_gles_uniform_patch.py', 'scripts/patches/mesa-22.3.6-gles-default-uniforms.patch',
     'scripts/patches/mesa-22.3.6-public-uniform-blocks.patch',
+    'scripts/patches/mesa-22.3.6-sample-shading-version.patch',
     'userspace/tests/cs_callback_flow.c', 'userspace/tests/native_joint_geometry_mesa_flow.c',
     'userspace/tests/native_sample_essl/sample-qualifier-locations.vert',
     'userspace/tests/native_sample_essl/sample-qualifier-locations.frag',

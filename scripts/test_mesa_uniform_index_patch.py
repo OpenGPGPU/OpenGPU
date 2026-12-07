@@ -7,7 +7,10 @@ import os
 from pathlib import Path
 import subprocess
 
-from apply_mesa_gles_uniform_patch import GLES_EXTENSIONS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SOURCES, STATE_TRACKER
+from apply_mesa_gles_uniform_patch import (
+    GLES_EXTENSIONS_POSTIMAGE, PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH,
+    SOURCES, STATE_TRACKER,
+)
 from apply_mesa_uniform_index_patch import BEFORE, AFTER, SOURCE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,8 +65,13 @@ def main():
     assert first == {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
                      for p in mesa.rglob("*") if p.is_file()}
     extensions = mesa / STATE_TRACKER / "st_extensions.c"
-    run(["patch", "-p1", "--batch", "--fuzz=0", "--reverse", "--directory", str(mesa),
-         "--input", str(PUBLIC_BLOCK_PATCH)])
+    reverse = ["patch", "-p1", "--batch", "--fuzz=0", "--reverse", "--directory", str(mesa), "--input"]
+    run([*reverse, str(SAMPLE_SHADING_PATCH)])
+    assert hashlib.sha256(extensions.read_bytes()).hexdigest() == PUBLIC_BLOCKS_POSTIMAGE
+    run(stage)
+    assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
+    run([*reverse, str(SAMPLE_SHADING_PATCH)])
+    run([*reverse, str(PUBLIC_BLOCK_PATCH)])
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == GLES_EXTENSIONS_POSTIMAGE
     run(stage)
     assert first == {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -80,7 +88,7 @@ def main():
     (out / "commands.json").write_text(json.dumps(commands, indent=2) + "\n")
     (out / "result.json").write_text(json.dumps({"status": "PASS", "Mesa_base": BASE,
         "before": BEFORE, "after": AFTER, "cases": ["unstaged rejected", "production stage",
-        "exact postimages", "idempotent full stage", "upgrade prior GLES staging",
+        "exact postimages", "idempotent full stage", "upgrade prior uniform block and GLES staging",
         "unknown source rejected unchanged", "wrong version rejected"]}, indent=2) + "\n")
     print("Mesa production uniform staging checks PASS")
 

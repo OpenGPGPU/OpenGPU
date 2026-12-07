@@ -473,6 +473,34 @@ original GEMs and private RX, the original biased index view, and all samples
 in RGBA8, RGBA32F and D24S8. It checks retirement after the images and guards
 match and requires acknowledged cleanup.
 
+### Public shading language version checks
+
+Gallium reports sample shading on the checked GSS6 transport. The Mesa
+integration applies the language floors for public sample shading and
+sample variables. Desktop sample shading requires GLSL 1.30. The GLES
+sample variables and explicit interpolation extensions require OpenGL
+ES 3.0 and GLSL ES 3.00. [Desktop sample shading specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_sample_shading.txt) · [GLES sample variables specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_sample_variables.txt) · [GLES interpolation specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_shader_multisample_interpolation.txt)
+
+The Mesa 22.3.6 CPU preflight observed GLSL 1.20 with a modeled GSS6/GJP5
+profile in the public OpenGL context.
+The sample-rate fixture expects the extension to be absent on that context
+and exits with status 2. The public 4× coverage and 2× center-coverage
+preflights continued to submit their original draws. Build the public GL
+producer before running the version check. [Producer setup](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)
+
+```sh
+PYTHONPATH=scripts python3 -B - "$OUT/joint-samples.bin" <<'PY'
+from pathlib import Path
+import sys
+from native_sample_owner_protocol import profile_bytes
+from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_PROFILE
+from test_native_sample_owner import profile
+owner = SAMPLE_JOINT_GEOMETRY_PROFILE
+Path(sys.argv[1]).write_bytes(profile_bytes(profile(owner), owner_profile=owner))
+PY
+"$OUT/producer/native-gl-vertex" --multisample-rate 4 "$OUT/joint-samples.bin"
+```
+
 ## Raster sample masks
 
 GSS4 enables GFS1 word 95 for the Gallium sample mask. Zero leaves raster
