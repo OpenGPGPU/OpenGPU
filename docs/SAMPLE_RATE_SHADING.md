@@ -139,9 +139,8 @@ Remaining E32-04l/m/n work includes actual execution of the complete profile,
 protected driver/compiler publication and builtin lowering, capability exposure,
 API enable/minimum sample fraction and sample-qualifier/static-use linkage,
 coverage/alpha-to-coverage API state, and original Mesa ESSL end-to-end cases.
-Dynamic `interpolateAtSample`/`interpolateAtOffset` still need a real shader
-ISA/service with retained primitive/attribute identity and dynamic operands;
-the standalone location selector does not close that requirement.
+The later GSS3 replay uses the CU interpolation query service for dynamic
+`interpolateAtSample` and `interpolateAtOffset`. [GSS3 results and commands](FRAGMENT_INTERPOLATION_LOCATIONS.md#protected-native-transport)
 
 The sample-enabled typed renderer accepts private `tests.version` 2 for
 alpha-to-coverage. It takes the floating-point alpha from color output zero
@@ -481,23 +480,27 @@ sample variables. Desktop sample shading requires GLSL 1.30. The GLES
 sample variables and explicit interpolation extensions require OpenGL
 ES 3.0 and GLSL ES 3.00. [Desktop sample shading specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_sample_shading.txt) · [GLES sample variables specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_sample_variables.txt) · [GLES interpolation specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_shader_multisample_interpolation.txt)
 
-The Mesa 22.3.6 CPU preflight observed GLSL 1.20 with a modeled GSS6/GJP5
-profile in the public OpenGL context.
-The sample-rate fixture expects the extension to be absent on that context
-and exits with status 2. The public 4× coverage and 2× center-coverage
-preflights continued to submit their original draws. Build the public GL
-producer before running the version check. [Producer setup](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)
+With a modeled combined discovery table, the public Mesa 22.3.6 contexts
+reported GLSL 1.20 and OpenGL ES 2.0. The sample-rate fixture exits with
+status 2 at that desktop language level. The 2× center-coverage and D16
+draw-and-compare fixtures passed protected submission and modeled retirement
+with both capabilities visible. GLES 3.0 negotiation still requires format,
+texture LOD, texture array and transform feedback support, among other checks.
+Mesa 22.3.6 also uses the desktop `ARB_gpu_shader5` capability when selecting
+the three OES sample extensions. [Producer setup](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)
 
 ```sh
 PYTHONPATH=scripts python3 -B - "$OUT/joint-samples.bin" <<'PY'
 from pathlib import Path
 import sys
-from native_sample_owner_protocol import profile_bytes
+from native_sample_owner_protocol import bridge_profile_bytes
 from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_PROFILE
-from test_native_sample_owner import profile
-owner = SAMPLE_JOINT_GEOMETRY_PROFILE
-Path(sys.argv[1]).write_bytes(profile_bytes(profile(owner), owner_profile=owner))
+from test_native_sample_owner import joint_sample_profiles
+sample, joint = joint_sample_profiles()
+Path(sys.argv[1]).write_bytes(bridge_profile_bytes(sample,
+    owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE, joint_profile=joint))
 PY
+"$OUT/producer/native-gl-vertex" "$OUT/joint-samples.bin"
 "$OUT/producer/native-gl-vertex" --multisample-rate 4 "$OUT/joint-samples.bin"
 ```
 
@@ -639,7 +642,14 @@ samples, and packed D24S8. GNY2, allocation guards and observed context
 cleanup passed at all three counts. ASan/UBSan preflights covered GSS3,
 GSS4 and GSS5, including the forced sample variant.
 
-Use the pinned Mesa producer and an assertion-enabled GSS4 executor.
+The shared GSS6/GJP5 fixture additionally uses the shader's sample ID to
+select a sample and its sample position to compute a subpixel offset. The
+modeled combined-profile preflight admitted the original shaders and
+verified all four interpolation selectors in protected commands at 1×, 2×
+and 4×. Device pixel verification for this fixture is pending.
+
+Reproduce the earlier GSS4 result at its recorded revision with the pinned
+Mesa producer and an assertion-enabled GSS4 executor.
 [Reproduction for GSS4](#raster-sample-masks)
 
 For each `SAMPLES` in `1 2 4`, set `BRIDGE` to launch

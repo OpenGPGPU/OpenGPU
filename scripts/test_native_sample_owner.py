@@ -31,15 +31,21 @@ def profile(owner_profile=SAMPLE_PROFILE):
             zip(protocol.AUXILIARY, (0x47550002, caps, 0x160, 1048576, 0x02040810))])
 
 
+def joint_sample_profiles():
+    sample = profile(SAMPLE_JOINT_GEOMETRY_PROFILE)
+    sample['registers'][1]['value'] |= 1 << 18
+    geometry = list(CHECKED_TEXTURE_PROFILE)
+    geometry[1] |= 1 << 8
+    joint = dict(schema='opengpu-protected-joint-geometry-owner-profile-v1', resetCount=1, gpuExecution=False,
+                 words=copy.deepcopy(sample['words']) +
+                       [dict(address=0x600 + 4 * i, value=word) for i, word in enumerate(geometry)],
+                 registers=copy.deepcopy(sample['registers']))
+    return sample, joint
+
+
 class SampleProtocolTests(unittest.TestCase):
     def test_shared_bridge_binds_both_observations(self):
-        sample = profile(SAMPLE_JOINT_GEOMETRY_PROFILE)
-        sample['registers'][1]['value'] |= 1 << 18
-        gjp = list(CHECKED_TEXTURE_PROFILE)
-        gjp[1] |= 1 << 8
-        joint = dict(schema='opengpu-protected-joint-geometry-owner-profile-v1', resetCount=1, gpuExecution=False,
-                     words=sample['words'] + [dict(address=0x600 + 4 * i, value=word) for i, word in enumerate(gjp)],
-                     registers=copy.deepcopy(sample['registers']))
+        sample, joint = joint_sample_profiles()
         wire = protocol.bridge_profile_bytes(sample, owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE, joint_profile=joint)
         self.assertEqual(wire[:12], b'OGNP0004' + struct.pack('<I', 116))
         self.assertEqual(len(wire), 984)
