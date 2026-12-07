@@ -26,13 +26,14 @@ private[opengpu] object WindowRecordTest {
   def values(d: Data): Map[String, BigInt] = leaves(d).map { case (n, x) => n -> x.peek().litValue }
   def fill(d: WindowPrimitiveRecord, seed: Int): Map[String, BigInt] = {
     val random = new scala.util.Random(seed)
-    for ((_, x) <- leaves(d).toSeq.sortBy(_._1)) {
+    for ((name, x) <- leaves(d).toSeq.sortBy(_._1) if name != "primitive.clipped.linearMask") {
       val bits = BigInt(x.getWidth, random)
       x match {
         case s: SInt => s.poke((if (bits.testBit(s.getWidth - 1)) bits - (BigInt(1) << s.getWidth) else bits).S)
         case u: UInt => u.poke(bits.U)
       }
     }
+    d.primitive.clipped.linearMask.poke(0.U)
     identity(d.primitive.clipped.primitive.identity)
     if (!d.geometry.valid.peek().litToBoolean) zero(d.geometry.bits)
     values(d)
@@ -253,7 +254,7 @@ class WindowPrimitiveRecordsSpec extends AnyFlatSpec {
       t.memory.bytes.clear(); t.memory.bytes ++= original; t.submit(false); t.result(0)
     }
   }
-  it should "preserve legacy headers and validate geometry metadata before replay" in {
+  it should "preserve legacy headers and validate geometry and screen-linear metadata before replay" in {
     simulate(new WindowPrimitiveRecordTransfer(p = p)) { d =>
       val t = new Driver(d)
       fill(d.io.request.bits.record, 17)
@@ -281,6 +282,34 @@ class WindowPrimitiveRecordsSpec extends AnyFlatSpec {
         t.submit(false); t.until(d.io.result.valid.peek().litToBoolean)
         d.io.result.bits.recordValid.expect(false.B); t.result(7)
       }
+
+      val record = d.io.request.bits.record
+      val clipped = record.primitive.clipped
+      val mask = (BigInt(1) << 63) | 2
+      for (withGeometry <- Seq(false, true)) {
+        fill(record, 18); record.geometry.valid.poke(withGeometry.B)
+        if (!withGeometry) zero(record.geometry.bits)
+        clipped.primitive.varyingSlots.poke(16.U); clipped.primitive.flatMask.poke(1.U)
+        clipped.linearMask.poke(mask.U)
+        val linear = values(record)
+        t.submit(true); t.result(0)
+        assert(t.memory.word(0x10008) == (if (withGeometry) 4 else 3))
+        assert(t.memory.word(0x1002c) == 2 && t.memory.word(0x10030) == (BigInt(1) << 31))
+        zero(record); t.submit(false); t.until(d.io.result.valid.peek().litToBoolean)
+        d.io.result.bits.recordValid.expect(true.B)
+        assert(values(d.io.result.bits.record) == linear); t.result(0)
+
+        t.memory.putWord(0x1002c, 3)
+        t.submit(false); t.until(d.io.result.valid.peek().litToBoolean)
+        d.io.result.bits.recordValid.expect(false.B); t.result(7)
+        t.memory.putWord(0x1002c, 0); t.memory.putWord(0x10030, 0)
+        t.submit(false); t.until(d.io.result.valid.peek().litToBoolean)
+        d.io.result.bits.recordValid.expect(false.B); t.result(7)
+      }
+      fill(record, 18); clipped.primitive.varyingSlots.poke(8.U); clipped.primitive.flatMask.poke(0.U)
+      clipped.linearMask.poke(mask.U)
+      t.submit(true); t.until(d.io.result.valid.peek().litToBoolean)
+      d.io.result.bits.lines.expect(0.U); t.result(7)
     }
   }
   it should "drain held offers and delayed acknowledgements on cancellation and memory faults then rebind" in {

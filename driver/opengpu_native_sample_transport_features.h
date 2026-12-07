@@ -124,6 +124,19 @@ static inline bool opengpu_native_sample_fragment_interpolation(const struct ope
            opengpu_native_sample_raster_mask(limits);
 }
 
+/* GFI1 describes this additive draw feature without changing the GSS/GJP profiles. */
+static inline bool opengpu_read_native_screen_linear(const struct opengpu_native_source_limits *limits,
+    unsigned long long mmio_bytes, void *context, u32 (*read_reg)(void *, u32))
+{
+    const u32 base=OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITIES;
+    return opengpu_native_sample_fragment_interpolation(limits) && read_reg &&
+        mmio_bytes>=base+4u*OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_WORDS &&
+        read_reg(context,base)==OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_MAGIC &&
+        read_reg(context,base+4u)==OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_WORDS &&
+        (read_reg(context,base+4u*OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_FEATURES_WORD) &
+         OPENGPU_NATIVE_BINNED_FRAGMENT_CAP_SCREEN_LINEAR);
+}
+
 /* Bit 4 marks an explicit mask, including zero covered samples. A zero word
  * leaves coverage unchanged. GSS6 separately admits center coverage for a
  * multisample attachment. */

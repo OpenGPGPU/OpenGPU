@@ -23,7 +23,8 @@ class WindowPrimitiveRecord(p: VertexShaderStageConfig) extends Bundle {
   * Record / numeric Vec order; no field crosses a line. Narrow signed values are sign-extended. This is deliberately
   * independent of asUInt packing, and is not a host command ABI. Header: magic, byte size, version, varying capacity,
   * context, pass, generation and handle. Version 1 leaves the remaining eight words zero; version 2 uses words 8–10 for
-  * geometry input ID, invocation ID and layer. All unused words are zero.
+  * geometry input ID, invocation ID and layer. Versions 3 and 4 extend versions 1 and 2 respectively with a nonzero
+  * screen-linear component mask in words 11–12. All unused words are zero.
   */
 object WindowPrimitiveRecordLayout {
   val magic = BigInt("47575001", 16)
@@ -40,7 +41,7 @@ object WindowPrimitiveRecordLayout {
   def fields(d: WindowPrimitiveRecord): Seq[Field] = {
     var word = 16
     val (added, legacy) = leaves(d)
-      .filterNot(_._1.startsWith("geometry."))
+      .filterNot { case (name, _) => name.startsWith("geometry.") || name == "primitive.clipped.linearMask" }
       .partition { case (name, _) =>
         name.startsWith("primitive.clipPolygon.") || name.startsWith("raster.polygonOffset")
       }
@@ -105,13 +106,22 @@ class WindowPrimitiveRecordTransfer(
   private val result = Reg(new WindowPrimitiveRecordResult(p))
   private val words = Wire(Vec(recordLines * 16, UInt(32.W))); words.foreach(_ := 0.U)
   words(0) := WindowPrimitiveRecordLayout.magic.U; words(1) := recordBytes.U
-  words(2) := Mux(snapshot.geometry.valid, 2.U, 1.U); words(3) := p.varyings.U
+  private val clipped = snapshot.primitive.clipped
+  private val linearLegal = ScreenLinearInterpolation.legal(
+    clipped.linearMask,
+    clipped.primitive.varyingSlots,
+    clipped.primitive.flatMask
+  )
+  words(2) := Mux(snapshot.geometry.valid, 2.U, 1.U) +& Mux(clipped.linearMask.orR, 2.U, 0.U)
+  words(3) := p.varyings.U
   words(4) := descriptor.arena.identity.context; words(5) := descriptor.arena.identity.pass
   words(6) := descriptor.arena.identity.generation; words(7) := descriptor.handle
   when(snapshot.geometry.valid) {
     words(8) := snapshot.geometry.bits.inputPrimitiveId; words(9) := snapshot.geometry.bits.invocationId
     words(10) := snapshot.geometry.bits.layer
   }
+  val packedLinear = clipped.linearMask.pad(64)
+  words(11) := packedLinear(31, 0); words(12) := packedLinear(63, 32)
   for (f <- fs) {
     val bits = f.value match {
       case s: SInt => s.pad(f.words * 32).asUInt; case b: Bool => Cat(0.U((f.words * 32 - 1).W), b);
@@ -119,7 +129,7 @@ class WindowPrimitiveRecordTransfer(
     }
     for (w <- 0 until f.words) words(f.word + w) := bits(32 * w + 31, 32 * w)
   }
-  private val occupied = Set(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10) ++ fs.flatMap(f => f.word until f.word + f.words)
+  private val occupied = (0 until 13).toSet ++ fs.flatMap(f => f.word until f.word + f.words)
   private val stop = status =/= 0.U || io.cancel
   io.request.ready := phase === State.idle && !io.cancel; io.busy := phase =/= State.idle
   io.result.valid := phase === State.complete; io.result.bits := result
@@ -152,9 +162,10 @@ class WindowPrimitiveRecordTransfer(
         ) << 32).U && descriptor.arena.limit >= descriptor.arena.base && end <= descriptor.arena.limit &&
         (!descriptor.write || snapshot.primitive.clipped.primitive.identity.asUInt === descriptor.arena.identity.asUInt)
       address := start(32, 0)
-      when(stop) { phase := State.finish }.elsewhen(!legal) { status := 1.U; phase := State.finish }.otherwise {
-        phase := State.offer
-      }
+      when(stop) { phase := State.finish }
+        .elsewhen(!legal) { status := 1.U; phase := State.finish }
+        .elsewhen(descriptor.write && !linearLegal) { status := 7.U; phase := State.finish }
+        .otherwise { phase := State.offer }
     }
     is(State.offer) { when(io.memoryRequest.fire) { phase := State.waitReply } }
     is(State.waitReply) {
@@ -169,11 +180,17 @@ class WindowPrimitiveRecordTransfer(
           for (w <- 0 until recordLines * 16 if !occupied(w))
             errors += ((line === (w / 16).U) && incoming(w % 16) =/= 0.U)
           for (w <- 0 until 8 if w != 2) errors += ((line === 0.U) && incoming(w) =/= words(w))
-          val geometryVersion = incoming(2) === 2.U
-          errors += ((line === 0.U) && incoming(2) =/= 1.U && !geometryVersion)
+          val version = incoming(2)
+          val geometryVersion = version === 2.U || version === 4.U
+          val linearVersion = version === 3.U || version === 4.U
+          val rawLinear = Cat(incoming(12), incoming(11))
+          val mask = rawLinear(4 * p.varyings - 1, 0)
+          errors += ((line === 0.U) && (version < 1.U || version > 4.U))
           errors += ((line === 0.U) && !geometryVersion && (incoming(8).orR || incoming(9).orR || incoming(10).orR))
           errors += ((line === 0.U) && geometryVersion && incoming(9)(31, 6).orR)
+          errors += ((line === 0.U) && (linearVersion =/= rawLinear.orR || rawLinear =/= mask.pad(64)))
           when(line === 0.U) {
+            clipped.linearMask := mask
             snapshot.geometry.valid := geometryVersion
             snapshot.geometry.bits.inputPrimitiveId := Mux(geometryVersion, incoming(8), 0.U)
             snapshot.geometry.bits.invocationId := Mux(geometryVersion, incoming(9)(5, 0), 0.U)
@@ -196,7 +213,7 @@ class WindowPrimitiveRecordTransfer(
     }
     is(State.verify) {
       when(
-        !stop && !descriptor.write && (badEncoding || snapshot.primitive.clipped.primitive.identity.asUInt =/= descriptor.arena.identity.asUInt)
+        !stop && !descriptor.write && (badEncoding || !linearLegal || clipped.primitive.identity.asUInt =/= descriptor.arena.identity.asUInt)
       ) {
         status := 7.U
       };

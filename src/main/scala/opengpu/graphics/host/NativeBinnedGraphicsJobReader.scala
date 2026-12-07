@@ -64,6 +64,7 @@ class NativeBinnedGraphicsJobReader(
     val end = Decoupled(Bool())
     val geometry = if (nativeGeometry) Some(Output(Valid(new NativeGeometryProgram))) else None
     val layeredBegin = if (nativeLayered) Some(Output(new LayeredWindowPrimitiveBinImageDescriptor)) else None
+    val linearMask = if (nativeLayered) Some(Output(UInt((4 * p.varyings).W))) else None
     val completionView = if (nativeLayered) Some(Output(new NativeLayeredCompletionView)) else None
     val completionViewValid = if (nativeLayered) Some(Output(Bool())) else None
     val drawCompletion = Flipped(Decoupled(new VertexBinDrawCompletion))
@@ -186,6 +187,7 @@ class NativeBinnedGraphicsJobReader(
   io.begin.valid := beginOffered; io.begin.bits := pass
   io.draw.valid := drawOffered; NativeTypedGraphicsLayout.adapt(draw, io.draw.bits)
   io.geometry.foreach { o => o.valid := io.draw.valid && isGeometry; o.bits := geometryProgram.get }
+  io.linearMask.foreach(_ := drawRecord.linearMask(4 * p.varyings - 1, 0))
   if (nativeLayered) {
     val d = io.layeredBegin.get; val r = frameRecord.asInstanceOf[NativeLayeredGraphicsFrameRecord]
     d.version := 1.U; d.bins := pass.bins; d.image.version := r.layered.version; d.image.layers := r.layered.layers
@@ -385,6 +387,8 @@ class NativeBinnedGraphicsJobReader(
         when(stop) { phase := Phase.drain }
           .elsewhen(
             r.status =/= 0.U || r.tag =/= index || r.identity.asUInt =/= job.identity.asUInt ||
+              !ScreenLinearInterpolation
+                .legal(drawRecord.linearMask, r.program.fragmentVaryingSlots, r.program.flatMask) ||
               aliasesCompletion(r.program.code.base, r.program.code.limit) ||
               (r.program.uniforms.version =/= 0.U && aliasesCompletion(
                 r.program.uniforms.address,
@@ -627,10 +631,20 @@ class NativeBinnedGraphicsJobReader(
         !aliasesCompletion(v.shaderPc, v.shaderPc.pad(33) + 4.U) &&
         !(v.uniforms.version =/= 0.U && aliasesCompletion(v.uniforms.address, v.uniforms.address.pad(33) + 64.U)) &&
         !(v.resources.version =/= 0.U && aliasesCompletion(v.resources.address, v.resources.address.pad(33) + 64.U))
+      val linearLegal = if (nativeLayered && fragmentInterpolationAvailable) {
+        isGeometry || ScreenLinearInterpolation.legal(
+          drawRecord.linearMask,
+          v.varyingSlots,
+          draw.vertex.geometry.flatMask
+        )
+      } else !drawRecord.linearMask.orR
       val compatible = headerLegal(drawRecord.header) && fit(
         draw,
         p
-      ) && staticAdmission && geometryAdmission && outputSafe && !aliasesDescriptors(v.scratch.base, vertexEnd) &&
+      ) && staticAdmission && geometryAdmission && linearLegal && outputSafe && !aliasesDescriptors(
+        v.scratch.base,
+        vertexEnd
+      ) &&
         (if (virtualImageViews) !aliasesImages(v.scratch.base, vertexEnd) else true.B) &&
         v.input.identity.asUInt === job.identity.asUInt
       when(stop || passFinished) { phase := Phase.drain }

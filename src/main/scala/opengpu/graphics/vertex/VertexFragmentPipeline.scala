@@ -323,7 +323,7 @@ class VertexFragmentPipeline(
     raster.io.in.valid := vertexDraw.valid; raster.io.in.bits.primitive := primitive.get;
     raster.io.in.bits.state := vertexDraw.bits.raster
     raster.io.in.bits.centroidMask := centroidMask
-    raster.io.in.bits.linearMask := 0.U
+    raster.io.in.bits.linearMask := primitive.get.clipped.linearMask
     raster.io.perSample.foreach(_ := samplePlane)
     raster.io.rasterMask.foreach(_ := RegEnable(io.rasterMask.get, io.draw.fire))
     val resolution = PolygonDepthResolution.evaluate(depthFormat, primitive.get.vertices.map(_.windowDepth))

@@ -99,6 +99,10 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
             errno=EINVAL;return -1;
         }
     }
+    if (s->fragment_linear_mask && (!fragment_interpolation ||
+        !pipe_opengpu_screen_native_screen_linear(opengpu_screen_gpu(r->context->screen)))) {
+        errno=ENOTSUP;return -1;
+    }
     const struct opengpu_native_uniform_layout *vs=&s->layout[0],*fs=&s->layout[1];
     if (vs->stage!=0 || fs->stage!=1 || vs->capacity!=actual.shader.capacity || fs->capacity!=vs->capacity ||
         vs->attributes>actual.shader.attributes || fs->attributes || vs->colors ||
@@ -106,6 +110,7 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
         (s->varying_mask[1]&~s->varying_mask[0]) ||
         (s->fragment_flat_mask&~s->varying_mask[1]) || (center && s->fragment_flat_mask!=s->varying_mask[1]) ||
         (s->fragment_centroid_mask&(~s->varying_mask[1]|s->fragment_flat_mask)) ||
+        (s->fragment_linear_mask&(~s->varying_mask[1]|s->fragment_flat_mask)) ||
         (s->color_mask>>fs->colors) || !s->color_mask ||
         r->width>C(&actual.frame,FRAME_WIDTH) || r->height>C(&actual.frame,FRAME_HEIGHT) ||
         (1u<<r->sample_mode)>C(&actual.frame,SAMPLES)) { errno=EINVAL;return -1; }
@@ -114,6 +119,8 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
     }
     envelope(e.draw.words,OPENGPU_NATIVE_BINNED_DRAW_MAGIC,OPENGPU_NATIVE_BINNED_DRAW_BYTES);
     uint32_t *d=e.draw.words,*f=e.state.words;
+    d[OPENGPU_NATIVE_BINNED_DRAW_LINEARMASK_WORD]=(uint32_t)s->fragment_linear_mask;
+    d[OPENGPU_NATIVE_BINNED_DRAW_LINEARMASK_WORD+1]=(uint32_t)(s->fragment_linear_mask>>32);
     d[D(VERSION)]=1;d[D(STATE)]=r->state_handle;d[D(TOKEN)]=r->token;
     d[D(RASTER_VERSION)]=1;d[D(RASTER_FRONTFACECCW)]=1;
     d[D(RASTER_LINEWIDTH)]=fp32(1);d[D(RASTER_POINTSIZE)]=fp32(1);

@@ -501,6 +501,7 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         .scalar_fpu=!!(gpu->hw.capabilities&GPU_CAP_COMPUTE_SCALAR_FPU),
         .advanced_blend=gpu->hw.native_advanced_blend_transport,
         .sample_inputs=gpu->hw.native_sample_transport,
+        .screen_linear=gpu->hw.native_screen_linear,
         .alpha_to_coverage=gpu->hw.native_sample_transport &&
             opengpu_native_sample_alpha_to_coverage(&gpu->hw.native_sources),
         .fragment_interpolation=gpu->hw.native_sample_transport &&

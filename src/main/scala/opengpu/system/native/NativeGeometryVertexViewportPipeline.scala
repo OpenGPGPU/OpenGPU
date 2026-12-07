@@ -17,6 +17,7 @@ object NativeGeometryVertexViewportPipeline {
 class NativeGeometryVertexViewportTask(p: VertexShaderStageConfig, idWidth: Int) extends Bundle {
   val source = new NativeGeometryVertexTask(p, idWidth)
   val viewport = new Fp32ViewportState
+  val linearMask = UInt((4 * p.varyings).W)
 }
 class NativeGeometryVertexViewportCompletion extends Bundle {
   import NativeGeometryVertexViewportPipeline._
@@ -136,7 +137,7 @@ class NativeGeometryVertexViewportPipeline(
   when(source.io.task.fire) { offered := false.B; started := true.B }
   source.io.cancel := active && started && stop
   clip.io.cancel := active && stop; prep.io.cancel := active && stop
-  clip.io.linearMask := 0.U
+  clip.io.linearMask := task.linearMask
   io.shared <> source.io.shared; io.memoryRequest <> source.io.memoryRequest
   source.io.memoryResponse <> io.memoryResponse
   if (groupedTexture) io.grouped.get <> source.io.grouped.get

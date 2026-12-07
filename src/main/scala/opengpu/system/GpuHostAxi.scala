@@ -877,7 +877,9 @@ class GpuHostAxi(
         )
       }
       if (nativeVertexInput) when(targetFragmentInput) {
-        rdata := VecInit(NativeFragmentInputCapabilities.words(config.maxSampleCount).map(_.U(32.W)))(
+        rdata := VecInit(
+          NativeFragmentInputCapabilities.words(config.maxSampleCount, nativeSampleFragmentInterpolation).map(_.U(32.W))
+        )(
           ((beatAddr - NativeFragmentInputCapabilities.base.U) >> 2)(1, 0)
         )
       }

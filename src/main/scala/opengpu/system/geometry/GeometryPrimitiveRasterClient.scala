@@ -103,7 +103,7 @@ class GeometryPrimitiveRasterClient(
   raster.io.in.valid := active && !stop && source.io.out.valid && raster.io.in.ready
   raster.io.in.bits.primitive := source.io.out.bits.window; raster.io.in.bits.state := state;
   raster.io.in.bits.centroidMask := centroid
-  raster.io.in.bits.linearMask := 0.U
+  raster.io.in.bits.linearMask := source.io.out.bits.window.clipped.linearMask
   private val resolution = PolygonDepthResolution.evaluate(depth, source.io.out.bits.window.vertices.map(_.windowDepth))
   raster.io.in.bits.depthRoundTowardZero := TypedDepthFormat.floating(depth)
   raster.io.in.bits.depthOffset.enabled := state.polygonOffsetEnable && resolution.available

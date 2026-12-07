@@ -76,6 +76,7 @@ struct opengpu_device {
         bool native_compressed_texture_formats;
         bool native_layered_transport;
         bool native_sample_transport;
+        bool native_screen_linear;
         u32 native_context, native_pass, native_generation;
         void *native_pending_owner;
         struct opengpu_private_snapshot *feedback_owner;

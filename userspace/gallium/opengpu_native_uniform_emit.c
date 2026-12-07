@@ -33,9 +33,10 @@ struct build {
     struct opengpu_checked_texture_views texture_views;
     uint64_t sample_varyings, sampled_centroid_varyings;
     uint64_t default_varyings, explicit_centroid_varyings, center_inputs;
+    uint64_t linear_mask;
     unsigned interpolation_version;
     bool geometry_vertex, tessellation_vertex, geometry_pixel_mask, fragment_interpolation, discards;
-    bool force_joint_sample_interpolation;
+    bool force_joint_sample_interpolation, ordinary_screen_linear;
     unsigned input_kind[32], output_kind[32], system_decl[32], system_array[32][4], system_kind[32];
     unsigned depth, sample_mask;
     bool broadcast_color;
@@ -313,12 +314,15 @@ static int declaration_v2(struct build *b,const struct tgsi_full_declaration *d)
                 if(!d->Declaration.Interpolate||d->Interp.Padding)return -1;
                 unsigned mode=d->Interp.Interpolate,loc=d->Interp.Location;
                 if(name==TGSI_SEMANTIC_GENERIC){
-                    if(index>=b->layout.varyings||(mode!=TGSI_INTERPOLATE_CONSTANT&&mode!=TGSI_INTERPOLATE_PERSPECTIVE)||
+                    const bool linear=mode==TGSI_INTERPOLATE_LINEAR&&b->ordinary_screen_linear;
+                    if(index>=b->layout.varyings||
+                       (!linear&&mode!=TGSI_INTERPOLATE_CONSTANT&&mode!=TGSI_INTERPOLATE_PERSPECTIVE)||
                        loc>TGSI_INTERPOLATE_LOC_SAMPLE||(loc==TGSI_INTERPOLATE_LOC_SAMPLE&&!sample_inputs)||
                        (ordinary_sample&&loc==TGSI_INTERPOLATE_LOC_CENTROID&&!b->fragment_interpolation)||
                        (mode==TGSI_INTERPOLATE_CONSTANT&&loc!=TGSI_INTERPOLATE_LOC_CENTER))return -1;
                     uint64_t bits=(uint64_t)mask<<(4*index);
                     if(mode==TGSI_INTERPOLATE_CONSTANT)b->v2->flat_mask|=bits;
+                    if(linear)b->linear_mask|=bits;
                     if(loc==TGSI_INTERPOLATE_LOC_CENTROID){
                         if(ordinary_sample||joint_sample_interpolation)b->sampled_centroid_varyings|=bits;
                         else b->v2->centroid_mask|=bits;
@@ -919,6 +923,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     b.direct_textures = ordinary && texture;
     b.geometry_pixel_mask = v2 && v2->abi_version == 10;
     b.fragment_interpolation=fragment_interpolation;
+    b.ordinary_screen_linear=ordinary&&fragment_interpolation;
     b.force_joint_sample_interpolation=force_joint_sample_interpolation;
     b.center_inputs = ordinary ? ordinary->center_varyings : 0;
     b.geometry_vertex = !layout->stage && next_stage == PIPE_SHADER_GEOMETRY;
@@ -981,6 +986,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         ordinary->shadow_slots = b.shadow_slots;
         ordinary->sample_varyings=b.sample_varyings&b.p.varying_mask;
         ordinary->center_varyings=b.default_varyings&~(b.sample_varyings|v2->flat_mask);
+        ordinary->linear_mask=b.linear_mask&b.p.varying_mask;
         ordinary->interpolation_version=b.interpolation_version;
     }
     if(interpolation_version)*interpolation_version=b.interpolation_version;
