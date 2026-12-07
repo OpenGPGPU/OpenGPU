@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +15,7 @@
 #include "opengpu_storage_slot.h"
 #include "opengpu_compute_texture_bound_view.h"
 #include "opengpu_compute_features.h"
+#include "opengpu_visibility_query_abi.h"
 #include "opengpu_compute_uniform_command.h"
 #include "opengpu_compute_uniform_records.h"
 #include "opengpu_compute_counter_source.h"
@@ -128,6 +130,8 @@ static int compute_mmio_disable_mmu(struct opengpu_device *);
 #define msecs_to_jiffies(v) (v)
 #define dev_err(...) ((void)0)
 #define dma_rmb() ((void)0)
+typedef uint32_t __le32;
+#define le32_to_cpu(word) (word)
 #define OPENGPU_DRAW_WAIT_MS 30000u
 #define lower_32_bits(v) ((u32)(v))
 #define upper_32_bits(v) ((u32)((u64)(v)>>32))
@@ -155,6 +159,7 @@ struct compute_original {struct drm_gem_dma_object gem;struct opengpu_buffer bac
 struct opengpu_resource_binding {struct drm_gem_object *object;u64 dma,va,size,offset;u32 type,width,height,flags;};
 struct opengpu_render_context {struct opengpu_device *gpu;struct opengpu_vm vm;u32 id;
     struct opengpu_resource_binding *bindings[OPENGPU_MAX_RESOURCE_BINDINGS];
+    struct opengpu_visibility_queries *visibility_queries;
     struct kref refcount;struct drm_sched_entity entity;struct dma_fence *last_fence;};
 struct idr {void *entries[512];};
 struct compute_host_session;
@@ -258,6 +263,7 @@ static int opengpu_hw_protected_tessellation_joint_geometry_profile(const struct
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "compute_host_query_under_test.inc"
+#include "compute_host_visibility_under_test.inc"
 #pragma GCC diagnostic pop
 unsigned compute_host_timeout_seconds(void)
 {
@@ -982,6 +988,7 @@ static void compute_host_test_cleanup_peer(struct opengpu_device *gpu,const char
 #include "compute_host_images_test.h"
 #include "compute_host_indirect_test.h"
 #include "compute_host_phase_test.h"
+#include "compute_host_visibility_test.h"
 #ifndef OPENGPU_COMPUTE_HOST_TEST_NO_MAIN
 int main(int argc,char **argv)
 {
@@ -1008,6 +1015,8 @@ int main(int argc,char **argv)
  test_cancelled_image_receipts=getenv("OPENGPU_COMPUTE_HOST_TEST_RESET_IMAGES")!=NULL;
  test_reset_bad=getenv("OPENGPU_COMPUTE_HOST_TEST_BAD_RESET")?atoi(getenv("OPENGPU_COMPUTE_HOST_TEST_BAD_RESET")):0;
  assert(test_reset_bad>=0 && test_reset_bad<=19 && !(test_failed_image_receipts && test_cancelled_image_receipts));
+ if (!test_failed_image_receipts && !test_cancelled_image_receipts)
+  test_compute_host_visibility();
  if(test_cancelled_image_receipts){
   /* Only explicit CPU-shaped reset tests add this discovery capability.
    * Actual producers continue to use their unmodified native probe words. */

@@ -11,6 +11,7 @@
 #include "opengpu_drm.h"
 
 struct opengpu_joint_feedback_object;
+struct opengpu_visibility_queries;
 
 struct opengpu_render_context {
     struct kref refcount;
@@ -19,6 +20,7 @@ struct opengpu_render_context {
     struct drm_sched_entity entity;
     struct dma_fence *last_fence;
     struct opengpu_joint_feedback_object *feedback_objects;
+    struct opengpu_visibility_queries *visibility_queries;
     struct opengpu_resource_binding *bindings[OPENGPU_MAX_RESOURCE_BINDINGS];
     /* Address space every job from this context runs in.  Disabled on
      * builds without the MMU control path (Bare), which then use ASID 0. */
@@ -188,6 +190,9 @@ struct opengpu_tessellation_job_input {
 };
 
 struct opengpu_render_context *opengpu_context_lookup(struct opengpu_file *render_file,u32 id);
+int opengpu_context_quiesce(struct opengpu_file *render_file,
+                          struct opengpu_render_context *context);
+int opengpu_visibility_context_release(struct opengpu_render_context *context);
 int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_file *file);
 
 void opengpu_context_get(struct opengpu_render_context *context);

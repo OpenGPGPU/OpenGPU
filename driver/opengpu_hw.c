@@ -33,6 +33,7 @@
 #include "opengpu_tessellation_job_validate.h"
 #include "opengpu_tessellation_transport.h"
 #include "opengpu_unified_completion.h"
+#include "opengpu_visibility_query_features.h"
 #include "opengpu_private_snapshot.h"
 #include "opengpu_protected_feedback.h"
 #include "opengpu_protected_tessellation_joint.h"
@@ -663,6 +664,11 @@ int opengpu_hw_init(struct opengpu_device *gpu, struct platform_device *pdev)
         gpu->hw.native_descriptor_preflight, gpu->hw.regs_size, gpu, opengpu_mmio_read_callback);
     gpu->hw.native_fixed_depth_filtering = opengpu_native_fixed_depth_filtering_supported(
         gpu->hw.native_descriptor_preflight, gpu->hw.regs_size, gpu, opengpu_mmio_read_callback);
+    if (!opengpu_read_visibility_query_features(
+            of_property_read_bool(pdev->dev.of_node, "opengpu,gqv1"),
+            gpu->hw.capabilities, gpu->hw.regs_size, gpu, opengpu_mmio_read_callback,
+            &gpu->hw.native_visibility_features))
+        return dev_err_probe(gpu->dev, -EINVAL, "invalid declared GQV1 query profile\n");
     if (!opengpu_read_native_raster_line_width(gpu->hw.native_descriptor_preflight, gpu->hw.regs_size,
             gpu, opengpu_mmio_read_callback, &gpu->hw.native_raster_line_width))
         return dev_err_probe(gpu->dev, -EINVAL, "invalid native raster line-width record\n");
@@ -1526,6 +1532,53 @@ int opengpu_hw_feedback_recover_locked(struct opengpu_device *gpu)
     if (!ret && (opengpu_reg_read(gpu, GPU_REG_UCMD_STATUS) &
         (GPU_UCMD_STATUS_RESET_REJECTED | GPU_UCMD_STATUS_RESET_BUSY | GPU_UCMD_STATUS_VM_BUSY)))
         ret = -EIO;
+    return ret;
+}
+
+int opengpu_hw_visibility_query_locked(struct opengpu_device *gpu, const struct opengpu_vm *vm,
+    const struct opengpu_visibility_command *command, u32 opcode, bool *submitted, u32 *root)
+{
+    struct dma_fence *fence;
+    u64 limit = (u64)command->address + OPENGPU_QUERY_RECORD_BYTES;
+    u32 pattern = upper_32_bits(limit);
+    int ret;
+
+    lockdep_assert_held(&gpu->hw.submit_lock);
+    *submitted = false;
+    if (!gpu->hw.native_visibility_features)
+        return -EOPNOTSUPP;
+    if (!gpu->mmu.enabled || !vm || !vm->enabled || !vm->asid ||
+        (opcode != GPU_UCMD_OP_QUERY_BEGIN && opcode != GPU_UCMD_OP_QUERY_END) ||
+        (command->address & (OPENGPU_QUERY_RECORD_BYTES - 1u)) ||
+        upper_32_bits(command->address) || !command->context || !command->cookie)
+        return -EINVAL;
+    switch (command->target) {
+    case OPENGPU_VISIBILITY_QUERY_PREDICATE:
+        break;
+    case OPENGPU_VISIBILITY_QUERY_CONSERVATIVE_PREDICATE:
+        pattern |= 1u << 1;
+        break;
+    case OPENGPU_VISIBILITY_QUERY_SAMPLES_PASSED:
+        if (!(gpu->hw.native_visibility_features & OPENGPU_QUERY_COUNTED))
+            return -EOPNOTSUPP;
+        pattern |= 1u << OPENGPU_QUERY_COUNTED_PATTERN_BIT;
+        break;
+    default:
+        return -EINVAL;
+    }
+    ret = opengpu_hw_wait_idle_locked(gpu);
+    if (ret)
+        return ret;
+    ret = opengpu_hw_unified_submit_locked(gpu, NULL, NULL, opcode,
+        lower_32_bits(command->address), lower_32_bits(limit), OPENGPU_QUERY_RECORD_BYTES,
+        pattern, 0, command->context, command->cookie, 0, 0, 0, vm, 0, NULL, &fence);
+    if (ret)
+        return ret;
+    *submitted = true;
+    ret = opengpu_hw_fence_wait(gpu, fence, OPENGPU_DRAW_WAIT_MS + 100, false);
+    dma_fence_put(fence);
+    if (!ret)
+        *root = opengpu_reg_read(gpu, GPU_REG_UCMD_VECTOR_SATP);
     return ret;
 }
 

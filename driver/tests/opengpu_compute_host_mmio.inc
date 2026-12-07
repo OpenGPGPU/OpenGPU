@@ -6,6 +6,9 @@
 #include "../opengpu_tlb_flush.h"
 struct compute_mmio_action {u32 kind,address,value,mask;};
 struct compute_mmio_pte_shadow {struct compute_mmio_pte_shadow *next;u64 physical;size_t size;u32 *words;};
+#ifdef OPENGPU_COMPUTE_HOST_TEST_MAIN
+struct compute_mmio_query_scope { u32 root, context, cookie, pattern; };
+#endif
 struct compute_mmio_state {
  u32 regs[1024];struct compute_mmio_action *actions;size_t count,capacity;
  bool kernel_waiting,receipt_loaded;unsigned kernel_submissions,invalidates,pops;
@@ -14,9 +17,17 @@ struct compute_mmio_state {
  unsigned cleanup_sequence;int cleanup_error;bool cleanup_active,cleanup_done,phase_cleanup;
  char *reset_directory;size_t reset_start,reset_tail_start;
  bool reset_active,reset_issued,reset_busy_observed;int reset_error;
+#ifdef OPENGPU_COMPUTE_HOST_TEST_MAIN
+ struct compute_mmio_query_scope query_scopes[2];
+ unsigned query_commands;
+ bool query_store_fault, query_bad_cookie;
+#endif
 };
 static int compute_mmio_cleanup_sync(struct opengpu_device *);
 static int compute_mmio_reset_sync(struct opengpu_device *);
+#ifdef OPENGPU_COMPUTE_HOST_TEST_MAIN
+static void compute_mmio_query_peer(struct opengpu_device *, struct compute_mmio_state *, u32);
+#endif
 static struct compute_mmio_state *compute_mmio_state(struct opengpu_device *gpu)
 {
  struct compute_mmio_state *m=gpu->hw.compute_mmio;
@@ -50,6 +61,12 @@ static void opengpu_reg_write(struct opengpu_device *gpu,u32 address,u32 value)
  if(address==GPU_REG_UCMD_SUBMIT){
   assert(value==1 && !(m->regs[GPU_REG_UCMD_STATUS/4]&GPU_UCMD_STATUS_COMPLETION));
   u32 opcode=m->regs[GPU_REG_UCMD_OPCODE/4];
+#ifdef OPENGPU_COMPUTE_HOST_TEST_MAIN
+  if (opcode == OPENGPU_QUERY_OP_BEGIN || opcode == OPENGPU_QUERY_OP_END) {
+   compute_mmio_query_peer(gpu, m, opcode);
+   return;
+  }
+#endif
   if(opcode==GPU_UCMD_OP_INVALIDATE){
    /* Control peer only: replay must verify these actual reads on the DUT. */
    ++m->invalidates;m->regs[GPU_REG_UCMD_STATUS/4]=GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY;
@@ -143,6 +160,8 @@ static int compute_mmio_flush_asid(struct opengpu_device *gpu,u32 asid)
 #undef opengpu_hw_disable_mmu_locked
 #undef opengpu_hw_flush_tlbs
 #include "compute_host_hw_submit_under_test.inc"
+#include "compute_host_visibility_command.inc"
+#include "compute_host_hw_visibility_submit_under_test.inc"
 #include "compute_host_hw_invalidate_under_test.inc"
 #include "compute_host_hw_invalidate_validate_under_test.inc"
 #include "compute_host_hw_invalidate_sync_under_test.inc"

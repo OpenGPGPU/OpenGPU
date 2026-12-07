@@ -81,6 +81,11 @@ static int idr_alloc(struct idr *map,void *value,int first,int last,int flags)
  return -ENOSPC;}
 static void *idr_remove(struct idr *map,u32 id)
 {void *value=idr_find(map,id);if(id<512)map->entries[id]=NULL;return value;}
+static void idr_init(struct idr *map) { memset(map, 0, sizeof(*map)); }
+static void idr_destroy(struct idr *map) { (void)map; }
+#define idr_for_each_entry(map, entry, id) \
+    for ((id) = 1; (id) < 512; (id)++) \
+        if (((entry) = idr_find((map), (id))))
 #define DRM_SCHED_PRIORITY_NORMAL 0
 static int drm_sched_entity_init(struct drm_sched_entity *entity,int priority,
  struct drm_gpu_scheduler **scheduler,unsigned count,void *guilty)
@@ -90,6 +95,7 @@ static void drm_sched_entity_destroy(struct drm_sched_entity *entity){(void)enti
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 static void opengpu_joint_feedback_context_release(struct opengpu_render_context *context)
 { (void)context; }
+int opengpu_visibility_context_release(struct opengpu_render_context *context);
 #include "compute_host_context_lifetime_under_test.inc"
 #pragma GCC diagnostic pop
 #include "../opengpu_admission.h"

@@ -8,6 +8,7 @@
 #include "opengpu_compute_resource_abi.h"
 #include "opengpu_compute_features.h"
 #include "opengpu_tessellation_joint_host.h"
+#include "opengpu_visibility_query_abi.h"
 struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sampler_axis_wrap,sampler_biased_clamp,sampler_mirrored_repeat,viewport,depth_range,constant_blend,compute_texture_transport,compute_storage_transport,compute_image_transport,compute_counter_transport,compute_uniform_transport,compute_indirect_transport; u32 capabilities,shader_config,compute_resource_flags,native_raster_line_width; struct opengpu_compute_local_limits compute_local_limits; struct opengpu_compute_shared_limits compute_shared_limits;
     struct opengpu_protected_tessellation_joint_profile joint_tessellation;
     struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry;
@@ -15,8 +16,9 @@ struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sa
     u32 native_sample_discovery[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS];
     bool native_compressed_texture_formats;
     bool native_fixed_depth_filtering;
+    u32 native_visibility_features;
     bool native_sample_transport, native_descriptor_preflight, native_screen_linear;
-} hw; };
+} hw; struct { bool enabled; } mmu; };
 struct drm_device { struct opengpu_device *dev; };
 struct drm_file { int unused; };
 static struct opengpu_device *dev_get_drvdata(struct opengpu_device *d) { return d; }
@@ -49,6 +51,16 @@ int main(void)
         assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_FIXED_DEPTH_FILTERING) == filtering);
     }
     gpu.hw.native_fixed_depth_filtering = false;
+    for (unsigned mmu = 0; mmu < 2; ++mmu) {
+        gpu.mmu.enabled = mmu;
+        for (unsigned target = 0; target < 3; ++target) {
+            gpu.hw.native_visibility_features = target == 2 ? 63u : target == 1 ? 31u : 0u;
+            assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
+            assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_VISIBILITY_QUERY) == (mmu && target));
+            assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_COUNTED_VISIBILITY_QUERY) == (mmu && target == 2));
+        }
+    }
+    gpu.hw.native_visibility_features = 0;
     struct drm_opengpu_param line_width = {.param = OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH, .value = ~0ull};
     assert(!opengpu_compute_get_param_ioctl(&drm, &line_width, &file) && !line_width.value);
     gpu.hw.native_raster_line_width = 0x01014001u;
