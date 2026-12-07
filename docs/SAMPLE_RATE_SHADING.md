@@ -751,6 +751,41 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-multisample-cen
 
 Public sample-rate shader interfaces and 640×480 at 60 FPS remain open.
 
+### Public OpenGL 2D fragment textures
+
+Layered submission version 3 captures the bound fragment sampler state and
+retains the original GEM windows as read-only dependencies. The kernel
+constructs the GXR1 table with direct fragment slots and validates overlap
+with writable render, scratch and completion ranges at cache-line
+granularity. The kernel validates the original program before publishing
+its private RX snapshot.
+
+Pinned Mesa 22.3.6 submitted a 4× OpenGL draw with two uploaded 2×2
+textures and four 4×4 RGBA8 attachments plus D24S8. Public GLSL
+`texture2D` used nearest filtering to read RGBA8 and D16.
+The assertion-enabled dual-CU GSS6 replay verified the original texture
+GEMs, read-only Sv32 mappings, and every stored color and depth sample.
+A scissored resolve read the original color attachment and all 36 OpenGL
+readback pixels matched. Both GNY2 completions, the allocation guards and
+context cleanup passed. Public shadow comparison, sample-rate shader
+interfaces and 640×480 at 60 FPS remain open.
+
+Build the [assertion-enabled GSS6 owner](#public-opengl-center-rasterization-into-multisample-buffers)
+and the [pinned Mesa producer](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes).
+The run used `--memory-mib 28672` for Verilator C++ generation and Python
+3.12 for the controller. Configure `BRIDGE` and `BRIDGE_NAME` to launch
+`native-gl-vertex --multisample-textures 4 {ipc}/profile.bin {ipc}`.
+
+```sh
+python3 -B scripts/test_native_layered_submit.py
+python3 -B scripts/native_sample_owner_controller.py --public-gl-multisample-textures \
+  --executor "$GSS6/executors/native-sample/executor" \
+  --executor-qualification "$GSS6/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
 ## Protected fragment fused rounding
 
 Original Mesa 22.3.6 ESSL passed the assertion-enabled two-CU GSS4
