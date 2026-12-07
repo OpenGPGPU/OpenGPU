@@ -134,6 +134,7 @@ static void check_color_mip_layouts(void)
     } cases[] = {
         {PIPE_FORMAT_R8_UNORM, OPENGPU_TEXTURE_FORMAT_R8, 1},
         {PIPE_FORMAT_R8G8_UNORM, OPENGPU_TEXTURE_FORMAT_RG8, 2},
+        {PIPE_FORMAT_R8G8B8_UNORM, OPENGPU_TEXTURE_FORMAT_RGB8, 3},
         {PIPE_FORMAT_R10G10B10A2_UNORM, OPENGPU_TEXTURE_FORMAT_RGB10_A2, 4},
         {PIPE_FORMAT_R8G8B8A8_SRGB, OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8, 4},
         {PIPE_FORMAT_R16_FLOAT, OPENGPU_TEXTURE_FORMAT_R16F, 2},
@@ -150,6 +151,7 @@ static void check_color_mip_layouts(void)
         unsigned height, planes;
     } shapes[] = {
         {PIPE_TEXTURE_1D, 1, 1},
+        {PIPE_TEXTURE_1D_ARRAY, 1, 3},
         {PIPE_TEXTURE_2D, 4, 1},
         {PIPE_TEXTURE_CUBE, 4, 6},
         {PIPE_TEXTURE_2D_ARRAY, 4, 3},
@@ -206,16 +208,18 @@ static void check_sample_only_color_mips(void)
         {PIPE_FORMAT_R9G9B9E5_FLOAT, OPENGPU_TEXTURE_FORMAT_RGB9_E5, 4},
     };
     const enum pipe_texture_target targets[] = {
-        PIPE_TEXTURE_2D, PIPE_TEXTURE_2D_ARRAY, PIPE_TEXTURE_CUBE, PIPE_TEXTURE_3D,
+        PIPE_TEXTURE_1D_ARRAY, PIPE_TEXTURE_2D, PIPE_TEXTURE_2D_ARRAY, PIPE_TEXTURE_CUBE, PIPE_TEXTURE_3D,
     };
     fragment_textures = true;
     assert(screen_get_param(&screen.base, PIPE_CAP_MAX_TEXTURE_3D_LEVELS) == 9);
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         for (unsigned j = 0; j < sizeof(targets) / sizeof(targets[0]); ++j) {
             const enum pipe_texture_target target = targets[j];
-            const unsigned layers = target == PIPE_TEXTURE_CUBE ? 6 : target == PIPE_TEXTURE_2D_ARRAY ? 3 : 1;
+            const unsigned layers = target == PIPE_TEXTURE_CUBE ? 6 :
+                opengpu_gallium_texture_array_target(target) ? 3 : 1;
             const struct pipe_resource info = {.format = cases[i].format, .target = target,
-                .width0 = 4, .height0 = 4, .depth0 = target == PIPE_TEXTURE_3D ? 4 : 1,
+                .width0 = 4, .height0 = target == PIPE_TEXTURE_1D_ARRAY ? 1 : 4,
+                .depth0 = target == PIPE_TEXTURE_3D ? 4 : 1,
                 .array_size = layers, .last_level = 1, .bind = PIPE_BIND_SAMPLER_VIEW};
             assert(screen_is_format_supported(&screen.base, info.format, target, 0, 0, info.bind));
             assert(!screen_is_format_supported(&screen.base, info.format, target, 0, 0,
@@ -225,10 +229,37 @@ static void check_sample_only_color_mips(void)
             const struct opengpu_image_layout *layout = &opengpu_resource(image)->image;
             assert(layout->format == cases[i].native && layout->block_bytes == cases[i].bytes &&
                 layout->levels == 2 && layout->level[1].row_pitch == 64 &&
-                layout->level[1].offset == 256 * layers * info.depth0 &&
+                layout->level[1].offset == 64 * info.height0 * layers * info.depth0 &&
                 layout->level[1].planes == (target == PIPE_TEXTURE_3D ? 2 : layers));
             resource_destroy(&screen.base, image);
         }
+    }
+    fragment_textures = false;
+}
+
+static void check_array_layer_limit(void)
+{
+    struct opengpu_screen screen = {.sample_frame = {.width = 640}};
+    const enum pipe_texture_target targets[] = {PIPE_TEXTURE_1D_ARRAY, PIPE_TEXTURE_2D_ARRAY};
+    assert(!screen_get_param(&screen.base, PIPE_CAP_MAX_TEXTURE_ARRAY_LAYERS));
+    fragment_textures = true;
+    assert(screen_get_param(&screen.base, PIPE_CAP_MAX_TEXTURE_ARRAY_LAYERS) == 256);
+    for (unsigned i = 0; i < sizeof(targets) / sizeof(targets[0]); ++i) {
+        struct pipe_resource info = {.format = PIPE_FORMAT_R32_UINT, .target = targets[i],
+            .width0 = 2, .height0 = i + 1, .depth0 = 1, .array_size = 256,
+            .last_level = 1, .bind = PIPE_BIND_SAMPLER_VIEW};
+        assert(!screen_is_format_supported(&screen.base, info.format, info.target, 0, 0,
+            info.bind | PIPE_BIND_RENDER_TARGET));
+        struct pipe_resource *resource = resource_create(&screen.base, &info);
+        assert(resource && !opengpu_resource(resource)->joint_color);
+        const struct opengpu_image_layout *layout = &opengpu_resource(resource)->image;
+        assert(layout->format == OPENGPU_TEXTURE_FORMAT_R32UI && layout->levels == 2 &&
+            layout->level[1].planes == 256 && layout->level[1].plane_pitch == 64 &&
+            opengpu_gallium_image_plane_offset(&layout->level[1], 255) ==
+                64 * (256 * info.height0 + 255));
+        resource_destroy(&screen.base, resource);
+        ++info.array_size;
+        assert(!resource_create(&screen.base, &info));
     }
     fragment_textures = false;
 }
@@ -441,6 +472,7 @@ int main(void)
     check_compressed_layouts(&screen);
     check_color_mip_layouts();
     check_sample_only_color_mips();
+    check_array_layer_limit();
     puts("Gallium resource shape fixture: legacy, typed, color and compressed mip/layer layouts PASS");
     return 0;
 }

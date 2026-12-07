@@ -59,6 +59,8 @@ static inline unsigned opengpu_checked_texture_sources(unsigned opcode)
 static inline unsigned opengpu_checked_texture_reference_channel(unsigned target)
 {
     switch (target) {
+    case TGSI_TEXTURE_SHADOW1D:
+    case TGSI_TEXTURE_SHADOW1D_ARRAY:
     case TGSI_TEXTURE_SHADOW2D: return 2;
     case TGSI_TEXTURE_SHADOW2D_ARRAY: return 3;
     case TGSI_TEXTURE_SHADOWCUBE: return 3;
@@ -71,6 +73,32 @@ static inline bool opengpu_checked_texture_cube(unsigned target)
 {
     return target == TGSI_TEXTURE_CUBE || target == TGSI_TEXTURE_CUBE_ARRAY ||
         target == TGSI_TEXTURE_SHADOWCUBE || target == TGSI_TEXTURE_SHADOWCUBE_ARRAY;
+}
+
+static inline bool opengpu_checked_texture_1d_array(unsigned target)
+{
+    return target == TGSI_TEXTURE_1D_ARRAY || target == TGSI_TEXTURE_SHADOW1D_ARRAY;
+}
+
+/* One-dimensional textures use a one-row native 2D image or array. */
+static inline bool opengpu_checked_texture_single_row(unsigned target)
+{
+    return target == TGSI_TEXTURE_1D || target == TGSI_TEXTURE_SHADOW1D ||
+        opengpu_checked_texture_1d_array(target);
+}
+
+static inline bool opengpu_checked_texture_array(unsigned target)
+{
+    return opengpu_checked_texture_1d_array(target) || target == TGSI_TEXTURE_2D_ARRAY ||
+        target == TGSI_TEXTURE_SHADOW2D_ARRAY || target == TGSI_TEXTURE_2D_ARRAY_MSAA ||
+        target == TGSI_TEXTURE_CUBE_ARRAY || target == TGSI_TEXTURE_SHADOWCUBE_ARRAY;
+}
+
+static inline unsigned opengpu_checked_texture_layer_channel(unsigned target)
+{
+    if (opengpu_checked_texture_1d_array(target))
+        return 1;
+    return opengpu_checked_texture_cube(target) ? 3 : 2;
 }
 
 static inline bool opengpu_checked_texture_multisample(unsigned target)
@@ -87,7 +115,11 @@ static inline unsigned opengpu_checked_texture_emit_function(unsigned opcode, un
 static inline unsigned opengpu_checked_texture_size_mask(unsigned target)
 {
     switch (target) {
+    case TGSI_TEXTURE_1D:
+    case TGSI_TEXTURE_SHADOW1D:
     case TGSI_TEXTURE_BUFFER: return 1u;
+    case TGSI_TEXTURE_1D_ARRAY:
+    case TGSI_TEXTURE_SHADOW1D_ARRAY:
     case TGSI_TEXTURE_2D:
     case TGSI_TEXTURE_CUBE:
     case TGSI_TEXTURE_SHADOWCUBE:
@@ -101,6 +133,17 @@ static inline unsigned opengpu_checked_texture_size_mask(unsigned target)
     case TGSI_TEXTURE_CUBE_ARRAY: return 7u;
     default: return 0;
     }
+}
+
+static inline unsigned opengpu_checked_texture_result_component(unsigned target,
+    unsigned function, bool shadow, unsigned component)
+{
+    if (shadow)
+        return 0;
+    /* The native size result is width, height, layers. */
+    if (function == 6 && component == 1 && opengpu_checked_texture_1d_array(target))
+        return 2;
+    return component;
 }
 
 static inline bool opengpu_checked_texture_token(unsigned opcode, const struct tgsi_instruction_texture *texture)
@@ -128,7 +171,8 @@ static inline bool opengpu_checked_texture_token(unsigned opcode, const struct t
         return opcode == TGSI_OPCODE_TEX && texture->ReturnType == TGSI_RETURN_TYPE_FLOAT;
     if (texture->Texture == TGSI_TEXTURE_SHADOW2D_ARRAY)
         return opcode == TGSI_OPCODE_TEX && texture->ReturnType == TGSI_RETURN_TYPE_FLOAT;
-    if (texture->Texture == TGSI_TEXTURE_SHADOW2D)
+    if (texture->Texture == TGSI_TEXTURE_SHADOW2D || texture->Texture == TGSI_TEXTURE_SHADOW1D ||
+        texture->Texture == TGSI_TEXTURE_SHADOW1D_ARRAY)
         return (opcode == TGSI_OPCODE_TEX || opcode == TGSI_OPCODE_TXL) &&
             texture->ReturnType == TGSI_RETURN_TYPE_FLOAT;
     if (opcode == TGSI_OPCODE_TEX2)
@@ -143,7 +187,8 @@ static inline bool opengpu_checked_texture_token(unsigned opcode, const struct t
         return function == 5;
     if (texture->Texture == TGSI_TEXTURE_3D)
         return (function == 4 || function == 5) && texture->ReturnType == TGSI_RETURN_TYPE_FLOAT;
-    return function && (texture->Texture == TGSI_TEXTURE_2D || texture->Texture == TGSI_TEXTURE_2D_ARRAY);
+    return function && (texture->Texture == TGSI_TEXTURE_1D || texture->Texture == TGSI_TEXTURE_1D_ARRAY ||
+        texture->Texture == TGSI_TEXTURE_2D || texture->Texture == TGSI_TEXTURE_2D_ARRAY);
 }
 
 /* Offset tokens precede the declared source and destination registers. Check
@@ -228,7 +273,8 @@ static inline int opengpu_checked_texture_view(struct opengpu_checked_texture_vi
 {
     struct opengpu_checked_gather_shape shape;
     if (first > last || last >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE ||
-        (target != TGSI_TEXTURE_BUFFER && target != TGSI_TEXTURE_3D && !opengpu_checked_texture_multisample(target) &&
+        (target != TGSI_TEXTURE_BUFFER && target != TGSI_TEXTURE_3D && !opengpu_checked_texture_single_row(target) &&
+         !opengpu_checked_texture_multisample(target) &&
          !opengpu_checked_gather_decode_shape(target, &shape)))
         return -1;
     const uint32_t mask = (UINT32_MAX << first) & (UINT32_MAX >> (31u - last));

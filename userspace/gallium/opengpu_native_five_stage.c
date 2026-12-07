@@ -149,6 +149,7 @@ static bool capture_samplers(const nir_shader *nir, struct opengpu_native_tess_t
             return false;
         unsigned target;
         switch (dimension) {
+        case GLSL_SAMPLER_DIM_1D:
         case GLSL_SAMPLER_DIM_2D:
             target = array ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY : OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
             break;

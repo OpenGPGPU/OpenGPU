@@ -31,7 +31,12 @@ static struct {
     uint32_t format, handle;
     unsigned depth_bytes;
 } cube_fixture;
+static struct {
+    uint32_t handle;
+    unsigned height;
+} array_fixture;
 enum { CUBE_RENDER_FACE = 3 };
+enum { PUBLIC_ARRAY_LAYERS = 256 };
 static const uint32_t cube_clear_texel = UINT32_C(0xff0000ff);
 static const uint32_t cube_face_texels[] = {
     0xc00003ff, 0x400ffc00, 0x3ff00000, 0xc000a012, 0x90502203, 0x1820b1c9,
@@ -133,6 +138,50 @@ static void verify_cube_view(const struct drm_opengpu_submit_native_binned *requ
     }
 }
 
+static uint32_t array_texel(unsigned mip, unsigned layer, unsigned pixel)
+{
+    return UINT32_C(0xff200000) | (mip << 16) | (pixel << 8) | layer;
+}
+
+static void verify_array_view(const struct drm_opengpu_submit_native_binned *request)
+{
+    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    const struct drm_opengpu_joint_texture_binding_v2 *entry = (const void *)(uintptr_t)list->bindings;
+    const struct drm_opengpu_joint_texture_binding *binding = &entry->binding;
+    const struct drm_opengpu_compute_texture_view *view = &binding->view;
+    const struct drm_opengpu_compute_uniform_view *texels = &binding->texels;
+    const unsigned base_height = array_fixture.height;
+    const unsigned tail = PUBLIC_ARRAY_LAYERS - 1;
+    const unsigned mip_offset = PUBLIC_ARRAY_LAYERS * base_height * 64;
+    assert(binding->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && !binding->unit);
+    assert(view->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY &&
+        view->format == OPENGPU_TEXTURE_FORMAT_RGBA8 && view->width == 2 && view->height == base_height &&
+        view->layers == PUBLIC_ARRAY_LAYERS && !view->base_level && view->max_level == 1 &&
+        view->level_count == 2 && !view->compare_enable && view->mag_filter == PIPE_TEX_FILTER_LINEAR &&
+        view->min_filter == OPENGPU_TEXTURE_SAMPLER_MIN_LINEAR_MIPMAP_LINEAR);
+    assert(!texels->offset && texels->bytes == mip_offset + tail * 64 + sizeof(uint32_t) &&
+        texels->handle == array_fixture.handle && texels->handle < next_bo && bos[texels->handle].data);
+    for (unsigned mip = 0; mip < 2; ++mip) {
+        const unsigned width = 2 >> mip, height = mip ? 1 : base_height;
+        const struct drm_opengpu_compute_texture_level *level = &view->levels[mip];
+        assert(level->level == mip && level->width == width && level->height == height &&
+            level->layers == PUBLIC_ARRAY_LAYERS && level->offset == mip * mip_offset &&
+            level->row_pitch == 64 && level->layer_pitch == height * 64 && level->block_bytes == sizeof(uint32_t));
+        for (unsigned layer = 0; layer < PUBLIC_ARRAY_LAYERS; ++layer)
+            for (unsigned y = 0; y < height; ++y)
+                for (unsigned x = 0; x < width; ++x) {
+                    uint32_t actual;
+                    memcpy(&actual, bos[texels->handle].data + level->offset + layer * level->layer_pitch +
+                           y * level->row_pitch + x * sizeof(actual), sizeof(actual));
+                    const uint32_t expected = mip && layer == tail ? UINT32_C(0xff0000ff) :
+                        array_texel(mip, layer, y * width + x);
+                    assert(actual == expected);
+                }
+    }
+}
+
 static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
 {
     if (ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED) {
@@ -145,6 +194,8 @@ static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
             verify_color_mip_view(request);
         if (cube_fixture.format)
             verify_cube_view(request);
+        if (array_fixture.handle)
+            verify_array_view(request);
         if (attachment_fixture.bytes) {
             const struct opengpu_native_frame_resource *views = (const void *)(uintptr_t)request->resources;
             const bool depth = attachment_fixture.slot == GL_PROTECTED_DEPTH_SLOT;
@@ -656,6 +707,71 @@ static void public_volume_texture(void)
     glDeleteTextures(1, &texture);
 }
 
+static void public_array_texture(GLenum target, GLuint draw_framebuffer)
+{
+    const bool single_row = target == GL_TEXTURE_1D_ARRAY;
+    const unsigned base_height = single_row ? 1 : 2;
+    const unsigned tail = PUBLIC_ARRAY_LAYERS - 1;
+    const PFNGLFRAMEBUFFERTEXTURELAYEREXTPROC attach_layer = (PFNGLFRAMEBUFFERTEXTURELAYEREXTPROC)
+        _glapi_get_proc_address("glFramebufferTextureLayerEXT");
+    assert(attach_layer);
+    const char *positions = "#version 120\nattribute vec4 a0; void main(){gl_Position=a0;}";
+    const GLuint writer = link_gl_program(positions,
+        "#version 120\nvoid main(){gl_FragColor=vec4(1.0);}", 1, NULL);
+    const GLuint sample = link_gl_program(positions, single_row ?
+        "#version 120\n#extension GL_EXT_texture_array : require\nuniform sampler1DArray image;"
+        "void main(){gl_FragColor=texture1DArray(image,vec2(gl_FragCoord.x*0.25,255.0));}" :
+        "#version 120\n#extension GL_EXT_texture_array : require\nuniform sampler2DArray image;"
+        "void main(){gl_FragColor=texture2DArray(image,vec3(gl_FragCoord.xy*0.25,255.0));}", 1, NULL);
+    GLuint texture, framebuffer;
+    glGenTextures(1, &texture);
+    glBindTexture(target, texture);
+    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, 1);
+    uint32_t data[4 * PUBLIC_ARRAY_LAYERS];
+    for (unsigned mip = 0; mip < 2; ++mip) {
+        const unsigned width = 2 >> mip, height = mip ? 1 : base_height;
+        const unsigned pixels = width * height;
+        for (unsigned layer = 0; layer < PUBLIC_ARRAY_LAYERS; ++layer)
+            for (unsigned i = 0; i < pixels; ++i)
+                data[layer * pixels + i] = array_texel(mip, layer, i);
+        if (single_row)
+            glTexImage2D(target, mip, GL_RGBA8, width, PUBLIC_ARRAY_LAYERS, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+        else
+            glTexImage3D(target, mip, GL_RGBA8, width, height, PUBLIC_ARRAY_LAYERS, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    }
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    attach_layer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 1, tail);
+    assert(glGetError() == GL_NO_ERROR && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glViewport(0, 0, 1, 1);
+    glUseProgram(writer);
+    const unsigned handle = public_color_attachment_draw(OPENGPU_TEXTURE_FORMAT_RGBA8,
+        (PUBLIC_ARRAY_LAYERS * base_height + tail) * 64, sizeof(uint32_t));
+    glClearColor(1, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    uint32_t pixel = 0;
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &pixel);
+    assert(glGetError() == GL_NO_ERROR && pixel == UINT32_C(0xff0000ff));
+
+    glBindFramebuffer(GL_FRAMEBUFFER, draw_framebuffer);
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glUseProgram(sample);
+    array_fixture.handle = handle;
+    array_fixture.height = base_height;
+    const unsigned before = sample_expected.submits;
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(sample_expected.submits == before + 1 && glGetError() == GL_NO_ERROR);
+    array_fixture.handle = 0;
+    glUseProgram(0);
+    glDeleteProgram(writer);
+    glDeleteProgram(sample);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteTextures(1, &texture);
+}
+
 static void public_cube_views(GLuint draw_framebuffer, bool packed)
 {
     GLint limit;
@@ -841,7 +957,10 @@ static int public_visibility_preflight(const char *path)
            strstr(extensions, "GL_ARB_occlusion_query2 ") &&
            strstr(extensions, "GL_NV_conditional_render "));
     assert(strstr(extensions, "GL_EXT_texture_sRGB ") && strstr(extensions, "GL_EXT_texture_sRGB_decode "));
-    assert(strstr(extensions, "GL_ARB_texture_float "));
+    assert(strstr(extensions, "GL_ARB_texture_float ") && strstr(extensions, "GL_EXT_texture_array "));
+    GLint layers;
+    glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &layers);
+    assert(glGetError() == GL_NO_ERROR && layers == PUBLIC_ARRAY_LAYERS);
     assert(!strstr(extensions, "GL_ARB_texture_rg ") && !strstr(extensions, "GL_EXT_texture_snorm ") &&
            !strstr(extensions, "GL_EXT_packed_float "));
     printf("Default OpenGL %s, GLSL %s, with the modeled query capabilities.\n",
@@ -934,6 +1053,8 @@ static int public_visibility_preflight(const char *path)
     public_float_texture_views(framebuffer, fp32_filtering);
     public_packed_texture_views(framebuffer, false);
     public_volume_texture();
+    public_array_texture(GL_TEXTURE_1D_ARRAY, framebuffer);
+    public_array_texture(GL_TEXTURE_2D_ARRAY, framebuffer);
     glDeleteQueries(ARRAY_SIZE(queries), queries);
     glUseProgram(0);
     glDeleteProgram(program);
@@ -951,7 +1072,8 @@ static int public_visibility_preflight(const char *path)
     st_init_limits(screen, &es_limits, &es_formats, API_OPENGLES2);
     st_init_extensions(screen, &es_limits, &es_formats, &es_options, API_OPENGLES2);
     assert(es_formats.ARB_texture_rg && es_formats.EXT_packed_float &&
-           es_formats.EXT_texture_snorm && es_formats.EXT_texture_shared_exponent);
+           es_formats.EXT_texture_snorm && es_formats.EXT_texture_shared_exponent &&
+           es_formats.EXT_texture_array && es_limits.MaxArrayTextureLayers == PUBLIC_ARRAY_LAYERS);
     const bool depth_cube = screen->get_param(screen, PIPE_CAP_TEXTURE_SHADOW_MAP) != 0;
     assert(es_formats.OES_depth_texture_cube_map == depth_cube);
     assert(!screen->is_format_supported(screen, PIPE_FORMAT_R11G11B10_FLOAT, PIPE_TEXTURE_2D,

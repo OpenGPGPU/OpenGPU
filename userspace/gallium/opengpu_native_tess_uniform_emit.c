@@ -597,7 +597,8 @@ static int texture_instruction(struct builder *b, const struct tgsi_full_instruc
 {
     const struct tgsi_full_src_register *coordinate = &in->Src[0];
     unsigned operation = in->Instruction.Opcode;
-    const unsigned function = opengpu_checked_texture_emit_function(operation, in->Texture.Texture);
+    const unsigned target = in->Texture.Texture;
+    const unsigned function = opengpu_checked_texture_emit_function(operation, target);
     const bool gather = function == OPENGPU_CHECKED_GATHER;
     const struct tgsi_full_src_register *sampler = &in->Src[opengpu_checked_texture_sources(operation) - 1];
     unsigned unit;
@@ -605,35 +606,33 @@ static int texture_instruction(struct builder *b, const struct tgsi_full_instruc
     if (!in->Instruction.Texture || !opengpu_checked_texture_operand(sampler, b->texture, &b->texture_views,
         b->samplers, in->Texture.Texture, &unit))
         return -1;
-    const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
-    const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
-    const unsigned reference_channel = opengpu_checked_texture_reference_channel(in->Texture.Texture);
+    const bool buffer = target == TGSI_TEXTURE_BUFFER;
+    const bool single_row = opengpu_checked_texture_single_row(target);
+    const bool multisample = opengpu_checked_texture_multisample(target);
+    const unsigned reference_channel = opengpu_checked_texture_reference_channel(target);
     const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
-    const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY ||
-        in->Texture.Texture == TGSI_TEXTURE_SHADOWCUBE_ARRAY;
-    const bool has_z = opengpu_checked_texture_cube(in->Texture.Texture) || in->Texture.Texture == TGSI_TEXTURE_3D;
-    const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY ||
-        in->Texture.Texture == TGSI_TEXTURE_SHADOW2D_ARRAY ||
-        in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY_MSAA;
+    const bool has_z = opengpu_checked_texture_cube(target) || target == TGSI_TEXTURE_3D;
+    const bool array = opengpu_checked_texture_array(target);
     if (gather) {
         if (gather_parameters(b, in))
             return -1;
     } else if (function == 6) {
-        if (mask & ~opengpu_checked_texture_size_mask(in->Texture.Texture))
+        if (mask & ~opengpu_checked_texture_size_mask(target))
             return -1;
         if (buffer || multisample) splat(b, 27, 0);
         else if (source(b, coordinate, 0, 27)) return -1;
     } else {
-        if (source(b, coordinate, 0, 26) || (!buffer && source(b, coordinate, 1, 27)))
+        if (source(b, coordinate, 0, 26) || (!buffer && !single_row && source(b, coordinate, 1, 27)))
             return -1;
-        if (buffer) splat(b, 27, 0);
+        if (buffer || single_row)
+            splat(b, 27, single_row && function != 5 ? 0x3f000000u : 0);
         texture_word(b, 3, 0, 0, 26, 27);
         unsigned z = 27;
         if (has_z || array) {
             z = 26;
             if (!has_z) splat(b, z, 0);
             if ((has_z && source(b, coordinate, 2, z)) ||
-                (array && source(b, coordinate, cube_array ? 3 : 2, 27)))
+                (array && source(b, coordinate, opengpu_checked_texture_layer_channel(target), 27)))
                 return -1;
             if (!array) splat(b, 27, 0);
         } else if (!buffer) splat(b, 27, 0);
@@ -665,7 +664,8 @@ static int texture_instruction(struct builder *b, const struct tgsi_full_instruc
     } else splat(b, 26, unit);
     for (unsigned component = 0; component < 4; ++component)
         if (mask & (1u << component))
-            texture_word(b, function, shadow ? 0 : component, 22 + component, 26, 27);
+            texture_word(b, function, opengpu_checked_texture_result_component(target, function, shadow, component),
+                22 + component, 26, 27);
     return 0;
 }
 static int instruction(struct builder *b,const struct tgsi_full_instruction *in){

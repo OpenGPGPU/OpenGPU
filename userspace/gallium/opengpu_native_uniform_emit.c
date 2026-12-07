@@ -186,20 +186,11 @@ static bool exact_fragment_operation(unsigned op)
         return false;
     }
 }
-/* Direct 1D samplers use the existing two-dimensional descriptor with one row. */
-static unsigned direct_texture_target(unsigned target)
-{
-    if (target == TGSI_TEXTURE_1D)
-        return TGSI_TEXTURE_2D;
-    if (target == TGSI_TEXTURE_SHADOW1D)
-        return TGSI_TEXTURE_SHADOW2D;
-    return target;
-}
-
 static enum pipe_texture_target direct_sampler_target(unsigned target)
 {
     switch (target) {
     case TGSI_TEXTURE_1D: case TGSI_TEXTURE_SHADOW1D: return PIPE_TEXTURE_1D;
+    case TGSI_TEXTURE_1D_ARRAY: case TGSI_TEXTURE_SHADOW1D_ARRAY: return PIPE_TEXTURE_1D_ARRAY;
     case TGSI_TEXTURE_2D: case TGSI_TEXTURE_SHADOW2D: return PIPE_TEXTURE_2D;
     case TGSI_TEXTURE_2D_ARRAY: case TGSI_TEXTURE_SHADOW2D_ARRAY: return PIPE_TEXTURE_2D_ARRAY;
     case TGSI_TEXTURE_CUBE: case TGSI_TEXTURE_SHADOWCUBE: return PIPE_TEXTURE_CUBE;
@@ -213,6 +204,10 @@ static bool shader_bias_target(unsigned opcode, unsigned target)
     if (opcode == TGSI_OPCODE_TXB2)
         return target == TGSI_TEXTURE_SHADOWCUBE;
     switch (target) {
+    case TGSI_TEXTURE_1D:
+    case TGSI_TEXTURE_SHADOW1D:
+    case TGSI_TEXTURE_1D_ARRAY:
+    case TGSI_TEXTURE_SHADOW1D_ARRAY:
     case TGSI_TEXTURE_2D:
     case TGSI_TEXTURE_SHADOW2D:
     case TGSI_TEXTURE_2D_ARRAY:
@@ -300,8 +295,6 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
                 if (q >= pos + n)
                     return -1;
                 memcpy(&detail, t + q++, 4);
-                if (ordinary_fragment)
-                    detail.Texture = direct_texture_target(detail.Texture);
                 if ((bias && !shader_bias_target(i.Opcode, detail.Texture)) ||
                     !opengpu_checked_texture_token(texture_opcode, &detail) ||
                     !opengpu_checked_texture_offsets(t + q, pos + n - q, detail.NumOffsets))
@@ -432,16 +425,8 @@ static int declaration(struct build *b, const struct tgsi_full_declaration *d)
         if (!b->texture || last >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE ||
             d->Declaration.Semantic || d->Declaration.Dimension || d->Declaration.Interpolate || d->Declaration.Local)
             return -1;
-        if (d->Declaration.File == TGSI_FILE_SAMPLER_VIEW) {
-            const unsigned target = d->SamplerView.Resource;
-            const unsigned hardware = b->direct_textures ? direct_texture_target(target) : target;
-            if (opengpu_checked_texture_view(&b->texture_views, first, last, hardware))
-                return -1;
-            if (target != hardware)
-                for (unsigned slot = first; slot <= last; ++slot)
-                    b->texture_views.targets[slot] = target;
-            return 0;
-        }
+        if (d->Declaration.File == TGSI_FILE_SAMPLER_VIEW)
+            return opengpu_checked_texture_view(&b->texture_views, first, last, d->SamplerView.Resource);
         for (unsigned i = first; i <= last; ++i) {
             const uint32_t bit = UINT32_C(1) << i;
             if ((b->samplers & bit) || !(b->texture->samplers & bit))
@@ -707,13 +692,12 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
 {
     const unsigned operation = in->Instruction.Opcode;
     const unsigned target = in->Texture.Texture;
-    const unsigned hardware = b->direct_textures ? direct_texture_target(target) : target;
-    const bool single_row = target != hardware;
+    const bool single_row = opengpu_checked_texture_single_row(target);
     const bool gradients = operation == TGSI_OPCODE_TXD;
     const bool separate_bias = operation == TGSI_OPCODE_TXB2;
     const bool shader_bias = operation == TGSI_OPCODE_TXB || separate_bias;
     const unsigned function = gradients || shader_bias ? 4 : opengpu_checked_texture_emit_function(operation, target);
-    const unsigned reference_channel = opengpu_checked_texture_reference_channel(hardware);
+    const unsigned reference_channel = opengpu_checked_texture_reference_channel(target);
     const bool gather = function == OPENGPU_CHECKED_GATHER;
     const unsigned source_count = gradients ? 4 : separate_bias ? 3 : opengpu_checked_texture_sources(operation);
     const struct tgsi_full_src_register *sampler = &in->Src[source_count - 1];
@@ -741,17 +725,13 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
     const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
     const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
-    const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY ||
-        in->Texture.Texture == TGSI_TEXTURE_SHADOWCUBE_ARRAY;
     const bool has_z = opengpu_checked_texture_cube(target) || target == TGSI_TEXTURE_3D;
-    const bool array = cube_array || in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY ||
-        in->Texture.Texture == TGSI_TEXTURE_SHADOW2D_ARRAY ||
-        in->Texture.Texture == TGSI_TEXTURE_2D_ARRAY_MSAA;
+    const bool array = opengpu_checked_texture_array(target);
     if (gather) {
         if (gather_parameters(b, in))
             return -1;
     } else if (function == 6) {
-        if (mask & ~(single_row ? 1u : opengpu_checked_texture_size_mask(hardware)))
+        if (mask & ~opengpu_checked_texture_size_mask(target))
             return -1;
         if (buffer || multisample) splat(b, 27, 0);
         else if (source(b, coord, 0, 27, false)) return -1;
@@ -767,7 +747,7 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
             z = 26;
             if (!has_z) splat(b, z, 0);
             if ((has_z && source(b, coord, 2, z, false)) ||
-                (array && source(b, coord, cube_array ? 3 : 2, 27, false)))
+                (array && source(b, coord, opengpu_checked_texture_layer_channel(target), 27, false)))
                 return -1;
             if (!array) splat(b, 27, 0);
         } else if (!buffer) splat(b, 27, 0);
@@ -821,7 +801,8 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     } else splat(b, 26, unit);
     for (unsigned c = 0; c < 4; ++c)
         if (mask & (1u << c))
-            custom1_vector(b, function, shadow ? 0 : c, 22 + c, 26, 27);
+            custom1_vector(b, function, opengpu_checked_texture_result_component(target, function, shadow, c),
+                22 + c, 26, 27);
     return 0;
 }
 
