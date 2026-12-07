@@ -172,6 +172,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     require((joint_rtl is not None) == (owner_profile == SAMPLE_JOINT_GEOMETRY_PROFILE),
             'joint sample replays require the matching shared Verilator RTL and profile')
     require(not screen_linear or joint_rtl is not None, 'screen-linear replay requires the shared Verilator model')
+    require(shadow_compare != 'none' or joint_rtl is not None,
+            'fixed-depth filtering replay requires the shared Verilator model')
     if joint_rtl is not None:
         from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs,
             observe_graphics_capabilities, verilator_qualification)
@@ -240,7 +242,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         packet = bridge_profile_bytes(observed, owner_profile=owner_profile, joint_profile=joint_profile)
         if screen_linear:
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
-                                                    screen_linear=True)
+                                                    kind='fragment-input')
+        if shadow_compare == 'none':
+            packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
+                                                    kind='fixed-depth-filtering')
         atomic(directory / 'profile.bin', packet)
         with (directory / 'bridge.log').open('w') as log, (directory / 'execution.log').open('w') as output:
             bridge = subprocess.Popen([x.replace('{ipc}', str(directory)) for x in command], env=env,
@@ -334,13 +339,15 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final observed cleanup')
             if continued:
                 if depth_texture:
-                    if args.depth_texture_target or args.depth_texture_bits or args.shadow_compare or legacy_clamp:
-                        target = '1D' if depth_rows == 1 else '2D'
-                        comparison = f'OpenGL {target} D{depth_bits} draw and API {shadow_compare.upper()}'
+                    target = '1D' if depth_rows == 1 else '2D'
+                    if shadow_compare == 'none':
+                        depth_case = f'OpenGL {target} D{depth_bits} draw and linear filtering'
+                    elif args.depth_texture_target or args.depth_texture_bits or args.shadow_compare or legacy_clamp:
+                        wrap = ' with GL_CLAMP' if legacy_clamp else ''
+                        depth_case = f'OpenGL {target} D{depth_bits} draw and API {shadow_compare.upper()} comparison{wrap}'
                     else:
-                        comparison = 'OpenGL D16 draw and Gallium'
-                    wrap = ' with GL_CLAMP' if legacy_clamp else ''
-                    confirmation = comparison + f' comparison{wrap} completed with device readback.'
+                        depth_case = 'OpenGL D16 draw and Gallium comparison'
+                    confirmation = depth_case + ' completed with device readback.'
                 else:
                     confirmation = f'Public OpenGL {args.samples or 4}x draw and resolve completed with device readback.'
                 require(confirmation in (directory / 'bridge.log').read_text(),
@@ -434,15 +441,15 @@ def main():
     mode.add_argument('--public-gl-sample-rate', action='store_true',
                       help='replay OpenGL sample shading and shader sample I/O')
     mode.add_argument('--public-gl-depth-texture', action='store_true',
-                      help='draw into a depth texture mip with OpenGL and replay comparison sampling')
+                      help='draw into a depth texture mip with OpenGL and replay sampling')
     parser.add_argument('--depth-texture-target', choices=('1d', '2d'),
                         help='check OpenGL comparison controls on this depth texture target')
     parser.add_argument('--depth-texture-bits', type=int, choices=(16, 24),
                         help='check this depth texture format in the protected draw')
     parser.add_argument('--depth-texture-clamp', action='store_true',
                         help='check GL_CLAMP and original-coordinate mip selection')
-    parser.add_argument('--shadow-compare', choices=('lequal', 'gequal'),
-                        help='check this OpenGL comparison function in the protected draw')
+    parser.add_argument('--shadow-compare', choices=('lequal', 'gequal', 'none'),
+                        help='use an OpenGL comparison function or sample linearly with comparison disabled')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
@@ -452,6 +459,8 @@ def main():
     shared_profile = SAMPLE_JOINT_GEOMETRY_PROFILE if args.joint_verilator_rtl else None
     if args.gallium_screen_linear and not shared_profile:
         parser.error('screen-linear interpolation requires shared Verilator discovery')
+    if args.shadow_compare == 'none' and (not shared_profile or args.depth_texture_clamp):
+        parser.error('ordinary depth filtering requires shared Verilator discovery and edge clamping')
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
     if shared_profile and not (args.public_gl_depth_texture or args.public_gl_multisample or
                                args.public_gl_sample_rate or args.gallium_sample_qualifiers or args.gallium_screen_linear or
@@ -486,7 +495,8 @@ def main():
                                 legacy_clamp=args.depth_texture_clamp),
             context=GALLIUM_SAMPLE_IDENTITY, depth_texture=True, depth_rows=depth_rows, depth_bits=depth_bits,
             shadow_compare=shadow_compare, legacy_clamp=args.depth_texture_clamp)
-        print(f'OpenGL D{depth_bits} rendering and {shadow_compare.upper()} comparison matched the original mip, pixels, '
+        sampling = 'linear filtering' if shadow_compare == 'none' else f'{shadow_compare.upper()} comparison'
+        print(f'OpenGL D{depth_bits} rendering and {sampling} matched the original mip, pixels, '
               'both GNY2 completions and observed context cleanup on one DUT: PASS')
         return
 

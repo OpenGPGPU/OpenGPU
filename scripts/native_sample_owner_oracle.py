@@ -1054,8 +1054,8 @@ def depth_texture_values(data, depth_bits):
     return tuple(value & mask for (value,) in struct.iter_unpack(word, data))
 
 
-def verify_depth_comparison_view(initial, space, writable, view, original_depth, root_va, identity,
-                                 *, depth_rows, depth_bits, shadow_compare, legacy_clamp):
+def verify_depth_texture_view(initial, space, writable, view, original_depth, root_va, identity,
+                              *, depth_rows, depth_bits, shadow_compare, legacy_clamp):
     source_rows = 1 if depth_rows == 1 else 8
     block_bytes = 4 if depth_bits == 24 else 2
     image_format = 50 if depth_bits == 24 else 49
@@ -1066,24 +1066,25 @@ def verify_depth_comparison_view(initial, space, writable, view, original_depth,
     sampler_bytes = 128 if legacy_clamp else 64
     require(view == {'allocation': original_depth, 'offset': texel_offset,
                      'bytes': mip_offset - texel_offset + 64 * (depth_rows - 1) + row_bytes},
-            'shadow shader did not bind the original rendered depth mip')
+            'fragment shader did not bind the original rendered depth mip')
     root = struct.unpack('<32I', space.read(root_va, 128))
     require(root[:8] == (0x47585201, 128, 1, *identity, 1, 1) and
             root[8:18] == (root_va + 128, root_va + 192, 0, root_va + 192, root_va + 320, 0,
                            root_va + 320, 0, root_va + 320 + sampler_bytes, 0) and not any(root[18:]),
-            'wrong comparison texture root or private table bounds')
+            'wrong depth texture root or private table bounds')
     binding = struct.unpack('<16I', space.read(root[8], 64))
     require(binding[:10] == (0x47584201, 64, 1, *identity, 1, 0, 0, 0) and not any(binding[10:]),
-            'wrong protected fragment comparison binding')
+            'wrong protected fragment depth binding')
     image = struct.unpack('<32I', space.read(root[11], 128))
     sampler = struct.unpack(f'<{sampler_bytes // 4}I', space.read(root[14], sampler_bytes))
     sampler_magic = 0x47585302 if legacy_clamp else 0x47585301
     min_filter, wrap_s = (3, 3) if legacy_clamp else (1, 1)
+    compare_function = {'lequal': 3, 'gequal': 6, 'none': 0}[shadow_compare]
     require(image[:15] == (0x47584901, 128, 1, *identity, 0, 0, image_format, base_level, 1, 8, source_rows, 1, 1) and
             image[19] == root[16] and image[21:23] == (0, 0) and image[20] >= image[19] + 256 and
             sampler[:12] == (sampler_magic, sampler_bytes, 1, *identity, 0, min_filter, 1, wrap_s, 1, 0) and
-            sampler[14:16] == (1, {'lequal': 3, 'gequal': 6}[shadow_compare]),
-            'wrong depth mip range or linear comparison sampler')
+            sampler[14:16] == (int(shadow_compare != 'none'), compare_function),
+            'wrong depth mip range or linear sampler')
     if legacy_clamp:
         require(sampler[16] == 0x3f800000 and not any(sampler[20:]),
                 'GL_CLAMP lost its floating depth border color')
@@ -1111,15 +1112,15 @@ def verify_depth_comparison_view(initial, space, writable, view, original_depth,
     for row in range(depth_rows):
         require(depth_texture_values(space.read(mip + row * 64, row_bytes), depth_bits) ==
                 (0, 0, maximum, maximum),
-                'comparison input did not contain the device-written depth values')
+                'sampled input did not contain the device-written depth values')
 
 
 def verify_gl_depth_texture_draw(initial, returned, description, programs, capture_data, observed_profile,
                                  *, owner_profile, original_depth=None, depth_rows=4, depth_bits=16,
                                  shadow_compare='lequal', legacy_clamp=False):
-    comparison = original_depth is not None
-    epoch = 2 if comparison else 1
-    height = 4 if comparison else depth_rows
+    sampling = original_depth is not None
+    epoch = 2 if sampling else 1
+    height = 4 if sampling else depth_rows
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
         owner_profile=owner_profile, samples=1, epoch=epoch, draw_height=height)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -1134,11 +1135,11 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
         'fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'rasterMask',
         'fragment.allowDepthOverride', 'tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite',
         'tests.stencilEnable', 'fragment.resources.version')) ==
-        ((4, 0, 15, 0, 0, 0, 0, 0, 0, 1) if comparison else (4, 0, 15, 0, 1, 1, 6, 1, 0, 0)),
-        'wrong fragment state for depth rendering or comparison')
-    require(field(draw, dc, 'DRAW_RASTER_SCISSORENABLE') == int(not comparison),
-            'wrong scissor enable for the depth producer or comparison draw')
-    if not comparison:
+        ((4, 0, 15, 0, 0, 0, 0, 0, 0, 1) if sampling else (4, 0, 15, 0, 1, 1, 6, 1, 0, 0)),
+        'wrong fragment state for depth rendering or sampling')
+    require(field(draw, dc, 'DRAW_RASTER_SCISSORENABLE') == int(not sampling),
+            'wrong scissor enable for the depth producer or sampling draw')
+    if not sampling:
         require(tuple(field(draw, dc, 'DRAW_RASTER_SCISSOR' + name) for name in ('MINX', 'MINY', 'MAXX', 'MAXY')) ==
                 (0, 0, 2, depth_rows), 'wrong scissor for drawing the depth step')
     vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
@@ -1148,24 +1149,24 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
     require(get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
             get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_ENABLED') == 1 and
             get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_CHANNELMASK') == 15 and
-            get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == (0 if comparison else attachment_format),
+            get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == (0 if sampling else attachment_format),
             'wrong RGBA8 color or depth attachment format')
-    if comparison:
-        verify_depth_comparison_view(initial, space, writable, description['depthTexture'], original_depth,
-                                     field(state, sc, 'fragment.resources.address'), (1, epoch, epoch),
-                                     depth_rows=depth_rows, depth_bits=depth_bits, shadow_compare=shadow_compare,
-                                     legacy_clamp=legacy_clamp)
+    if sampling:
+        verify_depth_texture_view(initial, space, writable, description['depthTexture'], original_depth,
+                                  field(state, sc, 'fragment.resources.address'), (1, epoch, epoch),
+                                  depth_rows=depth_rows, depth_bits=depth_bits, shadow_compare=shadow_compare,
+                                  legacy_clamp=legacy_clamp)
 
     colors = description['colors']
-    require(len(colors) == (1 if comparison else 2), 'wrong number of original depth draw attachments')
+    require(len(colors) == (1 if sampling else 2), 'wrong number of original depth draw attachments')
     if legacy_clamp:
         gray_row = (128, 0, 0, 255) if shadow_compare == 'lequal' else (128, 255, 255, 0)
     else:
-        gray_row = (0, 128, 255, 255) if shadow_compare == 'lequal' else (255, 128, 0, 0)
+        gray_row = (255, 128, 0, 0) if shadow_compare == 'gequal' else (0, 128, 255, 255)
     color_row = (b''.join(bytes((gray, gray, gray, 255)) for gray in gray_row)
-                 if comparison else b'\xff' * 8 + bytes(8))
+                 if sampling else b'\xff' * 8 + bytes(8))
     images = [(0, colors[0], 0, 16, bytes(16), color_row)]
-    if not comparison:
+    if not sampling:
         source_rows = 1 if depth_rows == 1 else 8
         block_bytes = 4 if depth_bits == 24 else 2
         maximum = (1 << depth_bits) - 1
@@ -1187,7 +1188,7 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
                 tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'STORE')) ==
                 (4, height, 64, 1, 1) and public_multisample_writable(space, writable, get(view + 'BASE'),
                     get(view + 'LIMIT')) == (start, start + extent),
-                'wrong depth producer or comparison attachment view')
+                'wrong depth producer or sampling attachment view')
         for y in range(height):
             row = start + 64 * y
             allowed.append((row, row + row_bytes))
