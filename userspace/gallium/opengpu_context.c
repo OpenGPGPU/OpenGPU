@@ -2745,22 +2745,26 @@ static struct pipe_surface *create_surface(struct pipe_context *ctx,
     struct pipe_surface *surf;
     bool native_attachment = false, mip_attachment = false;
 
-    /* Surfaces retain the backing format. Native depth textures also
-     * supports a renderable mip offset and single-row depth textures. */
+    /* Native depth and color textures can select a mip of the original backing. */
     if (!ctx || !ctx->screen || !resource || !templ ||
         resource->screen != ctx->screen ||
         !resource->width0 || resource->width0 > UINT16_MAX ||
         !resource->height0 ||
         resource->depth0 != 1 || resource->array_size != 1 ||
-        templ->format != resource->format || templ->u.tex.level > resource->last_level ||
+        templ->u.tex.level > resource->last_level ||
         templ->u.tex.first_layer ||
         templ->u.tex.last_layer)
         return NULL;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     const struct opengpu_resource *image = opengpu_resource(resource);
     native_attachment = image->joint_color || image->joint_depth;
-    mip_attachment = image->joint_depth && opengpu_gallium_depth_texture_format(resource->format) >= 0;
+    mip_attachment = (image->joint_depth && opengpu_gallium_depth_texture_format(resource->format) >= 0) ||
+        (image->joint_color && resource->format == PIPE_FORMAT_R8G8B8A8_SRGB && resource->nr_samples <= 1);
 #endif
+    if (templ->format != resource->format &&
+        !(native_attachment && resource->format == PIPE_FORMAT_R8G8B8A8_SRGB &&
+          templ->format == PIPE_FORMAT_R8G8B8A8_UNORM))
+        return NULL;
     if (resource->target != PIPE_TEXTURE_2D && resource->target != PIPE_TEXTURE_RECT &&
         !(resource->target == PIPE_TEXTURE_1D && mip_attachment))
         return NULL;
@@ -2911,12 +2915,13 @@ static int sync_mapped_resource(struct opengpu_context *ctx,
 }
 
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-static int clear_joint_color(struct opengpu_context *ctx, struct opengpu_resource *resource,
+static int clear_joint_color(struct opengpu_context *ctx, const struct pipe_surface *surface,
     const union pipe_color_union *color, unsigned x, unsigned y, unsigned width, unsigned height)
 {
-    const struct opengpu_image_level *level = &resource->image.level[0];
+    struct opengpu_resource *resource = opengpu_resource(surface->texture);
+    const struct opengpu_image_level *level = &resource->image.level[surface->u.tex.level];
     const unsigned pixel_bytes = resource->image.block_bytes;
-    const unsigned sample_bytes = util_format_get_blocksize(resource->base.format);
+    const unsigned sample_bytes = util_format_get_blocksize(surface->format);
     if (!width || !height)
         return 0;
     if (!color || x > level->width || width > level->width - x ||
@@ -2928,7 +2933,7 @@ static int clear_joint_color(struct opengpu_context *ctx, struct opengpu_resourc
     if (!map)
         return -1;
     union util_color packed;
-    util_pack_color_union(resource->base.format, &packed, color);
+    util_pack_color_union(surface->format, &packed, color);
     for (unsigned row = y; row < y + height; ++row) {
         uint8_t *destination = map + level->offset + (size_t)row * level->row_pitch +
             (size_t)x * pixel_bytes;
@@ -3457,7 +3462,7 @@ static void clear(struct pipe_context *pipe, unsigned buffers,
         struct opengpu_resource *resource = opengpu_resource(surface->texture);
         if (!resource->joint_color)
             continue;
-        if (clear_joint_color(ctx, resource, color, x, y, maxx - x, maxy - y))
+        if (clear_joint_color(ctx, ctx->cbufs[i], color, x, y, maxx - x, maxy - y))
             gpu_failed("joint color clear failed");
         buffers &= ~bit;
     }
@@ -5047,12 +5052,13 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
             return -1;
         if (!advanced && blend->blend_enable)
             blend_state->mode = OPENGPU_NATIVE_JOINT_BLEND_INDEXED;
-        const struct opengpu_image_level *level = &resource->image.level[0];
+        const struct opengpu_image_level *level = &resource->image.level[surface->u.tex.level];
+        const unsigned format = opengpu_buffer_sampler_format(surface->format);
         request.samples = samples;
         request.color_mask |= 1u << i;
-        request.color_format[i] = resource->image.format;
+        request.color_format[i] = format;
         frame->attachments[i] = (struct opengpu_native_joint_attachment){
-            .format = resource->image.format, .channel_mask = blend->colormask,
+            .format = format, .channel_mask = blend->colormask,
             .image = {
                 .view = {surface->texture, level->offset, level->plane_pitch},
                 .row_pitch = level->row_pitch, .store = 1,
@@ -5204,17 +5210,24 @@ static bool joint_multisample_view(const struct pipe_resource *texture, const st
         joint_sampler_swizzle(view);
 }
 
-static bool joint_mip_view(struct pipe_resource *texture, const struct pipe_sampler_view *view)
+static int joint_mip_view_format(struct pipe_resource *texture, const struct pipe_sampler_view *view)
 {
     const struct opengpu_image_layout *image = &opengpu_resource(texture)->image;
     const unsigned group = (texture->target == PIPE_TEXTURE_CUBE || texture->target == PIPE_TEXTURE_CUBE_ARRAY) ? 6 : 1;
-    return view && view->target == texture->target && view->format == texture->format &&
-        opengpu_gallium_sampled_mip_format(texture->format, texture->target, texture->nr_samples,
-            texture->nr_storage_samples, texture->bind) &&
-        view->u.tex.first_level <= view->u.tex.last_level && view->u.tex.last_level < image->levels &&
-        view->u.tex.first_layer <= view->u.tex.last_layer && view->u.tex.last_layer < texture->array_size &&
-        !(view->u.tex.first_layer % group) && !((view->u.tex.last_layer + 1u) % group) &&
-        joint_sampler_swizzle(view);
+    if (!view || view->target != texture->target ||
+        !opengpu_gallium_sampled_mip_format(texture->format, texture->target, texture->nr_samples,
+            texture->nr_storage_samples, texture->bind) ||
+        view->u.tex.first_level > view->u.tex.last_level || view->u.tex.last_level >= image->levels ||
+        view->u.tex.first_layer > view->u.tex.last_layer || view->u.tex.last_layer >= texture->array_size ||
+        view->u.tex.first_layer % group || (view->u.tex.last_layer + 1u) % group ||
+        !joint_sampler_swizzle(view))
+        return -1;
+    if (view->format == texture->format)
+        return image->format;
+    /* Mesa implements SKIP_DECODE_EXT with the linear view of the same storage. */
+    if (util_format_is_srgb(texture->format) && view->format == util_format_linear(texture->format))
+        return opengpu_gallium_mip_sampler_format(view->format);
+    return -1;
 }
 
 static bool capture_joint_mips(const struct pipe_sampler_view *view, unsigned target,
@@ -5222,7 +5235,8 @@ static bool capture_joint_mips(const struct pipe_sampler_view *view, unsigned ta
 {
     struct pipe_resource *texture = view->texture;
     const struct opengpu_image_layout *image = &opengpu_resource(texture)->image;
-    if (!joint_mip_view(texture, view) || image->target != target)
+    const int format = joint_mip_view_format(texture, view);
+    if (format < 0 || image->target != target)
         return false;
     const unsigned first_level = view->u.tex.first_level, last_level = view->u.tex.last_level;
     const unsigned first_layer = view->u.tex.first_layer, last_layer = view->u.tex.last_layer;
@@ -5240,7 +5254,7 @@ static bool capture_joint_mips(const struct pipe_sampler_view *view, unsigned ta
         (uint64_t)(rows - 1) * last->row_pitch + (uint64_t)columns * image->block_bytes;
     binding->texels = (struct opengpu_native_joint_view){texture, offset, end - offset};
     binding->view = (struct drm_opengpu_compute_texture_view){
-        .target = target, .format = image->format, .width = texture->width0, .height = texture->height0,
+        .target = target, .format = format, .width = texture->width0, .height = texture->height0,
         .depth = texture->depth0, .layers = layers, .base_level = first_level, .max_level = last_level,
         .swizzle_version = 1, .swizzle = {view->swizzle_r, view->swizzle_g, view->swizzle_b, view->swizzle_a},
         .level_count = last_level - first_level + 1,
@@ -7391,8 +7405,8 @@ static struct pipe_sampler_view *create_sampler_view(
         }
     } else if (opengpu_resource(texture)->image.levels) {
         if ((!octx(pipe)->joint_textures && !(octx(pipe)->fragment_textures &&
-                texture->target == PIPE_TEXTURE_2D && texture->format == PIPE_FORMAT_Z16_UNORM)) ||
-            !joint_mip_view(texture, templ)) {
+                opengpu_gallium_fragment_mip_format(texture->format, texture->target))) ||
+            joint_mip_view_format(texture, templ) < 0) {
             errno = ENOTSUP;
             return NULL;
         }
@@ -7668,7 +7682,7 @@ static void clear_render_target(struct pipe_context *pipe,
     }
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     if (dst && dst->texture && opengpu_resource(dst->texture)->joint_color) {
-        if (clear_joint_color(ctx, opengpu_resource(dst->texture), color,
+        if (clear_joint_color(ctx, dst, color,
                               dstx, dsty, width, height))
             gpu_failed("joint target clear failed");
         return;
