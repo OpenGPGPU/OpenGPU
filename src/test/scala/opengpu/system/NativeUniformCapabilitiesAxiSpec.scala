@@ -138,7 +138,7 @@ class NativeUniformCapabilitiesAxiSpec extends AnyFlatSpec {
           16,
           15,
           93,
-          0x7f,
+          0xff,
           0x0007fff8
         )
         val textureExpected = if (native) texture.map(_ -> BigInt(0)) else Vector.fill(16)(unmapped)
