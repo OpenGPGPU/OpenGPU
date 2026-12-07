@@ -7,7 +7,7 @@ typedef void (GL_APIENTRYP gl_clear_depth_fn)(double);
 typedef void (GL_APIENTRYP gl_active_stencil_face_fn)(GLenum);
 typedef void (GL_APIENTRYP gl_min_sample_shading_fn)(GLfloat);
 
-enum { GL_RESOLVE_SIZE = 6, GL_PROTECTED_DEPTH_SLOT = 4, GL_STENCIL_TEST_TWO_SIDE_EXT = 0x8910 };
+enum { GL_RESOLVE_SIZE = 6, GL_PROTECTED_DEPTH_SLOT = 4 };
 enum public_multisample_case {
     GL_SAMPLE_COVERAGE_DRAW, GL_SAMPLE_STENCIL_DRAW, GL_SAMPLE_CENTER_DRAW, GL_SAMPLE_TEXTURE_DRAW,
     GL_SAMPLE_RATE_DRAW,
@@ -375,6 +375,68 @@ static void resolve_public_samples(GLuint framebuffer)
     }
     glDeleteFramebuffers(1, &destination);
     glDeleteRenderbuffers(1, &color);
+}
+
+struct sample_extension_case {
+    gl_api api;
+    int glsl, essl, sample_shading;
+    bool arb_sample_shading, gpu_shader5, oes_bundle;
+};
+static const struct sample_extension_case *sample_extension_case;
+static int (*sample_original_get_param)(struct pipe_screen *, enum pipe_cap);
+
+static int sample_extension_get_param(struct pipe_screen *screen, enum pipe_cap cap)
+{
+    switch (cap) {
+    case PIPE_CAP_GLSL_FEATURE_LEVEL:
+    case PIPE_CAP_GLSL_FEATURE_LEVEL_COMPATIBILITY:
+        return sample_extension_case->glsl;
+    case PIPE_CAP_ESSL_FEATURE_LEVEL:
+        return sample_extension_case->essl;
+    case PIPE_CAP_SAMPLE_SHADING:
+        return sample_extension_case->sample_shading;
+    default:
+        return sample_original_get_param(screen, cap);
+    }
+}
+
+/* Test state-tracker selection directly. Modeled language caps here do not
+ * create an API context or stand in for the real public shader replay. */
+static int public_sample_extension_preflight(const char *path)
+{
+    sample_preflight_load(path);
+    struct pipe_screen *screen = sample_preflight_screen();
+    const int sample_bundle = screen->get_param(screen, PIPE_CAP_SAMPLE_SHADING);
+    assert(sample_bundle == OPENGPU_MESA_SAMPLE_SHADING_WITH_INTERPOLATION);
+    const struct sample_extension_case cases[] = {
+        {API_OPENGL_COMPAT, 120, 100, sample_bundle, false, false, false},
+        {API_OPENGL_COMPAT, 130, 100, sample_bundle, true,  false, false},
+        {API_OPENGLES2,     120, 100, sample_bundle, false, false, false},
+        {API_OPENGLES2,     120, 300, sample_bundle, true,  false, true},
+        {API_OPENGLES2,     120, 300, 0,             false, false, false},
+        {API_OPENGLES2,     120, 300, 1,             true,  false, false},
+        {API_OPENGLES2,     120, 320, 1,             true,  true,  true},
+    };
+    sample_original_get_param = screen->get_param;
+    screen->get_param = sample_extension_get_param;
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        const struct sample_extension_case *expected = &cases[i];
+        struct gl_constants constants = {0};
+        struct gl_extensions extensions = {0};
+        struct st_config_options options = {0};
+        sample_extension_case = expected;
+        st_init_limits(screen, &constants, &extensions);
+        st_init_extensions(screen, &constants, &extensions, &options, expected->api);
+        assert(extensions.ARB_sample_shading == expected->arb_sample_shading);
+        assert(extensions.ARB_gpu_shader5 == expected->gpu_shader5);
+        assert(extensions.OES_sample_variables == expected->oes_bundle);
+    }
+    screen->get_param = sample_original_get_param;
+    screen->destroy(screen);
+    native_kernel_profile_destroy(profile);
+    no_leaks();
+    puts("Mesa sample extension selection passed GLSL/ESSL floors, explicit interpolation and legacy caps.");
+    return 0;
 }
 
 static int public_gl_multisample(int argc, char **argv, enum public_multisample_case test)

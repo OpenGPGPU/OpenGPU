@@ -175,7 +175,8 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return opengpu_screen_sample_runtime(screen) ? OPENGPU_UNIFORM_BLOCK_BYTES : 0;
     case PIPE_CAP_SAMPLE_SHADING: {
         const struct opengpu_native_sample_runtime *sample = opengpu_screen_sample_runtime(screen);
-        return sample && opengpu_native_sample_center_coverage(&sample->limits);
+        return sample && opengpu_native_sample_center_coverage(&sample->limits)
+            ? OPENGPU_MESA_SAMPLE_SHADING_WITH_INTERPOLATION : 0;
     }
     case PIPE_CAP_VS_INSTANCEID:
     case PIPE_CAP_MIXED_FRAMEBUFFER_SIZES:

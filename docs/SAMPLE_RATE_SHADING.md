@@ -486,8 +486,13 @@ status 2 at that desktop language level. The 2× center-coverage and D16
 draw-and-compare fixtures passed protected submission and modeled retirement
 with both capabilities visible. GLES 3.0 negotiation still requires format,
 texture LOD, texture array and transform feedback support, among other checks.
-Mesa 22.3.6 also uses the desktop `ARB_gpu_shader5` capability when selecting
-the three OES sample extensions. [Producer setup](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)
+The pinned Mesa state tracker can select the three OES sample extensions
+from GSS6's sample shading, sample variables and explicit interpolation.
+The CPU capability matrix verified selection with modeled ESSL 3.00 and
+desktop GPU Shader 5 disabled. It also verified rejection with ESSL 1.00
+or sample shading absent and preserved the existing Shader 5 path.
+Public GLES extension exposure still requires an actual GLES 3.0 context.
+[Producer setup](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)
 
 Run the public producer without a DUT first to check availability and, once
 exposed, the original OpenGL submission. The rate fixture checks the shader's
@@ -515,6 +520,7 @@ sample, joint = joint_sample_profiles()
 Path(sys.argv[1]).write_bytes(bridge_profile_bytes(sample,
     owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE, joint_profile=joint))
 PY
+"$OUT/producer/native-gl-vertex" --sample-extension-preflight "$OUT/joint-samples.bin"
 "$OUT/producer/native-gl-vertex" "$OUT/joint-samples.bin"
 for samples in 1 2 4; do
   "$OUT/producer/native-gl-vertex" --multisample-rate "$samples" "$OUT/joint-samples.bin"
