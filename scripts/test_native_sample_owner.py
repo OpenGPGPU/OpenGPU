@@ -13,7 +13,7 @@ import unittest
 import native_sample_owner_protocol as protocol
 from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE,
     SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_CENTER_COVERAGE_PROFILE, IMAGE_FLOAT_PROFILE,
-    NATIVE_SAMPLE_FACTORY_CONTRACTS)
+    SAMPLE_JOINT_GEOMETRY_PROFILE, NATIVE_SAMPLE_FACTORY_CONTRACTS)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -81,6 +81,8 @@ class SampleProtocolTests(unittest.TestCase):
         self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_SAMPLE_PIXEL_MASK_STAGE=1'],SAMPLE_PIXEL_MASK_PROFILE)
         self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_SAMPLE_CENTER_COVERAGE_STAGE=1'],
                                               SAMPLE_CENTER_COVERAGE_PROFILE)
+        self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1'],
+                                              SAMPLE_JOINT_GEOMETRY_PROFILE)
 
     def check_cpp_actual_mmio_observation(self,selection,owner_profile):
         parent = ROOT / '.artifacts'; parent.mkdir(exist_ok=True)

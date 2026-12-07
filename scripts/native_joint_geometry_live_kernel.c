@@ -1,8 +1,9 @@
 #define OPENGPU_NATIVE_MMIO 1
+#define OPENGPU_NATIVE_PROFILE_STORAGE_WORDS 121
 #ifdef OPENGPU_MESA_JOINT_GEOMETRY
-#define OPENGPU_NATIVE_PROFILE_STORAGE_WORDS 117
 #define OPENGPU_NATIVE_CAPTURE_MAGIC "OGCAP002"
 #define OPENGPU_NATIVE_CAPTURE_DISCOVERY_WORDS 117
+#define OPENGPU_NATIVE_CAPTURE_WORD(session,index) native_kernel_sample_profile_word((session)->profile,index)
 #endif
 #define OPENGPU_NATIVE_FIXTURE_SYNC_SLOTS 512
 #define OPENGPU_NATIVE_MMIO_REAL_FEEDBACK 1
@@ -339,7 +340,8 @@ static u32 live_texture_format_word(void *data, u32 address)
 struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsigned version, bool paired,
     bool advanced_blend, bool compressed)
 {
-    struct native_kernel_profile_word words[100 + OPENGPU_NATIVE_ADVANCED_BLEND_WORDS],registers[5];
+    struct native_kernel_profile_word words[OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS +
+        OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS],registers[5];
     unsigned count=100 + (advanced_blend ? OPENGPU_NATIVE_ADVANCED_BLEND_WORDS : 0);
     u32 formats[OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS];
     if(path) {
@@ -348,11 +350,13 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         live_magic(f,"OGNP0004");
         const unsigned observed_count = live_u32(f);
         /* GAB1 belongs to the model. Draws using other features can share
-         * that model and pass its verified discovery record unchanged. */
+         * either advanced model and pass its verified discovery record unchanged. */
         const unsigned gab1_count = 100 + OPENGPU_NATIVE_ADVANCED_BLEND_WORDS;
-        if (version == OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION && observed_count == gab1_count) {
+        const unsigned sample_count = sizeof(words) / sizeof(words[0]);
+        if (version == OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION &&
+            (observed_count == gab1_count || observed_count == sample_count)) {
             advanced_blend = true;
-            count = gab1_count;
+            count = observed_count;
         }
         live_require(observed_count == count,"joint geometry discovery count");
         for(unsigned i=0;i<count;++i) {
