@@ -30,6 +30,7 @@
 #include "opengpu_storage_slot.h"
 #include "opengpu_device.h"
 #include "opengpu_scheduler.h"
+#include "opengpu_visibility_query_abi.h"
 #include "opengpu_drm.h"
 #include "opengpu_cache_range.h"
 #include "opengpu_drm_device.h"
@@ -312,6 +313,10 @@ static void opengpu_context_release(struct kref *ref)
         container_of(ref, struct opengpu_render_context, refcount);
     u32 i;
 
+    if (opengpu_visibility_context_release(context)) {
+        WRITE_ONCE(context->gpu->hw.wedged, true);
+        return; /* Retain the VM and query page until hardware is safe. */
+    }
     if (opengpu_mmu_vm_destroy(context->gpu, &context->vm))
         return; /* Quarantine the container and bindings with its live VM. */
     opengpu_joint_feedback_context_release(context);
@@ -353,8 +358,8 @@ opengpu_context_lookup(struct opengpu_file *render_file, u32 id)
     return idr_find(&render_file->contexts, id);
 }
 
-static int opengpu_context_quiesce(struct opengpu_file *render_file,
-                                   struct opengpu_render_context *context)
+int opengpu_context_quiesce(struct opengpu_file *render_file,
+                          struct opengpu_render_context *context)
 {
     int ret;
 
@@ -573,6 +578,10 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
             args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_SCREEN_LINEAR;
         if (gpu->hw.native_fixed_depth_filtering)
             args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_FIXED_DEPTH_FILTERING;
+        if (gpu->mmu.enabled && gpu->hw.native_visibility_features)
+            args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_VISIBILITY_QUERY;
+        if (gpu->mmu.enabled && (gpu->hw.native_visibility_features & OPENGPU_QUERY_COUNTED))
+            args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_COUNTED_VISIBILITY_QUERY;
         break;
     }
     default:

@@ -5,11 +5,12 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <errno.h>
+#define WRITE_ONCE(v, value) ((v) = (value))
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 typedef uint32_t u32;
 struct kref { int refs; };
-struct opengpu_device { int unused; };
+struct opengpu_device { struct { bool wedged; } hw; };
 struct dma_fence { int unused; };
 struct drm_sched_entity { int unused; };
 struct drm_gem_object { int refs; };
@@ -53,6 +54,8 @@ static int opengpu_wait_fence(struct opengpu_device *g, struct dma_fence **f, bo
 { (void)g; assert(!i); *f=NULL; return -ETIMEDOUT; }
 static void opengpu_joint_feedback_context_release(struct opengpu_render_context *context)
 { assert(context==test_context); }
+static int opengpu_visibility_context_release(struct opengpu_render_context *context)
+{ assert(context==test_context); return 0; }
 #include "context_lifetime_under_test.inc"
 #include "context_destroy_under_test.inc"
 

@@ -156,6 +156,7 @@ struct opengpu_hw {
     bool native_descriptor_preflight;
     bool native_compressed_texture_formats;
     bool native_fixed_depth_filtering;
+    u32 native_visibility_features;
     u32 native_raster_line_width;
     bool native_layered_transport;
     bool native_sample_transport;
@@ -543,6 +544,12 @@ int opengpu_hw_wait_idle_locked(struct opengpu_device *gpu);
 int opengpu_hw_feedback_submit_locked(struct opengpu_device *gpu, const struct opengpu_vm *vm,
     const struct opengpu_feedback_command *command, bool *accepted);
 int opengpu_hw_feedback_recover_locked(struct opengpu_device *gpu);
+struct opengpu_visibility_command {
+    dma_addr_t address;
+    u32 context, cookie, target;
+};
+int opengpu_hw_visibility_query_locked(struct opengpu_device *gpu, const struct opengpu_vm *vm,
+    const struct opengpu_visibility_command *command, u32 opcode, bool *submitted, u32 *root);
 /* Internal physical cache operation; caller owns submit_lock and the exact
  * retained backing. Waits for real invalidate completion before returning. */
 int opengpu_hw_invalidate_buffer_locked(struct opengpu_device *gpu,
@@ -675,6 +682,7 @@ int opengpu_protected_tessellation_joint_ioctl(struct drm_device *drm, void *dat
 int opengpu_protected_tessellation_joint_geometry_ioctl(struct drm_device *drm, void *data,
                                                        struct drm_file *file);
 int opengpu_joint_feedback_ioctl(struct drm_device *drm, void *data, struct drm_file *file);
+int opengpu_visibility_query_ioctl(struct drm_device *drm, void *data, struct drm_file *file);
 int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
                                     struct drm_file *file);
 int opengpu_compute_get_fault_ioctl(struct drm_device *drm, void *data,

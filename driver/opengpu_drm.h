@@ -313,6 +313,9 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_NATIVE_SCREEN_LINEAR (1ull << 50)
 /* Native normalized sampling can filter fixed-point depth without comparison. */
 #define OPENGPU_DRIVER_FEATURE_NATIVE_FIXED_DEPTH_FILTERING (1ull << 51)
+/* Protected, ordered graphics visibility scopes and 64-bit sample counts. */
+#define OPENGPU_DRIVER_FEATURE_NATIVE_VISIBILITY_QUERY (1ull << 52)
+#define OPENGPU_DRIVER_FEATURE_NATIVE_COUNTED_VISIBILITY_QUERY (1ull << 53)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u
@@ -1070,6 +1073,7 @@ struct drm_opengpu_compute_indirect_resources {
 #define DRM_OPENGPU_SUBMIT_TESSELLATION_JOINT 0x1a
 #define DRM_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY 0x1b
 #define DRM_OPENGPU_JOINT_FEEDBACK 0x1c
+#define DRM_OPENGPU_VISIBILITY_QUERY 0x1d
 #define DRM_IOCTL_OPENGPU_SUBMIT \
     DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_SUBMIT, \
              struct drm_opengpu_submit)
@@ -1158,6 +1162,29 @@ struct drm_opengpu_compute_indirect_resources {
              struct drm_opengpu_submit_tessellation_joint_geometry)
 #define DRM_IOCTL_OPENGPU_JOINT_FEEDBACK \
     DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_JOINT_FEEDBACK, struct drm_opengpu_joint_feedback)
+
+#define OPENGPU_VISIBILITY_QUERY_VERSION 1u
+#define OPENGPU_VISIBILITY_QUERY_CREATE 1u
+#define OPENGPU_VISIBILITY_QUERY_BEGIN 2u
+#define OPENGPU_VISIBILITY_QUERY_END 3u
+#define OPENGPU_VISIBILITY_QUERY_RESULT 4u
+#define OPENGPU_VISIBILITY_QUERY_DESTROY 5u
+
+#define OPENGPU_VISIBILITY_QUERY_PREDICATE 1u
+#define OPENGPU_VISIBILITY_QUERY_CONSERVATIVE_PREDICATE 2u
+#define OPENGPU_VISIBILITY_QUERY_SAMPLES_PASSED 3u
+
+/* CREATE takes a target and returns a context-local query_id. Other operations
+ * take the query_id and a zero target. BEGIN and END drain preceding context
+ * work. RESULT returns available=0 until a successful END and can be repeated.
+ * Leave available and result zero on entry. The kernel owns all GPU storage. */
+struct drm_opengpu_visibility_query {
+    __u32 version, operation, context_id, query_id, target, available;
+    __aligned_u64 result;
+};
+
+#define DRM_IOCTL_OPENGPU_VISIBILITY_QUERY \
+    DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_VISIBILITY_QUERY, struct drm_opengpu_visibility_query)
 #define DRM_IOCTL_OPENGPU_QUERY \
     DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_QUERY, \
              struct drm_opengpu_query)

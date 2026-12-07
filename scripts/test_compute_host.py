@@ -50,6 +50,8 @@ def write_bodies(out, compute_stage=False, full_profile=None):
     units['scheduler'] = between(scheduler, 'static void opengpu_sched_free_job(', 'static const struct drm_sched_backend_ops')
     admission = (ROOT / 'driver/opengpu_admission.c').read_text()
     units['admission'] = '\n'.join(line for line in admission.splitlines() if not line.startswith('#include '))
+    query = (ROOT / 'driver/opengpu_visibility_query.c').read_text()
+    units['visibility'] = '\n'.join(line for line in query.splitlines() if not line.startswith('#include '))
     gem = (ROOT / 'driver/opengpu_drm_device.c').read_text()
     units['gem'] = between(gem, 'int opengpu_gem_backings_proven_disjoint(', 'static struct dma_buf *opengpu_gem_prime_export(')
     for name, body in units.items():
@@ -81,6 +83,7 @@ def write_bodies(out, compute_stage=False, full_profile=None):
         'flush': 'int opengpu_hw_flush_tlbs(',
         'flush_asid': 'int opengpu_hw_flush_tlb_asid(',
         'submit': 'static int opengpu_hw_unified_submit_locked(',
+        'visibility_submit': 'int opengpu_hw_visibility_query_locked(',
         'invalidate': 'int opengpu_hw_invalidate_buffer_locked(',
         'invalidate_validate': 'static int opengpu_hw_invalidate_validate(',
         'invalidate_sync': 'int opengpu_hw_invalidate_sync(',
@@ -101,6 +104,8 @@ def write_bodies(out, compute_stage=False, full_profile=None):
         between(hw, 'struct opengpu_fence {', 'static u32 opengpu_reg_read('))
     first = device.index('struct opengpu_fault_snapshot {')
     (out / 'compute_host_fault_under_test.inc').write_text(device[first:device.index('\n};', first)+3])
+    first = device.index('struct opengpu_visibility_command {')
+    (out / 'compute_host_visibility_command.inc').write_text(device[first:device.index('\n};', first)+3])
     # Explicit CPU-shaped discovery data for rejection/admission tests only.
     # The active producer must supply real probe words, never this fixture.
     from prepare_native_owner_flashsim import EXPECTED_WORDS

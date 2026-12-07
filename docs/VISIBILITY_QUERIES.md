@@ -102,8 +102,7 @@ completion-drain fixture covers all four query opcodes, valid and malformed
 payloads, plus the existing concurrent IRQ/poll and abort cases; the separate
 status fixture checks each GQV1 error mapping. Reproduce with
 `python3 scripts/test_visibility_query_completion.py` and
-`python3 scripts/test_unified_completion_race.py`. These CPU fixtures do not
-submit native query commands or implement Linux/Gallium query support.
+`python3 scripts/test_unified_completion_race.py`.
 
 `visibilityQueries=true` enables the complete query path on a native typed or
 native binned host. Other profiles do not expose query discovery. GQV1 has
@@ -132,6 +131,40 @@ its passing-sample count. Simultaneous producers add to the same scope and
 the result saturates at 64 bits. Unavailable and faulted records carry a
 zero count. GQO1 remains available for ordinary and conservative predicates
 on the same engine.
+
+### Linux render-node queries
+
+Set the device-tree boolean `opengpu,gqv1` on devices whose bitstream maps
+the GQV1 aperture. Linux checks the complete record and the unified reset
+and protected VM capabilities before enabling it. The driver feature query
+reports predicate support and reports counted support when bit 5 is present.
+Hosts with either generation of GQV1 can use the same ioctl version.
+
+`DRM_IOCTL_OPENGPU_VISIBILITY_QUERY` creates context-local query names for
+Boolean, conservative Boolean and counted occlusion. Begin and end wait
+for earlier jobs in the render context, and end waits for the GPU record
+to retire. Draws must carry the same context identity through the native
+transport. The kernel validates the record identity, SATP, format and
+reserved words before making the result available. A context shares one
+private uncached result page across its queries and keeps completed values
+in the query objects. Context retirement ends an active scope and revokes
+the GPU mapping before freeing its backing.
+
+The Linux CPU fixture covers the real render-node handler, VM mapping,
+command staging and completion retirement with a controlled MMIO peer.
+Two contexts exercised counted and conservative queries concurrently.
+The checks cover a count exceeding 32 bits, interrupted ordering, failed
+publication, stale cookie rejection, reuse, and teardown with an active
+scope. The ARM64 driver module built against a configured kernel tree.
+Device execution through this ioctl and Gallium query callbacks remain
+pending.
+
+```sh
+python3 -B scripts/test_compute_feature_query.py
+python3 -B scripts/test_compute_host.py --sample-stage
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_compute_host.py  # Linux ASan and UBSan
+make -C "$KDIR" M="$PWD/driver" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules
+```
 
 The fourth opcode bit occupies completion bit16. Existing ID bits0..7, low
 opcode bits8..10, status bits11..14 and success bit15 remain unchanged.
@@ -178,13 +211,18 @@ and zero counts on faults. The real 4× pixel-backend fixture published a
 count of five passing samples with color writes disabled. The test exercised
 depth rejection, shader discard, helper lanes and sample masks. The focused
 AXI discovery check observed the counted feature beside texture operations
-and the other query blocks. Linux submission and Gallium query callbacks
-remain pending.
+and the other query blocks. The translated typed host completed nine frames
+and 41 query commands, including consecutive reuse and an empty counted
+scope. The binned test completed two shared-texture frames at 1× and 4× and
+13 query commands, including a record-store reset cut. These device tests
+used reduced four-CU fixtures.
 
 ```sh
 sbt -batch -Dopengpu.productQualification=0 \
   'Test / testOnly opengpu.graphics.NativeVisibilityQueryEngineSpec opengpu.graphics.NativeVisibilityQueryPixelSpec' \
-  'Test / testOnly opengpu.system.NativeTextureOperationCapabilitiesAxiSpec -- -z "native=true external=true lanes=16 warps=8 queries=true limits=true"'
+  'Test / testOnly opengpu.system.NativeTextureOperationCapabilitiesAxiSpec -- -z "native=true external=true lanes=16 warps=8 queries=true limits=true"' \
+  'Test / testOnly opengpu.graphics.NativeVisibilityQueryTypedHostAxiSpec -- -z "execute captured floating samples through native AXI frames and translated descriptor ownership local=true"' \
+  'Test / testOnly opengpu.graphics.NativeVisibilityQueryBinnedHostAxiSpec -- -z "sample shared RGBA8 in both native binned stages and observe coherent DMA publication across two image engines local=true"'
 python3 -B scripts/test_visibility_query_completion.py
 python3 -B scripts/test_native_sample_graphics.py
 ```
