@@ -186,6 +186,16 @@ completed. Reuse the public producer and joint sample profile from the
 "$OUT/producer/native-gl-vertex" --visibility-preflight "$OUT/joint-samples.bin"
 ```
 
+The same preflight covers public `NV_conditional_render`. Gallium uses the
+completed occlusion result for all four modes. It discards conditioned
+draws, clears, framebuffer blits and compute launches for a false
+predicate. Linux ASan/UBSan checks verify suppression of native draw and
+resolve submissions, color and depth/stencil clears, and single-sample
+blits. A separate samples-passed query verifies draw suppression and
+admission in each mode. The color, depth and stencil readbacks also match.
+The multisample check verifies admission of the original resolve command.
+Query retirement and GPU draw completion use the CPU peer in these checks.
+
 Actual device execution through the DRM query and replay across GSS6 and
 GJP in one scope remain to be qualified.
 

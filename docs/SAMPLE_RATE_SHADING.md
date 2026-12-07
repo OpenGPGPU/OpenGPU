@@ -496,7 +496,9 @@ reported OpenGL 1.3 with GLSL 1.20. Fixed-point depth filtering and Gallium
 `ARB_shadow` raised it to OpenGL 1.4. Adding the modeled predicate and counted
 DRM capabilities enabled both occlusion extensions through Gallium and let
 the default context negotiate OpenGL 2.0. The samples-passed query spanned
-original 1× and 4× draws in one context. [Occlusion query preflight](VISIBILITY_QUERIES.md#public-occlusion-query-preflight)
+original 1× and 4× draws in one context. The same default context exercised
+the four `NV_conditional_render` modes using the completed query result.
+[Occlusion query and conditional rendering preflight](VISIBILITY_QUERIES.md#public-occlusion-query-preflight)
 
 The default context still reports GLSL 1.20, where the sample-rate fixture
 exits with status 2. Mesa's desktop negotiation requires its GLSL 1.30
