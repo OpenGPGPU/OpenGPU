@@ -1181,14 +1181,14 @@ static void test_joint_geometry_texture_submit(void)
                 .levels={{.row_pitch=16,.width=4,.height=4,.depth=1,.layers=1,.block_bytes=4}}},
         };
     }
-    assert(!joint_capture_textures((uintptr_t)&list,&captured) && captured->count==96);
+    assert(!joint_capture_textures((uintptr_t)&list,false,&captured) && captured->count==96);
     for(u32 stage=0;stage<6;++stage)
         assert(captured->source.maps[stage].active_mask==0xffff && captured->source.maps[stage].units[15]==15);
     kvfree(captured);captured=NULL;
     list.count=97;
-    assert(joint_capture_textures((uintptr_t)&list,&captured)==-EINVAL && !captured);
+    assert(joint_capture_textures((uintptr_t)&list,false,&captured)==-EINVAL && !captured);
     list.count=2;bindings[1].unit=0;
-    assert(joint_capture_textures((uintptr_t)&list,&captured)==-EINVAL && !captured);
+    assert(joint_capture_textures((uintptr_t)&list,false,&captured)==-EINVAL && !captured);
     list.count=1;bindings[0].stage=4;bindings[0].unit=95;
 
     request->joint.version=OPENGPU_TESS_JOINT_GEOMETRY_TEXTURE_VERSION;
@@ -1216,13 +1216,13 @@ static void test_joint_geometry_texture_submit(void)
     colored.binding.view.wrap_s = OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER;
     list.bindings = (uintptr_t)&colored;
     list.version = OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION;
-    assert(joint_capture_textures((uintptr_t)&list,&captured)==-EINVAL && !captured);
+    assert(joint_capture_textures((uintptr_t)&list,false,&captured)==-EINVAL && !captured);
     colored.border_flags = OPENGPU_JOINT_TEXTURE_HAS_BORDER_COLOR;
     colored.pad = 1;
-    assert(joint_capture_textures((uintptr_t)&list,&captured)==-EINVAL && !captured);
+    assert(joint_capture_textures((uintptr_t)&list,false,&captured)==-EINVAL && !captured);
     colored.pad = 0;
     colored.binding.view.target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS;
-    assert(joint_capture_textures((uintptr_t)&list,&captured)==-EINVAL && !captured);
+    assert(joint_capture_textures((uintptr_t)&list,false,&captured)==-EINVAL && !captured);
     colored.binding.view.target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
     colored.binding.view.format = OPENGPU_TEXTURE_FORMAT_COMPRESSED_SRGB8_ALPHA8_ASTC_5x4_KHR;
     colored.binding.view.width = colored.binding.view.levels[0].width = 9;

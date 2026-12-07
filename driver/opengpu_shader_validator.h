@@ -2789,13 +2789,14 @@ static inline bool opengpu_native_shader_validate_words_primitive_inputs_profile
     opengpu_shader_u32 attributes, opengpu_shader_u32 varyings,
     opengpu_shader_u32 colors, bool scalar_fpu_enabled,
     bool owned_uniforms, bool geometry_inputs_enabled, bool sample_inputs_enabled,
-    bool primitive_inputs_enabled, bool fragment_interpolation)
+    bool primitive_inputs_enabled, const opengpu_shader_u32 *checked_texture_units, bool fragment_interpolation)
 {
     if(version<8){
         if(primitive_inputs_enabled)return false;
         return opengpu_native_shader_validate_words_sample_inputs_profile(words,word_count,
             kernarg_size,capacity,stage,version,attributes,varyings,colors,
-            scalar_fpu_enabled,owned_uniforms,geometry_inputs_enabled,sample_inputs_enabled,NULL,fragment_interpolation);
+            scalar_fpu_enabled,owned_uniforms,geometry_inputs_enabled,sample_inputs_enabled,
+            checked_texture_units,fragment_interpolation);
     }
     if(stage!=1 || (version!=8 && version!=9) || attributes || varyings>16 || colors>4 ||
         !word_count || word_count>OPENGPU_SHADER_MAX_INSTRUCTIONS ||
@@ -2808,7 +2809,7 @@ static inline bool opengpu_native_shader_validate_words_primitive_inputs_profile
         false,false,false,scalar_fpu_enabled,capacity,
         (opengpu_shader_u32 *)0,(opengpu_shader_u32 *)0,
         false,false,false,false,false,false,false,
-        owned_uniforms,0,0,0,false,false,true,false,NULL,NULL,fragment_interpolation);
+        owned_uniforms,0,0,0,false,false,true,false,NULL,checked_texture_units,fragment_interpolation);
 }
 
 static inline bool opengpu_native_shader_validate_words_primitive_inputs(
@@ -2821,7 +2822,7 @@ static inline bool opengpu_native_shader_validate_words_primitive_inputs(
 {
     return opengpu_native_shader_validate_words_primitive_inputs_profile(words, word_count, kernarg_size,
         capacity, stage, version, attributes, varyings, colors, scalar_fpu_enabled, owned_uniforms,
-        geometry_inputs_enabled, sample_inputs_enabled, primitive_inputs_enabled, false);
+        geometry_inputs_enabled, sample_inputs_enabled, primitive_inputs_enabled, NULL, false);
 }
 
 /* Pixel-rate GS mask-control transport. A separately verified owner is needed
@@ -2840,16 +2841,10 @@ static inline bool opengpu_native_shader_validate_words_interpolation_checked(
 {
     if (version != 10u) {
         if (geometry_pixel_mask_enabled) return false;
-        if (checked_texture_units)
-            return !primitive_inputs_enabled &&
-                opengpu_native_shader_validate_words_sample_inputs_profile(words,
-                    word_count,kernarg_size,capacity,stage,version,attributes,varyings,colors,
-                    scalar_fpu_enabled,owned_uniforms,geometry_inputs_enabled,sample_inputs_enabled,
-                    checked_texture_units,fragment_interpolation);
         return opengpu_native_shader_validate_words_primitive_inputs_profile(words,
             word_count,kernarg_size,capacity,stage,version,attributes,varyings,
             colors,scalar_fpu_enabled,owned_uniforms,geometry_inputs_enabled,
-            sample_inputs_enabled,primitive_inputs_enabled,fragment_interpolation);
+            sample_inputs_enabled,primitive_inputs_enabled,checked_texture_units,fragment_interpolation);
     }
     if (!geometry_pixel_mask_enabled || !geometry_inputs_enabled || primitive_inputs_enabled ||
         stage != 1u || attributes || varyings > 16u || colors > 4u ||

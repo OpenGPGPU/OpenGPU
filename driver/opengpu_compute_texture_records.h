@@ -103,12 +103,13 @@ static inline bool opengpu_compute_texture_table_valid(u32 base,
 
 /* Values are words; the caller serializes them little-endian and retains the
  * descriptors, backing allocations and VM until the completion is popped. */
-static inline bool opengpu_encode_compute_texture_root(
+static inline bool opengpu_encode_texture_root(
     u32 words[OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS],
-    const struct opengpu_compute_texture_root_config *r)
+    const struct opengpu_compute_texture_root_config *r, u32 stage)
 {
     u32 result[OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS] = {0};
-    if (!words || !r || !r->count || r->count > OPENGPU_COMPUTE_TEXTURE_MAX_BINDINGS ||
+    if (!words || !r || stage > OPENGPU_COMPUTE_TEXTURE_STAGE ||
+        !r->count || r->count > OPENGPU_COMPUTE_TEXTURE_MAX_BINDINGS ||
         !opengpu_compute_texture_table_valid(r->bindings_base, r->bindings_limit, 64) ||
         !opengpu_compute_texture_table_valid(r->images_base, r->images_limit, 128) ||
         !(((r->size_only || r->buffer_only) && !r->samplers_base && !r->samplers_limit) ||
@@ -117,7 +118,7 @@ static inline bool opengpu_encode_compute_texture_root(
         return false;
     result[0] = 0x47585201u; result[1] = 128; result[2] = 1;
     result[3] = r->context; result[4] = r->pass; result[5] = r->generation;
-    result[6] = OPENGPU_COMPUTE_TEXTURE_STAGE; result[7] = r->count;
+    result[6] = stage; result[7] = r->count;
     result[8] = r->bindings_base; result[9] = (u32)r->bindings_limit;
     result[10] = (u32)(r->bindings_limit >> 32);
     result[11] = r->images_base; result[12] = (u32)r->images_limit;
@@ -127,6 +128,13 @@ static inline bool opengpu_encode_compute_texture_root(
     for (unsigned i = 0; i < OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS; ++i)
         words[i] = result[i];
     return true;
+}
+
+static inline bool opengpu_encode_compute_texture_root(
+    u32 words[OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS],
+    const struct opengpu_compute_texture_root_config *r)
+{
+    return opengpu_encode_texture_root(words, r, OPENGPU_COMPUTE_TEXTURE_STAGE);
 }
 
 static inline bool opengpu_encode_texture_binding_record(

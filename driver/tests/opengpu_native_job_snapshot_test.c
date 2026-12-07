@@ -17,6 +17,7 @@
 #include "../opengpu_native_job_snapshot.c"
 #undef identity
 #include "../opengpu_native_graph_alias.c"
+#include "../opengpu_six_stage_texture_snapshot.c"
 
 enum { GRAPH_DRAWS=3, GRAPH_STATES=2, GRAPH_STRIDE=2112,
        GRAPH_CAPACITY=128, GRAPH_FS_STRIDE=88*128*4, GRAPH_VS_BYTES=135*128*4 };

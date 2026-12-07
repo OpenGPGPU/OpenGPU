@@ -38,6 +38,19 @@ struct native_sources {
     bool producers_complete;
 };
 
+struct joint_texture_capture {
+    struct opengpu_six_stage_texture_source source;
+    struct opengpu_six_stage_texture_binding_source bindings[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT]
+                                                           [OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
+    struct opengpu_compute_texture_level_config levels[OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS]
+                                                     [OPENGPU_COMPUTE_TEXTURE_LEVEL_SLOTS];
+    u32 count;
+    bool uses_astc;
+};
+
+static int joint_capture_textures(u64 pointer, bool direct_fragment, struct joint_texture_capture **out);
+static int joint_retain_textures(struct native_sources *sources, const struct joint_texture_capture *capture);
+
 struct opengpu_joint_feedback_object {
     struct opengpu_joint_feedback_object *next;
     struct opengpu_joint_geometry_feedback_source source;
@@ -434,14 +447,17 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     struct opengpu_sched_job *job=NULL;
     struct drm_syncobj *out_sync=NULL;
     struct drm_exec exec;
+    struct joint_texture_capture *textures=NULL;
     void *records[7]={0};
-    bool layered;
+    bool layered, textured;
     u64 plans_bytes,resources_bytes,max_refs,seqno=0;
     u32 i;
     int ret=-EINVAL;
     if(!args)return -EINVAL;
-    layered=args->version==OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION;
-    if((args->version!=1 && !layered) || args->flags || args->pad || args->reserved[1] ||
+    textured=args->version==OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION;
+    layered=args->version==OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION || textured;
+    if((args->version!=1 && !layered) || args->flags || args->pad ||
+        (textured ? !args->reserved[1] || !args->plan_count : !!args->reserved[1]) ||
         (layered?!args->reserved[0]:!!args->reserved[0]) ||
         args->plan_stride!=(layered?sizeof(struct drm_opengpu_native_layered_draw_plan):sizeof(struct drm_opengpu_native_draw_plan)) ||
         args->resource_stride!=sizeof(struct opengpu_native_frame_resource) ||
@@ -453,12 +469,13 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     if(layered && (!native_pointer_valid(args->reserved[0]) || !native_pointer_valid(args->job) ||
        !native_pointer_valid(args->frame) || !native_pointer_valid(args->draws) || !native_pointer_valid(args->states) ||
        !native_pointer_valid(args->plans) || !native_pointer_valid(args->resources)))return -EINVAL;
-    if((layered!=gpu->hw.native_layered_transport) ||
+    if((textured && !gpu->hw.native_sample_transport) || (layered!=gpu->hw.native_layered_transport) ||
        !gpu->hw.native_sources.available || !gpu->hw.native_descriptor_preflight ||
        !gpu->hw.native_sources.capacity || gpu->hw.native_sources.capacity>255)return -EOPNOTSUPP;
     plans_bytes=(u64)args->plan_count*args->plan_stride;
     resources_bytes=(u64)args->resource_count*sizeof(struct opengpu_native_frame_resource);
-    max_refs=(u64)args->plan_count*(layered?61u:47u)+args->resource_count+(layered?1u:0u);
+    max_refs=(u64)args->plan_count*(layered?61u:47u)+args->resource_count+(layered?1u:0u)+
+        (textured?OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE:0u);
     if(plans_bytes>(u64)(~(size_t)0) || max_refs>0xffffffffu ||
        max_refs*sizeof(*sources.refs)>(u64)(~(size_t)0) ||
        max_refs*sizeof(*deps)>(u64)(~(size_t)0))return -ERANGE;
@@ -495,6 +512,12 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         .raster_center_coverage=gpu->hw.native_sample_transport &&
             opengpu_native_sample_center_coverage(&gpu->hw.native_sources)};
     if(layered)source.completion=((const struct drm_opengpu_native_completion_view *)records[6])->view;
+    if(textured){
+        ret=joint_capture_textures(args->reserved[1],true,&textures);
+        if(ret)goto out;
+        if(textures->uses_astc && !gpu->hw.native_compressed_texture_formats){ret=-EOPNOTSUPP;goto out;}
+        source.fragment_textures=&textures->source;
+    }
     /* These identities are checked against every copied record by the builder. */
     source.pass=opengpu_native_advanced_blend_word(records[0],OPENGPU_NATIVE_BINNED_JOB_JOB_IDENTITY_PASS_WORD);
     source.generation=opengpu_native_advanced_blend_word(records[0],OPENGPU_NATIVE_BINNED_JOB_JOB_IDENTITY_GENERATION_WORD);
@@ -515,7 +538,9 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     mutex_lock(&render_file->lock);
     context=opengpu_context_lookup(render_file,args->context_id);
     if(!context || !context->vm.enabled){ret=-EINVAL;goto out_file;}
-    ret=native_collect(&sources,&source);if(ret)goto out_file;
+    ret=native_collect(&sources,&source);
+    if(!ret)ret=joint_retain_textures(&sources,textures);
+    if(ret)goto out_file;
     if(args->out_syncobj){out_sync=drm_syncobj_find(file,args->out_syncobj);if(!out_sync){ret=-ENOENT;goto out_file;}}
     for(i=0;i<sources.count;++i)deps[i]=(struct opengpu_sched_dep){sources.refs[i].object,
         sources.refs[i].writable?DMA_RESV_USAGE_READ:DMA_RESV_USAGE_WRITE,
@@ -567,6 +592,7 @@ out_file:
     mutex_unlock(&render_file->lock);
 out:
     for(i=0;i<sources.count;++i)drm_gem_object_put(sources.refs[i].object);
+    kvfree(textures);
     kvfree(deps);kvfree(sources.refs);
     for(i=0;i<7;++i)kvfree(records[i]);
     return ret;
@@ -923,15 +949,6 @@ static int joint_collect_sources(struct native_sources *sources,
     return ret;
 }
 
-struct joint_texture_capture {
-    struct opengpu_six_stage_texture_source source;
-    struct opengpu_six_stage_texture_binding_source bindings[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT]
-                                                           [OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
-    struct opengpu_compute_texture_level_config levels[OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS]
-                                                     [OPENGPU_COMPUTE_TEXTURE_LEVEL_SLOTS];
-    u32 count;
-    bool uses_astc;
-};
 
 static int joint_texture_binding(const struct drm_opengpu_joint_texture_binding *input,
     const struct drm_opengpu_joint_texture_binding_v2 *color,
@@ -1002,7 +1019,7 @@ static int joint_texture_binding(const struct drm_opengpu_joint_texture_binding 
     return 0;
 }
 
-static int joint_capture_textures(u64 pointer, struct joint_texture_capture **out)
+static int joint_capture_textures(u64 pointer, bool direct_fragment, struct joint_texture_capture **out)
 {
     struct drm_opengpu_joint_texture_bindings *list;
     void *bindings;
@@ -1016,6 +1033,7 @@ static int joint_capture_textures(u64 pointer, struct joint_texture_capture **ou
     if (IS_ERR(list))
         return PTR_ERR(list);
     if (!list->count || list->count > OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
+        (direct_fragment && list->count > OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE) ||
         (list->version && list->version != OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION) ||
         !list->bindings || !native_pointer_valid(list->bindings))
         goto free_list;
@@ -1041,13 +1059,15 @@ static int joint_capture_textures(u64 pointer, struct joint_texture_capture **ou
         struct opengpu_six_stage_texture_stage_source *target;
         struct opengpu_six_stage_texture_map *map;
 
-        if (stage >= OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT || unit >= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS) {
+        if (stage >= OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT || unit >= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
+            (direct_fragment && (stage != OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT ||
+                                 unit >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE))) {
             ret = -EINVAL;
             goto free_capture;
         }
         target = &capture->source.stages[stage];
         map = &capture->source.maps[stage];
-        slot = target->binding_count;
+        slot = direct_fragment ? unit : target->binding_count;
         bit = 1u << (unit % 32u);
         if (slot >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE || (seen[stage][unit / 32u] & bit)) {
             ret = -EINVAL;
@@ -1061,7 +1081,8 @@ static int joint_capture_textures(u64 pointer, struct joint_texture_capture **ou
         seen[stage][unit / 32u] |= bit;
         capture->uses_astc |= opengpu_compute_texture_astc_format(input->view.format);
         target->bindings = capture->bindings[stage];
-        target->binding_count++;
+        if (target->binding_count <= slot)
+            target->binding_count = slot + 1;
     }
     capture->count = list->count;
     *out = capture;
@@ -1082,6 +1103,8 @@ static int joint_retain_textures(struct native_sources *sources, const struct jo
     for (u32 stage = 0; stage < OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT; ++stage) {
         const struct opengpu_six_stage_texture_stage_source *views = &capture->source.stages[stage];
         for (u32 slot = 0; slot < views->binding_count; ++slot) {
+            if (!(capture->source.maps[stage].active_mask & (1u << slot)))
+                continue;
             int ret = native_view(sources, &views->bindings[slot].texels, false);
             if (ret)
                 return ret;
@@ -1157,7 +1180,7 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
         if (!captured.range_count)
             return -EINVAL;
         u64 texture_list = (u64)geometry_args->feedback_id | ((u64)geometry_args->feedback_flags << 32);
-        ret = joint_capture_textures(texture_list, &textures);
+        ret = joint_capture_textures(texture_list, false, &textures);
         if (ret)
             return ret;
         if (textures->uses_astc && !gpu->hw.native_compressed_texture_formats) {
