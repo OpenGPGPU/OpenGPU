@@ -495,9 +495,11 @@ With modeled GSS6 and GJP6 discovery, the default Mesa 22.3.6 desktop context
 reported OpenGL 1.3 with GLSL 1.20. Fixed-point depth filtering and Gallium
 `ARB_shadow` raised it to OpenGL 1.4. Adding the modeled predicate and counted
 DRM capabilities enabled both occlusion extensions through Gallium and let
-the default context negotiate OpenGL 2.0. The samples-passed query spanned
-original 1× and 4× draws in one context. The same default context exercised
-the four `NV_conditional_render` modes using the completed query result.
+the default context negotiate OpenGL 2.0 before sRGB texture support.
+With sRGB textures, the modeled default context negotiated OpenGL 2.1.
+The samples-passed query spanned original 1× and 4× draws in one context.
+The same default context exercised the four `NV_conditional_render` modes
+using the completed query result.
 [Occlusion query and conditional rendering preflight](VISIBILITY_QUERIES.md#public-occlusion-query-preflight)
 
 The default context still reports GLSL 1.20, where the sample-rate fixture
@@ -1047,6 +1049,37 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-multisample-tex
   --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
   --executor-checker-python "$(command -v python3)" \
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
+### Public OpenGL sRGB texture views
+
+A native 1D or 2D `GL_SRGB8_ALPHA8` texture shares its original pitched mip
+between the framebuffer and sampler views. The framebuffer clear packs
+according to the surface view and targets the selected mip offset.
+Changing `GL_TEXTURE_SRGB_DECODE_EXT` selects either the sRGB or linear
+sampler format over the same stored bytes. Texture filtering and alpha use
+the existing native sampler.
+[sRGB texture decode specification](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_sRGB_decode.txt)
+
+Linux ASan/UBSan preflight cleared one pixel through framebuffer mip 1,
+then submitted decode, skip-decode and decode again from that mip. Both
+dimensions preserved the original GEM, offset, row pitch and uploaded
+neighbors. The protected submission preflight used modeled retirement.
+The default desktop context negotiated OpenGL 2.1 with modeled GTX1, GTO1
+and counted visibility. The texture unit's 395-case RTL format and
+filtering test verified decoding before filtering. A complete device
+replay of the public sRGB draws remains pending.
+
+Use the pinned Mesa producer and checked profile above. The modeled
+OpenGL 2.1 configuration uses the GTX1 and GTO1 words from
+`driver/tests/opengpu_native_preflight_discovery_test.c` after the
+`OGGTO001` tag in the joint profile. The CPU peer supplies the counted
+and predicate visibility bits during the preflight.
+
+```sh
+"$OUT/producer/native-gl-vertex" --visibility-preflight "$OUT/joint-samples.bin"
+python3 -B scripts/test_gallium_resource_shapes.py
+sbt 'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "sample all storage kinds"'
 ```
 
 ### Rendered D16 texture comparison

@@ -12,7 +12,7 @@ static unsigned allocations;
 static unsigned buffer_allocations, image_allocations, linear_allocations;
 static unsigned fd_exports;
 static int typed_images;
-static bool compressed_textures;
+static bool compressed_textures, fragment_textures;
 static struct pipe_opengpu_resource backing;
 struct pipe_opengpu_resource *pipe_opengpu_resource_create(struct pipe_opengpu_screen *s, uint32_t bytes)
 { (void)s; ++allocations; ++buffer_allocations; backing.bytes=bytes; backing.pitch=0; return &backing; }
@@ -48,6 +48,10 @@ int pipe_opengpu_screen_compute_checked_textures(const struct pipe_opengpu_scree
 int pipe_opengpu_screen_native_compressed_textures(const struct pipe_opengpu_screen *s)
 { (void)s; return compressed_textures; }
 int pipe_opengpu_screen_native_fragment_textures(const struct pipe_opengpu_screen *s)
+{ (void)s; return fragment_textures; }
+int pipe_opengpu_screen_native_fixed_depth_filtering(const struct pipe_opengpu_screen *s)
+{ (void)s; return 0; }
+int pipe_opengpu_screen_native_visibility_query(const struct pipe_opengpu_screen *s)
 { (void)s; return 0; }
 
 const struct util_format_description *util_format_description(enum pipe_format format)
@@ -110,6 +114,35 @@ static void check_graphics_resource_limits(void)
         assert(screen_get_shader_param(&joint.base, stage, PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS) == 16);
         joint.joint_textures = false;
     }
+}
+
+static void check_srgb_mip_layout(void)
+{
+    struct opengpu_screen screen = {.sample_frame = {.width = 640}};
+    struct pipe_resource info = {
+        .format = PIPE_FORMAT_R8G8B8A8_SRGB, .target = PIPE_TEXTURE_1D,
+        .bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET,
+        .width0 = 4, .height0 = 1, .depth0 = 1, .array_size = 1, .last_level = 1,
+    };
+    assert(!screen_is_format_supported(&screen.base, info.format, info.target, 0, 0, info.bind));
+    assert(!resource_create(&screen.base, &info));
+    fragment_textures = true;
+    assert(!screen_is_format_supported(&screen.base, info.format, PIPE_TEXTURE_2D, 2, 2, info.bind));
+    assert(!screen_is_format_supported(&screen.base, info.format, PIPE_TEXTURE_CUBE, 0, 0, info.bind));
+    for (unsigned i = 0; i < 2; ++i) {
+        info.target = i ? PIPE_TEXTURE_2D : PIPE_TEXTURE_1D;
+        info.height0 = i ? 4 : 1;
+        assert(screen_is_format_supported(&screen.base, info.format, info.target, 0, 0, info.bind));
+        struct pipe_resource *resource = resource_create(&screen.base, &info);
+        assert(resource && opengpu_resource(resource)->joint_color);
+        const struct opengpu_image_layout *layout = &opengpu_resource(resource)->image;
+        assert(layout->format == OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8 && layout->block_bytes == 4 &&
+            layout->levels == 2 && layout->level[1].offset == 64 * info.height0 &&
+            layout->level[1].row_pitch == 64);
+        check_private_image_handle_queries(resource, 0, 1);
+        resource_destroy(&screen.base, resource);
+    }
+    fragment_textures = false;
 }
 
 static void check_compressed_layouts(struct opengpu_screen *screen)
@@ -318,6 +351,7 @@ int main(void)
         resource_destroy(&screen.base,r);
     }
     check_compressed_layouts(&screen);
-    puts("Gallium resource shape fixture: legacy, typed and compressed mip/layer layouts PASS");
+    check_srgb_mip_layout();
+    puts("Gallium resource shape fixture: legacy, typed, sRGB and compressed mip/layer layouts PASS");
     return 0;
 }
