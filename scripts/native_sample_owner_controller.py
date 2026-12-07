@@ -358,7 +358,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                         depth_case = 'OpenGL D16 draw and Gallium comparison'
                     confirmation = depth_case + ' completed with device readback.'
                 else:
-                    confirmation = f'Public OpenGL {args.samples or 4}x draw and resolve completed with device readback.'
+                    api = 'OpenGL ES' if gles_sample_rate else 'OpenGL'
+                    confirmation = f'Public {api} {args.samples or 4}x draw and resolve completed with device readback.'
                 require(confirmation in (directory / 'bridge.log').read_text(),
                         'OpenGL producer did not confirm glReadPixels')
     except BaseException:
