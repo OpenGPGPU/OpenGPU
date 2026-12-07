@@ -48,7 +48,7 @@ struct build {
     unsigned constants[13], first[13], last[13];
     unsigned input[32][4], output[32][4], input_decl[32], output_decl[32], written[32];
     uint32_t immediate[16][4];
-    unsigned immediates, position;
+    unsigned immediates, position, point_size_output;
     int64_t payload_offset;
     int failed;
 };
@@ -476,6 +476,12 @@ static int declaration(struct build *b, const struct tgsi_full_declaration *d)
                 } else if (d->Semantic.Name == TGSI_SEMANTIC_POSITION && first == last && !index) {
                     if (b->position) return -1;
                     b->position = i + 1; array = b->layout.attributes * 4 + 3;
+                } else if (d->Semantic.Name == TGSI_SEMANTIC_PSIZE && b->layout.point_size &&
+                           first == last && !index && (mask & 1) && !b->point_size_output) {
+                    b->point_size_output = i + 1;
+                    decl[i] = 1;
+                    mapping[i][0] = b->layout.attributes * 4 + 7 + b->layout.varyings * 4;
+                    continue;
                 } else if (d->Semantic.Name == TGSI_SEMANTIC_GENERIC && index < b->layout.varyings)
                     array = b->layout.attributes * 4 + 7 + index * 4;
                 else return -1;
@@ -1000,7 +1006,8 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
                     b->p.color_mask |= 1u << ((array - b->v2->input_arrays) / 4);
                 }
             }else if (b->layout.stage) b->p.color_mask |= 1u << ((array - 6 - b->layout.varyings * 4) / 4);
-            else if ((unsigned)i + 1 != b->position) b->p.varying_mask |= UINT64_C(1) << (array - b->layout.attributes * 4 - 7);
+            else if ((unsigned)i + 1 != b->position && (unsigned)i + 1 != b->point_size_output)
+                b->p.varying_mask |= UINT64_C(1) << (array - b->layout.attributes * 4 - 7);
         }
     }
     return 0;
@@ -1016,7 +1023,8 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     unsigned observed_blend_modes = 0;
     if (!tokens || !layout || !out || layout->stage > 1 || !layout->capacity ||
         layout->attributes > 16 || layout->varyings > 16 || layout->colors > 4 ||
-        (layout->stage ? layout->attributes != 0 : layout->colors != 0) ||
+        (layout->stage ? (layout->attributes || layout->point_size) : layout->colors != 0) ||
+        (layout->point_size && next_stage != PIPE_SHADER_FRAGMENT) ||
         layout->capacity > UINT_MAX / (4u * 136u) ||
         (texture && !opengpu_checked_texture_link(texture)) ||
         packets_mode(tokens, layout->stage, v2 != NULL, texture != NULL,
@@ -1079,7 +1087,8 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     }else if (layout->stage) {
         splat(&b, 26, 1u | b.p.color_mask << 2);
         store(&b, 26, 7 + layout->varyings * 4 + layout->colors * 4);
-    } else if (!b.position || b.written[b.position - 1] != 15) b.failed = 1;
+    } else if (!b.position || b.written[b.position - 1] != 15 ||
+               (layout->point_size && (!b.point_size_output || b.written[b.point_size_output - 1] != 1))) b.failed = 1;
     word(&b, 0x0330000fu); word(&b, 0x30500073u);
     if (!ended || b.failed || observed_blend_modes != advanced_blend_modes ||
         (layout->stage && !v2 && !b.p.color_mask)) return -1;
@@ -1105,7 +1114,8 @@ int opengpu_native_fragment_emit_metadata(const void *tokens,unsigned token_word
     struct tgsi_header h;
     if(!tokens||!metadata||!out||token_words<3||token_words>4098)return -1;
     memcpy(&h,tokens,4);if(h.HeaderSize!=2||h.BodySize!=token_words-2)return -1;
-    struct opengpu_native_uniform_layout layout={1,128,0,metadata->varying_slots,metadata->color_slots};
+    struct opengpu_native_uniform_layout layout = {.stage = 1, .capacity = 128,
+        .varyings = metadata->varying_slots, .colors = metadata->color_slots};
     return emit_mode(tokens,&layout,out,0,metadata,texture,fragment_interpolation,NULL,advanced_blend_modes,
         interpolation_version,force_joint_sample_interpolation);
 }
@@ -1123,7 +1133,7 @@ static int compile_ordinary_fragment(const void *tokens,unsigned token_words,uns
     memcpy(&header,tokens,sizeof(header));
     if(header.HeaderSize!=2||header.BodySize!=token_words-2)return -1;
 
-    const struct opengpu_native_uniform_layout layout={1,128,0,16,4};
+    const struct opengpu_native_uniform_layout layout = {.stage = 1, .capacity = 128, .varyings = 16, .colors = 4};
     struct opengpu_native_sample_shader_layout sample;
     if(!opengpu_native_sample_shader_layout(OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,
         layout.varyings,layout.colors,layout.capacity,&sample))return -1;
@@ -1169,7 +1179,8 @@ int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token
     if(!out||!tokens||token_words<3||token_words>4098||opengpu_native_fragment_metadata_init_v2(r,c,&p.metadata))return -1;
     memcpy(&h,tokens,4);
     if(h.HeaderSize!=2||h.BodySize!=token_words-2)return -1;
-    struct opengpu_native_uniform_layout layout={1,128,0,c->varying_slots,c->color_slots};
+    struct opengpu_native_uniform_layout layout = {.stage = 1, .capacity = 128,
+        .varyings = c->varying_slots, .colors = c->color_slots};
     if(emit_mode(tokens,&layout,&program,0,&p.metadata,NULL,false,NULL,0,NULL,false)||!opengpu_native_fragment_metadata_valid_v2(&p.metadata))return -1;
     p.words=program.words;memcpy(p.code,program.code,p.words*4);*out=p;return 0;
 }
@@ -1200,6 +1211,9 @@ static int compile_next(const void *tokens, unsigned stage,
         } else if ((d->Declaration.File == (stage ? TGSI_FILE_INPUT : TGSI_FILE_OUTPUT)) &&
             d->Declaration.Semantic && d->Semantic.Name == TGSI_SEMANTIC_GENERIC) {
             slots = &layout.varyings;
+        } else if (!stage && next_stage == PIPE_SHADER_FRAGMENT && d->Declaration.File == TGSI_FILE_OUTPUT &&
+            d->Declaration.Semantic && d->Semantic.Name == TGSI_SEMANTIC_PSIZE) {
+            layout.point_size = true;
         } else if (stage && d->Declaration.File == TGSI_FILE_OUTPUT &&
             d->Declaration.Semantic && d->Semantic.Name == TGSI_SEMANTIC_COLOR) slots = &layout.colors;
         if (slots) {

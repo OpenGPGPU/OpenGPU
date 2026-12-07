@@ -4943,7 +4943,8 @@ static void draw_with_index_ownership(struct pipe_context *pipe,
 
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 static int capture_joint_raster(const struct opengpu_context *ctx,
-    struct opengpu_native_joint_raster *raster, bool feedback, bool sample_planes, bool *discard)
+    struct opengpu_native_joint_raster *raster, bool feedback, bool sample_planes,
+    bool vertex_point_size, bool *discard)
 {
     const struct pipe_rasterizer_state *state = &ctx->rast;
     struct opengpu_viewport viewport = {.width = ctx->width, .height = ctx->height};
@@ -4962,7 +4963,7 @@ static int capture_joint_raster(const struct opengpu_context *ctx,
         state->offset_point || state->offset_line ||
         (state->offset_tri && (state->offset_clamp || state->offset_units_unscaled ||
          !isfinite(state->offset_scale) || !isfinite(state->offset_units))) ||
-        state->point_size_per_vertex || state->point_smooth || state->line_smooth ||
+        (state->point_size_per_vertex && !vertex_point_size) || state->point_smooth || state->line_smooth ||
         state->line_stipple_enable || state->poly_stipple_enable || state->poly_smooth ||
         (!sample_planes && state->force_persample_interp) || state->no_ms_sample_mask_out || state->sprite_coord_enable ||
         (state->scissor && !ctx->scissor_set)) {
@@ -5856,7 +5857,7 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     if (!draw->count || !info->instance_count)
         return 0;
     if (!runtime || !vs || !fs || ctx->joint_stages[PIPE_SHADER_GEOMETRY] ||
-        (feedback && (!vs->joint || !vs->joint->linked || !vs->joint->feedback.buffers)) ||
+        (feedback && (!vs->joint || !vs->joint->feedback.buffers)) ||
         (info->index_size && info->primitive_restart &&
          info->restart_index != BITFIELD_MASK(8u * MIN2(info->index_size, 4u)))) {
         errno = ENOTSUP;
@@ -5866,7 +5867,7 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     const struct tgsi_token *fs_tokens = fs->joint ? fs->joint->tokens : fs->sample_tokens;
     struct opengpu_native_joint_raster raster;
     bool discard = false;
-    int status = capture_joint_raster(ctx, &raster, feedback, true, &discard);
+    int status = capture_joint_raster(ctx, &raster, feedback, true, true, &discard);
     if (status)
         return status < 0 ? -1 : 0;
     struct opengpu_native_sample_frame_request frame_request = {.runtime = runtime};
@@ -5905,8 +5906,7 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
         return -1;
     }
     struct opengpu_native_joint_view vertex_scratch = {0};
-    const uint64_t vertex_bytes = (7u + 4u * sources.layout[0].attributes + 4u * sources.layout[0].varyings)
-        * (uint64_t)runtime->limits.capacity * 4u;
+    const uint64_t vertex_bytes = opengpu_native_uniform_vertex_bytes(&sources.layout[0]);
     if (allocate_joint_view(screen, vertex_bytes, &vertex_scratch))
         return -1;
     status = -1;
@@ -6075,7 +6075,7 @@ static int submit_joint_draw(struct opengpu_context *ctx, const struct pipe_draw
     if (opengpu_native_joint_capture_draw(&ctx->base, info, draw, shader->vertex_layout.attributes, &catalog))
         return -1;
     int status = capture_joint_raster(ctx, &catalog.raster, feedback, shader->fragment.metadata.requires_sample_owner,
-        &discard);
+        false, &discard);
     if (status)
         return status < 0 ? status : 0;
     if (++ctx->joint_pass == 0)

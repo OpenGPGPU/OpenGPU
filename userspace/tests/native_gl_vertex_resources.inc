@@ -557,7 +557,8 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 #include "native_gl_indexed_blend.inc"
 #include "native_gl_visibility.inc"
 
-enum { PUBLIC_FEEDBACK_BYTES = 512, PUBLIC_FEEDBACK_FIRST = 64, PUBLIC_FEEDBACK_SECOND = 320 };
+enum { PUBLIC_FEEDBACK_BYTES = 512, PUBLIC_FEEDBACK_FIRST = 64, PUBLIC_FEEDBACK_SECOND = 320,
+       PUBLIC_FEEDBACK_THIRD = 448 };
 static struct {
     struct drm_opengpu_joint_feedback_layout layout;
     unsigned id, submits, waits, syncobj;
@@ -572,15 +573,19 @@ static int submit_public_feedback(unsigned long ioctl, void *argument)
             assert(!public_feedback.id);
             public_feedback.layout = *(const struct drm_opengpu_joint_feedback_layout *)(uintptr_t)request->layout;
             const struct drm_opengpu_joint_feedback_layout *layout = &public_feedback.layout;
-            assert(layout->kind == 2 && layout->buffers == (public_feedback.separate ? 2 : 1));
-            assert(layout->components[0] == (public_feedback.separate ? 4 : 8) &&
-                   layout->components[1] == (public_feedback.separate ? 4 : 0));
+            assert(layout->kind == 2 && layout->buffers == (public_feedback.separate ? 3 : 1));
+            assert(layout->components[0] == (public_feedback.separate ? 4 : 9) &&
+                   layout->components[1] == (public_feedback.separate ? 4 : 0) &&
+                   layout->components[2] == (public_feedback.separate ? 1 : 0));
             assert(layout->targets[0].offset == PUBLIC_FEEDBACK_FIRST);
             if (public_feedback.separate)
                 assert(layout->targets[1].handle == layout->targets[0].handle &&
-                       layout->targets[1].offset == PUBLIC_FEEDBACK_SECOND);
+                       layout->targets[1].offset == PUBLIC_FEEDBACK_SECOND &&
+                       layout->targets[2].handle == layout->targets[0].handle &&
+                       layout->targets[2].offset == PUBLIC_FEEDBACK_THIRD);
             for (unsigned i = 0; i < 8; i++)
                 assert(layout->selectors[i] == i);
+            assert(layout->selectors[8] == 68);
         } else {
             assert(public_feedback.id && request->feedback_id == public_feedback.id);
         }
@@ -596,6 +601,8 @@ static int submit_public_feedback(unsigned long ioctl, void *argument)
     const struct drm_opengpu_native_layered_feedback *feedback = (const void *)(uintptr_t)request->reserved[1];
     assert(feedback && feedback->feedback_id == public_feedback.id && !feedback->textures &&
            feedback->flags == (public_feedback.submits ? OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD : 0));
+    const struct opengpu_native_binned_draw *draw = (const void *)(uintptr_t)request->draws;
+    assert(draw->words[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_VERSION_WORD] == 2);
     assert(!native_kernel_syncobj_register(session, request->out_syncobj));
     const int error = native_kernel_submit(session, request, NULL, NULL);
     if (error) {
@@ -635,9 +642,9 @@ static void draw_public_feedback(bool separate)
     public_feedback.separate = separate;
     GLuint program = link_gl_program(
         "#version 300 es\nin highp vec4 a0; out highp vec4 captured;"
-        "void main(){gl_Position=a0;captured=a0+vec4(0.5,1.0,2.0,3.0);}",
+        "void main(){gl_Position=a0;captured=a0+vec4(0.5,1.0,2.0,3.0);gl_PointSize=a0.x+5.0;}",
         "#version 300 es\nprecision highp float; out vec4 color; void main(){color=vec4(1.0);}", 1, NULL);
-    const GLchar *varyings[] = {"gl_Position", "captured"};
+    const GLchar *varyings[] = {"gl_Position", "captured", "gl_PointSize"};
     glTransformFeedbackVaryings(program, ARRAY_SIZE(varyings), varyings,
                                 separate ? GL_SEPARATE_ATTRIBS : GL_INTERLEAVED_ATTRIBS);
     glLinkProgram(program);
@@ -654,8 +661,10 @@ static void draw_public_feedback(bool separate)
     glGenTransformFeedbacks(1, &object);
     glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, object);
     glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0, target, PUBLIC_FEEDBACK_FIRST, separate ? 128 : 256);
-    if (separate)
+    if (separate) {
         glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 1, target, PUBLIC_FEEDBACK_SECOND, 128);
+        glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 2, target, PUBLIC_FEEDBACK_THIRD, 64);
+    }
     glGenQueries(1, &query);
     glBeginQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN, query);
     glBeginTransformFeedback(GL_TRIANGLES);
@@ -672,12 +681,14 @@ static void draw_public_feedback(bool separate)
     glGetQueryObjectuiv(query, GL_QUERY_RESULT, &primitives);
     assert(primitives == 2 && public_feedback.waits == 2 && glGetError() == GL_NO_ERROR);
 
-    const unsigned bytes = separate ? 48 : 96;
+    const unsigned bytes = separate ? 48 : 108;
     memset(initial + PUBLIC_FEEDBACK_FIRST, 0x31, bytes);
     memset(initial + PUBLIC_FEEDBACK_FIRST + bytes, 0x32, bytes);
     if (separate) {
         memset(initial + PUBLIC_FEEDBACK_SECOND, 0x31, bytes);
         memset(initial + PUBLIC_FEEDBACK_SECOND + bytes, 0x32, bytes);
+        memset(initial + PUBLIC_FEEDBACK_THIRD, 0x31, 12);
+        memset(initial + PUBLIC_FEEDBACK_THIRD + 12, 0x32, 12);
     }
     const void *mapped = glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0, sizeof(initial), GL_MAP_READ_BIT);
     assert(mapped && !memcmp(mapped, initial, sizeof(initial)) && glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER));

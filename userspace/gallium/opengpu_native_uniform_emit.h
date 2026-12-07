@@ -5,11 +5,17 @@
 #include <stdint.h>
 #include "opengpu_native_fragment_v2.h"
 #include "opengpu_six_stage_texture_abi.h"
-/* Internal native SoA ABI v1. This is separate from the legacy draw sandbox. */
+/* Native SoA layout. Vertex point size adds one output array in ABI v2. */
 struct opengpu_native_uniform_layout {
     unsigned stage; /* 0 vertex, 1 fragment */
     unsigned capacity, attributes, varyings, colors;
+    bool point_size;
 };
+static inline uint64_t opengpu_native_uniform_vertex_bytes(const struct opengpu_native_uniform_layout *layout)
+{
+    return (7u + 4u * layout->attributes + 4u * layout->varyings + layout->point_size)
+        * (uint64_t)layout->capacity * sizeof(uint32_t);
+}
 struct opengpu_native_uniform_program {
     uint32_t code[512];
     unsigned words, constant_bytes[13]; /* default, then logical UBOs 0..11 */

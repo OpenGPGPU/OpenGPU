@@ -72,7 +72,7 @@ int opengpu_native_draw_encode_v2(const struct opengpu_native_draw_request_v2 *r
     d[D(VERTEX_GEOMETRY_VERTEX_VARYINGSLOTS)]=vs->varyings;
     d[D(VERTEX_GEOMETRY_VERTEX_VARYINGMASK)]=(uint32_t)s->vertex.varying_mask;
     d[D(VERTEX_GEOMETRY_VERTEX_VARYINGMASK)+1]=(uint32_t)(s->vertex.varying_mask>>32);
-    d[D(VERTEX_GEOMETRY_VERTEX_VERSION)]=1;
+    d[D(VERTEX_GEOMETRY_VERTEX_VERSION)]=vs->point_size ? 2 : 1;
     d[D(VERTEX_VIEWPORT_VERSION)]=1;d[D(VERTEX_VIEWPORT_EXTENTX)]=r->width;
     d[D(VERTEX_VIEWPORT_EXTENTY)]=r->height;d[D(VERTEX_VIEWPORT_FARDEPTH)]=fp32(1);
     d[I(VERSION)]=2;d[I(COUNT)]=r->count;d[I(INSTANCES)]=r->instances;
@@ -115,7 +115,7 @@ int opengpu_native_draw_encode_v2(const struct opengpu_native_draw_request_v2 *r
         if (pipe_opengpu_native_source_view(screen,&r->bindings[i].view,&e.plan.bindings[i])) return -1;
         d[binding_stride[i]]=r->bindings[i].stride;d[binding_divisor[i]]=r->bindings[i].divisor;
     }
-    const uint64_t scratch_bytes=(7u+vs->attributes*4u+vs->varyings*4u)*(uint64_t)vs->capacity*4;
+    const uint64_t scratch_bytes=opengpu_native_uniform_vertex_bytes(vs);
     if (r->vertex_scratch.bytes<scratch_bytes || (r->vertex_scratch.offset&63) ||
         (r->vertex_scratch.bytes&63)) { errno=EINVAL;return -1; }
     if (pipe_opengpu_native_source_view(screen,&r->vertex_scratch,&e.plan.vertex_scratch)) return -1;
