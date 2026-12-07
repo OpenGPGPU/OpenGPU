@@ -4,13 +4,13 @@
 namespace native_owner {
 enum class OwnerFactory {
   v1, compute_stage, geometry_compute, geometry_compute_sample, image_float_stage, sample_coverage, sample_interpolation,
-  sample_raster_mask, sample_pixel_mask, sample_center_coverage
+  sample_raster_mask, sample_pixel_mask, sample_center_coverage, sample_joint_geometry
 };
 inline constexpr bool owner_factory_has_sample(OwnerFactory factory) {
   return factory==OwnerFactory::geometry_compute_sample || factory==OwnerFactory::image_float_stage ||
     factory==OwnerFactory::sample_coverage || factory==OwnerFactory::sample_interpolation ||
     factory==OwnerFactory::sample_raster_mask || factory==OwnerFactory::sample_pixel_mask ||
-    factory==OwnerFactory::sample_center_coverage;
+    factory==OwnerFactory::sample_center_coverage || factory==OwnerFactory::sample_joint_geometry;
 }
 inline const char *owner_factory_id(OwnerFactory factory) {
   require(factory==OwnerFactory::v1 || factory==OwnerFactory::compute_stage ||
@@ -24,6 +24,7 @@ inline const char *owner_factory_id(OwnerFactory factory) {
     factory==OwnerFactory::sample_raster_mask ? "two-cu-vga60-owner-v2-sample-raster-mask-stage" :
     factory==OwnerFactory::sample_pixel_mask ? "two-cu-vga60-owner-v2-sample-pixel-mask-stage" :
     factory==OwnerFactory::sample_center_coverage ? "two-cu-vga60-owner-v2-sample-center-coverage-stage" :
+    factory==OwnerFactory::sample_joint_geometry ? "two-cu-vga60-owner-v2-sample-joint-geometry-stage" :
       "two-cu-vga60-owner-v2-image-float-stage";
 }
 inline const char *owner_factory_stage(OwnerFactory factory) {
@@ -36,10 +37,17 @@ inline const char *owner_factory_stage(OwnerFactory factory) {
     factory==OwnerFactory::sample_raster_mask ? "geometry-compute-sample-raster-mask" :
     factory==OwnerFactory::sample_pixel_mask ? "geometry-compute-sample-pixel-mask" :
     factory==OwnerFactory::sample_center_coverage ? "geometry-compute-sample-center-coverage" :
+    factory==OwnerFactory::sample_joint_geometry ? "geometry-compute-sample-joint-geometry" :
       "geometry-compute-sample-image-float";
 }
 inline std::vector<Command> owner_factory_words(OwnerFactory factory) {
   owner_factory_id(factory);
+  if(factory==OwnerFactory::sample_joint_geometry) {
+    auto words=JointGeometryCapture::profile(OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC,true,true);
+    // The ordinary UAPI still streams the 112 words up to and including GSS6.
+    words.resize(words.size()-4);
+    return words;
+  }
   auto words=Capture::profile();
   if(factory!=OwnerFactory::v1) {
     auto flags=std::find_if(words.begin(),words.end(),[](const auto &w){return w.address==0x368;});
@@ -80,10 +88,13 @@ inline std::vector<Command> owner_factory_words(OwnerFactory factory) {
 // Each executable has exactly one source-selected factory. Runtime discovery
 // must match it; a v1 binary never accepts a shared-enabled model or capture.
 inline constexpr OwnerFactory compute_owner_factory() {
-#if (defined(OPENGPU_OWNER_SAMPLE_CENTER_COVERAGE_STAGE) + defined(OPENGPU_OWNER_SAMPLE_PIXEL_MASK_STAGE) + defined(OPENGPU_OWNER_SAMPLE_RASTER_MASK_STAGE) + defined(OPENGPU_OWNER_SAMPLE_INTERPOLATION_STAGE) + defined(OPENGPU_OWNER_SAMPLE_COVERAGE_STAGE) + defined(OPENGPU_OWNER_IMAGE_FLOAT_STAGE) + defined(OPENGPU_OWNER_GEOMETRY_COMPUTE_SAMPLE) + defined(OPENGPU_OWNER_GEOMETRY_COMPUTE) + defined(OPENGPU_OWNER_COMPUTE_STAGE)) > 1
+#if (defined(OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE) + defined(OPENGPU_OWNER_SAMPLE_CENTER_COVERAGE_STAGE) + defined(OPENGPU_OWNER_SAMPLE_PIXEL_MASK_STAGE) + defined(OPENGPU_OWNER_SAMPLE_RASTER_MASK_STAGE) + defined(OPENGPU_OWNER_SAMPLE_INTERPOLATION_STAGE) + defined(OPENGPU_OWNER_SAMPLE_COVERAGE_STAGE) + defined(OPENGPU_OWNER_IMAGE_FLOAT_STAGE) + defined(OPENGPU_OWNER_GEOMETRY_COMPUTE_SAMPLE) + defined(OPENGPU_OWNER_GEOMETRY_COMPUTE) + defined(OPENGPU_OWNER_COMPUTE_STAGE)) > 1
 #error owner factory selections are mutually exclusive
 #endif
-#if defined(OPENGPU_OWNER_SAMPLE_CENTER_COVERAGE_STAGE)
+#if defined(OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE)
+  static_assert(OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE==1,"invalid sample-joint-geometry-stage selection");
+  return OwnerFactory::sample_joint_geometry;
+#elif defined(OPENGPU_OWNER_SAMPLE_CENTER_COVERAGE_STAGE)
   static_assert(OPENGPU_OWNER_SAMPLE_CENTER_COVERAGE_STAGE==1,"invalid sample-center-coverage-stage selection");
   return OwnerFactory::sample_center_coverage;
 #elif defined(OPENGPU_OWNER_SAMPLE_PIXEL_MASK_STAGE)

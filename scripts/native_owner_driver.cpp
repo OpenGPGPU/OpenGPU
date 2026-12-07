@@ -1,5 +1,8 @@
 // Execute actual native owner captures using the shared owner AXI runtime.
 #include "native_owner_runtime.hpp"
+#ifdef OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE
+#include "native_sample_owner_runtime.hpp"
+#endif
 #include <cstdlib>
 
 static std::chrono::milliseconds native_response_timeout() {
@@ -24,6 +27,32 @@ int main(int argc,char **argv) {
     using namespace native_owner;
     const auto response_timeout=native_response_timeout();
     const std::string mode=argc>1?argv[1]:"";
+#ifdef OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE
+    if(mode=="--probe-sample-profile") {
+      require(argc==3 && !std::filesystem::exists(argv[2]),"usage: native_owner_driver --probe-sample-profile NEW.json");
+      Memory memory;Simulation sim(argc,argv);sim.reset(Simulation::SramPresence::functional);Agent agent(memory);
+      ReplayBus<Simulation> bus(sim,agent,100000);
+      const auto observed=probe_sample_profile(sim,agent,bus);
+      atomic_json(argv[2],[&](auto &out){sample_profile_json(out,observed);});
+      sim.model->final();return 0;
+    }
+    const bool continued_sample=mode=="--active-gl-multisample" || mode=="--active-gl-depth-texture";
+    if(mode=="--active-owner" || continued_sample) {
+      require(argc==5,"usage: native_owner_driver --active-owner INPUT.memory NEW_OUTPUT SESSION");
+      const std::filesystem::path output=argv[3],session=argv[4];
+      require(std::filesystem::is_directory(session) && !std::filesystem::is_symlink(session),
+        "invalid native sample session");
+      require(!std::filesystem::exists(output),"native sample output already exists");
+      wait_input(session/"record-0.capture",session,response_timeout);
+      const auto capture=SampleCapture::read((session/"record-0.capture").string(),true);
+      Memory memory=Memory::read(argv[2]);verify_readonly(memory,memory,capture.writable);
+      require(std::filesystem::create_directory(output),"cannot create native sample output");
+      Simulation sim(argc,argv);sim.reset(Simulation::SramPresence::functional);
+      Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
+      active_sample_owner(sim,agent,bus,memory,capture,output,session,response_timeout,{},continued_sample);
+      sim.model->final();return 0;
+    }
+#endif
     const bool compute_probe=mode=="--probe-compute-profile";
     const bool joint_probe=mode=="--probe-joint-profile";
     const bool joint_geometry_probe=mode=="--probe-joint-geometry-profile";

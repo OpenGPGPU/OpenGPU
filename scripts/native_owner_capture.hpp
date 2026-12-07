@@ -3,6 +3,7 @@
 #include "../driver/gpu_abi.h"
 #include "../driver/opengpu_compute_resource_abi.h"
 #include "../driver/opengpu_native_binned_host_abi.h"
+#include "../driver/opengpu_native_sample_transport_abi.h"
 #include "../driver/opengpu_protected_tessellation_joint_abi.h"
 #include "../driver/opengpu_protected_tessellation_joint_geometry_abi.h"
 #include "../driver/opengpu_shader_resources.h"
@@ -427,6 +428,12 @@ struct JointGeometryCompanion {
 struct JointGeometryCapture : Capture {
   static constexpr bool joint_completion=true;
   static constexpr bool geometry_completion=true;
+  static constexpr uint32_t sample_joint_resource_flags=0x1bfe7ffu;
+  static constexpr std::array<uint32_t,8> sample_center_discovery{
+    OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC, OPENGPU_NATIVE_SAMPLE_TRANSPORT_WORDS,
+    OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_VERSION, OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_FEATURES,
+    OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_INPUT_VERSIONS, OPENGPU_NATIVE_SAMPLE_TRANSPORT_LIMITS,
+    OPENGPU_NATIVE_SAMPLE_TRANSPORT_OUTPUT_CONTROL_MASK, OPENGPU_NATIVE_SAMPLE_TRANSPORT_SAMPLE_MODES};
   static constexpr uint32_t resource_flags(uint32_t magic,bool advanced_blend=false) {
     return 0x8b67ffu | (magic==OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC ?
       OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1 : 0u) |
@@ -438,14 +445,17 @@ struct JointGeometryCapture : Capture {
   bool cancel_read=false;
   JointUniformReadFault uniform_read_fault=JointUniformReadFault::none;
   uint32_t patch_status=0;
-  static std::vector<Command> profile(uint32_t magic=OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC,bool advanced_blend=false) {
+  static std::vector<Command> profile(uint32_t magic=OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC,bool advanced_blend=false,
+      bool sample_transport=false) {
+    require(!sample_transport || (advanced_blend && magic==OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC),
+      "joint sample discovery requires advanced blend and checked geometry");
     auto words=Capture::profile();
     if(!advanced_blend)
       words.erase(std::remove_if(words.begin(),words.end(),[](const auto &word) {
         return word.address>=0x4c0 && word.address<0x4e0;
       }),words.end());
     for(auto &word:words) {
-      if(word.address==0x368)word.value=resource_flags(magic,advanced_blend);
+      if(word.address==0x368)word.value=sample_transport?sample_joint_resource_flags:resource_flags(magic,advanced_blend);
       if(word.address==0x160)word.value=0x474e4305;
       if(word.address==0x168)word.value=0x474e4a02;
       if(word.address==0x17c)word.value=0x8813db02;
@@ -473,13 +483,18 @@ struct JointGeometryCapture : Capture {
     const std::array<uint32_t,4> gjp{magic,flags,OPENGPU_JOINT_GEOMETRY_PROFILE_SHAPE_WORD,
       OPENGPU_JOINT_GEOMETRY_PROFILE_CAPACITY_WORD};
     for(unsigned i=0;i<geometry.size();++i)words.push_back({0x500+4*i,geometry[i]});
+    if(sample_transport)
+      for(unsigned i=0;i<sample_center_discovery.size();++i)
+        words.push_back({OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES+4*i,sample_center_discovery[i]});
     for(unsigned i=0;i<gjp.size();++i)words.push_back({0x600+4*i,gjp[i]});
-    require(words.size()==(advanced_blend?108u:100u),"geometry discovery word count");
+    require(words.size()==(sample_transport?116u:advanced_blend?108u:100u),"geometry discovery word count");
     return words;
   }
-  static std::vector<uint32_t> discovery_addresses(bool advanced_blend=false) {
+  static std::vector<uint32_t> discovery_addresses(bool advanced_blend=false,bool sample_transport=false) {
     std::vector<uint32_t> addresses;
-    for(const auto &word:profile(OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC,advanced_blend))
+    const auto magic=sample_transport?OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC:
+      OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC;
+    for(const auto &word:profile(magic,advanced_blend,sample_transport))
       addresses.push_back(word.address);
     for(uint32_t address:std::array<uint32_t,auxiliary_words>{
         GPU_REG_ID,GPU_REG_CAPABILITIES,GPU_REG_BIN_CAPABILITY_PTR,0x320,GPU_REG_SHADER_CONFIG})
@@ -495,15 +510,16 @@ struct JointGeometryCapture : Capture {
     });
     require(magic!=discovery.end() && flags!=discovery.end(),"joint geometry discovery is missing its profile");
     const bool advanced_blend=flags->value&OPENGPU_COMPUTE_RESOURCE_NATIVE_ADVANCED_BLEND_V1;
-    const auto expected=profile(magic->value,advanced_blend);
-    const auto addresses=discovery_addresses(advanced_blend);
+    const bool sample_transport=flags->value==sample_joint_resource_flags;
+    const auto expected=profile(magic->value,advanced_blend,sample_transport);
+    const auto addresses=discovery_addresses(advanced_blend,sample_transport);
     require(discovery.size()==addresses.size(),"geometry capture discovery length differs from the dedicated host");
     std::map<uint32_t,uint32_t> found;
     for(size_t i=0;i<addresses.size();++i) {
       require(discovery[i].address==addresses[i],"geometry capture has unexpected discovery addresses");
       found.emplace(discovery[i].address,discovery[i].value);
       // The 4×4 replay host uses an 8-set, two-way L2 with 64-byte lines.
-      const bool compact_l2=discovery[i].address==0x398 && discovery[i].value==1024;
+      const bool compact_l2=!sample_transport && discovery[i].address==0x398 && discovery[i].value==1024;
       if(i<expected.size() && discovery[i].value!=expected[i].value && !compact_l2) {
         std::ostringstream message;
         message<<"joint geometry discovery mismatch at 0x"<<std::hex<<discovery[i].address

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the assertion-enabled compact GJP5 replay executor from source."""
+"""Build an assertion-enabled GJP5 replay executor from source."""
 import argparse
 import fcntl
 import json
@@ -16,6 +16,8 @@ from generate_owner_verilator import FLAGS
 from native_graphics_uniform_oracle import require
 from native_joint_geometry_live_oracle import profile_words
 from native_sample_owner_controller import regular
+from native_sample_owner_protocol import profile_bytes
+from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_PROFILE
 from prepare_owner_executor import DEFAULT_DEPENDENCIES, driver_files
 from qualify_native_product_compiled import TOP, hierarchy_control, hierarchy_plan, simulation_inputs, tree_hashes, write_json
 
@@ -37,9 +39,15 @@ def git(*args, cwd=ROOT):
     return subprocess.check_output(['git', *args], cwd=cwd)
 
 
-def check_source(revision):
+def driver_sources(sample_transport):
+    if sample_transport:
+        return (*DRIVER, 'scripts/native_sample_owner_runtime.hpp', 'scripts/native_sample_owner_capture.hpp')
+    return DRIVER
+
+
+def check_source(revision, *, sample_transport=False):
     require(isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{40}', revision), 'invalid GJP5 source revision')
-    sources = (*RTL_SOURCES, *DRIVER, *INCLUDES)
+    sources = (*RTL_SOURCES, *driver_sources(sample_transport), *INCLUDES)
     status = subprocess.run(['git', 'diff', '--quiet', revision, '--', *sources], cwd=ROOT)
     require(status.returncode == 0 and not git('ls-files', '--others', '--exclude-standard', '--', *sources),
             'GJP5 RTL or native driver sources differ from the recorded revision')
@@ -51,13 +59,14 @@ def sram_models(repository, revision):
                            cwd=repository).rstrip() for width in (32, 64)) + b'\n\n'
 
 
-def driver_makefile(target):
+def driver_makefile(target, sample_transport=False):
     path = target / 'driver-time.mk'
     name = Path(DRIVER[0]).stem
     header = shlex.quote(str(ROOT / DRIVER[-1]))
     # The fallback defines one external function. Verilator's global -CFLAGS
     # also reach all generated and runtime objects.
-    path.write_text(f'{name}.o: private CPPFLAGS += -include {header}\n')
+    flags = ' -DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1' if sample_transport else ''
+    path.write_text(f'{name}.o: private CPPFLAGS += -include {header}{flags}\n')
     return path
 
 
@@ -71,22 +80,24 @@ def bounded(command, memory_mib, timeout, log):
 
 
 def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *,
-            advanced_blend=False, build_timeout_seconds=None):
+            advanced_blend=False, sample_transport=False, build_timeout_seconds=None):
     require(out.is_relative_to(ROOT / '.artifacts'), 'GJP5 output must be inside this checkout’s .artifacts')
     require(jobs > 0 and min(build_memory_mib, verilation_memory_mib) > 0,
             'C++ jobs and verification memory limits must be positive')
+    advanced_blend = advanced_blend or sample_transport
     if build_timeout_seconds is None:
         build_timeout_seconds = 14400 if advanced_blend else 6800
     require(build_timeout_seconds > 0, 'C++ build timeout must be positive')
     revision = git('rev-parse', 'HEAD').decode().strip()
-    check_source(revision)
+    check_source(revision, sample_transport=sample_transport)
     sram_source = sram_models(sram, revision)
-    driver = {str(ROOT / name): digest(regular(ROOT / name)) for name in DRIVER}
+    driver = {str(ROOT / name): digest(regular(ROOT / name)) for name in driver_sources(sample_transport)}
     include = {ROOT / name: digest(regular(ROOT / name)) for name in INCLUDES}
     out.mkdir(parents=True)
 
     firrtl, rtl = out / 'host.fir', out / 'rtl'
-    host_profile = ('--compact-joint-geometry-advanced-blend' if advanced_blend else
+    host_profile = ('--joint-geometry-samples' if sample_transport else
+                    '--compact-joint-geometry-advanced-blend' if advanced_blend else
                     '--compact-joint-geometry-checked-textures')
     heap = '-J-Xmx6g' if advanced_blend else '-J-Xmx4g'
     bounded(['sbt', '-batch', heap, '-J-XX:ActiveProcessorCount=4', '-Dopengpu.productQualification=0',
@@ -124,7 +135,7 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
     make = shutil.which('gmake') or shutil.which('make')
     verilator = shutil.which('verilator')
     require(make and compiler and verilator, 'Verilator, GNU Make and a C++ compiler are required')
-    driver_flags = driver_makefile(target)
+    driver_flags = driver_makefile(target, sample_transport)
     inputs_hashes = {path: digest(regular(path)) for path in (filelist, control, driver_flags)}
 
     with (target / LOCK).open('xb') as lock:
@@ -138,6 +149,7 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
                 any(name.endswith('.cpp') for name in generated), 'Verilator did not generate a usable GJP5 model')
         generation = target / 'generation.json'
         write_json(generation, dict(schema=GENERATION, head=revision, top=TOP, rtl=str(rtl), advanced_blend=advanced_blend,
+                                    sample_transport=sample_transport,
                                     rtl_sha256=rtl_hashes, driver_sha256=driver, model_sha256=generated))
 
         command = [make, '-C', str(model), '-f', f'{PREFIX}.mk', '-f', str(driver_flags), f'-j{jobs}',
@@ -148,16 +160,25 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
         binary = regular(model / 'native_product_driver')
         profile = target / 'profile.json'
         bounded([str(binary), '--probe-joint-geometry-profile', str(profile)], 4096, 180, out / 'probe.log')
-        profile_words(strict_json(regular(profile)), checked_textures=True, advanced_blend=advanced_blend)
-        check_source(revision)
+        checked = profile_words(strict_json(regular(profile)), checked_textures=True, advanced_blend=advanced_blend,
+                                sample_transport=sample_transport)
+        receipt = dict(schema=EXECUTOR, backend='verilator', head=revision, executable=str(binary),
+                       executable_sha256=digest(binary), generation_sha256=digest(generation), profile_sha256=digest(profile))
+        if sample_transport:
+            sample = target / 'sample-profile.json'
+            bounded([str(binary), '--probe-sample-profile', str(sample)], 4096, 180, out / 'sample-probe.log')
+            sample_profile = strict_json(regular(sample))
+            profile_bytes(sample_profile, owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE)
+            require(tuple(row['value'] for row in sample_profile['registers']) == tuple(value for _, value in checked.registers),
+                    'joint and sample probes observed different auxiliary registers')
+            receipt['sample_profile_sha256'] = digest(sample)
+        check_source(revision, sample_transport=sample_transport)
         require(rtl_hashes == tree_hashes(rtl), 'GJP5 RTL changed during compilation')
         identities = inputs_hashes | include | {Path(path): sha for path, sha in driver.items()} | {
             model / name: sha for name, sha in generated.items()}
         require(all(digest(regular(path)) == sha for path, sha in identities.items()),
                 'GJP5 Verilator build input changed during compilation')
-        write_json(target / 'executor.json', dict(schema=EXECUTOR, backend='verilator', head=revision,
-            executable=str(binary), executable_sha256=digest(binary), generation_sha256=digest(generation),
-            profile_sha256=digest(profile)))
+        write_json(target / 'executor.json', receipt)
     print(f'Verified GJP5 discovery from {binary}', flush=True)
 
 
@@ -174,10 +195,12 @@ def main():
     parser.add_argument('--build-timeout-seconds', type=int,
                         help='C++ compile and link timeout (default 6800, or 14400 for advanced blend)')
     parser.add_argument('--advanced-blend', action='store_true')
+    parser.add_argument('--sample-transport', action='store_true',
+                        help='enable GSS6 and checked GJP5 on the 640x480 dual-CU model')
     args = parser.parse_args()
     prepare(args.output.resolve(), args.firtool.resolve(strict=True), args.sram_source.resolve(strict=True),
             args.jobs, args.build_memory_mib, args.verilation_memory_mib, advanced_blend=args.advanced_blend,
-            build_timeout_seconds=args.build_timeout_seconds)
+            sample_transport=args.sample_transport, build_timeout_seconds=args.build_timeout_seconds)
 
 
 if __name__ == '__main__':
