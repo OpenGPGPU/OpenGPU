@@ -2717,7 +2717,7 @@ static struct pipe_surface *create_surface(struct pipe_context *ctx,
     struct pipe_surface *surf;
     bool native_attachment = false, mip_attachment = false;
 
-    /* Surfaces retain the backing format. The native D16 path also
+    /* Surfaces retain the backing format. Native depth textures also
      * supports a renderable mip offset and single-row depth textures. */
     if (!ctx || !ctx->screen || !resource || !templ ||
         resource->screen != ctx->screen ||
@@ -2731,7 +2731,7 @@ static struct pipe_surface *create_surface(struct pipe_context *ctx,
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     const struct opengpu_resource *image = opengpu_resource(resource);
     native_attachment = image->joint_color || image->joint_depth;
-    mip_attachment = image->joint_depth && resource->format == PIPE_FORMAT_Z16_UNORM;
+    mip_attachment = image->joint_depth && opengpu_gallium_depth_texture_format(resource->format) >= 0;
 #endif
     if (resource->target != PIPE_TEXTURE_2D && resource->target != PIPE_TEXTURE_RECT &&
         !(resource->target == PIPE_TEXTURE_1D && mip_attachment))
@@ -5114,11 +5114,13 @@ _Static_assert(PIPE_FUNC_NEVER == OPENGPU_TEXTURE_SAMPLER_COMPARE_NEVER &&
 static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool shadow, bool single_row,
     struct opengpu_native_joint_texture_binding *binding)
 {
+    if (binding->view.format >= OPENGPU_TEXTURE_FORMAT_COUNT)
+        return false;
     const bool integer = binding->view.format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 ||
         binding->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8UI;
     const bool cube = binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE ||
         binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
-    const bool depth = binding->view.format == OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16;
+    const bool depth = opengpu_compute_texture_formats[binding->view.format].depth;
     const bool volume = binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_3D;
     const bool nearest_only = integer || (depth && !shadow);
     if (state->unnormalized_coords || state->max_anisotropy > 1 || state->lod_bias ||
@@ -6390,13 +6392,15 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
         errno = EOPNOTSUPP;
         return -1;
     }
-    const bool depth16 = info->src.format == PIPE_FORMAT_Z16_UNORM && info->dst.format == info->src.format &&
-        src->format == info->src.format && dst->format == info->dst.format;
+    const bool same_format = src->format == info->src.format && dst->format == info->dst.format &&
+        info->src.format == info->dst.format;
+    const bool depth16 = same_format && src->format == PIPE_FORMAT_Z16_UNORM;
+    const bool mip_depth = depth16 || (same_format && src->format == PIPE_FORMAT_Z24X8_UNORM);
     if ((src->target != PIPE_TEXTURE_2D && src->target != PIPE_TEXTURE_RECT &&
-         !(depth16 && src->target == PIPE_TEXTURE_1D)) ||
+         !(mip_depth && src->target == PIPE_TEXTURE_1D)) ||
         (dst->target != PIPE_TEXTURE_2D && dst->target != PIPE_TEXTURE_RECT &&
-         !(depth16 && dst->target == PIPE_TEXTURE_1D)) ||
-        (!depth16 && (info->src.level || info->dst.level))) {
+         !(mip_depth && dst->target == PIPE_TEXTURE_1D)) ||
+        (!mip_depth && (info->src.level || info->dst.level))) {
         errno = EOPNOTSUPP;
         return -1;
     }
@@ -6437,8 +6441,9 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
     struct pipe_opengpu_screen *gpu_screen=opengpu_screen_gpu(pipe->screen);
     struct pipe_opengpu_resource *gpu_src=opengpu_resource(src)->gpu;
     struct pipe_opengpu_resource *gpu_dst=opengpu_resource(dst)->gpu;
-    bool gpu_depth=depth_stencil && !depth16 && info->src.format==info->dst.format &&
-        src->format==info->src.format && dst->format==info->dst.format;
+    const bool gpu_depth = depth_stencil && !depth16 && same_format &&
+        !info->src.level && !info->dst.level &&
+        src->target != PIPE_TEXTURE_1D && dst->target != PIPE_TEXTURE_1D;
     if ((!depth_stencil || gpu_depth) &&
         pipe_opengpu_screen_framebuffer_blit(gpu_screen)) {
         uint32_t depth_format=info->src.format==PIPE_FORMAT_Z24_UNORM_S8_UINT ?

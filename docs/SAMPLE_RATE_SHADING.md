@@ -487,13 +487,16 @@ with the respective `--sample-draw-mask-live`, `--sample-draw-pixel-mask-live` o
 
 Gallium reports sample shading on the checked GSS6 transport. The Mesa
 integration applies the language floors for public sample shading and
-sample variables. Desktop sample shading requires GLSL 1.30. The GLES
+sample variables. Desktop sample shading requires OpenGL 2.0 and GLSL 1.30. The GLES
 sample variables and explicit interpolation extensions require OpenGL
 ES 3.0 and GLSL ES 3.00. [Desktop sample shading specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_sample_shading.txt) · [GLES sample variables specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_sample_variables.txt) · [GLES interpolation specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_shader_multisample_interpolation.txt)
 
 With a modeled combined discovery table, the public Mesa 22.3.6 contexts
-reported GLSL 1.20 and OpenGL ES 2.0. The sample-rate fixture exits with
-status 2 at that desktop language level. The 2× center-coverage and D16
+reported desktop OpenGL 1.3 with GLSL 1.20 and OpenGL ES 2.0. The desktop
+sample-rate fixture exits with status 2 at that language level. Mesa's
+desktop OpenGL version calculation first checks shadow comparison and then
+occlusion queries. The Gallium query creation callback currently rejects
+queries. The 2× center-coverage and D16
 draw-and-compare fixtures passed protected submission and modeled retirement
 with both capabilities visible. GLES 3.0 negotiation still requires format,
 texture LOD, texture array and transform feedback support, among other checks.
@@ -1102,6 +1105,31 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-depth-texture \
   --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
+
+#### D24 depth texture mips
+
+Gallium also retains the original pitched Z24X8 storage for 1D and 2D
+depth texture mips. The depth-only blit uses mapped mip offsets and
+preserves the unused backing bits. The native draw and read-only sampler
+bind the same GEM with the existing D24 attachment and texture formats.
+
+Linux ASan/UBSan preflight passed all four D24 target and comparison
+combinations. The fixture uses Mesa's shadow capability for these checks
+and verified the original depth blit, OpenGL sampler parameters, protected
+submissions and modeled retirement. It separately passed the D16 paths.
+Default capability exposure and D24 device readback remain pending.
+
+```sh
+for comparison in lequal gequal; do
+  "$OUT/producer/native-gl-vertex" --depth-texture-public-1d "$comparison" d24 "$OUT/joint-samples.bin"
+  "$OUT/producer/native-gl-vertex" --depth-texture-public "$comparison" d24 "$OUT/joint-samples.bin"
+done
+```
+
+Add `--depth-texture-bits 24` to the device replay command above and place
+`d24` after the bridge's comparison argument. The oracle reads each
+24-bit depth value and checks the mip offset, row pitch, original allocation
+and guards before checking pixel readback, retirement and cleanup.
 
 ## Protected fragment fused rounding
 
