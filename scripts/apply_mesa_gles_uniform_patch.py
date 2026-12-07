@@ -15,6 +15,7 @@ SAMPLE_SHADING_PATCH = ROOT / "scripts/patches/mesa-22.3.6-sample-shading-versio
 CONTEXT_SAMPLE_SHADING_PATCH = ROOT / "scripts/patches/mesa-22.3.6-sample-shading-context.patch"
 ES_SAMPLE_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-sample-interpolation.patch"
 OCCLUSION_QUERY_PATCH = ROOT / "scripts/patches/mesa-22.3.6-occlusion-query-capability.patch"
+ES_TEXTURE_FORMATS_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-texture-formats.patch"
 QUERY_RETIREMENT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-occlusion-query-retirement.patch"
 TEXTURE_BIND_PATCH = ROOT / "scripts/patches/mesa-22.3.6-texture-bind-target.patch"
 QUERY_OBJECT = Path("src/mesa/main/queryobj.c")
@@ -28,6 +29,7 @@ GLES_CONTEXT_POSTIMAGE = "a7c7c9dd336763110c1aa39777daaf8473be0adcc15f646d6a21fb
 PUBLIC_BLOCKS_POSTIMAGE = "08ec2d242a18dee68d1e3fc42119d02fa05c22ca3b9f3a059d5b7d8ca9fda819"
 SAMPLE_SHADING_POSTIMAGE = "723b9260c8cc64648df891c647239defc5b953c6007d8e345d0f1016da50b21e"
 ES_SAMPLE_POSTIMAGE = "b3144692f323f1af6649c2230cf236101f85b23ad148cc495dbdcfd9e758d5db"
+OCCLUSION_QUERY_POSTIMAGE = "93c02d0d122c8875afda43e8d350994449f2caaed8f2a97d58f31bd5f80c5cff"
 SOURCES = {
     "st_extensions.h": (
         "28dd91cdfa72dbfd8c9a175d63fad1273cb79080b7535e70f8dfdfcc20d83888",
@@ -43,12 +45,13 @@ SOURCES = {
     ),
     "st_extensions.c": (
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
-        "93c02d0d122c8875afda43e8d350994449f2caaed8f2a97d58f31bd5f80c5cff",
+        "68c22b85037a82e847a1757db63c5884878c79f482441053a7ebe5090df309fb",
     ),
 }
 PRIOR_POSTIMAGES = {
     "st_context.c": (GLES_CONTEXT_POSTIMAGE,),
-    "st_extensions.c": (GLES_EXTENSIONS_POSTIMAGE, PUBLIC_BLOCKS_POSTIMAGE, SAMPLE_SHADING_POSTIMAGE, ES_SAMPLE_POSTIMAGE),
+    "st_extensions.c": (GLES_EXTENSIONS_POSTIMAGE, PUBLIC_BLOCKS_POSTIMAGE, SAMPLE_SHADING_POSTIMAGE,
+                        ES_SAMPLE_POSTIMAGE, OCCLUSION_QUERY_POSTIMAGE),
 }
 SINGLE_FILE_PATCHES = {
     QUERY_OBJECT: (QUERY_PREIMAGE, QUERY_POSTIMAGE, QUERY_RETIREMENT_PATCH),
@@ -108,6 +111,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, ES_SAMPLE_PATCH.read_text())
     if hashlib.sha256(extensions.read_bytes()).hexdigest() == ES_SAMPLE_POSTIMAGE:
         apply_patch(target, OCCLUSION_QUERY_PATCH.read_text())
+    if hashlib.sha256(extensions.read_bytes()).hexdigest() == OCCLUSION_QUERY_POSTIMAGE:
+        apply_patch(target, ES_TEXTURE_FORMATS_PATCH.read_text())
     context = target / STATE_TRACKER / "st_context.c"
     if hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE:
         apply_patch(target, CONTEXT_SAMPLE_SHADING_PATCH.read_text())

@@ -519,10 +519,11 @@ the other negotiated capabilities limit the context to OpenGL 2.x.
 
 The default OpenGL ES context with the modeled sample, joint, FP32 and
 indexed-blend discovery profile reported ES 2.0 and ESSL 1.00. Mesa exposed
-packed 2:10:10:10 uploads and reported four color attachments on that context.
-Its ES 3.0 negotiation still lacked fragment texture LOD, R/RG textures,
-packed floating-point color, texture arrays, transform feedback, signed
-normalized textures and cube depth textures.
+packed 2:10:10:10 uploads and `GL_EXT_texture_rg` and reported four color
+attachments on that context. The Mesa ES capability checks accepted R/RG,
+filterable R11F_G11F_B10F and the four 8-bit SNORM texture formats. Its
+ES 3.0 negotiation still lacked fragment texture LOD, texture arrays,
+transform feedback and cube depth textures.
 The pinned Mesa state tracker can select the three OES sample extensions
 from GSS6's sample shading, sample variables and explicit interpolation.
 The CPU capability matrix verified selection with modeled ESSL 3.00 and
@@ -1193,6 +1194,35 @@ python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --bu
   userspace/tests/native_sample_essl "$OUT/indexed-float-depth.bin"
 sbt 'testOnly opengpu.graphics.TextureImageSampleUnitSpec -- -z "array layers" -z "cube Jacobians"' \
     'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "filter seamless cube edges"'
+```
+
+### R/RG, signed-normalized and packed texture formats
+
+R8 and RG8 use the native typed attachment and checked sampler paths. Pinned
+Mesa checks the ES 3.0 packed format as a filterable texture and checks all
+four 8-bit signed-normalized formats. Desktop ARB_texture_rg and
+EXT_texture_snorm retain their 16-bit prerequisites, and desktop
+EXT_packed_float requires an attachment.
+[GLES R/RG extension](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_rg.txt) · [GLES 3.0 texture formats](https://registry.khronos.org/OpenGL/specs/es/3.0/es_spec_3.0.pdf)
+
+Linux ASan/UBSan preflight on default GLES passed protected R8 and RG8
+texture and renderbuffer draws. A scissored clear and API readback verified
+channel selection and the default missing channels. Linear sampling
+retained the original texture GEM and neighboring texels. Default desktop
+OpenGL submitted a two-mip RGBA8 volume through the ordinary path.
+
+The original Mesa ESSL program submitted eight 4× Gallium draws with
+explicit LOD on R11F_G11F_B10F or RGB9_E5 and explicit gradients on the
+four SNORM volume formats. The preflight verified the original GEMs, both
+mips, row and slice pitches, filtering, byte windows and modeled retirement.
+Device sampling and the default public GLES 3.0 shader remain pending.
+
+Use the combined profile from the earlier format preflight.
+
+```sh
+"$OUT/producer/native-gl-vertex" --visibility-preflight "$OUT/indexed-float-depth.bin"
+"$OUT/geometry/native-five-geometry" --sample-texture-formats-preflight \
+  userspace/tests/native_sample_essl "$OUT/indexed-float-depth.bin"
 ```
 
 ### Public OpenGL floating-point depth attachments
