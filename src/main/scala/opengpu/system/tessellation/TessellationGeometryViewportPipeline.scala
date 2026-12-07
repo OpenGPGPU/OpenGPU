@@ -239,6 +239,7 @@ class TessellationGeometryViewportPipeline(
   io.busy := owner.io.busy; io.drained := owner.io.drained
   when(io.task.fire) { counts := 0.U.asTypeOf(counts) }
   clip.io.cancel := owner.io.downstreamCancel; prep.io.cancel := owner.io.downstreamCancel
+  clip.io.linearMask := 0.U
   private val active = owner.io.active; private val stop = owner.io.stopped
   private val mapped = Wire(Decoupled(new GeometryMappedPrimitive(p)))
   private val raw = source.io.primitive

@@ -165,6 +165,7 @@ class PrimitiveClipStageSpec extends AnyFlatSpec {
     var cycle = 0; var ready = true; var held: Option[BigInt] = None; var accepted = 0; var sequence = 0
     var expected = Vector.empty[Vector[V]]; var answer = Answer(Vector.empty, 0, 0, 0)
     var kind = 2; var flat = BigInt(0); var slots = p.varyings; var provoking = 2; var input = Vector.empty[V]
+    var linear = Map.empty[Int, (Double, Double, Double)]
     def tick(): Unit = {
       d.io.out.ready.poke((ready && cycle % 7 < 5).B)
       if (d.io.out.valid.peek().litToBoolean) {
@@ -188,7 +189,21 @@ class PrimitiveClipStageSpec extends AnyFlatSpec {
             a.ordinal.expect(v.ordinal.U); a.vertexId.expect(v.id.U); a.instanceId.expect(2.U);
             a.baseInstance.expect(3.U); a.restart.expect(false.B)
             for (c <- 0 until 4) a.position(c).expect(v.position(c).U)
-            for (c <- v.varyings.indices) a.varyings(c / 4)(c % 4).expect(v.varyings(c).U)
+            for (c <- v.varyings.indices) {
+              val actual = a.varyings(c / 4)(c % 4)
+              linear.get(c) match {
+                case Some((xScale, yScale, bias)) if answer.planes != 0 =>
+                  val w = number(v.position(3))
+                  val expected =
+                    if (w == 0) 0.0 else xScale * number(v.position(0)) / w + yScale * number(v.position(1)) / w + bias
+                  val value = number(actual.peek().litValue)
+                  assert(
+                    math.abs(value - expected) <= 4e-6 * math.max(1.0, math.abs(expected)),
+                    s"screen-linear clip c=$c actual=$value expected=$expected"
+                  )
+                case _ => actual.expect(v.varyings(c).U)
+              }
+            }
           }
           for (i <- values.size until 3) assert(r.vertices(i).peek().litValue == 0)
           accepted += 1; held = None
@@ -205,9 +220,12 @@ class PrimitiveClipStageSpec extends AnyFlatSpec {
         primitiveKind: Int = 2,
         mask: BigInt = 0,
         varyingSlots: Int = -1,
-        pv: Int = -1
+        pv: Int = -1,
+        screenPlanes: Map[Int, (Double, Double, Double)] = Map.empty
     ): Unit = {
       sequence += 1; accepted = 0; input = values; kind = primitiveKind; flat = mask;
+      linear = screenPlanes
+      d.io.linearMask.poke(linear.keys.foldLeft(BigInt(0))(_.setBit(_)).U)
       slots = if (varyingSlots < 0) p.varyings else varyingSlots; provoking = if (pv < 0) kind else pv
       answer = clip(input, kind, flat, slots, provoking); expected = answer.parts
       val q = d.io.in.bits; zero(q); q.identity.context.poke(7.U); q.identity.pass.poke(8.U);
@@ -285,6 +303,44 @@ class PrimitiveClipStageSpec extends AnyFlatSpec {
       info(
         s"PRIMITIVE_CLIP pointLineCases=$cases nearFarOnly=true outsideXYRetained=true signedZero=true zeroWNotEpsilonClipped=true"
       )
+    }
+  }
+
+  it should "preserve screen-linear planes while clipping vertices with unequal and negative W" in {
+    val config = VertexShaderStageConfig()
+    simulate(new PrimitiveClipStage(config)) { d =>
+      val t = new Driver(d, config)
+      val high = java.lang.Float.MAX_VALUE.toDouble * 0.75
+      val planes = Map(1 -> (2.0, 3.0, 1.0), 63 -> (0.0, 0.0, high))
+      val a = vertex(-0.75, -0.5, 0, 1, 0, components = 64)
+      val b = vertex(4, -0.75, 0, 2, 1, components = 64)
+      val c = vertex(0.25, 2.25, 0, 1.5, 2, components = 64)
+      val behind = vertex(0.25, -0.125, 0, -0.5, 2, components = 64)
+      val atInfinity = vertex(-3, 2, 0, 0, 2, components = 64)
+      val inside = vertex(0, 0.75, 0, 1.5, 1, components = 64)
+      val dInside = vertex(0.75, -0.5, 0, 2, 2, components = 64)
+      val cases = Seq(
+        Vector(a, b, c),
+        Vector(b, a, c),
+        Vector(a, inside, behind),
+        Vector(a, inside, atInfinity),
+        Vector(a, inside, dInside)
+      )
+      for (triangle <- cases) {
+        val values = triangle.map { v =>
+          val w = number(v.position(3))
+          val varyings = planes.foldLeft(v.varyings) { case (words, (component, (x, y, bias))) =>
+            val value = if (w == 0) bias else x * number(v.position(0)) / w + y * number(v.position(1)) / w + bias
+            words.updated(component, fp(value))
+          }
+          v.copy(varyings = varyings)
+        }
+        t.prepare(values, mask = 8, screenPlanes = planes)
+        assert(t.expected.nonEmpty)
+        t.submit()
+        d.io.linearMask.poke(0.U)
+        t.finish()
+      }
     }
   }
 
@@ -389,6 +445,8 @@ class PrimitiveClipStageSpec extends AnyFlatSpec {
         () => q.provokingVertex.poke(3.U),
         () => q.varyingSlots.poke(3.U),
         () => { q.varyingSlots.poke(1.U); q.flatMask.poke(16.U) },
+        () => { q.varyingSlots.poke(1.U); d.io.linearMask.poke(16.U) },
+        () => { q.flatMask.poke(1.U); d.io.linearMask.poke(1.U) },
         () => q.vertices(0).identity.context.poke(999.U),
         () => q.vertices(1).instanceId.poke(3.U),
         () => q.vertices(2).baseInstance.poke(4.U),
@@ -405,7 +463,7 @@ class PrimitiveClipStageSpec extends AnyFlatSpec {
       q.vertices(2).identity.context.poke(999.U)
       t.submit(); t.finish(0)
       t.run(values)
-      info("PRIMITIVE_CLIP invalidLayouts=10 nonfinitePositions=3 unusedInputsIgnored=true healthyReuse=true")
+      info("PRIMITIVE_CLIP invalidLayouts=12 nonfinitePositions=3 unusedInputsIgnored=true healthyReuse=true")
     }
   }
 

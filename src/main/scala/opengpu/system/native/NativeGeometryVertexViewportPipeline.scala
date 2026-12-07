@@ -136,6 +136,7 @@ class NativeGeometryVertexViewportPipeline(
   when(source.io.task.fire) { offered := false.B; started := true.B }
   source.io.cancel := active && started && stop
   clip.io.cancel := active && stop; prep.io.cancel := active && stop
+  clip.io.linearMask := 0.U
   io.shared <> source.io.shared; io.memoryRequest <> source.io.memoryRequest
   source.io.memoryResponse <> io.memoryResponse
   if (groupedTexture) io.grouped.get <> source.io.grouped.get

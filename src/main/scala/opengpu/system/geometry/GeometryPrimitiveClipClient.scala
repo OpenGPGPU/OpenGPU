@@ -60,6 +60,7 @@ class GeometryPrimitiveClipClient(
     inputs := 0.U; outputs := 0.U; culled := 0.U
   }
   client.io.cancel := active && stop; clipper.io.cancel := active && stop
+  clipper.io.linearMask := 0.U
   clipper.io.in.valid := active && !stop && client.io.primitive.valid && clipper.io.in.ready
   clipper.io.in.bits := client.io.primitive.bits.primitive
   client.io.primitive.ready := active && (stop || clipper.io.in.ready)

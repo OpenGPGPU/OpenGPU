@@ -58,6 +58,7 @@ class ControlledIsolineSharedCuClip(
     inputs := 0.U; outputs := 0.U; culled := 0.U
   }
   source.io.cancel := active && stop; clip.io.cancel := active && stop
+  clip.io.linearMask := 0.U
   clip.io.in.valid := active && !stop && source.io.out.valid
   clip.io.in.bits := source.io.out.bits
   source.io.out.ready := active && (stop || clip.io.in.ready)
