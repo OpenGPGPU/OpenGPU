@@ -427,6 +427,10 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
                                   SAMPLE_JOINT_GEOMETRY_PROFILE),
                 'mixed interpolation requires the supported fragment interpolation program')
         profile = owner_profile
+    elif owner_profile is not None:
+        require(owner_profile in (profile, SAMPLE_JOINT_GEOMETRY_PROFILE),
+                'ordinary Gallium draw requires its exact sample or shared factory')
+        profile = owner_profile
     mode = {1: 0, 2: 1, 4: 2}[samples]
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=profile)
     require(registers[0x14c] == registers[0x150], 'draw changed its address space')

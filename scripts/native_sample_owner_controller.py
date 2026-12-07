@@ -412,14 +412,17 @@ def main():
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
-    if args.joint_verilator_rtl and not (args.public_gl_depth_texture or args.public_gl_multisample or
-                                       args.public_gl_sample_rate):
-        parser.error('the shared Verilator executor requires a public GL multisample, sample-rate or depth texture replay')
+    shared_profile = SAMPLE_JOINT_GEOMETRY_PROFILE if args.joint_verilator_rtl else None
+    draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
+    if shared_profile and not (args.public_gl_depth_texture or args.public_gl_multisample or
+                               args.public_gl_sample_rate or args.gallium_sample_qualifiers or
+                               args.gallium_resolve or draw):
+        parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
 
     if args.public_gl_sample_rate:
         if args.program:
             parser.error('the OpenGL sample-rate draw uses its own programs')
-        profile = SAMPLE_JOINT_GEOMETRY_PROFILE if args.joint_verilator_rtl else SAMPLE_CENTER_COVERAGE_PROFILE
+        profile = shared_profile or SAMPLE_CENTER_COVERAGE_PROFILE
         samples = args.samples or 4
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
@@ -432,7 +435,7 @@ def main():
     if args.public_gl_depth_texture:
         if args.program or args.samples:
             parser.error('the GL depth texture case uses its own programs and sample count')
-        profile = SAMPLE_JOINT_GEOMETRY_PROFILE if args.joint_verilator_rtl else SAMPLE_CENTER_COVERAGE_PROFILE
+        profile = shared_profile or SAMPLE_CENTER_COVERAGE_PROFILE
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_gl_depth_texture_draw, owner_profile=profile),
@@ -448,8 +451,8 @@ def main():
         stencil = args.public_gl_multisample == 'stencil'
         textured = args.public_gl_multisample == 'textures'
         sample_count = args.samples or 4
-        if args.joint_verilator_rtl:
-            profile = SAMPLE_JOINT_GEOMETRY_PROFILE
+        if shared_profile:
+            profile = shared_profile
         else:
             profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
             require(profile == SAMPLE_CENTER_COVERAGE_PROFILE or (not center and profile == SAMPLE_RASTER_MASK_PROFILE),
@@ -504,8 +507,9 @@ def main():
     if args.gallium_sample_qualifiers:
         if args.program or not args.samples:
             parser.error('mixed interpolation requires --samples and the original Gallium producer')
-        profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
-        require(profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE),
+        profile = shared_profile or strict_json(regular(args.executor_qualification.absolute())).get('profile')
+        require(profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE,
+                            SAMPLE_JOINT_GEOMETRY_PROFILE),
                 'mixed interpolation requires a qualified sample interpolation owner')
         run(args, owner_profile=profile, input_name='draw-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
@@ -515,7 +519,6 @@ def main():
               'GNY2, guards and observed context cleanup: PASS')
         return
 
-    draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
     if args.gallium_resolve or draw:
         if args.program or args.samples:
             parser.error('ordinary Gallium replay uses the producer’s own case and sample count')
@@ -523,15 +526,17 @@ def main():
             profile = SAMPLE_RASTER_MASK_PROFILE if args.gallium_draw_mask else SAMPLE_INTERPOLATION_PROFILE
             if args.gallium_draw_pixel_mask or args.gallium_draw_discard:
                 profile = SAMPLE_PIXEL_MASK_PROFILE
-            run(args, owner_profile=profile, input_name='draw-inputs.json',
+            run(args, owner_profile=shared_profile or profile, input_name='draw-inputs.json',
                 source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
                 verify_case=partial(verify_gallium_draw, masked=args.gallium_draw_mask,
-                                    pixel_mask=args.gallium_draw_pixel_mask, discard=args.gallium_draw_discard),
+                                    pixel_mask=args.gallium_draw_pixel_mask, discard=args.gallium_draw_discard,
+                                    owner_profile=shared_profile),
                 context=GALLIUM_SAMPLE_IDENTITY)
             print('Gallium indexed 4x draw matched sample coverage, both color targets, packed depth and cleanup: PASS')
         else:
-            profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
-            require(profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE),
+            profile = shared_profile or strict_json(regular(args.executor_qualification.absolute())).get('profile')
+            require(profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE,
+                                SAMPLE_JOINT_GEOMETRY_PROFILE),
                     'resolve requires a guarded ordinary Gallium sample owner')
             run(args, owner_profile=profile, input_name='resolve-inputs.json', source_paths=(),
                 verify_case=partial(verify_gallium_resolve, case=args.gallium_resolve, owner_profile=profile),
