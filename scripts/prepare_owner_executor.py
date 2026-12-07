@@ -306,6 +306,9 @@ def driver_files(kind, profile=owner.PROFILE):
         return (geometry if float_probe else wrapper) + [
             'scripts/native_sample_owner_driver.cpp', 'scripts/native_sample_owner_runtime.hpp',
             'scripts/native_sample_owner_capture.hpp', *SHARED]
+    if kind == 'native':
+        return ['scripts/native_owner_driver.cpp', 'scripts/native_sample_owner_runtime.hpp',
+                'scripts/native_sample_owner_capture.hpp', *SHARED]
     if profile == COMPUTE_STAGE or profile in FULL_COMPUTE_CONTRACTS:
         wrapper = {COMPUTE_STAGE: 'compute_stage', FULL_PROFILE: 'geometry_compute',
                    SAMPLE_PROFILE: 'geometry_compute_sample', IMAGE_FLOAT_PROFILE: 'image_float'}[profile]

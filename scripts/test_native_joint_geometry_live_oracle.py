@@ -821,7 +821,7 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 schema=controller.VERILATOR_EXECUTOR, backend='verilator', head=revision,
                 executable=str(executable), executable_sha256=controller.digest(executable),
                 generation_sha256=controller.digest(generation_path), profile_sha256=controller.digest(profile_path))))
-            with (patch.object(controller, 'ROOT', root), patch.object(controller, 'driver_sources', return_value=('driver.cpp',)),
+            with (patch.object(controller, 'ROOT', root), patch.object(controller, 'VERILATOR_DRIVER', ('driver.cpp',)),
                   patch.object(controller, 'VERILATOR_INCLUDES', ()), patch.object(controller, 'check_source') as check):
                 for required in (False, True):
                     selected, _, has_gab1, has_sample = controller.verilator_qualification(
@@ -829,7 +829,7 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     self.assertEqual(selected, executable)
                     self.assertTrue(has_gab1)
                     self.assertFalse(has_sample)
-                check.assert_called_with(revision, sample_transport=False)
+                check.assert_called_with(revision)
                 generation_path.write_text(json.dumps(dict(generation, advanced_blend=False)))
                 with self.assertRaisesRegex(ValueError, 'requires a GAB1 GJP5 model'):
                     controller.verilator_qualification(root, rtl, require_advanced_blend=True)

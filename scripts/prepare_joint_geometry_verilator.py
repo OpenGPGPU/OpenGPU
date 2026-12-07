@@ -39,15 +39,9 @@ def git(*args, cwd=ROOT):
     return subprocess.check_output(['git', *args], cwd=cwd)
 
 
-def driver_sources(sample_transport):
-    if sample_transport:
-        return (*DRIVER, 'scripts/native_sample_owner_runtime.hpp', 'scripts/native_sample_owner_capture.hpp')
-    return DRIVER
-
-
-def check_source(revision, *, sample_transport=False):
+def check_source(revision):
     require(isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{40}', revision), 'invalid GJP5 source revision')
-    sources = (*RTL_SOURCES, *driver_sources(sample_transport), *INCLUDES)
+    sources = (*RTL_SOURCES, *DRIVER, *INCLUDES)
     status = subprocess.run(['git', 'diff', '--quiet', revision, '--', *sources], cwd=ROOT)
     require(status.returncode == 0 and not git('ls-files', '--others', '--exclude-standard', '--', *sources),
             'GJP5 RTL or native driver sources differ from the recorded revision')
@@ -89,9 +83,9 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
         build_timeout_seconds = 14400 if advanced_blend else 6800
     require(build_timeout_seconds > 0, 'C++ build timeout must be positive')
     revision = git('rev-parse', 'HEAD').decode().strip()
-    check_source(revision, sample_transport=sample_transport)
+    check_source(revision)
     sram_source = sram_models(sram, revision)
-    driver = {str(ROOT / name): digest(regular(ROOT / name)) for name in driver_sources(sample_transport)}
+    driver = {str(ROOT / name): digest(regular(ROOT / name)) for name in DRIVER}
     include = {ROOT / name: digest(regular(ROOT / name)) for name in INCLUDES}
     out.mkdir(parents=True)
 
@@ -172,7 +166,7 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
             require(tuple(row['value'] for row in sample_profile['registers']) == tuple(value for _, value in checked.registers),
                     'joint and sample probes observed different auxiliary registers')
             receipt['sample_profile_sha256'] = digest(sample)
-        check_source(revision, sample_transport=sample_transport)
+        check_source(revision)
         require(rtl_hashes == tree_hashes(rtl), 'GJP5 RTL changed during compilation')
         identities = inputs_hashes | include | {Path(path): sha for path, sha in driver.items()} | {
             model / name: sha for name, sha in generated.items()}

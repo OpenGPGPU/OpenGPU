@@ -41,9 +41,8 @@ from native_sample_owner_protocol import profile_bytes
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
 from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_PROFILE
 from prepare_joint_geometry_verilator import (
-    EXECUTOR as VERILATOR_EXECUTOR, GENERATION as VERILATOR_GENERATION,
+    DRIVER as VERILATOR_DRIVER, EXECUTOR as VERILATOR_EXECUTOR, GENERATION as VERILATOR_GENERATION,
     INCLUDES as VERILATOR_INCLUDES, LOCK as VERILATOR_LOCK, PREFIX, TOP, bounded, check_source,
-    driver_sources,
 )
 from qualify_native_joint_live import build_executor, driver_qualification
 from qualify_native_product_compiled import tree_hashes
@@ -319,18 +318,17 @@ def verilator_qualification(build, rtl, *, require_advanced_blend=False):
             receipt.get('executable') == str(executable), 'wrong GJP5 Verilator build')
     require(not require_advanced_blend or advanced_blend, 'advanced blend draw requires a GAB1 GJP5 model')
 
-    check_source(revision, sample_transport=sample_transport)
-    sources = driver_sources(sample_transport)
+    check_source(revision)
     driver_inputs = {
-        ROOT / name: digest(regular(ROOT / name)) for name in (*sources, *VERILATOR_INCLUDES)
+        ROOT / name: digest(regular(ROOT / name)) for name in (*VERILATOR_DRIVER, *VERILATOR_INCLUDES)
     }
     recorded_driver = generation.get('driver_sha256')
     require(type(recorded_driver) is dict, 'missing Verilator native owner driver sources')
-    main_driver = Path(sources[0]).parts
+    main_driver = Path(VERILATOR_DRIVER[0]).parts
     origins = [path.parents[len(main_driver) - 1] for name in recorded_driver
                if (path := Path(name)).is_absolute() and path.parts[-len(main_driver):] == main_driver]
     require(len(origins) == 1, 'invalid Verilator driver source root')
-    build_drivers = {origins[0] / name: driver_inputs[ROOT / name] for name in sources}
+    build_drivers = {origins[0] / name: driver_inputs[ROOT / name] for name in VERILATOR_DRIVER}
     require(recorded_driver == {str(path): expected for path, expected in build_drivers.items()} and
             all(path.resolve() == path for path in build_drivers),
             'Verilator model used different native owner driver sources')
