@@ -599,8 +599,26 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     return 0;
 }
 
-static unsigned depth_texture_writer, depth_draw_colors[2];
-static unsigned depth_texture_height, depth_texture_bits, depth_texture_block_bytes;
+enum public_depth_case { GL_SAMPLE_D16, GL_SAMPLE_D24, GL_SAMPLE_D32F, GL_SAMPLE_D32FS8 };
+struct public_depth_layout {
+    const char *name;
+    GLenum internal_format, pixel_format, pixel_type;
+    unsigned bytes, attachment_format, sampler_format;
+    uint64_t base, mip, depth_mask, stencil_mask;
+};
+static const struct public_depth_layout public_depth_formats[] = {
+    [GL_SAMPLE_D16] = {"D16", GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT,
+        2, 1, OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16, 0x2468, 0x1357, 0xffff, 0},
+    [GL_SAMPLE_D24] = {"D24", GL_DEPTH_COMPONENT24_OES, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT,
+        4, 2, OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT24, 0x55555555, 0x33333333, 0xffffff00, 0},
+    [GL_SAMPLE_D32F] = {"D32F", GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT,
+        4, 3, OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT32F, 0x3ec00000, 0x3e000000, 0xffffffff, 0},
+    [GL_SAMPLE_D32FS8] = {"D32FS8", GL_DEPTH32F_STENCIL8, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV,
+        8, 5, OPENGPU_TEXTURE_FORMAT_DEPTH32F_STENCIL8, UINT64_C(0x673ec00000), UINT64_C(0x353e000000),
+        0xffffffff, UINT64_C(0xff00000000)},
+};
+static const struct public_depth_layout *depth_texture_layout;
+static unsigned depth_texture_writer, depth_draw_colors[2], depth_texture_height;
 static GLenum depth_comparison;
 static bool depth_texture_clamp, depth_texture_filter;
 static struct drm_opengpu_compute_uniform_view depth_texture_view;
@@ -617,6 +635,12 @@ static int submit_depth_texture_draw(unsigned long ioctl, void *argument)
                                       OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION));
     const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
     const struct opengpu_native_frame_resource *resources = (const void *)(uintptr_t)request->resources;
+    const struct opengpu_native_layered_frame *frame = (const void *)(uintptr_t)request->frame;
+    assert(frame->words[OPENGPU_NATIVE_LAYERED_FRAME_FRAME_IMAGE_PIXELS_DEPTH_FORMAT_WORD] ==
+           (pass ? 0 : depth_texture_layout->attachment_format));
+    const struct opengpu_typed_fragment_state *state = (const void *)(uintptr_t)request->states;
+    assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_STENCILENABLE_WORD] ==
+           (!pass && !!depth_texture_layout->stencil_mask));
     sample_live_plan = plan->draw;
     for (unsigned i = 0; i < request->resource_count; ++i) {
         const struct opengpu_native_frame_resource *view = &resources[i];
@@ -624,7 +648,7 @@ static int submit_depth_texture_draw(unsigned long ioctl, void *argument)
             depth_draw_colors[pass] = view->gem_handle;
         if (view->role == OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE && view->index == GL_PROTECTED_DEPTH_SLOT) {
             assert(!pass && !depth_texture_writer && view->offset == 64 * (depth_texture_height == 1 ? 1 : 8) &&
-                view->bytes == 64 * (depth_texture_height - 1) + WIDTH * depth_texture_block_bytes);
+                view->bytes == 64 * (depth_texture_height - 1) + WIDTH * depth_texture_layout->bytes);
             depth_texture_writer = view->gem_handle;
         }
     }
@@ -641,8 +665,7 @@ static int submit_depth_texture_draw(unsigned long ioctl, void *argument)
         const unsigned function = depth_texture_filter ? OPENGPU_TEXTURE_SAMPLER_COMPARE_NEVER :
             depth_comparison == GL_GEQUAL ? OPENGPU_TEXTURE_SAMPLER_COMPARE_GEQUAL : OPENGPU_TEXTURE_SAMPLER_COMPARE_LEQUAL;
         assert(entry->binding.stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && !entry->binding.unit &&
-            view->format == (depth_texture_bits == 24 ? OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT24 :
-                                                        OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16) &&
+            view->format == depth_texture_layout->sampler_format &&
             view->base_level == base_level &&
             view->max_level == 1 && view->level_count == 2 - base_level &&
             view->compare_enable == !depth_texture_filter && view->compare_function == function);
@@ -650,7 +673,7 @@ static int submit_depth_texture_draw(unsigned long ioctl, void *argument)
         assert(depth_texture_view.handle == depth_texture_writer &&
             depth_texture_view.offset == texel_offset &&
             depth_texture_view.bytes == mip_offset - texel_offset + 64 * (depth_texture_height - 1) +
-                WIDTH * depth_texture_block_bytes &&
+                WIDTH * depth_texture_layout->bytes &&
             view->levels[1 - base_level].row_pitch == 64 &&
             view->levels[1 - base_level].height == depth_texture_height);
         if (depth_texture_clamp) {
@@ -731,10 +754,24 @@ static int shadow_capable_fixture(struct pipe_screen *screen, enum pipe_cap cap)
 typedef void (GL_APIENTRYP gl_tex_image_1d_fn)(GLenum, GLint, GLint, GLsizei, GLint, GLenum, GLenum, const void *);
 typedef void (GL_APIENTRYP gl_framebuffer_texture_1d_fn)(GLenum, GLenum, GLenum, GLuint, GLint);
 
-static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum comparison, unsigned depth_bits,
+static void check_public_depth_pixels(const struct public_depth_layout *format, uint64_t expected)
+{
+    _Alignas(uint64_t) uint8_t pixels[WIDTH * HEIGHT * sizeof(uint64_t)];
+    glReadPixels(0, 0, WIDTH, depth_texture_height, format->pixel_format, format->pixel_type, pixels);
+    assert(glGetError() == GL_NO_ERROR);
+    const uint64_t mask = format->depth_mask | format->stencil_mask;
+    for (unsigned i = 0; i < WIDTH * depth_texture_height; ++i) {
+        uint64_t value = 0;
+        memcpy(&value, pixels + i * format->bytes, format->bytes);
+        assert((value & mask) == (expected & mask));
+    }
+}
+
+static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum comparison, enum public_depth_case type,
     bool legacy_clamp, bool filter_depth)
 {
-    assert((argc == 2 || argc == 3) && !getenv("MESA_GL_VERSION_OVERRIDE") &&
+    const bool fp32 = type == GL_SAMPLE_D32F || type == GL_SAMPLE_D32FS8;
+    assert((argc == 2 || (argc == 3 && !fp32)) && !getenv("MESA_GL_VERSION_OVERRIDE") &&
         !getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
         !getenv("MESA_EXTENSION_OVERRIDE"));
     sample_preflight_load(argv[1]);
@@ -743,22 +780,27 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     struct pipe_screen *screen = sample_preflight_screen();
     assert(screen && opengpu_screen_fragment_textures(screen));
     const bool fixed_depth = pipe_opengpu_screen_native_fixed_depth_filtering(opengpu_screen_gpu(screen));
-    if (filter_depth && !fixed_depth) {
+    const bool float_depth = pipe_opengpu_screen_native_fp32_filtering(opengpu_screen_gpu(screen));
+    if (fp32) {
+        const unsigned bindings = PIPE_BIND_DEPTH_STENCIL | PIPE_BIND_SAMPLER_VIEW;
+        assert(screen->is_format_supported(screen, PIPE_FORMAT_Z32_FLOAT, PIPE_TEXTURE_2D, 0, 0, bindings) == float_depth);
+        assert(screen->is_format_supported(screen, PIPE_FORMAT_Z32_FLOAT_S8X24_UINT,
+            PIPE_TEXTURE_2D, 0, 0, bindings) == float_depth);
+    }
+    if ((fp32 && !float_depth) || (filter_depth && !fp32 && !fixed_depth)) {
         screen->destroy(screen);
         native_kernel_profile_destroy(profile);
         no_leaks();
-        fputs("OpenGL fixed-depth filtering requires GTX1 and GTO1 discovery.\n", stderr);
+        fprintf(stderr, "OpenGL %s-depth filtering requires GTX1 and GTO1 discovery.\n", fp32 ? "float" : "fixed");
         return 2;
     }
     const bool single_row = target == GL_TEXTURE_1D;
     const bool api_comparison = comparison != GL_NONE;
-    const bool fixture_shadow = api_comparison && !fixed_depth;
-    const bool depth24 = depth_bits == 24;
-    const GLint internal_format = depth24 ? GL_DEPTH_COMPONENT24_OES : GL_DEPTH_COMPONENT16;
-    const GLenum pixel_type = depth24 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+    const bool fixture_shadow = api_comparison && !fp32 && !fixed_depth;
+    const struct public_depth_layout *format = &public_depth_formats[type];
+    const GLenum attachment = format->stencil_mask ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
     depth_texture_height = single_row ? 1 : HEIGHT;
-    depth_texture_bits = depth_bits;
-    depth_texture_block_bytes = depth24 ? sizeof(GLuint) : sizeof(GLushort);
+    depth_texture_layout = format;
     depth_texture_clamp = legacy_clamp;
     depth_texture_filter = filter_depth;
     depth_comparison = comparison;
@@ -773,6 +815,8 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
     if (api_comparison)
         assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_shadow "));
+    if (fp32)
+        assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_depth_buffer_float "));
     session = sample_preflight_open_session(opengpu_gallium_context_id(context->pipe));
     assert(session);
     native_original_allocate = allocate;
@@ -781,19 +825,11 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     resource_ioctl = submit_depth_texture_draw;
     native_sync_wait = wait_depth_texture_draw;
 
-    union { GLushort d16[8 * 8]; GLuint d24[8 * 8]; } base;
-    union { GLushort d16[WIDTH * HEIGHT]; GLuint d24[WIDTH * HEIGHT]; } mip;
-    if (depth24) {
-        for (unsigned i = 0; i < ARRAY_SIZE(base.d24); ++i)
-            base.d24[i] = 0x55555555u;
-        for (unsigned i = 0; i < ARRAY_SIZE(mip.d24); ++i)
-            mip.d24[i] = 0x33333333u;
-    } else {
-        for (unsigned i = 0; i < ARRAY_SIZE(base.d16); ++i)
-            base.d16[i] = 0x2468;
-        for (unsigned i = 0; i < ARRAY_SIZE(mip.d16); ++i)
-            mip.d16[i] = 0x1357;
-    }
+    _Alignas(uint64_t) uint8_t base[8 * 8 * sizeof(uint64_t)], mip[WIDTH * HEIGHT * sizeof(uint64_t)];
+    for (unsigned i = 0; i < 8 * 8; ++i)
+        memcpy(base + i * format->bytes, &format->base, format->bytes);
+    for (unsigned i = 0; i < WIDTH * HEIGHT; ++i)
+        memcpy(mip + i * format->bytes, &format->mip, format->bytes);
     GLuint texture;
     glGenTextures(1, &texture);
     glBindTexture(target, texture);
@@ -804,11 +840,11 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
         gl_tex_image_1d_fn image_1d = (gl_tex_image_1d_fn)_glapi_get_proc_address("glTexImage1D");
         attach_1d = (gl_framebuffer_texture_1d_fn)_glapi_get_proc_address("glFramebufferTexture1D");
         assert(image_1d && attach_1d);
-        image_1d(target, 0, internal_format, 8, 0, GL_DEPTH_COMPONENT, pixel_type, &base);
-        image_1d(target, 1, internal_format, WIDTH, 0, GL_DEPTH_COMPONENT, pixel_type, &mip);
+        image_1d(target, 0, format->internal_format, 8, 0, format->pixel_format, format->pixel_type, base);
+        image_1d(target, 1, format->internal_format, WIDTH, 0, format->pixel_format, format->pixel_type, mip);
     } else {
-        glTexImage2D(target, 0, internal_format, 8, 8, 0, GL_DEPTH_COMPONENT, pixel_type, &base);
-        glTexImage2D(target, 1, internal_format, WIDTH, HEIGHT, 0, GL_DEPTH_COMPONENT, pixel_type, &mip);
+        glTexImage2D(target, 0, format->internal_format, 8, 8, 0, format->pixel_format, format->pixel_type, base);
+        glTexImage2D(target, 1, format->internal_format, WIDTH, HEIGHT, 0, format->pixel_format, format->pixel_type, mip);
     }
     assert(glGetError() == GL_NO_ERROR);
 
@@ -818,18 +854,18 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     colors[0] = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, depth_texture_height);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colors[0]);
     if (single_row)
-        attach_1d(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, target, texture, 1);
+        attach_1d(GL_FRAMEBUFFER, attachment, target, texture, 1);
     else
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, target, texture, 1);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, target, texture, 1);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
 
     GLuint source;
     glGenFramebuffers(1, &source);
     glBindFramebuffer(GL_FRAMEBUFFER, source);
     if (single_row)
-        attach_1d(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, target, texture, 0);
+        attach_1d(GL_FRAMEBUFFER, attachment, target, texture, 0);
     else
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, target, texture, 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, target, texture, 0);
     const GLenum no_color = GL_NONE;
     glDrawBuffers(1, &no_color);
     glReadBuffer(GL_NONE);
@@ -838,11 +874,14 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     gl_framebuffer_blit_fn blit = (gl_framebuffer_blit_fn)_glapi_get_proc_address("glBlitFramebuffer");
     assert(blit);
     blit(0, 0, 8, single_row ? 1 : 8, 0, 0, WIDTH, depth_texture_height, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-    glBindFramebuffer(GL_FRAMEBUFFER, frames[0]);
-    glReadPixels(0, 0, WIDTH, depth_texture_height, GL_DEPTH_COMPONENT, pixel_type, &mip);
-    for (unsigned i = 0; i < WIDTH * depth_texture_height; ++i)
-        assert(depth24 ? (mip.d24[i] >> 8) == 0x555555u : mip.d16[i] == 0x2468);
-    assert(glGetError() == GL_NO_ERROR);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, frames[0]);
+    check_public_depth_pixels(format, (format->base & format->depth_mask) | (format->mip & format->stencil_mask));
+    if (format->stencil_mask) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
+        blit(0, 0, 8, single_row ? 1 : 8, 0, 0, WIDTH, depth_texture_height, GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, frames[0]);
+        check_public_depth_pixels(format, format->base);
+    }
     glDeleteFramebuffers(1, &source);
 
     const char *vertex = "attribute vec4 a0; void main(){gl_Position=a0;}";
@@ -875,8 +914,18 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     glClearColor(0, 0, 0, 0);
     gl_clear_depth_fn clear_depth = (gl_clear_depth_fn)_glapi_get_proc_address("glClearDepth");
     assert(clear_depth);
+    if (format->stencil_mask) {
+        glClearStencil(0x6c);
+        glClear(GL_STENCIL_BUFFER_BIT);
+        check_public_depth_pixels(format, (format->base & format->depth_mask) | UINT64_C(0x6c00000000));
+        glEnable(GL_STENCIL_TEST);
+        glStencilFunc(GL_ALWAYS, 0x4b, 0xff);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    }
     clear_depth(1.0);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (format->stencil_mask)
+        check_public_depth_pixels(format, UINT64_C(0x6c3f800000));
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_ALWAYS);
     glEnable(GL_SCISSOR_TEST);
@@ -894,6 +943,7 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
     glClear(GL_COLOR_BUFFER_BIT);
     glViewport(0, 0, WIDTH, HEIGHT);
     glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, legacy_clamp ? 0 : 1);
@@ -947,6 +997,15 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     glDeleteFramebuffers(ARRAY_SIZE(frames), frames);
     glDeleteRenderbuffers(ARRAY_SIZE(colors), colors);
     glDeleteTextures(1, &texture);
+    if (fp32 && filter_depth && !single_row) {
+        const struct sample_resolve_fixture resolve = {.name = format->name,
+            .format = format->stencil_mask ? PIPE_FORMAT_Z32_FLOAT_S8X24_UINT : PIPE_FORMAT_Z32_FLOAT,
+            .samples = format->stencil_mask ? 4 : 2, .depth_format = format->attachment_format};
+        resource_ioctl = sample_preflight_submit;
+        native_sync_wait = sample_fixture_wait;
+        sample_resolve_case(context->pipe, &resolve);
+        printf("Gallium %ux %s resolve passed protected admission.\n", resolve.samples, format->name);
+    }
     assert(glGetError() == GL_NO_ERROR && st_api_make_current(NULL, NULL, NULL));
     context->destroy(context);
     manager.destroy(&manager);
@@ -961,10 +1020,10 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     no_leaks();
     const char *result = sample_live_directory ? "completed with device readback" : "passed modeled retirement";
     if (filter_depth)
-        printf("OpenGL %s D%u draw and linear filtering %s.\n", dim, depth_bits, result);
+        printf("OpenGL %s %s draw and linear filtering %s.\n", dim, format->name, result);
     else if (api_comparison)
-        printf("OpenGL %s D%u draw and API %s comparison%s%s %s.\n", dim,
-               depth_bits, comparison == GL_GEQUAL ? "GEQUAL" : "LEQUAL",
+        printf("OpenGL %s %s draw and API %s comparison%s%s %s.\n", dim,
+               format->name, comparison == GL_GEQUAL ? "GEQUAL" : "LEQUAL",
                legacy_clamp ? " with GL_CLAMP" : "", fixture_shadow ? "" : " through default Mesa", result);
     else
         printf("OpenGL D16 draw and Gallium comparison %s.\n", result);

@@ -110,33 +110,43 @@ static int gem(struct opengpu_native_joint_build_source *s,const struct opengpu_
     *out=(struct opengpu_native_frame_gem){p.handle,p.offset,p.bytes};return 0;
 }
 
-int opengpu_native_joint_depth_attachment(struct pipe_resource *texture,
+int opengpu_native_joint_depth_attachment(struct pipe_resource *texture, unsigned mip,
     struct opengpu_native_joint_attachment *out)
 {
-    if (!texture || !out || texture->target != PIPE_TEXTURE_2D ||
+    if (!texture || !out || (texture->target != PIPE_TEXTURE_1D && texture->target != PIPE_TEXTURE_2D) ||
         !(texture->bind & PIPE_BIND_DEPTH_STENCIL) || !texture->width0 || !texture->height0 ||
-        texture->depth0 != 1 || texture->array_size != 1 || texture->last_level)
+        texture->depth0 != 1 || texture->array_size != 1 || mip > texture->last_level)
         goto invalid;
     struct opengpu_resource *resource = opengpu_resource(texture);
     const unsigned format = opengpu_joint_depth_format(texture->format);
     const unsigned samples = texture->nr_samples ? texture->nr_samples : 1;
     const unsigned storage = texture->nr_storage_samples ? texture->nr_storage_samples : 1;
-    if (!format || samples != storage)
+    if (!format || samples != storage || (samples != 1 && samples != 2 && samples != 4))
         goto invalid;
 
+    const unsigned width = u_minify(texture->width0, mip), height = u_minify(texture->height0, mip);
+    const unsigned pixel_bytes = samples * util_format_get_blocksize(texture->format);
     struct opengpu_native_joint_image image = {.store = 1};
     if (resource->joint_depth) {
-        const struct opengpu_image_level *level = &resource->image.level[0];
-        if ((samples != 2 && samples != 4) || resource->image.format != format ||
-            resource->image.levels != 1 || resource->image.block_bytes != samples * sizeof(uint32_t) ||
-            level->width != texture->width0 || level->height != texture->height0)
+        const int layout_format = samples == 1 ? opengpu_gallium_depth_texture_format(texture->format) : (int)format;
+        if (mip >= resource->image.levels || layout_format < 0 ||
+            resource->image.format != (unsigned)layout_format || resource->image.block_bytes != pixel_bytes)
+            goto invalid;
+        const struct opengpu_image_level *level = &resource->image.level[mip];
+        const uint64_t allocation = pipe_opengpu_resource_size(resource->gpu);
+        if (level->width != width || level->height != height || level->planes != 1 ||
+            level->row_pitch < (uint64_t)width * pixel_bytes ||
+            (uint64_t)level->row_pitch * height != level->plane_pitch ||
+            level->offset > allocation || level->plane_pitch > allocation - level->offset)
             goto invalid;
         image.view = (struct opengpu_native_joint_view){texture, level->offset, level->plane_pitch};
         image.row_pitch = level->row_pitch;
     } else {
+        if (samples != 1 || mip || texture->target != PIPE_TEXTURE_2D || opengpu_fp32_depth_format(texture->format))
+            goto invalid;
         const unsigned pitch = pipe_opengpu_resource_pitch(resource->gpu);
-        const uint64_t bytes = (uint64_t)pitch * texture->height0;
-        if (samples != 1 || pitch < (uint64_t)texture->width0 * sizeof(uint32_t) ||
+        const uint64_t bytes = (uint64_t)pitch * height;
+        if (pitch < (uint64_t)width * pixel_bytes ||
             bytes > pipe_opengpu_resource_size(resource->gpu))
             goto invalid;
         image.view = (struct opengpu_native_joint_view){texture, 0, bytes};
@@ -174,8 +184,7 @@ static int image_gem(struct opengpu_native_joint_build_source *s,
     const struct opengpu_native_joint_view *view = &image->view;
     if (view->resource && view->resource->target != PIPE_BUFFER) {
         if (view->resource->screen != s->context->screen ||
-            (view->resource->target != PIPE_TEXTURE_2D &&
-             (depth || view->resource->target != PIPE_TEXTURE_1D)))
+            (view->resource->target != PIPE_TEXTURE_2D && view->resource->target != PIPE_TEXTURE_1D))
             return -1;
         const struct opengpu_resource *resource = opengpu_resource(view->resource);
         const unsigned storage_samples = resource->base.nr_storage_samples ? resource->base.nr_storage_samples : 1;
@@ -183,7 +192,13 @@ static int image_gem(struct opengpu_native_joint_build_source *s,
             return -1;
         if (depth) {
             struct opengpu_native_joint_attachment original;
-            if (opengpu_native_joint_depth_attachment(view->resource, &original) ||
+            unsigned mip = 0;
+            if (resource->joint_depth) {
+                while (mip < resource->image.levels && resource->image.level[mip].offset != view->offset)
+                    ++mip;
+            }
+            if (opengpu_native_joint_depth_attachment(view->resource, mip, &original) ||
+                width > u_minify(resource->base.width0, mip) || height > u_minify(resource->base.height0, mip) ||
                 format != original.format || image->row_pitch != original.image.row_pitch ||
                 view->offset != original.image.view.offset || view->bytes != original.image.view.bytes)
                 return -1;

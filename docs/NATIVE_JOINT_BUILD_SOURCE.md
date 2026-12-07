@@ -171,10 +171,11 @@ OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_frame.py
 
 The focused color-mip case uses an original Mesa program with a float
 fragment output. CPU BUILD retains the original mock GEM window for 2D
-RGBA16F and RGBA32F mip 1 and a 1D linear view of an sRGB mip. It rejects
-wrong offsets, pitches, spans, formats and extents, then checks that each
-rejection releases its references. Device rendering to these views
-remains pending.
+RGBA16F and RGBA32F mip 1 and a 1D linear view of an sRGB mip. It also
+retains the selected 1D D32F and 2D D32FS8 depth mip, including the actual
+row pitch and full plane window. The fixture rejects wrong offsets,
+pitches, spans, formats and extents, and checks reference release after
+each rejection. Device rendering to these views remains pending.
 
 ```sh
 python3 -B scripts/test_native_joint_build.py --sanitize --extra-case color-mips \

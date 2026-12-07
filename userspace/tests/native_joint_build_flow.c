@@ -23,26 +23,30 @@ static struct opengpu_native_joint_view extra_view(struct pipe_screen *screen,un
     return (struct opengpu_native_joint_view){r,offset,bytes};
 }
 
-static void check_color_mip_build(const struct opengpu_native_joint_build_request *original)
+static void check_attachment_mip_build(const struct opengpu_native_joint_build_request *original)
 {
     struct pipe_screen *screen = original->context->screen;
     const struct {
         enum pipe_texture_target target;
         enum pipe_format storage;
         unsigned native_storage, format, bytes;
+        bool depth;
     } cases[] = {
         {PIPE_TEXTURE_2D, PIPE_FORMAT_R16G16B16A16_FLOAT,
-         OPENGPU_TEXTURE_FORMAT_RGBA16F, OPENGPU_TEXTURE_FORMAT_RGBA16F, 8},
+         OPENGPU_TEXTURE_FORMAT_RGBA16F, OPENGPU_TEXTURE_FORMAT_RGBA16F, 8, false},
         {PIPE_TEXTURE_2D, PIPE_FORMAT_R32G32B32A32_FLOAT,
-         OPENGPU_TEXTURE_FORMAT_RGBA32F, OPENGPU_TEXTURE_FORMAT_RGBA32F, 16},
+         OPENGPU_TEXTURE_FORMAT_RGBA32F, OPENGPU_TEXTURE_FORMAT_RGBA32F, 16, false},
         {PIPE_TEXTURE_1D, PIPE_FORMAT_R8G8B8A8_SRGB,
-         OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8, OPENGPU_TEXTURE_FORMAT_RGBA8, 4},
+         OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8, OPENGPU_TEXTURE_FORMAT_RGBA8, 4, false},
+        {PIPE_TEXTURE_1D, PIPE_FORMAT_Z32_FLOAT, OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT32F, 3, 4, true},
+        {PIPE_TEXTURE_2D, PIPE_FORMAT_Z32_FLOAT_S8X24_UINT, OPENGPU_TEXTURE_FORMAT_DEPTH32F_STENCIL8, 5, 8, true},
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         const bool single_row = cases[i].target == PIPE_TEXTURE_1D;
+        const bool depth = cases[i].depth;
         const struct pipe_resource templ = {
             .target = cases[i].target, .format = cases[i].storage,
-            .bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW,
+            .bind = (depth ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET) | PIPE_BIND_SAMPLER_VIEW,
             .width0 = 8, .height0 = single_row ? 1 : 8, .depth0 = 1, .array_size = 1, .last_level = 1,
         };
         const unsigned base_pitch = (templ.width0 * cases[i].bytes + 63u) & ~63u;
@@ -53,9 +57,9 @@ static void check_color_mip_build(const struct opengpu_native_joint_build_reques
             .block_bytes = cases[i].bytes, .block_width = 1, .block_height = 1, .levels = 2,
             .level = {
                 {.width = templ.width0, .height = templ.height0, .row_pitch = base_pitch,
-                 .plane_pitch = base_bytes},
+                 .plane_pitch = base_bytes, .planes = 1},
                 {.offset = base_bytes, .width = 4, .height = mip_height, .row_pitch = 64,
-                 .plane_pitch = 64 * mip_height},
+                 .plane_pitch = 64 * mip_height, .planes = 1},
             },
         };
         /* This CPU BUILD fixture attaches private texture metadata to a retained mock GEM. */
@@ -69,27 +73,34 @@ static void check_color_mip_build(const struct opengpu_native_joint_build_reques
         texture->last_level = templ.last_level;
         struct opengpu_resource *resource = opengpu_resource(texture);
         resource->image = layout;
-        resource->joint_color = true;
+        resource->joint_color = !depth;
+        resource->joint_depth = depth;
         const struct opengpu_image_level *mip = &layout.level[1];
 
         struct opengpu_native_joint_build_request request = *original;
         request.frame.height = mip->height;
-        struct opengpu_native_joint_attachment *attachment = &request.frame.attachments[0];
-        attachment->format = cases[i].format;
-        attachment->image = (struct opengpu_native_joint_image){
-            .view = {texture, mip->offset, mip->plane_pitch}, .row_pitch = mip->row_pitch, .store = 1,
-        };
+        const unsigned slot = depth ? 4 : 0;
+        struct opengpu_native_joint_attachment *attachment = &request.frame.attachments[slot];
+        if (depth) {
+            assert(!opengpu_native_joint_depth_attachment(texture, 1, attachment));
+        } else {
+            attachment->format = cases[i].format;
+            attachment->image = (struct opengpu_native_joint_image){
+                .view = {texture, mip->offset, mip->plane_pitch}, .row_pitch = mip->row_pitch, .store = 1,
+            };
+        }
         struct opengpu_native_joint_build_source *build = opengpu_native_joint_build_source_create(&request);
         struct opengpu_native_joint_build_description description;
         assert(build && !opengpu_native_joint_build_source_describe(build, &description));
         const struct opengpu_native_frame_encoding *frame = description.frame;
-        assert(frame->frame.words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT_WORD] ==
-            cases[i].format);
-        assert(frame->frame.words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_VIEWS0_ROWPITCH_WORD] == mip->row_pitch);
+        assert(frame->frame.words[depth ? OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_DEPTH_FORMAT_WORD :
+            OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT_WORD] == cases[i].format);
+        assert(frame->frame.words[depth ? OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_VIEWS4_ROWPITCH_WORD :
+            OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_VIEWS0_ROWPITCH_WORD] == mip->row_pitch);
         unsigned matches = 0;
         for (unsigned j = 0; j < frame->resource_count; ++j) {
             const struct opengpu_native_frame_resource *image = &frame->resources[j];
-            if (image->role == OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE && image->index == 0) {
+            if (image->role == OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE && image->index == slot) {
                 assert(image->gem_handle == pipe_opengpu_resource_handle(resource->gpu) &&
                     image->offset == mip->offset && image->bytes == mip->plane_pitch);
                 ++matches;
@@ -100,12 +111,12 @@ static void check_color_mip_build(const struct opengpu_native_joint_build_reques
         const unsigned retained = texture->reference.count;
         for (unsigned bad = 0; bad < 5; ++bad) {
             struct opengpu_native_joint_build_request invalid = request;
-            struct opengpu_native_joint_attachment *wrong = &invalid.frame.attachments[0];
+            struct opengpu_native_joint_attachment *wrong = &invalid.frame.attachments[slot];
             switch (bad) {
             case 0: wrong->image.view.offset += 64; break;
             case 1: wrong->image.row_pitch += 64; break;
             case 2: wrong->image.view.bytes -= 16; break;
-            case 3: wrong->format = OPENGPU_TEXTURE_FORMAT_RGB10_A2; break;
+            case 3: wrong->format = depth ? 2 : OPENGPU_TEXTURE_FORMAT_RGB10_A2; break;
             case 4: invalid.frame.width = mip->width + 1; break;
             }
             assert(!opengpu_native_joint_build_source_create(&invalid));
@@ -113,7 +124,7 @@ static void check_color_mip_build(const struct opengpu_native_joint_build_reques
         }
         pipe_resource_reference(&texture, NULL);
     }
-    puts("Joint color mip BUILD retains typed and linear sRGB views and rejects forged windows.");
+    puts("Joint mip BUILD retains typed color, linear sRGB and floating-depth views and rejects forged windows.");
 }
 
 void native_joint_test(struct opengpu_native_joint_link *link,const char *output,unsigned full,unsigned vs_slot,unsigned fs_slot)
@@ -186,7 +197,7 @@ void native_joint_test(struct opengpu_native_joint_link *link,const char *output
     for(unsigned e=0;e<4;e++)request.frame.scratch[e]=extra_view(screen,pd.fragment.metadata.prefix_bytes,64,extra,&ne);
     if (color_mips) {
         assert(samples == 1 && !pd.fragment.metadata.color_types[0]);
-        check_color_mip_build(&request);
+        check_attachment_mip_build(&request);
     }
     /* Rejection must unwind partial real resource holds without touching the
      * retained original source, including errors reached after frame holds. */

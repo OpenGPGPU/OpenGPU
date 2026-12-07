@@ -2914,6 +2914,11 @@ static int sync_mapped_resource(struct opengpu_context *ctx,
     return status;
 }
 
+static uint64_t depth_stencil_mask(enum pipe_format format, bool depth, bool stencil)
+{
+    return util_pack64_mask_z_stencil(format, depth ? UINT32_MAX : 0, stencil ? UINT8_MAX : 0);
+}
+
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 static int clear_joint_color(struct opengpu_context *ctx, const struct pipe_surface *surface,
     const union pipe_color_union *color, unsigned x, unsigned y, unsigned width, unsigned height)
@@ -2951,32 +2956,26 @@ static int clear_native_depth(struct opengpu_context *ctx, struct opengpu_resour
         return -1;
     }
     const struct opengpu_image_level *level = &resource->image.level[mip];
+    const enum pipe_format format = resource->base.format;
     const unsigned pixel_bytes = resource->image.block_bytes;
-    if (resource->base.format == PIPE_FORMAT_Z16_UNORM) {
-        uint8_t *map = pipe_opengpu_resource_map(resource->gpu);
-        if (!map)
-            return -1;
-        const uint16_t packed = util_pack_z(resource->base.format, depth);
-        for (unsigned row = y; row < y + height; ++row) {
-            uint16_t *pixels = (uint16_t *)(map + level->offset + (size_t)row * level->row_pitch);
-            for (unsigned col = x; col < x + width; ++col)
-                pixels[col] = packed;
-        }
-        return sync_mapped_resource(ctx, resource->gpu);
-    }
-    const uint32_t mask = ((flags & PIPE_CLEAR_DEPTH) ? 0x00ffffffu : 0) |
-        ((flags & PIPE_CLEAR_STENCIL) ? 0xff000000u : 0);
-    const uint32_t packed = util_pack_z_stencil(resource->base.format, depth, (uint8_t)stencil) & mask;
-    if (mask != UINT32_MAX && sync_mapped_resource(ctx, resource->gpu))
+    const unsigned sample_bytes = util_format_get_blocksize(format);
+    const uint64_t mask = depth_stencil_mask(format, flags & PIPE_CLEAR_DEPTH, flags & PIPE_CLEAR_STENCIL);
+    const uint64_t packed = util_pack64_z_stencil(format, depth, (uint8_t)stencil) & mask;
+    const bool partial = mask != (UINT64_MAX >> (8 * (sizeof(packed) - sample_bytes)));
+    if (partial && sync_mapped_resource(ctx, resource->gpu))
         return -1;
     uint8_t *map = pipe_opengpu_resource_map(resource->gpu);
     if (!map)
         return -1;
     for (unsigned row = y; row < y + height; ++row) {
-        uint32_t *samples = (uint32_t *)(map + level->offset + (size_t)row * level->row_pitch +
-                                       (size_t)x * pixel_bytes);
-        for (size_t i = 0; i < (size_t)width * pixel_bytes / sizeof(*samples); ++i)
-            samples[i] = (samples[i] & ~mask) | packed;
+        uint8_t *samples = map + level->offset + (size_t)row * level->row_pitch + (size_t)x * pixel_bytes;
+        for (size_t i = 0; i < (size_t)width * pixel_bytes; i += sample_bytes) {
+            uint64_t old = 0;
+            if (partial)
+                memcpy(&old, samples + i, sample_bytes);
+            const uint64_t merged = (old & ~mask) | packed;
+            memcpy(samples + i, &merged, sample_bytes);
+        }
     }
     return sync_mapped_resource(ctx, resource->gpu);
 }
@@ -3370,14 +3369,15 @@ static void clear_depth_stencil(struct pipe_context *pipe,
         return;
     }
     format = dst->texture->format;
-    const bool depth16 = format == PIPE_FORMAT_Z16_UNORM && dst->format == PIPE_FORMAT_Z16_UNORM;
+    const bool native_only = format == dst->format &&
+        (format == PIPE_FORMAT_Z16_UNORM || opengpu_fp32_depth_format(format));
     flags &= PIPE_CLEAR_DEPTHSTENCIL;
-    /* D16 and Z24X8 views carry depth only. */
-    if (depth16 || dst->format == PIPE_FORMAT_Z24X8_UNORM || format == PIPE_FORMAT_Z24X8_UNORM)
+    if (!util_format_has_stencil(util_format_description(dst->format)) ||
+        !util_format_has_stencil(util_format_description(format)))
         flags &= ~PIPE_CLEAR_STENCIL;
     if (!flags)
         return;
-    if ((!depth16 &&
+    if ((!native_only &&
          ((format != PIPE_FORMAT_Z24_UNORM_S8_UINT && format != PIPE_FORMAT_Z24X8_UNORM) ||
           (dst->format != PIPE_FORMAT_Z24_UNORM_S8_UINT && dst->format != PIPE_FORMAT_Z24X8_UNORM))) ||
         dst->u.tex.first_layer || dst->u.tex.last_layer ||
@@ -3395,7 +3395,7 @@ static void clear_depth_stencil(struct pipe_context *pipe,
         return;
     }
 #endif
-    if (depth16 || dst->u.tex.level ||
+    if (native_only || dst->u.tex.level ||
         x > dst->texture->width0 || width > dst->texture->width0 - x ||
         y > dst->texture->height0 || height > dst->texture->height0 - y) {
         errno = EINVAL;
@@ -5077,7 +5077,7 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
         if (!texture || texture->screen != ctx->base.screen ||
             ctx->width > surface->width || ctx->height > surface->height ||
             samples != request.samples ||
-            opengpu_native_joint_depth_attachment(texture, &frame->attachments[4])) {
+            opengpu_native_joint_depth_attachment(texture, surface->u.tex.level, &frame->attachments[4])) {
             errno = ENOTSUP;
             return -1;
         }
@@ -5676,7 +5676,7 @@ static int encode_sample_draw_state(const struct opengpu_context *ctx,
         STATE(TESTS_DEPTHFUNCTION) = function;
         STATE(TESTS_DEPTHWRITE) = ctx->dsa.depth_writemask;
     }
-    if (ctx->zsbuf && ctx->zsbuf->format == PIPE_FORMAT_Z24_UNORM_S8_UINT &&
+    if (ctx->zsbuf && util_format_has_stencil(util_format_description(ctx->zsbuf->format)) &&
         ctx->dsa.stencil[0].enabled && encode_sample_stencil(ctx, state))
         return -1;
 #undef STATE
@@ -6336,7 +6336,7 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
     const struct opengpu_native_sample_runtime *runtime = opengpu_screen_sample_runtime(pipe->screen);
     if (!runtime || !src || !dst || src->screen != pipe->screen || dst->screen != pipe->screen ||
         src->target != PIPE_TEXTURE_2D || dst->target != PIPE_TEXTURE_2D ||
-        info->src.level || info->dst.level || info->src.box.z || info->dst.box.z ||
+        info->src.level || info->dst.level > dst->last_level || info->src.box.z || info->dst.box.z ||
         info->src.box.depth != 1 || info->dst.box.depth != 1 ||
         info->src.box.width < 0 || info->src.box.height < 0 ||
         info->src.box.width != info->dst.box.width || info->src.box.height != info->dst.box.height ||
@@ -6346,9 +6346,9 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
         goto unsupported;
     if (!info->mask || !info->src.box.width || !info->src.box.height)
         return 0;
-    const bool depth = blit_depth_format(src->format);
+    const bool depth = opengpu_native_depth_format(src->format) >= 0;
     const unsigned mask = depth ?
-        (src->format == PIPE_FORMAT_Z24_UNORM_S8_UINT ? PIPE_MASK_ZS : PIPE_MASK_Z) : PIPE_MASK_RGBA;
+        (util_format_has_stencil(util_format_description(src->format)) ? PIPE_MASK_ZS : PIPE_MASK_Z) : PIPE_MASK_RGBA;
     int format = depth ? opengpu_native_depth_format(src->format) : opengpu_native_color_format(src->format);
     if (format < 0 || info->mask != mask || (depth && info->filter != PIPE_TEX_FILTER_NEAREST))
         goto unsupported;
@@ -6364,12 +6364,14 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
     }
 
     unsigned sx, sy, dx, dy;
+    const unsigned dst_width = u_minify(dst->width0, info->dst.level);
+    const unsigned dst_height = u_minify(dst->height0, info->dst.level);
     const unsigned width = clip_sample_resolve_axis(info->src.box.x, info->dst.box.x, info->src.box.width,
         src->width0, info->scissor_enable ? MAX2(info->scissor.minx, 0) : 0,
-        info->scissor_enable ? MIN2((int64_t)info->scissor.maxx, dst->width0) : dst->width0, &sx, &dx);
+        info->scissor_enable ? MIN2((int64_t)info->scissor.maxx, dst_width) : dst_width, &sx, &dx);
     const unsigned height = clip_sample_resolve_axis(info->src.box.y, info->dst.box.y, info->src.box.height,
         src->height0, info->scissor_enable ? MAX2(info->scissor.miny, 0) : 0,
-        info->scissor_enable ? MIN2((int64_t)info->scissor.maxy, dst->height0) : dst->height0, &sy, &dy);
+        info->scissor_enable ? MIN2((int64_t)info->scissor.maxy, dst_height) : dst_height, &sy, &dy);
     if (!width || !height)
         return 0;
 
@@ -6384,7 +6386,7 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
     view->channel_mask = depth ? 0 : PIPE_MASK_RGBA;
     const unsigned pixel_bytes = util_format_get_blocksize(src->format);
     if (capture_sample_image(src, 0, depth, samples, &view->image) ||
-        capture_sample_image(dst, 0, depth, 1, &view->resolve) ||
+        capture_sample_image(dst, info->dst.level, depth, 1, &view->resolve) ||
         sample_resolve_subview(&view->image, sx, sy, width, height, pixel_bytes * samples) ||
         sample_resolve_subview(&view->resolve, dx, dy, width, height, pixel_bytes))
         return -1;
@@ -6433,8 +6435,7 @@ static int64_t blit_clamp_tap(int64_t value, int64_t lower, int64_t upper)
     return value;
 }
 
-/* The legacy pipe owns single-level, single-sample 32-bit images.
- * Snapshot the source before writing so aliases and flipped rectangles have
+/* Snapshot single-sample source pixels before writing so aliases and flipped rectangles have
  * well-defined input bytes. CPU writes use the ordinary transfer publication. */
 static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *info)
 {
@@ -6464,8 +6465,9 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
     }
     const bool same_format = src->format == info->src.format && dst->format == info->dst.format &&
         info->src.format == info->dst.format;
-    const bool depth16 = same_format && src->format == PIPE_FORMAT_Z16_UNORM;
-    const bool mip_depth = depth16 || (same_format && src->format == PIPE_FORMAT_Z24X8_UNORM);
+    const bool native_only_depth = same_format &&
+        (src->format == PIPE_FORMAT_Z16_UNORM || opengpu_fp32_depth_format(src->format));
+    const bool mip_depth = native_only_depth || (same_format && src->format == PIPE_FORMAT_Z24X8_UNORM);
     if ((src->target != PIPE_TEXTURE_2D && src->target != PIPE_TEXTURE_RECT &&
          !(mip_depth && src->target == PIPE_TEXTURE_1D)) ||
         (dst->target != PIPE_TEXTURE_2D && dst->target != PIPE_TEXTURE_RECT &&
@@ -6474,9 +6476,11 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
         errno = EOPNOTSUPP;
         return -1;
     }
-    depth_stencil = depth16 || blit_depth_format(info->src.format);
-    if (depth16) {
-        if (info->filter != PIPE_TEX_FILTER_NEAREST || (info->mask & ~PIPE_MASK_Z)) {
+    depth_stencil = native_only_depth || blit_depth_format(info->src.format);
+    if (native_only_depth) {
+        const unsigned aspects = util_format_has_stencil(util_format_description(src->format)) ?
+            PIPE_MASK_ZS : PIPE_MASK_Z;
+        if (info->filter != PIPE_TEX_FILTER_NEAREST || (info->mask & ~aspects)) {
             errno = EOPNOTSUPP;
             return -1;
         }
@@ -6511,7 +6515,7 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
     struct pipe_opengpu_screen *gpu_screen=opengpu_screen_gpu(pipe->screen);
     struct pipe_opengpu_resource *gpu_src=opengpu_resource(src)->gpu;
     struct pipe_opengpu_resource *gpu_dst=opengpu_resource(dst)->gpu;
-    const bool gpu_depth = depth_stencil && !depth16 && same_format &&
+    const bool gpu_depth = blit_depth_format(info->src.format) && same_format &&
         !info->src.level && !info->dst.level &&
         src->target != PIPE_TEXTURE_1D && dst->target != PIPE_TEXTURE_1D;
     if ((!depth_stencil || gpu_depth) &&
@@ -6560,7 +6564,9 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
     if (sx0 >= sx1 || sy0 >= sy1 || dx0 >= dx1 || dy0 >= dy1)
         return 0;
     snapshot_width = sx1-sx0; snapshot_height = sy1-sy0;
-    const unsigned pixel_bytes = depth16 ? 2u : 4u;
+    const unsigned pixel_bytes = depth_stencil ? util_format_get_blocksize(src->format) : 4u;
+    const uint64_t copy_mask = depth_stencil ?
+        depth_stencil_mask(src->format, info->mask & PIPE_MASK_Z, info->mask & PIPE_MASK_S) : 0;
     if (sx0 > INT_MAX || sy0 > INT_MAX || dx0 > INT_MAX || dy0 > INT_MAX ||
         snapshot_width > INT_MAX || snapshot_height > INT_MAX ||
         (uint64_t)snapshot_width > SIZE_MAX / pixel_bytes ||
@@ -6621,16 +6627,12 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
         uint8_t *p = dst_map + y*dst_xfer->stride + x*pixel_bytes;
         const uint8_t *q = snapshot + ((size_t)(iy-sy0)*(size_t)snapshot_width +
                                         (size_t)(ix-sx0))*pixel_bytes;
-        if (depth16) {
-            memcpy(p, q, pixel_bytes);
-        } else if (depth_stencil) {
-            uint32_t old_word, new_word, mask = 0;
-            if (info->mask & PIPE_MASK_Z) mask |= UINT32_C(0x00ffffff);
-            if (info->mask & PIPE_MASK_S) mask |= UINT32_C(0xff000000);
-            memcpy(&old_word, p, 4);
-            memcpy(&new_word, q, 4);
-            new_word = (old_word & ~mask) | (new_word & mask);
-            memcpy(p, &new_word, 4);
+        if (depth_stencil) {
+            uint64_t old_word = 0, new_word = 0;
+            memcpy(&old_word, p, pixel_bytes);
+            memcpy(&new_word, q, pixel_bytes);
+            new_word = (old_word & ~copy_mask) | (new_word & copy_mask);
+            memcpy(p, &new_word, pixel_bytes);
         } else if (info->filter == PIPE_TEX_FILTER_LINEAR) {
             int64_t tx=ix, ty=iy, x0, x1, y0, y1;
             double fx=blit_linear_weight(nx,dx,info->src.box.width < 0,&tx);

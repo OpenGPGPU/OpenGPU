@@ -101,12 +101,10 @@ int opengpu_native_color_format(enum pipe_format format)
 
 int opengpu_native_depth_format(enum pipe_format format)
 {
-    switch (format) {
-    case PIPE_FORMAT_Z16_UNORM: return 1;
-    case PIPE_FORMAT_Z24X8_UNORM: return 2;
-    case PIPE_FORMAT_Z24_UNORM_S8_UINT: return 4;
-    default: return -1;
-    }
+    if (format == PIPE_FORMAT_Z16_UNORM)
+        return 1;
+    const unsigned joint = opengpu_joint_depth_format(format);
+    return joint ? (int)joint : -1;
 }
 
 static int joint_render_target_format(enum pipe_format format)
@@ -477,10 +475,15 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
 {
     (void)screen;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    const bool fp32_depth = opengpu_fp32_depth_format(format);
+    if (fp32_depth && (!opengpu_screen_fragment_textures(screen) ||
+        !pipe_opengpu_screen_native_fp32_filtering(oscreen(screen)->gpu)))
+        return false;
     const bool depth_texture = (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) &&
         opengpu_gallium_depth_texture_format(format) >= 0;
     if ((bindings & PIPE_BIND_DEPTH_STENCIL) &&
         (format == PIPE_FORMAT_Z16_UNORM ||
+         (fp32_depth && sample_count <= 1 && storage_sample_count <= 1) ||
          (depth_texture && (target == PIPE_TEXTURE_1D || (bindings & PIPE_BIND_SAMPLER_VIEW)))))
         return opengpu_screen_fragment_textures(screen) &&
             opengpu_gallium_depth_texture_attachment_format(format, target, sample_count,
@@ -612,8 +615,8 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
         templ->nr_samples, templ->bind);
     const bool color_mips = opengpu_gallium_color_texture_attachment_format(templ->format, templ->target,
         templ->nr_samples, templ->nr_storage_samples, templ->bind) && opengpu_screen_fragment_textures(screen);
-    const bool depth_mips = (templ->format == PIPE_FORMAT_Z16_UNORM || templ->target == PIPE_TEXTURE_1D ||
-        templ->last_level || (templ->bind & PIPE_BIND_SAMPLER_VIEW)) &&
+    const bool depth_mips = (templ->format == PIPE_FORMAT_Z16_UNORM || opengpu_fp32_depth_format(templ->format) ||
+        templ->target == PIPE_TEXTURE_1D || templ->last_level || (templ->bind & PIPE_BIND_SAMPLER_VIEW)) &&
         opengpu_gallium_depth_texture_attachment_format(templ->format, templ->target,
             templ->nr_samples, templ->nr_storage_samples, templ->bind) &&
         opengpu_screen_fragment_textures(screen);
