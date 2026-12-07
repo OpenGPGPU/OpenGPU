@@ -1249,7 +1249,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                                  unsigned context, unsigned domain, bool cpu_preflight, bool attribute_capacity,
                                  enum patch_recipe patch, const struct feedback_link_case *feedback,
                                  bool feedback_append, enum joint_geometry_texture_recipe texture_recipe,
-                                 bool indexed_blend, bool advanced_blend, bool varying_capacity)
+                                 bool indexed_blend, bool advanced_blend, bool varying_capacity, bool sample_inputs)
 {
     const bool instanced_patches = getenv("OPENGPU_TEST_INSTANCED_PATCHES") != NULL;
     const unsigned advanced_mode = advanced_blend ? selected_advanced_blend_mode() : BLEND_NONE;
@@ -1273,7 +1273,9 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         compile_sources(pipe, sources, domain, input_vertices, MUTATE_NONE, false, level_index,
                         shaders, feedback, texture_recipe, NULL);
     struct opengpu_native_five_description shader;
-    assert(!opengpu_native_five_source_describe(source, &shader) && shader.fragment.metadata.abi_version == 10);
+    assert(!opengpu_native_five_source_describe(source, &shader) &&
+        shader.fragment.metadata.abi_version == (sample_inputs ? 7u : 10u) &&
+        shader.fragment.metadata.requires_sample_owner == sample_inputs);
     assert(shader.advanced_blend_modes == (advanced_mode ? 1u << advanced_mode : 0));
     assert(shader.fragment.metadata.writes_sample_mask &&
         shader.vertex_layout.attributes == attributes);
@@ -2747,6 +2749,10 @@ int main(int argc, char **argv)
     const bool gjp5_profile = checked_textures || blend_domain >= 0 || advanced_blend || varying_capacity;
     if (gjp5_profile && (gjp3_profile || gjp4_profile)) return 2;
     const bool cpu_preflight = full_patch_preflight || !strcmp(argv[2], "--cpu-preflight");
+    const bool sample_inputs = getenv("OPENGPU_TEST_JOINT_SAMPLE_INPUTS") != NULL;
+    if (sample_inputs && (ordinary_domain < 0 || !advanced_blend || cpu_preflight ||
+        getenv("OPENGPU_TEST_ADVANCED_BLEND_BARRIER") || getenv("OPENGPU_TEST_JOINT_THEN_SAMPLE")))
+        return 2;
     ordinary_compressed_fault = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT") != NULL;
     ordinary_compressed_recovery = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY") != NULL;
     const char *format_set = getenv("OPENGPU_TEST_COMPRESSED_FORMAT_SET");
@@ -2774,7 +2780,8 @@ int main(int argc, char **argv)
     else if (mixed_patch_run)
         patch = PATCH_MIXED;
     const bool abi10 = pixel_mask || gjp3_profile || gjp4_profile;
-    const unsigned version = gjp5_profile ? OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION :
+    const unsigned version = sample_inputs ? OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_VERSION :
+        gjp5_profile ? OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION :
         gjp4_profile || feedback ? OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION :
         abi10 ? OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION : 1;
     profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2], version, paired,
@@ -2807,7 +2814,7 @@ int main(int argc, char **argv)
         else
             submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight, attribute_capacity,
                 patch, feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append, texture_recipe,
-                blend_domain >= 0, advanced_blend, varying_capacity);
+                blend_domain >= 0, advanced_blend, varying_capacity, sample_inputs);
         if (ordinary_followup_sample) {
             const struct opengpu_native_sample_runtime *runtime = opengpu_screen_sample_runtime(screen);
             assert(runtime && opengpu_native_sample_center_coverage(&runtime->limits) && pipe->set_min_samples);

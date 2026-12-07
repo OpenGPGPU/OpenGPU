@@ -664,6 +664,31 @@ python3 -B scripts/native_sample_owner_controller.py --gallium-sample-qualifiers
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Sample inputs during a joint geometry draw
+
+GJP6 publishes the protected ABI7 fragment inputs alongside GSS6, GAB1 and
+the checked geometry and texture capabilities. Gallium selects ABI7 for a
+linked shader using sample inputs and selects ABI10 for a pixel-frequency
+shader. The two draw types use the same device discovery and shared texture
+pool.
+
+The compact dual-CU configuration elaborated with both routes. In Linux
+ASan/UBSan preflight, the original Mesa 4× PATCHES draw selected ABI7 and
+submitted Multiply with the original five shader GEMs. The same producer
+and modeled GJP6 discovery admitted the ABI10 pixel-frequency fixture.
+The GJP5 profile rejected the sample-qualified shader. DUT pixel and
+retirement qualification are pending for GJP6.
+
+```sh
+sbt -batch -J-Xmx9g -Dopengpu.productQualification=0 \
+  'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "elaborate sample inputs for checked joint geometry on the shared owner"'
+python3 -B scripts/prepare_joint_geometry_verilator.py --joint-sample-inputs \
+  --output "$DUT" --firtool "$FIRTOOL" --jobs 8 --build-memory-mib 32768
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" \
+  --ordinary-advanced-blend isoline --advanced-blend-equation multiply --joint-sample-inputs --timeout 10800
+```
+
 ## Public OpenGL sample coverage and resolve
 
 Mesa 22.3.6 compatibility contexts reported four supported samples on the

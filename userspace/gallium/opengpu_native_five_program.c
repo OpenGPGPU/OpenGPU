@@ -165,7 +165,13 @@ static struct opengpu_native_five_program *native_five_compile(struct pipe_conte
     }
     /* Validate original FS packets before inspecting their GENERIC semantics.
      * Final re-emission uses GS->FS prefix, independent of VS->TC. */
-    struct opengpu_native_fragment_config_v3 fs={128,16,4,1,sample_inputs,geometry_pixel_mask};
+    const bool sampled_fragment = sample_inputs &&
+        (captured.fragment.static_inputs & OPENGPU_FRAGMENT_V3_SAMPLE_INPUTS);
+    struct opengpu_native_fragment_config_v3 fs = {
+        .thread_capacity = 128, .varying_slots = 16, .color_slots = 4,
+        .geometry_transport = true, .sample_transport = sample_inputs,
+        .geometry_pixel_mask_transport = geometry_pixel_mask && !sampled_fragment,
+    };
     const struct opengpu_native_tess_texture_link *fragment_texture =
         captured.textures[4].samplers ? &captured.textures[4] : NULL;
     if(opengpu_native_fragment_compile_checked_texture_v3(tokens[4],captured.words[4],&captured.fragment,&fs,
@@ -299,7 +305,7 @@ struct opengpu_native_five_program *opengpu_native_five_compile_driver(struct pi
     int fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen));
     if (opengpu_native_joint_geometry_runtime_query(fd, &runtime))
         return NULL;
-    return native_five_compile(pipe, input, vertices, context, false, runtime.geometry_pixel_mask,
+    return native_five_compile(pipe, input, vertices, context, runtime.sample_inputs, runtime.geometry_pixel_mask,
         runtime.checked_textures,
         runtime.transform_feedback && input->feedback.buffers ? geometry_code : NULL);
 }

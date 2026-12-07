@@ -295,6 +295,7 @@ class JointGeometryLiveOracle(unittest.TestCase):
             profile_words(source, checked_textures=True, advanced_blend=True)
 
     def test_combined_discovery_requires_complete_ordered_sample_and_geometry_banks(self):
+        from native_joint_geometry_live_oracle import SAMPLE_INPUT_PROFILE
         from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_WORDS
 
         source = profile()
@@ -314,6 +315,18 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'exact joint sample profile'):
                     profile_words(source, **flags)
                 word['value'] ^= 1
+        with self.assertRaisesRegex(ValueError, 'differs from the selected RTL'):
+            profile_words(source, **flags, joint_sample_inputs=True)
+        two_routes = source['words'][:-4]
+        source['words'] = two_routes + [dict(address=0x600 + 4 * i, value=value)
+                                       for i, value in enumerate(SAMPLE_INPUT_PROFILE)]
+        sampled = profile_words(source, **flags, joint_sample_inputs=True)
+        self.assertEqual(sampled.words[:-4], verified.words[:-4])
+        with self.assertRaisesRegex(ValueError, 'differs from the selected RTL'):
+            profile_words(source, **flags, joint_sample_inputs=False)
+        source['words'][-3]['value'] ^= 1 << 9
+        with self.assertRaisesRegex(ValueError, 'exact joint sample profile'):
+            profile_words(source, **flags, joint_sample_inputs=True)
 
     def test_feedback_trace_binds_command_and_control_extent(self):
         def packet(opcode, record):
@@ -1655,6 +1668,22 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'unshaded sample or allocation guard'):
                     verify_advanced_blend_image(image, 'multiply', srgb)
                 image[offset] ^= 1
+
+    def test_advanced_blend_checks_distinct_joint_samples(self):
+        from native_joint_geometry_mesa_oracle import (
+            advanced_blend_clear, advanced_blend_sample, verify_advanced_blend_image,
+        )
+
+        sample_zero, sample_two = (advanced_blend_sample('multiply', False, sample=i) for i in (0, 2))
+        self.assertEqual(struct.unpack('<4f', sample_zero)[1:], (0.21875, 0.1875, 0.75))
+        self.assertEqual(struct.unpack('<4f', sample_two)[1:], (0.40625, 0.40625, 0.75))
+        image = bytearray((advanced_blend_clear(False) * 64).ljust(4096, b'\xa5'))
+        image[20 * 16:21 * 16] = sample_zero
+        image[22 * 16:23 * 16] = sample_two
+        verify_advanced_blend_image(image, 'multiply', False, joint_sample_inputs=True)
+        image[22 * 16:23 * 16] = sample_zero
+        with self.assertRaisesRegex(ValueError, 'sample 2 differs'):
+            verify_advanced_blend_image(image, 'multiply', False, joint_sample_inputs=True)
 
     def test_advanced_blend_barrier_requires_measured_pixels_and_disjoint_uploads(self):
         from native_joint_geometry_mesa_oracle import (

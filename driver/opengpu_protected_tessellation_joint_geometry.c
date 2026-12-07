@@ -153,6 +153,11 @@ bool opengpu_protected_tessellation_joint_geometry_profile_valid(
             return false;
         version = OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION;
     }
+    if (p->sample_inputs) {
+        if (!p->checked_textures || !p->advanced_blend)
+            return false;
+        version = OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_VERSION;
+    }
     return p->available && p->version == version &&
         !memcmp(p->provider,provider,sizeof(provider)) &&
         p->owner_resource_version==3 && p->payload_bytes==524288 && p->max_payload_bytes==69632 &&
@@ -160,8 +165,7 @@ bool opengpu_protected_tessellation_joint_geometry_profile_valid(
         p->lanes==16 && p->warps==8 && p->engines==4 &&
         p->owned_vertex_source && p->patch_zero_initialized && p->owned_patch_reads &&
         p->owned_tessellation_info && p->geometry_inputs && p->geometry_route && p->geometry_uniforms &&
-        p->joint_directory_route && p->whole_owner_retirement && p->scalar_fpu &&
-        !p->sample_inputs;
+        p->joint_directory_route && p->whole_owner_retirement && p->scalar_fpu;
 }
 static bool jg_view(u32 base,u64 limit,u64 bytes)
 {return !(base&63u) && limit==(u64)base+bytes && limit<=(1ULL<<32);}

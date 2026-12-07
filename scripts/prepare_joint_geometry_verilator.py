@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an assertion-enabled GJP5 replay executor from source."""
+"""Build an assertion-enabled checked joint geometry replay executor from source."""
 import argparse
 import fcntl
 import json
@@ -74,10 +74,11 @@ def bounded(command, memory_mib, timeout, log):
 
 
 def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *,
-            advanced_blend=False, sample_transport=False, build_timeout_seconds=None):
+            advanced_blend=False, sample_transport=False, joint_sample_inputs=False, build_timeout_seconds=None):
     require(out.is_relative_to(ROOT / '.artifacts'), 'GJP5 output must be inside this checkout’s .artifacts')
     require(jobs > 0 and min(build_memory_mib, verilation_memory_mib) > 0,
             'C++ jobs and verification memory limits must be positive')
+    sample_transport = sample_transport or joint_sample_inputs
     advanced_blend = advanced_blend or sample_transport
     if build_timeout_seconds is None:
         build_timeout_seconds = 14400 if advanced_blend else 6800
@@ -90,7 +91,8 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
     out.mkdir(parents=True)
 
     firrtl, rtl = out / 'host.fir', out / 'rtl'
-    host_profile = ('--joint-geometry-samples' if sample_transport else
+    host_profile = ('--joint-geometry-sample-inputs' if joint_sample_inputs else
+                    '--joint-geometry-samples' if sample_transport else
                     '--compact-joint-geometry-advanced-blend' if advanced_blend else
                     '--compact-joint-geometry-checked-textures')
     heap = '-J-Xmx6g' if advanced_blend else '-J-Xmx4g'
@@ -143,7 +145,7 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
                 any(name.endswith('.cpp') for name in generated), 'Verilator did not generate a usable GJP5 model')
         generation = target / 'generation.json'
         write_json(generation, dict(schema=GENERATION, head=revision, top=TOP, rtl=str(rtl), advanced_blend=advanced_blend,
-                                    sample_transport=sample_transport,
+                                    sample_transport=sample_transport, joint_sample_inputs=joint_sample_inputs,
                                     rtl_sha256=rtl_hashes, driver_sha256=driver, model_sha256=generated))
 
         command = [make, '-C', str(model), '-f', f'{PREFIX}.mk', '-f', str(driver_flags), f'-j{jobs}',
@@ -155,7 +157,7 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
         profile = target / 'profile.json'
         bounded([str(binary), '--probe-joint-geometry-profile', str(profile)], 4096, 180, out / 'probe.log')
         checked = profile_words(strict_json(regular(profile)), checked_textures=True, advanced_blend=advanced_blend,
-                                sample_transport=sample_transport)
+                                sample_transport=sample_transport, joint_sample_inputs=joint_sample_inputs)
         receipt = dict(schema=EXECUTOR, backend='verilator', head=revision, executable=str(binary),
                        executable_sha256=digest(binary), generation_sha256=digest(generation), profile_sha256=digest(profile))
         if sample_transport:
@@ -173,7 +175,8 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
         require(all(digest(regular(path)) == sha for path, sha in identities.items()),
                 'GJP5 Verilator build input changed during compilation')
         write_json(target / 'executor.json', receipt)
-    print(f'Verified GJP5 discovery from {binary}', flush=True)
+    profile_name = 'GJP6' if joint_sample_inputs else 'GJP5'
+    print(f'Verified {profile_name} discovery from {binary}', flush=True)
 
 
 def main():
@@ -191,10 +194,13 @@ def main():
     parser.add_argument('--advanced-blend', action='store_true')
     parser.add_argument('--sample-transport', action='store_true',
                         help='enable GSS6 and checked GJP5 on the 640x480 dual-CU model')
+    parser.add_argument('--joint-sample-inputs', action='store_true',
+                        help='enable GSS6 and GJP6 joint sample inputs on the 640x480 dual-CU model')
     args = parser.parse_args()
     prepare(args.output.resolve(), args.firtool.resolve(strict=True), args.sram_source.resolve(strict=True),
             args.jobs, args.build_memory_mib, args.verilation_memory_mib, advanced_blend=args.advanced_blend,
-            sample_transport=args.sample_transport, build_timeout_seconds=args.build_timeout_seconds)
+            sample_transport=args.sample_transport, joint_sample_inputs=args.joint_sample_inputs,
+            build_timeout_seconds=args.build_timeout_seconds)
 
 
 if __name__ == '__main__':

@@ -171,7 +171,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
                  tessellation_mode=None, paired_recovery=False, compressed_recovery=False,
                  indexed_blend=False, advanced_blend=None,
-                 advanced_srgb=False, advanced_barrier=False, polygon_offset=False):
+                 advanced_srgb=False, advanced_barrier=False, polygon_offset=False, joint_sample_inputs=False):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     if ordinary:
@@ -179,6 +179,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
     require(not indexed_blend or ordinary, 'indexed blend requires an ordinary Gallium draw')
     require(not advanced_blend or (ordinary and not indexed_blend and advanced_blend in ADVANCED_BLEND_EQUATIONS),
             'invalid advanced blend draw')
+    require(not joint_sample_inputs or (advanced_blend and not (advanced_srgb or advanced_barrier)),
+            'joint sample inputs require one floating-point advanced blend draw')
     if polygon_offset:
         require(ordinary_domain == 1 and tessellation_mode is None, 'polygon offset requires the ordinary triangle')
     if tessellation_mode is not None:
@@ -292,7 +294,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         if indexed_blend:
             rows[-1]['indexedBlend'] = True
         if advanced_blend:
-            rows[-1].update(advancedBlend=advanced_blend, advancedSrgb=advanced_srgb)
+            rows[-1].update(advancedBlend=advanced_blend, advancedSrgb=advanced_srgb,
+                            jointSampleInputs=joint_sample_inputs)
         if advanced_barrier:
             rows[-1]['framebufferBarrier'] = True
         if value.get('galliumInputs'):
@@ -1057,7 +1060,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             frame[110] == sample_mode and frame[299] == 2,
             'published frame changed the original viewport or layout')
     state = words(frame[292], 128)
-    require(state[0] == 0x47465301 and state[56] == (10 if pixel_mask or abi10_profile else 5) and
+    fragment_abi = 7 if row.get('jointSampleInputs', False) else (10 if pixel_mask or abi10_profile else 5)
+    require(state[0] == 0x47465301 and state[56] == fragment_abi and
             state[39] == sample_mode and state[118] == 1, 'published GFS lost its GS-linked ABI or sample mode')
     if indexed_blend:
         verify_indexed_blend_state(frame, state)
@@ -1748,10 +1752,12 @@ def advanced_hsl(mode, source, destination):
     return adjusted
 
 
-def advanced_blend_sample(mode, srgb, destination=None):
+def advanced_blend_sample(mode, srgb, destination=None, *, sample=None):
     signature = functools.reduce(operator.xor, STAGE_SUMS)
     red, = struct.unpack('<f', struct.pack('<I', 0x3e400000 | (signature & 7)))
-    source = (red, 0.375, 0.0625, 0.5)
+    green, blue = ((0.375, 0.0625) if sample is None else
+                   (0.375 if sample & 2 else 0.125, sample * 0.125))
+    source = (red, green, blue, 0.5)
     if destination is None:
         destination = advanced_blend_clear(srgb)
     destination = ((*map(srgb_to_linear, destination[:3]), destination[3] / 255)
@@ -1767,7 +1773,7 @@ def advanced_blend_sample(mode, srgb, destination=None):
     return bytes((*map(linear_to_srgb, mixed), round(alpha * 255))) if srgb else struct.pack('<4f', *mixed, alpha)
 
 
-def verify_advanced_blend_image(actual, mode, srgb, previous=None):
+def verify_advanced_blend_image(actual, mode, srgb, previous=None, *, joint_sample_inputs=False):
     clear = advanced_blend_clear(srgb)
     size = len(clear)
     samples = 4
@@ -1776,7 +1782,7 @@ def verify_advanced_blend_image(actual, mode, srgb, previous=None):
     for sample in (0, 2):
         offset = (pixel + sample) * size
         destination = previous[offset:offset + size] if previous is not None else clear
-        shaded = advanced_blend_sample(mode, srgb, destination)
+        shaded = advanced_blend_sample(mode, srgb, destination, sample=sample if joint_sample_inputs else None)
         observed = actual[offset:offset + size]
         if srgb:
             require(observed == shaded, f'advanced {mode} sRGB sample {sample} differs: {observed.hex()} != {shaded.hex()}')
@@ -1871,7 +1877,7 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                 elif (advanced_blend := row.get('advancedBlend')):
                     previous = before.read(start, end - start) if barrier and row['record'] else None
                     verify_advanced_blend_image(after.read(start, end - start), advanced_blend, row['advancedSrgb'],
-                                                previous)
+                                                previous, joint_sample_inputs=row.get('jointSampleInputs', False))
                     continue
                 else:
                     expected = expected_image(index, vertex_xor=row.get('vertexXor', 0),

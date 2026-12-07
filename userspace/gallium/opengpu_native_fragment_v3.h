@@ -10,6 +10,7 @@ struct opengpu_native_tess_texture_link;
  * reflection/container. Requirements describe compilation, never permission. */
 #define OPENGPU_FRAGMENT_GEOMETRY_LAYER 128u
 #define OPENGPU_FRAGMENT_POINT_COORD 32u
+#define OPENGPU_FRAGMENT_V3_SAMPLE_INPUTS (1u | 2u | 512u)
 struct opengpu_native_fragment_reflection_v3 {
     uint32_t version,essl_version,linked_geometry,static_inputs,color_types[4];
     uint32_t advanced_blend_modes;

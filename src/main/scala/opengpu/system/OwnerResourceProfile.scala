@@ -101,6 +101,8 @@ object OwnerResourceProfile {
     jointGeometryFeedback = true,
     jointGeometryCheckedTextures = true
   )
+  val sampleShadedJointGeometryStage: NativeAlignmentHostConfig =
+    sampleJointGeometryStage.copy(tessellationSampleShading = true)
 
   val imageFloatStageId = id + "-image-float-stage"
   val imageFloatStageName = "geometry-compute-sample-image-float"

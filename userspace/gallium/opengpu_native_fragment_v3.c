@@ -13,7 +13,7 @@ int opengpu_native_fragment_metadata_init_v3(const struct opengpu_native_fragmen
        (r->advanced_blend_modes&~(OPENGPU_NATIVE_ADVANCED_BLEND_EQUATIONS<<1))||
        c->thread_capacity!=128||c->varying_slots>16||
        c->color_slots>4||c->geometry_transport!=1||c->sample_transport>1||c->geometry_pixel_mask_transport>1)return -1;
-    m.requires_sample_owner=!!(r->static_inputs&(1u|2u|512u));
+    m.requires_sample_owner=!!(r->static_inputs&OPENGPU_FRAGMENT_V3_SAMPLE_INPUTS);
     if((m.requires_sample_owner&&!c->sample_transport)||
        (m.requires_sample_owner&&c->geometry_pixel_mask_transport))return -1;
     m.abi_version=c->geometry_pixel_mask_transport?10:m.requires_sample_owner?7:5;
@@ -35,7 +35,7 @@ int opengpu_native_fragment_metadata_valid_v3(const struct opengpu_native_fragme
        m->prefix_bytes!=(m->input_arrays+4*m->color_slots+2)*512||
        m->requires_primitive_owner||m->requires_geometry_owner!=1||
        m->requires_sample_owner!=(uint32_t)(m->abi_version==7)||
-       m->requires_sample_owner!=!!(m->static_inputs&(1u|2u|512u))||
+       m->requires_sample_owner!=!!(m->static_inputs&OPENGPU_FRAGMENT_V3_SAMPLE_INPUTS)||
        (m->static_inputs&~INPUT_BITS)||(m->used_sysvals&~INPUT_BITS)||
        ((m->used_sysvals&(1u|2u))&&m->abi_version!=7)||
        ((m->used_sysvals&~16u)&~m->static_inputs)||
