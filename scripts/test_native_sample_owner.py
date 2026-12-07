@@ -54,6 +54,24 @@ class SampleProtocolTests(unittest.TestCase):
         self.assertEqual(public_gl_sample_rate_resolve_pixel(2), bytes((32, 32, 32, 128)))
         self.assertEqual(public_gl_sample_rate_resolve_pixel(4), bytes((32, 64, 80, 128)))
 
+    def test_public_gles_interpolation_at_partially_covered_pixels(self):
+        from native_sample_owner_oracle import public_gles_interpolation_pixel, resolve_rgba8_pixel
+
+        clear = (0, 0, 0, 0)
+        # At (0,0), the left edge leaves samples 1 and 3. The centroid must move
+        # off the uncovered pixel center, and the explicit offset changes with Y.
+        center_sample_centroid = bytes((*clear, 16, 24, 24, 255, *clear, 16, 24, 24, 255))
+        self.assertEqual(public_gles_interpolation_pixel(0, 0, 0, 4), center_sample_centroid)
+        self.assertEqual(public_gles_interpolation_pixel(1, 0, 0, 4),
+                         bytes((*clear, 24, 8, 14, 255, *clear, 24, 8, 22, 255)))
+        self.assertEqual(public_gles_interpolation_pixel(2, 0, 0, 4),
+                         bytes((*clear, 191, 64, 159, 32, *clear, 191, 191, 223, 128)))
+        self.assertEqual(public_gles_interpolation_pixel(3, 0, 0, 4),
+                         bytes((*clear, 16, 8, 8, 255, *clear, 16, 24, 8, 255)))
+        self.assertEqual(resolve_rgba8_pixel(center_sample_centroid, 4), bytes((8, 12, 12, 128)))
+        self.assertEqual(public_gles_interpolation_pixel(4, 1, 0, 4),
+                         struct.pack('<4I', 0x5a800000, 0x5a800000, 0x5affffff, 0x5a800000))
+
     def test_shared_bridge_binds_both_observations(self):
         for joint_sample_inputs, magic in ((False, 0x474a5005), (True, 0x474a5006)):
             with self.subTest(joint_sample_inputs=joint_sample_inputs):
