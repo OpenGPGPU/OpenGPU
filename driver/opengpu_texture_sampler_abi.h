@@ -3,7 +3,11 @@
  * This is a resolved sampler-state record, not a native feature advertisement. */
 #ifndef OPENGPU_TEXTURE_SAMPLER_ABI_H
 #define OPENGPU_TEXTURE_SAMPLER_ABI_H
+#ifdef __KERNEL__
+#include <linux/types.h>
+#else
 #include <stdint.h>
+#endif
 
 #define OPENGPU_TEXTURE_SAMPLER_MAGIC 0x47585301u
 #define OPENGPU_TEXTURE_SAMPLER_VERSION 1u
