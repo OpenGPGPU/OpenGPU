@@ -10,6 +10,8 @@ layout(location=0) out vec4 sampleInfo;
 layout(location=1) out vec4 interpolated;
 void main() {
     sampleInfo = vec4(float(gl_SampleMaskIn[0]) * 0.0625, gl_SamplePosition, 1.0);
-    interpolated = vec4(centerValue.x, sampleValue.x, centroidValue.x,
-                        interpolateAtOffset(centroidValue, vec2(0.0)).y);
+    float selectedX = interpolateAtSample(centerValue, gl_SampleID & 2).x;
+    vec2 offset = vec2(0.0, (gl_SamplePosition.y - 0.5) * 0.5);
+    interpolated = vec4(centerValue.x, sampleValue.x + 2.0 * selectedX, centroidValue.x,
+                        interpolateAtOffset(centroidValue, offset).y);
 }
