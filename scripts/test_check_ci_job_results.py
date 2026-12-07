@@ -18,7 +18,7 @@ SCRIPT = Path(__file__).with_name("check_ci_job_results.sh")
 
 class RequiredJobsTest(unittest.TestCase):
     def run_gate(self, **values):
-        keys = ("SNAPSHOT_CURRENT", "CHECKS_RESULT", "SELECTED", "UNIT_RESULT",
+        keys = ("SNAPSHOT_CURRENT", "HOST_TESTS_RESULT", "CHECKS_RESULT", "SELECTED", "UNIT_RESULT",
                 "AFFECTED", "PARTITIONS", "AFFECTED_RESULT")
         env = {key: value for key, value in os.environ.items() if key not in keys}
         env.update(values)
@@ -38,14 +38,14 @@ class RequiredJobsTest(unittest.TestCase):
             for checks, unit, changed in itertools.product(statuses, repeat=3):
                 with self.subTest(selected=selected, checks=checks, unit=unit, changed=changed):
                     self.assertEqual(self.run_gate(
-                        SNAPSHOT_CURRENT="true", CHECKS_RESULT=checks, SELECTED=selected,
+                        SNAPSHOT_CURRENT="true", HOST_TESTS_RESULT="success", CHECKS_RESULT=checks, SELECTED=selected,
                         UNIT_RESULT=unit, AFFECTED=affected, PARTITIONS=partitions,
                         AFFECTED_RESULT=changed),
                         (checks, unit, changed) ==
                         ("success", required_unit, required_affected))
 
     def test_current_snapshot_and_complete_selection_are_required(self):
-        valid = dict(SNAPSHOT_CURRENT="true", CHECKS_RESULT="success", SELECTED="ALL",
+        valid = dict(SNAPSHOT_CURRENT="true", HOST_TESTS_RESULT="success", CHECKS_RESULT="success", SELECTED="ALL",
                      UNIT_RESULT="success", AFFECTED='["Spec"]',
                      PARTITIONS='[{"id":"Spec"}]', AFFECTED_RESULT="success")
         for key in valid:
@@ -55,6 +55,8 @@ class RequiredJobsTest(unittest.TestCase):
                 self.assertFalse(self.run_gate(**missing))
         for stale in ("false", ""):
             self.assertFalse(self.run_gate(**(valid | {"SNAPSHOT_CURRENT": stale})))
+        for failed_host in ("failure", "cancelled", "skipped", ""):
+            self.assertFalse(self.run_gate(**(valid | {"HOST_TESTS_RESULT": failed_host})))
         self.assertFalse(self.run_gate(**(valid | {"PARTITIONS": "[]"})))
         self.assertFalse(self.run_gate(**(valid | {"AFFECTED": "[]"})))
 
@@ -121,7 +123,19 @@ const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
                 self.assertLess(checkout, script.start())
                 self.assertIn("ref: ${{ github.sha }}", body[checkout:script.start()])
             checked.add(name)
-        self.assertEqual(checked, {"lint-fix", "checks", "unit-tests", "affected-tests", "ci-ok"})
+        self.assertEqual(checked, {"lint-fix", "host-tests", "checks", "unit-tests", "affected-tests", "ci-ok"})
+
+    def test_host_tests_run_in_parallel_and_remain_required(self):
+        workflow = (SCRIPT.parents[1] / ".github/workflows/scala_test.yml").read_text()
+        host, checks = workflow.split("\n  host-tests:\n", 1)[1].split("\n  checks:\n", 1)
+        checks = checks.split("\n  unit-tests:\n", 1)[0]
+        self.assertIn("needs: [lint-fix]", host)
+        self.assertIn("needs: [lint-fix]", checks)
+        self.assertIn("bash scripts/test_scripts.sh", host)
+        self.assertNotIn("bash scripts/test_scripts.sh", checks)
+        gate = workflow.split("\n  ci-ok:\n", 1)[1]
+        self.assertIn("needs: [host-tests, checks, unit-tests, affected-tests]", gate)
+        self.assertIn("HOST_TESTS_RESULT: ${{ needs.host-tests.result }}", gate)
 
     def test_host_only_affected_cases_enable_compilation_and_registration(self):
         from changed_test_suites import changed_suites
