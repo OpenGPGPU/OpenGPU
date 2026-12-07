@@ -12,8 +12,10 @@ STATE_TRACKER = Path("src/mesa/state_tracker")
 PATCH = ROOT / "scripts/patches/mesa-22.3.6-gles-default-uniforms.patch"
 PUBLIC_BLOCK_PATCH = ROOT / "scripts/patches/mesa-22.3.6-public-uniform-blocks.patch"
 SAMPLE_SHADING_PATCH = ROOT / "scripts/patches/mesa-22.3.6-sample-shading-version.patch"
+CONTEXT_SAMPLE_SHADING_PATCH = ROOT / "scripts/patches/mesa-22.3.6-sample-shading-context.patch"
 ES_SAMPLE_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-sample-interpolation.patch"
 GLES_EXTENSIONS_POSTIMAGE = "d54748cc67f34677826814333aac2e44f415073b48321e90f5f22a60a3c4aa0d"
+GLES_CONTEXT_POSTIMAGE = "a7c7c9dd336763110c1aa39777daaf8473be0adcc15f646d6a21fbba8c497b03"
 PUBLIC_BLOCKS_POSTIMAGE = "08ec2d242a18dee68d1e3fc42119d02fa05c22ca3b9f3a059d5b7d8ca9fda819"
 SAMPLE_SHADING_POSTIMAGE = "723b9260c8cc64648df891c647239defc5b953c6007d8e345d0f1016da50b21e"
 SOURCES = {
@@ -23,7 +25,7 @@ SOURCES = {
     ),
     "st_context.c": (
         "690cddc458c9e92772a9cf938d7032c514600c4e802b184daba1dfe6e5f97c9f",
-        "a7c7c9dd336763110c1aa39777daaf8473be0adcc15f646d6a21fbba8c497b03",
+        "ce38b5964e50cc5c7c9246032c473f471f20f9f311fd21f3a8b4e155cdefec10",
     ),
     "st_manager.c": (
         "af90fd27ea3aa59f6f63a58f2618e7c241e07857694ddc74b8ab8611f86c9286",
@@ -33,6 +35,10 @@ SOURCES = {
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
         "b3144692f323f1af6649c2230cf236101f85b23ad148cc495dbdcfd9e758d5db",
     ),
+}
+PRIOR_POSTIMAGES = {
+    "st_context.c": (GLES_CONTEXT_POSTIMAGE,),
+    "st_extensions.c": (GLES_EXTENSIONS_POSTIMAGE, PUBLIC_BLOCKS_POSTIMAGE, SAMPLE_SHADING_POSTIMAGE),
 }
 
 
@@ -51,10 +57,7 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         path = STATE_TRACKER / name
         data = (mesa / path).read_bytes()
         digest = hashlib.sha256(data).hexdigest()
-        prior_stage = name == "st_extensions.c" and digest in (
-            GLES_EXTENSIONS_POSTIMAGE, PUBLIC_BLOCKS_POSTIMAGE, SAMPLE_SHADING_POSTIMAGE
-        )
-        if digest not in (before, after) and not prior_stage:
+        if digest not in (before, after, *PRIOR_POSTIMAGES.get(name, ())):
             raise ValueError(f"unexpected Mesa source for {path}, SHA-256 {digest}")
         if digest == before:
             pending.append(str(path))
@@ -77,6 +80,9 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, SAMPLE_SHADING_PATCH.read_text())
     if hashlib.sha256(extensions.read_bytes()).hexdigest() == SAMPLE_SHADING_POSTIMAGE:
         apply_patch(target, ES_SAMPLE_PATCH.read_text())
+    context = target / STATE_TRACKER / "st_context.c"
+    if hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE:
+        apply_patch(target, CONTEXT_SAMPLE_SHADING_PATCH.read_text())
     for name, (_, after) in SOURCES.items():
         path = target / STATE_TRACKER / name
         if hashlib.sha256(path.read_bytes()).hexdigest() != after:

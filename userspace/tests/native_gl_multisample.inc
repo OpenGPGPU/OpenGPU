@@ -400,6 +400,13 @@ static int sample_extension_get_param(struct pipe_screen *screen, enum pipe_cap 
     }
 }
 
+static int sample_context_get_param(struct pipe_screen *screen, enum pipe_cap cap)
+{
+    if (cap == PIPE_CAP_TEXTURE_SHADOW_MAP || cap == PIPE_CAP_MAX_RENDER_TARGETS)
+        return 1;
+    return sample_extension_get_param(screen, cap);
+}
+
 /* Test state-tracker selection directly. Modeled language caps here do not
  * create an API context or stand in for the real public shader replay. */
 static int public_sample_extension_preflight(const char *path)
@@ -425,17 +432,31 @@ static int public_sample_extension_preflight(const char *path)
         struct gl_extensions extensions = {0};
         struct st_config_options options = {0};
         sample_extension_case = expected;
-        st_init_limits(screen, &constants, &extensions);
+        st_init_limits(screen, &constants, &extensions, expected->api);
         st_init_extensions(screen, &constants, &extensions, &options, expected->api);
         assert(extensions.ARB_sample_shading == expected->arb_sample_shading);
         assert(extensions.ARB_gpu_shader5 == expected->gpu_shader5);
         assert(extensions.OES_sample_variables == expected->oes_bundle);
     }
+    /* One render target keeps the modeled context on GL 2.x and GLSL 1.20. */
+    sample_extension_case = &cases[1];
+    screen->get_param = sample_context_get_param;
+    struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
+    struct st_context_attribs attribs = {.profile = ST_PROFILE_DEFAULT, .major = 2};
+    enum st_context_error error = ST_CONTEXT_SUCCESS;
+    struct st_context_iface *context = st_api_create_context(&manager, &attribs, &error, NULL);
+    assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
+    assert(!strncmp((const char *)glGetString(GL_VERSION), "2.", 2));
+    assert(!strcmp((const char *)glGetString(GL_SHADING_LANGUAGE_VERSION), "1.20"));
+    assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_sample_shading"));
+    assert(st_api_make_current(NULL, NULL, NULL));
+    context->destroy(context);
+    manager.destroy(&manager);
     screen->get_param = sample_original_get_param;
     screen->destroy(screen);
     native_kernel_profile_destroy(profile);
     no_leaks();
-    puts("Mesa sample extension selection passed GLSL/ESSL floors, explicit interpolation and legacy caps.");
+    puts("Mesa sample extension selection and negotiated desktop GLSL limits passed.");
     return 0;
 }
 

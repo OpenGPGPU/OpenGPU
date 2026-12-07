@@ -493,13 +493,14 @@ ES 3.0 and GLSL ES 3.00. [Desktop sample shading specification](https://registry
 
 With a modeled combined discovery table, the public Mesa 22.3.6 contexts
 reported desktop OpenGL 1.3 with GLSL 1.20 and OpenGL ES 2.0. The desktop
-sample-rate fixture exits with status 2 at that language level. Mesa's
-desktop OpenGL version calculation first checks shadow comparison and then
-occlusion queries. The Gallium query creation callback currently rejects
-queries. The 2× center-coverage and D16
-draw-and-compare fixtures passed protected submission and modeled retirement
-with both capabilities visible. GLES 3.0 negotiation still requires format,
-texture LOD, texture array and transform feedback support, among other checks.
+sample-rate fixture exits with status 2 at that language level. The desktop
+version calculation checks the Gallium shadow comparison capability. The
+sample extension preflight also creates an OpenGL 2.0 context using modeled
+shadow comparison and a GLSL 1.30 driver limit. Mesa negotiates GLSL 1.20 in
+that context. The final version check keeps sample shading disabled at that
+language level. The Gallium query creation callback currently rejects
+queries. GLES 3.0 negotiation still requires format, texture LOD, texture
+array and transform feedback support, among other checks.
 The pinned Mesa state tracker can select the three OES sample extensions
 from GSS6's sample shading, sample variables and explicit interpolation.
 The CPU capability matrix verified selection with modeled ESSL 3.00 and
@@ -516,8 +517,9 @@ also reads back the original attachment at 1× or its scissored resolve at
 2× or 4×. Use `--public-gl-sample-rate --samples COUNT` with a bridge running
 `native-gl-vertex --multisample-rate COUNT {ipc}/profile.bin {ipc}`.
 
-A diagnostic supplied a test-only GLSL 1.30 capability and reused the
-assertion-enabled dual-CU GSS6 model at `3dc1bacc4`. The original 4× OpenGL
+An earlier implementation diagnostic supplied a test-only GLSL 1.30
+capability and reused the assertion-enabled dual-CU GSS6 model at
+`3dc1bacc4`. The original 4× OpenGL
 draw and resolve used one context. Both commands retired, and the sample
 inputs, output mask, color and depth images, allocation guards, all 36 API
 readback pixels and context cleanup matched. The public capability check
