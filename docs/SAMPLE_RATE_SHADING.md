@@ -742,8 +742,13 @@ fixture also passed host preflight with a nonconstant smooth varying and
 the original code for center, dynamic sample and dynamic offset
 interpolation. The protected path rejected the same shader with an absent
 or unknown interpolation version. The prepared geometry component executed all four
-interpolation instructions with geometry builtins. Full DUT pixel and
-retirement qualification remain pending for GJP6.
+interpolation instructions with geometry builtins.
+
+The assertion-enabled two-CU GSS6/GJP6 executable from `9dd42fade` replayed
+both original Gallium draws in one protected context. The ABI7 isoline
+PATCHES draw retired in 103,805 service cycles and the ordinary 4× draw
+retired in 43,739. Independent pixels, the retained original GEMs, allocation
+guards, retirement and acknowledged cleanup all matched.
 
 ```sh
 sbt -batch -J-Xmx9g -Dopengpu.productQualification=0 \
@@ -770,14 +775,21 @@ Linux ASan/UBSan preflight with modeled GJP6 discovery verified all
 three variants and checked program reuse as the minimum changed.
 The protected submission contained the selected ABI7 program and
 retained the original five Mesa shader GEMs in private RX. The original
-shader-qualifier recipe passed the same source checks. DUT pixels for the
-minimum-sample recipe remain pending.
+shader-qualifier recipe passed the same source checks.
 
-Use the shared GJP6 executable above with `--joint-sample-inputs minimum`
-to check the sample-dependent colors of a 4×4 triangle. The producer
-first changes the rate and interpolation state on the same shader.
-The image oracle checks the two shaded samples at each covered pixel,
-the untouched samples and the allocation guard.
+The dual-CU GSS6/GJP6 executable from `9dd42fade` passed the original
+Mesa isoline PATCHES minimum-sample recipe from `8e2cbba4b`. The producer
+changed the rate and interpolation state on the same linked shader before
+submitting. The draw retired in 86,431 service cycles. The oracle matched
+the two shaded samples at each covered pixel of the 4×4 fixture, untouched
+samples, Multiply blending, allocation guards and acknowledged cleanup.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" \
+  --ordinary-advanced-blend isoline --advanced-blend-equation multiply \
+  --joint-sample-inputs minimum --timeout 10800
+```
 
 For host preflight, build the fixture with `scripts/test_native_five.py
 --joint-geometry-producer --sanitize --geometry-pixel-mask
