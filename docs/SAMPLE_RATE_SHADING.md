@@ -551,12 +551,12 @@ attachments and the protected resolve submission at 2× and 4×. The GLES
 blit uses identical source and destination rectangles and clips the last
 row with scissor.
 
-The assertion-enabled dual-CU GSS6/GJP6 model at `bd1dfe20b` passed the 4×
-GLES draw and resolve in one protected context. Independent checks matched
-the original fragment outputs in all four RGBA8 attachments, packed D24S8,
-the scissored resolve, allocation guards and all API readback pixels.
-Both commands retired and context cleanup was acknowledged. The 1× and 2×
-GLES device checks are pending.
+The assertion-enabled dual-CU GSS6/GJP6 model at `bd1dfe20b` passed the
+original GLES draw at 1×, 2× and 4×. Independent checks matched the sample
+inputs, shader mask, all four RGBA8 attachments, packed D24S8 and allocation
+guards. GLES read back the original attachment at 1× and the scissored
+resolve at 2× and 4×. Each case verified device retirement and acknowledged
+context cleanup.
 [Producer setup](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes) · [Combined profile](INDEXED_DRAW_BUFFER_BLEND.md#public-opengl-indexed-blend)
 
 ```sh
@@ -612,7 +612,8 @@ The standalone Mesa compiler also linked the mixed interpolation pair with
 the OES extensions under ESSL 3.00. Linux ASan/UBSan preflight passed its
 protected Gallium submissions at 1×, 2× and 4× and the forced 4× variant.
 This exercises the ESSL 3.00 shader and protected CPU admission. Public
-GLES context negotiation remains pending.
+GLES context negotiation and device execution passed in the default Mesa
+tests described above.
 
 Use the Gallium producer from the preceding section and the combined
 `joint-samples.bin` profile.
@@ -884,11 +885,12 @@ scissored GLES resolve at 2× and 4×.
 The 4×4 triangle starts at window X = 5/8. The center of the first column
 lies outside the primitive, while the high-X samples lie inside it.
 Separate channels expose the center, sample and centroid locations, an
-explicitly selected sample and a position-dependent offset. The 4× replay
-on the assertion-enabled dual-CU GSS6/GJP6 model at `bd1dfe20b` matched all
-four color attachments, packed depth, GLES resolve readback, and allocation
-guards. The draw and resolve retired in one context and cleanup was
-acknowledged. The 1× and 2× device checks are pending.
+explicitly selected sample and a position-dependent offset. The 1×, 2× and
+4× replays on the assertion-enabled dual-CU GSS6/GJP6 model at `bd1dfe20b`
+matched all four color attachments, packed depth and allocation guards.
+GLES read back the original attachment at 1× and the scissored resolve
+at 2× and 4×. The original commands retired and each case acknowledged
+context cleanup.
 
 ```sh
 for samples in 1 2 4; do
