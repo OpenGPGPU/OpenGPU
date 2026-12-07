@@ -607,8 +607,13 @@ discovery and protected capture for ordinary and geometry draws, and the
 Mesa emitter retained mixed linear, flat and perspective inputs for both
 ABI4 and ABI6. The original Mesa ESSL screen-linear and perspective shader
 pair then passed protected CPU admission at 1×, 2× and 4×. The check
-matched the exact mask emitted for the linked component locations. Device
-image checks and default public context negotiation remain pending.
+matched the exact mask emitted for the linked component locations.
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `2d3ab0a05` passed
+device replay at 1×, 2× and 4×. The original Gallium draw matched the
+independent screen-linear, perspective and flat pixel reference, both
+color targets, D24S8, allocation guards, GNY2 and acknowledged cleanup.
+Default public context negotiation remains pending.
 [GLSL 1.30, interpolation qualifiers](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.1.30.pdf) · [OpenGL primitive clipping](https://registry.khronos.org/OpenGL/specs/gl/glspec45.core.pdf)
 
 ```sh
@@ -1175,6 +1180,12 @@ select linear `LEQUAL` and `GEQUAL` on 1D and 2D D16 textures. All four cases
 verified the sampler state, original renderable mip and protected submissions.
 The 1D path uses a one-row descriptor and also passed a nearest framebuffer
 blit into mip 1. The fixture supplies Mesa's shadow capability for this check.
+All four cases passed the device replay with the same fixture capability on
+the GSS6/GJP6 executable at `2d3ab0a05`. The existing D24 and clamp cases
+and the 1×, 2× and 4× screen-linear cases reused that executable. All 13
+replays matched their independent pixel references and passed the allocation,
+retirement and context-cleanup checks.
+
 Device readback through default capability negotiation remains pending for
 these four cases. Public per-sample shader interfaces and 640×480 at 60 FPS
 also remain pending.
@@ -1244,7 +1255,10 @@ bind the same GEM with the existing D24 attachment and texture formats.
 Linux ASan/UBSan preflight passed all four D24 target and comparison
 combinations. The fixture uses Mesa's shadow capability for these checks
 and verified the original depth blit, OpenGL sampler parameters, protected
-submissions and modeled retirement. It separately passed the D16 paths.
+submissions and modeled retirement. On the same GSS6/GJP6 model at
+`2d3ab0a05`, the four D24 draws using this fixture matched the original
+mip, pixel readback, allocation guards, both GNY2 completions and
+acknowledged context cleanup.
 The default context with modeled fixed-depth filtering also passed the
 1D and 2D D16 and D24 combinations for `LEQUAL` and `GEQUAL`, including
 the two legacy clamp fixtures with mip selection. For device readback with
@@ -1278,7 +1292,9 @@ border in the linear comparison. [OpenGL 2.1 texture wrap and filtering](https:/
 Linux ASan/UBSan preflight passed the D16 1D `GEQUAL` and D24 2D `LEQUAL`
 cases with the fixture's Mesa shadow capability. It checked the original
 GEM, both mip offsets, the border color, and protected submission and modeled
-retirement. Device pixel readback for these clamp cases remains pending.
+retirement. Both clamp cases passed device readback in this fixture on the
+GSS6/GJP6 model at `2d3ab0a05`. The replay checked the original mip chain,
+border tap, independently expected colors, allocation guards and cleanup.
 
 ```sh
 "$OUT/producer/native-gl-vertex" --depth-texture-public-1d gequal clamp "$OUT/joint-samples.bin"
