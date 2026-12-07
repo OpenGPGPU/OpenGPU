@@ -93,13 +93,10 @@ bool opengpu_screen_fragment_textures(struct pipe_screen *screen)
 
 int opengpu_native_color_format(enum pipe_format format)
 {
-    switch (format) {
-    case PIPE_FORMAT_R8G8B8A8_UNORM: return OPENGPU_TEXTURE_FORMAT_RGBA8;
-    case PIPE_FORMAT_R8G8B8A8_SRGB: return OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8;
-    case PIPE_FORMAT_R32G32B32A32_UINT: return OPENGPU_TEXTURE_FORMAT_RGBA32UI;
-    case PIPE_FORMAT_R32G32B32A32_FLOAT: return OPENGPU_TEXTURE_FORMAT_RGBA32F;
-    default: return -1;
-    }
+    if (format == PIPE_FORMAT_R8G8B8A8_UNORM || format == PIPE_FORMAT_R32G32B32A32_UINT ||
+        opengpu_gallium_color_mip_format(format))
+        return opengpu_buffer_sampler_format(format);
+    return -1;
 }
 
 int opengpu_native_depth_format(enum pipe_format format)
@@ -186,6 +183,9 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
     case PIPE_CAP_CONDITIONAL_RENDER:
         return opengpu_screen_sample_runtime(screen) &&
             pipe_opengpu_screen_native_visibility_query(oscreen(screen)->gpu);
+    case PIPE_CAP_TEXTURE_FLOAT_LINEAR:
+    case PIPE_CAP_TEXTURE_HALF_FLOAT_LINEAR:
+        return opengpu_screen_fragment_textures(screen);
     case PIPE_CAP_VS_INSTANCEID:
     case PIPE_CAP_MIXED_FRAMEBUFFER_SIZES:
         return opengpu_screen_sample_runtime(screen) != NULL;
@@ -483,7 +483,7 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
         return opengpu_screen_fragment_textures(screen) &&
             opengpu_gallium_depth_texture_attachment_format(format, target, sample_count,
                 storage_sample_count, bindings);
-    if (opengpu_gallium_srgb_texture_attachment_format(format, target, sample_count,
+    if (opengpu_gallium_color_texture_attachment_format(format, target, sample_count,
             storage_sample_count, bindings) && opengpu_screen_fragment_textures(screen))
         return true;
     if (sample_count > 1 && opengpu_screen_joint_textures(screen) &&
@@ -608,14 +608,14 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     const struct opengpu_native_frame_limits *limits = native_attachment_limits(screen, templ->format,
         templ->nr_samples, templ->bind);
-    const bool srgb_mips = opengpu_gallium_srgb_texture_attachment_format(templ->format, templ->target,
+    const bool color_mips = opengpu_gallium_color_texture_attachment_format(templ->format, templ->target,
         templ->nr_samples, templ->nr_storage_samples, templ->bind) && opengpu_screen_fragment_textures(screen);
     const bool depth_mips = (templ->format == PIPE_FORMAT_Z16_UNORM || templ->target == PIPE_TEXTURE_1D ||
         templ->last_level || (templ->bind & PIPE_BIND_SAMPLER_VIEW)) &&
         opengpu_gallium_depth_texture_attachment_format(templ->format, templ->target,
             templ->nr_samples, templ->nr_storage_samples, templ->bind) &&
         opengpu_screen_fragment_textures(screen);
-    if (limits && !srgb_mips) {
+    if (limits && !color_mips) {
         const int depth_format = opengpu_native_depth_format(templ->format);
         int format = depth_format >= 0 ? depth_format : opengpu_native_color_format(templ->format);
         if (format < 0)
@@ -633,12 +633,12 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
         bytes = image.bytes;
     } else if (opengpu_gallium_sampled_mip_format(templ->format, templ->target,
                    templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
-               depth_mips || srgb_mips) {
+               depth_mips || color_mips) {
         if (!screen_is_format_supported(screen, templ->format, templ->target,
                 templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
             !opengpu_gallium_sampled_mip_layout(templ, &image))
             return NULL;
-        joint_color = srgb_mips;
+        joint_color = color_mips;
         joint_depth = !!(templ->bind & PIPE_BIND_DEPTH_STENCIL);
         bytes = image.bytes;
     } else

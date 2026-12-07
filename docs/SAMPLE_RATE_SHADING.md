@@ -1082,6 +1082,24 @@ python3 -B scripts/test_gallium_resource_shapes.py
 sbt 'testOnly opengpu.graphics.TextureImageLevelSampleUnitSpec -- -z "sample all storage kinds"'
 ```
 
+### Public OpenGL floating-point texture views
+
+Native 1D and 2D floating-point mip layouts use the existing binary16 and
+binary32 formats with one to four components. A sampled render target
+shares the same GEM, mip offset and row pitch with its sampler view.
+Gallium reports float and half-float linear filtering on the checked
+fragment texture transport. Mesa exposed desktop `ARB_texture_float` and
+the GLES float, half-float and corresponding linear-filtering extensions.
+
+The Linux ASan/UBSan preflight cleared one pixel of a public 2D
+`GL_RGBA16F` or `GL_RGBA32F` attachment at mip 1, then submitted a
+linear-filtered draw from that mip. The original typed values matched,
+including the negative and greater-than-one components of adjacent
+texels. The CPU peer modeled draw retirement. A complete public draw
+replay on the device remains pending.
+
+Use the same `--visibility-preflight` command as the sRGB check.
+
 ### Rendered D16 texture comparison
 
 Gallium uses the same pitched allocation for an ordinary single-sample 2D

@@ -2759,7 +2759,7 @@ static struct pipe_surface *create_surface(struct pipe_context *ctx,
     const struct opengpu_resource *image = opengpu_resource(resource);
     native_attachment = image->joint_color || image->joint_depth;
     mip_attachment = (image->joint_depth && opengpu_gallium_depth_texture_format(resource->format) >= 0) ||
-        (image->joint_color && resource->format == PIPE_FORMAT_R8G8B8A8_SRGB && resource->nr_samples <= 1);
+        (image->joint_color && opengpu_gallium_color_mip_format(resource->format) && resource->nr_samples <= 1);
 #endif
     if (templ->format != resource->format &&
         !(native_attachment && resource->format == PIPE_FORMAT_R8G8B8A8_SRGB &&

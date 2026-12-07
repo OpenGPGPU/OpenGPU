@@ -116,32 +116,54 @@ static void check_graphics_resource_limits(void)
     }
 }
 
-static void check_srgb_mip_layout(void)
+static void check_color_mip_layouts(void)
 {
     struct opengpu_screen screen = {.sample_frame = {.width = 640}};
     struct pipe_resource info = {
-        .format = PIPE_FORMAT_R8G8B8A8_SRGB, .target = PIPE_TEXTURE_1D,
+        .target = PIPE_TEXTURE_1D,
         .bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET,
         .width0 = 4, .height0 = 1, .depth0 = 1, .array_size = 1, .last_level = 1,
     };
-    assert(!screen_is_format_supported(&screen.base, info.format, info.target, 0, 0, info.bind));
-    assert(!resource_create(&screen.base, &info));
-    fragment_textures = true;
-    assert(!screen_is_format_supported(&screen.base, info.format, PIPE_TEXTURE_2D, 2, 2, info.bind));
-    assert(!screen_is_format_supported(&screen.base, info.format, PIPE_TEXTURE_CUBE, 0, 0, info.bind));
-    for (unsigned i = 0; i < 2; ++i) {
-        info.target = i ? PIPE_TEXTURE_2D : PIPE_TEXTURE_1D;
-        info.height0 = i ? 4 : 1;
-        assert(screen_is_format_supported(&screen.base, info.format, info.target, 0, 0, info.bind));
-        struct pipe_resource *resource = resource_create(&screen.base, &info);
-        assert(resource && opengpu_resource(resource)->joint_color);
-        const struct opengpu_image_layout *layout = &opengpu_resource(resource)->image;
-        assert(layout->format == OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8 && layout->block_bytes == 4 &&
-            layout->levels == 2 && layout->level[1].offset == 64 * info.height0 &&
-            layout->level[1].row_pitch == 64);
-        check_private_image_handle_queries(resource, 0, 1);
-        resource_destroy(&screen.base, resource);
+    const struct {
+        enum pipe_format format;
+        unsigned native, bytes;
+    } cases[] = {
+        {PIPE_FORMAT_R8G8B8A8_SRGB, OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8, 4},
+        {PIPE_FORMAT_R16_FLOAT, OPENGPU_TEXTURE_FORMAT_R16F, 2},
+        {PIPE_FORMAT_R16G16_FLOAT, OPENGPU_TEXTURE_FORMAT_RG16F, 4},
+        {PIPE_FORMAT_R16G16B16_FLOAT, OPENGPU_TEXTURE_FORMAT_RGB16F, 6},
+        {PIPE_FORMAT_R16G16B16A16_FLOAT, OPENGPU_TEXTURE_FORMAT_RGBA16F, 8},
+        {PIPE_FORMAT_R32_FLOAT, OPENGPU_TEXTURE_FORMAT_R32F, 4},
+        {PIPE_FORMAT_R32G32_FLOAT, OPENGPU_TEXTURE_FORMAT_RG32F, 8},
+        {PIPE_FORMAT_R32G32B32_FLOAT, OPENGPU_TEXTURE_FORMAT_RGB32F, 12},
+        {PIPE_FORMAT_R32G32B32A32_FLOAT, OPENGPU_TEXTURE_FORMAT_RGBA32F, 16},
+    };
+    assert(!screen_get_param(&screen.base, PIPE_CAP_TEXTURE_FLOAT_LINEAR));
+    assert(!screen_get_param(&screen.base, PIPE_CAP_TEXTURE_HALF_FLOAT_LINEAR));
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        info.format = cases[i].format;
+        fragment_textures = false;
+        assert(!screen_is_format_supported(&screen.base, info.format, info.target, 0, 0, info.bind));
+        assert(!resource_create(&screen.base, &info));
+        fragment_textures = true;
+        assert(!screen_is_format_supported(&screen.base, info.format, PIPE_TEXTURE_2D, 2, 2, info.bind));
+        assert(!screen_is_format_supported(&screen.base, info.format, PIPE_TEXTURE_CUBE, 0, 0, info.bind));
+        for (unsigned two_dimensions = 0; two_dimensions < 2; ++two_dimensions) {
+            info.target = two_dimensions ? PIPE_TEXTURE_2D : PIPE_TEXTURE_1D;
+            info.height0 = two_dimensions ? 4 : 1;
+            assert(screen_is_format_supported(&screen.base, info.format, info.target, 0, 0, info.bind));
+            struct pipe_resource *resource = resource_create(&screen.base, &info);
+            assert(resource && opengpu_resource(resource)->joint_color);
+            const struct opengpu_image_layout *layout = &opengpu_resource(resource)->image;
+            assert(layout->format == cases[i].native && layout->block_bytes == cases[i].bytes &&
+                layout->levels == 2 && layout->level[1].offset == 64 * info.height0 &&
+                layout->level[1].row_pitch == 64);
+            check_private_image_handle_queries(resource, 0, 1);
+            resource_destroy(&screen.base, resource);
+        }
     }
+    assert(screen_get_param(&screen.base, PIPE_CAP_TEXTURE_FLOAT_LINEAR));
+    assert(screen_get_param(&screen.base, PIPE_CAP_TEXTURE_HALF_FLOAT_LINEAR));
     fragment_textures = false;
 }
 
@@ -351,7 +373,7 @@ int main(void)
         resource_destroy(&screen.base,r);
     }
     check_compressed_layouts(&screen);
-    check_srgb_mip_layout();
-    puts("Gallium resource shape fixture: legacy, typed, sRGB and compressed mip/layer layouts PASS");
+    check_color_mip_layouts();
+    puts("Gallium resource shape fixture: legacy, typed, color and compressed mip/layer layouts PASS");
     return 0;
 }
