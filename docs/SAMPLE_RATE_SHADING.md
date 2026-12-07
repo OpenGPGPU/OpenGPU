@@ -1016,9 +1016,10 @@ queries and protected draws. Mixed sample counts failed framebuffer
 completeness. The 4× preflight checked the original resolve source, clipped
 byte ranges and read/write permissions. [Khronos EXT_framebuffer_multisample](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_framebuffer_multisample.txt)
 
-The assertion-enabled dual-CU GSS4 Verilator replay at `c838296a0`
-ran the original OpenGL draw and `glBlitFramebufferEXT` with one reset and
-one Sv32 context. In the 4×4 draw, inverted 0.25 sample coverage selected
+The assertion-enabled dual-CU Verilator replays at `c838296a0` (GSS4) and
+`bd1dfe20b` (GSS6/GJP6) ran the original OpenGL draw and
+`glBlitFramebufferEXT` with one reset and one Sv32 context. In the 4×4 draw,
+inverted 0.25 sample coverage selected
 samples 1–3. Alpha-to-coverage used the first output's alpha of 0.75 and
 kept samples 1 and 2. The linked fragment shader discarded the first column.
 The oracle matched every sample in four RGBA8 targets and packed D24S8,
@@ -1031,8 +1032,8 @@ The independent result and OpenGL `glReadPixels` agreed on all 36 pixels.
 Both GNY2 completions, allocation guards, and acknowledged owner and
 context cleanup passed.
 
-Public sample-rate shader interfaces, further API coverage and product
-timing remain open.
+The [public sample-rate section](#public-shading-language-version-checks)
+records the shader-interface checks. Product timing is tracked by P37.
 
 Build the public producer using the pinned Mesa environment and GSS4 profile
 described in [Public GLES vertex attributes](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes).
@@ -1057,6 +1058,9 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-multisample \
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+For the GSS6/GJP6 replay, use the same coverage or stencil bridge arguments
+and the [shared executor paths](#ordinary-gallium-sample-submission).
+
 ### Public OpenGL two-sided stencil
 
 The pinned Mesa compatibility context exercised `GL_EXT_stencil_two_side`
@@ -1065,8 +1069,9 @@ ASan/UBSan runs checked the original 1×, 2× and 4× submissions. Gallium
 encodes separate front and back comparisons, references, masks and operations
 in the protected fragment state. [Khronos EXT_stencil_two_side](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_stencil_two_side.txt)
 
-The assertion-enabled dual-CU GSS4 Verilator replay at `98d44e2b9`
-checked a 4×4 stencil draw with opposite windings in the two halves.
+The assertion-enabled dual-CU Verilator replays at `98d44e2b9` (GSS4) and
+`bd1dfe20b` (GSS6/GJP6) checked a 4×4 stencil draw with opposite windings in
+the two halves.
 The four columns exercise discard, stencil rejection, depth rejection and
 passing both tests on each face. Coverage and alpha-to-coverage select
 samples 1 and 2.
