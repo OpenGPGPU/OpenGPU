@@ -774,6 +774,12 @@ int main(int argc, char **argv)
         return public_gl_multisample(argc - 1, argv + 1, GLES_SAMPLE_RATE_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--multisample-interpolation-gles"))
         return public_gl_multisample(argc - 1, argv + 1, GLES_SAMPLE_INTERPOLATION_DRAW);
+    if (argc >= 4 && !strcmp(argv[1], "--multisample-minimum-gles")) {
+        const bool half = !strcmp(argv[2], "half");
+        assert(half || !strcmp(argv[2], "zero"));
+        return public_gl_multisample(argc - 1, argv + 1,
+                                    half ? GLES_SAMPLE_MINIMUM_HALF_DRAW : GLES_SAMPLE_MINIMUM_ZERO_DRAW);
+    }
     if (argc >= 2 && !strcmp(argv[1], "--depth-texture"))
         return public_gl_depth_texture(argc - 1, argv + 1, GL_TEXTURE_2D, GL_NONE, GL_SAMPLE_D16, false, false);
     if (argc >= 4 && (!strcmp(argv[1], "--depth-texture-public-1d") || !strcmp(argv[1], "--depth-texture-public"))) {

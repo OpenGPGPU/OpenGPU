@@ -893,6 +893,33 @@ shared executor and configure the bridge to run
 `native-gl-vertex --multisample-interpolation-gles COUNT {ipc}/profile.bin {ipc}`.
 [Profile and public producer setup](#public-shading-language-version-checks)
 
+### Public GLES minimum sample shading
+
+GSS6 exposes Gallium's per-sample interpolation rasterizer state. Mesa
+keeps the linked shader inputs and requests the sample rate through that
+state. A default GLES 3.0 context draws with the same ESSL shader at
+minimums of 0 and 0.5 on a 4× framebuffer. The shader squares the window
+coordinates and uses no sample builtins. A minimum of 0.5 requires at least
+two sets of shader inputs. [OES sample shading](https://registry.khronos.org/OpenGL/extensions/OES/OES_sample_shading.txt)
+
+Linux ASan/UBSan preflight checked the original protected draw and resolve
+at both minimums. The minimum of 0 submitted pixel-frequency ABI4. The
+minimum of 0.5 submitted ABI6, which evaluates all covered samples. The
+device oracle distinguishes pixel-center from sample-location evaluation
+in the four color attachments and in the GLES resolve readback. It also
+checks depth, guards, retirement and cleanup. Device replay is pending.
+
+```sh
+for fraction in zero half; do
+  "$OUT/producer/native-gl-vertex" --multisample-minimum-gles "$fraction" "$OUT/indexed-float-depth.bin"
+done
+```
+
+For each fraction, use `--public-gles-sample-minimum FRACTION` on the shared
+GSS6/GJP6 executor and launch the producer with
+`--multisample-minimum-gles FRACTION {ipc}/profile.bin {ipc}`.
+[Profile and public producer setup](#public-shading-language-version-checks)
+
 ### Sample inputs during a joint geometry draw
 
 GJP6 publishes the protected ABI7 fragment inputs alongside GSS6, GAB1 and

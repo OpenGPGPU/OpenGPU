@@ -21,7 +21,8 @@ import time
 
 from native_sample_owner_protocol import (strict_json, bridge_profile_bytes, held_bytes,
     retired_bytes, cleanup_authorization, final_authorization, checked_cleanup)
-from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, SparseMemory, capture,
+from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, PUBLIC_SAMPLE_TESTS,
+                                        SparseMemory, capture,
                                         case_owner_profile, original_gem, program, verify, verify_gallium_draw,
                                         verify_gallium_resolve, verify_gl_vertex_capacity,
                                         verify_gl_depth_texture_draw, verify_public_multisample_draw,
@@ -102,9 +103,8 @@ def gl_readback_payload(after, allocations):
 
 def continued_gl_job(directory, results, bridge, running, observed, timeout, first_source,
                      first_command, satp, draw_image, draw_image_digest, *,
-                     owner_profile, samples, stencil, center, textured, sample_rate, depth_texture,
-                     depth_rows, depth_bits, shadow_compare, legacy_clamp, gles_sample_rate=False,
-                     interpolation=False):
+                     owner_profile, samples, stencil, center, textured, sample_test, depth_texture,
+                     depth_rows, depth_bits, shadow_compare, legacy_clamp, gles_sample_rate=False):
     from compute_owner_oracle import verify_continued_memory
     from native_sample_graphics_protocol import admission_bytes
 
@@ -134,8 +134,8 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
     else:
         verify_second = partial(verify_public_multisample_resolve, description=description,
             capture_data=capture_data, observed_profile=observed, source_allocation=first_source,
-            stencil=stencil, center=center, textured=textured, sample_rate=sample_rate,
-            samples=samples, owner_profile=owner_profile, same_rect=gles_sample_rate, interpolation=interpolation)
+            stencil=stencil, center=center, textured=textured, sample_test=sample_test,
+            samples=samples, owner_profile=owner_profile, same_rect=gles_sample_rate)
         images = (description['destination'],)
     with SparseMemory(draw_image) as previous, SparseMemory(upload) as added, SparseMemory(baseline) as before:
         verify_continued_memory(previous, added, before, mappings.read_bytes(), satp)
@@ -328,10 +328,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     first_source, command_id, registers[0x14c], draw_image, draw_image_digest,
                     owner_profile=owner_profile, samples=args.samples or 4,
                     stencil=public_multisample == 'stencil', center=public_multisample == 'center',
-                    textured=public_multisample == 'textures', sample_rate=public_multisample in ('rate', 'interpolation'),
+                    textured=public_multisample == 'textures',
+                    sample_test=public_multisample if public_multisample in PUBLIC_SAMPLE_TESTS else None,
                     depth_texture=depth_texture, depth_rows=depth_rows, depth_bits=depth_bits,
-                    shadow_compare=shadow_compare, legacy_clamp=legacy_clamp, gles_sample_rate=gles_sample_rate,
-                    interpolation=public_multisample == 'interpolation')
+                    shadow_compare=shadow_compare, legacy_clamp=legacy_clamp, gles_sample_rate=gles_sample_rate)
                 require([digest(path) for path in guarded] == identities, 'first OpenGL draw inputs changed')
                 records = 2
             atomic(directory / 'oracle-authorized.response', cleanup_authorization(records))
@@ -454,6 +454,8 @@ def main():
                       help='replay default OpenGL ES sample shading using the shared Verilator model')
     mode.add_argument('--public-gles-sample-interpolation', dest='public_gl_sample_rate', action='store_const',
                       const='gles-interpolation', help='replay public OpenGL ES explicit and implicit interpolation')
+    mode.add_argument('--public-gles-sample-minimum', choices=('zero', 'half'),
+                      help='replay a 4x GLES shader without sample builtins at a minimum of 0 or 0.5')
     mode.add_argument('--public-gl-depth-texture', action='store_true',
                       help='draw into a depth texture mip with OpenGL and replay sampling')
     parser.add_argument('--depth-texture-target', choices=('1d', '2d'),
@@ -479,30 +481,39 @@ def main():
         parser.error('ordinary depth filtering requires shared Verilator discovery and edge clamping')
     if args.default_shadow_capability and (not shared_profile or args.shadow_compare not in ('lequal', 'gequal')):
         parser.error('default shadow capability requires shared Verilator discovery and an OpenGL comparison function')
-    gles_sample_rate = args.public_gl_sample_rate in ('gles', 'gles-interpolation')
+    minimum = args.public_gles_sample_minimum
+    gles_sample_rate = minimum is not None or args.public_gl_sample_rate in ('gles', 'gles-interpolation')
     if gles_sample_rate and not shared_profile:
         parser.error('GLES sample-rate replay requires shared Verilator discovery')
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
     if shared_profile and not (args.public_gl_depth_texture or args.public_gl_multisample or
-                               args.public_gl_sample_rate or args.gallium_sample_qualifiers or args.gallium_screen_linear or
+                               args.public_gl_sample_rate or minimum or
+                               args.gallium_sample_qualifiers or args.gallium_screen_linear or
                                args.gallium_resolve or draw):
         parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
 
-    if args.public_gl_sample_rate:
+    if args.public_gl_sample_rate or minimum:
         if args.program:
             parser.error('the OpenGL sample-rate draw uses its own programs')
         profile = shared_profile or SAMPLE_CENTER_COVERAGE_PROFILE
         samples = args.samples or 4
-        interpolation = args.public_gl_sample_rate == 'gles-interpolation'
+        if minimum:
+            if samples != 4:
+                parser.error('the GLES minimum sample test requires 4x attachments')
+            sample_test = 'minimum-' + minimum
+        else:
+            sample_test = 'interpolation' if args.public_gl_sample_rate == 'gles-interpolation' else 'rate'
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=partial(verify_public_multisample_draw, sample_rate=True, samples=samples,
-                                owner_profile=profile, interpolation=interpolation),
+            verify_case=partial(verify_public_multisample_draw, sample_test=sample_test, samples=samples,
+                                owner_profile=profile),
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=samples == 1,
-            public_multisample=('interpolation' if interpolation else 'rate') if samples > 1 else None,
+            public_multisample=sample_test if samples > 1 else None,
             gles_sample_rate=gles_sample_rate)
         api = 'OpenGL ES' if gles_sample_rate else 'OpenGL'
-        case = 'interpolation' if interpolation else 'sample shading'
+        case = {'rate': 'sample shading', 'interpolation': 'interpolation',
+                'minimum-zero': 'sample shading (minimum 0)',
+                'minimum-half': 'sample shading (minimum 0.5)'}[sample_test]
         print(f'Public {api} {samples}x {case} matched shader inputs, color/depth images and API readback, '
               'with device retirement and context cleanup.')
         return

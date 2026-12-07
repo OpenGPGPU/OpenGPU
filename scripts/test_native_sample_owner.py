@@ -72,6 +72,17 @@ class SampleProtocolTests(unittest.TestCase):
         self.assertEqual(public_gles_interpolation_pixel(4, 1, 0, 4),
                          struct.pack('<4I', 0x5a800000, 0x5a800000, 0x5affffff, 0x5a800000))
 
+    def test_public_gles_minimum_changes_sample_and_resolved_colors(self):
+        from native_sample_owner_oracle import public_gles_minimum_sample_pixel, resolve_rgba8_pixel
+
+        center = public_gles_minimum_sample_pixel(0, 0, 0, False)
+        per_sample = public_gles_minimum_sample_pixel(0, 0, 0, True)
+        self.assertEqual(center, bytes((4, 4, 64, 255)) * 4)
+        self.assertEqual(per_sample, bytes((1, 1, 64, 255, 9, 1, 64, 255,
+                                           1, 9, 64, 255, 9, 9, 64, 255)))
+        self.assertEqual(resolve_rgba8_pixel(center, 4), bytes((4, 4, 64, 255)))
+        self.assertEqual(resolve_rgba8_pixel(per_sample, 4), bytes((5, 5, 64, 255)))
+
     def test_shared_bridge_binds_both_observations(self):
         for joint_sample_inputs, magic in ((False, 0x474a5005), (True, 0x474a5006)):
             with self.subTest(joint_sample_inputs=joint_sample_inputs):
