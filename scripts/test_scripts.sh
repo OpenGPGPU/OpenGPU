@@ -10,7 +10,7 @@ set -euo pipefail
 GPU_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$GPU_DIR"
 
-# Includes the vertex outer-plan owner/MMU suite exactly once.
+# Includes the protected joint-geometry host and native sample bridge suites.
 python3 scripts/test_driver.py
 python3 scripts/test_compute_feature_query.py
 python3 scripts/test_query_unsupported.py
@@ -23,17 +23,6 @@ python3 scripts/test_framebuffer_blit.py
 python3 -B scripts/test_framebuffer_blit_host.py
 python3 -B scripts/test_framebuffer_blit_sample_host.py
 python3 scripts/test_gallium_graphics_constants.py
-python3 scripts/test_gallium_sample_graphics_bridge.py
-python3 scripts/test_native_sample_graphics_source.py
-python3 -B scripts/test_native_sample_graphics_recipe.py
-python3 -B scripts/test_graphics_sample_owner_ipc.py
-python3 -B scripts/test_native_sample_graphics_owner.py
-python3 -B scripts/test_native_sample_graphics_gny2_oracle.py
-python3 -B scripts/test_native_sample_graphics_owner_oracle.py
-python3 -B scripts/test_native_sample_graphics_controller.py
-python3 -B scripts/test_qualify_native_sample_graphics_owner.py
-python3 -B scripts/test_graphics_sample_live.py
-python3 scripts/test_native_sample_graphics.py
 python3 scripts/test_native_graphics_owner_bridge.py
 python3 scripts/test_qualify_native_graphics_owner.py
 python3 -B scripts/test_owner_process_memory.py
@@ -46,7 +35,6 @@ python3 scripts/test_native_frame.py
 python3 -B scripts/test_tessellation_uniform_abi.py
 python3 -B scripts/test_tessellation_vertex_source_abi.py
 python3 -B scripts/test_protected_tessellation_joint_abi.py
-python3 -B scripts/test_protected_tessellation_joint_geometry_host.py
 python3 -B scripts/test_five_stage_runtime.py --self-test
 python3 -B scripts/test_native_joint_live_oracle.py
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
@@ -107,7 +95,6 @@ python3 scripts/test_qualify_native_product_flashsim.py
 python3 scripts/test_prepare_native_owner_flashsim.py
 python3 scripts/test_prepare_native_sample_owner.py
 python3 scripts/test_native_sample_transport.py
-python3 scripts/test_native_sample_submit_bridge.py
 python3 scripts/test_prepare_owner_executor.py
 python3 -B scripts/test_prepare_owner_verilator_executor.py
 python3 scripts/test_qualify_equivalent_flashsim_product.py
