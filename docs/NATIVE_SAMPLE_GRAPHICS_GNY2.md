@@ -2,7 +2,7 @@
 
 `scripts/native_sample_graphics_gny2_oracle.py` supplies a separate expected
 result for `original-abi1-uniform-triangle-v1`. It checks all 4096 little-endian
-words, all 628 catalog fields, reserved gaps and high field padding. It does
+words, all 629 catalog fields, reserved gaps and high field padding. It does
 not reuse the sample-point oracle or interpret shader instructions.
 
 Call `verify(data, command_id=original_command_id, context=original_context)`
@@ -67,16 +67,18 @@ this source uses one slot. Geometry metadata is excluded from the scalar leaf
 format by the actual GWP header rule.
 Every independently censused leaf width is also checked against the completion
 catalog's actual `WindowPrimitiveRecord` restart-snapshot type. Its GNY2 word
-positions are not used to compute the separate GWP record placement.
+positions are not used to compute the separate GWP record placement. The
+screen-linear mask occupies the GWP header. In GNY2 it uses words 779–780
+after the original completion fields.
 
 ## Zero fields
 
-Three complete snapshots account for 555 fields, with separate update proofs:
+Three complete snapshots account for 556 fields, with separate update proofs:
 
 | Prefix | Fields | Why every nested field is zero |
 | --- | ---: | --- |
 | `frame.sourceFault.` | 108 | `NativeLayeredVertexBinImagePipeline` zeros the register on begin; only `sourceFailure` captures a source result. Successful source work does not populate this diagnostic snapshot. |
-| `frame.images.producer.restart.` | 336 | `WindowPrimitiveBinProducer` zeros the result in `State.finish` and copies `current` only for arena exhaustion status2. Two 1472-byte records fit the 65536-byte arena; two references fit the 4096-byte pool. |
+| `frame.images.producer.restart.` | 337 | `WindowPrimitiveBinProducer` zeros the result in `State.finish` and copies `current` only for arena exhaustion status2. Two 1472-byte records fit the 65536-byte arena; two references fit the 4096-byte pool. |
 | `frame.images.images.fault.` | 111 | `LayeredTileChainScheduler` zeros the held fault on begin; only source-chain/child-error branches assign it. Successful work counters are stored separately in totals. |
 
 The remaining 25 zero scalar fields are all explicit in the new module:
@@ -100,8 +102,8 @@ The remaining 25 zero scalar fields are all explicit in the new module:
 
 The catalog check rejects unknown fields, changed snapshot counts, missing or
 duplicate fields, overlapping/cross-line/out-of-range placements and an
-unclassified active field. It requires exactly 628 fields, 73 explicit scalar
-names and 766 occupied words including the header. No unknown item is silently
+unclassified active field. It requires exactly 629 fields, 73 explicit scalar
+names and 768 occupied words including the header. No unknown item is silently
 treated as zero.
 
 No serialized GNY2 counter in this fixed recipe depends on cycle latency,
