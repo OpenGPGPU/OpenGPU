@@ -216,6 +216,9 @@ function. The original 16-bit depth allocation is retained through draw
 retirement. Array and cube-array views preserve the selected layer range
 and its exact final texel.
 
+The ordinary 2D draw can also compare a mip written into the same D16
+allocation. [Rendered D16 texture comparison](SAMPLE_RATE_SHADING.md#rendered-d16-texture-comparison)
+
 Original Mesa shaders passed sanitized ordinary `draw_vbo`, DRM and Sv32
 preflight in all three domains. The independent walk checked the original
 RX programs in all five stages, the shadow flag, the depth comparison state,

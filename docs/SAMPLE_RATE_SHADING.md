@@ -786,6 +786,41 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-multisample-tex
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Rendered D16 texture comparison
+
+Gallium uses the same pitched allocation for an ordinary single-sample 2D
+D16 attachment and its sampled view. An attachment selects the original
+mip offset and row pitch. A nearest D16 framebuffer blit uses the mapped
+copy path. The Mesa preflight checked a scaled depth blit from the base
+level into mip 1 and verified the copied depth through OpenGL.
+
+Pinned Mesa 22.3.6 rendered a depth step into the 4×4 mip of an 8×8 D16
+texture on the assertion-enabled dual-CU GSS6 host. The same context used
+an original GLSL `shadow2D` program with a linear `LEQUAL` sampler bound
+through Gallium. Both draws used one address space, one DUT, and one reset.
+The second draw read the original rendered mip through a read-only Sv32
+view. Every readback row contained grayscale values 0, 128, 255 and 255,
+each with alpha 255. The oracle checked the original shader and vertex
+bytes, mip bounds, all allocation guards, both GNY2 completions, and the
+observed PTE and context cleanup. The draws retired in 25,675 and 99,856
+service cycles. Public shadow-comparison controls, public per-sample
+shader interfaces, and 640×480 at 60 FPS remain pending.
+
+Use the [assertion-enabled GSS6 owner](#public-opengl-center-rasterization-into-multisample-buffers)
+and the [pinned Mesa producer](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes).
+The run used `--memory-mib 28672` for Verilator C++ generation and Python
+3.12 for the controller. Configure `BRIDGE` and `BRIDGE_NAME` to launch
+`native-gl-vertex --depth-texture {ipc}/profile.bin {ipc}`.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-depth-texture \
+  --executor "$GSS6/executors/native-sample/executor" \
+  --executor-qualification "$GSS6/executors/native-sample/qualification.json" \
+  --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+  --executor-checker-python "$(command -v python3)" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
 ## Protected fragment fused rounding
 
 Original Mesa 22.3.6 ESSL passed the assertion-enabled two-CU GSS4
