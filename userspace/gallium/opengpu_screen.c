@@ -474,7 +474,7 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
     if (sample_count > 1 && opengpu_screen_joint_textures(screen) &&
         opengpu_gallium_sampled_multisample_format(format, target, sample_count, storage_sample_count, bindings))
         return sample_count <= opengpu_screen_joint_frame_limits(screen)->samples;
-    if ((opengpu_screen_joint_textures(screen) || (target == PIPE_TEXTURE_2D &&
+    if ((opengpu_screen_joint_textures(screen) || ((target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) &&
             format == PIPE_FORMAT_Z16_UNORM && opengpu_screen_fragment_textures(screen))) &&
         opengpu_gallium_sampled_mip_format(format, target, sample_count, storage_sample_count, bindings))
         return opengpu_gallium_compressed_sampler_format(format) < 0 ||

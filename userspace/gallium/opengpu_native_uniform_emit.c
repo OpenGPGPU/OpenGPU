@@ -29,7 +29,7 @@ struct build {
     struct opengpu_native_fragment_metadata_v2 *v2;
     const struct opengpu_native_tess_texture_link *texture;
     uint32_t samplers;
-    uint32_t texture_slots, shadow_slots;
+    uint32_t texture_slots, shadow_slots, texture_1d_slots;
     struct opengpu_checked_texture_views texture_views;
     uint64_t sample_varyings, sampled_centroid_varyings;
     uint64_t default_varyings, explicit_centroid_varyings, center_inputs;
@@ -184,6 +184,16 @@ static bool exact_fragment_operation(unsigned op)
         return false;
     }
 }
+/* Direct 1D samplers use the existing two-dimensional descriptor with one row. */
+static unsigned direct_texture_target(unsigned target)
+{
+    if (target == TGSI_TEXTURE_1D)
+        return TGSI_TEXTURE_2D;
+    if (target == TGSI_TEXTURE_SHADOW1D)
+        return TGSI_TEXTURE_SHADOW2D;
+    return target;
+}
+
 /* Count and validate every optional token before calling Mesa's real parser. */
 static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
     bool checked_texture,bool fragment_interpolation,bool ordinary_fragment, bool *broadcast_color)
@@ -251,6 +261,8 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
                 if (q >= pos + n)
                     return -1;
                 memcpy(&detail, t + q++, 4);
+                if (ordinary_fragment)
+                    detail.Texture = direct_texture_target(detail.Texture);
                 if (!opengpu_checked_texture_token(i.Opcode, &detail) ||
                     !opengpu_checked_texture_offsets(t + q, pos + n - q, detail.NumOffsets))
                     return -1;
@@ -380,8 +392,16 @@ static int declaration(struct build *b, const struct tgsi_full_declaration *d)
         if (!b->texture || last >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE ||
             d->Declaration.Semantic || d->Declaration.Dimension || d->Declaration.Interpolate || d->Declaration.Local)
             return -1;
-        if (d->Declaration.File == TGSI_FILE_SAMPLER_VIEW)
-            return opengpu_checked_texture_view(&b->texture_views, first, last, d->SamplerView.Resource);
+        if (d->Declaration.File == TGSI_FILE_SAMPLER_VIEW) {
+            const unsigned target = d->SamplerView.Resource;
+            const unsigned hardware = b->direct_textures ? direct_texture_target(target) : target;
+            if (opengpu_checked_texture_view(&b->texture_views, first, last, hardware))
+                return -1;
+            if (target != hardware)
+                for (unsigned slot = first; slot <= last; ++slot)
+                    b->texture_views.targets[slot] = target;
+            return 0;
+        }
         for (unsigned i = first; i <= last; ++i) {
             const uint32_t bit = UINT32_C(1) << i;
             if ((b->samplers & bit) || !(b->texture->samplers & bit))
@@ -646,6 +666,9 @@ static int gather_parameters(struct build *b, const struct tgsi_full_instruction
 static int texture_instruction(struct build *b, const struct tgsi_full_instruction *in, unsigned mask)
 {
     const unsigned operation = in->Instruction.Opcode;
+    const unsigned target = in->Texture.Texture;
+    const unsigned hardware = b->direct_textures ? direct_texture_target(target) : target;
+    const bool single_row = target != hardware;
     const unsigned function = opengpu_checked_texture_emit_function(operation, in->Texture.Texture);
     const bool gather = function == OPENGPU_CHECKED_GATHER;
     const struct tgsi_full_src_register *sampler = &in->Src[opengpu_checked_texture_sources(operation) - 1];
@@ -655,20 +678,22 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         b->samplers, in->Texture.Texture, &unit))
         return -1;
     if (b->direct_textures) {
-        const bool shadow = in->Texture.Texture == TGSI_TEXTURE_SHADOW2D;
-        if (sampler->Register.Indirect ||
-            (!shadow && in->Texture.Texture != TGSI_TEXTURE_2D))
+        const bool shadow = hardware == TGSI_TEXTURE_SHADOW2D;
+        if (sampler->Register.Indirect || (!shadow && hardware != TGSI_TEXTURE_2D))
             return -1;
         const uint32_t bit = UINT32_C(1) << unit;
-        if ((b->texture_slots & bit) && !!(b->shadow_slots & bit) != shadow)
+        if ((b->texture_slots & bit) && (!!(b->shadow_slots & bit) != shadow ||
+            !!(b->texture_1d_slots & bit) != single_row))
             return -1;
         b->texture_slots |= bit;
         if (shadow)
             b->shadow_slots |= bit;
+        if (single_row)
+            b->texture_1d_slots |= bit;
     }
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
     const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
-    const unsigned reference_channel = opengpu_checked_texture_reference_channel(in->Texture.Texture);
+    const unsigned reference_channel = opengpu_checked_texture_reference_channel(hardware);
     const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
     const bool cube_array = in->Texture.Texture == TGSI_TEXTURE_CUBE_ARRAY ||
         in->Texture.Texture == TGSI_TEXTURE_SHADOWCUBE_ARRAY;
@@ -680,14 +705,16 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         if (gather_parameters(b, in))
             return -1;
     } else if (function == 6) {
-        if (mask & ~opengpu_checked_texture_size_mask(in->Texture.Texture))
+        if (mask & ~(single_row ? 1u : opengpu_checked_texture_size_mask(hardware)))
             return -1;
         if (buffer || multisample) splat(b, 27, 0);
         else if (source(b, coord, 0, 27, false)) return -1;
     } else {
-        if (source(b, coord, 0, 26, false) || (!buffer && source(b, coord, 1, 27, false)))
+        if (source(b, coord, 0, 26, false))
             return -1;
         if (buffer) splat(b, 27, 0);
+        else if (single_row) splat(b, 27, function == 5 ? 0 : 0x3f000000u);
+        else if (source(b, coord, 1, 27, false)) return -1;
         custom1_vector(b, 3, 0, 0, 26, 27);
         unsigned z = 27;
         if (has_z || array) {
@@ -984,6 +1011,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     if(ordinary){
         ordinary->texture_slots = b.texture_slots;
         ordinary->shadow_slots = b.shadow_slots;
+        ordinary->texture_1d_slots = b.texture_1d_slots;
         ordinary->sample_varyings=b.sample_varyings&b.p.varying_mask;
         ordinary->center_varyings=b.default_varyings&~(b.sample_varyings|v2->flat_mask);
         ordinary->linear_mask=b.linear_mask&b.p.varying_mask;

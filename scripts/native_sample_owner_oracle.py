@@ -752,7 +752,7 @@ def gl_instanced_vertices():
 
 
 def public_gl_sample_job(initial, description, capture_data, observed_profile, draw_count, *,
-                         owner_profile, samples, epoch=1):
+                         owner_profile, samples, epoch=1, draw_height=4):
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'OpenGL multisample command changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
@@ -771,7 +771,7 @@ def public_gl_sample_job(initial, description, capture_data, observed_profile, d
             get('LAYERED_LAYERS') == get('FRAME_BINS_BINS_TILECOUNT') == 1 and
             get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == samples.bit_length() - 1 and
             (get('FRAME_BINS_PRODUCER_SCREENWIDTH'), get('FRAME_BINS_PRODUCER_SCREENHEIGHT')) ==
-            (4, 4 if draw_count else 3), 'wrong OpenGL multisample frame extent or sample count')
+            (4, draw_height if draw_count else 3), 'wrong OpenGL multisample frame extent or sample count')
     return command, space, job, get, writable
 
 
@@ -1048,8 +1048,11 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
     return command
 
 
-def verify_depth_comparison_view(initial, space, writable, view, original_depth, root_va, identity):
-    require(view == {'allocation': original_depth, 'offset': 512, 'bytes': 200},
+def verify_depth_comparison_view(initial, space, writable, view, original_depth, root_va, identity,
+                                 *, depth_rows, shadow_compare):
+    source_rows = 1 if depth_rows == 1 else 8
+    require(view == {'allocation': original_depth, 'offset': 64 * source_rows,
+                     'bytes': 64 * (depth_rows - 1) + 8},
             'shadow shader did not bind the original rendered D16 mip')
     root = struct.unpack('<32I', space.read(root_va, 128))
     require(root[:8] == (0x47585201, 128, 1, *identity, 1, 1) and
@@ -1061,30 +1064,32 @@ def verify_depth_comparison_view(initial, space, writable, view, original_depth,
             'wrong protected fragment comparison binding')
     image = struct.unpack('<32I', space.read(root[11], 128))
     sampler = struct.unpack('<16I', space.read(root[14], 64))
-    require(image[:15] == (0x47584901, 128, 1, *identity, 0, 0, 49, 1, 1, 8, 8, 1, 1) and
+    require(image[:15] == (0x47584901, 128, 1, *identity, 0, 0, 49, 1, 1, 8, source_rows, 1, 1) and
             image[19] == root[16] and image[21:23] == (0, 0) and image[20] >= image[19] + 256 and
-            sampler[:12] == (0x47585301, 64, 1, *identity, 0, 1, 1, 1, 1, 0) and sampler[14:] == (1, 3),
-            'wrong D16 mip range or linear LEQUAL comparison sampler')
+            sampler[:12] == (0x47585301, 64, 1, *identity, 0, 1, 1, 1, 1, 0) and
+            sampler[14:] == (1, {'lequal': 3, 'gequal': 6}[shadow_compare]),
+            'wrong D16 mip range or linear comparison sampler')
     base = image[15]
     level = struct.unpack('<32I', space.read(image[19] + 128, 128))
     start, size = original_gem(initial, original_depth)
     require(view['offset'] + view['bytes'] <= size and image[16:18] == (base + view['bytes'], 0) and
             level[:9] == (0x47584c01, 128, 1, *identity, 1, 0, 1) and
-            level[9:19] == (base, base + view['bytes'], 0, base, 4, 4, 1, 1, 64, 0) and
+            level[9:19] == (base, base + view['bytes'], 0, base, 4, depth_rows, 1, 1, 64, 0) and
             level[24] == 2 and space.physical(base, view['bytes']) == start + view['offset'] and
             all(b <= start or a >= start + size for a, b in writable),
             'wrong read-only mapping or layout for the original D16 mip')
-    for row in range(4):
+    for row in range(depth_rows):
         require(space.read(base + row * 64, 8) == struct.pack('<4H', 0, 0, 65535, 65535),
                 'comparison input did not contain the device-written D16 values')
 
 
 def verify_gl_depth_texture_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                 *, owner_profile, original_depth=None):
+                                 *, owner_profile, original_depth=None, depth_rows=4, shadow_compare='lequal'):
     comparison = original_depth is not None
     epoch = 2 if comparison else 1
+    height = 4 if comparison else depth_rows
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
-        owner_profile=owner_profile, samples=1, epoch=epoch)
+        owner_profile=owner_profile, samples=1, epoch=epoch, draw_height=height)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
     dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
     sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
@@ -1103,7 +1108,7 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
             'wrong scissor enable for the D16 producer or comparison draw')
     if not comparison:
         require(tuple(field(draw, dc, 'DRAW_RASTER_SCISSOR' + name) for name in ('MINX', 'MINY', 'MAXX', 'MAXY')) ==
-                (0, 0, 2, 4), 'wrong scissor for drawing the depth step')
+                (0, 0, 2, depth_rows), 'wrong scissor for drawing the depth step')
     vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
     public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
                           field(state, sc, 'fragment.shaderPc'), vertices)
@@ -1114,30 +1119,34 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
             'wrong RGBA8 color or D16 attachment format')
     if comparison:
         verify_depth_comparison_view(initial, space, writable, description['depthTexture'], original_depth,
-                                     field(state, sc, 'fragment.resources.address'), (1, epoch, epoch))
+                                     field(state, sc, 'fragment.resources.address'), (1, epoch, epoch),
+                                     depth_rows=depth_rows, shadow_compare=shadow_compare)
 
     colors = description['colors']
     require(len(colors) == (1 if comparison else 2), 'wrong number of original depth draw attachments')
-    color_row = (b''.join(bytes((gray, gray, gray, 255)) for gray in (0, 128, 255, 255))
+    gray_row = (0, 128, 255, 255) if shadow_compare == 'lequal' else (255, 128, 0, 0)
+    color_row = (b''.join(bytes((gray, gray, gray, 255)) for gray in gray_row)
                  if comparison else b'\xff' * 8 + bytes(8))
     images = [(0, colors[0], 0, bytes(16), color_row)]
     if not comparison:
-        images.append((4, colors[1], 512, b'\xff' * 8, struct.pack('<4H', 0, 0, 65535, 65535)))
+        source_rows = 1 if depth_rows == 1 else 8
+        images.append((4, colors[1], 64 * source_rows, b'\xff' * 8, struct.pack('<4H', 0, 0, 65535, 65535)))
         start, _ = original_gem(initial, colors[1])
-        require(all(initial.read(start + row * 64, 16) == struct.pack('<H', 0x2468) * 8 for row in range(8)),
+        require(all(initial.read(start + row * 64, 16) == struct.pack('<H', 0x2468) * 8
+                    for row in range(source_rows)),
                 'D16 mip clear overwrote the original base level')
     allowed = []
     for slot, allocation, offset, clear, expected in images:
         view = f'FRAME_IMAGE_VIEWS{slot}_'
         start, size = original_gem(initial, allocation)
         start += offset
-        extent = 192 + len(clear)
+        extent = 64 * (height - 1) + len(clear)
         require(offset + extent <= size and
                 tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'STORE')) ==
-                (4, 4, 64, 1, 1) and public_multisample_writable(space, writable, get(view + 'BASE'),
+                (4, height, 64, 1, 1) and public_multisample_writable(space, writable, get(view + 'BASE'),
                     get(view + 'LIMIT')) == (start, start + extent),
                 'wrong D16 producer or comparison attachment view')
-        for y in range(4):
+        for y in range(height):
             row = start + 64 * y
             allowed.append((row, row + len(clear)))
             actual = initial.read(row, len(clear))

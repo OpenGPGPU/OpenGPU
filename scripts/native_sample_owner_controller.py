@@ -102,7 +102,8 @@ def gl_readback_payload(after, allocations):
 
 def continued_gl_job(directory, results, bridge, running, observed, timeout, first_source,
                      first_command, satp, draw_image, draw_image_digest, *,
-                     owner_profile, samples, stencil, center, textured, sample_rate, depth_texture):
+                     owner_profile, samples, stencil, center, textured, sample_rate, depth_texture,
+                     depth_rows, shadow_compare):
     from compute_owner_oracle import verify_continued_memory
     from native_sample_graphics_protocol import admission_bytes
 
@@ -125,7 +126,8 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
     if depth_texture:
         verify_second = partial(verify_gl_depth_texture_draw, description=description,
             programs=tuple(path.read_bytes() for path in program_paths), capture_data=capture_data,
-            observed_profile=observed, owner_profile=owner_profile, original_depth=first_source)
+            observed_profile=observed, owner_profile=owner_profile, original_depth=first_source,
+            depth_rows=depth_rows, shadow_compare=shadow_compare)
         images = description['colors']
     else:
         verify_second = partial(verify_public_multisample_resolve, description=description,
@@ -161,7 +163,7 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
 
 def run(args, *, owner_profile, input_name, source_paths, verify_case, context, backend=None,
         geometry_feedback=False, gl_color_readback=False, public_multisample=None, depth_texture=False,
-        screen_linear=False):
+        screen_linear=False, depth_rows=4, shadow_compare='lequal'):
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
@@ -315,7 +317,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     owner_profile=owner_profile, samples=args.samples or 4,
                     stencil=public_multisample == 'stencil', center=public_multisample == 'center',
                     textured=public_multisample == 'textures', sample_rate=public_multisample == 'rate',
-                    depth_texture=depth_texture)
+                    depth_texture=depth_texture, depth_rows=depth_rows, shadow_compare=shadow_compare)
                 require([digest(path) for path in guarded] == identities, 'first OpenGL draw inputs changed')
                 records = 2
             atomic(directory / 'oracle-authorized.response', cleanup_authorization(records))
@@ -329,8 +331,15 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             atomic(directory / 'final-authorized.response', final_authorization(records))
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final observed cleanup')
             if continued:
-                confirmation = ('OpenGL D16 draw and Gallium comparison completed with device readback.' if depth_texture
-                                else f'Public OpenGL {args.samples or 4}x draw and resolve completed with device readback.')
+                if depth_texture:
+                    if args.depth_texture_target or args.shadow_compare:
+                        target = '1D' if depth_rows == 1 else '2D'
+                        comparison = f'OpenGL {target} D16 draw and API {shadow_compare.upper()}'
+                    else:
+                        comparison = 'OpenGL D16 draw and Gallium'
+                    confirmation = comparison + ' comparison completed with device readback.'
+                else:
+                    confirmation = f'Public OpenGL {args.samples or 4}x draw and resolve completed with device readback.'
                 require(confirmation in (directory / 'bridge.log').read_text(),
                         'OpenGL producer did not confirm glReadPixels')
     except BaseException:
@@ -423,9 +432,15 @@ def main():
                       help='replay OpenGL sample shading and shader sample I/O')
     mode.add_argument('--public-gl-depth-texture', action='store_true',
                       help='draw into a D16 texture mip with OpenGL and compare it through a Gallium sampler')
+    parser.add_argument('--depth-texture-target', choices=('1d', '2d'),
+                        help='check OpenGL comparison controls on this depth texture target')
+    parser.add_argument('--shadow-compare', choices=('lequal', 'gequal'),
+                        help='check this OpenGL comparison function in the protected draw')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
+    if (args.depth_texture_target or args.shadow_compare) and not args.public_gl_depth_texture:
+        parser.error('depth-texture options require --public-gl-depth-texture')
     shared_profile = SAMPLE_JOINT_GEOMETRY_PROFILE if args.joint_verilator_rtl else None
     if args.gallium_screen_linear and not shared_profile:
         parser.error('screen-linear interpolation requires shared Verilator discovery')
@@ -453,11 +468,14 @@ def main():
         if args.program or args.samples:
             parser.error('the GL depth texture case uses its own programs and sample count')
         profile = shared_profile or SAMPLE_CENTER_COVERAGE_PROFILE
+        depth_rows = 1 if args.depth_texture_target == '1d' else 4
+        shadow_compare = args.shadow_compare or 'lequal'
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=partial(verify_gl_depth_texture_draw, owner_profile=profile),
-            context=GALLIUM_SAMPLE_IDENTITY, depth_texture=True)
-        print('OpenGL D16 rendering and Gallium comparison matched the original mip, pixels, '
+            verify_case=partial(verify_gl_depth_texture_draw, owner_profile=profile, depth_rows=depth_rows,
+                                shadow_compare=shadow_compare),
+            context=GALLIUM_SAMPLE_IDENTITY, depth_texture=True, depth_rows=depth_rows, shadow_compare=shadow_compare)
+        print(f'OpenGL D16 rendering and {shadow_compare.upper()} comparison matched the original mip, pixels, '
               'both GNY2 completions and observed context cleanup on one DUT: PASS')
         return
 
