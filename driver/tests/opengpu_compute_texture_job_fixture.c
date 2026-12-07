@@ -55,9 +55,8 @@ static int opengpu_hw_compute_async(struct opengpu_device *g, const struct openg
     const struct opengpu_buffer *s, const struct opengpu_buffer *t, const struct opengpu_buffer *storage, const struct opengpu_buffer *image, const struct opengpu_buffer *counter,
     const struct opengpu_buffer *uniform_snapshot, const struct opengpu_buffer *indirect_snapshot, const struct opengpu_command_events *e, const struct opengpu_vm *v, struct dma_fence **out)
 { (void)g; (void)l; (void)s; (void)t; (void)storage; (void)image; (void)counter; (void)uniform_snapshot; (void)indirect_snapshot; (void)e; (void)v; submits++; *out=&fence; return 0; }
-static int opengpu_hw_native_binned_async(struct opengpu_device *g,void *owner,
-    struct opengpu_render_context *c,uint32_t segment,struct dma_fence **out)
-{(void)g;(void)owner;(void)c;(void)segment;(void)out;assert(0);return -EINVAL;}
+static struct dma_fence *opengpu_native_binned_job_run(struct opengpu_sched_job *job)
+{(void)job;assert(0);return ERR_PTR(-EINVAL);}
 #include "job_under_test.inc"
 int main(void)
 {

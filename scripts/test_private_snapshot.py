@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory(prefix="opengpu-private-snapshot-", dir=tempora
     (Path(temporary) / "snapshot_submission_under_test.inc").write_text(source[start:end])
     start = source.index("int opengpu_hw_native_binned_async(")
     end = source.index("\n}\n", start) + 2
+    start = source.index("struct opengpu_hw_native_binned_command {")
     (Path(temporary) / "native_enqueue_under_test.inc").write_text(source[start:end])
     environment = dict(os.environ, TMPDIR=temporary)
     for name in ("opengpu_private_snapshot_test", "opengpu_native_frame_snapshot_test", "opengpu_native_enqueue_test",

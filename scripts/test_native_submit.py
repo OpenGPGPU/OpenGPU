@@ -9,6 +9,8 @@ def write_bodies(out):
     for name,start in [('snapshot_submission','int opengpu_hw_snapshot_submission_lock('),
                        ('native_enqueue','int opengpu_hw_native_binned_async(')]:
         first=hw.index(start);last=hw.index('\n}\n',first)+2
+        if name == 'native_enqueue':
+            first=hw.index('struct opengpu_hw_native_binned_command {')
         (out/(name+'_under_test.inc')).write_text(hw[first:last])
     sched=(ROOT/'driver/opengpu_scheduler.c').read_text()
     first=sched.index('static void opengpu_sched_free_job(')

@@ -193,7 +193,6 @@ static struct dma_fence *opengpu_protected_tessellation_job_run(struct opengpu_s
 {(void)job;return (void *)(intptr_t)-EOPNOTSUPP;}
 static struct dma_fence *opengpu_tessellation_job_run(struct opengpu_sched_job *job)
 {(void)job;assert(0);return (void *)(intptr_t)-EOPNOTSUPP;}
-static int opengpu_hw_native_binned_async(struct opengpu_device *gpu,void *owner,
- const struct opengpu_render_context *context,u32 segment,struct dma_fence **fence)
-{(void)gpu;(void)owner;(void)context;(void)segment;(void)fence;assert(0);return -EOPNOTSUPP;}
+static struct dma_fence *opengpu_native_binned_job_run(struct opengpu_sched_job *job)
+{(void)job;assert(0);return (void *)(intptr_t)-EOPNOTSUPP;}
 #include "compute_host_run_under_test.inc"

@@ -60,7 +60,7 @@ struct opengpu_joint_feedback_object {
     u32 state;
 };
 
-struct native_joint_job {
+struct native_draw_job {
     struct opengpu_sched_job job;
     union {
         struct opengpu_tessellation_joint_completion tessellation;
@@ -343,6 +343,44 @@ static struct opengpu_joint_feedback_object **joint_feedback_slot(struct opengpu
     return link;
 }
 
+static int native_active_feedback(struct opengpu_device *gpu,
+    struct opengpu_render_context *context, u32 id,
+    struct opengpu_joint_feedback_object **result)
+{
+    struct opengpu_joint_feedback_object *feedback = *joint_feedback_slot(context, id);
+    int ret;
+
+    if (!feedback || feedback->source.cookie != id)
+        return -ENOENT;
+    if (feedback->state != OPENGPU_JOINT_FEEDBACK_ACTIVE)
+        return -EINVAL;
+    ret = joint_feedback_wait(gpu, feedback, true);
+    if (!ret)
+        *result = feedback;
+    return ret;
+}
+
+static void native_draw_feedback(struct native_draw_job *draw,
+    struct opengpu_joint_feedback_object *feedback, bool raster_discard)
+{
+    draw->feedback = feedback;
+    draw->capture = (struct opengpu_joint_feedback_draw) {
+        .checkpoint = feedback->checkpoint,
+        .restore = feedback->checkpoint.paused,
+        .raster_discard = raster_discard,
+    };
+    draw->job.joint_feedback = &draw->capture;
+}
+
+static void native_feedback_set_fence(struct opengpu_joint_feedback_object *feedback,
+    struct dma_fence *fence)
+{
+    dma_fence_put(feedback->last_fence);
+    feedback->last_fence = dma_fence_get(fence);
+    dma_fence_put(feedback->discard_fence);
+    feedback->discard_fence = NULL;
+}
+
 int opengpu_joint_feedback_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
 {
     struct drm_opengpu_joint_feedback *args = data;
@@ -448,16 +486,20 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     struct drm_syncobj *out_sync=NULL;
     struct drm_exec exec;
     struct joint_texture_capture *textures=NULL;
-    void *records[7]={0};
-    bool layered, textured;
-    u64 plans_bytes,resources_bytes,max_refs,seqno=0;
+    struct opengpu_joint_feedback_object *feedback=NULL;
+    const struct drm_opengpu_native_layered_feedback *capture=NULL;
+    void *records[8]={0};
+    bool layered, textured, capturing;
+    u64 plans_bytes,resources_bytes,max_refs,texture_pointer,seqno=0;
     u32 i;
     int ret=-EINVAL;
     if(!args)return -EINVAL;
     textured=args->version==OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION;
-    layered=args->version==OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION || textured;
+    capturing=args->version==OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION;
+    layered=args->version==OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION || textured || capturing;
+    texture_pointer=textured?args->reserved[1]:0;
     if((args->version!=1 && !layered) || args->flags || args->pad ||
-        (textured ? !args->reserved[1] || !args->plan_count : !!args->reserved[1]) ||
+        ((textured || capturing) ? !args->reserved[1] || !args->plan_count : !!args->reserved[1]) ||
         (layered?!args->reserved[0]:!!args->reserved[0]) ||
         args->plan_stride!=(layered?sizeof(struct drm_opengpu_native_layered_draw_plan):sizeof(struct drm_opengpu_native_draw_plan)) ||
         args->resource_stride!=sizeof(struct opengpu_native_frame_resource) ||
@@ -472,10 +514,17 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     if((textured && !gpu->hw.native_sample_transport) || (layered!=gpu->hw.native_layered_transport) ||
        !gpu->hw.native_sources.available || !gpu->hw.native_descriptor_preflight ||
        !gpu->hw.native_sources.capacity || gpu->hw.native_sources.capacity>255)return -EOPNOTSUPP;
+    if(capturing){
+        struct opengpu_protected_tessellation_joint_geometry_profile profile;
+        ret=opengpu_hw_protected_tessellation_joint_geometry_profile(gpu,&profile);
+        if(ret || !profile.transform_feedback)return -EOPNOTSUPP;
+        if(!native_pointer_valid(args->reserved[1]))return -EINVAL;
+    }
     plans_bytes=(u64)args->plan_count*args->plan_stride;
     resources_bytes=(u64)args->resource_count*sizeof(struct opengpu_native_frame_resource);
     max_refs=(u64)args->plan_count*(layered?61u:47u)+args->resource_count+(layered?1u:0u)+
-        (textured?OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE:0u);
+        ((textured || capturing)?OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE:0u)+
+        (capturing?OPENGPU_TF_BINDINGS:0u);
     if(plans_bytes>(u64)(~(size_t)0) || max_refs>0xffffffffu ||
        max_refs*sizeof(*sources.refs)>(u64)(~(size_t)0) ||
        max_refs*sizeof(*deps)>(u64)(~(size_t)0))return -ERANGE;
@@ -491,6 +540,14 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         COPY(6,args->reserved[0],sizeof(struct drm_opengpu_native_completion_view));
         completion=records[6];
         if(completion->reserved[0] || completion->reserved[1]){ret=-EINVAL;goto out;}
+    }
+    if(capturing){
+        COPY(7,args->reserved[1],sizeof(*capture));
+        capture=records[7];
+        if(!capture->feedback_id || (capture->flags & ~OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD)){
+            ret=-EINVAL;goto out;
+        }
+        texture_pointer=capture->textures;
     }
 #undef COPY
     source=(struct opengpu_native_job_source){.job=records[0],.frame=records[1],.draws=records[2],.states=records[3],
@@ -513,8 +570,9 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         .raster_center_coverage=gpu->hw.native_sample_transport &&
             opengpu_native_sample_center_coverage(&gpu->hw.native_sources)};
     if(layered)source.completion=((const struct drm_opengpu_native_completion_view *)records[6])->view;
-    if(textured){
-        ret=joint_capture_textures(args->reserved[1],true,&textures);
+    if(texture_pointer){
+        if(!gpu->hw.native_sample_transport){ret=-EOPNOTSUPP;goto out;}
+        ret=joint_capture_textures(texture_pointer,true,&textures);
         if(ret)goto out;
         if(textures->uses_astc && !gpu->hw.native_compressed_texture_formats){ret=-EOPNOTSUPP;goto out;}
         source.fragment_textures=&textures->source;
@@ -539,8 +597,14 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     mutex_lock(&render_file->lock);
     context=opengpu_context_lookup(render_file,args->context_id);
     if(!context || !context->vm.enabled){ret=-EINVAL;goto out_file;}
+    if(capture){
+        ret=native_active_feedback(gpu,context,capture->feedback_id,&feedback);
+        if(ret)goto out_file;
+        source.feedback=&feedback->source;
+    }
     ret=native_collect(&sources,&source);
     if(!ret)ret=joint_retain_textures(&sources,textures);
+    if(!ret && feedback)ret=native_retain_feedback(&sources,feedback);
     if(ret)goto out_file;
     if(args->out_syncobj){out_sync=drm_syncobj_find(file,args->out_syncobj);if(!out_sync){ret=-ENOENT;goto out_file;}}
     for(i=0;i<sources.count;++i)deps[i]=(struct opengpu_sched_dep){sources.refs[i].object,
@@ -557,12 +621,21 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         struct dma_resv_iter cursor;
         struct dma_fence *producer;
         dma_resv_for_each_fence(&cursor,sources.refs[i].object->resv,deps[i].wait_usage,producer){
+            if(feedback && !sources.refs[i].handle && producer==feedback->discard_fence)
+                continue;
             ret=opengpu_hw_fence_wait(gpu,producer,OPENGPU_DRAW_WAIT_MS+100,true);
             if(ret)goto out_exec;
         }
     }
     sources.producers_complete=true;
-    job=kzalloc(sizeof(*job),GFP_KERNEL);if(!job){ret=-ENOMEM;goto out_exec;}
+    if(feedback){
+        struct native_draw_job *draw=kzalloc(sizeof(*draw),GFP_KERNEL);
+        if(!draw){ret=-ENOMEM;goto out_exec;}
+        native_draw_feedback(draw,feedback,capture->flags & OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD);
+        job=&draw->job;
+    }else{
+        job=kzalloc(sizeof(*job),GFP_KERNEL);if(!job){ret=-ENOMEM;goto out_exec;}
+    }
     job->gpu=gpu;job->context=context;job->vm=&context->vm;job->type=OPENGPU_SCHED_NATIVE_BINNED;
     job->native_owner=opengpu_private_snapshot_create(gpu,context);
     if(IS_ERR(job->native_owner)){ret=PTR_ERR(job->native_owner);job->native_owner=NULL;goto out_exec;}
@@ -574,7 +647,10 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         if(!ret)ret=opengpu_sched_job_submit_locked(render_file,file,context,job,0,out_sync,deps,sources.count,&seqno);
         opengpu_admission_unlock(gpu);
     }
-    if(!ret){job=NULL;args->fence_seqno=seqno;}
+    if(!ret){
+        job=NULL;args->fence_seqno=seqno;
+        if(feedback)native_feedback_set_fence(feedback,context->last_fence);
+    }
 out_exec:
     if(job){
         int revoke=job->native_owner?opengpu_private_snapshot_retire(job->native_owner):0;
@@ -595,8 +671,27 @@ out:
     for(i=0;i<sources.count;++i)drm_gem_object_put(sources.refs[i].object);
     kvfree(textures);
     kvfree(deps);kvfree(sources.refs);
-    for(i=0;i<7;++i)kvfree(records[i]);
+    for(i=0;i<sizeof(records)/sizeof(records[0]);++i)kvfree(records[i]);
     return ret;
+}
+
+struct dma_fence *opengpu_native_binned_job_run(struct opengpu_sched_job *job)
+{
+    struct dma_fence *fence;
+    int ret;
+
+    if (job->joint_feedback) {
+        struct native_draw_job *draw = container_of(job, struct native_draw_job, job);
+
+        ret = opengpu_hw_native_binned_feedback(job->gpu, job->native_owner,
+            job->context, job->native_job_segment, job->joint_feedback, &fence);
+        if (!ret)
+            draw->feedback->checkpoint = draw->capture.checkpoint;
+    } else {
+        ret = opengpu_hw_native_binned_async(job->gpu, job->native_owner,
+            job->context, job->native_job_segment, &fence);
+    }
+    return ret ? ERR_PTR(ret) : fence;
 }
 
 /* Separate protected tessellation admission. This does not extend the old
@@ -620,7 +715,7 @@ struct dma_fence *opengpu_protected_tessellation_job_run(struct opengpu_sched_jo
         if (!job->joint_geometry_report || job->joint_report)
             return ERR_PTR(-EINVAL);
         if (job->joint_feedback) {
-            struct native_joint_job *joint = container_of(job, struct native_joint_job, job);
+            struct native_draw_job *joint = container_of(job, struct native_draw_job, job);
 
             ret = opengpu_hw_protected_tessellation_joint_geometry_feedback(job->gpu, job->native_owner,
                 job->context, job->native_job_segment, job->joint_geometry_report, job->joint_feedback, &fence);
@@ -1153,7 +1248,7 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
     struct opengpu_sched_job *job = NULL;
     struct opengpu_joint_feedback_object *feedback = NULL;
     struct joint_texture_capture *textures = NULL;
-    struct native_joint_job *joint;
+    struct native_draw_job *joint;
     struct opengpu_device *gpu;
     struct opengpu_file *render_file;
     struct opengpu_render_context *context;
@@ -1239,16 +1334,7 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
         goto out_file;
     }
     if (feedback_id) {
-        feedback = *joint_feedback_slot(context, feedback_id);
-        if (!feedback || feedback->source.cookie != feedback_id) {
-            ret = -ENOENT;
-            goto out_file;
-        }
-        if (feedback->state != OPENGPU_JOINT_FEEDBACK_ACTIVE) {
-            ret = -EINVAL;
-            goto out_file;
-        }
-        ret = joint_feedback_wait(gpu, feedback, true);
+        ret = native_active_feedback(gpu, context, feedback_id, &feedback);
         if (ret)
             goto out_file;
     }
@@ -1309,15 +1395,8 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
         job->joint_report = &joint->report.tessellation;
         job->joint_report_kind = OPENGPU_TESSELLATION_JOINT_REPORT_GNZ2;
     }
-    if (feedback) {
-        joint->feedback = feedback;
-        joint->capture = (struct opengpu_joint_feedback_draw) {
-            .checkpoint = feedback->checkpoint,
-            .restore = feedback->checkpoint.paused,
-            .raster_discard = feedback_flags & OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_DISCARD,
-        };
-        job->joint_feedback = &joint->capture;
-    }
+    if (feedback)
+        native_draw_feedback(joint, feedback, feedback_flags & OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_DISCARD);
     job->gpu = gpu;
     job->context = context;
     job->vm = &context->vm;
@@ -1347,12 +1426,8 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
     if (!ret) {
         job = NULL;
         args->fence_seqno = seqno;
-        if (feedback) {
-            dma_fence_put(feedback->last_fence);
-            feedback->last_fence = dma_fence_get(context->last_fence);
-            dma_fence_put(feedback->discard_fence);
-            feedback->discard_fence = NULL;
-        }
+        if (feedback)
+            native_feedback_set_fence(feedback, context->last_fence);
     }
 out_exec:
     if (job) {

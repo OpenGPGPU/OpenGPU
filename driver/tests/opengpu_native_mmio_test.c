@@ -946,28 +946,47 @@ static void test_feedback_control_step(struct opengpu_device *gpu, unsigned acti
     assert(gpu == job->gpu && feedback_draw_step < 5);
     assert(feedback_capture_target->resv->write == &job->base.s_fence->finished &&
         !dma_fence_is_signaled(feedback_capture_target->resv->write));
-    if (action == OPENGPU_TF_ACTION_PAUSE || action == OPENGPU_TF_ACTION_EVICT)
-        assert(job->joint_geometry_report->valid && !gpu->hw.unified_fence);
+    if (action == OPENGPU_TF_ACTION_PAUSE || action == OPENGPU_TF_ACTION_EVICT) {
+        assert(!gpu->hw.unified_fence && !gpu->hw.native_pending_owner);
+        if (job->joint_geometry_report)
+            assert(job->joint_geometry_report->valid);
+    }
     feedback_draw_steps[feedback_draw_step++] = action;
 }
 
 static void test_feedback_draw_peer(struct opengpu_device *gpu)
 {
     struct native_mmio_state *m = native_mmio_state(gpu);
-    const struct native_joint_job *joint =
-        container_of(feedback_capture_record->job, struct native_joint_job, job);
+    const struct native_draw_job *joint =
+        container_of(feedback_capture_record->job, struct native_draw_job, job);
     const struct opengpu_native_feedback_source *source = &joint->feedback->source;
-    const struct native_kernel_held_receipt held = test_joint_geometry_held(running,
-        feedback_capture_record->index, feedback_draw_fault ? NATIVE_JOINT_WRITE_FAULT : NATIVE_JOINT_RENDER);
-
     assert(feedback_live && gpu->hw.feedback_owner == joint->job.native_owner);
-    assert(m->regs[GPU_REG_UCMD_GRID_X / 4] == source->program &&
-        m->regs[GPU_REG_UCMD_GRID_Y / 4] == source->cookie);
     assert(m->regs[GPU_REG_UCMD_FLAGS / 4] == (GPU_UCMD_FLAG_FEEDBACK_CAPTURE |
         (feedback_draw_discard ? GPU_UCMD_FLAG_RASTER_DISCARD : 0)));
-    assert(m->regs[GPU_REG_UCMD_HEIGHT / 4] == joint->job.context->id);
-    test_feedback_control_step(gpu, GPU_UCMD_OP_TESSELLATION);
-    test_pair_completion(gpu, held.completion, &held);
+    if (joint->job.type == OPENGPU_SCHED_NATIVE_BINNED) {
+        const struct native_kernel_held_receipt held = test_held(running, feedback_capture_record->index);
+
+        assert(m->regs[GPU_REG_UCMD_WIDTH / 4] == joint->job.context->id &&
+            m->regs[GPU_REG_UCMD_HEIGHT / 4] == source->program &&
+            m->regs[GPU_REG_UCMD_SOURCE_STRIDE / 4] == source->cookie);
+        for (unsigned i = 0; i < 12; ++i)
+            m->regs[0x180 / 4 + i] = held.gnx[i];
+        if (feedback_draw_fault)
+            m->regs[0x180 / 4 + 6] ^= 1;
+        m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO / 4] = (u32)held.append_read_bytes;
+        m->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI / 4] = (u32)(held.append_read_bytes >> 32);
+        test_feedback_control_step(gpu, GPU_UCMD_OP_NATIVE_BINNED_RENDER);
+        test_pair_completion(gpu, held.completion, NULL);
+    } else {
+        const struct native_kernel_held_receipt held = test_joint_geometry_held(running,
+            feedback_capture_record->index, feedback_draw_fault ? NATIVE_JOINT_WRITE_FAULT : NATIVE_JOINT_RENDER);
+
+        assert(m->regs[GPU_REG_UCMD_GRID_X / 4] == source->program &&
+            m->regs[GPU_REG_UCMD_GRID_Y / 4] == source->cookie &&
+            m->regs[GPU_REG_UCMD_HEIGHT / 4] == joint->job.context->id);
+        test_feedback_control_step(gpu, GPU_UCMD_OP_TESSELLATION);
+        test_pair_completion(gpu, held.completion, &held);
+    }
 }
 
 static int test_feedback_control(struct native_kernel_session *s, u32 operation, u32 id,
@@ -1134,9 +1153,10 @@ static void test_feedback_drm_capture(void)
     puts("GJP4 feedback DRM: original GEM lifetime, ordering, append, discard, cancellation and fault reuse PASS (CPU peer)");
 }
 
-static void test_combined_geometry_sample_profile(void)
+static void test_combined_geometry_sample_words(struct native_kernel_profile_word words[116],
+    struct native_kernel_profile_word registers[5], unsigned geometry_version)
 {
-    struct native_kernel_profile_word words[116], base[96], registers[5];
+    struct native_kernel_profile_word base[96];
     native_test_profile_words(base,registers);
     native_test_joint_geometry_profile_words(words,registers);
     memmove(words+80,words+72,24*sizeof(*words));
@@ -1150,9 +1170,15 @@ static void test_combined_geometry_sample_profile(void)
         words[104+i]=(struct native_kernel_profile_word){OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES+4*i,samples[i]};
     for (unsigned i=0;i<4;++i)
         words[112+i]=(struct native_kernel_profile_word){OPENGPU_JOINT_GEOMETRY_PROFILE_BASE+4*i,
-            opengpu_tessellation_joint_geometry_profile_word(OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION,true,i)};
+            opengpu_tessellation_joint_geometry_profile_word(geometry_version,true,i)};
     words[2].value=OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
     registers[1].value|=GPU_CAP_UNIFIED_RESET;
+}
+
+static void test_combined_geometry_sample_profile(void)
+{
+    struct native_kernel_profile_word words[116], registers[5];
+    test_combined_geometry_sample_words(words, registers, OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION);
     struct native_kernel_profile *profile=native_kernel_joint_geometry_profile_create(words,116,registers,5);
     assert(profile && profile->joint_geometry.checked_textures && profile->joint_geometry.advanced_blend);
     u64 value;
@@ -1173,12 +1199,123 @@ static void test_combined_geometry_sample_profile(void)
     assert(!native_kernel_joint_geometry_profile_create(words,116,registers,5));
 }
 
+static void test_native_binned_feedback(void)
+{
+    struct native_kernel_profile_word words[116], registers[5];
+    test_combined_geometry_sample_words(words, registers, OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_VERSION);
+    struct native_kernel_profile *profile = native_kernel_joint_geometry_profile_create(words, 116, registers, 5);
+    assert(profile && profile->joint_geometry.transform_feedback);
+    struct native_kernel_session *s = native_kernel_session_create_profile(17, profile);
+    assert(s && s->gpu.hw.native_layered_transport && s->gpu.hw.native_sample_transport);
+    native_kernel_profile_destroy(profile);
+
+    u32 code = test_gem(s, 4096).handle, defaults = test_gem(s, 4096).handle;
+    u32 output = test_gem(s, 4096).handle;
+    struct native_original *target = original_handle(s, output);
+    word(original_handle(s, code)->gem.vaddr, 0, 0x30500073);
+    struct native_test_record input;
+    test_record_init(s, &input, code, defaults);
+    input.job[0] = OPENGPU_NATIVE_LAYERED_JOB_MAGIC;
+    input.job[2] = OPENGPU_NATIVE_LAYERED_JOB_VERSION;
+    input.job[OPENGPU_NATIVE_LAYERED_JOB_COMPLETION_WRITABLE_WORD] = 1;
+    u32 *frame = input.encoded.frame.words;
+    frame[0] = OPENGPU_NATIVE_LAYERED_FRAME_MAGIC;
+    frame[2] = OPENGPU_NATIVE_LAYERED_FRAME_VERSION;
+    frame[OPENGPU_NATIVE_LAYERED_FRAME_FRAME_VERSION_WORD] = OPENGPU_NATIVE_LAYERED_FRAME_VERSION;
+    frame[OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_VERSION_WORD] = 1;
+    frame[OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_LAYERS_WORD] = 1;
+    frame[OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_SOURCEPITCH0_WORD] = 256;
+    struct drm_opengpu_native_layered_draw_plan plan = {.draw = input.plan};
+    const struct drm_opengpu_native_completion_view completion = {
+        .view = {.handle = test_gem(s, OPENGPU_NATIVE_LAYERED_COMPLETION_BYTES).handle,
+            .bytes = OPENGPU_NATIVE_LAYERED_COMPLETION_BYTES},
+    };
+    struct drm_opengpu_native_layered_feedback capture = {.feedback_id = 1};
+    input.submit.version = OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION;
+    input.submit.plans = (uintptr_t)&plan;
+    input.submit.plan_stride = sizeof(plan);
+    input.submit.reserved[0] = (uintptr_t)&completion;
+    input.submit.reserved[1] = (uintptr_t)&capture;
+    assert(native_kernel_submit(s, &input.submit, NULL, NULL) == -ENOENT);
+
+    const struct drm_opengpu_joint_feedback_layout layout = {
+        .program = plan.draw.vertex_program, .kind = 0, .buffers = 1,
+        .flags = OPENGPU_JOINT_FEEDBACK_INTERLEAVED,
+        .targets = {{.handle = output, .offset = 68, .bytes = 64}},
+        .components = {1}, .selectors = {3},
+    };
+    struct drm_opengpu_joint_feedback control = {.layout = (uintptr_t)&layout};
+    assert(!test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_CREATE, 0, &control));
+    capture.feedback_id = control.feedback_id;
+    assert(native_kernel_submit(s, &input.submit, NULL, NULL) == -EINVAL);
+    control.layout = 0;
+    assert(!test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_BEGIN, capture.feedback_id, &control));
+    capture.flags = 2;
+    assert(native_kernel_submit(s, &input.submit, NULL, NULL) == -EINVAL);
+    capture.flags = 0;
+
+    const u32 texture = test_gem(s, 4096).handle;
+    const struct drm_opengpu_joint_texture_binding binding = {
+        .stage = OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT,
+        .texels = {.handle = texture, .bytes = 64},
+        .view = {.format = OPENGPU_TEXTURE_FORMAT_RGBA8, .width = 1, .height = 1,
+            .depth = 1, .layers = 1, .level_count = 1,
+            .levels = {{.width = 1, .height = 1, .depth = 1, .layers = 1, .row_pitch = 64, .block_bytes = 4}}},
+    };
+    const struct drm_opengpu_joint_texture_bindings textures = {
+        .bindings = (uintptr_t)&binding, .count = 1,
+    };
+    const unsigned first[] = {OPENGPU_TF_ACTION_BEGIN, GPU_UCMD_OP_NATIVE_BINNED_RENDER,
+        OPENGPU_TF_ACTION_PAUSE, OPENGPU_TF_ACTION_EVICT};
+    const unsigned later[] = {OPENGPU_TF_ACTION_RESTORE, OPENGPU_TF_ACTION_RESUME,
+        GPU_UCMD_OP_NATIVE_BINNED_RENDER, OPENGPU_TF_ACTION_PAUSE, OPENGPU_TF_ACTION_EVICT};
+    for (unsigned i = 0; i < 3; ++i) {
+        capture.flags = i == 1 ? OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD : 0;
+        capture.textures = i ? (uintptr_t)&textures : 0;
+        const bool fault = i == 2;
+        unsigned count = fault ? 3 : i ? 5 : 4;
+        const int submitted = native_kernel_submit(s, &input.submit, NULL, NULL);
+        if (submitted)
+            fprintf(stderr, "ordinary feedback draw %u rejected (%d)\n", i, submitted);
+        assert(!submitted);
+        struct native_kernel_record *record = native_session_record(s, s->record_count - 1);
+        assert(record && record->job->joint_feedback && target->refs == 3);
+        assert(test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_QUERY, capture.feedback_id, &control) == -ETIMEDOUT);
+        feedback_capture_record = record;
+        feedback_capture_target = &target->gem.base;
+        feedback_draw_step = 0;
+        feedback_draw_discard = i == 1;
+        feedback_draw_fault = fault;
+        feedback_primitives = i + 1;
+        struct dma_fence *fence = opengpu_native_binned_job_run(record->job);
+        feedback_capture_record = NULL;
+        feedback_capture_target = NULL;
+        assert(feedback_draw_step == count && !memcmp(feedback_draw_steps, i ? later : first, count * sizeof(*first)));
+        assert(!feedback_live && !s->gpu.hw.feedback_owner);
+        if (fault)
+            assert(IS_ERR(fence) && PTR_ERR(fence) == -EIO);
+        else {
+            assert(!IS_ERR(fence) && fence->signaled && !fence->error);
+            dma_fence_put(fence);
+        }
+        assert(!native_kernel_retire(s, 0, fault ? -EIO : 0));
+        assert(target->refs == 2 && !s->gpu.mmu.snapshot_leases);
+        assert(test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_QUERY, capture.feedback_id, &control) ==
+            (fault ? -EIO : 0));
+        assert(s->context.feedback_objects->checkpoint.primitives == (fault ? 2 : i + 1));
+    }
+    assert(!test_feedback_control(s, OPENGPU_JOINT_FEEDBACK_DESTROY, capture.feedback_id, &control));
+    assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
+    puts("GSS6 feedback DRM: ordinary render, texture coexistence, raster discard, append and stale retirement recovery PASS (CPU peer)");
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2);char memory[4096],capture[2][4096],retire[2][4096];
     test_feedback_completion();
     test_feedback_drm_capture();
     test_combined_geometry_sample_profile();
+    test_native_binned_feedback();
     unsigned timeout;assert(!unsetenv("OPENGPU_NATIVE_HOST_TIMEOUT"));
     assert(!native_mmio_timeout_seconds(&timeout) && timeout==300);
     const char *valid[]={"1","3600","86400"};const unsigned expected[]={1,3600,86400};

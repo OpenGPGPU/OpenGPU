@@ -205,6 +205,7 @@ int opengpu_job_track_mapping(struct opengpu_sched_job *job,
                               dma_addr_t va, size_t size);
 struct dma_fence *opengpu_tessellation_job_run(struct opengpu_sched_job *job);
 struct dma_fence *opengpu_protected_tessellation_job_run(struct opengpu_sched_job *job);
+struct dma_fence *opengpu_native_binned_job_run(struct opengpu_sched_job *job);
 void opengpu_tessellation_job_release(struct opengpu_sched_job *job);
 int opengpu_tessellation_sched_submit(
     struct opengpu_file *render_file, struct drm_file *file,

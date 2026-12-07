@@ -445,6 +445,11 @@ int opengpu_hw_native_binned_async(struct opengpu_device *gpu,
     struct opengpu_private_snapshot *owner,
     const struct opengpu_render_context *context, u32 job_segment,
     struct dma_fence **fence);
+/* Return the render fence after the feedback checkpoint is acknowledged and
+ * evicted. On error the caller's checkpoint remains intact. */
+int opengpu_hw_native_binned_feedback(struct opengpu_device *gpu,
+    struct opengpu_private_snapshot *owner, const struct opengpu_render_context *context,
+    u32 job_segment, struct opengpu_joint_feedback_draw *feedback, struct dma_fence **fence);
 int opengpu_hw_protected_tessellation_joint_profile(const struct opengpu_device *gpu,
     struct opengpu_protected_tessellation_joint_profile *profile);
 /* A protected joint job retains its owner through retirement and its report

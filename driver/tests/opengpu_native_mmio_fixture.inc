@@ -285,6 +285,7 @@ static int native_mmio_flush_asid(struct opengpu_device *gpu,u32 asid)
 #undef opengpu_hw_invalidate_buffer_locked
 #include "native_mmio_joint_profile_under_test.inc"
 #include "native_mmio_joint_geometry_profile_under_test.inc"
+#include "native_enqueue_under_test.inc"
 #define opengpu_hw_wait_idle_locked native_mmio_wait_idle
 #define opengpu_hw_fence_wait native_mmio_fence_wait
 #include "native_mmio_joint_submit_under_test.inc"
@@ -305,7 +306,9 @@ static int native_mmio_fence_wait(struct opengpu_device *gpu,struct dma_fence *f
     assert(gpu->hw.submit_lock.held);
 #ifdef OPENGPU_NATIVE_MMIO_FEEDBACK_DRAW_TEST_PEER
     struct native_mmio_state *m = native_mmio_state(gpu);
-    if (m->native_waiting && gpu->hw.unified_opcode == GPU_UCMD_OP_TESSELLATION &&
+    if (m->native_waiting &&
+        (gpu->hw.unified_opcode == GPU_UCMD_OP_TESSELLATION ||
+         gpu->hw.unified_opcode == GPU_UCMD_OP_NATIVE_BINNED_RENDER) &&
         (m->regs[GPU_REG_UCMD_FLAGS / 4] & GPU_UCMD_FLAG_FEEDBACK_CAPTURE))
         OPENGPU_NATIVE_MMIO_FEEDBACK_DRAW_TEST_PEER(gpu);
 #endif
@@ -555,8 +558,6 @@ int native_kernel_export_memory(struct native_kernel_session *s,const char *path
     if(!error)error=fixture_mmu_visit_pte_pages(&s->gpu,native_mmio_shadow_pte,m);
     if(!error){m->exported=true;m->allocation_signature=native_mmio_allocation_signature();}return error;
 }
-int opengpu_hw_native_binned_async(struct opengpu_device *,struct opengpu_private_snapshot *,
-    const struct opengpu_render_context *,u32,struct dma_fence **);
 /* New private transports must opt in explicitly; old OGCAP001/101 never
  * widens by inference from a profile, manifest or runtime count. */
 #ifndef OPENGPU_NATIVE_CAPTURE_MAGIC

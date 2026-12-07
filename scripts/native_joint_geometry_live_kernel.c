@@ -571,7 +571,7 @@ int joint_geometry_feedback_cpu_complete(struct native_kernel_session *s, unsign
     assert(job && job->joint_feedback && job->joint_feedback->restore == restore &&
         job->joint_feedback->raster_discard == discard);
     assert(native_kernel_syncobj_status(s, syncobj) == 0);
-    struct native_joint_job *joint = container_of(job, struct native_joint_job, job);
+    struct native_draw_job *joint = container_of(job, struct native_draw_job, job);
     const struct opengpu_feedback_layout *layout = &joint->feedback->source.layout;
     const struct snapshot_feedback *binding = job->native_owner->feedback;
     assert(binding && binding->capture.buffers == layout->buffers);
@@ -599,7 +599,7 @@ static void live_feedback_exchange(struct native_mmio_state *m, unsigned opcode,
     struct snapshot_segment *control)
 {
     struct opengpu_sched_job *job = live_feedback.record->job;
-    struct native_joint_job *joint = container_of(job, struct native_joint_job, job);
+    struct native_draw_job *joint = container_of(job, struct native_draw_job, job);
     struct dma_fence *finished = &job->base.s_fence->finished;
     live_require(!dma_fence_is_signaled(finished), "feedback fence retired before the checkpoint");
     for (unsigned i = 0; i < joint->feedback->source.layout.buffers; i++)

@@ -271,9 +271,8 @@ int opengpu_admission_job_prepare(struct opengpu_sched_job *j){(void)j;return 0;
 void opengpu_admission_job_abort(struct opengpu_sched_job *j){(void)j;}
 void opengpu_admission_job_armed(struct opengpu_sched_job *j){(void)j;}
 void opengpu_admission_job_retired(struct opengpu_sched_job *j){(void)j;}
-static int opengpu_hw_native_binned_async(struct opengpu_device *g,void *o,
-    const struct opengpu_render_context *c,u32 segment,struct dma_fence **f)
-{(void)g;(void)o;(void)c;(void)segment;(void)f;assert(0);return -EINVAL;}
+static struct dma_fence *opengpu_native_binned_job_run(struct opengpu_sched_job *job)
+{(void)job;assert(0);return ERR_PTR(-EINVAL);}
 #include "uniform_retire.inc"
 static int opengpu_mmu_vm_map(struct opengpu_device *g,struct opengpu_vm *v,u64 a,u64 p,size_t z,u32 policy)
 ;

@@ -320,6 +320,8 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_NATIVE_FP32_FILTERING (1ull << 54)
 /* GDB1 indexed blending on the protected native sample transport. */
 #define OPENGPU_DRIVER_FEATURE_NATIVE_INDEXED_BLEND (1ull << 55)
+/* Version-4 protected layered draws can use an active feedback object. */
+#define OPENGPU_DRIVER_FEATURE_NATIVE_VERTEX_FEEDBACK (1ull << 56)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u
@@ -795,6 +797,13 @@ struct drm_opengpu_native_draw_plan {
  * An ordinary GND1 must supply an entirely zero geometry extension. */
 #define OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION 2u
 #define OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION 3u
+#define OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION 4u
+#define OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD (1u << 0)
+struct drm_opengpu_native_layered_feedback {
+    /* Optional pointer to drm_opengpu_joint_texture_bindings. */
+    __aligned_u64 textures;
+    __u32 feedback_id, flags;
+};
 struct drm_opengpu_native_completion_view {
     struct drm_opengpu_compute_uniform_view view;
     __u32 reserved[2];
@@ -814,10 +823,12 @@ struct drm_opengpu_submit_native_binned {
      * choose generated fields; caller-selected relocation offsets are forbidden. */
     __aligned_u64 resources;
     __u32 resource_count, resource_stride;
-    /* Version 1: both zero. Versions 2 and 3: reserved[0] points to a
+    /* Version 1: both zero. Versions 2 through 4: reserved[0] points to a
      * drm_opengpu_native_completion_view (24 bytes) for exact writable GNY2.
      * Version 3: reserved[1] points to drm_opengpu_joint_texture_bindings,
-     * restricted to direct fragment slots on an ordinary layered draw. */
+     * restricted to direct fragment slots on an ordinary layered draw.
+     * Version 4: reserved[1] points to drm_opengpu_native_layered_feedback.
+     * The feedback object belongs to context_id and must be active. */
     __aligned_u64 reserved[2];
 };
 
@@ -945,7 +956,7 @@ struct drm_opengpu_submit_tessellation_joint_geometry {
 #define OPENGPU_JOINT_FEEDBACK_INTERLEAVED (1u << 0)
 #define OPENGPU_JOINT_FEEDBACK_BINDINGS 4u
 #define OPENGPU_JOINT_FEEDBACK_COMPONENTS 64u
-/* One immutable layout for the original GS program and target views.
+/* One immutable layout for the original last vertex stage and target views.
  * Primitive kind is points (0), lines (1), or triangles (2). Selectors name
  * position words 0..3, varying words 4..67 and point size 68. Separate
  * capture uses four selector slots per binding. Unused fields are zero. */
