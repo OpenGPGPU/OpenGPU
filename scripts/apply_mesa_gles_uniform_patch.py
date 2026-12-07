@@ -16,9 +16,13 @@ CONTEXT_SAMPLE_SHADING_PATCH = ROOT / "scripts/patches/mesa-22.3.6-sample-shadin
 ES_SAMPLE_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-sample-interpolation.patch"
 OCCLUSION_QUERY_PATCH = ROOT / "scripts/patches/mesa-22.3.6-occlusion-query-capability.patch"
 QUERY_RETIREMENT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-occlusion-query-retirement.patch"
+TEXTURE_BIND_PATCH = ROOT / "scripts/patches/mesa-22.3.6-texture-bind-target.patch"
 QUERY_OBJECT = Path("src/mesa/main/queryobj.c")
 QUERY_PREIMAGE = "d6dfe46fdf33dffbf64bed2ce03b2b5686008aca2c0c6f598fcda43112d13e4f"
 QUERY_POSTIMAGE = "c0d5394646110c9c6b619cc178d05e51987c8f1f6a5cd50e4d5712929f96d033"
+TEXTURE_OBJECT = STATE_TRACKER / "st_cb_texture.c"
+TEXTURE_PREIMAGE = "9777d0b1e24057ab99aab48e8922e85a5dd1ced0d5ffac816feb52bc125a71d8"
+TEXTURE_POSTIMAGE = "73a4dd6936a48553f4149098a39e9dbd19aa2fb9bb1045f1b7df186038465736"
 GLES_EXTENSIONS_POSTIMAGE = "d54748cc67f34677826814333aac2e44f415073b48321e90f5f22a60a3c4aa0d"
 GLES_CONTEXT_POSTIMAGE = "a7c7c9dd336763110c1aa39777daaf8473be0adcc15f646d6a21fbba8c497b03"
 PUBLIC_BLOCKS_POSTIMAGE = "08ec2d242a18dee68d1e3fc42119d02fa05c22ca3b9f3a059d5b7d8ca9fda819"
@@ -46,7 +50,11 @@ PRIOR_POSTIMAGES = {
     "st_context.c": (GLES_CONTEXT_POSTIMAGE,),
     "st_extensions.c": (GLES_EXTENSIONS_POSTIMAGE, PUBLIC_BLOCKS_POSTIMAGE, SAMPLE_SHADING_POSTIMAGE, ES_SAMPLE_POSTIMAGE),
 }
-OVERLAY_SOURCES = tuple(STATE_TRACKER / name for name in SOURCES) + (QUERY_OBJECT,)
+SINGLE_FILE_PATCHES = {
+    QUERY_OBJECT: (QUERY_PREIMAGE, QUERY_POSTIMAGE, QUERY_RETIREMENT_PATCH),
+    TEXTURE_OBJECT: (TEXTURE_PREIMAGE, TEXTURE_POSTIMAGE, TEXTURE_BIND_PATCH),
+}
+OVERLAY_SOURCES = tuple(STATE_TRACKER / name for name in SOURCES) + tuple(SINGLE_FILE_PATCHES)
 
 
 def apply_patch(target, source):
@@ -70,11 +78,15 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
             pending.append(str(path))
         original[path] = data
 
-    query = (mesa / QUERY_OBJECT).read_bytes()
-    query_digest = hashlib.sha256(query).hexdigest()
-    if query_digest not in (QUERY_PREIMAGE, QUERY_POSTIMAGE):
-        raise ValueError(f"unexpected Mesa source for {QUERY_OBJECT}, SHA-256 {query_digest}")
-    original[QUERY_OBJECT] = query
+    single_file_pending = []
+    for path, (before, after, patch) in SINGLE_FILE_PATCHES.items():
+        data = (mesa / path).read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest not in (before, after):
+            raise ValueError(f"unexpected Mesa source for {path}, SHA-256 {digest}")
+        if digest == before:
+            single_file_pending.append(patch)
+        original[path] = data
 
     target = mesa if overlay is None else overlay.resolve()
     if overlay is not None:
@@ -99,10 +111,11 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
     context = target / STATE_TRACKER / "st_context.c"
     if hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE:
         apply_patch(target, CONTEXT_SAMPLE_SHADING_PATCH.read_text())
-    if query_digest == QUERY_PREIMAGE:
-        apply_patch(target, QUERY_RETIREMENT_PATCH.read_text())
-    if hashlib.sha256((target / QUERY_OBJECT).read_bytes()).hexdigest() != QUERY_POSTIMAGE:
-        raise ValueError(f"Mesa query postimage differs for {QUERY_OBJECT}")
+    for patch in single_file_pending:
+        apply_patch(target, patch.read_text())
+    for path, (_, after, _) in SINGLE_FILE_PATCHES.items():
+        if hashlib.sha256((target / path).read_bytes()).hexdigest() != after:
+            raise ValueError(f"Mesa postimage differs for {path}")
     for name, (_, after) in SOURCES.items():
         path = target / STATE_TRACKER / name
         if hashlib.sha256(path.read_bytes()).hexdigest() != after:

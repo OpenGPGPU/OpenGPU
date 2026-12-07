@@ -1,0 +1,20 @@
+--- a/src/mesa/state_tracker/st_cb_texture.c
++++ b/src/mesa/state_tracker/st_cb_texture.c
+@@ -686 +686,2 @@
+-default_bindings(struct st_context *st, enum pipe_format format)
++default_bindings(struct st_context *st, enum pipe_texture_target target,
++                 enum pipe_format format)
+@@ -689 +689,0 @@
+-   const unsigned target = PIPE_TEXTURE_2D;
+@@ -939 +939 @@
+-   bindings = default_bindings(st, fmt);
++   bindings = default_bindings(st, gl_target_to_pipe(stObj->Target), fmt);
+@@ -1034 +1034 @@
+-      GLuint bindings = default_bindings(st, format);
++      GLuint bindings = default_bindings(st, gl_target_to_pipe(stObj->Target), format);
+@@ -3089 +3089 @@
+-      GLuint bindings = default_bindings(st, firstImageFormat);
++      GLuint bindings = default_bindings(st, gl_target_to_pipe(tObj->Target), firstImageFormat);
+@@ -3245 +3245 @@
+-   bindings = default_bindings(st, fmt);
++   bindings = default_bindings(st, gl_target_to_pipe(texObj->Target), fmt);

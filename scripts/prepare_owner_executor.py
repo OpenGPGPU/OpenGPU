@@ -199,6 +199,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-es-sample-interpolation.patch',
     'scripts/patches/mesa-22.3.6-occlusion-query-capability.patch',
     'scripts/patches/mesa-22.3.6-occlusion-query-retirement.patch',
+    'scripts/patches/mesa-22.3.6-texture-bind-target.patch',
     'userspace/tests/cs_callback_flow.c', 'userspace/tests/native_joint_geometry_mesa_flow.c',
     'userspace/tests/native_sample_essl/sample-qualifier-locations.vert',
     'userspace/tests/native_sample_essl/sample-qualifier-locations.frag',
