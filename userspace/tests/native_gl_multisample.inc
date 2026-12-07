@@ -367,13 +367,12 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     assert(test != GL_SAMPLE_TEXTURE_DRAW || (argc >= 3 && public_sample_count == 4));
     assert(center ? argc >= 3 && public_sample_count > 1 : rate || argc < 4 || public_sample_count == 4);
     if (argc >= 3) {
-        assert(!native_sample_preflight_profile(argv[2], &sample_profile));
+        sample_preflight_load(argv[2]);
         assert(!center || opengpu_native_sample_center_coverage(&sample_profile.limits));
-        native_parameter_query = sample_preflight_parameter;
     }
     if (argc == 4)
         sample_live_directory = argv[3];
-    struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
+    struct pipe_screen *screen = sample_preflight_screen();
     assert(screen && (!!opengpu_screen_sample_runtime(screen) == (argc >= 3)));
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
     struct st_context_attribs attribs = {.profile = ST_PROFILE_DEFAULT, .major = 1};
@@ -393,7 +392,7 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     if (test == GL_SAMPLE_STENCIL_DRAW)
         assert(strstr(ext, "GL_EXT_stencil_two_side ") && strstr(ext, "GL_EXT_stencil_wrap "));
     if (argc >= 3 && sample_rate_available) {
-        session = native_sample_preflight_session(opengpu_gallium_context_id(context->pipe), &sample_profile);
+        session = sample_preflight_open_session(opengpu_gallium_context_id(context->pipe));
         assert(session);
         native_original_allocate = allocate;
         native_original_close = close_original;
@@ -463,6 +462,7 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
                 maybe_free(h);
         assert(!native_kernel_session_destroy(session));
     }
+    native_kernel_profile_destroy(profile);
     no_leaks();
     if (!sample_rate_available) {
         fprintf(stderr, "GL_ARB_sample_shading qualification requires GLSL 1.30 and GSS6. Mesa reports %u.%02u.\n",
@@ -577,18 +577,17 @@ static int public_gl_depth_texture(int argc, char **argv)
     assert((argc == 2 || argc == 3) && !getenv("MESA_GL_VERSION_OVERRIDE") &&
         !getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
         !getenv("MESA_EXTENSION_OVERRIDE"));
-    assert(!native_sample_preflight_profile(argv[1], &sample_profile));
-    native_parameter_query = sample_preflight_parameter;
+    sample_preflight_load(argv[1]);
     if (argc == 3)
         sample_live_directory = argv[2];
-    struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
+    struct pipe_screen *screen = sample_preflight_screen();
     assert(screen && opengpu_screen_fragment_textures(screen));
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
     struct st_context_attribs attribs = {.profile = ST_PROFILE_DEFAULT, .major = 1};
     enum st_context_error error = ST_CONTEXT_SUCCESS;
     struct st_context_iface *context = st_api_create_context(&manager, &attribs, &error, NULL);
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
-    session = native_sample_preflight_session(opengpu_gallium_context_id(context->pipe), &sample_profile);
+    session = sample_preflight_open_session(opengpu_gallium_context_id(context->pipe));
     assert(session);
     native_original_allocate = allocate;
     native_original_close = close_original;
@@ -715,6 +714,7 @@ static int public_gl_depth_texture(int argc, char **argv)
         if (bos[h].native_owned)
             maybe_free(h);
     assert(!native_kernel_session_destroy(session));
+    native_kernel_profile_destroy(profile);
     no_leaks();
     puts(sample_live_directory ? "OpenGL D16 draw and Gallium comparison completed with device readback." :
         "OpenGL D16 draw and Gallium comparison passed modeled retirement.");

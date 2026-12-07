@@ -635,6 +635,8 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
             value = OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY;
             if (p->joint_geometry.checked_textures && p->compressed_formats)
                 value |= OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES;
+            if (opengpu_native_sample_center_coverage(&p->limits))
+                value |= OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES;
         } else if (!p->joint.available)
             value = OPENGPU_DRIVER_FEATURE_NATIVE_BINNED;
     }

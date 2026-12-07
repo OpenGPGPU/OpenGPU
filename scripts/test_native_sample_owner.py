@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 import native_sample_owner_protocol as protocol
+from native_joint_geometry_live_oracle import CHECKED_TEXTURE_PROFILE
 from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE,
     SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_CENTER_COVERAGE_PROFILE, IMAGE_FLOAT_PROFILE,
     SAMPLE_JOINT_GEOMETRY_PROFILE)
@@ -31,6 +32,25 @@ def profile(owner_profile=SAMPLE_PROFILE):
 
 
 class SampleProtocolTests(unittest.TestCase):
+    def test_shared_bridge_binds_both_observations(self):
+        sample = profile(SAMPLE_JOINT_GEOMETRY_PROFILE)
+        sample['registers'][1]['value'] |= 1 << 18
+        gjp = list(CHECKED_TEXTURE_PROFILE)
+        gjp[1] |= 1 << 8
+        joint = dict(schema='opengpu-protected-joint-geometry-owner-profile-v1', resetCount=1, gpuExecution=False,
+                     words=sample['words'] + [dict(address=0x600 + 4 * i, value=word) for i, word in enumerate(gjp)],
+                     registers=copy.deepcopy(sample['registers']))
+        wire = protocol.bridge_profile_bytes(sample, owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE, joint_profile=joint)
+        self.assertEqual(wire[:12], b'OGNP0004' + struct.pack('<I', 116))
+        self.assertEqual(len(wire), 984)
+        with self.assertRaisesRegex(ValueError, 'requires joint and sample discovery'):
+            protocol.bridge_profile_bytes(sample, owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE)
+        joint['registers'][-1]['value'] ^= 2 << 16
+        with self.assertRaisesRegex(ValueError, 'different auxiliary registers'):
+            protocol.bridge_profile_bytes(sample, owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE, joint_profile=joint)
+        self.assertEqual(protocol.bridge_profile_bytes(profile(), owner_profile=SAMPLE_PROFILE),
+                         protocol.profile_bytes(profile()))
+
     def test_exact_profile_and_no_cross_factory_relabel(self):
         good = profile()
         wire = protocol.profile_bytes(good)

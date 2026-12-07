@@ -55,6 +55,21 @@ def profile_bytes(profile, *, owner_profile=SAMPLE_PROFILE):
     return bytes(output)
 
 
+def bridge_profile_bytes(profile, *, owner_profile, joint_profile=None):
+    """Give the original producer the full discovery for the selected device."""
+    if (joint_profile is not None) != (owner_profile == SAMPLE_JOINT_GEOMETRY_PROFILE):
+        raise ValueError('shared sample replay requires joint and sample discovery')
+    sample = profile_bytes(profile, owner_profile=owner_profile)
+    if joint_profile is None:
+        return sample
+    from native_joint_geometry_live_oracle import profile_words
+
+    joint = profile_words(joint_profile, checked_textures=True, advanced_blend=True, sample_transport=True)
+    if joint.registers != tuple((row['address'], row['value']) for row in profile['registers']):
+        raise ValueError('joint and sample discovery used different auxiliary registers')
+    return joint.packet()
+
+
 def _held_payload(value,owner_profile,record):
     if type(value) is not dict:
         raise ValueError('sample receipt must be an object')
