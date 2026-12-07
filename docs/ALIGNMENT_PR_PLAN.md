@@ -434,17 +434,17 @@
 
 ### P20–P25 联合验证
 
-按依赖顺序在一个 topic 分支上准备源码，保留各项逻辑提交，集中收尾一个编号。
-公开 Mesa 版本/扩展查询和最小 API 用例可先在 CPU 预检，随后检查 Gallium/DRM 捕获。
-设备回放优先跑最能暴露该编号集成问题的一条原始用例，再用同一模型补齐矩阵。
-统一的双 CU Verilator 模型编译一次，GSS6 和 GJP5 的回放使用同一个可执行文件。
+按依赖顺序在一个 topic 分支上准备源码，保留各项逻辑提交，优先收尾 P20。
+P20 先用默认 Mesa 预检公开 4× 逐样本 shader 的扩展、编译和 Gallium/DRM 提交。
+整机回放先检查这条原始用例的像素和退役，再用同一模型补齐 1×、2×、4× 及其余验收项。
+联合验证使用同一份双 CU Verilator 可执行文件，保留 GSS6 和 GJP6 两条提交路径。
 固定同一份 Mesa 工具链并校验 RTL、执行器与源码的绑定。相关软件变化只重建受影响的
 producer 和执行器。RTL、配置或其他已绑定输入变化时，按既有校验重建受影响的模型。
 
 | 提交路径 | 同批次用例 |
 |---|---|
 | GSS6 | P20 普通 OpenGL/Gallium 逐样本和插值、遮罩、深度、MRT 与 resolve，以及 P24 和 P25 的普通绘制、资源查询与公开 API 用例 |
-| GJP5 启用高级混合 | P21 高级混合和 indexed MRT，P22 五阶段纹理，P23 压缩格式与故障恢复，P24 联合光栅状态，P25 多阶段资源极限与组合 |
+| GJP6 启用高级混合 | P21 高级混合和 indexed MRT，P22 五阶段纹理，P23 压缩格式与故障恢复，P24 联合光栅状态，P25 多阶段资源极限与组合 |
 
 双 CU、640×480 的断言开启模型保留四个引擎和 128 KiB L2。一次复位后的
 联合探测验证了包含 GCR1、GSS6 和 GJP5 的 116 个发现字及五个辅助寄存器，
@@ -474,7 +474,10 @@ GJP6 另外通过了 ABI7 单笔联合绘制的最低采样率与 Multiply 混�
 各工作包继续按原有验收条件关闭。P37 在这些功能验收后
 使用最终配置验证六场景 2 CU、640×480、60 FPS。批次完成相关本地验证后走受保护的 PR 流程。
 
-使用仓库锁定的 firtool 和 [Mesa 工具链及生产器](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)。
+以下复现命令对应上述 GSS6/GJP5 结果。当前批次使用
+[GSS6/GJP6 构建和同一上下文回放命令](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw)。
+使用仓库锁定的 firtool 和
+[Mesa 工具链及生产器](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)。
 `BRIDGE` 的参数向量启动 `native-gl-vertex --depth-texture {ipc}/profile.bin {ipc}`。
 
 ```sh
