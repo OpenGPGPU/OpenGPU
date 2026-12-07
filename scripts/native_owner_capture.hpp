@@ -434,8 +434,12 @@ struct JointGeometryCapture : Capture {
     OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_VERSION, OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_FEATURES,
     OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_INPUT_VERSIONS, OPENGPU_NATIVE_SAMPLE_TRANSPORT_LIMITS,
     OPENGPU_NATIVE_SAMPLE_TRANSPORT_OUTPUT_CONTROL_MASK, OPENGPU_NATIVE_SAMPLE_TRANSPORT_SAMPLE_MODES};
+  static constexpr bool checked_texture_profile(uint32_t magic) {
+    return magic==OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC ||
+      magic==OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_MAGIC;
+  }
   static constexpr uint32_t resource_flags(uint32_t magic,bool advanced_blend=false) {
-    return 0x8b67ffu | (magic==OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC ?
+    return 0x8b67ffu | (checked_texture_profile(magic) ?
       OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1 : 0u) |
       (advanced_blend ? OPENGPU_COMPUTE_RESOURCE_NATIVE_ADVANCED_BLEND_V1 : 0u);
   }
@@ -447,8 +451,10 @@ struct JointGeometryCapture : Capture {
   uint32_t patch_status=0;
   static std::vector<Command> profile(uint32_t magic=OPENGPU_JOINT_GEOMETRY_PROFILE_MAGIC,bool advanced_blend=false,
       bool sample_transport=false) {
-    require(!sample_transport || (advanced_blend && magic==OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC),
+    require(!sample_transport || (advanced_blend && checked_texture_profile(magic)),
       "joint sample discovery requires advanced blend and checked geometry");
+    require(sample_transport || magic!=OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_MAGIC,
+      "joint sample inputs require GSS6");
     auto words=Capture::profile();
     if(!advanced_blend)
       words.erase(std::remove_if(words.begin(),words.end(),[](const auto &word) {
@@ -475,6 +481,9 @@ struct JointGeometryCapture : Capture {
         break;
       case OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC:
         flags=OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_FLAGS;
+        break;
+      case OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_MAGIC:
+        flags=OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_FLAGS;
         break;
       default:
         throw std::runtime_error("unknown joint geometry discovery magic");
@@ -535,7 +544,7 @@ struct JointGeometryCapture : Capture {
       "geometry capture lacks the required GPU discovery");
     require_owner_shader_profile(caps,found.at(GPU_REG_SHADER_CONFIG));
     if(magic->value==OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC ||
-       magic->value==OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC)
+       checked_texture_profile(magic->value))
       require(caps&GPU_CAP_UNIFIED_RESET,"joint geometry feedback requires safe reset");
   }
   void validate(bool prefix_only=true) const {

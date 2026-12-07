@@ -73,6 +73,16 @@ public:
 };
 int main(int argc,char **argv) {
   auto c=fixture();const auto bytes=encode(c);
+#ifdef OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE
+  auto joint=JointGeometryCapture::profile(OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_MAGIC,true,true);
+  require(joint.size()==116 && joint[113].value==0x80ffffu,"joint sample input discovery words changed");
+  joint.insert(joint.end(),c.discovery.end()-5,c.discovery.end());
+  joint[117].value|=GPU_CAP_UNIFIED_RESET|GPU_CAP_NATIVE_PIXEL_FORMATS;
+  JointGeometryCapture::validate_discovery(joint);
+  joint[113].value^=1u<<OPENGPU_JOINT_GEOMETRY_PROFILE_FLAG_SAMPLE_INPUTS_BIT;
+  rejects([&]{JointGeometryCapture::validate_discovery(joint);});
+  rejects([]{JointGeometryCapture::profile(OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_MAGIC,true,false);});
+#endif
   {std::istringstream in(bytes);SampleCapture::read(in,true);}
   for(size_t n=0;n<bytes.size();n++) {
     std::istringstream in(bytes.substr(0,n));rejects([&]{SampleCapture::read(in,true);});

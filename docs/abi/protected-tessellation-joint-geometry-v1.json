@@ -323,6 +323,11 @@
       "flagBit": 15,
       "version": 4
     },
+    "sampleInputVariant": {
+      "magic": "0x474a5006",
+      "flagBit": 9,
+      "version": 5
+    },
     "flags": [
       {
         "name": "OWNED_VERTEX_SOURCE",
@@ -462,7 +467,8 @@
       "bits0..6 are the required owner mask 0x7f",
       "feedback bit10 must be zero",
       "the four words are an internal read-only probe",
-      "no driver feature, GET_PARAM or public discovery is defined"
+      "no driver feature, GET_PARAM or public discovery is defined",
+      "GJP6 requires the GSS6 sample transport and advanced blend for joint ABI7 input"
     ]
   },
   "source_rules": [

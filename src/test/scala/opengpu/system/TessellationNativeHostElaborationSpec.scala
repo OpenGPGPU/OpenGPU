@@ -50,6 +50,7 @@ object PrepareProtectedJointOwnerHost {
     val jointGeometry = args.length == 2 && args(1) == "--joint-geometry"
     val jointGeometryFeedback = args.length == 2 && args(1) == "--joint-geometry-feedback"
     val jointGeometrySamples = args.length == 2 && args(1) == "--joint-geometry-samples"
+    val jointGeometrySampleInputs = args.length == 2 && args(1) == "--joint-geometry-sample-inputs"
     val compactGeometry = args.length == 2 && args(1) == "--compact-joint-geometry"
     val compactGeometryPixelMask = args.length == 2 && args(1) == "--compact-joint-geometry-pixel-mask"
     val compactGeometryFeedback = args.length == 2 && args(1) == "--compact-joint-geometry-feedback"
@@ -59,7 +60,8 @@ object PrepareProtectedJointOwnerHost {
     val jointPatchReplies = args.length == 2 && args(1) == "--joint-patch-replies"
     val compactPatchReplies = args.length == 2 && args(1) == "--compact-joint-patch-replies"
     val fullCapacity =
-      fullFactory || jointGeometry || jointGeometryFeedback || jointPatchReplies || jointGeometrySamples
+      fullFactory || jointGeometry || jointGeometryFeedback || jointPatchReplies || jointGeometrySamples ||
+        jointGeometrySampleInputs
     require(
       args.length == 1 || fullCapacity || compactGeometry || compactGeometryPixelMask || compactGeometryFeedback ||
         compactPatchReplies || compactGeometryTextures || compactAdvancedBlend || compactGeometrySamples,
@@ -68,7 +70,8 @@ object PrepareProtectedJointOwnerHost {
     val output = Paths.get(args(0))
     require(!Files.exists(output), "protected joint FIRRTL output already exists")
     val config =
-      if (jointGeometrySamples) OwnerResourceProfile.sampleJointGeometryStage
+      if (jointGeometrySampleInputs) OwnerResourceProfile.sampleShadedJointGeometryStage
+      else if (jointGeometrySamples) OwnerResourceProfile.sampleJointGeometryStage
       else if (compactGeometrySamples) geometrySamplesProfile
       else if (compactAdvancedBlend) {
         val base = geometryFeedbackProfile
@@ -767,7 +770,6 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
     assert(registers(0x600) == BigInt("474a5005", 16))
     assert(registers(0x604) == BigInt("80fdff", 16))
     intercept[IllegalArgumentException] { full.copy(jointGeometryCheckedTextures = false) }
-    intercept[IllegalArgumentException] { full.copy(tessellationSampleShading = true) }
 
     val profile = PrepareProtectedJointOwnerHost.geometrySamplesProfile
     val circuit = circt.stage.ChiselStage.elaborate(new NativeAlignmentHostSystemAxi(profile, useBlackBoxes = true))
@@ -781,5 +783,35 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
       jointSubmit ||= line.contains("host.io.jointTessellationGeometrySubmit")
     }
     assert(sharedPools == 1 && ordinarySubmit && jointSubmit)
+  }
+
+  it should "elaborate sample inputs for checked joint geometry on the shared owner" in {
+    val profile = OwnerResourceProfile.sampleShadedJointGeometryStage
+    val baseline = OwnerResourceProfile.sampleJointGeometryStage.requiredDiscovery.toMap
+    val discovery = profile.requiredDiscovery.toMap
+    assert(discovery == (baseline + (0x600 -> BigInt("474a5006", 16)) + (0x604 -> BigInt("80ffff", 16))))
+    intercept[IllegalArgumentException] {
+      profile.copy(native = profile.native.copy(storage = profile.native.storage.copy(nativeAdvancedDraws = false)))
+    }
+    val circuit = circt.stage.ChiselStage.elaborate(
+      new NativeAlignmentHostSystemAxi(
+        PrepareProtectedJointOwnerHost.geometrySamplesProfile.copy(tessellationSampleShading = true),
+        useBlackBoxes = true
+      )
+    )
+    val lines = circuit.lazilySerialize.iterator.flatMap(_.linesIterator)
+    var sharedPools = 0
+    var samplePlanes = 0
+    var ordinarySubmit = false
+    var jointSubmit = false
+    for (line <- lines) {
+      if (line.matches("""\s*inst .+ of NativeRgba8TextureSharedPool(?:_\d+)? .*""")) sharedPools += 1
+      if (line.matches("""\s*inst .+ of FragmentSamplePlaneSequencer(?:_\d+)? .*""")) samplePlanes += 1
+      ordinarySubmit ||= line.contains("host.io.binSubmit")
+      jointSubmit ||= line.contains("host.io.jointTessellationGeometrySubmit")
+    }
+    assert(sharedPools == 1 && ordinarySubmit && jointSubmit)
+    // Chisel shares each rasterizer definition across the four engines.
+    assert(samplePlanes == 2)
   }
 }

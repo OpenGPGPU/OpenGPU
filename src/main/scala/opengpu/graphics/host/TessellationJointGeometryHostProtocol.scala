@@ -38,6 +38,7 @@ object TessellationJointGeometryHostProtocol {
   val pixelMaskProfileMagic = BigInt("474a5003", 16)
   val feedbackProfileMagic = BigInt("474a5004", 16)
   val checkedTextureProfileMagic = BigInt("474a5005", 16)
+  val sampleInputProfileMagic = BigInt("474a5006", 16)
   val profileBase = 0x600
   val profileEnd = 0x610
   val profileWordCount = 4
@@ -151,7 +152,8 @@ object TessellationJointGeometryHostProtocol {
 
     def words: Vector[BigInt] = {
       val magic =
-        if ((flags & profileCheckedTextures) != 0) checkedTextureProfileMagic
+        if ((flags & profileSampleInputs) != 0) sampleInputProfileMagic
+        else if ((flags & profileCheckedTextures) != 0) checkedTextureProfileMagic
         else if ((flags & profileFeedback) != 0) feedbackProfileMagic
         else if ((flags & profileGeometryPixelMask) != 0) pixelMaskProfileMagic
         else profileMagic
@@ -192,6 +194,11 @@ object TessellationJointGeometryHostProtocol {
   val checkedTextureTargetProfile =
     feedbackTargetProfile.copy(flags = feedbackTargetProfile.flags | profileCheckedTextures)
   val checkedTextureProfileWords = checkedTextureTargetProfile.words
+  val sampleInputTargetProfile =
+    checkedTextureTargetProfile.copy(flags =
+      checkedTextureTargetProfile.flags | profileAdvancedBlend | profileSampleInputs
+    )
+  val sampleInputProfileWords = sampleInputTargetProfile.words
 
   def profileFor(
       graphics: GraphicsConfig,
@@ -216,13 +223,16 @@ object TessellationJointGeometryHostProtocol {
             q.maxPayloadBytes == targetProfile.maxPayloadBytes.longValue &&
             q.owners == targetProfile.payloadOwners && q.ports == targetProfile.payloadPorts
         ) &&
-        !sampleInputs && scalarFpu &&
+        scalarFpu &&
+        (!sampleInputs ||
+          (checkedTextures && native.sampleShading && native.rasterCenterCoverage && native.storage.nativeAdvancedDraws)) &&
         (!native.sampleShading || (checkedTextures && native.rasterCenterCoverage)) &&
         (!transformFeedback || (geometryMaskControl && native.transformFeedback)) &&
         (!checkedTextures || (transformFeedback && native.groupedTexture))
     ) {
       val profile =
-        if (checkedTextures) checkedTextureTargetProfile
+        if (sampleInputs) sampleInputTargetProfile
+        else if (checkedTextures) checkedTextureTargetProfile
         else if (transformFeedback) feedbackTargetProfile
         else if (geometryMaskControl) pixelMaskTargetProfile
         else targetProfile
@@ -518,6 +528,7 @@ object TessellationJointGeometryHostProtocol {
       if (base == profileWords) targetProfile
       else if (base == pixelMaskProfileWords) pixelMaskTargetProfile
       else if (base == feedbackProfileWords) feedbackTargetProfile
+      else if (w == sampleInputProfileWords) sampleInputTargetProfile
       else {
         require(base == checkedTextureProfileWords, "unsupported joint geometry profile")
         checkedTextureTargetProfile

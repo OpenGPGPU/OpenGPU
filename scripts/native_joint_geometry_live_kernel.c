@@ -385,7 +385,7 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
          * either advanced model and pass its verified discovery record unchanged. */
         const unsigned gab1_count = 100 + OPENGPU_NATIVE_ADVANCED_BLEND_WORDS;
         const unsigned sample_count = sizeof(words) / sizeof(words[0]);
-        if (version == OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION &&
+        if (version >= OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION &&
             (observed_count == gab1_count || observed_count == sample_count)) {
             advanced_blend = true;
             count = observed_count;
@@ -423,7 +423,9 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
             words[count-4+i].value=opengpu_tessellation_joint_geometry_profile_word(version,advanced_blend,i);
     }
     struct native_kernel_profile *profile=native_kernel_joint_geometry_profile_create(words,count,registers,5);
-    live_require(profile!=NULL && profile->joint_geometry.version==version &&
+    live_require(profile!=NULL && (profile->joint_geometry.version==version ||
+        (version==OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION &&
+         profile->joint_geometry.version==OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_VERSION)) &&
         profile->joint_geometry.advanced_blend==advanced_blend,
         "joint geometry production profile rejected");
     if(paired)live_require(profile->capabilities&GPU_CAP_UNIFIED_RESET,"joint geometry pair requires unified reset");

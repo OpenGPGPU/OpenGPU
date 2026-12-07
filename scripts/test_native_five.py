@@ -224,7 +224,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            multisample_textures=False, border_textures=False, sampler_arrays=False,
                            shadow_gather_textures=False, compressed_textures=False, compressed_format_matrix=False,
                            indexed_blend=False, advanced_blend=None, texture_extents=False, volume_extent=False,
-                           varying_capacity=False):
+                           varying_capacity=False, joint_sample_inputs=False):
     sampler_arrays = sampler_arrays or varying_capacity
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     wide_line = os.getenv('OPENGPU_TEST_WIDE_RASTER_SHAPE') == 'line'
@@ -293,12 +293,14 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                          'color2=signature;color3=signature;'))
         elif advanced_blend:
             text = re.sub(r'layout\(location=[1-3]\) out uvec4 color[1-3];', '', fragment.read_text())
+            sample_colors = ('gl_SamplePosition.y * 0.5, float(gl_SampleID) * 0.125'
+                             if joint_sample_inputs else '0.375,0.0625')
             fragment.write_text(text
                 .replace('layout(location=0) out uvec4 color0;',
                          f'layout(blend_support_{advanced_blend}) out;layout(location=0) out vec4 color0;')
                 .replace('color0=forwarded', 'uvec4 signature=forwarded')
                 .replace('color1=color0;color2=color0;color3=color0;',
-                         'color0=vec4(uintBitsToFloat(0x3e400000u|(signature.x&7u)),0.375,0.0625,0.5);'))
+                         f'color0=vec4(uintBitsToFloat(0x3e400000u|(signature.x&7u)),{sample_colors},0.5);'))
         geometry = directory / f'{name}.geom'
         text = geometry.read_text()
         if not wide_line:
@@ -670,6 +672,8 @@ def main():
                                    help='generate original fragment exports for float, sRGB and integer MRT')
     geometry_textures.add_argument('--geometry-advanced-blend', nargs='?', const='multiply', choices=ADVANCED_BLEND_EQUATIONS,
                                    help='generate an original equation-qualified float fragment output')
+    ap.add_argument('--geometry-joint-sample-inputs', action='store_true',
+                    help='use sample ID and position in the advanced blend output')
     ap.add_argument('--geometry-patch-endpoints', action='store_true',
                     help='generate the original TES endpoint and source mutation shaders')
     ap.add_argument('--geometry-full-input-patch', action='store_true',
@@ -713,6 +717,8 @@ def main():
         ap.error('--geometry-feedback requires --joint-geometry-producer')
     if a.geometry_compressed_format_matrix and not a.geometry_compressed_textures:
         ap.error('--geometry-compressed-format-matrix requires --geometry-compressed-textures')
+    if a.geometry_joint_sample_inputs and not a.geometry_advanced_blend:
+        ap.error('--geometry-joint-sample-inputs requires --geometry-advanced-blend')
     if (a.geometry_checked_textures or a.geometry_buffer_textures or a.geometry_gather_textures or
         a.geometry_layered_textures or a.geometry_texture_extents or a.geometry_volume_extent or
         a.geometry_multisample_textures or a.geometry_border_textures or
@@ -925,7 +931,8 @@ def main():
                                compressed_textures=a.geometry_compressed_textures,
                                compressed_format_matrix=a.geometry_compressed_format_matrix,
                                indexed_blend=a.geometry_indexed_blend, advanced_blend=a.geometry_advanced_blend,
-                               varying_capacity=a.geometry_varying_capacity)
+                               varying_capacity=a.geometry_varying_capacity,
+                               joint_sample_inputs=a.geometry_joint_sample_inputs)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,

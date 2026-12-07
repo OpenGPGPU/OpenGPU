@@ -415,6 +415,11 @@ class TessellationJointGeometryHostProtocolSpec extends AnyFlatSpec {
           assert(other.isFailure)
       }
     }
+    val sampleInputs = protocol.sampleInputProfileWords
+    assert(sampleInputs == Seq[BigInt](0x474a5006, 0x80ffff, 0x08100207, BigInt("8ce58b2c", 16)))
+    assert(protocol.parseProfile(sampleInputs).get == protocol.sampleInputTargetProfile)
+    for (word <- sampleInputs.indices; bit <- 0 until 32)
+      assert(protocol.parseProfile(sampleInputs.updated(word, sampleInputs(word).flipBit(bit))).isFailure)
   }
 }
 

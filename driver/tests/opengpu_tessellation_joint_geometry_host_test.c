@@ -49,13 +49,15 @@ static u32 geometry_read(void *opaque, u32 address)
 static void reject_profile_bit_flips(u32 flags, u32 caps, const struct opengpu_native_source_limits *native,
     struct geometry_registers *regs, struct opengpu_protected_tessellation_joint_geometry_profile *profile)
 {
+    const bool advanced = profile->advanced_blend;
+    const bool samples = flags == OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
     for (unsigned word = 0; word < 4; ++word) {
         for (unsigned bit = 0; bit < 32; ++bit) {
             struct opengpu_protected_tessellation_joint_geometry_profile saved;
             memcpy(&saved, profile, sizeof(saved));
             regs->profile[word] ^= 1u << bit;
             assert(!opengpu_read_tessellation_joint_geometry_profile(flags, caps, 0x610,
-                native, false, false, regs, geometry_read, profile));
+                native, advanced, samples, regs, geometry_read, profile));
             assert(!memcmp(&saved, profile, sizeof(saved)));
             regs->profile[word] ^= 1u << bit;
         }
@@ -181,9 +183,25 @@ static void geometry_profile_test(void)
     assert(!opengpu_read_tessellation_joint_geometry_profile(0x1bfe7ffu, feedback_caps, 0x610,
         &native, true, true, &regs, geometry_read, &profile));
 
+    const u32 sample_inputs[] = {0x474a5006u, 0x80ffffu, 0x08100207u, 0x8ce58b2cu};
+    memcpy(regs.profile, sample_inputs, sizeof(sample_inputs));
+    assert(opengpu_read_tessellation_joint_geometry_profile(OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS,
+        feedback_caps, 0x610, &native, true, true, &regs, geometry_read, &profile));
+    assert(profile.version == OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_VERSION &&
+        profile.sample_inputs && profile.advanced_blend && profile.geometry_pixel_mask &&
+        profile.checked_textures && profile.transform_feedback);
+    for (unsigned i = 0; i < 4; ++i)
+        assert(opengpu_tessellation_joint_geometry_profile_word(profile.version, profile.advanced_blend, i)
+            == sample_inputs[i]);
+    reject_profile_bit_flips(OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS, feedback_caps, &native, &regs, &profile);
+    assert(!opengpu_read_tessellation_joint_geometry_profile(advanced_flags, feedback_caps, 0x610,
+        &native, true, false, &regs, geometry_read, &profile));
+    assert(!opengpu_read_tessellation_joint_geometry_profile(OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS,
+        feedback_caps, 0x610, &native, false, true, &regs, geometry_read, &profile));
+
     native.lanes = 8;
-    assert(!opengpu_read_tessellation_joint_geometry_profile(flags, caps, 0x610,
-        &native, false, false, &regs, geometry_read, &profile));
+    assert(!opengpu_read_tessellation_joint_geometry_profile(OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS,
+        feedback_caps, 0x610, &native, true, true, &regs, geometry_read, &profile));
 }
 
 static void geometry_words(u32 words[46], u32 status)
@@ -329,6 +347,6 @@ int main(void)
     geometry_profile_test();
     geometry_completion_test();
     geometry_capture_test();
-    puts("GJP2/GJP3/GJP4/GJP5 and GNZ3 private geometry host codec: PASS");
+    puts("GJP2–GJP6 and GNZ3 private geometry host codec: PASS");
     return 0;
 }

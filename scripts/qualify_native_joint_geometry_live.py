@@ -110,7 +110,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
                    producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False, texture_extents=False,
-                   varying_capacity=False, joint_then_sample=False):
+                   varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     if producer_memory_mib is None:
@@ -151,6 +151,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             environment['OPENGPU_TEST_ADVANCED_BLEND_BARRIER'] = '1'
     if joint_then_sample:
         environment['OPENGPU_TEST_JOINT_THEN_SAMPLE'] = '1'
+    if joint_sample_inputs:
+        environment['OPENGPU_TEST_JOINT_SAMPLE_INPUTS'] = '1'
     if mesa_root is not None:
         dependencies = mesa_root / 'depends'
         mesa, build, sdk = (dependencies / path for path in ('mesa', 'mesa-build', 'aarch64-root'))
@@ -181,6 +183,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             build_recipe += ' --geometry-indexed-blend'
         elif advanced_blend:
             build_recipe += f' --geometry-advanced-blend {advanced_blend}'
+            if joint_sample_inputs:
+                build_recipe += ' --geometry-joint-sample-inputs'
         elif buffer_textures:
             build_recipe += ' --geometry-buffer-textures'
         elif gather_textures:
@@ -314,11 +318,13 @@ def verilator_qualification(build, rtl, *, require_advanced_blend=False):
     revision = generation.get('head', '')
     advanced_blend = generation.get('advanced_blend', False)
     sample_transport = generation.get('sample_transport', False)
+    joint_sample_inputs = generation.get('joint_sample_inputs', False)
     require(receipt.get('schema') == VERILATOR_EXECUTOR and
             receipt.get('backend') == 'verilator' and receipt.get('head') == revision and
             generation.get('schema') == VERILATOR_GENERATION and
             generation.get('top') == TOP and generation.get('rtl') == str(rtl) and
-            type(advanced_blend) is bool and type(sample_transport) is bool and
+            type(advanced_blend) is bool and type(sample_transport) is bool and type(joint_sample_inputs) is bool and
+            (not joint_sample_inputs or sample_transport) and
             (not sample_transport or advanced_blend) and
             receipt.get('executable') == str(executable), 'wrong GJP5 Verilator build')
     require(not require_advanced_blend or advanced_blend, 'advanced blend draw requires a GAB1 GJP5 model')
@@ -357,7 +363,7 @@ def verilator_qualification(build, rtl, *, require_advanced_blend=False):
         inputs[sample_path] = receipt.get('sample_profile_sha256')
     check_inputs(inputs)
     checked = profile_words(strict_json(profile_path), checked_textures=True, advanced_blend=advanced_blend,
-                            sample_transport=sample_transport)
+                            sample_transport=sample_transport, joint_sample_inputs=joint_sample_inputs)
     if sample_transport:
         sample = strict_json(sample_path)
         profile_bytes(sample, owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE)
@@ -492,7 +498,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
              indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
              wide_raster_shape=None, polygon_offset=False, texture_extents=False, varying_capacity=False,
-             sample_followup_profile=None):
+             sample_followup_profile=None, joint_sample_inputs=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -513,7 +519,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          paired_recovery=paired_recovery, compressed_recovery=compressed_recovery,
                                          indexed_blend=indexed_blend,
                                          advanced_blend=advanced_blend, advanced_srgb=advanced_srgb,
-                                         advanced_barrier=advanced_barrier, polygon_offset=polygon_offset)
+                                         advanced_barrier=advanced_barrier, polygon_offset=polygon_offset,
+                                         joint_sample_inputs=joint_sample_inputs)
         else:
             context, rows = original_records(inputs, initial, recovery=recovery)
     if sample_followup_profile is not None:
@@ -870,7 +877,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         compressed_recovery=False, compressed_format_set=None,
         indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
         verilator=False, producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False,
-        texture_extents=False, varying_capacity=False, joint_then_sample=False):
+        texture_extents=False, varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False):
     sampler_arrays = sampler_arrays or varying_capacity
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
@@ -1063,7 +1070,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                 require(probe.wait(timeout=timeout) == 0, 'protected geometry DUT discovery failed')
             discovery = profile_words(strict_json(regular(profile)), pixel_mask=pixel_mask or gjp3_profile,
                                       feedback=gjp4_profile, full_capacity=full_capacity, checked_textures=gjp5,
-                                      advanced_blend=model_advanced_blend, sample_transport=model_sample_transport)
+                                      advanced_blend=model_advanced_blend, sample_transport=model_sample_transport,
+                                      joint_sample_inputs=True if joint_sample_inputs else None)
             compressed_view = compressed_textures or (texture_extents and ordinary_domain != 1)
             formats = observe_texture_formats(build, directory, identities) if compressed_view else b''
             atomic(directory / 'profile.bin', discovery.packet() + formats)
@@ -1092,7 +1100,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     advanced_blend=advanced_blend, advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
                     producer_memory_mib=producer_memory_mib, wide_raster_shape=wide_raster_shape,
                     polygon_offset=polygon_offset, texture_extents=texture_extents, varying_capacity=varying_capacity,
-                    joint_then_sample=joint_then_sample)
+                    joint_then_sample=joint_then_sample, joint_sample_inputs=joint_sample_inputs)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -1140,7 +1148,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        indexed_blend=indexed_blend, advanced_blend=advanced_blend,
                                        advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
                                        texture_extents=texture_extents, varying_capacity=varying_capacity,
-                                       sample_followup_profile=sample_followup_profile)
+                                       sample_followup_profile=sample_followup_profile,
+                                       joint_sample_inputs=joint_sample_inputs)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -1255,6 +1264,8 @@ def main():
                         help='blend twice into the same frame across a Gallium framebuffer barrier')
     parser.add_argument('--joint-then-sample', action='store_true',
                         help='follow one original advanced draw with a 4x sample-qualified Gallium draw in the same context')
+    parser.add_argument('--joint-sample-inputs', action='store_true',
+                        help='qualify the GJP6 per-sample shader on an original floating-point advanced blend draw')
     fixture.add_argument('--ordinary-sampler-arrays', choices=MESA_DOMAINS,
                          help='replay Gallium stage sampler arrays on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-sampler-array-attributes', choices=MESA_DOMAINS,
@@ -1358,6 +1369,10 @@ def main():
     if args.joint_then_sample and (not (args.verilator and advanced_blend) or
                                   args.advanced_blend_barrier or args.build_only):
         parser.error('--joint-then-sample requires --verilator and one --ordinary-advanced-blend draw')
+    if args.joint_sample_inputs and (not (args.verilator and advanced_blend) or
+                                     args.advanced_blend_srgb or args.advanced_blend_barrier or
+                                     args.joint_then_sample or args.build_only):
+        parser.error('--joint-sample-inputs requires --verilator and one floating-point --ordinary-advanced-blend draw')
     if args.reuse_shared_model and not (args.build_only and args.shared_model):
         parser.error('--reuse-shared-model requires --build-only and --shared-model')
     if args.shard_cache is not None and not args.build_only:
@@ -1481,10 +1496,14 @@ def main():
         advanced_srgb=args.advanced_blend_srgb, advanced_barrier=args.advanced_blend_barrier, verilator=args.verilator,
         producer_memory_mib=args.producer_memory_mib, wide_raster_shape=args.wide_raster_shape,
         polygon_offset=args.polygon_offset, texture_extents=texture_extents,
-        varying_capacity=args.ordinary_varying_capacity, joint_then_sample=args.joint_then_sample)
+        varying_capacity=args.ordinary_varying_capacity, joint_then_sample=args.joint_then_sample,
+        joint_sample_inputs=args.joint_sample_inputs)
     if args.joint_then_sample:
         print('Original Gallium PATCHES and sample-qualified draws verified pixels, retained memory, '
               'and acknowledged retirement and cleanup in one protected context.')
+    elif args.joint_sample_inputs:
+        print(f'Original Gallium {ordinary_draw} PATCHES matched sample IDs, positions and masks during {advanced_blend} '
+              'blending and verified allocation guards, retirement and cleanup on GJP6.')
     elif indexed_blend:
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified indexed blend, '
               'four mixed-format multisampled attachments, allocation guards and acknowledged retirement on GJP5.')

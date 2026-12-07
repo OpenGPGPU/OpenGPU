@@ -52,7 +52,7 @@ static void release_five_source(void *source)
 
 static struct opengpu_native_joint_build_source *geometry_build_source_create(
     const struct opengpu_native_joint_build_request *request, struct opengpu_native_five_source *source,
-    const struct opengpu_native_binned_host_caps *caps, bool driver_profile, bool pixel_mask)
+    const struct opengpu_native_binned_host_caps *caps, bool driver_profile, bool pixel_mask, bool sample_inputs)
 {
     if (!request || !request->context || request->source || !caps ||
         ENGINES(caps) != 4 || !opengpu_native_source_frame_valid_profile(caps, true)) {
@@ -67,8 +67,8 @@ static struct opengpu_native_joint_build_source *geometry_build_source_create(
     if (opengpu_native_five_source_describe(source, &five) ||
         !opengpu_native_fragment_metadata_valid_v3(&five.fragment.metadata))
         goto fail;
-    if (five.fragment.metadata.abi_version != 5 &&
-        (!pixel_mask || five.fragment.metadata.abi_version != 10)) {
+    const unsigned abi = five.fragment.metadata.abi_version;
+    if (abi != 5 && !(sample_inputs && abi == 7) && !(pixel_mask && abi == 10)) {
         error = ENOTSUP;
         goto fail;
     }
@@ -101,7 +101,7 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_geometry_build_so
     const struct opengpu_native_joint_build_request *request, struct opengpu_native_five_source *source,
     const struct opengpu_native_binned_host_caps *caps)
 {
-    return geometry_build_source_create(request, source, caps, false, true);
+    return geometry_build_source_create(request, source, caps, false, true, false);
 }
 
 struct opengpu_native_joint_build_source *opengpu_native_joint_geometry_build_source_create_driver(
@@ -117,5 +117,6 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_geometry_build_so
         errno = ENOTSUP;
         return NULL;
     }
-    return geometry_build_source_create(request, source, &runtime.frame, true, runtime.geometry_pixel_mask);
+    return geometry_build_source_create(request, source, &runtime.frame, true,
+        runtime.geometry_pixel_mask, runtime.sample_inputs);
 }

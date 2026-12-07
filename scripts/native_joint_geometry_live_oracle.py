@@ -34,6 +34,7 @@ PROFILE = (0x474a5002, 0x8038ff, 0x08100207, 0x8ce58b2c)
 PIXEL_MASK_PROFILE = (0x474a5003, 0x8078ff, 0x08100207, 0x8ce58b2c)
 FEEDBACK_PROFILE = (0x474a5004, 0x807cff, 0x08100207, 0x8ce58b2c)
 CHECKED_TEXTURE_PROFILE = (0x474a5005, 0x80fcff, 0x08100207, 0x8ce58b2c)
+SAMPLE_INPUT_PROFILE = (0x474a5006, 0x80ffff, 0x08100207, 0x8ce58b2c)
 ADVANCED_BLEND_DISCOVERY = (0x47414201, 8, 8, 0x7fff, 0xf00001ff, 0xf, 7, 0)
 
 
@@ -114,7 +115,7 @@ class GeometryProfile:
 
 
 def profile_words(profile, *, pixel_mask=False, feedback=False, full_capacity=False, checked_textures=False,
-                  advanced_blend=False, sample_transport=False):
+                  advanced_blend=False, sample_transport=False, joint_sample_inputs=None):
     required_flags(profile, dict(schema='opengpu-protected-joint-geometry-owner-profile-v1',
                                  resetCount=1, gpuExecution=False))
     sections = []
@@ -132,6 +133,12 @@ def profile_words(profile, *, pixel_mask=False, feedback=False, full_capacity=Fa
     expected = FEEDBACK_PROFILE if feedback else PIXEL_MASK_PROFILE if pixel_mask else PROFILE
     if checked_textures:
         expected = CHECKED_TEXTURE_PROFILE
+    sampled_geometry = values.get(0x600) == SAMPLE_INPUT_PROFILE[0]
+    require(joint_sample_inputs is None or sampled_geometry == joint_sample_inputs,
+            'joint sample input discovery differs from the selected RTL')
+    if sampled_geometry:
+        require(sample_transport, 'joint sample inputs require GSS6')
+        expected = SAMPLE_INPUT_PROFILE
     resource_flags = 0x18b67ff if checked_textures else 0x8b67ff
     if advanced_blend:
         resource_flags |= 1 << 15

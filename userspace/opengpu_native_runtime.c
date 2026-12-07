@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "opengpu_native_runtime.h"
 #include "opengpu.h"
+#include "../driver/opengpu_native_layered_abi.h"
 #include "../driver/opengpu_tessellation_joint_host.h"
 #include <errno.h>
 
@@ -89,7 +90,12 @@ int opengpu_native_joint_geometry_runtime_query(int fd, struct opengpu_native_jo
     }
     result.geometry_pixel_mask = version >= OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION;
     result.transform_feedback = version >= OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION;
-    result.checked_textures = version == OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION;
+    result.checked_textures = version >= OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION;
+    result.sample_inputs = version == OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_VERSION;
+    if (result.sample_inputs && result.frame.words[0] != OPENGPU_NATIVE_LAYERED_CAP_MAGIC) {
+        errno = EPROTO;
+        return -1;
+    }
     *output = result;
     return 0;
 }

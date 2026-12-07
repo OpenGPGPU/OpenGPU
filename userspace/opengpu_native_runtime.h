@@ -17,6 +17,7 @@ struct opengpu_native_joint_runtime {
 struct opengpu_native_joint_geometry_runtime {
     struct opengpu_native_binned_host_caps frame;
     bool geometry_pixel_mask, transform_feedback, checked_textures, advanced_blend;
+    bool sample_inputs;
 };
 
 /* Query only the protected native route. The driver freezes both discovery
