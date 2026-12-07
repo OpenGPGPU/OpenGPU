@@ -74,6 +74,7 @@ struct opengpu_device {
         bool native_advanced_blend_transport;
         bool native_descriptor_preflight;
         bool native_compressed_texture_formats;
+        bool native_fixed_depth_filtering;
         bool native_layered_transport;
         bool native_sample_transport;
         bool native_screen_linear;

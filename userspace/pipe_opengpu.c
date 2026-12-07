@@ -274,6 +274,11 @@ int pipe_opengpu_screen_native_screen_linear(const struct pipe_opengpu_screen *s
     return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_SCREEN_LINEAR);
 }
 
+int pipe_opengpu_screen_native_fixed_depth_filtering(const struct pipe_opengpu_screen *screen)
+{
+    return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_FIXED_DEPTH_FILTERING);
+}
+
 uint32_t pipe_opengpu_screen_shader_config(const struct pipe_opengpu_screen *screen)
 {
     return screen ? screen->shader_config : 0;

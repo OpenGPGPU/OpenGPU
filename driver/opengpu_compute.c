@@ -571,6 +571,8 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
             args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES;
         if (gpu->hw.native_screen_linear)
             args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_SCREEN_LINEAR;
+        if (gpu->hw.native_fixed_depth_filtering)
+            args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_FIXED_DEPTH_FILTERING;
         break;
     }
     default:

@@ -742,6 +742,16 @@ class TextureImageSampleUnitSpec extends AnyFlatSpec {
       )
     }
   }
+  it should "filter ordinary fixed-depth textures across magnification and mips" in {
+    simulate(new TextureSampleTestHarness(GpuConfig(lanes = 4, warps = 2), nativeSampling = true)) { d =>
+      val t = new Driver(d)
+      for (format <- Seq(49, 50, 52); lod <- Seq(-0.75f, 0.25f)) {
+        val i = Image(format)
+        val s = Sample(lod = lod, swizzle = Seq(0, 0, 0, 5))
+        t.install(i, s); t.invalidate(); t.query(); t.check()
+      }
+    }
+  }
   it should "sample real GXI GXL GXS records across all formats targets min mag and mip modes" in {
     simulate(new TextureSampleTestHarness(GpuConfig(lanes = 4, warps = 2))) { d =>
       val t = new Driver(d)

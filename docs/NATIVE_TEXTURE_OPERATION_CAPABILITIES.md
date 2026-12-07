@@ -31,7 +31,7 @@ existing transfer rules.
 | 11 | `16` | Captured32-bit operand words per lane/warp tuple |
 | 12 | `0xf` | 2D,2D array,cube and3D target mask |
 | 13 | `65` | Internal typed storage-format count;see GTF1 |
-| 14 | `0x3f` | Semantic feature bits below |
+| 14 | `0x7f` | Semantic feature bits below |
 | 15 | `0x0007fff8` | Signed16-bit minimum offset-8 in low half,maximum+7 in high half |
 
 Function2 is the existing GPU-packet component fetch. Function3 writes one
@@ -43,11 +43,15 @@ integer dimensions from image metadata. Scalar encodings use custom0/funct7;
 vector encodings use custom1/funct6 and retain the vector mask bit. Sample/fetch
 component masks do not apply to the parameter-pair selector.
 
-Word14 bits are:0 captured-fetch LOD relative to the selected image base;
-1 size-query LOD relative to that base;2 fragment helper-quad LOD derivation;
-3 trusted task-scoped captured operand banks;4 fault-atomic vector retirement;
-5 metadata-only size queries without sampler/texel reads. Offset limits apply
-to sampling and captured integer fetch,not packet addresses or size operands.
+Word 14 reports relative image-base LOD for captured fetch and size queries
+in bits 0 and 1, helper-quad LOD in bit 2, task-scoped operand banks in bit 3,
+fault-atomic vector retirement in bit 4, metadata-only size in bit 5, and
+normalized fixed-point depth filtering with comparison disabled in bit 6.
+Offset limits apply to sampling and captured integer fetch.
+
+Linux forwards bit 6 to Gallium after validating native preflight and the GTX1
+and GTO1 records. Gallium uses the bit when admitting linear or mip filtering of
+ordinary fixed-point depth samples.
 
 Target/format masks do not advertise every combination. Existing format,target,
 filter,shadow,resource and offset validation still applies. Projective sampling

@@ -360,7 +360,7 @@ class TextureImageLevelSampleUnit(
         view.blockWidth === TextureImageFormat.viewBlockWidth(request.image.format) &&
         view.blockHeight === TextureImageFormat.viewBlockHeight(
           request.image.format
-        ) && ((!request.linear && !request.blendPrevious) || request.shadow || TextureImageFormat.filterable(
+        ) && ((!request.linear && !request.blendPrevious) || request.shadow || TextureImageFormat.sampleFilterable(
           request.image.format
         )) &&
         (!request.blendPrevious || (!request.mipWeight(

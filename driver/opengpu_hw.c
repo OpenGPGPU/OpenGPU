@@ -661,6 +661,8 @@ int opengpu_hw_init(struct opengpu_device *gpu, struct platform_device *pdev)
                              "invalid native descriptor preflight record\n");
     gpu->hw.native_compressed_texture_formats = opengpu_native_compressed_texture_formats_supported(
         gpu->hw.native_descriptor_preflight, gpu->hw.regs_size, gpu, opengpu_mmio_read_callback);
+    gpu->hw.native_fixed_depth_filtering = opengpu_native_fixed_depth_filtering_supported(
+        gpu->hw.native_descriptor_preflight, gpu->hw.regs_size, gpu, opengpu_mmio_read_callback);
     if (!opengpu_read_native_raster_line_width(gpu->hw.native_descriptor_preflight, gpu->hw.regs_size,
             gpu, opengpu_mmio_read_callback, &gpu->hw.native_raster_line_width))
         return dev_err_probe(gpu->dev, -EINVAL, "invalid native raster line-width record\n");

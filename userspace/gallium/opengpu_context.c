@@ -5112,7 +5112,7 @@ _Static_assert(PIPE_FUNC_NEVER == OPENGPU_TEXTURE_SAMPLER_COMPARE_NEVER &&
     "Gallium and GXS comparison functions use the same encoding");
 
 static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool shadow, bool single_row,
-    struct opengpu_native_joint_texture_binding *binding)
+    bool fixed_depth_filtering, struct opengpu_native_joint_texture_binding *binding)
 {
     if (binding->view.format >= OPENGPU_TEXTURE_FORMAT_COUNT)
         return false;
@@ -5122,7 +5122,10 @@ static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool s
         binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
     const bool depth = opengpu_compute_texture_formats[binding->view.format].depth;
     const bool volume = binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_3D;
-    const bool nearest_only = integer || (depth && !shadow);
+    const bool fixed_depth = binding->view.format == OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16 ||
+        binding->view.format == OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT24 ||
+        binding->view.format == OPENGPU_TEXTURE_FORMAT_DEPTH24_STENCIL8;
+    const bool nearest_only = integer || (depth && !shadow && !(fixed_depth && fixed_depth_filtering));
     if (state->unnormalized_coords || state->max_anisotropy > 1 || state->lod_bias ||
         state->reduction_mode != PIPE_TEX_REDUCTION_WEIGHTED_AVERAGE ||
         state->compare_mode != (shadow ? PIPE_TEX_COMPARE_R_TO_TEXTURE : PIPE_TEX_COMPARE_NONE) ||
@@ -5312,8 +5315,10 @@ static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned st
         return false;
     const bool valid = opengpu_resource(texture)->image.levels ? capture_joint_mips(view, target, &binding) :
         target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D && capture_joint_simple_2d(view, &binding);
+    const bool fixed_depth_filtering =
+        pipe_opengpu_screen_native_fixed_depth_filtering(opengpu_screen_gpu(ctx->base.screen));
     if (!valid || !capture_joint_sampler(&ctx->joint_samplers[stage][slot], shadow,
-            view->target == PIPE_TEXTURE_1D, &binding))
+            view->target == PIPE_TEXTURE_1D, fixed_depth_filtering, &binding))
         return false;
     *out = binding;
     return true;

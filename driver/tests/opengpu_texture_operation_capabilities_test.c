@@ -29,6 +29,7 @@ _Static_assert(OPENGPU_NATIVE_TYPED_TEXTURE_OPERATION_CAPABILITIES >=
     _Static_assert(prefix##TEXTURE_OPERATION_SIZE == 6u, "size opcode"); \
     _Static_assert(prefix##TEXTURE_OPERATION_CAP_CAPTURED_FETCH_RELATIVE_LOD == 1u, "fetch LOD semantics"); \
     _Static_assert(prefix##TEXTURE_OPERATION_CAP_SIZE_RELATIVE_LOD == 2u, "size LOD semantics"); \
+    _Static_assert(prefix##TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING == 64u, "fixed depth filtering"); \
     _Static_assert(prefix##TEXTURE_OPERATION_CAP_METADATA_ONLY_SIZE == 32u, "metadata semantics"); \
     _Static_assert(prefix##TEXTURE_OPERATION_OFFSET_MIN_SHIFT == 0u, "offset minimum"); \
     _Static_assert(prefix##TEXTURE_OPERATION_OFFSET_MAX_SHIFT == 16u, "offset maximum")
