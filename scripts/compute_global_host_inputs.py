@@ -19,6 +19,7 @@ UNITS = ('driver/tests/opengpu_compute_reservation_fixture.c', 'userspace/opengp
 REQUIRED = set(UNITS) | {'driver/tests/opengpu_compute_host_fixture.c','driver/tests/opengpu_compute_host_fixture.h',
     'driver/tests/opengpu_compute_reservation_fixture.h','scripts/compute_reservation_wait.py',
     'driver/opengpu_compute.c', 'driver/opengpu_memory.c', 'driver/opengpu_hw.c',
+    'driver/opengpu_device.h', 'driver/opengpu_visibility_query.c',
     'driver/opengpu_scheduler.c', 'driver/opengpu_admission.c', 'driver/opengpu_drm_device.c',
     'scripts/test_compute_host.py', 'scripts/compute_global_host_producer.py',
     'scripts/compute_global_host_inputs.py', 'scripts/compute_global_atomic_cases.py',

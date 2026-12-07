@@ -121,16 +121,18 @@ COMPUTE_PRODUCER_ROOTS = (
     'driver/tests/opengpu_compute_reservation_fixture.c',
     'driver/tests/opengpu_compute_host_fixture.c', 'driver/opengpu_compute.c',
     'driver/opengpu_hw.c', 'driver/opengpu_device.h', 'driver/opengpu_memory.c',
+    'driver/opengpu_visibility_query.c',
     'driver/opengpu_scheduler.c', 'driver/opengpu_admission.c', 'driver/opengpu_drm_device.c')
 COMPUTE_GENERATED_INCLUDES = frozenset((
     'compute_host_test_profile.inc', 'compute_host_fault_under_test.inc',
+    'compute_host_visibility_command.inc',
     *(f'compute_host_{name}_under_test.inc' for name in
       ('bind', 'context', 'context_lifetime', 'memory', 'query', 'run', 'events', 'lookup',
-       'wait_reservation', 'ioctl', 'scheduler', 'admission', 'gem')),
+       'wait_reservation', 'ioctl', 'scheduler', 'admission', 'gem', 'visibility')),
     *(f'compute_host_hw_{name}_under_test.inc' for name in
       ('fault_record', 'job_id', 'reset_pending', 'reset_request', 'complete', 'abort', 'result_error', 'drain', 'irq', 'enable_irqs',
        'quiesce', 'kick', 'set_satp', 'activate_locked', 'busy', 'wait_idle', 'activate', 'enable',
-       'disable', 'flush', 'flush_asid', 'submit', 'invalidate', 'invalidate_validate',
+       'disable', 'flush', 'flush_asid', 'submit', 'visibility_submit', 'invalidate', 'invalidate_validate',
        'invalidate_sync', 'invalidate_async', 'snapshot_submission', 'compute', 'fence'))))
 SAMPLE_CHECKERS = (
     'scripts/owner_resource_contract.py', 'scripts/compute_owner_protocol.py',
