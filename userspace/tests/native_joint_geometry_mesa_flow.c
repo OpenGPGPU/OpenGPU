@@ -65,7 +65,7 @@ static struct {
 } sample_expected;
 static struct {
     unsigned handle, slot, format, bytes;
-} sample_format_views[2];
+} sample_format_views[3];
 static unsigned sample_format_case;
 static struct {
     unsigned source, destination, width, height, sample_mode, slot, format, submits;
@@ -2158,29 +2158,35 @@ static void verify_sample_format_views(const struct drm_opengpu_submit_native_bi
         const struct drm_opengpu_joint_texture_binding *binding = &entries[entry].binding;
         const struct drm_opengpu_compute_texture_view *view = &binding->view;
         const struct drm_opengpu_compute_uniform_view *texels = &binding->texels;
-        const unsigned i = binding->unit == sample_format_views[0].slot ? 0 : 1;
-        const unsigned bytes = sample_format_views[i].bytes, base_depth = i ? 2 : 1;
+        const unsigned i = binding->unit == sample_format_views[0].slot ? 0 :
+            binding->unit == sample_format_views[1].slot ? 1 : 2;
+        const bool volume = i == 1, shadow_cube = i == 2;
+        const unsigned bytes = sample_format_views[i].bytes;
+        const unsigned base_depth = volume ? 2 : 1, faces = shadow_cube ? 6 : 1;
+        const unsigned target = volume ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_3D :
+            shadow_cube ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE : OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D;
         assert(binding->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT &&
                binding->unit == sample_format_views[i].slot && !(seen & (1u << i)));
         seen |= 1u << i;
-        assert(view->target == (i ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_3D : OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D) &&
+        assert(view->target == target &&
                view->format == sample_format_views[i].format && view->depth == base_depth &&
                view->width == 2 && view->height == 2 && view->layers == 1 && !view->base_level &&
-               view->max_level == 1 && view->level_count == 2 && !view->compare_enable &&
+               view->max_level == 1 && view->level_count == 2 && view->compare_enable == shadow_cube &&
+               view->compare_function == (shadow_cube ? PIPE_FUNC_LEQUAL : PIPE_FUNC_NEVER) &&
                view->mag_filter == PIPE_TEX_FILTER_LINEAR &&
                view->min_filter == OPENGPU_TEXTURE_SAMPLER_MIN_LINEAR_MIPMAP_LINEAR);
         assert(texels->handle == sample_format_views[i].handle && !texels->offset &&
-               texels->bytes == 128 * base_depth + bytes);
+               texels->bytes == 128 * base_depth * faces + 64 * (faces - 1) + bytes);
         for (unsigned mip = 0; mip < 2; ++mip) {
             const struct drm_opengpu_compute_texture_level *level = &view->levels[mip];
             const unsigned extent = 2 >> mip, depth = mip ? 1 : base_depth;
             assert(level->level == mip && level->width == extent && level->height == extent &&
                    level->depth == depth && level->layers == 1 && level->block_bytes == bytes &&
-                   level->row_pitch == 64 && !level->layer_pitch &&
-                   level->slice_pitch == (i ? extent * 64 : 0) &&
-                   level->offset == (mip ? 128 * base_depth : 0));
+                   level->row_pitch == 64 && level->layer_pitch == (shadow_cube ? extent * 64 : 0) &&
+                   level->slice_pitch == (volume ? extent * 64 : 0) &&
+                   level->offset == (mip ? 128 * base_depth * faces : 0));
             const uint8_t *map = (const void *)(bos[texels->handle].data + level->offset);
-            for (unsigned z = 0; z < depth; ++z)
+            for (unsigned z = 0; z < depth * faces; ++z)
                 for (unsigned y = 0; y < extent; ++y)
                     for (unsigned x = 0; x < extent * bytes; ++x)
                         assert(map[z * extent * 64 + y * 64 + x] == 0x80 + 16 * mip + z);
@@ -2428,13 +2434,27 @@ static void bind_sample_format_views(struct pipe_context *pipe, void *linked)
         OPENGPU_TEXTURE_FORMAT_R8_SNORM, OPENGPU_TEXTURE_FORMAT_RG8_SNORM,
         OPENGPU_TEXTURE_FORMAT_RGB8_SNORM, OPENGPU_TEXTURE_FORMAT_RGBA8_SNORM,
     };
+    static const struct {
+        enum pipe_format pipe;
+        unsigned native, bytes;
+    } depth_formats[] = {
+        {PIPE_FORMAT_Z16_UNORM, OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16, 2},
+        {PIPE_FORMAT_Z24X8_UNORM, OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT24, 4},
+        {PIPE_FORMAT_Z24_UNORM_S8_UINT, OPENGPU_TEXTURE_FORMAT_DEPTH24_STENCIL8, 4},
+    };
     for (unsigned i = 0; i < ARRAY_SIZE(sample_format_views); ++i) {
         const unsigned c = sample_format_case;
-        const enum pipe_format format = i ? snorm[c] : packed[c % ARRAY_SIZE(packed)];
-        const unsigned native = i ? snorm_native[c] : packed_native[c % ARRAY_SIZE(packed_native)];
-        const unsigned bytes = i ? c + 1 : 4;
-        const struct pipe_resource shape = {.target = i ? PIPE_TEXTURE_3D : PIPE_TEXTURE_2D, .format = format,
-            .width0 = 2, .height0 = 2, .depth0 = i ? 2 : 1, .array_size = 1, .last_level = 1,
+        const unsigned d = c % ARRAY_SIZE(depth_formats);
+        const bool volume = i == 1, shadow_cube = i == 2;
+        const enum pipe_format format = volume ? snorm[c] :
+            shadow_cube ? depth_formats[d].pipe : packed[c % ARRAY_SIZE(packed)];
+        const unsigned native = volume ? snorm_native[c] :
+            shadow_cube ? depth_formats[d].native : packed_native[c % ARRAY_SIZE(packed_native)];
+        const unsigned bytes = volume ? c + 1 : shadow_cube ? depth_formats[d].bytes : 4;
+        const enum pipe_texture_target target = volume ? PIPE_TEXTURE_3D :
+            shadow_cube ? PIPE_TEXTURE_CUBE : PIPE_TEXTURE_2D;
+        const struct pipe_resource shape = {.target = target, .format = format,
+            .width0 = 2, .height0 = 2, .depth0 = volume ? 2 : 1, .array_size = shadow_cube ? 6 : 1, .last_level = 1,
             .bind = PIPE_BIND_SAMPLER_VIEW};
         struct pipe_resource *texture = pipe->screen->resource_create(pipe->screen, &shape);
         assert(texture);
@@ -2442,7 +2462,7 @@ static void bind_sample_format_views(struct pipe_context *pipe, void *linked)
             const unsigned extent = 2 >> mip, pitch = extent * bytes;
             const unsigned depth = mip ? 1 : shape.depth0;
             struct pipe_box box = {.width = extent, .height = extent, .depth = 1};
-            for (unsigned z = 0; z < depth; ++z) {
+            for (unsigned z = 0; z < depth * shape.array_size; ++z) {
                 uint8_t texels[16];
                 memset(texels, 0x80 + 16 * mip + z, sizeof(texels));
                 box.z = z;
@@ -2451,14 +2471,17 @@ static void bind_sample_format_views(struct pipe_context *pipe, void *linked)
         }
         const struct pipe_sampler_view template = {.format = format, .target = shape.target,
             .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_Y,
-            .swizzle_b = PIPE_SWIZZLE_Z, .swizzle_a = PIPE_SWIZZLE_W, .u.tex = {.last_level = 1}};
+            .swizzle_b = PIPE_SWIZZLE_Z, .swizzle_a = PIPE_SWIZZLE_W,
+            .u.tex = {.last_level = 1, .last_layer = shape.array_size - 1}};
         struct pipe_sampler_view *view = pipe->create_sampler_view(pipe, texture, &template);
         const struct pipe_sampler_state sampler = {.wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
             .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE, .wrap_r = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
             .min_img_filter = PIPE_TEX_FILTER_LINEAR, .mag_img_filter = PIPE_TEX_FILTER_LINEAR,
-            .min_mip_filter = PIPE_TEX_MIPFILTER_LINEAR, .max_lod = 1.0f};
+            .min_mip_filter = PIPE_TEX_MIPFILTER_LINEAR, .max_lod = 1.0f, .seamless_cube_map = shadow_cube,
+            .compare_mode = shadow_cube ? PIPE_TEX_COMPARE_R_TO_TEXTURE : PIPE_TEX_COMPARE_NONE,
+            .compare_func = PIPE_FUNC_LEQUAL};
         void *state = pipe->create_sampler_state(pipe, &sampler);
-        const int slot = graphics_uniform_fragment_sampler_slot(linked, i ? 9 : 2);
+        const int slot = graphics_uniform_fragment_sampler_slot(linked, volume ? 9 : shadow_cube ? 11 : 2);
         assert(view && state && slot >= 0);
         sample_format_views[i].handle = handle_of(texture);
         sample_format_views[i].slot = slot;
@@ -2836,7 +2859,7 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
         return 0;
     }
     if (variant == SAMPLE_DRAW_TEXTURE_FORMATS) {
-        puts("Gallium packed float LOD and SNORM volume gradient draws passed protected admission and modeled retirement.");
+        puts("Gallium packed LOD, SNORM volume gradients and biased depth cube comparisons passed protected admission.");
         return 0;
     }
     puts("Gallium indexed sample draws passed DRM discovery, protected submission and modeled retirement at 1x, 2x and 4x.");
