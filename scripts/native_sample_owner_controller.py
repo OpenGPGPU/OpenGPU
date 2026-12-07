@@ -169,6 +169,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
     joint_rtl = getattr(args, 'joint_verilator_rtl', None)
+    default_shadow = getattr(args, 'default_shadow_capability', False)
     require((joint_rtl is not None) == (owner_profile == SAMPLE_JOINT_GEOMETRY_PROFILE),
             'joint sample replays require the matching shared Verilator RTL and profile')
     require(not screen_linear or joint_rtl is not None, 'screen-linear replay requires the shared Verilator model')
@@ -243,7 +244,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if screen_linear:
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='fragment-input')
-        if shadow_compare == 'none':
+        if shadow_compare == 'none' or default_shadow:
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='fixed-depth-filtering')
         atomic(directory / 'profile.bin', packet)
@@ -344,7 +345,9 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                         depth_case = f'OpenGL {target} D{depth_bits} draw and linear filtering'
                     elif args.depth_texture_target or args.depth_texture_bits or args.shadow_compare or legacy_clamp:
                         wrap = ' with GL_CLAMP' if legacy_clamp else ''
-                        depth_case = f'OpenGL {target} D{depth_bits} draw and API {shadow_compare.upper()} comparison{wrap}'
+                        origin = ' through default Mesa' if default_shadow else ''
+                        depth_case = (f'OpenGL {target} D{depth_bits} draw and API {shadow_compare.upper()} '
+                                      f'comparison{wrap}{origin}')
                     else:
                         depth_case = 'OpenGL D16 draw and Gallium comparison'
                     confirmation = depth_case + ' completed with device readback.'
@@ -448,12 +451,14 @@ def main():
                         help='check this depth texture format in the protected draw')
     parser.add_argument('--depth-texture-clamp', action='store_true',
                         help='check GL_CLAMP and original-coordinate mip selection')
+    parser.add_argument('--default-shadow-capability', action='store_true',
+                        help='require shadow comparison through default Mesa capability negotiation')
     parser.add_argument('--shadow-compare', choices=('lequal', 'gequal', 'none'),
                         help='use an OpenGL comparison function or sample linearly with comparison disabled')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
     args = parser.parse_args()
-    if (args.depth_texture_target or args.depth_texture_bits or args.shadow_compare or
+    if (args.depth_texture_target or args.depth_texture_bits or args.shadow_compare or args.default_shadow_capability or
             args.depth_texture_clamp) and not args.public_gl_depth_texture:
         parser.error('depth-texture options require --public-gl-depth-texture')
     shared_profile = SAMPLE_JOINT_GEOMETRY_PROFILE if args.joint_verilator_rtl else None
@@ -461,6 +466,8 @@ def main():
         parser.error('screen-linear interpolation requires shared Verilator discovery')
     if args.shadow_compare == 'none' and (not shared_profile or args.depth_texture_clamp):
         parser.error('ordinary depth filtering requires shared Verilator discovery and edge clamping')
+    if args.default_shadow_capability and (not shared_profile or args.shadow_compare not in ('lequal', 'gequal')):
+        parser.error('default shadow capability requires shared Verilator discovery and an OpenGL comparison function')
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
     if shared_profile and not (args.public_gl_depth_texture or args.public_gl_multisample or
                                args.public_gl_sample_rate or args.gallium_sample_qualifiers or args.gallium_screen_linear or

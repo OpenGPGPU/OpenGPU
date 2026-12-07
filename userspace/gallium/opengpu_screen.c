@@ -178,6 +178,9 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return sample && opengpu_native_sample_center_coverage(&sample->limits)
             ? OPENGPU_MESA_SAMPLE_SHADING_WITH_INTERPOLATION : 0;
     }
+    case PIPE_CAP_TEXTURE_SHADOW_MAP:
+        return opengpu_screen_fragment_textures(screen) && opengpu_screen_joint_textures(screen) &&
+            pipe_opengpu_screen_native_fixed_depth_filtering(oscreen(screen)->gpu);
     case PIPE_CAP_VS_INSTANCEID:
     case PIPE_CAP_MIXED_FRAMEBUFFER_SIZES:
         return opengpu_screen_sample_runtime(screen) != NULL;
