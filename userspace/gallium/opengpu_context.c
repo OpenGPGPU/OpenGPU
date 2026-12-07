@@ -6227,7 +6227,7 @@ static void draw_vbo(struct pipe_context *pipe,
     else if (info->mode == PIPE_PRIM_PATCHES) {
         body = draw_joint_patches;
     } else if (ctx->joint_feedback_error || (ctx->joint_target_count &&
-        !pipe_opengpu_screen_native_vertex_feedback(opengpu_screen_gpu(pipe->screen)))) {
+        !opengpu_screen_vertex_feedback(pipe->screen))) {
         reject("ordinary stream output requires protected vertex feedback");
         body = NULL;
     } else if (ctx->joint_target_count || uses_native_sample_draw(ctx, info)) {

@@ -70,7 +70,7 @@ void joint_geometry_live_check_compressed_preflight(struct native_kernel_session
 void joint_geometry_live_check_textures(struct native_kernel_session *, unsigned record,
     enum joint_geometry_texture_recipe);
 int joint_geometry_feedback_control(struct native_kernel_session *, struct drm_opengpu_joint_feedback *);
-int joint_geometry_feedback_cpu_complete(struct native_kernel_session *, unsigned syncobj,
+int native_feedback_cpu_complete(struct native_kernel_session *, unsigned syncobj,
     bool restore, bool discard, int error);
 void joint_geometry_feedback_live_run(struct native_kernel_session *, unsigned syncobj, const char *directory,
     bool append);

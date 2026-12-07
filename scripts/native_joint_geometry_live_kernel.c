@@ -564,7 +564,7 @@ int joint_geometry_feedback_control(struct native_kernel_session *s, struct drm_
     return opengpu_joint_feedback_ioctl(&s->drm, command, &s->file);
 }
 
-int joint_geometry_feedback_cpu_complete(struct native_kernel_session *s, unsigned syncobj,
+int native_feedback_cpu_complete(struct native_kernel_session *s, unsigned syncobj,
     bool restore, bool discard, int error)
 {
     struct opengpu_sched_job *job = native_record(s, 0);
@@ -582,14 +582,15 @@ int joint_geometry_feedback_cpu_complete(struct native_kernel_session *s, unsign
         assert(view && view->maps->writable && view->maps->physical == (layout->views[i].base & ~4095ULL));
     }
     if (!error) {
-        /* The CPU peer models one point and the acknowledged checkpoint.
+        /* The CPU peer models one primitive and the acknowledged checkpoint.
          * The driver fixture still owns the actual BUILD, GEMs and fences. */
+        const unsigned vertices = layout->kind + 1;
         struct opengpu_feedback_checkpoint checkpoint = job->joint_feedback->checkpoint;
         checkpoint.paused = true;
         checkpoint.primitives++;
-        checkpoint.vertices++;
+        checkpoint.vertices += vertices;
         for (unsigned i = 0; i < layout->buffers; i++)
-            checkpoint.offsets[i] += layout->components[i] * sizeof(uint32_t);
+            checkpoint.offsets[i] += vertices * layout->components[i] * sizeof(uint32_t);
         joint->feedback->checkpoint = checkpoint;
     }
     return native_kernel_retire(s, 0, error);

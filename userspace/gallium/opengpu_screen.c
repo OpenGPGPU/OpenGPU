@@ -15,6 +15,7 @@
 #include "opengpu_native_sample_program.h"
 #include "opengpu_tess_frontend.h"
 #include "opengpu_uniform_abi.h"
+#include "opengpu_transform_feedback_abi.h"
 #include "util/u_inlines.h"
 #include "util/format/u_format.h"
 #endif
@@ -65,6 +66,12 @@ bool opengpu_screen_joint_feedback(struct pipe_screen *screen)
 {
     const struct opengpu_screen *gpu = oscreen(screen);
     return gpu->joint_frame.width && gpu->joint_feedback;
+}
+
+bool opengpu_screen_vertex_feedback(struct pipe_screen *screen)
+{
+    return opengpu_screen_joint_feedback(screen) && opengpu_screen_sample_runtime(screen) &&
+        pipe_opengpu_screen_native_vertex_feedback(oscreen(screen)->gpu);
 }
 
 bool opengpu_screen_joint_textures(struct pipe_screen *screen)
@@ -167,6 +174,12 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return opengpu_screen_joint_frame_limits(screen) != NULL;
     case PIPE_CAP_MAX_CONSTANT_BUFFER_SIZE_UINT:
         return opengpu_screen_sample_runtime(screen) ? OPENGPU_UNIFORM_BLOCK_BYTES : 0;
+    case PIPE_CAP_MAX_STREAM_OUTPUT_BUFFERS:
+        return opengpu_screen_vertex_feedback(screen) ? OPENGPU_JOINT_FEEDBACK_BINDINGS : 0;
+    case PIPE_CAP_MAX_STREAM_OUTPUT_SEPARATE_COMPONENTS:
+        return opengpu_screen_vertex_feedback(screen) ? OPENGPU_TF_SEPARATE_COMPONENTS : 0;
+    case PIPE_CAP_MAX_STREAM_OUTPUT_INTERLEAVED_COMPONENTS:
+        return opengpu_screen_vertex_feedback(screen) ? OPENGPU_TF_INTERLEAVED_COMPONENTS : 0;
     case PIPE_CAP_SAMPLE_SHADING: {
         const struct opengpu_native_sample_runtime *sample = opengpu_screen_sample_runtime(screen);
         return sample && opengpu_native_sample_center_coverage(&sample->limits)
@@ -211,7 +224,10 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         /* Indexed runs are split before triangle-list expansion. */
         return 1;
     case PIPE_CAP_ESSL_FEATURE_LEVEL:
-        /* GLES 2.0 is GLSL ES 1.00. Mesa hides the ES2 API bit without this. */
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        if (opengpu_screen_vertex_feedback(screen))
+            return 300;
+#endif
         return 100;
     case PIPE_CAP_SHADER_BUFFER_OFFSET_ALIGNMENT:
         return pipe_opengpu_screen_storage_alignment(oscreen(screen)->gpu);

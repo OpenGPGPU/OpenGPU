@@ -1,0 +1,17 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1573,6 +1573,13 @@
+          screen->get_param(screen, PIPE_CAP_DEST_SURFACE_SRGB_CONTROL) &&
+          extensions->EXT_sRGB;
+-
++
++   /* OpenGPU's stream output implements the ES primitives-written query.
++    * Desktop EXT_transform_feedback also requires primitives-generated.
++    */
++   if (api != API_OPENGLES2 && extensions->EXT_transform_feedback &&
++       strcmp(screen->get_name(screen), "opengpu") == 0)
++      extensions->EXT_transform_feedback = GL_FALSE;
++
+    /* Unpacking a varying in the fragment shader costs 1 texture indirection.
+     * If the number of available texture indirections is very limited, then we
+     * prefer to disable varying packing rather than run the risk of varying

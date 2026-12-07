@@ -59,6 +59,7 @@ struct opengpu_native_frame_limits;
 struct opengpu_native_sample_runtime;
 const struct opengpu_native_frame_limits *opengpu_screen_joint_frame_limits(struct pipe_screen *);
 bool opengpu_screen_joint_feedback(struct pipe_screen *);
+bool opengpu_screen_vertex_feedback(struct pipe_screen *);
 bool opengpu_screen_joint_textures(struct pipe_screen *);
 bool opengpu_screen_fragment_textures(struct pipe_screen *);
 const struct opengpu_native_sample_runtime *opengpu_screen_sample_runtime(struct pipe_screen *);

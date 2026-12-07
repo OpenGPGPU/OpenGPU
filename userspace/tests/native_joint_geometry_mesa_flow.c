@@ -245,7 +245,7 @@ static int feedback_draw_wait(unsigned handle, int *status)
     if (feedback_peer->live_directory)
         joint_geometry_feedback_live_run(session, handle, feedback_peer->live_directory, feedback_peer->live_append);
     else
-        assert(!joint_geometry_feedback_cpu_complete(session, handle, expected.restore, expected.discard, expected.error));
+        assert(!native_feedback_cpu_complete(session, handle, expected.restore, expected.discard, expected.error));
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == (expected.error ? expected.error : 1));
     feedback_peer->syncobj = 0;

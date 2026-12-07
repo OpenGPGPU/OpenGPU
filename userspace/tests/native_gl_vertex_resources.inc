@@ -557,12 +557,196 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 #include "native_gl_indexed_blend.inc"
 #include "native_gl_visibility.inc"
 
+enum { PUBLIC_FEEDBACK_BYTES = 512, PUBLIC_FEEDBACK_FIRST = 64, PUBLIC_FEEDBACK_SECOND = 320 };
+static struct {
+    struct drm_opengpu_joint_feedback_layout layout;
+    unsigned id, submits, waits, syncobj;
+    bool separate;
+} public_feedback;
+
+static int submit_public_feedback(unsigned long ioctl, void *argument)
+{
+    if (ioctl == DRM_IOCTL_OPENGPU_JOINT_FEEDBACK) {
+        struct drm_opengpu_joint_feedback *request = argument;
+        if (request->operation == OPENGPU_JOINT_FEEDBACK_CREATE) {
+            assert(!public_feedback.id);
+            public_feedback.layout = *(const struct drm_opengpu_joint_feedback_layout *)(uintptr_t)request->layout;
+            const struct drm_opengpu_joint_feedback_layout *layout = &public_feedback.layout;
+            assert(layout->kind == 2 && layout->buffers == (public_feedback.separate ? 2 : 1));
+            assert(layout->components[0] == (public_feedback.separate ? 4 : 8) &&
+                   layout->components[1] == (public_feedback.separate ? 4 : 0));
+            assert(layout->targets[0].offset == PUBLIC_FEEDBACK_FIRST);
+            if (public_feedback.separate)
+                assert(layout->targets[1].handle == layout->targets[0].handle &&
+                       layout->targets[1].offset == PUBLIC_FEEDBACK_SECOND);
+            for (unsigned i = 0; i < 8; i++)
+                assert(layout->selectors[i] == i);
+        } else {
+            assert(public_feedback.id && request->feedback_id == public_feedback.id);
+        }
+        assert(!joint_geometry_feedback_control(session, request));
+        if (request->operation == OPENGPU_JOINT_FEEDBACK_CREATE)
+            public_feedback.id = request->feedback_id;
+        return 0;
+    }
+
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && public_feedback.submits < 2);
+    struct drm_opengpu_submit_native_binned *request = argument;
+    assert(request->version == OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION && request->plan_count == 1);
+    const struct drm_opengpu_native_layered_feedback *feedback = (const void *)(uintptr_t)request->reserved[1];
+    assert(feedback && feedback->feedback_id == public_feedback.id && !feedback->textures &&
+           feedback->flags == (public_feedback.submits ? OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD : 0));
+    assert(!native_kernel_syncobj_register(session, request->out_syncobj));
+    const int error = native_kernel_submit(session, request, NULL, NULL);
+    if (error) {
+        errno = -error;
+        return -1;
+    }
+    assert(request->fence_seqno);
+    public_feedback.syncobj = request->out_syncobj;
+    ++public_feedback.submits;
+    return 0;
+}
+
+static int wait_public_feedback(unsigned handle, int *status)
+{
+    assert(handle == public_feedback.syncobj && public_feedback.submits == public_feedback.waits + 1);
+    const struct drm_opengpu_joint_feedback_layout *layout = &public_feedback.layout;
+    for (unsigned i = 0; i < layout->buffers; i++) {
+        const struct drm_opengpu_compute_uniform_view *target = &layout->targets[i];
+        const size_t bytes = 3 * layout->components[i] * sizeof(uint32_t);
+        assert((1 + public_feedback.waits) * bytes <= target->bytes &&
+               target->offset + target->bytes <= bos[target->handle].size);
+        /* Test the app's mapping and untouched guards with a CPU control peer. */
+        memset(bos[target->handle].data + target->offset + public_feedback.waits * bytes,
+               0x31 + public_feedback.waits, bytes);
+    }
+    assert(!native_feedback_cpu_complete(session, handle, public_feedback.waits != 0,
+                                         public_feedback.waits != 0, 0));
+    *status = native_kernel_syncobj_status(session, handle);
+    assert(*status == 1);
+    ++public_feedback.waits;
+    return 0;
+}
+
+static void draw_public_feedback(bool separate)
+{
+    memset(&public_feedback, 0, sizeof(public_feedback));
+    public_feedback.separate = separate;
+    GLuint program = link_gl_program(
+        "#version 300 es\nin highp vec4 a0; out highp vec4 captured;"
+        "void main(){gl_Position=a0;captured=a0+vec4(0.5,1.0,2.0,3.0);}",
+        "#version 300 es\nprecision highp float; out vec4 color; void main(){color=vec4(1.0);}", 1, NULL);
+    const GLchar *varyings[] = {"gl_Position", "captured"};
+    glTransformFeedbackVaryings(program, ARRAY_SIZE(varyings), varyings,
+                                separate ? GL_SEPARATE_ATTRIBS : GL_INTERLEAVED_ATTRIBS);
+    glLinkProgram(program);
+    GLint linked;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    assert(linked && glGetError() == GL_NO_ERROR);
+    glUseProgram(program);
+    GLuint target, object, query;
+    GLubyte initial[PUBLIC_FEEDBACK_BYTES];
+    memset(initial, 0x5a, sizeof(initial));
+    glGenBuffers(1, &target);
+    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, target);
+    glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, sizeof(initial), initial, GL_STREAM_READ);
+    glGenTransformFeedbacks(1, &object);
+    glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, object);
+    glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0, target, PUBLIC_FEEDBACK_FIRST, separate ? 128 : 256);
+    if (separate)
+        glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 1, target, PUBLIC_FEEDBACK_SECOND, 128);
+    glGenQueries(1, &query);
+    glBeginQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN, query);
+    glBeginTransformFeedback(GL_TRIANGLES);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    assert(glGetError() == GL_NO_ERROR && public_feedback.waits == 1);
+    glPauseTransformFeedback();
+    glEnable(GL_RASTERIZER_DISCARD);
+    glResumeTransformFeedback();
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glEndTransformFeedback();
+    glEndQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN);
+    glDisable(GL_RASTERIZER_DISCARD);
+    GLuint primitives;
+    glGetQueryObjectuiv(query, GL_QUERY_RESULT, &primitives);
+    assert(primitives == 2 && public_feedback.waits == 2 && glGetError() == GL_NO_ERROR);
+
+    const unsigned bytes = separate ? 48 : 96;
+    memset(initial + PUBLIC_FEEDBACK_FIRST, 0x31, bytes);
+    memset(initial + PUBLIC_FEEDBACK_FIRST + bytes, 0x32, bytes);
+    if (separate) {
+        memset(initial + PUBLIC_FEEDBACK_SECOND, 0x31, bytes);
+        memset(initial + PUBLIC_FEEDBACK_SECOND + bytes, 0x32, bytes);
+    }
+    const void *mapped = glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0, sizeof(initial), GL_MAP_READ_BIT);
+    assert(mapped && !memcmp(mapped, initial, sizeof(initial)) && glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER));
+    glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
+    glDeleteTransformFeedbacks(1, &object);
+    glDeleteQueries(1, &query);
+    glDeleteBuffers(1, &target);
+    glUseProgram(0);
+    glDeleteProgram(program);
+    assert(glGetError() == GL_NO_ERROR);
+}
+
+static int public_vertex_feedback_preflight(const char *path)
+{
+    assert(!getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
+           !getenv("MESA_EXTENSION_OVERRIDE"));
+    sample_preflight_load(path);
+    struct pipe_screen *screen = sample_preflight_screen();
+    assert(opengpu_screen_vertex_feedback(screen));
+    struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
+    struct st_context_attribs attribs = {.profile = ST_PROFILE_OPENGL_ES2, .major = 2};
+    enum st_context_error error = ST_CONTEXT_SUCCESS;
+    struct st_context_iface *context = st_api_create_context(&manager, &attribs, &error, NULL);
+    assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
+    puts((const char *)glGetString(GL_VERSION));
+    assert(!strncmp((const char *)glGetString(GL_VERSION), "OpenGL ES 3.", 12));
+    session = sample_preflight_open_session(opengpu_gallium_context_id(context->pipe));
+    assert(session);
+    native_original_allocate = allocate;
+    native_original_close = close_original;
+    native_original_refcount = references;
+    resource_ioctl = submit_public_feedback;
+    native_sync_wait = wait_public_feedback;
+
+    GLuint framebuffer, image;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    image = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, HEIGHT);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, image);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glViewport(0, 0, WIDTH, HEIGHT);
+    const GLuint vertices = bind_visibility_triangle();
+    draw_public_feedback(false);
+    draw_public_feedback(true);
+    glDeleteBuffers(1, &vertices);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &image);
+    assert(st_api_make_current(NULL, NULL, NULL));
+    context->destroy(context);
+    manager.destroy(&manager);
+    screen->destroy(screen);
+    for (unsigned h = 1; h < next_bo; h++)
+        if (bos[h].native_owned)
+            maybe_free(h);
+    assert(!native_kernel_session_destroy(session));
+    native_kernel_profile_destroy(profile);
+    no_leaks();
+    puts("Public GLES vertex feedback passed target ranges, pause/resume, counts and readback with a CPU control peer.");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && !strcmp(argv[1], "--sample-extension-preflight"))
         return public_sample_extension_preflight(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--visibility-preflight"))
         return public_visibility_preflight(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "--vertex-feedback-preflight"))
+        return public_vertex_feedback_preflight(argv[2]);
     if (argc == 4 && !strcmp(argv[1], "--indexed-blend-preflight"))
         return public_indexed_blend_preflight(argv[3], strtoul(argv[2], NULL, 10));
     if (argc >= 2 && !strcmp(argv[1], "--multisample"))
