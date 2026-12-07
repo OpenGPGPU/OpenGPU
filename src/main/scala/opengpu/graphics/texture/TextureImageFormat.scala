@@ -122,7 +122,10 @@ object TextureImageFormat {
   def kind(format: UInt): UInt = VecInit(formats.map(_.kind.U(2.W)))(index(format))
   def encoding(format: UInt): UInt = VecInit(formats.map(_.encoding.U(4.W)))(index(format))
   def filterable(format: UInt): Bool = VecInit(formats.map(_.filterable.B))(index(format))
-  def sampleFilterable(format: UInt): Bool = filterable(format) || encoding(format) === 9.U
+  def sampleFilterable(format: UInt): Bool = {
+    val mode = encoding(format)
+    filterable(format) || mode === 4.U || mode === 9.U || mode === 10.U
+  }
   def depth(format: UInt): Bool = VecInit(formats.map(_.depth.B))(index(format))
   def stencil(format: UInt): Bool = VecInit(formats.map(_.stencil.B))(index(format))
   def decodable(format: UInt): Bool = VecInit(formats.map(_.decodable.B))(index(format))

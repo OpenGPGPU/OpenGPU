@@ -184,6 +184,8 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return opengpu_screen_sample_runtime(screen) &&
             pipe_opengpu_screen_native_visibility_query(oscreen(screen)->gpu);
     case PIPE_CAP_TEXTURE_FLOAT_LINEAR:
+        return opengpu_screen_fragment_textures(screen) &&
+            pipe_opengpu_screen_native_fp32_filtering(oscreen(screen)->gpu);
     case PIPE_CAP_TEXTURE_HALF_FLOAT_LINEAR:
         return opengpu_screen_fragment_textures(screen);
     case PIPE_CAP_VS_INSTANCEID:

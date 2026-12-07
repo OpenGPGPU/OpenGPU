@@ -16,6 +16,7 @@ struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sa
     u32 native_sample_discovery[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS];
     bool native_compressed_texture_formats;
     bool native_fixed_depth_filtering;
+    bool native_fp32_filtering;
     u32 native_visibility_features;
     bool native_sample_transport, native_descriptor_preflight, native_screen_linear;
 } hw; struct { bool enabled; } mmu; };
@@ -45,12 +46,16 @@ int main(void)
         }
     gpu.hw.native_sample_transport = false;
     gpu.hw.native_descriptor_preflight = false;
-    for (unsigned filtering = 0; filtering < 2; ++filtering) {
-        gpu.hw.native_fixed_depth_filtering = filtering;
-        assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
-        assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_FIXED_DEPTH_FILTERING) == filtering);
-    }
+    for (unsigned fixed = 0; fixed < 2; ++fixed)
+        for (unsigned fp32 = 0; fp32 < 2; ++fp32) {
+            gpu.hw.native_fixed_depth_filtering = fixed;
+            gpu.hw.native_fp32_filtering = fp32;
+            assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
+            assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_FIXED_DEPTH_FILTERING) == fixed);
+            assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_FP32_FILTERING) == fp32);
+        }
     gpu.hw.native_fixed_depth_filtering = false;
+    gpu.hw.native_fp32_filtering = false;
     for (unsigned mmu = 0; mmu < 2; ++mmu) {
         gpu.mmu.enabled = mmu;
         for (unsigned target = 0; target < 3; ++target) {

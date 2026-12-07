@@ -83,6 +83,16 @@ static void test_fixed_depth_filtering(void)
     }
     d.operations[14] = 0x3fu;
     assert(!opengpu_native_fixed_depth_filtering_supported(true, 0x300, &d, read_texture_operations));
+    assert(!opengpu_native_texture_filter_features(true, 0x300, &d, read_texture_operations));
+    for (unsigned int fixed = 0; fixed < 2; ++fixed)
+        for (unsigned int fp32 = 0; fp32 < 2; ++fp32) {
+            const u32 filters = (64u * fixed) | (128u * fp32);
+
+            d.operations[14] = 0x8000003fu | filters;
+            assert(opengpu_native_texture_filter_features(true, 0x300, &d, read_texture_operations) == filters);
+            assert(opengpu_native_fixed_depth_filtering_supported(true, 0x300, &d, read_texture_operations) == fixed);
+        }
+    assert(!opengpu_native_texture_filter_features(false, 0x300, &d, read_texture_operations));
 }
 
 int main(void)

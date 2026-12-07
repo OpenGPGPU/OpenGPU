@@ -20,6 +20,7 @@ static struct color_mip_view_fixture {
     uint32_t format, handle;
     unsigned rows, block_bytes;
     const void *texels;
+    bool linear;
 } color_mip_view;
 
 static int visibility_fixture_parameter(unsigned param, uint64_t *value)
@@ -43,7 +44,8 @@ static void verify_color_mip_view(const struct drm_opengpu_submit_native_binned 
     assert(binding->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && binding->unit == 0);
     assert(view->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D && view->format == color_mip_view.format &&
         view->base_level == 1 && view->max_level == 1 && view->level_count == 1 &&
-        view->mag_filter == PIPE_TEX_FILTER_LINEAR && (view->min_filter & 1u));
+        view->mag_filter == (color_mip_view.linear ? PIPE_TEX_FILTER_LINEAR : PIPE_TEX_FILTER_NEAREST) &&
+        !!(view->min_filter & 1u) == color_mip_view.linear);
     assert(view->levels[0].width == 2 && view->levels[0].height == rows &&
         view->levels[0].row_pitch == 64 && view->levels[0].block_bytes == color_mip_view.block_bytes);
     assert(texels->offset == 64 * (rows == 1 ? 1 : 4) && texels->bytes == 64 * (rows - 1) + row_bytes &&
@@ -228,12 +230,12 @@ static void public_conditional_draws(GLuint target, const GLuint color[2], GLuin
     glDeleteRenderbuffers(1, &source_color);
 }
 
-static void bind_color_mip_texture(GLenum target, GLuint texture)
+static void bind_color_mip_texture(GLenum target, GLuint texture, bool linear)
 {
     glBindTexture(target, texture);
     glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, 1);
-    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(target, GL_TEXTURE_MAG_FILTER, linear ? GL_LINEAR : GL_NEAREST);
     glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     if (target == GL_TEXTURE_2D)
         glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -275,7 +277,7 @@ static void public_srgb_texture_views(GLenum target, GLuint draw_framebuffer)
     glUseProgram(program);
     GLuint texture;
     glGenTextures(1, &texture);
-    bind_color_mip_texture(target, texture);
+    bind_color_mip_texture(target, texture, true);
     if (single_row) {
         gl_tex_image_1d_fn image_1d = (gl_tex_image_1d_fn)_glapi_get_proc_address("glTexImage1D");
         assert(image_1d);
@@ -293,7 +295,7 @@ static void public_srgb_texture_views(GLenum target, GLuint draw_framebuffer)
     const GLenum decode[] = {GL_DECODE_EXT, GL_SKIP_DECODE_EXT, GL_DECODE_EXT};
     const unsigned before = sample_expected.submits;
     color_mip_view = (struct color_mip_view_fixture){
-        .rows = single_row ? 1 : 2, .block_bytes = sizeof(srgb_texels[0]), .texels = srgb_texels,
+        .rows = single_row ? 1 : 2, .block_bytes = sizeof(srgb_texels[0]), .texels = srgb_texels, .linear = true,
     };
     for (unsigned i = 0; i < ARRAY_SIZE(decode); ++i) {
         glTexParameteri(target, GL_TEXTURE_SRGB_DECODE_EXT, decode[i]);
@@ -309,7 +311,7 @@ static void public_srgb_texture_views(GLenum target, GLuint draw_framebuffer)
     glDeleteProgram(program);
 }
 
-static void public_float_texture_views(GLuint draw_framebuffer)
+static void public_float_texture_views(GLuint draw_framebuffer, bool fp32_filtering)
 {
     static const GLfloat rgba[][4] = {
         {0.125f, 0.5f, 0.75f, 0.875f}, {-0.5f, 2.0f, 0.25f, 1.0f},
@@ -337,7 +339,8 @@ static void public_float_texture_views(GLuint draw_framebuffer)
     for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
         GLuint texture;
         glGenTextures(1, &texture);
-        bind_color_mip_texture(GL_TEXTURE_2D, texture);
+        const bool linear = cases[i].format == OPENGPU_TEXTURE_FORMAT_RGBA16F || fp32_filtering;
+        bind_color_mip_texture(GL_TEXTURE_2D, texture, linear);
         glTexImage2D(GL_TEXTURE_2D, 0, cases[i].internal, 4, 4, 0, GL_RGBA, GL_FLOAT, base);
         glTexImage2D(GL_TEXTURE_2D, 1, cases[i].internal, 2, 2, 0, GL_RGBA, GL_FLOAT, mip);
         clear_color_mip(GL_TEXTURE_2D, texture, draw_framebuffer, rgba[0]);
@@ -345,11 +348,18 @@ static void public_float_texture_views(GLuint draw_framebuffer)
         const unsigned before = sample_expected.submits;
         color_mip_view = (struct color_mip_view_fixture){
             .format = cases[i].format, .rows = 2, .block_bytes = cases[i].block_bytes, .texels = cases[i].texels,
+            .linear = linear,
         };
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glFinish();
         assert(sample_expected.submits == before + 1 && glGetError() == GL_NO_ERROR);
         color_mip_view = (struct color_mip_view_fixture){0};
+        if (!linear) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glFinish();
+            assert(sample_expected.submits == before + 1 && glGetError() == GL_NO_ERROR);
+        }
         glDeleteTextures(1, &texture);
     }
     glUseProgram(0);
@@ -369,6 +379,8 @@ static int public_visibility_preflight(const char *path)
     screen->destroy(screen);
     visibility_fixture.features |= OPENGPU_DRIVER_FEATURE_NATIVE_COUNTED_VISIBILITY_QUERY;
     screen = sample_preflight_screen();
+    const bool fp32_filtering = pipe_opengpu_screen_native_fp32_filtering(opengpu_screen_gpu(screen));
+    assert(!!screen->get_param(screen, PIPE_CAP_TEXTURE_FLOAT_LINEAR) == fp32_filtering);
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
     struct st_context_attribs attribs = {.profile = ST_PROFILE_DEFAULT, .major = 1};
     enum st_context_error error = ST_CONTEXT_SUCCESS;
@@ -474,7 +486,7 @@ static int public_visibility_preflight(const char *path)
     public_conditional_draws(framebuffer, color, queries[0], queries[1]);
     public_srgb_texture_views(GL_TEXTURE_1D, framebuffer);
     public_srgb_texture_views(GL_TEXTURE_2D, framebuffer);
-    public_float_texture_views(framebuffer);
+    public_float_texture_views(framebuffer, fp32_filtering);
     glDeleteQueries(ARRAY_SIZE(queries), queries);
     glUseProgram(0);
     glDeleteProgram(program);
@@ -490,7 +502,7 @@ static int public_visibility_preflight(const char *path)
     extensions = (const char *)glGetString(GL_EXTENSIONS);
     assert(extensions && strstr(extensions, "GL_OES_texture_float ") &&
            strstr(extensions, "GL_OES_texture_half_float ") &&
-           strstr(extensions, "GL_OES_texture_float_linear ") &&
+           !!strstr(extensions, "GL_OES_texture_float_linear ") == fp32_filtering &&
            strstr(extensions, "GL_OES_texture_half_float_linear "));
     assert(st_api_make_current(NULL, NULL, NULL));
     context->destroy(context);
@@ -505,7 +517,7 @@ static int public_visibility_preflight(const char *path)
     puts("Public OpenGL occlusion and Gallium query preflight: original 1x/4x draws, pause, saturation and error recovery passed with modeled query retirement.");
     puts("Public conditional rendering: all four modes, draw submission, clear, blit pixels and multisample resolve passed the CPU preflight.");
     puts("Public sRGB textures: mip clears and decode changes retained the original 1D and 2D storage.");
-    puts("Public float textures: RGBA16F and RGBA32F mip clears and linear sampling retained their original values.");
-    puts("Default GLES exposes float and half-float texture sampling and linear filtering.");
+    printf("Public RGBA16F linear and RGBA32F %s sampling retained the original cleared mip. GLES exposed the corresponding filters.\n",
+           fp32_filtering ? "linear" : "nearest");
     return 0;
 }

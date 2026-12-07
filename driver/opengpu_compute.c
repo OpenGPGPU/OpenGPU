@@ -582,6 +582,8 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
             args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_VISIBILITY_QUERY;
         if (gpu->mmu.enabled && (gpu->hw.native_visibility_features & OPENGPU_QUERY_COUNTED))
             args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_COUNTED_VISIBILITY_QUERY;
+        if (gpu->hw.native_fp32_filtering)
+            args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_FP32_FILTERING;
         break;
     }
     default:

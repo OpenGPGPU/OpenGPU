@@ -117,7 +117,8 @@ class TextureImageLevelSampleUnitSpec extends AnyFlatSpec {
       d: Int = 3,
       layers: Int = 3,
       base: BigInt = 0x10003c,
-      nanDepth: Boolean = false
+      nanDepth: Boolean = false,
+      finiteFloatColors: Boolean = false
   ) {
     val stencil = format == 64; val compressed = format >= 54 && format < 64
     val info =
@@ -145,6 +146,12 @@ class TextureImageLevelSampleUnitSpec extends AnyFlatSpec {
           (BigInt(0xa7563412L) << 32) | (if (nanDepth && p == 0) BigInt(0x7fc12345L) else bits(p.toFloat / 2.0f - 0.5f))
         else if (format == 49) BigInt((65535L * p) / 4)
         else (BigInt(0xa7) << 24) | BigInt((0xffffffL * p) / 4)
+      } else if (finiteFloatColors) {
+        (0 until bytes / 4)
+          .map { c =>
+            bits((x - y + 2 * z + c).toFloat * 1.25f) << (32 * c)
+          }
+          .foldLeft(BigInt(0))(_ | _)
       } else BigInt(bytes * 8, random)
     }
     def rgba(x: Int, y: Int, z: Int, layer: Int, face: Int): Seq[BigInt] = {
@@ -172,7 +179,8 @@ class TextureImageLevelSampleUnitSpec extends AnyFlatSpec {
       gather: Boolean = false,
       gatherMode: Int = 0,
       gatherComponent: Int = 0,
-      gatherOffsets: Seq[Seq[Int]] = Seq.fill(4)(Seq(0, 0, 0))
+      gatherOffsets: Seq[Seq[Int]] = Seq.fill(4)(Seq(0, 0, 0)),
+      previousMip: Option[(Seq[BigInt], BigInt)] = None
   )
   private def roundUnorm(value: BigInt, bits: Int): BigInt = {
     val max = (1L << bits) - 1; val v = java.lang.Float.intBitsToFloat(value.toInt)
@@ -296,7 +304,9 @@ class TextureImageLevelSampleUnitSpec extends AnyFlatSpec {
         case (a, b) => a.poke(b.U)
       }
       q.sampler.validSampler.poke(true.B); val state = q.sampler.state
-      state.minFilter.poke((if (s.linear) 1 else 0).U); state.magFilter.poke((if (s.linear) 1 else 0).U)
+      val levelFilter = if (s.linear) 1 else 0
+      state.minFilter.poke((levelFilter + (if (s.previousMip.nonEmpty) 4 else 0)).U)
+      state.magFilter.poke(levelFilter.U)
       state.wrapS.poke(s.wraps(0).U); state.wrapT.poke(s.wraps(1).U); state.wrapR.poke(s.wraps(2).U)
       state.compareEnable.poke(s.shadow.B); state.compareFunction.poke(s.function.U)
       for (c <- 0 until 4) {
@@ -307,6 +317,11 @@ class TextureImageLevelSampleUnitSpec extends AnyFlatSpec {
       q.coordinates.zip(Seq(s.u, s.v, s.w)).foreach { case (a, b) => a.poke(b.U) }; q.layer.poke(s.layer.U);
       q.face.poke(s.face.U)
       q.linear.poke(s.linear.B); q.shadow.poke(s.shadow.B); q.reference.poke(s.reference.U);
+      s.previousMip.foreach { case (rgba, weight) =>
+        q.blendPrevious.poke(true.B)
+        q.previous.zip(rgba).foreach { case (c, value) => c.poke(value.U) }
+        q.mipWeight.poke(weight.U)
+      }
       q.applySwizzle.poke(s.applySwizzle.B); q.tag.poke(tag.U); edit(q)
       d.io.in.valid.poke(true.B); until(d.io.in.ready.peek().litToBoolean); tick(); d.io.in.valid.poke(false.B); zero(q)
     }
@@ -390,7 +405,10 @@ class TextureImageLevelSampleUnitSpec extends AnyFlatSpec {
           }
         }
       }
-      val result = filter(colors, axes.map(_.weight), if (!s.linear) 0 else if (i.target == 3) 3 else 2)
+      val level = filter(colors, axes.map(_.weight), if (!s.linear) 0 else if (i.target == 3) 3 else 2)
+      val result = s.previousMip.fold(level) { case (previous, weight) =>
+        filter(Seq(previous, level), Seq(weight), 1)
+      }
       val options = result ++ Seq(BigInt(0), if (i.kind == 0 || s.shadow) bits(1.0f) else BigInt(1))
       (if (s.applySwizzle) s.swizzle.map(options) else result, unique.size)
     }
@@ -886,6 +904,21 @@ class TextureImageLevelSampleUnitSpec extends AnyFlatSpec {
       info(
         s"LEVEL_SAMPLE_SHADOW queries=${t.checks} depthFormats5=true GXS1Functions8=true fixedReferenceClamped=true floatingReferenceUnclamped=true NaNReferenceAndDepthUnordered=true compareBeforePCFFilter=true postFilterSwizzle=true"
       )
+    }
+  }
+  it should "filter FP32 colors and depth across texels and mip levels" in {
+    simulate(new LevelSampleHarness()) { d =>
+      val t = new Driver(d)
+      for (format <- Seq(29, 31, 33, 35, 51, 53)) {
+        val image = Image(format, w = 2, h = 2, finiteFloatColors = format < 49)
+        t.install(image)
+        val sample = Sample(u = bits(0.375f), v = bits(0.625f), applySwizzle = false)
+        val previous = Seq(-2.0f, 1.25f, 3.0f, 1.0f).map(bits)
+        t.query(image, sample); t.check()
+        t.query(image, sample.copy(previousMip = Some((previous, bits(0.25f))))); t.check()
+        t.query(image, sample.copy(linear = false, previousMip = Some((previous, bits(0.75f))))); t.check()
+      }
+      info(s"LEVEL_SAMPLE_FP32 queries=${t.checks} colorFormats4=true depthFormats2=true bilinear=true mipLinear=true")
     }
   }
   it should "prune zero-weight taps retain required faults and drain coordinate data and filtering work" in {

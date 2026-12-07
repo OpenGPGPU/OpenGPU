@@ -5149,20 +5149,20 @@ _Static_assert(PIPE_FUNC_NEVER == OPENGPU_TEXTURE_SAMPLER_COMPARE_NEVER &&
     "Gallium and GXS comparison functions use the same encoding");
 
 static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool shadow, bool single_row,
-    bool fixed_depth_filtering, struct opengpu_native_joint_texture_binding *binding)
+    bool fixed_depth_filtering, bool fp32_filtering, struct opengpu_native_joint_texture_binding *binding)
 {
-    if (binding->view.format >= OPENGPU_TEXTURE_FORMAT_COUNT)
+    const unsigned format = binding->view.format;
+    if (format >= OPENGPU_TEXTURE_FORMAT_COUNT)
         return false;
-    const bool integer = binding->view.format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 ||
-        binding->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8UI;
+    const bool integer = opengpu_compute_texture_formats[format].kind != 0;
     const bool cube = binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE ||
         binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY;
-    const bool depth = opengpu_compute_texture_formats[binding->view.format].depth;
+    const bool depth = opengpu_compute_texture_formats[format].depth;
     const bool volume = binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_3D;
-    const bool fixed_depth = binding->view.format == OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16 ||
-        binding->view.format == OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT24 ||
-        binding->view.format == OPENGPU_TEXTURE_FORMAT_DEPTH24_STENCIL8;
-    const bool nearest_only = integer || (depth && !shadow && !(fixed_depth && fixed_depth_filtering));
+    const bool fp32 = format == OPENGPU_TEXTURE_FORMAT_R32F || format == OPENGPU_TEXTURE_FORMAT_RG32F ||
+        format == OPENGPU_TEXTURE_FORMAT_RGB32F || format == OPENGPU_TEXTURE_FORMAT_RGBA32F ||
+        format == OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT32F || format == OPENGPU_TEXTURE_FORMAT_DEPTH32F_STENCIL8;
+    const bool nearest_only = integer || (!shadow && (fp32 ? !fp32_filtering : depth && !fixed_depth_filtering));
     if (state->unnormalized_coords || state->max_anisotropy > 1 || state->lod_bias ||
         state->reduction_mode != PIPE_TEX_REDUCTION_WEIGHTED_AVERAGE ||
         state->compare_mode != (shadow ? PIPE_TEX_COMPARE_R_TO_TEXTURE : PIPE_TEX_COMPARE_NONE) ||
@@ -5362,8 +5362,9 @@ static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned st
         target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D && capture_joint_simple_2d(view, &binding);
     const bool fixed_depth_filtering =
         pipe_opengpu_screen_native_fixed_depth_filtering(opengpu_screen_gpu(ctx->base.screen));
+    const bool fp32_filtering = pipe_opengpu_screen_native_fp32_filtering(opengpu_screen_gpu(ctx->base.screen));
     if (!valid || !capture_joint_sampler(&ctx->joint_samplers[stage][slot], shadow,
-            view->target == PIPE_TEXTURE_1D, fixed_depth_filtering, &binding))
+            view->target == PIPE_TEXTURE_1D, fixed_depth_filtering, fp32_filtering, &binding))
         return false;
     *out = binding;
     return true;

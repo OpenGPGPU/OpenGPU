@@ -100,7 +100,7 @@ class NativeTextureOperationCapabilitiesAxiSpec extends AnyFlatSpec {
           16,
           15,
           93,
-          0x7f,
+          0xff,
           0x0007fff8
         )
         val expected = if (enabled) words.map(_ -> BigInt(0)) else Vector.fill(16)(BigInt(0) -> BigInt(2))

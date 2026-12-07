@@ -316,6 +316,8 @@ struct drm_opengpu_param {
 /* Protected, ordered graphics visibility scopes and 64-bit sample counts. */
 #define OPENGPU_DRIVER_FEATURE_NATIVE_VISIBILITY_QUERY (1ull << 52)
 #define OPENGPU_DRIVER_FEATURE_NATIVE_COUNTED_VISIBILITY_QUERY (1ull << 53)
+/* Native normalized sampling can filter binary32 color and depth texels. */
+#define OPENGPU_DRIVER_FEATURE_NATIVE_FP32_FILTERING (1ull << 54)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u
