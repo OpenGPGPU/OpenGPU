@@ -49,7 +49,7 @@ static void envelope(uint32_t *w,uint32_t magic,unsigned bytes)
 static bool empty(const struct opengpu_native_joint_view *v)
 {return !v->resource&&!v->offset&&!v->bytes;}
 static int hold_original(struct opengpu_native_joint_build_source *s,
-    const struct opengpu_native_joint_view *v, struct drm_opengpu_compute_uniform_view *out, bool texture)
+    const struct opengpu_native_joint_view *v, struct drm_opengpu_compute_uniform_view *out)
 {
     struct drm_opengpu_compute_uniform_view result={0};
     if(empty(v)){*out=result;return 0;}
@@ -60,9 +60,7 @@ static int hold_original(struct opengpu_native_joint_build_source *s,
     pipe_resource_reference(&s->holds[s->held],v->resource);s->held++;
     struct pipe_opengpu_uniform_view view={opengpu_resource(v->resource)->gpu,v->offset,v->bytes};
     struct pipe_opengpu_screen *screen = opengpu_screen_gpu(s->context->screen);
-    int ret = texture ? pipe_opengpu_native_texture_source_view(screen, &view, &result) :
-        pipe_opengpu_native_source_view(screen, &view, &result);
-    if (ret) return -1;
+    if (pipe_opengpu_native_source_view(screen, &view, &result)) return -1;
     *out=result;return 0;
 }
 static int hold_buffer(struct opengpu_native_joint_build_source *s,
@@ -70,25 +68,39 @@ static int hold_buffer(struct opengpu_native_joint_build_source *s,
 {
     if (v->resource && v->resource->target != PIPE_BUFFER)
         return -1;
-    return hold_original(s, v, out, false);
+    return hold_original(s, v, out);
 }
 
-static int hold_texture(struct opengpu_native_joint_build_source *s,
-    const struct opengpu_native_joint_texture_binding *texture,
-    struct drm_opengpu_joint_texture_binding *out)
+int opengpu_native_texture_source_binding(struct pipe_screen *screen,
+    const struct opengpu_native_joint_texture_binding *texture, unsigned version, void *entry)
 {
+    const bool wide = version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION;
+    struct pipe_resource *resource = texture->texels.resource;
     if (texture->stage >= OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT ||
         texture->unit >= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
-        texture->view.slot || texture->view.pad || !texture->texels.resource || !texture->texels.bytes)
+        texture->view.slot || texture->view.pad || !resource || resource->screen != screen ||
+        !texture->texels.bytes || (version && !wide) || (texture->has_border_color && !wide) ||
+        (resource->target == PIPE_BUFFER &&
+         (texture->texels.offset > resource->width0 ||
+          texture->texels.bytes > resource->width0 - texture->texels.offset))) {
+        errno = EINVAL;
         return -1;
-    if (texture->texels.resource->target == PIPE_BUFFER &&
-        (texture->texels.offset > texture->texels.resource->width0 ||
-         texture->texels.bytes > texture->texels.resource->width0 - texture->texels.offset))
-        return -1;
-    *out = (struct drm_opengpu_joint_texture_binding){
+    }
+    struct drm_opengpu_joint_texture_binding_v2 result = {.binding = {
         .stage = texture->stage, .unit = texture->unit, .view = texture->view
+    }};
+    const struct pipe_opengpu_uniform_view view = {
+        opengpu_resource(resource)->gpu, texture->texels.offset, texture->texels.bytes
     };
-    return hold_original(s, &texture->texels, &out->texels, true);
+    if (pipe_opengpu_native_texture_source_view(opengpu_screen_gpu(screen), &view, &result.binding.texels))
+        return -1;
+    if (texture->has_border_color) {
+        result.border_flags = OPENGPU_JOINT_TEXTURE_HAS_BORDER_COLOR;
+        memcpy(result.border_float, texture->border_float, sizeof(result.border_float));
+        memcpy(result.border_int, texture->border_int, sizeof(result.border_int));
+    }
+    memcpy(entry, &result, wide ? sizeof(result) : sizeof(result.binding));
+    return 0;
 }
 static int gem(struct opengpu_native_joint_build_source *s,const struct opengpu_native_joint_view *v,
     struct opengpu_native_frame_gem *out)
@@ -167,7 +179,7 @@ static int image_gem(struct opengpu_native_joint_build_source *s,
         }
     }
     struct drm_opengpu_compute_uniform_view resolved;
-    if (hold_original(s, view, &resolved, false))
+    if (hold_original(s, view, &resolved))
         return -1;
     *out = (struct opengpu_native_frame_gem){resolved.handle, resolved.offset, resolved.bytes};
     return 0;
@@ -540,14 +552,11 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_encode_source(
     }
     for (unsigned i = 0; i < r.texture_count; ++i) {
         void *entry = (unsigned char *)s->textures + i * texture_stride;
-        if (hold_texture(s, &textures[i], entry))
+        if (!textures[i].texels.resource || s->held == s->hold_capacity)
             goto fail;
-        if (textures[i].has_border_color) {
-            struct drm_opengpu_joint_texture_binding_v2 *color = entry;
-            color->border_flags = OPENGPU_JOINT_TEXTURE_HAS_BORDER_COLOR;
-            memcpy(color->border_float, textures[i].border_float, sizeof(color->border_float));
-            memcpy(color->border_int, textures[i].border_int, sizeof(color->border_int));
-        }
+        pipe_resource_reference(&s->holds[s->held++], textures[i].texels.resource);
+        if (opengpu_native_texture_source_binding(s->context->screen, &textures[i], s->texture_version, entry))
+            goto fail;
     }
     s->texture_count = r.texture_count;
     const struct opengpu_native_joint_depth_test *depth = &r.frame.depth_test;

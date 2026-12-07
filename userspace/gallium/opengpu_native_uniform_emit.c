@@ -29,6 +29,7 @@ struct build {
     struct opengpu_native_fragment_metadata_v2 *v2;
     const struct opengpu_native_tess_texture_link *texture;
     uint32_t samplers;
+    uint32_t texture_slots, shadow_slots;
     struct opengpu_checked_texture_views texture_views;
     uint64_t sample_varyings, sampled_centroid_varyings;
     uint64_t default_varyings, explicit_centroid_varyings, center_inputs;
@@ -39,6 +40,7 @@ struct build {
     bool broadcast_color;
     uint32_t address_decl;
     bool sampler_address_defined;
+    bool direct_textures;
     unsigned uniform_address, uniform_selector;
     unsigned temp_decl[32], temp[32][4], next;
     unsigned constants[13], first[13], last[13];
@@ -643,6 +645,18 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     if (!function || !opengpu_checked_texture_operand(sampler, b->texture, &b->texture_views,
         b->samplers, in->Texture.Texture, &unit))
         return -1;
+    if (b->direct_textures) {
+        const bool shadow = in->Texture.Texture == TGSI_TEXTURE_SHADOW2D;
+        if (sampler->Register.Indirect ||
+            (!shadow && in->Texture.Texture != TGSI_TEXTURE_2D))
+            return -1;
+        const uint32_t bit = UINT32_C(1) << unit;
+        if ((b->texture_slots & bit) && !!(b->shadow_slots & bit) != shadow)
+            return -1;
+        b->texture_slots |= bit;
+        if (shadow)
+            b->shadow_slots |= bit;
+    }
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
     const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
     const unsigned reference_channel = opengpu_checked_texture_reference_channel(in->Texture.Texture);
@@ -895,6 +909,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         packets_mode(tokens, layout->stage, v2 != NULL, texture != NULL,
             fragment_interpolation, ordinary != NULL, ordinary ? &b.broadcast_color : NULL)) return -1;
     b.layout = *layout; b.next = 2;b.v2=v2; b.texture=texture;
+    b.direct_textures = ordinary && texture;
     b.geometry_pixel_mask = v2 && v2->abi_version == 10;
     b.fragment_interpolation=fragment_interpolation;
     b.center_inputs = ordinary ? ordinary->center_varyings : 0;
@@ -954,6 +969,8 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     if (!ended || b.failed || observed_blend_modes != advanced_blend_modes ||
         (layout->stage && !v2 && !b.p.color_mask)) return -1;
     if(ordinary){
+        ordinary->texture_slots = b.texture_slots;
+        ordinary->shadow_slots = b.shadow_slots;
         ordinary->sample_varyings=b.sample_varyings&b.p.varying_mask;
         ordinary->center_varyings=b.default_varyings&~(b.sample_varyings|v2->flat_mask);
         ordinary->interpolation_version=b.interpolation_version;
@@ -975,8 +992,9 @@ int opengpu_native_fragment_emit_metadata(const void *tokens,unsigned token_word
     return emit_mode(tokens,&layout,out,0,metadata,texture,false,NULL,advanced_blend_modes);
 }
 
-int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned token_words,unsigned version,
-    bool fragment_interpolation,uint64_t center_inputs,struct opengpu_native_ordinary_fragment *out)
+static int compile_ordinary_fragment(const void *tokens,unsigned token_words,unsigned version,
+    bool fragment_interpolation,uint64_t center_inputs,const struct opengpu_native_tess_texture_link *textures,
+    struct opengpu_native_ordinary_fragment *out)
 {
     struct tgsi_header header;
     const bool per_sample=version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE;
@@ -999,7 +1017,7 @@ int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned
         .requires_sample_owner=per_sample,.thread_capacity=sample.capacity,
         .varying_slots=layout.varyings,.color_slots=layout.colors}};
     struct opengpu_native_uniform_program program;
-    if(emit_mode(tokens,&layout,&program,0,&compiled.program.metadata,NULL,fragment_interpolation,&compiled,0))return -1;
+    if(emit_mode(tokens,&layout,&program,0,&compiled.program.metadata,textures,fragment_interpolation,&compiled,0))return -1;
     if(center_inputs&~compiled.center_varyings)return -1;
     compiled.program.metadata.flat_mask&=program.varying_mask;
     compiled.program.metadata.centroid_mask&=program.varying_mask;
@@ -1007,6 +1025,22 @@ int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned
     compiled.program.words=program.words;
     *out=compiled;
     return 0;
+}
+int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned token_words,unsigned version,
+    bool fragment_interpolation,uint64_t center_inputs,struct opengpu_native_ordinary_fragment *out)
+{
+    return compile_ordinary_fragment(tokens,token_words,version,fragment_interpolation,center_inputs,NULL,out);
+}
+
+int opengpu_native_fragment_uniform_compile_direct_textures(const void *tokens,unsigned token_words,
+    unsigned version,bool fragment_interpolation,uint64_t center_inputs,struct opengpu_native_ordinary_fragment *out)
+{
+    /* Direct TGSI sampler operands index the corresponding Gallium slot.
+     * The emitter records only slots actually used by texture instructions. */
+    struct opengpu_native_tess_texture_link textures = {.samplers = UINT32_MAX};
+    for (unsigned slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot)
+        textures.units[slot] = slot;
+    return compile_ordinary_fragment(tokens,token_words,version,fragment_interpolation,center_inputs,&textures,out);
 }
 int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token_words,
     const struct opengpu_native_fragment_reflection_v2 *r,const struct opengpu_native_fragment_config_v2 *c,

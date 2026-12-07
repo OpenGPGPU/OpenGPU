@@ -4,6 +4,8 @@
 #include "opengpu_native_joint.h"
 #include "opengpu_native_frame_internal.h"
 
+struct pipe_screen;
+
 /* Original Gallium object and exact window, retained independently of caller
  * bindings. Handles are derived from this object, never imported from a file. */
 struct opengpu_native_joint_view {struct pipe_resource *resource;uint64_t offset,bytes;};
@@ -62,6 +64,8 @@ struct opengpu_native_joint_texture_binding {
     bool has_border_color;
     uint32_t border_float[4], border_int[4];
 };
+int opengpu_native_texture_source_binding(struct pipe_screen *,
+    const struct opengpu_native_joint_texture_binding *, unsigned version, void *);
 enum opengpu_native_joint_blend_mode {
     OPENGPU_NATIVE_JOINT_BLEND_OFF,
     OPENGPU_NATIVE_JOINT_BLEND_INDEXED,

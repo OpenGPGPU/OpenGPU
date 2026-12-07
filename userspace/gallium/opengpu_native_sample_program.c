@@ -17,6 +17,7 @@ struct opengpu_native_sample_program {
     struct pipe_context *context;
     struct opengpu_native_graphics_program *pixel, *sample, *sample_with_center_inputs;
     struct opengpu_native_sample_variant *pending_sample;
+    uint32_t texture_slots, shadow_slots;
 };
 
 enum sample_input_location {
@@ -74,7 +75,8 @@ void opengpu_native_sample_program_destroy(struct opengpu_native_sample_program 
     free(program);
 }
 
-struct opengpu_native_sample_program *opengpu_native_sample_program_create(struct pipe_context *pipe,const void *vs,const void *fs)
+static struct opengpu_native_sample_program *sample_program_create(struct pipe_context *pipe,
+    const void *vs,const void *fs,bool direct_textures)
 {
     struct opengpu_native_sample_runtime r;unsigned id;
     if(!vs||!fs){errno=EINVAL;return NULL;}
@@ -83,14 +85,21 @@ struct opengpu_native_sample_program *opengpu_native_sample_program_create(struc
     const unsigned sample_builtins=OPENGPU_FRAGMENT_SAMPLE_ID|OPENGPU_FRAGMENT_SAMPLE_POSITION;
     const unsigned fs_words=tgsi_num_tokens(fs);
     const bool interpolation=opengpu_native_sample_fragment_interpolation(&r.limits);
+    int (*compile)(const void *,unsigned,unsigned,bool,uint64_t,struct opengpu_native_ordinary_fragment *) =
+        direct_textures ? opengpu_native_fragment_uniform_compile_direct_textures :
+            opengpu_native_fragment_uniform_compile_ordinary;
     struct opengpu_native_ordinary_fragment sampled;
-    const bool can_sample=!opengpu_native_fragment_uniform_compile_ordinary(fs,fs_words,
+    const bool can_sample=!compile(fs,fs_words,
         OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,interpolation,0,&sampled);
     const bool static_sample=can_sample&&
         (sampled.sample_varyings||(sampled.program.metadata.used_sysvals&sample_builtins));
     struct opengpu_native_sample_program *program=calloc(1,sizeof(*program));
     if(!program)return NULL;
     program->context=pipe;
+    if (can_sample) {
+        program->texture_slots = sampled.texture_slots;
+        program->shadow_slots = sampled.shadow_slots;
+    }
     if(static_sample&&!sampled.center_varyings){
         program->sample=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&sampled);
         if(!program->sample)goto fail;
@@ -100,7 +109,7 @@ struct opengpu_native_sample_program *opengpu_native_sample_program_create(struc
         /* Static sample execution and explicit per-sample raster state can
          * select distinct locations for the ordinary smooth inputs. */
         struct opengpu_native_ordinary_fragment centered;
-        if(opengpu_native_fragment_uniform_compile_ordinary(fs,fs_words,
+        if(compile(fs,fs_words,
             OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,interpolation,sampled.center_varyings,&centered)){
             errno=ENOTSUP;
             goto fail;
@@ -108,17 +117,22 @@ struct opengpu_native_sample_program *opengpu_native_sample_program_create(struc
         program->sample_with_center_inputs=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&centered);
         if(!program->sample_with_center_inputs)goto fail;
     }else{
-        program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,NULL);
-        if(!program->pixel&&errno==ENOTSUP){
+        if (!program->texture_slots)
+            program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,NULL);
+        if(!program->pixel&&(program->texture_slots||errno==ENOTSUP)){
             struct opengpu_native_ordinary_fragment pixel;
-            bool compiled=!opengpu_native_fragment_uniform_compile_ordinary(fs,fs_words,
+            bool compiled=!compile(fs,fs_words,
                 OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,interpolation,0,&pixel);
             if(!compiled && opengpu_native_sample_pixel_mask(&r.limits))
-                compiled=!opengpu_native_fragment_uniform_compile_ordinary(fs,fs_words,
+                compiled=!compile(fs,fs_words,
                     OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION,interpolation,0,&pixel) &&
                     pixel.program.metadata.writes_sample_mask;
-            if(compiled)
+            if(compiled) {
+                program->texture_slots = pixel.texture_slots;
+                program->shadow_slots = pixel.shadow_slots;
                 program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&pixel);
+            } else
+                errno = ENOTSUP;
         }
         if(!program->pixel)goto fail;
     }
@@ -134,6 +148,25 @@ struct opengpu_native_sample_program *opengpu_native_sample_program_create(struc
     return program;
 fail:
     { int saved=errno;opengpu_native_sample_program_destroy(program);errno=saved;return NULL; }
+}
+
+struct opengpu_native_sample_program *opengpu_native_sample_program_create(struct pipe_context *pipe,
+    const void *vs,const void *fs)
+{
+    return sample_program_create(pipe,vs,fs,false);
+}
+
+struct opengpu_native_sample_program *opengpu_native_sample_program_create_textured(struct pipe_context *pipe,
+    const void *vs,const void *fs)
+{
+    return sample_program_create(pipe,vs,fs,true);
+}
+
+uint32_t opengpu_native_sample_program_texture_slots(const struct opengpu_native_sample_program *program,
+    uint32_t *shadow_slots)
+{
+    *shadow_slots = program->shadow_slots;
+    return program->texture_slots;
 }
 
 static bool dynamic_sample_rate(struct pipe_context *pipe,unsigned sample_mode)
@@ -212,6 +245,7 @@ int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct
     struct opengpu_native_sample_runtime r;unsigned id;
     if(!pipe || !s || !sequence || !s->runtime || !s->job || !s->frame || !s->states ||
         !s->state_count || !s->out_syncobj || (s->draw_count && (!s->draws || !s->plans)) ||
+        (s->textures && (!s->draw_count || !s->textures->count)) ||
         (uint64_t)s->draw_count*2048>UINT32_MAX || (uint64_t)s->state_count*512>UINT32_MAX ||
         s->frame->resource_count>OPENGPU_NATIVE_FRAME_MAX_RESOURCES){errno=EINVAL;return -1;}
     if(opengpu_native_sample_context_runtime(pipe,&r,&id))return -1;
@@ -227,12 +261,15 @@ int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct
         if(opengpu_native_sample_ordinary_plan(&r,&s->plans[i].draw,&ordinary) ||
             memcmp(&ordinary,&s->plans[i],sizeof(ordinary))){errno=EINVAL;return -1;}
     }
-    const struct drm_opengpu_submit_native_binned command={.version=2,.context_id=id,
+    const struct drm_opengpu_submit_native_binned command={
+        .version=s->textures ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION : OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION,
+        .context_id=id,
         .in_syncobj=s->in_syncobj,.out_syncobj=s->out_syncobj,.job=(uintptr_t)&s->job->job,
         .frame=(uintptr_t)&s->frame->frame,.draws=(uintptr_t)s->draws,.draws_bytes=(uint64_t)s->draw_count*2048,
         .states=(uintptr_t)s->states,.states_bytes=(uint64_t)s->state_count*512,
         .plans=(uintptr_t)s->plans,.plan_count=s->draw_count,.plan_stride=sizeof(*s->plans),
         .resources=(uintptr_t)s->frame->resources,.resource_count=s->frame->resource_count,
-        .resource_stride=sizeof(*s->frame->resources),.reserved={(uintptr_t)&s->job->completion,0}};
+        .resource_stride=sizeof(*s->frame->resources),
+        .reserved={(uintptr_t)&s->job->completion,(uintptr_t)s->textures}};
     return opengpu_native_submit(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)),&command,sequence);
 }

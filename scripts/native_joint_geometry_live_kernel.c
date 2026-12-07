@@ -215,6 +215,24 @@ void native_sample_gl_resolve_live(struct native_kernel_session *session, const 
     sample_gl_readback(session, &destination, 1);
 }
 
+void native_sample_gl_textures_live(struct native_kernel_session *session, const char *directory,
+    const struct drm_opengpu_compute_uniform_view *views, unsigned count)
+{
+    live_set_directory(directory);
+    char path[4096], *temporary;
+    live_path(path, "gl-fragment-textures.json");
+    FILE *file = native_mmio_file(path, &temporary);
+    live_require(file != NULL, "GL fragment texture input publication");
+    fputc('[', file);
+    for (unsigned i = 0; i < count; ++i) {
+        if (i)
+            fputc(',', file);
+        sample_buffer_view(file, session, &views[i]);
+    }
+    fputs("]\n", file);
+    live_require(!native_mmio_close(file, path, temporary), "GL fragment texture input publication");
+}
+
 void native_sample_gl_vertex_live(struct native_kernel_session *session, const char *directory,
     const struct drm_opengpu_native_draw_plan *plan, unsigned bindings, const unsigned *colors, unsigned count,
     bool resolve_follows)

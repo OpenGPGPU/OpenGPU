@@ -7,11 +7,18 @@ typedef void (GL_APIENTRYP gl_clear_depth_fn)(double);
 typedef void (GL_APIENTRYP gl_active_stencil_face_fn)(GLenum);
 
 enum { GL_RESOLVE_SIZE = 6, GL_PROTECTED_DEPTH_SLOT = 4, GL_STENCIL_TEST_TWO_SIDE_EXT = 0x8910 };
-enum public_multisample_case { GL_SAMPLE_COVERAGE_DRAW, GL_SAMPLE_STENCIL_DRAW, GL_SAMPLE_CENTER_DRAW };
+enum public_multisample_case {
+    GL_SAMPLE_COVERAGE_DRAW, GL_SAMPLE_STENCIL_DRAW, GL_SAMPLE_CENTER_DRAW, GL_SAMPLE_TEXTURE_DRAW,
+};
 static unsigned public_sample_count;
 static enum public_multisample_case public_sample_case;
 static bool public_sample_resolve;
 static unsigned public_sample_images[5], public_resolve_source, public_resolve_destination;
+static struct drm_opengpu_compute_uniform_view public_fragment_textures[2];
+static const GLubyte public_color_texels[4][4] = {
+    {255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {0, 255, 255, 255},
+};
+static const GLushort public_depth_texels[] = {0, 65535, 0x8080, 0x4040};
 
 /* Counterclockwise below the midline and clockwise above it. */
 static const float gl_stencil_positions[] = {
@@ -46,8 +53,24 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED);
     struct drm_opengpu_submit_native_binned *request = argument;
-    assert(request->version == OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION &&
+    const bool textured = public_sample_case == GL_SAMPLE_TEXTURE_DRAW && !public_sample_resolve;
+    assert(request->version == (textured ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION :
+                                  OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION) &&
            request->plan_count == !public_sample_resolve);
+    if (textured) {
+        const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+        assert(list && list->count == ARRAY_SIZE(public_fragment_textures) &&
+               list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+        const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
+        for (unsigned i = 0; i < list->count; ++i) {
+            const struct drm_opengpu_joint_texture_binding *entry = &entries[i].binding;
+            assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && entry->unit == i &&
+                entry->view.width == 2 && entry->view.height == 2 && entry->view.level_count == 1 &&
+                entry->texels.handle && !entry->view.compare_enable);
+            public_fragment_textures[i] = entry->texels;
+        }
+        assert(public_fragment_textures[0].handle != public_fragment_textures[1].handle);
+    }
     const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
     const struct opengpu_native_layered_frame *frame = (const void *)(uintptr_t)request->frame;
     const unsigned mode = public_sample_count == 4 ? 2 : public_sample_count - 1;
@@ -69,12 +92,12 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
     } else {
         const bool center = public_sample_case == GL_SAMPLE_CENTER_DRAW;
         const unsigned raster_mask = center ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_WORD :
-            public_sample_count == 4 ? 0x1e : 0;
+            !textured && public_sample_count == 4 ? 0x1e : 0;
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_RASTERMASK_WORD] == raster_mask);
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_STENCILENABLE_WORD] ==
-               (public_sample_case != GL_SAMPLE_COVERAGE_DRAW));
+               (center || public_sample_case == GL_SAMPLE_STENCIL_DRAW));
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD] ==
-               (!center && public_sample_count > 1 ? 2u : 1u));
+               (!center && !textured && public_sample_count > 1 ? 2u : 1u));
         const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
         size_t vertex_bytes;
         public_multisample_vertices(&vertex_bytes);
@@ -111,9 +134,13 @@ static int wait_public_multisample(unsigned handle, int *status)
     if (public_sample_resolve)
         native_sample_gl_resolve_live(session, sample_live_directory,
                                       public_resolve_source, public_resolve_destination);
-    else
+    else {
+        if (public_sample_case == GL_SAMPLE_TEXTURE_DRAW)
+            native_sample_gl_textures_live(session, sample_live_directory,
+                public_fragment_textures, ARRAY_SIZE(public_fragment_textures));
         native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
                                      public_sample_images, ARRAY_SIZE(public_sample_images), true);
+    }
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     sample_expected.waits++;
@@ -170,8 +197,14 @@ static void public_stencil_setup(void)
 static void public_coverage_draw(void)
 {
     const bool center = public_sample_case == GL_SAMPLE_CENTER_DRAW;
+    const bool textured = public_sample_case == GL_SAMPLE_TEXTURE_DRAW;
     const char *vertex = "attribute vec4 a0; void main(){gl_Position=a0;}";
-    const char *fragment = center ?
+    const char *fragment = textured ?
+        "uniform sampler2D colorImage, depthImage;"
+        "void main(){vec2 p=gl_FragCoord.xy*0.25;"
+        "vec4 c=texture2D(colorImage,p);float d=texture2D(depthImage,p).r;"
+        "gl_FragData[0]=c;gl_FragData[1]=vec4(d,d,d,1.0);"
+        "gl_FragData[2]=vec4(c.bgr,1.0);gl_FragData[3]=vec4(d,c.r,c.g,1.0);}" : center ?
         "void main(){"
         "if(gl_FragCoord.y<1.0) discard;"
         "gl_FragData[0]=vec4(gl_FragCoord.x*0.25,0.0,0.0,0.25);gl_FragData[1]=vec4(0.0,1.0,0.0,0.25);"
@@ -182,6 +215,27 @@ static void public_coverage_draw(void)
         "gl_FragData[2]=vec4(0.0,0.0,1.0,0.5);gl_FragData[3]=vec4(1.0,1.0,1.0,1.0);}";
     GLuint program = link_gl_program(vertex, fragment, 1, NULL);
     glUseProgram(program);
+    GLuint textures[2];
+    if (textured) {
+        glGenTextures(ARRAY_SIZE(textures), textures);
+        for (unsigned i = 0; i < ARRAY_SIZE(textures); ++i) {
+            const GLint unit = i ? 5 : 3;
+            glActiveTexture(GL_TEXTURE0 + unit);
+            glBindTexture(GL_TEXTURE_2D, textures[i]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glUniform1i(glGetUniformLocation(program, i ? "depthImage" : "colorImage"), unit);
+        }
+        glActiveTexture(GL_TEXTURE3);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, public_color_texels);
+        glActiveTexture(GL_TEXTURE5);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, 2, 2, 0,
+                     GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, public_depth_texels);
+        assert(glGetError() == GL_NO_ERROR);
+    }
     GLuint buffer;
     glGenBuffers(1, &buffer);
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
@@ -194,9 +248,11 @@ static void public_coverage_draw(void)
     glEnableVertexAttribArray(0);
 
     glEnable(GL_MULTISAMPLE_EXT);
-    glEnable(GL_SAMPLE_COVERAGE);
+    if (!textured) {
+        glEnable(GL_SAMPLE_COVERAGE);
+        glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    }
     glSampleCoverage(center ? 0.0f : 0.25f, center ? GL_FALSE : GL_TRUE);
-    glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     if (center) {
         glDisable(GL_MULTISAMPLE_EXT);
         glEnable(GL_STENCIL_TEST);
@@ -212,13 +268,15 @@ static void public_coverage_draw(void)
     glGetFloatv(GL_SAMPLE_COVERAGE_VALUE, &fraction);
     glGetBooleanv(GL_SAMPLE_COVERAGE_INVERT, &invert);
     assert(fraction == (center ? 0.0f : 0.25f) && invert == (center ? GL_FALSE : GL_TRUE) &&
-           glIsEnabled(GL_SAMPLE_COVERAGE) && glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE));
+           glIsEnabled(GL_SAMPLE_COVERAGE) == !textured && glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE) == !textured);
     glDisable(GL_DITHER);
     glEnable(GL_DEPTH_TEST);
     glViewport(0, 0, WIDTH, HEIGHT);
     glDrawArrays(GL_TRIANGLES, 0, bytes / (4 * sizeof(float)));
     glFinish();
     assert(glGetError() == GL_NO_ERROR);
+    if (textured)
+        glDeleteTextures(ARRAY_SIZE(textures), textures);
     glDeleteBuffers(1, &buffer);
     glUseProgram(0);
     glDeleteProgram(program);
@@ -257,6 +315,8 @@ static void resolve_public_samples(GLuint framebuffer)
                 if (x >= 1 && x <= WIDTH && y >= 1 && y < HEIGHT) {
                     if (public_sample_case == GL_SAMPLE_CENTER_DRAW)
                         expected = (x == 2 || x == 3) && y > 1 ? center_colors[x - 2] : dark;
+                    else if (public_sample_case == GL_SAMPLE_TEXTURE_DRAW)
+                        expected = public_color_texels[((y - 1) / 2) * 2 + (x - 1) / 2];
                     else
                         expected = x < first_covered_column ? dark : covered;
                 }
@@ -276,6 +336,7 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     public_sample_count = argv[1][0] - '0';
     public_sample_case = test;
     const bool center = test == GL_SAMPLE_CENTER_DRAW;
+    assert(test != GL_SAMPLE_TEXTURE_DRAW || (argc >= 3 && public_sample_count == 4));
     assert(center ? argc >= 3 && public_sample_count > 1 : argc < 4 || public_sample_count == 4);
     if (argc >= 3) {
         assert(!native_sample_preflight_profile(argv[2], &sample_profile));

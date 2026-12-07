@@ -264,6 +264,11 @@ int pipe_opengpu_screen_native_compressed_textures(const struct pipe_opengpu_scr
     return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES);
 }
 
+int pipe_opengpu_screen_native_fragment_textures(const struct pipe_opengpu_screen *screen)
+{
+    return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES);
+}
+
 uint32_t pipe_opengpu_screen_shader_config(const struct pipe_opengpu_screen *screen)
 {
     return screen ? screen->shader_config : 0;

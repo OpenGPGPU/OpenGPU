@@ -10,6 +10,9 @@ int opengpu_native_sample_context_bootstrap(struct pipe_context *,const struct o
 int opengpu_native_sample_context_runtime(struct pipe_context *,struct opengpu_native_sample_runtime *,unsigned *);
 struct opengpu_native_sample_program;
 struct opengpu_native_sample_program *opengpu_native_sample_program_create(struct pipe_context *,const void *,const void *);
+struct opengpu_native_sample_program *opengpu_native_sample_program_create_textured(struct pipe_context *,
+    const void *,const void *);
+uint32_t opengpu_native_sample_program_texture_slots(const struct opengpu_native_sample_program *,uint32_t *shadow_slots);
 void opengpu_native_sample_program_destroy(struct opengpu_native_sample_program *);
 /* Capture the code selected by the bound Gallium minimum for this raster
  * sample mode. The program and context own the views through submission. */
@@ -25,6 +28,7 @@ struct opengpu_native_sample_submit_sources {
     const struct opengpu_native_binned_draw *draws;
     const struct opengpu_typed_fragment_state *states;
     const struct drm_opengpu_native_layered_draw_plan *plans;
+    const struct drm_opengpu_joint_texture_bindings *textures;
     unsigned draw_count,state_count,in_syncobj,out_syncobj;
 };
 int opengpu_native_sample_graphics_submit(struct pipe_context *,const struct opengpu_native_sample_submit_sources *,uint64_t *);
