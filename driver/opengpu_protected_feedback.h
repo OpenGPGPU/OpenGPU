@@ -18,6 +18,15 @@ struct opengpu_feedback_layout {
 
 bool opengpu_feedback_layout_valid(const struct opengpu_feedback_layout *layout);
 
+/* The kernel retains the original GEMs and reserves their fences. The layout
+ * contains physical bounds which BUILD maps into the private draw owner. */
+struct opengpu_native_feedback_source {
+    struct opengpu_feedback_layout layout;
+    u64 program_physical;
+    u32 program_bytes, program_entry;
+    u32 cookie, program;
+};
+
 struct opengpu_feedback_checkpoint {
     u64 offsets[OPENGPU_TF_BINDINGS], primitives, vertices;
     u32 status;

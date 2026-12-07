@@ -12,15 +12,6 @@ struct opengpu_device;
 struct opengpu_private_snapshot;
 struct opengpu_render_context;
 
-/* Trusted original-GEM views. The source lease retains these allocations
- * with reservation fences. The layout contains physical bounds for BUILD,
- * which replaces them with owner-local virtual views before GTF1 runs. */
-struct opengpu_joint_geometry_feedback_source {
-    struct opengpu_feedback_layout layout;
-    u64 program_physical;
-    u32 program_bytes, program_entry;
-    u32 cookie, program;
-};
 /* All targets are already one-time kernel copies. BUILD makes its own complete
  * owned copy before any callback. Catalog plans preserve original GND ordinal;
  * their FS views must equal the corresponding state plan, including unused
@@ -38,7 +29,7 @@ struct opengpu_protected_tessellation_joint_geometry_source {
     u32 draw_count, draw_plan_count, invocation_count, range_count;
     u32 plan_count, state_plan_count, resource_count, context, pass, generation;
     const struct opengpu_joint_geometry_plan *geometry_plans;
-    const struct opengpu_joint_geometry_feedback_source *feedback;
+    const struct opengpu_native_feedback_source *feedback;
     const struct opengpu_six_stage_texture_source *textures;
     u32 geometry_plan_count;
     struct opengpu_protected_tessellation_joint_geometry_profile profile;

@@ -19,6 +19,7 @@
 #include "opengpu_native_sample_transport_features.h"
 #include "opengpu_six_stage_texture_snapshot.h"
 #include "opengpu_private_snapshot.h"
+#include "opengpu_protected_feedback.h"
 #define J(n) OPENGPU_NATIVE_BINNED_JOB_##n##_WORD
 #define D(n) OPENGPU_NATIVE_BINNED_DRAW_DRAW_##n##_WORD
 #define F(n) OPENGPU_TYPED_FRAGMENT_STATE_##n##_WORD
@@ -74,6 +75,35 @@ static int reloc(struct opengpu_private_snapshot *o,u32 from,u64 offset,u32 word
     return opengpu_private_snapshot_relocate(o,from,(size_t)offset+4u*word,to,addend,
         limit?OPENGPU_PRIVATE_SNAPSHOT_LIMIT33:OPENGPU_PRIVATE_SNAPSHOT_VA32);
 }
+
+static int validate_draw_feedback(const struct opengpu_native_feedback_source *feedback,
+    const struct drm_opengpu_native_program_view *program, const void *draw,
+    const struct opengpu_native_job_copy *copy)
+{
+    struct opengpu_native_frame_backing backing;
+    const u32 topology = get(draw, D(VERTEX_GEOMETRY_TOPOLOGY));
+    const u32 varyings = get(draw, D(VERTEX_GEOMETRY_VERTEX_VARYINGSLOTS));
+    /* GND1 groups point, line and triangle topology values in that order. */
+    const u32 kind = !topology ? 0 : topology <= 3 ? 1 : 2;
+
+    if (get(draw, 0) != OPENGPU_NATIVE_BINNED_DRAW_MAGIC ||
+        topology > 6 || kind != feedback->layout.kind || varyings > 16)
+        return -EINVAL;
+    int ret = copy->resolve(copy->context, program->handle, &backing);
+    if (ret)
+        return ret;
+    if (program->offset > backing.bytes || program->bytes > backing.bytes - program->offset ||
+        backing.physical + program->offset != feedback->program_physical ||
+        program->bytes != feedback->program_bytes || program->entry_offset != feedback->program_entry)
+        return -EINVAL;
+    for (unsigned i = 0; i < OPENGPU_TF_INTERLEAVED_COMPONENTS; i++) {
+        const u32 selector = feedback->layout.selectors[i];
+        if (selector >= 4 + 4 * varyings && selector != OPENGPU_FEEDBACK_SOURCE_WORDS - 1)
+            return -EINVAL;
+    }
+    return 0;
+}
+
 int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
     const struct opengpu_native_job_source *s,const struct opengpu_native_job_copy *copy,u32 *out)
 {
@@ -94,6 +124,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
        (s->fragment_pixel_mask && !s->raster_sample_mask) ||
        (s->raster_center_coverage && !s->fragment_pixel_mask) ||
        (s->fragment_textures && (!s->layered || !s->sample_inputs || !s->plan_count)) ||
+       (s->feedback && (!s->layered || !s->plan_count || !s->feedback->program || !s->feedback->cookie)) ||
        (s->layered && (s->plans || !s->completion.handle)) ||
        (!s->layered && (s->layered_plans || !all_zero(&s->completion,sizeof(s->completion)))))return -EINVAL;
     count=get(s->job,J(JOB_DRAWCOUNT));stride=get(s->job,J(JOB_DRAWSTRIDE));
@@ -173,6 +204,13 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
             get(d,D(VERTEX_GEOMETRY_VERTEX_RESOURCES_VERSION)) || get(d,D(VERTEX_GEOMETRY_VERTEX_RESOURCES_ADDRESS)) ||
             (!gs && (get(d,D(VERTEX_GEOMETRY_VERTEX_VARYINGSLOTS))!=get(f,F(FRAGMENT_VARYINGSLOTS)) ||
                      get(f,F(FRAGMENT_VERSION))==5 || get(f,F(FRAGMENT_VERSION))==7)))goto done;
+        if (s->feedback) {
+            const int feedback_status = validate_draw_feedback(s->feedback, &p->vertex_program, d, copy);
+            if (feedback_status) {
+                ret = feedback_status;
+                goto done;
+            }
+        }
         if(gs){
             if(get(d,OPENGPU_NATIVE_GEOMETRY_DRAW_GEOMETRY_VERSION_WORD)!=1 ||
                get(d,OPENGPU_NATIVE_GEOMETRY_DRAW_GEOMETRY_BASE_WORD) ||
@@ -278,6 +316,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
     if(!ret)ret=reloc(owner,job_segment,0,J(JOB_FRAMEBASE),frame_segment,0,false);
     if(!ret)ret=reloc(owner,job_segment,0,J(JOB_FRAMELIMIT),frame_segment,2048,true);
     if(!ret && s->layered)ret=opengpu_native_layered_completion_patch(owner,job_segment,s,copy->resolve,copy->context);
+    if(!ret && s->feedback)ret=opengpu_private_snapshot_bind_feedback(owner,s->feedback);
     if(!ret)*out=job_segment;
 done:
     kvfree(plans);kvfree(first);kvfree(states);kvfree(draws);

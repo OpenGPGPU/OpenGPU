@@ -8,6 +8,7 @@ struct opengpu_device;
 struct opengpu_render_context;
 struct opengpu_private_snapshot;
 struct opengpu_private_feedback_capture;
+struct opengpu_native_feedback_source;
 struct opengpu_feedback_checkpoint;
 struct opengpu_tessellation_scope;
 
@@ -41,6 +42,8 @@ int opengpu_private_snapshot_append_code(struct opengpu_private_snapshot *owner,
  * to this owner, whose job retains the original GEMs and producer fences. */
 int opengpu_private_snapshot_enable_feedback(struct opengpu_private_snapshot *owner,
     const struct opengpu_private_feedback_capture *capture);
+int opengpu_private_snapshot_bind_feedback(struct opengpu_private_snapshot *owner,
+    const struct opengpu_native_feedback_source *source);
 /* A published owner keeps its live hardware state until END or EVICT. Only
  * RESTORE accepts a saved checkpoint as input. Every successful command
  * returns the acknowledged checkpoint. A failed command leaves it intact. */

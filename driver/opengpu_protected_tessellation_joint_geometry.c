@@ -649,7 +649,7 @@ static int jg_reloc(struct opengpu_private_snapshot *o,u32 from,u64 offset,u32 w
 static int jg_feedback_check(struct jg_alias *aliases)
 {
     const struct opengpu_protected_tessellation_joint_geometry_source *s = &aliases->capture->s;
-    const struct opengpu_joint_geometry_feedback_source *feedback = s->feedback;
+    const struct opengpu_native_feedback_source *feedback = s->feedback;
     const struct opengpu_feedback_layout *layout = &feedback->layout;
     unsigned i, j;
 
@@ -692,39 +692,6 @@ static int jg_feedback_check(struct jg_alias *aliases)
     return 0;
 }
 
-static int jg_feedback_bind(struct opengpu_private_snapshot *owner,
-    const struct opengpu_joint_geometry_feedback_source *feedback)
-{
-    const struct opengpu_feedback_layout *layout = &feedback->layout;
-    struct opengpu_private_feedback_capture capture = {
-        .program = feedback->program, .cookie = feedback->cookie, .kind = layout->kind,
-        .buffers = layout->buffers, .interleaved = layout->interleaved,
-    };
-    const u64 page_mask = ~((u64)OPENGPU_MMU_PAGE_SIZE - 1);
-    unsigned i;
-    int ret;
-
-    memcpy(capture.components, layout->components, sizeof(capture.components));
-    memcpy(capture.selectors, layout->selectors, sizeof(capture.selectors));
-    for (i = 0; i < layout->buffers; i++) {
-        u64 base = layout->views[i].base, limit = layout->views[i].limit;
-        u64 physical = base & page_mask;
-        u64 mapped = ((limit + OPENGPU_MMU_PAGE_SIZE - 1) & page_mask) - physical;
-        u32 resource;
-
-        if (mapped > (size_t)-1)
-            return -ERANGE;
-        ret = opengpu_private_snapshot_resource(owner, mapped, &resource);
-        if (!ret)
-            ret = opengpu_private_snapshot_resource_map(owner, resource, 0, physical, mapped, true);
-        if (ret)
-            return ret;
-        capture.targets[i].resource = resource;
-        capture.targets[i].offset = base - physical;
-        capture.targets[i].bytes = limit - base;
-    }
-    return opengpu_private_snapshot_enable_feedback(owner, &capture);
-}
 /* Metadata-only cross-stage proof. The actual scalar validator and GUR2
  * encoder run again when the captured GNG graph is appended. */
 static int jg_geometry_validate(const struct jg_capture *c,u32 index,u32 domain)
@@ -832,7 +799,7 @@ int opengpu_protected_tessellation_joint_geometry_build(struct opengpu_private_s
     if(!ret)ret=jg_preflight(&captured,&domain);
     if(!ret)ret=jg_alias(&aliases,owner,&texture_roots);
     if(!ret && captured.s.feedback)ret=jg_feedback_check(&aliases);
-    if(!ret && captured.s.feedback)ret=jg_feedback_bind(owner,captured.s.feedback);
+    if(!ret && captured.s.feedback)ret=opengpu_private_snapshot_bind_feedback(owner,captured.s.feedback);
     if(ret)goto done;
     struct opengpu_protected_tessellation_joint_geometry_source *s=&captured.s;
     if(s->range_count) {
