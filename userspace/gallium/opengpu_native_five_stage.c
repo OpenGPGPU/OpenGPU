@@ -55,6 +55,8 @@ static bool capture_feedback(const nir_shader *nir, const struct pipe_stream_out
         unsigned source;
         if (location == VARYING_SLOT_POS)
             source = 0;
+        else if (location == VARYING_SLOT_PSIZ && nir->info.stage == MESA_SHADER_VERTEX && !first && count == 1)
+            source = 4 + 16 * 4;
         else if (location >= VARYING_SLOT_VAR0 && location - VARYING_SLOT_VAR0 < 16)
             source = 4 + 4 * (location - VARYING_SLOT_VAR0);
         else
