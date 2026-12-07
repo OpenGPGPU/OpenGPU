@@ -18,7 +18,7 @@ struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sa
     bool native_fixed_depth_filtering;
     bool native_fp32_filtering;
     u32 native_visibility_features;
-    bool native_sample_transport, native_descriptor_preflight, native_screen_linear;
+    bool native_sample_transport, native_descriptor_preflight, native_screen_linear, native_indexed_blend;
 } hw; struct { bool enabled; } mmu; };
 struct drm_device { struct opengpu_device *dev; };
 struct drm_file { int unused; };
@@ -56,6 +56,17 @@ int main(void)
         }
     gpu.hw.native_fixed_depth_filtering = false;
     gpu.hw.native_fp32_filtering = false;
+    for (unsigned mmu = 0; mmu < 2; ++mmu)
+        for (unsigned sample = 0; sample < 2; ++sample)
+            for (unsigned indexed = 0; indexed < 2; ++indexed) {
+                gpu.mmu.enabled = mmu;
+                gpu.hw.native_sample_transport = sample;
+                gpu.hw.native_indexed_blend = indexed;
+                assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
+                assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_INDEXED_BLEND) == (mmu && sample && indexed));
+            }
+    gpu.hw.native_sample_transport = false;
+    gpu.hw.native_indexed_blend = false;
     for (unsigned mmu = 0; mmu < 2; ++mmu) {
         gpu.mmu.enabled = mmu;
         for (unsigned target = 0; target < 3; ++target) {

@@ -73,6 +73,34 @@ static inline bool opengpu_native_compressed_texture_formats_supported(
     return true;
 }
 
+/* The verified sample transport uses native vertex input and the GDB1 aperture. */
+static inline bool opengpu_native_indexed_blend_supported(
+    bool native_sample, unsigned long long mmio_bytes, void *context,
+    u32 (*read_reg)(void *, u32))
+{
+    const u32 base = OPENGPU_NATIVE_BINNED_BLEND_CAPABILITIES;
+    const u32 expected[] = {
+        OPENGPU_NATIVE_BINNED_BLEND_CAPABILITY_MAGIC,
+        OPENGPU_NATIVE_BINNED_BLEND_CAPABILITY_WORDS,
+        6u, 4u, 0x7fffu, 0x1fu,
+        OPENGPU_NATIVE_BINNED_BLEND_CAP_INDEPENDENT_ENABLE |
+            OPENGPU_NATIVE_BINNED_BLEND_CAP_INDEPENDENT_FACTORS |
+            OPENGPU_NATIVE_BINNED_BLEND_CAP_INDEPENDENT_EQUATIONS |
+            OPENGPU_NATIVE_BINNED_BLEND_CAP_INDEPENDENT_MASKS |
+            OPENGPU_NATIVE_BINNED_BLEND_CAP_SHARED_CONSTANT |
+            OPENGPU_NATIVE_BINNED_BLEND_CAP_INTEGER_BYPASS |
+            OPENGPU_NATIVE_BINNED_BLEND_CAP_SRGB_LINEAR,
+        0u,
+    };
+
+    if (!native_sample || !read_reg || mmio_bytes < base + sizeof(expected))
+        return false;
+    for (unsigned int i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i)
+        if (read_reg(context, base + sizeof(u32) * i) != expected[i])
+            return false;
+    return true;
+}
+
 /* GTX1 advertises the optional GTO1 aperture before the driver reads it. */
 static inline u32 opengpu_native_texture_filter_features(
     bool native_preflight, unsigned long long mmio_bytes, void *context,
