@@ -10,8 +10,14 @@ typedef void (GL_APIENTRYP gl_min_sample_shading_fn)(GLfloat);
 enum { GL_RESOLVE_SIZE = 6, GL_PROTECTED_DEPTH_SLOT = 4 };
 enum public_multisample_case {
     GL_SAMPLE_COVERAGE_DRAW, GL_SAMPLE_STENCIL_DRAW, GL_SAMPLE_CENTER_DRAW, GL_SAMPLE_TEXTURE_DRAW,
-    GL_SAMPLE_RATE_DRAW,
+    GL_SAMPLE_RATE_DRAW, GLES_SAMPLE_RATE_DRAW,
 };
+
+static bool public_sample_rate_case(enum public_multisample_case test)
+{
+    return test == GL_SAMPLE_RATE_DRAW || test == GLES_SAMPLE_RATE_DRAW;
+}
+
 static unsigned public_sample_count;
 static enum public_multisample_case public_sample_case;
 static bool public_sample_resolve;
@@ -93,7 +99,7 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
         assert(public_resolve_source == public_sample_images[0] && public_resolve_destination);
     } else {
         const bool center = public_sample_case == GL_SAMPLE_CENTER_DRAW;
-        const bool rate = public_sample_case == GL_SAMPLE_RATE_DRAW;
+        const bool rate = public_sample_rate_case(public_sample_case);
         const unsigned raster_mask = center ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_WORD :
             !textured && !rate && public_sample_count == 4 ? 0x1e : 0;
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_RASTERMASK_WORD] == raster_mask);
@@ -158,7 +164,7 @@ static int wait_public_multisample(unsigned handle, int *status)
                 public_fragment_textures, ARRAY_SIZE(public_fragment_textures));
         native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
                                      public_sample_images, ARRAY_SIZE(public_sample_images),
-                                     public_sample_case != GL_SAMPLE_RATE_DRAW || public_sample_count > 1);
+                                     !public_sample_rate_case(public_sample_case) || public_sample_count > 1);
     }
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
@@ -217,11 +223,19 @@ static void public_coverage_draw(void)
 {
     const bool center = public_sample_case == GL_SAMPLE_CENTER_DRAW;
     const bool textured = public_sample_case == GL_SAMPLE_TEXTURE_DRAW;
-    const bool rate = public_sample_case == GL_SAMPLE_RATE_DRAW;
+    const bool gles = public_sample_case == GLES_SAMPLE_RATE_DRAW;
+    const bool rate = public_sample_rate_case(public_sample_case);
     const bool coverage = !textured && !rate;
-    const char *vertex = rate ? "#version 130\nin vec4 a0; void main(){gl_Position=a0;}" :
+    const char *vertex = gles ? "#version 300 es\nin vec4 a0; void main(){gl_Position=a0;}" :
+                         rate ? "#version 130\nin vec4 a0; void main(){gl_Position=a0;}" :
                                  "attribute vec4 a0; void main(){gl_Position=a0;}";
-    const char *fragment = rate ?
+    const char *fragment = gles ?
+        "#version 300 es\n#extension GL_OES_sample_variables : require\nprecision highp float;\n"
+        "layout(location=0) out vec4 c0;layout(location=1) out vec4 c1;"
+        "layout(location=2) out vec4 c2;layout(location=3) out vec4 c3;"
+        "void main(){vec4 c=vec4(gl_SamplePosition,float(gl_SampleID+gl_NumSamples)*0.125,1.0);"
+        "gl_SampleMask[0]=5;"
+        "c0=c;c1=c.zxyw;c2=c.yzxw;c3=c.wxyz;}" : rate ?
         "#version 130\n#extension GL_ARB_sample_shading : require\n"
         "void main(){vec4 c=vec4(gl_SamplePosition,float(gl_SampleID+gl_NumSamples)*0.125,1.0);"
         "gl_SampleMask[0]=5;"
@@ -274,14 +288,16 @@ static void public_coverage_draw(void)
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, (const void *)(uintptr_t)GL_ATTRIBUTE_OFFSET);
     glEnableVertexAttribArray(0);
 
-    glEnable(GL_MULTISAMPLE_EXT);
+    if (!gles)
+        glEnable(GL_MULTISAMPLE_EXT);
     if (coverage) {
         glEnable(GL_SAMPLE_COVERAGE);
         glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     }
     if (rate) {
         gl_min_sample_shading_fn minimum =
-            (gl_min_sample_shading_fn)_glapi_get_proc_address("glMinSampleShadingARB");
+            (gl_min_sample_shading_fn)_glapi_get_proc_address(gles ? "glMinSampleShadingOES" :
+                                                                    "glMinSampleShadingARB");
         assert(minimum);
         glEnable(GL_SAMPLE_SHADING_OES);
         minimum(1.0f);
@@ -329,9 +345,10 @@ static void read_public_single_sample(void)
         assert(!memcmp(pixels[i], expected, sizeof(expected)));
 }
 
-static void resolve_public_samples(GLuint framebuffer)
+static void resolve_public_samples(GLuint framebuffer, bool gles)
 {
-    gl_framebuffer_blit_fn blit = (gl_framebuffer_blit_fn)_glapi_get_proc_address("glBlitFramebufferEXT");
+    gl_framebuffer_blit_fn blit = (gl_framebuffer_blit_fn)_glapi_get_proc_address(gles ?
+        "glBlitFramebuffer" : "glBlitFramebufferEXT");
     assert(blit);
     GLuint destination;
     glGenFramebuffers(1, &destination);
@@ -365,7 +382,7 @@ static void resolve_public_samples(GLuint framebuffer)
                         expected = (x == 2 || x == 3) && y > 1 ? center_colors[x - 2] : dark;
                     else if (public_sample_case == GL_SAMPLE_TEXTURE_DRAW)
                         expected = public_color_texels[((y - 1) / 2) * 2 + (x - 1) / 2];
-                    else if (public_sample_case == GL_SAMPLE_RATE_DRAW)
+                    else if (public_sample_rate_case(public_sample_case))
                         expected = sample_rate_colors[public_sample_count == 4];
                     else
                         expected = x < first_covered_column ? dark : covered;
@@ -480,7 +497,9 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     public_sample_count = argv[1][0] - '0';
     public_sample_case = test;
     const bool center = test == GL_SAMPLE_CENTER_DRAW;
-    const bool rate = test == GL_SAMPLE_RATE_DRAW;
+    const bool gles = test == GLES_SAMPLE_RATE_DRAW;
+    const bool rate = public_sample_rate_case(test);
+    assert(!gles || argc >= 3);
     assert(test != GL_SAMPLE_TEXTURE_DRAW || (argc >= 3 && public_sample_count == 4));
     assert(center ? argc >= 3 && public_sample_count > 1 : rate || argc < 4 || public_sample_count == 4);
     if (argc >= 3) {
@@ -492,20 +511,32 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     struct pipe_screen *screen = sample_preflight_screen();
     assert(screen && (!!opengpu_screen_sample_runtime(screen) == (argc >= 3)));
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
-    struct st_context_attribs attribs = {.profile = ST_PROFILE_DEFAULT, .major = 1};
+    struct st_context_attribs attribs = {
+        .profile = gles ? ST_PROFILE_OPENGL_ES2 : ST_PROFILE_DEFAULT, .major = gles ? 2 : 1,
+    };
     enum st_context_error error = ST_CONTEXT_SUCCESS;
     struct st_context_iface *context = st_api_create_context(&manager, &attribs, &error, NULL);
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
     const char *ext = (const char *)glGetString(GL_EXTENSIONS);
-    assert(ext && !!strstr(ext, "GL_EXT_framebuffer_multisample ") == (argc >= 3));
+    assert(ext && (gles || !!strstr(ext, "GL_EXT_framebuffer_multisample ") == (argc >= 3)));
     const char *glsl = (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION);
     unsigned glsl_major = 0, glsl_minor = 0;
-    assert(glsl && sscanf(glsl, "%u.%u", &glsl_major, &glsl_minor) == 2);
-    const bool sample_glsl = glsl_major > 1 || (glsl_major == 1 && glsl_minor >= 30);
+    const char *version_format = gles ? "OpenGL ES GLSL ES %u.%u" : "%u.%u";
+    assert(glsl && sscanf(glsl, version_format, &glsl_major, &glsl_minor) == 2);
+    const bool sample_glsl = gles ? glsl_major >= 3 :
+        glsl_major > 1 || (glsl_major == 1 && glsl_minor >= 30);
     const bool sample_shading =
         sample_glsl && argc >= 3 && opengpu_native_sample_center_coverage(&sample_profile.limits);
-    assert(!!strstr(ext, "GL_ARB_sample_shading ") == sample_shading);
-    const bool sample_rate_available = !rate || argc < 3 || sample_shading;
+    if (!gles)
+        assert(!!strstr(ext, "GL_ARB_sample_shading ") == sample_shading);
+    const bool sample_extensions = !gles ||
+        (strstr(ext, "GL_OES_sample_shading ") && strstr(ext, "GL_OES_sample_variables ") &&
+         strstr(ext, "GL_OES_shader_multisample_interpolation "));
+    const bool sample_rate_available = !rate || argc < 3 || (sample_shading && sample_extensions);
+    if (gles && !sample_rate_available)
+        fprintf(stderr, "Default GLES reports %s and %s. Stream-output buffers %d.\n",
+                (const char *)glGetString(GL_VERSION), glsl,
+                screen->get_param(screen, PIPE_CAP_MAX_STREAM_OUTPUT_BUFFERS));
     if (test == GL_SAMPLE_STENCIL_DRAW)
         assert(strstr(ext, "GL_EXT_stencil_two_side ") && strstr(ext, "GL_EXT_stencil_wrap "));
     if (argc >= 3 && sample_rate_available) {
@@ -518,7 +549,8 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
         native_sync_wait = wait_public_multisample;
 
         gl_multisample_storage_fn storage =
-            (gl_multisample_storage_fn)_glapi_get_proc_address("glRenderbufferStorageMultisampleEXT");
+            (gl_multisample_storage_fn)_glapi_get_proc_address(gles ? "glRenderbufferStorageMultisample" :
+                                                                    "glRenderbufferStorageMultisampleEXT");
         assert(storage);
         GLint max_samples;
         glGetIntegerv(GL_MAX_SAMPLES, &max_samples);
@@ -562,7 +594,7 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
         assert(sample_expected.submits == 1 && sample_expected.waits == 1);
         if (public_sample_count == 4 || center || (rate && public_sample_count == 2)) {
             public_sample_resolve = true;
-            resolve_public_samples(framebuffer);
+            resolve_public_samples(framebuffer, gles);
             assert(sample_expected.submits == 2 && sample_expected.waits == 2);
         } else if (rate && sample_live_directory)
             read_public_single_sample();
@@ -583,17 +615,22 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     native_kernel_profile_destroy(profile);
     no_leaks();
     if (!sample_rate_available) {
-        fprintf(stderr, "GL_ARB_sample_shading qualification requires GLSL 1.30 and GSS6. Mesa reports %u.%02u.\n",
-                glsl_major, glsl_minor);
+        if (gles)
+            fputs("GLES sample-rate qualification requires ESSL 3.00 and all three OES sample extensions.\n",
+                  stderr);
+        else
+            fprintf(stderr, "GL_ARB_sample_shading qualification requires GLSL 1.30 and GSS6. Mesa reports %u.%02u.\n",
+                    glsl_major, glsl_minor);
         return 2;
     }
+    const char *api = gles ? "OpenGL ES" : "OpenGL";
     if (sample_live_directory && rate && public_sample_count == 1)
-        puts("Public OpenGL 1x sample-rate draw completed with device readback.");
+        printf("Public %s 1x sample-rate draw completed with device readback.\n", api);
     else if (sample_live_directory)
-        printf("Public OpenGL %ux draw and resolve completed with device readback.\n", public_sample_count);
+        printf("Public %s %ux draw and resolve completed with device readback.\n", api, public_sample_count);
     else if (argc >= 3)
-        printf("Public OpenGL %ux sample state and original submission passed modeled retirement.\n",
-               public_sample_count);
+        printf("Public %s %ux sample state and original submission passed modeled retirement.\n",
+               api, public_sample_count);
     else
         puts("The legacy OpenGL context omitted the multisample renderbuffer extension.");
     return 0;
