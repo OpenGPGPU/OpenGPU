@@ -1,0 +1,11 @@
+--- a/src/mesa/main/queryobj.c
++++ b/src/mesa/main/queryobj.c
+@@ -267,3 +267,7 @@
+       _mesa_error(ctx, GL_OUT_OF_MEMORY, "glEndQuery");
+-      return;
++      if (!q->pq || strcmp(pipe->screen->get_name(pipe->screen), "opengpu"))
++         return;
++      /* This driver ends queries synchronously. Failed results cannot
++       * become ready, so let the existing missing-query path retire them. */
++      free_queries(pipe, q);
+    }

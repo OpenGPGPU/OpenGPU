@@ -48,6 +48,7 @@ int opengpu_tessellation_joint_submit(int fd, const struct drm_opengpu_submit_te
 int opengpu_tessellation_joint_geometry_submit(int fd,
     const struct drm_opengpu_submit_tessellation_joint_geometry *request, uint64_t *fence_sequence);
 int opengpu_joint_feedback_control(int fd, struct drm_opengpu_joint_feedback *request);
+int opengpu_visibility_query_control(int fd, struct drm_opengpu_visibility_query *request);
 /* Both limits are zero when unknown or compute is unavailable. Older drivers
  * may return EINVAL or ENOTTY for this query. */
 int opengpu_compute_local_limits(int fd, uint32_t *items, uint32_t *axis);

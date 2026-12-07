@@ -160,6 +160,13 @@ struct opengpu_compute_state {
 };
 
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+struct pipe_query {
+    struct pipe_query *next;
+    uint64_t value;
+    uint32_t id, target;
+    bool recording, failed, ready;
+};
+
 struct opengpu_joint_feedback_target {
     struct pipe_stream_output_target base;
     unsigned offset;
@@ -200,6 +207,8 @@ struct opengpu_context {
     bool native_joint_geometry;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     bool joint_textures, fragment_textures;
+    struct pipe_query *visibility_queries, *active_visibility_query;
+    bool visibility_queries_paused;
     struct opengpu_native_five_stage *joint_stages[5];
     struct pipe_sampler_view *joint_views[5][OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
     struct pipe_sampler_state joint_samplers[5][OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
@@ -322,6 +331,14 @@ static void gpu_failed(const char *why)
 {
     fprintf(stderr, "opengpu: %s (%s)\n", why, strerror(errno));
 }
+
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+static void visibility_query_draw_failed(struct opengpu_context *ctx)
+{
+    if (ctx->active_visibility_query && ctx->active_visibility_query->recording)
+        ctx->active_visibility_query->failed = true;
+}
+#endif
 
 static int wait_joint_draw(struct opengpu_context *ctx)
 {
@@ -5847,6 +5864,9 @@ static bool uses_native_sample_draw(struct opengpu_context *ctx, const struct pi
 {
     if (!ctx->native_sample_cache || !opengpu_screen_sample_runtime(ctx->base.screen))
         return false;
+    /* The native commands carry the context identity to the sample counter. */
+    if (ctx->active_visibility_query)
+        return true;
     if (info->instance_count != 1 || info->start_instance)
         return true;
     for (unsigned i = 0; i < ctx->nr_ve; ++i)
@@ -5908,6 +5928,7 @@ static void draw_native_samples(struct pipe_context *pipe, const struct pipe_dra
     const struct pipe_draw_start_count_bias *draws, unsigned num_draws)
 {
     if (indirect || !draws || info->mode > PIPE_PRIM_TRIANGLE_FAN) {
+        visibility_query_draw_failed(octx(pipe));
         reject("native sample draws require direct points, lines or triangles");
         return;
     }
@@ -5917,6 +5938,7 @@ static void draw_native_samples(struct pipe_context *pipe, const struct pipe_dra
             ? submit_sample_client_indices(octx(pipe), info, draws + i, token)
             : submit_sample_draw(octx(pipe), info, draws + i, token);
         if (result) {
+            visibility_query_draw_failed(octx(pipe));
             gpu_failed("native sample submission or retirement failed");
             return;
         }
@@ -6036,16 +6058,19 @@ static void draw_joint_patches(struct pipe_context *pipe, const struct pipe_draw
     if (!num_draws)
         return;
     if (octx(pipe)->joint_feedback_error) {
+        visibility_query_draw_failed(octx(pipe));
         errno = octx(pipe)->joint_feedback_error;
         gpu_failed("joint feedback state");
         return;
     }
     if (!opengpu_screen_joint_frame_limits(pipe->screen) || !draws || indirect) {
+        visibility_query_draw_failed(octx(pipe));
         reject("joint PATCHES require a verified profile and direct draws");
         return;
     }
     struct opengpu_native_five_source *source = opengpu_native_five_context_source(pipe);
     if (!source) {
+        visibility_query_draw_failed(octx(pipe));
         gpu_failed("joint PATCHES shader or uniform state");
         return;
     }
@@ -6053,13 +6078,16 @@ static void draw_joint_patches(struct pipe_context *pipe, const struct pipe_draw
     struct opengpu_native_joint_texture_binding *textures = NULL;
     unsigned texture_count = 0;
     if (opengpu_native_five_source_describe(source, &shader)) {
+        visibility_query_draw_failed(octx(pipe));
         gpu_failed("joint PATCHES shader description");
     } else if (capture_joint_textures(octx(pipe), &textures, &texture_count)) {
+        visibility_query_draw_failed(octx(pipe));
         gpu_failed("joint PATCHES texture bindings");
     } else {
         for (unsigned i = 0; i < num_draws; ++i) {
             unsigned token = drawid_offset + (info->increment_draw_id ? i : 0);
             if (submit_joint_draw(octx(pipe), info, draws + i, token, source, &shader, textures, texture_count)) {
+                visibility_query_draw_failed(octx(pipe));
                 gpu_failed("joint PATCHES submission or retirement failed");
                 break;
             }
@@ -6091,6 +6119,8 @@ static void draw_vbo(struct pipe_context *pipe,
     } else if (uses_native_sample_draw(octx(pipe), info)) {
         body = draw_native_samples;
     }
+    if (!body)
+        visibility_query_draw_failed(octx(pipe));
 #endif
     draw_with_index_ownership(pipe, info, drawid_offset, indirect, draws, num_draws, body);
 }
@@ -6742,22 +6772,166 @@ static void get_native_sample_position(struct pipe_context *pipe, unsigned count
     position[1] = (sample & (count >> 1)) ? 0.75f : 0.25f;
 }
 
-/* Query command submission and result ownership are not connected to this
- * renderer yet. Refuse query creation rather than manufacture zero results. */
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+static int visibility_query_control(struct opengpu_context *ctx, struct pipe_query *query, uint32_t operation)
+{
+    struct drm_opengpu_visibility_query request = {
+        .version = OPENGPU_VISIBILITY_QUERY_VERSION,
+        .operation = operation,
+        .context_id = pipe_opengpu_context_id(ctx->gpu),
+        .query_id = query->id,
+        .target = operation == OPENGPU_VISIBILITY_QUERY_CREATE ? query->target : 0,
+    };
+    const int fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(ctx->base.screen));
+    if (opengpu_visibility_query_control(fd, &request))
+        return -1;
+    if (operation == OPENGPU_VISIBILITY_QUERY_CREATE) {
+        query->id = request.query_id;
+    } else if (operation == OPENGPU_VISIBILITY_QUERY_RESULT) {
+        if (!request.available) {
+            errno = EIO;
+            return -1;
+        }
+        if (query->target == OPENGPU_VISIBILITY_QUERY_SAMPLES_PASSED)
+            query->value += MIN2(request.result, UINT64_MAX - query->value);
+        else
+            query->value |= request.result != 0;
+    }
+    return 0;
+}
+
+/* Pause the hardware scope for internal rendering while keeping the logical
+ * query active. Completed segments accumulate across the pause. */
+static void finish_visibility_segment(struct opengpu_context *ctx, struct pipe_query *query)
+{
+    if (!query->recording)
+        return;
+    query->recording = false;
+    if (visibility_query_control(ctx, query, OPENGPU_VISIBILITY_QUERY_END) ||
+        (!query->failed && visibility_query_control(ctx, query, OPENGPU_VISIBILITY_QUERY_RESULT)))
+        query->failed = true;
+}
+
+static bool begin_query(struct pipe_context *pipe, struct pipe_query *query)
+{
+    struct opengpu_context *ctx = octx(pipe);
+
+    if (ctx->active_visibility_query)
+        return false;
+    if (!ctx->visibility_queries_paused &&
+        visibility_query_control(ctx, query, OPENGPU_VISIBILITY_QUERY_BEGIN))
+        return false;
+    query->value = 0;
+    query->ready = query->failed = false;
+    query->recording = !ctx->visibility_queries_paused;
+    ctx->active_visibility_query = query;
+    return true;
+}
+
+static bool end_query(struct pipe_context *pipe, struct pipe_query *query)
+{
+    struct opengpu_context *ctx = octx(pipe);
+
+    if (ctx->active_visibility_query != query)
+        return false;
+    finish_visibility_segment(ctx, query);
+    ctx->active_visibility_query = NULL;
+    query->ready = !query->failed;
+    return query->ready;
+}
+
+static bool get_query_result(struct pipe_context *pipe, struct pipe_query *query, bool wait,
+                             union pipe_query_result *result)
+{
+    (void)pipe;
+    (void)wait; /* END waits for the hardware store before publishing a value. */
+    if (!query->ready)
+        return false;
+    if (query->target == OPENGPU_VISIBILITY_QUERY_SAMPLES_PASSED)
+        result->u64 = query->value;
+    else
+        result->b = query->value != 0;
+    return true;
+}
+
+static void destroy_query(struct pipe_context *pipe, struct pipe_query *query)
+{
+    struct opengpu_context *ctx = octx(pipe);
+    struct pipe_query **link = &ctx->visibility_queries;
+
+    if (visibility_query_control(ctx, query, OPENGPU_VISIBILITY_QUERY_DESTROY))
+        gpu_failed("visibility query destruction");
+    if (ctx->active_visibility_query == query)
+        ctx->active_visibility_query = NULL;
+    while (*link != query)
+        link = &(*link)->next;
+    *link = query->next;
+    FREE(query);
+}
+#endif
+
 static struct pipe_query *create_query(struct pipe_context *pipe,
                                        unsigned query_type, unsigned index)
 {
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    struct opengpu_context *ctx = octx(pipe);
+    uint32_t target;
+
+    if (index || !pipe->screen->get_param(pipe->screen, PIPE_CAP_OCCLUSION_QUERY))
+        return NULL;
+    switch (query_type) {
+    case PIPE_QUERY_OCCLUSION_COUNTER:
+        target = OPENGPU_VISIBILITY_QUERY_SAMPLES_PASSED;
+        break;
+    case PIPE_QUERY_OCCLUSION_PREDICATE:
+        target = OPENGPU_VISIBILITY_QUERY_PREDICATE;
+        break;
+    case PIPE_QUERY_OCCLUSION_PREDICATE_CONSERVATIVE:
+        target = OPENGPU_VISIBILITY_QUERY_CONSERVATIVE_PREDICATE;
+        break;
+    default:
+        return NULL;
+    }
+    struct pipe_query *query = CALLOC_STRUCT(pipe_query);
+    if (!query)
+        return NULL;
+    query->target = target;
+    if (visibility_query_control(ctx, query, OPENGPU_VISIBILITY_QUERY_CREATE)) {
+        FREE(query);
+        return NULL;
+    }
+    query->next = ctx->visibility_queries;
+    ctx->visibility_queries = query;
+    return query;
+#else
     (void)pipe;
     (void)query_type;
     (void)index;
     return NULL;
+#endif
 }
 
 static void set_active_query_state(struct pipe_context *pipe, bool enable)
 {
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    struct opengpu_context *ctx = octx(pipe);
+    struct pipe_query *query = ctx->active_visibility_query;
+
+    if (ctx->visibility_queries_paused == !enable)
+        return;
+    ctx->visibility_queries_paused = !enable;
+    if (!query)
+        return;
+    if (!enable) {
+        finish_visibility_segment(ctx, query);
+    } else if (!query->failed) {
+        query->recording = !visibility_query_control(ctx, query, OPENGPU_VISIBILITY_QUERY_BEGIN);
+        query->failed = !query->recording;
+    }
+#else
     (void)pipe;
     (void)enable;
-    /* Queries are explicitly begun/ended; no global active state. */
+#endif
 }
 
 static void set_clip_state(struct pipe_context *pipe,
@@ -7886,6 +8060,10 @@ static void context_destroy(struct pipe_context *pipe)
     if (ctx->sample_upload)
         pipe_opengpu_resource_destroy(opengpu_screen_gpu(ctx->base.screen),
                                       ctx->sample_upload);
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    while (ctx->visibility_queries)
+        destroy_query(pipe, ctx->visibility_queries);
+#endif
     pipe_opengpu_context_destroy(ctx->gpu);
     FREE(ctx);
 }
@@ -7993,6 +8171,12 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
     ctx->base.set_stencil_ref = set_stencil_ref;
     ctx->base.set_sample_mask = set_sample_mask;
     ctx->base.create_query = create_query;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    ctx->base.begin_query = begin_query;
+    ctx->base.end_query = end_query;
+    ctx->base.get_query_result = get_query_result;
+    ctx->base.destroy_query = destroy_query;
+#endif
     ctx->base.set_active_query_state = set_active_query_state;
     ctx->base.set_clip_state = set_clip_state;
     ctx->base.set_polygon_stipple = set_polygon_stipple;

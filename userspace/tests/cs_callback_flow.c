@@ -244,6 +244,7 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
         request==DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED ||
         request==DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT ||
         request==DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY ||
+        request==DRM_IOCTL_OPENGPU_VISIBILITY_QUERY ||
         request==DRM_IOCTL_OPENGPU_JOINT_FEEDBACK)) return resource_ioctl(request,arg);
     if(request==DRM_IOCTL_OPENGPU_GET_PARAM){
         struct drm_opengpu_param *p=arg;
