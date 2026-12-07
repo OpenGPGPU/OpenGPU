@@ -3,6 +3,8 @@
 #include "GLES2/gl2ext.h"
 #include "frontend/api.h"
 #include "mapi/glapi/glapi.h"
+#include "main/mtypes.h"
+#include "state_tracker/st_extensions.h"
 #include "opengpu_native_layered_abi.h"
 #include "native_gl_uniform_blocks.inc"
 
@@ -555,6 +557,8 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "--sample-extension-preflight"))
+        return public_sample_extension_preflight(argv[2]);
     if (argc >= 2 && !strcmp(argv[1], "--multisample"))
         return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_COVERAGE_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--multisample-stencil"))

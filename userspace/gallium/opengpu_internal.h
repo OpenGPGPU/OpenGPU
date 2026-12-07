@@ -44,6 +44,9 @@ static inline unsigned opengpu_joint_depth_format(enum pipe_format format)
 }
 
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+/* The pinned Mesa state tracker uses this nonzero PIPE_CAP_SAMPLE_SHADING
+ * value for the ES sample-shading, variables, and interpolation bundle. */
+#define OPENGPU_MESA_SAMPLE_SHADING_WITH_INTERPOLATION 2
 struct opengpu_native_frame_limits;
 struct opengpu_native_sample_runtime;
 const struct opengpu_native_frame_limits *opengpu_screen_joint_frame_limits(struct pipe_screen *);
