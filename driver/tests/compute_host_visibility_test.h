@@ -159,6 +159,11 @@ static void test_compute_host_visibility(void)
     m->query_bad_cookie = false;
     assert(!compute_host_visibility(s, primary, OPENGPU_VISIBILITY_QUERY_DESTROY, counted, 0, &result));
     assert(!compute_host_visibility(s, second, OPENGPU_VISIBILITY_QUERY_BEGIN, predicate, 0, &result));
+    assert(!compute_host_visibility(s, second, OPENGPU_VISIBILITY_QUERY_DESTROY, predicate, 0, &result));
+    assert(!compute_host_visibility(s, second, OPENGPU_VISIBILITY_QUERY_CREATE, 0,
+        OPENGPU_VISIBILITY_QUERY_PREDICATE, &result));
+    predicate = result.query_id;
+    assert(!compute_host_visibility(s, second, OPENGPU_VISIBILITY_QUERY_BEGIN, predicate, 0, &result));
     assert(!compute_host_context_destroy(s, second));
     assert(!compute_host_context_destroy(s, primary));
     for (unsigned i = 0; i < ARRAY_SIZE(m->query_scopes); ++i)
