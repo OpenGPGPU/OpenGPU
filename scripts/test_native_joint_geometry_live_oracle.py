@@ -1678,13 +1678,31 @@ class JointGeometryLiveOracle(unittest.TestCase):
         for (x, y) in ((1, 1), (2, 1), (1, 2)):
             for sample in (0, 2):
                 offset = ((y * 4 + x) * 4 + sample) * 16
-                image[offset:offset + 16] = advanced_blend_sample('multiply', False, sample_location=(x, sample))
+                image[offset:offset + 16] = advanced_blend_sample('multiply', False, sample_location=(x, y, sample))
         self.assertEqual(struct.unpack('<4f', image[20 * 16:21 * 16])[1:], (0.318359375, 0.255859375, 0.75))
         self.assertEqual(struct.unpack('<4f', image[22 * 16:23 * 16])[1:], (0.341796875, 0.501953125, 0.75))
         verify_advanced_blend_image(image, 'multiply', False, joint_sample_inputs=True)
         image[22 * 16:23 * 16] = image[20 * 16:21 * 16]
         with self.assertRaisesRegex(ValueError, r'sample \(1, 1, 2\) differs'):
             verify_advanced_blend_image(image, 'multiply', False, joint_sample_inputs=True)
+
+    def test_minimum_sample_shading_distinguishes_sample_and_center_inputs(self):
+        from native_joint_geometry_mesa_oracle import (
+            advanced_blend_clear, advanced_blend_sample, verify_advanced_blend_image,
+        )
+
+        image = bytearray((advanced_blend_clear(False) * 64).ljust(4096, b'\xa5'))
+        for x, y in ((1, 1), (1, 2), (2, 1)):
+            for sample in (0, 2):
+                offset = ((y * 4 + x) * 4 + sample) * 16
+                image[offset:offset + 16] = advanced_blend_sample('multiply', False,
+                    sample_location=(x, y, sample), minimum_samples=True)
+        self.assertEqual(struct.unpack('<4f', image[320:336])[1:], (0.248046875, 0.25927734375, 0.75))
+        self.assertEqual(struct.unpack('<4f', image[352:368])[1:], (0.271484375, 0.27294921875, 0.75))
+        verify_advanced_blend_image(image, 'multiply', False, joint_sample_inputs='minimum')
+        image[352:368] = image[320:336]
+        with self.assertRaisesRegex(ValueError, r'sample \(1, 1, 2\) differs'):
+            verify_advanced_blend_image(image, 'multiply', False, joint_sample_inputs='minimum')
 
     def test_advanced_blend_barrier_requires_measured_pixels_and_disjoint_uploads(self):
         from native_joint_geometry_mesa_oracle import (

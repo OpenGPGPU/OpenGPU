@@ -35,6 +35,7 @@ struct build {
     uint64_t default_varyings, explicit_centroid_varyings, center_inputs;
     unsigned interpolation_version;
     bool geometry_vertex, tessellation_vertex, geometry_pixel_mask, fragment_interpolation, discards;
+    bool force_joint_sample_interpolation;
     unsigned input_kind[32], output_kind[32], system_decl[32], system_array[32][4], system_kind[32];
     unsigned depth, sample_mask;
     bool broadcast_color;
@@ -322,7 +323,8 @@ static int declaration_v2(struct build *b,const struct tgsi_full_declaration *d)
                         if(ordinary_sample||joint_sample_interpolation)b->sampled_centroid_varyings|=bits;
                         else b->v2->centroid_mask|=bits;
                     }
-                    if(joint_sample_interpolation&&mode==TGSI_INTERPOLATE_PERSPECTIVE&&
+                    if(joint_sample_interpolation&&!b->force_joint_sample_interpolation&&
+                       mode==TGSI_INTERPOLATE_PERSPECTIVE&&
                        loc==TGSI_INTERPOLATE_LOC_CENTER)b->center_inputs|=bits;
                     if(ordinary_sample&&loc==TGSI_INTERPOLATE_LOC_SAMPLE)b->sample_varyings|=bits;
                 }else if(name==TGSI_SEMANTIC_PCOORD){
@@ -902,7 +904,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     struct opengpu_native_fragment_metadata_v2 *v2,
     const struct opengpu_native_tess_texture_link *texture,bool fragment_interpolation,
     struct opengpu_native_ordinary_fragment *ordinary, unsigned advanced_blend_modes,
-    uint32_t *interpolation_version)
+    uint32_t *interpolation_version, bool force_joint_sample_interpolation)
 {
     struct build b = {.payload_offset = -1}; struct tgsi_parse_context parse; int ended = 0;
     unsigned observed_blend_modes = 0;
@@ -917,6 +919,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     b.direct_textures = ordinary && texture;
     b.geometry_pixel_mask = v2 && v2->abi_version == 10;
     b.fragment_interpolation=fragment_interpolation;
+    b.force_joint_sample_interpolation=force_joint_sample_interpolation;
     b.center_inputs = ordinary ? ordinary->center_varyings : 0;
     b.geometry_vertex = !layout->stage && next_stage == PIPE_SHADER_GEOMETRY;
     b.tessellation_vertex = !layout->stage && next_stage == PIPE_SHADER_TESS_CTRL;
@@ -986,18 +989,18 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
 
 static int emit_next(const void *tokens,const struct opengpu_native_uniform_layout *layout,
     struct opengpu_native_uniform_program *out,unsigned next_stage)
-{ return emit_mode(tokens,layout,out,next_stage,NULL,NULL,false,NULL,0,NULL); }
+{ return emit_mode(tokens,layout,out,next_stage,NULL,NULL,false,NULL,0,NULL,false); }
 int opengpu_native_fragment_emit_metadata(const void *tokens,unsigned token_words,
     struct opengpu_native_fragment_metadata_v2 *metadata,struct opengpu_native_uniform_program *out,
     const struct opengpu_native_tess_texture_link *texture, unsigned advanced_blend_modes,
-    bool fragment_interpolation, uint32_t *interpolation_version)
+    bool fragment_interpolation, bool force_joint_sample_interpolation, uint32_t *interpolation_version)
 {
     struct tgsi_header h;
     if(!tokens||!metadata||!out||token_words<3||token_words>4098)return -1;
     memcpy(&h,tokens,4);if(h.HeaderSize!=2||h.BodySize!=token_words-2)return -1;
     struct opengpu_native_uniform_layout layout={1,128,0,metadata->varying_slots,metadata->color_slots};
     return emit_mode(tokens,&layout,out,0,metadata,texture,fragment_interpolation,NULL,advanced_blend_modes,
-        interpolation_version);
+        interpolation_version,force_joint_sample_interpolation);
 }
 
 static int compile_ordinary_fragment(const void *tokens,unsigned token_words,unsigned version,
@@ -1025,7 +1028,7 @@ static int compile_ordinary_fragment(const void *tokens,unsigned token_words,uns
         .requires_sample_owner=per_sample,.thread_capacity=sample.capacity,
         .varying_slots=layout.varyings,.color_slots=layout.colors}};
     struct opengpu_native_uniform_program program;
-    if(emit_mode(tokens,&layout,&program,0,&compiled.program.metadata,textures,fragment_interpolation,&compiled,0,NULL))return -1;
+    if(emit_mode(tokens,&layout,&program,0,&compiled.program.metadata,textures,fragment_interpolation,&compiled,0,NULL,false))return -1;
     if(center_inputs&~compiled.center_varyings)return -1;
     compiled.program.metadata.flat_mask&=program.varying_mask;
     compiled.program.metadata.centroid_mask&=program.varying_mask;
@@ -1060,7 +1063,7 @@ int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token
     memcpy(&h,tokens,4);
     if(h.HeaderSize!=2||h.BodySize!=token_words-2)return -1;
     struct opengpu_native_uniform_layout layout={1,128,0,c->varying_slots,c->color_slots};
-    if(emit_mode(tokens,&layout,&program,0,&p.metadata,NULL,false,NULL,0,NULL)||!opengpu_native_fragment_metadata_valid_v2(&p.metadata))return -1;
+    if(emit_mode(tokens,&layout,&program,0,&p.metadata,NULL,false,NULL,0,NULL,false)||!opengpu_native_fragment_metadata_valid_v2(&p.metadata))return -1;
     p.words=program.words;memcpy(p.code,program.code,p.words*4);*out=p;return 0;
 }
 static int compile_next(const void *tokens, unsigned stage,
@@ -1100,7 +1103,7 @@ static int compile_next(const void *tokens, unsigned stage,
     }
     tgsi_parse_free(&parse);
     if (failed || (next_stage != PIPE_SHADER_FRAGMENT && next_count != 1) ||
-        emit_mode(tokens, &layout, &program, next_stage, NULL, texture, false, NULL, 0, NULL)) return -1;
+        emit_mode(tokens, &layout, &program, next_stage, NULL, texture, false, NULL, 0, NULL, false)) return -1;
     *out_layout = layout; *out_program = program; return 0;
 }
 

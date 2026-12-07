@@ -46,6 +46,7 @@ static struct native_kernel_profile *profile;
 static const char *ordinary_session;
 static bool ordinary_preflight, ordinary_indexed_blend;
 static unsigned ordinary_advanced_blend;
+static unsigned ordinary_minimum_sample_fragment;
 static bool ordinary_blend_barrier;
 static bool ordinary_followup_sample;
 static unsigned ordinary_draw_index;
@@ -187,7 +188,13 @@ static int submit_geometry(unsigned long request, void *argument)
         if (ordinary_advanced_blend)
             check_advanced_blend(&draw->joint, ordinary_advanced_blend);
         assert(!native_kernel_syncobj_register(session, draw->joint.out_syncobj));
-        if (ordinary_advanced_blend && getenv("OPENGPU_TEST_JOINT_SAMPLE_INPUTS"))
+        if (ordinary_minimum_sample_fragment) {
+            const uint32_t *state = (const void *)(uintptr_t)draw->joint.states;
+            const struct opengpu_protected_tessellation_state_plan *plan = (const void *)(uintptr_t)draw->joint.state_plans;
+            assert(draw->joint.state_count == 1 && plan->fragment_program.handle == ordinary_minimum_sample_fragment &&
+                state[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD] == 7 &&
+                !state[OPENGPU_TYPED_FRAGMENT_STATE_INTERPOLATIONPROGRAMVERSION_WORD]);
+        } else if (ordinary_advanced_blend && getenv("OPENGPU_TEST_JOINT_SAMPLE_INPUTS"))
             check_joint_interpolation_admission(draw);
     }
     int ret = native_kernel_submit_joint_geometry(session, argument, NULL, NULL);
@@ -1267,11 +1274,24 @@ static void unbind_ordinary_textures(struct pipe_context *pipe, unsigned count)
     }
 }
 
+static unsigned joint_fragment_variant(struct pipe_context *pipe, unsigned abi, unsigned interpolation)
+{
+    struct opengpu_native_five_source *source = opengpu_native_five_context_source(pipe);
+    struct opengpu_native_five_description shader;
+    assert(source && !opengpu_native_five_source_describe(source, &shader));
+    assert(shader.fragment.metadata.abi_version == abi &&
+        !(shader.fragment.metadata.static_inputs & OPENGPU_FRAGMENT_V3_SAMPLE_INPUTS) &&
+        shader.fragment.interpolation_version == interpolation);
+    opengpu_native_five_source_destroy(source);
+    return shader.code[4].handle;
+}
+
 static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources, const char *directory,
                                  unsigned context, unsigned domain, bool cpu_preflight, bool attribute_capacity,
                                  enum patch_recipe patch, const struct feedback_link_case *feedback,
                                  bool feedback_append, enum joint_geometry_texture_recipe texture_recipe,
-                                 bool indexed_blend, bool advanced_blend, bool varying_capacity, bool sample_inputs)
+                                 bool indexed_blend, bool advanced_blend, bool varying_capacity,
+                                 bool sample_inputs, bool minimum_samples)
 {
     const bool instanced_patches = getenv("OPENGPU_TEST_INSTANCED_PATCHES") != NULL;
     const unsigned advanced_mode = advanced_blend ? selected_advanced_blend_mode() : BLEND_NONE;
@@ -1320,7 +1340,6 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         }
     }
     check_patch_layout(&shader, domain, patch, input_vertices);
-    write_code(&shader, 0, directory);
     opengpu_native_five_source_destroy(source);
     unsigned sampler_views = bind_ordinary_textures(pipe, domain, texture_recipe);
 
@@ -1475,6 +1494,34 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     void *rast_state = pipe->create_rasterizer_state(pipe, &rast);
     assert(rast_state);
     pipe->bind_rasterizer_state(pipe, rast_state);
+    void *per_sample_rast = NULL;
+    if (minimum_samples) {
+        assert(pipe->set_min_samples && joint_fragment_variant(pipe, 10, 0) == shader.code[4].handle);
+        pipe->set_min_samples(pipe, 2);
+        const unsigned center = joint_fragment_variant(pipe, 7, OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION);
+        assert(center != shader.code[4].handle);
+
+        struct pipe_rasterizer_state per_sample = rast;
+        per_sample.force_persample_interp = 1;
+        per_sample_rast = pipe->create_rasterizer_state(pipe, &per_sample);
+        assert(per_sample_rast);
+        pipe->bind_rasterizer_state(pipe, per_sample_rast);
+        ordinary_minimum_sample_fragment = joint_fragment_variant(pipe, 7, 0);
+        assert(ordinary_minimum_sample_fragment != center && ordinary_minimum_sample_fragment != shader.code[4].handle);
+
+        pipe->bind_rasterizer_state(pipe, rast_state);
+        pipe->set_min_samples(pipe, 1);
+        assert(joint_fragment_variant(pipe, 10, 0) == shader.code[4].handle);
+        pipe->set_min_samples(pipe, 4);
+        assert(joint_fragment_variant(pipe, 7, OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION) == center);
+        pipe->bind_rasterizer_state(pipe, per_sample_rast);
+        assert(joint_fragment_variant(pipe, 7, 0) == ordinary_minimum_sample_fragment);
+        source = opengpu_native_five_context_source(pipe);
+        assert(source && !opengpu_native_five_source_describe(source, &shader) &&
+            shader.code[4].handle == ordinary_minimum_sample_fragment);
+        opengpu_native_five_source_destroy(source);
+    }
+    write_code(&shader, 0, directory);
     const struct pipe_viewport_state viewport = {
         .scale = {WIDTH / 2.0f, HEIGHT / 2.0f, 0.25f},
         .translate = {WIDTH / 2.0f, HEIGHT / 2.0f, 0.5f},
@@ -1632,6 +1679,12 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         pipe->bind_depth_stencil_alpha_state(pipe, NULL);
         pipe->delete_depth_stencil_alpha_state(pipe, depth_state);
         pipe_surface_reference(&framebuffers[0].zsbuf, NULL);
+    }
+    if (per_sample_rast) {
+        pipe->set_min_samples(pipe, 1);
+        pipe->bind_rasterizer_state(pipe, rast_state);
+        pipe->delete_rasterizer_state(pipe, per_sample_rast);
+        ordinary_minimum_sample_fragment = 0;
     }
     if (ordinary_followup_sample) {
         pipe->bind_rasterizer_state(pipe, NULL);
@@ -2772,9 +2825,12 @@ int main(int argc, char **argv)
     if ((full_patch_preflight && argc != 4) || (patch_endpoints && !gjp4_profile)) return 2;
     const bool gjp5_profile = checked_textures || blend_domain >= 0 || advanced_blend || varying_capacity;
     if (gjp5_profile && (gjp3_profile || gjp4_profile)) return 2;
-    const bool cpu_preflight = full_patch_preflight || !strcmp(argv[2], "--cpu-preflight");
-    const bool sample_inputs = getenv("OPENGPU_TEST_JOINT_SAMPLE_INPUTS") != NULL;
-    if (sample_inputs && (ordinary_domain < 0 || !advanced_blend || cpu_preflight ||
+    const bool use_fixture_profile = full_patch_preflight || !strcmp(argv[2], "--cpu-preflight");
+    const bool cpu_preflight = use_fixture_profile || getenv("OPENGPU_TEST_JOINT_CPU_PREFLIGHT") != NULL;
+    const char *sample_recipe = getenv("OPENGPU_TEST_JOINT_SAMPLE_INPUTS");
+    const bool minimum_samples = sample_recipe && !strcmp(sample_recipe, "minimum");
+    const bool sample_inputs = sample_recipe && !minimum_samples;
+    if (sample_recipe && (ordinary_domain < 0 || !advanced_blend || use_fixture_profile ||
         getenv("OPENGPU_TEST_ADVANCED_BLEND_BARRIER") || getenv("OPENGPU_TEST_ADVANCED_BLEND_SRGB")))
         return 2;
     ordinary_compressed_fault = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT") != NULL;
@@ -2804,11 +2860,11 @@ int main(int argc, char **argv)
     else if (mixed_patch_run)
         patch = PATCH_MIXED;
     const bool abi10 = pixel_mask || gjp3_profile || gjp4_profile;
-    const unsigned version = sample_inputs ? OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_VERSION :
+    const unsigned version = sample_recipe ? OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_VERSION :
         gjp5_profile ? OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION :
         gjp4_profile || feedback ? OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION :
         abi10 ? OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION : 1;
-    profile = joint_geometry_live_profile(cpu_preflight ? NULL : argv[2], version, paired,
+    profile = joint_geometry_live_profile(use_fixture_profile ? NULL : argv[2], version, paired,
         advanced_blend, ordinary_compressed >= 0 || (ordinary_extents >= 0 && ordinary_extents != 1));
     assert(profile);
     native_parameter_query = parameter;
@@ -2838,7 +2894,7 @@ int main(int argc, char **argv)
         else
             submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight, attribute_capacity,
                 patch, feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append, texture_recipe,
-                blend_domain >= 0, advanced_blend, varying_capacity, sample_inputs);
+                blend_domain >= 0, advanced_blend, varying_capacity, sample_inputs, minimum_samples);
         if (ordinary_followup_sample) {
             const struct opengpu_native_sample_runtime *runtime = opengpu_screen_sample_runtime(screen);
             assert(runtime && opengpu_native_sample_center_coverage(&runtime->limits) && pipe->set_min_samples);

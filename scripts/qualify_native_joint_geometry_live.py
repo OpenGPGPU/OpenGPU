@@ -152,7 +152,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
     if joint_then_sample:
         environment['OPENGPU_TEST_JOINT_THEN_SAMPLE'] = '1'
     if joint_sample_inputs:
-        environment['OPENGPU_TEST_JOINT_SAMPLE_INPUTS'] = '1'
+        environment['OPENGPU_TEST_JOINT_SAMPLE_INPUTS'] = 'minimum' if joint_sample_inputs == 'minimum' else 'qualifiers'
     if mesa_root is not None:
         dependencies = mesa_root / 'depends'
         mesa, build, sdk = (dependencies / path for path in ('mesa', 'mesa-build', 'aarch64-root'))
@@ -184,7 +184,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         elif advanced_blend:
             build_recipe += f' --geometry-advanced-blend {advanced_blend}'
             if joint_sample_inputs:
-                build_recipe += ' --geometry-joint-sample-inputs'
+                build_recipe += ' --geometry-joint-sample-inputs ' + environment['OPENGPU_TEST_JOINT_SAMPLE_INPUTS']
         elif buffer_textures:
             build_recipe += ' --geometry-buffer-textures'
         elif gather_textures:
@@ -1264,8 +1264,8 @@ def main():
                         help='blend twice into the same frame across a Gallium framebuffer barrier')
     parser.add_argument('--joint-then-sample', action='store_true',
                         help='follow one original advanced draw with a 4x sample-qualified Gallium draw in the same context')
-    parser.add_argument('--joint-sample-inputs', action='store_true',
-                        help='qualify the GJP6 per-sample shader on an original floating-point advanced blend draw')
+    parser.add_argument('--joint-sample-inputs', nargs='?', const='qualifiers', choices=('qualifiers', 'minimum'),
+                        help='qualify GJP6 shader qualifiers or Gallium minimum sample shading during advanced blend')
     fixture.add_argument('--ordinary-sampler-arrays', choices=MESA_DOMAINS,
                          help='replay Gallium stage sampler arrays on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-sampler-array-attributes', choices=MESA_DOMAINS,
@@ -1502,6 +1502,9 @@ def main():
         patches = 'sample-shaded PATCHES' if args.joint_sample_inputs else 'PATCHES'
         print(f'Original Gallium {patches} and sample-qualified draws verified pixels, retained memory, '
               'and acknowledged retirement and cleanup in one protected context.')
+    elif args.joint_sample_inputs == 'minimum':
+        print(f'Original Gallium {ordinary_draw} PATCHES matched per-sample interpolation during {advanced_blend} '
+              'blending and verified allocation guards, retirement and cleanup on GJP6.')
     elif args.joint_sample_inputs:
         print(f'Original Gallium {ordinary_draw} PATCHES matched sample IDs, positions, masks and dynamic interpolation '
               f'during {advanced_blend} blending and verified allocation guards, retirement and cleanup on GJP6.')

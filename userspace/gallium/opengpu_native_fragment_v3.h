@@ -11,6 +11,12 @@ struct opengpu_native_tess_texture_link;
 #define OPENGPU_FRAGMENT_GEOMETRY_LAYER 128u
 #define OPENGPU_FRAGMENT_POINT_COORD 32u
 #define OPENGPU_FRAGMENT_V3_SAMPLE_INPUTS (1u | 2u | 512u)
+enum opengpu_native_fragment_sample_rate {
+    OPENGPU_FRAGMENT_RATE_FROM_SHADER,
+    OPENGPU_FRAGMENT_RATE_PER_SAMPLE,
+    OPENGPU_FRAGMENT_RATE_PER_SAMPLE_INTERPOLATE,
+    OPENGPU_FRAGMENT_RATE_VARIANTS
+};
 struct opengpu_native_fragment_reflection_v3 {
     uint32_t version,essl_version,linked_geometry,static_inputs,color_types[4];
     uint32_t advanced_blend_modes;
@@ -21,6 +27,7 @@ struct opengpu_native_fragment_config_v3 {
     /* Diagnostic compiler prerequisite only, never a verified device grant. */
     uint32_t geometry_pixel_mask_transport;
     uint32_t fragment_interpolation;
+    uint32_t sample_rate;
 };
 struct opengpu_native_fragment_program_v3 {
     /* Same numerical layout inventory, but interpreted only after strict v3
