@@ -99,7 +99,7 @@ final case class NativeAlignmentHostConfig(
     .flatten
   require(
     !jointGeometryMaskControl ||
-      (jointTessellationGeometryNative && nativeGeometryTransport && !nativeSampleTransport),
+      (jointTessellationGeometryProfile.nonEmpty && nativeGeometryTransport),
     "joint geometry pixel masks require the protected geometry transport profile"
   )
   require(

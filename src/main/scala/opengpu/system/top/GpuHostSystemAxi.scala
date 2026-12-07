@@ -258,7 +258,7 @@ class GpuHostSystemAxi(
     }
   require(
     !jointGeometryMaskControl ||
-      (jointTessellationGeometryProfile.nonEmpty && nativeGeometryTransport && !nativeSampleTransport),
+      (jointTessellationGeometryProfile.nonEmpty && nativeGeometryTransport),
     "joint geometry pixel masks require the protected geometry transport profile"
   )
   require(

@@ -445,12 +445,27 @@ producer 和执行器。RTL、配置或其他已绑定输入变化时，按既�
 | GSS6 | P20 普通 OpenGL/Gallium 逐样本和插值、遮罩、深度、MRT 与 resolve，以及 P24 和 P25 的普通绘制、资源查询与公开 API 用例 |
 | GJP5 启用高级混合 | P21 高级混合和 indexed MRT，P22 五阶段纹理，P23 压缩格式与故障恢复，P24 联合光栅状态，P25 多阶段资源极限与组合 |
 
-现有 GJP5 联合几何遮罩配置要求关闭原生 sample transport。两个配置从同一源码提交各自生成，
-用于定位功能问题。最终目标配置须同时提供逐样本与联合几何传输，在同一个双 CU DUT 上验证
-两条提交路径、允许组合的片元状态及共享资源的退役和清理。公开 API、正确性和
-640×480、60 FPS 仍按各工作包的原验收条件计数。批次完成相关本地验证后走受保护的 PR
-流程。[GSS6 构建和回放](SAMPLE_RATE_SHADING.md#public-opengl-center-rasterization-into-multisample-buffers) ·
+中间验证模型从同一源码提交各自生成。最终目标配置须同时提供逐样本与联合几何传输，
+在同一个双 CU DUT 上验证两条提交路径、允许组合的片元状态及共享资源的退役和清理。
+公开 API、正确性和 640×480、60 FPS 仍按各工作包的原验收条件计数。批次完成相关本地
+验证后走受保护的 PR 流程。[GSS6 构建和回放](SAMPLE_RATE_SHADING.md#public-opengl-center-rasterization-into-multisample-buffers) ·
 [GJP5 构建和回放](NATIVE_ADVANCED_BLEND_ABI.md#protected-gallium-advanced-blending)
+
+统一候选配置同时发布 GCR1、GSS6 和启用高级混合的 GJP5 发现记录，并保留
+双 CU、四个引擎和原有全容量配置。小帧 RTL 展开验证两条提交路径接入同一个纹理池。
+Linux 探测和 Gallium 的 CPU 测试接受准确的组合记录，并拒绝错误的逐样本版本或
+缺少高级混合的联合配置。当前联合几何逐绘制仍使用像素频率 ABI 10。整机交替执行
+及单笔联合绘制中的逐样本着色待验收。
+
+`PrepareProtectedJointOwnerHost --compact-joint-geometry-samples` 生成经验证的小帧 FIRRTL。
+同一入口的 `--joint-geometry-samples` 选择双 CU、640×480 的候选配置。
+
+```sh
+sbt -batch -J-Xmx14G -Dopengpu.productQualification=0 \
+  'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "elaborate native sample transport and checked joint geometry on one owner"'
+python3 -B scripts/test_native_sample_graphics.py
+python3 -B scripts/test_protected_tessellation_joint_geometry_host.py
+```
 
 ## 正式入口与分支用途
 

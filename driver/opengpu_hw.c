@@ -676,7 +676,7 @@ int opengpu_hw_init(struct opengpu_device *gpu, struct platform_device *pdev)
                              "native sample transport requires geometry transport\n");
     if (gpu->hw.compute_resource_flags & OPENGPU_NATIVE_SAMPLE_TRANSPORT_PRESENCE) {
         if (!opengpu_read_native_sample_transport_limits(id,
-                source_flags, gpu->hw.capabilities,
+                gpu->hw.compute_resource_flags, gpu->hw.capabilities,
                 gpu->hw.regs_size, gpu, opengpu_mmio_read_callback,
                 &gpu->hw.native_sources, &gpu->hw.native_layered_transport,
                 &gpu->hw.native_sample_transport))

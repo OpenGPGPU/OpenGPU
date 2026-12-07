@@ -104,6 +104,10 @@ int main(void)
         opengpu_native_sample_raster_mask(&out) && opengpu_native_sample_pixel_mask(&out) &&
         opengpu_native_sample_center_coverage(&out));
     assert(!memcmp(out.sample_words,center_coverage,sizeof(center_coverage)));
+    valid();memcpy(registers+0x520/4,center_coverage,sizeof(center_coverage));
+    assert(probe(2,0x1bfe7ffu,caps,0x540,&out,&layered,&sample) && layered && sample && sample_reads==8);
+    assert(opengpu_native_sample_center_coverage(&out));
+    valid();assert(!probe(2,0x1bfe7ffu,caps,0x540,&out,&layered,&sample));
     for(unsigned word=0;word<8;++word)for(unsigned bit=0;bit<32;++bit){
         valid();memcpy(registers+0x520/4,center_coverage,sizeof(center_coverage));registers[0x520/4+word]^=1u<<bit;
         memset(&out,0x5a,sizeof(out));before=out;layered=false;sample=true;
