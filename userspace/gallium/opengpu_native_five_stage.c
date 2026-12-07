@@ -16,7 +16,8 @@ static bool capture_feedback(const nir_shader *nir, const struct pipe_stream_out
 {
     if (!info->num_outputs)
         return true;
-    if (nir->info.stage != MESA_SHADER_GEOMETRY || info->num_outputs > ARRAY_SIZE(info->output))
+    if ((nir->info.stage != MESA_SHADER_GEOMETRY && nir->info.stage != MESA_SHADER_VERTEX) ||
+        info->num_outputs > ARRAY_SIZE(info->output))
         return false;
 
     uint8_t locations[64];

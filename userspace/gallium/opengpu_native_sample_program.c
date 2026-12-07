@@ -242,6 +242,8 @@ int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct
     if(!pipe || !s || !sequence || !s->runtime || !s->job || !s->frame || !s->states ||
         !s->state_count || !s->out_syncobj || (s->draw_count && (!s->draws || !s->plans)) ||
         (s->textures && (!s->draw_count || !s->textures->count)) ||
+        (s->feedback_id && !s->draw_count) || (s->feedback_flags && !s->feedback_id) ||
+        (s->feedback_flags & ~OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD) ||
         (uint64_t)s->draw_count*2048>UINT32_MAX || (uint64_t)s->state_count*512>UINT32_MAX ||
         s->frame->resource_count>OPENGPU_NATIVE_FRAME_MAX_RESOURCES){errno=EINVAL;return -1;}
     if(opengpu_native_sample_context_runtime(pipe,&r,&id))return -1;
@@ -257,8 +259,12 @@ int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct
         if(opengpu_native_sample_ordinary_plan(&r,&s->plans[i].draw,&ordinary) ||
             memcmp(&ordinary,&s->plans[i],sizeof(ordinary))){errno=EINVAL;return -1;}
     }
+    const struct drm_opengpu_native_layered_feedback feedback = {
+        .textures = (uintptr_t)s->textures, .feedback_id = s->feedback_id, .flags = s->feedback_flags,
+    };
     const struct drm_opengpu_submit_native_binned command={
-        .version=s->textures ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION : OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION,
+        .version=s->feedback_id ? OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION :
+            s->textures ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION : OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION,
         .context_id=id,
         .in_syncobj=s->in_syncobj,.out_syncobj=s->out_syncobj,.job=(uintptr_t)&s->job->job,
         .frame=(uintptr_t)&s->frame->frame,.draws=(uintptr_t)s->draws,.draws_bytes=(uint64_t)s->draw_count*2048,
@@ -266,6 +272,7 @@ int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct
         .plans=(uintptr_t)s->plans,.plan_count=s->draw_count,.plan_stride=sizeof(*s->plans),
         .resources=(uintptr_t)s->frame->resources,.resource_count=s->frame->resource_count,
         .resource_stride=sizeof(*s->frame->resources),
-        .reserved={(uintptr_t)&s->job->completion,(uintptr_t)s->textures}};
+        .reserved={(uintptr_t)&s->job->completion,
+            s->feedback_id ? (uintptr_t)&feedback : (uintptr_t)s->textures}};
     return opengpu_native_submit(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)),&command,sequence);
 }

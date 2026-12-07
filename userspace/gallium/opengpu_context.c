@@ -178,10 +178,11 @@ struct opengpu_joint_capture {
     struct opengpu_joint_capture *next;
     /* The stage and target destructors remove their capture entries. The
      * active binding holds the target references and the DRM object holds GEMs. */
-    const struct opengpu_native_five_stage *gs;
+    const struct opengpu_native_five_stage *stage;
+    struct drm_opengpu_native_program_view program;
     struct pipe_stream_output_target *targets[PIPE_MAX_SO_BUFFERS];
     unsigned starts[PIPE_MAX_SO_BUFFERS];
-    unsigned id, buffers, state;
+    unsigned id, buffers, state, kind;
     bool failed;
 };
 #endif
@@ -1736,13 +1737,15 @@ fail:
     gpu_failed("joint feedback target binding");
 }
 
-static struct opengpu_joint_capture **joint_feedback_slot(struct opengpu_context *ctx, unsigned buffers)
+static struct opengpu_joint_capture **joint_feedback_slot(struct opengpu_context *ctx,
+    const struct opengpu_native_five_stage *stage, const struct drm_opengpu_native_program_view *program,
+    unsigned kind, unsigned buffers)
 {
-    const struct opengpu_native_five_stage *gs = ctx->joint_stages[PIPE_SHADER_GEOMETRY];
     struct opengpu_joint_capture **link = &ctx->joint_captures;
     while (*link) {
         struct opengpu_joint_capture *capture = *link;
-        if (capture->gs == gs && capture->buffers == buffers &&
+        if (capture->stage == stage && capture->kind == kind && capture->buffers == buffers &&
+            !memcmp(&capture->program, program, sizeof(*program)) &&
             !memcmp(capture->targets, ctx->joint_targets, buffers * sizeof(capture->targets[0])))
             break;
         link = &capture->next;
@@ -1751,12 +1754,12 @@ static struct opengpu_joint_capture **joint_feedback_slot(struct opengpu_context
 }
 
 static struct opengpu_joint_capture *create_joint_feedback_capture(struct opengpu_context *ctx,
-    const struct opengpu_native_five_description *shader)
+    const struct opengpu_native_five_stage *stage, const struct opengpu_native_five_feedback *feedback,
+    const struct drm_opengpu_native_program_view *program, unsigned kind)
 {
-    const struct opengpu_native_five_feedback *feedback = &shader->feedback;
     struct pipe_opengpu_screen *screen = opengpu_screen_gpu(ctx->base.screen);
     struct drm_opengpu_joint_feedback_layout layout = {
-        .program = shader->code[PIPE_SHADER_GEOMETRY], .kind = shader->geometry.layout.output_topology,
+        .program = *program, .kind = kind,
         .buffers = feedback->buffers,
         .flags = feedback->buffers == 1 ? OPENGPU_JOINT_FEEDBACK_INTERLEAVED : 0,
     };
@@ -1765,7 +1768,9 @@ static struct opengpu_joint_capture *create_joint_feedback_capture(struct opengp
     struct opengpu_joint_capture *capture = CALLOC_STRUCT(opengpu_joint_capture);
     if (!capture)
         return NULL;
-    capture->gs = ctx->joint_stages[PIPE_SHADER_GEOMETRY];
+    capture->stage = stage;
+    capture->program = *program;
+    capture->kind = kind;
     capture->buffers = feedback->buffers;
     for (unsigned i = 0; i < capture->buffers; i++) {
         struct pipe_stream_output_target *target = ctx->joint_targets[i];
@@ -1796,9 +1801,10 @@ fail:
 }
 
 static int prepare_joint_feedback_capture(struct opengpu_context *ctx,
-    const struct opengpu_native_five_description *shader)
+    const struct opengpu_native_five_stage *stage, const struct opengpu_native_five_feedback *feedback,
+    const struct drm_opengpu_native_program_view *program, unsigned kind)
 {
-    const unsigned buffers = shader->feedback.buffers;
+    const unsigned buffers = feedback->buffers;
     if (!buffers || buffers > ctx->joint_target_count) {
         errno = ENOTSUP;
         return -1;
@@ -1808,7 +1814,7 @@ static int prepare_joint_feedback_capture(struct opengpu_context *ctx,
             errno = EINVAL;
             return -1;
         }
-    struct opengpu_joint_capture **slot = joint_feedback_slot(ctx, buffers);
+    struct opengpu_joint_capture **slot = joint_feedback_slot(ctx, stage, program, kind, buffers);
     struct opengpu_joint_capture *capture = *slot;
     if (ctx->joint_capture != capture && pause_joint_feedback_capture(ctx))
         return -1;
@@ -1841,7 +1847,7 @@ static int prepare_joint_feedback_capture(struct opengpu_context *ctx,
         }
     }
     if (!capture) {
-        capture = create_joint_feedback_capture(ctx, shader);
+        capture = create_joint_feedback_capture(ctx, stage, feedback, program, kind);
         if (!capture)
             return -1;
         capture->next = *slot;
@@ -1888,7 +1894,7 @@ static void delete_joint_stage(struct opengpu_context *ctx, struct opengpu_nativ
         return;
     struct opengpu_joint_capture **link = &ctx->joint_captures;
     while (*link) {
-        if ((*link)->gs == shader)
+        if ((*link)->stage == shader)
             joint_feedback_remove(ctx, link);
         else
             link = &(*link)->next;
@@ -5753,7 +5759,8 @@ static void identify_sample_frame(struct opengpu_context *ctx, struct opengpu_na
 static int submit_sample_frame(struct opengpu_context *ctx, struct opengpu_native_sample_frame_request *request,
     const struct opengpu_native_tile_layout *tile, uint64_t primitives,
     const struct opengpu_native_binned_draw *draw, const struct drm_opengpu_native_layered_draw_plan *plan,
-    const struct opengpu_typed_fragment_state *state, const struct drm_opengpu_joint_texture_bindings *textures)
+    const struct opengpu_typed_fragment_state *state, const struct drm_opengpu_joint_texture_bindings *textures,
+    unsigned feedback_id, bool discard)
 {
     struct pipe_screen *screen = ctx->base.screen;
     const struct opengpu_native_sample_runtime *runtime = request->runtime;
@@ -5795,7 +5802,8 @@ static int submit_sample_frame(struct opengpu_context *ctx, struct opengpu_nativ
     const struct opengpu_native_sample_submit_sources submission = {
         .runtime = runtime, .job = &job, .frame = &encoded_frame, .draws = draw,
         .states = state, .plans = plan, .draw_count = !!draw, .state_count = 1, .out_syncobj = fence->syncobj,
-        .textures = textures,
+        .textures = textures, .feedback_id = feedback_id,
+        .feedback_flags = discard ? OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD : 0,
     };
     uint64_t sequence;
     if (opengpu_native_sample_graphics_submit(&ctx->base, &submission, &sequence))
@@ -5824,9 +5832,11 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     struct pipe_screen *screen = ctx->base.screen;
     const struct opengpu_native_sample_runtime *runtime = opengpu_screen_sample_runtime(screen);
     const struct opengpu_shader *vs = ctx->sample_shaders[0], *fs = ctx->sample_shaders[1];
+    const bool feedback = ctx->joint_target_count != 0;
     if (!draw->count || !info->instance_count)
         return 0;
     if (!runtime || !vs || !fs || ctx->joint_stages[PIPE_SHADER_GEOMETRY] ||
+        (feedback && (!vs->joint || !vs->joint->linked || !vs->joint->feedback.buffers)) ||
         (info->index_size && info->primitive_restart &&
          info->restart_index != BITFIELD_MASK(8u * MIN2(info->index_size, 4u)))) {
         errno = ENOTSUP;
@@ -5835,8 +5845,8 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     const struct tgsi_token *vs_tokens = vs->joint ? vs->joint->tokens : vs->sample_tokens;
     const struct tgsi_token *fs_tokens = fs->joint ? fs->joint->tokens : fs->sample_tokens;
     struct opengpu_native_joint_raster raster;
-    bool discard;
-    int status = capture_joint_raster(ctx, &raster, false, true, &discard);
+    bool discard = false;
+    int status = capture_joint_raster(ctx, &raster, feedback, true, &discard);
     if (status)
         return status < 0 ? -1 : 0;
     struct opengpu_native_sample_frame_request frame_request = {.runtime = runtime};
@@ -5912,9 +5922,16 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     struct drm_opengpu_joint_texture_bindings textures = {0};
     if (capture_sample_textures(ctx, &textures))
         goto done;
-    status = submit_sample_frame(ctx, &frame_request, &tile, primitives, &encoding.draw, &plan, &encoding.state,
-        textures.count ? &textures : NULL);
+    const unsigned kind = info->mode == PIPE_PRIM_POINTS ? 0 : info->mode <= PIPE_PRIM_LINE_STRIP ? 1 : 2;
+    if (feedback)
+        status = prepare_joint_feedback_capture(ctx, vs->joint, &vs->joint->feedback,
+            &sources.programs[PIPE_SHADER_VERTEX], kind);
+    if (!feedback || !status)
+        status = submit_sample_frame(ctx, &frame_request, &tile, primitives, &encoding.draw, &plan, &encoding.state,
+            textures.count ? &textures : NULL, feedback ? ctx->joint_capture->id : 0, discard);
     free((void *)(uintptr_t)textures.bindings);
+    if (!status && feedback)
+        status = joint_feedback_checkpoint(ctx, ctx->joint_capture);
 
 done:
     {
@@ -6081,7 +6098,8 @@ static int submit_joint_draw(struct opengpu_context *ctx, const struct pipe_draw
         if (allocate_joint_view(screen, bytes[i], work[i]))
             goto done;
     if (feedback) {
-        if (prepare_joint_feedback_capture(ctx, shader))
+        if (prepare_joint_feedback_capture(ctx, ctx->joint_stages[PIPE_SHADER_GEOMETRY], &shader->feedback,
+                &shader->code[PIPE_SHADER_GEOMETRY], shader->geometry.layout.output_topology))
             goto done;
         request.feedback_id = ctx->joint_capture->id;
         request.feedback_discard = discard;
@@ -6188,10 +6206,11 @@ static void draw_vbo(struct pipe_context *pipe,
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     else if (info->mode == PIPE_PRIM_PATCHES) {
         body = draw_joint_patches;
-    } else if (ctx->joint_target_count || ctx->joint_feedback_error) {
-        reject("joint stream output requires PATCHES");
+    } else if (ctx->joint_feedback_error || (ctx->joint_target_count &&
+        !pipe_opengpu_screen_native_vertex_feedback(opengpu_screen_gpu(pipe->screen)))) {
+        reject("ordinary stream output requires protected vertex feedback");
         body = NULL;
-    } else if (uses_native_sample_draw(ctx, info)) {
+    } else if (ctx->joint_target_count || uses_native_sample_draw(ctx, info)) {
         body = draw_native_samples;
     }
     if (!body)
@@ -6440,7 +6459,7 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
     struct opengpu_typed_fragment_state state;
     opengpu_native_fragment_state_init(&state, request.frame.context, request.frame.pass,
         request.frame.generation, 0, runtime->limits.engines, tile.sample_mode);
-    return submit_sample_frame(ctx, &request, &tile, 0, NULL, NULL, &state, NULL);
+    return submit_sample_frame(ctx, &request, &tile, 0, NULL, NULL, &state, NULL, 0, false);
 
 unsupported:
     errno = EOPNOTSUPP;

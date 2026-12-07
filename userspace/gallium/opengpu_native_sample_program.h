@@ -32,6 +32,7 @@ struct opengpu_native_sample_submit_sources {
     const struct drm_opengpu_native_layered_draw_plan *plans;
     const struct drm_opengpu_joint_texture_bindings *textures;
     unsigned draw_count,state_count,in_syncobj,out_syncobj;
+    unsigned feedback_id, feedback_flags;
 };
 int opengpu_native_sample_graphics_submit(struct pipe_context *,const struct opengpu_native_sample_submit_sources *,uint64_t *);
 #endif
