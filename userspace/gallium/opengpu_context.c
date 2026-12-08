@@ -5084,10 +5084,10 @@ static int capture_native_blend(const struct pipe_rt_blend_state *rt, unsigned a
 }
 #undef NATIVE_BLEND_SHIFT
 
-static unsigned attachmentless_frame_samples(const struct opengpu_context *ctx)
+static unsigned attachmentless_frame_samples(const struct opengpu_context *ctx, unsigned max_layers)
 {
     const unsigned samples = ctx->attachmentless_samples;
-    if (ctx->attachmentless_layers > 1 || (samples != 1 && samples != 2 && samples != 4))
+    if (ctx->attachmentless_layers > max_layers || (samples != 1 && samples != 2 && samples != 4))
         return 0;
     return samples;
 }
@@ -5098,7 +5098,7 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
     struct opengpu_native_joint_blend *blend_state, struct opengpu_native_tile_layout *tile)
 {
     const struct opengpu_native_fragment_metadata_v2 *fragment = &shader->fragment.metadata;
-    const unsigned attachmentless_samples = attachmentless_frame_samples(ctx);
+    const unsigned attachmentless_samples = attachmentless_frame_samples(ctx, 1);
     if (!ctx->width || !ctx->height ||
         (!attachmentless_samples && ((ctx->dsa.depth_enabled && !ctx->zsbuf) ||
             ctx->dsa.stencil[0].enabled || ctx->dsa.stencil[1].enabled)) ||
@@ -5779,9 +5779,10 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
         request->source_pitch[4] = frame->attachments[4].image.gem.bytes;
     }
     if (!frame->samples) {
-        frame->samples = attachmentless_frame_samples(ctx);
+        frame->samples = attachmentless_frame_samples(ctx, OPENGPU_GALLIUM_TEXTURE_ARRAY_LAYERS);
         if (!frame->samples)
             goto unsupported;
+        request->attachmentless_layers = ctx->attachmentless_layers;
     }
     const bool center_coverage = frame->samples > 1 && !ctx->rast.multisample;
     if ((center_coverage && !opengpu_native_sample_center_coverage(&runtime->limits)) ||

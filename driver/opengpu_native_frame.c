@@ -252,11 +252,12 @@ static int encode_image(struct opengpu_native_frame_encoding *e,
 }
 
 static int frame_encode(const struct opengpu_native_frame_request *r,
-    struct opengpu_native_frame_encoding *out, int layered,
+    struct opengpu_native_frame_encoding *out, unsigned layers,
     const uint64_t source_pitch[6], const uint64_t resolve_pitch[6],
     const struct opengpu_native_frame_limits *typed)
 {
     if (!r || !out || (typed?r->caps!=NULL:!r->caps)) return -EINVAL;
+    const int layered = layers != 0;
     struct opengpu_native_frame_limits limits;
     int error;
     if(typed){if(layered || !limits_valid(typed))return -EINVAL;limits=*typed;}
@@ -279,10 +280,12 @@ static int frame_encode(const struct opengpu_native_frame_request *r,
     w[1] = OPENGPU_NATIVE_BINNED_FRAME_BYTES;
     w[2] = layered ? OPENGPU_NATIVE_LAYERED_FRAME_VERSION : OPENGPU_NATIVE_BINNED_VERSION;
     if (layered) {
-        if (!source_pitch || !resolve_pitch) return -EINVAL;
+        if (!source_pitch || !resolve_pitch || layers > 256) return -EINVAL;
         w[OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_VERSION_WORD] = 1;
-        w[OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_LAYERS_WORD] = 1;
+        w[OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_LAYERS_WORD] = layers;
         for (unsigned i = 0; i < 6; ++i) {
+            if (layers > 1 && !empty_attachment(&r->attachments[i]))
+                return -EINVAL;
             if (source_pitch[i] > (UINT64_C(1) << 32) || resolve_pitch[i] > (UINT64_C(1) << 32) ||
                 (source_pitch[i] && !r->attachments[i].image.gem.handle) ||
                 (resolve_pitch[i] && !r->attachments[i].resolve.gem.handle)) return -EINVAL;
@@ -383,9 +386,9 @@ int opengpu_native_frame_encode(const struct opengpu_native_frame_request *r,
 { return frame_encode(r, out, 0, NULL, NULL, NULL); }
 
 int opengpu_native_frame_encode_gnc5(const struct opengpu_native_frame_request *r,
-    const uint64_t source_pitch[6], const uint64_t resolve_pitch[6],
+    unsigned layers, const uint64_t source_pitch[6], const uint64_t resolve_pitch[6],
     struct opengpu_native_frame_encoding *out)
-{ return frame_encode(r, out, 1, source_pitch, resolve_pitch, NULL); }
+{ return frame_encode(r, out, layers ? layers : 1, source_pitch, resolve_pitch, NULL); }
 #undef W
 #undef FIELD
 

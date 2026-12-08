@@ -215,7 +215,7 @@ int opengpu_native_sample_frame_encode(const struct opengpu_native_sample_frame_
 {
     if(!r || !out || opengpu_native_sample_runtime_validate(r->runtime) || !r->frame.caps ||
         memcmp(r->frame.caps,&r->runtime->limits.frame,sizeof(*r->frame.caps)))return -EINVAL;
-    return opengpu_native_frame_encode_gnc5(&r->frame,r->source_pitch,r->resolve_pitch,out);
+    return opengpu_native_frame_encode_gnc5(&r->frame,r->attachmentless_layers,r->source_pitch,r->resolve_pitch,out);
 }
 static bool view_valid(const struct drm_opengpu_compute_uniform_view *view)
 {

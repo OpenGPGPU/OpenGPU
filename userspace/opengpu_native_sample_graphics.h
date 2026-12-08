@@ -30,6 +30,8 @@ int opengpu_native_sample_runtime_validate(const struct opengpu_native_sample_ru
 struct opengpu_native_sample_frame_request {
     const struct opengpu_native_sample_runtime *runtime;
     struct opengpu_native_frame_request frame;
+    /* Zero encodes one layer. A larger value requires no attachments. */
+    unsigned attachmentless_layers;
     /* Explicit single-layer byte pitches, including canonical zero for unused
      * or non-advancing planes. No allocation extent or private VA is inferred. */
     uint64_t source_pitch[6], resolve_pitch[6];
