@@ -332,6 +332,8 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_GATHER (1ull << 60)
 /* Checked compute texture views can carry protected sampler border colors. */
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_TEXTURE_BORDER (1ull << 61)
+/* Checked compute texture views support explicit multisample fetches. */
+#define OPENGPU_DRIVER_FEATURE_COMPUTE_MULTISAMPLE_TEXTURES (1ull << 62)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u
@@ -650,16 +652,17 @@ struct drm_opengpu_compute_textures {
     __u32 view_count;
     union { __u32 pad; __u32 version; };
 };
-/* Version 2 uses compact entries. The API unit is independent of the
- * private table index and resource slot. The usual compute texture resource
- * bindings remain read-only until completion. */
+/* Version 2 uses compact entries. The API unit is independent of the private
+ * table index and resource slot. Bindings remain read-only until completion.
+ * With COMPUTE_MULTISAMPLE_TEXTURES, targets 6 and 7 use one level at LOD zero
+ * with an explicit sample count and sample pitch. */
 #define OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION 2u
 struct drm_opengpu_compute_checked_texture_view {
     __u32 unit, pad;
     struct drm_opengpu_compute_texture_view view;
 };
 /* Version 3 appends optional sampler colors to each compact entry. Absent
- * colors and reserved fields are zero. Buffer views cannot carry a color. */
+ * colors and reserved fields are zero. Buffer and multisample views have no sampler color. */
 #define OPENGPU_COMPUTE_TEXTURE_BORDER_VERSION 3u
 #define OPENGPU_COMPUTE_TEXTURE_HAS_BORDER_COLOR (1u << 0)
 struct drm_opengpu_compute_texture_border {

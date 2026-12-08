@@ -1155,6 +1155,12 @@ int pipe_opengpu_screen_compute_gather(const struct pipe_opengpu_screen *screen)
         (screen->driver_features & OPENGPU_DRIVER_FEATURE_COMPUTE_GATHER);
 }
 
+int pipe_opengpu_screen_compute_multisample_textures(const struct pipe_opengpu_screen *screen)
+{
+    return pipe_opengpu_screen_compute_checked_textures(screen) &&
+        (screen->driver_features & OPENGPU_DRIVER_FEATURE_COMPUTE_MULTISAMPLE_TEXTURES);
+}
+
 int pipe_opengpu_screen_compute_texture_border(const struct pipe_opengpu_screen *screen)
 {
     return pipe_opengpu_screen_compute_gather(screen) &&
@@ -1438,15 +1444,21 @@ static int pack_compute_texture_views(const struct pipe_opengpu_screen *screen,
             }
             if (memcmp(&expected, &v->view, sizeof(expected))) goto invalid;
         } else {
-            if (!checked || !pipe_opengpu_screen_compute_gather(screen)) { errno = ENOTSUP; return -1; }
+            const bool multisample = v->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS ||
+                v->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY;
+            if (!checked || !(multisample ? pipe_opengpu_screen_compute_multisample_textures(screen) :
+                                            pipe_opengpu_screen_compute_gather(screen))) {
+                errno = ENOTSUP; return -1;
+            }
             /* The kernel derives the protected mip records and validates
              * the complete view against this retained allocation. */
             if (v->view.slot != 3 + i || v->view.pad || !v->view.level_count ||
                 v->view.level_count > sizeof(v->view.levels) / sizeof(v->view.levels[0]) ||
+                (multisample ? (v->border.flags || v->view.level_count != 1) :
                 (v->view.target != OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D &&
                  v->view.target != OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY &&
                  v->view.target != OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE &&
-                 v->view.target != OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY)) goto invalid;
+                 v->view.target != OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY))) goto invalid;
         }
         if (checked) {
             const struct drm_opengpu_compute_checked_texture_view entry = {.unit = i, .view = v->view};

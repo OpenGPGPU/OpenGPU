@@ -110,15 +110,15 @@ static inline bool opengpu_native_indexed_blend_supported(
 /* GTX1 advertises the optional GTO1 aperture before the driver reads it. */
 static inline u32 opengpu_native_texture_operation_discovery(
     bool native_preflight, unsigned long long mmio_bytes, void *context,
-    u32 (*read_reg)(void *, u32), bool *gather)
+    u32 (*read_reg)(void *, u32), bool *gather, bool *multisample_fetch)
 {
     const u32 texture = OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITIES;
     const u32 operations = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITIES;
     const u32 sample = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_SAMPLE;
     const u32 fetch = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPTURED_FETCH;
     const u32 multisample = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_MULTISAMPLE_FETCH;
-    const u32 gather_functions = (1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_PARAMETERS) |
-        (1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_GATHER);
+    const u32 parameters = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_PARAMETERS;
+    const u32 gather_function = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_GATHER;
     const u32 interleaved = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_INTERLEAVED_MULTISAMPLE;
     const u32 packed_stencil = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_PACKED_STENCIL;
 
@@ -128,6 +128,8 @@ static inline u32 opengpu_native_texture_operation_discovery(
 
     if (gather)
         *gather = false;
+    if (multisample_fetch)
+        *multisample_fetch = false;
     if (native_preflight && read_reg &&
         mmio_bytes >= operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS &&
         read_reg(context, texture) == OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_MAGIC &&
@@ -143,10 +145,14 @@ static inline u32 opengpu_native_texture_operation_discovery(
             read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_VECTOR_FUNCTIONS_WORD);
         if (!(functions & sample))
             return 0;
-        if (gather)
-            *gather = (functions & gather_functions) == gather_functions &&
-                (read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_PARAMETER_PAIRS_WORD) &
-                 0xffu) == 0xffu;
+        if ((gather || multisample_fetch) && (functions & parameters) &&
+            (read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_PARAMETER_PAIRS_WORD) &
+             0xffu) == 0xffu) {
+            if (gather)
+                *gather = !!(functions & gather_function);
+            if (multisample_fetch)
+                *multisample_fetch = !!(functions & multisample);
+        }
         u32 features = read_reg(context, operations +
             4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_FEATURES_WORD) & supported_features;
         if (!(functions & multisample))
@@ -167,7 +173,7 @@ static inline u32 opengpu_native_texture_operation_features(
     bool native_preflight, unsigned long long mmio_bytes, void *context,
     u32 (*read_reg)(void *, u32))
 {
-    return opengpu_native_texture_operation_discovery(native_preflight, mmio_bytes, context, read_reg, 0);
+    return opengpu_native_texture_operation_discovery(native_preflight, mmio_bytes, context, read_reg, 0, 0);
 }
 
 static inline bool opengpu_native_fixed_depth_filtering_supported(

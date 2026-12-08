@@ -536,9 +536,10 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
     if (opengpu_gallium_color_texture_attachment_format(format, target, sample_count,
             storage_sample_count, bindings) && opengpu_screen_fragment_textures(screen))
         return true;
-    if (sample_count > 1 && opengpu_screen_joint_textures(screen) &&
+    if (sample_count > 1 &&
         opengpu_gallium_sampled_multisample_format(format, target, sample_count, storage_sample_count, bindings))
-        return sample_count <= opengpu_screen_joint_frame_limits(screen)->samples;
+        return pipe_opengpu_screen_compute_multisample_textures(oscreen(screen)->gpu) ||
+            (opengpu_screen_joint_textures(screen) && sample_count <= opengpu_screen_joint_frame_limits(screen)->samples);
     const bool compute_sampler = pipe_opengpu_screen_compute_gather(oscreen(screen)->gpu) &&
         (bindings & PIPE_BIND_SAMPLER_VIEW) && !(bindings & ~(PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR)) &&
         (target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY ||

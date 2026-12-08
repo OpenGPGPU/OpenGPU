@@ -91,7 +91,7 @@ static int compute_mmio_disable_mmu(struct opengpu_device *);
 #define OPENGPU_MMU_TEST_DISABLE_MMU(g) compute_mmio_disable_mmu(g)
 #define OPENGPU_MMU_TEST_HW_EXTRA \
     bool clip_depth,sampler_nearest,pixel_center,sampler_axis_wrap,sampler_biased_clamp,sampler_mirrored_repeat,viewport,depth_range,constant_blend; \
-    bool native_texture_gather; \
+    bool native_texture_gather,native_texture_multisample; \
     bool compute_texture_transport,compute_storage_transport,compute_image_transport,compute_counter_transport,compute_uniform_transport,compute_indirect_transport; \
     u32 compute_resource_flags,shader_config,native_raster_line_width; \
     struct opengpu_compute_local_limits compute_local_limits; \
@@ -360,7 +360,7 @@ static u32 compute_texture_profile_read(void *opaque, u32 address)
 }
 int compute_host_enable_checked_gather(struct compute_host_session *s, uint32_t *words, size_t count)
 {
-    bool preflight = false, gather = false;
+    bool preflight = false, gather = false, multisample = false;
     if (!s || s->context || !words ||
         count != OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_WORDS + OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS ||
         !opengpu_compute_checked_textures_supported(s->gpu.hw.compute_resource_flags,
@@ -368,10 +368,14 @@ int compute_host_enable_checked_gather(struct compute_host_session *s, uint32_t 
         !opengpu_read_native_preflight_support(compute_profile_read(s, GPU_REG_ID),
             s->gpu.hw.compute_resource_flags, s->gpu.hw.capabilities, 0x1000, s, compute_profile_read, &preflight))
         return -EINVAL;
-    opengpu_native_texture_operation_discovery(preflight, 0x1000, words, compute_texture_profile_read, &gather);
+    const u32 features = opengpu_native_texture_operation_discovery(preflight, 0x1000, words,
+        compute_texture_profile_read, &gather, &multisample);
     if (!gather)
         return -EOPNOTSUPP;
     s->gpu.hw.native_texture_gather = true;
+    s->gpu.hw.native_texture_multisample = multisample;
+    s->gpu.hw.native_interleaved_multisample =
+        !!(features & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_INTERLEAVED_MULTISAMPLE);
     return 0;
 }
 struct compute_host_session *compute_host_open_indirect(const struct compute_host_profile_word *words,size_t count)

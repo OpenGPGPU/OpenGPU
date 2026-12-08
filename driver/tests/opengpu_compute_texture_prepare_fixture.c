@@ -21,7 +21,9 @@ struct dma_resv { int unused; };
 struct drm_gem_object { struct dma_resv *resv; bool foreign; struct drm_gem_object *wrapped; };
 struct opengpu_resource_binding { struct drm_gem_object *object; u64 dma, va, size; u32 type; };
 struct opengpu_render_context { struct { bool enabled; } vm; struct opengpu_resource_binding *bindings[OPENGPU_MAX_COMPUTE_TEXTURE_RESOURCE_SLOTS]; };
-struct opengpu_device { struct { u32 compute_resource_flags, capabilities; bool compute_texture_transport, native_compressed_texture_formats, native_packed_stencil, native_texture_gather; } hw; };
+struct opengpu_device { struct { u32 compute_resource_flags, capabilities;
+    bool compute_texture_transport, native_compressed_texture_formats, native_packed_stencil, native_texture_gather;
+    bool native_texture_multisample, native_interleaved_multisample; } hw; };
 struct opengpu_sched_dep { struct drm_gem_object *object; int wait_usage, signal_usage; };
 static struct opengpu_resource_binding *opengpu_binding_lookup(struct opengpu_render_context *c, u32 slot, u32 type)
 { return slot && slot<=OPENGPU_MAX_COMPUTE_TEXTURE_RESOURCE_SLOTS && c->bindings[slot-1] && c->bindings[slot-1]->type==type ? c->bindings[slot-1] : NULL; }
@@ -63,6 +65,28 @@ int main(void)
     texture.va=0xa0400000; p->views[0].pad=1;
     assert(opengpu_compute_prepare_texture_views(p,1,&ctx,&kernarg,&gpu)==-EINVAL);
     p->views[0].pad=0; p->views[0].levels[0].offset=(1ULL<<32);
+    assert(opengpu_compute_prepare_texture_views(p,1,&ctx,&kernarg,&gpu)==-EINVAL);
+    p->views[0] = (struct drm_opengpu_compute_texture_view) {
+        .slot=1, .target=OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY,
+        .format=OPENGPU_TEXTURE_FORMAT_RGBA8, .width=2, .height=3, .depth=1, .layers=2, .level_count=1,
+        .levels={{.offset=64, .width=2, .height=3, .depth=1, .layers=2, .row_pitch=64,
+                  .block_bytes=4, .samples=4, .sample_pitch=192, .layer_pitch=768}},
+    };
+    assert(opengpu_compute_prepare_texture_views(p,1,&ctx,&kernarg,&gpu)==-EOPNOTSUPP);
+    gpu.hw.native_texture_multisample = true;
+    assert(opengpu_compute_prepare_texture_views(p,1,&ctx,&kernarg,&gpu)==0);
+    assert(p->resolved[0][0].samples==4 && p->resolved[0][0].sample_pitch==192 &&
+           !p->resolved[0][0].slice_pitch && p->resolved[0][0].base==texture.va+64);
+    p->views[0].levels[0].sample_pitch = 128;
+    assert(opengpu_compute_prepare_texture_views(p,1,&ctx,&kernarg,&gpu)==-EINVAL);
+    p->views[0].levels[0].sample_pitch = 0;
+    assert(opengpu_compute_prepare_texture_views(p,1,&ctx,&kernarg,&gpu)==-EOPNOTSUPP);
+    gpu.hw.native_interleaved_multisample = true;
+    assert(opengpu_compute_prepare_texture_views(p,1,&ctx,&kernarg,&gpu)==0);
+    p->views[0].levels[0].row_pitch = 8;
+    assert(opengpu_compute_prepare_texture_views(p,1,&ctx,&kernarg,&gpu)==-EINVAL);
+    p->views[0].levels[0].row_pitch = 64;
+    p->views[0].levels[0].sample_pitch = 1ULL << 32;
     assert(opengpu_compute_prepare_texture_views(p,1,&ctx,&kernarg,&gpu)==-EINVAL);
     {
         struct dma_resv wide_resv[32] = {{0}};

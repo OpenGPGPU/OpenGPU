@@ -36,7 +36,7 @@ static int shared_barrier_mask_case, workgroup_barrier_case;
 static int capture_only,expect_image_source_fault,uniform_case,dynamic_case,address_case,counter_case,counter_dynamic,counter_coexist,p12_counter_coexist,p12_shared_coexist,p12_texture_coexist,p12_combined_coexist;
 static unsigned image_permission_fault;
 static unsigned image_reset;
-static bool checked_gather, checked_gather_border;
+static bool checked_gather, checked_gather_border, checked_gather_msaa;
 static unsigned storage_view_failure,expect_storage_fault,expect_image_write_fault;
 static int expect_compute_failure(void){return expect_image_source_fault || image_permission_fault || storage_view_failure || expect_storage_fault || expect_image_write_fault;}
 static unsigned dynamic_operation,dynamic_signed;
@@ -167,17 +167,23 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
  if(request==DRM_IOCTL_OPENGPU_COMPUTE_RESOURCES){struct drm_opengpu_compute_resources copy=*(struct drm_opengpu_compute_resources *)arg;
   if(checked_gather) {
    assert(copy.version==(checked_gather_border ? OPENGPU_COMPUTE_TEXTURE_BORDER_VERSION :
-                         OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION) && copy.view_count==3 && copy.views);
+                         OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION) &&
+          copy.view_count==(checked_gather_msaa ? 5u : 3u) && copy.views);
    if(checked_gather_border) {
     const struct drm_opengpu_compute_checked_texture_border_view *views=(const void *)(uintptr_t)copy.views;
-    struct drm_opengpu_compute_checked_texture_border_view invalid[3];
+    struct drm_opengpu_compute_checked_texture_border_view invalid[5];
     assert(!views[0].border.flags && views[1].border.flags==OPENGPU_COMPUTE_TEXTURE_HAS_BORDER_COLOR &&
            views[1].border.color_int[1]==191 && !views[2].border.flags);
-    memcpy(invalid,views,sizeof(invalid));
+    memcpy(invalid,views,copy.view_count*sizeof(*invalid));
     invalid[2].border=views[1].border;
     struct drm_opengpu_compute_resources wrong=copy;
     wrong.views=(uintptr_t)invalid;
     assert(compute_host_submit_resources(session,&wrong)==-EINVAL);
+    if (checked_gather_msaa) {
+     invalid[2]=views[2];
+     invalid[3].border=views[1].border;
+     assert(compute_host_submit_resources(session,&wrong)==-EINVAL);
+    }
    }
   } else {
    assert(texture_publication_case && copy.view_count==1 && copy.views);
@@ -507,7 +513,8 @@ int main(int argc,char **argv)
  }
  const char *address_names[]={"shared-address-add","shared-address-cas-match","shared-address-cas-miss"};
  for(unsigned i=0;i<3;i++)if(!strcmp(argv[4],address_names[i])){address_case=1;address_kind=i;}
- checked_gather_border=!strcmp(argv[4],"checked-gather-border");
+ checked_gather_msaa=!strcmp(argv[4],"checked-gather-msaa");
+ checked_gather_border=checked_gather_msaa || !strcmp(argv[4],"checked-gather-border");
  checked_gather=checked_gather_border || !strcmp(argv[4],"checked-gather");
  assert(storage_case || publication_case || image_publication_case || texture_publication_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || counter_case || loop_case || uniform_case || dynamic_case || address_case || p12_shared_coexist || p12_texture_coexist || checked_gather || !strcmp(argv[4],"shared"));
  directory=argv[2];FILE *f=fopen(argv[1],"rb");assert(f);
@@ -559,7 +566,7 @@ int main(int argc,char **argv)
  if(!cs){fprintf(stderr,"create_compute_state failed errno=%d req_local=%u case=%s\n",errno,(unsigned)state.req_local_mem,argv[4]);abort();}
  p->bind_compute_state(p,cs);
  struct pipe_resource *output[4]={0};
- const unsigned storage_bytes=checked_gather?64:8192;
+ const unsigned storage_bytes=checked_gather ? checked_gather_storage_bytes() : 8192;
  for(unsigned binding=0;binding<(checked_gather?2u:4u);binding++){output[binding]=mixed_case && !binding?mixed_target_buffer(s):buffer(s,storage_bytes);assert(output[binding]);
   output_handles[binding]=pipe_opengpu_resource_handle(opengpu_resource(output[binding])->gpu);
   uint32_t *data=pipe_opengpu_resource_map(opengpu_resource(output[binding])->gpu);for(unsigned i=0;i<storage_bytes/4;i++)data[i]=0xdeadbeefu;}

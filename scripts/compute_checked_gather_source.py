@@ -3,7 +3,7 @@ import struct
 
 from compute_counter_source import translate
 from compute_indirect_oracle import executable_physical
-from compute_owner_cases import CHECKED_GATHER_BORDER_CASE, CHECKED_GATHER_CASES
+from compute_owner_cases import CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_MSAA_CASE
 from compute_owner_oracle import allocation_window, verify_byte_changes
 from compute_owner_protocol import required_flags, uint
 
@@ -18,28 +18,39 @@ def require(value, error):
 
 def views(memory, description):
     required_flags(description, dict(schema=SCHEMA))
-    require(description.get('sourceCase') in CHECKED_GATHER_CASES, 'unknown gather source case')
-    offset = 2 if description['sourceCase'] == CHECKED_GATHER_BORDER_CASE else 1
+    case = description.get('sourceCase')
+    require(case in CHECKED_GATHER_CASES, 'unknown gather source case')
+    multisample = case == CHECKED_GATHER_MSAA_CASE
+    offset = 1 if case == CHECKED_GATHER_CASE else 2
+    storage_bytes = 128 if multisample else 64
+    sizes = (128, 128, 32, 512, 512) if multisample else (128, 128, 32)
     buffers, textures = description.get('buffers'), description.get('textures')
-    require(type(buffers) is list and len(buffers) == 2 and type(textures) is list and len(textures) == 3,
-            'gather requires the two original SSBOs and three original textures')
-    require(len({view['allocationPhysical'] for view in (*buffers, *textures)}) == 5,
+    require(type(buffers) is list and len(buffers) == 2 and type(textures) is list and len(textures) == len(sizes),
+            'gather needs the original SSBOs and texture views')
+    require(len({view['allocationPhysical'] for view in (*buffers, *textures)}) == 2 + len(sizes),
             'gather lost a distinct original GEM')
-    params, output = (allocation_window(memory, view, 64, i) for i, view in enumerate(buffers))
-    sources = [allocation_window(memory, view, 128 if i < 2 else 32, i + 3)
-               for i, view in enumerate(textures)]
-    require(memory.read(params, 64) == struct.pack('<3i', 1, offset, 0) + GUARD * 13 and
-            memory.read(output, 64) == GUARD * 16, 'gather input or output guards differ')
+    params, output = (allocation_window(memory, view, storage_bytes, i) for i, view in enumerate(buffers))
+    sources = [allocation_window(memory, view, size, i + 3)
+               for i, (view, size) in enumerate(zip(textures, sizes, strict=True))]
+    require(memory.read(params, storage_bytes) == struct.pack('<3i', 1, offset, 0) + GUARD * (storage_bytes // 4 - 3) and
+            memory.read(output, storage_bytes) == GUARD * (storage_bytes // 4), 'gather input or output guards differ')
     for unit, source in enumerate(sources[:2]):
         for y in range(2):
             expected = b''.join(bytes((0xa5, 16 + 40 * unit + 7 * y + 3 * x, 0xa5, 0xa5)) for x in range(2))
             require(memory.read(source + y * 64, 8) == expected, 'original gather texels differ')
     require(memory.read(sources[2], 4) == struct.pack('<I', 0x13579bdf), 'original buffer texel differs')
-    return (params, output), sources
+    if multisample:
+        for lane in range(4):
+            expected = bytes((255 * (lane & 1), 255 * (lane >> 1), 0xa5, 0xa5))
+            require(memory.read(sources[3] + 128 * lane + 4, 4) == expected and
+                    memory.read(sources[4] + 128 * lane + 64, 4) == expected,
+                    'the original layer/sample values differ')
+    return (params, output), sources, storage_bytes
 
 
 def ready(memory, description, capture, wire):
-    (params, output), sources = views(memory, description)
+    (params, output), sources, storage_bytes = views(memory, description)
+    multisample = description['sourceCase'] == CHECKED_GATHER_MSAA_CASE
     cursor = 8
 
     def take(fmt):
@@ -59,7 +70,7 @@ def ready(memory, description, capture, wire):
     cursor += count * 8
     arg, arg_bytes = uint(description['kernargPhysical']), uint(description['kernargBytes'])
     require(take('<I') == (2,) and [take('<QQ') for _ in range(2)] ==
-            sorted(((arg, arg + arg_bytes), (output, output + 64))), 'gather writable views differ')
+            sorted(((arg, arg + arg_bytes), (output, output + storage_bytes))), 'gather writable views differ')
     require(take('<I') == (1,), 'gather expected the inactive graphics context')
     inactive, inactive_satp = take('<II')
     actions, = take('<I')
@@ -86,8 +97,9 @@ def ready(memory, description, capture, wire):
     require(0 < code_bytes <= 4096 and executable_physical(memory, satp, registers[0xcc]) == code,
             'gather shader is outside the original RX snapshot')
     opcodes = {word & 0xfe00007f for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))}
-    require({function << 26 | 0x0200002b for function in (5, 28, 62)} <= opcodes,
-            'gather shader lost buffer fetch, gather, or dynamic selection')
+    functions = (5, 28, 29, 62) if multisample else (5, 28, 62)
+    require({function << 26 | 0x0200002b for function in functions} <= opcodes,
+            'gather shader lost a required fetch, gather, or dynamic selection')
     context = uint(description['context'])
     storage = uint(description['storageRoot'])
     require(registers[0x424] == storage and registers[0x430] == context, 'gather storage owner differs')
@@ -101,11 +113,13 @@ def ready(memory, description, capture, wire):
     require(registers[0x484] == root and registers[0x488] == context and
             translate(memory, satp, root, 15) == physical, 'gather checked texture table differs')
     table = struct.unpack('<32I', memory.read(physical, 128))
-    require(table[:8] == (0x47585202, 128, 1, context, 0, 0, 2, 3) and
-            table[18:20] == (7, (1 << 7) | (2 << 14)), 'gather checked API mapping differs')
-    colored = description['sourceCase'] == CHECKED_GATHER_BORDER_CASE
+    count = len(sources)
+    map_words = (31, (1 << 7) | (2 << 14) | (3 << 21), 4) if multisample else (7, (1 << 7) | (2 << 14), 0)
+    require(table[:8] == (0x47585202, 128, 1, context, 0, 0, 2, count) and table[18:21] == map_words,
+            'gather checked API mapping differs')
+    colored = description['sourceCase'] != CHECKED_GATHER_CASE
     stride = 128 if colored else 64
-    require(table[16] == table[14] + 3 * stride and not table[17], 'gather sampler table extent differs')
+    require(table[16] == table[14] + count * stride and not table[17], 'gather sampler table extent differs')
     for unit in range(2):
         extended = colored and unit == 1
         size = 128 if extended else 64
@@ -127,22 +141,34 @@ def ready(memory, description, capture, wire):
         address = table[11] + unit * 128
         require(root <= address <= root + uint(description['textureBytes']) - 128, 'gather image escapes its table')
         image = struct.unpack('<32I', memory.read(translate(memory, satp, address, 15), 128))
-        target, fmt, extent = (0, 22, 128) if unit < 2 else (5, 14, 32)
         require(root <= image[19] <= root + description['textureBytes'] - 128, 'gather level escapes its table')
         level = struct.unpack('<32I', memory.read(translate(memory, satp, image[19], 15), 128))
-        shape = (2, 2, 1, 1, 64) if unit < 2 else (1, 1, 1, 1, 0)
+        if unit >= 3:
+            target, fmt, extent = (7 if unit == 3 else 6), 3, 512
+            shape = (2, 2, 1, 2 if unit == 3 else 1, 64)
+            payload = (4, 0, 0)
+            require(level[19:23] == (0, 0, 256 if unit == 3 else 0, 0) and
+                    level[30:32] == (2 if unit == 3 else 4, 128),
+                    'the protected multisample view changed its layer or sample pitch')
+        elif unit < 2:
+            target, fmt, extent, shape, payload = 0, 22, 128, (2, 2, 1, 1, 64), (4, 0, 0)
+        else:
+            target, fmt, extent, shape, payload = 5, 14, 32, (1, 1, 1, 1, 0), (4, 8, 32)
         require(image[:9] == (0x47584901, 128, 1, context, 0, 0, unit, target, fmt) and
                 level[:9] == (0x47584c01, 128, 1, context, 0, 0, 0, target, 0) and
-                level[13:18] == shape and level[24:27] == ((4, 0, 0) if unit < 2 else (4, 8, 32)) and
+                level[13:18] == shape and level[24:27] == payload and
                 translate(memory, satp, level[12], 15) == source and
                 translate(memory, satp, level[12] + extent - 1, 15) == source + extent - 1,
                 'gather image record lost the original protected view')
 
 
 def verify(initial, returned, description):
-    (_, output), _ = views(initial, description)
+    (_, output), _, _ = views(initial, description)
     # The first gather component selects i0,j1. The runtime +1 x offset
     # reads green at (1,1), while +2 reaches the configured border.
-    green = 191 if description['sourceCase'] == CHECKED_GATHER_BORDER_CASE else 66
+    green = 66 if description['sourceCase'] == CHECKED_GATHER_CASE else 191
     expected = struct.pack('<I', 0x13579bdf + green) * 4
+    if description['sourceCase'] == CHECKED_GATHER_MSAA_CASE:
+        one = 0x3f800000
+        expected += struct.pack('<8I', 0, one, 0, one, 0, 0, one, one) * 2
     verify_byte_changes(initial, returned, [(output, expected)])

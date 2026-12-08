@@ -100,16 +100,16 @@ static void test_fixed_depth_filtering(void)
     assert(!d.operation_reads);
     d.texture[3] ^= 1024u;
     assert(opengpu_native_fixed_depth_filtering_supported(true, 0x300, &d, read_texture_operations));
-    bool gather;
-    opengpu_native_texture_operation_discovery(true, 0x300, &d, read_texture_operations, &gather);
-    assert(gather);
+    bool gather, multisample;
+    opengpu_native_texture_operation_discovery(true, 0x300, &d, read_texture_operations, &gather, &multisample);
+    assert(gather && multisample);
     d.operations[4] ^= 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_GATHER;
-    opengpu_native_texture_operation_discovery(true, 0x300, &d, read_texture_operations, &gather);
-    assert(!gather);
+    opengpu_native_texture_operation_discovery(true, 0x300, &d, read_texture_operations, &gather, &multisample);
+    assert(!gather && multisample);
     d.operations[4] ^= 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_GATHER;
     d.operations[5] ^= 1u;
-    opengpu_native_texture_operation_discovery(true, 0x300, &d, read_texture_operations, &gather);
-    assert(!gather);
+    opengpu_native_texture_operation_discovery(true, 0x300, &d, read_texture_operations, &gather, &multisample);
+    assert(!gather && !multisample);
     d.operations[5] ^= 1u;
     for (unsigned int i = 0; i < 3; ++i) {
         d.operations[i] ^= 1u;
@@ -140,7 +140,9 @@ static void test_fixed_depth_filtering(void)
     assert(opengpu_native_texture_operation_features(true, 0x300, &d, read_texture_operations) == (64u | interleaved));
     for (unsigned int i = 3; i < 5; ++i) {
         d.operations[i] &= ~fetch_samples;
-        assert(opengpu_native_texture_operation_features(true, 0x300, &d, read_texture_operations) == 64u);
+        assert(opengpu_native_texture_operation_discovery(true, 0x300, &d, read_texture_operations,
+            &gather, &multisample) == 64u);
+        assert(gather && !multisample);
         d.operations[i] |= fetch_samples;
     }
     const u32 packed = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_PACKED_STENCIL;
