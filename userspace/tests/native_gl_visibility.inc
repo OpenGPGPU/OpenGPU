@@ -194,6 +194,9 @@ static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
             assert(mode <= 2 && (1u << mode) == visibility_fixture.attachmentless_samples);
             const struct opengpu_native_frame_resource *views = (const void *)(uintptr_t)request->resources;
             assert(request->plan_count == 1 && visibility_fixture.active);
+            assert(request->states && request->states_bytes == sizeof(struct opengpu_typed_fragment_state));
+            const struct opengpu_typed_fragment_state *state = (const void *)(uintptr_t)request->states;
+            assert(!state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_COLORMASK_WORD]);
             for (unsigned i = 0; i < request->resource_count; ++i) {
                 assert(views[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE);
                 assert(views[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_RESOLVE);
