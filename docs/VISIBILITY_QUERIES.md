@@ -251,7 +251,12 @@ shared executor. Set `BRIDGE` to the Docker argv JSON that starts
 `native-gl-vertex --attachmentless-live {ipc}/profile.bin {ipc}`. Use the
 same container name in the controller and bridge.
 
+Set `DUT` to a fresh directory, `FIRTOOL` to the pinned firtool executable,
+and `SRAM_SOURCE` to the checked-out SRAM submodule. Build and replay with:
+
 ```sh
+python3 -B scripts/prepare_joint_geometry_verilator.py --joint-sample-inputs \
+  --output "$DUT" --firtool "$FIRTOOL" --sram-source "$SRAM_SOURCE" --jobs 4
 python3 -B scripts/native_sample_owner_controller.py --public-gl-attachmentless \
   --executor "$DUT/verilator/model/native_product_driver" \
   --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
