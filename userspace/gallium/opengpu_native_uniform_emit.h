@@ -42,7 +42,7 @@ int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token
     const struct opengpu_native_fragment_reflection_v2 *,const struct opengpu_native_fragment_config_v2 *,
     struct opengpu_native_fragment_program_v2 *);
 struct opengpu_native_fragment_samplers {
-    uint32_t used, required, shadows;
+    uint32_t used, required, shadows, multisample;
     uint8_t targets[OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
 };
 /* In-memory ordinary ABI4/6 with checked uniforms and the full 128/16/4

@@ -225,7 +225,7 @@ extern "C" void graphics_uniform_destroy(void *p)
 
 extern "C" void *graphics_uniform_compile(const char *vs,const char *fs,const char *prefix)
 { return compile(vs,fs,prefix,false); }
-extern "C" void *graphics_uniform_compile_sampler_arrays(const char *vs,const char *fs)
+extern "C" void *graphics_uniform_compile_linked_nir(const char *vs,const char *fs)
 { return compile(vs,fs,nullptr,false,true); }
 extern "C" void *graphics_uniform_take_nir(void *p, unsigned stage)
 {

@@ -192,10 +192,13 @@ static enum pipe_texture_target direct_sampler_target(unsigned target)
     switch (target) {
     case TGSI_TEXTURE_1D: case TGSI_TEXTURE_SHADOW1D: return PIPE_TEXTURE_1D;
     case TGSI_TEXTURE_1D_ARRAY: case TGSI_TEXTURE_SHADOW1D_ARRAY: return PIPE_TEXTURE_1D_ARRAY;
-    case TGSI_TEXTURE_2D: case TGSI_TEXTURE_SHADOW2D: return PIPE_TEXTURE_2D;
-    case TGSI_TEXTURE_2D_ARRAY: case TGSI_TEXTURE_SHADOW2D_ARRAY: return PIPE_TEXTURE_2D_ARRAY;
+    case TGSI_TEXTURE_2D: case TGSI_TEXTURE_SHADOW2D: case TGSI_TEXTURE_2D_MSAA: return PIPE_TEXTURE_2D;
+    case TGSI_TEXTURE_2D_ARRAY: case TGSI_TEXTURE_SHADOW2D_ARRAY:
+    case TGSI_TEXTURE_2D_ARRAY_MSAA: return PIPE_TEXTURE_2D_ARRAY;
     case TGSI_TEXTURE_CUBE: case TGSI_TEXTURE_SHADOWCUBE: return PIPE_TEXTURE_CUBE;
+    case TGSI_TEXTURE_CUBE_ARRAY: case TGSI_TEXTURE_SHADOWCUBE_ARRAY: return PIPE_TEXTURE_CUBE_ARRAY;
     case TGSI_TEXTURE_3D: return PIPE_TEXTURE_3D;
+    case TGSI_TEXTURE_BUFFER: return PIPE_BUFFER;
     default: return PIPE_MAX_TEXTURE_TYPES;
     }
 }
@@ -706,6 +709,7 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     const unsigned function = gradients || shader_bias ? 4 : opengpu_checked_texture_emit_function(operation, target);
     const unsigned reference_channel = opengpu_checked_texture_reference_channel(target);
     const bool gather = function == OPENGPU_CHECKED_GATHER;
+    const bool multisample = opengpu_checked_texture_multisample(target);
     const unsigned source_count = gradients ? 4 : separate_bias ? 3 : opengpu_checked_texture_sources(operation);
     const struct tgsi_full_src_register *sampler = &in->Src[source_count - 1];
     const struct tgsi_full_src_register *coord = &in->Src[0];
@@ -726,16 +730,17 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         for (unsigned slot = first; slot < first + count; ++slot) {
             const uint32_t bit = UINT32_C(1) << slot;
             if ((bindings->used & bit) && (bindings->targets[slot] != pipe_target ||
-                !!(bindings->shadows & bit) != shadow))
+                !!(bindings->shadows & bit) != shadow || !!(bindings->multisample & bit) != multisample))
                 return -1;
             bindings->used |= bit;
             bindings->targets[slot] = pipe_target;
             if (shadow)
                 bindings->shadows |= bit;
+            if (multisample)
+                bindings->multisample |= bit;
         }
     }
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
-    const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
     const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
     const bool has_z = opengpu_checked_texture_cube(target) || target == TGSI_TEXTURE_3D;
     const bool array = opengpu_checked_texture_array(target);
