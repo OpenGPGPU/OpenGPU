@@ -55,6 +55,7 @@ static bool ordinary_compressed_recovery;
 static int compressed_format_set = -1;
 static struct joint_compressed_view_expectation compressed_views[ARRAY_SIZE(stages)];
 static unsigned ordinary_syncobj, ordinary_waits;
+static int attachmentless_patch_sample_mode = -1;
 static struct opengpu_native_sample_runtime sample_profile;
 static struct {
     unsigned sample_mode, fragment_version, interpolation_version, raster_mask, color[2], depth, vertex, indices;
@@ -217,6 +218,14 @@ static int submit_geometry(unsigned long request, void *argument)
         assert(!native_kernel_syncobj_register(session, draw->joint.out_syncobj));
     } else if (ordinary_session) {
         assert(!ordinary_syncobj && live_sync[draw->joint.out_syncobj]);
+        if (attachmentless_patch_sample_mode >= 0) {
+            const struct opengpu_native_binned_frame *frame = (const void *)(uintptr_t)draw->joint.frame;
+            const struct opengpu_native_frame_resource *resources = (const void *)(uintptr_t)draw->joint.resources;
+            assert(frame->words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE_WORD] ==
+                (unsigned)attachmentless_patch_sample_mode);
+            for (unsigned i = 0; i < draw->joint.resource_count; ++i)
+                assert(resources[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE);
+        }
         if (ordinary_indexed_blend)
             check_indexed_blend(&draw->joint);
         if (ordinary_advanced_blend)
@@ -1405,6 +1414,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     assert(!screen->resource_create(screen, &mipmapped));
     const enum pipe_format blended_formats[] = {PIPE_FORMAT_R32G32B32A32_FLOAT, PIPE_FORMAT_R8G8B8A8_SRGB,
         PIPE_FORMAT_R32G32B32A32_UINT, PIPE_FORMAT_R32G32B32A32_UINT};
+    const bool attachmentless = attachmentless_patch_sample_mode >= 0;
     struct pipe_framebuffer_state framebuffers[2];
     const unsigned framebuffer_count = ordinary_compressed_recovery ? 2 : 1;
     char filename[4096];
@@ -1420,7 +1430,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     for (unsigned record = 0; record < framebuffer_count; ++record) {
         struct pipe_framebuffer_state *framebuffer = &framebuffers[record];
         *framebuffer = (struct pipe_framebuffer_state){.width = WIDTH, .height = HEIGHT,
-            .samples = image_templ.nr_samples, .nr_cbufs = advanced_blend ? 1 : 4};
+            .samples = attachmentless ? 1u << attachmentless_patch_sample_mode : image_templ.nr_samples,
+            .nr_cbufs = attachmentless ? 0 : advanced_blend ? 1 : 4};
         fprintf(layout, "%s{\"record\":%u,\"domain\":%u,\"pass\":%u,\"generation\":%u,\"images\":[",
             record ? "," : "", record, domain, pass + record, pass + record);
         for (unsigned i = 0; i < framebuffer->nr_cbufs; ++i) {
@@ -3585,7 +3596,8 @@ int main(int argc, char **argv)
     const bool patch_endpoints = full_patch_endpoints || mixed_patch_endpoints;
     const bool full_patch_run = !strcmp(option, "--full-patch") || paired_full_patch || full_patch_endpoints;
     const bool mixed_patch_run = !strcmp(option, "--mixed-patch") || paired_mixed_patch || mixed_patch_endpoints;
-    int ordinary_domain = draw_option_domain(option, "--ordinary-draw-");
+    attachmentless_patch_sample_mode = draw_option_domain(option, "--attachmentless-patch-sample-mode-");
+    int ordinary_domain = attachmentless_patch_sample_mode >= 0 ? 1 : draw_option_domain(option, "--ordinary-draw-");
     if (ordinary_arrays >= 0)
         ordinary_domain = ordinary_arrays;
     if (ordinary_buffer >= 0)
@@ -3655,7 +3667,7 @@ int main(int argc, char **argv)
               "--full-patch|--mixed-patch|--paired|--paired-full-patch|--paired-mixed-patch|"
               "--full-patch-endpoints|--mixed-patch-endpoints|--paired-full-patch-endpoints|--paired-mixed-patch-endpoints|"
               "--cross-context-full-patch-endpoints|--cross-context-mixed-patch-endpoints|"
-              "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--ordinary-attribute-capacity-N|"
+              "--instance-divisor|--attribute-capacity|--pixel-mask|--ordinary-draw-N|--attachmentless-patch-sample-mode-N|--ordinary-attribute-capacity-N|"
               "--ordinary-full-patch-N|--ordinary-mixed-patch-N|"
               "--ordinary-full-patch-attributes-N|--ordinary-mixed-patch-attributes-N|"
               "--ordinary-sampler-arrays-N|--ordinary-sampler-array-attributes-N|"
