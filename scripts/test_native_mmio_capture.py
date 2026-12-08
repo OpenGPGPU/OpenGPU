@@ -35,6 +35,7 @@ def write_bodies(out):
         'flush_asid':'int opengpu_hw_flush_tlb_asid(',
         'submit':'static int opengpu_hw_unified_submit_locked(',
         'feedback_submit':'int opengpu_hw_feedback_submit_locked(',
+        'visibility_submit':'int opengpu_hw_visibility_query_locked(',
         'invalidate':'int opengpu_hw_invalidate_buffer_locked(',
         'joint_profile':'int opengpu_hw_protected_tessellation_joint_profile(',
         'joint_submit':'int opengpu_hw_protected_tessellation_joint_async(',
@@ -56,6 +57,9 @@ def write_bodies(out):
         (out/('native_mmio_'+name+'_under_test.inc')).write_text(prefix+hw[first:last])
     first=hw.index('struct opengpu_fence {');last=hw.index('static u32 opengpu_reg_read(',first)
     (out/'native_mmio_fence_under_test.inc').write_text(hw[first:last])
+    first=device.index('struct opengpu_visibility_command {')
+    last=device.index('\n};',first)+3
+    (out/'native_mmio_visibility_command_under_test.inc').write_text(device[first:last])
     first=device.index('struct opengpu_fault_snapshot {')
     last=device.index('\n};',first)+3
     (out/'native_mmio_fault_under_test.inc').write_text(device[first:last])

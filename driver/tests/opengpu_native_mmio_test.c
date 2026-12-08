@@ -5,6 +5,8 @@ struct opengpu_device;
 struct native_mmio_state;
 static void test_cleanup_peer(struct opengpu_device *,const char *,unsigned);
 static void test_feedback_peer(struct native_mmio_state *);
+static void test_visibility_peer(struct native_mmio_state *);
+#define OPENGPU_NATIVE_MMIO_VISIBILITY_TEST_PEER(m) test_visibility_peer(m)
 static void test_feedback_control_step(struct opengpu_device *, unsigned);
 static void test_feedback_draw_peer(struct opengpu_device *);
 #define OPENGPU_NATIVE_MMIO_CLEANUP_TEST_PEER(g,d,s) test_cleanup_peer(g,d,s)
@@ -870,6 +872,64 @@ static void test_joint_geometry_cancel(const char *directory)
 #undef opengpu_hw_fence_wait
 #undef opengpu_hw_feedback_submit_locked
 
+#include "../opengpu_visibility_query_abi.h"
+#include "native_mmio_visibility_command_under_test.inc"
+#define opengpu_hw_fence_wait native_mmio_fence_wait
+#include "native_mmio_visibility_submit_under_test.inc"
+#undef opengpu_hw_fence_wait
+
+static void test_visibility_peer(struct native_mmio_state *m)
+{
+    const u32 *regs = m->regs;
+    const u32 opcode = regs[GPU_REG_UCMD_OPCODE / 4];
+    const bool end = opcode == GPU_UCMD_OP_QUERY_END;
+
+    assert(opcode == GPU_UCMD_OP_QUERY_BEGIN || end);
+    assert(regs[GPU_REG_UCMD_SOURCE / 4] == 0xffffffc0u);
+    assert(!regs[GPU_REG_UCMD_DESTINATION / 4]);
+    assert(regs[GPU_REG_UCMD_PATTERN / 4] == (1u | (1u << OPENGPU_QUERY_COUNTED_PATTERN_BIT)));
+    assert(regs[GPU_REG_UCMD_BYTES / 4] == OPENGPU_QUERY_RECORD_BYTES);
+    assert(regs[GPU_REG_UCMD_WIDTH / 4] == 7 && regs[GPU_REG_UCMD_HEIGHT / 4] == 11);
+    assert(regs[GPU_REG_UCMD_VECTOR_SATP / 4] == 0x80c71000u);
+    assert(regs[GPU_REG_UCMD_INSTRUCTION_SATP / 4] == regs[GPU_REG_UCMD_VECTOR_SATP / 4]);
+    assert(!regs[GPU_REG_UCMD_FLAGS / 4]);
+
+    m->regs[GPU_REG_UCMD_STATUS / 4] = GPU_UCMD_STATUS_COMPLETION | GPU_UCMD_STATUS_VM_BUSY;
+    m->regs[GPU_REG_UCMD_COMPLETION / 4] = regs[GPU_REG_UCMD_ID / 4] |
+        ((opcode & 7u) << 8) | (1u << OPENGPU_QUERY_OPCODE_HIGH_BIT) | (1u << 15);
+    m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO / 4] = end ? 3 : 0;
+    m->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI / 4] = 0;
+}
+
+static void test_visibility_submission(void)
+{
+    struct opengpu_device gpu = {.hw.capabilities = GPU_CAP_UNIFIED_COMMANDS |
+        GPU_CAP_PROTECTED_VM_STATE | GPU_CAP_UNIFIED_RESET};
+    const struct opengpu_vm vm = {.enabled = true, .asid = 3, .root.dma = 0x71000000};
+    const struct opengpu_visibility_command command = {
+        .address = 0xffffffc0u, .context = 7, .cookie = 11,
+        .target = OPENGPU_VISIBILITY_QUERY_SAMPLES_PASSED,
+    };
+    struct native_mmio_state *m = native_mmio_state(&gpu);
+    bool accepted;
+    u32 root;
+
+    gpu.mmu.enabled = true;
+    mutex_lock(&gpu.hw.submit_lock);
+    assert(opengpu_hw_visibility_query_locked(&gpu, &vm, &command,
+        GPU_UCMD_OP_QUERY_BEGIN, &accepted, &root) == -EOPNOTSUPP && !accepted);
+    gpu.hw.native_visibility_features = OPENGPU_QUERY_COUNTED;
+    for (u32 opcode = GPU_UCMD_OP_QUERY_BEGIN; opcode <= GPU_UCMD_OP_QUERY_END; ++opcode) {
+        assert(!opengpu_hw_visibility_query_locked(&gpu, &vm, &command, opcode, &accepted, &root));
+        assert(accepted && root == 0x80c71000u && !gpu.hw.unified_fence);
+    }
+    assert(m->pops == 2 && !m->native_submissions);
+    mutex_unlock(&gpu.hw.submit_lock);
+    free(m->actions);
+    free(m);
+    puts("GQV1 production MMIO: counted BEGIN and END staged and retired by CPU peer");
+}
+
 static u32 feedback_status, feedback_data_high, feedback_id_delta;
 static unsigned feedback_kicks;
 
@@ -1312,6 +1372,7 @@ static void test_native_binned_feedback(void)
 int main(int argc,char **argv)
 {
     assert(argc==2);char memory[4096],capture[2][4096],retire[2][4096];
+    test_visibility_submission();
     test_feedback_completion();
     test_feedback_drm_capture();
     test_combined_geometry_sample_profile();
