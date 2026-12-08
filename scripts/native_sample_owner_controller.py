@@ -210,6 +210,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             command.index('--name') + 1 < len(command) and
             command[command.index('--name') + 1] == args.bridge_container_name), 'Docker bridge requires one exact owned container name')
     require(not args.bridge_container_name or docker, 'container cleanup requires direct Docker bridge argv')
+    if docker:
+        command[2:2] = ['--env', 'OPENGPU_NATIVE_HOST_TIMEOUT']
     gpu = next(p for p in (ROOT, *ROOT.parents) if (p / '.git').is_dir())
     parent = gpu / '.artifacts'; parent.mkdir(exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='ns', dir=parent))
