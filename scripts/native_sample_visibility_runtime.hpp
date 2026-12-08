@@ -55,7 +55,7 @@ inline void publish_visibility_result(const std::filesystem::path &path, const M
 
 inline void active_sample_visibility(Simulation &sim, Agent &agent, ReplayBus<Simulation> &bus,
     Memory &memory, const SampleCapture &draw, const std::filesystem::path &output,
-    const std::filesystem::path &session, std::chrono::milliseconds timeout) {
+    const std::filesystem::path &session, std::chrono::milliseconds timeout, unsigned samples) {
   const auto profile = probe_sample_profile(sim, agent, bus);
   std::ifstream input(session / "visibility.actions", std::ios::binary);
   const auto trace = VisibilityTrace::read(input, true);
@@ -68,7 +68,7 @@ inline void active_sample_visibility(Simulation &sim, Agent &agent, ReplayBus<Si
   native_frame::ExecutionProgress progress(output);
   replay_visibility_phase(bus, agent, memory, input, trace, false, 0);
   run_sample_record(sim, agent, bus, memory, pte, profile, draw, output, session, timeout, 0, 1, &progress);
-  replay_visibility_phase(bus, agent, memory, input, trace, true, 16);
+  replay_visibility_phase(bus, agent, memory, input, trace, true, 16 * samples);
   require(input.peek() == EOF, "trailing query actions");
   publish_visibility_result(session / "visibility.result", memory, trace.page);
   cleanup_records(sim, agent, bus, memory, session, pte, 1, timeout);

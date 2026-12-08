@@ -335,7 +335,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 mode = '--active-gl-multisample'
             elif depth_texture:
                 mode = '--active-gl-depth-texture'
-            running = subprocess.Popen([executor, mode, directory / 'union.memory', results, directory],
+            visibility_samples = [str(args.samples)] if attachmentless and args.samples in (2, 4) else []
+            running = subprocess.Popen([executor, mode, directory / 'union.memory', results, directory, *visibility_samples],
                 env=env, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
             wait_file(directory / 'record-0.held.json', bridge, running, args.timeout)
             held = strict_json(directory / 'record-0.held.json')
