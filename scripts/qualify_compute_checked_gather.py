@@ -11,7 +11,8 @@ import tempfile
 from functools import partial
 
 from compute_checked_gather_source import ready, verify
-from compute_owner_cases import CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_INTERLEAVED_CASE
+from compute_owner_cases import (CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_INTERLEAVED_CASE,
+                                 checked_gather_shader)
 from compute_owner_controller import atomic, finish_compute_session, input_digest, wait_file
 from compute_owner_oracle import SparseMemory
 from compute_owner_protocol import profile_bytes, strict_json
@@ -24,24 +25,29 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def producer(gpu, source, directory, image, name, timeout, case):
+def producer(gpu, source, directory, image, name, timeout, case, profile_wire, prepare):
     deps = gpu / 'depends'
     libraries = deps / 'aarch64-root/lib'
     env = dict(OPENGPU_MESA_DIR=deps / 'mesa', OPENGPU_MESA_BUILD=deps / 'mesa-build',
                OPENGPU_DRM_INCLUDE=deps / 'aarch64-root/include', LD_LIBRARY_PATH=libraries,
                OPENGPU_MESA_LINK_LIBS=f'-l:libz.so.1 {libraries}/libexpat.so.1.6.7',
-               OPENGPU_COMPUTE_HOST_TIMEOUT=timeout, PYTHONDONTWRITEBYTECODE=1)
+               OPENGPU_COMPUTE_HOST_TIMEOUT=timeout, PYTHONDONTWRITEBYTECODE=1,
+               ASAN_OPTIONS='detect_leaks=0:abort_on_error=1', UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
     command = ['docker', 'run', '--rm', '--init', '--pull=never', '--network', 'none', '--read-only',
                '--tmpfs', '/tmp:rw,exec', '--name', name, '--cpus', '2', '--memory', '6144m',
                '-v', f'{source}:/source:ro', '-v', f'{deps}:{deps}:ro', '-v', f'{directory}:/replay:rw']
     for key, value in env.items():
         command.extend(('-e', f'{key}={value}'))
-    return command + [image, 'python3', '-B', '/source/scripts/test_gallium_compute_host.py', '--sanitize',
-                      '--profile-wire', '/replay/profile.bin', '--build', '/replay/build',
-                      '--session', '/replay/active', '--case', case]
+    profile = f'/replay/{profile_wire}'
+    session = f'/replay/{case}'
+    if prepare:
+        return command + [image, 'python3', '-B', '/source/scripts/test_gallium_compute_host.py', '--sanitize',
+                          '--profile-wire', profile, '--build', '/replay/build', '--session', session, '--case', case]
+    return command + [image, '/replay/build/compute_host_frontend', profile, session,
+                      '/replay/build/glsl/' + checked_gather_shader(case), case]
 
 
-def replay(gpu, source, directory, dut, image, timeout, case):
+def replay(gpu, source, directory, dut, image, timeout, cases):
     build = dut / 'verilator'
     sample_executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     generation = strict_json(regular(build / 'generation.json'))
@@ -58,22 +64,38 @@ def replay(gpu, source, directory, dut, image, timeout, case):
     require(observed.get('ownerProfile') == SAMPLE_JOINT_GEOMETRY_PROFILE, 'wrong shared compute discovery')
     texture = observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering')
     wire = profile_bytes(observed) + texture
-    if case == CHECKED_GATHER_INTERLEAVED_CASE:
+    profiles = {'profile.bin': wire}
+    if CHECKED_GATHER_INTERLEAVED_CASE in cases:
         sample_profile = directory / 'sample-profile.json'
         subprocess.run([sample_executor, '--probe-sample-profile', sample_profile], check=True, timeout=180)
-        wire += sample_profile_bytes(strict_json(regular(sample_profile)), owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE)
-    atomic(directory / 'profile.bin', wire)
-    identities[directory / 'profile.bin'] = digest(directory / 'profile.bin')
-    check_inputs(identities)
-    session = directory / 'active'
+        attachment = sample_profile_bytes(strict_json(regular(sample_profile)), owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE)
+        profiles['attachment-profile.bin'] = wire + attachment
+    for name, profile in profiles.items():
+        atomic(directory / name, profile)
+        identities[directory / name] = digest(directory / name)
+    for index, case in enumerate(cases):
+        check_inputs(identities)
+        name = 'attachment-profile.bin' if case == CHECKED_GATHER_INTERLEAVED_CASE else 'profile.bin'
+        replay_case(gpu, source, directory, image, timeout, case, name, profiles[name], executor, identities,
+                    prepare=index == 0)
+
+
+def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire, executor, identities, *, prepare):
+    session = directory / case
     session.mkdir()
     name = f'gpu-{directory.name}'
     bridge = running = None
     try:
-        with (directory / 'bridge.log').open('x') as bridge_log, (directory / 'execution.log').open('x') as execution_log:
-            bridge = subprocess.Popen(producer(gpu, source, directory, image, name, timeout, case),
+        with (session / 'bridge.log').open('x') as bridge_log, (session / 'execution.log').open('x') as execution_log:
+            bridge = subprocess.Popen(producer(gpu, source, directory, image, name, timeout, case, profile_wire, prepare),
                                       stdout=bridge_log, stderr=subprocess.STDOUT, start_new_session=True)
             wait_file(session / 'READY', bridge, None, timeout)
+            if prepare:
+                build = directory / 'build'
+                shaders = sorted({checked_gather_shader(item) for item in CHECKED_GATHER_CASES})
+                for path in (build / 'compute_host_frontend', *(build / 'glsl' / shader for shader in shaders)):
+                    identities[path] = digest(regular(path))
+            check_inputs(identities)
             inputs = {file: input_digest(session / file) for file in ('union.memory', 'record-0.capture', 'oracle.json')}
             description = strict_json(session / 'oracle.json')
             require(description.get('sourceCase') == case, 'producer supplied a different gather case')
@@ -85,15 +107,15 @@ def replay(gpu, source, directory, dut, image, timeout, case):
                                        env=env, stdout=execution_log, stderr=subprocess.STDOUT, start_new_session=True)
             returned = finish_compute_session(session, bridge, running, timeout, description, inputs,
                                               partial(check_inputs, identities), verify_outputs=verify)
-        print(f"Original checked compute gather outputs, guards, retirement and cleanup passed in "
-              f"{returned['serviceCycles']} service cycles.")
+        print(f"{case} passed original output, guards, retirement and cleanup in "
+              f"{returned['serviceCycles']} service cycles.", flush=True)
     except BaseException:
         if bridge is not None and bridge.poll() is None:
             try:
                 atomic(session / 'error', b'checked gather controller failed; cleanup not authorized\n')
             except (OSError, ValueError):
                 pass
-        for path in (directory / 'bridge.log', directory / 'execution.log'):
+        for path in (session / 'bridge.log', session / 'execution.log'):
             if path.exists():
                 print(path.read_text(errors='replace')[-5000:], end='', file=sys.stderr)
         raise
@@ -106,15 +128,19 @@ def replay(gpu, source, directory, dut, image, timeout, case):
             finally:
                 if bridge is not None:
                     remove_container(name)
+    shutil.rmtree(session)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dut', type=Path, required=True, help='existing shared GSS6/GJP6 build with rtl and verilator')
     parser.add_argument('--compiler-image', default='gpu-gtk-ci-check-full')
-    parser.add_argument('--case', choices=CHECKED_GATHER_CASES, default=CHECKED_GATHER_CASE)
+    parser.add_argument('--case', choices=CHECKED_GATHER_CASES, action='append',
+                        help='repeat to replay multiple cases with the same compiled executor and Mesa frontend')
     parser.add_argument('--timeout', type=int, default=1080)
     args = parser.parse_args()
+    cases = args.case or [CHECKED_GATHER_CASE]
+    require(len(cases) == len(set(cases)), 'a replay batch cannot repeat a case')
     require(0 < args.timeout <= 604800, 'timeout must be 1..604800 seconds')
     gpu = next(path for path in (ROOT, *ROOT.parents) if (path / '.git').is_dir())
     dut = args.dut.resolve(strict=True)
@@ -137,7 +163,7 @@ def main():
             require(archive.wait() == 0, 'could not archive checked compute source')
         with regular(dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            replay(gpu, source, directory, dut, image, args.timeout, args.case)
+            replay(gpu, source, directory, dut, image, args.timeout, cases)
     except CleanupIncomplete:
         preserve = True
         print(f'Live consumers could not be excluded. Inputs remain at {directory}', file=sys.stderr)

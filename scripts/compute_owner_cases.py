@@ -42,6 +42,12 @@ CHECKED_GATHER_CUBE_CASE = "checked-gather-cube-array"
 CHECKED_GATHER_MSAA_CASES = (CHECKED_GATHER_MSAA_CASE, CHECKED_GATHER_INTERLEAVED_CASE)
 CHECKED_GATHER_CASES = (CHECKED_GATHER_CASE, CHECKED_GATHER_BORDER_CASE, *CHECKED_GATHER_MSAA_CASES,
                         CHECKED_GATHER_CUBE_CASE)
+
+
+def checked_gather_shader(case):
+    return (CHECKED_GATHER_CASE if case == CHECKED_GATHER_BORDER_CASE else case) + ".comp"
+
+
 WORKGROUP_BARRIER_CASES = ("workgroup-barrier-if", "workgroup-barrier-loop")
 COMPUTE_LOOP_CASES = (STORAGE_LOOP_CASE, NESTED_LOOP_CASE, "constant-loop", "dynamic-loop", "loop-break",
                       "continue-loop", MASKED_STORAGE_LOOP_CASE, LOOP_BARRIER_CASE, INDEXED_UNIFORM_LOOP_CASE,
