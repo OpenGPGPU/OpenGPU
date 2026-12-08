@@ -214,6 +214,7 @@ static int submit_public_texture_capacity(unsigned long ioctl, void *argument)
 
 static int public_texture_capacity(const char *path, const char *directory)
 {
+    const unsigned height = 1; /* All four source coordinates vary along X. */
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_texture_capacity);
     GLint limit, combined;
@@ -226,12 +227,13 @@ static int public_texture_capacity(const char *path, const char *directory)
     GLuint framebuffer, textures[ARRAY_SIZE(public_texture_views)];
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, HEIGHT);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, height);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
     const GLuint buffer = bind_gl_triangle();
+    glViewport(0, 0, WIDTH, height);
     glGenTextures(ARRAY_SIZE(textures), textures);
     GLint units[ARRAY_SIZE(textures)];
     for (unsigned slot = 0; slot < ARRAY_SIZE(textures); ++slot) {
@@ -263,13 +265,12 @@ static int public_texture_capacity(const char *path, const char *directory)
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (directory) {
-        GLubyte pixels[HEIGHT][WIDTH][4];
-        glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        GLubyte pixels[WIDTH][4];
+        glReadPixels(0, 0, WIDTH, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         assert(glGetError() == GL_NO_ERROR);
-        for (unsigned row = 0; row < HEIGHT; ++row)
-            for (unsigned x = 0; x < WIDTH; ++x)
-                for (unsigned channel = 0; channel < 4; ++channel)
-                    assert(pixels[row][x][channel] == (17u << ((x + 4 - channel) % 4)));
+        for (unsigned x = 0; x < WIDTH; ++x)
+            for (unsigned channel = 0; channel < 4; ++channel)
+                assert(pixels[x][channel] == (17u << ((x + 4 - channel) % 4)));
     }
     glUseProgram(0);
     glDeleteProgram(program);

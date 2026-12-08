@@ -284,11 +284,12 @@ state tracker. The fragment compiler uses sixteen constant sampler-array
 indices in an ESSL 3.00 shader.
 
 Sanitized preflight with the modeled shared profile reported sixteen
-fragment units and seventy-two combined units. One 4×4 public draw
+fragment units and seventy-two combined units. One 4×1 public draw
 bound all sixteen samplers to the highest distinct API units and sampled
-sixteen independent RGBA8UI allocations. The protected input oracle
-verified the stage-local slots, nearest filtering, read-only extents and
-all original texels. The public border texture preflight also passed.
+sixteen independent RGBA8UI allocations. Its four distinct X coordinates
+expose every sampler's contribution. The protected input oracle verified
+the stage-local slots, nearest filtering, read-only extents and all
+original texels. The public border texture preflight also passed.
 The default Mesa context reported GLES 3.0 and ESSL 3.00. It rejected a
 uniform sampler-array index and rejected an ESSL 3.10 `textureGatherOffset`
 shader at the version check. The language and extension prerequisites for
