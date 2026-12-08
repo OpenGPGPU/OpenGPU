@@ -102,11 +102,14 @@ Linux cancellation handshake.
 
 Gallium enables its device reset status callback when the hardware advertises
 safe unified reset and the Linux driver confirms context reset queries. The
-pinned Mesa desktop OpenGL preflight exercised the original
-`glGetGraphicsResetStatusARB` entry point with modeled ioctl replies. It
-checked a healthy context, all three reset causes, the no-notification
-strategy and an older kernel that lacks the query. Device-backed
-notification and resource-level robust access remain pending.
+pinned Mesa desktop OpenGL preflight pairs each Mesa context with a Linux
+fixture context and forwards the query to the production DRM ioctl. The CPU
+fixture injects the reset at the Linux notification function. The original
+`glGetGraphicsResetStatusARB` entry point checks a healthy context, all three
+reset causes, the no-notification strategy and an older kernel that lacks
+the query. The preflight also checks that querying one context leaves the
+other context's pending cause available. Device-backed notification and
+resource-level robust access remain pending.
 
 ```sh
 "$OUT/producer/native-gl-vertex" --reset-status-preflight "$OUT/joint-samples.bin"

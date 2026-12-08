@@ -1064,6 +1064,33 @@ int compute_host_destroy(struct compute_host_session *s)
  compute_running=NULL;
  free(s->captured_writable);free(s->profile);free(s);return 0;
 }
+#include "compute_host_test_profile.inc"
+
+struct compute_host_session *compute_host_open_reset_preflight(void)
+{
+ struct compute_host_profile_word profile[ARRAY_SIZE(test_profile)];
+ memcpy(profile,test_profile,sizeof(profile));
+ for(unsigned i=0;i<ARRAY_SIZE(profile);i++)
+  if(profile[i].address==GPU_REG_CAPABILITIES)
+   profile[i].value|=GPU_CAP_UNIFIED_RESET;
+ return compute_host_open(profile,ARRAY_SIZE(profile));
+}
+
+int compute_host_reset_ioctl(struct compute_host_session *s,struct drm_opengpu_context_reset *request)
+{
+ return opengpu_compute_context_reset_ioctl(&s->drm,request,&s->file);
+}
+
+void compute_host_notify_reset(struct compute_host_session *s,uint32_t owner)
+{
+ struct opengpu_render_context *context=owner?opengpu_context_lookup(&s->render,owner):NULL;
+ unsigned long flags;
+
+ assert(!owner || context);
+ spin_lock_irqsave(&s->gpu.hw.fence_lock,flags);
+ opengpu_hw_notify_context_reset_locked(&s->gpu,context?context->vm.owner_cookie:0);
+ spin_unlock_irqrestore(&s->gpu.hw.fence_lock,flags);
+}
 #ifdef OPENGPU_COMPUTE_HOST_TEST_MAIN
 static u32 physical_word(u64 pa)
 {for(struct fixture_buffer_record *r=fixture_buffers;r;r=r->next)
@@ -1073,7 +1100,6 @@ static u64 translate(struct opengpu_vm *vm,u32 va,u32 *flags)
 {u32 upper=physical_word(vm->root.dma+(va>>22)*4);assert((upper&15)==1);
  u32 leaf=physical_word(((u64)(upper>>10)<<12)+((va>>12)&1023)*4);
  assert(leaf&1);*flags=leaf&0x3ff;return ((u64)(leaf>>10)<<12)|(va&4095);}
-#include "compute_host_test_profile.inc"
 static int test_fail_phase,test_bad_kind;
 static unsigned test_phase_ack_failure;
 static bool test_failed_image_receipts;

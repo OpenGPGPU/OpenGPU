@@ -906,8 +906,10 @@ def main():
     links={}
     gpu_units = GEOMETRY_UNITS if a.joint_geometry_producer else GPU_UNITS
     compute_fixture = []
+    compute_fixture_objects = []
     if compute_host:
         gpu_units += ('userspace/tests/cs_glsl_frontend.cpp',)
+    if compute_host or a.public_gl_vertex_producer:
         kernel = out / 'compute-kernel'
         kernel.mkdir(exist_ok=a.reuse_objects)
         from test_compute_host import write_bodies
@@ -915,6 +917,7 @@ def main():
         for path in kernel.glob('*.inc'):
             private[str(path)] = sha256(path)
         obj = out / 'rendered-compute-kernel.o'
+        compute_fixture_objects.append(obj)
         extra = ['-I' + str(path) for path in (kernel, ROOT/'driver/tests/compute_submit_stubs',
                                                ROOT/'driver/tests/mmu_stubs', ROOT/'driver')]
         run(cc + common + extra + san + ['-fPIC', '-MMD', '-MF', obj.with_suffix('.d'), '-c',
@@ -941,7 +944,7 @@ def main():
         if compute_host and unit == 'userspace/tests/cs_glsl_frontend.cpp':
             extra += ['-Dopengpu_frontend_compiler_limits=opengpu_compute_frontend_compiler_limits']
         if a.public_gl_vertex_producer and unit == 'userspace/tests/native_joint_geometry_mesa_flow.c':
-            extra += ['-DOPENGPU_TEST_GL_VERTEX_RESOURCES=1']
+            extra += ['-DOPENGPU_TEST_GL_VERTEX_RESOURCES=1', '-I' + str(ROOT/'driver/tests')]
             # Match the patched state tracker prototypes used by this producer.
             extra += ['-I' + str(overlay / STATE_TRACKER.parent)]
             extra += [flag for flag in flags('mesa/state_tracker/st_context.c') if flag.startswith(('-I', '-DHAVE_'))]
@@ -989,7 +992,7 @@ def main():
             ['-ldl', '-lm', '-pthread', '-o', binary])
     run(link,'link')
     dependencies=set()
-    for dep in (obj.with_suffix('.d') for obj in objects + compute_compiler_objects):
+    for dep in (obj.with_suffix('.d') for obj in objects + compute_compiler_objects + compute_fixture_objects):
         for name in shlex.split(dep.read_text().replace('\\\n',' ').split(':',1)[1]):
             path=Path(name).resolve(strict=True);dependencies.add(path)
             assert str(path) in bound or str(path) in private or str(path) in external,'unbound MMD '+str(path)
