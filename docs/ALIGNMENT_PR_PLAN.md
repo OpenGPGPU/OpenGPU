@@ -642,6 +642,15 @@ texture units 是不同的合同，不能靠扩大同一个数组或复用可信
 联合入口和报告的一致性，不是用一个总开关绕过前面未实现或未验证的功能。
 本GPU仓库的PR/保护规则不施加到独立LLVM、Yosys或FlashSim仓库。
 
+公开 GLES 3.1 与 3.2 的版本验收使用固定 Mesa 的默认上下文，不设置版本或扩展覆盖。
+Mesa 将无附件帧缓冲的层数上限取自屏幕的纹理数组层数，当前数组上限为 256；无附件
+采样数则从 `PIPE_FORMAT_NONE` 的 render-target 查询获得。单层 1×、2×、4×
+验证见[无附件 visibility 回放](VISIBILITY_QUERIES.md#attachmentless-mesa-draws)。
+公开报告需要验证所报层数及采样数组合，包括多层绘制的层选择和越界行为。
+另须在默认 API 上验证纹理 gather 的运行时偏移、独立 stencil 纹理和多样本纹理，
+并核对版本、扩展及各阶段资源上限。GLES 3.2 还须通过片元 image、SSBO 和原子计数器
+的原 API 提交与结果验证，以及 P13–P31 中对应的扩展合同。
+
 ## 性能、物理与最终验收
 
 | 编号 | PR 范围 | 验收条件 | 依赖 | 当前状态 / PR |
