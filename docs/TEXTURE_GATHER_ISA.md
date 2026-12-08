@@ -207,6 +207,45 @@ sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.TextureSampleExecuteUnitSpec -- -z "fetch explicit multisample texels"'
 ```
 
+## Ordinary fragment special textures
+
+Ordinary fragment draws use the existing GXR1 slots and capture buffer,
+cube-array and multisample-array views through the same protected binding
+validation as the five-stage draw. The compiler retains the multisample
+target so that a single-sample view of the same Gallium target fails
+admission. Buffer texel offsets, cube layers and multisample planes retain
+their original GEM ranges.
+
+The sanitized Linux Mesa/Gallium preflight linked an original ESSL 3.20
+fragment shader that used a buffer fetch, cube-array LOD lookup,
+multisample-array fetch and unsigned stencil-array gather with an offset
+in one 4×4 draw. The independent Sv32 walk matched the four selected
+texels, view extents, read-only aliases and original code. Dynamic sampler
+arrays, mip attachments and the ordinary format cases passed regression
+preflight on the same profile. Device pixel and public GLES qualification
+remain pending. [EXT_texture_buffer](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_buffer.txt) · [OES multisample texture arrays](https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_storage_multisample_2d_array.txt) · [OES_texture_stencil8](https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_stencil8.txt)
+
+Build the original Mesa producer in the pinned Linux environment and
+generate the modeled `float-depth.bin` sample profile.
+[Modeled profile reproduction](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/geometry"
+"$OUT/geometry/native-five-geometry" --sample-special-textures-preflight \
+  userspace/tests/native_sample_essl "$OUT/float-depth.bin"
+```
+
+Set `DUT` to the shared GSS6/GJP6 build and configure `BRIDGE` to start
+`native-five-geometry --sample-special-textures-live userspace/tests/native_sample_essl {ipc}/profile.bin {ipc}`.
+[Shared model preparation](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw)
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --gallium-special-textures \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
 ## Ordinary shadow sampling and gather
 
 The checked Gallium draw accepts sampler-only `Z16_UNORM` views for 2D,

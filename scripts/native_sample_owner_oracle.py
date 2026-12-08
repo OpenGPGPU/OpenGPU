@@ -1024,6 +1024,26 @@ def public_gl_draw_completion(initial, returned, command, space, job, get, verte
         verify_guards(initial, returned, allowed)
 
 
+def verify_gallium_texture_output(initial, returned, description, command, space, job, get, vertex, writable,
+                                   expected_color):
+    color_images = description['images']
+    require(len(color_images) == 3 and color_images[1:] == [None, None], 'wrong ordinary texture framebuffer')
+    physical, allocation = original_gem(initial, color_images[0])
+    target = 'FRAME_IMAGE_VIEWS0_'
+    require(get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 35 and
+            get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_CHANNELMASK') == 15 and get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and
+            tuple(get(target + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'STORE')) == (4, 4, 64, 1) and
+            allocation >= 256 and public_multisample_writable(space, writable,
+                get(target + 'BASE'), get(target + 'LIMIT')) == (physical, physical + 256) and
+            initial.read(physical, 256) == struct.pack('<4f', .25, .5, .75, 1) * 16,
+            'wrong original RGBA32F attachment for ordinary texture draw')
+    if returned is not None:
+        require(returned.read(physical, 256) == struct.pack('<4f', *expected_color) * 16,
+                'ordinary texture draw returned the wrong pixels')
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable,
+                              [(physical, physical + 256)])
+
+
 def verify_gallium_sampler_array(initial, returned, description, programs, capture_data, observed_profile,
                                  *, owner_profile, index):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
@@ -1093,22 +1113,76 @@ def verify_gallium_sampler_array(initial, returned, description, programs, captu
                 all(b <= physical or a >= physical + allocation for a, b in writable),
                 'sampler array endpoint lost its original readonly texels')
 
-    color_images = description['images']
-    require(len(color_images) == 3 and color_images[1:] == [None, None], 'wrong sampler array framebuffer')
-    physical, allocation = original_gem(initial, color_images[0])
-    target = 'FRAME_IMAGE_VIEWS0_'
-    require(get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 35 and
-            get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_CHANNELMASK') == 15 and get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and
-            tuple(get(target + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'STORE')) == (4, 4, 64, 1) and
-            allocation >= 256 and public_multisample_writable(space, writable,
-                get(target + 'BASE'), get(target + 'LIMIT')) == (physical, physical + 256) and
-            initial.read(physical, 256) == struct.pack('<4f', .25, .5, .75, 1) * 16,
-            'wrong original RGBA32F sampler array attachment')
-    if returned is not None:
-        expected = struct.pack('<4f', 1, 0, 0, 1) if index == 0 else struct.pack('<4f', 0, 0, 1, 1)
-        require(returned.read(physical, 256) == expected * 16, 'ordinary sampler selection returned the wrong pixels')
-    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable,
-                              [(physical, physical + 256)])
+    expected = (1, 0, 0, 1) if index == 0 else (0, 0, 1, 1)
+    verify_gallium_texture_output(initial, returned, description, command, space, job, get, vertex, writable, expected)
+    return command
+
+
+def verify_gallium_special_textures(initial, returned, description, programs, capture_data, observed_profile,
+                                     *, owner_profile):
+    command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
+        owner_profile=owner_profile, samples=1)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    require(tuple(field(state, sc, name) for name in
+        ('fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'fragment.resources.version')) == (4, 0, 1, 1),
+        'wrong ordinary fragment state for special textures')
+    triangle = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    verify_gallium_draw_inputs(initial, description, programs, space, writable, vertex,
+                               field(state, sc, 'fragment.shaderPc'), triangle)
+    functions = {word >> 26 for word, in struct.iter_unpack('<I', programs[1]) if word & 0x0200007f == 0x0200002b}
+    require({4, 5, 28, 29} <= functions, 'original fragment code lost a special-texture operation')
+
+    ident = GALLIUM_SAMPLE_IDENTITY
+    root_va = field(state, sc, 'fragment.resources.address')
+    root = struct.unpack('<32I', space.read(root_va, 128))
+    bindings = root_va + 128
+    images = bindings + 4 * 64
+    samplers = images + 4 * 128
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 4) and
+            root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + 4 * 64, 0) and
+            not any(root[18:]), 'wrong GXR1 bounds for the four special textures')
+    inputs = description['textures']
+    require(len(inputs) == 4, 'missing original special-texture allocations')
+
+    # Descriptor targets are buffer, cube array, multisample array and stencil array.
+    # The final column identifies the source value used by each output channel.
+    layouts = (
+        (5, 3, 0, 1, 1, 1, 0,   0, 0,   0, 4,  64,   8,   4, bytes((255, 0, 0, 255))),
+        (4, 3, 0, 1, 1, 2, 64, 64, 0,   0, 4, 384, 708, 384, bytes((0, 255, 0, 255))),
+        (7, 3, 0, 2, 2, 2, 64, 512, 4, 128, 4, 512, 968, 964, bytes((0, 0, 255, 255))),
+        (1, 64, 1, 4, 4, 2, 64, 256, 0,  0, 1, 256, 452, 448, bytes((44,))),
+    )
+    for slot, (view, layout) in enumerate(zip(inputs, layouts, strict=True)):
+        (target, image_format, kind, width, height, layers, row_pitch, layer_pitch, samples, sample_pitch,
+         texel_bytes, offset, extent, selected, data) = layout
+        binding = struct.unpack('<16I', space.read(bindings + slot * 64, 64))
+        require(binding == (0x47584201, 64, 1, *ident, 1, slot, slot, slot, kind, target, 0, 0, 0, 0),
+                'wrong direct special-texture binding')
+        image = struct.unpack('<32I', space.read(images + slot * 128, 128))
+        base = image[15]
+        level = struct.unpack('<32I', space.read(image[19], 128))
+        buffer_layout = (2, 8, 0) if target == 5 else (0, 0, 0)
+        require(image[:15] == (0x47584901, 128, 1, *ident, slot, target, image_format, 0, 0, width, height, 1, layers) and
+                image[16:18] == (base + extent, 0) and image[28:31] == buffer_layout and
+                level[:13] == (0x47584c01, 128, 1, *ident, 0, target, 0, base, base + extent, 0, base) and
+                level[13:28] == (width, height, 1, layers, row_pitch, 0, 0, 0, layer_pitch, 0, 0,
+                                 texel_bytes, *buffer_layout) and level[30:32] == (samples, sample_pitch),
+                'wrong protected special-texture layout')
+        physical, allocation = original_gem(initial, view['allocation'])
+        require(uint(view['offset']) == offset and uint(view['bytes']) == extent and offset + extent <= allocation and
+                all(b <= physical or a >= physical + allocation for a, b in writable) and
+                space.physical(base, extent) == physical + offset and space.read(base + selected, len(data)) == data,
+                'special-texture binding lost its original read-only GEM range or texels')
+
+    verify_gallium_texture_output(initial, returned, description, command, space, job, get, vertex, writable,
+                                   (1, 1, 1, 44))
     return command
 
 

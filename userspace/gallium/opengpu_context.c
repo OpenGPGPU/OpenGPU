@@ -5437,8 +5437,14 @@ static int capture_sample_textures(const struct opengpu_context *ctx,
         if (!view && !(samplers->required & bit))
             continue;
         const enum pipe_texture_target expected = samplers->targets[slot];
+        unsigned target = opengpu_gallium_sampled_mip_target(expected);
+        if (expected == PIPE_BUFFER)
+            target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER;
+        else if (samplers->multisample & bit)
+            target = expected == PIPE_TEXTURE_2D ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS :
+                OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY;
         if (!view || view->target != expected || !joint_texture_binding(ctx, PIPE_SHADER_FRAGMENT, slot, slot,
-                opengpu_gallium_sampled_mip_target(expected), samplers->shadows & bit, &binding)) {
+                target, samplers->shadows & bit, &binding)) {
             free(entries);
             errno = ENOTSUP;
             return -1;
