@@ -277,7 +277,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 require(95 <= count <= 128 and features & (1 << 10),
                         'DUT did not advertise packed stencil texture views')
             packet += texture_capabilities
-        if public_gles_textures == 'native ASTC':
+        if public_gles_textures and public_gles_textures.startswith('native ASTC'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
         if blend_draws:
@@ -520,6 +520,10 @@ def main():
                       help='replay normalized and unsigned integer OpenGL ES border textures')
     mode.add_argument('--public-gles-astc', dest='public_gles_textures', action='store_const', const='native ASTC',
                       help='replay an original compressed OpenGL ES texture upload and draw')
+    mode.add_argument('--public-gles-astc-linear', dest='public_gles_textures', action='store_const',
+                      const='native ASTC linear', help='replay all linear OpenGL ES ASTC LDR footprints')
+    mode.add_argument('--public-gles-astc-srgb', dest='public_gles_textures', action='store_const',
+                      const='native ASTC sRGB', help='replay all sRGB OpenGL ES ASTC LDR footprints')
     mode.add_argument('--public-gles-texture-capacity', dest='public_gles_textures', action='store_const',
                       const='sixteen fragment textures',
                       help='replay a public OpenGL ES draw that uses all sixteen fragment texture units')
@@ -606,6 +610,8 @@ def main():
             'border textures': (verify_public_gles_border_draw, 'protected GXS2 state'),
             'sixteen fragment textures': (verify_public_gles_texture_capacity_draw, 'all sixteen read-only texture views'),
             'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
+            'native ASTC linear': (partial(verify_public_gles_astc_draw, matrix=True), 'all fourteen linear compressed views'),
+            'native ASTC sRGB': (partial(verify_public_gles_astc_draw, matrix=True, srgb=True), 'all fourteen sRGB compressed views'),
         }[args.public_gles_textures]
         run(args, owner_profile=shared_profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),

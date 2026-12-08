@@ -306,22 +306,33 @@ static const GLubyte public_astc_blocks[2][16] = {
     {0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x80, 0x80, 0x40, 0x40, 0, 0, 0xff, 0xff},
 };
 
+static const unsigned astc_footprints[][2] = {
+    {4, 4}, {5, 4}, {5, 5}, {6, 5}, {6, 6}, {8, 5}, {8, 6},
+    {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12},
+};
+static unsigned public_astc_count = 1;
+static bool public_astc_srgb;
+
 static int submit_public_astc(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
     struct drm_opengpu_submit_native_binned *request = argument;
     assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
     const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
-    assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
-    const struct drm_opengpu_joint_texture_binding_v2 *entry = (const void *)(uintptr_t)list->bindings;
-    assert(entry->binding.stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT &&
-           !entry->binding.unit && !entry->border_flags &&
-           entry->binding.view.format == OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR &&
-           entry->binding.view.width == 8 && entry->binding.view.height == 4 &&
-           entry->binding.view.level_count == 1 &&
-           entry->binding.texels.handle && entry->binding.texels.bytes == sizeof(public_astc_blocks));
-    public_texture_views[0] = entry->binding.texels;
-    public_texture_count = 1;
+    assert(list && list->count == public_astc_count &&
+           list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
+    for (unsigned slot = 0; slot < list->count; ++slot) {
+        const struct drm_opengpu_joint_texture_binding *entry = &entries[slot].binding;
+        assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && entry->unit == slot &&
+               !entries[slot].border_flags &&
+               entry->view.format == OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR + 2 * slot + public_astc_srgb &&
+               entry->view.width == 2 * astc_footprints[slot][0] &&
+               entry->view.height == astc_footprints[slot][1] && entry->view.level_count == 1 &&
+               entry->texels.handle && entry->texels.bytes == sizeof(public_astc_blocks));
+        public_texture_views[slot] = entry->texels;
+    }
+    public_texture_count = list->count;
     return submit_public_textured_draw(request);
 }
 
@@ -381,5 +392,86 @@ static int public_gles_astc(const char *path, const char *directory)
     close_public_texture_context(&manager, context);
     puts(directory ? "Default OpenGL ES native ASTC completed with device readback." :
                      "Default OpenGL ES native ASTC passed original compressed submission.");
+    return 0;
+}
+
+static int public_gles_astc_matrix(const char *path, const char *directory, bool srgb)
+{
+    enum { count = ARRAY_SIZE(astc_footprints) };
+    public_astc_count = count;
+    public_astc_srgb = srgb;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_astc);
+    assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_texture_compression_astc_ldr "));
+    const PFNGLCOMPRESSEDTEXIMAGE2DPROC upload =
+        (PFNGLCOMPRESSEDTEXIMAGE2DPROC)_glapi_get_proc_address("glCompressedTexImage2D");
+    assert(upload);
+
+    GLuint framebuffer, textures[count];
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 1);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    const GLuint buffer = bind_gl_triangle();
+    glViewport(0, 0, WIDTH, 1);
+    glGenTextures(count, textures);
+    GLint units[count];
+    GLubyte expected[WIDTH][4] = {{0}};
+    char fragment[2048] =
+        "#version 300 es\n precision highp float; uniform sampler2D blocks[14]; out vec4 color;"
+        "void main(){vec2 p=vec2(gl_FragCoord.x*0.25,0.5);color=vec4(0.0);";
+    size_t length = strlen(fragment);
+    for (unsigned slot = 0; slot < count; ++slot) {
+        GLubyte blocks[2][16];
+        memcpy(blocks, public_astc_blocks, sizeof(blocks));
+        for (unsigned block = 0; block < 2; ++block) {
+            const GLubyte red = (slot % 2 == block) ? 255 : 0;
+            blocks[block][8] = blocks[block][9] = red;
+            blocks[block][10] = blocks[block][11] = slot;
+            if (red)
+                for (unsigned x = block * 2; x < block * 2 + 2; ++x)
+                    expected[x][slot / 4] += 17u << (slot % 4);
+        }
+        units[slot] = slot;
+        glActiveTexture(GL_TEXTURE0 + slot);
+        glBindTexture(GL_TEXTURE_2D, textures[slot]);
+        const GLenum format = (srgb ? GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR : GL_COMPRESSED_RGBA_ASTC_4x4_KHR) + slot;
+        upload(GL_TEXTURE_2D, 0, format, 2 * astc_footprints[slot][0], astc_footprints[slot][1],
+               0, sizeof(blocks), blocks);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        const int written = snprintf(fragment + length, sizeof(fragment) - length,
+            "color.%c+=texture(blocks[%u],p).r*(%u.0/255.0);", "rgba"[slot / 4], slot, 17u << (slot % 4));
+        assert(written > 0 && (size_t)written < sizeof(fragment) - length);
+        length += written;
+    }
+    assert(length + 2 <= sizeof(fragment));
+    memcpy(fragment + length, "}", 2);
+    assert(glGetError() == GL_NO_ERROR);
+    const GLuint program = link_gl_program(
+        "#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}", fragment, 1, NULL);
+    glUseProgram(program);
+    glUniform1iv(glGetUniformLocation(program, "blocks[0]"), count, units);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR && !memcmp(pixels, expected, sizeof(expected)));
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(count, textures);
+    glDeleteBuffers(1, &buffer);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    printf("Default OpenGL ES native %s ASTC footprint matrix completed.\n", srgb ? "sRGB" : "linear");
     return 0;
 }
