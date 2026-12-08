@@ -199,6 +199,23 @@ Query retirement and GPU draw completion use the CPU peer in these checks.
 Actual device execution through the DRM query and replay across GSS6 and
 GJP in one scope remain to be qualified.
 
+### Attachmentless Mesa draws
+
+The pinned Mesa 22.3.6 public GL producer completed draws without framebuffer
+attachments at 1×, 2× and 4× using a fragment shader with no color exports.
+The protected submission carried the requested sample mode and a zero color
+export mask, with no image or resolve resource. The CPU peer returned the
+expected samples-passed count for each draw. The fixture supplies the
+attachmentless capability locally. Production capability discovery and
+device query retirement for these draws remain pending.
+
+Build the public producer as above and use the modeled `float-depth.bin`
+profile from the [public depth setup](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments).
+
+```sh
+"$OUT/producer/native-gl-vertex" --attachmentless-preflight "$OUT/float-depth.bin"
+```
+
 ### Completion and VM ownership
 
 The fourth opcode bit occupies completion bit16. Existing ID bits0..7, low
