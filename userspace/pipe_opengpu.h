@@ -68,6 +68,7 @@ int pipe_opengpu_screen_compute_indirect(const struct pipe_opengpu_screen *scree
 int pipe_opengpu_screen_compute_buffer_textures(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_checked_textures(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_checked_texture_resources(const struct pipe_opengpu_screen *screen);
+int pipe_opengpu_screen_compute_gather(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_buffer_images(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_image_backings(const struct pipe_opengpu_screen *screen);
 uint32_t pipe_opengpu_screen_fs_bank_stride(const struct pipe_opengpu_screen *screen);

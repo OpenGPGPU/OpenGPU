@@ -539,7 +539,11 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
     if (sample_count > 1 && opengpu_screen_joint_textures(screen) &&
         opengpu_gallium_sampled_multisample_format(format, target, sample_count, storage_sample_count, bindings))
         return sample_count <= opengpu_screen_joint_frame_limits(screen)->samples;
-    if ((opengpu_screen_joint_textures(screen) || (opengpu_gallium_fragment_mip_format(format, target) &&
+    const bool compute_sampler = pipe_opengpu_screen_compute_gather(oscreen(screen)->gpu) &&
+        (bindings & PIPE_BIND_SAMPLER_VIEW) && !(bindings & ~(PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR)) &&
+        (target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY ||
+         target == PIPE_TEXTURE_CUBE || target == PIPE_TEXTURE_CUBE_ARRAY);
+    if ((compute_sampler || opengpu_screen_joint_textures(screen) || (opengpu_gallium_fragment_mip_format(format, target) &&
             opengpu_screen_fragment_textures(screen))) &&
         opengpu_gallium_sampled_mip_format(format, target, sample_count, storage_sample_count, bindings))
         return opengpu_gallium_compressed_sampler_format(format) < 0 ||

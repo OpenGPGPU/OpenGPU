@@ -663,8 +663,8 @@ int opengpu_hw_init(struct opengpu_device *gpu, struct platform_device *pdev)
     gpu->hw.native_compressed_texture_formats = opengpu_native_compressed_texture_formats_supported(
         gpu->hw.native_descriptor_preflight, gpu->hw.regs_size, gpu, opengpu_mmio_read_callback);
     {
-        u32 features = opengpu_native_texture_operation_features(gpu->hw.native_descriptor_preflight,
-            gpu->hw.regs_size, gpu, opengpu_mmio_read_callback);
+        u32 features = opengpu_native_texture_operation_discovery(gpu->hw.native_descriptor_preflight,
+            gpu->hw.regs_size, gpu, opengpu_mmio_read_callback, &gpu->hw.native_texture_gather);
 
         gpu->hw.native_fixed_depth_filtering = features & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING;
         gpu->hw.native_fp32_filtering = features & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FP32_FILTERING;

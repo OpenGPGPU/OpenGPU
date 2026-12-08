@@ -426,6 +426,32 @@ sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.SixStageTextureSpec -- -z "checked depth comparison binding"'
 ```
 
+## Checked compute gather
+
+Compute gather uses the checked texture namespace when GCR1 advertises
+that namespace and GTO1 advertises gather and all parameter pairs. The
+linked Mesa lowering uses the existing gather parameter format and the
+original sampler-array bounds. Gallium retains the original image and
+sampler state beside buffer textures in the same compute submission. The
+kernel validates the image levels against their read-only bindings.
+
+The sanitized Linux preflight linked an original ESSL 3.20 compute shader
+that selects a `usampler2D` from an array with an SSBO index, gathers with
+an SSBO offset and fetches a texel from a separate `usamplerBuffer`. The
+protected compute snapshot contained both image GEMs, the buffer GEM and
+the three native operations. The preflight also checked rejection of a
+buffer view bound to a gather slot and of gather creation on a device
+without the observed gather capability. Device execution, compute gather
+with programmable border colors and public GLES exposure remain pending.
+
+In the pinned Linux Mesa environment, run the original frontend and
+protected submitter with the checked texture fixtures.
+
+```sh
+python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays --sanitize --build "$OUT/compute-gather"
+python3 -B scripts/test_compute_feature_query.py
+```
+
 ## Directed hardware tests
 
 The native execute-unit test covers both instruction forms, all three offset

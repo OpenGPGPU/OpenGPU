@@ -233,20 +233,23 @@ struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_s
 
 int opengpu_native_compute_nir_emit(struct pipe_screen *screen, const void *shader,
     const struct opengpu_cs_shared *shared, struct opengpu_cs_program *program,
-    struct opengpu_cs_image_info *images, uint32_t *array_units)
+    struct opengpu_cs_image_info *images, struct opengpu_cs_texture_info *texture_info)
 {
     nir_shader *nir = (nir_shader *)shader;
     struct opengpu_native_tess_texture_link textures = {0};
-    if (!nir || nir->info.stage != MESA_SHADER_COMPUTE ||
-        !capture_samplers(nir, &textures, NULL, NULL)) {
+    struct opengpu_cs_texture_info info = {0};
+    if (!texture_info || !nir || nir->info.stage != MESA_SHADER_COMPUTE ||
+        !capture_samplers(nir, &textures, info.targets, &info.shadows)) {
         ralloc_free(nir);
         return -1;
     }
     const struct tgsi_token *tokens = nir_to_tgsi(nir, screen);
     if (!tokens)
         return -1;
-    const int ret = opengpu_cs_emit_linked_textures(tokens, shared, &textures, program, images, array_units);
+    const int ret = opengpu_cs_emit_linked_textures(tokens, shared, &textures, program, images, &info);
     tgsi_free_tokens(tokens);
+    if (!ret)
+        *texture_info = info;
     return ret;
 }
 

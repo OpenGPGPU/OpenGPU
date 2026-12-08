@@ -415,7 +415,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
                          if relative not in compiled and not relative.startswith(("userspace/tests/", "scripts/")))
         inc += ["-I" + str(mesa / "src/compiler/nir"), "-I" + str(mb / "src/compiler/nir")]
     for relative, extra in gpu_units:
-        if (graphics_uniforms or typed_images or image_atomics) and relative == "userspace/tests/cs_graphics_unused_stubs.c":
+        if (graphics_uniforms or typed_images or image_atomics or checked_arrays) and relative == "userspace/tests/cs_graphics_unused_stubs.c":
             continue  # These compiler paths link actual Mesa format/surface helpers.
         if native_kernel and relative in ("userspace/tests/graphics_uniform_flow.c", "userspace/tests/graphics_sample_flow.c"):
             extra = extra + ["-DOPENGPU_CS_NATIVE_KERNEL"] + (["-Wno-unused-function"] if sample_graphics else []) + (["-DOPENGPU_NATIVE_MMIO=1"] if active_host else [])
@@ -425,7 +425,9 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         obj = out / (source.stem + ".o")
         compiler, flags = cc, common
         if checked_arrays:
-            extra = extra + ["-DOPENGPU_GALLIUM_JOINT_GEOMETRY=1", "-Wno-unused-function", "-Wno-sign-compare"]
+            extra = extra + ["-DOPENGPU_GALLIUM_JOINT_GEOMETRY=1", "-DOPENGPU_CS_NATIVE_LAYOUT",
+                             "-DOPENGPU_CS_REAL_MESA_UPLOAD", "-DOPENGPU_CS_REAL_MESA_SURFACES",
+                             "-Wno-unused-function", "-Wno-sign-compare"]
             if source.suffix == ".cpp":
                 compiler = cxx
                 flags = configured_flags("compiler/glsl/standalone.cpp") + [f for f in common if f != "-std=c11"]

@@ -100,6 +100,17 @@ static void test_fixed_depth_filtering(void)
     assert(!d.operation_reads);
     d.texture[3] ^= 1024u;
     assert(opengpu_native_fixed_depth_filtering_supported(true, 0x300, &d, read_texture_operations));
+    bool gather;
+    opengpu_native_texture_operation_discovery(true, 0x300, &d, read_texture_operations, &gather);
+    assert(gather);
+    d.operations[4] ^= 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_GATHER;
+    opengpu_native_texture_operation_discovery(true, 0x300, &d, read_texture_operations, &gather);
+    assert(!gather);
+    d.operations[4] ^= 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_GATHER;
+    d.operations[5] ^= 1u;
+    opengpu_native_texture_operation_discovery(true, 0x300, &d, read_texture_operations, &gather);
+    assert(!gather);
+    d.operations[5] ^= 1u;
     for (unsigned int i = 0; i < 3; ++i) {
         d.operations[i] ^= 1u;
         assert(!opengpu_native_fixed_depth_filtering_supported(true, 0x300, &d, read_texture_operations));
