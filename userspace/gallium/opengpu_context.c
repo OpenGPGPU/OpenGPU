@@ -155,7 +155,7 @@ struct opengpu_shader {
 struct opengpu_compute_state {
     struct opengpu_cs_program program;
     struct opengpu_cs_image_info images;
-    uint32_t array_units;
+    struct opengpu_cs_texture_info textures;
     struct pipe_context *owner;
     struct opengpu_compute_state *next;
 };
@@ -216,8 +216,8 @@ struct opengpu_context {
     bool discard_conditional_rendering;
     struct opengpu_native_five_stage *joint_stages[5];
     struct pipe_sampler_view *joint_views[5][OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
-    struct pipe_sampler_state joint_samplers[5][OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
-    uint32_t joint_sampler_masks[5];
+    struct pipe_sampler_state joint_samplers[PIPE_SHADER_COMPUTE + 1][OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
+    uint32_t joint_sampler_masks[PIPE_SHADER_COMPUTE + 1];
     struct opengpu_native_five_program *joint_programs[OPENGPU_FRAGMENT_RATE_VARIANTS];
     struct opengpu_shader *sample_shaders[2];
     struct opengpu_native_sample_program *sample_program;
@@ -5352,6 +5352,40 @@ static bool capture_joint_simple_2d(const struct pipe_sampler_view *view,
     return true;
 }
 
+static bool capture_compute_gather(const struct opengpu_context *ctx, unsigned slot,
+    const struct pipe_sampler_view *view, struct pipe_opengpu_buffer_texture *texture)
+{
+    static const enum pipe_texture_target targets[] = {
+        [OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D] = PIPE_TEXTURE_2D,
+        [OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY] = PIPE_TEXTURE_2D_ARRAY,
+        [OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE] = PIPE_TEXTURE_CUBE,
+        [OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY] = PIPE_TEXTURE_CUBE_ARRAY,
+    };
+    const struct opengpu_cs_texture_info *info = &ctx->cs->textures;
+    const unsigned target = info->targets[slot];
+    const struct opengpu_resource *resource = opengpu_resource(view->texture);
+    const struct pipe_opengpu_screen *screen = opengpu_screen_gpu(ctx->base.screen);
+    const uint32_t bit = UINT32_C(1) << slot;
+    struct opengpu_native_joint_texture_binding source = {0};
+    if (!pipe_opengpu_screen_compute_gather(screen) || !(ctx->joint_sampler_masks[PIPE_SHADER_COMPUTE] & bit) ||
+        target >= ARRAY_SIZE(targets) || view->target != targets[target] ||
+        !capture_joint_mips(view, target, &source) ||
+        !capture_joint_sampler(&ctx->joint_samplers[PIPE_SHADER_COMPUTE][slot], (info->shadows & bit) != 0,
+            false, pipe_opengpu_screen_native_fixed_depth_filtering(screen),
+            pipe_opengpu_screen_native_fp32_filtering(screen), &source) || source.has_border_color ||
+        opengpu_compute_texture_formats[source.view.format].kind != ctx->cs->program.texture_kind[slot])
+        return false;
+    /* Compute texture slots bind the original allocation. Level offsets in
+     * the copied view are relative to that binding. */
+    for (unsigned i = 0; i < source.view.level_count; ++i)
+        source.view.levels[i].offset += source.texels.offset;
+    source.view.slot = 3 + slot;
+    *texture = (struct pipe_opengpu_buffer_texture){
+        .resource = resource->gpu, .binding_bytes = resource->image.bytes, .view = source.view,
+    };
+    return true;
+}
+
 static bool capture_joint_multisample(const struct pipe_sampler_view *view, unsigned target,
     struct opengpu_native_joint_texture_binding *binding)
 {
@@ -7555,7 +7589,8 @@ static struct pipe_sampler_view *create_sampler_view(
             return NULL;
         }
     } else if (opengpu_resource(texture)->image.levels) {
-        if ((!octx(pipe)->joint_textures && !(octx(pipe)->fragment_textures &&
+        const bool compute = pipe_opengpu_screen_compute_gather(opengpu_screen_gpu(pipe->screen));
+        if ((!compute && !octx(pipe)->joint_textures && !(octx(pipe)->fragment_textures &&
                 opengpu_gallium_fragment_mip_format(texture->format, texture->target))) ||
             joint_mip_view_format(texture, templ) < 0) {
             errno = ENOTSUP;
@@ -7608,8 +7643,10 @@ static void bind_sampler_states(struct pipe_context *pipe,
 {
     struct opengpu_context *ctx = octx(pipe);
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-    if ((ctx->joint_textures || (ctx->fragment_textures && shader == PIPE_SHADER_FRAGMENT)) &&
-        (unsigned)shader < ARRAY_SIZE(ctx->joint_samplers)) {
+    const bool checked = shader == PIPE_SHADER_COMPUTE ?
+        pipe_opengpu_screen_compute_gather(opengpu_screen_gpu(pipe->screen)) :
+        ctx->joint_textures || (ctx->fragment_textures && shader == PIPE_SHADER_FRAGMENT);
+    if (checked && (unsigned)shader < ARRAY_SIZE(ctx->joint_samplers)) {
         const unsigned capacity = ARRAY_SIZE(ctx->joint_samplers[0]);
         if (start > capacity || num > capacity - start) {
             errno = EINVAL;
@@ -7687,13 +7724,21 @@ static void set_sampler_views(struct pipe_context *pipe,
     unsigned i;
 
     if (shader == PIPE_SHADER_COMPUTE) {
+        struct pipe_opengpu_screen *screen = opengpu_screen_gpu(pipe->screen);
         struct pipe_sampler_view *next[32]={0};
         if (start>32 || num>32-start || unbind>32-start-num) goto invalid_compute;
         for (i=0;i<num;i++) if (views && views[i]) {
+            const struct pipe_sampler_view *view = views[i];
             struct drm_opengpu_compute_texture_view native;
-            if (views[i]->context != pipe ||
-                !pipe_opengpu_screen_compute_buffer_textures(opengpu_screen_gpu(pipe->screen)) ||
-                !opengpu_gallium_buffer_sampler_init(&native,3+start+i,views[i]->texture,views[i]))
+            if (view->context != pipe || !view->texture || view->texture->screen != pipe->screen)
+                goto invalid_compute;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+            if (view->target != PIPE_BUFFER && pipe_opengpu_screen_compute_gather(screen) &&
+                joint_mip_view_format(view->texture, view) >= 0)
+                continue;
+#endif
+            if (!pipe_opengpu_screen_compute_buffer_textures(screen) ||
+                !opengpu_gallium_buffer_sampler_init(&native, 3 + start + i, view->texture, view))
                 goto invalid_compute;
         }
         /* Acquire every incoming view before dropping any old slot, including
@@ -7711,7 +7756,7 @@ static void set_sampler_views(struct pipe_context *pipe,
 invalid_compute:
         if (take_ownership && views && num<=32)
             for (i=0;i<num;i++) { struct pipe_sampler_view *owned=views[i];pipe_sampler_view_reference(&owned,NULL); }
-        ctx->cs_sampler_error=1;errno=EINVAL;gpu_failed("invalid compute buffer sampler view");
+        ctx->cs_sampler_error=1;errno=EINVAL;gpu_failed("invalid compute sampler view");
         return;
     }
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
@@ -7910,7 +7955,7 @@ static void *create_compute_state(struct pipe_context *pipe,
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     if (checked_nir)
         emitted = opengpu_native_compute_nir_emit(pipe->screen, state->prog, shared_config,
-            &cs->program, &cs->images, &cs->array_units);
+            &cs->program, &cs->images, &cs->textures);
     else
 #endif
         emitted = opengpu_cs_emit_image_info(state->prog, shared_config, &cs->program, &cs->images);
@@ -7919,8 +7964,11 @@ static void *create_compute_state(struct pipe_context *pipe,
     }
     const unsigned shader_images = cs->program.image_reads | cs->program.image_writes | cs->program.image_queries;
     const bool checked_resources = pipe_opengpu_screen_compute_checked_texture_resources(screen);
-    if ((cs->program.textures && !pipe_opengpu_screen_compute_buffer_textures(screen)) ||
-        (cs->array_units && !checked_resources &&
+    const uint32_t checked_views = cs->textures.array_units | cs->textures.gather_units;
+    const uint32_t buffer_views = (cs->program.textures | cs->textures.array_units) & ~cs->textures.gather_units;
+    if ((buffer_views && !pipe_opengpu_screen_compute_buffer_textures(screen)) ||
+        (cs->textures.gather_units && !pipe_opengpu_screen_compute_gather(screen)) ||
+        (checked_views && !checked_resources &&
          (shader_images || cs->program.counter_reads || cs->program.counter_writes)) ||
         ((cs->program.counter_reads | cs->program.counter_writes) &&
          !pipe_opengpu_screen_compute_counter_source(screen)) ||
@@ -7931,7 +7979,7 @@ static void *create_compute_state(struct pipe_context *pipe,
         (shader_images && !pipe_opengpu_screen_compute_image_backings(screen))) {
         FREE(cs); errno = ENOTSUP; return NULL;
     }
-    if ((cs->array_units && !checked_resources) || !pipe_opengpu_screen_compute_uniforms(screen)) {
+    if ((checked_views && !checked_resources) || !pipe_opengpu_screen_compute_uniforms(screen)) {
         for (unsigned i = 0; i < 13; i++) if (cs->program.constant_bytes[i]) {
             FREE(cs); errno = ENOTSUP; return NULL;
         }
@@ -8064,7 +8112,7 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
     if (!info || !ctx->cs || ctx->cs_binding_error || ctx->cs_sampler_error ||
         ctx->cs_image_error || info->pc || info->input ||
         info->work_dim > 3) goto invalid;
-    const bool checked_textures = ctx->cs->array_units != 0;
+    const bool checked_textures = (ctx->cs->textures.array_units | ctx->cs->textures.gather_units) != 0;
     const bool checked_resources = checked_textures && pipe_opengpu_screen_compute_checked_texture_resources(screen);
     if (checked_textures && info->indirect &&
         (!checked_resources || !pipe_opengpu_screen_compute_indirect(screen))) goto invalid;
@@ -8133,10 +8181,16 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
         const struct pipe_sampler_view *v = ctx->cs_sampler_views[i];
         const uint32_t bit = UINT32_C(1) << i;
         const bool needed = ctx->cs->program.textures & bit;
-        const bool selectable = ctx->cs->array_units & bit;
+        const bool selectable = ctx->cs->textures.array_units & bit;
         if (checked_textures && !needed && !selectable) continue;
         if (needed && !v) goto invalid;
         if (!v) continue;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        if (ctx->cs->textures.gather_units & bit) {
+            if (!capture_compute_gather(ctx, i, v, &textures[i])) goto invalid;
+            continue;
+        }
+#endif
         if (!pipe_opengpu_screen_compute_buffer_textures(screen)) goto invalid;
         if (!opengpu_gallium_buffer_sampler_init(&textures[i].view, 3 + i, v->texture, v) ||
             ((needed || selectable) && opengpu_buffer_native_kind(textures[i].view.format) !=

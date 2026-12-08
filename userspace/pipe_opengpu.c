@@ -3,6 +3,7 @@
 #include "opengpu_shader_resources.h"
 #include "opengpu_pixel_format.h"
 #include "opengpu_buffer_texture.h"
+#include "opengpu_texture_image_level_abi.h"
 #include "opengpu_kernarg_va.h"
 #include "opengpu_native_layout.h"
 #include <drm/drm.h>
@@ -1148,6 +1149,12 @@ int pipe_opengpu_screen_compute_checked_texture_resources(const struct pipe_open
         (screen->driver_features & OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURE_RESOURCES);
 }
 
+int pipe_opengpu_screen_compute_gather(const struct pipe_opengpu_screen *screen)
+{
+    return pipe_opengpu_screen_compute_checked_textures(screen) &&
+        (screen->driver_features & OPENGPU_DRIVER_FEATURE_COMPUTE_GATHER);
+}
+
 int pipe_opengpu_screen_compute_buffer_images(const struct pipe_opengpu_screen *screen)
 {
     const uint64_t need=OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGES |
@@ -1386,19 +1393,31 @@ static int pack_compute_texture_views(const struct pipe_opengpu_screen *screen,
             if (v->binding_bytes || memcmp(&v->view, &empty, sizeof(empty))) goto invalid;
             continue;
         }
-        if (!pipe_opengpu_screen_compute_buffer_textures(screen)) { errno = ENOTSUP; return -1; }
-        /* Validate the complete logical BO and the exact bounded texture view. */
         if (!live_buffer(screen, v->resource, v->binding_bytes) ||
-            v->binding_bytes > OPENGPU_TEXTURE_VA_STRIDE ||
-            !opengpu_buffer_texture_view_init(&expected, 3 + i, v->view.format,
-                v->binding_bytes, v->view.levels[0].offset, v->view.levels[0].buffer_bytes) ||
-            v->view.swizzle_version > 1) goto invalid;
-        expected.swizzle_version = v->view.swizzle_version;
-        for (unsigned c = 0; c < 4; c++) {
-            if (v->view.swizzle[c] > (v->view.swizzle_version ? 5u : 0u)) goto invalid;
-            expected.swizzle[c] = v->view.swizzle[c];
+            v->binding_bytes > OPENGPU_TEXTURE_VA_STRIDE) goto invalid;
+        if (v->view.target == OPENGPU_TEXTURE_BUFFER_TARGET) {
+            if (!pipe_opengpu_screen_compute_buffer_textures(screen)) { errno = ENOTSUP; return -1; }
+            /* Validate the exact bounded buffer view. */
+            if (!opengpu_buffer_texture_view_init(&expected, 3 + i, v->view.format,
+                    v->binding_bytes, v->view.levels[0].offset, v->view.levels[0].buffer_bytes) ||
+                v->view.swizzle_version > 1) goto invalid;
+            expected.swizzle_version = v->view.swizzle_version;
+            for (unsigned c = 0; c < 4; c++) {
+                if (v->view.swizzle[c] > (v->view.swizzle_version ? 5u : 0u)) goto invalid;
+                expected.swizzle[c] = v->view.swizzle[c];
+            }
+            if (memcmp(&expected, &v->view, sizeof(expected))) goto invalid;
+        } else {
+            if (!checked || !pipe_opengpu_screen_compute_gather(screen)) { errno = ENOTSUP; return -1; }
+            /* The kernel derives the protected mip records and validates
+             * the complete view against this retained allocation. */
+            if (v->view.slot != 3 + i || v->view.pad || !v->view.level_count ||
+                v->view.level_count > sizeof(v->view.levels) / sizeof(v->view.levels[0]) ||
+                (v->view.target != OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D &&
+                 v->view.target != OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY &&
+                 v->view.target != OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE &&
+                 v->view.target != OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY)) goto invalid;
         }
-        if (memcmp(&expected, &v->view, sizeof(expected))) goto invalid;
         if (checked) {
             views->checked[*count] =
                 (struct drm_opengpu_compute_checked_texture_view){.unit = i, .view = v->view};

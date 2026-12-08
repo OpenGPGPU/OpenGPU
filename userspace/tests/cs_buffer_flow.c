@@ -983,6 +983,7 @@ int main(int argc, char **argv)
     if (getenv("OPENGPU_CHECKED_TEXTURE_ARRAY_QUALIFICATION")) {
         checked_sampler_array_flow(argv[1]);
         checked_sampler_resource_flow(argv[1]);
+        checked_compute_gather_flow(argv[1]);
         return 0;
     }
 #endif

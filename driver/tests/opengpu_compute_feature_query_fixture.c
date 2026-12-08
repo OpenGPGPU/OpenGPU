@@ -20,6 +20,7 @@ struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sa
     bool native_fragment_sampler_arrays;
     bool native_interleaved_multisample;
     bool native_packed_stencil;
+    bool native_texture_gather;
     u32 native_visibility_features;
     bool native_sample_transport, native_descriptor_preflight, native_screen_linear, native_indexed_blend;
     bool native_layered_transport;
@@ -59,6 +60,23 @@ int main(void)
     gpu.hw.native_descriptor_preflight = false;
     gpu.hw.native_fragment_sampler_arrays = false;
     gpu.hw.native_interleaved_multisample = false;
+    gpu.hw.capabilities = GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_PROTECTED_VM_STATE;
+    gpu.hw.compute_texture_transport = true;
+    gpu.hw.compute_resource_flags = OPENGPU_COMPUTE_RESOURCE_TEXTURE_COMMANDS |
+        OPENGPU_COMPUTE_RESOURCE_NATIVE_PROTECTED_SOURCES_V1;
+    for (unsigned checked = 0; checked < 2; ++checked) {
+        if (checked)
+            gpu.hw.compute_resource_flags |= OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1;
+        for (unsigned gather = 0; gather < 2; ++gather) {
+            gpu.hw.native_texture_gather = gather;
+            assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
+            assert(!!(p.value & OPENGPU_DRIVER_FEATURE_COMPUTE_GATHER) == (checked && gather));
+        }
+    }
+    gpu.hw.capabilities = 0;
+    gpu.hw.compute_resource_flags = 0;
+    gpu.hw.compute_texture_transport = false;
+    gpu.hw.native_texture_gather = false;
     for (unsigned fixed = 0; fixed < 2; ++fixed)
         for (unsigned fp32 = 0; fp32 < 2; ++fp32) {
             gpu.hw.native_fixed_depth_filtering = fixed;

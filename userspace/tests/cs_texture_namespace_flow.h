@@ -464,6 +464,127 @@ static void checked_sampler_array_flow(const char *directory)
     puts("Checked ESSL320 array, original Mesa state tracker and Linux version-2 compute root PASS (CPU)");
 }
 
+static void check_compute_gather_snapshot(const struct cs_buffer_kernel_input *input,
+    const struct cs_buffer_kernel_result *records)
+{
+    const struct drm_opengpu_compute_checked_texture_view *textures =
+        (const void *)(uintptr_t)input->command.textures;
+    const uint32_t *root = records->textures;
+    assert(input->texture_version == OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION && input->command.texture_count == 3);
+    assert(root[0] == OPENGPU_SIX_STAGE_TEXTURE_ROOT_MAGIC &&
+           root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_STAGE_WORD] == OPENGPU_SIX_STAGE_TEXTURE_STAGE_COMPUTE &&
+           root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_BINDINGCOUNT_WORD] == 3 &&
+           root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_APIMAP_0_WORD] == ((1u << 7) | (2u << 14)));
+    assert(input->bindings[3].handle && input->bindings[4].handle && input->bindings[5].handle &&
+           input->bindings[3].handle != input->bindings[4].handle && input->bindings[4].handle != input->bindings[5].handle);
+    const unsigned images = root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_IMAGESBASE_WORD] - records->texture_root;
+    assert(images + 3 * 128 <= records->texture_bytes);
+    for (unsigned i = 0; i < 3; ++i) {
+        const unsigned target = i < 2 ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D : OPENGPU_TEXTURE_BUFFER_TARGET;
+        const void *image = (const uint8_t *)records->textures + images + i * 128;
+        const struct drm_opengpu_compute_texture_view *view = &textures[i].view;
+        assert(textures[i].unit == i && view->slot == 3 + i && view->target == target && view->level_count == 1);
+        assert(get32(image, 7) == target && get32(image, 15) == records->binding_va[3 + i]);
+        if (i < 2)
+            assert(view->format == OPENGPU_TEXTURE_FORMAT_RGBA8UI && view->width == 2 && view->height == 2 &&
+                   view->levels[0].row_pitch == 64 && input->bindings[3 + i].size == 128);
+    }
+    const uint32_t *words = records->code;
+    bool gather = false, fetch = false, select = false;
+    for (unsigned i = 0; i < records->code_bytes / sizeof(*words); ++i) {
+        const uint32_t opcode = words[i] & 0xfe00007fu;
+        gather |= opcode == (28u << 26 | 1u << 25 | 0x2bu);
+        fetch |= opcode == (5u << 26 | 1u << 25 | 0x2bu);
+        select |= opcode == (OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION << 26 | 1u << 25 | 0x2bu);
+    }
+    assert(gather && fetch && select);
+}
+
+static void checked_compute_gather_flow(const char *directory)
+{
+    char path[4096];
+    assert(snprintf(path, sizeof(path), "%s/checked-gather.comp", directory) > 0);
+    void *front = cs_frontend_compile_checked_textures(path, NULL);
+    assert(front);
+    struct pipe_screen *s = opengpu_drm_screen_create(7, NULL);
+    assert(s);
+    struct pipe_context *p = s->context_create(s, NULL, 0);
+    assert(p);
+    struct pipe_compute_state state = {.ir_type = PIPE_SHADER_IR_NIR, .prog = cs_frontend_take_linked_nir(front)};
+    assert(state.prog && !p->create_compute_state(p, &state) && errno == ENOTSUP);
+    cs_frontend_destroy(front);
+    p->destroy(p);
+    s->destroy(s);
+
+    features |= OPENGPU_DRIVER_FEATURE_COMPUTE_GATHER;
+    s = opengpu_drm_screen_create(7, NULL);
+    assert(s && !s->get_param(s, PIPE_CAP_COMPUTE));
+    p = s->context_create(s, NULL, 0);
+    front = cs_frontend_compile_checked_textures(path, NULL);
+    assert(p && front && cs_frontend_sampler_binding(front, 0) == 8 &&
+           cs_frontend_sampler_binding(front, 1) == 9 && cs_frontend_sampler_binding(front, 2) == 43);
+    state.prog = cs_frontend_take_linked_nir(front);
+    void *shader = p->create_compute_state(p, &state);
+    assert(shader);
+    p->bind_compute_state(p, shader);
+    cs_frontend_destroy(front);
+
+    struct pipe_sampler_view *views[3] = {0};
+    struct pipe_resource *textures[3] = {0};
+    const struct pipe_resource image = {.format = PIPE_FORMAT_R8G8B8A8_UINT, .target = PIPE_TEXTURE_2D,
+        .width0 = 2, .height0 = 2, .depth0 = 1, .array_size = 1, .bind = PIPE_BIND_SAMPLER_VIEW};
+    for (unsigned i = 0; i < 2; ++i) {
+        textures[i] = s->resource_create(s, &image);
+        assert(textures[i]);
+        const struct pipe_sampler_view view = {.format = image.format, .target = image.target,
+            .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_Y, .swizzle_b = PIPE_SWIZZLE_Z,
+            .swizzle_a = PIPE_SWIZZLE_W};
+        views[i] = p->create_sampler_view(p, textures[i], &view);
+        assert(views[i]);
+    }
+    textures[2] = new_buffer(s, 64);
+    const struct pipe_sampler_view buffer = {.format = PIPE_FORMAT_R32_UINT, .target = PIPE_BUFFER,
+        .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_0, .swizzle_b = PIPE_SWIZZLE_0,
+        .swizzle_a = PIPE_SWIZZLE_1, .u.buf = {.offset = 4, .size = 32}};
+    views[2] = p->create_sampler_view(p, textures[2], &buffer);
+    assert(views[2]);
+    const struct pipe_sampler_state nearest = {.wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+        .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE, .min_mip_filter = PIPE_TEX_MIPFILTER_NONE};
+    void *sampler = p->create_sampler_state(p, &nearest);
+    assert(sampler);
+    void *samplers[] = {sampler, sampler};
+    p->bind_sampler_states(p, PIPE_SHADER_COMPUTE, 0, 2, samplers);
+    p->set_sampler_views(p, PIPE_SHADER_COMPUTE, 0, 3, 0, false, views);
+    struct pipe_shader_buffer storage[] = {
+        {.buffer = new_buffer(s, 64), .buffer_size = 64}, {.buffer = new_buffer(s, 64), .buffer_size = 64},
+    };
+    p->set_shader_buffers(p, PIPE_SHADER_COMPUTE, 0, 2, storage, 2);
+    const struct pipe_grid_info grid = {.work_dim = 1, .block = {4, 1, 1}, .grid = {1, 1, 1}};
+    semantic = 0;
+    checked_texture_observer = check_compute_gather_snapshot;
+    const unsigned before = buffer_submissions;
+    p->launch_grid(p, &grid);
+    assert(buffer_submissions == before + 1 && !jobs[next_sync - 1].live);
+    p->set_sampler_views(p, PIPE_SHADER_COMPUTE, 0, 1, 0, false, &views[2]);
+    reject_launch(p, &grid);
+    checked_texture_observer = NULL;
+    p->bind_sampler_states(p, PIPE_SHADER_COMPUTE, 0, 2, NULL);
+    p->set_sampler_views(p, PIPE_SHADER_COMPUTE, 0, 0, 32, false, NULL);
+    p->delete_sampler_state(p, sampler);
+    p->bind_compute_state(p, NULL);
+    p->delete_compute_state(p, shader);
+    for (unsigned i = 0; i < 3; ++i) {
+        pipe_sampler_view_reference(&views[i], NULL);
+        pipe_resource_reference(&textures[i], NULL);
+    }
+    p->destroy(p);
+    for (unsigned i = 0; i < 2; ++i)
+        pipe_resource_reference(&storage[i].buffer, NULL);
+    s->destroy(s);
+    no_leaks();
+    puts("Original ESSL 3.20 compute gather with a runtime offset, sampler-array selection and buffer fetch passed the protected Linux snapshot checks.");
+}
+
 static void check_combined_resource_snapshot(const struct cs_buffer_kernel_input *input,
     const struct cs_buffer_kernel_result *records)
 {

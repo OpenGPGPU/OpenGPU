@@ -11,7 +11,7 @@ struct opengpu_cs_program {
     unsigned reads, writes; /* checked SSBO indices0..3 */
     unsigned fixed_block[3]; /* zero means unspecified */
     unsigned constant_bytes[13]; /* static byte endpoints: defaults, then UBOs */
-    uint32_t textures; /* statically indexed buffer sampler views, including TXQ */
+    uint32_t textures; /* statically indexed sampler views, including TXQ */
     unsigned texture_kind[32]; /* native float0/uint1/sint2 return class */
     unsigned image_reads, image_writes, image_queries; /* typed image indices0..3; query is target5 */
     unsigned image_format[4]; /* native format qualifier; separate13-format policy */
@@ -39,11 +39,16 @@ struct opengpu_cs_image_info {
 int opengpu_cs_emit_image_info(const void *tokens, const struct opengpu_cs_shared *shared,
     struct opengpu_cs_program *out, struct opengpu_cs_image_info *images);
 struct opengpu_native_tess_texture_link;
+struct opengpu_cs_texture_info {
+    uint32_t array_units, gather_units, shadows;
+    uint8_t targets[32];
+};
 /* Array extents come from the linked shader. The array mask names possible
  * texture slots; the ordinary program mask names statically required slots. */
 int opengpu_cs_emit_linked_textures(const void *tokens, const struct opengpu_cs_shared *shared,
     const struct opengpu_native_tess_texture_link *textures,
-    struct opengpu_cs_program *out, struct opengpu_cs_image_info *images, uint32_t *array_units);
+    struct opengpu_cs_program *out, struct opengpu_cs_image_info *images,
+    struct opengpu_cs_texture_info *texture_info);
 int opengpu_cs_emit_shared(const void *tokens,
     const struct opengpu_cs_shared *shared, struct opengpu_cs_program *out);
 /* Optional static image-target sidecar; the legacy program layout and both

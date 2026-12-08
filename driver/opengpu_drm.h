@@ -328,6 +328,8 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_NATIVE_INTERLEAVED_MULTISAMPLE (1ull << 58)
 /* Protected texture views can extract the stencil byte from packed depth/stencil. */
 #define OPENGPU_DRIVER_FEATURE_NATIVE_PACKED_STENCIL (1ull << 59)
+/* The checked compute sampler can run the discovered native gather operation. */
+#define OPENGPU_DRIVER_FEATURE_COMPUTE_GATHER (1ull << 60)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u

@@ -558,9 +558,12 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
                 gpu->hw.capabilities, gpu->hw.compute_texture_transport))
             args->value |= OPENGPU_DRIVER_FEATURE_COMPUTE_BUFFER_TEXTURE;
         if (opengpu_compute_checked_textures_supported(gpu->hw.compute_resource_flags,
-                gpu->hw.capabilities, gpu->hw.compute_texture_transport))
+                gpu->hw.capabilities, gpu->hw.compute_texture_transport)) {
             args->value |= OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURES |
                            OPENGPU_DRIVER_FEATURE_COMPUTE_CHECKED_TEXTURE_RESOURCES;
+            if (gpu->hw.native_texture_gather)
+                args->value |= OPENGPU_DRIVER_FEATURE_COMPUTE_GATHER;
+        }
         if (opengpu_compute_buffer_images_supported(gpu->hw.compute_resource_flags,
                 gpu->hw.capabilities, gpu->hw.compute_image_transport))
             args->value |= OPENGPU_DRIVER_FEATURE_COMPUTE_BUFFER_IMAGES;

@@ -29,6 +29,19 @@ void main() {
         uint(textureSize(bank[p.index])) + texelFetch(other, 0).x;
 }
 """)
+        (out / "checked-gather.comp").write_text("""#version 320 es
+precision highp float;
+precision highp int;
+layout(local_size_x=4) in;
+layout(binding=8) uniform highp usampler2D bank[2];
+layout(binding=43) uniform highp usamplerBuffer other;
+layout(std430,binding=0) readonly buffer Params { uint index; int x; int y; } p;
+layout(std430,binding=1) writeonly buffer Results { uint value[]; } r;
+void main() {
+    uint gathered = textureGatherOffset(bank[p.index], vec2(0.5), ivec2(p.x, p.y), 1).x;
+    r.value[gl_GlobalInvocationID.x] = gathered + texelFetch(other, 0).x;
+}
+""")
         for mode in ("image", "mixed", "counter"):
             bindings = "layout(r32ui,binding=2) writeonly uniform highp uimageBuffer sink;\n"
             if mode != "image":
