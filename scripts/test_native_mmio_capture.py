@@ -386,4 +386,4 @@ if __name__=='__main__':
                 str(ROOT/'scripts/native_visibility_mmio_replay.cpp'),
                 *[str(model/name) for name in ('verilated.o','verilated_dpi.o','verilated_threads.o','VGpuHostSystemAxi__ALL.a')],
                 '-pthread','-o',str(binary)],env=env,check=True)
-            subprocess.run([str(binary),str(out/'visibility.actions')],env=env,check=True)
+            subprocess.run([str(binary),str(out/'visibility.actions'),str(out/'visibility.memory')],env=env,check=True)
