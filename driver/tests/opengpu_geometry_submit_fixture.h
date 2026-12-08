@@ -100,7 +100,7 @@ static struct geometry_submit_fixture *geometry_prepare_draw(struct native_kerne
     frame->primitives = test_gem(s, 4096);
     frame->directory = test_gem(s, 64);
     frame->pool[0] = test_gem(s, 4096);
-    assert(!opengpu_native_frame_encode_gnc5(frame, source_pitch, resolve_pitch, &r->encoded));
+    assert(!opengpu_native_frame_encode_gnc5(frame, 1, source_pitch, resolve_pitch, &r->encoded));
     r->encoded.frame.words[OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_LAYERS_WORD] = GEOMETRY_LAYERS;
 
     const u32 job[128] = {OPENGPU_NATIVE_LAYERED_JOB_MAGIC, 512, 2, 16, 16, 16, 4, 4,

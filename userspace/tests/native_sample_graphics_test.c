@@ -139,6 +139,24 @@ static void frames(void)
     }
     struct opengpu_native_sample_frame_request r=request(4,4,4);
     struct opengpu_native_frame_encoding out,before;
+    r.attachmentless_layers = 2;
+    frame_reject(&r);
+    r.frame.color_mask = 0;
+    memset(r.frame.attachments, 0, sizeof(r.frame.attachments));
+    memset(r.source_pitch, 0, sizeof(r.source_pitch));
+    const unsigned layer_counts[] = {2, 256};
+    for (unsigned i = 0; i < sizeof(layer_counts) / sizeof(layer_counts[0]); ++i) {
+        r.attachmentless_layers = layer_counts[i];
+        assert(!opengpu_native_sample_frame_encode(&r, &out));
+        assert(out.frame.words[OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_LAYERS_WORD] == layer_counts[i]);
+        for (unsigned j = 0; j < out.resource_count; ++j) {
+            assert(out.resources[j].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE);
+            assert(out.resources[j].role != OPENGPU_NATIVE_FRAME_RESOURCE_RESOLVE);
+        }
+    }
+    r.attachmentless_layers = 257;
+    frame_reject(&r);
+    r=request(4,4,4);
     r.frame.tile_log2=4;frame_reject(&r);r.frame.tile_log2=0;
     r.source_pitch[0]=UINT64_C(1)<<32;
     assert(!opengpu_native_sample_frame_encode(&r,&out) && !out.frame.words[322] && out.frame.words[323]==1);
