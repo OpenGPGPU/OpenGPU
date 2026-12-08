@@ -141,8 +141,10 @@ class LayeredTypedReplayTileImagePipelineSpec extends AnyFlatSpec {
     var traps = 0
     memory.beforeRequest = r => {
       if (attachmentless) {
-        assert(!planes.exists(p => r.address < p.end && r.address + 64 > p.allocation),
-          "attachmentless replay accessed image backing")
+        assert(
+          !planes.exists(p => r.address < p.end && r.address + 64 > p.allocation),
+          "attachmentless replay accessed image backing"
+        )
       }
       val last = planes.find(p => !p.resolve && p.location == 5).map(p => (p.address(255, 0) & ~BigInt(63)))
       if (r.write && last.contains(r.address) && trapLastStore) { heldLastStore = true; memory.holdResponses = true }
@@ -435,8 +437,9 @@ class LayeredTypedReplayTileImagePipelineSpec extends AnyFlatSpec {
       // oracle. Guard bytes include all row/layer/line padding and both ends.
       for (p <- planes) {
         val expected = mutable.Map.empty[BigInt, Int]
-        if (!attachmentless) for (layer <- 0 until 256; s <- 0 until p.sampleCount; b <- 0 until sizes(p.location))
-          expected(p.address(layer, s) + b) = ((packed(p.location, layer) >> (8 * b)) & 255).toInt
+        if (!attachmentless)
+          for (layer <- 0 until 256; s <- 0 until p.sampleCount; b <- 0 until sizes(p.location))
+            expected(p.address(layer, s) + b) = ((packed(p.location, layer) >> (8 * b)) & 255).toInt
         for (a <- p.allocation until p.end)
           assert(
             memory.bytes(a) == expected.getOrElse(a, 0xa7),
