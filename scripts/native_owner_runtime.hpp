@@ -28,6 +28,8 @@ template<class Sim> class ReplayBus {
   Sim &sim;
   Agent &agent;
   uint64_t limit;
+  native_frame::ExecutionProgress *progress=nullptr;
+  uint64_t progress_origin=0;
   void check_response(uint32_t response,const char *operation,uint32_t address,uint32_t value,
       uint32_t expected=0) const {
     if(response==expected)return;
@@ -46,9 +48,15 @@ public:
       "invalid captured record cycle budget");
     limit=cycles+maximum;
   }
+  void monitor_progress(native_frame::ExecutionProgress *monitor) {
+    progress=monitor;
+    progress_origin=cycles;
+  }
   template<class Observe> void step(Observe observe) {
     require(cycles<limit,"captured owner exceeded its total cycle budget");
     sim.step(agent,cycles++,observe);
+    if(progress && !(cycles & 255))
+      progress->update(native_frame::progress_counters(cycles-progress_origin,cycles,agent.traffic));
   }
   void step() {step([](const auto &) {});}
   void wait_before_status_poll(unsigned interval) {
@@ -306,6 +314,7 @@ HeldRecord hold_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   HeldRecord held_record;held_record.initial=memory;
   verify_readonly(held_record.initial,memory,capture.writable);
   held_record.start_cycles=bus.cycles;held_record.start_traffic=agent.traffic;
+  bus.monitor_progress(progress);
   replay_enqueue_prefix(sim,agent,bus,capture);
   const auto initial_injected_reads=agent.injected_read_faults();
   const auto initial_injected_writes=agent.injected_write_faults();
@@ -325,14 +334,9 @@ HeldRecord hold_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,
   // IRQ is sticky and may still describe a preceding invalidation whose
   // result was drained by polling. Observe the actual unified slot before
   // treating this record as complete; polling continues to service AXI.
-  auto last_progress=bus.cycles;
-  while(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION)) {
+  while(!(bus.read(GPU_REG_UCMD_STATUS)&GPU_UCMD_STATUS_COMPLETION))
     bus.wait_before_status_poll(CaptureType::joint_completion?32:1);
-    if(progress && bus.cycles-last_progress>=256) {
-      progress->update(native_frame::progress_counters(bus.cycles-held_record.start_cycles,bus.cycles,agent.traffic));
-      last_progress=bus.cycles;
-    }
-  }
+  bus.monitor_progress(nullptr);
   require(sim.model->io_m_irq,"native unified completion has no asserted IRQ");
   require(owner_drained(),"native completion preceded external memory drain");
   const auto completed=agent.traffic;

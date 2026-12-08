@@ -130,13 +130,12 @@ void active_sample_owner(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memor
   first.validate(true);
   const auto profile=probe_sample_profile(sim,agent,bus);
   const unsigned count=continued?2:1;
-  std::optional<native_frame::ExecutionProgress> progress;
-  if(continued)progress.emplace(output);
+  native_frame::ExecutionProgress progress(output);
   PtePages pte;
-  run_sample_record(sim,agent,bus,memory,pte,profile,first,output,session,timeout,0,count,progress?&*progress:nullptr);
+  run_sample_record(sim,agent,bus,memory,pte,profile,first,output,session,timeout,0,count,&progress);
   if(continued) {
     const auto second=continue_sample_record(memory,pte,agent,first,output,session,timeout,1);
-    run_sample_record(sim,agent,bus,memory,pte,profile,second,output,session,timeout,1,count,&*progress);
+    run_sample_record(sim,agent,bus,memory,pte,profile,second,output,session,timeout,1,count,&progress);
   }
   const auto expected_write_faults=after_retirement?after_retirement():0;
   // The live producer may request PTE release only after the controller has
