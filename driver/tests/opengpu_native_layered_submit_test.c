@@ -10,7 +10,8 @@ static bool in_compat_syscall(void){return layered_compat;}
 #include "opengpu_geometry_submit_fixture.h"
 static void sample_submit_gate(void)
 {
-    for(u32 version=6;version<=8;version++)for(u32 profile=0;profile<=3;profile++){
+    for(u32 version=6;version<=8;version++)for(u32 profile=0;profile<=3;profile++)
+    for(u32 variant=0;variant<(version==6 && profile==0?2u:1u);variant++){
         const bool interpolation=profile>=1, raster_mask=profile>=2;
         struct native_kernel_session *s=native_kernel_session_create(7);assert(s);
         test_next_handle=2;
@@ -34,6 +35,23 @@ static void sample_submit_gate(void)
             const u32 meta[]={0x474e4701,1024,1,7,8,9,6,32,0,256,4,4,0,0,0,1};
             memcpy(p->geometry_metadata,meta,sizeof(meta));
             for(u32 c=0;c<4;c++){p->geometry_metadata[32+c]=c;p->geometry_metadata[96+2*c]=1;p->geometry_metadata[97+2*c]=c;}
+        }
+        const bool attachmentless = variant != 0;
+        if (attachmentless) {
+            u32 *frame = r->encoded.frame.words;
+            frame[OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_LAYERS_WORD] = 256;
+            frame[OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_SOURCEPITCH0_WORD] = 0;
+            frame[OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_COLORS_COLORS0_CHANNELMASK_WORD] = 0;
+            frame[OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_COLORS_COLORS0_ENABLED_WORD] = 0;
+            frame[OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT_WORD] = 0;
+            memset(frame + OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_VIEWS0_BASE_WORD, 0, 12 * sizeof(u32));
+            assert(r->encoded.resources[0].role == OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE);
+            --r->encoded.resource_count;
+            memmove(r->encoded.resources, r->encoded.resources + 1,
+                    r->encoded.resource_count * sizeof(r->encoded.resources[0]));
+            r->submit.resource_count = r->encoded.resource_count;
+            r->state[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_COLORMASK_WORD] = 0;
+            r->state[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_COLORSLOTS_WORD] = 0;
         }
         r->state[56]=version;
         struct opengpu_native_frame_gem output=test_gem(s,16384);
@@ -94,6 +112,12 @@ static void sample_submit_gate(void)
             assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
             r->state[56]=version;
         }
+        if (attachmentless) {
+            u32 *layers = &r->encoded.frame.words[OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_LAYERS_WORD];
+            *layers = 257;
+            assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
+            *layers = 256;
+        }
         if(version==8 && profile<3){
             assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
         }else{
@@ -105,6 +129,10 @@ static void sample_submit_gate(void)
                 test_read_va(s,states+117*4)==interpolation &&
                 test_read_va(s,states+OPENGPU_TYPED_FRAGMENT_STATE_RASTERMASK_WORD*4)==(raster_mask?16u:0u) &&
                 test_read_va(s,frame+291*4)==10240);
+            if (attachmentless) {
+                assert(test_read_va(s, frame + 4 * OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_LAYERS_WORD) == 256);
+                assert(!test_read_va(s, frame + 4 * OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_VIEWS0_BASE_WORD));
+            }
             assert(!native_kernel_run(s,0) && !native_kernel_retire(s,0,0));
         }
         assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
