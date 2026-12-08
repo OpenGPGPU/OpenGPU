@@ -304,8 +304,9 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
 
 
 def check_inputs(identities):
-    require(all(digest(regular(path)) == value for path, value in identities.items()),
-            'geometry qualification input changed')
+    for path, expected in identities.items():
+        if digest(regular(path)) != expected:
+            raise ValueError(f'geometry qualification input changed: {path}')
 
 
 def verilator_qualification(build, rtl, *, require_advanced_blend=False):
@@ -1550,7 +1551,7 @@ def main():
               'four multisampled attachments and acknowledged retirement on GJP5.')
     elif ordinary_domain is not None and textures:
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked stage texture bindings, '
-              'four multisampled color attachments and acknowledged retirement on GJP5.')
+              'four multisampled color attachments and acknowledged device retirement.')
     elif args.buffer_textures:
         print('Original Mesa GJP5 checked five-stage buffer fetch and size, MRT4 samples and '
               'acknowledged retirement across all three domains.')
