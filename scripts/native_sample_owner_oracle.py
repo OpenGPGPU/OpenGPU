@@ -1473,6 +1473,39 @@ def verify_public_gles_texture_capacity_draw(initial, returned, description, pro
     return command
 
 
+def verify_public_gles_astc_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=1)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES ASTC resource table')
+    binding = struct.unpack('<16I', space.read(root_va + 128, 64))
+    require(binding[:10] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0) and not any(binding[10:]),
+            'GLES ASTC selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 65, 0, 0, 8, 4, 1, 1),
+            'GLES upload lost the native ASTC 4x4 format or image extent')
+    base = image[15]
+    blocks = bytes.fromhex('fcfdffffffffffff2020a0a00000ffff fcfdffffffffffff808040400000ffff')
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + len(blocks), 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + len(blocks), 0,
+                           base, 8, 4, 1, 1, 64, 0) and level[24] == 16 and
+            view['bytes'] == len(blocks) and view['offset'] + len(blocks) <= size and
+            space.physical(base, len(blocks)) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, len(blocks)) == blocks,
+            'GLES ASTC lost its original compressed blocks or read-only allocation')
+    expected = bytes((32, 160, 0, 255)) * 2 + bytes((128, 64, 0, 255)) * 2
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       expected, height=1)
+    return command
+
+
 def verify_public_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
                                    *, stencil=False, center=False, textured=False, sample_test=None, samples=4,
                                    owner_profile=SAMPLE_RASTER_MASK_PROFILE):

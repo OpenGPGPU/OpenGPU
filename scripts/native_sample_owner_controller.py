@@ -27,7 +27,8 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_gallium_rendered_msaa, verify_gallium_resolve, verify_gallium_sampler_array,
                                         verify_gallium_special_textures, verify_gl_vertex_capacity,
                                         verify_gl_depth_texture_draw, verify_public_advanced_blend_draw,
-                                        verify_public_gles_border_draw, verify_public_gles_texture_capacity_draw,
+                                        verify_public_gles_astc_draw, verify_public_gles_border_draw,
+                                        verify_public_gles_texture_capacity_draw,
                                         verify_public_indexed_blend_draw,
                                         verify_public_multisample_draw,
                                         verify_public_multisample_resolve)
@@ -276,6 +277,9 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 require(95 <= count <= 128 and features & (1 << 10),
                         'DUT did not advertise packed stencil texture views')
             packet += texture_capabilities
+        if public_gles_textures == 'native ASTC':
+            packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
+                                                    kind='texture-formats')
         if blend_draws:
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='indexed-blend')
@@ -514,6 +518,8 @@ def main():
     mode.add_argument('--public-gles-border-textures', dest='public_gles_textures', action='store_const',
                       const='border textures',
                       help='replay normalized and unsigned integer OpenGL ES border textures')
+    mode.add_argument('--public-gles-astc', dest='public_gles_textures', action='store_const', const='native ASTC',
+                      help='replay an original compressed OpenGL ES texture upload and draw')
     mode.add_argument('--public-gles-texture-capacity', dest='public_gles_textures', action='store_const',
                       const='sixteen fragment textures',
                       help='replay a public OpenGL ES draw that uses all sixteen fragment texture units')
@@ -596,13 +602,15 @@ def main():
     if args.public_gles_textures:
         if not shared_profile or args.program or args.samples not in (None, 1):
             parser.error('public GLES textures require the shared Verilator model and their own 1x draw')
-        border = args.public_gles_textures == 'border textures'
-        verify_case = verify_public_gles_border_draw if border else verify_public_gles_texture_capacity_draw
+        verify_case, inputs = {
+            'border textures': (verify_public_gles_border_draw, 'protected GXS2 state'),
+            'sixteen fragment textures': (verify_public_gles_texture_capacity_draw, 'all sixteen read-only texture views'),
+            'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
+        }[args.public_gles_textures]
         run(args, owner_profile=shared_profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_case, owner_profile=shared_profile),
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True, public_gles_textures=args.public_gles_textures)
-        inputs = 'protected GXS2 state' if border else 'all sixteen read-only texture views'
         print(f'Public OpenGL ES {args.public_gles_textures} matched {inputs}, all pixels, '
               'API readback and observed cleanup: PASS')
         return
