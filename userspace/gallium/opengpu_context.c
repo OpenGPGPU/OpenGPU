@@ -8296,6 +8296,9 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
         textures[i].resource = opengpu_resource(v->texture)->gpu;
         textures[i].binding_bytes = v->texture->width0;
         if (textures[i].binding_bytes > OPENGPU_TEXTURE_VA_STRIDE) {
+            struct opengpu_kernarg_va_plan span;
+            if (opengpu_texture_va_plan(v->u.buf.offset, v->u.buf.size, i, 4096, &span))
+                goto invalid;
             textures[i].binding_offset = v->u.buf.offset;
             textures[i].binding_bytes = v->u.buf.size;
             textures[i].view.levels[0].offset = 0;
