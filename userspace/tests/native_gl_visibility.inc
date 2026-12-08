@@ -4,7 +4,7 @@ static struct {
     uint64_t features, pending;
     uint32_t context, active;
     unsigned begins, ends, resolves;
-    bool fail_end;
+    bool fail_end, attachmentless;
     struct {
         uint32_t target;
         bool ready;
@@ -190,6 +190,14 @@ static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
         const struct opengpu_native_layered_frame *frame = (const void *)(uintptr_t)request->frame;
         const unsigned mode = frame->words[OPENGPU_NATIVE_LAYERED_FRAME_FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE_WORD];
         assert(mode == 0 || mode == 2);
+        if (visibility_fixture.attachmentless) {
+            const struct opengpu_native_frame_resource *views = (const void *)(uintptr_t)request->resources;
+            assert(request->plan_count == 1 && visibility_fixture.active);
+            for (unsigned i = 0; i < request->resource_count; ++i) {
+                assert(views[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE);
+                assert(views[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_RESOLVE);
+            }
+        }
         if (color_mip_view.texels)
             verify_color_mip_view(request);
         if (cube_fixture.format)
@@ -968,7 +976,46 @@ static void close_sample_preflight_session(void)
     session = NULL;
 }
 
-static int public_visibility_preflight(const char *path)
+static int (*visibility_screen_get_param)(struct pipe_screen *, enum pipe_cap);
+
+static int attachmentless_fixture_get_param(struct pipe_screen *screen, enum pipe_cap cap)
+{
+    /* Exercise the Mesa state tracker before exposing a production capability. */
+    return cap == PIPE_CAP_FRAMEBUFFER_NO_ATTACHMENT ? 1 : visibility_screen_get_param(screen, cap);
+}
+
+static void public_attachmentless_draw(GLuint query, GLuint attached)
+{
+    typedef void (GLAPIENTRY *framebuffer_parameter_fn)(GLenum, GLenum, GLint);
+    const framebuffer_parameter_fn parameter =
+        (framebuffer_parameter_fn)_glapi_get_proc_address("glFramebufferParameteri");
+    assert(parameter);
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLenum none = GL_NONE;
+    glDrawBuffers(1, &none);
+    glReadBuffer(GL_NONE);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT);
+    parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_WIDTH, WIDTH);
+    parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_HEIGHT, HEIGHT);
+    parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_LAYERS, 1);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    const unsigned before = sample_expected.submits;
+    visibility_fixture.attachmentless = true;
+    glBeginQuery(GL_SAMPLES_PASSED, query);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glEndQuery(GL_SAMPLES_PASSED);
+    GLuint result;
+    glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
+    assert(glGetError() == GL_NO_ERROR && result == WIDTH * HEIGHT &&
+           sample_expected.submits == before + 1);
+    visibility_fixture.attachmentless = false;
+    glBindFramebuffer(GL_FRAMEBUFFER, attached);
+    glDeleteFramebuffers(1, &framebuffer);
+}
+
+static int public_visibility_preflight(const char *path, bool attachmentless)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE") &&
            !getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_GLES_VERSION_OVERRIDE"));
@@ -981,6 +1028,10 @@ static int public_visibility_preflight(const char *path)
     screen->destroy(screen);
     visibility_fixture.features |= OPENGPU_DRIVER_FEATURE_NATIVE_COUNTED_VISIBILITY_QUERY;
     screen = sample_preflight_screen();
+    if (attachmentless) {
+        visibility_screen_get_param = screen->get_param;
+        screen->get_param = attachmentless_fixture_get_param;
+    }
     const bool fp32_filtering = pipe_opengpu_screen_native_fp32_filtering(opengpu_screen_gpu(screen));
     assert(!!screen->get_param(screen, PIPE_CAP_TEXTURE_FLOAT_LINEAR) == fp32_filtering);
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
@@ -1084,6 +1135,9 @@ static int public_visibility_preflight(const char *path)
     assert(pipe->end_query(pipe, conservative));
     assert(pipe->get_query_result(pipe, conservative, true, &exact) && exact.b);
     pipe->destroy_query(pipe, conservative);
+
+    if (attachmentless)
+        public_attachmentless_draw(queries[0], framebuffer);
 
     public_conditional_draws(framebuffer, color, queries[0], queries[1]);
     public_srgb_texture_views(GL_TEXTURE_1D, framebuffer);

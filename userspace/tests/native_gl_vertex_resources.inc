@@ -786,7 +786,9 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "--sample-extension-preflight"))
         return public_sample_extension_preflight(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--visibility-preflight"))
-        return public_visibility_preflight(argv[2]);
+        return public_visibility_preflight(argv[2], false);
+    if (argc == 3 && !strcmp(argv[1], "--attachmentless-preflight"))
+        return public_visibility_preflight(argv[2], true);
     if ((argc == 3 || argc == 4) && (!strcmp(argv[1], "--gles-astc-linear") ||
                                     !strcmp(argv[1], "--gles-astc-srgb")))
         return public_gles_compressed_matrix(argv[2], argc == 4 ? argv[3] : NULL,
