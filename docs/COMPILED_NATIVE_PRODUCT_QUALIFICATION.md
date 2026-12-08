@@ -411,7 +411,11 @@ immediately at scene start and successful end, using an atomic rename.
 Reporting is best effort: a stale or absent snapshot alone does not prove the
 process stalled. The bound is a timeout limit, not a completion estimate;
 `scene-complete` is not the independent image verification or qualification.
-Existing running executables do not acquire the new reporting.
+Native owner sample replays also write `results/progress.json` for a
+single draw. The cycle and AXI counters update during the captured MMIO
+preamble, including long polls, and through execution. These observations
+do not authorize retirement or release of mappings. Existing running
+executables do not acquire the new reporting.
 
 The CPU-only progress, source-binding and runner guards can be reproduced with
 `python3 scripts/test_qualify_native_product_compiled.py` and
