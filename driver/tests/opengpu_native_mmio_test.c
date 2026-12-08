@@ -872,7 +872,7 @@ static void test_joint_geometry_cancel(const char *directory)
 #undef opengpu_hw_fence_wait
 #undef opengpu_hw_feedback_submit_locked
 
-#include "../opengpu_visibility_query_abi.h"
+#include "../opengpu_visibility_query_features.h"
 #include "native_mmio_visibility_command_under_test.inc"
 #define opengpu_hw_fence_wait native_mmio_fence_wait
 #include "native_mmio_visibility_submit_under_test.inc"
@@ -901,8 +901,21 @@ static void test_visibility_peer(struct native_mmio_state *m)
     m->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI / 4] = 0;
 }
 
+static u32 test_visibility_read_reg(void *context, u32 address)
+{
+    return opengpu_reg_read(context, address);
+}
+
 static void test_visibility_submission(void)
 {
+    const u32 capabilities[] = {
+        OPENGPU_QUERY_CAPABILITY_MAGIC, OPENGPU_QUERY_CAPABILITY_WORDS,
+        OPENGPU_QUERY_CAPABILITY_OPCODES, OPENGPU_QUERY_RECORD_MAGIC,
+        OPENGPU_QUERY_RECORD_BYTES, OPENGPU_QUERY_ACTIVE_CONTEXTS,
+        OPENGPU_QUERY_CAPABILITY_COMPLETION_FORMAT,
+        OPENGPU_QUERY_EXACT | OPENGPU_QUERY_CONSERVATIVE | OPENGPU_QUERY_BOUNDED_RECORD |
+        OPENGPU_QUERY_CONTEXT_ROOT_COOKIE | OPENGPU_QUERY_ORDERED_PUBLICATION | OPENGPU_QUERY_COUNTED,
+    };
     struct opengpu_device gpu = {.hw.capabilities = GPU_CAP_UNIFIED_COMMANDS |
         GPU_CAP_PROTECTED_VM_STATE | GPU_CAP_UNIFIED_RESET};
     const struct opengpu_vm vm = {.enabled = true, .asid = 3, .root.dma = 0x71000000};
@@ -918,7 +931,15 @@ static void test_visibility_submission(void)
     mutex_lock(&gpu.hw.submit_lock);
     assert(opengpu_hw_visibility_query_locked(&gpu, &vm, &command,
         GPU_UCMD_OP_QUERY_BEGIN, &accepted, &root) == -EOPNOTSUPP && !accepted);
-    gpu.hw.native_visibility_features = OPENGPU_QUERY_COUNTED;
+    memcpy(&m->regs[OPENGPU_QUERY_CAPABILITIES / 4], capabilities, sizeof(capabilities));
+    assert(opengpu_read_visibility_query_features(true, gpu.hw.capabilities, sizeof(m->regs),
+        &gpu, test_visibility_read_reg, &gpu.hw.native_visibility_features));
+    assert(gpu.hw.native_visibility_features == capabilities[OPENGPU_QUERY_CAPABILITY_FEATURES_WORD]);
+    gpu.hw.native_visibility_features &= ~OPENGPU_QUERY_COUNTED;
+    assert(opengpu_hw_visibility_query_locked(&gpu, &vm, &command,
+        GPU_UCMD_OP_QUERY_BEGIN, &accepted, &root) == -EOPNOTSUPP && !accepted);
+    assert(opengpu_read_visibility_query_features(true, gpu.hw.capabilities, sizeof(m->regs),
+        &gpu, test_visibility_read_reg, &gpu.hw.native_visibility_features));
     for (u32 opcode = GPU_UCMD_OP_QUERY_BEGIN; opcode <= GPU_UCMD_OP_QUERY_END; ++opcode) {
         assert(!opengpu_hw_visibility_query_locked(&gpu, &vm, &command, opcode, &accepted, &root));
         assert(accepted && root == 0x80c71000u && !gpu.hw.unified_fence);
