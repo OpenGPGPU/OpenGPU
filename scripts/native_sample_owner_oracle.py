@@ -1372,8 +1372,47 @@ def verify_public_gles_textured_pixels(initial, returned, description, command, 
         require(initial.read(start, 16) == bytes(16), 'wrong initial GLES textured output row')
         if returned is not None:
             result = returned.read(start, 16)
-            require(result == expected, f'wrong GLES textured output at row {row}: {result.hex()}')
+            expected_row = expected if isinstance(expected, bytes) else expected[row]
+            require(result == expected_row, f'wrong GLES textured output at row {row}: {result.hex()}')
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
+
+
+def verify_public_gles_stencil_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                    *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=2)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    inputs = description['textures']
+    require(len(inputs) == 1 and root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and
+            root[8:18] == (root_va + 128, root_va + 192, 0, root_va + 192, root_va + 320, 0,
+                           root_va + 320, 0, root_va + 384, 0) and not any(root[18:]),
+            'wrong protected standalone stencil descriptor bounds')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0),
+            'standalone stencil sampler is not an unsigned integer 2D view')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    texel_bytes = {64: 1, 93: 4}.get(image[8])
+    require(texel_bytes and image[:15] == (0x47584901, 128, 1, *ident, 0, 0, image[8], 0, 0, 2, 2, 1, 1),
+            'wrong protected standalone stencil image')
+    base, pitch, view = image[15], 64, inputs[0]
+    extent = pitch + 2 * texel_bytes
+    physical, size = original_gem(initial, view['allocation'])
+    require(image[16:18] == (base + extent, 0) and view['offset'] + extent <= size and view['bytes'] == extent and
+            space.physical(base, extent) == physical + view['offset'] and
+            all(end <= physical or start >= physical + size for start, end in writable),
+            'standalone stencil sampler lost its original read-only GEM')
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + extent, 0,
+                           base, 2, 2, 1, 1, pitch, 0) and level[24] == texel_bytes,
+            'wrong standalone stencil level extent')
+    data = ((3, 7), (11, 19))
+    for y, row in enumerate(data):
+        original = space.read(base + y * pitch, 2 * texel_bytes)
+        require(tuple(original[texel_bytes - 1::texel_bytes]) == row, 'standalone stencil upload changed')
+    expected = tuple(b''.join(bytes((value, 0, 0, 255)) * 2 for value in row) for row in data)
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       expected, height=2)
+    return command
 
 
 def verify_public_gles_border_draw(initial, returned, description, programs, capture_data, observed_profile,
