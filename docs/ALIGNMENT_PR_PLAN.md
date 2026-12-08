@@ -655,8 +655,9 @@ P31 的默认 Mesa GLES 公开 API 预检已覆盖 `KHR_debug` 的同步 callbac
 debug group 过滤作用域、日志容量及短缓冲区读回。原 Gallium buffer 的标签通过了
 读取、截断、清除和删除后拒绝检查。Linux 预检从原 GLES 实例绘制发起受保护提交，
 在 ioctl 边界注入 EIO，验证 Gallium 通过 Mesa 发送 API 错误回调，并检查关闭
-`GL_DEBUG_OUTPUT` 后的回调计数。设备故障、reset cause 和 robustness 的端到端
-验证仍待完成。用[浮点深度预检](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
+`GL_DEBUG_OUTPUT` 后的回调计数。桌面 OpenGL 预检已验证有界读取和 Linux DRM 的
+逐上下文 reset cause，见[复位与读取边界](CONTEXT_ROBUSTNESS.md)。设备触发复位和
+着色器资源级 robustness 仍待验证。用[浮点深度预检](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
 的 Mesa producer 和 `float-depth.bin` 复现。
 
 ```sh
