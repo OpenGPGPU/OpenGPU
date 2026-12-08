@@ -156,18 +156,22 @@ int main(void)
         gpu.mmu.enabled = true;
         gpu.hw.native_sources.available = true;
         gpu.hw.native_descriptor_preflight = true;
+        gpu.hw.native_sample_transport = true;
         for (unsigned mode = 0; mode < 4; ++mode) {
             gpu.hw.joint_geometry.available = mode != 0;
             gpu.hw.joint_geometry.version = mode;
             gpu.hw.joint_geometry.geometry_pixel_mask = mode >= 2;
             gpu.hw.joint_geometry.transform_feedback = mode == 3;
             struct drm_opengpu_param features = {.param = OPENGPU_PARAM_DRIVER_FEATURES, .value = ~0ull};
-            for (unsigned layered = 0; layered < 2; ++layered) {
-                gpu.hw.native_layered_transport = layered;
-                assert(!opengpu_compute_get_param_ioctl(&drm, &features, &file) &&
-                    !!(features.value & OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY) == (mode != 0) &&
-                    !!(features.value & OPENGPU_DRIVER_FEATURE_NATIVE_VERTEX_FEEDBACK) == (mode == 3 && layered));
-            }
+            for (unsigned layered = 0; layered < 2; ++layered)
+                for (unsigned arrays = 0; arrays < 2; ++arrays) {
+                    gpu.hw.native_layered_transport = layered;
+                    gpu.hw.native_fragment_sampler_arrays = arrays;
+                    assert(!opengpu_compute_get_param_ioctl(&drm, &features, &file));
+                    assert(!!(features.value & OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY) == (mode != 0));
+                    assert(!!(features.value & OPENGPU_DRIVER_FEATURE_NATIVE_VERTEX_FEEDBACK) == (mode == 3 && layered));
+                    assert(!!(features.value & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS) == arrays);
+                }
             for (unsigned i = 0; i < 4; ++i) {
                 struct drm_opengpu_param request = {
                     .param = OPENGPU_PARAM_TESS_JOINT_GEOMETRY_PROFILE_BASE + i, .value = ~0ull,
@@ -191,6 +195,8 @@ int main(void)
         gpu.hw.joint_geometry.available = false;
         gpu.hw.native_sources.available = false;
         gpu.hw.native_descriptor_preflight = false;
+        gpu.hw.native_sample_transport = false;
+        gpu.hw.native_fragment_sampler_arrays = false;
         gpu.hw.native_layered_transport = false;
     }
     for (unsigned native = 0; native < 2; ++native) {
