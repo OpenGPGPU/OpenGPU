@@ -255,6 +255,12 @@ interior sampling and a full border footprint. The producer's
 `glReadPixels` matched the device bytes after GNY2 retirement and observed
 cleanup.
 
+The current 4×1 fixture checks Mesa's 2,048-byte vertex stride limit and
+submits three positions at that stride through `glVertexAttribPointer`.
+The sanitized preflight and protected input check preserve the original
+4,112-byte read-only range, including the last position across a page
+boundary. The four X coordinates retain the original border footprints.
+
 Build the sanitized public Mesa producer and the modeled `float-depth.bin`
 profile in the pinned Linux Mesa environment.
 [Floating-point depth preflight](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
@@ -266,7 +272,8 @@ profile in the pinned Linux Mesa environment.
 Set `DUT` to the prepared shared GSS6/GJP6 model. Set `BRIDGE` to the Docker
 argv JSON that mounts the active IPC directory and launches
 `native-gl-vertex --border-textures {ipc}/profile.bin {ipc}`. Use the same
-container name in the controller and the bridge.
+container name in the controller and the bridge. The controller forwards
+its receipt timeout to the Docker producer.
 [Shared model preparation](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw)
 
 ```sh
