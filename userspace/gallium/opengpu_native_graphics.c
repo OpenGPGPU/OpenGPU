@@ -15,7 +15,7 @@ struct opengpu_native_graphics_program {
     struct opengpu_native_uniform_program shader[2];
     struct pipe_opengpu_resource *code[2];
     uint64_t fragment_flat_mask, fragment_centroid_mask, fragment_linear_mask;
-    unsigned fragment_version, fragment_writes_depth, interpolation_version;
+    unsigned fragment_version, fragment_writes_depth, interpolation_version, advanced_blend_modes;
 };
 
 void opengpu_native_graphics_program_destroy(struct opengpu_native_graphics_program *program)
@@ -64,6 +64,7 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_c
             program->fragment_centroid_mask=metadata->centroid_mask;
             program->fragment_linear_mask=ordinary->linear_mask;
             program->interpolation_version=ordinary->interpolation_version;
+            program->advanced_blend_modes = ordinary->advanced_blend_modes;
         } else if (opengpu_native_uniform_compile(tokens[stage],stage,program->runtime.shader.capacity,
                 &program->layout[stage],&program->shader[stage])) { errno=ENOTSUP;goto fail; }
         const struct opengpu_native_uniform_layout *layout=&program->layout[stage];
@@ -121,6 +122,7 @@ int opengpu_native_graphics_program_sources_checked(struct pipe_context *pipe,
     result.fragment_version=program->fragment_version;
     result.fragment_writes_depth=program->fragment_writes_depth;
     result.interpolation_version=program->interpolation_version;
+    result.advanced_blend_modes = program->advanced_blend_modes;
     if (uniforms(pipe,required,result.uniforms)) return -1;
     *output=result;
     return 0;

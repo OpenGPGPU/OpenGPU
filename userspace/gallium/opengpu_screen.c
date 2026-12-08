@@ -204,6 +204,8 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
     case PIPE_CAP_INDEP_BLEND_FUNC:
         return opengpu_screen_sample_runtime(screen) &&
             pipe_opengpu_screen_native_indexed_blend(oscreen(screen)->gpu);
+    case PIPE_CAP_BLEND_EQUATION_ADVANCED:
+        return opengpu_screen_sample_runtime(screen) && opengpu_screen_joint_advanced_blend(screen);
     case PIPE_CAP_VS_INSTANCEID:
     case PIPE_CAP_MIXED_FRAMEBUFFER_SIZES:
         return opengpu_screen_sample_runtime(screen) != NULL;
@@ -509,6 +511,13 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
 {
     (void)screen;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (format == PIPE_FORMAT_R32G32B32A32_FLOAT && (bindings & PIPE_BIND_BLENDABLE)) {
+        /* Mesa uses this extra query bit to decide whether to expose EXT_float_blend. */
+        if (!opengpu_screen_sample_runtime(screen) ||
+            !pipe_opengpu_screen_native_indexed_blend(oscreen(screen)->gpu))
+            return false;
+        bindings &= ~PIPE_BIND_BLENDABLE;
+    }
     const bool fp32_depth = opengpu_fp32_depth_format(format);
     if (fp32_depth && (!opengpu_screen_fragment_textures(screen) ||
         !pipe_opengpu_screen_native_fp32_filtering(oscreen(screen)->gpu)))

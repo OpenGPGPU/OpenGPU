@@ -8,9 +8,10 @@ existing 64 sample/location owners, four color locations, 4x storage and
 route described in [ADVANCED_BLEND_EQUATIONS.md](ADVANCED_BLEND_EQUATIONS.md).
 
 Protected Gallium draws can use this transport when the driver verifies the
-joint geometry profile. GLES feature advertisement and device qualification
-remain open. The alignment-v2 product profile retains its frozen discovery
-contract.
+joint geometry profile. The default OpenGL ES context also exposes
+`GL_KHR_blend_equation_advanced` when ordinary native samples and the checked
+advanced blend transport are both available. The alignment-v2 product
+profile retains its frozen discovery contract.
 
 `NativeAlignmentHostConfig.requiredDiscovery` follows the custom native
 configuration. With both advanced blending and descriptor preflight disabled,
@@ -59,8 +60,8 @@ Linux initialization uses the guaranteed GCR presence bit before probing GAB1,
 checks the MMIO extent and protected-command capabilities, then validates every
 GAB1 word exactly. Unknown or missing version/equation/format/feature bits,
 nonzero reserved fields and malformed lengths fail initialization with the
-transport flag clear. The flag records native transport availability and does
-not enable a Gallium GL extension.
+transport flag clear. The flag records native transport availability. Gallium
+additionally checks the ordinary sample runtime before exposing the GL extension.
 
 The existing Linux tessellation submission entry also checks each referenced
 immutable GFS entry before enqueue. It binds admission to the discovered
@@ -143,6 +144,12 @@ samples, allocation guards, retirement and acknowledged cleanup. Together with
 the single draws below, these replays cover all 15 equations. Further
 combinations of attachment format and framebuffer state remain open.
 
+The shared dual-CU GSS6/GJP6 model at `bd1dfe20b` also passed the original
+sRGB Multiply isoline pair in one context. The first and second draws retired
+in 77,693 and 77,611 service cycles. The independent oracle verified the
+retained sRGB samples across the barrier, the original linked programs,
+allocation guards and acknowledged cleanup on this model.
+
 Single-draw replays on the dual-CU GJP5 model at `56293b64b` also matched the
 original multisampled attachments, allocation guards and acknowledged cleanup.
 Use the replay command below with the listed domain and equation. Omit
@@ -199,6 +206,58 @@ python3 -B scripts/run_owner_bounded.py --memory-mib 12288 --timeout-seconds 146
   --advanced-blend-srgb --advanced-blend-barrier \
   --producer-memory-mib 6144 --timeout 14400 \
   --executor-build "$gjp5_advanced/verilator" --dut-dir "$gjp5_advanced/rtl"
+```
+
+To reproduce the sRGB Multiply pair, use the shared model from
+[ordinary Gallium sample submission](SAMPLE_RATE_SHADING.md#ordinary-gallium-sample-submission).
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --ordinary-advanced-blend isoline --advanced-blend-equation multiply \
+  --advanced-blend-srgb --advanced-blend-barrier --producer-memory-mib 6144 --timeout 10800 \
+  --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl"
+```
+
+## Public OpenGL ES advanced blending
+
+The ordinary fragment compiler retains the original linked shader's advanced
+blend modes from TGSI. Gallium checks the selected equation against the modes
+and emits GFS payload 3 for the supported attachment. The protected submit
+path keeps using the existing GAB1 validation and private program snapshots.
+Verified GDB1 exposes floating-point blendability for RGBA32F.
+
+Pinned Mesa 22.3.6 passed the ASan/UBSan preflight in its default GLES
+context. The fixture rejects GL_SCREEN with a shader declaring
+`blend_support_multiply` before submission. Two GL_MULTIPLY draws share the
+original color image across `glBlendBarrierKHR`. The second draw masks
+green, and the profile without GAB1 withholds the extension.
+
+On the assertion-enabled dual-CU GSS6/GJP6 model at `bd1dfe20b`, the
+1× RGBA32F and sRGB pairs passed independent checks of the clear, both
+draws' 4×4 pixel results, allocation guards, GNY2 completions and acknowledged
+cleanup. The sRGB oracle decodes the stored RGB before blending and verifies
+the encoded results and retained green bytes. GLES `glReadPixels` matched
+both final images.
+
+Build the public Mesa producer and the modeled `indexed-float-depth.bin`
+profile from the [indexed blend preflight](INDEXED_DRAW_BUFFER_BLEND.md#public-opengl-indexed-blend).
+
+```sh
+for format in rgba32f srgb; do
+  "$OUT/producer/native-gl-vertex" --advanced-blend-preflight "$format" "$OUT/indexed-float-depth.bin"
+done
+```
+
+Use the shared GSS6/GJP6 model for device replay. Set `BRIDGE` to the Docker
+argv JSON that mounts the active IPC directory and launches
+`native-gl-vertex --advanced-blend-live $FORMAT {ipc}/profile.bin {ipc}`
+with the same attachment format as the controller.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gles-advanced-blend "$FORMAT" \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
 ## Gallium indexed blending

@@ -19,6 +19,7 @@ struct opengpu_native_graphics_sources {
     unsigned dynamic_sample_rate;
     unsigned sample_input_location;
     unsigned interpolation_version;
+    unsigned advanced_blend_modes;
 };
 
 /* Bounded native frontend, separate from legacy create_vs/fs_state/draw_vbo.

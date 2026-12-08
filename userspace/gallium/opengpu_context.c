@@ -5605,9 +5605,12 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
     struct opengpu_native_tile_layout *tile)
 {
     struct opengpu_native_frame_request *frame = &request->frame;
+    const unsigned advanced = ctx->blend.advanced_blend_func;
     if (!ctx->width || !ctx->height ||
         ctx->dsa.alpha_enabled || ctx->dsa.depth_bounds_test || ctx->blend.logicop_enable ||
-        ctx->blend.alpha_to_one || ctx->blend.advanced_blend_func)
+        ctx->blend.alpha_to_one ||
+        (advanced && (advanced < BLEND_MULTIPLY || advanced > BLEND_HSL_LUMINOSITY ||
+                      !opengpu_screen_joint_advanced_blend(ctx->base.screen))))
         goto unsupported;
     frame->width = ctx->width;
     frame->height = ctx->height;
@@ -5617,15 +5620,21 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
         struct pipe_surface *surface = ctx->cbufs[i];
         if (!surface)
             continue;
+        if (advanced && i)
+            goto unsupported;
         struct pipe_rt_blend_state blend = ctx->blend.rt[ctx->blend.independent_blend_enable ? i : 0];
-        if (util_format_is_pure_integer(surface->format) || !blend.colormask)
+        const bool bypass = util_format_is_pure_integer(surface->format) || !blend.colormask;
+        if (bypass)
             blend.blend_enable = 0;
         if (blend.blend_enable && !indexed_blend)
             goto unsupported;
-        if (capture_native_blend(&blend, 0, &blend_state->buffers[i]) ||
+        const unsigned equation = bypass ? 0 : advanced;
+        if (capture_native_blend(&blend, equation, &blend_state->buffers[i]) ||
             capture_sample_attachment(ctx, surface, false, &frame->samples, &frame->attachments[i]))
             return -1;
-        if (blend.blend_enable)
+        if (equation)
+            blend_state->mode = OPENGPU_NATIVE_JOINT_BLEND_ADVANCED;
+        else if (blend.blend_enable)
             blend_state->mode = OPENGPU_NATIVE_JOINT_BLEND_INDEXED;
         frame->attachments[i].channel_mask = blend.colormask;
         request->source_pitch[i] = frame->attachments[i].image.gem.bytes;
@@ -5721,9 +5730,12 @@ static int encode_sample_draw_state(const struct opengpu_context *ctx,
     const unsigned sample_mask = ctx->joint_sample_mask & full_coverage;
     if (!STATE(RASTERMASK) && sample_mask != full_coverage)
         STATE(RASTERMASK) = 16u | sample_mask;
-    if (blend->mode == OPENGPU_NATIVE_JOINT_BLEND_INDEXED) {
-        STATE(VERSION) = OPENGPU_TYPED_FRAGMENT_STATE_BLEND_DRAW_VERSION_INDEXED;
-        STATE(BLEND_VERSION) = OPENGPU_TYPED_FRAGMENT_STATE_BLEND_VERSION_INDEXED;
+    if (blend->mode != OPENGPU_NATIVE_JOINT_BLEND_OFF) {
+        const bool advanced = blend->mode == OPENGPU_NATIVE_JOINT_BLEND_ADVANCED;
+        STATE(VERSION) = advanced ? OPENGPU_NATIVE_ADVANCED_BLEND_FRAGMENT_STATE_PAYLOAD_VERSION :
+            OPENGPU_TYPED_FRAGMENT_STATE_BLEND_DRAW_VERSION_INDEXED;
+        STATE(BLEND_VERSION) = advanced ? OPENGPU_NATIVE_ADVANCED_BLEND_BLEND_STATE_VERSION :
+            OPENGPU_TYPED_FRAGMENT_STATE_BLEND_VERSION_INDEXED;
         memcpy(&STATE(BLEND_BUFFERS0), blend->buffers, sizeof(blend->buffers));
         for (unsigned i = 0; i < ARRAY_SIZE(blend->constant); ++i)
             state[OPENGPU_TYPED_FRAGMENT_STATE_BLEND_CONSTANT0_WORD + i] = native_float_word(blend->constant[i]);
@@ -5887,6 +5899,11 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     if (opengpu_native_sample_program_sources(&ctx->base, ctx->sample_program,
             center_coverage ? 0 : tile.sample_mode, &sources))
         return -1;
+    if (blend.mode == OPENGPU_NATIVE_JOINT_BLEND_ADVANCED &&
+        !(sources.advanced_blend_modes & (1u << ctx->blend.advanced_blend_func))) {
+        errno = ENOTSUP;
+        return -1;
+    }
     struct opengpu_native_joint_catalog_draw inputs;
     if (capture_native_draw_inputs(&ctx->base, info, draw, sources.layout[0].attributes, &inputs))
         return -1;
@@ -5966,8 +5983,8 @@ static bool uses_native_sample_draw(struct opengpu_context *ctx, const struct pi
 {
     if (!ctx->native_sample_cache || !opengpu_screen_sample_runtime(ctx->base.screen))
         return false;
-    /* The native commands carry the context identity to the sample counter. */
-    if (ctx->active_visibility_query)
+    /* The protected sample draw carries advanced blend state and the visibility counter identity. */
+    if (ctx->blend.advanced_blend_func || ctx->active_visibility_query)
         return true;
     if (ctx->blend.independent_blend_enable && ctx->cbufs[0] &&
         opengpu_native_color_format(ctx->cbufs[0]->format) >= 0 &&

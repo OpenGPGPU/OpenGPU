@@ -1518,15 +1518,15 @@ def main():
               f'during {advanced_blend} blending and verified allocation guards, retirement and cleanup on GJP6.')
     elif indexed_blend:
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified indexed blend, '
-              'four mixed-format multisampled attachments, allocation guards and acknowledged retirement on GJP5.')
+              'four mixed-format multisampled attachments, allocation guards and acknowledged retirement.')
     elif args.advanced_blend_barrier:
         format_name = 'sRGB' if args.advanced_blend_srgb else 'RGBA32F'
         print(f'Original Gallium {ordinary_draw} PATCHES verified consecutive {advanced_blend} draws, '
-              f'a framebuffer barrier and prior {format_name} samples in one GJP5 context.')
+              f'a framebuffer barrier and prior {format_name} samples in one protected context.')
     elif advanced_blend:
         format_name = 'sRGB' if args.advanced_blend_srgb else 'RGBA32F'
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified {advanced_blend}, '
-              f'{format_name} multisampled pixels, allocation guards and acknowledged retirement on GJP5.')
+              f'{format_name} multisampled pixels, allocation guards and acknowledged retirement.')
     elif args.compressed_read_fault_recovery:
         print(f'Original Gallium {ordinary_draw} PATCHES draws verified fragment compressed read fault retirement '
               'and healthy reuse of the compressed source on one GJP5 DUT.')
