@@ -493,6 +493,15 @@ runtime gather offset and the independent buffer view. The oracle
 matched the original program, the isolated Sv32 views, all allocation
 guards, the actual IRQ and context cleanup.
 
+A compute buffer texture can select a range of an original GEM larger
+than the 4 MiB texture address window. Gallium binds the original GEM at
+the view's byte offset and rebases the protected view to that binding.
+The page-rounded mapping must fit the address window. On the same
+dual-CU model, the plain gather fixture used a 32-byte view starting
+4,198,396 bytes into the original GEM. The independent oracle verified
+both mapped pages, four output words, guards, retirement and cleanup
+in 8,613 service cycles.
+
 Version 3 of the checked compute texture request carries optional border
 colors. The driver preserves the existing GPU command version and derives
 the protected two-line sampler record from the copied color. The same
