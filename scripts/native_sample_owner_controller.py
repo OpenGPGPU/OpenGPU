@@ -264,6 +264,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     require(features & (1 << 9), 'DUT did not advertise interleaved multisample texture views')
                 else:
                     require(features & (1 << 8), 'DUT did not advertise ordinary fragment sampler arrays')
+            if gallium_textures == 'packed-stencil':
+                count, features = struct.unpack_from('<2I', texture_capabilities, 8 + 4 * (8 + 13))
+                require(95 <= count <= 128 and features & (1 << 10),
+                        'DUT did not advertise packed stencil texture views')
             packet += texture_capabilities
         if blend_draws:
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
@@ -505,6 +509,8 @@ def main():
                       help='replay an original ordinary fragment draw using a sampler array endpoint')
     mode.add_argument('--gallium-special-textures', action='store_true',
                       help='replay an ordinary draw with buffer, cube-array, multisample-array and stencil textures')
+    mode.add_argument('--gallium-packed-stencil', action='store_true',
+                      help='replay depth and stencil texture views of the same original packed attachments')
     mode.add_argument('--gallium-rendered-msaa', action='store_true',
                       help='render to a multisample array layer and sample the original attachment')
     parser.add_argument('--depth-texture-target', choices=('1d', '2d'),
@@ -539,7 +545,8 @@ def main():
                                args.public_gl_sample_rate or minimum or args.public_gl_indexed_blend or
                                args.public_gles_advanced_blend or args.public_gles_border_textures or
                                args.gallium_sample_qualifiers or args.gallium_screen_linear or args.gallium_sampler_array or
-                               args.gallium_special_textures or args.gallium_rendered_msaa or args.gallium_resolve or draw):
+                               args.gallium_special_textures or args.gallium_packed_stencil or
+                               args.gallium_rendered_msaa or args.gallium_resolve or draw):
         parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
 
     if args.public_gl_indexed_blend:
@@ -696,7 +703,7 @@ def main():
               'original texture alias and cleanup: PASS')
         return
 
-    if args.gallium_sampler_array or args.gallium_special_textures:
+    if args.gallium_sampler_array or args.gallium_special_textures or args.gallium_packed_stencil:
         if not shared_profile or args.program or args.samples not in (None, 1):
             parser.error('ordinary fragment textures require the shared Verilator model and their own 1x draw')
         if args.gallium_sampler_array:
@@ -704,6 +711,10 @@ def main():
             verify_case = partial(verify_gallium_sampler_array, owner_profile=shared_profile, index=index)
             fixture = 'sampler-array'
             name = f'sampler array index {index}'
+        elif args.gallium_packed_stencil:
+            verify_case = partial(verify_gallium_special_textures, owner_profile=shared_profile, packed_stencil=True)
+            fixture = 'packed-stencil'
+            name = 'packed depth and stencil views'
         else:
             verify_case = partial(verify_gallium_special_textures, owner_profile=shared_profile)
             fixture = 'special-textures'

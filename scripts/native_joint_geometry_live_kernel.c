@@ -513,6 +513,7 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         profile->fp32_filtering = features & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FP32_FILTERING;
         profile->fragment_sampler_arrays = features & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FRAGMENT_SAMPLER_ARRAYS;
         profile->interleaved_multisample = features & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_INTERLEAVED_MULTISAMPLE;
+        profile->packed_stencil = features & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_PACKED_STENCIL;
     }
     if (blend_observed) {
         profile->indexed_blend = opengpu_native_indexed_blend_supported(

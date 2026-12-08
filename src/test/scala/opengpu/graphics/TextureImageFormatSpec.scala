@@ -141,7 +141,7 @@ class TextureImageFormatSpec extends AnyFlatSpec {
         8,
         1,
         7,
-        93,
+        95,
         0xffffffffL,
         0xffffffffL,
         3
@@ -173,7 +173,9 @@ class TextureImageFormatSpec extends AnyFlatSpec {
       assert(f.bytes == 16 && !f.block4x4 && f.filterable && f.fetchable && !f.decodable)
       assert(f.blockWidth == w && f.blockHeight == h)
     }
-    assert(TextureImageFormat.formats.size == 93)
+    assert(TextureImageFormat.id("X24_STENCIL8") == 93)
+    assert(TextureImageFormat.id("X32_STENCIL8_X24") == 94)
+    assert(TextureImageFormat.formats.size == 95)
   }
   private class TargetLegalHarness extends chisel3.Module {
     val io = chisel3.IO(new chisel3.Bundle {
@@ -187,9 +189,10 @@ class TextureImageFormatSpec extends AnyFlatSpec {
   it should "limit stencil-only storage to 2D and 2D-array targets" in {
     simulate(new TargetLegalHarness) { d =>
       d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
-      for (target <- 0 until 8) {
-        d.io.format.poke(64.U); d.io.target.poke(target.U)
+      for (format <- Seq(64, 93, 94); target <- 0 until 8) {
+        d.io.format.poke(format.U); d.io.target.poke(target.U)
         d.io.legal.expect((target <= TextureImageTarget.array2D).B)
+        d.io.imageValid.expect(false.B); d.io.bufferValid.expect(false.B)
       }
       for (format <- Seq(0, 3, 35, 54)) {
         for (target <- 0 until 5) {
@@ -201,8 +204,10 @@ class TextureImageFormatSpec extends AnyFlatSpec {
       }
       val stencil = TextureImageFormat.formats(TextureImageFormat.id("STENCIL_INDEX8"))
       assert(stencil.stencil && !stencil.filterable && stencil.bytes == 1 && !stencil.block4x4)
-      assert(!ShaderImageFormat.ids.contains(TextureImageFormat.id("STENCIL_INDEX8")))
-      assert(!TextureBufferFormat.ids.contains(TextureImageFormat.id("STENCIL_INDEX8")))
+      for ((id, bytes, bit) <- Seq((93, 4, 24), (94, 8, 32))) {
+        val packed = TextureImageFormat.formats(id)
+        assert(packed.stencil && !packed.filterable && packed.bytes == bytes && packed.offsets.head == bit)
+      }
       for ((format, image, buffer) <- Seq((3, true, true), (14, true, true), (64, false, false), (0, false, true))) {
         d.io.format.poke(format.U)
         d.io.imageValid.expect(image.B); d.io.bufferValid.expect(buffer.B)

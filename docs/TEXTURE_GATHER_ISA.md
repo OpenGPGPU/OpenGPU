@@ -305,6 +305,57 @@ python3 -B scripts/native_sample_owner_controller.py --gallium-rendered-msaa --s
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+## Packed depth and stencil texture views
+
+The packed formats keep the original four-byte D24S8 and eight-byte
+D32FS8 texels. The stencil view decodes only the unsigned byte at bit 24
+or bit 32. Depth and stencil views can reference the same allocation and
+layer range in one protected draw. The driver admits the new formats
+after GTO1 advertises packed stencil and both format IDs. The earlier
+93-entry GTF1 catalog still admits its existing compressed formats.
+
+The original ESSL program passed sanitized Gallium submission with
+each depth view and its stencil alias bound together. An independent
+Sv32 walk verified both pairs' original read-only GEM ranges, mip data
+and program bytes. The focused typed fetch test checked the stencil
+byte independently of the depth bits and padding, including texels
+that cross cache lines. Shared-device pixels and public GLES exposure
+remain pending.
+
+Build the sanitized producer as above. In the modeled `float-depth.bin`
+profile, set GTO1 word 13 to 95 and set bit 10 in word 14. Keep the
+observed GTO1 in device replays.
+
+```sh
+python3 -B - "$OUT/float-depth.bin" "$OUT/packed-stencil.bin" <<'PY'
+from pathlib import Path
+from struct import pack_into, unpack_from
+import sys
+
+profile = bytearray(Path(sys.argv[1]).read_bytes())
+assert profile[-104:-96] == b'OGGTO001'
+count = len(profile) - 12
+features = unpack_from('<I', profile, count + 4)[0]
+pack_into('<2I', profile, count, 95, features | (1 << 10))
+Path(sys.argv[2]).write_bytes(profile)
+PY
+"$OUT/geometry/native-five-geometry" --sample-packed-stencil-preflight \
+  userspace/tests/native_sample_essl "$OUT/packed-stencil.bin"
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.TextureImageFetchUnitSpec -- -z "standalone and packed stencil"'
+```
+
+For the shared-device replay set `BRIDGE` to launch
+`native-five-geometry --sample-packed-stencil-live userspace/tests/native_sample_essl {ipc}/profile.bin {ipc}`.
+[Shared model preparation](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw)
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --gallium-packed-stencil \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
 ## Ordinary shadow sampling and gather
 
 The checked Gallium draw accepts sampler-only `Z16_UNORM` views for 2D,

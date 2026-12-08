@@ -6,7 +6,7 @@ struct opengpu_compute_texture_format_info {
     /* Explicit GXL1 footprint. ETC2/EAC use block_4x4. */
     unsigned char block_width, block_height;
 };
-static const struct opengpu_compute_texture_format_info opengpu_compute_texture_formats[93] = {
+static const struct opengpu_compute_texture_format_info opengpu_compute_texture_formats[95] = {
     {0, 0, 1, 1, 0, 0, 0}, /* 0: R8 */
     {0, 0, 1, 2, 0, 0, 0}, /* 1: RG8 */
     {0, 0, 1, 3, 0, 0, 0}, /* 2: RGB8 */
@@ -100,5 +100,7 @@ static const struct opengpu_compute_texture_format_info opengpu_compute_texture_
     {0, 0, 1, 16, 0, 12, 10}, /* 90: COMPRESSED_SRGB8_ALPHA8_ASTC_12x10_KHR */
     {0, 0, 1, 16, 0, 12, 12}, /* 91: COMPRESSED_RGBA_ASTC_12x12_KHR */
     {0, 0, 1, 16, 0, 12, 12}, /* 92: COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR */
+    {1, 0, 0, 4, 0, 0, 0}, /* 93: X24_STENCIL8 */
+    {1, 0, 0, 8, 0, 0, 0}, /* 94: X32_STENCIL8_X24 */
 };
 #endif

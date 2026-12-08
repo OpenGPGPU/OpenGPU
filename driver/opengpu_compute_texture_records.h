@@ -71,6 +71,11 @@ static inline bool opengpu_compute_texture_astc_format(u32 format)
         format <= OPENGPU_TEXTURE_FORMAT_COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR;
 }
 
+static inline bool opengpu_compute_texture_packed_stencil_format(u32 format)
+{
+    return format == OPENGPU_TEXTURE_FORMAT_X24_STENCIL8 || format == OPENGPU_TEXTURE_FORMAT_X32_STENCIL8_X24;
+}
+
 static inline bool opengpu_compute_texture_target_valid(u32 target)
 {
     return target <= OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY;
@@ -247,7 +252,9 @@ static inline bool opengpu_encode_compute_texture_image(
     bool volume, array, cube, cube_array, buffer, multisample;
     if (!words || !image || !opengpu_compute_texture_target_valid(image->target) ||
         image->format >= OPENGPU_TEXTURE_FORMAT_COUNT ||
-        (image->format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 && image->target > 1u) ||
+        ((image->format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 ||
+          opengpu_compute_texture_packed_stencil_format(image->format)) &&
+         image->target > OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY) ||
         image->base_level > 15u || image->max_level > 15u ||
         image->max_level < image->base_level || image->swizzle_version > 1u)
         return false;

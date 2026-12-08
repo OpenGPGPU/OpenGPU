@@ -78,6 +78,7 @@ struct opengpu_device {
         bool native_fp32_filtering;
         bool native_fragment_sampler_arrays;
         bool native_interleaved_multisample;
+        bool native_packed_stencil;
         u32 native_visibility_features;
         bool native_layered_transport;
         bool native_sample_transport;

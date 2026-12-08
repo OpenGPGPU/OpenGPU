@@ -156,8 +156,8 @@ class ComputeResourceCapabilitiesAxiSpec extends AnyFlatSpec {
           32,
           16,
           15,
-          93,
-          0xff,
+          95,
+          0x6ff,
           0x0007fff8
         )
         val gsl = Vector[BigInt](BigInt("47534c01", 16), 8, 31, 32, 1048576, BigInt("04051918", 16), 0x320, 0x138)
