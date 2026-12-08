@@ -50,7 +50,8 @@ class NativeShaderTextureUnit(
     streamBurst: Boolean = true,
     uniformAvailable: Boolean = false,
     sixStageTexture: Boolean = false,
-    checkedComputeRoot: Boolean = false
+    checkedComputeRoot: Boolean = false,
+    directSamplerArrays: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -75,7 +76,8 @@ class NativeShaderTextureUnit(
       instructionSnapshots,
       streamBurst,
       sixStageTexture,
-      checkedComputeRoot
+      checkedComputeRoot,
+      directSamplerArrays
     )
   )
   if (groupedTexture) { io.grouped.get <> floating.io.grouped.get }

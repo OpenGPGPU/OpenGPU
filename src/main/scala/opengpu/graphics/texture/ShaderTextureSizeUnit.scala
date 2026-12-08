@@ -5,27 +5,30 @@ import chisel3.util._
 import opengpu.config.{CachePolicy, GpuConfig}
 import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse}
 
-class ShaderTextureSizeRequest(checkedComputeRoot: Boolean = false) extends Bundle {
+class ShaderTextureSizeRequest(resolveSampler: Boolean = false) extends Bundle {
   val resources = new ShaderTextureResources; val identity = new GraphicsWorkIdentity
   val unit = UInt(32.W); val lod = UInt(32.W); val component = UInt(2.W); val tag = UInt(32.W)
-  val resolveUnit = if (checkedComputeRoot) Some(Bool()) else None
+  val resolveUnit = if (resolveSampler) Some(Bool()) else None
 }
 
-/** Resource-bound textureSize, with shader LOD relative to GXI1 baseLevel. Checked compute can also resolve a unit from
-  * the task's immutable GXR2 map using the same metadata reader. The parent pins resource publication and VM through
-  * retirement. ID0 owns root/binding and IDs4..7 own image admission.
+/** Resource-bound textureSize, with shader LOD relative to GXI1 baseLevel. Sampler selection reuses the metadata reader
+  * to check the immutable GXR2 map or GXR1 binding without reading an image. The parent pins resource publication and
+  * VM through retirement. ID0 owns root/binding and IDs4..7 own image admission.
   */
 class ShaderTextureSizeUnit(
     config: GpuConfig = GpuConfig(),
     stage: Int = 0,
     sixStageTexture: Boolean = false,
-    checkedComputeRoot: Boolean = false
+    checkedComputeRoot: Boolean = false,
+    directSamplerArrays: Boolean = false
 ) extends Module {
   def this(config: GpuConfig, stage: Int) = this(config, stage, false)
   require(stage >= 0 && stage <= (if (sixStageTexture) 5 else 2))
+  require(!directSamplerArrays || (stage == 1 && !sixStageTexture))
+  private val resolveSampler = checkedComputeRoot || directSamplerArrays
   val io = IO(new Bundle {
     val bindingMap = if (sixStageTexture) Some(Input(new SixStageTextureMap)) else None
-    val in = Flipped(Decoupled(new ShaderTextureSizeRequest(checkedComputeRoot)))
+    val in = Flipped(Decoupled(new ShaderTextureSizeRequest(resolveSampler)))
     val out = Decoupled(new ShaderTextureFetchResult)
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 16))
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 16)))
@@ -35,7 +38,7 @@ class ShaderTextureSizeUnit(
     val idle, check, readRoot, verifyRoot, readBinding, verifyBinding, offerImage, waitImage, checkTarget, finish,
         complete = Value
   }
-  private val phase = RegInit(State.idle); private val request = Reg(new ShaderTextureSizeRequest(checkedComputeRoot))
+  private val phase = RegInit(State.idle); private val request = Reg(new ShaderTextureSizeRequest(resolveSampler))
   private val resolveUnit = request.resolveUnit.getOrElse(false.B)
   private val expectedMap = if (sixStageTexture) Some(Reg(new SixStageTextureMap)) else None
   private val root = Reg(
@@ -141,7 +144,8 @@ class ShaderTextureSizeUnit(
       when(stop) { phase := State.finish }
         .elsewhen(
           !namespace.legal || request.component >= 3.U ||
-            (resolveUnit && request.resources.version =/= SixStageTextureResources.version.U)
+            (resolveUnit && request.resources.version =/= (if (directSamplerArrays) 1.U
+                                                           else SixStageTextureResources.version.U))
         ) {
           fail(1.U, 1.U); phase := State.finish
         }
@@ -165,7 +169,7 @@ class ShaderTextureSizeUnit(
         ) {
           fail(1.U, 1.U); phase := State.finish
         }
-        .elsewhen(resolveUnit) { phase := State.finish }
+        .elsewhen(checkedComputeRoot.B && resolveUnit) { phase := State.finish }
         .otherwise { beginRead((root.bindingsBase.pad(64) + (selectedSlot.pad(64) << 6))(31, 0), 1, State.readBinding) }
     }
     is(State.readBinding) {
@@ -181,6 +185,7 @@ class ShaderTextureSizeUnit(
         .elsewhen(
           binding.expectedType > 2.U || binding.target > TextureImageTarget.array2DMS.U
         ) { fail(1.U, 2.U); phase := State.finish }
+        .elsewhen(resolveUnit) { phase := State.finish }
         .otherwise { phase := State.offerImage }
     }
     is(State.offerImage) { when(admission.io.in.fire) { imageStarted := true.B; phase := State.waitImage } }

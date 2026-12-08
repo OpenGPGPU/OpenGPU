@@ -17,11 +17,18 @@ class TextureSampleExecuteUnitSpec extends AnyFlatSpec {
       integer: Boolean = false,
       query: Boolean = false,
       ms: Boolean = false,
-      gather: Boolean = false
+      gather: Boolean = false,
+      select: Boolean = false
   ): BigInt = {
     val shift = if (vector) 26 else 25; val vm = if (vector) BigInt(1) << 25 else BigInt(0)
     (BigInt(
-      if (gather) 28 else if (ms) 29 else if (param) 3 else if (query) 6 else if (integer) 5 else 4
+      if (select) SixStageTextureResources.arraySelectFunction
+      else if (gather) 28
+      else if (ms) 29
+      else if (param) 3
+      else if (query) 6
+      else if (integer) 5
+      else 4
     ) << shift) | vm | (BigInt(6) << 20) | (BigInt(5) << 15) | (BigInt(field) << 12) |
       (if (param) BigInt(0) else BigInt(10) << 7) | (if (vector) 0x2b else 0x0b)
   }
@@ -62,12 +69,13 @@ class TextureSampleExecuteUnitSpec extends AnyFlatSpec {
         integer: Boolean = false,
         query: Boolean = false,
         ms: Boolean = false,
-        gather: Boolean = false
+        gather: Boolean = false,
+        select: Boolean = false
     ): Unit = {
       context(); before = memory.seen.size
       if (vector) {
         zero(d.io.vectorIn.bits); val q = d.io.vectorIn.bits
-        q.issued.decode.instruction.poke(instruction(true, param, field, integer, query, ms, gather).U);
+        q.issued.decode.instruction.poke(instruction(true, param, field, integer, query, ms, gather, select).U);
         q.issued.decode.warpId.poke(warp.U)
         q.issued.decode.pc.poke(0x200.U); q.issued.decode.activeMask.poke(all.U); q.executionMask.poke(mask.U)
         q.issued.vs1Data.zip(left).foreach { case (a, b) => a.poke(b.U) };
@@ -77,7 +85,7 @@ class TextureSampleExecuteUnitSpec extends AnyFlatSpec {
         d.io.vectorIn.valid.poke(false.B); zero(q)
       } else {
         zero(d.io.in.bits); val q = d.io.in.bits
-        q.decode.instruction.poke(instruction(false, param, field, integer, query, ms, gather).U);
+        q.decode.instruction.poke(instruction(false, param, field, integer, query, ms, gather, select).U);
         q.decode.warpId.poke(warp.U); q.decode.pc.poke(0x200.U); q.decode.activeMask.poke(all.U)
         q.rs1Data.poke(left.head.U); q.rs2Data.poke(right.head.U)
         d.io.in.valid.poke(true.B); until(d.io.in.ready.peek().litToBoolean); tick(); d.io.in.valid.poke(false.B);
@@ -224,6 +232,44 @@ class TextureSampleExecuteUnitSpec extends AnyFlatSpec {
     )
     for ((value, s) <- values.zipWithIndex; n <- 0 until bytes)
       byte(data + s * samplePitch + row + bytes + n, ((value >> (8 * n)) & 255).toInt)
+  }
+  it should "authorize ordinary sampler arrays through their immutable GXR1 bindings" in {
+    simulate(
+      new NativeShaderTextureUnit(
+        GpuConfig(lanes = 4, warps = 2),
+        stage = 1,
+        groupedTexture = true,
+        directSamplerArrays = true
+      )
+    ) { d =>
+      val t = new Driver(d); roots(t.put, stage = 1); t.clear()
+      install(t.put, t.byte, 16, 3, stage = 1)
+      val last = install(t.put, t.byte, 31, 3, stage = 1)
+      boundaryBindingTable(t.put, t.memory.word)
+      val descriptor = BigInt(16 | (16 << 7))
+      def selectScalar(index: BigInt, range: BigInt, expected: BigInt, fault: Boolean, reads: Seq[BigInt]): Unit = {
+        t.issue(false, false, 0, Seq(index), Seq(range), select = true)
+        t.retire(false, false, Seq(expected), fault)
+        assert(t.memory.seen.drop(t.before).map(_.address).toSeq == reads)
+      }
+      val rootReads = Seq(root, root + 64)
+      selectScalar(0, descriptor, 16, false, rootReads :+ (boundaryBindings + 16 * 64))
+      selectScalar(1, descriptor, 0, true, rootReads :+ (boundaryBindings + 17 * 64))
+      selectScalar(16, descriptor, 0, true, Seq.empty)
+      selectScalar(BigInt("ffffffff", 16), descriptor, 0, true, Seq.empty)
+      selectScalar(0, descriptor + 1, 0, true, Seq.empty)
+      selectScalar(0, BigInt(14 | (17 << 7)), 0, true, Seq.empty)
+      t.issue(true, false, 0, Seq[BigInt](15, 0, 15, 0), Seq.fill(4)(descriptor), mask = 5, select = true)
+      t.retire(true, false, Seq(BigInt(31), previous(1), BigInt(31), previous(3)))
+      assert(t.memory.seen.drop(t.before).map(_.address).toSeq == rootReads :+ (boundaryBindings + 31 * 64))
+      t.issue(true, false, 0, Seq[BigInt](0, 15, 0, 15), Seq.fill(4)(descriptor), select = true)
+      t.retire(true, false, Seq.fill(4)(BigInt(0)), fault = true)
+      assert(t.memory.seen.size == t.before)
+      selectScalar(15, descriptor, 31, false, rootReads :+ (boundaryBindings + 31 * 64))
+      t.parameters(Seq[BigInt](1, 1) ++ Seq.fill(14)(BigInt(0)))
+      t.issue(false, false, 0, Seq[BigInt](31), Seq[BigInt](0), integer = true)
+      t.retire(false, false, Seq(last.expected(0)))
+    }
   }
   it should "sample, fetch and query a compute-stage native texture" in {
     simulate(new NativeShaderTextureUnit(GpuConfig(lanes = 4, warps = 2), stage = 2)) { d =>

@@ -49,7 +49,8 @@ class TextureSampleExecuteUnit(
     instructionSnapshots: Boolean = true,
     streamBurst: Boolean = true,
     sixStageTexture: Boolean = false,
-    checkedComputeRoot: Boolean = false
+    checkedComputeRoot: Boolean = false,
+    directSamplerArrays: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -59,6 +60,9 @@ class TextureSampleExecuteUnit(
       streamBurst: Boolean
   ) = this(config, stage, groupedTexture, instructionSnapshots, streamBurst, false)
   require(stage >= 0 && stage <= (if (sixStageTexture) 5 else 2))
+  require(!directSamplerArrays || (stage == 1 && !sixStageTexture))
+  private val samplerArrays = sixStageTexture || directSamplerArrays
+  private val resolveSampler = checkedComputeRoot || directSamplerArrays
   private val laneWidth = math.max(1, log2Ceil(config.lanes))
   val io = IO(new Bundle {
     val grouped = if (groupedTexture) Some(new NativeRgba8TextureClientIO) else None
@@ -77,7 +81,7 @@ class TextureSampleExecuteUnit(
   private object State extends ChiselEnum {
     val idle, writeParameters, nextLane, capture, offer, waitSample, commit = Value;
     val stream = if (groupedTexture) Some(Value) else None
-    val selectArray = if (sixStageTexture) Some(Value) else None
+    val selectArray = if (samplerArrays) Some(Value) else None
   }
   private val phase = RegInit(State.idle); private val query = RegInit(false.B); private val integer = RegInit(false.B);
   private val vector = RegInit(false.B); private val parameter = RegInit(false.B);
@@ -123,8 +127,10 @@ class TextureSampleExecuteUnit(
   private val incomingVectorFree = WireDefault(true.B)
   private val resumingStream = WireDefault(false.B)
   private val snapshotHit = WireDefault(false.B)
-  private val size = Module(new ShaderTextureSizeUnit(config, stage, sixStageTexture, checkedComputeRoot));
-  private val plannedSize = Reg(new ShaderTextureSizeRequest(checkedComputeRoot))
+  private val size = Module(
+    new ShaderTextureSizeUnit(config, stage, sixStageTexture, checkedComputeRoot, directSamplerArrays)
+  )
+  private val plannedSize = Reg(new ShaderTextureSizeRequest(resolveSampler))
   if (sixStageTexture) {
     sample.io.bindingMap.get := io.bindingMap.get; fetch.io.bindingMap.get := io.bindingMap.get;
     size.io.bindingMap.get := io.bindingMap.get
@@ -198,11 +204,11 @@ class TextureSampleExecuteUnit(
   private def start(parameters: Bool, select: Bool): Unit = {
     when(select) {
       phase := State.selectArray.getOrElse(State.commit)
-      if (!sixStageTexture) status := TextureImageResourceStatus.view.U
+      if (!samplerArrays) status := TextureImageResourceStatus.view.U
     }.otherwise { phase := Mux(parameters, State.writeParameters, State.nextLane) }
   }
 
-  if (sixStageTexture) {
+  if (samplerArrays) {
     val selector = Module(new ShaderResourceArraySelectUnit)
     val selecting = phase === State.selectArray.get
     val first = PriorityEncoder(mask)
@@ -210,13 +216,16 @@ class TextureSampleExecuteUnit(
     val descriptor = right(first)
     val base = descriptor(6, 0)
     val length = descriptor(11, 7)
-    val limit = SixStageTextureResources.combinedUnits.U
-    val canonical = !descriptor(31, 12).orR && (base +& length) <= limit && rd =/= 0.U &&
-      resources.version === SixStageTextureResources.version.U && SixStageTextureResources.legal(resources)
+    val limit =
+      (if (directSamplerArrays) ShaderTextureResources.maxBindings else SixStageTextureResources.combinedUnits).U
+    val legalResources =
+      if (directSamplerArrays) resources.version === 1.U && ShaderTextureResources.legal(resources)
+      else resources.version === SixStageTextureResources.version.U && SixStageTextureResources.legal(resources)
+    val canonical = !descriptor(31, 12).orR && (base +& length) <= limit && rd =/= 0.U && legalResources
     val uniform =
       (0 until config.lanes).map(i => !mask(i) || (left(i) === index && right(i) === descriptor)).reduce(_ && _)
-    // Checked compute resolves the selected unit in its task root after the index and lane checks.
-    val bound = if (checkedComputeRoot) true.B else SixStageTextureMap.contains(io.bindingMap.get, base.pad(33) + index)
+    // When no map was captured with the task, verify the selected slot in its immutable texture records.
+    val bound = if (resolveSampler) true.B else SixStageTextureMap.contains(io.bindingMap.get, base.pad(33) + index)
     selector.io.in.valid := selecting && mask.orR && canonical && status === 0.U && !io.cancel
     selector.io.in.bits := 0.U.asTypeOf(selector.io.in.bits)
     selector.io.in.bits.baseSlot := base
@@ -233,7 +242,7 @@ class TextureSampleExecuteUnit(
           val result = selector.io.out.bits
           status := result.status
           when(result.status === ShaderResourceArraySelectStatus.ok.U) {
-            if (checkedComputeRoot) {
+            if (resolveSampler) {
               query := true.B
               lane := first
               plannedSize := 0.U.asTypeOf(plannedSize)

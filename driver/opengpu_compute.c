@@ -575,8 +575,11 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
                 gpu->hw.native_sources.available && gpu->hw.native_descriptor_preflight)
                 args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_VERTEX_FEEDBACK;
         }
-        if (gpu->hw.native_sample_transport && gpu->hw.native_descriptor_preflight)
+        if (gpu->hw.native_sample_transport && gpu->hw.native_descriptor_preflight) {
             args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES;
+            if (gpu->hw.native_fragment_sampler_arrays)
+                args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS;
+        }
         if (gpu->hw.native_screen_linear)
             args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_SCREEN_LINEAR;
         if (gpu->hw.native_fixed_depth_filtering)

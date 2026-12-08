@@ -36,6 +36,7 @@ int pipe_opengpu_screen_constant_blend(const struct pipe_opengpu_screen *screen)
 int pipe_opengpu_screen_joint_geometry(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_compressed_textures(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_fragment_textures(const struct pipe_opengpu_screen *screen);
+int pipe_opengpu_screen_native_fragment_sampler_arrays(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_screen_linear(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_fixed_depth_filtering(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_fp32_filtering(const struct pipe_opengpu_screen *screen);

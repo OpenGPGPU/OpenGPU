@@ -717,16 +717,22 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
         const enum pipe_texture_target pipe_target = direct_sampler_target(target);
         const bool shadow = reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
         struct opengpu_native_fragment_samplers *bindings = &b->direct_samplers;
-        if (sampler->Register.Indirect || pipe_target == PIPE_MAX_TEXTURE_TYPES)
+        if (pipe_target == PIPE_MAX_TEXTURE_TYPES)
             return -1;
-        const uint32_t bit = UINT32_C(1) << unit;
-        if ((bindings->used & bit) && (bindings->targets[unit] != pipe_target ||
-            !!(bindings->shadows & bit) != shadow))
-            return -1;
-        bindings->used |= bit;
-        bindings->targets[unit] = pipe_target;
-        if (shadow)
-            bindings->shadows |= bit;
+        const unsigned first = sampler->Register.Index;
+        const unsigned count = sampler->Register.Indirect ? b->texture->array_remaining[first] : 1u;
+        if (!sampler->Register.Indirect)
+            bindings->required |= UINT32_C(1) << first;
+        for (unsigned slot = first; slot < first + count; ++slot) {
+            const uint32_t bit = UINT32_C(1) << slot;
+            if ((bindings->used & bit) && (bindings->targets[slot] != pipe_target ||
+                !!(bindings->shadows & bit) != shadow))
+                return -1;
+            bindings->used |= bit;
+            bindings->targets[slot] = pipe_target;
+            if (shadow)
+                bindings->shadows |= bit;
+        }
     }
     const bool buffer = in->Texture.Texture == TGSI_TEXTURE_BUFFER;
     const bool multisample = opengpu_checked_texture_multisample(in->Texture.Texture);
@@ -1166,13 +1172,17 @@ int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned
 }
 
 int opengpu_native_fragment_uniform_compile_direct_textures(const void *tokens,unsigned token_words,
-    unsigned version,bool fragment_interpolation,uint64_t center_inputs,struct opengpu_native_ordinary_fragment *out)
+    unsigned version,bool fragment_interpolation,uint64_t center_inputs,
+    const struct opengpu_native_tess_texture_link *linked,struct opengpu_native_ordinary_fragment *out)
 {
-    /* Direct TGSI sampler operands index the corresponding Gallium slot.
-     * The emitter records only slots actually used by texture instructions. */
+    /* Mesa resolves API texture units to Gallium slots before setting the views.
+     * Indirect operands also need the linked NIR array extents. */
     struct opengpu_native_tess_texture_link textures = {.samplers = UINT32_MAX};
-    for (unsigned slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot)
+    for (unsigned slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot) {
         textures.units[slot] = slot;
+        if (linked && (linked->samplers & (UINT32_C(1) << slot)) && linked->units[slot] == slot)
+            textures.array_remaining[slot] = linked->array_remaining[slot];
+    }
     return compile_ordinary_fragment(tokens,token_words,version,fragment_interpolation,center_inputs,&textures,out);
 }
 int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token_words,

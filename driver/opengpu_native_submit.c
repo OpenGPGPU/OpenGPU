@@ -576,6 +576,7 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         if(ret)goto out;
         if(textures->uses_astc && !gpu->hw.native_compressed_texture_formats){ret=-EOPNOTSUPP;goto out;}
         source.fragment_textures=&textures->source;
+        source.fragment_sampler_arrays=gpu->hw.native_fragment_sampler_arrays;
     }
     /* These identities are checked against every copied record by the builder. */
     source.pass=opengpu_native_advanced_blend_word(records[0],OPENGPU_NATIVE_BINNED_JOB_JOB_IDENTITY_PASS_WORD);

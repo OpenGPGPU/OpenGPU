@@ -17,6 +17,7 @@ struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sa
     bool native_compressed_texture_formats;
     bool native_fixed_depth_filtering;
     bool native_fp32_filtering;
+    bool native_fragment_sampler_arrays;
     u32 native_visibility_features;
     bool native_sample_transport, native_descriptor_preflight, native_screen_linear, native_indexed_blend;
     bool native_layered_transport;
@@ -38,15 +39,19 @@ int main(void)
     struct opengpu_device gpu={0};struct drm_device drm={.dev=&gpu};struct drm_file file={0};
     struct drm_opengpu_param p={.param=OPENGPU_PARAM_DRIVER_FEATURES};
     for (unsigned sample = 0; sample < 2; ++sample)
-        for (unsigned preflight = 0; preflight < 2; ++preflight) {
-            gpu.hw.native_sample_transport = sample;
-            gpu.hw.native_descriptor_preflight = preflight;
-            assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
-            assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES) ==
-                (sample && preflight));
-        }
+        for (unsigned preflight = 0; preflight < 2; ++preflight)
+            for (unsigned arrays = 0; arrays < 2; ++arrays) {
+                gpu.hw.native_sample_transport = sample;
+                gpu.hw.native_descriptor_preflight = preflight;
+                gpu.hw.native_fragment_sampler_arrays = arrays;
+                assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
+                assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES) == (sample && preflight));
+                assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS) ==
+                    (sample && preflight && arrays));
+            }
     gpu.hw.native_sample_transport = false;
     gpu.hw.native_descriptor_preflight = false;
+    gpu.hw.native_fragment_sampler_arrays = false;
     for (unsigned fixed = 0; fixed < 2; ++fixed)
         for (unsigned fp32 = 0; fp32 < 2; ++fp32) {
             gpu.hw.native_fixed_depth_filtering = fixed;

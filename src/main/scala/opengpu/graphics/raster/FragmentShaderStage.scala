@@ -434,7 +434,8 @@ class FragmentShaderStage(
       stage = 1,
       groupedTexture = groupedTexture,
       uniformAvailable = true,
-      sixStageTexture = checkedTextures
+      sixStageTexture = checkedTextures,
+      directSamplerArrays = sampleShading && !checkedTextures
     )
   )
   private val capturedTextures = io.stageTextures.map(stage => RegEnable(stage, io.draw.fire))

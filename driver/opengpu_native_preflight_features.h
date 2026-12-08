@@ -102,7 +102,7 @@ static inline bool opengpu_native_indexed_blend_supported(
 }
 
 /* GTX1 advertises the optional GTO1 aperture before the driver reads it. */
-static inline u32 opengpu_native_texture_filter_features(
+static inline u32 opengpu_native_texture_operation_features(
     bool native_preflight, unsigned long long mmio_bytes, void *context,
     u32 (*read_reg)(void *, u32))
 {
@@ -110,8 +110,9 @@ static inline u32 opengpu_native_texture_filter_features(
     const u32 operations = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITIES;
     const u32 sample = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_SAMPLE;
 
-    const u32 filter_features = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING |
-        OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FP32_FILTERING;
+    const u32 supported_features = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING |
+        OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FP32_FILTERING |
+        OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FRAGMENT_SAMPLER_ARRAYS;
 
     if (native_preflight && read_reg &&
         mmio_bytes >= operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS &&
@@ -128,7 +129,7 @@ static inline u32 opengpu_native_texture_filter_features(
         (read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_VECTOR_FUNCTIONS_WORD) &
             sample))
         return read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_FEATURES_WORD) &
-            filter_features;
+            supported_features;
     return 0;
 }
 
@@ -136,7 +137,7 @@ static inline bool opengpu_native_fixed_depth_filtering_supported(
     bool native_preflight, unsigned long long mmio_bytes, void *context,
     u32 (*read_reg)(void *, u32))
 {
-    return opengpu_native_texture_filter_features(native_preflight, mmio_bytes, context, read_reg) &
+    return opengpu_native_texture_operation_features(native_preflight, mmio_bytes, context, read_reg) &
         OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING;
 }
 #endif

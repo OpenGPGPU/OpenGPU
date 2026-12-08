@@ -12,6 +12,7 @@ object NativeTextureOperationCapabilities {
   ) // 2=packet fetch,3=parameters,4=sample,5=captured fetch,6=size,28=gather,29=multisample fetch.
   private val fixedDepthFiltering = BigInt(64)
   private val fp32Filtering = BigInt(128)
+  private val fragmentSamplerArrays = BigInt(256)
   val features = BigInt(0x3f) | fixedDepthFiltering | fp32Filtering
   val offsetRange = BigInt("0007fff8", 16) // Signed16-bit minimum and maximum: -8,+7.
   val words: Seq[BigInt] = Seq(
@@ -33,6 +34,8 @@ object NativeTextureOperationCapabilities {
     offsetRange
   )
   require(base >= NativePrimitiveQueryCapabilities.end && (base & 63) == 0 && end <= 0x400 && words.size == wordCount)
+  def discoveryWords(samplerArrays: Boolean): Seq[BigInt] =
+    if (samplerArrays) words.updated(14, features | fragmentSamplerArrays) else words
   def header(prefix: String): String = Seq(
     "TEXTURE_OPERATION_CAPABILITIES" -> "0x2c0u",
     "TEXTURE_OPERATION_CAPABILITY_MAGIC" -> "0x47544f01u",
@@ -67,6 +70,7 @@ object NativeTextureOperationCapabilities {
     "TEXTURE_OPERATION_CAP_METADATA_ONLY_SIZE" -> "32u",
     "TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING" -> s"${fixedDepthFiltering}u",
     "TEXTURE_OPERATION_CAP_FP32_FILTERING" -> s"${fp32Filtering}u",
+    "TEXTURE_OPERATION_CAP_FRAGMENT_SAMPLER_ARRAYS" -> s"${fragmentSamplerArrays}u",
     "TEXTURE_OPERATION_LOD_AUTOMATIC" -> "0u",
     "TEXTURE_OPERATION_LOD_EXPLICIT" -> "1u",
     "TEXTURE_OPERATION_LOD_GRADIENT" -> "2u",
