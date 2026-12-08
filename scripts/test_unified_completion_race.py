@@ -16,6 +16,7 @@ source = (ROOT / "driver/opengpu_hw.c").read_text()
 complete_start = source.index("static void opengpu_hw_complete(struct opengpu_device *gpu, int error)\n{")
 complete_end = source.index("static u32 opengpu_next_job_id(", complete_start)
 abort_start = source.index("void opengpu_hw_abort(struct opengpu_device *gpu, int error)\n{")
+notify_start = source.index("static void opengpu_hw_notify_context_reset_locked(")
 abort_end = source.index("static void opengpu_timeout_work(", abort_start)
 timeout_end = source.index("static void opengpu_completion_work(", abort_end)
 start = source.index("static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)\n{")
@@ -26,13 +27,13 @@ temporary_root.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(prefix="completion-race-", dir=temporary_root) as tmp:
     path = Path(tmp)
     (path / "drain_under_test.inc").write_text(source[complete_start:complete_end] +
-        source[abort_start:timeout_end] + source[start:end])
+        source[notify_start:timeout_end] + source[start:end])
     cc = shlex.split(os.environ.get("CC", "cc"))
     flags = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread"]
     if os.environ.get("OPENGPU_TEST_SANITIZERS") == "1":
         flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
     environment = dict(os.environ, TMPDIR=tmp)
     subprocess.run(cc + flags + [
-        "-I", str(ROOT / "driver"), "-I", tmp,
+        "-I", str(ROOT / "driver"), "-I", str(ROOT / "driver/tests/compute_submit_stubs"), "-I", tmp,
         str(ROOT / "driver/tests/opengpu_completion_race_fixture.c"), "-o", str(path / "test")], check=True, env=environment)
     subprocess.run([str(path / "test")], check=True, env=environment)
