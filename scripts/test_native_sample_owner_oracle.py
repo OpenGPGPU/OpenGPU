@@ -5,6 +5,8 @@ The CEASE packets and hand-filled memory below are CPU unit inputs. No ESSL
 compiler, shader DUT, genuine completion or successful owner cleanup executes.
 """
 import copy
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -15,7 +17,9 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
+import native_sample_owner_controller as controller
 import native_sample_owner_oracle as oracle
 from native_sample_owner_protocol import profile_bytes
 from test_native_sample_owner import profile
@@ -225,6 +229,8 @@ class SampleControllerGuardTests(unittest.TestCase):
         parent = ROOT / '.artifacts'; parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='sample-controller-unit-', dir=parent) as temp:
             directory = Path(temp)
+            sessions = directory / 'sessions'
+            sessions.mkdir()
             launched = directory / 'unexpected-launch'
             fake = directory / 'unqualified-executor'
             fake.write_text('#!' + sys.executable + '\nfrom pathlib import Path\nPath(' +
@@ -234,29 +240,31 @@ class SampleControllerGuardTests(unittest.TestCase):
             bridge = directory / 'bridge.json'
             bridge.write_text(json.dumps([sys.executable, '-c', 'raise RuntimeError("unqualified bridge")', '{ipc}']))
             copied = directory / 'copied-checker.py'; copied.write_text('raise SystemExit(0)\n')
-            before = set(parent.iterdir())
-            for checker in (ROOT / 'scripts/prepare_owner_executor.py', copied):
-                result = subprocess.run([sys.executable, ROOT / 'scripts/native_sample_owner_controller.py',
-                    '--executor', fake, '--executor-qualification', qualification,
-                    '--executor-checker', checker, '--executor-checker-python', sys.executable,
-                    '--bridge-command', bridge, '--program', directory / 'absent.ognsf', '--case', 'sample'],
-                    capture_output=True, text=True, timeout=30, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(launched.exists(), result.stdout + result.stderr)
-                self.assertEqual(set(parent.iterdir()), before)
-            for command in (["docker", "run", "--name", "owned", "--name", "other", "image", "{ipc}"],
-                            ["docker", "run", "--name=owned", "image", "{ipc}"],
-                            ["docker", "exec", "--name", "owned", "image", "{ipc}"]):
-                bridge.write_text(json.dumps(command))
-                result = subprocess.run([sys.executable, ROOT / 'scripts/native_sample_owner_controller.py',
-                    '--executor', fake, '--executor-qualification', qualification,
-                    '--executor-checker', ROOT / 'scripts/prepare_owner_executor.py',
-                    '--executor-checker-python', sys.executable, '--bridge-command', bridge,
-                    '--bridge-container-name', 'owned', '--program', directory / 'absent.ognsf', '--case', 'sample'],
-                    capture_output=True, text=True, timeout=30, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('one exact owned container name', result.stderr)
-                self.assertEqual(set(parent.iterdir()), before)
+            checker = ROOT / 'scripts/prepare_owner_executor.py'
+            args = [controller.__file__, '--executor', str(fake), '--executor-qualification', str(qualification),
+                    '--executor-checker-python', sys.executable, '--bridge-command', str(bridge),
+                    '--program', str(directory / 'absent.ognsf'), '--case', 'sample', '--timeout', '30']
+            with patch.object(controller, 'tempfile') as temporary:
+                temporary.mkdtemp.side_effect = lambda *, prefix, dir: tempfile.mkdtemp(prefix=prefix, dir=sessions)
+                with patch.object(sys, 'argv', [*args, '--executor-checker', str(checker)]), redirect_stdout(StringIO()):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        controller.main()
+                self.assertFalse(launched.exists())
+                self.assertEqual(list(sessions.iterdir()), [])
+
+                temporary.reset_mock()
+                with patch.object(sys, 'argv', [*args, '--executor-checker', str(copied)]):
+                    with self.assertRaisesRegex(ValueError, 'original guarded source checker'):
+                        controller.main()
+                for command in (["docker", "run", "--name", "owned", "--name", "other", "image", "{ipc}"],
+                                ["docker", "run", "--name=owned", "image", "{ipc}"],
+                                ["docker", "exec", "--name", "owned", "image", "{ipc}"]):
+                    bridge.write_text(json.dumps(command))
+                    with patch.object(sys, 'argv', [*args, '--executor-checker', str(checker),
+                                                   '--bridge-container-name', 'owned']):
+                        with self.assertRaisesRegex(ValueError, 'one exact owned container name'):
+                            controller.main()
+                temporary.mkdtemp.assert_not_called()
 
 
 if __name__ == '__main__':
