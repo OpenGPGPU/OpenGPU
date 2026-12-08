@@ -28,6 +28,8 @@ int opengpu_capabilities(int fd, uint64_t *value);
 int opengpu_shader_config(int fd, uint32_t *value);
 /* Unknown feature query on older drivers is a successful zero-feature result. */
 int opengpu_driver_features(int fd, uint64_t *value);
+int opengpu_context_reset_supported(int fd);
+int opengpu_context_reset_status(int fd, uint32_t context_id);
 int opengpu_native_layout(int fd, uint64_t *value);
 struct opengpu_line_width_range;
 int opengpu_native_raster_line_width(int fd, struct opengpu_line_width_range *range);

@@ -330,6 +330,20 @@ static int64_t opengpu_fence_timeout_ms(void)
     return (int64_t)parsed;
 }
 
+static enum pipe_reset_status get_device_reset_status(struct pipe_context *pipe)
+{
+    switch (pipe_opengpu_context_reset_status(octx(pipe)->gpu)) {
+    case OPENGPU_CONTEXT_RESET_NONE:
+        return PIPE_NO_RESET;
+    case OPENGPU_CONTEXT_RESET_GUILTY:
+        return PIPE_GUILTY_CONTEXT_RESET;
+    case OPENGPU_CONTEXT_RESET_INNOCENT:
+        return PIPE_INNOCENT_CONTEXT_RESET;
+    default:
+        return PIPE_UNKNOWN_CONTEXT_RESET;
+    }
+}
+
 static void reject(const char *why)
 {
     fprintf(stderr, "opengpu: %s\n", why);
@@ -8516,6 +8530,8 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
     ctx->base.destroy = context_destroy;
     ctx->base.draw_vbo = draw_vbo;
     ctx->base.set_debug_callback = u_default_set_debug_callback;
+    if (pipe_opengpu_screen_reset_status(opengpu_screen_gpu(screen)))
+        ctx->base.get_device_reset_status = get_device_reset_status;
     ctx->base.create_compute_state = create_compute_state;
     ctx->base.bind_compute_state = bind_compute_state;
     ctx->base.delete_compute_state = delete_compute_state;
