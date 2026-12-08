@@ -510,7 +510,7 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
                     varying || mixed ? GL_EXTENDED_VIEWPORT : HEIGHT);
     GLuint index_buffer = 0;
     if (instanced)
-        index_buffer = submit_gl_instanced();
+        index_buffer = submit_gl_instanced(pipe);
     else
         glDrawArrays(GL_TRIANGLES, 0, 3);
     glFinish();
@@ -822,7 +822,13 @@ int main(int argc, char **argv)
         gl_case = GL_DEFAULT_UNIFORM_CAPACITY;
     else if (argc >= 2 && !strcmp(argv[1], "--uniform-block-capacity"))
         gl_case = GL_UNIFORM_BLOCK_CAPACITY;
-    else if (argc >= 2 && !strcmp(argv[1], "--instanced-arrays"))
+    else if (argc >= 2 && !strcmp(argv[1], "--indirect-arrays")) {
+        gl_case = GL_INSTANCED_ARRAYS;
+        gl_indirect_instancing = true;
+    } else if (argc >= 2 && !strcmp(argv[1], "--indirect-elements")) {
+        gl_case = GL_INSTANCED_ELEMENTS;
+        gl_indirect_instancing = true;
+    } else if (argc >= 2 && !strcmp(argv[1], "--instanced-arrays"))
         gl_case = GL_INSTANCED_ARRAYS;
     else if (argc >= 2 && !strcmp(argv[1], "--instanced-elements"))
         gl_case = GL_INSTANCED_ELEMENTS;
@@ -834,6 +840,7 @@ int main(int argc, char **argv)
     const bool instanced = gl_is_instanced_case();
     const bool mixed = gl_case == GL_MIXED_FRAMEBUFFER;
     const bool desktop = blocks || mixed;
+    assert(!gl_indirect_instancing || argc >= 3);
     if (gl_case != GL_VERTEX_CAPACITY) {
         argc--;
         argv++;
@@ -912,7 +919,8 @@ int main(int argc, char **argv)
     no_leaks();
     const char *api = desktop ? "OpenGL" : "GLES";
     if (instanced && argc >= 2)
-        printf("Public GLES instancing checked a four-instance %s draw with %s.\n",
+        printf("%s checked a four-instance %s draw with %s.\n",
+               gl_indirect_instancing ? "Gallium indirect drawing" : "Public GLES instancing",
                gl_case == GL_INSTANCED_ARRAYS ? "non-indexed" : "16-bit indexed",
                sample_live_directory ? "instance-ID pixels, image readback and observed cleanup" : "modeled retirement");
     else if (mixed && argc >= 2)

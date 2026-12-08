@@ -1936,13 +1936,15 @@ def gl_instanced_row():
     return b''.join(bytes((17 + 29 * x, 51 + 11 * x, 31 + 17 * x, 255)) for x in range(4))
 
 
-def verify_gl_instance_input(initial, space, description, vertex, writable, instancing):
+def verify_gl_instance_input(initial, space, description, vertex, writable, instancing, *, indirect_draw=False):
     indexed = instancing != 'arrays'
+    base_vertex = 0xffffffff if indexed and indirect_draw else 0
     require(vertex('ATTRIBUTESLOTS') == 1 and vertex('INPUT_COUNT') == 6 and
             vertex('INPUT_INSTANCES') == 4 and vertex('INPUT_FIRSTINDEX') == 0 and
             vertex('INPUT_FIRSTVERTEX') == (0 if indexed else 1) and
             vertex('INPUT_INDEXFORMAT') == (2 if indexed else 0) and
-            vertex('INPUT_BASEVERTEX') == vertex('INPUT_BASEINSTANCE') == vertex('INPUT_RESTART') == 0,
+            vertex('INPUT_BASEVERTEX') == base_vertex and
+            vertex('INPUT_BASEINSTANCE') == vertex('INPUT_RESTART') == 0,
             'original GLES instanced draw changed its vertex range or instance count')
     if not indexed:
         require('indexView' not in description and
@@ -1952,7 +1954,7 @@ def verify_gl_instance_input(initial, space, description, vertex, writable, inst
     view = description['indexView']
     source, allocation_size = original_gem(initial, view['allocation'])
     offset, size = uint(view['offset']), uint(view['bytes'])
-    indices = struct.pack('<6H', 4, 5, 6, 1, 2, 3)
+    indices = struct.pack('<6H', *(index + indirect_draw for index in (4, 5, 6, 1, 2, 3)))
     base = vertex('INPUT_INDICES_BASE')
     require(size == len(indices) and offset % 2 == 0 and offset + size <= allocation_size and
             (instancing != 'elements' or offset == 4) and
@@ -1965,7 +1967,8 @@ def verify_gl_instance_input(initial, space, description, vertex, writable, inst
 
 def verify_gl_vertex_capacity(initial, returned, description, programs, capture_data, observed_profile,
                               *, owner_profile, color_count=1, varying_capacity=False, default_uniform_capacity=False,
-                              uniform_block_capacity=False, instancing=None, mixed_framebuffer=False):
+                              uniform_block_capacity=False, instancing=None, mixed_framebuffer=False,
+                              indirect_draw=False):
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'GL draw changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
@@ -2001,7 +2004,8 @@ def verify_gl_vertex_capacity(initial, returned, description, programs, capture_
         require(instancing in ('arrays', 'elements', 'client-elements') and color_count == 1 and
                 field(draw, dc, 'DRAW_VERTEX_GEOMETRY_TOPOLOGY') == 4,
                 'wrong GLES instancing qualification mode')
-        index_source = verify_gl_instance_input(initial, space, description, vertex, writable, instancing)
+        index_source = verify_gl_instance_input(initial, space, description, vertex, writable, instancing,
+                                                indirect_draw=indirect_draw)
     else:
         require(vertex('ATTRIBUTESLOTS') == 16 and vertex('INPUT_COUNT') == 3 and
                 vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0, 'wrong direct GLES triangle')

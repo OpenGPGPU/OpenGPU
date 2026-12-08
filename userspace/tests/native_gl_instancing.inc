@@ -10,7 +10,11 @@ static const float gl_instance_vertices[][4] = {
 };
 
 static const GLushort gl_instance_indices[] = {0, 7, 4, 5, 6, 1, 2, 3, 7};
+static const GLushort gl_indirect_indices[] = {0, 7, 5, 6, 7, 2, 3, 4, 7};
 enum { GL_INSTANCE_INDEX_OFFSET = 2 * sizeof(GLushort) };
+static bool gl_indirect_instancing;
+static void (*original_instance_draw)(struct pipe_context *, const struct pipe_draw_info *,
+    unsigned, const struct pipe_draw_indirect_info *, const struct pipe_draw_start_count_bias *, unsigned);
 
 static const char gl_instance_vertex_shader[] =
     "#extension GL_EXT_draw_instanced : require\n"
@@ -44,7 +48,56 @@ static void upload_gl_instance_positions(void)
     glBufferData(GL_ARRAY_BUFFER, sizeof(data), data, GL_STATIC_DRAW);
 }
 
-static GLuint submit_gl_instanced(void)
+/* Use Mesa's ordinary GL setup, then exercise the Gallium indirect entry
+ * with a real parameter buffer. The default GLES profile is unchanged. */
+static void submit_indirect_instancing(struct pipe_context *pipe, const struct pipe_draw_info *info,
+    unsigned token, const struct pipe_draw_indirect_info *original_indirect,
+    const struct pipe_draw_start_count_bias *draw, unsigned count)
+{
+    assert(!original_indirect && count == 1 && draw->count == GL_INSTANCE_VERTEX_COUNT);
+    assert(info->instance_count == GL_INSTANCES && !info->start_instance);
+    assert(!info->index_size || !draw->index_bias);
+    assert(info->index_size ? draw->start == GL_INSTANCE_INDEX_OFFSET / sizeof(GLushort) : draw->start == 1);
+    pipe->draw_vbo = original_instance_draw;
+    original_instance_draw = NULL;
+
+    const unsigned bytes = (info->index_size ? 5u : 4u) * sizeof(uint32_t);
+    struct opengpu_native_joint_view view_args = view(pipe->screen, bytes, 64);
+    uint32_t *arguments = map_view(&view_args);
+    const uint32_t words[] = {GL_INSTANCE_VERTEX_COUNT, GL_INSTANCES, draw->start,
+                              info->index_size ? UINT32_MAX : 0u, 0u};
+    memcpy(arguments, words, bytes);
+    struct pipe_draw_indirect_info indirect = {.offset = view_args.offset, .draw_count = 1,
+                                               .buffer = view_args.resource};
+    const struct pipe_draw_start_count_bias unused_draw = {0};
+    struct pipe_draw_info command_info = *info;
+    command_info.instance_count = 0;
+    struct pipe_draw_info rejected = command_info;
+    rejected.take_index_buffer_ownership = false;
+    const unsigned before = sample_expected.submits;
+
+    struct pipe_draw_indirect_info short_command = indirect;
+    short_command.offset += sizeof(uint32_t);
+    pipe->draw_vbo(pipe, &rejected, token, &short_command, &unused_draw, 1);
+    arguments[1] = 0;
+    pipe->draw_vbo(pipe, &rejected, token, &indirect, &unused_draw, 1);
+    assert(sample_expected.submits == before);
+
+    arguments[1] = GL_INSTANCES;
+    pipe->draw_vbo(pipe, &command_info, token, &indirect, &unused_draw, 1);
+    assert(sample_expected.submits == before + 1);
+    pipe_resource_reference(&view_args.resource, NULL);
+}
+
+static void bind_indirect_instancing_entry(struct pipe_context *pipe)
+{
+    if (gl_indirect_instancing) {
+        original_instance_draw = pipe->draw_vbo;
+        pipe->draw_vbo = submit_indirect_instancing;
+    }
+}
+
+static GLuint submit_gl_instanced(struct pipe_context *pipe)
 {
     const PFNGLDRAWARRAYSINSTANCEDEXTPROC arrays =
         (PFNGLDRAWARRAYSINSTANCEDEXTPROC)_glapi_get_proc_address("glDrawArraysInstancedEXT");
@@ -56,6 +109,7 @@ static GLuint submit_gl_instanced(void)
         assert(glGetError() == GL_INVALID_VALUE);
         arrays(GL_TRIANGLES, 1, GL_INSTANCE_VERTEX_COUNT, 0);
         assert(glGetError() == GL_NO_ERROR);
+        bind_indirect_instancing_entry(pipe);
         arrays(GL_TRIANGLES, 1, GL_INSTANCE_VERTEX_COUNT, GL_INSTANCES);
         return 0;
     }
@@ -65,7 +119,8 @@ static GLuint submit_gl_instanced(void)
     if (gl_case == GL_INSTANCED_ELEMENTS) {
         glGenBuffers(1, &index_buffer);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_buffer);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(gl_instance_indices), gl_instance_indices, GL_STATIC_DRAW);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(gl_instance_indices),
+                     gl_indirect_instancing ? gl_indirect_indices : gl_instance_indices, GL_STATIC_DRAW);
         indices = (const void *)(uintptr_t)GL_INSTANCE_INDEX_OFFSET;
     }
     assert(glGetError() == GL_NO_ERROR);
@@ -73,6 +128,7 @@ static GLuint submit_gl_instanced(void)
     assert(glGetError() == GL_INVALID_ENUM);
     elements(GL_TRIANGLES, GL_INSTANCE_VERTEX_COUNT, GL_UNSIGNED_SHORT, indices, 0);
     assert(glGetError() == GL_NO_ERROR);
+    bind_indirect_instancing_entry(pipe);
     elements(GL_TRIANGLES, GL_INSTANCE_VERTEX_COUNT, GL_UNSIGNED_SHORT, indices, GL_INSTANCES);
     return index_buffer;
 }
@@ -87,6 +143,8 @@ static void verify_gl_instanced_submit(const struct drm_opengpu_native_draw_plan
     assert(words[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_INSTANCES_WORD] == GL_INSTANCES);
     assert(words[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_FIRSTVERTEX_WORD] == (indexed ? 0 : 1));
     assert(words[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_INDEXFORMAT_WORD] == (indexed ? 2 : 0));
+    assert(words[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_BASEVERTEX_WORD] ==
+           (indexed && gl_indirect_instancing ? UINT32_MAX : 0));
     assert(!words[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_BASEINSTANCE_WORD]);
 
     const struct drm_opengpu_compute_uniform_view *vertices = &plan->bindings[0];
@@ -103,7 +161,8 @@ static void verify_gl_instanced_submit(const struct drm_opengpu_native_draw_plan
                indices->bytes <= bos[indices->handle].size - indices->offset);
         if (gl_case == GL_INSTANCED_ELEMENTS)
             assert(indices->offset == GL_INSTANCE_INDEX_OFFSET);
-        assert(!memcmp(bos[indices->handle].data + indices->offset, gl_instance_indices + 2, indices->bytes));
+        const GLushort *original = gl_indirect_instancing ? gl_indirect_indices : gl_instance_indices;
+        assert(!memcmp(bos[indices->handle].data + indices->offset, original + 2, indices->bytes));
     } else {
         assert(!indices->handle && !indices->bytes && !indices->offset);
     }
