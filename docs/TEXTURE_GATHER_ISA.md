@@ -277,10 +277,11 @@ layer one. The shader also fetched from a separate 2× texture with planar
 samples in the same draw. The tests checked the selected render layer and
 both read-only ranges, including the last texel in each view. Directed RTL
 tests verified scalar and vector fetches from both layouts on the vertex
-and fragment paths. The earlier attachment-only probe passed the independent
-input oracle on the original live draw capture with a modeled profile.
-Shared-device pixel replay of the two layouts together and public GLES
-qualification remain pending.
+and fragment paths. The assertion-enabled dual-CU GSS6/GJP6 model at
+`b2413f8b5` completed the 2× two-draw replay. The independent oracle
+verified the rendered layer, interleaved and planar reads in the same
+second draw, allocation guards, retirement and mapping cleanup. The 4×
+device replay and public GLES qualification for this path remain pending.
 
 Build the sanitized producer as above. Add bit 9 to GTO1 word 14 in the
 modeled `float-depth.bin` profile, keeping the other fields intact.
