@@ -536,11 +536,11 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
       )
     }
     private def referenceCoverage(triangle: TriangleRasterReference.Triangle) = TriangleRasterReference
-        .raster(triangle, TriangleRasterReference.Settings(width = 17, height = 9, mode = mode), graphics)
-        .flatMap(
-          _.samples.flatMap(p => (0 until (1 << mode)).filter(s => (p.mask & (1 << s)) != 0).map(s => (p.x, p.y, s)))
-        )
-        .toSet
+      .raster(triangle, TriangleRasterReference.Settings(width = 17, height = 9, mode = mode), graphics)
+      .flatMap(
+        _.samples.flatMap(p => (0 until (1 << mode)).filter(s => (p.mask & (1 << s)) != 0).map(s => (p.x, p.y, s)))
+      )
+      .toSet
 
     def expectedPassingSamples: BigInt = BigInt(drawCount) * referenceCoverage(referenceTriangle).size
 
