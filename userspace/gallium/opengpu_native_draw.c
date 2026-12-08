@@ -111,7 +111,7 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
         (s->fragment_flat_mask&~s->varying_mask[1]) || (center && s->fragment_flat_mask!=s->varying_mask[1]) ||
         (s->fragment_centroid_mask&(~s->varying_mask[1]|s->fragment_flat_mask)) ||
         (s->fragment_linear_mask&(~s->varying_mask[1]|s->fragment_flat_mask)) ||
-        (s->color_mask>>fs->colors) || !s->color_mask ||
+        (s->color_mask>>fs->colors) || (center && !s->color_mask) ||
         r->width>C(&actual.frame,FRAME_WIDTH) || r->height>C(&actual.frame,FRAME_HEIGHT) ||
         (1u<<r->sample_mode)>C(&actual.frame,SAMPLES)) { errno=EINVAL;return -1; }
     if ((vs->varyings<16 && ((s->varying_mask[0]|s->varying_mask[1])>>(vs->varyings*4)))) {
