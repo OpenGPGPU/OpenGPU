@@ -360,7 +360,11 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--executor-root',type=Path,help='checkout containing native_owner_capture.hpp; use its actual executor parser too')
     parser.add_argument('--visibility-model',type=Path,help='prepared native Verilator model directory for GQV1 replay')
+    parser.add_argument('--visibility-session',type=Path,
+                        help='Mesa attachmentless capture directory to replay inside a counted query')
     args=parser.parse_args()
+    if args.visibility_session and not args.visibility_model:
+        parser.error('--visibility-session requires --visibility-model')
     parent=ROOT/'.artifacts';parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='native-mmio-',dir=parent) as directory:
         out=Path(directory);write_bodies(out)
@@ -381,9 +385,12 @@ if __name__=='__main__':
             verilator=subprocess.check_output(['verilator','--getenv','VERILATOR_ROOT'],text=True).strip()
             binary=out/'visibility-replay'
             subprocess.run(shlex.split(os.environ.get('CXX','c++'))+[
-                '-std=c++17','-O1','-include',str(ROOT/'scripts/native_verilator_initial_time.hpp'),
+                '-std=c++17','-O1','-DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1',
                 '-I'+str(model),'-I'+str(Path(verilator)/'include'),'-I'+str(Path(verilator)/'include/vltstd'),
                 str(ROOT/'scripts/native_visibility_mmio_replay.cpp'),
                 *[str(model/name) for name in ('verilated.o','verilated_dpi.o','verilated_threads.o','VGpuHostSystemAxi__ALL.a')],
                 '-pthread','-o',str(binary)],env=env,check=True)
             subprocess.run([str(binary),str(out/'visibility.actions'),str(out/'visibility.memory')],env=env,check=True)
+            if args.visibility_session:
+                subprocess.run([str(binary),'--mesa-session',str(args.visibility_session.resolve(strict=True))],
+                               env=env,check=True)
