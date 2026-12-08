@@ -159,7 +159,9 @@ def ready(memory, description, capture, wire):
         if unit >= 3:
             array = unit == 3
             attachment = array and interleaved
-            target, fmt, extent = (7 if array else 6), 3, (256 if attachment else 512)
+            target = 7 if array else 6
+            fmt = 22 if interleaved and not array else 3
+            extent = 256 if attachment else 512
             shape = (2, 2, 1, 2 if array else 1, 64)
             payload = (4, 0, 0)
             layer_pitch = extent // 2 if array else 0
@@ -186,6 +188,8 @@ def verify(initial, returned, description):
     expected = struct.pack('<I', 0x13579bdf + green) * 4
     if description['sourceCase'] in CHECKED_GATHER_MSAA_CASES:
         one = 0x3f800000
-        expected += struct.pack('<8I', 0, one, 0, one, 0, 0, one, one) * 2
+        expected += struct.pack('<8I', 0, one, 0, one, 0, 0, one, one)
+        component = 255 if description['sourceCase'] == CHECKED_GATHER_INTERLEAVED_CASE else one
+        expected += struct.pack('<8I', 0, component, 0, component, 0, 0, component, component)
         expected += struct.pack('<8I', *([2] * 8))
     verify_byte_changes(initial, returned, [(output, expected)])

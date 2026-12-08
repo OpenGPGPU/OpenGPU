@@ -32,7 +32,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
             STORAGE_PUBLICATION_CASES, IMAGE_PUBLICATION_CASES, TEXTURE_PUBLICATION_CASES,
             COUNTER_PUBLICATION_CASES, SHARED_PUBLICATION_CASES, DMA_PUBLICATION_CASES, P12_SHARED_CASES,
             P12_TEXTURE_CASES, COMPUTE_LOOP_CASES, LOOP_BARRIER_CASE, WORKGROUP_BARRIER_CASES,
-            CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_MSAA_CASE, CHECKED_GATHER_MSAA_CASES)
+            CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_MSAA_CASES)
         from compute_storage_atomic_cases import parameters as storage_parameters
         from compute_storage_publication_cases import parameters as publication_parameters
         from compute_image_publication_cases import parameters as image_publication_parameters
@@ -713,7 +713,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
                  [(case,args.session/case if matrix else args.session,None) for case in cases])
         for case,session,stage in entries:
             if matrix or stage is not None:session.mkdir(exist_ok=False)
-            source=('' if continuous_compute else CHECKED_GATHER_MSAA_CASE+'.comp' if case in CHECKED_GATHER_MSAA_CASES else
+            source=('' if continuous_compute else case+'.comp' if case in CHECKED_GATHER_MSAA_CASES else
                     CHECKED_GATHER_CASE+'.comp' if case in CHECKED_GATHER_CASES else
                     'full128.comp' if case=='uniforms' else 'full.comp' if case=='shared' else
                     counter_parameters(case)['source'] if case in COUNTER_CASES else
