@@ -476,6 +476,7 @@ static int public_gles_astc_matrix(const char *path, const char *directory, bool
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
-    printf("Default OpenGL ES native %s ASTC footprint matrix completed.\n", srgb ? "sRGB" : "linear");
+    printf("Default OpenGL ES native ASTC %s %s.\n", srgb ? "sRGB" : "linear",
+        directory ? "completed with device readback" : "passed original compressed submission");
     return 0;
 }
