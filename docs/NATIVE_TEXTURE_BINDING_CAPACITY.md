@@ -260,6 +260,9 @@ submits three positions at that stride through `glVertexAttribPointer`.
 The sanitized preflight and protected input check preserve the original
 4,112-byte read-only range, including the last position across a page
 boundary. The four X coordinates retain the original border footprints.
+The shared assertion-enabled dual-CU model at `b2413f8b5` matched the
+protected sampler state, all four pixels, `glReadPixels`, device retirement
+and observed cleanup using the fixture from `57cc8745f`.
 
 Build the sanitized public Mesa producer and the modeled `float-depth.bin`
 profile in the pinned Linux Mesa environment.
