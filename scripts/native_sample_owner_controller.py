@@ -277,7 +277,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 require(95 <= count <= 128 and features & (1 << 10),
                         'DUT did not advertise packed stencil texture views')
             packet += texture_capabilities
-        if public_gles_textures and public_gles_textures.startswith('native ASTC'):
+        if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
         if blend_draws:
@@ -524,6 +524,8 @@ def main():
                       const='native ASTC linear', help='replay all linear OpenGL ES ASTC LDR footprints')
     mode.add_argument('--public-gles-astc-srgb', dest='public_gles_textures', action='store_const',
                       const='native ASTC sRGB', help='replay all sRGB OpenGL ES ASTC LDR footprints')
+    mode.add_argument('--public-gles-etc2', dest='public_gles_textures', action='store_const',
+                      const='native ETC2/EAC', help='replay all ten core OpenGL ES ETC2 and EAC formats')
     mode.add_argument('--public-gles-texture-capacity', dest='public_gles_textures', action='store_const',
                       const='sixteen fragment textures',
                       help='replay a public OpenGL ES draw that uses all sixteen fragment texture units')
@@ -612,6 +614,7 @@ def main():
             'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
             'native ASTC linear': (partial(verify_public_gles_astc_draw, matrix=True), 'all fourteen linear compressed views'),
             'native ASTC sRGB': (partial(verify_public_gles_astc_draw, matrix=True, srgb=True), 'all fourteen sRGB compressed views'),
+            'native ETC2/EAC': (partial(verify_public_gles_astc_draw, etc2=True), 'all ten original compressed views'),
         }[args.public_gles_textures]
         run(args, owner_profile=shared_profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),

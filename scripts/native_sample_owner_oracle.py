@@ -1474,13 +1474,16 @@ def verify_public_gles_texture_capacity_draw(initial, returned, description, pro
 
 
 def verify_public_gles_astc_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                *, owner_profile, matrix=False, srgb=False):
+                                *, owner_profile, matrix=False, srgb=False, etc2=False):
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=1)
     ident = GALLIUM_SAMPLE_IDENTITY
     footprints = ((4, 4), (5, 4), (5, 5), (6, 5), (6, 6), (8, 5), (8, 6),
                   (8, 8), (10, 5), (10, 6), (10, 8), (10, 10), (12, 10), (12, 12))
-    if not matrix:
+    if etc2:
+        from native_joint_geometry_mesa_oracle import compressed_format_texel
+        footprints = ((4, 4),) * 10
+    elif not matrix:
         footprints = footprints[:1]
     views = description['textures']
     count = len(footprints)
@@ -1490,18 +1493,29 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         require(len(samples) == count, 'public compressed shader must sample each uploaded texture')
     require(root[:8] == (0x47585201, 128, 1, *ident, 1, count) and len(views) == count,
             'wrong GLES ASTC resource table')
-    expected = bytearray(16)
+    expected = [0.0] * 16
     sources = set()
     for slot, ((block_width, height), view) in enumerate(zip(footprints, views, strict=True)):
         binding = struct.unpack('<16I', space.read(root[8] + slot * 64, 64))
         require(binding[:10] == (0x47584201, 64, 1, *ident, 1, slot, slot, slot) and not any(binding[10:]),
                 'GLES ASTC selected a different protected texture')
         image = struct.unpack('<32I', space.read(root[11] + slot * 128, 128))
-        fmt, width = 65 + 2 * slot + srgb, 2 * block_width
+        fmt, width = (54 + slot if etc2 else 65 + 2 * slot + srgb), 2 * block_width
         require(image[:15] == (0x47584901, 128, 1, *ident, slot, 0, fmt, 0, 0, width, height, 1, 1),
                 'GLES upload lost the native ASTC format or extent')
         base = image[15]
-        if matrix:
+        if etc2:
+            blocks = bytearray()
+            for block in range(2):
+                _, _, data, rgba = compressed_format_texel(fmt, block)
+                blocks.extend(data)
+                value = rgba[3 if 2 <= slot <= 5 else 1 if slot >= 8 else 0]
+                if slot in (7, 9):
+                    value = 0.5 * value + 0.5
+                weight = 68 if slot == 9 else 17 << (slot % 4)
+                for pixel in range(2 * block, 2 * block + 2):
+                    expected[4 * pixel + slot // 4] += value * weight
+        elif matrix:
             blocks = bytearray()
             for block in range(2):
                 red = (128 if srgb else 255) if slot % 2 == block else 0
@@ -1516,7 +1530,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         level = struct.unpack('<32I', space.read(image[19], 128))
         require(image[16:18] == (base + len(blocks), 0) and
                 level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + len(blocks), 0,
-                               base, width, height, 1, 1, 64, 0) and level[24] == 16 and
+                               base, width, height, 1, 1, 64, 0) and level[24] == len(blocks) // 2 and
                 view['bytes'] == len(blocks) and view['offset'] + len(blocks) <= size and
                 space.physical(base, len(blocks)) == source + view['offset'] and source not in sources and
                 all(end <= source or start >= source + size for start, end in writable) and
@@ -1527,7 +1541,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         linear_red = ((128 / 255 + 0.055) / 1.055) ** 2.4
         expected = bytes(round(channel * linear_red) for channel in expected)
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                       bytes(expected), height=1)
+                                       bytes(round(channel) for channel in expected), height=1)
     return command
 
 

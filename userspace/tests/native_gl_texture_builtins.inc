@@ -311,7 +311,7 @@ static const unsigned astc_footprints[][2] = {
     {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12},
 };
 static unsigned public_astc_count = 1;
-static bool public_astc_srgb;
+static bool public_astc_srgb, public_texture_etc2;
 
 static int submit_public_astc(unsigned long ioctl, void *argument)
 {
@@ -324,12 +324,15 @@ static int submit_public_astc(unsigned long ioctl, void *argument)
     const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
     for (unsigned slot = 0; slot < list->count; ++slot) {
         const struct drm_opengpu_joint_texture_binding *entry = &entries[slot].binding;
+        const unsigned format = public_texture_etc2 ? OPENGPU_TEXTURE_FORMAT_RGB8_ETC2 + slot :
+            OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR + 2 * slot + public_astc_srgb;
+        const unsigned width = public_texture_etc2 ? 8 : 2 * astc_footprints[slot][0];
+        const unsigned height = public_texture_etc2 ? 4 : astc_footprints[slot][1];
+        const unsigned bytes = 2 * opengpu_compute_texture_formats[format].block_bytes;
         assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && entry->unit == slot &&
-               !entries[slot].border_flags &&
-               entry->view.format == OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR + 2 * slot + public_astc_srgb &&
-               entry->view.width == 2 * astc_footprints[slot][0] &&
-               entry->view.height == astc_footprints[slot][1] && entry->view.level_count == 1 &&
-               entry->texels.handle && entry->texels.bytes == sizeof(public_astc_blocks));
+               !entries[slot].border_flags && entry->view.format == format &&
+               entry->view.width == width && entry->view.height == height && entry->view.level_count == 1 &&
+               entry->texels.handle && entry->texels.bytes == bytes);
         public_texture_views[slot] = entry->texels;
     }
     public_texture_count = list->count;
@@ -395,19 +398,21 @@ static int public_gles_astc(const char *path, const char *directory)
     return 0;
 }
 
-static int public_gles_astc_matrix(const char *path, const char *directory, bool srgb)
+static int public_gles_compressed_matrix(const char *path, const char *directory, bool srgb, bool etc2)
 {
-    enum { count = ARRAY_SIZE(astc_footprints) };
+    const unsigned count = etc2 ? 10 : ARRAY_SIZE(astc_footprints);
     public_astc_count = count;
     public_astc_srgb = srgb;
+    public_texture_etc2 = etc2;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_astc);
-    assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_texture_compression_astc_ldr "));
+    if (!etc2)
+        assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_texture_compression_astc_ldr "));
     const PFNGLCOMPRESSEDTEXIMAGE2DPROC upload =
         (PFNGLCOMPRESSEDTEXIMAGE2DPROC)_glapi_get_proc_address("glCompressedTexImage2D");
     assert(upload);
 
-    GLuint framebuffer, textures[count];
+    GLuint framebuffer, textures[ARRAY_SIZE(astc_footprints)];
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 1);
@@ -418,35 +423,67 @@ static int public_gles_astc_matrix(const char *path, const char *directory, bool
     const GLuint buffer = bind_gl_triangle();
     glViewport(0, 0, WIDTH, 1);
     glGenTextures(count, textures);
-    GLint units[count];
+    GLint units[ARRAY_SIZE(astc_footprints)];
     GLubyte expected[WIDTH][4] = {{0}};
     char fragment[2048] =
         "#version 300 es\n precision highp float; uniform sampler2D blocks[14]; out vec4 color;"
         "void main(){vec2 p=vec2(gl_FragCoord.x*0.25,0.5);color=vec4(0.0);";
     size_t length = strlen(fragment);
     for (unsigned slot = 0; slot < count; ++slot) {
-        GLubyte blocks[2][16];
-        memcpy(blocks, public_astc_blocks, sizeof(blocks));
-        for (unsigned block = 0; block < 2; ++block) {
-            const GLubyte red = (slot % 2 == block) ? (srgb ? 128 : 255) : 0;
-            blocks[block][8] = blocks[block][9] = red;
-            blocks[block][10] = blocks[block][11] = slot;
-            if (red)
-                for (unsigned x = block * 2; x < block * 2 + 2; ++x)
-                    expected[x][slot / 4] += 17u << (slot % 4);
+        GLubyte blocks[32] = {0};
+        GLenum format;
+        unsigned width, height, bytes, weight = 17u << (slot % 4);
+        const char *sample = "texture(blocks[%u],p).r";
+        if (etc2) {
+            const unsigned native = OPENGPU_TEXTURE_FORMAT_RGB8_ETC2 + slot;
+            const unsigned block_bytes = opengpu_compute_texture_formats[native].block_bytes;
+            GLubyte next[16] = {0};
+            compressed_catalog_block(native, 0, blocks);
+            compressed_catalog_block(native, 1, next);
+            memcpy(blocks + block_bytes, next, block_bytes);
+            bytes = 2 * block_bytes;
+            width = 8;
+            height = 4;
+            format = slot < 6 ? GL_COMPRESSED_RGB8_ETC2 + slot : GL_COMPRESSED_R11_EAC + slot - 6;
+            if (slot >= 2 && slot <= 5)
+                sample = "texture(blocks[%u],p).a";
+            else if (slot == 7)
+                sample = "(texture(blocks[%u],p).r*0.5+0.5)";
+            else if (slot == 8)
+                sample = "texture(blocks[%u],p).g";
+            else if (slot == 9) {
+                sample = "(texture(blocks[%u],p).g*0.5+0.5)";
+                weight = 68;
+            }
+        } else {
+            memcpy(blocks, public_astc_blocks, sizeof(blocks));
+            for (unsigned block = 0; block < 2; ++block) {
+                const unsigned offset = 16 * block;
+                const GLubyte red = (slot % 2 == block) ? (srgb ? 128 : 255) : 0;
+                blocks[offset + 8] = blocks[offset + 9] = red;
+                blocks[offset + 10] = blocks[offset + 11] = slot;
+                if (red)
+                    for (unsigned x = block * 2; x < block * 2 + 2; ++x)
+                        expected[x][slot / 4] += weight;
+            }
+            format = (srgb ? GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR : GL_COMPRESSED_RGBA_ASTC_4x4_KHR) + slot;
+            width = 2 * astc_footprints[slot][0];
+            height = astc_footprints[slot][1];
+            bytes = sizeof(blocks);
         }
         units[slot] = slot;
         glActiveTexture(GL_TEXTURE0 + slot);
         glBindTexture(GL_TEXTURE_2D, textures[slot]);
-        const GLenum format = (srgb ? GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR : GL_COMPRESSED_RGBA_ASTC_4x4_KHR) + slot;
-        upload(GL_TEXTURE_2D, 0, format, 2 * astc_footprints[slot][0], astc_footprints[slot][1],
-               0, sizeof(blocks), blocks);
+        upload(GL_TEXTURE_2D, 0, format, width, height, 0, bytes, blocks);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        char value[64];
+        const int expression = snprintf(value, sizeof(value), sample, slot);
+        assert(expression > 0 && (size_t)expression < sizeof(value));
         const int written = snprintf(fragment + length, sizeof(fragment) - length,
-            "color.%c+=texture(blocks[%u],p).r*(%u.0/255.0);", "rgba"[slot / 4], slot, 17u << (slot % 4));
+            "color.%c+=%s*(%u.0/255.0);", "rgba"[slot / 4], value, weight);
         assert(written > 0 && (size_t)written < sizeof(fragment) - length);
         length += written;
     }
@@ -463,7 +500,11 @@ static int public_gles_astc_matrix(const char *path, const char *directory, bool
     if (directory) {
         GLubyte pixels[WIDTH][4];
         glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-        if (srgb)
+        if (etc2) {
+            const GLubyte pixels_reference[2][4] = {{211, 168, 16, 0}, {30, 82, 49, 0}};
+            for (unsigned x = 0; x < WIDTH; ++x)
+                memcpy(expected[x], pixels_reference[x / 2], 4);
+        } else if (srgb)
             for (unsigned x = 0; x < WIDTH; ++x)
                 for (unsigned channel = 0; channel < 4; ++channel)
                     expected[x][channel] = (55 * expected[x][channel] + 127) / 255;
@@ -476,7 +517,8 @@ static int public_gles_astc_matrix(const char *path, const char *directory, bool
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
-    printf("Default OpenGL ES native ASTC %s %s.\n", srgb ? "sRGB" : "linear",
+    const char *label = etc2 ? "ETC2/EAC" : srgb ? "ASTC sRGB" : "ASTC linear";
+    printf("Default OpenGL ES native %s %s.\n", label,
         directory ? "completed with device readback" : "passed original compressed submission");
     return 0;
 }
