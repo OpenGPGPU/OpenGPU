@@ -988,17 +988,19 @@ static void export_mapped_visibility(const char *directory)
     };
     const size_t first = m->count;
     mutex_lock(&gpu->hw.submit_lock);
-    for (u32 opcode = GPU_UCMD_OP_QUERY_BEGIN; opcode <= GPU_UCMD_OP_QUERY_END; ++opcode) {
-        assert(!opengpu_hw_visibility_query_locked(gpu, vm, &command, opcode, &accepted, &root));
-        assert(accepted && root == visibility_root);
-    }
+    assert(!opengpu_hw_visibility_query_locked(gpu, vm, &command, GPU_UCMD_OP_QUERY_BEGIN, &accepted, &root));
+    assert(accepted && root == visibility_root);
+    const size_t after_begin = m->count;
+    assert(!opengpu_hw_visibility_query_locked(gpu, vm, &command, GPU_UCMD_OP_QUERY_END, &accepted, &root));
+    assert(accepted && root == visibility_root);
     mutex_unlock(&gpu->hw.submit_lock);
 
     test_path(path, sizeof(path), directory, "visibility.actions");
     FILE *wire = fopen(path, "wb");
-    assert(wire && fwrite("OGVQACT2", 1, 8, wire) == 8);
+    assert(wire && fwrite("OGVQACT3", 1, 8, wire) == 8);
     assert(!native_mmio_le(wire, page.dma, 8) && !native_mmio_le(wire, root, 4));
-    assert(!native_mmio_le(wire, m->count - first, 4));
+    assert(!native_mmio_le(wire, after_begin - first, 4));
+    assert(!native_mmio_le(wire, m->count - after_begin, 4));
     assert(!native_mmio_actions(wire, m, first) && !fclose(wire));
 
     assert(!opengpu_mmu_snapshot_unmap(gpu, &lease));
