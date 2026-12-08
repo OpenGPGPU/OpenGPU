@@ -87,7 +87,7 @@ static int rendered_compute_wait(unsigned handle, int *status)
         fflush(stdout);
         _Exit(0);
     }
-    *status = native_rendered_compute_retire(rendered_compute.host, rendered_compute.directory);
+    *status = native_compute_job_retire(rendered_compute.host, rendered_compute.directory);
     return 0;
 }
 
@@ -144,7 +144,7 @@ static void run_rendered_attachment_compute(struct pipe_context *pipe, const cha
      * retain the original handle. This dedicated process exits after the
      * acknowledgements, so a Gallium destructor cannot submit a later write
      * publication against the retired compute VM. */
-    native_rendered_compute_finish(rendered_compute.host, rendered_compute.directory);
+    native_compute_job_finish(rendered_compute.host, rendered_compute.directory);
     assert(!compute_host_destroy(rendered_compute.host));
     native_rendered_draw_finish(session, sample_live_directory);
     assert(!native_kernel_session_destroy(session));

@@ -12,6 +12,7 @@ from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 
 from compute_checked_gather_source import ready, verify
+from compute_indirect_draw import run_indirect_draw
 from compute_rendered_attachment import run_attachment
 from compute_owner_cases import (CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_ATTACHMENT_CASES,
                                  checked_gather_shader)
@@ -54,14 +55,15 @@ def producer(gpu, source, directory, image, name, timeout, case, profile_wire, p
                       '/replay/build/glsl/' + checked_gather_shader(case), case]
 
 
-def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=()):
+def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=(), indirect_layouts=()):
     build = dut / 'verilator'
     sample_executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     generation = strict_json(regular(build / 'generation.json'))
     require(sample and generation.get('joint_sample_inputs') is True, 'compute gather requires shared GSS6/GJP6')
     flags = ['-include', str(source / 'scripts/native_verilator_initial_time.hpp')]
-    driver = 'compute_rendered_attachment_driver' if rendered_samples else 'compute_owner_driver'
-    if rendered_samples:
+    driver = ('compute_indirect_draw_driver' if indirect_layouts else
+              'compute_rendered_attachment_driver' if rendered_samples else 'compute_owner_driver')
+    if rendered_samples or indirect_layouts:
         for dependency in ('compute_owner_driver.cpp', 'native_sample_owner_runtime.hpp'):
             path = regular(source / 'scripts' / dependency)
             identities[path] = digest(path)
@@ -78,15 +80,15 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     indirect_draw = cases == ['indirect-draw-args']
     texture = (b'' if indirect_draw else
                observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering'))
-    wire = profile_bytes(observed) + texture
+    wire = profile_bytes(observed) + (b'' if indirect_layouts else texture)
     profiles = {'profile.bin': wire}
-    if rendered_samples or any(case in CHECKED_GATHER_ATTACHMENT_CASES for case in cases):
+    if rendered_samples or indirect_layouts or any(case in CHECKED_GATHER_ATTACHMENT_CASES for case in cases):
         sample_profile = directory / 'sample-profile.json'
         subprocess.run([sample_executor, '--probe-sample-profile', sample_profile], check=True, timeout=180)
         sample_observed = strict_json(regular(sample_profile))
         attachment = sample_profile_bytes(sample_observed, owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE)
         profiles['attachment-profile.bin'] = wire + attachment
-    if rendered_samples:
+    if rendered_samples or indirect_layouts:
         joint = strict_json(regular(build / 'profile.json'))
         profiles['graphics-profile.bin'] = bridge_profile_bytes(
             sample_observed, owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE, joint_profile=joint) + texture
@@ -96,6 +98,10 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     if rendered_samples:
         replay_rendered(gpu, source, directory, image, timeout, executor, identities, sample_observed,
                         observed, rendered_samples)
+        return
+    if indirect_layouts:
+        replay_indirect(gpu, source, directory, image, timeout, executor, identities, sample_observed,
+                        observed, indirect_layouts)
         return
     for index, case in enumerate(cases):
         check_inputs(identities)
@@ -162,6 +168,55 @@ def replay_rendered(gpu, source, directory, image, timeout, executor, identities
 
     with ThreadPoolExecutor(max_workers=len(samples_list)) as pool:
         list(pool.map(replay_one, samples_list))
+
+
+def replay_indirect(gpu, source, directory, image, timeout, executor, identities, sample_profile,
+                    compute_profile, layouts):
+    builder = f'gpu-{directory.name}-build'
+    try:
+        subprocess.run(producer_container(gpu, source, directory, image, builder, timeout) + [
+            'python3', '-B', '/source/scripts/test_native_five.py', '--public-gl-vertex-producer',
+            '--gpu-indirect-draw-compute', '--sanitize', '--build', '/replay/build'], check=True, timeout=timeout)
+    finally:
+        remove_container(builder)
+    shader = 'userspace/tests/native_sample_essl/indirect-draw-args.comp'
+    for path in (source / shader, *(directory / 'build' / name for name in (
+            'native-gl-vertex', 'libopengpu-compute-compiler.so', 'libopengpu-compute-fixture.so'))):
+        identities[path] = digest(regular(path))
+    qualification = partial(check_inputs, identities)
+
+    def replay_one(layout):
+        qualification()
+        session = directory / layout
+        for phase in ('compute', 'graphics'):
+            (session / phase).mkdir(parents=True)
+        name = f'gpu-{directory.name}-{layout}'
+        command = producer_container(gpu, source, directory, image, name, timeout) + [
+            '/replay/build/native-gl-vertex', f'--gpu-indirect-{layout}-live', '/replay/graphics-profile.bin',
+            '/replay/profile.bin', '/source/' + shader, f'/replay/{layout}/compute', f'/replay/{layout}/graphics']
+        bridge = None
+        try:
+            with (session / 'bridge.log').open('x') as bridge_log, (session / 'execution.log').open('x') as execution_log:
+                bridge = subprocess.Popen(command, stdout=bridge_log, stderr=subprocess.STDOUT, start_new_session=True)
+                dispatch, draw = run_indirect_draw(bridge, executor, session, timeout, layout, sample_profile,
+                                                   compute_profile, execution_log, qualification)
+            print(f'{layout}: original indirect argument compute and draw passed in {dispatch} and {draw} '
+                  'service cycles, including publication and both cleanups.', flush=True)
+        except BaseException:
+            for path in (session / 'bridge.log', session / 'execution.log'):
+                if path.exists():
+                    print(path.read_text(errors='replace')[-5000:], end='', file=sys.stderr)
+            raise
+        finally:
+            try:
+                stop_group(bridge)
+            finally:
+                if bridge is not None:
+                    remove_container(name)
+        shutil.rmtree(session)
+
+    with ThreadPoolExecutor(max_workers=len(layouts)) as pool:
+        list(pool.map(replay_one, layouts))
 
 
 def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire, executor, identities, *, prepare):
@@ -232,12 +287,16 @@ def main():
                        help='render and compute-sample the original attachment on one DUT')
     cases.add_argument('--indirect-draw-args', action='store_true',
                        help='verify the compute producer of both original indirect draw command layouts')
+    cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
+                       help='produce and consume the original indirect draw buffer on one DUT')
     parser.add_argument('--timeout', type=int, default=1080)
     args = parser.parse_args()
     cases = (['indirect-draw-args'] if args.indirect_draw_args else
-             args.case or ([] if args.rendered_attachment else [CHECKED_GATHER_CASE]))
+             args.case or ([] if args.rendered_attachment or args.gpu_indirect_draw else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
+    indirect = args.gpu_indirect_draw or []
     require(len(cases) == len(set(cases)) and len(rendered) == len(set(rendered)), 'a replay batch cannot repeat a case')
+    require(len(indirect) == len(set(indirect)), 'an indirect draw batch cannot repeat a layout')
     require(0 < args.timeout <= 604800, 'timeout must be 1..604800 seconds')
     gpu = next(path for path in (ROOT, *ROOT.parents) if (path / '.git').is_dir())
     dut = args.dut.resolve(strict=True)
@@ -260,7 +319,8 @@ def main():
             require(archive.wait() == 0, 'could not archive checked compute source')
         with regular(dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            replay(gpu, source, directory, dut, image, args.timeout, cases, rendered_samples=rendered)
+            replay(gpu, source, directory, dut, image, args.timeout, cases,
+                   rendered_samples=rendered, indirect_layouts=indirect)
     except CleanupIncomplete:
         preserve = True
         print(f'Live consumers could not be excluded. Inputs remain at {directory}', file=sys.stderr)

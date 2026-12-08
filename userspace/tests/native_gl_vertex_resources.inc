@@ -758,12 +758,17 @@ static int public_vertex_feedback_preflight(const char *path)
 int main(int argc, char **argv)
 {
 #ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
-    if (argc == 6 && (!strcmp(argv[1], "--gpu-indirect-arrays-capture") ||
-                      !strcmp(argv[1], "--gpu-indirect-elements-capture"))) {
-        open_gpu_indirect_capture(argv[3], argv[4], argv[5]);
+    const bool capture_indirect = argc == 6 && (!strcmp(argv[1], "--gpu-indirect-arrays-capture") ||
+                                                !strcmp(argv[1], "--gpu-indirect-elements-capture"));
+    const bool live_indirect = argc == 7 && (!strcmp(argv[1], "--gpu-indirect-arrays-live") ||
+                                             !strcmp(argv[1], "--gpu-indirect-elements-live"));
+    if (capture_indirect || live_indirect) {
+        open_gpu_indirect(argv[3], argv[4], argv[5], capture_indirect);
         native_compute_ioctl = gpu_indirect_ioctl;
-        argv[1] = !strcmp(argv[1], "--gpu-indirect-arrays-capture") ? "--indirect-arrays" : "--indirect-elements";
-        argc = 3;
+        argv[1] = strstr(argv[1], "-arrays-") ? "--indirect-arrays" : "--indirect-elements";
+        if (live_indirect)
+            argv[3] = argv[6];
+        argc = live_indirect ? 4 : 3;
     }
     if (argc == 3 && !strcmp(argv[1], "--indirect-command-compiler-preflight")) {
         void *program = cs_frontend_compile_buffers(argv[2], NULL);
@@ -937,6 +942,10 @@ int main(int argc, char **argv)
     }
     native_kernel_profile_destroy(profile);
     no_leaks();
+#ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
+    if (gpu_indirect.host)
+        assert(gpu_indirect.retired && !compute_host_destroy(gpu_indirect.host));
+#endif
     const char *api = desktop ? "OpenGL" : "GLES";
     if (instanced && argc >= 2)
         printf("%s checked a four-instance %s draw with %s.\n",
