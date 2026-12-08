@@ -276,6 +276,41 @@ python3 -B scripts/native_sample_owner_controller.py --public-gles-border-textur
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Public GLES fragment texture capacity
+
+The protected ordinary fragment path reports sixteen texture units and
+sampler views to Mesa. The version query and public draw use the normal
+state tracker. The fragment compiler uses sixteen constant sampler-array
+indices in an ESSL 3.00 shader.
+
+Sanitized preflight with the modeled shared profile reported sixteen
+fragment units and seventy-two combined units. One 4×4 public draw
+bound all sixteen samplers to the highest distinct API units and sampled
+sixteen independent RGBA8UI allocations. The protected input oracle
+verified the stage-local slots, nearest filtering, read-only extents and
+all original texels. The public border texture preflight also passed.
+Device pixels and dynamic indexing through the public GLES API remain
+pending.
+
+Build the sanitized public Mesa producer and the modeled
+`float-depth.bin` profile as above.
+[Modeled profile reproduction](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
+
+```sh
+"$OUT/producer/native-gl-vertex" --texture-capacity "$OUT/float-depth.bin"
+```
+
+Set `BRIDGE` to launch
+`native-gl-vertex --texture-capacity {ipc}/profile.bin {ipc}`.
+[Shared model preparation](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw)
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gles-texture-capacity \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
 ### Focused sampler and host tests
 
 ```sh

@@ -49,6 +49,8 @@ int pipe_opengpu_screen_native_compressed_textures(const struct pipe_opengpu_scr
 { (void)s; return compressed_textures; }
 int pipe_opengpu_screen_native_fragment_textures(const struct pipe_opengpu_screen *s)
 { (void)s; return fragment_textures; }
+int pipe_opengpu_screen_native_interleaved_multisample(const struct pipe_opengpu_screen *s)
+{ (void)s; return 0; }
 int pipe_opengpu_screen_native_fixed_depth_filtering(const struct pipe_opengpu_screen *s)
 { (void)s; return 0; }
 int pipe_opengpu_screen_native_fp32_filtering(const struct pipe_opengpu_screen *s)
@@ -120,6 +122,13 @@ static void check_graphics_resource_limits(void)
         assert(screen_get_shader_param(&joint.base, stage, PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS) == 16);
         joint.joint_textures = false;
     }
+    assert(screen_get_shader_param(&sample.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS) == 8);
+    fragment_textures = true;
+    assert(screen_get_shader_param(&sample.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS) == 16);
+    assert(screen_get_shader_param(&sample.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS) == 16);
+    assert(screen_get_shader_param(&sample.base, PIPE_SHADER_VERTEX, PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS) == 8);
+    assert(screen_get_shader_param(&joint.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS) == 8);
+    fragment_textures = false;
     vertex_feedback = true;
     joint.joint_feedback = true;
     assert(!screen_get_param(&legacy.base, PIPE_CAP_MAX_STREAM_OUTPUT_BUFFERS));

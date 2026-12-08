@@ -27,7 +27,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_gallium_rendered_msaa, verify_gallium_resolve, verify_gallium_sampler_array,
                                         verify_gallium_special_textures, verify_gl_vertex_capacity,
                                         verify_gl_depth_texture_draw, verify_public_advanced_blend_draw,
-                                        verify_public_gles_border_draw,
+                                        verify_public_gles_border_draw, verify_public_gles_texture_capacity_draw,
                                         verify_public_indexed_blend_draw,
                                         verify_public_multisample_draw,
                                         verify_public_multisample_resolve)
@@ -162,7 +162,7 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
 def run(args, *, owner_profile, input_name, source_paths, verify_case, context, backend=None,
         geometry_feedback=False, gl_color_readback=False, public_multisample=None, depth_texture=False,
         screen_linear=False, depth_rows=4, depth_bits=16, shadow_compare='lequal', legacy_clamp=False,
-        gles_sample_rate=False, indexed_blend=False, advanced_blend=False, public_gles_border=False,
+        gles_sample_rate=False, indexed_blend=False, advanced_blend=False, public_gles_textures=None,
         gallium_textures=None):
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
@@ -254,7 +254,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if screen_linear:
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='fragment-input')
-        if (shadow_compare == 'none' or default_shadow or gles_sample_rate or advanced_blend or public_gles_border or
+        if (shadow_compare == 'none' or default_shadow or gles_sample_rate or advanced_blend or public_gles_textures or
                 gallium_textures or (indexed_blend and depth_bits == 32)):
             texture_capabilities = observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                                  kind='fixed-depth-filtering')
@@ -284,7 +284,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             original = tuple(packet.read_bytes() for packet in packets)
             description = strict_json(directory / input_name)
             guarded = [*packets, directory / 'record-0.capture', directory / input_name, directory / 'union.memory']
-            if public_multisample == 'textures' or public_gles_border or (
+            if public_multisample == 'textures' or public_gles_textures or (
                     gallium_textures and not rendered_msaa):
                 textures = directory / 'gl-fragment-textures.json'
                 wait_file(textures, bridge, None, args.timeout)
@@ -373,9 +373,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 atomic(directory / 'gl-vertex-readback.bin', gl_color)
             atomic(directory / 'final-authorized.response', final_authorization(records))
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final observed cleanup')
-            if public_gles_border:
-                require('Default OpenGL ES border textures completed with device readback.' in
-                        (directory / 'bridge.log').read_text(), 'GLES border producer did not confirm readback')
+            if public_gles_textures:
+                confirmation = f'Default OpenGL ES {public_gles_textures} completed with device readback.'
+                require(confirmation in (directory / 'bridge.log').read_text(),
+                        'GLES texture producer did not confirm readback')
             if continued:
                 if depth_texture:
                     target = '1D' if depth_rows == 1 else '2D'
@@ -503,8 +504,12 @@ def main():
                       help='replay two public OpenGL draws with four independent blend states and shared attachments')
     mode.add_argument('--public-gles-advanced-blend', choices=('rgba32f', 'srgb'),
                       help='replay public OpenGL ES advanced Multiply through a framebuffer barrier')
-    mode.add_argument('--public-gles-border-textures', action='store_true',
+    mode.add_argument('--public-gles-border-textures', dest='public_gles_textures', action='store_const',
+                      const='border textures',
                       help='replay normalized and unsigned integer OpenGL ES border textures')
+    mode.add_argument('--public-gles-texture-capacity', dest='public_gles_textures', action='store_const',
+                      const='sixteen fragment textures',
+                      help='replay a public OpenGL ES draw that uses all sixteen fragment texture units')
     mode.add_argument('--gallium-sampler-array', choices=('first', 'last'),
                       help='replay an original ordinary fragment draw using a sampler array endpoint')
     mode.add_argument('--gallium-special-textures', action='store_true',
@@ -543,7 +548,7 @@ def main():
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
     if shared_profile and not (args.public_gl_depth_texture or args.public_gl_multisample or
                                args.public_gl_sample_rate or minimum or args.public_gl_indexed_blend or
-                               args.public_gles_advanced_blend or args.public_gles_border_textures or
+                               args.public_gles_advanced_blend or args.public_gles_textures or
                                args.gallium_sample_qualifiers or args.gallium_screen_linear or args.gallium_sampler_array or
                                args.gallium_special_textures or args.gallium_packed_stencil or
                                args.gallium_rendered_msaa or args.gallium_resolve or draw):
@@ -576,14 +581,17 @@ def main():
               'the API readback and observed cleanup: PASS')
         return
 
-    if args.public_gles_border_textures:
+    if args.public_gles_textures:
         if not shared_profile or args.program or args.samples not in (None, 1):
-            parser.error('public GLES border textures require the shared Verilator model and their own 1x draw')
+            parser.error('public GLES textures require the shared Verilator model and their own 1x draw')
+        border = args.public_gles_textures == 'border textures'
+        verify_case = verify_public_gles_border_draw if border else verify_public_gles_texture_capacity_draw
         run(args, owner_profile=shared_profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=partial(verify_public_gles_border_draw, owner_profile=shared_profile),
-            context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True, public_gles_border=True)
-        print('Public OpenGL ES border textures matched protected GXS2 state, all pixels, '
+            verify_case=partial(verify_case, owner_profile=shared_profile),
+            context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True, public_gles_textures=args.public_gles_textures)
+        inputs = 'protected GXS2 state' if border else 'all sixteen read-only texture views'
+        print(f'Public OpenGL ES {args.public_gles_textures} matched {inputs}, all pixels, '
               'API readback and observed cleanup: PASS')
         return
 

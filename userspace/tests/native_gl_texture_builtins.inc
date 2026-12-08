@@ -2,8 +2,31 @@
 
 static const GLfloat public_border_float[4] = {0, 1, 1, 0};
 static const GLuint public_border_uint[4] = {73, 11, 207, 199};
-static struct drm_opengpu_compute_uniform_view public_border_views[2];
-static unsigned public_border_color;
+static struct drm_opengpu_compute_uniform_view public_texture_views[OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE];
+static unsigned public_texture_count, public_texture_color;
+
+static int submit_public_textured_draw(struct drm_opengpu_submit_native_binned *request)
+{
+    const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
+    for (unsigned i = 0; i < request->resource_count; ++i) {
+        if (images[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE)
+            continue;
+        assert(!public_texture_color && !images[i].index && images[i].access == 3);
+        public_texture_color = images[i].gem_handle;
+    }
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+    sample_live_plan = plan->draw;
+    assert(public_texture_color && !native_kernel_syncobj_register(session, request->out_syncobj));
+    const int error = native_kernel_submit(session, request, NULL, NULL);
+    if (error) {
+        errno = -error;
+        return -1;
+    }
+    assert(request->fence_seqno);
+    sample_expected.syncobj = request->out_syncobj;
+    ++sample_expected.submits;
+    return 0;
+}
 
 static int submit_public_border_textures(unsigned long ioctl, void *argument)
 {
@@ -11,7 +34,7 @@ static int submit_public_border_textures(unsigned long ioctl, void *argument)
     struct drm_opengpu_submit_native_binned *request = argument;
     assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
     const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
-    assert(list && list->count == ARRAY_SIZE(public_border_views) &&
+    assert(list && list->count == 2 &&
            list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
     const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
     for (unsigned i = 0; i < list->count; ++i) {
@@ -29,73 +52,73 @@ static int submit_public_border_textures(unsigned long ioctl, void *argument)
         assert(integer ? !memcmp(entries[i].border_int, public_border_uint, sizeof(public_border_uint)) :
                          !memcmp(entries[i].border_float, public_border_float, sizeof(public_border_float)));
         assert(entry->texels.handle);
-        public_border_views[i] = entry->texels;
+        public_texture_views[i] = entry->texels;
     }
-    assert(public_border_views[0].handle != public_border_views[1].handle &&
+    assert(public_texture_views[0].handle != public_texture_views[1].handle &&
            entries[0].binding.view.format != entries[1].binding.view.format);
-    const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
-    for (unsigned i = 0; i < request->resource_count; ++i) {
-        if (images[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE)
-            continue;
-        assert(!public_border_color && !images[i].index && images[i].access == 3);
-        public_border_color = images[i].gem_handle;
-    }
-    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
-    sample_live_plan = plan->draw;
-    assert(public_border_color && !native_kernel_syncobj_register(session, request->out_syncobj));
-    const int error = native_kernel_submit(session, request, NULL, NULL);
-    if (error) {
-        errno = -error;
-        return -1;
-    }
-    assert(request->fence_seqno);
-    sample_expected.syncobj = request->out_syncobj;
-    ++sample_expected.submits;
-    return 0;
+    public_texture_count = list->count;
+    return submit_public_textured_draw(request);
 }
 
-static int wait_public_border_textures(unsigned handle, int *status)
+static int wait_public_textures(unsigned handle, int *status)
 {
     if (!sample_live_directory)
         return sample_fixture_wait(handle, status);
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
-    native_sample_gl_textures_live(session, sample_live_directory, public_border_views,
-                                   ARRAY_SIZE(public_border_views));
+    native_sample_gl_textures_live(session, sample_live_directory, public_texture_views, public_texture_count);
     native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
-                                 &public_border_color, 1, false);
+                                 &public_texture_color, 1, false);
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     ++sample_expected.waits;
     return 0;
 }
 
-static int public_border_textures(const char *path, const char *directory)
+static struct st_context_iface *public_texture_context(struct st_manager *manager, const char *path,
+    const char *directory, int (*submit)(unsigned long, void *))
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLES_VERSION_OVERRIDE") &&
            !getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
     sample_preflight_load(path);
     sample_live_directory = directory;
-    struct pipe_screen *screen = sample_preflight_screen();
-    struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
+    *manager = (struct st_manager){.screen = sample_preflight_screen(), .get_param = gl_manager_param};
     struct st_context_attribs attribs = {.profile = ST_PROFILE_OPENGL_ES2, .major = 2};
     enum st_context_error error = ST_CONTEXT_SUCCESS;
-    struct st_context_iface *context = st_api_create_context(&manager, &attribs, &error, NULL);
+    struct st_context_iface *context = st_api_create_context(manager, &attribs, &error, NULL);
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
     assert(!strncmp((const char *)glGetString(GL_VERSION), "OpenGL ES 3.", 12));
+    session = sample_preflight_open_session(opengpu_gallium_context_id(context->pipe));
+    assert(session);
+    native_original_allocate = allocate;
+    native_original_close = close_original;
+    native_original_refcount = references;
+    resource_ioctl = submit;
+    native_sync_wait = wait_public_textures;
+    return context;
+}
+
+static void close_public_texture_context(struct st_manager *manager, struct st_context_iface *context)
+{
+    struct pipe_screen *screen = manager->screen;
+    assert(glGetError() == GL_NO_ERROR && st_api_make_current(NULL, NULL, NULL));
+    context->destroy(context);
+    close_sample_preflight_session();
+    manager->destroy(manager);
+    screen->destroy(screen);
+    native_kernel_profile_destroy(profile);
+    no_leaks();
+}
+
+static int public_border_textures(const char *path, const char *directory)
+{
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_border_textures);
     assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_EXT_texture_border_clamp "));
     const PFNGLTEXPARAMETERIUIVEXTPROC set_uint =
         (PFNGLTEXPARAMETERIUIVEXTPROC)_glapi_get_proc_address("glTexParameterIuivEXT");
     const PFNGLGETTEXPARAMETERIUIVEXTPROC get_uint =
         (PFNGLGETTEXPARAMETERIUIVEXTPROC)_glapi_get_proc_address("glGetTexParameterIuivEXT");
     assert(set_uint && get_uint);
-    session = sample_preflight_open_session(opengpu_gallium_context_id(context->pipe));
-    assert(session);
-    native_original_allocate = allocate;
-    native_original_close = close_original;
-    native_original_refcount = references;
-    resource_ioctl = submit_public_border_textures;
-    native_sync_wait = wait_public_border_textures;
-
     GLuint framebuffer, textures[2];
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
@@ -160,14 +183,102 @@ static int public_border_textures(const char *path, const char *directory)
     glDeleteBuffers(1, &buffer);
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(1, &color);
-    assert(glGetError() == GL_NO_ERROR && st_api_make_current(NULL, NULL, NULL));
-    context->destroy(context);
-    close_sample_preflight_session();
-    manager.destroy(&manager);
-    screen->destroy(screen);
-    native_kernel_profile_destroy(profile);
-    no_leaks();
+    close_public_texture_context(&manager, context);
     puts(directory ? "Default OpenGL ES border textures completed with device readback." :
                      "Default OpenGL ES border textures passed original normalized and integer submission.");
+    return 0;
+}
+
+static int submit_public_texture_capacity(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *request = argument;
+    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    assert(list && list->count == ARRAY_SIZE(public_texture_views) &&
+           list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
+    for (unsigned slot = 0; slot < list->count; ++slot) {
+        const struct drm_opengpu_joint_texture_binding *entry = &entries[slot].binding;
+        assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && entry->unit == slot &&
+               entry->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8UI && entry->view.width == WIDTH &&
+               entry->view.height == 1 && entry->view.level_count == 1 &&
+               entry->texels.handle && entry->texels.bytes == WIDTH * 4);
+        for (unsigned previous = 0; previous < slot; ++previous)
+            assert(entry->texels.handle != public_texture_views[previous].handle);
+        public_texture_views[slot] = entry->texels;
+    }
+    public_texture_count = list->count;
+    return submit_public_textured_draw(request);
+}
+
+static int public_texture_capacity(const char *path, const char *directory)
+{
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_texture_capacity);
+    GLint limit, combined;
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &limit);
+    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
+    printf("Default GLES reported %d fragment texture units and %d combined units.\n", limit, combined);
+    fflush(stdout);
+    assert(limit == (GLint)ARRAY_SIZE(public_texture_views) && combined >= limit && glGetError() == GL_NO_ERROR);
+
+    GLuint framebuffer, textures[ARRAY_SIZE(public_texture_views)];
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, HEIGHT);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    const GLuint buffer = bind_gl_triangle();
+    glGenTextures(ARRAY_SIZE(textures), textures);
+    GLint units[ARRAY_SIZE(textures)];
+    for (unsigned slot = 0; slot < ARRAY_SIZE(textures); ++slot) {
+        const unsigned channel = slot / 4, bit = slot % 4;
+        GLubyte texels[WIDTH][4] = {{0}};
+        texels[(channel + bit) % 4][0] = 17u << bit;
+        units[slot] = combined - 1 - (GLint)slot;
+        glActiveTexture(GL_TEXTURE0 + units[slot]);
+        glBindTexture(GL_TEXTURE_2D, textures[slot]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8UI, WIDTH, 1, 0, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, texels);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
+    const GLuint program = link_gl_program("#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 300 es\n precision highp float; precision highp int; precision highp usampler2D;"
+        "uniform usampler2D images[16]; layout(location=0) out vec4 color;"
+        "void main(){vec2 p=vec2(gl_FragCoord.x*0.25,0.5);"
+        "uint r=texture(images[0],p).r+texture(images[1],p).r+texture(images[2],p).r+texture(images[3],p).r;"
+        "uint g=texture(images[4],p).r+texture(images[5],p).r+texture(images[6],p).r+texture(images[7],p).r;"
+        "uint b=texture(images[8],p).r+texture(images[9],p).r+texture(images[10],p).r+texture(images[11],p).r;"
+        "uint a=texture(images[12],p).r+texture(images[13],p).r+texture(images[14],p).r+texture(images[15],p).r;"
+        "color=vec4(r,g,b,a)*(1.0/255.0);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1iv(glGetUniformLocation(program, "images[0]"), ARRAY_SIZE(units), units);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[HEIGHT][WIDTH][4];
+        glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned row = 0; row < HEIGHT; ++row)
+            for (unsigned x = 0; x < WIDTH; ++x)
+                for (unsigned channel = 0; channel < 4; ++channel)
+                    assert(pixels[row][x][channel] == (17u << ((x + 4 - channel) % 4)));
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(ARRAY_SIZE(textures), textures);
+    glDeleteBuffers(1, &buffer);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    puts(directory ? "Default OpenGL ES sixteen fragment textures completed with device readback." :
+                     "Default OpenGL ES sixteen fragment textures passed original texture submission.");
     return 0;
 }
