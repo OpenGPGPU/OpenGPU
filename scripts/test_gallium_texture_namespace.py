@@ -56,6 +56,8 @@ void main() {
     r.value[8u + lane] = floatBitsToUint(arrayValue.g);
     r.value[12u + lane] = floatBitsToUint(sampleValue.r);
     r.value[16u + lane] = floatBitsToUint(sampleValue.g);
+    r.value[20u + lane] = uint(textureSize(planes).z);
+    r.value[24u + lane] = uint(textureSize(samples).x);
 }
 """)
         for mode in ("image", "mixed", "counter"):
