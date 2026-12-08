@@ -43,7 +43,7 @@ struct opengpu_hw {
     u32 unified_command_id, unified_opcode;
     u32 unified_completion_delay_ms, active_completion_delay_ms;
     unsigned int aborting;
-    u64 unified_expected_bytes;
+    u64 unified_expected_bytes, unified_owner_cookie;
     void *native_pending_owner;
     struct opengpu_tessellation_joint_completion *joint_pending_completion;
     struct opengpu_tessellation_joint_geometry_completion *joint_geometry_pending_completion;
@@ -166,10 +166,10 @@ static int opengpu_hw_unified_result_error(u32 opcode, u32 status)
 }
 static void opengpu_hw_record_fault_locked(struct opengpu_device *g, int error,
     u32 flags, u32 actual_id, u32 opcode, u32 expected_id, u32 expected_opcode,
-    u32 status, u64 processed, u64 expected)
+    u32 status, u64 processed, u64 expected, u64 owner_cookie)
 {
     (void)error; (void)actual_id; (void)opcode; (void)expected_id;
-    (void)expected_opcode; (void)status; (void)processed; (void)expected;
+    (void)expected_opcode; (void)status; (void)processed; (void)expected; (void)owner_cookie;
     g->hw.last_fault.tessellation_valid = false;
     g->hw.last_fault.native_valid = false;
     g->hw.last_fault.joint_geometry_valid = false;
@@ -195,8 +195,9 @@ static void mod_delayed_work(void *queue, int *work, u32 delay)
     (void)queue;
     __atomic_store_n(work, (int)delay, __ATOMIC_SEQ_CST);
 }
-static void opengpu_hw_unified_reset_request(struct opengpu_device *g)
+static void opengpu_hw_unified_reset_request(struct opengpu_device *g, u64 owner_cookie)
 {
+    (void)owner_cookie;
     assert(g->hw.aborting);
     atomic_fetch_add(&g->resets, 1);
 }

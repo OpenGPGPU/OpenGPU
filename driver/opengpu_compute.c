@@ -697,6 +697,7 @@ int opengpu_compute_context_create_ioctl(struct drm_device *drm, void *data,
     ret = opengpu_mmu_vm_create(gpu, &context->vm);
     if (ret && ret != -EOPNOTSUPP)
         goto err_entity;
+    context->vm.owner_cookie = dma_fence_context_alloc(1);
     context->vm.reserve_joint_lds = context->vm.enabled &&
         (gpu->hw.joint_tessellation.available || gpu->hw.joint_geometry.available);
 

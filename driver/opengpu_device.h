@@ -90,6 +90,8 @@ struct opengpu_buffer {
 
 struct opengpu_fault_snapshot {
     u64 sequence;
+    /* Driver-private identity of the submitting context. Zero is unknown. */
+    u64 owner_cookie;
     u64 bytes_processed;
     u64 expected_bytes;
     int error;
@@ -121,6 +123,7 @@ struct opengpu_hw {
     u32 unified_command_id;
     u32 unified_opcode;
     u64 unified_expected_bytes;
+    u64 unified_owner_cookie;
     u32 unified_completion_delay_ms;
     struct dma_fence *companion_fence;
     u32 companion_command_id;
@@ -136,6 +139,7 @@ struct opengpu_hw {
      * submissions with -EBUSY until the hardware drain acknowledges;
      * `wedged` means the drain never completed, so the device keeps failing
      * unified submissions with -EIO until it is reloaded. */
+    u64 reset_owner_cookie;
     bool reset_pending;
     bool wedged;
     u32 active_completion_delay_ms;
@@ -294,6 +298,8 @@ struct opengpu_mmu {
   * mappings grant a VM access to memory. */
 struct opengpu_vm {
     struct opengpu_vm *next;
+    /* Stable across address-space and per-file context identifier reuse. */
+    u64 owner_cookie;
     struct opengpu_vm_reservation *reservations;
     struct opengpu_buffer root;
     u32 asid;

@@ -17,7 +17,7 @@ typedef uint64_t u64;
 #define spin_unlock_irqrestore(lock, flags) do { (void)(lock); (void)(flags); } while (0)
 struct dma_fence { int unused; };
 struct opengpu_fence { struct dma_fence base; };
-struct opengpu_vm { bool enabled; };
+struct opengpu_vm { bool enabled; u64 owner_cookie; };
 struct opengpu_kernel_launch { u32 indirect_base,indirect_bytes,indirect_offset;
     u64 kernel_pc, kernarg; u32 grid[3], local[3]; bool texture_enabled, indirect_enabled;
     struct opengpu_compute_texture_command_context texture;
@@ -43,7 +43,7 @@ struct opengpu_device {
         u32 joint_geometry_context,joint_geometry_pass,joint_geometry_generation;
         u32 native_context,native_pass,native_generation;
         u32 aborting, unified_command_id, unified_opcode, unified_completion_delay_ms;
-        u64 unified_expected_bytes, fence_context, fence_seqno; int fence_lock, submit_lock;
+        u64 unified_expected_bytes, unified_owner_cookie, fence_context, fence_seqno; int fence_lock, submit_lock;
     } hw;
     u32 regs[1024], texture_writes, storage_writes, image_writes, counter_writes, uniform_writes, kicks, captured[5], captured_storage[7], captured_image[7], captured_counter[7], captured_uniform[8];
     bool activated;
