@@ -12,6 +12,8 @@ struct opengpu_device;
 static void live_feedback_control_ack(struct native_mmio_state *);
 static void live_feedback_geometry_ack(struct opengpu_device *);
 static void live_feedback_control_irq(struct opengpu_device *);
+static void live_visibility_stage_peer(struct native_mmio_state *);
+#define OPENGPU_NATIVE_MMIO_VISIBILITY_TEST_PEER(m) live_visibility_stage_peer(m)
 #define OPENGPU_NATIVE_MMIO_FEEDBACK_TEST_PEER(m) live_feedback_control_ack(m)
 #define OPENGPU_NATIVE_MMIO_FEEDBACK_DRAW_TEST_PEER(gpu) live_feedback_geometry_ack(gpu)
 #define OPENGPU_NATIVE_MMIO_CONTROL_IRQ_TEST_PEER(gpu) live_feedback_control_irq(gpu)
@@ -19,6 +21,24 @@ static void live_feedback_control_irq(struct opengpu_device *);
 #include "../driver/tests/opengpu_native_submit_fixture.c"
 #undef OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN
 #include "native_sample_live_transport.h"
+#include "../driver/opengpu_visibility_query_features.h"
+#include "native_mmio_visibility_command_under_test.inc"
+#define opengpu_hw_fence_wait native_mmio_fence_wait
+#include "native_mmio_visibility_submit_under_test.inc"
+#undef opengpu_hw_fence_wait
+
+static void live_visibility_stage_peer(struct native_mmio_state *mmio)
+{
+    /* Control-side staging only. The device must replay the writes and
+     * supply the actual count and retirement before cleanup is authorized. */
+    const u32 opcode = mmio->regs[GPU_REG_UCMD_OPCODE / 4];
+    mmio->regs[GPU_REG_UCMD_STATUS / 4] = GPU_UCMD_STATUS_COMPLETION | GPU_UCMD_STATUS_VM_BUSY;
+    mmio->regs[GPU_REG_UCMD_COMPLETION / 4] = mmio->regs[GPU_REG_UCMD_ID / 4] |
+        ((opcode & 7u) << 8) | (1u << OPENGPU_QUERY_OPCODE_HIGH_BIT) | (1u << 15);
+    mmio->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO / 4] = opcode == GPU_UCMD_OP_QUERY_END ? 3 : 0;
+    mmio->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI / 4] = 0;
+}
+
 #include "native_joint_geometry_live_bridge.h"
 #ifdef OPENGPU_MESA_JOINT_GEOMETRY
 #include "../userspace/opengpu_native_sample_graphics.h"
@@ -342,6 +362,76 @@ static void publish_sample_gl_draw(struct native_kernel_session *session, unsign
     publish_sample_inputs(session, index, f, path, temporary);
 }
 
+struct live_visibility_page {
+    struct opengpu_buffer backing;
+    struct opengpu_snapshot_lease lease;
+};
+
+static void live_visibility_release(struct native_kernel_session *session, void *opaque)
+{
+    struct live_visibility_page *page = opaque;
+    struct opengpu_device *gpu = &session->gpu;
+    live_require(!opengpu_mmu_snapshot_unmap(gpu, &page->lease), "visibility result page unmap");
+    mutex_lock(&gpu->hw.submit_lock);
+    live_require(!opengpu_mmu_snapshot_release_locked(gpu, &page->lease), "visibility result page lease release");
+    mutex_unlock(&gpu->hw.submit_lock);
+    opengpu_buffer_free(gpu, &page->backing);
+}
+
+static void live_visibility_draw(struct native_kernel_session *session)
+{
+    struct live_visibility_page page = {0};
+    struct opengpu_device *gpu = &session->gpu;
+    struct opengpu_vm *vm = &session->context.vm;
+    struct native_mmio_state *mmio = native_mmio_state(gpu);
+    dma_addr_t address;
+    live_require(opengpu_read_visibility_query_features(true, gpu->hw.capabilities, sizeof(mmio->regs),
+        session->profile, native_profile_read, &gpu->hw.native_visibility_features) &&
+        (gpu->hw.native_visibility_features & OPENGPU_QUERY_COUNTED), "checked counted visibility profile");
+    live_require(!opengpu_buffer_alloc(gpu, &page.backing, OPENGPU_MMU_PAGE_SIZE), "visibility result page allocation");
+    memset(page.backing.cpu, 0xa5, OPENGPU_MMU_PAGE_SIZE);
+    mutex_lock(&gpu->hw.submit_lock);
+    live_require(!opengpu_mmu_feedback_acquire_locked(gpu, &page.lease, vm, page.backing.dma), "visibility page lease");
+    mutex_unlock(&gpu->hw.submit_lock);
+    live_require(!opengpu_mmu_vm_map_feedback_anywhere(gpu, vm, page.backing.dma, &address), "visibility page mapping");
+
+    const struct opengpu_visibility_command command = {
+        .address = address, .context = session->context.id, .cookie = 1,
+        .target = OPENGPU_VISIBILITY_QUERY_SAMPLES_PASSED,
+    };
+    bool staged;
+    u32 root, final_root;
+    size_t first = mmio->start;
+    mutex_lock(&gpu->hw.submit_lock);
+    opengpu_hw_enable_irqs(gpu);
+    live_require(!opengpu_hw_visibility_query_locked(gpu, vm, &command, GPU_UCMD_OP_QUERY_BEGIN,
+        &staged, &root) && staged, "visibility begin staging");
+    opengpu_reg_write(gpu, GPU_REG_IRQ, GPU_IRQ_ENABLE | GPU_IRQ_PENDING);
+    const size_t after_begin = mmio->count;
+    live_require(!opengpu_hw_visibility_query_locked(gpu, vm, &command, GPU_UCMD_OP_QUERY_END,
+        &staged, &final_root) && staged && final_root == root, "visibility end staging");
+    opengpu_reg_write(gpu, GPU_REG_IRQ, GPU_IRQ_ENABLE | GPU_IRQ_PENDING);
+    mutex_unlock(&gpu->hw.submit_lock);
+
+    char path[4096], *temporary;
+    live_path(path, "visibility.actions");
+    FILE *wire = native_mmio_file(path, &temporary);
+    live_require(wire && fwrite("OGVQDRW1", 1, 8, wire) == 8, "visibility action trace");
+    live_require(!native_mmio_le(wire, page.backing.dma, 8) && !native_mmio_le(wire, root, 4) &&
+        !native_mmio_le(wire, command.context, 4) && !native_mmio_le(wire, command.cookie, 4) &&
+        !native_mmio_le(wire, after_begin - first, 4) &&
+        !native_mmio_le(wire, mmio->count - after_begin, 4) &&
+        !native_mmio_actions(wire, mmio, first) && !native_mmio_close(wire, path, temporary),
+        "visibility action trace publication");
+    mmio->start = mmio->count;
+
+    live_sample_export(session);
+    live_sample_capture(session, 0);
+    live_sample_ready();
+    live_sample_observe(session, 0);
+    live_sample_finish_with_cleanup(session, 1, live_visibility_release, &page);
+}
+
 void native_sample_gl_vertex_live(struct native_kernel_session *session, const char *directory,
     const struct drm_opengpu_native_draw_plan *plan, unsigned bindings, const unsigned *colors, unsigned count,
     bool continued)
@@ -356,9 +446,12 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
         live_sample_observe(session, 0);
         return;
     }
+    if (!count) {
+        live_visibility_draw(session);
+        return;
+    }
     live_run_record(session);
-    if (count)
-        sample_gl_readback(session, colors, count);
+    sample_gl_readback(session, colors, count);
 }
 
 void native_sample_gl_continue_draw_live(struct native_kernel_session *session, const char *directory,
