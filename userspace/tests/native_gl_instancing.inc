@@ -72,7 +72,7 @@ static void submit_indirect_instancing(struct pipe_context *pipe, const struct p
 
 #ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
     if (gpu_indirect.host) {
-        struct pipe_resource *arguments = dispatch_gpu_indirect(pipe);
+        struct pipe_resource *arguments = dispatch_gpu_indirect(pipe, NULL);
         const struct pipe_draw_indirect_info indirect = {
             .offset = info->index_size ? 4092u : 64u, .draw_count = 1, .buffer = arguments,
         };
@@ -122,7 +122,7 @@ static void bind_indirect_instancing_entry(struct pipe_context *pipe)
     }
 }
 
-static GLuint submit_public_gl_indirect(void)
+static GLuint submit_public_gl_indirect(struct pipe_context *pipe)
 {
     typedef void (GL_APIENTRYP draw_arrays_indirect)(GLenum, const void *);
     typedef void (GL_APIENTRYP draw_elements_indirect)(GLenum, GLenum, const void *);
@@ -140,13 +140,31 @@ static GLuint submit_public_gl_indirect(void)
     const unsigned offset = indexed ? 4092u : 64u;
     const uint32_t command[] = {GL_INSTANCE_VERTEX_COUNT, GL_INSTANCES,
         indexed ? GL_INSTANCE_INDEX_OFFSET / sizeof(GLushort) : 1u, indexed ? UINT32_MAX : 0u, 0u};
-    uint8_t initial[8192];
-    memset(initial, 0xa5, sizeof(initial));
-    memcpy(initial + offset, command, (indexed ? 5u : 4u) * sizeof(uint32_t));
+    uint32_t initial[8192 / sizeof(uint32_t)];
+    bool gpu_writes = false;
+#ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
+    gpu_writes = gpu_indirect.host != NULL;
+    if (gpu_writes)
+        use_gpu_indirect_allocator();
+#endif
+    if (gpu_writes) {
+        for (unsigned i = 0; i < ARRAY_SIZE(initial); ++i)
+            initial[i] = 0xdeadbeefu;
+    } else {
+        memset(initial, 0xa5, sizeof(initial));
+        memcpy(initial + offset / sizeof(uint32_t), command, (indexed ? 5u : 4u) * sizeof(uint32_t));
+    }
     glGenBuffers(1, &arguments);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, arguments);
     glBufferData(GL_DRAW_INDIRECT_BUFFER, sizeof(initial), initial, GL_STATIC_DRAW);
     assert(glGetError() == GL_NO_ERROR);
+#ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
+    if (gpu_writes) {
+        struct gl_context *context = _mesa_get_current_context();
+        assert(context && context->DrawIndirectBuffer && context->DrawIndirectBuffer->buffer);
+        dispatch_gpu_indirect(pipe, context->DrawIndirectBuffer->buffer);
+    }
+#endif
 
     const void *address = (const void *)(uintptr_t)offset;
     if (indexed)
@@ -161,7 +179,7 @@ static GLuint submit_public_gl_indirect(void)
 static GLuint submit_gl_instanced(struct pipe_context *pipe)
 {
     if (gl_public_indirect_instancing)
-        return submit_public_gl_indirect();
+        return submit_public_gl_indirect(pipe);
     const PFNGLDRAWARRAYSINSTANCEDEXTPROC arrays =
         (PFNGLDRAWARRAYSINSTANCEDEXTPROC)_glapi_get_proc_address("glDrawArraysInstancedEXT");
     const PFNGLDRAWELEMENTSINSTANCEDEXTPROC elements =
