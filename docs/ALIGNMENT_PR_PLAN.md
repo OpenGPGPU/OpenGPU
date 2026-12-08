@@ -653,8 +653,10 @@ Mesa 将无附件帧缓冲的层数上限取自屏幕的纹理数组层数，当
 
 P31 的默认 Mesa GLES 公开 API 预检已覆盖 `KHR_debug` 的同步 callback、ID 过滤、
 debug group 过滤作用域、日志容量及短缓冲区读回。原 Gallium buffer 的标签通过了
-读取、截断、清除和删除后拒绝检查。驱动诊断消息、reset cause 和 robustness 的
-整机端到端验证仍待完成。用[浮点深度预检](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
+读取、截断、清除和删除后拒绝检查。Linux 预检从原 GLES 实例绘制发起受保护提交，
+在 ioctl 边界注入 EIO，验证 Gallium 通过 Mesa 发送 API 错误回调，并检查关闭
+`GL_DEBUG_OUTPUT` 后的回调计数。设备故障、reset cause 和 robustness 的端到端
+验证仍待完成。用[浮点深度预检](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
 的 Mesa producer 和 `float-depth.bin` 复现。
 
 ```sh
