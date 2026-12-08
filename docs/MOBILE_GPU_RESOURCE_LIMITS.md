@@ -553,6 +553,37 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-instancing "$MO
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Single Gallium indirect draws
+
+The Gallium `draw_vbo` callback can read one array or indexed indirect
+command from its original buffer. It waits for prior rendering and publishes
+accepted compute writes before reading the command on the CPU. The ordinary
+protected draw handles the decoded range, instance count, base instance and
+signed base vertex. A truncated command or zero-instance draw submits no work.
+
+The same sanitized Mesa build and assertion-enabled dual-CU model
+`b2413f8b5` passed both layouts. The indexed draw exercised a signed base
+vertex of −1 and a nonzero index offset. Both matched the four instance
+IDs, all 16 RGBA8 pixels, GLES readback, allocation guards, GNY2 retirement
+and observed context cleanup. The producer starts with original GLES
+instancing state and supplies CPU-written arguments at the Gallium
+callback. Public GLES indirect calls and GPU-written arguments still
+require device qualification.
+
+Build the same public GLES producer used for the [border texture replay](NATIVE_TEXTURE_BINDING_CAPACITY.md#public-gles-border-textures).
+Use one prepared GSS6/GJP6 model for `DUT` and reuse the producer for both
+layouts. Set `MODE` to `arrays` or `elements` with the matching `BRIDGE`
+argv JSON and a unique container name for each run.
+The bridge launches `native-gl-vertex --indirect-$MODE {ipc}/profile.bin {ipc}`.
+
+```sh
+"$OUT/producer/native-gl-vertex" --indirect-"$MODE" "$OUT/float-depth.bin"
+python3 -B scripts/native_sample_owner_controller.py --gallium-indirect-draw "$MODE" \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
 ### Public OpenGL mixed-size framebuffers
 
 Mesa 22.3.6 exposed `GL_ARB_framebuffer_object` on the modeled GSS1–GSS5
