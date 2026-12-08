@@ -1265,12 +1265,18 @@ def verify_gallium_rendered_msaa(initial, returned, description, programs, captu
             (texture['offset'], texture['bytes']) == (layer, layer + extent) and 2 * layer + extent <= size and
             all(b <= physical or a >= physical + size for a, b in writable),
             'multisample texture did not retain a read-only range of the original attachment')
-    root = struct.unpack('<32I', space.read(field(state, sc, 'fragment.resources.address'), 128))
-    require(root[:8] == (0x47585201, 128, 1, *identity, 1, 2), 'wrong GXR1 multisample root')
-    binding = struct.unpack('<16I', space.read(root[8], 64))
+    root_va = field(state, sc, 'fragment.resources.address')
+    root = struct.unpack('<32I', space.read(root_va, 128))
+    bindings = root_va + 128
+    images = bindings + 2 * 64
+    samplers = images + 2 * 128
+    require(root[:8] == (0x47585201, 128, 1, *identity, 1, 2) and
+            root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + 2 * 64, 0) and
+            not any(root[18:]), 'wrong GXR1 multisample descriptor ranges')
+    binding = struct.unpack('<16I', space.read(bindings, 64))
     require(binding == (0x47584201, 64, 1, *identity, 1, 0, 0, 0, 0, 7, 0, 0, 0, 0),
             'wrong multisample array binding')
-    image = struct.unpack('<32I', space.read(root[10], 128))
+    image = struct.unpack('<32I', space.read(images, 128))
     base = image[15]
     limit = base + layer + extent
     level = struct.unpack('<32I', space.read(image[19], 128))
@@ -1287,10 +1293,10 @@ def verify_gallium_rendered_msaa(initial, returned, description, programs, captu
     require(planar['allocation'] != original_attachment and (planar['offset'], planar['bytes']) == (0, 200) and
             planar_size >= 200 and all(b <= planar_phys or a >= planar_phys + planar_size for a, b in writable),
             'planar samples lost their separate read-only original allocation')
-    binding = struct.unpack('<16I', space.read(root[8] + 64, 64))
+    binding = struct.unpack('<16I', space.read(bindings + 64, 64))
     require(binding == (0x47584201, 64, 1, *identity, 1, 1, 1, 1, 0, 6, 0, 0, 0, 0),
             'wrong planar multisample binding')
-    image = struct.unpack('<32I', space.read(root[10] + 128, 128))
+    image = struct.unpack('<32I', space.read(images + 128, 128))
     base = image[15]
     limit = base + 200
     level = struct.unpack('<32I', space.read(image[19], 128))
