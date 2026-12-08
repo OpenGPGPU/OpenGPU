@@ -338,7 +338,9 @@ The assertion-enabled dual-CU GSS6/GJP6 model at `b2413f8b5` also ran the
 original Gallium draw from `4cbdb943b`. The independent oracle matched
 both depth results and both stencil results in the same RGBA8 target,
 the original read-only ranges, and the device retirement and mapping
-cleanup. Public GLES exposure remains pending.
+cleanup. Public exposure through `OES_texture_stencil8` requires
+OpenGL ES 3.1 and remains pending.
+[Khronos extension specification](https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_stencil8.txt)
 
 Build the sanitized producer as above. In the modeled `float-depth.bin`
 profile, set GTO1 word 13 to 95 and set bit 10 in word 14. Keep the
@@ -453,8 +455,16 @@ launch in 8,611 service cycles through retirement. Four invocations
 returned the expected SSBO words from the second original image, the
 runtime gather offset and the independent buffer view. The oracle
 matched the original program, the isolated Sv32 views, all allocation
-guards, the actual IRQ and context cleanup. Compute gather with
-programmable border colors and public GLES exposure remain pending.
+guards, the actual IRQ and context cleanup.
+
+Version 3 of the checked compute texture request carries optional border
+colors. The driver preserves the existing GPU command version and derives
+the protected two-line sampler record from the copied color. The same
+dispatch can bind a sampler without a border and a buffer texture. Linux
+rejects a border color attached to the buffer view. With a runtime offset
+that selects the integer border, the original Mesa shader matched all four
+output words, physical guards, IRQ retirement and context cleanup in
+7,013 service cycles on the same model. Public GLES exposure remains pending.
 
 In the pinned Linux Mesa environment, run the original frontend and
 protected submitter with the checked texture fixtures.
@@ -469,6 +479,7 @@ compute executor from the same compiled Verilator model.
 
 ```sh
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT"
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --case checked-gather-border
 ```
 
 ## Directed hardware tests
