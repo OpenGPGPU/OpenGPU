@@ -279,6 +279,9 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return PIPE_ENDIAN_LITTLE;
     case PIPE_CAP_MAX_VERTEX_BUFFERS:
         return opengpu_vertex_buffer_slots(screen);
+    case PIPE_CAP_MAX_VERTEX_ATTRIB_STRIDE:
+        /* Native inputs and the staged vertex path retain byte strides. */
+        return 2048;
     case PIPE_CAP_SUPPORTED_PRIM_MODES:
     case PIPE_CAP_SUPPORTED_PRIM_MODES_WITH_RESTART:
         /* Strips and fans are expanded into bounded triangle-list uploads. */

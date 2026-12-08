@@ -978,12 +978,13 @@ def verify_public_gl_texture_inputs(initial, space, writable, state, catalog, in
 
 
 def public_gl_draw_inputs(initial, space, writable, description, programs, vertex, fragment_pc, vertices,
-                          *, vertex_offset=64):
-    require(vertex('ATTRIBUTESLOTS') == 1 and vertex('INPUT_COUNT') * 16 == len(vertices) and
+                          *, vertex_offset=64, vertex_stride=16):
+    count = vertex('INPUT_COUNT')
+    require(vertex('ATTRIBUTESLOTS') == 1 and count and len(vertices) == (count - 1) * vertex_stride + 16 and
             vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0 and
             vertex('INPUT_ATTRIBUTES0_ENABLED') == 1 and vertex('INPUT_ATTRIBUTES0_COMPONENTS') == 4 and
             vertex('INPUT_ATTRIBUTES0_BINDINGINDEX') == vertex('INPUT_ATTRIBUTES0_FORMAT') ==
-            vertex('INPUT_ATTRIBUTES0_OFFSET') == 0 and vertex('INPUT_BINDINGS0_STRIDE') == 16,
+            vertex('INPUT_ATTRIBUTES0_OFFSET') == 0 and vertex('INPUT_BINDINGS0_STRIDE') == vertex_stride,
             'wrong original OpenGL vertex input')
 
     def original_read(allocation, offset, data):
@@ -1328,7 +1329,8 @@ def verify_gallium_rendered_msaa(initial, returned, description, programs, captu
     return command
 
 
-def public_gles_textured_job(initial, description, programs, capture_data, observed_profile, owner_profile, *, height=4):
+def public_gles_textured_job(initial, description, programs, capture_data, observed_profile, owner_profile, *,
+                             height=4, vertex_stride=16):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
         owner_profile=owner_profile, samples=1, draw_height=height)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -1341,9 +1343,10 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
 
     require(tuple(field(state, sc, name) for name in ('fragment.version', 'fragment.sampleMode',
         'fragment.colorMask', 'fragment.resources.version')) == (4, 0, 1, 1), 'wrong GLES textured fragment state')
-    vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    positions = ((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1))
+    vertices = (b'\xa5' * (vertex_stride - 16)).join(struct.pack('<4f', *position) for position in positions)
     public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
-                          field(state, sc, 'fragment.shaderPc'), vertices, vertex_offset=0)
+                          field(state, sc, 'fragment.shaderPc'), vertices, vertex_offset=0, vertex_stride=vertex_stride)
     root_va = field(state, sc, 'fragment.resources.address')
     root = struct.unpack('<32I', space.read(root_va, 128))
     return command, space, job, get, vertex, writable, root_va, root
@@ -1376,7 +1379,7 @@ def verify_public_gles_textured_pixels(initial, returned, description, command, 
 def verify_public_gles_border_draw(initial, returned, description, programs, capture_data, observed_profile,
                                    *, owner_profile):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
-        initial, description, programs, capture_data, observed_profile, owner_profile)
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=1, vertex_stride=2048)
     ident = GALLIUM_SAMPLE_IDENTITY
     inputs = description['textures']
     require(len(inputs) == 2 and root[:8] == (0x47585201, 128, 1, *ident, 1, 2) and
@@ -1420,7 +1423,7 @@ def verify_public_gles_border_draw(initial, returned, description, programs, cap
     # Alpha exposes the integer nearest sample independently of the normalized RGB.
     expected = bytes((16, 223, 191, 73, 96, 96, 32, 48, 144, 64, 160, 160, 0, 255, 255, 73))
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                       expected)
+                                       expected, height=1)
     return command
 
 

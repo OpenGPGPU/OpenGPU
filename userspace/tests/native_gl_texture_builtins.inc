@@ -111,9 +111,15 @@ static void close_public_texture_context(struct st_manager *manager, struct st_c
 
 static int public_border_textures(const char *path, const char *directory)
 {
+    enum { height = 1, stride = 2048, position_bytes = 4 * sizeof(float) };
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_border_textures);
     assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_EXT_texture_border_clamp "));
+    const struct gl_context *mesa = _glapi_get_context();
+    assert(mesa && mesa->Const.MaxVertexAttribStride == stride);
+    printf("Default GLES state tracker initialized a %u-byte vertex attribute stride limit.\n",
+           mesa->Const.MaxVertexAttribStride);
+    fflush(stdout);
     const PFNGLTEXPARAMETERIUIVEXTPROC set_uint =
         (PFNGLTEXPARAMETERIUIVEXTPROC)_glapi_get_proc_address("glTexParameterIuivEXT");
     const PFNGLGETTEXPARAMETERIUIVEXTPROC get_uint =
@@ -122,12 +128,16 @@ static int public_border_textures(const char *path, const char *directory)
     GLuint framebuffer, textures[2];
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, HEIGHT);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, height);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
-    const GLuint buffer = bind_gl_triangle();
+    GLubyte positions[2 * stride + position_bytes];
+    memset(positions, 0xa5, sizeof(positions));
+    for (unsigned i = 0; i < 3; ++i)
+        memcpy(positions + i * stride, gl_positions + i * 4, position_bytes);
+    const GLuint buffer = bind_gl_positions(positions, sizeof(positions), stride, height);
     glGenTextures(ARRAY_SIZE(textures), textures);
     const unsigned units[] = {3, 5};
     const GLubyte texels[2][16] = {
@@ -171,11 +181,9 @@ static int public_border_textures(const char *path, const char *directory)
         const GLubyte expected[4][4] = {
             {16, 223, 191, 73}, {96, 96, 32, 48}, {144, 64, 160, 160}, {0, 255, 255, 73},
         };
-        GLubyte pixels[HEIGHT][WIDTH][4];
-        glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-        assert(glGetError() == GL_NO_ERROR);
-        for (unsigned row = 0; row < HEIGHT; ++row)
-            assert(!memcmp(pixels[row], expected, sizeof(expected)));
+        GLubyte pixels[WIDTH][4];
+        glReadPixels(0, 0, WIDTH, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR && !memcmp(pixels, expected, sizeof(expected)));
     }
     glUseProgram(0);
     glDeleteProgram(program);
