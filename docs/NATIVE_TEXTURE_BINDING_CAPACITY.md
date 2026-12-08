@@ -283,8 +283,9 @@ sampler views to Mesa. The version query and public draw use the normal
 state tracker. The fragment compiler uses sixteen constant sampler-array
 indices in an ESSL 3.00 shader.
 
-Sanitized preflight with the modeled shared profile reported sixteen
-fragment units and seventy-two combined units. One 4×1 public draw
+Sanitized CPU preflight reported sixteen
+fragment units and seventy-two combined units. The public linker rejected
+a seventeenth active fragment sampler. One 4×1 public draw
 bound all sixteen samplers to the highest distinct API units and sampled
 sixteen independent RGBA8UI allocations. Its four distinct X coordinates
 expose every sampler's contribution. The protected input oracle verified
