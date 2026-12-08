@@ -64,6 +64,7 @@ static struct {
     unsigned sampler_handles[2], sampler_slots[2], sampler_index;
     bool coverage, qualifiers, forced_interpolation, array_attachments;
 } sample_expected;
+static struct drm_opengpu_compute_uniform_view sample_sampler_views[2];
 static struct {
     unsigned handle, slot, format, bytes;
 } sample_format_views[3];
@@ -2222,7 +2223,10 @@ static void verify_sample_sampler_array(const struct drm_opengpu_submit_native_b
             binding->unit == sample_expected.sampler_slots[i] &&
             binding->texels.handle == sample_expected.sampler_handles[i] &&
             binding->view.width == 2 && binding->view.height == 2 &&
-            binding->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8);
+            binding->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8 &&
+            binding->view.level_count == 1 && binding->view.levels[0].row_pitch == 8 &&
+            binding->texels.bytes == 16);
+        sample_sampler_views[i] = binding->texels;
     }
     const struct drm_opengpu_native_program_view *program = &plan->draw.fragment_program;
     const uint32_t *code = (const void *)(bos[program->handle].data + program->offset);
@@ -2342,9 +2346,13 @@ static int sample_fixture_wait(unsigned handle, int *status)
         assert(!native_kernel_retire(session, 0, 0));
     else if (resolve_expected.source)
         native_sample_resolve_live(session, sample_live_directory, resolve_expected.source, resolve_expected.destination);
-    else
+    else {
+        if (sample_expected.sampler_handles[0])
+            native_sample_gl_textures_live(session, sample_live_directory,
+                sample_sampler_views, ARRAY_SIZE(sample_sampler_views));
         native_sample_draw_live(session, sample_live_directory, &sample_live_plan, sample_expected.color,
             sample_expected.depth, ordinary_followup_sample ? 1 : 0);
+    }
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     sample_expected.waits++;
@@ -2482,7 +2490,8 @@ static void bind_sample_sampler_array(struct pipe_context *pipe, void *linked)
         .swizzle_a = PIPE_SWIZZLE_W};
     const struct pipe_sampler_state sampler = {.wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
         .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE, .wrap_r = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
-        .min_img_filter = PIPE_TEX_FILTER_NEAREST, .mag_img_filter = PIPE_TEX_FILTER_NEAREST};
+        .min_img_filter = PIPE_TEX_FILTER_NEAREST, .mag_img_filter = PIPE_TEX_FILTER_NEAREST,
+        .min_mip_filter = PIPE_TEX_MIPFILTER_NEAREST};
     const struct pipe_box box = {.width = 2, .height = 2, .depth = 1};
     void *state = pipe->create_sampler_state(pipe, &sampler);
     assert(state);
@@ -2500,7 +2509,7 @@ static void bind_sample_sampler_array(struct pipe_context *pipe, void *linked)
         pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, slot, 1, 0, true, &view);
         pipe_resource_reference(&texture, NULL);
     }
-    assert(sample_expected.sampler_slots[1] == sample_expected.sampler_slots[0] + 15);
+    assert(sample_expected.sampler_slots[0] == 0 && sample_expected.sampler_slots[1] == 15);
     pipe->delete_sampler_state(pipe, state);
 }
 
@@ -2808,10 +2817,12 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     const struct pipe_draw_info info = {.mode = PIPE_PRIM_TRIANGLES, .instance_count = 1,
         .index_size = 2, .index.resource = indices.resource};
     const struct pipe_draw_start_count_bias draw = {.start = 1, .count = 3, .index_bias = -1};
-    const unsigned last_minimum = !coverage || (pixel_mask && !sample_live_directory) ? 2u : 1u;
+    const unsigned last_minimum = sampler_array && sample_live_directory ? 1u :
+        !coverage || (pixel_mask && !sample_live_directory) ? 2u : 1u;
     for (unsigned minimum = 1; minimum <= last_minimum; ++minimum) {
         if (sampler_array) {
-            sample_expected.sampler_index = minimum == 1 ? 0 : 15;
+            if (!sample_live_directory)
+                sample_expected.sampler_index = minimum == 1 ? 0 : 15;
             const unsigned components = graphics_uniform_components(linked, 1);
             unsigned values[4] = {sample_expected.sampler_index};
             assert(components && components <= ARRAY_SIZE(values));
@@ -2883,6 +2894,8 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     assert(variant != SAMPLE_DRAW_PIXEL_MASK || opengpu_native_sample_pixel_mask(&sample_profile.limits));
     struct pipe_screen *screen = sample_preflight_screen();
     assert(screen && opengpu_screen_sample_runtime(screen));
+    if (variant == SAMPLE_DRAW_SAMPLER_ARRAY)
+        assert(pipe_opengpu_screen_native_fragment_sampler_arrays(opengpu_screen_gpu(screen)));
     struct pipe_context *pipe = screen->context_create(screen, NULL, 0);
     assert(pipe && pipe->set_min_samples);
     session = sample_preflight_open_session(opengpu_gallium_context_id(pipe));
@@ -2901,7 +2914,6 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
         assert(live_resolve);
         sample_resolve_case(pipe, live_resolve);
     } else if (variant == SAMPLE_DRAW_SAMPLER_ARRAY) {
-        assert(pipe_opengpu_screen_native_fragment_sampler_arrays(opengpu_screen_gpu(screen)));
         sample_draw_case(pipe, sources, 1, variant, ~0u);
         assert(sample_expected.submits == 2 && sample_expected.waits == 2);
     } else if (variant == SAMPLE_DRAW_TEXTURE_FORMATS) {
@@ -3079,6 +3091,11 @@ int main(int argc, char **argv)
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_TEXTURE_FORMATS, NULL, 0);
     if (argc == 4 && !strcmp(argv[1], "--sample-sampler-array-preflight"))
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_SAMPLER_ARRAY, NULL, 0);
+    if (argc == 6 && !strcmp(argv[1], "--sample-sampler-array-live")) {
+        assert(!strcmp(argv[5], "first") || !strcmp(argv[5], "last"));
+        sample_expected.sampler_index = !strcmp(argv[5], "first") ? 0 : 15;
+        return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_SAMPLER_ARRAY, NULL, 1);
+    }
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--sample-resolve-live")) {
         const char *name = argc == 4 ? "rgba8" : argv[4];
         for (unsigned i = 0; i < sizeof(sample_resolves) / sizeof(sample_resolves[0]); ++i)
