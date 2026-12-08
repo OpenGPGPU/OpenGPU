@@ -6311,6 +6311,46 @@ static void draw_joint_patches(struct pipe_context *pipe, const struct pipe_draw
 }
 #endif
 
+static int read_indirect_draw(struct pipe_context *pipe, const struct pipe_draw_indirect_info *indirect,
+                              struct pipe_draw_info *info, struct pipe_draw_start_count_bias *draw)
+{
+    struct pipe_resource *buffer = indirect->buffer;
+    const unsigned bytes = (info->index_size ? 5u : 4u) * sizeof(uint32_t);
+    /* Mesa's ES entry supplies one command at a time when the multi-draw
+     * and stream-output count capabilities are absent. */
+    if (!buffer || buffer->screen != pipe->screen || buffer->target != PIPE_BUFFER ||
+        indirect->count_from_stream_output || indirect->indirect_draw_count || indirect->draw_count != 1 ||
+        ((indirect->offset | indirect->stride) & 3u) || indirect->offset > buffer->width0 ||
+        bytes > buffer->width0 - indirect->offset) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    /* The graphics fence has already retired. Publish accepted compute
+     * writes before the CPU consumes a command from a compute output buffer. */
+    struct opengpu_context *ctx = octx(pipe);
+    if (ctx->cs_gpu && pipe_opengpu_compute_barrier(ctx->cs_gpu, ctx->fence_timeout_ms))
+        return -1;
+    struct pipe_transfer *transfer = NULL;
+    const void *mapping = pipe_buffer_map_range(pipe, buffer, indirect->offset, bytes, PIPE_MAP_READ, &transfer);
+    if (!mapping)
+        return -1;
+    uint32_t command[5];
+    memcpy(command, mapping, bytes);
+    pipe_buffer_unmap(pipe, transfer);
+
+    *draw = (struct pipe_draw_start_count_bias){.count = command[0], .start = command[2]};
+    info->instance_count = command[1];
+    info->start_instance = command[info->index_size ? 4 : 3];
+    info->index_bounds_valid = false;
+    if (info->index_size) {
+        int32_t base_vertex;
+        memcpy(&base_vertex, &command[3], sizeof(base_vertex));
+        draw->index_bias = base_vertex;
+    }
+    return 0;
+}
+
 static void draw_vbo(struct pipe_context *pipe,
                      const struct pipe_draw_info *info,
                      unsigned drawid_offset,
@@ -6320,6 +6360,8 @@ static void draw_vbo(struct pipe_context *pipe,
 {
     opengpu_draw_body body = draw_restart_impl;
     struct opengpu_context *ctx = octx(pipe);
+    struct pipe_draw_info direct_info;
+    struct pipe_draw_start_count_bias direct_draw;
 
     if (conditional_render_discards(ctx)) {
         draw_with_index_ownership(pipe, info, drawid_offset, indirect, draws, num_draws, NULL);
@@ -6327,22 +6369,42 @@ static void draw_vbo(struct pipe_context *pipe,
     }
     if (wait_joint_draw(ctx)) {
         gpu_failed("pending joint draw before draw");
-        body = NULL;
+        goto fail;
+    }
+    if (indirect) {
+        direct_info = *info;
+        if (read_indirect_draw(pipe, indirect, &direct_info, &direct_draw)) {
+            gpu_failed("indirect draw command read failed");
+            goto fail;
+        }
+        info = &direct_info;
+        indirect = NULL;
+        draws = &direct_draw;
+        num_draws = 1;
+        if (!direct_draw.count || !direct_info.instance_count) {
+            draw_with_index_ownership(pipe, info, drawid_offset, NULL, draws, num_draws, NULL);
+            return;
+        }
     }
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-    else if (info->mode == PIPE_PRIM_PATCHES) {
+    if (info->mode == PIPE_PRIM_PATCHES) {
         body = draw_joint_patches;
     } else if (ctx->joint_feedback_error || (ctx->joint_target_count &&
         !opengpu_screen_vertex_feedback(pipe->screen))) {
         reject("ordinary stream output requires protected vertex feedback");
-        body = NULL;
+        goto fail;
     } else if (ctx->joint_target_count || uses_native_sample_draw(ctx, info)) {
         body = draw_native_samples;
     }
-    if (!body)
-        draw_queries_failed(ctx);
 #endif
     draw_with_index_ownership(pipe, info, drawid_offset, indirect, draws, num_draws, body);
+    return;
+
+fail:
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    draw_queries_failed(ctx);
+#endif
+    draw_with_index_ownership(pipe, info, drawid_offset, indirect, draws, num_draws, NULL);
 }
 
 static void *buffer_map(struct pipe_context *pipe, struct pipe_resource *resource,
