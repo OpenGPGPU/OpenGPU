@@ -154,17 +154,16 @@ static int public_debug_object_preflight(const char *path)
     return 0;
 }
 
-static bool reset_ioctl_supported;
-static uint32_t reset_target, reset_reply;
+#include "opengpu_compute_host_fixture.h"
+
+static struct compute_host_session *reset_host;
+static uint32_t reset_target, reset_host_context;
 static unsigned reset_queries;
 
 static int public_reset_parameter(unsigned param, uint64_t *value)
 {
     if (param == OPENGPU_PARAM_CONTEXT_RESET_SUPPORT) {
-        if (!reset_ioctl_supported)
-            return -EINVAL;
-        *value = 1;
-        return 0;
+        return reset_host ? compute_host_query(reset_host, param, value) : -EINVAL;
     }
     const int result = sample_preflight_parameter(param, value);
     if (!result && param == OPENGPU_PARAM_CAPABILITIES)
@@ -175,10 +174,15 @@ static int public_reset_parameter(unsigned param, uint64_t *value)
 static int public_reset_ioctl(unsigned long request, void *argument)
 {
     struct drm_opengpu_context_reset *reset = argument;
-    assert(request == DRM_IOCTL_OPENGPU_CONTEXT_RESET && reset_ioctl_supported &&
+    assert(request == DRM_IOCTL_OPENGPU_CONTEXT_RESET && reset_host &&
            reset->context_id == reset_target && !reset->status);
-    reset->status = reset_reply;
-    reset_reply = OPENGPU_CONTEXT_RESET_NONE;
+    struct drm_opengpu_context_reset host_request = {.context_id = reset_host_context};
+    const int error = compute_host_reset_ioctl(reset_host, &host_request);
+    if (error) {
+        errno = -error;
+        return -1;
+    }
+    reset->status = host_request.status;
     ++reset_queries;
     return 0;
 }
@@ -193,7 +197,8 @@ static int public_reset_status_preflight(const char *path)
     assert(!screen->get_param(screen, PIPE_CAP_DEVICE_RESET_STATUS_QUERY));
     screen->destroy(screen);
 
-    reset_ioctl_supported = true;
+    reset_host = compute_host_open_reset_preflight();
+    assert(reset_host);
     screen = sample_preflight_screen();
     assert(screen->get_param(screen, PIPE_CAP_DEVICE_RESET_STATUS_QUERY));
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
@@ -220,18 +225,32 @@ static int public_reset_status_preflight(const char *path)
         assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
         assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_robustness "));
         reset_target = opengpu_gallium_context_id(context->pipe);
-        reset_reply = OPENGPU_CONTEXT_RESET_NONE;
+        uint32_t other_context;
+        assert(!compute_host_context_create(reset_host, &other_context));
+        assert(!compute_host_context_create(reset_host, &reset_host_context));
         reset_queries = 0;
         assert(get_status() == GL_NO_ERROR);
         assert(reset_queries == !!cases[i].flags);
 
-        reset_reply = cases[i].status;
+        const uint32_t owner = cases[i].status == OPENGPU_CONTEXT_RESET_GUILTY ? reset_host_context :
+            cases[i].status == OPENGPU_CONTEXT_RESET_INNOCENT ? other_context : 0;
+        compute_host_notify_reset(reset_host, owner);
         assert(get_status() == cases[i].expected);
         assert(reset_queries == (cases[i].flags ? 2 : 0));
-        assert(reset_reply == (cases[i].flags ? OPENGPU_CONTEXT_RESET_NONE : cases[i].status));
+        struct drm_opengpu_context_reset remaining = {.context_id = reset_host_context};
+        assert(!compute_host_reset_ioctl(reset_host, &remaining));
+        assert(remaining.status == (cases[i].flags ? OPENGPU_CONTEXT_RESET_NONE : cases[i].status));
+        struct drm_opengpu_context_reset peer = {.context_id = other_context};
+        assert(!compute_host_reset_ioctl(reset_host, &peer));
+        assert(peer.status == (owner == other_context ? OPENGPU_CONTEXT_RESET_GUILTY :
+                              owner ? OPENGPU_CONTEXT_RESET_INNOCENT : OPENGPU_CONTEXT_RESET_UNKNOWN));
+        assert(!compute_host_context_destroy(reset_host, reset_host_context));
+        assert(!compute_host_context_destroy(reset_host, other_context));
         assert(st_api_make_current(NULL, NULL, NULL));
         context->destroy(context);
     }
+    assert(!compute_host_destroy(reset_host));
+    reset_host = NULL;
     resource_ioctl = NULL;
     native_parameter_query = NULL;
     screen->destroy(screen);
