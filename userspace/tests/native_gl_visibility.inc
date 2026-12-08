@@ -4,7 +4,8 @@ static struct {
     uint64_t features, pending;
     uint32_t context, active;
     unsigned begins, ends, resolves;
-    bool fail_end, attachmentless;
+    bool fail_end;
+    unsigned attachmentless_samples;
     struct {
         uint32_t target;
         bool ready;
@@ -189,14 +190,16 @@ static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
         assert(request->context_id == visibility_fixture.context && request->plan_count <= 1);
         const struct opengpu_native_layered_frame *frame = (const void *)(uintptr_t)request->frame;
         const unsigned mode = frame->words[OPENGPU_NATIVE_LAYERED_FRAME_FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE_WORD];
-        assert(mode == 0 || mode == 2);
-        if (visibility_fixture.attachmentless) {
+        if (visibility_fixture.attachmentless_samples) {
+            assert(mode <= 2 && (1u << mode) == visibility_fixture.attachmentless_samples);
             const struct opengpu_native_frame_resource *views = (const void *)(uintptr_t)request->resources;
             assert(request->plan_count == 1 && visibility_fixture.active);
             for (unsigned i = 0; i < request->resource_count; ++i) {
                 assert(views[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE);
                 assert(views[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_RESOLVE);
             }
+        } else {
+            assert(mode == 0 || mode == 2);
         }
         if (color_mip_view.texels)
             verify_color_mip_view(request);
@@ -1012,20 +1015,24 @@ static void public_attachmentless_draw(GLuint attached)
     parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_HEIGHT, HEIGHT);
     parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_LAYERS, 1);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-    const unsigned before = sample_expected.submits;
     GLuint query;
     glGenQueries(1, &query);
-    visibility_fixture.attachmentless = true;
-    glBeginQuery(GL_SAMPLES_PASSED, query);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glEndQuery(GL_SAMPLES_PASSED);
-    GLuint result;
-    glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
-    assert(glGetError() == GL_NO_ERROR && result == WIDTH * HEIGHT &&
-           sample_expected.submits == before + 1);
+    for (unsigned samples = 1; samples <= 4; samples *= 2) {
+        parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_SAMPLES, samples == 1 ? 0 : samples);
+        assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+        const unsigned before = sample_expected.submits;
+        visibility_fixture.attachmentless_samples = samples;
+        glBeginQuery(GL_SAMPLES_PASSED, query);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glEndQuery(GL_SAMPLES_PASSED);
+        GLuint result;
+        glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
+        assert(glGetError() == GL_NO_ERROR && result == WIDTH * HEIGHT * samples &&
+               sample_expected.submits == before + 1);
+    }
+    visibility_fixture.attachmentless_samples = 0;
     glDeleteQueries(1, &query);
-    puts("Mesa attachmentless submission and modeled visibility: PASS");
-    visibility_fixture.attachmentless = false;
+    puts("Mesa attachmentless 1x/2x/4x submissions and modeled visibility: PASS");
     glBindFramebuffer(GL_FRAMEBUFFER, attached);
     glDeleteFramebuffers(1, &framebuffer);
 }
