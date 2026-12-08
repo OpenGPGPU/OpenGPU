@@ -972,7 +972,8 @@ def verify_public_gl_texture_inputs(initial, space, writable, state, catalog, in
                     'original OpenGL texture upload changed')
 
 
-def public_gl_draw_inputs(initial, space, writable, description, programs, vertex, fragment_pc, vertices):
+def public_gl_draw_inputs(initial, space, writable, description, programs, vertex, fragment_pc, vertices,
+                          *, vertex_offset=64):
     require(vertex('ATTRIBUTESLOTS') == 1 and vertex('INPUT_COUNT') * 16 == len(vertices) and
             vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0 and
             vertex('INPUT_ATTRIBUTES0_ENABLED') == 1 and vertex('INPUT_ATTRIBUTES0_COMPONENTS') == 4 and
@@ -997,7 +998,8 @@ def public_gl_draw_inputs(initial, space, writable, description, programs, verte
                 'protected RX does not contain the original OpenGL program')
     base = vertex('INPUT_BINDINGS0_BASE')
     require(vertex('INPUT_BINDINGS0_LIMIT') == base + len(vertices) and
-            space.physical(base, len(vertices)) == original_read(description['bindings'][0], 64, vertices),
+            space.physical(base, len(vertices)) ==
+            original_read(description['bindings'][0], vertex_offset, vertices),
             'protected draw moved the original OpenGL vertices')
 
 
@@ -1106,6 +1108,90 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
             if returned is not None:
                 require(returned.read(start, row_bytes) == expected[row],
                         f'GL multisample slot {slot}, row {y} disagreed with coverage and late tests')
+
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
+    return command
+
+
+def verify_public_indexed_blend_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                     *, owner_profile, samples, depth_bits, original_colors=None):
+    second = original_colors is not None
+    command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
+        owner_profile=owner_profile, samples=samples, epoch=2 if second else 1)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    state_fields = (
+        'version', 'blend.version', 'blend.enable', 'fragment.version', 'fragment.sampleMode', 'fragment.colorMask',
+        'rasterMask', 'tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite', 'tests.stencilEnable')
+    state_values = tuple(field(state, sc, name) for name in state_fields)
+    require(state_values == (2, 2, 0, 1, samples.bit_length() - 1, 15, 0, 1, 6, 1, 1),
+            f'wrong OpenGL indexed blend or test state: {dict(zip(state_fields, state_values))}')
+    for face in ('front', 'back'):
+        require(tuple(field(state, sc, f'tests.{face}.{name}') for name in
+                      ('function', 'reference', 'readMask', 'writeMask', 'fail', 'depthFail', 'depthPass')) ==
+                (6, 37, 0xff, 0xff, 0, 0, 2), f'wrong OpenGL {face} stencil replacement')
+    masks = (15, 5, 10, 13) if second else (15, 5, 10, 11)
+    controls = (0x07800000, 0x0295db97, 0x05462223, 0x06800000) if second else (
+        0x078002a9, 0x0295db97, 0x05000000, 0x05800000)
+    constant = (0.75, 0.25, 0.125, 1.0) if second else (0.25, 0.5, 0.75, 0.5)
+    require(tuple(field(state, sc, f'blend.buffers[{i}]') for i in range(4)) == controls and
+            struct.pack('<4I', *(field(state, sc, f'blend.constant[{i}]') for i in range(4))) ==
+            struct.pack('<4f', *constant), 'wrong OpenGL per-buffer controls or shared blend color')
+    vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
+                          field(state, sc, 'fragment.shaderPc'), vertices, vertex_offset=0)
+
+    colors = description['colors']
+    require(len(colors) == 5 and (not second or colors == original_colors),
+            'OpenGL indexed blending lost an original color or depth/stencil GEM')
+    require(get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == (5 if depth_bits == 32 else 4) and
+            get('FRAME_IMAGE_PIXELS_DEPTH_LOADOP') == 0,
+            'wrong OpenGL indexed blending depth/stencil format')
+    for slot, mask in enumerate(masks):
+        color = f'FRAME_IMAGE_PIXELS_COLORS_COLORS{slot}_'
+        require(tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) ==
+                (1, 3, mask, 0), f'wrong OpenGL indexed blending color state at slot {slot}')
+
+    # RGBA8 results after applying each draw's independent factors, equations and masks.
+    # In draw two slot 2 keeps destination green and alpha via MIN/MAX even though the shader changes both.
+    clear = (bytes((32, 64, 96, 128)),) * 4
+    first = tuple(map(bytes, ((80, 64, 144, 128), (8, 64, 0, 128), (32, 191, 96, 255), (191, 32, 96, 255))))
+    final = tuple(map(bytes, ((128, 64, 191, 128), (0, 64, 0, 128), (32, 191, 96, 255), (191, 32, 128, 255))))
+    # The producer seeds originals with 0xa5. The clear and draw preserve the three unused bytes in D32FS8.
+    depth_clear, depth_drawn = ((struct.pack('<fI', 1, 0xa5a5a500), struct.pack('<fI', 0.5, 0xa5a5a525))
+                                if depth_bits == 32 else
+                                (struct.pack('<I', 0x00ffffff), struct.pack('<I', 0x25800000)))
+    old_pixels = first + (depth_drawn,) if second else clear + (depth_clear,)
+    new_pixels = (final if second else first) + (depth_drawn,)
+    allowed = []
+    for slot, (allocation, old, new) in enumerate(zip(colors, old_pixels, new_pixels, strict=True)):
+        physical, size = original_gem(initial, allocation)
+        row_bytes = 4 * samples * len(new)
+        pitch = row_bytes if depth_bits == 24 and samples == 1 and slot == 4 else (row_bytes + 63) & ~63
+        extent = 3 * pitch + row_bytes
+        view = f'FRAME_IMAGE_VIEWS{slot}_'
+        require(size >= extent and
+                tuple(get(view + name) for name in
+                      ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE', 'STORE')) ==
+                (4, 4, pitch, 1, 1, 1) and
+                public_multisample_writable(space, writable, get(view + 'BASE'), get(view + 'LIMIT')) ==
+                (physical, physical + extent), f'wrong original OpenGL indexed blending view at slot {slot}')
+        for row in range(4):
+            start = physical + row * pitch
+            allowed.append((start, start + row_bytes))
+            before = initial.read(start, row_bytes)
+            require(before == old * (4 * samples),
+                    f'indexed blend draw {1 + second}, slot {slot}, row {row} input: {before.hex()}')
+            if returned is not None:
+                after = returned.read(start, row_bytes)
+                require(after == new * (4 * samples),
+                        f'indexed blend draw {1 + second}, slot {slot}, row {row} result: {after.hex()}')
 
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
     return command

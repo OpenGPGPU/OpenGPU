@@ -387,6 +387,7 @@ def observe_graphics_capabilities(build, directory, identities, *, kind='texture
         'texture-formats': ([], b'OGGTF001', 8),
         'fragment-input': (['--screen-linear'], b'OGGFI001', 4),
         'fixed-depth-filtering': (['--fixed-depth-filtering'], b'OGGTO001', 24),
+        'indexed-blend': (['--indexed-blend'], b'OGGDB001', 8),
     }[kind]
     name = kind + '-probe'
     binary = directory / name

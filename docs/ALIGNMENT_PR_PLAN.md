@@ -436,14 +436,14 @@
 
 ### P20–P25 联合验证
 
-按依赖顺序在一个 topic 分支上准备源码，保留各项逻辑提交，优先收尾 P20。
-受保护 CI 运行时保留该 PR 的提交，在本地准备同一工作包的下一批必需改动。
-P20 先用默认 Mesa 预检公开 4× 逐样本 shader 的扩展、编译和 Gallium/DRM 提交。
-预检失败时优先修复首个失败阶段，通过后再安排整机回放。
-整机回放先检查这条原始用例的像素和退役，再用同一模型补齐 1×、2×、4× 及其余验收项。
-联合验证使用同一份双 CU Verilator 可执行文件，保留 GSS6 和 GJP6 两条提交路径。
-固定同一份 Mesa 工具链并校验 RTL、执行器与源码的绑定。相关软件变化只重建受影响的
-producer 和执行器。RTL、配置或其他已绑定输入变化时，按既有校验重建受影响的模型。
+按依赖顺序每次推进一个 P，保留 topic 分支上的逻辑提交和该 P 的完整验收条件。
+先用默认 Mesa 预检公开 API 的扩展、shader 编译和 Gallium/DRM 提交，再用最小整机用例
+检查真实像素、退役和清理。通过后用相同构建补齐同一 P 的剩余组合。失败时先定位阶段，
+并复验受改动影响的用例。
+
+联合验证固定 Mesa 工具链和一份同时支持 GSS6 与 GJP6 的双 CU Verilator 模型。
+每次复用前核对模型、执行器与源码的绑定。受影响的 producer、执行器、RTL 或配置按
+各自输入重建。完整验收通过后交给受保护的 `ci-ok` 和 rebase 自动合入，再切到下一个 P。
 
 | 提交路径 | 同批次用例 |
 |---|---|
@@ -602,7 +602,7 @@ P07 已通过原提交链和资源共存的实际 DUT 验收；各case分别rese
 | P18 | Tessellation domain/spacing/primitive generation 完整语义 | isoline/triangle/quad、所需spacing/winding/边界、不变性、amplification/overflow、primitive bounds与实际protected stages组合；独立几何/图像和fault/order oracle | P15–P17、P39、P40 | 验收通过，随 [#1037](https://github.com/OpenGPGPU/OpenGPU/pull/1037) 受保护合入时结项。三域 8 级、64 级放大与 TCS bounding box 通过原 Mesa 全容量双 CU 回放，核对 GS 图元计数、四附件、设备退役和上下文清理。[结果与复现](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#tessellation-amplification-and-clipping) |
 | P19 | 96 combined texture namespace 与六stage checked sampler | 各stage16 units及全局accounting、stage-local无损映射、TCS/TES真实采样返回；原resource来源、immutable view、writer/fault/drain/cleanup完整 | P15–P17 | 完成（随 [#1038](https://github.com/OpenGPGPU/OpenGPU/pull/1038) 受保护合入生效）。原 Mesa 五阶段纹理程序在双 CU GJP5 的 isoline、triangle、quad 均通过四附件、源视图、物理 guard、退役和清理校验。第六阶段的 checked compute 采样通过物理回复故障与旧表复用检查。[结果与复现](NATIVE_TEXTURE_BINDING_CAPACITY.md#six-stage-checked-texture-namespace) |
 | P20 | Sample-rate、显式插值与 shader sample I/O | 实际1x/2x/4x、center/sample/centroid/offset、sampleID/position/mask、alpha-to-coverage/discard/depth/MRT/resolve；原shader输入输出及完整host结果独立检查 | P05、P14、P18 | 验收通过，随 [#1076](https://github.com/OpenGPGPU/OpenGPU/pull/1076) 受保护合入时结项。断言开启的双 CU GSS6/GJP6 模型 `bd1dfe20b` 通过 10 项公开 API 回放。默认 GLES 在 1×、2×、4× 验证了原 shader 的逐样本着色、sample ID、位置、输入与输出遮罩，以及 center、sample、centroid 和显式 offset。4× 的最低采样率 0 和 0.5 验证了按像素与逐样本执行。公开 OpenGL 4× 的 sample coverage、alpha-to-coverage、discard 和双面 stencil 通过回放。独立核对了四个颜色附件、D24S8、resolve、API 读回、保护区、退役与清理。同一保护上下文连续执行了 GJP6 和 GSS6。此前双 CU GSS6 回放还覆盖 2×、4× 像素中心覆盖、普通片元纹理和同一上下文的 D16 mip 写入与线性比较采样。产品时序见 P37。[公开 GLES 逐样本](SAMPLE_RATE_SHADING.md#public-shading-language-version-checks) · [混合插值](SAMPLE_RATE_SHADING.md#public-gles-mixed-interpolation) · [最低采样率](SAMPLE_RATE_SHADING.md#public-gles-minimum-sample-shading) · [公开 OpenGL 覆盖和 resolve](SAMPLE_RATE_SHADING.md#public-opengl-sample-coverage-and-resolve) · [双面 stencil](SAMPLE_RATE_SHADING.md#public-opengl-two-sided-stencil) · [共享上下文](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw) · [像素中心光栅化](SAMPLE_RATE_SHADING.md#public-opengl-center-rasterization-into-multisample-buffers) · [片元纹理](SAMPLE_RATE_SHADING.md#public-opengl-2d-fragment-textures) · [D16 比较采样](SAMPLE_RATE_SHADING.md#rendered-d16-texture-comparison) |
-| P21 | Advanced blend、indexed MRT 与对应原API状态 | 所需方程、独立enable/factor/equation/mask、sRGB、barrier、float附件与clear/visibility组合；原状态提交到native tile结果及guard一致 | P05、P20 | 待闭合 |
+| P21 | Advanced blend、indexed MRT 与对应原API状态 | 所需方程、独立enable/factor/equation/mask、sRGB、barrier、float附件与clear/visibility组合；原状态提交到native tile结果及guard一致 | P05、P20 | 部分验收。公开 OpenGL 在 P20 的双 CU GSS6/GJP6 模型上通过 1× D24S8 和 4× D32FS8。两个连续绘制共用四个原 RGBA8 附件，验证了 indexed 混合状态、写掩码、实际样本、退役和上下文清理。1× 同时通过 API 读回。[结果与复现](INDEXED_DRAW_BUFFER_BLEND.md#protected-device-replay) |
 | P22 | GLES3.2 texture builtins 与特殊 target 的整合 | 动态resource array、gather/offset、buffer texture、border、cube-array、stencil、multisample-array；原编译/driver/ISA/各stage实际取样和limits均验证 | P19 | 部分验收（[#1040](https://github.com/OpenGPGPU/OpenGPU/pull/1040) 已合入）。双 CU GJP5 上的原 Mesa/Gallium 三域回放已覆盖 graphics 动态 sampler array、gather/offset、过滤 shadow 比较及 2×/4× multisample 视图。Cube-array 覆盖 isoline 和 quad，stencil-array 覆盖 triangle，border 覆盖 isoline。[采样数组结果与复现](SHADER_RESOURCE_ARRAY_SELECT.md#gallium-draw-bindings) · [特殊 target 结果与复现](TEXTURE_GATHER_ISA.md#checked-cube-array-and-stencil-views) · [Border 结果与复现](NATIVE_TEXTURE_BINDING_CAPACITY.md)。五阶段 buffer texture 的三域图像与退役已通过。[结果与复现](BUFFER_TEXTURES.md)。各 stage/target 的剩余组合及公开 GLES 限制仍待验收。 |
 | P23 | ASTC及压缩/颜色格式完整原路径 | 全规定ASTC LDR footprints/modes、ETC2/EAC/sRGB等目录与decoder/采样绑定；独立格式oracle、非法块/边界/fault及目标host组合证据 | P19、P22 | 部分验收。双 CU GJP5 的 20 次原 Gallium 绘制验证了 28 种 ASTC 格式、10 种 ETC2/EAC 格式、受保护 mip 视图、四个多样本附件和退役。三域读故障及 isoline 健康复用已验证。公开 GL 暴露和产品时序待验收。[结果与复现](TEXTURE_COMPRESSED_FETCH.md#astc-reconstruction-and-compressed-format-matrix) · [#1045](https://github.com/OpenGPGPU/OpenGPU/pull/1045) |
 | P39 | 原 VS 输入/实例/index/restart→owned patch 的生产链 | 保留原 draw、实际原 ESSL/Mesa VS 执行与 GPU patch assembly；原 attribute/index/instance/divisor、linked component、同 patch identity/来源正确；输入逐字 ACK 后再 seal；原 code/resource authority、zero-init 隔离、fault/cancel/drain/retirement、三域实际组合验证，不用 CPU 预制 patch 关闭 | P15、P17；与P16联合验证，完整模型重做P04 | 完成（#1035 受保护合入）。原 Mesa VS→GPU owned patch→TCS/TES 三域已通过联合回放。输入组合覆盖非零数组起点、三种索引宽度、16 属性、实例和 divisor、原始 VS 系统值，以及 32×64 输入端点。写回复 ACK 后封口、故障和取消排空、并发与健康复用均通过。[P39 结果与复现](TESSELLATION_EXECUTION_GAPS.md#joint-qualification-results) |

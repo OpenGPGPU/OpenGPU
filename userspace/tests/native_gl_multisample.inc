@@ -889,7 +889,7 @@ static int wait_depth_texture_draw(unsigned handle, int *status)
             images, ARRAY_SIZE(images), true);
     } else {
         assert(sample_expected.waits == 1);
-        native_sample_gl_shadow_live(session, sample_live_directory, &sample_live_plan, &depth_texture_view,
+        native_sample_gl_continue_draw_live(session, sample_live_directory, &sample_live_plan, &depth_texture_view,
             &depth_draw_colors[1], 1);
     }
     *status = native_kernel_syncobj_status(session, handle);
