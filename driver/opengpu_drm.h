@@ -347,6 +347,8 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_TEXTURE_BORDER (1ull << 61)
 /* Checked compute texture views support explicit multisample fetches. */
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_MULTISAMPLE_TEXTURES (1ull << 62)
+/* Checked graphics texture views can use the discovered native gather operation. */
+#define OPENGPU_DRIVER_FEATURE_NATIVE_TEXTURE_GATHER (1ull << 63)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u

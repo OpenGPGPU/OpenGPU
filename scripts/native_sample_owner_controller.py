@@ -26,7 +26,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         case_owner_profile, original_gem, program, verify, verify_gallium_draw,
                                         verify_gallium_rendered_msaa, verify_gallium_resolve, verify_gallium_sampler_array,
                                         verify_gallium_special_textures, verify_gl_vertex_capacity,
-                                        verify_gl_depth_texture_draw, verify_public_advanced_blend_draw,
+                                        verify_gl_depth_texture_draw, verify_public_advanced_blend_draw, verify_public_gl_texture_gather,
                                         verify_public_gles_astc_draw, verify_public_gles_border_draw,
                                         verify_public_gles_texture_capacity_draw, verify_public_gles_stencil_draw,
                                         verify_public_gles_stencil_raster,
@@ -413,9 +413,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             if public_gles_textures:
                 producer_case = ('standalone stencil texture' if public_gles_textures.startswith('standalone stencil ')
                                  else public_gles_textures)
-                confirmation = f'Default OpenGL ES {producer_case} completed with device readback.'
+                api = 'OpenGL' if public_gles_textures == 'texture gather' else 'OpenGL ES'
+                confirmation = f'Default {api} {producer_case} completed with device readback.'
                 require(confirmation in (directory / 'bridge.log').read_text(),
-                        'GLES texture producer did not confirm readback')
+                        'texture producer did not confirm readback')
             if continued:
                 if depth_texture:
                     target = '1D' if depth_rows == 1 else '2D'
@@ -556,6 +557,8 @@ def main():
     mode.add_argument('--public-gles-border-textures', dest='public_gles_textures', action='store_const',
                       const='border textures',
                       help='replay normalized and unsigned integer OpenGL ES border textures')
+    mode.add_argument('--public-gl-texture-gather', dest='public_gles_textures', action='store_const',
+                      const='texture gather', help='replay the default OpenGL texture gather extension')
     mode.add_argument('--public-gles-astc', dest='public_gles_textures', action='store_const', const='native ASTC',
                       help='replay an original compressed OpenGL ES texture upload and draw')
     mode.add_argument('--public-gles-astc-blocks', dest='public_gles_textures', action='store_const',
@@ -681,6 +684,7 @@ def main():
             'native ASTC block modes': (partial(verify_public_gles_astc_draw, block_modes=True),
                                         'general LDR blocks and both rejected block classes'),
             'native ASTC subimage': (verify_public_gles_astc_draw, 'the retained and replaced compressed blocks'),
+            'texture gather': (verify_public_gl_texture_gather, 'original gather and constant offset taps'),
             'native ASTC linear': (partial(verify_public_gles_astc_draw, matrix=True), 'all fourteen linear compressed views'),
             'native ASTC sRGB': (partial(verify_public_gles_astc_draw, matrix=True, srgb=True), 'all fourteen sRGB compressed views'),
             'native ETC2/EAC': (partial(verify_public_gles_astc_draw, etc2=True), 'all ten original compressed views'),
@@ -689,7 +693,8 @@ def main():
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_case, owner_profile=shared_profile),
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True, public_gles_textures=args.public_gles_textures)
-        print(f'Public OpenGL ES {args.public_gles_textures} matched {inputs}, all pixels, '
+        api = 'OpenGL' if args.public_gles_textures == 'texture gather' else 'OpenGL ES'
+        print(f'Public {api} {args.public_gles_textures} matched {inputs}, all pixels, '
               'API readback and observed cleanup: PASS')
         return
 

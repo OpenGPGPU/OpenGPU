@@ -42,6 +42,7 @@ int pipe_opengpu_screen_native_packed_stencil(const struct pipe_opengpu_screen *
 int pipe_opengpu_screen_native_screen_linear(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_fixed_depth_filtering(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_fp32_filtering(const struct pipe_opengpu_screen *screen);
+int pipe_opengpu_screen_native_texture_gather(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_indexed_blend(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_vertex_feedback(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_visibility_query(const struct pipe_opengpu_screen *screen);

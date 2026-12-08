@@ -121,6 +121,7 @@ static struct native_kernel_session *running;
 struct native_kernel_profile {struct native_kernel_profile_word words[OPENGPU_NATIVE_PROFILE_STORAGE_WORDS];
     struct opengpu_native_source_limits limits;u32 capabilities;bool advanced,missing,compressed_formats;
     bool screen_linear, fixed_depth_filtering, fp32_filtering, indexed_blend, fragment_sampler_arrays;
+    bool checked_gather;
     bool interleaved_multisample;
     bool packed_stencil;
     unsigned word_count;
@@ -648,6 +649,8 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
     if(param==OPENGPU_PARAM_DRIVER_FEATURES) {
         if (p->joint_geometry.available) {
             value = OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY;
+            if (p->joint_geometry.checked_textures && p->checked_gather)
+                value |= OPENGPU_DRIVER_FEATURE_NATIVE_TEXTURE_GATHER;
             if (p->joint_geometry.checked_textures && p->compressed_formats)
                 value |= OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES;
             if (p->joint_geometry.transform_feedback)

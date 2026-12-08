@@ -805,8 +805,8 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         live_require(opengpu_read_native_preflight_support(native_profile_read(profile, GPU_REG_ID),
             native_profile_read(profile, OPENGPU_COMPUTE_RESOURCE_REG_FLAGS), profile->capabilities, 0x1000,
             profile, native_profile_read, &preflight), "live texture preflight discovery rejected");
-        const u32 features = opengpu_native_texture_operation_features(preflight, 0x1000,
-            &texture_discovery, live_texture_discovery_word);
+        const u32 features = opengpu_native_texture_operation_discovery(preflight, 0x1000,
+            &texture_discovery, live_texture_discovery_word, &profile->checked_gather, NULL);
         live_require(features & (OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING |
             OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FP32_FILTERING), "live texture filtering discovery rejected");
         profile->fixed_depth_filtering = features & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING;

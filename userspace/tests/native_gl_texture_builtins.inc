@@ -75,18 +75,19 @@ static int wait_public_textures(unsigned handle, int *status)
 }
 
 static struct st_context_iface *public_texture_context(struct st_manager *manager, const char *path,
-    const char *directory, int (*submit)(unsigned long, void *))
+    const char *directory, int (*submit)(unsigned long, void *), bool desktop)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLES_VERSION_OVERRIDE") &&
            !getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
     sample_preflight_load(path);
     sample_live_directory = directory;
     *manager = (struct st_manager){.screen = sample_preflight_screen(), .get_param = gl_manager_param};
-    struct st_context_attribs attribs = {.profile = ST_PROFILE_OPENGL_ES2, .major = 2};
+    struct st_context_attribs attribs = {.profile = desktop ? ST_PROFILE_DEFAULT : ST_PROFILE_OPENGL_ES2,
+                                        .major = desktop ? 1 : 2};
     enum st_context_error error = ST_CONTEXT_SUCCESS;
     struct st_context_iface *context = st_api_create_context(manager, &attribs, &error, NULL);
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
-    assert(!strncmp((const char *)glGetString(GL_VERSION), "OpenGL ES 3.", 12));
+    assert(desktop || !strncmp((const char *)glGetString(GL_VERSION), "OpenGL ES 3.", 12));
     session = sample_preflight_open_session(opengpu_gallium_context_id(context->pipe));
     assert(session);
     native_original_allocate = allocate;
@@ -149,7 +150,7 @@ static int submit_public_stencil_texture(unsigned long request, void *argument)
 static int public_stencil_texture(const char *path, const char *directory, enum public_stencil_case stencil_case)
 {
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_stencil_texture);
+    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_stencil_texture, false);
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
     assert(extensions && strstr(extensions, "GL_OES_texture_stencil8 "));
     if (!directory && stencil_case == STENCIL_CLEAR) {
@@ -312,7 +313,7 @@ static int wait_public_stencil_raster(unsigned handle, int *status)
 static int public_stencil_raster(const char *path, const char *directory)
 {
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_stencil_raster);
+    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_stencil_raster, false);
     native_sync_wait = wait_public_stencil_raster;
     GLuint texture, framebuffer;
     static const GLubyte stencil[2][WIDTH] = {{3, 71, 139, 19}, {67, 135, 203, 51}};
@@ -367,7 +368,7 @@ static int public_border_textures(const char *path, const char *directory)
 {
     enum { height = 1, stride = 2048, position_bytes = 4 * sizeof(float) };
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_border_textures);
+    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_border_textures, false);
     assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_EXT_texture_border_clamp "));
     const struct gl_context *mesa = _glapi_get_context();
     assert(mesa && mesa->Const.MaxVertexAttribStride == stride);
@@ -478,7 +479,7 @@ static int public_texture_capacity(const char *path, const char *directory)
 {
     const unsigned height = 1; /* All four source coordinates vary along X. */
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_texture_capacity);
+    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_texture_capacity, false);
     GLint limit, combined;
     glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &limit);
     glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
@@ -600,7 +601,7 @@ static int public_gles_astc(const char *path, const char *directory, enum public
     const bool subimage = recipe == ASTC_SUBIMAGE;
     public_astc_block_modes = recipe == ASTC_BLOCK_MODES;
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_astc);
+    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_astc, false);
     assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_texture_compression_astc_ldr "));
 
     GLuint framebuffer, texture;
@@ -695,7 +696,7 @@ static int public_gles_compressed_matrix(const char *path, const char *directory
     public_astc_srgb = srgb;
     public_texture_etc2 = etc2;
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_astc);
+    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_astc, false);
     if (!etc2)
         assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_texture_compression_astc_ldr "));
     const PFNGLCOMPRESSEDTEXIMAGE2DPROC upload =
@@ -810,5 +811,85 @@ static int public_gles_compressed_matrix(const char *path, const char *directory
     const char *label = etc2 ? "ETC2/EAC" : srgb ? "ASTC sRGB" : "ASTC linear";
     printf("Default OpenGL ES native %s %s.\n", label,
         directory ? "completed with device readback" : "passed original compressed submission");
+    return 0;
+}
+
+static int submit_public_gl_gather(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *request = argument;
+    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    const struct drm_opengpu_joint_texture_binding_v2 *entry = (const void *)(uintptr_t)list->bindings;
+    assert(entry->binding.stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT &&
+           !entry->binding.unit && !entry->border_flags &&
+           entry->binding.view.format == OPENGPU_TEXTURE_FORMAT_RGBA8 &&
+           entry->binding.view.width == 2 && entry->binding.view.height == 2 &&
+           entry->binding.view.level_count == 1 && entry->binding.texels.handle);
+    public_texture_views[0] = entry->binding.texels;
+    public_texture_count = 1;
+    return submit_public_textured_draw(request);
+}
+
+static int public_gl_texture_gather(const char *path, const char *directory)
+{
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_gl_gather, true);
+    assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_texture_gather "));
+    GLint min_offset, max_offset;
+    glGetIntegerv(GL_MIN_PROGRAM_TEXTURE_GATHER_OFFSET_ARB, &min_offset);
+    glGetIntegerv(GL_MAX_PROGRAM_TEXTURE_GATHER_OFFSET_ARB, &max_offset);
+    assert(min_offset == -8 && max_offset == 7 && glGetError() == GL_NO_ERROR);
+
+    GLuint framebuffer, texture;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 1);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    const GLuint buffer = bind_gl_triangle();
+    glViewport(0, 0, WIDTH, 1);
+    const GLubyte texels[4][4] = {{16, 0, 0, 255}, {64, 0, 0, 255}, {128, 0, 0, 255}, {224, 0, 0, 255}};
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    const GLuint program = link_gl_program(
+        "#version 120\n attribute vec4 a0; void main(){gl_Position=a0;}",
+        "#version 120\n #extension GL_ARB_texture_gather : require\n"
+        "uniform sampler2D image;"
+        "void main(){vec4 g=textureGather(image,vec2(0.5));"
+        "vec4 h=textureGatherOffset(image,vec2(0.5),ivec2(1,0));"
+        "gl_FragColor=vec4(g.xy,h.zw);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "image"), 0);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[WIDTH][4];
+        const GLubyte expected[] = {128, 224, 64, 64};
+        glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned x = 0; x < WIDTH; ++x)
+            assert(!memcmp(pixels[x], expected, sizeof(expected)));
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &buffer);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    puts(directory ? "Default OpenGL texture gather completed with device readback." :
+                     "Default OpenGL texture gather passed original texture submission.");
     return 0;
 }
