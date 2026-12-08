@@ -371,6 +371,8 @@ static int screen_get_shader_param(struct pipe_screen *screen,
         case PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS:
             if (joint_stage)
                 return opengpu_screen_joint_textures(screen) ? OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE : 0;
+            if (shader == PIPE_SHADER_FRAGMENT && opengpu_screen_fragment_textures(screen))
+                return OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE;
             break;
         default: break;
         }

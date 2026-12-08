@@ -760,6 +760,8 @@ int main(int argc, char **argv)
         return public_visibility_preflight(argv[2]);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--border-textures"))
         return public_border_textures(argv[2], argc == 4 ? argv[3] : NULL);
+    if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--texture-capacity"))
+        return public_texture_capacity(argv[2], argc == 4 ? argv[3] : NULL);
     if (argc == 3 && !strcmp(argv[1], "--vertex-feedback-preflight"))
         return public_vertex_feedback_preflight(argv[2]);
     if (argc == 4 && !strcmp(argv[1], "--indexed-blend-preflight"))

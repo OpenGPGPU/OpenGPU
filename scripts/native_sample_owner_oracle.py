@@ -1302,8 +1302,7 @@ def verify_gallium_rendered_msaa(initial, returned, description, programs, captu
     return command
 
 
-def verify_public_gles_border_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                   *, owner_profile):
+def public_gles_textured_job(initial, description, programs, capture_data, observed_profile, owner_profile):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
         owner_profile=owner_profile, samples=1)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -1315,12 +1314,42 @@ def verify_public_gles_border_draw(initial, returned, description, programs, cap
         return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
 
     require(tuple(field(state, sc, name) for name in ('fragment.version', 'fragment.sampleMode',
-        'fragment.colorMask', 'fragment.resources.version')) == (4, 0, 1, 1), 'wrong GLES border fragment state')
+        'fragment.colorMask', 'fragment.resources.version')) == (4, 0, 1, 1), 'wrong GLES textured fragment state')
     vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
     public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
                           field(state, sc, 'fragment.shaderPc'), vertices, vertex_offset=0)
     root_va = field(state, sc, 'fragment.resources.address')
     root = struct.unpack('<32I', space.read(root_va, 128))
+    return command, space, job, get, vertex, writable, root_va, root
+
+
+def verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                        expected):
+    color = 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
+    view = 'FRAME_IMAGE_VIEWS0_'
+    require(len(description['colors']) == 1, 'missing original GLES textured output')
+    physical, size = original_gem(initial, description['colors'][0])
+    require(tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) == (1, 3, 15, 0) and
+            get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and size >= 208 and
+            tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE',
+                                                'STORE')) == (4, 4, 64, 1, 1, 1) and
+            public_multisample_writable(space, writable, get(view + 'BASE'), get(view + 'LIMIT')) ==
+            (physical, physical + 208), 'wrong GLES textured draw writable image')
+    allowed = []
+    for row in range(4):
+        start = physical + row * 64
+        allowed.append((start, start + 16))
+        require(initial.read(start, 16) == bytes(16), 'wrong initial GLES textured output row')
+        if returned is not None:
+            result = returned.read(start, 16)
+            require(result == expected, f'wrong GLES textured output at row {row}: {result.hex()}')
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
+
+
+def verify_public_gles_border_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                   *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile)
     ident = GALLIUM_SAMPLE_IDENTITY
     inputs = description['textures']
     require(len(inputs) == 2 and root[:8] == (0x47585201, 128, 1, *ident, 1, 2) and
@@ -1360,28 +1389,52 @@ def verify_public_gles_border_draw(initial, returned, description, programs, cap
                 'wrong original GLES border texture level extent')
         require(space.read(base, 8) + space.read(base + pitch, 8) == data, 'GLES border texture upload changed')
 
-    color = 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
-    view = 'FRAME_IMAGE_VIEWS0_'
-    physical, size = original_gem(initial, description['colors'][0])
-    require(len(description['colors']) == 1 and
-            tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) == (1, 3, 15, 0) and
-            get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and size >= 208 and
-            tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE',
-                                                'STORE')) == (4, 4, 64, 1, 1, 1) and
-            public_multisample_writable(space, writable, get(view + 'BASE'), get(view + 'LIMIT')) ==
-            (physical, physical + 208), 'wrong GLES border draw writable image')
     # The normalized taps blend border and texture in columns 0 and 2.
     # Alpha exposes the integer nearest sample independently of the normalized RGB.
     expected = bytes((16, 223, 191, 73, 96, 96, 32, 48, 144, 64, 160, 160, 0, 255, 255, 73))
-    allowed = []
-    for row in range(4):
-        start = physical + row * 64
-        allowed.append((start, start + 16))
-        require(initial.read(start, 16) == bytes(16), 'wrong initial GLES border output row')
-        if returned is not None:
-            result = returned.read(start, 16)
-            require(result == expected, f'wrong GLES border output at row {row}: {result.hex()}')
-    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       expected)
+    return command
+
+
+def verify_public_gles_texture_capacity_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                             *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    bindings = root_va + 128
+    images = bindings + 16 * 64
+    samplers = images + 16 * 128
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 16) and
+            root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + 16 * 64, 0) and
+            not any(root[18:]) and len(views) == 16, 'wrong GLES sixteen-sampler root or original views')
+    sources = set()
+    for slot, view in enumerate(views):
+        binding = struct.unpack('<16I', space.read(bindings + slot * 64, 64))
+        sampler = struct.unpack('<16I', space.read(samplers + slot * 64, 64))
+        image = struct.unpack('<32I', space.read(images + slot * 128, 128))
+        require(binding[:11] == (0x47584201, 64, 1, *ident, 1, slot, slot, slot, 1) and not any(binding[11:]) and
+                sampler[:11] == (0x47585301, 64, 1, *ident, slot, 2, 0, 1, 1) and
+                image[:15] == (0x47584901, 128, 1, *ident, slot, 0, 22, 0, 0, 4, 1, 1, 1),
+                'wrong direct integer GLES texture view')
+        base = image[15]
+        level = struct.unpack('<32I', space.read(image[19], 128))
+        source, size = original_gem(initial, view['allocation'])
+        require(image[16:18] == (base + 16, 0) and
+                level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 16, 0, base, 4, 1, 1, 1, 64, 0) and
+                level[24] == 4 and view['bytes'] == 16 and view['offset'] + 16 <= size and
+                space.physical(base, 16) == source + view['offset'] and source not in sources and
+                all(b <= source or a >= source + size for a, b in writable),
+                'sixteen-sampler GLES draw lost an original read-only GEM or its extent')
+        sources.add(source)
+        group, bit = divmod(slot, 4)
+        texels = bytearray(16)
+        texels[4 * ((group + bit) % 4)] = 17 << bit
+        require(space.read(base, 16) == texels, 'GLES texture unit lost its original uploaded texels')
+    expected = bytes(17 << ((x - component) % 4) for x in range(4) for component in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       expected)
     return command
 
 
