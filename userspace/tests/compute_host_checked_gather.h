@@ -8,7 +8,39 @@ static unsigned checked_gather_storage_bytes(void)
 
 static unsigned checked_gather_view_count(void)
 {
-    return 3u + (checked_gather_msaa ? 2u : checked_gather_cube);
+    return 3u + (checked_gather_msaa || checked_gather_stencil ? 2u : checked_gather_cube);
+}
+
+static void checked_gather_depth_stencil_views(struct pipe_screen *screen,
+    struct pipe_context *pipe, struct pipe_sampler_view **views)
+{
+    const struct pipe_resource shape = {
+        .target = PIPE_TEXTURE_2D_ARRAY, .format = PIPE_FORMAT_Z24_UNORM_S8_UINT,
+        .width0 = 2, .height0 = 2, .depth0 = 1, .array_size = 3,
+        .bind = PIPE_BIND_DEPTH_STENCIL | PIPE_BIND_SAMPLER_VIEW,
+    };
+    struct pipe_resource *resource = screen->resource_create(screen, &shape);
+    assert(resource);
+    const struct opengpu_resource *original = opengpu_resource(resource);
+    const struct opengpu_image_level *level = &original->image.level[0];
+    assert(original->joint_depth && !level->offset && level->row_pitch == 64 && level->plane_pitch == 128);
+    texture_handles[3] = texture_handles[4] = pipe_opengpu_resource_handle(original->gpu);
+    uint8_t *bytes = pipe_opengpu_resource_map(original->gpu);
+    assert(bytes);
+    const uint32_t layer_one = 0x29000000u, layer_two = 0xb7ffffffu;
+    memcpy(bytes + level->plane_pitch + 4, &layer_one, sizeof(layer_one));
+    memcpy(bytes + 2 * level->plane_pitch + 4, &layer_two, sizeof(layer_two));
+    struct pipe_sampler_view view = {
+        .target = shape.target, .format = shape.format,
+        .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_Y,
+        .swizzle_b = PIPE_SWIZZLE_Z, .swizzle_a = PIPE_SWIZZLE_W,
+        .u.tex = {.first_layer = 1, .last_layer = 2},
+    };
+    views[0] = pipe->create_sampler_view(pipe, resource, &view);
+    view.format = PIPE_FORMAT_X24S8_UINT;
+    views[1] = pipe->create_sampler_view(pipe, resource, &view);
+    assert(views[0] && views[1]);
+    pipe_resource_reference(&resource, NULL);
 }
 
 static struct pipe_sampler_view *checked_gather_cube_array(struct pipe_screen *screen,
@@ -152,6 +184,11 @@ static void checked_gather_bind(struct pipe_screen *screen, struct pipe_context 
         assert(cs_frontend_sampler_binding(frontend, 3) == 44 && cs_frontend_sampler_binding(frontend, 4) == 45);
         views[3] = checked_gather_multisample(screen, pipe, 3, true);
         views[4] = checked_gather_multisample(screen, pipe, 4, false);
+    } else if (checked_gather_stencil) {
+        assert(cs_frontend_sampler_binding(frontend, 3) == 44 && cs_frontend_sampler_binding(frontend, 4) == 45);
+        checked_gather_depth_stencil_views(screen, pipe, views + 3);
+        void *alias_samplers[] = {sampler, sampler};
+        pipe->bind_sampler_states(pipe, PIPE_SHADER_COMPUTE, 3, ARRAY_SIZE(alias_samplers), alias_samplers);
     } else if (checked_gather_cube) {
         assert(cs_frontend_sampler_binding(frontend, 3) == 44);
         views[3] = checked_gather_cube_array(screen, pipe, &nearest);
@@ -165,6 +202,7 @@ static void checked_gather_write_oracle(FILE *f)
     assert(!compute_host_snapshot_get(session, &snap));
     const char *source_case = checked_gather_interleaved ? "checked-gather-msaa-interleaved" :
         checked_gather_msaa ? "checked-gather-msaa" : checked_gather_cube ? "checked-gather-cube-array" :
+        checked_gather_stencil ? "checked-gather-stencil-array" :
         checked_gather_border ? "checked-gather-border" : "checked-gather";
     fprintf(f, "{\"schema\":\"opengpu-compute-checked-gather-oracle-v1\","
         "\"sourceCase\":\"%s\",\"context\":%u,\"codePhysical\":%llu,\"codeBytes\":%llu,"
@@ -192,6 +230,11 @@ static void checked_gather_write_oracle(FILE *f)
     } else if (checked_gather_cube) {
         fputc(',', f);
         source_window(f, texture_handles[3], 768, 2628, 6);
+    } else if (checked_gather_stencil) {
+        fputc(',', f);
+        source_window(f, texture_handles[3], 128, 200, 6);
+        fputc(',', f);
+        source_window(f, texture_handles[4], 128, 200, 7);
     }
     fputs("]}", f);
 }

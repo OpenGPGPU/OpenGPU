@@ -11,7 +11,7 @@ import tempfile
 from functools import partial
 
 from compute_checked_gather_source import ready, verify
-from compute_owner_cases import (CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_INTERLEAVED_CASE,
+from compute_owner_cases import (CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_ATTACHMENT_CASES,
                                  checked_gather_shader)
 from compute_owner_controller import atomic, finish_compute_session, input_digest, wait_file
 from compute_owner_oracle import SparseMemory
@@ -65,7 +65,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases):
     texture = observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering')
     wire = profile_bytes(observed) + texture
     profiles = {'profile.bin': wire}
-    if CHECKED_GATHER_INTERLEAVED_CASE in cases:
+    if any(case in CHECKED_GATHER_ATTACHMENT_CASES for case in cases):
         sample_profile = directory / 'sample-profile.json'
         subprocess.run([sample_executor, '--probe-sample-profile', sample_profile], check=True, timeout=180)
         attachment = sample_profile_bytes(strict_json(regular(sample_profile)), owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE)
@@ -75,7 +75,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases):
         identities[directory / name] = digest(directory / name)
     for index, case in enumerate(cases):
         check_inputs(identities)
-        name = 'attachment-profile.bin' if case == CHECKED_GATHER_INTERLEAVED_CASE else 'profile.bin'
+        name = 'attachment-profile.bin' if case in CHECKED_GATHER_ATTACHMENT_CASES else 'profile.bin'
         replay_case(gpu, source, directory, image, timeout, case, name, profiles[name], executor, identities,
                     prepare=index == 0)
 

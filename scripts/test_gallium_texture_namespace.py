@@ -53,6 +53,18 @@ void main() {
     r.value[8u + lane] = floatBitsToUint(textureLod(cubes, vec4(-1., 0., 0., 1.), 1.).g);
 }
 """)
+        (out / "checked-gather-stencil-array.comp").write_text(gather + """\
+layout(binding=44) uniform highp sampler2DArray depthView;
+layout(binding=45) uniform highp usampler2DArray stencilView;
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint gathered = textureGatherOffset(bank[p.index], vec2(0.5), ivec2(p.x, p.y), 1).x;
+    r.value[lane] = gathered + texelFetch(other, 0).x;
+    vec3 point = vec3(0.75, 0.25, uintBitsToFloat((lane >> 1u) * 0x3f800000u));
+    r.value[4u + lane] = floatBitsToUint(textureLod(depthView, point, 0.).r);
+    r.value[8u + lane] = textureLod(stencilView, point, 0.).r;
+}
+""")
         for interleaved in (False, True):
             name = "checked-gather-msaa-interleaved" if interleaved else "checked-gather-msaa"
             type_prefix = "u" if interleaved else ""
