@@ -320,8 +320,8 @@ struct Batch {
     require(!pending && staged.empty(),"phase leaves an incomplete publication");scope.validate();
     require(!scope.closes_context(),"phase cleanup cannot shut down the complete MMU");return scope;
   }
-  static Batch read(std::istream &in) {
-    magic(in,"OGCPC001");const auto count=read_le(in,4);
+  static Batch read(std::istream &in,const char *signature="OGCPC001") {
+    magic(in,signature);const auto count=read_le(in,4);
     require(count && count<=65536,"invalid phase cleanup action count");Batch b;
     for(uint64_t n=0;n<count;n++) {
       const auto k=read_le(in,4),a=read_le(in,4),v=read_le(in,4),m=read_le(in,4);

@@ -485,19 +485,30 @@ int native_compute_job_retire(struct compute_host_session *compute, const char *
     return status;
 }
 
-void native_compute_job_finish(struct compute_host_session *compute, const char *directory)
+static void native_begin_compute_cleanup(void)
 {
-    live_set_directory(directory);
     FILE *f = live_wait("BEGIN_CLEANUP");
     live_magic(f, "OGCMBA01");
     live_require(live_u32(f) == 1, "compute attachment cleanup authorization");
     live_end(f);
-    live_require(!compute_host_begin_cleanup(compute, directory) && !compute_host_finish_observed(compute) &&
-        !compute_host_end_cleanup(compute), "compute attachment cleanup");
-    f = live_wait("FINAL_RESPONSE");
+}
+
+static void native_finish_compute_cleanup(struct compute_host_session *compute)
+{
+    live_require(!compute_host_finish_observed(compute) &&
+        !compute_host_end_cleanup(compute), "compute job cleanup");
+    FILE *f = live_wait("FINAL_RESPONSE");
     live_magic(f, "OGCMOK01");
     live_require(live_u32(f) == 1, "compute attachment final authorization");
     live_end(f);
+}
+
+void native_compute_job_finish(struct compute_host_session *compute, const char *directory)
+{
+    live_set_directory(directory);
+    native_begin_compute_cleanup();
+    live_require(!compute_host_begin_cleanup(compute, directory), "begin compute job cleanup");
+    native_finish_compute_cleanup(compute);
 }
 
 #ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
@@ -529,23 +540,14 @@ void native_indirect_arguments_import(struct compute_host_session *compute, cons
     char path[4096];
     live_path(path, "returned.bytes");
     live_require(!compute_host_import_originals(compute, path), "actual indirect argument GEM import");
+    native_begin_compute_cleanup();
+    live_require(!compute_host_begin_cleanup(compute, directory), "begin indirect compute cleanup");
 }
 
-int native_indirect_arguments_publish(struct compute_host_session *compute, const char *directory,
-                                     const struct drm_opengpu_invalidate *request)
+void native_indirect_compute_finish(struct compute_host_session *compute, const char *directory)
 {
     live_set_directory(directory);
-    char path[4096];
-    live_path(path, "publication.trace");
-    const int error = compute_host_capture_draw_publication(compute, request, path);
-    if (error)
-        return error;
-    FILE *file = live_wait("publication.observed");
-    live_magic(file, "OGCDP001");
-    live_require(live_u32(file) == 1 && live_u32(file) == 1 && !live_u32(file) && live_u32(file) == 1,
-                 "indirect publication was not observed idle, drained and IRQ-free");
-    live_end(file);
-    return 0;
+    native_finish_compute_cleanup(compute);
 }
 #endif
 

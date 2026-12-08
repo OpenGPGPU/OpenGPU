@@ -8,6 +8,85 @@
 namespace {
 using namespace compute_owner;
 
+void finish_indirect_producer(Simulation &sim,Agent &agent,ReplayBus<Simulation> &bus,Memory &memory,
+    const ComputeCapture &dispatch,const compute_phase::Originals &originals,const compute_phase::Original &arguments,
+    const PtePages &ptes,const std::filesystem::path &session,std::chrono::milliseconds timeout) {
+  wait_input(session/"cleanup.begin",session,timeout);
+  std::ifstream begin(session/"cleanup.begin",std::ios::binary);
+  magic(begin,"OGCLB001");
+  require(read_le(begin,4)==1 && begin.peek()==EOF,"incorrect indirect producer cleanup request");
+  Memory expected=memory;const auto traffic=agent.traffic;
+  unsigned sequence=0,clears=0,shootdowns=0;
+  bool published=false,closed=false;
+  for(;;) {
+    const auto stem="cleanup-"+std::to_string(sequence);
+    const auto trace=session/(stem+".trace"),done=session/"cleanup.done";
+    const auto deadline=std::chrono::steady_clock::now()+timeout;
+    while(!std::filesystem::exists(trace) && !std::filesystem::exists(done)) {
+      require(!std::filesystem::exists(session/"error") && std::chrono::steady_clock::now()<deadline,
+          "indirect producer cleanup failed or timed out");
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if(std::filesystem::exists(done)) {
+      std::ifstream receipt(done,std::ios::binary);magic(receipt,"OGCLD001");
+      require(read_le(receipt,4)==sequence && receipt.peek()==EOF && !std::filesystem::exists(trace),
+          "indirect producer finished across an unacknowledged batch");
+      break;
+    }
+    require(!closed && agent.drained() && !sim.model->io_m_irq,"indirect producer batch starts with live work");
+    wait_input(trace,session,timeout);
+    std::ifstream wire(trace,std::ios::binary);
+    const auto batch=compute_phase::Batch::read(wire,"OGCLN001");
+    const auto submits=std::count_if(batch.actions.begin(),batch.actions.end(),[](const auto &action) {
+      return action.kind==Kind::write && action.address==GPU_REG_UCMD_SUBMIT;
+    });
+    Cleanup scope{batch.actions};
+    if(submits) {
+      require(!published && submits==1,"expected one actual indirect argument publication");
+      scope=batch.revocations(originals,dispatch.writable);
+      for(const auto &action:batch.actions) {
+        if(action.kind!=Kind::write)continue;
+        if(action.address==GPU_REG_UCMD_SOURCE)
+          require(action.value==arguments.physical,"publication changed the original argument GEM");
+        if(action.address==GPU_REG_UCMD_BYTES)
+          require(action.value==arguments.bytes.size(),"publication changed the original argument span");
+      }
+      published=true;
+    }else scope.validate();
+    ptes.validate_scope(scope,&memory);
+    closed=scope.closes_context();
+    bus.begin_record(dispatch.max_cycles);
+    for(const auto &action:batch.actions) {
+      if(action.kind==Kind::pte_clear){ptes.clear(expected,action);ptes.clear(memory,action);++clears;}
+      else {
+        bus.action(action);
+        shootdowns+=action.kind==Kind::write && action.address==GPU_REG_UCMD_TLB_FLUSH;
+      }
+    }
+    for(unsigned n=0;n<8;n++)bus.step();
+    const auto status=bus.read(GPU_REG_UCMD_STATUS),irq=bus.read(GPU_REG_IRQ);
+    require(status==GPU_UCMD_STATUS_READY && irq==GPU_IRQ_ENABLE && !sim.model->io_m_irq && agent.drained(),
+        "indirect producer batch did not retire idle, drained and IRQ-free");
+    if(closed)require(!bus.read(GPU_REG_UCMD_VECTOR_SATP) && !bus.read(GPU_REG_UCMD_INSTRUCTION_SATP),
+        "indirect producer did not publish both bare SATPs");
+    traffic_unchanged(traffic,agent.traffic);
+    verify_readonly(expected,memory,{});
+    atomic_json(session/(stem+".observed"),[&](auto &out) {
+      out.write("OGCLA001",8);
+      for(uint32_t value:{sequence,status,irq,0u,1u})write_le(out,value,4);
+    });
+    require(++sequence<65536,"indirect producer exceeded its cleanup batch bound");
+  }
+  require(published && closed && clears && shootdowns,"incomplete indirect producer publication or cleanup");
+  ptes.revoked(memory);
+  atomic_json(session/"cleanup.json",[&](auto &out) {
+    out<<"{\"phase\":\"cleanup\",\"ownerCleanupObserved\":true,\"contextCleanupObserved\":true,\"records\":1"
+       <<",\"batches\":"<<sequence<<",\"pteClears\":"<<clears<<",\"shootdowns\":"<<shootdowns
+       <<",\"resetCount\":1,\"ramReplaced\":false,\"imagesPreserved\":true,\"externalDrained\":true"
+       <<",\"sourceQualificationRequired\":true,\"clockQualified\":false,\"fpsQualified\":false}\n";
+  });
+}
+
 void replay_indirect_draw(int argc,char **argv,const std::filesystem::path &output,
     const std::filesystem::path &session,std::chrono::milliseconds timeout) {
   const auto compute=session/"compute",graphics=session/"graphics";
@@ -44,35 +123,7 @@ void replay_indirect_draw(int argc,char **argv,const std::filesystem::path &outp
     compute_json(out,result,dispatch.command_id,true,false);
   });
 
-  wait_input(compute/"publication.trace",compute,timeout);
-  const auto publication=compute_phase::Batch::read((compute/"publication.trace").string());
-  const auto scope=publication.revocations(originals,dispatch.writable);
-  require(std::none_of(scope.actions.begin(),scope.actions.end(),[](const auto &action) {
-    return action.kind==Kind::write || action.kind==Kind::pte_clear;
-  }),"indirect publication changed the active VM");
-  unsigned submits=0;
-  for(const auto &action:publication.actions) {
-    if(action.kind!=Kind::write)continue;
-    if(action.address==GPU_REG_UCMD_SOURCE)
-      require(action.value==arguments->physical,"publication changed the original argument GEM");
-    if(action.address==GPU_REG_UCMD_BYTES)
-      require(action.value==arguments->bytes.size(),"publication changed the original argument span");
-    submits+=action.address==GPU_REG_UCMD_SUBMIT;
-  }
-  require(submits==1 && agent.drained() && !sim.model->io_m_irq,
-      "publication did not follow one drained compute retirement");
-  const auto before=memory;const auto traffic=agent.traffic;
-  bus.begin_record(dispatch.max_cycles);
-  for(const auto &action:publication.actions)bus.action(action);
-  const auto status=bus.read(GPU_REG_UCMD_STATUS),irq=bus.read(GPU_REG_IRQ);
-  require(status==GPU_UCMD_STATUS_READY && irq==GPU_IRQ_ENABLE && !sim.model->io_m_irq && agent.drained(),
-      "actual argument publication did not retire idle, drained and IRQ-free");
-  traffic_unchanged(traffic,agent.traffic);verify_readonly(before,memory,{});
-  atomic_json(compute/"publication.observed",[&](auto &out) {
-    out.write("OGCDP001",8);
-    for(uint32_t value:{status,irq,0u,1u})write_le(out,value,4);
-  });
-  cleanup_records(sim,agent,bus,memory,compute,compute_ptes,1,timeout);
+  finish_indirect_producer(sim,agent,bus,memory,dispatch,originals,*arguments,compute_ptes,compute,timeout);
   memory.write((compute_output/"cleanup.memory").string());
 
   wait_input(graphics/"union.memory",graphics,timeout);

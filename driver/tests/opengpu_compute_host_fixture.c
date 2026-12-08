@@ -975,8 +975,10 @@ int compute_host_begin_cleanup(struct compute_host_session *s,const char *direct
 }
 static int compute_host_finish_receipt(struct compute_host_session *s,int expected_error)
 {
- if(!s || !s->observed || s->freed || !s->head || !s->hardware ||
-  s->hardware->error!=expected_error || s->completion_error!=expected_error)return -EINVAL;
+ if(!s || !s->observed || s->freed || s->completion_error!=expected_error)return -EINVAL;
+ if(s->draw_publication){
+  if(expected_error || s->head || s->hardware)return -EINVAL;
+ }else if(!s->head || !s->hardware || s->hardware->error!=expected_error)return -EINVAL;
  struct compute_mmio_state *m=compute_mmio_state(&s->gpu);if(!m->cleanup_active || m->phase_cleanup || m->cleanup_error)return -EBUSY;
  compute_running=s;
  if(expected_error){
@@ -988,9 +990,11 @@ static int compute_host_finish_receipt(struct compute_host_session *s,int expect
   int error=opengpu_context_quiesce(&s->render,s->context);
   if(error!=expected_error || s->context->last_fence)return error?error:-EIO;
  }
- opengpu_sched_free_job(s->head);
- if(s->gpu.hw.wedged || m->cleanup_error)return -EIO;
- s->head=s->tail=NULL;s->queued=0;dma_fence_put(s->hardware);s->hardware=NULL;
+ if(!s->draw_publication){
+  opengpu_sched_free_job(s->head);
+  if(s->gpu.hw.wedged || m->cleanup_error)return -EIO;
+  s->head=s->tail=NULL;s->queued=0;dma_fence_put(s->hardware);s->hardware=NULL;
+ }
  for(unsigned slot=1;slot<=OPENGPU_MAX_RESOURCE_BINDINGS;slot++)if(s->context->bindings[slot-1]){
   int error=compute_host_unbind(s,slot);if(error)return error;
  }
