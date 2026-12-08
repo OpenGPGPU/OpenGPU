@@ -336,6 +336,10 @@ to check submission of a masked `GL_REPLACE` draw targeting a standalone
 stencil texture. Use `--stencil-raster-live` in the bridge and
 `--public-gles-stencil-raster` in the controller to verify the stored bits,
 preserved depth values, scissor boundaries and GLES color readback.
+The dual-CU model matched both attachment images byte for byte. The
+scissored fragments replaced the low six stencil bits with 37, preserved the
+upper stencil bits and packed depth, and left the outer columns untouched.
+GLES color readback and GNY2 retirement and cleanup also matched.
 
 ### Public GLES fragment texture capacity
 
