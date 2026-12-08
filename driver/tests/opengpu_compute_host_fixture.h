@@ -17,6 +17,8 @@ struct compute_host_session *compute_host_create(uint32_t context,
 struct compute_host_session *compute_host_open(const struct compute_host_profile_word *,size_t count);
 /* Decode the observed GTX1 and GTO1 words after validating the captured GNP1. */
 int compute_host_enable_checked_gather(struct compute_host_session *, uint32_t *words, size_t count);
+int compute_host_enable_sample_profile(struct compute_host_session *,
+    const struct compute_host_profile_word *words, size_t count);
 /* Explicit GCI1 platform declaration, using the same complete112-word factory
  * and ten auxiliary observations. Legacy opens never enable this transport. */
 struct compute_host_session *compute_host_open_indirect(const struct compute_host_profile_word *,size_t count);

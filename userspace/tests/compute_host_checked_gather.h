@@ -9,24 +9,28 @@ static unsigned checked_gather_storage_bytes(void)
 static struct pipe_sampler_view *checked_gather_multisample(struct pipe_screen *screen,
     struct pipe_context *pipe, unsigned unit, bool array)
 {
+    const bool interleaved = array && checked_gather_interleaved;
     const struct pipe_resource shape = {
         .target = array ? PIPE_TEXTURE_2D_ARRAY : PIPE_TEXTURE_2D,
         .format = PIPE_FORMAT_R8G8B8A8_UNORM, .width0 = 2, .height0 = 2, .depth0 = 1,
-        .array_size = array ? 3 : 1, .bind = PIPE_BIND_SAMPLER_VIEW,
+        .array_size = array ? 3 : 1,
+        .bind = PIPE_BIND_SAMPLER_VIEW | (interleaved ? PIPE_BIND_RENDER_TARGET : 0),
         .nr_samples = array ? 2 : 4, .nr_storage_samples = array ? 2 : 4,
     };
     struct pipe_resource *resource = screen->resource_create(screen, &shape);
     assert(resource);
     const struct opengpu_resource *original = opengpu_resource(resource);
     const struct opengpu_image_level *level = &original->image.level[0];
-    assert(!level->offset && level->row_pitch == 64 && level->plane_pitch == 128u * shape.nr_samples);
+    const unsigned layer_pitch = interleaved ? 128u : 128u * shape.nr_samples;
+    assert(original->joint_color == interleaved && !level->offset && level->row_pitch == 64 &&
+           level->plane_pitch == layer_pitch);
     texture_handles[unit] = pipe_opengpu_resource_handle(original->gpu);
     uint8_t *bytes = pipe_opengpu_resource_map(original->gpu);
     assert(bytes);
     for (unsigned layer = 0; layer < shape.array_size; ++layer)
         for (unsigned sample = 0; sample < shape.nr_samples; ++sample) {
-            unsigned offset = layer * level->plane_pitch + sample * 128;
-            offset += array ? 4 : level->row_pitch;
+            unsigned offset = layer * layer_pitch;
+            offset += interleaved ? (shape.nr_samples + sample) * 4 : sample * 128 + (array ? 4 : 64);
             bytes[offset] = array && !layer ? 64 : (sample & 1u) * 255;
             bytes[offset + 1] = array ? (layer ? (layer - 1) * 255 : 64) : (sample >> 1) * 255;
         }
@@ -109,11 +113,13 @@ static void checked_gather_write_oracle(FILE *f)
 {
     struct compute_host_snapshot snap;
     assert(!compute_host_snapshot_get(session, &snap));
+    const char *source_case = checked_gather_interleaved ? "checked-gather-msaa-interleaved" :
+        checked_gather_msaa ? "checked-gather-msaa" : checked_gather_border ? "checked-gather-border" : "checked-gather";
     fprintf(f, "{\"schema\":\"opengpu-compute-checked-gather-oracle-v1\","
         "\"sourceCase\":\"%s\",\"context\":%u,\"codePhysical\":%llu,\"codeBytes\":%llu,"
         "\"texturePhysical\":%llu,\"textureRoot\":%u,\"textureBytes\":%llu,"
         "\"storageRoot\":%u,\"kernargPhysical\":%llu,\"kernargBytes\":%llu,\"buffers\":[",
-        checked_gather_msaa ? "checked-gather-msaa" : checked_gather_border ? "checked-gather-border" : "checked-gather",
+        source_case,
         snap.context, (unsigned long long)snap.code_physical, (unsigned long long)snap.code_bytes,
         (unsigned long long)snap.texture_physical, snap.texture_root, (unsigned long long)snap.texture_bytes,
         snap.storage_root, (unsigned long long)snap.kernarg_physical, (unsigned long long)snap.kernarg_bytes);
@@ -128,7 +134,8 @@ static void checked_gather_write_oracle(FILE *f)
     source_window(f, texture_handles[2], 4, 32, 5);
     if (checked_gather_msaa) {
         fputc(',', f);
-        source_window(f, texture_handles[3], 256, 512, 6);
+        const unsigned layer_pitch = checked_gather_interleaved ? 128 : 256;
+        source_window(f, texture_handles[3], layer_pitch, 2 * layer_pitch, 6);
         fputc(',', f);
         source_window(f, texture_handles[4], 0, 512, 7);
     }
