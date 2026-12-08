@@ -224,8 +224,16 @@ The Linux DRM submit fixture preserved the 256-layer frame in its private
 snapshot, with a zero image address, and rejected 257 layers before assigning
 a fence. Reproduce DRM admission with
 `python3 -B scripts/test_native_layered_submit.py`.
-Device visibility and layer selection for these multilayer draws remain
-pending.
+The layered tile RTL replay passed a 256-layer, 4× frame with no
+attachments. The original ordinary and geometry-sideband records each
+launched once on their selected layer, all layers retired, and no memory
+request touched the guarded image allocations. Full-host replay of the
+original multilayer Mesa draw remains pending.
+
+```sh
+sbt -batch -J-Xmx4g -J-XX:ActiveProcessorCount=4 -Dopengpu.productQualification=0 \
+  'Test / testOnly opengpu.graphics.LayeredTypedReplayTileImagePipelineSpec -- -z "256-layer attachmentless"'
+```
 
 A separate four-CU native binned AXI simulation retired 1×, 2× and 4×
 attachmentless frames. The GPU's 64-bit counts matched the independent
