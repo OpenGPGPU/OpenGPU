@@ -1500,7 +1500,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         if matrix:
             blocks = bytearray()
             for block in range(2):
-                red = 255 if slot % 2 == block else 0
+                red = (128 if srgb else 255) if slot % 2 == block else 0
                 blocks.extend(bytes.fromhex('fcfdffffffffffff') + bytes((red, red, slot, slot, 0, 0, 255, 255)))
                 if red:
                     for pixel in range(2 * block, 2 * block + 2):
@@ -1519,6 +1519,9 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
                 space.read(base, len(blocks)) == blocks,
                 'GLES ASTC lost its original compressed blocks or read-only allocation')
         sources.add(source)
+    if srgb:
+        linear_red = ((128 / 255 + 0.055) / 1.055) ** 2.4
+        expected = bytes(round(channel * linear_red) for channel in expected)
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        bytes(expected), height=1)
     return command

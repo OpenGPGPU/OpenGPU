@@ -428,7 +428,7 @@ static int public_gles_astc_matrix(const char *path, const char *directory, bool
         GLubyte blocks[2][16];
         memcpy(blocks, public_astc_blocks, sizeof(blocks));
         for (unsigned block = 0; block < 2; ++block) {
-            const GLubyte red = (slot % 2 == block) ? 255 : 0;
+            const GLubyte red = (slot % 2 == block) ? (srgb ? 128 : 255) : 0;
             blocks[block][8] = blocks[block][9] = red;
             blocks[block][10] = blocks[block][11] = slot;
             if (red)
@@ -463,6 +463,10 @@ static int public_gles_astc_matrix(const char *path, const char *directory, bool
     if (directory) {
         GLubyte pixels[WIDTH][4];
         glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        if (srgb)
+            for (unsigned x = 0; x < WIDTH; ++x)
+                for (unsigned channel = 0; channel < 4; ++channel)
+                    expected[x][channel] = (55 * expected[x][channel] + 127) / 255;
         assert(glGetError() == GL_NO_ERROR && !memcmp(pixels, expected, sizeof(expected)));
     }
     glUseProgram(0);
