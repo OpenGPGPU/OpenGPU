@@ -283,9 +283,9 @@ sampler views to Mesa. The version query and public draw use the normal
 state tracker. The fragment compiler uses sixteen constant sampler-array
 indices in an ESSL 3.00 shader.
 
-Sanitized CPU preflight reported sixteen
-fragment units and seventy-two combined units. The public linker rejected
-a seventeenth active fragment sampler. One 4×1 public draw
+Sanitized CPU preflight reported sixteen fragment units and seventy-two
+combined units. The public linker rejected a seventeenth active fragment
+sampler. One 4×1 public draw
 bound all sixteen samplers to the highest distinct API units and sampled
 sixteen independent RGBA8UI allocations. Its four distinct X coordinates
 expose every sampler's contribution. The protected input oracle verified
@@ -294,11 +294,16 @@ original texels. The original fragment shader reads one component per
 view. The compiler now emits sixteen sample instructions for the draw,
 and the input oracle checks their component selection. The public border
 texture preflight also passed with its RGB and integer samples.
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `b2413f8b5` replayed
+the public draw from `fa4e8c275`. All sixteen original read-only texture
+views, the four RGBA8 pixels, `glReadPixels`, retirement and observed
+context cleanup passed.
+
 The default Mesa context reported GLES 3.0 and ESSL 3.00. It rejected a
 uniform sampler-array index and rejected an ESSL 3.10 `textureGatherOffset`
 shader at the version check. The language and extension prerequisites for
-the dynamic array and gather paths remain open, as do device pixels for
-the sixteen-sampler draw.
+the dynamic array and gather paths remain open.
 [EXT_gpu_shader5](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_gpu_shader5.txt)
 
 Build the sanitized public Mesa producer and the modeled
