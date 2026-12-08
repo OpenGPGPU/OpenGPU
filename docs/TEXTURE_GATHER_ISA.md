@@ -94,8 +94,19 @@ Original ESSL used two cube faces from different array layers on isolines and
 quads and unsigned stencil fetches on triangles. The linked stages emitted
 cube-array gather, explicit and implicit sampling, stencil fetch and layer
 count queries. All three domains passed sanitized DRM and Sv32 preflight
-with the selected API unit 95. The replay checks four color attachments and
-retirement on the updated GJP5 model. That composed replay remains pending.
+with the selected API unit 95. The original Mesa series at `4368d497a`
+also passed on the assertion-enabled dual-CU GSS6/GJP6 model at
+`56286b415`. Isoline, triangle and quad retired in 118,006, 112,836 and
+157,886 service cycles in that order. The checks matched the original
+read-only input views, four multisampled color attachments, allocation
+guards and acknowledged retirement and cleanup.
+
+Use the [shared model preparation](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw).
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --layered-textures \
+  --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --producer-memory-mib 6144 --timeout 10800
+```
 
 The checked Gallium draw path accepts sampler-only RGBA8 cube arrays and
 STENCIL_INDEX8 2D or 2D-array views. It retains the selected mip and layer
