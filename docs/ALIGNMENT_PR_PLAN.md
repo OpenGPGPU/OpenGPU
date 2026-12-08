@@ -663,6 +663,15 @@ debug group 过滤作用域、日志容量及短缓冲区读回。原 Gallium bu
 "$OUT/producer/native-gl-vertex" --debug-object-preflight "$OUT/float-depth.bin"
 ```
 
+默认桌面 OpenGL 的 `glReadnPixelsARB` 预检也已通过。2×2 RGBA8 读回带有行长、
+跳行和跳像素设置。51 字节目标被拒绝且保持原样，52 字节目标只写入两个正确的像素行，
+行间填充和前后保护区均保持原样。该结果覆盖桌面 ARB 入口的主机读回边界。公开 GLES
+robustness 仍按 P31 和 P32 的原有验收条件验证。
+
+```sh
+"$OUT/producer/native-gl-vertex" --visibility-preflight "$OUT/float-depth.bin"
+```
+
 ## 性能、物理与最终验收
 
 | 编号 | PR 范围 | 验收条件 | 依赖 | 当前状态 / PR |
