@@ -9,6 +9,8 @@ void *graphics_uniform_compile_no_gs_v2(const char *vs,const char *fs,const char
 int graphics_uniform_reflection_v2(void *,struct opengpu_native_fragment_reflection_v2 *);
 unsigned graphics_uniform_token_words(void *,unsigned stage);
 void *graphics_uniform_compile(const char *vertex, const char *fragment, const char *prefix);
+void *graphics_uniform_compile_sampler_arrays(const char *vertex, const char *fragment);
+void *graphics_uniform_take_nir(void *program, unsigned stage);
 const void *graphics_uniform_tokens(void *program, unsigned stage);
 unsigned graphics_uniform_blocks(void *program, unsigned stage);
 unsigned graphics_uniform_binding(void *program, unsigned stage, unsigned block);

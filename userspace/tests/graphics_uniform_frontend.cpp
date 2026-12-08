@@ -65,12 +65,13 @@ struct graphics_program {
     standalone_options options;
     gl_shader_program *program;
     const tgsi_token *tokens[2];
+    nir_shader *nir_sources[2];
     unsigned color_types[4];
     opengpu_native_fragment_reflection_v2 reflection;
 };
 static int type_size(const glsl_type *type, bool) { return glsl_count_vec4_slots(type, false, false); }
 
-static void *compile(const char *vertex,const char *fragment,const char *prefix,bool v2)
+static void *compile(const char *vertex,const char *fragment,const char *prefix,bool v2,bool keep_nir = false)
 {
     auto *f = new graphics_program{};
     f->options.glsl_version = 300;
@@ -84,7 +85,7 @@ static void *compile(const char *vertex,const char *fragment,const char *prefix,
     }
     auto *program = f->program;
     const unsigned version = program->data->Version;
-    const bool supported = v2 ? version == 320 : version == 300 || version == 310;
+    const bool supported = (v2 || keep_nir) ? version == 320 : version == 300 || version == 310;
     if(!program->IsES||!supported||
        (v2&&!native_fragment_reflect_v2(program,&f->reflection))){graphics_uniform_destroy(f);return nullptr;}
     exec_list_make_empty(&program->EmptyUniformLocations);
@@ -146,6 +147,8 @@ static void *compile(const char *vertex,const char *fragment,const char *prefix,
             if (v2)
                 f->reflection.color_types[target] = f->color_types[target];
         }
+        if (keep_nir)
+            f->nir_sources[i] = nir_shader_clone(nullptr, nir);
         f->tokens[i] = static_cast<const tgsi_token *>(nir_to_tgsi(nir, &screen));
         shader->Program->nir = nullptr; assert(f->tokens[i]);
         if (prefix) {
@@ -215,12 +218,23 @@ extern "C" void graphics_uniform_destroy(void *p)
     auto *f = static_cast<graphics_program *>(p);
     if (!f) return;
     for (auto *tokens : f->tokens) if (tokens) ureg_free_tokens(tokens);
+    for (auto *nir : f->nir_sources) ralloc_free(nir);
     if (f->program) standalone_compiler_cleanup(f->program);
     delete f;
 }
 
 extern "C" void *graphics_uniform_compile(const char *vs,const char *fs,const char *prefix)
 { return compile(vs,fs,prefix,false); }
+extern "C" void *graphics_uniform_compile_sampler_arrays(const char *vs,const char *fs)
+{ return compile(vs,fs,nullptr,false,true); }
+extern "C" void *graphics_uniform_take_nir(void *p, unsigned stage)
+{
+    assert(p && stage < 2);
+    auto *f = static_cast<graphics_program *>(p);
+    auto *nir = f->nir_sources[stage];
+    f->nir_sources[stage] = nullptr;
+    return nir;
+}
 extern "C" void *graphics_uniform_compile_no_gs_v2(const char *vs,const char *fs,const char *prefix)
 { return compile(vs,fs,prefix,true); }
 extern "C" unsigned graphics_uniform_token_words(void *p,unsigned stage)

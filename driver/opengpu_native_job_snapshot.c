@@ -296,6 +296,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
             OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION;
         if(s->fragment_textures){
             profile.fragment_texture_root=true;
+            profile.fragment_sampler_arrays=s->fragment_sampler_arrays;
             profile.texture_units[0]=s->fragment_textures->maps[OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT].active_mask;
         }
         ret=opengpu_native_program_snapshot_append(owner,&p->fragment_program,&profile,copy->copy,copy->context,&program);

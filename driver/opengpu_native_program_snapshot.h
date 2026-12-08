@@ -21,6 +21,7 @@ struct opengpu_native_program_profile {
     bool geometry_pixel_mask;
     bool fragment_interpolation;
     bool fragment_texture_root;
+    bool fragment_sampler_arrays;
     u32 texture_units[3];
 };
 struct opengpu_native_program_snapshot {

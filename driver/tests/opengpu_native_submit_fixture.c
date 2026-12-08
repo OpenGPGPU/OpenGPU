@@ -120,7 +120,7 @@ static struct native_kernel_session *running;
 #endif
 struct native_kernel_profile {struct native_kernel_profile_word words[OPENGPU_NATIVE_PROFILE_STORAGE_WORDS];
     struct opengpu_native_source_limits limits;u32 capabilities;bool advanced,missing,compressed_formats;
-    bool screen_linear, fixed_depth_filtering, fp32_filtering, indexed_blend;
+    bool screen_linear, fixed_depth_filtering, fp32_filtering, indexed_blend, fragment_sampler_arrays;
     unsigned word_count;
     struct opengpu_protected_tessellation_joint_profile joint;
     struct opengpu_protected_tessellation_joint_geometry_profile joint_geometry;
@@ -652,6 +652,8 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
                 value |= OPENGPU_DRIVER_FEATURE_NATIVE_VERTEX_FEEDBACK;
             if (opengpu_native_sample_center_coverage(&p->limits))
                 value |= OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES;
+            if ((value & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES) && p->fragment_sampler_arrays)
+                value |= OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS;
         } else if (!p->joint.available)
             value = OPENGPU_DRIVER_FEATURE_NATIVE_BINNED;
         if (p->screen_linear)
@@ -734,6 +736,7 @@ struct native_kernel_session *native_kernel_session_create_profile(uint32_t id,c
     s->gpu.hw.native_compressed_texture_formats=p->compressed_formats;
     s->gpu.hw.native_fixed_depth_filtering=p->fixed_depth_filtering;
     s->gpu.hw.native_fp32_filtering=p->fp32_filtering;
+    s->gpu.hw.native_fragment_sampler_arrays=p->fragment_sampler_arrays;
     s->gpu.hw.native_indexed_blend=p->indexed_blend;
 #ifdef OPENGPU_NATIVE_MMIO
     s->gpu.hw.joint_tessellation=p->joint;

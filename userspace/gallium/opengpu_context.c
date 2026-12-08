@@ -5434,6 +5434,8 @@ static int capture_sample_textures(const struct opengpu_context *ctx,
             continue;
         struct opengpu_native_joint_texture_binding binding;
         const struct pipe_sampler_view *view = ctx->joint_views[PIPE_SHADER_FRAGMENT][slot];
+        if (!view && !(samplers->required & bit))
+            continue;
         const enum pipe_texture_target expected = samplers->targets[slot];
         if (!view || view->target != expected || !joint_texture_binding(ctx, PIPE_SHADER_FRAGMENT, slot, slot,
                 opengpu_gallium_sampled_mip_target(expected), samplers->shadows & bit, &binding)) {
@@ -5448,8 +5450,13 @@ static int capture_sample_textures(const struct opengpu_context *ctx,
             return -1;
         }
     }
+    if (!entry) {
+        free(entries);
+        errno = ENOTSUP;
+        return -1;
+    }
     *list = (struct drm_opengpu_joint_texture_bindings){
-        .bindings = (uintptr_t)entries, .count = count, .version = version,
+        .bindings = (uintptr_t)entries, .count = entry, .version = version,
     };
     return 0;
 }
@@ -5888,10 +5895,15 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     struct opengpu_native_joint_blend blend = {0};
     if (capture_sample_frame(ctx, runtime, &frame_request, &blend, &tile))
         return -1;
-    if (!ctx->sample_program)
+    if (!ctx->sample_program) {
+        const struct opengpu_native_tess_texture_link *arrays = NULL;
+        if (ctx->fragment_textures && fs->joint && fs->joint->linked &&
+            pipe_opengpu_screen_native_fragment_sampler_arrays(opengpu_screen_gpu(screen)))
+            arrays = &fs->joint->textures;
         ctx->sample_program = ctx->fragment_textures
-            ? opengpu_native_sample_program_create_textured(&ctx->base, vs_tokens, fs_tokens)
+            ? opengpu_native_sample_program_create_textured(&ctx->base, vs_tokens, fs_tokens, arrays)
             : opengpu_native_sample_program_create(&ctx->base, vs_tokens, fs_tokens);
+    }
     if (!ctx->sample_program)
         return -1;
     struct opengpu_native_graphics_sources sources;

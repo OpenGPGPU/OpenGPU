@@ -872,7 +872,9 @@ class GpuHostAxi(
         )
       }
       if (nativeVertexInput) when(targetTextureOperations) {
-        rdata := VecInit(opengpu.graphics.NativeTextureOperationCapabilities.words.map(_.U(32.W)))(
+        rdata := VecInit(
+          opengpu.graphics.NativeTextureOperationCapabilities.discoveryWords(nativeSampleTransport).map(_.U(32.W))
+        )(
           ((beatAddr - opengpu.graphics.NativeTextureOperationCapabilities.base.U) >> 2)(3, 0)
         )
       }

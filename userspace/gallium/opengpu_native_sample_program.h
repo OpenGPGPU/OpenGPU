@@ -10,9 +10,10 @@ int opengpu_native_sample_context_bootstrap(struct pipe_context *,const struct o
 int opengpu_native_sample_context_runtime(struct pipe_context *,struct opengpu_native_sample_runtime *,unsigned *);
 struct opengpu_native_sample_program;
 struct opengpu_native_fragment_samplers;
+struct opengpu_native_tess_texture_link;
 struct opengpu_native_sample_program *opengpu_native_sample_program_create(struct pipe_context *,const void *,const void *);
 struct opengpu_native_sample_program *opengpu_native_sample_program_create_textured(struct pipe_context *,
-    const void *,const void *);
+    const void *,const void *,const struct opengpu_native_tess_texture_link *);
 const struct opengpu_native_fragment_samplers *opengpu_native_sample_program_samplers(
     const struct opengpu_native_sample_program *);
 void opengpu_native_sample_program_destroy(struct opengpu_native_sample_program *);
