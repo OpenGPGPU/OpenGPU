@@ -141,6 +141,10 @@ static void opengpu_reg_write(struct opengpu_device *gpu,u32 address,u32 value)
             m->regs[GPU_REG_UCMD_COMPLETION/4]=0x8000u|(opcode<<8)|m->regs[GPU_REG_UCMD_ID/4];
             m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO/4]=m->regs[GPU_REG_UCMD_BYTES/4];
             m->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI/4]=0;
+#ifdef OPENGPU_NATIVE_MMIO_VISIBILITY_TEST_PEER
+        }else if(opcode==GPU_UCMD_OP_QUERY_BEGIN || opcode==GPU_UCMD_OP_QUERY_END){
+            OPENGPU_NATIVE_MMIO_VISIBILITY_TEST_PEER(m);
+#endif
 #ifdef OPENGPU_NATIVE_MMIO_FEEDBACK_TEST_PEER
         }else if(opcode==GPU_UCMD_OP_TRANSFORM_FEEDBACK){
             OPENGPU_NATIVE_MMIO_FEEDBACK_TEST_PEER(m);
