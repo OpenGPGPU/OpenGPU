@@ -1378,7 +1378,7 @@ def verify_public_gles_textured_pixels(initial, returned, description, command, 
 
 
 def verify_public_gles_stencil_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                    *, owner_profile):
+                                    *, owner_profile, scissored_clear=False):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=2)
     ident = GALLIUM_SAMPLE_IDENTITY
@@ -1405,10 +1405,10 @@ def verify_public_gles_stencil_draw(initial, returned, description, programs, ca
     require(level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + extent, 0,
                            base, 2, 2, 1, 1, pitch, 0) and level[24] == texel_bytes,
             'wrong standalone stencil level extent')
-    data = ((3, 7), (11, 19))
+    data = ((3, 7), (11, 23 if scissored_clear else 19))
     for y, row in enumerate(data):
         original = space.read(base + y * pitch, 2 * texel_bytes)
-        require(tuple(original[texel_bytes - 1::texel_bytes]) == row, 'standalone stencil upload changed')
+        require(tuple(original[texel_bytes - 1::texel_bytes]) == row, 'standalone stencil texels differ')
     expected = tuple(b''.join(bytes((value, 0, 0, 255)) * 2 for value in row) for row in data)
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        expected, height=2)

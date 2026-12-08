@@ -286,6 +286,38 @@ python3 -B scripts/native_sample_owner_controller.py --public-gles-border-textur
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Public GLES standalone stencil texture
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` replayed the
+default Mesa GLES fragment shader sampling a 2×2 `GL_STENCIL_INDEX8` texture.
+The protected descriptor covered the original read-only GEM. The independent
+oracle matched all eight RGBA8 pixels, and the producer matched
+`glReadPixels` after GNY2 retirement and observed cleanup.
+
+Build the public Mesa producer using the pinned Linux environment described
+above. Set `PROFILE` to an observed shared profile with packed stencil and
+use it for the CPU preflight. That preflight also allocates the advertised
+X24S8 2D-array sampler format and verifies that a scissored GLES clear changes
+only the selected stencil texel in the subsequent draw's sampled storage.
+
+```sh
+python3 -B scripts/test_native_five.py --public-gl-vertex-producer --build "$OUT/producer"
+"$OUT/producer/native-gl-vertex" --stencil-texture-preflight "$PROFILE"
+```
+
+Use the shared model and Docker bridge setup described above. Launch the
+producer with `--stencil-texture-live {ipc}/profile.bin {ipc}` in the bridge.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gles-stencil-texture \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
+For the scissored clear variant, use `--stencil-clear-live` in the bridge and
+`--public-gles-stencil-clear` in the controller.
+
 ### Public GLES fragment texture capacity
 
 The protected ordinary fragment path reports sixteen texture units and

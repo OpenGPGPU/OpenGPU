@@ -542,6 +542,8 @@ def main():
                       help='replay an original attachmentless draw inside a counted query')
     mode.add_argument('--public-gles-stencil-texture', dest='public_gles_textures', action='store_const',
                       const='standalone stencil texture', help='verify original GLES standalone stencil texture and readback')
+    mode.add_argument('--public-gles-stencil-clear', dest='public_gles_textures', action='store_const',
+                      const='standalone stencil clear', help='verify a scissored stencil clear followed by texture readback')
     mode.add_argument('--public-gles-border-textures', dest='public_gles_textures', action='store_const',
                       const='border textures',
                       help='replay normalized and unsigned integer OpenGL ES border textures')
@@ -652,6 +654,8 @@ def main():
         verify_case, inputs = {
             'border textures': (verify_public_gles_border_draw, 'protected GXS2 state'),
             'standalone stencil texture': (verify_public_gles_stencil_draw, 'the original read-only stencil texture'),
+            'standalone stencil clear': (partial(verify_public_gles_stencil_draw, scissored_clear=True),
+                                         'the scissored stencil clear and preserved texels'),
             'sixteen fragment textures': (verify_public_gles_texture_capacity_draw, 'all sixteen read-only texture views'),
             'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
             'native ASTC block modes': (partial(verify_public_gles_astc_draw, block_modes=True),
