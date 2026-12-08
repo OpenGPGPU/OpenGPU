@@ -289,8 +289,12 @@ bound all sixteen samplers to the highest distinct API units and sampled
 sixteen independent RGBA8UI allocations. The protected input oracle
 verified the stage-local slots, nearest filtering, read-only extents and
 all original texels. The public border texture preflight also passed.
-Device pixels and dynamic indexing through the public GLES API remain
-pending.
+The default Mesa context reported GLES 3.0 and ESSL 3.00. It rejected a
+uniform sampler-array index and rejected an ESSL 3.10 `textureGatherOffset`
+shader at the version check. The language and extension prerequisites for
+the dynamic array and gather paths remain open, as do device pixels for
+the sixteen-sampler draw.
+[EXT_gpu_shader5](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_gpu_shader5.txt)
 
 Build the sanitized public Mesa producer and the modeled
 `float-depth.bin` profile as above.

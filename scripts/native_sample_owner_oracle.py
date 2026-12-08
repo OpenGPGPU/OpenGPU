@@ -1256,9 +1256,9 @@ def verify_gallium_rendered_msaa(initial, returned, description, programs, captu
         return command
 
     identity = (1, epoch, epoch)
-    require(any(word & 0xfe00007f == (29 << 26) | (1 << 25) | 0x2b
-                for word, in struct.iter_unpack('<I', programs[1])),
-            'multisample array sampling draw has no native vector multisample fetch')
+    require(sum(word & 0xfe00007f == (29 << 26) | (1 << 25) | 0x2b
+                for word, in struct.iter_unpack('<I', programs[1])) >= 3,
+            'sampling draw omitted a native multisample fetch')
     texture = description['colorTexture']
     physical, size = original_gem(initial, original_attachment)
     require(texture['allocation'] == original_attachment and
@@ -1266,7 +1266,7 @@ def verify_gallium_rendered_msaa(initial, returned, description, programs, captu
             all(b <= physical or a >= physical + size for a, b in writable),
             'multisample texture did not retain a read-only range of the original attachment')
     root = struct.unpack('<32I', space.read(field(state, sc, 'fragment.resources.address'), 128))
-    require(root[:8] == (0x47585201, 128, 1, *identity, 1, 1), 'wrong GXR1 multisample array root')
+    require(root[:8] == (0x47585201, 128, 1, *identity, 1, 2), 'wrong GXR1 multisample root')
     binding = struct.unpack('<16I', space.read(root[8], 64))
     require(binding == (0x47584201, 64, 1, *identity, 1, 0, 0, 0, 0, 7, 0, 0, 0, 0),
             'wrong multisample array binding')
@@ -1281,6 +1281,26 @@ def verify_gallium_rendered_msaa(initial, returned, description, programs, captu
             space.physical(base, layer + extent) == physical + layer and
             all(space.read(base + layer + row * pitch, row_bytes) == pixel * 4 for row in range(4)),
             'multisample texture changed the original interleaved layout or device-written samples')
+
+    planar, = description['textures']
+    planar_phys, planar_size = original_gem(initial, planar['allocation'])
+    require(planar['allocation'] != original_attachment and (planar['offset'], planar['bytes']) == (0, 200) and
+            planar_size >= 200 and all(b <= planar_phys or a >= planar_phys + planar_size for a, b in writable),
+            'planar samples lost their separate read-only original allocation')
+    binding = struct.unpack('<16I', space.read(root[8] + 64, 64))
+    require(binding == (0x47584201, 64, 1, *identity, 1, 1, 1, 1, 0, 6, 0, 0, 0, 0),
+            'wrong planar multisample binding')
+    image = struct.unpack('<32I', space.read(root[10] + 128, 128))
+    base = image[15]
+    limit = base + 200
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[:15] == (0x47584901, 128, 1, *identity, 1, 6, 3, 0, 0, 2, 2, 1, 1) and
+            image[16:18] == (limit, 0) and
+            level[:19] == (0x47584c01, 128, 1, *identity, 0, 6, 0, base, limit, 0, base, 2, 2, 1, 1, 64, 0) and
+            not level[21] and level[24] == 4 and level[30:32] == (2, 128) and
+            space.physical(base, 200) == planar_phys and space.read(base, 4) == b'\xa5' * 4 and
+            space.read(base + 196, 4) == bytes((0, 0, 211, 255)),
+            'planar multisample texture changed its original stride or selected texel')
 
     defaults = description['defaults']
     require(len(defaults) == 2 and defaults[0] is None, 'wrong final sample uniform stage')
@@ -1298,7 +1318,7 @@ def verify_gallium_rendered_msaa(initial, returned, description, programs, captu
             all(b <= start or a >= start + size for start in (source, private) for a, b in writable),
             'final sample did not come from the original read-only uniform')
     verify_gallium_texture_output(initial, returned, {'images': [colors[0], None, None]},
-        command, space, job, get, vertex, writable, (0, red[samples - 1] / 255, 1, 1))
+        command, space, job, get, vertex, writable, (0, red[samples - 1] / 255, 211 / 255, 1))
     return command
 
 

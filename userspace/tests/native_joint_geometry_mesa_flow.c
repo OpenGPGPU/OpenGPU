@@ -90,7 +90,8 @@ static struct {
 } sample_special_views;
 static struct {
     struct pipe_resource *texture;
-    unsigned slot, samples;
+    unsigned slot, samples, planar_slot;
+    struct drm_opengpu_compute_uniform_view planar_view;
     bool rendering;
 } sample_msaa_attachment;
 static unsigned sample_format_case;
@@ -2317,7 +2318,7 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
         verify_sample_special_views(request);
     if (sample_msaa_attachment.texture && !sample_msaa_attachment.rendering) {
         const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
-        assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+        assert(list && list->count == 2 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
         const struct drm_opengpu_joint_texture_binding_v2 *entry = (const void *)(uintptr_t)list->bindings;
         const struct drm_opengpu_joint_texture_binding *binding = &entry->binding;
         const struct drm_opengpu_compute_texture_level *level = &binding->view.levels[0];
@@ -2329,6 +2330,17 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
         const struct drm_opengpu_compute_uniform_view original = sample_msaa_texture_range();
         assert(binding->texels.handle == original.handle && binding->texels.offset == original.offset &&
                binding->texels.bytes == original.bytes);
+        binding = &entry[1].binding;
+        level = &binding->view.levels[0];
+        const struct drm_opengpu_compute_uniform_view planar = sample_msaa_attachment.planar_view;
+        assert(binding->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT &&
+               binding->unit == sample_msaa_attachment.planar_slot &&
+               binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS &&
+               binding->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8 && binding->view.level_count == 1);
+        assert(level->width == 2 && level->height == 2 && level->layers == 1 && level->samples == 2 &&
+               level->sample_pitch == 128 && level->row_pitch == 64 && !level->layer_pitch && level->block_bytes == 4);
+        assert(binding->texels.handle == planar.handle && binding->texels.offset == planar.offset &&
+               binding->texels.bytes == planar.bytes && planar.handle != original.handle);
     }
     const unsigned linear = OPENGPU_NATIVE_BINNED_DRAW_LINEARMASK_WORD;
     assert(((uint64_t)draw->words[linear] | (uint64_t)draw->words[linear + 1] << 32) == sample_expected.linear_mask);
@@ -2426,6 +2438,7 @@ static int sample_fixture_wait(unsigned handle, int *status)
                 sample_expected.color, 1, true);
         } else {
             const struct drm_opengpu_compute_uniform_view original = sample_msaa_texture_range();
+            native_sample_gl_textures_live(session, sample_live_directory, &sample_msaa_attachment.planar_view, 1);
             native_sample_gl_continue_draw_live(session, sample_live_directory, &sample_live_plan, &original,
                 "colorTexture", sample_expected.color, 1);
         }
@@ -2961,6 +2974,30 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         assert(slot >= 0 && view);
         sample_msaa_attachment.slot = slot;
         pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, slot, 1, 0, true, &view);
+
+        const struct pipe_resource planar_template = {.target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_R8G8B8A8_UNORM,
+            .width0 = 2, .height0 = 2, .depth0 = 1, .array_size = 1, .nr_samples = 2, .nr_storage_samples = 2,
+            .bind = PIPE_BIND_SAMPLER_VIEW};
+        struct pipe_resource *planar = screen->resource_create(screen, &planar_template);
+        const int planar_slot = graphics_uniform_fragment_sampler_slot(linked, 12);
+        assert(planar && planar_slot > slot);
+        const unsigned handle = handle_of(planar);
+        const unsigned last_texel = 128 + 64 + 4;
+        const uint8_t blue[] = {0, 0, 211, 255};
+        assert(bos[handle].size >= last_texel + sizeof(blue));
+        memset(bos[handle].data, 0xa5, bos[handle].size);
+        memcpy((uint8_t *)bos[handle].data + last_texel, blue, sizeof(blue));
+        const struct pipe_sampler_view planar_view = {.format = planar->format, .target = planar->target,
+            .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_Y, .swizzle_b = PIPE_SWIZZLE_Z,
+            .swizzle_a = PIPE_SWIZZLE_W};
+        view = pipe->create_sampler_view(pipe, planar, &planar_view);
+        assert(view);
+        sample_msaa_attachment.planar_slot = planar_slot;
+        sample_msaa_attachment.planar_view = (struct drm_opengpu_compute_uniform_view){
+            .handle = handle, .bytes = last_texel + sizeof(blue),
+        };
+        pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, planar_slot, 1, 0, true, &view);
+        pipe_resource_reference(&planar, NULL);
         unsigned values[4] = {sample_msaa_attachment.samples - 1};
         const unsigned components = graphics_uniform_components(linked, 1);
         assert(components && components <= ARRAY_SIZE(values));
@@ -3134,6 +3171,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     }
     if (sample_msaa) {
         pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, sample_msaa_attachment.slot, 0, 1, false, NULL);
+        pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, sample_msaa_attachment.planar_slot, 0, 1, false, NULL);
         pipe_resource_reference(&sample_msaa_attachment.texture, NULL);
     }
     pipe->set_sample_mask(pipe, ~0u);
