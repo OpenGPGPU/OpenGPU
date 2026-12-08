@@ -59,12 +59,18 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     sample_executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     generation = strict_json(regular(build / 'generation.json'))
     require(sample and generation.get('joint_sample_inputs') is True, 'compute gather requires shared GSS6/GJP6')
-    flags = ['-DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1', '-include',
-             str(source / 'scripts/native_verilator_initial_time.hpp')]
+    flags = ['-include', str(source / 'scripts/native_verilator_initial_time.hpp')]
+    driver = 'compute_rendered_attachment_driver' if rendered_samples else 'compute_owner_driver'
+    if rendered_samples:
+        for dependency in ('compute_owner_driver.cpp', 'native_sample_owner_runtime.hpp'):
+            path = regular(source / 'scripts' / dependency)
+            identities[path] = digest(path)
+    else:
+        flags.append('-DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1')
     if sys.platform == 'darwin':
         flags.append('-fbracket-depth=4096')
-    executor = link_verilator_program(build, directory, identities, name='compute_owner_driver',
-                                     source=source / 'scripts/compute_owner_driver.cpp', extra=flags)
+    executor = link_verilator_program(build, directory, identities, name=driver,
+                                     source=source / 'scripts' / (driver + '.cpp'), extra=flags)
     profile = directory / 'compute-profile.json'
     subprocess.run([executor, '--probe-profile', profile], check=True, timeout=180)
     observed = strict_json(profile)
