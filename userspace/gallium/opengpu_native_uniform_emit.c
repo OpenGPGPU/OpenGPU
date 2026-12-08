@@ -154,6 +154,7 @@ static int sources(unsigned op, bool v2, bool fragment_interpolation, bool ordin
         if (op == TGSI_OPCODE_KILL_IF) return 1;
         if (op == TGSI_OPCODE_DDX || op == TGSI_OPCODE_DDY ||
             op == TGSI_OPCODE_DDX_FINE || op == TGSI_OPCODE_DDY_FINE) return 1;
+        if (op == TGSI_OPCODE_IABS || op == TGSI_OPCODE_ISSG || op == TGSI_OPCODE_INEG) return 1;
     }
     if (compare_opcode(op).function) return 2;
     switch (op) {
@@ -998,6 +999,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in, 
     case TGSI_OPCODE_UADD: break;
     case TGSI_OPCODE_UMIN: if (!b->texture) return -1; fn = 0x04; break;
     case TGSI_OPCODE_UMUL: fn = 0x25; f3 = 2; break;
+    case TGSI_OPCODE_IABS: case TGSI_OPCODE_ISSG: case TGSI_OPCODE_INEG: break;
     case TGSI_OPCODE_XOR: fn = 11; break;
     case TGSI_OPCODE_AND: fn = 9; break;
     case TGSI_OPCODE_OR: fn = 10; break;
@@ -1032,7 +1034,19 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in, 
         if (!first) return -1;
         if (derivative) fragment_quad_difference(b, 22 + c, first, horizontal);
         else if (op == TGSI_OPCODE_MOV || centroid) copy(b, 22 + c, first);
-        else if (compare.function) {
+        else if (op == TGSI_OPCODE_INEG) {
+            splat(b, 28, 0);
+            word(b, vec(0x02, 0, 22 + c, first, 28));  /* vsub.vv */
+        } else if (op == TGSI_OPCODE_IABS) {
+            splat(b, 28, 0);
+            word(b, vec(0x02, 0, 29, first, 28));  /* vsub.vv */
+            word(b, vec(0x07, 0, 22 + c, 29, first));  /* vmax.vv */
+        } else if (op == TGSI_OPCODE_ISSG) {
+            splat(b, 28, 1);
+            splat(b, 29, UINT32_MAX);
+            word(b, vec(0x05, 0, 22 + c, 28, first));  /* vmin.vv */
+            word(b, vec(0x07, 0, 22 + c, 29, 22 + c));  /* vmax.vv */
+        } else if (compare.function) {
             const unsigned second = alu_source(b, &in->Src[1], c, 27, false);
             if (!second) return -1;
             splat(b, 28, UINT32_MAX);
