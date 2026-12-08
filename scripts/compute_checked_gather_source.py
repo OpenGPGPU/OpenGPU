@@ -3,8 +3,9 @@ import struct
 
 from compute_counter_source import translate
 from compute_indirect_oracle import executable_physical
-from compute_owner_cases import (CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_CUBE_CASE,
-    CHECKED_GATHER_INTERLEAVED_CASE, CHECKED_GATHER_MSAA_CASES)
+from compute_owner_cases import (CHECKED_GATHER_ATTACHMENT_CASES, CHECKED_GATHER_CASE, CHECKED_GATHER_CASES,
+    CHECKED_GATHER_CUBE_CASE, CHECKED_GATHER_INTERLEAVED_CASE, CHECKED_GATHER_MSAA_CASES,
+    CHECKED_GATHER_STENCIL_CASE)
 from compute_owner_oracle import allocation_window, verify_byte_changes
 from compute_owner_protocol import required_flags, uint
 
@@ -23,17 +24,20 @@ def views(memory, description):
     require(case in CHECKED_GATHER_CASES, 'unknown gather source case')
     multisample = case in CHECKED_GATHER_MSAA_CASES
     interleaved = case == CHECKED_GATHER_INTERLEAVED_CASE
+    stencil_array = case == CHECKED_GATHER_STENCIL_CASE
     offset = 1 if case == CHECKED_GATHER_CASE else 2
     storage_bytes = 128 if multisample else 64
     layer_pitch = 128 if interleaved else 256
     sizes = (128, 128, 32, 2 * layer_pitch, 512) if multisample else (128, 128, 32)
     if case == CHECKED_GATHER_CUBE_CASE:
         sizes += (2628,)
+    if stencil_array:
+        sizes += (200, 200)
     buffers, textures = description.get('buffers'), description.get('textures')
     require(type(buffers) is list and len(buffers) == 2 and type(textures) is list and len(textures) == len(sizes),
             'gather needs the original SSBOs and texture views')
-    require(len({view['allocationPhysical'] for view in (*buffers, *textures)}) == 2 + len(sizes),
-            'gather lost a distinct original GEM')
+    require(len({view['allocationPhysical'] for view in (*buffers, *textures)}) == 2 + len(sizes) - stencil_array,
+            'gather changed the distinct original GEMs')
     params, output = (allocation_window(memory, view, storage_bytes, i) for i, view in enumerate(buffers))
     sources = [allocation_window(memory, view, size, i + 3)
                for i, (view, size) in enumerate(zip(textures, sizes, strict=True))]
@@ -51,6 +55,11 @@ def views(memory, description):
                 memory.read(cube + 64, 8) == b'\xff\x00\x00\xff' * 2 and
                 memory.read(cube + 2368, 4) == b'\x00\xff\x00\xff',
                 'the original cube faces or nonzero mip differ')
+    if stencil_array:
+        require(sources[3] == sources[4] and textures[3]['offset'] == textures[4]['offset'] == 128 and
+                memory.read(sources[3] + 4, 4) == struct.pack('<I', 0x29000000) and
+                memory.read(sources[3] + 132, 4) == struct.pack('<I', 0xb7ffffff),
+                'the depth and stencil views changed the original packed layers')
     if multisample:
         require(textures[3]['offset'] == layer_pitch and not textures[4]['offset'],
                 'multisample view lost the original layer origin')
@@ -66,9 +75,11 @@ def views(memory, description):
 
 def ready(memory, description, capture, wire):
     (params, output), sources, storage_bytes = views(memory, description)
-    multisample = description['sourceCase'] in CHECKED_GATHER_MSAA_CASES
-    interleaved = description['sourceCase'] == CHECKED_GATHER_INTERLEAVED_CASE
-    cube_array = description['sourceCase'] == CHECKED_GATHER_CUBE_CASE
+    case = description['sourceCase']
+    multisample = case in CHECKED_GATHER_MSAA_CASES
+    interleaved = case == CHECKED_GATHER_INTERLEAVED_CASE
+    cube_array = case == CHECKED_GATHER_CUBE_CASE
+    stencil_array = case == CHECKED_GATHER_STENCIL_CASE
     cursor = 8
 
     def take(fmt):
@@ -85,11 +96,12 @@ def ready(memory, description, capture, wire):
     main_end = 12 + 112 * 8
     require(capture[cursor:cursor + count * 8] == wire[12:main_end] + wire[main_end + 4:main_end + 84],
             'gather capture differs from the probed shared model')
-    if interleaved:
+    if case in CHECKED_GATHER_ATTACHMENT_CASES:
         gto = main_end + 84
+        feature = 9 if interleaved else 10
         require(wire[gto:gto + 8] == b'OGGTO001' and wire[gto + 104:gto + 112] == b'OGNP0002' and
-                struct.unpack_from('<I', wire, gto + 8 + (8 + 14) * 4)[0] & (1 << 9),
-                'the interleaved attachment requires observed sample and GTO1 discovery')
+                struct.unpack_from('<I', wire, gto + 8 + (8 + 14) * 4)[0] & (1 << feature),
+                'the attachment view requires observed sample and GTO1 discovery')
     cursor += count * 8
     arg, arg_bytes = uint(description['kernargPhysical']), uint(description['kernargBytes'])
     require(take('<I') == (2,) and [take('<QQ') for _ in range(2)] ==
@@ -121,7 +133,7 @@ def ready(memory, description, capture, wire):
             'gather shader is outside the original RX snapshot')
     opcodes = {word & 0xfe00007f for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))}
     functions = (5, 6, 28, 29, 62) if multisample else (5, 28, 62)
-    if cube_array:
+    if cube_array or stencil_array:
         functions += (4,)
     require({function << 26 | 0x0200002b for function in functions} <= opcodes,
             'gather shader lost a required fetch, gather, or dynamic selection')
@@ -183,6 +195,14 @@ def ready(memory, description, capture, wire):
             sampler = struct.unpack('<16I', memory.read(translate(memory, satp, table[14] + unit * stride, 15), 64))
             require(sampler[:9] == (0x47585301, 64, 1, context, 0, 0, unit * stride // 64, 2, 0) and
                     sampler[12:14] == (0, 0x3f800000), 'the protected cube sampler changed its mip state')
+        elif stencil_array and unit >= 3:
+            stencil = unit == 4
+            target, fmt, extent, shape, payload = 1, 93 if stencil else 52, 200, (2, 2, 1, 2, 64), (4, 0, 0)
+            binding = translate(memory, satp, table[8] + unit * 64, 15)
+            require(struct.unpack('<11I', memory.read(binding, 44)) ==
+                    (0x47584202, 64, 1, context, 0, 0, 2, unit, unit, unit * stride // 64, int(stencil)) and
+                    level[19:23] == (0, 0, 128, 0),
+                    'the packed depth and stencil aliases changed type or layer pitch')
         elif multisample and unit >= 3:
             array = unit == 3
             attachment = array and interleaved
@@ -215,6 +235,8 @@ def verify(initial, returned, description):
     expected = struct.pack('<I', 0x13579bdf + green) * 4
     if description['sourceCase'] == CHECKED_GATHER_CUBE_CASE:
         expected += struct.pack('<I', 0x3f800000) * 8
+    if description['sourceCase'] == CHECKED_GATHER_STENCIL_CASE:
+        expected += struct.pack('<8I', 0, 0, 0x3f800000, 0x3f800000, 41, 41, 183, 183)
     if description['sourceCase'] in CHECKED_GATHER_MSAA_CASES:
         one = 0x3f800000
         expected += struct.pack('<8I', 0, one, 0, one, 0, 0, one, one)

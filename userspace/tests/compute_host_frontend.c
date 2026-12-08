@@ -38,7 +38,7 @@ static int capture_only,expect_image_source_fault,uniform_case,dynamic_case,addr
 static unsigned image_permission_fault;
 static unsigned image_reset;
 static bool checked_gather, checked_gather_border, checked_gather_msaa, checked_gather_interleaved;
-static bool checked_gather_cube;
+static bool checked_gather_cube, checked_gather_stencil;
 static unsigned storage_view_failure,expect_storage_fault,expect_image_write_fault;
 static int expect_compute_failure(void){return expect_image_source_fault || image_permission_fault || storage_view_failure || expect_storage_fault || expect_image_write_fault;}
 static unsigned dynamic_operation,dynamic_signed;
@@ -518,7 +518,9 @@ int main(int argc,char **argv)
  checked_gather_interleaved=!strcmp(argv[4],"checked-gather-msaa-interleaved");
  checked_gather_msaa=checked_gather_interleaved || !strcmp(argv[4],"checked-gather-msaa");
  checked_gather_cube=!strcmp(argv[4],"checked-gather-cube-array");
- checked_gather_border=checked_gather_cube || checked_gather_msaa || !strcmp(argv[4],"checked-gather-border");
+ checked_gather_stencil=!strcmp(argv[4],"checked-gather-stencil-array");
+ checked_gather_border=checked_gather_cube || checked_gather_msaa || checked_gather_stencil ||
+  !strcmp(argv[4],"checked-gather-border");
  checked_gather=checked_gather_border || !strcmp(argv[4],"checked-gather");
  assert(storage_case || publication_case || image_publication_case || texture_publication_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || counter_case || loop_case || uniform_case || dynamic_case || address_case || p12_shared_coexist || p12_texture_coexist || checked_gather || !strcmp(argv[4],"shared"));
  directory=argv[2];FILE *f=fopen(argv[1],"rb");assert(f);
@@ -538,7 +540,7 @@ int main(int argc,char **argv)
   for(unsigned i=0;i<ARRAY_SIZE(gather_words);i++)gather_words[i]=read32(f);
  }
  struct compute_host_profile_word sample_words[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS];
- if (checked_gather_interleaved) {
+ if (checked_gather_interleaved || checked_gather_stencil) {
   magic(f,"OGNP0002");
   assert(read32(f)==OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS);
   for (unsigned i=0;i<ARRAY_SIZE(sample_words);++i) {
@@ -553,7 +555,7 @@ int main(int argc,char **argv)
  session=compute_host_open(words,count+10);free(words);assert(session);
  if(checked_gather)
   assert(!compute_host_enable_checked_gather(session,gather_words,ARRAY_SIZE(gather_words)));
- if (checked_gather_interleaved)
+ if (checked_gather_interleaved || checked_gather_stencil)
   assert(!compute_host_enable_sample_profile(session,sample_words,ARRAY_SIZE(sample_words)));
  if(storage_case){uint64_t features=0;assert(!compute_host_query(session,OPENGPU_PARAM_DRIVER_FEATURES,&features) &&
   (features&OPENGPU_DRIVER_FEATURE_COMPUTE_STORAGE_ATOMICS));}

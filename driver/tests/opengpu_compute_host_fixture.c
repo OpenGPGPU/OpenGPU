@@ -378,6 +378,7 @@ int compute_host_enable_checked_gather(struct compute_host_session *s, uint32_t 
     s->gpu.hw.native_descriptor_preflight = preflight;
     s->gpu.hw.native_interleaved_multisample =
         !!(features & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_INTERLEAVED_MULTISAMPLE);
+    s->gpu.hw.native_packed_stencil = !!(features & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_PACKED_STENCIL);
     return 0;
 }
 
@@ -396,7 +397,8 @@ int compute_host_enable_sample_profile(struct compute_host_session *s,
     bool layered = false, sample = false;
     struct opengpu_native_source_limits limits;
     if (!s || s->context || !words || count != OPENGPU_PARAM_NATIVE_SAMPLE_WORDS ||
-        !s->gpu.hw.native_descriptor_preflight || !s->gpu.hw.native_interleaved_multisample)
+        !s->gpu.hw.native_descriptor_preflight ||
+        !(s->gpu.hw.native_interleaved_multisample || s->gpu.hw.native_packed_stencil))
         return -EINVAL;
     for (u32 i = 0; i < count; ++i) {
         if (words[i].address != opengpu_native_sample_discovery_register(i))
