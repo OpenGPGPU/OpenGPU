@@ -572,6 +572,14 @@ int main(int argc,char **argv)
   (features&OPENGPU_DRIVER_FEATURE_COMPUTE_SHARED_ATOMICS));}
  struct pipe_screen *s=opengpu_drm_screen_create(7,NULL);assert(s);struct pipe_context *p=s->context_create(s,NULL,0);assert(p);
  if(loop_case)check_loop_caps(s);
+ if(checked_gather){
+  assert(s->get_param(s,PIPE_CAP_COMPUTE));
+  assert(s->get_shader_param(s,PIPE_SHADER_COMPUTE,PIPE_SHADER_CAP_MAX_SHADER_IMAGES)==4);
+  assert(s->get_shader_param(s,PIPE_SHADER_COMPUTE,PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTERS)==8);
+  assert(s->get_shader_param(s,PIPE_SHADER_COMPUTE,PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTER_BUFFERS)==1);
+  assert(s->get_param(s,PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTERS)==8);
+  assert(s->get_param(s,PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTER_BUFFERS)==1);
+ }
  char dump[4096];path(dump,"actual-shared");void *frontend=checked_gather?cs_frontend_compile_checked_textures(argv[3],dump):
   (counter_case || counter_publication_case)?cs_frontend_compile_atomic_counters(argv[3],dump):
   (indirect_draw_args || loop_case || image_case || storage_case || publication_case || image_publication_case || texture_publication_case || shared_publication_case || dma_publication_case || p12_shared_coexist || p12_texture_coexist)?cs_frontend_compile_buffers(argv[3],dump):cs_frontend_compile(argv[3],dump);assert(frontend);

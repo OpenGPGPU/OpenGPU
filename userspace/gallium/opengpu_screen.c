@@ -165,6 +165,19 @@ static const char *screen_get_vendor(struct pipe_screen *screen)
     return "opengpu";
 }
 
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+static bool screen_has_compute_runtime(struct pipe_opengpu_screen *gpu)
+{
+    uint32_t items, axis, base, bytes, lanes;
+    return pipe_opengpu_screen_compute_checked_texture_resources(gpu) &&
+        pipe_opengpu_screen_compute_image_backings(gpu) &&
+        pipe_opengpu_screen_compute_counter_source(gpu) &&
+        pipe_opengpu_screen_compute_uniforms(gpu) &&
+        !pipe_opengpu_screen_compute_limits(gpu, &items, &axis) && items >= 128 &&
+        !pipe_opengpu_screen_compute_shared_limits(gpu, &base, &bytes, &lanes) && bytes >= 16384;
+}
+#endif
+
 static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
 {
     (void)screen;
@@ -238,8 +251,14 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return pipe_opengpu_screen_storage_alignment(oscreen(screen)->gpu);
     case PIPE_CAP_MAX_SHADER_BUFFER_SIZE_UINT:
         return pipe_opengpu_screen_storage_alignment(oscreen(screen)->gpu) ? 0x8000000 : 0;
-    /* PIPE_CAP_COMPUTE and GL/GLES versions deliberately remain unchanged:
-     * these callbacks are a bounded pipe path, not a complete API profile. */
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    case PIPE_CAP_COMPUTE:
+        return screen_has_compute_runtime(oscreen(screen)->gpu);
+    case PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTERS:
+        return pipe_opengpu_screen_compute_counter_source(oscreen(screen)->gpu) ? 8 : 0;
+    case PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTER_BUFFERS:
+        return pipe_opengpu_screen_compute_counter_source(oscreen(screen)->gpu) ? 1 : 0;
+#endif
     case PIPE_CAP_MAX_RENDER_TARGETS:
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
         if (opengpu_screen_sample_runtime(screen))
@@ -401,6 +420,14 @@ static int screen_get_shader_param(struct pipe_screen *screen,
         case PIPE_SHADER_CAP_MAX_INSTRUCTIONS:
         case PIPE_SHADER_CAP_MAX_ALU_INSTRUCTIONS: return 512;
         case PIPE_SHADER_CAP_MAX_SHADER_BUFFERS: return 4;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        case PIPE_SHADER_CAP_MAX_SHADER_IMAGES:
+            return pipe_opengpu_screen_compute_image_backings(gpu) ? 4 : 0;
+        case PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTERS:
+            return pipe_opengpu_screen_compute_counter_source(gpu) ? 8 : 0;
+        case PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTER_BUFFERS:
+            return pipe_opengpu_screen_compute_counter_source(gpu) ? 1 : 0;
+#endif
         case PIPE_SHADER_CAP_MAX_CONST_BUFFERS:
             return pipe_opengpu_screen_compute_uniforms(gpu) ? 13 : 0;
         case PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE:
