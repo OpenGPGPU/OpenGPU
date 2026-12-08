@@ -45,6 +45,8 @@ int pipe_opengpu_screen_native_fp32_filtering(const struct pipe_opengpu_screen *
 int pipe_opengpu_screen_native_indexed_blend(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_vertex_feedback(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_visibility_query(const struct pipe_opengpu_screen *screen);
+int pipe_opengpu_screen_reset_status(const struct pipe_opengpu_screen *screen);
+int pipe_opengpu_context_reset_status(struct pipe_opengpu_context *ctx);
 uint32_t pipe_opengpu_screen_shader_config(const struct pipe_opengpu_screen *screen);
 struct opengpu_native_shader_layout;
 /* Native bit + strict physical-layout discovery. Old/disabled transports do

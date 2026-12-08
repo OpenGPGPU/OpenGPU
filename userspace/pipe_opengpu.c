@@ -45,6 +45,7 @@ struct pipe_opengpu_screen {
     int fd;
     uint64_t caps;
     uint64_t driver_features;
+    bool reset_status_query;
     uint32_t shader_config;
     struct pipe_opengpu_resource *resources;
     struct pipe_opengpu_context *orphans;
@@ -163,6 +164,11 @@ static struct pipe_opengpu_screen *screen_from_fd(int fd)
         free(screen);
         errno = saved;
         return NULL;
+    }
+    if (screen->caps & OPENGPU_CAP_UNIFIED_RESET) {
+        const int saved = errno;
+        screen->reset_status_query = opengpu_context_reset_supported(fd);
+        errno = saved;
     }
     screen->fd = fd;
     return screen;
@@ -3115,6 +3121,16 @@ void pipe_opengpu_fence_reference(struct pipe_opengpu_fence **dst,
         opengpu_sync_destroy(old->fd, old->handle);
         free(old);
     }
+}
+
+int pipe_opengpu_screen_reset_status(const struct pipe_opengpu_screen *screen)
+{
+    return screen && screen->reset_status_query;
+}
+
+int pipe_opengpu_context_reset_status(struct pipe_opengpu_context *ctx)
+{
+    return opengpu_context_reset_status(ctx->screen->fd, ctx->context_id);
 }
 
 int pipe_opengpu_query(struct pipe_opengpu_context *ctx,

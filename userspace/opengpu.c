@@ -52,6 +52,29 @@ int opengpu_driver_features(int fd, uint64_t *value)
     return 0;
 }
 
+int opengpu_context_reset_supported(int fd)
+{
+    struct drm_opengpu_param param = {.param = OPENGPU_PARAM_CONTEXT_RESET_SUPPORT};
+    return ioctl(fd, DRM_IOCTL_OPENGPU_GET_PARAM, &param) == 0 && param.value == 1;
+}
+
+int opengpu_context_reset_status(int fd, uint32_t context_id)
+{
+    struct drm_opengpu_context_reset request = {.context_id = context_id};
+    int result;
+
+    do {
+        result = ioctl(fd, DRM_IOCTL_OPENGPU_CONTEXT_RESET, &request);
+    } while (result < 0 && errno == EINTR);
+    if (result < 0)
+        return -1;
+    if (request.status > OPENGPU_CONTEXT_RESET_UNKNOWN) {
+        errno = EPROTO;
+        return -1;
+    }
+    return (int)request.status;
+}
+
 int opengpu_native_layout(int fd, uint64_t *value)
 {
     struct drm_opengpu_param param = { .param = OPENGPU_PARAM_NATIVE_LAYOUT };

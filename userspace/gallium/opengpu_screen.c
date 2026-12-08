@@ -203,6 +203,8 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
     case PIPE_CAP_TEXTURE_SHADOW_MAP:
         return opengpu_screen_fragment_textures(screen) && opengpu_screen_joint_textures(screen) &&
             pipe_opengpu_screen_native_fixed_depth_filtering(oscreen(screen)->gpu);
+    case PIPE_CAP_DEVICE_RESET_STATUS_QUERY:
+        return pipe_opengpu_screen_reset_status(oscreen(screen)->gpu);
     case PIPE_CAP_OCCLUSION_QUERY:
     case PIPE_CAP_CONDITIONAL_RENDER:
         return opengpu_screen_sample_runtime(screen) &&

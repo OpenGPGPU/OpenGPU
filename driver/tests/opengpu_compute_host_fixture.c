@@ -1239,7 +1239,10 @@ int main(int argc,char **argv)
  assert(!compute_host_unbind(session,2));
  assert(!session->render.originals[1]->refs && !session->render.originals[1]->backing.cpu);
  u32 extra_context=0;assert(!compute_host_context_create(session,&extra_context) && extra_context==2);
+ assert(!compute_host_query(session,OPENGPU_PARAM_CONTEXT_RESET_SUPPORT,&query) &&
+        query==!!(session->gpu.hw.capabilities&GPU_CAP_UNIFIED_RESET));
  session->gpu.hw.capabilities |= GPU_CAP_UNIFIED_RESET;
+ assert(!compute_host_query(session,OPENGPU_PARAM_CONTEXT_RESET_SUPPORT,&query) && query==1);
  mutex_lock(&session->render.lock);
  struct opengpu_render_context *first=opengpu_context_lookup(&session->render,1);
  struct opengpu_render_context *other=opengpu_context_lookup(&session->render,extra_context);

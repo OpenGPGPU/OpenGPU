@@ -258,13 +258,14 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
         request==DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED ||
         request==DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT ||
         request==DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY ||
-        request==DRM_IOCTL_OPENGPU_VISIBILITY_QUERY ||
+        request==DRM_IOCTL_OPENGPU_VISIBILITY_QUERY || request==DRM_IOCTL_OPENGPU_CONTEXT_RESET ||
         request==DRM_IOCTL_OPENGPU_JOINT_FEEDBACK)) return resource_ioctl(request,arg);
     if(request==DRM_IOCTL_OPENGPU_GET_PARAM){
         struct drm_opengpu_param *p=arg;
 #ifdef OPENGPU_CS_NATIVE_LAYOUT
         if(native_parameter_query && (p->param==OPENGPU_PARAM_CAPABILITIES ||
             p->param==OPENGPU_PARAM_SHADER_CONFIG || p->param==OPENGPU_PARAM_DRIVER_FEATURES ||
+            p->param==OPENGPU_PARAM_CONTEXT_RESET_SUPPORT ||
             p->param==OPENGPU_PARAM_NATIVE_LAYOUT || (p->param>=OPENGPU_PARAM_NATIVE_CAPS_BASE &&
             p->param<OPENGPU_PARAM_NATIVE_CAPS_BASE+OPENGPU_PARAM_NATIVE_CAPS_WORDS) ||
             (p->param>=OPENGPU_PARAM_TESS_JOINT_PROFILE_BASE &&
@@ -294,6 +295,7 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
         switch(p->param){
         case OPENGPU_PARAM_CAPABILITIES:p->value=OPENGPU_CAP_NATIVE_PIXEL_FORMATS|OPENGPU_CAP_FRAGMENT_CORE;break;
         case OPENGPU_PARAM_DRIVER_FEATURES:p->value=features;break;
+        case OPENGPU_PARAM_CONTEXT_RESET_SUPPORT:p->value=0;break;
         case OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH:p->value=native_raster_line_width;break;
 #ifdef OPENGPU_CS_NATIVE_LAYOUT
         case OPENGPU_PARAM_NATIVE_LAYOUT:

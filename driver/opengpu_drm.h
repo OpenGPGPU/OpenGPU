@@ -215,6 +215,8 @@ struct drm_opengpu_param {
 
 /* Verified GRI1 line-width word. Zero means no line-width discovery. */
 #define OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH 9u
+/* One when the driver can report per-context reset notifications. */
+#define OPENGPU_PARAM_CONTEXT_RESET_SUPPORT 10u
 /* Eight individually queried, validated GNC words. Upper value bits are zero;
  * all return zero until DRIVER_FEATURE_NATIVE_BINNED is available. */
 #define OPENGPU_PARAM_NATIVE_CAPS_BASE 0x100u
@@ -374,6 +376,7 @@ struct drm_opengpu_param {
 #define OPENGPU_CAP_HW_VBLANK (1u << 21)
 /* Compute shaders may use flw and RVV .vf operands (bit22). */
 #define OPENGPU_CAP_COMPUTE_SCALAR_FPU (1u << 22)
+#define OPENGPU_CAP_UNIFIED_RESET (1u << 18)
 #define OPENGPU_CAP_SHADER_CONFIG_INFO (1u << 23)
 /* Launch x9 = lanes * warps; VLMAX shaders calculate staging strides at runtime. */
 #define OPENGPU_CAP_RUNTIME_SHADER_ABI (1u << 24)

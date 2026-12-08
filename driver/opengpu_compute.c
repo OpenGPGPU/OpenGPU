@@ -447,6 +447,9 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
     case OPENGPU_PARAM_CAPABILITIES:
         args->value = gpu->hw.capabilities;
         break;
+    case OPENGPU_PARAM_CONTEXT_RESET_SUPPORT:
+        args->value = !!(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET);
+        break;
     case OPENGPU_PARAM_SHADER_CONFIG:
         args->value = gpu->hw.shader_config;
         break;

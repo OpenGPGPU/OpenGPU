@@ -98,5 +98,19 @@ consumes the pending notification by looking up the context in the calling
 DRM file. The CPU transport preflight checked guilty, innocent and unknown
 causes, first-cause retention, repeated queries, invalid IDs and fresh
 contexts. It also read and consumed the unknown cause during the modeled
-Linux cancellation handshake. The Mesa callback and device-level
-reset notification qualification remain pending.
+Linux cancellation handshake.
+
+Gallium enables its device reset status callback when the hardware advertises
+safe unified reset and the Linux driver confirms context reset queries. The
+pinned Mesa desktop OpenGL preflight exercised the original
+`glGetGraphicsResetStatusARB` entry point with modeled ioctl replies. It
+checked a healthy context, all three reset causes, the no-notification
+strategy and an older kernel that lacks the query. Device-backed
+notification and resource-level robust access remain pending.
+
+```sh
+"$OUT/producer/native-gl-vertex" --reset-status-preflight "$OUT/joint-samples.bin"
+```
+
+Use the pinned Mesa producer and profile from the
+[public language preflight](SAMPLE_RATE_SHADING.md#public-shading-language-version-checks).

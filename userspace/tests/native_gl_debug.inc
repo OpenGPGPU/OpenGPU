@@ -153,3 +153,90 @@ static int public_debug_object_preflight(const char *path)
     puts("Default OpenGL ES KHR_debug driver callback, scoped filters, bounded log and buffer labels: PASS");
     return 0;
 }
+
+static bool reset_ioctl_supported;
+static uint32_t reset_target, reset_reply;
+static unsigned reset_queries;
+
+static int public_reset_parameter(unsigned param, uint64_t *value)
+{
+    if (param == OPENGPU_PARAM_CONTEXT_RESET_SUPPORT) {
+        if (!reset_ioctl_supported)
+            return -EINVAL;
+        *value = 1;
+        return 0;
+    }
+    const int result = sample_preflight_parameter(param, value);
+    if (!result && param == OPENGPU_PARAM_CAPABILITIES)
+        *value |= OPENGPU_CAP_UNIFIED_RESET;
+    return result;
+}
+
+static int public_reset_ioctl(unsigned long request, void *argument)
+{
+    struct drm_opengpu_context_reset *reset = argument;
+    assert(request == DRM_IOCTL_OPENGPU_CONTEXT_RESET && reset_ioctl_supported &&
+           reset->context_id == reset_target && !reset->status);
+    reset->status = reset_reply;
+    reset_reply = OPENGPU_CONTEXT_RESET_NONE;
+    ++reset_queries;
+    return 0;
+}
+
+static int public_reset_status_preflight(const char *path)
+{
+    assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
+           !getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
+    sample_preflight_load(path);
+    native_parameter_query = public_reset_parameter;
+    struct pipe_screen *screen = sample_preflight_screen();
+    assert(!screen->get_param(screen, PIPE_CAP_DEVICE_RESET_STATUS_QUERY));
+    screen->destroy(screen);
+
+    reset_ioctl_supported = true;
+    screen = sample_preflight_screen();
+    assert(screen->get_param(screen, PIPE_CAP_DEVICE_RESET_STATUS_QUERY));
+    struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
+    const PFNGLGETGRAPHICSRESETSTATUSARBPROC get_status =
+        (PFNGLGETGRAPHICSRESETSTATUSARBPROC)_glapi_get_proc_address("glGetGraphicsResetStatusARB");
+    assert(get_status);
+    resource_ioctl = public_reset_ioctl;
+    const struct {
+        unsigned flags;
+        uint32_t status;
+        GLenum expected;
+    } cases[] = {
+        {0, OPENGPU_CONTEXT_RESET_GUILTY, GL_NO_ERROR},
+        {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_GUILTY, GL_GUILTY_CONTEXT_RESET_ARB},
+        {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_INNOCENT, GL_INNOCENT_CONTEXT_RESET_ARB},
+        {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_UNKNOWN, GL_UNKNOWN_CONTEXT_RESET_ARB},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
+        const struct st_context_attribs attributes = {
+            .profile = ST_PROFILE_DEFAULT, .major = 1, .flags = cases[i].flags,
+        };
+        enum st_context_error error = ST_CONTEXT_SUCCESS;
+        struct st_context_iface *context = st_api_create_context(&manager, &attributes, &error, NULL);
+        assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
+        assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_robustness "));
+        reset_target = opengpu_gallium_context_id(context->pipe);
+        reset_reply = OPENGPU_CONTEXT_RESET_NONE;
+        reset_queries = 0;
+        assert(get_status() == GL_NO_ERROR);
+        assert(reset_queries == !!cases[i].flags);
+
+        reset_reply = cases[i].status;
+        assert(get_status() == cases[i].expected);
+        assert(reset_queries == (cases[i].flags ? 2 : 0));
+        assert(reset_reply == (cases[i].flags ? OPENGPU_CONTEXT_RESET_NONE : cases[i].status));
+        assert(st_api_make_current(NULL, NULL, NULL));
+        context->destroy(context);
+    }
+    resource_ioctl = NULL;
+    native_parameter_query = NULL;
+    screen->destroy(screen);
+    native_kernel_profile_destroy(profile);
+    no_leaks();
+    puts("Default OpenGL reset status honored context notification strategy and all three DRM causes: PASS");
+    return 0;
+}

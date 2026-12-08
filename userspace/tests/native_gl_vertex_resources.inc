@@ -786,6 +786,8 @@ int main(int argc, char **argv)
 #endif
     if (argc == 3 && !strcmp(argv[1], "--sample-extension-preflight"))
         return public_sample_extension_preflight(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "--reset-status-preflight"))
+        return public_reset_status_preflight(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--debug-object-preflight"))
         return public_debug_object_preflight(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--visibility-preflight"))
