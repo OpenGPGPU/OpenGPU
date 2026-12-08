@@ -539,6 +539,9 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     if continuous_compute:
         from compute_indirect_sources import write_sources
         write_sources(sources)
+    elif host_execution and args.case == 'indirect-draw-args':
+        shader = 'indirect-draw-args.comp'
+        (sources / shader).write_bytes((ROOT / 'userspace/tests/native_sample_essl' / shader).read_bytes())
     elif host_execution and (args.case in STORAGE_PUBLICATION_CASES or args.storage_publication_matrix):
         from compute_storage_publication_cases import write_sources
         write_sources(sources)

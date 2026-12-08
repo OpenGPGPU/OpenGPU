@@ -16,7 +16,7 @@ from compute_rendered_attachment import run_attachment
 from compute_owner_cases import (CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_ATTACHMENT_CASES,
                                  checked_gather_shader)
 from compute_owner_controller import atomic, finish_compute_session, input_digest, wait_file
-from compute_owner_oracle import SparseMemory
+from compute_owner_oracle import SparseMemory, verify as verify_compute
 from compute_owner_protocol import profile_bytes, strict_json
 from native_sample_owner_protocol import bridge_profile_bytes, profile_bytes as sample_profile_bytes
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
@@ -75,7 +75,9 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     subprocess.run([executor, '--probe-profile', profile], check=True, timeout=180)
     observed = strict_json(profile)
     require(observed.get('ownerProfile') == SAMPLE_JOINT_GEOMETRY_PROFILE, 'wrong shared compute discovery')
-    texture = observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering')
+    indirect_draw = cases == ['indirect-draw-args']
+    texture = (b'' if indirect_draw else
+               observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering'))
     wire = profile_bytes(observed) + texture
     profiles = {'profile.bin': wire}
     if rendered_samples or any(case in CHECKED_GATHER_ATTACHMENT_CASES for case in cases):
@@ -174,21 +176,27 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             wait_file(session / 'READY', bridge, None, timeout)
             if prepare:
                 build = directory / 'build'
-                shaders = sorted({checked_gather_shader(item) for item in CHECKED_GATHER_CASES})
+                shaders = (['indirect-draw-args.comp'] if case == 'indirect-draw-args' else
+                           sorted({checked_gather_shader(item) for item in CHECKED_GATHER_CASES}))
                 for path in (build / 'compute_host_frontend', *(build / 'glsl' / shader for shader in shaders)):
                     identities[path] = digest(regular(path))
             check_inputs(identities)
             inputs = {file: input_digest(session / file) for file in ('union.memory', 'record-0.capture', 'oracle.json')}
             description = strict_json(session / 'oracle.json')
-            require(description.get('sourceCase') == case, 'producer supplied a different gather case')
-            with SparseMemory(session / 'union.memory') as initial:
-                ready(initial, description, (session / 'record-0.capture').read_bytes(), wire)
+            if case == 'indirect-draw-args':
+                require(description.get('schema') == 'opengpu-compute-indirect-draw-args-oracle-v1',
+                        'producer supplied a different compute result schema')
+            else:
+                require(description.get('sourceCase') == case, 'producer supplied a different gather case')
+                with SparseMemory(session / 'union.memory') as initial:
+                    ready(initial, description, (session / 'record-0.capture').read_bytes(), wire)
             results = session / 'results'
             env = dict(os.environ, OPENGPU_COMPUTE_HOST_TIMEOUT=str(timeout))
             running = subprocess.Popen([executor, '--active-owner', session / 'union.memory', results, session],
                                        env=env, stdout=execution_log, stderr=subprocess.STDOUT, start_new_session=True)
             returned = finish_compute_session(session, bridge, running, timeout, description, inputs,
-                                              partial(check_inputs, identities), verify_outputs=verify)
+                                              partial(check_inputs, identities),
+                                              verify_outputs=verify_compute if case == 'indirect-draw-args' else verify)
         print(f"{case} passed original output, guards, retirement and cleanup in "
               f"{returned['serviceCycles']} service cycles.", flush=True)
     except BaseException:
@@ -222,9 +230,12 @@ def main():
                        help='repeat to replay multiple cases with the same compiled executor and Mesa frontend')
     cases.add_argument('--rendered-attachment', type=int, choices=(2, 4), action='append',
                        help='render and compute-sample the original attachment on one DUT')
+    cases.add_argument('--indirect-draw-args', action='store_true',
+                       help='verify the compute producer of both original indirect draw command layouts')
     parser.add_argument('--timeout', type=int, default=1080)
     args = parser.parse_args()
-    cases = args.case or ([] if args.rendered_attachment else [CHECKED_GATHER_CASE])
+    cases = (['indirect-draw-args'] if args.indirect_draw_args else
+             args.case or ([] if args.rendered_attachment else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
     require(len(cases) == len(set(cases)) and len(rendered) == len(set(rendered)), 'a replay batch cannot repeat a case')
     require(0 < args.timeout <= 604800, 'timeout must be 1..604800 seconds')
