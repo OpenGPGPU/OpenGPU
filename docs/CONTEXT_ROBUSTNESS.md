@@ -61,3 +61,22 @@ published robust-access flag to `GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT`. Unknown
 internal values map to the unknown-reset status. The kernel-free C test runs
 in `scripts/test_driver.py` (`context_robustness: PASS`).
 
+## Linux reset transport and context ownership
+
+The Linux unified-command watchdog and abort paths signal the failed fences,
+request a safe reset, and wait for the reset drain before releasing reachable
+resources. The sample-stage CPU transport preflight passed 208 typed-image
+cancellation cases and checked 19 invalid or missing reset-BUSY replies. Those
+invalid replies retain the original job, GEM and page tables.
+
+```sh
+python3 -B scripts/test_compute_host.py --sample-stage
+```
+
+`DRM_IOCTL_OPENGPU_GET_FAULT` reads a device-wide diagnostic snapshot. It
+carries command tags, opcode, status and reset flags. The ioctl has no
+context selector, and command tags are reused. Returning a Mesa context
+reset status requires the original command's context ownership to survive
+through fault retirement, with reset notifications retained independently
+for each affected context. The standalone context-robustness RTL owner
+and the Linux reset transport still need that connection.
