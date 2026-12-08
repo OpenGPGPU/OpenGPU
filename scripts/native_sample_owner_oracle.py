@@ -761,7 +761,7 @@ def gl_instanced_vertices():
 
 
 def public_gl_sample_job(initial, description, capture_data, observed_profile, draw_count, *,
-                         owner_profile, samples, epoch=1, draw_height=4):
+                         owner_profile, samples, epoch=1, draw_height=4, layers=1):
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'OpenGL multisample command changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
@@ -777,7 +777,7 @@ def public_gl_sample_job(initial, description, capture_data, observed_profile, d
         return field(frame, catalog, name)
 
     require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and
-            get('LAYERED_LAYERS') == get('FRAME_BINS_BINS_TILECOUNT') == 1 and
+            get('LAYERED_LAYERS') == layers and get('FRAME_BINS_BINS_TILECOUNT') == 1 and
             get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == samples.bit_length() - 1 and
             (get('FRAME_BINS_PRODUCER_SCREENWIDTH'), get('FRAME_BINS_PRODUCER_SCREENHEIGHT')) ==
             (4, draw_height if draw_count else 3), 'wrong OpenGL multisample frame extent or sample count')
@@ -1663,9 +1663,9 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
 
 
 def verify_public_attachmentless_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                     *, owner_profile):
+                                     *, owner_profile, layers=1, samples=1):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
-                                                             owner_profile=owner_profile, samples=1)
+                                                             owner_profile=owner_profile, samples=samples, layers=layers)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
     dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
     sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
@@ -1682,8 +1682,9 @@ def verify_public_attachmentless_draw(initial, returned, description, programs, 
         require(not get(f'FRAME_IMAGE_RESOLVES{i}_ENABLE') and not any(
             get(f'FRAME_IMAGE_VIEWS{i}_{flag}') for flag in ('READABLE', 'WRITABLE', 'STORE')),
             'attachmentless Mesa draw acquired an image or resolve view')
-    require(not any(field(state, sc, name) for name in
-                    ('fragment.colorMask', 'fragment.sampleMode', 'tests.depthEnable', 'tests.stencilEnable')),
+    require(field(state, sc, 'fragment.sampleMode') == samples.bit_length() - 1 and
+            not any(field(state, sc, name) for name in
+                    ('fragment.colorMask', 'tests.depthEnable', 'tests.stencilEnable')),
             'attachmentless Mesa draw changed fragment export, sample or test state')
     vertices = b''.join(struct.pack('<4f', x, y, 0, 1) for x, y in ((-1, -1), (3, -1), (-1, 3)))
     public_gl_draw_inputs(initial, space, writable, description, programs, vertex,

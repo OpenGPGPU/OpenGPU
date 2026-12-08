@@ -805,11 +805,18 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "--debug-object-preflight"))
         return public_debug_object_preflight(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--visibility-preflight"))
-        return public_visibility_preflight(argv[2], false, NULL);
+        return public_visibility_preflight(argv[2], false, NULL, 0, 0);
     if (argc == 3 && !strcmp(argv[1], "--attachmentless-preflight"))
-        return public_visibility_preflight(argv[2], true, NULL);
-    if (argc == 4 && !strcmp(argv[1], "--attachmentless-live"))
-        return public_visibility_preflight(argv[2], true, argv[3]);
+        return public_visibility_preflight(argv[2], true, NULL, 0, 0);
+    if ((argc == 4 || argc == 6) && !strcmp(argv[1], "--attachmentless-live")) {
+        char *layer_end, *sample_end;
+        const unsigned long layers = argc == 6 ? strtoul(argv[4], &layer_end, 10) : 1;
+        const unsigned long samples = argc == 6 ? strtoul(argv[5], &sample_end, 10) : 1;
+        if ((argc == 6 && (*layer_end || *sample_end)) || !layers || layers > PUBLIC_ARRAY_LAYERS ||
+            (samples != 1 && samples != 2 && samples != 4))
+            return 2;
+        return public_visibility_preflight(argv[2], true, argv[3], layers, samples);
+    }
     if ((argc == 3 || argc == 4) && (!strcmp(argv[1], "--gles-astc-linear") ||
                                     !strcmp(argv[1], "--gles-astc-srgb")))
         return public_gles_compressed_matrix(argv[2], argc == 4 ? argv[3] : NULL,
