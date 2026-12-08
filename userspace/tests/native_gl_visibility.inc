@@ -1061,6 +1061,43 @@ static void public_attachmentless_draw(GLuint attached, GLuint previous_program)
     glDeleteFramebuffers(1, &framebuffer);
 }
 
+static void public_bounded_pixel_read(void)
+{
+    assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_robustness "));
+    const PFNGLREADNPIXELSARBPROC read_pixels =
+        (PFNGLREADNPIXELSARBPROC)_glapi_get_proc_address("glReadnPixelsARB");
+    assert(read_pixels);
+    glClearColor(1, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 5);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 1);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 1);
+
+    enum { GUARD = 16, STRIDE = 20, FIRST = STRIDE + 4, ROW_BYTES = 8,
+           END = FIRST + STRIDE + ROW_BYTES };
+    GLubyte bytes[GUARD + END + GUARD];
+    memset(bytes, 0xa5, sizeof(bytes));
+    read_pixels(0, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, END - 1, bytes + GUARD);
+    assert(glGetError() == GL_INVALID_OPERATION);
+    for (unsigned i = 0; i < sizeof(bytes); ++i)
+        assert(bytes[i] == 0xa5);
+
+    read_pixels(0, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, END, bytes + GUARD);
+    assert(glGetError() == GL_NO_ERROR);
+    const GLubyte texel[] = {255, 0, 255, 255};
+    for (unsigned i = 0; i < sizeof(bytes); ++i) {
+        const int offset = (int)i - GUARD - FIRST;
+        const bool pixel = offset >= 0 && offset < STRIDE + ROW_BYTES && offset % STRIDE < ROW_BYTES;
+        assert(bytes[i] == (pixel ? texel[offset % sizeof(texel)] : 0xa5));
+    }
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glClearColor(0, 0, 0, 0);
+    puts("Default OpenGL bounded pixel read preserved skipped bytes and destination guards: PASS");
+}
+
 static int public_visibility_preflight(const char *path, bool attachmentless, const char *directory)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE") &&
@@ -1137,6 +1174,7 @@ static int public_visibility_preflight(const char *path, bool attachmentless, co
     };
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color[0]);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    public_bounded_pixel_read();
     const GLuint program = link_gl_program("attribute vec4 a0; void main(){gl_Position=a0;}",
         "void main(){gl_FragColor=vec4(0.25,0.5,0.75,1.0);}", 1, NULL);
     glUseProgram(program);
