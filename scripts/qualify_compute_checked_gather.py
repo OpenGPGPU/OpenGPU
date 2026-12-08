@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Replay original Mesa compute gather on a built shared GSS6/GJP6 DUT."""
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from functools import partial
+
+from compute_checked_gather_source import ready, verify
+from compute_owner_cases import CHECKED_GATHER_CASE
+from compute_owner_controller import atomic, finish_compute_session, input_digest, wait_file
+from compute_owner_oracle import SparseMemory
+from compute_owner_protocol import profile_bytes, strict_json
+from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
+from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_PROFILE
+from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, digest, link_verilator_program,
+    observe_graphics_capabilities, regular, require, verilator_qualification)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def producer(gpu, source, directory, image, name, timeout):
+    deps = gpu / 'depends'
+    libraries = deps / 'aarch64-root/lib'
+    env = dict(OPENGPU_MESA_DIR=deps / 'mesa', OPENGPU_MESA_BUILD=deps / 'mesa-build',
+               OPENGPU_DRM_INCLUDE=deps / 'aarch64-root/include', LD_LIBRARY_PATH=libraries,
+               OPENGPU_MESA_LINK_LIBS=f'-l:libz.so.1 {libraries}/libexpat.so.1.6.7',
+               OPENGPU_COMPUTE_HOST_TIMEOUT=timeout, PYTHONDONTWRITEBYTECODE=1)
+    command = ['docker', 'run', '--rm', '--init', '--pull=never', '--network', 'none', '--read-only',
+               '--tmpfs', '/tmp:rw,exec', '--name', name, '--cpus', '2', '--memory', '6144m',
+               '-v', f'{source}:/source:ro', '-v', f'{deps}:{deps}:ro', '-v', f'{directory}:/replay:rw']
+    for key, value in env.items():
+        command.extend(('-e', f'{key}={value}'))
+    return command + [image, 'python3', '-B', '/source/scripts/test_gallium_compute_host.py', '--sanitize',
+                      '--profile-wire', '/replay/profile.bin', '--build', '/replay/build',
+                      '--session', '/replay/active', '--case', CHECKED_GATHER_CASE]
+
+
+def replay(gpu, source, directory, dut, image, timeout):
+    build = dut / 'verilator'
+    _, identities, _, sample = verilator_qualification(build, dut / 'rtl')
+    generation = strict_json(regular(build / 'generation.json'))
+    require(sample and generation.get('joint_sample_inputs') is True, 'compute gather requires shared GSS6/GJP6')
+    flags = ['-DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1', '-include',
+             str(source / 'scripts/native_verilator_initial_time.hpp')]
+    if sys.platform == 'darwin':
+        flags.append('-fbracket-depth=4096')
+    executor = link_verilator_program(build, directory, identities, name='compute_owner_driver',
+                                     source=source / 'scripts/compute_owner_driver.cpp', extra=flags)
+    profile = directory / 'compute-profile.json'
+    subprocess.run([executor, '--probe-profile', profile], check=True, timeout=180)
+    observed = strict_json(profile)
+    require(observed.get('ownerProfile') == SAMPLE_JOINT_GEOMETRY_PROFILE, 'wrong shared compute discovery')
+    texture = observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering')
+    wire = profile_bytes(observed) + texture
+    atomic(directory / 'profile.bin', wire)
+    identities[directory / 'profile.bin'] = digest(directory / 'profile.bin')
+    check_inputs(identities)
+    session = directory / 'active'
+    session.mkdir()
+    name = f'gpu-{directory.name}'
+    bridge = running = None
+    try:
+        with (directory / 'bridge.log').open('x') as bridge_log, (directory / 'execution.log').open('x') as execution_log:
+            bridge = subprocess.Popen(producer(gpu, source, directory, image, name, timeout),
+                                      stdout=bridge_log, stderr=subprocess.STDOUT, start_new_session=True)
+            wait_file(session / 'READY', bridge, None, timeout)
+            inputs = {file: input_digest(session / file) for file in ('union.memory', 'record-0.capture', 'oracle.json')}
+            description = strict_json(session / 'oracle.json')
+            with SparseMemory(session / 'union.memory') as initial:
+                ready(initial, description, (session / 'record-0.capture').read_bytes(), wire)
+            results = session / 'results'
+            env = dict(os.environ, OPENGPU_COMPUTE_HOST_TIMEOUT=str(timeout))
+            running = subprocess.Popen([executor, '--active-owner', session / 'union.memory', results, session],
+                                       env=env, stdout=execution_log, stderr=subprocess.STDOUT, start_new_session=True)
+            returned = finish_compute_session(session, bridge, running, timeout, description, inputs,
+                                              partial(check_inputs, identities), verify_outputs=verify)
+        print(f"Original checked compute gather outputs, guards, retirement and cleanup passed in "
+              f"{returned['serviceCycles']} service cycles.")
+    except BaseException:
+        if bridge is not None and bridge.poll() is None:
+            try:
+                atomic(session / 'error', b'checked gather controller failed; cleanup not authorized\n')
+            except (OSError, ValueError):
+                pass
+        for path in (directory / 'bridge.log', directory / 'execution.log'):
+            if path.exists():
+                print(path.read_text(errors='replace')[-5000:], end='', file=sys.stderr)
+        raise
+    finally:
+        try:
+            stop_group(running)
+        finally:
+            try:
+                stop_group(bridge)
+            finally:
+                if bridge is not None:
+                    remove_container(name)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--dut', type=Path, required=True, help='existing shared GSS6/GJP6 build with rtl and verilator')
+    parser.add_argument('--compiler-image', default='gpu-gtk-ci-check-full')
+    parser.add_argument('--timeout', type=int, default=1080)
+    args = parser.parse_args()
+    require(0 < args.timeout <= 604800, 'timeout must be 1..604800 seconds')
+    gpu = next(path for path in (ROOT, *ROOT.parents) if (path / '.git').is_dir())
+    dut = args.dut.resolve(strict=True)
+    require(dut.is_relative_to(gpu / '.artifacts'), 'shared model must be inside the GPU artifacts directory')
+    image = subprocess.check_output(['docker', 'image', 'inspect', args.compiler_image, '--format', '{{.Id}}'],
+                                    text=True).strip()
+    require(image.startswith('sha256:') and len(image) == 71, 'compiler image must have a local immutable ID')
+    require(not subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT).strip(),
+            'commit the original compute producer before shared replay')
+    directory = Path(tempfile.mkdtemp(prefix='cg', dir=gpu / '.artifacts'))
+    preserve = False
+    try:
+        source = directory / 'source'
+        source.mkdir()
+        with subprocess.Popen(['git', 'archive', 'HEAD'], cwd=ROOT, stdout=subprocess.PIPE) as archive:
+            try:
+                subprocess.run(['tar', '-x', '-C', source], stdin=archive.stdout, check=True)
+            finally:
+                archive.stdout.close()
+            require(archive.wait() == 0, 'could not archive checked compute source')
+        with regular(dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            replay(gpu, source, directory, dut, image, args.timeout)
+    except CleanupIncomplete:
+        preserve = True
+        print(f'Live consumers could not be excluded. Inputs remain at {directory}', file=sys.stderr)
+        raise
+    finally:
+        if not preserve:
+            shutil.rmtree(directory)
+
+
+if __name__ == '__main__':
+    main()

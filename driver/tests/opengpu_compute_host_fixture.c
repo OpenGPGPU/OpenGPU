@@ -35,6 +35,7 @@
 #include "opengpu_tessellation_completion.h"
 #include "opengpu_tessellation_joint_host.h"
 #include "opengpu_native_completion.h"
+#include "opengpu_native_preflight_features.h"
 #include "opengpu_unified_completion.h"
 #include <stddef.h>
 _Static_assert(sizeof(struct drm_opengpu_compute_uniform_view)==16,"uniform UAPI view size");
@@ -346,6 +347,33 @@ struct compute_host_session *compute_host_create(uint32_t context,
 {return context?compute_host_initialize(true,false,words,count):NULL;}
 struct compute_host_session *compute_host_open(const struct compute_host_profile_word *words,size_t count)
 {return compute_host_initialize(false,false,words,count);}
+static u32 compute_texture_profile_read(void *opaque, u32 address)
+{
+    const u32 *words = opaque;
+    unsigned texture = (address - OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITIES) / 4u;
+    unsigned operation = (address - OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITIES) / 4u;
+    if (texture < OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_WORDS)
+        return words[texture];
+    if (operation < OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS)
+        return words[OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_WORDS + operation];
+    return 0;
+}
+int compute_host_enable_checked_gather(struct compute_host_session *s, uint32_t *words, size_t count)
+{
+    bool preflight = false, gather = false;
+    if (!s || s->context || !words ||
+        count != OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_WORDS + OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS ||
+        !opengpu_compute_checked_textures_supported(s->gpu.hw.compute_resource_flags,
+            s->gpu.hw.capabilities, s->gpu.hw.compute_texture_transport) ||
+        !opengpu_read_native_preflight_support(compute_profile_read(s, GPU_REG_ID),
+            s->gpu.hw.compute_resource_flags, s->gpu.hw.capabilities, 0x1000, s, compute_profile_read, &preflight))
+        return -EINVAL;
+    opengpu_native_texture_operation_discovery(preflight, 0x1000, words, compute_texture_profile_read, &gather);
+    if (!gather)
+        return -EOPNOTSUPP;
+    s->gpu.hw.native_texture_gather = true;
+    return 0;
+}
 struct compute_host_session *compute_host_open_indirect(const struct compute_host_profile_word *words,size_t count)
 {return compute_host_initialize(false,true,words,count);}
 int compute_host_allocation_base(uint64_t physical)

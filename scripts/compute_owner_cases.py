@@ -34,6 +34,7 @@ MASKED_STORAGE_LOOP_CASE = "masked-storage-loop"
 LOOP_BARRIER_CASE = "loop-branch"
 INDEXED_UNIFORM_LOOP_CASE = "indexed-uniform-loop"
 SHARED_BARRIER_MASK_CASE = "shared-barrier-mask"
+CHECKED_GATHER_CASE = "checked-gather"
 WORKGROUP_BARRIER_CASES = ("workgroup-barrier-if", "workgroup-barrier-loop")
 COMPUTE_LOOP_CASES = (STORAGE_LOOP_CASE, NESTED_LOOP_CASE, "constant-loop", "dynamic-loop", "loop-break",
                       "continue-loop", MASKED_STORAGE_LOOP_CASE, LOOP_BARRIER_CASE, INDEXED_UNIFORM_LOOP_CASE,

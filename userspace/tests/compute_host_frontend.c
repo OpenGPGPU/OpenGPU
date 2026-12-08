@@ -24,6 +24,7 @@
 #include "opengpu_internal.h"
 #include "cs_glsl_frontend.h"
 #include "../../driver/tests/opengpu_compute_host_fixture.h"
+#include "../../driver/opengpu_native_binned_abi.h"
 
 static struct compute_host_session *session;
 static struct {void *data;uint64_t bytes;unsigned maps,closed;} bos[512];
@@ -35,6 +36,7 @@ static int shared_barrier_mask_case, workgroup_barrier_case;
 static int capture_only,expect_image_source_fault,uniform_case,dynamic_case,address_case,counter_case,counter_dynamic,counter_coexist,p12_counter_coexist,p12_shared_coexist,p12_texture_coexist,p12_combined_coexist;
 static unsigned image_permission_fault;
 static unsigned image_reset;
+static bool checked_gather;
 static unsigned storage_view_failure,expect_storage_fault,expect_image_write_fault;
 static int expect_compute_failure(void){return expect_image_source_fault || image_permission_fault || storage_view_failure || expect_storage_fault || expect_image_write_fault;}
 static unsigned dynamic_operation,dynamic_signed;
@@ -56,6 +58,7 @@ static FILE *file(const char *,const char *);
 #include "compute_host_image_publication.h"
 #include "compute_host_texture_publication.h"
 #include "compute_host_p12_texture.h"
+#include "compute_host_checked_gather.h"
 #include "compute_host_counter_publication.h"
 #include "compute_host_shared_publication.h"
 #include "compute_host_dma_publication.h"
@@ -107,7 +110,7 @@ static int wait_execution(void)
  write_oracle();
  char output[4096];assert(submitted==1 && !compute_host_begin_execution(session));
  path(output,"union.memory");assert(!compute_host_export_memory(session,output));
- path(output,"record-0.capture");assert(!compute_host_capture(session,output,1000000000u,37));
+ path(output,"record-0.capture");assert(!compute_host_capture(session,output,checked_gather ? 2000000u : 1000000000u,37));
  marker("READY",capture_only?"compute CPU capture only; no DUT execution\n":"compute active capture ready\n");
  if(capture_only){puts("actual Mesa/Linux compute CPU capture: PASS (no GPU execution)");fflush(stdout);_Exit(0);}
  if(image_reset){
@@ -162,9 +165,13 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
   if(dma_publication_case)dma_publication_prepare_submission(&copy);
   int error=compute_host_submit_storage(session,&copy);if(!error)submitted++;return result(error);}
  if(request==DRM_IOCTL_OPENGPU_COMPUTE_RESOURCES){struct drm_opengpu_compute_resources copy=*(struct drm_opengpu_compute_resources *)arg;
-  assert(texture_publication_case && copy.view_count==1 && copy.views);
-  texture_publication_prepare_submission(&copy.launch);
-  memcpy(&accepted_texture_view,(const void *)(uintptr_t)copy.views,sizeof(accepted_texture_view));
+  if(checked_gather) {
+   assert(copy.version==OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION && copy.view_count==3 && copy.views);
+  } else {
+   assert(texture_publication_case && copy.view_count==1 && copy.views);
+   texture_publication_prepare_submission(&copy.launch);
+   memcpy(&accepted_texture_view,(const void *)(uintptr_t)copy.views,sizeof(accepted_texture_view));
+  }
   int error=compute_host_submit_resources(session,&copy);if(!error)submitted++;return result(error);}
  if(request==DRM_IOCTL_OPENGPU_COMPUTE_IMAGES){struct drm_opengpu_compute_images copy=*(struct drm_opengpu_compute_images *)arg;
   permission_views(copy.views);
@@ -295,6 +302,7 @@ static void write_oracle(void)
  else if(shared_publication_case)shared_publication_write_oracle(f);
  else if(dma_publication_case)dma_publication_write_oracle(f);
  else if(image_case)image_write_oracle(f);
+ else if(checked_gather)checked_gather_write_oracle(f);
  else if(p12_texture_coexist){p12_texture_write_oracle(f);}
  else if(p12_shared_coexist){
   struct compute_host_snapshot snap;assert(!compute_host_snapshot_get(session,&snap));
@@ -487,7 +495,8 @@ int main(int argc,char **argv)
  }
  const char *address_names[]={"shared-address-add","shared-address-cas-match","shared-address-cas-miss"};
  for(unsigned i=0;i<3;i++)if(!strcmp(argv[4],address_names[i])){address_case=1;address_kind=i;}
- assert(storage_case || publication_case || image_publication_case || texture_publication_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || counter_case || loop_case || uniform_case || dynamic_case || address_case || p12_shared_coexist || p12_texture_coexist || !strcmp(argv[4],"shared"));
+ checked_gather=!strcmp(argv[4],"checked-gather");
+ assert(storage_case || publication_case || image_publication_case || texture_publication_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || counter_case || loop_case || uniform_case || dynamic_case || address_case || p12_shared_coexist || p12_texture_coexist || checked_gather || !strcmp(argv[4],"shared"));
  directory=argv[2];FILE *f=fopen(argv[1],"rb");assert(f);
  char wire[8];assert(fread(wire,1,8,f)==8 && (!memcmp(wire,"OGCP0001",8) ||
   !memcmp(wire,"OGCP0002",8) || !memcmp(wire,"OGCP0003",8)));
@@ -496,9 +505,19 @@ int main(int argc,char **argv)
  assert((version==3 && (count==104 || count==112)) || ((version==1 || version==2) && count==96));
  struct compute_host_profile_word *words=calloc(count+10,sizeof(*words));assert(words);
  for(unsigned i=0;i<count;i++){words[i].address=read32(f);words[i].value=read32(f);}
- assert(read32(f)==10);for(unsigned i=count;i<count+10;i++){words[i].address=read32(f);words[i].value=read32(f);}end(f);
+ assert(read32(f)==10);for(unsigned i=count;i<count+10;i++){words[i].address=read32(f);words[i].value=read32(f);}
+ uint32_t gather_words[OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_WORDS +
+     OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS];
+ if(checked_gather) {
+  assert(version==3 && count==112);
+  magic(f,"OGGTO001");
+  for(unsigned i=0;i<ARRAY_SIZE(gather_words);i++)gather_words[i]=read32(f);
+ }
+ end(f);
  if(physical_base)assert(!compute_host_allocation_base(physical_base));
  session=compute_host_open(words,count+10);free(words);assert(session);
+ if(checked_gather)
+  assert(!compute_host_enable_checked_gather(session,gather_words,ARRAY_SIZE(gather_words)));
  if(storage_case){uint64_t features=0;assert(!compute_host_query(session,OPENGPU_PARAM_DRIVER_FEATURES,&features) &&
   (features&OPENGPU_DRIVER_FEATURE_COMPUTE_STORAGE_ATOMICS));}
  if(counter_case || counter_publication_case){uint64_t features=0;assert(!compute_host_query(session,OPENGPU_PARAM_DRIVER_FEATURES,&features) &&
@@ -508,23 +527,34 @@ int main(int argc,char **argv)
   (features&OPENGPU_DRIVER_FEATURE_COMPUTE_SHARED_ATOMICS));}
  struct pipe_screen *s=opengpu_drm_screen_create(7,NULL);assert(s);struct pipe_context *p=s->context_create(s,NULL,0);assert(p);
  if(loop_case)check_loop_caps(s);
- char dump[4096];path(dump,"actual-shared");void *frontend=(counter_case || counter_publication_case)?cs_frontend_compile_atomic_counters(argv[3],dump):
+ char dump[4096];path(dump,"actual-shared");void *frontend=checked_gather?cs_frontend_compile_checked_textures(argv[3],dump):
+  (counter_case || counter_publication_case)?cs_frontend_compile_atomic_counters(argv[3],dump):
   (loop_case || image_case || storage_case || publication_case || image_publication_case || texture_publication_case || shared_publication_case || dma_publication_case || p12_shared_coexist || p12_texture_coexist)?cs_frontend_compile_buffers(argv[3],dump):cs_frontend_compile(argv[3],dump);assert(frontend);
  {
   unsigned expected_shared=0;
   if(shared_barrier_mask_case || workgroup_barrier_case)expected_shared=128*sizeof(uint32_t);
   else if(shared_publication_case && shared_publication_index==1)expected_shared=128; /* dual own-stripe */
-  else if(p12_combined_coexist || !(loop_case || uniform_case || counter_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || storage_case || publication_case || image_publication_case || texture_publication_case || p12_texture_coexist))expected_shared=16384;
+  else if(p12_combined_coexist || !(checked_gather || loop_case || uniform_case || counter_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || storage_case || publication_case || image_publication_case || texture_publication_case || p12_texture_coexist))expected_shared=16384;
   assert(cs_frontend_shared_bytes(frontend)==expected_shared);
  }
  struct pipe_compute_state state={.ir_type=PIPE_SHADER_IR_TGSI,.prog=cs_frontend_tokens(frontend),.req_local_mem=cs_frontend_shared_bytes(frontend)};
+ if(checked_gather) {
+  state.ir_type=PIPE_SHADER_IR_NIR;
+  state.prog=cs_frontend_take_linked_nir(frontend);
+ }
  void *cs=p->create_compute_state(p,&state);
  if(!cs){fprintf(stderr,"create_compute_state failed errno=%d req_local=%u case=%s\n",errno,(unsigned)state.req_local_mem,argv[4]);abort();}
  p->bind_compute_state(p,cs);
- struct pipe_resource *output[4];
- for(unsigned binding=0;binding<4;binding++){output[binding]=mixed_case && !binding?mixed_target_buffer(s):buffer(s,8192);assert(output[binding]);
+ struct pipe_resource *output[4]={0};
+ const unsigned storage_bytes=checked_gather?64:8192;
+ for(unsigned binding=0;binding<(checked_gather?2u:4u);binding++){output[binding]=mixed_case && !binding?mixed_target_buffer(s):buffer(s,storage_bytes);assert(output[binding]);
   output_handles[binding]=pipe_opengpu_resource_handle(opengpu_resource(output[binding])->gpu);
-  uint32_t *data=pipe_opengpu_resource_map(opengpu_resource(output[binding])->gpu);for(unsigned i=0;i<2048;i++)data[i]=0xdeadbeefu;}
+  uint32_t *data=pipe_opengpu_resource_map(opengpu_resource(output[binding])->gpu);for(unsigned i=0;i<storage_bytes/4;i++)data[i]=0xdeadbeefu;}
+ if(checked_gather) {
+  uint32_t *parameters=pipe_opengpu_resource_map(opengpu_resource(output[0])->gpu);
+  parameters[0]=1; parameters[1]=1; parameters[2]=0;
+  checked_gather_bind(s,p,frontend);
+ }
  if(storage_loop_case){
   uint32_t *input=pipe_opengpu_resource_map(opengpu_resource(output[1])->gpu);
   for(unsigned lane=0;lane<128;lane++)input[lane]=uniform_value(1,lane);
@@ -614,6 +644,7 @@ int main(int argc,char **argv)
    * the same externally observed retirement/context cleanup as all outputs. */
  }
  struct pipe_grid_info grid={.grid={4,1,1},.block={128,1,1}};
+ if(checked_gather){grid.grid[0]=1;grid.block[0]=4;}
  if(counter_case){grid.block[0]=4;if(counter_dynamic)grid.grid[0]=counter_index?1:2;}
  if(p12_counter_coexist || p12_shared_coexist || p12_texture_coexist){grid.grid[0]=1;grid.block[0]=128;}
  if(image_case){grid.block[0]=4;grid.grid[0]=2;}

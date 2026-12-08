@@ -373,17 +373,28 @@ def verilator_qualification(build, rtl, *, require_advanced_blend=False):
     return executable, inputs, advanced_blend, sample_transport
 
 
-def observe_graphics_capabilities(build, directory, identities, *, kind='texture-formats'):
+def link_verilator_program(build, directory, identities, *, name, source, extra=()):
     model = build / 'model'
     root_lines = [line.split('=', 1)[1].strip() for line in regular(model / f'{PREFIX}.mk').read_text().splitlines()
                   if line.startswith('VERILATOR_ROOT =')]
     require(len(root_lines) == 1, 'missing Verilator kit path from the authenticated model')
     include = Path(root_lines[0]) / 'include'
     regular(include / 'verilated.h')
-    source = ROOT / 'scripts/probe_gjp5_texture_formats.cpp'
     objects = [regular(model / name) for name in (f'{PREFIX}__ALL.a', 'verilated.o', 'verilated_dpi.o',
                                                   'verilated_threads.o')]
     compile_inputs = {path: digest(regular(path)) for path in (source, *objects)}
+    binary = directory / name
+    flags = ['-Wl,-ld_classic'] if sys.platform == 'darwin' else []
+    bounded(['c++', '-std=c++17', '-O1', '-pthread', '-I', str(model), '-I', str(include), '-I',
+             str(include / 'vltstd'), *extra, str(source), *map(str, objects), *flags, '-o', str(binary)],
+            8192, 600, directory / (name + '-build.log'))
+    check_inputs(compile_inputs)
+    identities.update(compile_inputs)
+    identities[binary] = digest(regular(binary))
+    return binary
+
+
+def observe_graphics_capabilities(build, directory, identities, *, kind='texture-formats'):
     option, magic, words = {
         'texture-formats': ([], b'OGGTF001', 8),
         'fragment-input': (['--screen-linear'], b'OGGFI001', 4),
@@ -391,18 +402,13 @@ def observe_graphics_capabilities(build, directory, identities, *, kind='texture
         'indexed-blend': (['--indexed-blend'], b'OGGDB001', 8),
     }[kind]
     name = kind + '-probe'
-    binary = directory / name
-    flags = ['-Wl,-ld_classic'] if sys.platform == 'darwin' else []
-    bounded(['c++', '-std=c++17', '-O1', '-pthread', '-I', str(model), '-I', str(include), '-I',
-             str(include / 'vltstd'), str(source), *map(str, objects), *flags, '-o', str(binary)],
-            8192, 600, directory / (name + '-build.log'))
-    check_inputs(compile_inputs)
+    binary = link_verilator_program(build, directory, identities, name=name,
+                                    source=ROOT / 'scripts/probe_gjp5_texture_formats.cpp')
     packet = directory / (kind + '.bin')
     bounded([str(binary), str(packet), *option], 4096, 180, directory / (name + '.log'))
     data = regular(packet).read_bytes()
     require(data[:8] == magic and len(data) == 8 + 4 * words, 'invalid observed graphics capability packet')
-    identities.update(compile_inputs)
-    identities.update({path: digest(regular(path)) for path in (binary, packet)})
+    identities[packet] = digest(packet)
     return data
 
 

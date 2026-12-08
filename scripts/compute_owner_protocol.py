@@ -4,7 +4,8 @@ import json
 import struct
 from prepare_native_owner_flashsim import EXPECTED_WORDS
 from owner_resource_contract import (COMPUTE_SCHEMA, COMPUTE_STAGE, COMPUTE_WORDS,
-    FULL_COMPUTE_SCHEMA, FULL_COMPUTE_CONTRACTS)
+    FULL_COMPUTE_SCHEMA, FULL_COMPUTE_CONTRACTS, SAMPLE_JOINT_GEOMETRY_PROFILE,
+    SAMPLE_JOINT_GEOMETRY_STAGE, SAMPLE_JOINT_GEOMETRY_WORDS)
 
 from compute_p12_counter_cases import COMBINED
 
@@ -14,6 +15,9 @@ RECOVERY_BASES = (0x10000000, 0x20000000)
 RECOVERY_COMMAND_SCHEMA = 'opengpu-compute-image-recovery-command-v1'
 AUXILIARY = (0, 0x60, 0x68, 0x320, 0x158, 0x494, 0x43c, 0x3fc, 0x4bc, 0x460)
 MAGICS = (0x47544d01, 0x47534d01, 0x47494d01, 0x47414d01, 0x47554d01)
+CAPTURE_CONTRACTS = FULL_COMPUTE_CONTRACTS | {
+    SAMPLE_JOINT_GEOMETRY_PROFILE: (SAMPLE_JOINT_GEOMETRY_STAGE, SAMPLE_JOINT_GEOMETRY_WORDS),
+}
 
 
 def reset_case_supported(case, channel):
@@ -60,9 +64,9 @@ def profile_bytes(profile):
     schema = profile.get('schema') if type(profile) is dict else None
     if schema == FULL_COMPUTE_SCHEMA:
         name = profile.get('ownerProfile')
-        if type(name) is not str or name not in FULL_COMPUTE_CONTRACTS:
+        if type(name) is not str or name not in CAPTURE_CONTRACTS:
             raise ValueError('unknown complete geometry compute factory')
-        stage, expected_words = FULL_COMPUTE_CONTRACTS[name]
+        stage, expected_words = CAPTURE_CONTRACTS[name]
         required_flags(profile, dict(ownerProfile=name, ownerResourceStage=stage,
                                      ownerResourceVersion=2, fullResourceQualification=False))
         version = 3

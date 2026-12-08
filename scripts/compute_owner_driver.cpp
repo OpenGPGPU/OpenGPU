@@ -350,6 +350,8 @@ inline void active_image_recovery(int argc,char **argv,const std::filesystem::pa
 int main(int argc,char **argv) {
   try {
     using namespace compute_owner;
+    constexpr auto sram=compute_owner_factory()==OwnerFactory::sample_joint_geometry
+      ? Simulation::SramPresence::functional : Simulation::SramPresence::required;
     const auto response_timeout=compute_response_timeout();
     if(argc==4 && std::string(argv[1])=="--active-reservation-wait") {
       active_reservation_wait(argc,argv,argv[2],argv[3],response_timeout);return 0;
@@ -398,7 +400,7 @@ int main(int argc,char **argv) {
     }
     if(argc==3 && std::string(argv[1])=="--probe-profile") {
       require(!std::filesystem::exists(argv[2]),"compute profile output already exists");
-      Memory memory;Simulation sim(argc,argv);sim.reset();Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
+      Memory memory;Simulation sim(argc,argv);sim.reset(sram);Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
       const auto observed=probe_profile(sim,agent,bus,true,compute_owner_factory());
       atomic_json(argv[2],[&](auto &out){profile_json(out,observed,true);});sim.model->final();return 0;
     }
@@ -430,7 +432,7 @@ int main(int argc,char **argv) {
     const auto capture=ComputeCapture::read((session/"record-0.capture").string());
     Memory memory=Memory::read(argv[2]);verify_readonly(memory,memory,capture.writable);
     require(std::filesystem::create_directory(output),"cannot create compute output directory");
-    Simulation sim(argc,argv);sim.reset();Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
+    Simulation sim(argc,argv);sim.reset(sram);Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
     if(source_fault)arm_source_fault(agent,session,response_timeout);
     StorageAckDelay delay;
     if(atomic_ack_delay) {

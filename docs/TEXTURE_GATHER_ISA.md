@@ -332,8 +332,13 @@ each depth view and its stencil alias bound together. An independent
 Sv32 walk verified both pairs' original read-only GEM ranges, mip data
 and program bytes. The focused typed fetch test checked the stencil
 byte independently of the depth bits and padding, including texels
-that cross cache lines. Shared-device pixels and public GLES exposure
-remain pending.
+that cross cache lines.
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `b2413f8b5` also ran the
+original Gallium draw from `4cbdb943b`. The independent oracle matched
+both depth results and both stencil results in the same RGBA8 target,
+the original read-only ranges, and the device retirement and mapping
+cleanup. Public GLES exposure remains pending.
 
 Build the sanitized producer as above. In the modeled `float-depth.bin`
 profile, set GTO1 word 13 to 95 and set bit 10 in word 14. Keep the
@@ -441,8 +446,15 @@ an SSBO offset and fetches a texel from a separate `usamplerBuffer`. The
 protected compute snapshot contained both image GEMs, the buffer GEM and
 the three native operations. The preflight also checked rejection of a
 buffer view bound to a gather slot and of gather creation on a device
-without the observed gather capability. Device execution, compute gather
-with programmable border colors and public GLES exposure remain pending.
+without the observed gather capability.
+
+The same dual-CU GSS6/GJP6 model at `b2413f8b5` executed the protected
+launch in 8,611 service cycles through retirement. Four invocations
+returned the expected SSBO words from the second original image, the
+runtime gather offset and the independent buffer view. The oracle
+matched the original program, the isolated Sv32 views, all allocation
+guards, the actual IRQ and context cleanup. Compute gather with
+programmable border colors and public GLES exposure remain pending.
 
 In the pinned Linux Mesa environment, run the original frontend and
 protected submitter with the checked texture fixtures.
@@ -450,6 +462,13 @@ protected submitter with the checked texture fixtures.
 ```sh
 python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays --sanitize --build "$OUT/compute-gather"
 python3 -B scripts/test_compute_feature_query.py
+```
+
+Replay on an existing shared GSS6/GJP6 build. The command links a
+compute executor from the same compiled Verilator model.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT"
 ```
 
 ## Directed hardware tests
