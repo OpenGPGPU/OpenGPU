@@ -83,7 +83,7 @@ static int wait_public_indexed_blend(unsigned handle, int *status)
             indexed_blend_images, ARRAY_SIZE(indexed_blend_images), true);
     } else {
         assert(sample_expected.waits == 1);
-        native_sample_gl_continue_draw_live(session, sample_live_directory, &sample_live_plan, NULL,
+        native_sample_gl_continue_draw_live(session, sample_live_directory, &sample_live_plan, NULL, NULL,
             indexed_blend_images, ARRAY_SIZE(indexed_blend_images));
     }
     *status = native_kernel_syncobj_status(session, handle);

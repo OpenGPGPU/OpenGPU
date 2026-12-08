@@ -641,13 +641,13 @@ def gl_default_uniform_pixel(slot):
     return bytes((255 * component + 128) // 256 for component in components)
 
 
-def gl_uniform_snapshot(space, address, selector, stage, size):
+def gl_uniform_snapshot(space, address, selector, stage, size, *, identity=GALLIUM_SAMPLE_IDENTITY):
     binding = struct.unpack('<16I', space.read(address, 64))
     base = binding[8]
     end = base + size
     allocation_end = (end + 63) & ~63
     require(base % 256 == 0 and
-            binding == (0x47554201, 64, 1, *GALLIUM_SAMPLE_IDENTITY, selector, 1 << stage,
+            binding == (0x47554201, 64, 1, *identity, selector, 1 << stage,
                         base, end & 0xffffffff, end >> 32, base,
                         allocation_end & 0xffffffff, allocation_end >> 32, 1, 0),
             'GL GUB1 view lost its exact read-only range')
@@ -1183,6 +1183,107 @@ def verify_gallium_special_textures(initial, returned, description, programs, ca
 
     verify_gallium_texture_output(initial, returned, description, command, space, job, get, vertex, writable,
                                    (1, 1, 1, 44))
+    return command
+
+
+def verify_gallium_rendered_msaa(initial, returned, description, programs, capture_data, observed_profile,
+                                 *, owner_profile, samples, original_attachment=None):
+    require(samples in (2, 4), 'wrong rendered multisample array sample count')
+    sampling = original_attachment is not None
+    epoch = 2 if sampling else 1
+    frame_samples = 1 if sampling else samples
+    command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data,
+        observed_profile, 1, owner_profile=owner_profile, samples=frame_samples, epoch=epoch)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    require(tuple(field(state, sc, name) for name in
+        ('fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'fragment.resources.version')) ==
+        (4 if sampling else 6, frame_samples.bit_length() - 1, 1, int(sampling)),
+        'wrong fragment state for rendering or sampling a multisample array')
+    bindings, colors, index = description['bindings'], description['colors'], description['indexView']
+    require(len(bindings) == len(colors) == 1 and (index['offset'], index['bytes']) == (2, 6),
+            'wrong original multisample array draw bindings')
+    triangle = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    inputs = dict(description, vertex=bindings[0], indices=index['allocation'])
+    verify_gallium_draw_inputs(initial, inputs, programs, space, writable, vertex,
+                               field(state, sc, 'fragment.shaderPc'), triangle)
+
+    # For sample IDs 0–3, the first draw writes RGB (sample ID / 4, 0, 1).
+    red = (0, 64, 128, 191)
+    pixel = b''.join(bytes((r, 0, 255, 255)) for r in red[:samples])
+    row_bytes, pitch, layer = 4 * len(pixel), 64, 256
+    extent = 3 * pitch + row_bytes
+    if not sampling:
+        allocation, size = original_gem(initial, colors[0])
+        start, end = allocation + 2 * layer, allocation + 2 * layer + extent
+        view = 'FRAME_IMAGE_VIEWS0_'
+        require(get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
+                get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_CHANNELMASK') == 15 and
+                get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and end <= allocation + size and
+                tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'STORE')) ==
+                (4, 4, pitch, 1) and public_multisample_writable(space, writable,
+                    get(view + 'BASE'), get(view + 'LIMIT')) == (start, end),
+                'multisample draw lost its original RGBA8 attachment layer or pitch')
+        for y in range(4):
+            row = start + y * pitch
+            require(initial.read(row, row_bytes) == bytes((64, 128, 191, 255)) * (4 * samples),
+                    'wrong initial clear values in the original multisample layer')
+            if returned is not None:
+                require(returned.read(row, pitch) == pixel * 4 + initial.read(row + row_bytes, pitch - row_bytes),
+                        'multisample array draw returned the wrong samples or changed row padding')
+        public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, [(start, end)])
+        return command
+
+    identity = (1, epoch, epoch)
+    require(any(word & 0xfe00007f == (29 << 26) | (1 << 25) | 0x2b
+                for word, in struct.iter_unpack('<I', programs[1])),
+            'multisample array sampling draw has no native vector multisample fetch')
+    texture = description['colorTexture']
+    physical, size = original_gem(initial, original_attachment)
+    require(texture['allocation'] == original_attachment and
+            (texture['offset'], texture['bytes']) == (layer, layer + extent) and 2 * layer + extent <= size and
+            all(b <= physical or a >= physical + size for a, b in writable),
+            'multisample texture did not retain a read-only range of the original attachment')
+    root = struct.unpack('<32I', space.read(field(state, sc, 'fragment.resources.address'), 128))
+    require(root[:8] == (0x47585201, 128, 1, *identity, 1, 1), 'wrong GXR1 multisample array root')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding == (0x47584201, 64, 1, *identity, 1, 0, 0, 0, 0, 7, 0, 0, 0, 0),
+            'wrong multisample array binding')
+    image = struct.unpack('<32I', space.read(root[10], 128))
+    base = image[15]
+    limit = base + layer + extent
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[:15] == (0x47584901, 128, 1, *identity, 0, 7, 3, 0, 0, 4, 4, 1, 2) and
+            image[16:18] == (limit, 0) and
+            level[:19] == (0x47584c01, 128, 1, *identity, 0, 7, 0, base, limit, 0, base, 4, 4, 1, 2, pitch, 0) and
+            level[21] == layer and level[24] == 4 and level[30:32] == (samples, 0) and
+            space.physical(base, layer + extent) == physical + layer and
+            all(space.read(base + layer + row * pitch, row_bytes) == pixel * 4 for row in range(4)),
+            'multisample texture changed the original interleaved layout or device-written samples')
+
+    defaults = description['defaults']
+    require(len(defaults) == 2 and defaults[0] is None, 'wrong final sample uniform stage')
+    view = defaults[1]
+    source, allocation = original_gem(initial, view['allocation'])
+    offset, size = uint(view['offset']), uint(view['bytes'])
+    require(size in (4, 16) and offset + size <= allocation, 'wrong final sample uniform range')
+    source += offset
+    uniforms = struct.unpack('<16I', space.read(field(state, sc, 'fragment.uniforms.address'), 64))
+    require(uniforms[:13] == (0x47555201, 64, 1, *identity, 1, 0, 0, 0, 0, 0, 0) and uniforms[14:] == (1, 0),
+            'wrong final sample uniform root')
+    private = gl_uniform_snapshot(space, uniforms[13], 31, 1, size, identity=identity)
+    expected_index = struct.pack('<I', samples - 1) + bytes(size - 4)
+    require(initial.read(source, size) == initial.read(private, size) == expected_index and private != source and
+            all(b <= start or a >= start + size for start in (source, private) for a, b in writable),
+            'final sample did not come from the original read-only uniform')
+    verify_gallium_texture_output(initial, returned, {'images': [colors[0], None, None]},
+        command, space, job, get, vertex, writable, (0, red[samples - 1] / 255, 1, 1))
     return command
 
 

@@ -2283,6 +2283,14 @@ static void verify_sample_special_views(const struct drm_opengpu_submit_native_b
     }
 }
 
+static struct drm_opengpu_compute_uniform_view sample_msaa_texture_range(void)
+{
+    return (struct drm_opengpu_compute_uniform_view){
+        .handle = handle_of(sample_msaa_attachment.texture), .offset = HEIGHT * 64,
+        .bytes = (HEIGHT * 2 - 1) * 64 + WIDTH * 4 * sample_msaa_attachment.samples,
+    };
+}
+
 static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_binned *request)
 {
     const struct opengpu_native_binned_draw *draw = (const void *)(uintptr_t)request->draws;
@@ -2315,9 +2323,9 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
                binding->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8 && binding->view.level_count == 1);
         assert(level->layers == 2 && level->samples == sample_msaa_attachment.samples && !level->sample_pitch &&
                level->block_bytes == 4 && level->row_pitch == 64 && level->layer_pitch == HEIGHT * 64);
-        assert(binding->texels.handle == handle_of(sample_msaa_attachment.texture) &&
-               binding->texels.offset == HEIGHT * 64 &&
-               binding->texels.bytes == (HEIGHT * 2 - 1) * 64 + WIDTH * 4 * sample_msaa_attachment.samples);
+        const struct drm_opengpu_compute_uniform_view original = sample_msaa_texture_range();
+        assert(binding->texels.handle == original.handle && binding->texels.offset == original.offset &&
+               binding->texels.bytes == original.bytes);
     }
     const unsigned linear = OPENGPU_NATIVE_BINNED_DRAW_LINEARMASK_WORD;
     assert(((uint64_t)draw->words[linear] | (uint64_t)draw->words[linear + 1] << 32) == sample_expected.linear_mask);
@@ -2409,7 +2417,16 @@ static int sample_fixture_wait(unsigned handle, int *status)
         assert(!native_kernel_retire(session, 0, 0));
     else if (resolve_expected.source)
         native_sample_resolve_live(session, sample_live_directory, resolve_expected.source, resolve_expected.destination);
-    else {
+    else if (sample_msaa_attachment.texture) {
+        if (sample_msaa_attachment.rendering) {
+            native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
+                sample_expected.color, 1, true);
+        } else {
+            const struct drm_opengpu_compute_uniform_view original = sample_msaa_texture_range();
+            native_sample_gl_continue_draw_live(session, sample_live_directory, &sample_live_plan, &original,
+                "colorTexture", sample_expected.color, 1);
+        }
+    } else {
         if (sample_expected.sampler_handles[0])
             native_sample_gl_textures_live(session, sample_live_directory,
                 sample_sampler_views, ARRAY_SIZE(sample_sampler_views));
@@ -3094,7 +3111,15 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     resource_ioctl = sample_preflight_submit;
     native_sync_wait = sample_fixture_wait;
     sample_live_directory = live_directory;
-    if (live_directory && sources) {
+    if (variant == SAMPLE_DRAW_MSAA_ATTACHMENT) {
+        assert(pipe_opengpu_screen_native_interleaved_multisample(opengpu_screen_gpu(screen)));
+        const unsigned first = live_directory ? live_samples : 2, last = live_directory ? live_samples : 4;
+        for (unsigned samples = first; samples <= last; samples *= 2) {
+            sample_draw_case(pipe, sources, samples, SAMPLE_DRAW_MSAA_ATTACHMENT, ~0u);
+            sample_draw_case(pipe, sources, 1, SAMPLE_DRAW_SAMPLE_MSAA_ATTACHMENT, ~0u);
+        }
+        assert(sample_expected.submits == (live_directory ? 2u : 4u) && sample_expected.waits == sample_expected.submits);
+    } else if (live_directory && sources) {
         const unsigned raster_mask = variant == SAMPLE_DRAW_PIXEL_MASK ? 11u :
             variant == SAMPLE_DRAW_RASTER_MASK ? 5u : ~0u;
         sample_draw_case(pipe, sources, live_samples, variant, raster_mask);
@@ -3107,13 +3132,6 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     } else if (variant == SAMPLE_DRAW_SPECIAL_TEXTURES) {
         sample_draw_case(pipe, sources, 1, variant, ~0u);
         assert(sample_expected.submits == 1 && sample_expected.waits == 1);
-    } else if (variant == SAMPLE_DRAW_MSAA_ATTACHMENT) {
-        assert(pipe_opengpu_screen_native_interleaved_multisample(opengpu_screen_gpu(screen)));
-        for (unsigned samples = 2; samples <= 4; samples *= 2) {
-            sample_draw_case(pipe, sources, samples, SAMPLE_DRAW_MSAA_ATTACHMENT, ~0u);
-            sample_draw_case(pipe, sources, 1, SAMPLE_DRAW_SAMPLE_MSAA_ATTACHMENT, ~0u);
-        }
-        assert(sample_expected.submits == 4 && sample_expected.waits == 4);
     } else if (variant == SAMPLE_DRAW_TEXTURE_FORMATS) {
         for (sample_format_case = 0; sample_format_case < 4; ++sample_format_case)
             sample_draw_case(pipe, sources, 4, variant, ~0u);
@@ -3165,7 +3183,9 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     native_kernel_profile_destroy(profile);
     no_leaks();
     if (live_directory) {
-        if (sources)
+        if (variant == SAMPLE_DRAW_MSAA_ATTACHMENT)
+            printf("Gallium %ux layered draws retired with observed GPU mapping cleanup.\n", live_samples);
+        else if (sources)
             printf("Gallium %ux sample draw retired with observed GPU mapping cleanup.\n", live_samples);
         else
             puts("Gallium four-tile sample resolve retired with observed GPU mapping cleanup.");
@@ -3299,6 +3319,10 @@ int main(int argc, char **argv)
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_SAMPLER_ARRAY, NULL, 0);
     if (argc == 4 && !strcmp(argv[1], "--sample-rendered-msaa-preflight"))
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_MSAA_ATTACHMENT, NULL, 0);
+    if (argc == 6 && !strcmp(argv[1], "--sample-rendered-msaa-live")) {
+        assert(!strcmp(argv[5], "2") || !strcmp(argv[5], "4"));
+        return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_MSAA_ATTACHMENT, NULL, argv[5][0] - '0');
+    }
     if ((argc == 4 && !strcmp(argv[1], "--sample-special-textures-preflight")) ||
         (argc == 5 && !strcmp(argv[1], "--sample-special-textures-live")))
         return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_SPECIAL_TEXTURES, NULL, 1);

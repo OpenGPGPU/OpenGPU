@@ -59,7 +59,7 @@ static int wait_public_advanced_blend(unsigned handle, int *status)
             &advanced_blend_image, 1, true);
     } else {
         assert(sample_expected.waits == 1);
-        native_sample_gl_continue_draw_live(session, sample_live_directory, &sample_live_plan, NULL,
+        native_sample_gl_continue_draw_live(session, sample_live_directory, &sample_live_plan, NULL, NULL,
             &advanced_blend_image, 1);
     }
     *status = native_kernel_syncobj_status(session, handle);

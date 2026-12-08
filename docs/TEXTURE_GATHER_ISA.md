@@ -265,8 +265,9 @@ original shader that fetched from the same GEM through a view starting at
 layer one. The tests checked the selected render layer and bounds of the
 read-only two-layer view. Directed RTL tests verified both address layouts
 and scalar and vector fetches from both layouts on the vertex and fragment
-paths. Shared-device pixel replay and public GLES qualification remain
-pending.
+paths. Both sample counts also passed the independent input oracle on the
+original live draw capture with a modeled profile. Shared-device pixel
+replay and public GLES qualification remain pending.
 
 Build the sanitized producer as above. Add bit 9 to GTO1 word 14 in the
 modeled `float-depth.bin` profile, keeping the other fields intact.
@@ -289,6 +290,19 @@ PY
 sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.TextureImageAddressUnitSpec -- -z multisample' \
   'testOnly opengpu.graphics.TextureSampleExecuteUnitSpec -- -z "fetch explicit multisample"'
+```
+
+Use one shared GSS6/GJP6 build with the interleaved multisample capability
+for the two device replays. Set `SAMPLES` to `2` or `4` and set `BRIDGE` to
+launch `native-five-geometry --sample-rendered-msaa-live userspace/tests/native_sample_essl {ipc}/profile.bin {ipc} "$SAMPLES"`
+with the same sample count.
+[Shared model preparation](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw)
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --gallium-rendered-msaa --samples "$SAMPLES" \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
 ## Ordinary shadow sampling and gather
