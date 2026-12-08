@@ -316,7 +316,9 @@ python3 -B scripts/native_sample_owner_controller.py --public-gles-stencil-textu
 ```
 
 For the scissored clear variant, use `--stencil-clear-live` in the bridge and
-`--public-gles-stencil-clear` in the controller.
+`--public-gles-stencil-clear` in the controller. The same dual-CU model
+matched the selected stencil texel changing from 19 to 23, the three
+preserved texels, all eight pixels, GLES readback and observed cleanup.
 
 The array preflight uploads two distinct 2×2 stencil layers, checks layer 1
 as a framebuffer attachment, and verifies both layers in the original
@@ -324,6 +326,10 @@ texture submission. Run it with
 `"$OUT/producer/native-gl-vertex" --stencil-array-preflight "$PROFILE"`.
 Use `--stencil-array-live` in the bridge and
 `--public-gles-stencil-array` in the controller for device playback.
+The original signed-coordinate shader exercises negative, zero and positive
+operands. The device returned the expected texels from both layers, all eight
+pixels matched the oracle and `glReadPixels`, and retirement and cleanup
+were observed.
 
 ### Public GLES fragment texture capacity
 
