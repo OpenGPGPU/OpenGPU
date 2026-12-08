@@ -85,6 +85,11 @@ static struct {
     struct drm_opengpu_compute_uniform_view texels[ARRAY_SIZE(sample_special_textures)];
     unsigned slots[ARRAY_SIZE(sample_special_textures)];
 } sample_special_views;
+static struct {
+    struct pipe_resource *texture;
+    unsigned slot, samples;
+    bool rendering;
+} sample_msaa_attachment;
 static unsigned sample_format_case;
 static struct {
     unsigned source, destination, width, height, sample_mode, slot, format, submits;
@@ -2286,7 +2291,8 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
     const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
     const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
     const bool has_textures = sample_expected.arrays[0] || sample_format_views[0].handle ||
-        sample_expected.sampler_handles[0] || sample_special_views.texels[0].handle;
+        sample_expected.sampler_handles[0] || sample_special_views.texels[0].handle ||
+        (sample_msaa_attachment.texture && !sample_msaa_attachment.rendering);
     assert(request->version == (has_textures ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION :
                                                OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION) &&
            request->plan_count == 1 && request->out_syncobj);
@@ -2298,6 +2304,21 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
         verify_sample_sampler_array(request, plan);
     if (sample_special_views.texels[0].handle)
         verify_sample_special_views(request);
+    if (sample_msaa_attachment.texture && !sample_msaa_attachment.rendering) {
+        const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+        assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+        const struct drm_opengpu_joint_texture_binding_v2 *entry = (const void *)(uintptr_t)list->bindings;
+        const struct drm_opengpu_joint_texture_binding *binding = &entry->binding;
+        const struct drm_opengpu_compute_texture_level *level = &binding->view.levels[0];
+        assert(binding->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && binding->unit == sample_msaa_attachment.slot &&
+               binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY &&
+               binding->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8 && binding->view.level_count == 1);
+        assert(level->layers == 2 && level->samples == sample_msaa_attachment.samples && !level->sample_pitch &&
+               level->block_bytes == 4 && level->row_pitch == 64 && level->layer_pitch == HEIGHT * 64);
+        assert(binding->texels.handle == handle_of(sample_msaa_attachment.texture) &&
+               binding->texels.offset == HEIGHT * 64 &&
+               binding->texels.bytes == (HEIGHT * 2 - 1) * 64 + WIDTH * 4 * sample_msaa_attachment.samples);
+    }
     const unsigned linear = OPENGPU_NATIVE_BINNED_DRAW_LINEARMASK_WORD;
     assert(((uint64_t)draw->words[linear] | (uint64_t)draw->words[linear + 1] << 32) == sample_expected.linear_mask);
     assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_WORD] == sample_expected.fragment_version &&
@@ -2336,6 +2357,10 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
             const bool depth = image->index == 4;
             assert(image->offset == (depth ? 2048u : 3584u));
             assert(image->bytes == (HEIGHT - 1) * 64 + WIDTH * (depth ? 2u : 16u));
+        }
+        if (sample_msaa_attachment.rendering) {
+            assert(image->index == 0 && image->offset == ARRAY_RENDER_LAYER * HEIGHT * 64 &&
+                   image->bytes == (HEIGHT - 1) * 64 + WIDTH * 4 * sample_msaa_attachment.samples);
         }
         found++;
     }
@@ -2519,6 +2544,8 @@ enum sample_draw_variant {
     SAMPLE_DRAW_TEXTURE_FORMATS,
     SAMPLE_DRAW_SAMPLER_ARRAY,
     SAMPLE_DRAW_SPECIAL_TEXTURES,
+    SAMPLE_DRAW_MSAA_ATTACHMENT,
+    SAMPLE_DRAW_SAMPLE_MSAA_ATTACHMENT,
 };
 
 static void bind_sample_sampler_array(struct pipe_context *pipe, void *linked)
@@ -2772,8 +2799,10 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     const bool texture_formats = variant == SAMPLE_DRAW_TEXTURE_FORMATS;
     const bool sampler_array = variant == SAMPLE_DRAW_SAMPLER_ARRAY;
     const bool special_textures = variant == SAMPLE_DRAW_SPECIAL_TEXTURES;
+    const bool render_msaa = variant == SAMPLE_DRAW_MSAA_ATTACHMENT;
+    const bool sample_msaa = variant == SAMPLE_DRAW_SAMPLE_MSAA_ATTACHMENT;
     const bool coverage = variant != SAMPLE_DRAW_RATE && !texture_arrays && !texture_formats && !sampler_array &&
-        !special_textures;
+        !special_textures && !render_msaa && !sample_msaa;
     const bool array_attachments = texture_arrays && samples == 1;
     const bool has_depth = coverage || array_attachments;
     const bool pixel_mask = variant == SAMPLE_DRAW_PIXEL_MASK;
@@ -2795,7 +2824,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         assert(position[0] == locations[sample_mode][sample][0] && position[1] == locations[sample_mode][sample][1]);
     }
     char vertex[4096], fragment[4096];
-    path(vertex, directory, sampler_array || special_textures ? "sampler-array.vert" :
+    const bool linked_nir = sampler_array || special_textures || render_msaa || sample_msaa;
+    path(vertex, directory, linked_nir ? "sampler-array.vert" :
         screen_linear ? "screen-linear-locations.vert" : qualifiers ? "sample-qualifier-locations.vert" :
         "sample-qualifier.vert");
     const char *const fragments[] = {
@@ -2808,10 +2838,11 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         [SAMPLE_DRAW_TEXTURE_FORMATS] = "texture-formats.frag",
         [SAMPLE_DRAW_SAMPLER_ARRAY] = "sampler-array.frag",
         [SAMPLE_DRAW_SPECIAL_TEXTURES] = "special-textures.frag",
+        [SAMPLE_DRAW_MSAA_ATTACHMENT] = "msaa-attachment.frag",
+        [SAMPLE_DRAW_SAMPLE_MSAA_ATTACHMENT] = "msaa-attachment-fetch.frag",
     };
     path(fragment, directory, screen_linear ? "screen-linear-locations.frag" :
         qualifiers ? "sample-qualifier-locations.frag" : fragments[variant]);
-    const bool linked_nir = sampler_array || special_textures;
     void *linked = linked_nir ? graphics_uniform_compile_linked_nir(vertex, fragment) :
         graphics_uniform_compile(vertex, fragment, NULL);
     assert(linked);
@@ -2835,6 +2866,21 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         bind_sample_sampler_array(pipe, linked);
     if (special_textures)
         bind_sample_special_textures(pipe, linked);
+    if (sample_msaa) {
+        struct pipe_resource *texture = sample_msaa_attachment.texture;
+        const struct pipe_sampler_view template = {.format = texture->format, .target = texture->target,
+            .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_Y, .swizzle_b = PIPE_SWIZZLE_Z,
+            .swizzle_a = PIPE_SWIZZLE_W, .u.tex = {.first_layer = 1, .last_layer = ARRAY_RENDER_LAYER}};
+        const int slot = graphics_uniform_fragment_sampler_slot(linked, 11);
+        struct pipe_sampler_view *view = pipe->create_sampler_view(pipe, texture, &template);
+        assert(slot >= 0 && view);
+        sample_msaa_attachment.slot = slot;
+        pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, slot, 1, 0, true, &view);
+        unsigned values[4] = {sample_msaa_attachment.samples - 1};
+        const unsigned components = graphics_uniform_components(linked, 1);
+        assert(components && components <= ARRAY_SIZE(values));
+        graphics_uniform_defaults(linked, pipe, 1, values, components);
+    }
 
     struct pipe_framebuffer_state fb = {.width = WIDTH, .height = HEIGHT, .samples = samples,
         .nr_cbufs = coverage ? 2 : 1};
@@ -2851,11 +2897,23 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         surface.u.tex.level = 1;
         surface.u.tex.first_layer = surface.u.tex.last_layer = ARRAY_RENDER_LAYER;
     }
+    sample_msaa_attachment.rendering = render_msaa;
+    if (render_msaa) {
+        templ.target = PIPE_TEXTURE_2D_ARRAY;
+        templ.array_size = ARRAY_RENDER_LAYER + 1;
+        templ.bind |= PIPE_BIND_SAMPLER_VIEW;
+        surface.u.tex.first_layer = surface.u.tex.last_layer = ARRAY_RENDER_LAYER;
+    }
     for (unsigned i = 0; i < fb.nr_cbufs; ++i) {
-        templ.format = coverage && i == 0 ? PIPE_FORMAT_R8G8B8A8_UNORM : PIPE_FORMAT_R32G32B32A32_FLOAT;
+        templ.format = (coverage && i == 0) || render_msaa ? PIPE_FORMAT_R8G8B8A8_UNORM : PIPE_FORMAT_R32G32B32A32_FLOAT;
         struct pipe_resource *image = screen->resource_create(screen, &templ);
         surface.format = templ.format;
         assert(image);
+        if (render_msaa) {
+            assert(!sample_msaa_attachment.texture);
+            pipe_resource_reference(&sample_msaa_attachment.texture, image);
+            sample_msaa_attachment.samples = samples;
+        }
         sample_expected.color[i] = handle_of(image);
         memset(bos[sample_expected.color[i]].data, 0xa5, bos[sample_expected.color[i]].size);
         fb.cbufs[i] = pipe->create_surface(pipe, image, &surface);
@@ -2934,7 +2992,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     const struct pipe_draw_info info = {.mode = PIPE_PRIM_TRIANGLES, .instance_count = 1,
         .index_size = 2, .index.resource = indices.resource};
     const struct pipe_draw_start_count_bias draw = {.start = 1, .count = 3, .index_bias = -1};
-    const unsigned last_minimum = special_textures || (sampler_array && sample_live_directory) ? 1u :
+    const unsigned last_minimum = special_textures || render_msaa || sample_msaa ||
+        (sampler_array && sample_live_directory) ? 1u :
         !coverage || (pixel_mask && !sample_live_directory) ? 2u : 1u;
     for (unsigned minimum = 1; minimum <= last_minimum; ++minimum) {
         if (sampler_array) {
@@ -2947,7 +3006,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         }
         pipe->set_min_samples(pipe, minimum);
         sample_expected.fragment_version = pixel_mask ? 8 : 4;
-        if (variant == SAMPLE_DRAW_COVERAGE || variant == SAMPLE_DRAW_DISCARD || qualifiers ||
+        if (variant == SAMPLE_DRAW_COVERAGE || variant == SAMPLE_DRAW_DISCARD || qualifiers || render_msaa ||
             (samples > 1 && minimum > 1))
             sample_expected.fragment_version = 6;
         const unsigned before = sample_expected.submits;
@@ -2987,6 +3046,10 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
             pipe->bind_sampler_states(pipe, PIPE_SHADER_FRAGMENT, slot, 1, NULL);
         }
         memset(&sample_special_views, 0, sizeof(sample_special_views));
+    }
+    if (sample_msaa) {
+        pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, sample_msaa_attachment.slot, 0, 1, false, NULL);
+        pipe_resource_reference(&sample_msaa_attachment.texture, NULL);
     }
     pipe->set_sample_mask(pipe, ~0u);
     pipe->set_vertex_buffers(pipe, 0, 0, 1, false, NULL);
@@ -3044,6 +3107,13 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     } else if (variant == SAMPLE_DRAW_SPECIAL_TEXTURES) {
         sample_draw_case(pipe, sources, 1, variant, ~0u);
         assert(sample_expected.submits == 1 && sample_expected.waits == 1);
+    } else if (variant == SAMPLE_DRAW_MSAA_ATTACHMENT) {
+        assert(pipe_opengpu_screen_native_interleaved_multisample(opengpu_screen_gpu(screen)));
+        for (unsigned samples = 2; samples <= 4; samples *= 2) {
+            sample_draw_case(pipe, sources, samples, SAMPLE_DRAW_MSAA_ATTACHMENT, ~0u);
+            sample_draw_case(pipe, sources, 1, SAMPLE_DRAW_SAMPLE_MSAA_ATTACHMENT, ~0u);
+        }
+        assert(sample_expected.submits == 4 && sample_expected.waits == 4);
     } else if (variant == SAMPLE_DRAW_TEXTURE_FORMATS) {
         for (sample_format_case = 0; sample_format_case < 4; ++sample_format_case)
             sample_draw_case(pipe, sources, 4, variant, ~0u);
@@ -3119,6 +3189,10 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     }
     if (variant == SAMPLE_DRAW_SPECIAL_TEXTURES) {
         puts("Original Mesa buffer, cube-array, multisample-array and stencil textures passed ordinary protected admission.");
+        return 0;
+    }
+    if (variant == SAMPLE_DRAW_MSAA_ATTACHMENT) {
+        puts("Gallium submitted 2x and 4x layered draws followed by texture fetches from the same protected GEM.");
         return 0;
     }
     puts("Gallium indexed sample draws passed DRM discovery, protected submission and modeled retirement at 1x, 2x and 4x.");
@@ -3223,6 +3297,8 @@ int main(int argc, char **argv)
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_TEXTURE_FORMATS, NULL, 0);
     if (argc == 4 && !strcmp(argv[1], "--sample-sampler-array-preflight"))
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_SAMPLER_ARRAY, NULL, 0);
+    if (argc == 4 && !strcmp(argv[1], "--sample-rendered-msaa-preflight"))
+        return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_MSAA_ATTACHMENT, NULL, 0);
     if ((argc == 4 && !strcmp(argv[1], "--sample-special-textures-preflight")) ||
         (argc == 5 && !strcmp(argv[1], "--sample-special-textures-live")))
         return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_SPECIAL_TEXTURES, NULL, 1);

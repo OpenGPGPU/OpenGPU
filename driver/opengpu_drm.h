@@ -324,6 +324,8 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_NATIVE_VERTEX_FEEDBACK (1ull << 56)
 /* Dynamically uniform indices on the protected ordinary fragment texture path. */
 #define OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS (1ull << 57)
+/* Protected texture fetch can read pixel-interleaved multisample attachments. */
+#define OPENGPU_DRIVER_FEATURE_NATIVE_INTERLEAVED_MULTISAMPLE (1ull << 58)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u
@@ -611,6 +613,8 @@ struct drm_opengpu_compute {
 struct drm_opengpu_compute_texture_level {
     __aligned_u64 offset;
     union { __aligned_u64 row_pitch; __aligned_u64 buffer_bytes; };
+    /* With native interleaved multisample support, a zero MS sample pitch
+     * selects consecutive samples within each texel. */
     union { __aligned_u64 slice_pitch; __aligned_u64 sample_pitch; };
     __aligned_u64 layer_pitch;
     __u32 level;

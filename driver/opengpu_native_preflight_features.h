@@ -109,10 +109,12 @@ static inline u32 opengpu_native_texture_operation_features(
     const u32 texture = OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITIES;
     const u32 operations = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITIES;
     const u32 sample = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_SAMPLE;
+    const u32 multisample = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_MULTISAMPLE_FETCH;
+    const u32 interleaved = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_INTERLEAVED_MULTISAMPLE;
 
     const u32 supported_features = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING |
         OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FP32_FILTERING |
-        OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FRAGMENT_SAMPLER_ARRAYS;
+        OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FRAGMENT_SAMPLER_ARRAYS | interleaved;
 
     if (native_preflight && read_reg &&
         mmio_bytes >= operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS &&
@@ -123,13 +125,16 @@ static inline u32 opengpu_native_texture_operation_features(
         read_reg(context, operations) == OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_MAGIC &&
         read_reg(context, operations + 4u) == OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS &&
         read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_VERSION_WORD) ==
-            OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_VERSION &&
-        (read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_SCALAR_FUNCTIONS_WORD) &
-            sample) &&
-        (read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_VECTOR_FUNCTIONS_WORD) &
-            sample))
-        return read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_FEATURES_WORD) &
-            supported_features;
+            OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_VERSION) {
+        const u32 functions = read_reg(context, operations +
+            4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_SCALAR_FUNCTIONS_WORD) &
+            read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_VECTOR_FUNCTIONS_WORD);
+        if (!(functions & sample))
+            return 0;
+        const u32 features = read_reg(context, operations +
+            4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_FEATURES_WORD) & supported_features;
+        return (functions & multisample) ? features : features & ~interleaved;
+    }
     return 0;
 }
 

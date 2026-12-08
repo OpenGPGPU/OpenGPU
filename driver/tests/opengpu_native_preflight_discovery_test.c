@@ -119,6 +119,15 @@ static void test_fixed_depth_filtering(void)
                 assert(opengpu_native_texture_operation_features(true, 0x300, &d, read_texture_operations) == features);
                 assert(opengpu_native_fixed_depth_filtering_supported(true, 0x300, &d, read_texture_operations) == fixed);
             }
+    const u32 interleaved = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_INTERLEAVED_MULTISAMPLE;
+    const u32 fetch_samples = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_MULTISAMPLE_FETCH;
+    d.operations[14] = 64u | interleaved;
+    assert(opengpu_native_texture_operation_features(true, 0x300, &d, read_texture_operations) == (64u | interleaved));
+    for (unsigned int i = 3; i < 5; ++i) {
+        d.operations[i] &= ~fetch_samples;
+        assert(opengpu_native_texture_operation_features(true, 0x300, &d, read_texture_operations) == 64u);
+        d.operations[i] |= fetch_samples;
+    }
     assert(!opengpu_native_texture_operation_features(false, 0x300, &d, read_texture_operations));
 }
 

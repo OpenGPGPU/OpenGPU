@@ -249,6 +249,48 @@ python3 -B scripts/native_sample_owner_controller.py --gallium-special-textures 
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+## Rendered multisample arrays
+
+The GTO1 interleaved multisample capability requires scalar and vector
+multisample texel fetch. A multisample level with zero sample pitch stores
+the samples consecutively within each pixel. A positive sample pitch
+describes separate sample planes. Both layouts can be bound in one draw.
+The driver admits interleaved levels when the device reports the capability.
+Gallium captures the original attachment range and row and layer strides
+for the subsequent read-only view.
+
+Sanitized Linux preflight submitted ESSL 3.20 draws into a nonzero layer
+of a 2× and a 4× RGBA8 attachment. Each following draw submitted an
+original shader that fetched from the same GEM through a view starting at
+layer one. The tests checked the selected render layer and bounds of the
+read-only two-layer view. Directed RTL tests verified both address layouts
+and scalar and vector fetches from both layouts on the vertex and fragment
+paths. Shared-device pixel replay and public GLES qualification remain
+pending.
+
+Build the sanitized producer as above. Add bit 9 to GTO1 word 14 in the
+modeled `float-depth.bin` profile, keeping the other fields intact.
+[Modeled profile reproduction](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
+
+```sh
+python3 -B - "$OUT/float-depth.bin" "$OUT/interleaved-msaa.bin" <<'PY'
+from pathlib import Path
+from struct import pack_into, unpack_from
+import sys
+
+profile = bytearray(Path(sys.argv[1]).read_bytes())
+assert profile[-104:-96] == b'OGGTO001'
+features = len(profile) - 8
+pack_into('<I', profile, features, unpack_from('<I', profile, features)[0] | (1 << 9))
+Path(sys.argv[2]).write_bytes(profile)
+PY
+"$OUT/geometry/native-five-geometry" --sample-rendered-msaa-preflight \
+  userspace/tests/native_sample_essl "$OUT/interleaved-msaa.bin"
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.TextureImageAddressUnitSpec -- -z multisample' \
+  'testOnly opengpu.graphics.TextureSampleExecuteUnitSpec -- -z "fetch explicit multisample"'
+```
+
 ## Ordinary shadow sampling and gather
 
 The checked Gallium draw accepts sampler-only `Z16_UNORM` views for 2D,

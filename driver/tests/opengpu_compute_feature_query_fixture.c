@@ -18,6 +18,7 @@ struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sa
     bool native_fixed_depth_filtering;
     bool native_fp32_filtering;
     bool native_fragment_sampler_arrays;
+    bool native_interleaved_multisample;
     u32 native_visibility_features;
     bool native_sample_transport, native_descriptor_preflight, native_screen_linear, native_indexed_blend;
     bool native_layered_transport;
@@ -38,6 +39,7 @@ int main(void)
 {
     struct opengpu_device gpu={0};struct drm_device drm={.dev=&gpu};struct drm_file file={0};
     struct drm_opengpu_param p={.param=OPENGPU_PARAM_DRIVER_FEATURES};
+    gpu.hw.native_interleaved_multisample = true;
     for (unsigned sample = 0; sample < 2; ++sample)
         for (unsigned preflight = 0; preflight < 2; ++preflight)
             for (unsigned arrays = 0; arrays < 2; ++arrays) {
@@ -48,10 +50,12 @@ int main(void)
                 assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES) == (sample && preflight));
                 assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS) ==
                     (sample && preflight && arrays));
+                assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_INTERLEAVED_MULTISAMPLE) == (sample && preflight));
             }
     gpu.hw.native_sample_transport = false;
     gpu.hw.native_descriptor_preflight = false;
     gpu.hw.native_fragment_sampler_arrays = false;
+    gpu.hw.native_interleaved_multisample = false;
     for (unsigned fixed = 0; fixed < 2; ++fixed)
         for (unsigned fp32 = 0; fp32 < 2; ++fp32) {
             gpu.hw.native_fixed_depth_filtering = fixed;

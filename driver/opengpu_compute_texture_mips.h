@@ -39,7 +39,7 @@ static inline bool opengpu_validate_compute_texture_levels(
         const struct opengpu_compute_texture_level_config *level = &levels[i];
         u32 n = first + i, w = image->width >> n, h = image->height >> n;
         u32 d = image->target == 3u ? image->depth >> n : 1u;
-        unsigned long long columns, rows, planes, end;
+        unsigned long long rows, planes, end;
         if (!w) w = 1;
         if (!h) h = 1;
         if (!d) d = 1;
@@ -55,11 +55,10 @@ static inline bool opengpu_validate_compute_texture_levels(
             level->block_bytes != format->block_bytes || level->block_4x4 != !!format->block_4x4 ||
             level->block_width != format->block_width || level->block_height != format->block_height)
             return false;
-        columns = opengpu_compute_texture_level_columns(level);
         rows = opengpu_compute_texture_level_rows(level);
         planes = opengpu_compute_texture_plane_count(level->target, level->layers);
         end = (unsigned long long)level->base + (rows - 1u) * level->row_pitch +
-              columns * level->block_bytes + (level->depth - 1u) * level->slice_pitch +
+              opengpu_compute_texture_level_row_bytes(level) + (level->depth - 1u) * level->slice_pitch +
               (planes - 1u) * level->layer_pitch;
         if (image->target == OPENGPU_TEXTURE_BUFFER_TARGET)
             end = (unsigned long long)level->base + level->buffer_bytes;

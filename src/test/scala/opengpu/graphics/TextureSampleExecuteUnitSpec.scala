@@ -151,10 +151,15 @@ class TextureSampleExecuteUnitSpec extends AnyFlatSpec {
       unit: Int,
       format: Int,
       values: Seq[BigInt],
-      stage: Int
+      stage: Int,
+      interleaved: Boolean
   ): Unit = {
     val f = ImageFormatReference.format(ImageFormatReference.names(format)); val bytes = f.bytes
-    val width = 2; val height = 2; val row = 2 * bytes + 5; val samples = values.size; val samplePitch = 64
+    val width = 2; val height = 2; val samples = values.size
+    val pixelBytes = if (interleaved) samples * bytes else bytes
+    val row = width * pixelBytes + 5
+    val samplePitch = if (interleaved) 0 else 64
+    val sampleStep = if (interleaved) bytes else samplePitch
     val base = BigInt(0x20000) + unit * 4096; val data = base + 60; val id = defaultIdentity
     words(
       put,
@@ -231,7 +236,7 @@ class TextureSampleExecuteUnitSpec extends AnyFlatSpec {
       16
     )
     for ((value, s) <- values.zipWithIndex; n <- 0 until bytes)
-      byte(data + s * samplePitch + row + bytes + n, ((value >> (8 * n)) & 255).toInt)
+      byte(data + s * sampleStep + row + pixelBytes + n, ((value >> (8 * n)) & 255).toInt)
   }
   it should "authorize ordinary sampler arrays through their immutable GXR1 bindings" in {
     simulate(
@@ -584,16 +589,19 @@ class TextureSampleExecuteUnitSpec extends AnyFlatSpec {
     simulate(new NativeShaderTextureUnit(GpuConfig(lanes = 4, warps = 2), stage)) { d =>
       val t = new Driver(d); roots(t.put, stage); t.clear()
       val format = ImageFormatReference.names.indexOf("R32UI")
-      val values = (0 until 4).map(s => BigInt(0x5000 + s))
-      installMS(t.put, t.byte, 0, format, values, stage)
-      for ((value, s) <- values.zipWithIndex) {
+      val values = Seq(0x5000, 0x7000).map(base => (0 until 4).map(s => BigInt(base + s)))
+      installMS(t.put, t.byte, 0, format, values(0), stage, interleaved = false)
+      installMS(t.put, t.byte, 1, format, values(1), stage, interleaved = true)
+      for (s <- 0 until 4; unit <- values.indices) {
+        val value = values(unit)(s)
+        val binding = Seq.fill(4)(BigInt(unit))
         t.parameters(Seq[BigInt](1, 1, 0, 0, 0, 0, s) ++ Seq.fill(9)(BigInt(0)))
-        t.issue(false, false, 0, Seq.fill(4)(BigInt(0)), Seq.fill(4)(BigInt(0)), integer = false, ms = true)
+        t.issue(false, false, 0, binding, Seq.fill(4)(BigInt(0)), ms = true)
         t.retire(false, false, Seq(value))
-        t.issue(true, false, 0, Seq.fill(4)(BigInt(0)), Seq.fill(4)(BigInt(0)), mask = 5, ms = true)
+        t.issue(true, false, 0, binding, Seq.fill(4)(BigInt(0)), mask = 5, ms = true)
         t.retire(true, false, Seq(value, previous(1), value, previous(3)))
       }
-      info(s"NATIVE_MULTISAMPLE_FETCH stage=$stage samples=${values.size} samplePitch=64 componentSelector=true")
+      info(s"NATIVE_MULTISAMPLE_FETCH stage=$stage samples=4 planar=true interleaved=true componentSelector=true")
     }
   }
   for (stage <- 0 to 1)
