@@ -333,3 +333,20 @@ python3 -B scripts/native_sample_owner_controller.py --public-gles-"$CASE" \
   --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
+
+## Native ETC2 and EAC through public GLES
+
+The pinned Mesa default GLES profile uploaded all ten core ETC2 and EAC
+formats through `glCompressedTexImage2D` in one 4×1 draw. Each original
+GEM contains two different compressed blocks. The shader samples linear
+and sRGB ETC2, punch-through and full alpha, and signed and unsigned EAC
+channels. The oracle checks the original compressed bytes, read-only
+Sv32 mappings, ten native sample instructions, four RGBA8 pixels, GNY2,
+GLES readback and acknowledged cleanup.
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `b2413f8b5` retired the
+draw in 76,509 service cycles. The producer source is `4cfe4b87a`.
+
+Use the public ASTC bridge setup with
+`native-gl-vertex --gles-etc2 {ipc}/profile.bin {ipc}` and run the controller
+with `--public-gles-etc2`.
