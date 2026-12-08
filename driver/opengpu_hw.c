@@ -98,13 +98,14 @@ static void opengpu_hw_record_fault_locked(struct opengpu_device *gpu,
                                             u32 expected_command_id,
                                             u32 expected_opcode,
                                             u32 status, u64 processed,
-                                            u64 expected)
+                                            u64 expected, u64 owner_cookie)
 {
     struct opengpu_fault_snapshot *fault = &gpu->hw.last_fault;
 
     fault->sequence++;
     if (!fault->sequence)
         fault->sequence++;
+    fault->owner_cookie = owner_cookie;
     fault->bytes_processed = processed;
     fault->expected_bytes = expected;
     fault->error = error;
@@ -150,7 +151,7 @@ void opengpu_hw_get_fault(struct opengpu_device *gpu,
  * (a hung engine or lower memory), the drain is abandoned and the device is
  * marked wedged so unified submissions fail with -EIO until it is reloaded.
  */
-static void opengpu_hw_unified_reset_request(struct opengpu_device *gpu)
+static void opengpu_hw_unified_reset_request(struct opengpu_device *gpu, u64 owner_cookie)
 {
     unsigned long flags;
 
@@ -158,6 +159,8 @@ static void opengpu_hw_unified_reset_request(struct opengpu_device *gpu)
         return;
 
     spin_lock_irqsave(&gpu->hw.fence_lock, flags);
+    if (!gpu->hw.reset_pending)
+        gpu->hw.reset_owner_cookie = owner_cookie;
     WRITE_ONCE(gpu->hw.reset_pending, true);
     opengpu_reg_write(gpu, GPU_REG_UCMD_RESET, GPU_UCMD_RESET_REQUEST);
     /* Abort disables the IRQ; re-enable it so the drain acknowledgement is
@@ -216,7 +219,7 @@ static void opengpu_reset_work(struct work_struct *work)
             OPENGPU_FAULT_RESET_ISSUED | OPENGPU_FAULT_RESET_TIMEOUT,
             gpu->hw.unified_command_id, gpu->hw.unified_opcode,
             gpu->hw.unified_command_id, gpu->hw.unified_opcode,
-            status, 0, 0);
+            status, 0, 0, gpu->hw.reset_owner_cookie);
         WRITE_ONCE(gpu->hw.wedged, true);
     }
     WRITE_ONCE(gpu->hw.reset_pending, false);
@@ -373,6 +376,7 @@ void opengpu_hw_abort(struct opengpu_device *gpu, int error)
 {
     struct dma_fence *unified, *companion;
     unsigned long unified_flags;
+    u64 owner_cookie = 0;
 
     /* Exclude a completion from arming new delayed work after cancellation. */
     spin_lock_irqsave(&gpu->hw.fence_lock, unified_flags);
@@ -397,6 +401,7 @@ void opengpu_hw_abort(struct opengpu_device *gpu, int error)
         u32 id = unified ? gpu->hw.unified_command_id : gpu->hw.companion_command_id;
         u32 opcode = unified ? gpu->hw.unified_opcode : GPU_UCMD_OP_KERNEL;
 
+        owner_cookie = gpu->hw.unified_owner_cookie;
         if (error == -ETIMEDOUT)
             fault_flags |= OPENGPU_FAULT_TIMEOUT;
         if (gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET)
@@ -404,7 +409,7 @@ void opengpu_hw_abort(struct opengpu_device *gpu, int error)
         opengpu_hw_record_fault_locked(
             gpu, error ?: -ECANCELED, fault_flags,
             id, opcode, id, opcode, 0, 0,
-            unified ? gpu->hw.unified_expected_bytes : 0);
+            unified ? gpu->hw.unified_expected_bytes : 0, owner_cookie);
     }
     if (unified) {
         dma_fence_set_error(unified, error ?: -ECANCELED);
@@ -424,7 +429,7 @@ void opengpu_hw_abort(struct opengpu_device *gpu, int error)
     if (companion)
         dma_fence_put(companion);
 
-    opengpu_hw_unified_reset_request(gpu);
+    opengpu_hw_unified_reset_request(gpu, owner_cookie);
     opengpu_hw_complete(gpu, error ?: -ECANCELED);
     spin_lock_irqsave(&gpu->hw.fence_lock, unified_flags);
     gpu->hw.aborting--;
@@ -437,6 +442,7 @@ static void opengpu_timeout_work(struct work_struct *work)
     struct opengpu_device *gpu;
     unsigned long flags;
     struct dma_fence *fence, *companion;
+    u64 owner_cookie = 0;
 
     hw = container_of(to_delayed_work(work), struct opengpu_hw,
                       timeout_work);
@@ -450,6 +456,7 @@ static void opengpu_timeout_work(struct work_struct *work)
         u32 id = fence ? gpu->hw.unified_command_id : gpu->hw.companion_command_id;
         u32 opcode = fence ? gpu->hw.unified_opcode : GPU_UCMD_OP_KERNEL;
 
+        owner_cookie = gpu->hw.unified_owner_cookie;
         /* Fence callbacks can start VM retirement before the reset write. */
         gpu->hw.aborting++;
         gpu->hw.unified_fence = NULL;
@@ -463,7 +470,7 @@ static void opengpu_timeout_work(struct work_struct *work)
         opengpu_hw_record_fault_locked(
             gpu, -ETIMEDOUT, fault_flags,
             id, opcode, id, opcode, 0, 0,
-            fence ? gpu->hw.unified_expected_bytes : 0);
+            fence ? gpu->hw.unified_expected_bytes : 0, owner_cookie);
         if (fence) {
             dma_fence_set_error(fence, -ETIMEDOUT);
             dma_fence_signal_locked(fence);
@@ -477,7 +484,7 @@ static void opengpu_timeout_work(struct work_struct *work)
     if (fence || companion) {
         /* The timed-out command may still be executing, so recover the
          * command path before the next submission. */
-        opengpu_hw_unified_reset_request(gpu);
+        opengpu_hw_unified_reset_request(gpu, owner_cookie);
         if (fence)
             dma_fence_put(fence);
         if (companion)
@@ -1130,7 +1137,7 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
         if (ret) {
             opengpu_hw_record_fault_locked(
                 gpu, ret, fault_flags, actual_id, actual_opcode,
-                command_id, opcode, actual_status, processed, expected_bytes);
+                command_id, opcode, actual_status, processed, expected_bytes, gpu->hw.unified_owner_cookie);
             if (native_valid) {
                 gpu->hw.last_fault.native = native;
                 gpu->hw.last_fault.native_valid = true;
@@ -1448,6 +1455,7 @@ static int opengpu_hw_unified_submit_locked(
         gpu->hw.unified_command_id = command_id;
         gpu->hw.unified_opcode = opcode;
         gpu->hw.unified_expected_bytes = expected_bytes;
+        gpu->hw.unified_owner_cookie = vm ? vm->owner_cookie : 0;
         gpu->hw.unified_completion_delay_ms = completion_delay_ms;
         if (companion) {
             gpu->hw.companion_fence = &companion->base;

@@ -23,6 +23,9 @@ static void compute_host_test_reset_peer(struct opengpu_device *gpu,const char *
  struct compute_mmio_state *m=compute_mmio_state(gpu);
  assert(test_cancelled_image_receipts && m->reset_active && m->reset_issued && !m->reset_busy_observed);
  assert(gpu->hw.reset_pending && gpu->hw.aborting==1 && !gpu->hw.unified_fence && m->kernel_waiting);
+ const u64 owner_cookie = compute_running->context->vm.owner_cookie;
+ assert(owner_cookie && gpu->hw.reset_owner_cookie == owner_cookie &&
+  gpu->hw.last_fault.owner_cookie == owner_cookie);
  assert(compute_running->hardware->error==-ECANCELED && dma_fence_is_signaled(compute_running->hardware));
  assert(!(m->regs[GPU_REG_UCMD_STATUS/4]&GPU_UCMD_STATUS_RESET_BUSY));
  assert(!(m->regs[GPU_REG_IRQ/4]&GPU_IRQ_ENABLE));

@@ -80,3 +80,13 @@ reset status requires the original command's context ownership to survive
 through fault retirement, with reset notifications retained independently
 for each affected context. The standalone context-robustness RTL owner
 and the Linux reset transport still need that connection.
+
+
+Unified submissions with a context VM now capture a driver-private owner
+cookie before the doorbell. The Linux fault snapshot and reset request
+retain this value after the active fence is detached. The cancellation
+preflight checks the cookie against the original context during the
+reset-BUSY handshake. The cookie is allocated independently of per-file
+IDs, command tags and ASIDs. Commands submitted without a context VM carry
+unknown ownership. Per-context notification delivery and the Mesa reset
+status callback remain pending.

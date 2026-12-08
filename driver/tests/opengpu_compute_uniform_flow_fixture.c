@@ -95,7 +95,7 @@ static int dma_fence_get_status(struct dma_fence *f) { return f->signaled?(f->er
 struct drm_gem_object { struct dma_resv *resv; void *vaddr; u64 dma_addr; size_t size; void *import_attach; int refs; };
 struct drm_gem_dma_object { void *vaddr; u64 dma_addr; };
 struct opengpu_resource_binding { struct drm_gem_object *object; u64 dma,va,size,offset; u32 type,flags; };
-struct opengpu_vm { bool enabled; u32 root; };
+struct opengpu_vm { bool enabled; u32 root; u64 owner_cookie; };
 struct drm_sched_entity { int unused; };
 struct drm_sched_fence { struct dma_fence finished; };
 struct drm_sched_job { struct drm_sched_fence *s_fence; struct dma_fence *waits[64]; unsigned wait_count; };
@@ -129,7 +129,7 @@ struct opengpu_device { struct {
     bool native_interleaved_multisample;
     u32 capabilities,compute_resource_flags,unified_command_id,unified_opcode,aborting;
     u32 unified_completion_delay_ms,active_completion_delay_ms;
-    u64 regs_size,unified_expected_bytes,fence_context,fence_seqno;
+    u64 regs_size,unified_expected_bytes,unified_owner_cookie,fence_context,fence_seqno;
     int submit_lock,fence_lock,timeout_work,completion_work,poll_work;
     struct dma_fence *unified_fence,*companion_fence,*active_fence;
     u32 companion_command_id;bool unified_pair;
@@ -351,8 +351,8 @@ static int opengpu_hw_invalidate_buffer_locked(struct opengpu_device *g,const st
 { assert(g->hw.submit_lock&&b&&b->cpu);g->invalidations++;return invalidate_error; }
 #include "uniform_hw.inc"
 #include "uniform_job.inc"
-static void opengpu_hw_record_fault_locked(struct opengpu_device *g,int error,u32 flags,u32 actual_id,u32 opcode,u32 expected_id,u32 expected_opcode,u32 status,u64 processed,u64 expected)
-{ assert(actual_id==expected_id&&opcode==expected_opcode&&processed==expected);g->hw.last_fault.error=error;g->hw.last_fault.flags=flags;g->hw.last_fault.status=status; }
+static void opengpu_hw_record_fault_locked(struct opengpu_device *g,int error,u32 flags,u32 actual_id,u32 opcode,u32 expected_id,u32 expected_opcode,u32 status,u64 processed,u64 expected,u64 owner_cookie)
+{ (void)owner_cookie;assert(actual_id==expected_id&&opcode==expected_opcode&&processed==expected);g->hw.last_fault.error=error;g->hw.last_fault.flags=flags;g->hw.last_fault.status=status; }
 static void cancel_delayed_work(int *w) { *w=0; }
 static void mod_delayed_work(void *q,int *w,u32 d) { (void)q;*w=(int)d; }
 #include "uniform_drain.inc"
@@ -906,8 +906,8 @@ int main(void)
     struct dma_resv resv[51]={0};struct drm_gem_object objects[51]={0};
     struct opengpu_resource_binding shader={.object=&objects[0],.dma=0x40000,.size=sizeof(code),.type=OPENGPU_RESOURCE_COMPUTE_SHADER};
     struct opengpu_resource_binding kernarg={.object=&objects[1],.dma=0x50000,.va=0x80000000,.size=4096,.type=OPENGPU_RESOURCE_COMPUTE_KERNARG};
-    struct opengpu_render_context context={.vm={true,0x80000111},.id=1,.refs=1};
-    struct opengpu_render_context second_context={.vm={true,0x80000222},.id=2,.refs=1};
+    struct opengpu_render_context context={.vm={.enabled=true,.root=0x80000111,.owner_cookie=71},.id=1,.refs=1};
+    struct opengpu_render_context second_context={.vm={.enabled=true,.root=0x80000222,.owner_cookie=72},.id=2,.refs=1};
     struct opengpu_file rf={.context=&context};struct drm_file file={.driver_priv=&rf};
     struct opengpu_device gpu={.hw={.capabilities=GPU_CAP_UNIFIED_COMMANDS|GPU_CAP_PROTECTED_VM_STATE,
         .compute_uniform_transport=true,.compute_local_limits={128,128,true}}};
