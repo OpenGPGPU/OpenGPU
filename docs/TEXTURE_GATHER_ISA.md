@@ -222,8 +222,11 @@ multisample-array fetch and unsigned stencil-array gather with an offset
 in one 4×4 draw. The independent Sv32 walk matched the four selected
 texels, view extents, read-only aliases and original code. Dynamic sampler
 arrays, mip attachments and the ordinary format cases passed regression
-preflight on the same profile. Device pixel and public GLES qualification
-remain pending. [EXT_texture_buffer](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_buffer.txt) · [OES multisample texture arrays](https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_storage_multisample_2d_array.txt) · [OES_texture_stencil8](https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_stencil8.txt)
+preflight on the same profile. The assertion-enabled dual-CU GSS6/GJP6
+model at `56286b415` replayed the same linked draw. The independent oracle
+matched all 4×4 RGBA32F output pixels, allocation guards, device retirement
+and context cleanup. Public GLES qualification remains pending.
+[EXT_texture_buffer](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_buffer.txt) · [OES multisample texture arrays](https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_storage_multisample_2d_array.txt) · [OES_texture_stencil8](https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_stencil8.txt)
 
 Build the original Mesa producer in the pinned Linux environment and
 generate the modeled `float-depth.bin` sample profile.

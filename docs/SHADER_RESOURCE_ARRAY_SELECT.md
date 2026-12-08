@@ -83,8 +83,12 @@ The RTL test checked both endpoints in a grouped fragment engine alongside
 the unbound slot, full-width index, invalid descriptor and divergent active
 lanes. It checked the subsequent fetch and reuse after rejection. The existing
 checked graphics and compute selector tests also passed. Shared-model pixel
-replay and public GLES qualification remain pending. Dynamic sampler indexing
-through the public EXT extension requires OpenGL ES 3.1 and ESSL 3.10.
+replays of indices 0 and 15 passed on the assertion-enabled dual-CU
+GSS6/GJP6 model at `56286b415`. Both original Mesa draws retained their
+protected sampler and uniform views and matched all 4×4 output pixels,
+allocation guards, device retirement and context cleanup. Public GLES
+qualification remains pending. Dynamic sampler indexing through the public
+EXT extension requires OpenGL ES 3.1 and ESSL 3.10.
 [EXT_gpu_shader5](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_gpu_shader5.txt)
 
 Build the sanitized Gallium producer in the pinned Mesa environment. The
