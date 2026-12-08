@@ -544,6 +544,8 @@ def main():
                       const='standalone stencil texture', help='verify original GLES standalone stencil texture and readback')
     mode.add_argument('--public-gles-stencil-clear', dest='public_gles_textures', action='store_const',
                       const='standalone stencil clear', help='verify a scissored stencil clear followed by texture readback')
+    mode.add_argument('--public-gles-stencil-array', dest='public_gles_textures', action='store_const',
+                      const='standalone stencil array', help='verify both layers of a GLES stencil texture array')
     mode.add_argument('--public-gles-border-textures', dest='public_gles_textures', action='store_const',
                       const='border textures',
                       help='replay normalized and unsigned integer OpenGL ES border textures')
@@ -656,6 +658,8 @@ def main():
             'standalone stencil texture': (verify_public_gles_stencil_draw, 'the original read-only stencil texture'),
             'standalone stencil clear': (partial(verify_public_gles_stencil_draw, scissored_clear=True),
                                          'the scissored stencil clear and preserved texels'),
+            'standalone stencil array': (partial(verify_public_gles_stencil_draw, array=True),
+                                         'both original read-only stencil layers'),
             'sixteen fragment textures': (verify_public_gles_texture_capacity_draw, 'all sixteen read-only texture views'),
             'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
             'native ASTC block modes': (partial(verify_public_gles_astc_draw, block_modes=True),

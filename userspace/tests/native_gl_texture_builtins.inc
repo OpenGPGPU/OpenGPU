@@ -109,6 +109,8 @@ static void close_public_texture_context(struct st_manager *manager, struct st_c
     no_leaks();
 }
 
+enum public_stencil_case { STENCIL_UPLOAD, STENCIL_CLEAR, STENCIL_ARRAY };
+
 static int submit_public_stencil_texture(unsigned long request, void *argument)
 {
     assert(request == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
@@ -127,23 +129,30 @@ static int submit_public_stencil_texture(unsigned long request, void *argument)
         const struct bo *buffer = &bos[entry->texels.handle];
         const unsigned bytes = entry->view.format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 ? 1 : 4;
         const unsigned pitch = 64;
-        assert(buffer->data && entry->texels.offset + pitch + 2 * bytes <= buffer->size);
+        const bool array = entry->view.layers == 2;
+        const unsigned layer_pitch = array ? 2 * pitch : 0;
+        assert((array || entry->view.layers == 1) && entry->view.levels[0].row_pitch == pitch &&
+               entry->view.levels[0].layer_pitch == layer_pitch);
+        assert(buffer->data && entry->texels.offset + layer_pitch + pitch + 2 * bytes <= buffer->size);
         const uint8_t *texels = buffer->data + entry->texels.offset + bytes - 1;
         assert(texels[0] == 3 && texels[bytes] == 7 &&
-               texels[pitch] == 11 && texels[pitch + bytes] == 23);
+               texels[pitch] == 11 && texels[pitch + bytes] == (array ? 19 : 23));
+        if (array)
+            assert(texels[layer_pitch] == 29 && texels[layer_pitch + bytes] == 47 &&
+                   texels[layer_pitch + pitch] == 67 && texels[layer_pitch + pitch + bytes] == 89);
     }
     public_texture_views[0] = entry->texels;
     public_texture_count = 1;
     return submit_public_textured_draw(draw);
 }
 
-static int public_stencil_texture(const char *path, const char *directory, bool scissored_clear)
+static int public_stencil_texture(const char *path, const char *directory, enum public_stencil_case stencil_case)
 {
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_stencil_texture);
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
     assert(extensions && strstr(extensions, "GL_OES_texture_stencil8 "));
-    if (!directory) {
+    if (!directory && stencil_case == STENCIL_CLEAR) {
         struct pipe_screen *screen = manager.screen;
         const struct pipe_resource template = {
             .target = PIPE_TEXTURE_2D_ARRAY,
@@ -164,25 +173,33 @@ static int public_stencil_texture(const char *path, const char *directory, bool 
         pipe_resource_reference(&resource, NULL);
     }
     GLuint texture, framebuffer;
-    static const GLubyte stencil[] = {3, 7, 11, 19};
+    static const GLubyte stencil[] = {3, 7, 11, 19, 29, 47, 67, 89};
+    const bool array = stencil_case == STENCIL_ARRAY;
+    const GLenum target = array ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
     glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
+    glBindTexture(target, texture);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_STENCIL_INDEX8, 2, 2, 0, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, stencil);
+    if (array)
+        glTexImage3D(target, 0, GL_STENCIL_INDEX8, 2, 2, 2, 0, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, stencil);
+    else
+        glTexImage2D(target, 0, GL_STENCIL_INDEX8, 2, 2, 0, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, stencil);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     assert(glGetError() == GL_NO_ERROR);
 
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+    if (array)
+        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, texture, 0, 1);
+    else
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, target, texture, 0);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     GLint bits;
     glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT,
                                            GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE, &bits);
     assert(bits == 8 && glGetError() == GL_NO_ERROR);
-    if (scissored_clear) {
+    if (stencil_case == STENCIL_CLEAR) {
         glEnable(GL_SCISSOR_TEST);
         glScissor(1, 1, 1, 1);
         glClearStencil(23);
@@ -190,14 +207,22 @@ static int public_stencil_texture(const char *path, const char *directory, bool 
         glDisable(GL_SCISSOR_TEST);
         assert(glGetError() == GL_NO_ERROR);
     }
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+    if (array)
+        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, 0, 0, 0);
+    else
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, target, 0, 0);
     const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 2);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
     const GLuint buffer = bind_gl_positions(gl_positions, sizeof(gl_positions), 4 * sizeof(float), 2);
-    const GLuint program = link_gl_program("#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}",
+    const GLuint program = link_gl_program("#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}", array ?
+        "#version 300 es\n precision highp float; precision highp usampler2DArray;"
+        "uniform usampler2DArray stencilImage; layout(location=0) out vec4 color;"
+        "void main(){int x=int(gl_FragCoord.x);"
+        "uint s=texelFetch(stencilImage,ivec3(x&1,int(gl_FragCoord.y),x>>1),0).r;"
+        "color=vec4(float(s)*(1.0/255.0),0.0,0.0,1.0);}" :
         "#version 300 es\n precision highp float; precision highp usampler2D;"
         "uniform usampler2D stencilImage; layout(location=0) out vec4 color;"
         "void main(){uint s=texelFetch(stencilImage,ivec2(gl_FragCoord.x*0.5,gl_FragCoord.y),0).r;"
@@ -214,8 +239,8 @@ static int public_stencil_texture(const char *path, const char *directory, bool 
         assert(glGetError() == GL_NO_ERROR);
         for (unsigned y = 0; y < 2; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
-                const GLubyte value = scissored_clear && y == 1 && x / 2 == 1 ?
-                    23 : stencil[2 * y + x / 2];
+                const unsigned index = array ? 4 * (x / 2) + 2 * y + x % 2 : 2 * y + x / 2;
+                const GLubyte value = stencil_case == STENCIL_CLEAR && index == 3 ? 23 : stencil[index];
                 const GLubyte expected[] = {value, 0, 0, 255};
                 assert(!memcmp(pixels[y][x], expected, sizeof(expected)));
             }
