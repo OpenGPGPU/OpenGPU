@@ -5,7 +5,7 @@ static struct {
     uint32_t context, active;
     unsigned begins, ends, resolves;
     bool fail_end;
-    unsigned attachmentless_samples;
+    unsigned attachmentless_samples, attachmentless_layers;
     struct {
         uint32_t target;
         bool ready;
@@ -192,6 +192,8 @@ static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
         const unsigned mode = frame->words[OPENGPU_NATIVE_LAYERED_FRAME_FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE_WORD];
         if (visibility_fixture.attachmentless_samples) {
             assert(mode <= 2 && (1u << mode) == visibility_fixture.attachmentless_samples);
+            assert(frame->words[OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_LAYERS_WORD] ==
+                   visibility_fixture.attachmentless_layers);
             const struct opengpu_native_frame_resource *views = (const void *)(uintptr_t)request->resources;
             assert(request->plan_count == 1 && visibility_fixture.active);
             const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
@@ -1037,26 +1039,38 @@ static void public_attachmentless_draw(GLuint attached, GLuint previous_program)
     glUseProgram(program);
     GLuint query;
     glGenQueries(1, &query);
-    const unsigned maximum = sample_live_directory ? 1 : 4;
-    for (unsigned samples = 1; samples <= maximum; samples *= 2) {
-        parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_SAMPLES, samples == 1 ? 0 : samples);
-        assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-        const unsigned before = sample_expected.submits;
-        visibility_fixture.attachmentless_samples = samples;
-        glBeginQuery(GL_SAMPLES_PASSED, query);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-        glEndQuery(GL_SAMPLES_PASSED);
-        GLuint result;
-        glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
-        assert(glGetError() == GL_NO_ERROR && result == WIDTH * HEIGHT * samples &&
-               sample_expected.submits == before + 1);
+    GLint max_layers;
+    glGetIntegerv(GL_MAX_FRAMEBUFFER_LAYERS, &max_layers);
+    assert(glGetError() == GL_NO_ERROR && max_layers == PUBLIC_ARRAY_LAYERS);
+    const unsigned layer_counts[] = {1, 2, PUBLIC_ARRAY_LAYERS};
+    const unsigned layer_cases = sample_live_directory ? 1 : ARRAY_SIZE(layer_counts);
+    const unsigned max_samples = sample_live_directory ? 1 : 4;
+    for (unsigned i = 0; i < layer_cases; ++i) {
+        const unsigned layers = layer_counts[i];
+        parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_LAYERS, layers);
+        visibility_fixture.attachmentless_layers = layers;
+        for (unsigned samples = 1; samples <= max_samples; samples *= 2) {
+            parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_SAMPLES, samples == 1 ? 0 : samples);
+            assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+            const unsigned before = sample_expected.submits;
+            visibility_fixture.attachmentless_samples = samples;
+            glBeginQuery(GL_SAMPLES_PASSED, query);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glEndQuery(GL_SAMPLES_PASSED);
+            GLuint result;
+            glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
+            assert(glGetError() == GL_NO_ERROR && result == WIDTH * HEIGHT * samples &&
+                   sample_expected.submits == before + 1);
+        }
     }
+    parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_LAYERS, max_layers + 1);
+    assert(glGetError() == GL_INVALID_VALUE);
     visibility_fixture.attachmentless_samples = 0;
     glDeleteQueries(1, &query);
     glUseProgram(previous_program);
     glDeleteProgram(program);
     puts(sample_live_directory ? "Mesa attachmentless device visibility: PASS" :
-         "Mesa attachmentless 1x/2x/4x submissions and modeled visibility: PASS");
+         "Mesa attachmentless 1/2/256-layer submissions and modeled visibility: PASS");
     glBindFramebuffer(GL_FRAMEBUFFER, attached);
     glDeleteFramebuffers(1, &framebuffer);
 }

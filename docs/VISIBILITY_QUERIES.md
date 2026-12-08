@@ -216,6 +216,13 @@ export mask, with no image or resolve resource. The CPU peer returned the
 expected samples-passed count for each draw. The fixture supplies the
 attachmentless capability locally.
 
+The pinned Mesa OpenGL 2.1 context also passed the host preflight with 1,
+2 and 256 layers at each sample count. The Gallium submission preserved the
+layer count and omitted all image and resolve resources. Mesa rejected a
+257-layer request. This test used the fixture's capability and CPU peer.
+Device visibility and layer selection for these multilayer draws remain
+pending.
+
 A separate four-CU native binned AXI simulation retired 1×, 2× and 4×
 attachmentless frames. The GPU's 64-bit counts matched the independent
 triangle coverage reference for two draws per frame. The fixture checked
