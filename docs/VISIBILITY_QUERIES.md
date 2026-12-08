@@ -220,8 +220,17 @@ A separate four-CU native binned AXI simulation retired 1×, 2× and 4×
 attachmentless frames. The GPU's 64-bit counts matched the independent
 triangle coverage reference for two draws per frame. The fixture checked
 all query record words and observed no access to the attachment memory
-range. Production capability discovery and device replay of the original
-Mesa draws remain pending.
+range.
+
+The original Mesa 22.3.6 4×4, 1× draw also passed complete query replay on
+the assertion-enabled dual-CU GSS6/GJP6 RTL at `b2413f8b5`, with the
+visibility executor relinked against that model. The device counted 16
+samples under the same Linux VM as the original draw. The original
+programs, vertices, attachmentless frame, GNY2, and DMA guards matched.
+Mesa returned 16 from `glGetQueryObjectuiv` after 22,199 draw service cycles
+and acknowledged owner and context cleanup. The Mesa fixture supplies the
+attachmentless capability locally. Default GLES capability discovery
+remains pending.
 
 Build the public producer as above and use the modeled `float-depth.bin`
 profile from the [public depth setup](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments).
@@ -230,6 +239,18 @@ profile from the [public depth setup](SAMPLE_RATE_SHADING.md#public-opengl-float
 "$OUT/producer/native-gl-vertex" --attachmentless-preflight "$OUT/float-depth.bin"
 sbt -batch -Dopengpu.productQualification=0 \
   'Test / testOnly opengpu.graphics.NativeVisibilityQueryBinnedHostAxiSpec -- -z "publish native visibility without framebuffer attachments"'
+```
+
+For the live device replay, build the public GL producer and the compatible
+shared executor. Set `BRIDGE` to the Docker argv JSON that starts
+`native-gl-vertex --attachmentless-live {ipc}/profile.bin {ipc}`. Use the
+same container name in the controller and bridge.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-attachmentless \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
 ### Completion and VM ownership
