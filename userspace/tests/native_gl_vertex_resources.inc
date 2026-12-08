@@ -561,6 +561,7 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 #include "native_gl_advanced_blend.inc"
 #include "native_gl_visibility.inc"
 #include "native_gl_texture_builtins.inc"
+#include "native_gl_debug.inc"
 
 enum { PUBLIC_FEEDBACK_BYTES = 512, PUBLIC_FEEDBACK_FIRST = 64, PUBLIC_FEEDBACK_SECOND = 320,
        PUBLIC_FEEDBACK_THIRD = 448 };
@@ -785,6 +786,8 @@ int main(int argc, char **argv)
 #endif
     if (argc == 3 && !strcmp(argv[1], "--sample-extension-preflight"))
         return public_sample_extension_preflight(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "--debug-object-preflight"))
+        return public_debug_object_preflight(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--visibility-preflight"))
         return public_visibility_preflight(argv[2], false, NULL);
     if (argc == 3 && !strcmp(argv[1], "--attachmentless-preflight"))

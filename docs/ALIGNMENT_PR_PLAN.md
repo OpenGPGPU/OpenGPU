@@ -651,6 +651,16 @@ Mesa 将无附件帧缓冲的层数上限取自屏幕的纹理数组层数，当
 并核对版本、扩展及各阶段资源上限。GLES 3.2 还须通过片元 image、SSBO 和原子计数器
 的原 API 提交与结果验证，以及 P13–P31 中对应的扩展合同。
 
+P31 的默认 Mesa GLES 公开 API 预检已覆盖 `KHR_debug` 的同步 callback、ID 过滤、
+debug group 过滤作用域、日志容量及短缓冲区读回。原 Gallium buffer 的标签通过了
+读取、截断、清除和删除后拒绝检查。驱动诊断消息、reset cause 和 robustness 的
+整机端到端验证仍待完成。用[浮点深度预检](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
+的 Mesa producer 和 `float-depth.bin` 复现。
+
+```sh
+"$OUT/producer/native-gl-vertex" --debug-object-preflight "$OUT/float-depth.bin"
+```
+
 ## 性能、物理与最终验收
 
 | 编号 | PR 范围 | 验收条件 | 依赖 | 当前状态 / PR |
