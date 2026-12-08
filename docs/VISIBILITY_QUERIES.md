@@ -206,8 +206,13 @@ attachments at 1×, 2× and 4× using a fragment shader with no color exports.
 The protected submission carried the requested sample mode and a zero color
 export mask, with no image or resolve resource. The CPU peer returned the
 expected samples-passed count for each draw. The fixture supplies the
-attachmentless capability locally. Production capability discovery and
-device query retirement for these draws remain pending.
+attachmentless capability locally.
+
+A separate four-CU native binned AXI simulation retired one 1× and one 4×
+attachmentless frame. The GPU returned the expected Boolean visibility
+records, with no access to the attachment memory range. Production
+capability discovery and device replay of the original Mesa draws remain
+pending.
 
 Build the public producer as above and use the modeled `float-depth.bin`
 profile from the [public depth setup](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments).
