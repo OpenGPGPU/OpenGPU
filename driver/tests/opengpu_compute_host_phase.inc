@@ -181,28 +181,28 @@ int compute_host_phase_invalidate(struct compute_host_session *s,const struct dr
  s->head=s->tail=NULL;s->queued=0;
  return m->cleanup_error?m->cleanup_error:0;
 }
-int compute_host_capture_draw_publication(struct compute_host_session *s,const struct drm_opengpu_invalidate *request,
-                                         const char *path)
+int compute_host_publish_draw_arguments(struct compute_host_session *s,const struct drm_opengpu_invalidate *request)
 {
- if(!s || !request || !path || !s->draw_arguments || s->draw_publication || !s->phase_readback ||
+ if(!s || !request || !s->draw_arguments || s->draw_publication || !s->phase_readback ||
     !s->observed || s->completion_error || !s->head || s->head!=s->tail || s->queued!=1 ||
     request->context_id!=s->context_id)return -EBUSY;
  struct compute_mmio_state *m=compute_mmio_state(&s->gpu);
- if(m->cleanup_active || m->cleanup_done || m->cleanup_error)return -EBUSY;
+ if(!m->cleanup_active || m->phase_cleanup || m->cleanup_done || m->cleanup_error)return -EBUSY;
  int error=compute_host_check_publication(s,request);if(error)return error;
- const size_t first=m->count;
- compute_running=s;struct drm_opengpu_invalidate copy=*request;
+ /* The scheduler orders ordinary invalidation after the producer's full
+  * retirement fence. Revoke the finished job before enqueueing publication. */
+ compute_running=s;
+ opengpu_sched_free_job(s->head);
+ if(s->gpu.hw.wedged || m->cleanup_error)return -EIO;
+ s->head=s->tail=NULL;s->queued=0;dma_fence_put(s->hardware);s->hardware=NULL;
+ struct drm_opengpu_invalidate copy=*request;
  error=opengpu_compute_invalidate_ioctl(&s->drm,&copy,&s->file);if(error)return error;
- struct drm_sched_job *publication=s->tail;
- assert(publication && s->head->next==publication && s->queued==2);
- error=compute_host_run_publication(s,publication);if(error)return error;
- opengpu_sched_free_job(publication);
- s->head->next=NULL;s->tail=s->head;s->queued=1;
+ assert(s->head && s->head==s->tail);
+ error=compute_host_run_publication(s,s->head);if(error)return error;
+ opengpu_sched_free_job(s->head);
+ s->head=s->tail=NULL;s->queued=0;
  if(m->cleanup_error)return m->cleanup_error;
- char *temporary=NULL;FILE *f=compute_mmio_file(path,&temporary);if(!f)return -EIO;
- fwrite("OGCPC001",1,8,f);compute_mmio_le(f,m->count-first,4);
- compute_mmio_actions(f,m,first);
- error=compute_mmio_close(f,path,temporary);
+ error=compute_mmio_cleanup_sync(&s->gpu);
  if(!error)s->draw_publication=true;
  return error;
 }

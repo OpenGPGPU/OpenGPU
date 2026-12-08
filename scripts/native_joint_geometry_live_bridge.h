@@ -33,8 +33,7 @@ void native_compute_job_finish(struct compute_host_session *, const char *direct
 #ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
 void native_indirect_arguments_ready(struct compute_host_session *, const char *, unsigned);
 void native_indirect_arguments_import(struct compute_host_session *, const char *);
-int native_indirect_arguments_publish(struct compute_host_session *, const char *,
-                                     const struct drm_opengpu_invalidate *);
+void native_indirect_compute_finish(struct compute_host_session *, const char *);
 #endif
 #endif
 

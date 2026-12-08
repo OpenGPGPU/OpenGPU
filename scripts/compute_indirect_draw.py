@@ -54,7 +54,6 @@ def run_indirect_draw(bridge, executor, session, timeout, layout, sample_profile
         atomic(dispatch / 'returned.bytes', actual_originals)
         atomic(dispatch / 'record-0.retired.response', response)
         atomic(dispatch / 'IMPORT_ARGUMENTS', b'OGCDA001')
-        wait_file(dispatch / 'publication.observed', bridge, running, timeout)
         atomic(dispatch / 'BEGIN_CLEANUP', compute.cleanup_authorization())
         compute.checked_cleanup(live_json(dispatch / 'cleanup.json'))
         atomic(dispatch / 'FINAL_RESPONSE', b'OGCMOK01\x01\x00\x00\x00')

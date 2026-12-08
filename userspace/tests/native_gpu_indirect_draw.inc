@@ -100,7 +100,7 @@ static bool gpu_indirect_ioctl(unsigned long request, void *argument, int *error
             return false;
         assert(!gpu_indirect.published && publish->handle == gpu_indirect.arguments &&
                !publish->offset && publish->bytes == 8192);
-        *error = native_indirect_arguments_publish(gpu_indirect.host, gpu_indirect.directory, publish);
+        *error = compute_host_publish_draw_arguments(gpu_indirect.host, publish);
         if (!*error) {
             int32_t status;
             assert(!compute_host_sync_status(gpu_indirect.host, publish->out_syncobj, &status) && status == 1);
@@ -113,7 +113,7 @@ static bool gpu_indirect_ioctl(unsigned long request, void *argument, int *error
         if (!gpu_indirect.syncobj)
             return false;
         assert(gpu_indirect.published && !gpu_indirect.retired);
-        native_compute_job_finish(gpu_indirect.host, gpu_indirect.directory);
+        native_indirect_compute_finish(gpu_indirect.host, gpu_indirect.directory);
         gpu_indirect.retired = true;
         return false;
     case DRM_IOCTL_OPENGPU_CONTEXT_DESTROY: {
