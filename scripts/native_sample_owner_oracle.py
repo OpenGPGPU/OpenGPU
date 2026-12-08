@@ -1474,14 +1474,15 @@ def verify_public_gles_texture_capacity_draw(initial, returned, description, pro
 
 
 def verify_public_gles_astc_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                *, owner_profile, matrix=False, srgb=False, etc2=False):
+                                *, owner_profile, matrix=False, srgb=False, etc2=False, block_modes=False):
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=1)
     ident = GALLIUM_SAMPLE_IDENTITY
     footprints = ((4, 4), (5, 4), (5, 5), (6, 5), (6, 6), (8, 5), (8, 6),
                   (8, 8), (10, 5), (10, 6), (10, 8), (10, 10), (12, 10), (12, 12))
-    if etc2:
+    if etc2 or block_modes:
         from native_joint_geometry_mesa_oracle import compressed_format_texel
+    if etc2:
         footprints = ((4, 4),) * 10
     elif not matrix:
         footprints = footprints[:1]
@@ -1500,7 +1501,8 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         require(binding[:10] == (0x47584201, 64, 1, *ident, 1, slot, slot, slot) and not any(binding[10:]),
                 'GLES ASTC selected a different protected texture')
         image = struct.unpack('<32I', space.read(root[11] + slot * 128, 128))
-        fmt, width = (54 + slot if etc2 else 65 + 2 * slot + srgb), 2 * block_width
+        fmt = 54 + slot if etc2 else 65 + 2 * slot + srgb
+        width = 16 if block_modes else 2 * block_width
         require(image[:15] == (0x47584901, 128, 1, *ident, slot, 0, fmt, 0, 0, width, height, 1, 1),
                 'GLES upload lost the native ASTC format or extent')
         base = image[15]
@@ -1515,6 +1517,16 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
                 weight = 68 if slot == 9 else 17 << (slot % 4)
                 for pixel in range(2 * block, 2 * block + 2):
                     expected[4 * pixel + slot // 4] += value * weight
+        elif block_modes:
+            blocks = bytearray()
+            expected = []
+            for index in range(2):
+                _, _, data, rgba = compressed_format_texel(fmt, index)
+                blocks.extend(data)
+                expected.extend(round(channel * 255) for channel in rgba)
+            blocks.extend(bytes(16))
+            blocks.extend(bytes.fromhex('fcffffffffffffff2020a0a00000ffff'))
+            expected.extend((255, 0, 255, 255) * 2)
         elif matrix:
             blocks = bytearray()
             for block in range(2):
@@ -1530,7 +1542,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         level = struct.unpack('<32I', space.read(image[19], 128))
         require(image[16:18] == (base + len(blocks), 0) and
                 level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + len(blocks), 0,
-                               base, width, height, 1, 1, 64, 0) and level[24] == len(blocks) // 2 and
+                               base, width, height, 1, 1, 64, 0) and level[24] == len(blocks) // (4 if block_modes else 2) and
                 view['bytes'] == len(blocks) and view['offset'] + len(blocks) <= size and
                 space.physical(base, len(blocks)) == source + view['offset'] and source not in sources and
                 all(end <= source or start >= source + size for start, end in writable) and

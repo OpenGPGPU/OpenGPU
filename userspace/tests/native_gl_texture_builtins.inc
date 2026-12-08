@@ -311,7 +311,7 @@ static const unsigned astc_footprints[][2] = {
     {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12},
 };
 static unsigned public_astc_count = 1;
-static bool public_astc_srgb, public_texture_etc2;
+static bool public_astc_srgb, public_texture_etc2, public_astc_block_modes;
 
 static int submit_public_astc(unsigned long ioctl, void *argument)
 {
@@ -326,9 +326,9 @@ static int submit_public_astc(unsigned long ioctl, void *argument)
         const struct drm_opengpu_joint_texture_binding *entry = &entries[slot].binding;
         const unsigned format = public_texture_etc2 ? OPENGPU_TEXTURE_FORMAT_RGB8_ETC2 + slot :
             OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR + 2 * slot + public_astc_srgb;
-        const unsigned width = public_texture_etc2 ? 8 : 2 * astc_footprints[slot][0];
+        const unsigned width = public_astc_block_modes ? 16 : public_texture_etc2 ? 8 : 2 * astc_footprints[slot][0];
         const unsigned height = public_texture_etc2 ? 4 : astc_footprints[slot][1];
-        const unsigned bytes = 2 * opengpu_compute_texture_formats[format].block_bytes;
+        const unsigned bytes = (public_astc_block_modes ? 4 : 2) * opengpu_compute_texture_formats[format].block_bytes;
         assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && entry->unit == slot &&
                !entries[slot].border_flags && entry->view.format == format &&
                entry->view.width == width && entry->view.height == height && entry->view.level_count == 1 &&
@@ -339,8 +339,12 @@ static int submit_public_astc(unsigned long ioctl, void *argument)
     return submit_public_textured_draw(request);
 }
 
-static int public_gles_astc(const char *path, const char *directory, bool subimage)
+enum public_astc_recipe { ASTC_VOID_EXTENT, ASTC_SUBIMAGE, ASTC_BLOCK_MODES };
+
+static int public_gles_astc(const char *path, const char *directory, enum public_astc_recipe recipe)
 {
+    const bool subimage = recipe == ASTC_SUBIMAGE;
+    public_astc_block_modes = recipe == ASTC_BLOCK_MODES;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_astc);
     assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_texture_compression_astc_ldr "));
@@ -360,10 +364,20 @@ static int public_gles_astc(const char *path, const char *directory, bool subima
     const PFNGLCOMPRESSEDTEXIMAGE2DPROC upload =
         (PFNGLCOMPRESSEDTEXIMAGE2DPROC)_glapi_get_proc_address("glCompressedTexImage2D");
     assert(upload);
-    GLubyte blocks[2][16];
-    memcpy(blocks[0], public_astc_blocks[0], sizeof(blocks[0]));
-    memcpy(blocks[1], public_astc_blocks[subimage ? 0 : 1], sizeof(blocks[1]));
-    upload(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGBA_ASTC_4x4_KHR, 8, 4, 0, sizeof(blocks), blocks);
+    GLubyte blocks[4][16] = {{0}};
+    if (public_astc_block_modes) {
+        compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 0, blocks[0]);
+        compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 1, blocks[1]);
+        /* Block 2 has an illegal zero header. Block 3 is an HDR void extent. */
+        memcpy(blocks[3], public_astc_blocks[0], sizeof(blocks[3]));
+        blocks[3][1] |= 2;
+    } else {
+        memcpy(blocks[0], public_astc_blocks[0], sizeof(blocks[0]));
+        memcpy(blocks[1], public_astc_blocks[subimage ? 0 : 1], sizeof(blocks[1]));
+    }
+    const unsigned block_count = public_astc_block_modes ? 4 : 2;
+    upload(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGBA_ASTC_4x4_KHR,
+           4 * block_count, 4, 0, block_count * sizeof(blocks[0]), blocks);
     assert(glGetError() == GL_NO_ERROR);
     if (subimage) {
         const PFNGLCOMPRESSEDTEXSUBIMAGE2DPROC update =
@@ -394,10 +408,17 @@ static int public_gles_astc(const char *path, const char *directory, bool subima
         GLubyte pixels[WIDTH][4];
         glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         assert(glGetError() == GL_NO_ERROR);
-        for (unsigned x = 0; x < WIDTH; ++x) {
-            const GLubyte *block = public_astc_blocks[x / 2];
-            const GLubyte expected[] = {block[8], block[10], 0, 255};
-            assert(!memcmp(pixels[x], expected, sizeof(expected)));
+        if (public_astc_block_modes) {
+            const GLubyte expected[WIDTH][4] = {
+                {34, 124, 186, 224}, {237, 57, 97, 178}, {255, 0, 255, 255}, {255, 0, 255, 255},
+            };
+            assert(!memcmp(pixels, expected, sizeof(expected)));
+        } else {
+            for (unsigned x = 0; x < WIDTH; ++x) {
+                const GLubyte *block = public_astc_blocks[x / 2];
+                const GLubyte expected[] = {block[8], block[10], 0, 255};
+                assert(!memcmp(pixels[x], expected, sizeof(expected)));
+            }
         }
     }
     glUseProgram(0);
@@ -407,7 +428,8 @@ static int public_gles_astc(const char *path, const char *directory, bool subima
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
-    printf("Default OpenGL ES native ASTC%s %s.\n", subimage ? " subimage" : "",
+    const char *label = public_astc_block_modes ? " block modes" : subimage ? " subimage" : "";
+    printf("Default OpenGL ES native ASTC%s %s.\n", label,
         directory ? "completed with device readback" : "passed original compressed submission");
     return 0;
 }
