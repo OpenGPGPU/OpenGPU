@@ -1429,6 +1429,10 @@ def verify_public_gles_texture_capacity_draw(initial, returned, description, pro
     height = 1  # Each of the four pixels exercises a different source coordinate.
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=height)
+    samples = [word for word, in struct.iter_unpack('<I', programs[1])
+               if word & 0xfe00007f == (4 << 26) | (1 << 25) | 0x2b]
+    require(len(samples) == 16 and not any(word & 0x7000 for word in samples),
+            'GLES capacity shader must consume only red from each of its sixteen views')
     ident = GALLIUM_SAMPLE_IDENTITY
     bindings = root_va + 128
     images = bindings + 16 * 64

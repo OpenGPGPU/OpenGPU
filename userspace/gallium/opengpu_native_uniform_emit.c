@@ -21,6 +21,7 @@ enum fragment_interpolation_mode {
     interpolation_offset = 3,
 };
 enum { SAMPLER_ADDRESS_VECTOR = 31 };
+enum { native_token_limit = 4096 };
 
 enum { fragment_keep_register = 1 };
 
@@ -230,7 +231,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
     bool color_property = false;
     struct tgsi_header h; struct tgsi_processor p;
     memcpy(&h, t, 4); memcpy(&p, t + 1, 4);
-    if (h.HeaderSize != 2 || !h.BodySize || h.BodySize > 4096 || p.Padding ||
+    if (h.HeaderSize != 2 || !h.BodySize || h.BodySize > native_token_limit || p.Padding ||
         p.Processor != (stage ? PIPE_SHADER_FRAGMENT : PIPE_SHADER_VERTEX)) return -1;
     for (unsigned pos = 2, end = 2 + h.BodySize; pos < end;) {
         struct tgsi_token token; memcpy(&token, t + pos, 4);
@@ -866,7 +867,65 @@ static void fragment_quad_difference(struct build *b, unsigned to, unsigned valu
     word(b, vec(0x02, 1, to, to, 29));                /* vfsub.vv */
 }
 
-static int instruction(struct build *b, const struct tgsi_full_instruction *in)
+static bool ordinary_sample_result(const struct tgsi_full_instruction *in)
+{
+    const unsigned op = in->Instruction.Opcode;
+    return in->Instruction.Texture && (opengpu_checked_texture_function(op) == 4 ||
+        op == TGSI_OPCODE_TXD || op == TGSI_OPCODE_TXB || op == TGSI_OPCODE_TXB2);
+}
+
+/* The admitted program is straight-line. Follow each TEMP component up to
+ * its next write to identify which results of an ordinary sample are used.
+ * ALU operands use the destination mask; texture coordinates, interpolation
+ * arguments and discard predicates may consume other components. */
+static int observe_sample_components(const struct tgsi_token *tokens, uint8_t *observed)
+{
+    struct tgsi_parse_context parse;
+    uint16_t pending[32][4] = {{0}};
+    if (tgsi_parse_init(&parse, tokens) != TGSI_PARSE_OK)
+        return -1;
+    while (!tgsi_parse_end_of_tokens(&parse)) {
+        const unsigned position = parse.Position;
+        tgsi_parse_token(&parse);
+        if (parse.FullToken.Token.Type != TGSI_TOKEN_TYPE_INSTRUCTION)
+            continue;
+        const struct tgsi_full_instruction *in = &parse.FullToken.FullInstruction;
+        const struct tgsi_instruction *insn = &in->Instruction;
+        const struct tgsi_dst_register *dst = &in->Dst[0].Register;
+        const unsigned op = insn->Opcode;
+        const bool special = insn->Texture || !insn->NumDstRegs || op == TGSI_OPCODE_UARL ||
+            op == TGSI_OPCODE_INTERP_CENTROID || op == TGSI_OPCODE_INTERP_SAMPLE || op == TGSI_OPCODE_INTERP_OFFSET;
+        const unsigned mask = special ? 15u : dst->WriteMask;
+        for (unsigned i = 0; i < insn->NumSrcRegs; ++i) {
+            const struct tgsi_src_register *src = &in->Src[i].Register;
+            if (src->File != TGSI_FILE_TEMPORARY || (unsigned)src->Index >= 32)
+                continue;
+            const unsigned swizzles[] = {src->SwizzleX, src->SwizzleY, src->SwizzleZ, src->SwizzleW};
+            for (unsigned c = 0; c < 4; ++c) if (mask & (1u << c)) {
+                const unsigned component = swizzles[c];
+                observed[pending[src->Index][component]] |= 1u << component;
+            }
+        }
+        if (insn->Texture) {
+            for (unsigned i = 0; i < in->Texture.NumOffsets; ++i) {
+                const struct tgsi_texture_offset *offset = &in->TexOffsets[i];
+                if (offset->File != TGSI_FILE_TEMPORARY || (unsigned)offset->Index >= 32)
+                    continue;
+                observed[pending[offset->Index][offset->SwizzleX]] |= 1u << offset->SwizzleX;
+                observed[pending[offset->Index][offset->SwizzleY]] |= 1u << offset->SwizzleY;
+            }
+        }
+        if (insn->NumDstRegs && dst->File == TGSI_FILE_TEMPORARY && (unsigned)dst->Index < 32) {
+            const unsigned definition = ordinary_sample_result(in) ? position : 0;
+            for (unsigned c = 0; c < 4; ++c)
+                if (dst->WriteMask & (1u << c)) pending[dst->Index][c] = definition;
+        }
+    }
+    tgsi_parse_free(&parse);
+    return 0;
+}
+
+static int instruction(struct build *b, const struct tgsi_full_instruction *in, unsigned observed)
 {
     unsigned op = in->Instruction.Opcode; if (op == TGSI_OPCODE_END) return 1;
     if (op == TGSI_OPCODE_KILL || op == TGSI_OPCODE_KILL_IF)
@@ -902,8 +961,15 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     unsigned declared = dst->File == TGSI_FILE_TEMPORARY ? b->temp_decl[i] :
         dst->File == TGSI_FILE_OUTPUT ? b->output_decl[i] : 0;
     if (mask & ~declared) return -1;
-    if (in->Instruction.Texture && texture_instruction(b, in, mask))
-        return -1;
+    if (in->Instruction.Texture) {
+        unsigned fetch_mask = mask;
+        if (b->direct_textures && dst->File == TGSI_FILE_TEMPORARY && ordinary_sample_result(in)) {
+            mask &= observed;
+            /* Even a discarded result must exercise the declared binding. */
+            fetch_mask = mask ? mask : 1u << __builtin_ctz(fetch_mask);
+        }
+        if (texture_instruction(b, in, fetch_mask)) return -1;
+    }
     switch (op) {
     case TGSI_OPCODE_TEX: case TGSI_OPCODE_TEX2: case TGSI_OPCODE_TXL: case TGSI_OPCODE_TXL2:
     case TGSI_OPCODE_TXB: case TGSI_OPCODE_TXB2: case TGSI_OPCODE_TXF:
@@ -1032,6 +1098,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     uint32_t *interpolation_version, bool force_joint_sample_interpolation)
 {
     struct build b = {.payload_offset = -1}; struct tgsi_parse_context parse; int ended = 0;
+    uint8_t observed[native_token_limit + 2] = {0};
     unsigned observed_blend_modes = 0;
     if (!tokens || !layout || !out || layout->stage > 1 || !layout->capacity ||
         layout->attributes > 16 || layout->varyings > 16 || layout->colors > 4 ||
@@ -1043,6 +1110,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
             fragment_interpolation, ordinary != NULL, ordinary ? &b.broadcast_color : NULL)) return -1;
     b.layout = *layout; b.next = 2;b.v2=v2; b.texture=texture;
     b.direct_textures = ordinary && texture;
+    if (b.direct_textures && observe_sample_components(tokens, observed)) return -1;
     b.geometry_pixel_mask = v2 && v2->abi_version == 10;
     b.fragment_interpolation=fragment_interpolation;
     b.ordinary_screen_linear=ordinary&&fragment_interpolation;
@@ -1055,7 +1123,9 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     word(&b, 0x00249293u); /* x5 = 4*trusted physical task capacity */
     if (tgsi_parse_init(&parse, tokens) != TGSI_PARSE_OK) return -1;
     while (!tgsi_parse_end_of_tokens(&parse)) {
-        int ret = 0; if (ended) { b.failed = 1; break; } tgsi_parse_token(&parse);
+        int ret = 0; if (ended) { b.failed = 1; break; }
+        const unsigned position = parse.Position;
+        tgsi_parse_token(&parse);
         switch (parse.FullToken.Token.Type) {
         case TGSI_TOKEN_TYPE_DECLARATION: ret = declaration(&b, &parse.FullToken.FullDeclaration); break;
         case TGSI_TOKEN_TYPE_IMMEDIATE:
@@ -1077,7 +1147,8 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
             }else if (parse.FullToken.FullProperty.u[0].Data != next_stage) ret = -1;
             break;
         case TGSI_TOKEN_TYPE_INSTRUCTION:
-            ret = instruction(&b, &parse.FullToken.FullInstruction); if (ret == 1) { ended = 1; ret = 0; } break;
+            ret = instruction(&b, &parse.FullToken.FullInstruction, observed[position]);
+            if (ret == 1) { ended = 1; ret = 0; } break;
         default: ret = -1;
         }
         if (ret < 0) { b.failed = 1; break; }
