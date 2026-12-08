@@ -249,7 +249,7 @@ struct compute_host_session {
  struct dma_fence *hardware;bool prepared_execution;
  unsigned queued;int wait_error,copy_error,submit_error;
  struct compute_writable_range *captured_writable;unsigned captured_writable_count;
- bool phase_readback,phase_job_freed,retained_execution;
+ bool phase_readback,phase_job_freed,retained_execution,draw_arguments,draw_publication;
  bool phase_original_pinned[512];
  u32 phase_context,phase_epoch,phase_command,phase_opcode;
 };
@@ -422,6 +422,12 @@ int compute_host_enable_sample_profile(struct compute_host_session *s,
 
 struct compute_host_session *compute_host_open_indirect(const struct compute_host_profile_word *words,size_t count)
 {return compute_host_initialize(false,true,words,count);}
+struct compute_host_session *compute_host_open_draw_arguments(const struct compute_host_profile_word *words,size_t count)
+{
+ struct compute_host_session *s=compute_host_open(words,count);
+ if(s)s->draw_arguments=true;
+ return s;
+}
 int compute_host_allocation_base(uint64_t physical)
 {
  if(!physical || (physical&4095) || physical>UINT32_MAX)return -EINVAL;
@@ -492,6 +498,11 @@ int compute_host_original_physical(struct compute_host_session *s,uint32_t handl
 {struct compute_original *o=s && handle<512?s->render.originals[handle]:NULL;
  if(!o || !o->refs || !physical || !bytes)return -ENOENT;
  *physical=o->gem.dma_addr;*bytes=o->gem.base.size;return 0;}
+int compute_host_original_refcount(const struct compute_host_session *s,uint32_t handle)
+{
+ const struct compute_original *o=s && handle<512?s->render.originals[handle]:NULL;
+ return o?(int)o->refs:-ENOENT;
+}
 int compute_host_bind(struct compute_host_session *s,const struct drm_opengpu_resource *binding)
 {if(!s || !binding || s->exported)return -EBUSY;
  struct drm_opengpu_resource copy=*binding;return opengpu_compute_resource_bind_ioctl(&s->drm,&copy,&s->file);}

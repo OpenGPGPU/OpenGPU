@@ -24,9 +24,18 @@ struct compute_host_session;
 struct compute_host_session *native_rendered_compute_open(const char *profile);
 void native_rendered_compute_capture(struct compute_host_session *, const char *directory,
     unsigned input, unsigned output, unsigned samples);
-int native_rendered_compute_retire(struct compute_host_session *, const char *directory);
-void native_rendered_compute_finish(struct compute_host_session *, const char *directory);
 void native_rendered_draw_finish(struct native_kernel_session *, const char *directory);
+#endif
+#if defined(OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE) || defined(OPENGPU_TEST_GPU_INDIRECT_DRAW)
+struct compute_host_session;
+int native_compute_job_retire(struct compute_host_session *, const char *directory);
+void native_compute_job_finish(struct compute_host_session *, const char *directory);
+#ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
+void native_indirect_arguments_ready(struct compute_host_session *, const char *, unsigned);
+void native_indirect_arguments_import(struct compute_host_session *, const char *);
+int native_indirect_arguments_publish(struct compute_host_session *, const char *,
+                                     const struct drm_opengpu_invalidate *);
+#endif
 #endif
 
 enum {

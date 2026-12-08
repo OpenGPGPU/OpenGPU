@@ -442,6 +442,11 @@ void native_rendered_compute_capture(struct compute_host_session *compute, const
     live_sample_ready();
 }
 
+#endif
+
+#if defined(OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE) || defined(OPENGPU_TEST_GPU_INDIRECT_DRAW)
+#include "opengpu_compute_host_fixture.h"
+
 static struct compute_host_held_receipt rendered_compute_receipt(FILE *f)
 {
     struct compute_host_held_receipt receipt;
@@ -456,7 +461,7 @@ static struct compute_host_held_receipt rendered_compute_receipt(FILE *f)
     return receipt;
 }
 
-int native_rendered_compute_retire(struct compute_host_session *compute, const char *directory)
+int native_compute_job_retire(struct compute_host_session *compute, const char *directory)
 {
     live_set_directory(directory);
     FILE *f = live_wait("record-0.held.response");
@@ -480,7 +485,7 @@ int native_rendered_compute_retire(struct compute_host_session *compute, const c
     return status;
 }
 
-void native_rendered_compute_finish(struct compute_host_session *compute, const char *directory)
+void native_compute_job_finish(struct compute_host_session *compute, const char *directory)
 {
     live_set_directory(directory);
     FILE *f = live_wait("BEGIN_CLEANUP");
@@ -495,11 +500,62 @@ void native_rendered_compute_finish(struct compute_host_session *compute, const 
     live_end(f);
 }
 
+#ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
+void native_indirect_arguments_ready(struct compute_host_session *compute, const char *directory, unsigned handle)
+{
+    live_set_directory(directory);
+    char path[4096], *temporary;
+    uint64_t physical, bytes;
+    live_require(!compute_host_original_physical(compute, handle, &physical, &bytes) && bytes == 8192,
+                 "original indirect argument buffer");
+    live_path(path, "oracle.json");
+    FILE *file = native_mmio_file(path, &temporary);
+    live_require(file != NULL, "indirect argument oracle publication");
+    fprintf(file, "{\"schema\":\"opengpu-compute-indirect-draw-args-oracle-v1\",\"output\":{"
+        "\"globalBinding\":0,\"allocationPhysical\":%llu,\"allocationBytes\":8192,\"offset\":0,\"bytes\":8192}}\n",
+        (unsigned long long)physical);
+    live_require(!native_mmio_close(file, path, temporary), "indirect argument oracle close");
+    live_path(path, "originals.bytes");
+    live_require(!compute_host_export_originals(compute, path), "indirect argument GEM export");
+    live_sample_ready();
+}
+
+void native_indirect_arguments_import(struct compute_host_session *compute, const char *directory)
+{
+    live_set_directory(directory);
+    FILE *file = live_wait("IMPORT_ARGUMENTS");
+    live_magic(file, "OGCDA001");
+    live_end(file);
+    char path[4096];
+    live_path(path, "returned.bytes");
+    live_require(!compute_host_import_originals(compute, path), "actual indirect argument GEM import");
+}
+
+int native_indirect_arguments_publish(struct compute_host_session *compute, const char *directory,
+                                     const struct drm_opengpu_invalidate *request)
+{
+    live_set_directory(directory);
+    char path[4096];
+    live_path(path, "publication.trace");
+    const int error = compute_host_capture_draw_publication(compute, request, path);
+    if (error)
+        return error;
+    FILE *file = live_wait("publication.observed");
+    live_magic(file, "OGCDP001");
+    live_require(live_u32(file) == 1 && live_u32(file) == 1 && !live_u32(file) && live_u32(file) == 1,
+                 "indirect publication was not observed idle, drained and IRQ-free");
+    live_end(file);
+    return 0;
+}
+#endif
+
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
 void native_rendered_draw_finish(struct native_kernel_session *session, const char *directory)
 {
     live_set_directory(directory);
     live_sample_finish(session, 1);
 }
+#endif
 #endif
 #endif
 

@@ -62,8 +62,20 @@ static void submit_indirect_instancing(struct pipe_context *pipe, const struct p
     original_instance_draw = NULL;
 
 #ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
-    if (gpu_indirect.host)
-        dispatch_gpu_indirect_capture(pipe);
+    if (gpu_indirect.host) {
+        struct pipe_resource *arguments = dispatch_gpu_indirect(pipe);
+        const struct pipe_draw_indirect_info indirect = {
+            .offset = info->index_size ? 4092u : 64u, .draw_count = 1, .buffer = arguments,
+        };
+        const struct pipe_draw_start_count_bias unused = {0};
+        struct pipe_draw_info command = *info;
+        command.instance_count = 0;
+        const unsigned before = sample_expected.submits;
+        pipe->draw_vbo(pipe, &command, token, &indirect, &unused, 1);
+        assert(sample_expected.submits == before + 1 && gpu_indirect.published && gpu_indirect.retired);
+        pipe_resource_reference(&arguments, NULL);
+        return;
+    }
 #endif
     const unsigned bytes = (info->index_size ? 5u : 4u) * sizeof(uint32_t);
     struct opengpu_native_joint_view view_args = view(pipe->screen, bytes, 64);

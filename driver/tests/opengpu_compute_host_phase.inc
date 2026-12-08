@@ -16,7 +16,7 @@ static u32 compute_phase_opcode(struct compute_host_session *s)
 {return opengpu_sched_job_from_base(s->head)->kernel.indirect_enabled?GPU_UCMD_OP_KERNEL_INDIRECT:GPU_UCMD_OP_KERNEL;}
 int compute_host_export_originals(struct compute_host_session *s,const char *path)
 {
- if(!s || !path || !s->indirect_declared || !s->captured || !s->exported || !s->head ||
+ if(!s || !path || !(s->indirect_declared || s->draw_arguments) || !s->captured || !s->exported || !s->head ||
     compute_mmio_state(&s->gpu)->cleanup_active)return -EBUSY;
  char *temporary=NULL;FILE *f=compute_mmio_file(path,&temporary);if(!f)return -EIO;
  fwrite("OGCOB001",1,8,f);compute_mmio_le(f,s->gpu.hw.unified_command_id,4);
@@ -34,7 +34,7 @@ int compute_host_export_originals(struct compute_host_session *s,const char *pat
 }
 int compute_host_import_originals(struct compute_host_session *s,const char *path)
 {
- if(!s || !path || !s->indirect_declared || !s->observed || !s->captured || !s->exported ||
+ if(!s || !path || !(s->indirect_declared || s->draw_arguments) || !s->observed || !s->captured || !s->exported ||
     !s->head || s->freed || s->phase_readback || compute_mmio_state(&s->gpu)->cleanup_active)return -EBUSY;
  struct stat before,st;if(lstat(path,&before) || !S_ISREG(before.st_mode))return -EINVAL;
  int flags=O_RDONLY;
@@ -125,12 +125,9 @@ int compute_host_release_phase_job(struct compute_host_session *s)
  s->head=s->tail=NULL;s->queued=0;dma_fence_put(s->hardware);s->hardware=NULL;
  s->phase_job_freed=true;return 0;
 }
-int compute_host_phase_invalidate(struct compute_host_session *s,const struct drm_opengpu_invalidate *request)
+static int compute_host_check_publication(struct compute_host_session *s,const struct drm_opengpu_invalidate *request)
 {
- if(!s || !request || !s->phase_job_freed || s->head || !request->bytes ||
-    request->context_id!=s->phase_context || request->flags || request->wait_event || request->signal_event)return -EBUSY;
- struct compute_mmio_state *m=compute_mmio_state(&s->gpu);
- if(!m->phase_cleanup || !m->cleanup_active || m->cleanup_error)return -EBUSY;
+ if(!request->bytes || request->flags || request->wait_event || request->signal_event)return -EBUSY;
  struct compute_original *o=request->handle<512?s->render.originals[request->handle]:NULL;
  if(!o || !o->refs || request->offset>o->gem.base.size || request->bytes>o->gem.base.size-request->offset ||
     ((request->offset|request->bytes)&63))return -EINVAL;
@@ -147,11 +144,12 @@ int compute_host_phase_invalidate(struct compute_host_session *s,const struct dr
   if(begin>covered)return -EINVAL;
   covered=limit;
  }
- if(covered<end)return -EINVAL;
- compute_running=s;struct drm_opengpu_invalidate copy=*request;
- int error=opengpu_compute_invalidate_ioctl(&s->drm,&copy,&s->file);if(error)return error;
- assert(s->head && s->head==s->tail);
- struct opengpu_sched_job *job=opengpu_sched_job_from_base(s->head);
+ return covered<end?-EINVAL:0;
+}
+static int compute_host_run_publication(struct compute_host_session *s,struct drm_sched_job *publication)
+{
+ struct compute_mmio_state *m=compute_mmio_state(&s->gpu);
+ struct opengpu_sched_job *job=opengpu_sched_job_from_base(publication);
  for(struct fixture_dependency *d=job->base.dependencies;d;d=d->next)if(!dma_fence_is_signaled(d->fence))return -EBUSY;
  struct dma_fence *fence=opengpu_job_run(job);
  if((intptr_t)fence<0 && (intptr_t)fence>=-4095)return (int)(intptr_t)fence;
@@ -164,11 +162,49 @@ int compute_host_phase_invalidate(struct compute_host_session *s,const struct dr
  m->regs[GPU_REG_IRQ/4]|=GPU_IRQ_PENDING;
  opengpu_irq_handler(0,&s->gpu);
  if(dma_fence_get_status(fence)!=1){dma_fence_put(fence);return -EIO;}
- dma_fence_signal(&s->head->s_fence->finished);opengpu_sched_free_job(s->head);
- s->head=s->tail=NULL;s->queued=0;dma_fence_put(fence);
+ dma_fence_signal(&publication->s_fence->finished);dma_fence_put(fence);
  /* These are source-control observations. The native phase ACK still has to
   * prove the identical opcode5 command/completion/POP and unchanged RAM. */
+ return 0;
+}
+int compute_host_phase_invalidate(struct compute_host_session *s,const struct drm_opengpu_invalidate *request)
+{
+ if(!s || !request || !s->phase_job_freed || s->head || request->context_id!=s->phase_context)return -EBUSY;
+ struct compute_mmio_state *m=compute_mmio_state(&s->gpu);
+ if(!m->phase_cleanup || !m->cleanup_active || m->cleanup_error)return -EBUSY;
+ int error=compute_host_check_publication(s,request);if(error)return error;
+ compute_running=s;struct drm_opengpu_invalidate copy=*request;
+ error=opengpu_compute_invalidate_ioctl(&s->drm,&copy,&s->file);if(error)return error;
+ assert(s->head && s->head==s->tail);
+ error=compute_host_run_publication(s,s->head);if(error)return error;
+ opengpu_sched_free_job(s->head);
+ s->head=s->tail=NULL;s->queued=0;
  return m->cleanup_error?m->cleanup_error:0;
+}
+int compute_host_capture_draw_publication(struct compute_host_session *s,const struct drm_opengpu_invalidate *request,
+                                         const char *path)
+{
+ if(!s || !request || !path || !s->draw_arguments || s->draw_publication || !s->phase_readback ||
+    !s->observed || s->completion_error || !s->head || s->head!=s->tail || s->queued!=1 ||
+    request->context_id!=s->context_id)return -EBUSY;
+ struct compute_mmio_state *m=compute_mmio_state(&s->gpu);
+ if(m->cleanup_active || m->cleanup_done || m->cleanup_error)return -EBUSY;
+ int error=compute_host_check_publication(s,request);if(error)return error;
+ const size_t first=m->count;
+ compute_running=s;struct drm_opengpu_invalidate copy=*request;
+ error=opengpu_compute_invalidate_ioctl(&s->drm,&copy,&s->file);if(error)return error;
+ struct drm_sched_job *publication=s->tail;
+ assert(publication && s->head->next==publication && s->queued==2);
+ error=compute_host_run_publication(s,publication);if(error)return error;
+ opengpu_sched_free_job(publication);
+ s->head->next=NULL;s->tail=s->head;s->queued=1;
+ if(m->cleanup_error)return m->cleanup_error;
+ char *temporary=NULL;FILE *f=compute_mmio_file(path,&temporary);if(!f)return -EIO;
+ fwrite("OGCPC001",1,8,f);compute_mmio_le(f,m->count-first,4);
+ compute_mmio_actions(f,m,first);
+ error=compute_mmio_close(f,path,temporary);
+ if(!error)s->draw_publication=true;
+ return error;
 }
 int compute_host_end_phase_cleanup(struct compute_host_session *s)
 {

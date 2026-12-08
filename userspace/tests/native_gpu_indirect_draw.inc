@@ -7,7 +7,8 @@ static struct {
     const char *shader;
     const char *directory;
     unsigned context, syncobj, arguments;
-    bool dispatching;
+    bool dispatching, capture_only, published, retired;
+    bool owned[ARRAY_SIZE(bos)];
 } gpu_indirect;
 
 static uint32_t gpu_indirect_read_word(FILE *file)
@@ -21,7 +22,7 @@ static uint32_t gpu_indirect_read_word(FILE *file)
     return word;
 }
 
-static void open_gpu_indirect_capture(const char *profile_path, const char *shader, const char *directory)
+static void open_gpu_indirect(const char *profile_path, const char *shader, const char *directory, bool capture_only)
 {
     FILE *file = fopen(profile_path, "rb");
     char magic[8];
@@ -36,10 +37,11 @@ static void open_gpu_indirect_capture(const char *profile_path, const char *shad
     }
     assert(fgetc(file) == EOF && !ferror(file) && !fclose(file));
     assert(!compute_host_allocation_base(0x30000000));
-    gpu_indirect.host = compute_host_open(words, ARRAY_SIZE(words));
+    gpu_indirect.host = compute_host_open_draw_arguments(words, ARRAY_SIZE(words));
     assert(gpu_indirect.host);
     gpu_indirect.shader = shader;
     gpu_indirect.directory = directory;
+    gpu_indirect.capture_only = capture_only;
 }
 
 static bool gpu_indirect_ioctl(unsigned long request, void *argument, int *error)
@@ -92,6 +94,36 @@ static bool gpu_indirect_ioctl(unsigned long request, void *argument, int *error
             gpu_indirect.syncobj = launch->launch.out_syncobj;
         return true;
     }
+    case DRM_IOCTL_OPENGPU_INVALIDATE: {
+        const struct drm_opengpu_invalidate *publish = argument;
+        if (publish->context_id != gpu_indirect.context)
+            return false;
+        assert(!gpu_indirect.published && publish->handle == gpu_indirect.arguments &&
+               !publish->offset && publish->bytes == 8192);
+        *error = native_indirect_arguments_publish(gpu_indirect.host, gpu_indirect.directory, publish);
+        if (!*error) {
+            int32_t status;
+            assert(!compute_host_sync_status(gpu_indirect.host, publish->out_syncobj, &status) && status == 1);
+            sync_status[publish->out_syncobj] = status;
+            gpu_indirect.published = true;
+        }
+        return true;
+    }
+    case DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED:
+        if (!gpu_indirect.syncobj)
+            return false;
+        assert(gpu_indirect.published && !gpu_indirect.retired);
+        native_compute_job_finish(gpu_indirect.host, gpu_indirect.directory);
+        gpu_indirect.retired = true;
+        return false;
+    case DRM_IOCTL_OPENGPU_CONTEXT_DESTROY: {
+        const struct drm_opengpu_context *destroy = argument;
+        if (destroy->id != gpu_indirect.context)
+            return false;
+        assert(gpu_indirect.retired);
+        *error = 0;
+        return true;
+    }
     default:
         return false;
     }
@@ -99,7 +131,20 @@ static bool gpu_indirect_ioctl(unsigned long request, void *argument, int *error
 
 static void *allocate_gpu_indirect_original(unsigned handle, uint64_t bytes)
 {
-    return compute_host_original_allocate(gpu_indirect.host, handle, bytes);
+    void *allocation = compute_host_original_allocate(gpu_indirect.host, handle, bytes);
+    if (allocation)
+        gpu_indirect.owned[handle] = true;
+    return allocation;
+}
+
+static int close_gpu_indirect_original(unsigned handle)
+{
+    return gpu_indirect.owned[handle] ? compute_host_original_close(gpu_indirect.host, handle) : close_original(handle);
+}
+
+static int reference_gpu_indirect_original(unsigned handle)
+{
+    return gpu_indirect.owned[handle] ? compute_host_original_refcount(gpu_indirect.host, handle) : references(handle);
 }
 
 static int capture_gpu_indirect_job(unsigned handle, int *status)
@@ -113,12 +158,18 @@ static int capture_gpu_indirect_job(unsigned handle, int *status)
     length = snprintf(path, sizeof(path), "%s/record-0.capture", gpu_indirect.directory);
     assert(length > 0 && (size_t)length < sizeof(path));
     assert(!compute_host_capture(gpu_indirect.host, path, 2000000, 37));
-    puts("Original GL indirect producer submitted the command-buffer shader through the Linux compute fixture (capture only).");
-    fflush(stdout);
-    _Exit(0);
+    if (gpu_indirect.capture_only) {
+        puts("Original GL indirect producer submitted the command-buffer shader through the Linux compute fixture (capture only).");
+        fflush(stdout);
+        _Exit(0);
+    }
+    native_indirect_arguments_ready(gpu_indirect.host, gpu_indirect.directory, gpu_indirect.arguments);
+    *status = native_compute_job_retire(gpu_indirect.host, gpu_indirect.directory);
+    native_indirect_arguments_import(gpu_indirect.host, gpu_indirect.directory);
+    return 0;
 }
 
-static void dispatch_gpu_indirect_capture(struct pipe_context *pipe)
+static struct pipe_resource *dispatch_gpu_indirect(struct pipe_context *pipe)
 {
     unsigned reserved;
     assert(!compute_host_context_create(gpu_indirect.host, &reserved) &&
@@ -133,16 +184,26 @@ static void dispatch_gpu_indirect_capture(struct pipe_context *pipe)
 
     gpu_indirect.dispatching = true;
     native_original_allocate = allocate_gpu_indirect_original;
+    native_original_close = close_gpu_indirect_original;
+    native_original_refcount = reference_gpu_indirect_original;
+    int (*graphics_wait)(unsigned, int *) = native_sync_wait;
     native_sync_wait = capture_gpu_indirect_job;
     const struct pipe_resource buffer_info = {.target = PIPE_BUFFER, .format = PIPE_FORMAT_R8_UNORM,
         .width0 = 8192, .height0 = 1, .depth0 = 1, .array_size = 1, .bind = PIPE_BIND_SHADER_BUFFER};
     struct pipe_resource *arguments = pipe->screen->resource_create(pipe->screen, &buffer_info);
     assert(arguments);
     gpu_indirect.arguments = handle_of(arguments);
-    memset(bos[gpu_indirect.arguments].data, 0xa5, bos[gpu_indirect.arguments].size);
+    uint32_t *words = (void *)bos[gpu_indirect.arguments].data;
+    for (unsigned i = 0; i < 8192 / sizeof(*words); ++i)
+        words[i] = 0xdeadbeefu;
     const struct pipe_shader_buffer storage = {.buffer = arguments, .buffer_size = 8192};
     pipe->set_shader_buffers(pipe, PIPE_SHADER_COMPUTE, 0, 1, &storage, 1);
     const struct pipe_grid_info grid = {.grid = {1, 1, 1}, .block = {1, 1, 1}};
     pipe->launch_grid(pipe, &grid);
-    abort();
+    assert(gpu_indirect.syncobj && sync_status[gpu_indirect.syncobj] == 1);
+    gpu_indirect.dispatching = false;
+    native_original_allocate = allocate;
+    native_sync_wait = graphics_wait;
+    cs_frontend_destroy(compiled);
+    return arguments;
 }

@@ -22,6 +22,7 @@ int compute_host_enable_sample_profile(struct compute_host_session *,
 /* Explicit GCI1 platform declaration, using the same complete112-word factory
  * and ten auxiliary observations. Legacy opens never enable this transport. */
 struct compute_host_session *compute_host_open_indirect(const struct compute_host_profile_word *,size_t count);
+struct compute_host_session *compute_host_open_draw_arguments(const struct compute_host_profile_word *,size_t count);
 /* Select a private CPU allocator namespace before any owner allocation. Actual
  * GEM/MMU addresses still come from the original buffer-allocation primitive. */
 int compute_host_allocation_base(uint64_t physical);
@@ -40,6 +41,7 @@ int compute_host_submit_resources(struct compute_host_session *,const struct drm
 int compute_host_align_texture_publication_command(struct compute_host_session *);
 uint32_t compute_host_context_id(const struct compute_host_session *);
 void *compute_host_original_allocate(struct compute_host_session *,uint32_t handle,uint64_t page_bytes);
+int compute_host_original_refcount(const struct compute_host_session *,uint32_t handle);
 /* Lend an existing original GEM to the compute context in a combined host
  * replay. The caller pins its backing through compute cleanup. The compute
  * upload contains only its own allocations and page tables. */
@@ -121,6 +123,8 @@ int compute_host_end_cleanup(struct compute_host_session *);
  * must name every live original exactly, preserving all read-only bytes. */
 int compute_host_export_originals(struct compute_host_session *,const char *path);
 int compute_host_import_originals(struct compute_host_session *,const char *path);
+int compute_host_capture_draw_publication(struct compute_host_session *,const struct drm_opengpu_invalidate *,
+                                         const char *path);
 int compute_host_sync_status(struct compute_host_session *,uint32_t handle,int32_t *status);
 /* A distinct phase protocol: temporary-job retirement, ordinary caller-side
  * publication/context destruction, then native ACK. Whole-session cleanup
