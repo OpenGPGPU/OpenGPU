@@ -161,6 +161,7 @@ struct opengpu_hw {
     bool native_interleaved_multisample;
     bool native_packed_stencil;
     bool native_texture_gather;
+    bool native_texture_multisample;
     u32 native_visibility_features;
     u32 native_raster_line_width;
     bool native_layered_transport;

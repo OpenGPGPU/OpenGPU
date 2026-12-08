@@ -564,6 +564,8 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
             if (gpu->hw.native_texture_gather)
                 args->value |= OPENGPU_DRIVER_FEATURE_COMPUTE_GATHER |
                                OPENGPU_DRIVER_FEATURE_COMPUTE_TEXTURE_BORDER;
+            if (gpu->hw.native_texture_multisample)
+                args->value |= OPENGPU_DRIVER_FEATURE_COMPUTE_MULTISAMPLE_TEXTURES;
         }
         if (opengpu_compute_buffer_images_supported(gpu->hw.compute_resource_flags,
                 gpu->hw.capabilities, gpu->hw.compute_image_transport))
@@ -3828,11 +3830,14 @@ static int opengpu_compute_prepare_texture_views(
         struct opengpu_staging_range texture;
         u64 gpu_address;
         bool seen = false, buffer = v->target == OPENGPU_TEXTURE_BUFFER_TARGET;
+        const bool multisample = opengpu_compute_texture_target_multisample(v->target);
         u32 buffer_count = 0;
 
         if (!v->slot)
             continue;
         if (border->flags && !gpu->hw.native_texture_gather)
+            return -EOPNOTSUPP;
+        if (multisample && !gpu->hw.native_texture_multisample)
             return -EOPNOTSUPP;
         if (buffer && !opengpu_compute_buffer_texture_supported(
                 gpu->hw.compute_resource_flags, gpu->hw.capabilities,
@@ -3840,6 +3845,7 @@ static int opengpu_compute_prepare_texture_views(
             return -EOPNOTSUPP;
         if (v->slot > OPENGPU_MAX_COMPUTE_TEXTURE_RESOURCE_SLOTS || v->pad ||
             (!buffer && v->compare_enable > 1) ||
+            (multisample && v->level_count != 1) ||
             v->level_count > OPENGPU_COMPUTE_TEXTURE_MAX_LEVELS)
             return -EINVAL;
         if ((opengpu_compute_texture_astc_format(v->format) && !gpu->hw.native_compressed_texture_formats) ||
@@ -3892,13 +3898,18 @@ static int opengpu_compute_prepare_texture_views(
         for (k = 0; k < v->level_count; ++k) {
             const struct drm_opengpu_compute_texture_level *l = &v->levels[k];
             struct opengpu_compute_texture_level_config *dst = &p->input[i][k];
-            if (l->offset > U32_MAX || l->pad ||
+            if (l->offset > U32_MAX || (multisample ? l->sample_pitch > U32_MAX : l->pad != 0) ||
                 (l->flags & ~OPENGPU_COMPUTE_TEXTURE_LEVEL_BLOCK_4X4))
                 return -EINVAL;
+            if (multisample && !l->sample_pitch && !gpu->hw.native_interleaved_multisample)
+                return -EOPNOTSUPP;
             *dst = (struct opengpu_compute_texture_level_config) {0};
             dst->target=v->target; dst->level=l->level; dst->base=(u32)l->offset;
             dst->width=buffer ? 1u : l->width; dst->height=l->height; dst->depth=l->depth; dst->layers=l->layers;
-            dst->row_pitch=buffer ? 0u : l->row_pitch; dst->slice_pitch=l->slice_pitch; dst->layer_pitch=l->layer_pitch;
+            dst->row_pitch=buffer ? 0u : l->row_pitch;
+            dst->slice_pitch=multisample ? 0u : l->slice_pitch;
+            dst->layer_pitch=l->layer_pitch;
+            if (multisample) { dst->samples=l->samples; dst->sample_pitch=(u32)l->sample_pitch; }
             dst->block_bytes=l->block_bytes;
             dst->block_4x4=!!(l->flags & OPENGPU_COMPUTE_TEXTURE_LEVEL_BLOCK_4X4);
             if (buffer) { dst->buffer_texels=l->buffer_texels; dst->buffer_bytes=l->buffer_bytes; }
@@ -5157,9 +5168,14 @@ static int opengpu_compute_copy_texture_views(
     u32 active;
     int ret = -EINVAL;
 
-    if (!version)
-        return copy_from_user(textures->views, u64_to_user_ptr(pointer),
-            count * sizeof(textures->views[0])) ? -EFAULT : 0;
+    if (!version) {
+        if (copy_from_user(textures->views, u64_to_user_ptr(pointer), count * sizeof(textures->views[0])))
+            return -EFAULT;
+        for (u32 i = 0; i < count; ++i)
+            if (textures->views[i].slot && opengpu_compute_texture_target_multisample(textures->views[i].target))
+                return -EOPNOTSUPP;
+        return 0;
+    }
     if (!opengpu_compute_texture_view_version_valid(version))
         return -EINVAL;
     views = kvzalloc(bytes, GFP_KERNEL);
@@ -5177,7 +5193,8 @@ static int opengpu_compute_copy_texture_views(
             const struct drm_opengpu_compute_checked_texture_border_view *extended = (const void *)entry;
             const struct drm_opengpu_compute_texture_border *border = &extended->border;
             if (border->pad || (border->flags & ~OPENGPU_COMPUTE_TEXTURE_HAS_BORDER_COLOR) ||
-                (border->flags && entry->view.target == OPENGPU_TEXTURE_BUFFER_TARGET) ||
+                (border->flags && (entry->view.target == OPENGPU_TEXTURE_BUFFER_TARGET ||
+                                   opengpu_compute_texture_target_multisample(entry->view.target))) ||
                 (!border->flags && (memchr_inv(border->color_float, 0, sizeof(border->color_float)) ||
                                     memchr_inv(border->color_int, 0, sizeof(border->color_int)))))
                 goto out;

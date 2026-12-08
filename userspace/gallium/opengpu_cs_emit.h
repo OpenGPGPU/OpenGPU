@@ -40,7 +40,7 @@ int opengpu_cs_emit_image_info(const void *tokens, const struct opengpu_cs_share
     struct opengpu_cs_program *out, struct opengpu_cs_image_info *images);
 struct opengpu_native_tess_texture_link;
 struct opengpu_cs_texture_info {
-    uint32_t array_units, gather_units, shadows;
+    uint32_t array_units, gather_units, multisample_units, shadows;
     uint8_t targets[32];
 };
 /* Array extents come from the linked shader. The array mask names possible

@@ -5422,6 +5422,24 @@ static bool capture_joint_multisample(const struct pipe_sampler_view *view, unsi
     return true;
 }
 
+static bool capture_compute_multisample(const struct opengpu_context *ctx, unsigned slot,
+    const struct pipe_sampler_view *view, struct pipe_opengpu_buffer_texture *texture)
+{
+    const struct opengpu_resource *resource = opengpu_resource(view->texture);
+    const struct pipe_opengpu_screen *screen = opengpu_screen_gpu(ctx->base.screen);
+    struct opengpu_native_joint_texture_binding source = {0};
+    if (!capture_joint_multisample(view, ctx->cs->textures.targets[slot], &source) ||
+        (!source.view.levels[0].sample_pitch && !pipe_opengpu_screen_native_interleaved_multisample(screen)) ||
+        opengpu_compute_texture_formats[source.view.format].kind != ctx->cs->program.texture_kind[slot])
+        return false;
+    source.view.levels[0].offset = source.texels.offset;
+    source.view.slot = 3 + slot;
+    *texture = (struct pipe_opengpu_buffer_texture){
+        .resource = resource->gpu, .binding_bytes = resource->image.bytes, .view = source.view,
+    };
+    return true;
+}
+
 static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned stage, unsigned slot,
     unsigned unit, unsigned target, bool shadow, struct opengpu_native_joint_texture_binding *out)
 {
@@ -7588,9 +7606,10 @@ static struct pipe_sampler_view *create_sampler_view(
         }
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     } else if (texture->nr_samples > 1) {
+        const bool compute = pipe_opengpu_screen_compute_multisample_textures(opengpu_screen_gpu(pipe->screen));
         const bool interleaved = octx(pipe)->fragment_textures &&
             pipe_opengpu_screen_native_interleaved_multisample(opengpu_screen_gpu(pipe->screen));
-        if ((!octx(pipe)->joint_textures && !interleaved) || !joint_multisample_view(texture, templ)) {
+        if ((!compute && !octx(pipe)->joint_textures && !interleaved) || !joint_multisample_view(texture, templ)) {
             errno = ENOTSUP;
             return NULL;
         }
@@ -7739,6 +7758,9 @@ static void set_sampler_views(struct pipe_context *pipe,
             if (view->context != pipe || !view->texture || view->texture->screen != pipe->screen)
                 goto invalid_compute;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+            if (view->texture->nr_samples > 1 && pipe_opengpu_screen_compute_multisample_textures(screen) &&
+                joint_multisample_view(view->texture, view))
+                continue;
             if (view->target != PIPE_BUFFER && pipe_opengpu_screen_compute_gather(screen) &&
                 joint_mip_view_format(view->texture, view) >= 0)
                 continue;
@@ -7970,10 +7992,12 @@ static void *create_compute_state(struct pipe_context *pipe,
     }
     const unsigned shader_images = cs->program.image_reads | cs->program.image_writes | cs->program.image_queries;
     const bool checked_resources = pipe_opengpu_screen_compute_checked_texture_resources(screen);
-    const uint32_t checked_views = cs->textures.array_units | cs->textures.gather_units;
-    const uint32_t buffer_views = (cs->program.textures | cs->textures.array_units) & ~cs->textures.gather_units;
+    const uint32_t sampled_views = cs->textures.gather_units | cs->textures.multisample_units;
+    const uint32_t checked_views = cs->textures.array_units | sampled_views;
+    const uint32_t buffer_views = (cs->program.textures | cs->textures.array_units) & ~sampled_views;
     if ((buffer_views && !pipe_opengpu_screen_compute_buffer_textures(screen)) ||
         (cs->textures.gather_units && !pipe_opengpu_screen_compute_gather(screen)) ||
+        (cs->textures.multisample_units && !pipe_opengpu_screen_compute_multisample_textures(screen)) ||
         (checked_views && !checked_resources &&
          (shader_images || cs->program.counter_reads || cs->program.counter_writes)) ||
         ((cs->program.counter_reads | cs->program.counter_writes) &&
@@ -8118,7 +8142,8 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
     if (!info || !ctx->cs || ctx->cs_binding_error || ctx->cs_sampler_error ||
         ctx->cs_image_error || info->pc || info->input ||
         info->work_dim > 3) goto invalid;
-    const bool checked_textures = (ctx->cs->textures.array_units | ctx->cs->textures.gather_units) != 0;
+    const bool checked_textures =
+        (ctx->cs->textures.array_units | ctx->cs->textures.gather_units | ctx->cs->textures.multisample_units) != 0;
     const bool checked_resources = checked_textures && pipe_opengpu_screen_compute_checked_texture_resources(screen);
     if (checked_textures && info->indirect &&
         (!checked_resources || !pipe_opengpu_screen_compute_indirect(screen))) goto invalid;
@@ -8192,6 +8217,10 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
         if (needed && !v) goto invalid;
         if (!v) continue;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        if (ctx->cs->textures.multisample_units & bit) {
+            if (!capture_compute_multisample(ctx, i, v, &textures[i])) goto invalid;
+            continue;
+        }
         if (ctx->cs->textures.gather_units & bit) {
             if (!capture_compute_gather(ctx, i, v, &textures[i])) goto invalid;
             continue;

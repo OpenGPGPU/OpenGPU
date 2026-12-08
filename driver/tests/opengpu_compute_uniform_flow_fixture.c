@@ -125,6 +125,8 @@ struct opengpu_device { struct {
     bool native_compressed_texture_formats;
     bool native_packed_stencil;
     bool native_texture_gather;
+    bool native_texture_multisample;
+    bool native_interleaved_multisample;
     u32 capabilities,compute_resource_flags,unified_command_id,unified_opcode,aborting;
     u32 unified_completion_delay_ms,active_completion_delay_ms;
     u64 regs_size,unified_expected_bytes,fence_context,fence_seqno;

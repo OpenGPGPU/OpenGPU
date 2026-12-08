@@ -29,7 +29,7 @@ void main() {
         uint(textureSize(bank[p.index])) + texelFetch(other, 0).x;
 }
 """)
-        (out / "checked-gather.comp").write_text("""#version 320 es
+        gather = """#version 320 es
 precision highp float;
 precision highp int;
 layout(local_size_x=4) in;
@@ -37,9 +37,25 @@ layout(binding=8) uniform highp usampler2D bank[2];
 layout(binding=43) uniform highp usamplerBuffer other;
 layout(std430,binding=0) readonly buffer Params { uint index; int x; int y; } p;
 layout(std430,binding=1) writeonly buffer Results { uint value[]; } r;
-void main() {
+"""
+        (out / "checked-gather.comp").write_text(gather + """void main() {
     uint gathered = textureGatherOffset(bank[p.index], vec2(0.5), ivec2(p.x, p.y), 1).x;
     r.value[gl_GlobalInvocationID.x] = gathered + texelFetch(other, 0).x;
+}
+""")
+        (out / "checked-gather-msaa.comp").write_text(gather + """\
+layout(binding=44) uniform highp sampler2DMSArray planes;
+layout(binding=45) uniform highp sampler2DMS samples;
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint gathered = textureGatherOffset(bank[p.index], vec2(0.5), ivec2(p.x, p.y), 1).x;
+    r.value[lane] = gathered + texelFetch(other, 0).x;
+    vec2 arrayValue = texelFetch(planes, ivec3(1, 0, int(lane >> 1u)), int(lane & 1u)).rg;
+    vec2 sampleValue = texelFetch(samples, ivec2(0, 1), int(lane)).rg;
+    r.value[4u + lane] = floatBitsToUint(arrayValue.r);
+    r.value[8u + lane] = floatBitsToUint(arrayValue.g);
+    r.value[12u + lane] = floatBitsToUint(sampleValue.r);
+    r.value[16u + lane] = floatBitsToUint(sampleValue.g);
 }
 """)
         for mode in ("image", "mixed", "counter"):
