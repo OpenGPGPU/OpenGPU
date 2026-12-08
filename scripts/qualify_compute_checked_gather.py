@@ -55,7 +55,8 @@ def producer(gpu, source, directory, image, name, timeout, case, profile_wire, p
                       '/replay/build/glsl/' + checked_gather_shader(case), case]
 
 
-def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=(), indirect_layouts=()):
+def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=(), indirect_layouts=(),
+           public_gl_indirect=False):
     build = dut / 'verilator'
     sample_executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     generation = strict_json(regular(build / 'generation.json'))
@@ -101,7 +102,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
         return
     if indirect_layouts:
         replay_indirect(gpu, source, directory, image, timeout, executor, identities, sample_observed,
-                        observed, indirect_layouts)
+                        observed, indirect_layouts, public_gl=public_gl_indirect)
         return
     for index, case in enumerate(cases):
         check_inputs(identities)
@@ -171,7 +172,7 @@ def replay_rendered(gpu, source, directory, image, timeout, executor, identities
 
 
 def replay_indirect(gpu, source, directory, image, timeout, executor, identities, sample_profile,
-                    compute_profile, layouts):
+                    compute_profile, layouts, *, public_gl=False):
     builder = f'gpu-{directory.name}-build'
     try:
         subprocess.run(producer_container(gpu, source, directory, image, builder, timeout) + [
@@ -191,8 +192,9 @@ def replay_indirect(gpu, source, directory, image, timeout, executor, identities
         for phase in ('compute', 'graphics'):
             (session / phase).mkdir(parents=True)
         name = f'gpu-{directory.name}-{layout}'
+        mode = 'gpu-public-indirect' if public_gl else 'gpu-indirect'
         command = producer_container(gpu, source, directory, image, name, timeout) + [
-            '/replay/build/native-gl-vertex', f'--gpu-indirect-{layout}-live', '/replay/graphics-profile.bin',
+            '/replay/build/native-gl-vertex', f'--{mode}-{layout}-live', '/replay/graphics-profile.bin',
             '/replay/profile.bin', '/source/' + shader, f'/replay/{layout}/compute', f'/replay/{layout}/graphics']
         bridge = None
         try:
@@ -289,12 +291,16 @@ def main():
                        help='verify the compute producer of both original indirect draw command layouts')
     cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
                        help='produce and consume the original indirect draw buffer on one DUT')
+    parser.add_argument('--public-gl-indirect', action='store_true',
+                        help='consume GPU-written arguments through the default OpenGL entry points')
     parser.add_argument('--timeout', type=int, default=1080)
     args = parser.parse_args()
     cases = (['indirect-draw-args'] if args.indirect_draw_args else
              args.case or ([] if args.rendered_attachment or args.gpu_indirect_draw else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
     indirect = args.gpu_indirect_draw or []
+    if args.public_gl_indirect and not indirect:
+        parser.error('--public-gl-indirect requires --gpu-indirect-draw')
     require(len(cases) == len(set(cases)) and len(rendered) == len(set(rendered)), 'a replay batch cannot repeat a case')
     require(len(indirect) == len(set(indirect)), 'an indirect draw batch cannot repeat a layout')
     require(0 < args.timeout <= 604800, 'timeout must be 1..604800 seconds')
@@ -320,7 +326,7 @@ def main():
         with regular(dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             replay(gpu, source, directory, dut, image, args.timeout, cases,
-                   rendered_samples=rendered, indirect_layouts=indirect)
+                   rendered_samples=rendered, indirect_layouts=indirect, public_gl_indirect=args.public_gl_indirect)
     except CleanupIncomplete:
         preserve = True
         print(f'Live consumers could not be excluded. Inputs remain at {directory}', file=sys.stderr)

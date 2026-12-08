@@ -762,13 +762,17 @@ int main(int argc, char **argv)
                                                 !strcmp(argv[1], "--gpu-indirect-elements-capture"));
     const bool live_indirect = argc == 7 && (!strcmp(argv[1], "--gpu-indirect-arrays-live") ||
                                              !strcmp(argv[1], "--gpu-indirect-elements-live"));
-    if (capture_indirect || live_indirect) {
+    const bool public_gpu_indirect = argc == 7 && (!strcmp(argv[1], "--gpu-public-indirect-arrays-live") ||
+                                                   !strcmp(argv[1], "--gpu-public-indirect-elements-live"));
+    if (capture_indirect || live_indirect || public_gpu_indirect) {
         open_gpu_indirect(argv[3], argv[4], argv[5], capture_indirect);
         native_compute_ioctl = gpu_indirect_ioctl;
-        argv[1] = strstr(argv[1], "-arrays-") ? "--indirect-arrays" : "--indirect-elements";
-        if (live_indirect)
+        const bool arrays = strstr(argv[1], "-arrays-") != NULL;
+        argv[1] = public_gpu_indirect ? (arrays ? "--public-indirect-arrays" : "--public-indirect-elements") :
+            (arrays ? "--indirect-arrays" : "--indirect-elements");
+        if (!capture_indirect)
             argv[3] = argv[6];
-        argc = live_indirect ? 4 : 3;
+        argc = capture_indirect ? 3 : 4;
     }
     if (argc == 3 && !strcmp(argv[1], "--indirect-command-compiler-preflight")) {
         void *program = cs_frontend_compile_buffers(argv[2], NULL);

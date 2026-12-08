@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "cs_glsl_frontend.h"
 #include "opengpu_compute_host_fixture.h"
+#include "main/context.h"
 
 static struct {
     struct compute_host_session *host;
@@ -147,6 +148,13 @@ static int reference_gpu_indirect_original(unsigned handle)
     return gpu_indirect.owned[handle] ? compute_host_original_refcount(gpu_indirect.host, handle) : references(handle);
 }
 
+static void use_gpu_indirect_allocator(void)
+{
+    native_original_allocate = allocate_gpu_indirect_original;
+    native_original_close = close_gpu_indirect_original;
+    native_original_refcount = reference_gpu_indirect_original;
+}
+
 static int capture_gpu_indirect_job(unsigned handle, int *status)
 {
     assert(handle && handle == gpu_indirect.syncobj);
@@ -169,7 +177,7 @@ static int capture_gpu_indirect_job(unsigned handle, int *status)
     return 0;
 }
 
-static struct pipe_resource *dispatch_gpu_indirect(struct pipe_context *pipe)
+static struct pipe_resource *dispatch_gpu_indirect(struct pipe_context *pipe, struct pipe_resource *arguments)
 {
     unsigned reserved;
     assert(!compute_host_context_create(gpu_indirect.host, &reserved) &&
@@ -183,19 +191,21 @@ static struct pipe_resource *dispatch_gpu_indirect(struct pipe_context *pipe)
     pipe->bind_compute_state(pipe, compute);
 
     gpu_indirect.dispatching = true;
-    native_original_allocate = allocate_gpu_indirect_original;
-    native_original_close = close_gpu_indirect_original;
-    native_original_refcount = reference_gpu_indirect_original;
+    use_gpu_indirect_allocator();
     int (*graphics_wait)(unsigned, int *) = native_sync_wait;
     native_sync_wait = capture_gpu_indirect_job;
     const struct pipe_resource buffer_info = {.target = PIPE_BUFFER, .format = PIPE_FORMAT_R8_UNORM,
         .width0 = 8192, .height0 = 1, .depth0 = 1, .array_size = 1, .bind = PIPE_BIND_SHADER_BUFFER};
-    struct pipe_resource *arguments = pipe->screen->resource_create(pipe->screen, &buffer_info);
+    if (!arguments) {
+        arguments = pipe->screen->resource_create(pipe->screen, &buffer_info);
+        assert(arguments);
+        uint32_t *words = (void *)bos[handle_of(arguments)].data;
+        for (unsigned i = 0; i < 8192 / sizeof(*words); ++i)
+            words[i] = 0xdeadbeefu;
+    }
     assert(arguments);
     gpu_indirect.arguments = handle_of(arguments);
-    uint32_t *words = (void *)bos[gpu_indirect.arguments].data;
-    for (unsigned i = 0; i < 8192 / sizeof(*words); ++i)
-        words[i] = 0xdeadbeefu;
+    assert(gpu_indirect.owned[gpu_indirect.arguments] && arguments->width0 == buffer_info.width0);
     const struct pipe_shader_buffer storage = {.buffer = arguments, .buffer_size = 8192};
     pipe->set_shader_buffers(pipe, PIPE_SHADER_COMPUTE, 0, 1, &storage, 1);
     const struct pipe_grid_info grid = {.grid = {1, 1, 1}, .block = {1, 1, 1}};
