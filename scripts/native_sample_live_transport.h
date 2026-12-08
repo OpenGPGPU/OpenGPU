@@ -193,13 +193,16 @@ static void live_sample_observe(struct native_kernel_session *s, unsigned index)
     live_require(!native_kernel_observe_retired(s, index, &observed), "actual retired observation");
 }
 
-static void live_sample_finish(struct native_kernel_session *s, unsigned count)
+static void live_sample_finish_with_cleanup(struct native_kernel_session *s, unsigned count,
+    void (*cleanup)(struct native_kernel_session *, void *), void *opaque)
 {
     FILE *f = live_wait("oracle-authorized.response");
     live_magic(f, "OGNSBA01");
     live_require(live_u32(f) == count, "oracle authorization");
     live_end(f);
     live_require(!native_kernel_begin_cleanup(s, live_directory), "ACK-gated cleanup start");
+    if (cleanup)
+        cleanup(s, opaque);
     for (unsigned index = 0; index < count; index++)
         live_require(!native_kernel_finish_observed(s, index), "ACK-gated owner cleanup");
     live_require(!native_kernel_end_cleanup(s), "ACK-gated context cleanup");
@@ -207,6 +210,11 @@ static void live_sample_finish(struct native_kernel_session *s, unsigned count)
     live_magic(f, "OGNSOK01");
     live_require(live_u32(f) == count, "final oracle authorization");
     live_end(f);
+}
+
+static void live_sample_finish(struct native_kernel_session *s, unsigned count)
+{
+    live_sample_finish_with_cleanup(s, count, NULL, NULL);
 }
 
 static void live_run_record(struct native_kernel_session *s)
