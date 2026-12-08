@@ -484,6 +484,29 @@ def post_route_gate(result):
                 missing_metrics=[name for name in slacks + zero_counts if not number(qor.get(name))],
                 scope='Post-route global setup/hold including I/O; placement, DRC, antenna and flow errors')
 
+def physical_sources(files, module, clock):
+    from extract_emitted_rtl import IDENT, MACRO, code_only
+
+    modules = re.compile(r'\bmodule\s+(' + IDENT + r')\b(.*?);', re.S)
+    macros, excluded, sources = set(), [], []
+    has_clock = False
+    for path in files:
+        code = code_only(path.read_text())
+        definitions = list(modules.finditer(code))
+        macros.update(re.findall(r'\bsrambank_\w+', code))
+        if any(MACRO.fullmatch(definition[1]) for definition in definitions):
+            if not all(MACRO.fullmatch(definition[1]) for definition in definitions):
+                raise ValueError(f'Real RTL and behavioral SRAM definitions share {path}')
+            excluded.append(path)
+            continue
+        sources.append(path)
+        has_clock |= any(definition[1] == module and re.search(r'\b' + re.escape(clock) + r'\b', definition[2])
+                         for definition in definitions)
+    if not has_clock:
+        raise ValueError('Requested clock is absent from the top-level ports')
+    return sources, excluded, macros
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('rtl', type=Path)
@@ -529,13 +552,12 @@ def main(argv=None):
              if filelist.exists() else sorted(rtl.glob('*.sv')))
     if not files:
         raise SystemExit('No emitted RTL files')
-    source = '\n'.join(path.read_text() for path in files)
-    top = re.search(r'\bmodule\s+' + re.escape(args.module) + r'\b(.*?);', source, re.S)
-    if not top or not re.search(r'\b' + re.escape(args.clock) + r'\b', top[1]):
-        raise SystemExit('Requested clock is absent from the top-level ports')
+    try:
+        physical_rtl, simulation_models, macros = physical_sources(files, args.module, args.clock)
+    except ValueError as error:
+        parser.error(str(error))
     sram = (args.sram_root or ROOT / 'depends/asap7_sram_0p0/generated').resolve()
-    from extract_emitted_rtl import code_only
-    macros = sorted(set(re.findall(r'\bsrambank_\w+', code_only(source))))
+    macros = sorted(macros)
     if set(expected_macros) != set(macros):
         parser.error('--expected-sram-macro must explicitly declare every supplied SRAM master; '
                      f'expected declarations for {macros}, received {sorted(expected_macros)}')
@@ -552,7 +574,7 @@ def main(argv=None):
     from chipagent.tools.base import ToolContext
     from chipagent.tools.phys_flow_asap7 import ASAP7PhysicalFlowTool, docker_resource_args
     docker_resource_args(args.docker_cpus, args.docker_memory_gib)
-    inputs = dict(reg_code='', rtl_files=[str(p) for p in files],
+    inputs = dict(reg_code='', rtl_files=[str(p) for p in physical_rtl],
         module_name=args.module, clock_port=args.clock, clock_period=args.period_ps,
         io_delay_percent=args.io_delay, io_false_path_ports=None,
         docker_cpus=args.docker_cpus, docker_memory_gib=args.docker_memory_gib,
@@ -578,6 +600,7 @@ def main(argv=None):
         chipagent_commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=chipagent, text=True).strip(),
         source_sha256={name:sha(ROOT / name) for name in tracked},
         emitted_sha256={str(p.relative_to(rtl)):sha(p) for p in files},
+        excluded_simulation_models=[str(p.relative_to(rtl)) for p in simulation_models],
         macro_sha256={str(p.resolve()):sha(p) for p in libs + lefs},
         scope='synthesis estimate' if args.stage == 'synthesis' else 'post-route; includes IO timing',
         expected_sram_macros=expected_macros,

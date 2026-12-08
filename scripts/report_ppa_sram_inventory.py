@@ -37,6 +37,7 @@ def inventory(directory, top):
         if not starts or len(starts) != len(ends):
             raise ValueError('Incomplete module definitions: ' + raw)
         definitions = []
+        macro_only = True
         for i, (start, end) in enumerate(zip(starts, ends)):
             name, marker = start.groups()
             if marker != '(' or start.end() > end.start() or i + 1 < len(starts) and end.end() > starts[i + 1].start():
@@ -44,13 +45,16 @@ def inventory(directory, top):
             if MACRO.fullmatch(name):
                 # Simulation macro definitions are external physical leaves;
                 # they do not replace the characterized LIB/LEF count gate.
+                if name in declared:
+                    raise ValueError('Duplicate simulation macro: ' + name)
                 declared.add(name)
                 continue
+            macro_only = False
             if name != path.stem or name in modules:
                 raise ValueError('Misnamed or duplicate DUT module: ' + name)
             definitions.append(name)
             modules[name] = (path, children(code[start.end():end.start()]), '')
-        if definitions != [path.stem]:
+        if not macro_only and definitions != [path.stem]:
             raise ValueError('Expected one DUT module per source: ' + raw)
     counts = expanded_counts(modules, top)
     declared.update(name for name in counts if MACRO.fullmatch(name))
