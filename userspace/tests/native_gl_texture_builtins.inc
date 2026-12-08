@@ -339,7 +339,7 @@ static int submit_public_astc(unsigned long ioctl, void *argument)
     return submit_public_textured_draw(request);
 }
 
-static int public_gles_astc(const char *path, const char *directory)
+static int public_gles_astc(const char *path, const char *directory, bool subimage)
 {
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_astc);
@@ -360,8 +360,22 @@ static int public_gles_astc(const char *path, const char *directory)
     const PFNGLCOMPRESSEDTEXIMAGE2DPROC upload =
         (PFNGLCOMPRESSEDTEXIMAGE2DPROC)_glapi_get_proc_address("glCompressedTexImage2D");
     assert(upload);
-    upload(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGBA_ASTC_4x4_KHR,
-                           8, 4, 0, sizeof(public_astc_blocks), public_astc_blocks);
+    GLubyte blocks[2][16];
+    memcpy(blocks[0], public_astc_blocks[0], sizeof(blocks[0]));
+    memcpy(blocks[1], public_astc_blocks[subimage ? 0 : 1], sizeof(blocks[1]));
+    upload(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGBA_ASTC_4x4_KHR, 8, 4, 0, sizeof(blocks), blocks);
+    assert(glGetError() == GL_NO_ERROR);
+    if (subimage) {
+        const PFNGLCOMPRESSEDTEXSUBIMAGE2DPROC update =
+            (PFNGLCOMPRESSEDTEXSUBIMAGE2DPROC)_glapi_get_proc_address("glCompressedTexSubImage2D");
+        assert(update);
+        update(GL_TEXTURE_2D, 0, 2, 0, 4, 4, GL_COMPRESSED_RGBA_ASTC_4x4_KHR,
+               sizeof(blocks[1]), public_astc_blocks[1]);
+        assert(glGetError() == GL_INVALID_OPERATION);
+        update(GL_TEXTURE_2D, 0, 4, 0, 4, 4, GL_COMPRESSED_RGBA_ASTC_4x4_KHR,
+               sizeof(blocks[1]), public_astc_blocks[1]);
+        assert(glGetError() == GL_NO_ERROR);
+    }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -393,8 +407,8 @@ static int public_gles_astc(const char *path, const char *directory)
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
-    puts(directory ? "Default OpenGL ES native ASTC completed with device readback." :
-                     "Default OpenGL ES native ASTC passed original compressed submission.");
+    printf("Default OpenGL ES native ASTC%s %s.\n", subimage ? " subimage" : "",
+        directory ? "completed with device readback" : "passed original compressed submission");
     return 0;
 }
 

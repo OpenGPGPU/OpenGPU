@@ -520,6 +520,8 @@ def main():
                       help='replay normalized and unsigned integer OpenGL ES border textures')
     mode.add_argument('--public-gles-astc', dest='public_gles_textures', action='store_const', const='native ASTC',
                       help='replay an original compressed OpenGL ES texture upload and draw')
+    mode.add_argument('--public-gles-astc-subimage', dest='public_gles_textures', action='store_const',
+                      const='native ASTC subimage', help='replay a public OpenGL ES compressed block replacement')
     mode.add_argument('--public-gles-astc-linear', dest='public_gles_textures', action='store_const',
                       const='native ASTC linear', help='replay all linear OpenGL ES ASTC LDR footprints')
     mode.add_argument('--public-gles-astc-srgb', dest='public_gles_textures', action='store_const',
@@ -612,6 +614,7 @@ def main():
             'border textures': (verify_public_gles_border_draw, 'protected GXS2 state'),
             'sixteen fragment textures': (verify_public_gles_texture_capacity_draw, 'all sixteen read-only texture views'),
             'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
+            'native ASTC subimage': (verify_public_gles_astc_draw, 'the retained and replaced compressed blocks'),
             'native ASTC linear': (partial(verify_public_gles_astc_draw, matrix=True), 'all fourteen linear compressed views'),
             'native ASTC sRGB': (partial(verify_public_gles_astc_draw, matrix=True, srgb=True), 'all fourteen sRGB compressed views'),
             'native ETC2/EAC': (partial(verify_public_gles_astc_draw, etc2=True), 'all ten original compressed views'),
