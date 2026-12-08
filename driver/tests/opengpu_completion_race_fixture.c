@@ -14,16 +14,9 @@
 #include "opengpu_tessellation_joint_host.h"
 #include "opengpu_native_completion.h"
 #include "gpu_abi.h"
+#include "opengpu_drm.h"
 #include "opengpu_unified_completion.h"
 typedef uint64_t u64;
-#define OPENGPU_FAULT_ABORTED 32u
-#define OPENGPU_FAULT_TIMEOUT 64u
-#define OPENGPU_FAULT_RESET_ISSUED 128u
-#define OPENGPU_FAULT_COMPLETION_ERROR 1u
-#define OPENGPU_FAULT_COMMAND_ID_MISMATCH 2u
-#define OPENGPU_FAULT_OPCODE_MISMATCH 4u
-#define OPENGPU_FAULT_SUCCESS_MISMATCH 8u
-#define OPENGPU_FAULT_BYTES_MISMATCH 16u
 #define OPENGPU_DRAW_WAIT_MS 100u
 #define OPENGPU_HW_POLL_INTERVAL_MS 1u
 #define spin_lock_irqsave(lock,flags) do { (flags)=0; pthread_mutex_lock(lock); } while (0)
@@ -33,6 +26,12 @@ typedef uint64_t u64;
 #define dev_err(...) ((void)0)
 struct dma_fence { int signals, error, puts; };
 struct work_struct { int unused; };
+struct opengpu_vm {
+    struct opengpu_vm *reset_next;
+    u64 owner_cookie;
+    u32 reset_status;
+    bool reset_lost;
+};
 struct opengpu_hw {
     u32 capabilities;
     pthread_mutex_t fence_lock;
@@ -43,6 +42,8 @@ struct opengpu_hw {
     u32 unified_command_id, unified_opcode;
     u32 unified_completion_delay_ms, active_completion_delay_ms;
     unsigned int aborting;
+    bool reset_pending;
+    struct opengpu_vm *reset_contexts;
     u64 unified_expected_bytes, unified_owner_cookie;
     void *native_pending_owner;
     struct opengpu_tessellation_joint_completion *joint_pending_completion;
@@ -67,6 +68,7 @@ struct opengpu_device {
     u32 completion_override;
     u64 completion_data;
     u32 recorded_fault_flags;
+    u64 recorded_owner_cookie, requested_owner_cookie;
     u32 words[12], native_words[12];
     unsigned native_reads;
     u32 joint_words[16], joint_profile[4];
@@ -169,7 +171,8 @@ static void opengpu_hw_record_fault_locked(struct opengpu_device *g, int error,
     u32 status, u64 processed, u64 expected, u64 owner_cookie)
 {
     (void)error; (void)actual_id; (void)opcode; (void)expected_id;
-    (void)expected_opcode; (void)status; (void)processed; (void)expected; (void)owner_cookie;
+    (void)expected_opcode; (void)status; (void)processed; (void)expected;
+    g->recorded_owner_cookie = owner_cookie;
     g->hw.last_fault.tessellation_valid = false;
     g->hw.last_fault.native_valid = false;
     g->hw.last_fault.joint_geometry_valid = false;
@@ -197,14 +200,9 @@ static void mod_delayed_work(void *queue, int *work, u32 delay)
 }
 static void opengpu_hw_unified_reset_request(struct opengpu_device *g, u64 owner_cookie)
 {
-    (void)owner_cookie;
+    g->requested_owner_cookie = owner_cookie;
     assert(g->hw.aborting);
     atomic_fetch_add(&g->resets, 1);
-}
-static void opengpu_hw_notify_context_reset_locked(struct opengpu_device *g, u64 guilty_cookie)
-{
-    (void)g;
-    (void)guilty_cookie;
 }
 #include "drain_under_test.inc"
 
@@ -318,7 +316,11 @@ static void test_pair_reset(void)
     for (unsigned mode = 0; mode < 6; ++mode) {
         struct dma_fence geometry = {0}, compute = {0};
         struct opengpu_tessellation_joint_geometry_completion report = {0};
+        struct opengpu_vm peer = {.owner_cookie = 43};
+        struct opengpu_vm owner = {.owner_cookie = 42, .reset_next = &peer};
         struct opengpu_device g = {
+            .hw.unified_owner_cookie = owner.owner_cookie,
+            .hw.reset_contexts = &owner,
             .hw.capabilities = GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_UNIFIED_RESET,
             .hw.regs_size = 0x5e8, .hw.unified_pair = true,
             .hw.unified_fence = &geometry, .hw.unified_command_id = 17,
@@ -351,6 +353,12 @@ static void test_pair_reset(void)
         assert(geometry.signals == 1 && geometry.puts == 1 && geometry.error == (geometry_done ? 0 : error));
         assert(compute.signals == 1 && compute.puts == 1 && compute.error == (compute_done ? 0 : error));
         assert(atomic_load(&g.resets) == 1 && !g.hw.aborting);
+        assert(g.recorded_owner_cookie == owner.owner_cookie && g.requested_owner_cookie == owner.owner_cookie);
+        assert(owner.reset_lost && peer.reset_lost);
+        assert(owner.reset_status == (error == -ETIMEDOUT ? OPENGPU_CONTEXT_RESET_GUILTY :
+                                     OPENGPU_CONTEXT_RESET_UNKNOWN));
+        assert(peer.reset_status == (error == -ETIMEDOUT ? OPENGPU_CONTEXT_RESET_INNOCENT :
+                                    OPENGPU_CONTEXT_RESET_UNKNOWN));
         assert(!pthread_mutex_destroy(&g.hw.fence_lock));
     }
 }

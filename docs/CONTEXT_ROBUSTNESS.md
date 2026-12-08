@@ -99,6 +99,13 @@ guilty and innocent notifications. Consuming one notification left the
 other available. The preflight also consumed the unknown cause during the
 modeled Linux cancellation handshake.
 
+The completion race fixture runs the Linux watchdog and administrative
+abort with paired geometry and compute fences, including cases where
+either fence completes first. The watchdog preserves the original VM
+cookie and marks that context guilty and an unrelated context innocent
+before requesting reset. Administrative abort marks both unknown. Run
+the CPU fixture with `python3 -B scripts/test_unified_completion_race.py`.
+
 Gallium enables its device reset status callback when the hardware advertises
 safe unified reset and the Linux driver confirms context reset queries. The
 pinned Mesa desktop OpenGL preflight pairs each Mesa context with a Linux
