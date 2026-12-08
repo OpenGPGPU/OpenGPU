@@ -281,6 +281,14 @@ def verify(initial, returned, description):
     if [(a, b) for a, b, _ in initial.ranges] != [(a, b) for a, b, _ in returned.ranges]:
         raise ValueError('DUT memory replaced original physical allocations')
     schema = description.get('schema')
+    if schema == 'opengpu-compute-indirect-draw-args-oracle-v1':
+        output = allocation_window(initial, description.get('output'), 8192, 0)
+        if description['output']['offset'] != 0 or initial.read(output, 8192) != struct.pack('<I', 0xdeadbeef) * 2048:
+            raise ValueError('original indirect command buffer was not guard-initialized')
+        arrays = struct.pack('<4I', 6, 4, 1, 0)
+        indexed = struct.pack('<IIIiI', 6, 4, 2, -1, 0)
+        verify_byte_changes(initial, returned, [(output + 64, arrays), (output + 4092, indexed)])
+        return
     if schema in COMPUTE_LOOP_SCHEMAS.values():
         case = description.get('sourceCase')
         if not isinstance(case, str) or COMPUTE_LOOP_SCHEMAS.get(case) != schema:

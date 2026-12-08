@@ -1,0 +1,23 @@
+#version 310 es
+precision highp int;
+
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) writeonly buffer DrawArguments {
+    uint words[];
+} args;
+
+void main()
+{
+    // DrawArraysIndirectCommand at byte 64.
+    args.words[16] = 6u; // count
+    args.words[17] = 4u; // instanceCount
+    args.words[18] = 1u; // first
+    args.words[19] = 0u; // baseInstance
+
+    // DrawElementsIndirectCommand spans the page boundary at byte 4092.
+    args.words[1023] = 6u; // count
+    args.words[1024] = 4u; // instanceCount
+    args.words[1025] = 2u; // firstIndex
+    args.words[1026] = uint(-1); // baseVertex
+    args.words[1027] = 0u; // baseInstance
+}
