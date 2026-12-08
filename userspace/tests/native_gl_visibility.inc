@@ -941,17 +941,22 @@ static void public_depth_cube_views(GLuint draw_framebuffer)
     puts("Public GLES depth cube faces and biased linear sampling retained both original mips and packed stencil.");
 }
 
-static GLuint bind_gl_triangle(void)
+static GLuint bind_gl_positions(const void *data, GLsizeiptr bytes, GLsizei stride, GLsizei height)
 {
     GLuint buffer;
     glGenBuffers(1, &buffer);
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(gl_positions), gl_positions, GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, NULL);
+    glBufferData(GL_ARRAY_BUFFER, bytes, data, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, stride, NULL);
     glEnableVertexAttribArray(0);
-    glViewport(0, 0, WIDTH, HEIGHT);
+    glViewport(0, 0, WIDTH, height);
     glDisable(GL_DITHER);
     return buffer;
+}
+
+static GLuint bind_gl_triangle(void)
+{
+    return bind_gl_positions(gl_positions, sizeof(gl_positions), 0, HEIGHT);
 }
 
 static void close_sample_preflight_session(void)
