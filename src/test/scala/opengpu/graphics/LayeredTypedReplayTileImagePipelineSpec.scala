@@ -133,12 +133,17 @@ class LayeredTypedReplayTileImagePipelineSpec extends AnyFlatSpec {
     val planes = mutable.ArrayBuffer.empty[Plane]
     val immutable = mutable.Map.empty[BigInt, Int]
     val scratchGuards = mutable.Map.empty[BigInt, Int]
+    var attachmentless = false
     var empty = false; var loads = false; var launches = 0; var primitives = 0; var pixels = 0; var layers = 0
     var holdPixels = false; var holdLayer = false; var holdPrimitives = false
     var heldPixel = Option.empty[BigInt]; var heldLayer = Option.empty[BigInt]; var heldPrimitive = Option.empty[BigInt]
     var ownerMask = BigInt(0); var expectedStatus = 0; var heldLastStore = false; var trapLastStore = false;
     var traps = 0
     memory.beforeRequest = r => {
+      if (attachmentless) {
+        assert(!planes.exists(p => r.address < p.end && r.address + 64 > p.allocation),
+          "attachmentless replay accessed image backing")
+      }
       val last = planes.find(p => !p.resolve && p.location == 5).map(p => (p.address(255, 0) & ~BigInt(63)))
       if (r.write && last.contains(r.address) && trapLastStore) { heldLastStore = true; memory.holdResponses = true }
     }
@@ -282,7 +287,8 @@ class LayeredTypedReplayTileImagePipelineSpec extends AnyFlatSpec {
         for (a <- allocation until end) memory.bytes(a) = 0xa7
       }
     }
-    def descriptor(noReferences: Boolean = false, load: Boolean = false): Unit = {
+    def descriptor(noReferences: Boolean = false, load: Boolean = false, noAttachments: Boolean = false): Unit = {
+      attachmentless = noAttachments
       empty = noReferences; loads = load; launches = 0; primitives = 0; pixels = 0; layers = 0; ownerMask = 0; traps = 0
       heldPixel = None; heldLayer = None; heldPrimitive = None
       val q = d.io.begin.bits; zero(q); q.version.poke(1.U); q.image.version.poke(1.U); q.image.layers.poke(256.U)
@@ -300,6 +306,7 @@ class LayeredTypedReplayTileImagePipelineSpec extends AnyFlatSpec {
       val im = q.image.image; im.version.poke(1.U); im.pixels.version.poke(1.U)
       val c = im.pixels.colors; c.version.poke(1.U); identity(c.identity); c.tileLog2.poke(3.U)
       c.tileWidth.poke(1.U); c.tileHeight.poke(1.U); c.sampleMode.poke(2.U); c.reservedBytes.poke(1280.U)
+      if (attachmentless) return
       for (i <- 0 until 4) {
         val a = c.colors(i); a.enabled.poke(true.B); a.format.poke(TypedColorFormat.id(names(i)).U)
         a.offset.poke((1280 + i * 4096).U); a.channelMask.poke((if (i == 3) 5 else 15).U)
@@ -428,7 +435,7 @@ class LayeredTypedReplayTileImagePipelineSpec extends AnyFlatSpec {
       // oracle. Guard bytes include all row/layer/line padding and both ends.
       for (p <- planes) {
         val expected = mutable.Map.empty[BigInt, Int]
-        for (layer <- 0 until 256; s <- 0 until p.sampleCount; b <- 0 until sizes(p.location))
+        if (!attachmentless) for (layer <- 0 until 256; s <- 0 until p.sampleCount; b <- 0 until sizes(p.location))
           expected(p.address(layer, s) + b) = ((packed(p.location, layer) >> (8 * b)) & 255).toInt
         for (a <- p.allocation until p.end)
           assert(
@@ -482,6 +489,16 @@ class LayeredTypedReplayTileImagePipelineSpec extends AnyFlatSpec {
       t.descriptor(); t.start(); t.allLayers()
     }
   }
+  it should "replay a 256-layer attachmentless frame without image memory traffic" in {
+    simulate(new LayeredTypedReplayImageHarness) { d =>
+      val t = new Driver(d)
+      t.install()
+      t.descriptor(noAttachments = true)
+      t.start()
+      t.allLayers()
+    }
+  }
+
   it should "drain held real image results and acknowledged memory across cancel and source faults before no-reset reuse" in {
     simulate(new LayeredTypedReplayImageHarness) { d =>
       val t = new Driver(d); t.install()
