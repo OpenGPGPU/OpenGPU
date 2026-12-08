@@ -474,6 +474,20 @@ void *compute_host_original_allocate(struct compute_host_session *s,uint32_t han
     .vaddr=o->backing.cpu,.dma_addr=o->backing.dma};o->refs=1;o->gpu=&s->gpu;
  s->render.originals[handle]=o;return o->gem.vaddr;
 }
+int compute_host_original_alias(struct compute_host_session *s,uint32_t handle,void *cpu,
+    uint64_t physical,uint64_t bytes)
+{
+ const uint64_t limit=UINT64_C(1)<<32;
+ if(!s || s->exported || !handle || handle>=512 || !cpu || !physical || !bytes ||
+    ((physical|bytes)&4095) || physical>=limit || bytes>limit-physical || bytes>SIZE_MAX)return -EINVAL;
+ if(s->render.originals[handle])return -EEXIST;
+ for(struct fixture_buffer_record *r=fixture_buffers;r;r=r->next)
+  if(physical<r->dma+r->size && r->dma<physical+bytes)return -EEXIST;
+ struct compute_original *o=calloc(1,sizeof(*o));if(!o)return -ENOMEM;
+ o->gem=(struct drm_gem_dma_object){.base={.size=(size_t)bytes,.resv=&o->resv},.vaddr=cpu,.dma_addr=physical};
+ o->refs=1;o->gpu=&s->gpu;
+ s->render.originals[handle]=o;return 0;
+}
 int compute_host_original_physical(struct compute_host_session *s,uint32_t handle,uint64_t *physical,uint64_t *bytes)
 {struct compute_original *o=s && handle<512?s->render.originals[handle]:NULL;
  if(!o || !o->refs || !physical || !bytes)return -ENOENT;
@@ -1172,8 +1186,26 @@ int main(int argc,char **argv)
  opened=compute_host_open(test_profile,ARRAY_SIZE(test_profile));assert(opened);
  u32 first_context=0;assert(!compute_host_context_create(opened,&first_context) && first_context==1);
  assert(compute_host_context_id(opened)==first_context && opened->context);
+ u8 attachment[4096]={0x59};
+ const u64 attachment_pa=UINT64_C(0x3a000000);
+ assert(compute_host_original_alias(opened,1,attachment,attachment_pa+1,sizeof(attachment))==-EINVAL);
+ assert(compute_host_original_alias(opened,1,attachment,opened->context->vm.root.dma,sizeof(attachment))==-EEXIST);
+ assert(!compute_host_original_alias(opened,1,attachment,attachment_pa,sizeof(attachment)));
+ assert(compute_host_original_alias(opened,1,attachment,attachment_pa,sizeof(attachment))==-EEXIST);
+ u64 alias_pa=0,alias_bytes=0;
+ assert(!compute_host_original_physical(opened,1,&alias_pa,&alias_bytes) &&
+        alias_pa==attachment_pa && alias_bytes==sizeof(attachment));
+ const struct drm_opengpu_resource alias={.context_id=first_context,.slot=3,.handle=1,
+    .type=OPENGPU_RESOURCE_COMPUTE_TEXTURE,.size=sizeof(attachment),.flags=OPENGPU_RESOURCE_UNCACHED};
+ assert(!compute_host_bind(opened,&alias));
+ const struct opengpu_resource_binding *mapped=opened->context->bindings[alias.slot-1];
+ u32 alias_flags=0;
+ assert(mapped && translate(&opened->context->vm,mapped->va,&alias_flags)==attachment_pa && (alias_flags&15)==15);
+ assert(to_drm_gem_dma_obj(mapped->object)->vaddr==attachment);
+ for(struct fixture_buffer_record *r=fixture_buffers;r;r=r->next)assert(r->dma!=attachment_pa);
+ assert(!compute_host_original_close(opened,1) && !compute_host_unbind(opened,alias.slot));
  assert(!compute_host_context_destroy(opened,first_context) && !opened->context);
- assert(!compute_host_destroy(opened) && !live_allocations && !fixture_buffers);
+ assert(!compute_host_destroy(opened) && attachment[0]==0x59 && !live_allocations && !fixture_buffers);
  struct compute_host_session *session=compute_host_create(7,test_profile,ARRAY_SIZE(test_profile));
  assert(session && compute_host_context_id(session)==1);
  u64 query=0x123456789abcdef0ull;

@@ -40,6 +40,11 @@ int compute_host_submit_resources(struct compute_host_session *,const struct drm
 int compute_host_align_texture_publication_command(struct compute_host_session *);
 uint32_t compute_host_context_id(const struct compute_host_session *);
 void *compute_host_original_allocate(struct compute_host_session *,uint32_t handle,uint64_t page_bytes);
+/* Lend an existing original GEM to the compute context in a combined host
+ * replay. The caller pins its backing through compute cleanup. The compute
+ * upload contains only its own allocations and page tables. */
+int compute_host_original_alias(struct compute_host_session *,uint32_t handle,void *cpu,
+    uint64_t physical,uint64_t page_bytes);
 int compute_host_original_physical(struct compute_host_session *,uint32_t handle,uint64_t *physical,uint64_t *bytes);
 int compute_host_bind(struct compute_host_session *,const struct drm_opengpu_resource *);
 int compute_host_unbind(struct compute_host_session *,uint32_t slot);
