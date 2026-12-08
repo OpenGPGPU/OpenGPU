@@ -2004,9 +2004,10 @@ at 1×, 2× and 4× sampling through the private GJP4 Linux DRM and Sv32 CPU
 preflight. Each submission encoded the requested sample mode and carried no
 frame image resources.
 
-The assertion-enabled two-CU GSS6/GJP6 model built from `b2413f8b5` retired
-the original Gallium patch in 83,294 service cycles at each of 1×, 2× and
-4×. The controller checked the original shaders and protected frame,
+The standard controller used the source-qualified, assertion-enabled two-CU
+GSS6/GJP6 executor built from `84b1bf937` with `--joint-sample-inputs`. The
+original Gallium patch retired in 83,294 service cycles at each of 1×, 2×
+and 4×. The controller checked the original shaders and protected frame,
 the requested sample mode, disabled color/depth/stencil attachments,
 zero image addresses, memory guards, retirement and cleanup. This is a
 single-layer private Gallium result. Public framebuffer capability and
