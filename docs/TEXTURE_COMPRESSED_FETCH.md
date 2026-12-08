@@ -273,7 +273,32 @@ acknowledged retirement.
 | 8 | 86,204 | 95,452 |
 | 9 | 84,402 | 93,650 |
 
-Public GL exposure and product timing remain pending.
+Product timing and public coverage of the remaining formats and modes
+remain pending.
+
+## Native ASTC through public GLES
+
+The pinned Mesa default GLES profile exposed `GL_KHR_texture_compression_astc_ldr`
+and uploaded two ASTC 4×4 LDR void-extent blocks through
+`glCompressedTexImage2D`. The original upload stayed compressed through
+Gallium and the protected read-only view. The controller derived the format
+capability from device register observations and checked both original
+blocks and the original allocation before authorizing execution.
+
+On the assertion-enabled dual-CU GSS6/GJP6 model at `b2413f8b5`, producer
+source `46c01c666` retired the draw in 39,861 service cycles. All four
+RGBA8 pixels, GLES readback, GNY2 and context cleanup passed.
+
+Use the [public GLES producer setup](NATIVE_TEXTURE_BINDING_CAPACITY.md#public-gles-border-textures)
+and the same prepared model for `DUT`. Configure the bridge to start
+`native-gl-vertex --gles-astc {ipc}/profile.bin {ipc}`.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gles-astc \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
 
 ```sh
 sbt -batch -J-Xmx4G -Dopengpu.simBackend=verilator \
