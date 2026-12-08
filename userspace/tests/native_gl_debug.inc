@@ -64,7 +64,7 @@ static void public_debug_draw_errors(struct public_debug_messages *seen)
 static int public_debug_object_preflight(const char *path)
 {
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, path, NULL, reject_public_debug_draw);
+    struct st_context_iface *context = public_texture_context(&manager, path, NULL, reject_public_debug_draw, false);
     assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_debug "));
 
     const PFNGLDEBUGMESSAGECALLBACKPROC callback =

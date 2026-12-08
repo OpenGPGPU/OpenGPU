@@ -829,6 +829,8 @@ int main(int argc, char **argv)
                                !strcmp(argv[1], "--gles-astc-subimage") ? ASTC_SUBIMAGE : ASTC_VOID_EXTENT);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--gles-astc-blocks"))
         return public_gles_astc(argv[2], argc == 4 ? argv[3] : NULL, ASTC_BLOCK_MODES);
+    if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--gl-texture-gather"))
+        return public_gl_texture_gather(argv[2], argc == 4 ? argv[3] : NULL);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--border-textures"))
         return public_border_textures(argv[2], argc == 4 ? argv[3] : NULL);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--texture-capacity"))

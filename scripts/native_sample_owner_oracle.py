@@ -1330,7 +1330,7 @@ def verify_gallium_rendered_msaa(initial, returned, description, programs, captu
 
 
 def public_gles_textured_job(initial, description, programs, capture_data, observed_profile, owner_profile, *,
-                             height=4, vertex_stride=16):
+                             height=4, vertex_stride=16, color_mask=1):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
         owner_profile=owner_profile, samples=1, draw_height=height)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -1342,7 +1342,7 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
         return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
 
     require(tuple(field(state, sc, name) for name in ('fragment.version', 'fragment.sampleMode',
-        'fragment.colorMask', 'fragment.resources.version')) == (4, 0, 1, 1), 'wrong GLES textured fragment state')
+        'fragment.colorMask', 'fragment.resources.version')) == (4, 0, color_mask, 1), 'wrong textured fragment state')
     positions = ((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1))
     vertices = (b'\xa5' * (vertex_stride - 16)).join(struct.pack('<4f', *position) for position in positions)
     public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
@@ -1698,6 +1698,39 @@ def verify_public_attachmentless_draw(initial, returned, description, programs, 
                 'active visibility record changed before the draw retired')
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable,
                               [(address, address + 64)])
+    return command
+
+
+def verify_public_gl_texture_gather(initial, returned, description, programs, capture_data, observed_profile,
+                                     *, owner_profile):
+    # Desktop GLSL gl_FragColor broadcasts to all four draw buffers.
+    command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=1, color_mask=15)
+    identity = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *identity, 1, 1) and len(views) == 1,
+            'wrong public gather resource table')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *identity, 0, 0, 3, 0, 0, 2, 2, 1, 1),
+            'wrong public gather texture or format')
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    base, pitch = image[15], level[17]
+    extent = pitch + 8
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    require(pitch in (8, 64) and image[16] == base + extent and
+            view['bytes'] == extent and view['offset'] + extent <= size and
+            space.physical(base, extent) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable),
+            'public gather did not retain the original read-only texture')
+    rows = (bytes((16, 0, 0, 255, 64, 0, 0, 255)), bytes((128, 0, 0, 255, 224, 0, 0, 255)))
+    require(all(space.read(base + row * pitch, 8) == data for row, data in enumerate(rows)),
+            'public gather original texels changed')
+    gathers = [word for word, in struct.iter_unpack('<I', programs[1])
+               if word & 0xfe00007f == (28 << 26) | (1 << 25) | 0x2b]
+    require(len(gathers) == 8, 'public draw must emit four taps for each of the two gathers')
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       bytes((128, 224, 64, 64)) * 4, height=1)
     return command
 
 

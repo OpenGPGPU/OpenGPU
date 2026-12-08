@@ -233,18 +233,21 @@ int main(void)
     for (unsigned native = 0; native < 2; ++native) {
         gpu.hw.native_compressed_texture_formats = native;
         gpu.hw.native_packed_stencil = native;
+        gpu.hw.native_texture_gather = native;
         gpu.hw.joint_geometry.available = true;
         for (unsigned checked = 0; checked < 2; ++checked) {
             gpu.hw.joint_geometry.checked_textures = checked;
             assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
             assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES) == (native && checked));
             assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_PACKED_STENCIL) == (native && checked));
+            assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_TEXTURE_GATHER) == (native && checked));
         }
     }
     gpu.hw.joint_geometry.available = false;
     assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
     assert(!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES));
     assert(!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_PACKED_STENCIL));
+    assert(!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_TEXTURE_GATHER));
     for (unsigned clip=0; clip<2; ++clip) {
         gpu.hw.clip_depth=clip;
         assert(!opengpu_compute_get_param_ioctl(&drm,&p,&file));

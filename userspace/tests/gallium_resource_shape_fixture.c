@@ -12,7 +12,7 @@ static unsigned allocations;
 static unsigned buffer_allocations, image_allocations, linear_allocations;
 static unsigned fd_exports;
 static int typed_images;
-static bool compute_multisample;
+static bool compute_multisample, native_gather;
 static bool compressed_textures, fragment_textures, fp32_filtering, vertex_feedback;
 static struct pipe_opengpu_resource backing;
 struct pipe_opengpu_resource *pipe_opengpu_resource_create(struct pipe_opengpu_screen *s, uint32_t bytes)
@@ -45,6 +45,10 @@ int pipe_opengpu_screen_compute_limits(const struct pipe_opengpu_screen *s, uint
 { (void)s; (void)items; (void)axis; return -1; }
 int pipe_opengpu_screen_compute_uniforms(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
 int pipe_opengpu_screen_compute_checked_textures(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
+int pipe_opengpu_screen_compute_checked_texture_resources(const struct pipe_opengpu_screen *s)
+{ (void)s; return 0; }
+int pipe_opengpu_screen_compute_counter_source(const struct pipe_opengpu_screen *s)
+{ (void)s; return 0; }
 int pipe_opengpu_screen_compute_gather(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
 int pipe_opengpu_screen_compute_multisample_textures(const struct pipe_opengpu_screen *s)
 { (void)s; return compute_multisample; }
@@ -57,6 +61,11 @@ int pipe_opengpu_screen_native_interleaved_multisample(const struct pipe_opengpu
 { (void)s; return 0; }
 int pipe_opengpu_screen_native_fixed_depth_filtering(const struct pipe_opengpu_screen *s)
 { (void)s; return 0; }
+int pipe_opengpu_screen_native_texture_gather(const struct pipe_opengpu_screen *s)
+{ (void)s; return native_gather; }
+int pipe_opengpu_screen_native_packed_stencil(const struct pipe_opengpu_screen *s)
+{ (void)s; return 0; }
+
 int pipe_opengpu_screen_native_fp32_filtering(const struct pipe_opengpu_screen *s)
 { (void)s; return fp32_filtering; }
 int pipe_opengpu_screen_native_indexed_blend(const struct pipe_opengpu_screen *s)
@@ -93,6 +102,24 @@ static void check_private_image_handle_queries(struct pipe_resource *resource, u
     bool got_fd = resource_get_param(resource->screen, NULL, resource, 0, layer, level,
         PIPE_RESOURCE_PARAM_HANDLE_TYPE_FD, 0, &fd);
     assert(!got_kms && !got_fd && kms == UINT64_MAX && fd == UINT64_MAX && fd_exports == before);
+}
+
+static void check_native_gather_caps(void)
+{
+    struct opengpu_screen screen = {.sample_frame.width = 640, .joint_frame.width = 640};
+    const enum pipe_cap caps[] = {PIPE_CAP_MAX_TEXTURE_GATHER_COMPONENTS,
+                                  PIPE_CAP_MIN_TEXTURE_GATHER_OFFSET, PIPE_CAP_MAX_TEXTURE_GATHER_OFFSET};
+    const int limits[] = {4, -8, 7};
+    for (unsigned features = 0; features < 8; features++) {
+        fragment_textures = features & 1u;
+        screen.joint_textures = features & 2u;
+        native_gather = features & 4u;
+        for (unsigned cap = 0; cap < sizeof(caps) / sizeof(caps[0]); cap++)
+            assert(screen_get_param(&screen.base, caps[cap]) == (features == 7 ? limits[cap] : 0));
+    }
+    screen.sample_frame.width = 0;
+    assert(!screen_get_param(&screen.base, PIPE_CAP_MAX_TEXTURE_GATHER_COMPONENTS));
+    fragment_textures = native_gather = false;
 }
 
 static void check_graphics_resource_limits(void)
@@ -382,6 +409,7 @@ int main(void)
     struct pipe_resource *r;
     struct winsys_handle wh={0};
     uint64_t value;
+    check_native_gather_caps();
     check_graphics_resource_limits();
     assert(screen_get_param(&screen.base, PIPE_CAP_MAX_RENDER_TARGETS)==1);
     assert(screen_get_param(&screen.base, PIPE_CAP_CLEAR_SCISSORED)==1);

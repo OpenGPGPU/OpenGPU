@@ -592,6 +592,8 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
             if (geometry.checked_textures) {
                 if (gpu->hw.native_compressed_texture_formats)
                     args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES;
+                if (gpu->hw.native_texture_gather)
+                    args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_TEXTURE_GATHER;
                 if (gpu->hw.native_packed_stencil)
                     args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_PACKED_STENCIL;
             }

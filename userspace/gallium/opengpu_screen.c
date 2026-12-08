@@ -205,6 +205,15 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
             pipe_opengpu_screen_native_fixed_depth_filtering(oscreen(screen)->gpu);
     case PIPE_CAP_DEVICE_RESET_STATUS_QUERY:
         return pipe_opengpu_screen_reset_status(oscreen(screen)->gpu);
+    case PIPE_CAP_MAX_TEXTURE_GATHER_COMPONENTS:
+    case PIPE_CAP_MIN_TEXTURE_GATHER_OFFSET:
+    case PIPE_CAP_MAX_TEXTURE_GATHER_OFFSET:
+        if (!opengpu_screen_fragment_textures(screen) || !opengpu_screen_joint_textures(screen) ||
+            !pipe_opengpu_screen_native_texture_gather(oscreen(screen)->gpu))
+            return 0;
+        if (param == PIPE_CAP_MAX_TEXTURE_GATHER_COMPONENTS)
+            return 4;
+        return param == PIPE_CAP_MIN_TEXTURE_GATHER_OFFSET ? -8 : 7;
     case PIPE_CAP_OCCLUSION_QUERY:
     case PIPE_CAP_CONDITIONAL_RENDER:
         return opengpu_screen_sample_runtime(screen) &&
