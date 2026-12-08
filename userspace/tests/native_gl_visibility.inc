@@ -941,7 +941,7 @@ static void public_depth_cube_views(GLuint draw_framebuffer)
     puts("Public GLES depth cube faces and biased linear sampling retained both original mips and packed stencil.");
 }
 
-static GLuint bind_visibility_triangle(void)
+static GLuint bind_gl_triangle(void)
 {
     GLuint buffer;
     glGenBuffers(1, &buffer);
@@ -954,7 +954,7 @@ static GLuint bind_visibility_triangle(void)
     return buffer;
 }
 
-static void close_visibility_session(void)
+static void close_sample_preflight_session(void)
 {
     for (unsigned h = 1; h < next_bo; h++)
         if (bos[h].native_owned)
@@ -1022,7 +1022,7 @@ static int public_visibility_preflight(const char *path)
     const GLuint program = link_gl_program("attribute vec4 a0; void main(){gl_Position=a0;}",
         "void main(){gl_FragColor=vec4(0.25,0.5,0.75,1.0);}", 1, NULL);
     glUseProgram(program);
-    const GLuint buffer = bind_visibility_triangle();
+    const GLuint buffer = bind_gl_triangle();
     GLuint queries[2], result;
     glGenQueries(ARRAY_SIZE(queries), queries);
     glBeginQuery(GL_SAMPLES_PASSED, queries[0]);
@@ -1097,7 +1097,7 @@ static int public_visibility_preflight(const char *path)
     glDeleteRenderbuffers(ARRAY_SIZE(color), color);
     assert(st_api_make_current(NULL, NULL, NULL));
     context->destroy(context);
-    close_visibility_session();
+    close_sample_preflight_session();
     attribs.profile = ST_PROFILE_OPENGL_ES2;
     attribs.major = 2;
     struct gl_constants es_limits = {0};
@@ -1128,7 +1128,7 @@ static int public_visibility_preflight(const char *path)
     visibility_fixture.context = opengpu_gallium_context_id(context->pipe);
     session = sample_preflight_open_session(visibility_fixture.context);
     assert(session);
-    const GLuint es_buffer = bind_visibility_triangle();
+    const GLuint es_buffer = bind_gl_triangle();
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     GLuint es_color;
@@ -1148,7 +1148,7 @@ static int public_visibility_preflight(const char *path)
     glDeleteBuffers(1, &es_buffer);
     assert(st_api_make_current(NULL, NULL, NULL));
     context->destroy(context);
-    close_visibility_session();
+    close_sample_preflight_session();
     manager.destroy(&manager);
     screen->destroy(screen);
     native_kernel_profile_destroy(profile);

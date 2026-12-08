@@ -1019,6 +1019,89 @@ def public_gl_draw_completion(initial, returned, command, space, job, get, verte
         verify_guards(initial, returned, allowed)
 
 
+def verify_public_gles_border_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                   *, owner_profile):
+    command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
+        owner_profile=owner_profile, samples=1)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    require(tuple(field(state, sc, name) for name in ('fragment.version', 'fragment.sampleMode',
+        'fragment.colorMask', 'fragment.resources.version')) == (4, 0, 1, 1), 'wrong GLES border fragment state')
+    vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
+                          field(state, sc, 'fragment.shaderPc'), vertices, vertex_offset=0)
+    root_va = field(state, sc, 'fragment.resources.address')
+    root = struct.unpack('<32I', space.read(root_va, 128))
+    ident = GALLIUM_SAMPLE_IDENTITY
+    inputs = description['textures']
+    require(len(inputs) == 2 and root[:8] == (0x47585201, 128, 1, *ident, 1, 2) and
+            root[8:18] == (root_va + 128, root_va + 256, 0, root_va + 256, root_va + 512, 0,
+                           root_va + 512, 0, root_va + 768, 0) and not any(root[18:]),
+            'wrong protected GLES border texture table bounds')
+    upload = {
+        3: (8, bytes((64, 128, 0, 255, 192, 0, 128, 255, 32, 96, 224, 255, 224, 64, 32, 255))),
+        22: (64, bytes((48, 15, 23, 33, 160, 27, 39, 51, 120, 59, 71, 83, 195, 87, 99, 111))),
+    }
+    for slot, view in enumerate(inputs):
+        image = struct.unpack('<32I', space.read(root[11] + slot * 128, 128))
+        image_format = image[8]
+        require(image_format in upload and image[:15] ==
+                (0x47584901, 128, 1, *ident, slot, 0, image_format, 0, 0, 2, 2, 1, 1),
+                'wrong normalized or unsigned integer GLES border texture image')
+        integer = int(image_format == 22)
+        pitch, data = upload.pop(image_format)
+        binding = struct.unpack('<16I', space.read(root[8] + slot * 64, 64))
+        require(binding[:11] == (0x47584201, 64, 1, *ident, 1, slot, slot, slot * 2, integer) and
+                not any(binding[11:]), 'wrong direct GLES border texture binding')
+        sampler = struct.unpack('<32I', space.read(root[14] + slot * 128, 128))
+        border_float = (0, 0x3f800000, 0x3f800000, 0) if not integer else (0,) * 4
+        border_int = (73, 11, 207, 199) if integer else (0,) * 4
+        require(sampler[:12] == (0x47585302, 128, 1, *ident, slot * 2, 1 + integer, 1 - integer, 3, 1, 0) and
+                sampler[14:24] == (0, 0, *border_float, *border_int) and not any(sampler[24:]),
+                'protected GXS2 changed the GLES wrap, filter or typed border color')
+        private, size = original_gem(initial, view['allocation'])
+        base, extent = image[15], pitch + 8
+        require(image[16:18] == (base + extent, 0) and view['offset'] + extent <= size and view['bytes'] == extent and
+                space.physical(base, extent) == private + view['offset'] and
+                all(b <= private or a >= private + size for a, b in writable),
+                'protected GLES border input did not preserve its original read-only GEM')
+        level = struct.unpack('<32I', space.read(image[19], 128))
+        require(level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + extent, 0,
+                               base, 2, 2, 1, 1, pitch, 0) and level[24] == 4,
+                'wrong original GLES border texture level extent')
+        require(space.read(base, 8) + space.read(base + pitch, 8) == data, 'GLES border texture upload changed')
+
+    color = 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
+    view = 'FRAME_IMAGE_VIEWS0_'
+    physical, size = original_gem(initial, description['colors'][0])
+    require(len(description['colors']) == 1 and
+            tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) == (1, 3, 15, 0) and
+            get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and size >= 208 and
+            tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE',
+                                                'STORE')) == (4, 4, 64, 1, 1, 1) and
+            public_multisample_writable(space, writable, get(view + 'BASE'), get(view + 'LIMIT')) ==
+            (physical, physical + 208), 'wrong GLES border draw writable image')
+    # The normalized taps blend border and texture in columns 0 and 2.
+    # Alpha exposes the integer nearest sample independently of the normalized RGB.
+    expected = bytes((16, 223, 191, 73, 96, 96, 32, 48, 144, 64, 160, 160, 0, 255, 255, 73))
+    allowed = []
+    for row in range(4):
+        start = physical + row * 64
+        allowed.append((start, start + 16))
+        require(initial.read(start, 16) == bytes(16), 'wrong initial GLES border output row')
+        if returned is not None:
+            result = returned.read(start, 16)
+            require(result == expected, f'wrong GLES border output at row {row}: {result.hex()}')
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
+    return command
+
+
 def verify_public_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
                                    *, stencil=False, center=False, textured=False, sample_test=None, samples=4,
                                    owner_profile=SAMPLE_RASTER_MASK_PROFILE):

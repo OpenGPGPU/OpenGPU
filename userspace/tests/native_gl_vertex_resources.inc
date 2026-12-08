@@ -557,6 +557,7 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 #include "native_gl_indexed_blend.inc"
 #include "native_gl_advanced_blend.inc"
 #include "native_gl_visibility.inc"
+#include "native_gl_texture_builtins.inc"
 
 enum { PUBLIC_FEEDBACK_BYTES = 512, PUBLIC_FEEDBACK_FIRST = 64, PUBLIC_FEEDBACK_SECOND = 320,
        PUBLIC_FEEDBACK_THIRD = 448 };
@@ -731,7 +732,7 @@ static int public_vertex_feedback_preflight(const char *path)
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, image);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     glViewport(0, 0, WIDTH, HEIGHT);
-    const GLuint vertices = bind_visibility_triangle();
+    const GLuint vertices = bind_gl_triangle();
     draw_public_feedback(false);
     draw_public_feedback(true);
     glDeleteBuffers(1, &vertices);
@@ -757,6 +758,8 @@ int main(int argc, char **argv)
         return public_sample_extension_preflight(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--visibility-preflight"))
         return public_visibility_preflight(argv[2]);
+    if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--border-textures"))
+        return public_border_textures(argv[2], argc == 4 ? argv[3] : NULL);
     if (argc == 3 && !strcmp(argv[1], "--vertex-feedback-preflight"))
         return public_vertex_feedback_preflight(argv[2]);
     if (argc == 4 && !strcmp(argv[1], "--indexed-blend-preflight"))
