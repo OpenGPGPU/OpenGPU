@@ -66,8 +66,29 @@ static int submit_public_indexed_blend(unsigned long ioctl, void *argument)
         return -1;
     }
     assert(request->fence_seqno);
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+    sample_live_plan = plan->draw;
     sample_expected.syncobj = request->out_syncobj;
     ++sample_expected.submits;
+    return 0;
+}
+
+static int wait_public_indexed_blend(unsigned handle, int *status)
+{
+    if (!sample_live_directory)
+        return sample_fixture_wait(handle, status);
+    assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
+    if (!sample_expected.waits) {
+        native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
+            indexed_blend_images, ARRAY_SIZE(indexed_blend_images), true);
+    } else {
+        assert(sample_expected.waits == 1);
+        native_sample_gl_continue_draw_live(session, sample_live_directory, &sample_live_plan, NULL,
+            indexed_blend_images, ARRAY_SIZE(indexed_blend_images));
+    }
+    *status = native_kernel_syncobj_status(session, handle);
+    assert(*status == 1);
+    ++sample_expected.waits;
     return 0;
 }
 
@@ -89,7 +110,7 @@ static void draw_public_indexed_blend(struct pipe_context *pipe, unsigned sample
     native_original_close = close_original;
     native_original_refcount = references;
     resource_ioctl = submit_public_indexed_blend;
-    native_sync_wait = sample_fixture_wait;
+    native_sync_wait = wait_public_indexed_blend;
 
     GLuint framebuffer, images[5], buffer;
     glGenFramebuffers(1, &framebuffer);
@@ -113,10 +134,17 @@ static void draw_public_indexed_blend(struct pipe_context *pipe, unsigned sample
     glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
     glDisable(GL_DITHER);
     glViewport(0, 0, WIDTH, HEIGHT);
-    const GLuint program = link_gl_program("attribute vec4 a0; void main(){gl_Position=a0;}",
+    const char *vertex = "attribute vec4 a0; void main(){gl_Position=a0;}";
+    const char *fragments[] = {
         "void main(){gl_FragData[0]=vec4(0.5,0.25,0.75,0.5);gl_FragData[1]=vec4(0.25,0.75,0.5,0.25);"
-        "gl_FragData[2]=vec4(0.5,0.75,0.125,1.0);gl_FragData[3]=vec4(0.75,0.125,0.5,1.0);}", 1, NULL);
-    glUseProgram(program);
+        "gl_FragData[2]=vec4(0.5,0.75,0.125,1.0);gl_FragData[3]=vec4(0.75,0.125,0.5,1.0);}",
+        "void main(){gl_FragData[0]=vec4(0.5,0.25,0.75,0.5);gl_FragData[1]=vec4(0.25,0.75,0.5,0.25);"
+        "gl_FragData[2]=vec4(0.5,0.875,0.125,0.25);gl_FragData[3]=vec4(0.75,0.125,0.5,1.0);}",
+    };
+    GLuint programs[ARRAY_SIZE(fragments)];
+    for (unsigned p = 0; p < ARRAY_SIZE(programs); ++p)
+        programs[p] = link_gl_program(vertex, fragments[p], 1, NULL);
+    glUseProgram(programs[0]);
     glGenBuffers(1, &buffer);
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
     glBufferData(GL_ARRAY_BUFFER, sizeof(gl_positions), gl_positions, GL_STATIC_DRAW);
@@ -146,19 +174,34 @@ static void draw_public_indexed_blend(struct pipe_context *pipe, unsigned sample
     equation(2, GL_MIN, GL_MAX);
     color_mask(3, GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE);
     assert(!enabled(GL_BLEND, 0) && enabled(GL_BLEND, 2) && glGetError() == GL_NO_ERROR);
+    glUseProgram(programs[1]);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 2 && sample_expected.waits == 2);
 
+    if (sample_live_directory && samples == 1) {
+        const GLubyte expected[][4] = {
+            {128, 64, 191, 128}, {0, 64, 0, 128}, {32, 191, 96, 255}, {191, 32, 128, 255},
+        };
+        GLubyte pixels[WIDTH * HEIGHT][4];
+        for (unsigned slot = 0; slot < ARRAY_SIZE(targets); ++slot) {
+            glReadBuffer(targets[slot]);
+            glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            assert(glGetError() == GL_NO_ERROR);
+            for (unsigned pixel = 0; pixel < ARRAY_SIZE(pixels); ++pixel)
+                assert(!memcmp(pixels[pixel], expected[slot], sizeof(pixels[pixel])));
+        }
+    }
     glUseProgram(0);
-    glDeleteProgram(program);
+    for (unsigned p = 0; p < ARRAY_SIZE(programs); ++p)
+        glDeleteProgram(programs[p]);
     glDeleteBuffers(1, &buffer);
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(ARRAY_SIZE(images), images);
     assert(glGetError() == GL_NO_ERROR);
 }
 
-static int public_indexed_blend_preflight(const char *path, unsigned samples)
+static int public_indexed_blend(const char *path, unsigned samples, const char *directory)
 {
     assert((samples == 1 || samples == 2 || samples == 4) && !getenv("MESA_GL_VERSION_OVERRIDE") &&
            !getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
@@ -168,6 +211,8 @@ static int public_indexed_blend_preflight(const char *path, unsigned samples)
     struct pipe_opengpu_screen *gpu = opengpu_screen_gpu(screen);
     const bool indexed = pipe_opengpu_screen_native_indexed_blend(gpu);
     const bool float_depth = pipe_opengpu_screen_native_fp32_filtering(gpu);
+    assert(!directory || indexed);
+    sample_live_directory = directory;
     assert(!!screen->get_param(screen, PIPE_CAP_INDEP_BLEND_ENABLE) == indexed);
     assert(!!screen->get_param(screen, PIPE_CAP_INDEP_BLEND_FUNC) == indexed);
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
@@ -192,7 +237,10 @@ static int public_indexed_blend_preflight(const char *path, unsigned samples)
     }
     native_kernel_profile_destroy(profile);
     no_leaks();
-    if (indexed)
+    if (directory)
+        printf("Default OpenGL %ux indexed blending with %s completed with device replay.\n",
+            samples, float_depth ? "D32FS8" : "D24S8");
+    else if (indexed)
         printf("Default OpenGL %ux indexed blending with %s passed original submission and modeled retirement.\n",
             samples, float_depth ? "D32FS8" : "D24S8");
     else

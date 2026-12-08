@@ -27,7 +27,8 @@ int main(int argc, char **argv)
     try {
         const bool screen_linear = argc == 3 && std::string(argv[2]) == "--screen-linear";
         const bool fixed_depth = argc == 3 && std::string(argv[2]) == "--fixed-depth-filtering";
-        if ((!screen_linear && !fixed_depth && argc != 2) || std::filesystem::exists(argv[1]))
+        const bool indexed_blend = argc == 3 && std::string(argv[2]) == "--indexed-blend";
+        if ((!screen_linear && !fixed_depth && !indexed_blend && argc != 2) || std::filesystem::exists(argv[1]))
             throw std::runtime_error("expected a new capability observation path");
         native_frame::Simulation sim(argc, argv);
         sim.reset(native_frame::Simulation::SramPresence::functional);
@@ -38,13 +39,16 @@ int main(int argc, char **argv)
         if (!opengpu_read_compute_features(id, 0x1000, &sim, read_register, &features))
             throw std::runtime_error("graphics probe could not decode compute resource discovery");
 
-        if (screen_linear) {
+        if (screen_linear || indexed_blend) {
             opengpu_native_source_limits limits{};
             bool layered = false, sample = false;
             if (!opengpu_read_native_sample_transport_limits(id, features, capabilities, 0x1000, &sim,
-                    read_register, &limits, &layered, &sample) || !layered || !sample ||
-                !opengpu_read_native_screen_linear(&limits, 0x1000, &sim, read_register))
+                    read_register, &limits, &layered, &sample) || !layered || !sample)
+                throw std::runtime_error("graphics capability probe requires verified GSS");
+            if (screen_linear && !opengpu_read_native_screen_linear(&limits, 0x1000, &sim, read_register))
                 throw std::runtime_error("screen-linear probe requires verified GSS and GFI1");
+            if (indexed_blend && !opengpu_native_indexed_blend_supported(sample, 0x1000, &sim, read_register))
+                throw std::runtime_error("indexed-blend probe requires verified GDB1");
         } else {
             if (!opengpu_read_native_preflight_support(id, features, capabilities, 0x1000, &sim,
                     read_register, &preflight) || !preflight)
@@ -62,6 +66,10 @@ int main(int argc, char **argv)
             packet.write("OGGFI001", 8);
             write_words(packet, sim, OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITIES,
                         OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_WORDS);
+        } else if (indexed_blend) {
+            packet.write("OGGDB001", 8);
+            write_words(packet, sim, OPENGPU_NATIVE_BINNED_BLEND_CAPABILITIES,
+                        OPENGPU_NATIVE_BINNED_BLEND_CAPABILITY_WORDS);
         } else if (fixed_depth) {
             packet.write("OGGTO001", 8);
             write_words(packet, sim, OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITIES,

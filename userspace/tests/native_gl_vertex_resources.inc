@@ -759,7 +759,9 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "--vertex-feedback-preflight"))
         return public_vertex_feedback_preflight(argv[2]);
     if (argc == 4 && !strcmp(argv[1], "--indexed-blend-preflight"))
-        return public_indexed_blend_preflight(argv[3], strtoul(argv[2], NULL, 10));
+        return public_indexed_blend(argv[3], strtoul(argv[2], NULL, 10), NULL);
+    if (argc == 5 && !strcmp(argv[1], "--indexed-blend-live"))
+        return public_indexed_blend(argv[3], strtoul(argv[2], NULL, 10), argv[4]);
     if (argc >= 2 && !strcmp(argv[1], "--multisample"))
         return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_COVERAGE_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--multisample-stencil"))

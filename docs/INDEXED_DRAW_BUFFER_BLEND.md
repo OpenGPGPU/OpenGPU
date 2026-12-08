@@ -41,15 +41,14 @@ reporting DRM feature bit 55. Gallium uses that bit for
 draws use the same four packed control words as joint draws. The color mask
 also follows the original attachment view. [EXT_draw_buffers2](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_draw_buffers2.txt) · [ARB_draw_buffers_blend](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_draw_buffers_blend.txt)
 
-Pinned Mesa 22.3.6 passed the Linux ASan/UBSan preflight with GDB1 and
-floating-depth discovery in the same profile. Two ordinary draws reused
-the original four RGBA8 GEMs and D32FS8 at each of 1×, 2× and 4×. They
-changed the indexed enables, equations, factors, channel masks and shared
-blend color. The preflight checked both version-2 state packets, original
-attachments, depth and stencil enables and modeled retirement. A separate
-4× D24S8 run used GDB1 by itself. The profile without GDB1 withheld both
-extensions. Device replay of the public draws and the product target
-remain pending.
+Pinned Mesa 22.3.6 passed the Linux ASan/UBSan preflight at 1×, 2× and
+4× with each of D24S8 and D32FS8. Two ordinary draws reused the original
+four RGBA8 GEMs and the depth/stencil attachment. They changed the indexed
+enables, equations, factors, channel masks and shared blend color. Slot 2
+changed its shader output between draws to exercise destination retention
+with GL_MIN and GL_MAX. The preflight checked both version-2 state packets,
+original attachments, depth and stencil enables and modeled retirement.
+The profile without GDB1 withheld both extensions.
 
 Use the pinned Mesa producer and combined profiles from
 [the sample-rate preflight](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments).
@@ -64,15 +63,42 @@ record = b"OGGDB001" + pack("<8I", 0x47444201, 8, 6, 4, 0x7fff, 0x1f, 0x7f, 0)
 for base, result in (("joint-samples", "indexed"), ("float-depth", "indexed-float-depth")):
     (out / f"{result}.bin").write_bytes((out / f"{base}.bin").read_bytes() + record)
 PY
-"$OUT/producer/native-gl-vertex" --indexed-blend-preflight 4 "$OUT/float-depth.bin"
-"$OUT/producer/native-gl-vertex" --indexed-blend-preflight 4 "$OUT/indexed.bin"
 for samples in 1 2 4; do
+  "$OUT/producer/native-gl-vertex" --indexed-blend-preflight "$samples" "$OUT/indexed.bin"
   "$OUT/producer/native-gl-vertex" --indexed-blend-preflight "$samples" "$OUT/indexed-float-depth.bin"
 done
+"$OUT/producer/native-gl-vertex" --indexed-blend-preflight 1 "$OUT/joint-samples.bin"
 python3 -B scripts/test_compute_feature_query.py
 sbt 'testOnly opengpu.graphics.TypedFragmentStateReaderSpec -- -z "snapshot version two indexed buffer controls"' \
     'testOnly opengpu.graphics.IndexedDrawBufferBlendSpec -- -z "parallel=true ports=4"' \
     'testOnly opengpu.system.NativeDrawBufferBlendCapabilitiesAxiSpec -- -z "native=true lanes=4 warps=2"'
+```
+
+### Protected device replay
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `bd1dfe20b` passed the
+default OpenGL draw pairs at 1× with D24S8 and 4× with D32FS8. Each pair
+used the original Mesa programs and the same four 4×4 RGBA8 attachments
+in one context. An independent oracle checked the version-2 state, every
+color and depth/stencil sample, allocation guards, both GNY2 completions
+and acknowledged cleanup. The D32FS8 replay also preserved the three
+unused bytes per sample. At 1×, OpenGL `glReadPixels` matched the final
+contents of all four color attachments. Product timing is tracked by P37.
+
+Use the shared model from [ordinary Gallium sample submission](SAMPLE_RATE_SHADING.md#ordinary-gallium-sample-submission)
+and the Linux producer from the preflight. Set `BRIDGE` to the Docker argv
+JSON that mounts the active IPC directory and launches
+`native-gl-vertex --indexed-blend-live 1 {ipc}/profile.bin {ipc}`. The
+controller reads GDB1 from the DUT and adds the observed words to the
+producer profile. For the D32FS8 case, set the bridge's sample count to 4
+and pass `--public-gl-indexed-blend d32fs8 --samples 4` to the controller.
+That case also reads GTX1 and GTO1 from the same model.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-indexed-blend d24s8 --samples 1 \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
 ## Native renderer qualification
@@ -112,9 +138,9 @@ TC/SLVT with 25% input/output budgets. Core/I/O margins are +263.772/+50.500 ps,
 A completed 127-definition screen with sixteen real SRAMs reports
 core/I/O setup margins of -73.848/+146.447 ps. The subsequent empty-window
 rebind change has no positive complete timing result in this functional
-acceptance record. The 1000 ps target still applies. Qualification requires
-public API device replay, E32-04c and H8 acceptance, whole-host timing and
-product FPS.
+acceptance record. The 1000 ps target still applies. Complete qualification
+also requires the remaining E32-04c and H8 public API combinations,
+whole-host timing and product FPS.
 
 ```sh
 sbt -J-Xmx3G -Dopengpu.simJobs=1 -Dopengpu.simLowMem=1 \
@@ -135,4 +161,5 @@ sbt -J-Xmx4G -J-XX:+ExitOnOutOfMemoryError \
   'Test / runMain opengpu.graphics.QualifyIndexedDrawBufferBlend --reports .artifacts/qualification-reports'
 ```
 
-Raw logs, source proofs and qualification reports remain local under `.artifacts/`.
+Keep temporary qualification output under `.artifacts/` while validation
+and diagnosis are active.

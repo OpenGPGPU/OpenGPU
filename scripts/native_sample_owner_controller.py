@@ -25,7 +25,8 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         SparseMemory, capture,
                                         case_owner_profile, original_gem, program, verify, verify_gallium_draw,
                                         verify_gallium_resolve, verify_gl_vertex_capacity,
-                                        verify_gl_depth_texture_draw, verify_public_multisample_draw,
+                                        verify_gl_depth_texture_draw, verify_public_indexed_blend_draw,
+                                        verify_public_multisample_draw,
                                         verify_public_multisample_resolve)
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 from owner_resource_contract import (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE, SAMPLE_RASTER_MASK_PROFILE,
@@ -101,10 +102,8 @@ def gl_readback_payload(after, allocations):
     return payload
 
 
-def continued_gl_job(directory, results, bridge, running, observed, timeout, first_source,
-                     first_command, satp, draw_image, draw_image_digest, *,
-                     owner_profile, samples, stencil, center, textured, sample_test, depth_texture,
-                     depth_rows, depth_bits, shadow_compare, legacy_clamp, gles_sample_rate=False):
+def continued_gl_job(directory, results, bridge, running, observed, timeout, first_command, satp,
+                     draw_image, draw_image_digest, *, owner_profile, verify_case, draw):
     from compute_owner_oracle import verify_continued_memory
     from native_sample_graphics_protocol import admission_bytes
 
@@ -112,8 +111,8 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
     upload = directory / (stem + '.append.memory')
     mappings = directory / (stem + '.append.ptes')
     packet = directory / (stem + '.capture')
-    layout = directory / ('shadow-inputs.json' if depth_texture else 'resolve-inputs.json')
-    program_paths = tuple(directory / name for name in ('shadow-vs.words', 'shadow-fs.words')) if depth_texture else ()
+    layout = directory / ('second-draw-inputs.json' if draw else 'resolve-inputs.json')
+    program_paths = tuple(directory / name for name in ('second-vs.words', 'second-fs.words')) if draw else ()
     baseline = results / (stem + '.before.memory')
     guarded = (upload, mappings, packet, layout, baseline, *program_paths)
     for path in guarded:
@@ -124,18 +123,12 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
     _, registers, _ = capture(capture_data, observed, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150] == satp and digest(draw_image) == draw_image_digest,
             'second OpenGL command did not continue the original protected draw')
-    if depth_texture:
-        verify_second = partial(verify_gl_depth_texture_draw, description=description,
-            programs=tuple(path.read_bytes() for path in program_paths), capture_data=capture_data,
-            observed_profile=observed, owner_profile=owner_profile, original_depth=first_source,
-            depth_rows=depth_rows, depth_bits=depth_bits, shadow_compare=shadow_compare,
-            legacy_clamp=legacy_clamp)
+    verify_second = partial(verify_case, description=description, capture_data=capture_data,
+                            observed_profile=observed, owner_profile=owner_profile)
+    if draw:
+        verify_second = partial(verify_second, programs=tuple(path.read_bytes() for path in program_paths))
         images = description['colors']
     else:
-        verify_second = partial(verify_public_multisample_resolve, description=description,
-            capture_data=capture_data, observed_profile=observed, source_allocation=first_source,
-            stencil=stencil, center=center, textured=textured, sample_test=sample_test,
-            samples=samples, owner_profile=owner_profile, same_rect=gles_sample_rate)
         images = (description['destination'],)
     with SparseMemory(draw_image) as previous, SparseMemory(upload) as added, SparseMemory(baseline) as before:
         verify_continued_memory(previous, added, before, mappings.read_bytes(), satp)
@@ -166,7 +159,7 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
 def run(args, *, owner_profile, input_name, source_paths, verify_case, context, backend=None,
         geometry_feedback=False, gl_color_readback=False, public_multisample=None, depth_texture=False,
         screen_linear=False, depth_rows=4, depth_bits=16, shadow_compare='lequal', legacy_clamp=False,
-        gles_sample_rate=False):
+        gles_sample_rate=False, indexed_blend=False):
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
@@ -179,6 +172,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             'fixed-depth filtering replay requires the shared Verilator model')
     require(not gles_sample_rate or joint_rtl is not None,
             'GLES sample-rate replay requires the shared Verilator model')
+    require(not indexed_blend or joint_rtl is not None,
+            'OpenGL indexed blending requires the shared Verilator model')
     if joint_rtl is not None:
         from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs,
             observe_graphics_capabilities, verilator_qualification)
@@ -249,9 +244,12 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if screen_linear:
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='fragment-input')
-        if shadow_compare == 'none' or default_shadow or gles_sample_rate:
+        if shadow_compare == 'none' or default_shadow or gles_sample_rate or (indexed_blend and depth_bits == 32):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='fixed-depth-filtering')
+        if indexed_blend:
+            packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
+                                                    kind='indexed-blend')
         atomic(directory / 'profile.bin', packet)
         with (directory / 'bridge.log').open('w') as log, (directory / 'execution.log').open('w') as output:
             bridge = subprocess.Popen([x.replace('{ipc}', str(directory)) for x in command], env=env,
@@ -282,10 +280,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             qualified(output)
             results = directory / 'results'
             mode = '--active-owner'
-            continued = public_multisample is not None or depth_texture
+            continued = public_multisample is not None or depth_texture or indexed_blend
             if geometry_feedback:
                 mode = '--active-geometry-feedback'
-            elif public_multisample:
+            elif public_multisample or indexed_blend:
                 mode = '--active-gl-multisample'
             elif depth_texture:
                 mode = '--active-gl-depth-texture'
@@ -323,15 +321,22 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             records = 1
             if continued:
                 _, registers, _ = capture(capture_data, observed, owner_profile=owner_profile)
-                first_source = description['colors'][1 if depth_texture else 0]
+                if depth_texture:
+                    verify_second = partial(verify_gl_depth_texture_draw, original_depth=description['colors'][1],
+                        depth_rows=depth_rows, depth_bits=depth_bits, shadow_compare=shadow_compare,
+                        legacy_clamp=legacy_clamp)
+                elif indexed_blend:
+                    verify_second = partial(verify_public_indexed_blend_draw, original_colors=description['colors'],
+                        samples=args.samples or 4, depth_bits=depth_bits)
+                else:
+                    verify_second = partial(verify_public_multisample_resolve, source_allocation=description['colors'][0],
+                        stencil=public_multisample == 'stencil', center=public_multisample == 'center',
+                        textured=public_multisample == 'textures',
+                        sample_test=public_multisample if public_multisample in PUBLIC_SAMPLE_TESTS else None,
+                        samples=args.samples or 4, same_rect=gles_sample_rate)
                 gl_color = continued_gl_job(directory, results, bridge, running, observed, args.timeout,
-                    first_source, command_id, registers[0x14c], draw_image, draw_image_digest,
-                    owner_profile=owner_profile, samples=args.samples or 4,
-                    stencil=public_multisample == 'stencil', center=public_multisample == 'center',
-                    textured=public_multisample == 'textures',
-                    sample_test=public_multisample if public_multisample in PUBLIC_SAMPLE_TESTS else None,
-                    depth_texture=depth_texture, depth_rows=depth_rows, depth_bits=depth_bits,
-                    shadow_compare=shadow_compare, legacy_clamp=legacy_clamp, gles_sample_rate=gles_sample_rate)
+                    command_id, registers[0x14c], draw_image, draw_image_digest, owner_profile=owner_profile,
+                    verify_case=verify_second, draw=depth_texture or indexed_blend)
                 require([digest(path) for path in guarded] == identities, 'first OpenGL draw inputs changed')
                 records = 2
             atomic(directory / 'oracle-authorized.response', cleanup_authorization(records))
@@ -357,11 +362,15 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     else:
                         depth_case = 'OpenGL D16 draw and Gallium comparison'
                     confirmation = depth_case + ' completed with device readback.'
+                elif indexed_blend:
+                    depth_format = 'D32FS8' if depth_bits == 32 else 'D24S8'
+                    confirmation = (f'Default OpenGL {args.samples or 4}x indexed blending with {depth_format} '
+                                    'completed with device replay.')
                 else:
                     api = 'OpenGL ES' if gles_sample_rate else 'OpenGL'
                     confirmation = f'Public {api} {args.samples or 4}x draw and resolve completed with device readback.'
                 require(confirmation in (directory / 'bridge.log').read_text(),
-                        'OpenGL producer did not confirm glReadPixels')
+                        'OpenGL producer did not confirm device replay')
     except BaseException:
         if bridge is not None and bridge.poll() is None:
             try:
@@ -458,6 +467,8 @@ def main():
                       help='replay a 4x GLES shader without sample builtins at a minimum of 0 or 0.5')
     mode.add_argument('--public-gl-depth-texture', action='store_true',
                       help='draw into a depth texture mip with OpenGL and replay sampling')
+    mode.add_argument('--public-gl-indexed-blend', choices=('d24s8', 'd32fs8'),
+                      help='replay two public OpenGL draws with four independent blend states and shared attachments')
     parser.add_argument('--depth-texture-target', choices=('1d', '2d'),
                         help='check OpenGL comparison controls on this depth texture target')
     parser.add_argument('--depth-texture-bits', type=int, choices=(16, 24),
@@ -487,10 +498,24 @@ def main():
         parser.error('GLES sample-rate replay requires shared Verilator discovery')
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
     if shared_profile and not (args.public_gl_depth_texture or args.public_gl_multisample or
-                               args.public_gl_sample_rate or minimum or
+                               args.public_gl_sample_rate or minimum or args.public_gl_indexed_blend or
                                args.gallium_sample_qualifiers or args.gallium_screen_linear or
                                args.gallium_resolve or draw):
         parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
+
+    if args.public_gl_indexed_blend:
+        if not shared_profile or args.program:
+            parser.error('public OpenGL indexed blending requires shared Verilator discovery and its own programs')
+        samples = args.samples or 4
+        depth_bits = 32 if args.public_gl_indexed_blend == 'd32fs8' else 24
+        run(args, owner_profile=shared_profile, input_name='gl-vertex-inputs.json',
+            source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
+            verify_case=partial(verify_public_indexed_blend_draw, owner_profile=shared_profile, samples=samples,
+                                depth_bits=depth_bits), context=GALLIUM_SAMPLE_IDENTITY,
+            indexed_blend=True, depth_bits=depth_bits)
+        print(f'Default OpenGL {samples}x indexed blending with {args.public_gl_indexed_blend.upper()} matched '
+              'all four color and depth/stencil images, both GNY2 completions and observed cleanup on one DUT: PASS')
+        return
 
     if args.public_gl_sample_rate or minimum:
         if args.program:
