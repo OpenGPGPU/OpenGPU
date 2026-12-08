@@ -492,6 +492,14 @@ IRQ retirement and cleanup in 16,157 service cycles. The device sequence
 that renders into the attachment before the compute dispatch and public
 GLES exposure remain pending.
 
+A third original ESSL 3.20 dispatch exercised baseline `texture` and
+`textureLod` on two faces in different layers of a cube-array view that
+starts at the second cube. The explicit lookup selected mip 1. Dynamic
+integer border gather and buffer fetch ran in the same dispatch. All 12
+SSBO words matched. The protected sampler and both mip ranges, original
+GEM, guards, IRQ retirement and cleanup passed in 15,496 service cycles
+on the same dual-CU model.
+
 In the pinned Linux Mesa environment, run the original frontend and
 protected submitter with the checked texture fixtures.
 
@@ -500,14 +508,14 @@ python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays --
 python3 -B scripts/test_compute_feature_query.py
 ```
 
-Replay on an existing shared GSS6/GJP6 build. The command links a
-compute executor from the same compiled Verilator model.
+Replay on an existing shared GSS6/GJP6 build with Python 3.10 or later.
+Multiple cases reuse one compiled Verilator executor and one sanitized
+Mesa frontend build. Each case checks the original output and cleanup.
 
 ```sh
-python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT"
-python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --case checked-gather-border
-python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --case checked-gather-msaa
-python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --case checked-gather-msaa-interleaved
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --case checked-gather --case checked-gather-border --case checked-gather-msaa \
+  --case checked-gather-msaa-interleaved --case checked-gather-cube-array
 ```
 
 ## Directed hardware tests
