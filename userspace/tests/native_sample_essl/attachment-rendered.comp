@@ -1,0 +1,27 @@
+#version 320 es
+precision highp float;
+precision highp int;
+
+layout(local_size_x = 4) in;
+layout(binding = 44) uniform highp sampler2DMSArray color;
+layout(std430, binding = 0) buffer Output {
+    uint numSamples;
+    uint words[32];
+};
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    int sampleIndex = int(lane & (numSamples - 1u));
+    vec4 rgba = texelFetch(color, ivec3(3, 3, 1), sampleIndex);
+    float guard = texelFetch(color, ivec3(1, 0, 0), sampleIndex).r;
+    ivec3 extent = textureSize(color);
+    words[lane] = floatBitsToUint(rgba.r);
+    words[4u + lane] = floatBitsToUint(rgba.g);
+    words[8u + lane] = floatBitsToUint(rgba.b);
+    words[12u + lane] = floatBitsToUint(rgba.a);
+    words[16u + lane] = floatBitsToUint(guard);
+    words[20u + lane] = uint(extent.x);
+    words[24u + lane] = uint(extent.y);
+    words[28u + lane] = uint(extent.z);
+}

@@ -89,6 +89,9 @@ static void (*submission_capture)(const struct drm_opengpu_compute_storage *,
     const struct context *,const struct job *,const struct drm_opengpu_compute_uniform_resources *);
 /* Optional composition through actual extracted kernel resource bodies. */
 static int (*resource_ioctl)(unsigned long request, void *arg);
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+static bool (*rendered_attachment_ioctl)(unsigned long request, void *arg, int *error);
+#endif
 #ifdef OPENGPU_CS_NATIVE_LAYOUT
 static int (*native_sync_wait)(unsigned handle, int *status);
 #endif
@@ -236,6 +239,17 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
         request==DRM_IOCTL_OPENGPU_COMPUTE_INDIRECT_RESOURCES) resource_request_attempts++;
     if(request==DRM_IOCTL_OPENGPU_INVALIDATE){invalidate_attempts++;last_invalidate=*(struct drm_opengpu_invalidate *)arg;}
     if(request==fail_request && ++fail_seen==fail_nth){errno=ENOMEM;return -1;}
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+    if (rendered_attachment_ioctl) {
+        int error;
+        if (rendered_attachment_ioctl(request, arg, &error)) {
+            if (!error)
+                return 0;
+            errno = -error;
+            return -1;
+        }
+    }
+#endif
     if(resource_ioctl && (request==DRM_IOCTL_OPENGPU_COMPUTE_STORAGE || request==DRM_IOCTL_OPENGPU_COMPUTE_RESOURCES ||
         request==DRM_IOCTL_OPENGPU_COMPUTE_IMAGE_RESOURCES ||
         request==DRM_IOCTL_OPENGPU_COMPUTE_UNIFORM_RESOURCES ||

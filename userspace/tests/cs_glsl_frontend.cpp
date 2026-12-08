@@ -107,6 +107,14 @@ void opengpu_frontend_compiler_limits(gl_context *ctx)
             nir_to_tgsi_get_compiler_options(&screen, PIPE_SHADER_IR_NIR, PIPE_SHADER_COMPUTE));
 }
 
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+void opengpu_rendered_compute_compiler_limits(gl_context *ctx)
+{
+    if (texture_namespace_profile)
+        opengpu_frontend_compiler_limits(ctx);
+}
+#endif
+
 struct frontend_program {
     gl_context ctx;
     standalone_options options;
