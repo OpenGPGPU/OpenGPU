@@ -1119,7 +1119,7 @@ def verify_gallium_sampler_array(initial, returned, description, programs, captu
 
 
 def verify_gallium_special_textures(initial, returned, description, programs, capture_data, observed_profile,
-                                     *, owner_profile):
+                                     *, owner_profile, packed_stencil=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
         owner_profile=owner_profile, samples=1)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -1137,7 +1137,8 @@ def verify_gallium_special_textures(initial, returned, description, programs, ca
     verify_gallium_draw_inputs(initial, description, programs, space, writable, vertex,
                                field(state, sc, 'fragment.shaderPc'), triangle)
     functions = {word >> 26 for word, in struct.iter_unpack('<I', programs[1]) if word & 0x0200007f == 0x0200002b}
-    require({4, 5, 28, 29} <= functions, 'original fragment code lost a special-texture operation')
+    require(({5} if packed_stencil else {4, 5, 28, 29}) <= functions,
+            'original fragment code lost a special-texture operation')
 
     ident = GALLIUM_SAMPLE_IDENTITY
     root_va = field(state, sc, 'fragment.resources.address')
@@ -1153,12 +1154,26 @@ def verify_gallium_special_textures(initial, returned, description, programs, ca
 
     # Descriptor targets are buffer, cube array, multisample array and stencil array.
     # The final column identifies the source value used by each output channel.
-    layouts = (
-        (5, 3, 0, 1, 1, 1, 0,   0, 0,   0, 4,  64,   8,   4, bytes((255, 0, 0, 255))),
-        (4, 3, 0, 1, 1, 2, 64, 64, 0,   0, 4, 384, 708, 384, bytes((0, 255, 0, 255))),
-        (7, 3, 0, 2, 2, 2, 64, 512, 4, 128, 4, 512, 968, 964, bytes((0, 0, 255, 255))),
-        (1, 64, 1, 4, 4, 2, 64, 256, 0,  0, 1, 256, 452, 448, bytes((44,))),
-    )
+    if packed_stencil:
+        require(inputs[0] == inputs[1] and inputs[2] == inputs[3] and
+                inputs[0]['allocation'] != inputs[2]['allocation'],
+                'depth and stencil views did not share each original packed attachment')
+        d24, d32 = struct.pack('<I', 0x40ffffff), struct.pack('<2I', 0x3f000000, 0xa5b6c7c0)
+        layouts = (
+            (1, 52, 0, 2, 2, 2, 64, 128, 0, 0, 4, 128, 200, 196, d24),
+            (1, 93, 1, 2, 2, 2, 64, 128, 0, 0, 4, 128, 200, 196, d24),
+            (1, 53, 0, 2, 2, 2, 64, 128, 0, 0, 8, 128, 208, 200, d32),
+            (1, 94, 1, 2, 2, 2, 64, 128, 0, 0, 8, 128, 208, 200, d32),
+        )
+        expected = (1, 64, .5, 192)
+    else:
+        layouts = (
+            (5, 3, 0, 1, 1, 1, 0,   0, 0,   0, 4,  64,   8,   4, bytes((255, 0, 0, 255))),
+            (4, 3, 0, 1, 1, 2, 64, 64, 0,   0, 4, 384, 708, 384, bytes((0, 255, 0, 255))),
+            (7, 3, 0, 2, 2, 2, 64, 512, 4, 128, 4, 512, 968, 964, bytes((0, 0, 255, 255))),
+            (1, 64, 1, 4, 4, 2, 64, 256, 0,  0, 1, 256, 452, 448, bytes((44,))),
+        )
+        expected = (1, 1, 1, 44)
     for slot, (view, layout) in enumerate(zip(inputs, layouts, strict=True)):
         (target, image_format, kind, width, height, layers, row_pitch, layer_pitch, samples, sample_pitch,
          texel_bytes, offset, extent, selected, data) = layout
@@ -1182,7 +1197,7 @@ def verify_gallium_special_textures(initial, returned, description, programs, ca
                 'special-texture binding lost its original read-only GEM range or texels')
 
     verify_gallium_texture_output(initial, returned, description, command, space, job, get, vertex, writable,
-                                   (1, 1, 1, 44))
+                                   expected)
     return command
 
 

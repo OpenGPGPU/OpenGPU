@@ -19,6 +19,7 @@ struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sa
     bool native_fp32_filtering;
     bool native_fragment_sampler_arrays;
     bool native_interleaved_multisample;
+    bool native_packed_stencil;
     u32 native_visibility_features;
     bool native_sample_transport, native_descriptor_preflight, native_screen_linear, native_indexed_blend;
     bool native_layered_transport;
@@ -40,6 +41,7 @@ int main(void)
     struct opengpu_device gpu={0};struct drm_device drm={.dev=&gpu};struct drm_file file={0};
     struct drm_opengpu_param p={.param=OPENGPU_PARAM_DRIVER_FEATURES};
     gpu.hw.native_interleaved_multisample = true;
+    gpu.hw.native_packed_stencil = true;
     for (unsigned sample = 0; sample < 2; ++sample)
         for (unsigned preflight = 0; preflight < 2; ++preflight)
             for (unsigned arrays = 0; arrays < 2; ++arrays) {
@@ -51,6 +53,7 @@ int main(void)
                 assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS) ==
                     (sample && preflight && arrays));
                 assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_INTERLEAVED_MULTISAMPLE) == (sample && preflight));
+                assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_PACKED_STENCIL) == (sample && preflight));
             }
     gpu.hw.native_sample_transport = false;
     gpu.hw.native_descriptor_preflight = false;
@@ -205,16 +208,19 @@ int main(void)
     }
     for (unsigned native = 0; native < 2; ++native) {
         gpu.hw.native_compressed_texture_formats = native;
+        gpu.hw.native_packed_stencil = native;
         gpu.hw.joint_geometry.available = true;
         for (unsigned checked = 0; checked < 2; ++checked) {
             gpu.hw.joint_geometry.checked_textures = checked;
             assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
             assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES) == (native && checked));
+            assert(!!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_PACKED_STENCIL) == (native && checked));
         }
     }
     gpu.hw.joint_geometry.available = false;
     assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
     assert(!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES));
+    assert(!(p.value & OPENGPU_DRIVER_FEATURE_NATIVE_PACKED_STENCIL));
     for (unsigned clip=0; clip<2; ++clip) {
         gpu.hw.clip_depth=clip;
         assert(!opengpu_compute_get_param_ioctl(&drm,&p,&file));

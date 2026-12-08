@@ -59,7 +59,7 @@ static inline bool opengpu_native_compressed_texture_formats_supported(
         OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS,
         1u,
         OPENGPU_TEXTURE_FORMAT_BITS,
-        OPENGPU_TEXTURE_FORMAT_COUNT,
+        OPENGPU_TEXTURE_FORMAT_COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR + 1u,
         0xffffffffu, 0xffffffffu,
         OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAP_IMAGE_SWIZZLE |
             OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAP_COUNT_AUTHORITATIVE
@@ -67,9 +67,14 @@ static inline bool opengpu_native_compressed_texture_formats_supported(
 
     if (!native_preflight || !read_reg || mmio_bytes < base + sizeof(expected))
         return false;
-    for (unsigned int i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i)
-        if (read_reg(context, base + 4u * i) != expected[i])
+    for (unsigned int i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
+        const u32 word = read_reg(context, base + 4u * i);
+        if (i == OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_COUNT_WORD) {
+            if (word < expected[i] || word > (1u << OPENGPU_TEXTURE_FORMAT_BITS))
+                return false;
+        } else if (word != expected[i])
             return false;
+    }
     return true;
 }
 
@@ -109,12 +114,14 @@ static inline u32 opengpu_native_texture_operation_features(
     const u32 texture = OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITIES;
     const u32 operations = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITIES;
     const u32 sample = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_SAMPLE;
+    const u32 fetch = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPTURED_FETCH;
     const u32 multisample = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_MULTISAMPLE_FETCH;
     const u32 interleaved = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_INTERLEAVED_MULTISAMPLE;
+    const u32 packed_stencil = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_PACKED_STENCIL;
 
     const u32 supported_features = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING |
         OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FP32_FILTERING |
-        OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FRAGMENT_SAMPLER_ARRAYS | interleaved;
+        OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FRAGMENT_SAMPLER_ARRAYS | interleaved | packed_stencil;
 
     if (native_preflight && read_reg &&
         mmio_bytes >= operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS &&
@@ -131,9 +138,18 @@ static inline u32 opengpu_native_texture_operation_features(
             read_reg(context, operations + 4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_VECTOR_FUNCTIONS_WORD);
         if (!(functions & sample))
             return 0;
-        const u32 features = read_reg(context, operations +
+        u32 features = read_reg(context, operations +
             4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_FEATURES_WORD) & supported_features;
-        return (functions & multisample) ? features : features & ~interleaved;
+        if (!(functions & multisample))
+            features &= ~interleaved;
+        if (features & packed_stencil) {
+            const u32 count = read_reg(context, operations +
+                4u * OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_FORMAT_COUNT_WORD);
+            if (!(functions & fetch) || count <= OPENGPU_TEXTURE_FORMAT_X32_STENCIL8_X24 ||
+                count > (1u << OPENGPU_TEXTURE_FORMAT_BITS))
+                features &= ~packed_stencil;
+        }
+        return features;
     }
     return 0;
 }

@@ -281,6 +281,11 @@ int pipe_opengpu_screen_native_interleaved_multisample(const struct pipe_opengpu
         (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_INTERLEAVED_MULTISAMPLE);
 }
 
+int pipe_opengpu_screen_native_packed_stencil(const struct pipe_opengpu_screen *screen)
+{
+    return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_PACKED_STENCIL);
+}
+
 int pipe_opengpu_screen_native_screen_linear(const struct pipe_opengpu_screen *screen)
 {
     return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_SCREEN_LINEAR);

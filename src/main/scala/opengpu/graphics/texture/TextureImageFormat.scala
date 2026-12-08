@@ -110,8 +110,11 @@ object TextureImageFormat {
       ) yield {
         val prefix = if (srgb) "COMPRESSED_SRGB8_ALPHA8_ASTC_" else "COMPRESSED_RGBA_ASTC_"
         Info(prefix + s"${w}x${h}_KHR", 0, Seq(0, 0, 0, 0), Seq(0, 0, 0, 0), 0, 16, false, 6, false, w, h)
-      })
-  require(formats.size == 93 && formats.map(_.name).distinct.size == 93)
+      }) ++ Vector(
+        Info("X24_STENCIL8", 1, Seq(8, 0, 0, 0), Seq(24, 0, 0, 0), 1, storageBytes = 4, stencil = true),
+        Info("X32_STENCIL8_X24", 1, Seq(8, 0, 0, 0), Seq(32, 0, 0, 0), 1, storageBytes = 8, stencil = true)
+      )
+  require(formats.size == 95 && formats.map(_.name).distinct.size == formats.size)
   val width = 7
   def id(name: String): Int = { val n = formats.indexWhere(_.name == name); require(n >= 0); n }
 

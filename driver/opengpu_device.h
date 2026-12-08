@@ -159,6 +159,7 @@ struct opengpu_hw {
     bool native_fp32_filtering;
     bool native_fragment_sampler_arrays;
     bool native_interleaved_multisample;
+    bool native_packed_stencil;
     u32 native_visibility_features;
     u32 native_raster_line_width;
     bool native_layered_transport;

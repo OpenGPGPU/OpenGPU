@@ -46,6 +46,7 @@ struct joint_texture_capture {
                                                      [OPENGPU_COMPUTE_TEXTURE_LEVEL_SLOTS];
     u32 count;
     bool uses_astc;
+    bool uses_packed_stencil;
 };
 
 static int joint_capture_textures(u64 pointer, bool direct_fragment, bool interleaved_multisample,
@@ -575,7 +576,11 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         if(!gpu->hw.native_sample_transport){ret=-EOPNOTSUPP;goto out;}
         ret=joint_capture_textures(texture_pointer,true,gpu->hw.native_interleaved_multisample,&textures);
         if(ret)goto out;
-        if(textures->uses_astc && !gpu->hw.native_compressed_texture_formats){ret=-EOPNOTSUPP;goto out;}
+        if ((textures->uses_astc && !gpu->hw.native_compressed_texture_formats) ||
+            (textures->uses_packed_stencil && !gpu->hw.native_packed_stencil)) {
+            ret = -EOPNOTSUPP;
+            goto out;
+        }
         source.fragment_textures=&textures->source;
         source.fragment_sampler_arrays=gpu->hw.native_fragment_sampler_arrays;
     }
@@ -1183,6 +1188,7 @@ static int joint_capture_textures(u64 pointer, bool direct_fragment, bool interl
         map->active_mask |= 1u << slot;
         seen[stage][unit / 32u] |= bit;
         capture->uses_astc |= opengpu_compute_texture_astc_format(input->view.format);
+        capture->uses_packed_stencil |= opengpu_compute_texture_packed_stencil_format(input->view.format);
         target->bindings = capture->bindings[stage];
         if (target->binding_count <= slot)
             target->binding_count = slot + 1;
@@ -1286,7 +1292,8 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
         ret = joint_capture_textures(texture_list, false, gpu->hw.native_interleaved_multisample, &textures);
         if (ret)
             return ret;
-        if (textures->uses_astc && !gpu->hw.native_compressed_texture_formats) {
+        if ((textures->uses_astc && !gpu->hw.native_compressed_texture_formats) ||
+            (textures->uses_packed_stencil && !gpu->hw.native_packed_stencil)) {
             kvfree(textures);
             return -EOPNOTSUPP;
         }

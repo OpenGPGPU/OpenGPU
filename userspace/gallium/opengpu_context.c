@@ -5275,6 +5275,13 @@ static int joint_mip_view_format(struct pipe_resource *texture, const struct pip
     /* Mesa implements SKIP_DECODE_EXT with the linear view of the same storage. */
     if (util_format_is_srgb(texture->format) && view->format == util_format_linear(texture->format))
         return opengpu_gallium_mip_sampler_format(view->format);
+    if ((view->target == PIPE_TEXTURE_2D || view->target == PIPE_TEXTURE_2D_ARRAY) &&
+        pipe_opengpu_screen_native_packed_stencil(opengpu_screen_gpu(texture->screen))) {
+        if (texture->format == PIPE_FORMAT_Z24_UNORM_S8_UINT && view->format == PIPE_FORMAT_X24S8_UINT)
+            return OPENGPU_TEXTURE_FORMAT_X24_STENCIL8;
+        if (texture->format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT && view->format == PIPE_FORMAT_X32_S8X24_UINT)
+            return OPENGPU_TEXTURE_FORMAT_X32_STENCIL8_X24;
+    }
     return -1;
 }
 

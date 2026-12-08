@@ -38,6 +38,10 @@ static void test_compressed_formats(void)
     }
     d.words[4] = 65;
     assert(!opengpu_native_compressed_texture_formats_supported(true, 0x240, &d, read_formats));
+    d.words[4] = 95;
+    assert(opengpu_native_compressed_texture_formats_supported(true, 0x240, &d, read_formats));
+    d.words[4] = 129;
+    assert(!opengpu_native_compressed_texture_formats_supported(true, 0x240, &d, read_formats));
 }
 
 static u32 read_indexed_blend(void *context, u32 address)
@@ -127,6 +131,19 @@ static void test_fixed_depth_filtering(void)
         d.operations[i] &= ~fetch_samples;
         assert(opengpu_native_texture_operation_features(true, 0x300, &d, read_texture_operations) == 64u);
         d.operations[i] |= fetch_samples;
+    }
+    const u32 packed = OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_PACKED_STENCIL;
+    const u32 fetch = 1u << OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPTURED_FETCH;
+    d.operations[14] |= packed;
+    assert(opengpu_native_texture_operation_features(true, 0x300, &d, read_texture_operations) == (64u | interleaved));
+    d.operations[13] = 95;
+    assert(opengpu_native_texture_operation_features(true, 0x300, &d, read_texture_operations) ==
+        (64u | interleaved | packed));
+    for (unsigned int i = 3; i < 5; ++i) {
+        d.operations[i] &= ~fetch;
+        assert(opengpu_native_texture_operation_features(true, 0x300, &d, read_texture_operations) ==
+            (64u | interleaved));
+        d.operations[i] |= fetch;
     }
     assert(!opengpu_native_texture_operation_features(false, 0x300, &d, read_texture_operations));
 }

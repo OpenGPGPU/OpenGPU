@@ -171,7 +171,8 @@ class TextureImageFetchUnitSpec extends AnyFlatSpec {
       r.lookup.table.base.poke(table.U); r.lookup.table.limit.poke((table + 128).U)
       r.lookup.handle.poke(0.U); r.lookup.level.poke(0.U); r.tag.poke(tag.U)
       r.x.poke(x.U); r.y.poke(y.U); r.z.poke(z.U); r.layer.poke(layer.U); r.face.poke(face.U)
-      q.format.poke(format.U); q.block4x4.poke(block.B); q.blocked.poke((format >= 65).B); q.blockBytes.poke(bytes.U)
+      q.format.poke(format.U); q.block4x4.poke(block.B)
+      q.blocked.poke((format >= 65 && format <= 92).B); q.blockBytes.poke(bytes.U)
       val v = installed; q.view.target.poke(v.target.U); q.view.level.poke(0.U); q.view.base.poke(v.base.U)
       q.view.allocationBase.poke(v.base.U); q.view.allocationLimit.poke(v.end.U)
       q.view.texWidth.poke(v.w.U); q.view.texHeight.poke(v.h.U); q.view.texDepth.poke(v.depth.U);
@@ -199,15 +200,16 @@ class TextureImageFetchUnitSpec extends AnyFlatSpec {
         s.address.expect(address.U); s.bytes.expect(bytes.U); s.raw.expect(raw.U)
         val n = if ((address % 64).toInt + bytes > 64) 2 else 1; s.dataReadLines.expect(n.U)
         if (typed) {
-          val compressed = lastFormat >= 54 && lastFormat < 64; val stencil = lastFormat == 64
+          val compressed = lastFormat >= 54 && lastFormat < 64
+          val stencilOffset = Map(64 -> 0, 93 -> 24, 94 -> 32).get(lastFormat)
           o.colorType.expect(
             (if (compressed) 0
-             else if (stencil) 1
+             else if (stencilOffset.nonEmpty) 1
              else ImageFormatReference.format(ImageFormatReference.names(lastFormat)).kind).U
           )
           val expected =
             if (compressed) CompressedImageReference.decode(lastFormat, raw, lastX & 3, lastY & 3)
-            else if (stencil) Vector(raw & 0xff, BigInt(0), BigInt(0), BigInt(1))
+            else if (stencilOffset.nonEmpty) Vector((raw >> stencilOffset.get) & 0xff, BigInt(0), BigInt(0), BigInt(1))
             else ImageFormatReference.decode(ImageFormatReference.names(lastFormat), raw)
           o.rgba.zip(expected).foreach { case (a, b) => a.expect(b.U) }
         }
@@ -335,19 +337,28 @@ class TextureImageFetchUnitSpec extends AnyFlatSpec {
       )
     }
   }
-  it should "fetch stencil-only texels as an unsigned first component with defaults elsewhere" in {
+  it should "fetch standalone and packed stencil as an unsigned first component with defaults elsewhere" in {
     simulate(new ImageFetchHarness()) { d =>
       val t = new Driver(d)
       var queries = 0
-      for (offset <- 0 until 64 by 7; value <- Seq(0, 1, 0x7f, 0x80, 0xfe, 0xff)) {
-        val v = View(base = BigInt(0x100000) + offset, bytes = 1, row = 1)
-        t.install(v); t.payload(v.base, 1, BigInt(value)); t.invalidate()
-        t.query(format = 64, tag = BigInt(0x57450000L) + queries);
-        t.check(address = v.base, bytes = 1, raw = BigInt(value))
-        d.io.out.bits.sample.hit.expect(false.B); d.io.out.bits.sample.readLines.expect(2.U)
+      for (
+        (format, bytes, shift, guards) <- Seq(
+          (64, 1, 0, BigInt(0)),
+          (93, 4, 24, BigInt("0091fc28", 16)),
+          (94, 8, 32, BigInt("debca9003f400000", 16))
+        );
+        offset <- Seq(0, 1, 60, 63); value <- Seq(0, 1, 0x7f, 0x80, 0xfe, 0xff)
+      ) {
+        val v = View(base = BigInt(0x100000) + offset, bytes = bytes, row = bytes)
+        val data = guards | (BigInt(value) << shift)
+        t.install(v); t.payload(v.base, bytes, data); t.invalidate()
+        t.query(format = format, tag = BigInt(0x57450000L) + queries)
+        t.check(address = v.base, bytes = bytes, raw = data)
+        d.io.out.bits.sample.hit.expect(false.B)
+        d.io.out.bits.sample.readLines.expect(2.U)
         t.pop(); queries += 1
       }
-      info(s"TEXTURE_FETCH_STENCIL queries=$queries unsignedComponent0=true defaults001=true oneByte=true")
+      info(s"TEXTURE_FETCH_STENCIL queries=$queries unsignedComponent0=true defaults001=true packedDepthIgnored=true")
     }
   }
   it should "gather raw compressed blocks and selected cube array volume spans including the 4 GiB boundary" in {

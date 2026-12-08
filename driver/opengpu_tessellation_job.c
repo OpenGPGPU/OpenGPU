@@ -521,7 +521,8 @@ static int tess_texture_binding_encode(struct opengpu_sched_job *job,
     u32 words[OPENGPU_COMPUTE_TEXTURE_ROOT_WORDS], mask = 0, i, j;
     int ret = -EINVAL;
 
-    if (opengpu_compute_texture_astc_format(image.format) && !job->gpu->hw.native_compressed_texture_formats)
+    if ((opengpu_compute_texture_astc_format(image.format) && !job->gpu->hw.native_compressed_texture_formats) ||
+        (opengpu_compute_texture_packed_stencil_format(image.format) && !job->gpu->hw.native_packed_stencil))
         return -EOPNOTSUPP;
     if (tess_texture_allocation(context, &input->data, &binding, &base, &end))
         return -EINVAL;

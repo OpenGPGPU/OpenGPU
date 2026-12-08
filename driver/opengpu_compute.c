@@ -569,8 +569,12 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
             args->value |= OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGE_BACKINGS;
         if (!opengpu_hw_protected_tessellation_joint_geometry_profile(gpu, &geometry)) {
             args->value |= OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY;
-            if (geometry.checked_textures && gpu->hw.native_compressed_texture_formats)
-                args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES;
+            if (geometry.checked_textures) {
+                if (gpu->hw.native_compressed_texture_formats)
+                    args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_COMPRESSED_TEXTURES;
+                if (gpu->hw.native_packed_stencil)
+                    args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_PACKED_STENCIL;
+            }
             if (geometry.transform_feedback && gpu->mmu.enabled && gpu->hw.native_layered_transport &&
                 gpu->hw.native_sources.available && gpu->hw.native_descriptor_preflight)
                 args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_VERTEX_FEEDBACK;
@@ -581,6 +585,8 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
                 args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS;
             if (gpu->hw.native_interleaved_multisample)
                 args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_INTERLEAVED_MULTISAMPLE;
+            if (gpu->hw.native_packed_stencil)
+                args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_PACKED_STENCIL;
         }
         if (gpu->hw.native_screen_linear)
             args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_SCREEN_LINEAR;
@@ -3828,7 +3834,8 @@ static int opengpu_compute_prepare_texture_views(
             (!buffer && v->compare_enable > 1) ||
             v->level_count > OPENGPU_COMPUTE_TEXTURE_MAX_LEVELS)
             return -EINVAL;
-        if (opengpu_compute_texture_astc_format(v->format) && !gpu->hw.native_compressed_texture_formats)
+        if ((opengpu_compute_texture_astc_format(v->format) && !gpu->hw.native_compressed_texture_formats) ||
+            (opengpu_compute_texture_packed_stencil_format(v->format) && !gpu->hw.native_packed_stencil))
             return -EOPNOTSUPP;
         binding = opengpu_binding_lookup(context, v->slot, OPENGPU_RESOURCE_COMPUTE_TEXTURE);
         if (!binding || (context->vm.enabled && !binding->va))
