@@ -486,8 +486,21 @@ int cs_fixture_dup(int fd){assert(fd==7);return 101;}
 int cs_fixture_close(int fd){if(fd>=20000){unsigned s=(unsigned)fd-20000;assert(exported[s]);exported[s]--;}else{assert(fd==101);render_closes++;}return 0;}
 void *cs_fixture_mmap(void *addr,size_t length,int prot,int flags,int fd,off_t offset)
 {unsigned h=(unsigned)(offset/4096);(void)addr;(void)prot;(void)flags;assert(fd==101 && h<next_bo && length==bos[h].size);if(map_error){map_error--;errno=ENOMEM;return MAP_FAILED;}bos[h].maps++;return bos[h].data;}
-int cs_fixture_munmap(void *addr,size_t length)
-{for(unsigned h=1;h<next_bo;h++)if(bos[h].data==addr){assert(length==bos[h].size && bos[h].maps);bos[h].maps--;maybe_free(h);return 0;}assert(!"unmatched unmap");return -1;}
+int cs_fixture_munmap(void *addr, size_t length)
+{
+    for (unsigned h = 1; h < next_bo; ++h) {
+        /* The real GEM allocator can reuse an address after the final put,
+         * while an older handle still has a bookkeeping entry here. */
+        if (bos[h].data != addr || !bos[h].maps)
+            continue;
+        assert(length == bos[h].size);
+        bos[h].maps--;
+        maybe_free(h);
+        return 0;
+    }
+    assert(!"unmatched unmap");
+    return -1;
+}
 
 /* Unused generic graphics upload helpers: never substitute the compute path. */
 #ifndef OPENGPU_CS_REAL_MESA_UPLOAD
