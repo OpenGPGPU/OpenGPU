@@ -29,6 +29,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_gl_depth_texture_draw, verify_public_advanced_blend_draw,
                                         verify_public_gles_astc_draw, verify_public_gles_border_draw,
                                         verify_public_gles_texture_capacity_draw, verify_public_gles_stencil_draw,
+                                        verify_public_gles_stencil_raster,
                                         verify_public_indexed_blend_draw,
                                         verify_public_multisample_draw, verify_public_attachmentless_draw,
                                         verify_public_multisample_resolve)
@@ -295,7 +296,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             original = tuple(packet.read_bytes() for packet in packets)
             description = strict_json(directory / input_name)
             guarded = [*packets, directory / 'record-0.capture', directory / input_name, directory / 'union.memory']
-            if public_multisample == 'textures' or public_gles_textures or (
+            if public_multisample == 'textures' or (public_gles_textures and
+                    public_gles_textures != 'standalone stencil raster') or (
                     gallium_textures and not rendered_msaa):
                 textures = directory / 'gl-fragment-textures.json'
                 wait_file(textures, bridge, None, args.timeout)
@@ -548,6 +550,8 @@ def main():
                       const='standalone stencil clear', help='verify a scissored stencil clear followed by texture readback')
     mode.add_argument('--public-gles-stencil-array', dest='public_gles_textures', action='store_const',
                       const='standalone stencil array', help='verify both layers of a GLES stencil texture array')
+    mode.add_argument('--public-gles-stencil-raster', dest='public_gles_textures', action='store_const',
+                      const='standalone stencil raster', help='verify masked stencil writes to a GLES texture attachment')
     mode.add_argument('--public-gles-border-textures', dest='public_gles_textures', action='store_const',
                       const='border textures',
                       help='replay normalized and unsigned integer OpenGL ES border textures')
@@ -662,6 +666,8 @@ def main():
                                          'the scissored stencil clear and preserved texels'),
             'standalone stencil array': (partial(verify_public_gles_stencil_draw, array=True),
                                          'both original read-only stencil layers'),
+            'standalone stencil raster': (verify_public_gles_stencil_raster,
+                                          'masked stencil attachment writes and preserved depth and texels'),
             'sixteen fragment textures': (verify_public_gles_texture_capacity_draw, 'all sixteen read-only texture views'),
             'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
             'native ASTC block modes': (partial(verify_public_gles_astc_draw, block_modes=True),
