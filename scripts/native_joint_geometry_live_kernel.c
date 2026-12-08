@@ -165,6 +165,9 @@ static void sample_live_program(FILE *layout, struct native_kernel_session *sess
         (unsigned long long)program->offset, program->bytes, program->entry_offset);
 }
 
+static void sample_buffer_view(FILE *, struct native_kernel_session *,
+    const struct drm_opengpu_compute_uniform_view *);
+
 void native_sample_draw_live(struct native_kernel_session *session, const char *directory,
     const struct drm_opengpu_native_draw_plan *plan, const unsigned colors[2], unsigned depth, unsigned index)
 {
@@ -185,11 +188,21 @@ void native_sample_draw_live(struct native_kernel_session *session, const char *
     sample_original_allocation(f, session, plan->indices.handle);
     fputs(",\"images\":[", f);
     for (unsigned i = 0; i < 2; ++i) {
-        sample_original_allocation(f, session, colors[i]);
+        if (colors[i])
+            sample_original_allocation(f, session, colors[i]);
+        else
+            fputs("null", f);
         fputc(',', f);
     }
-    sample_original_allocation(f, session, depth);
+    if (depth)
+        sample_original_allocation(f, session, depth);
+    else
+        fputs("null", f);
     fputc(']', f);
+    if (plan->fragment_uniforms.defaults.handle) {
+        fputs(",\"fragmentDefault\":", f);
+        sample_buffer_view(f, session, &plan->fragment_uniforms.defaults);
+    }
     publish_sample_inputs(session, index, f, path, temporary);
     if (!index) {
         live_run_record(session);

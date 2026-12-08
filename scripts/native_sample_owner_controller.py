@@ -24,7 +24,7 @@ from native_sample_owner_protocol import (strict_json, bridge_profile_bytes, hel
 from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, PUBLIC_SAMPLE_TESTS,
                                         SparseMemory, capture,
                                         case_owner_profile, original_gem, program, verify, verify_gallium_draw,
-                                        verify_gallium_resolve, verify_gl_vertex_capacity,
+                                        verify_gallium_resolve, verify_gallium_sampler_array, verify_gl_vertex_capacity,
                                         verify_gl_depth_texture_draw, verify_public_advanced_blend_draw,
                                         verify_public_gles_border_draw,
                                         verify_public_indexed_blend_draw,
@@ -161,7 +161,8 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
 def run(args, *, owner_profile, input_name, source_paths, verify_case, context, backend=None,
         geometry_feedback=False, gl_color_readback=False, public_multisample=None, depth_texture=False,
         screen_linear=False, depth_rows=4, depth_bits=16, shadow_compare='lequal', legacy_clamp=False,
-        gles_sample_rate=False, indexed_blend=False, advanced_blend=False, public_gles_border=False):
+        gles_sample_rate=False, indexed_blend=False, advanced_blend=False, public_gles_border=False,
+        gallium_sampler_array=False):
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
@@ -177,6 +178,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             'GLES sample-rate replay requires the shared Verilator model')
     require(not blend_draws or joint_rtl is not None,
             'public blending replay requires the shared Verilator model')
+    require(not gallium_sampler_array or joint_rtl is not None,
+            'sampler arrays require the shared Verilator model')
     if joint_rtl is not None:
         from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs,
             observe_graphics_capabilities, verilator_qualification)
@@ -249,9 +252,13 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='fragment-input')
         if (shadow_compare == 'none' or default_shadow or gles_sample_rate or advanced_blend or public_gles_border or
-                (indexed_blend and depth_bits == 32)):
-            packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
-                                                    kind='fixed-depth-filtering')
+                gallium_sampler_array or (indexed_blend and depth_bits == 32)):
+            texture_capabilities = observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
+                                                                 kind='fixed-depth-filtering')
+            if gallium_sampler_array:
+                features = struct.unpack_from('<I', texture_capabilities, 8 + 4 * (8 + 14))[0]
+                require(features & 256, 'DUT did not advertise ordinary fragment sampler arrays')
+            packet += texture_capabilities
         if blend_draws:
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='indexed-blend')
@@ -267,7 +274,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             original = tuple(packet.read_bytes() for packet in packets)
             description = strict_json(directory / input_name)
             guarded = [*packets, directory / 'record-0.capture', directory / input_name, directory / 'union.memory']
-            if public_multisample == 'textures' or public_gles_border:
+            if public_multisample == 'textures' or public_gles_border or gallium_sampler_array:
                 textures = directory / 'gl-fragment-textures.json'
                 wait_file(textures, bridge, None, args.timeout)
                 description['textures'] = strict_json(textures)
@@ -483,6 +490,8 @@ def main():
                       help='replay public OpenGL ES advanced Multiply through a framebuffer barrier')
     mode.add_argument('--public-gles-border-textures', action='store_true',
                       help='replay normalized and unsigned integer OpenGL ES border textures')
+    mode.add_argument('--gallium-sampler-array', choices=('first', 'last'),
+                      help='replay an original ordinary fragment draw using a sampler array endpoint')
     parser.add_argument('--depth-texture-target', choices=('1d', '2d'),
                         help='check OpenGL comparison controls on this depth texture target')
     parser.add_argument('--depth-texture-bits', type=int, choices=(16, 24),
@@ -514,7 +523,7 @@ def main():
     if shared_profile and not (args.public_gl_depth_texture or args.public_gl_multisample or
                                args.public_gl_sample_rate or minimum or args.public_gl_indexed_blend or
                                args.public_gles_advanced_blend or args.public_gles_border_textures or
-                               args.gallium_sample_qualifiers or args.gallium_screen_linear or
+                               args.gallium_sample_qualifiers or args.gallium_screen_linear or args.gallium_sampler_array or
                                args.gallium_resolve or draw):
         parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
 
@@ -659,6 +668,17 @@ def main():
         api = 'OpenGL' if uniform_blocks else 'GLES'
         print(f'Public {api} draw matched sixteen vertex bindings{varying}{uniforms}, pixels in {color_count} color targets, '
               'GNY2 and observed context cleanup: PASS')
+        return
+
+    if args.gallium_sampler_array:
+        if not shared_profile or args.program or args.samples not in (None, 1):
+            parser.error('ordinary fragment sampler arrays require the shared Verilator model and their own 1x draw')
+        index = 0 if args.gallium_sampler_array == 'first' else 15
+        run(args, owner_profile=shared_profile, input_name='draw-inputs.json',
+            source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
+            verify_case=partial(verify_gallium_sampler_array, owner_profile=shared_profile, index=index),
+            context=GALLIUM_SAMPLE_IDENTITY, gallium_sampler_array=True)
+        print(f'Original Gallium sampler array index {index} matched protected inputs, pixels and cleanup: PASS')
         return
 
     if args.gallium_sample_qualifiers or args.gallium_screen_linear:

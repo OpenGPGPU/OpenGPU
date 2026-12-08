@@ -437,6 +437,32 @@ def verify_mixed_interpolation_program(state, catalog, program):
     require(modes == {0, 1, 2, 3}, 'mixed interpolation shader omitted a location query')
 
 
+def verify_gallium_draw_inputs(initial, description, programs, space, writable, vertex, fragment_pc, triangle):
+    def original_view(allocation, offset, expected):
+        physical, size = original_gem(initial, allocation)
+        require(offset + len(expected) <= size and initial.read(physical + offset, len(expected)) == expected,
+                'original program or draw input bytes differ')
+        require(all(b <= physical or a >= physical + size for a, b in writable),
+                'original draw input acquired write authority')
+        return physical + offset
+
+    pcs = (vertex('SHADERPC'), fragment_pc)
+    require(len(programs) == len(description['programs']) == 2, 'missing original shader programs')
+    for program, view, pc in zip(programs, description['programs'], pcs, strict=True):
+        require(0 < len(program) == view['codeBytes'] <= 2048 and len(program) % 4 == 0 and
+                view['entry'] == 0, 'invalid original sample program view')
+        original_view(view['allocation'], uint(view['offset']), program)
+        private = space.physical(pc, len(program), executable=True)
+        require(initial.read(private, len(program)) == program, 'private RX changed the original sample program')
+
+    index_bytes = struct.pack('<4H', 0xbeef, 1, 2, 3)
+    require(vertex('INPUT_COUNT') == 3 and vertex('INPUT_INDEXFORMAT') == 2 and
+            vertex('INPUT_BASEVERTEX') == 0xffffffff and vertex('INPUT_BINDINGS0_STRIDE') == 16 and
+            space.physical(vertex('INPUT_BINDINGS0_BASE'), 48) == original_view(description['vertex'], 64, triangle) and
+            space.physical(vertex('INPUT_INDICES_BASE'), 6) == original_view(description['indices'], 0, index_bytes) + 2,
+            'original indexed triangle or base vertex changed')
+
+
 def verify_gallium_draw(initial, returned, description, programs, capture_data, observed_profile, *,
                         masked=False, pixel_mask=False, discard=False, qualifier_samples=None, owner_profile=None,
                         identity=GALLIUM_SAMPLE_IDENTITY, screen_linear=False):
@@ -497,35 +523,14 @@ def verify_gallium_draw(initial, returned, description, programs, capture_data, 
             (version, mode, 3, 2 if mode else 1, 1, 0, 1), 'sample-rate, alpha-to-coverage or depth state changed')
     require(field(state, sc, 'rasterMask') == raster, 'ordinary draw raster sample mask changed')
 
-    def original_view(allocation, offset, expected):
-        physical, size = original_gem(initial, allocation)
-        require(offset + len(expected) <= size and initial.read(physical + offset, len(expected)) == expected,
-                'original program or draw input bytes differ')
-        require(all(b <= physical or a >= physical + size for a, b in writable),
-                'original draw input acquired write authority')
-        return physical + offset
-
-    pcs = (vertex('SHADERPC'), field(state, sc, 'fragment.shaderPc'))
-    require(len(programs) == len(description['programs']) == 2, 'missing original shader programs')
-    for program, view, pc in zip(programs, description['programs'], pcs):
-        require(0 < len(program) == view['codeBytes'] <= 2048 and len(program) % 4 == 0 and
-                view['entry'] == 0, 'invalid original sample program view')
-        original_view(view['allocation'], uint(view['offset']), program)
-        private = space.physical(pc, len(program), executable=True)
-        require(initial.read(private, len(program)) == program, 'private RX changed the original sample program')
-
     if qualifiers:
         verify_mixed_interpolation_program(state, sc, programs[1])
         triangle = struct.pack('<12f', -3, -1, 0, 1, 2, -2, 0, 2, -12, 4, 0, 4) if screen_linear else \
             struct.pack('<12f', -1, -1, 0, 1, 1, -1, 0, 1, -1, 0, 0, 1)
     else:
         triangle = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
-    index_bytes = struct.pack('<4H', 0xbeef, 1, 2, 3)
-    require(vertex('INPUT_COUNT') == 3 and vertex('INPUT_INDEXFORMAT') == 2 and
-            vertex('INPUT_BASEVERTEX') == 0xffffffff and vertex('INPUT_BINDINGS0_STRIDE') == 16 and
-            space.physical(vertex('INPUT_BINDINGS0_BASE'), 48) == original_view(description['vertex'], 64, triangle) and
-            space.physical(vertex('INPUT_INDICES_BASE'), 6) == original_view(description['indices'], 0, index_bytes) + 2,
-            'original indexed triangle or base vertex changed')
+    verify_gallium_draw_inputs(initial, description, programs, space, writable, vertex,
+                               field(state, sc, 'fragment.shaderPc'), triangle)
 
     allowed = []
 
@@ -1017,6 +1022,94 @@ def public_gl_draw_completion(initial, returned, command, space, job, get, verte
              'frame.draws': 1, 'frame.images.images.tiles': 1, 'frame.images.images.status': 0,
              'frame.images.images.faultValid': 0})
         verify_guards(initial, returned, allowed)
+
+
+def verify_gallium_sampler_array(initial, returned, description, programs, capture_data, observed_profile,
+                                 *, owner_profile, index):
+    command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
+        owner_profile=owner_profile, samples=1)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    require(tuple(field(state, sc, name) for name in
+        ('fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'fragment.resources.version',
+         'fragment.uniforms.version')) == (4, 0, 1, 1, 1), 'wrong fragment sampler-array state')
+    triangle = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    verify_gallium_draw_inputs(initial, description, programs, space, writable, vertex,
+                               field(state, sc, 'fragment.shaderPc'), triangle)
+    require(any(word & 0xfe00707f == (62 << 26) | (1 << 25) | 0x2b
+                for word, in struct.iter_unpack('<I', programs[1])),
+            'original fragment code has no native vector sampler selection')
+
+    view = description['fragmentDefault']
+    source, allocation = original_gem(initial, view['allocation'])
+    size, offset = uint(view['bytes']), uint(view['offset'])
+    require(size == 16 and offset + size <= allocation, 'wrong original sampler-index uniform extent')
+    source += offset
+    ident = GALLIUM_SAMPLE_IDENTITY
+    uniforms = struct.unpack('<16I', space.read(field(state, sc, 'fragment.uniforms.address'), 64))
+    require(uniforms[:13] == (0x47555201, 64, 1, *ident, 1, 0, 0, 0, 0, 0, 0) and uniforms[14:] == (1, 0),
+            'wrong fragment sampler-index uniform root')
+    private = gl_uniform_snapshot(space, uniforms[13], 31, 1, size)
+    data = initial.read(source, size)
+    require(data[:4] == struct.pack('<I', index) and initial.read(private, size) == data and private != source and
+            all(b <= base or a >= base + size for base in (source, private) for a, b in writable),
+            'protected sampler index differs from the original readonly uniform')
+
+    root_va = field(state, sc, 'fragment.resources.address')
+    root = struct.unpack('<32I', space.read(root_va, 128))
+    bindings = root_va + 128
+    images = bindings + 16 * 64
+    samplers = images + 16 * 128
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 16) and
+            root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + 16 * 64, 0) and
+            not any(root[18:]) and space.read(bindings + 64, 14 * 64) == bytes(14 * 64),
+            'GXR1 array bounds or unbound interior slots changed')
+    inputs = description['textures']
+    require(len(inputs) == 2, 'missing original sampler array endpoints')
+    for slot, rgba, view in zip((0, 15), ('ff0000ff', '0000ffff'), inputs, strict=True):
+        binding = struct.unpack('<16I', space.read(bindings + slot * 64, 64))
+        require(binding == (0x47584201, 64, 1, *ident, 1, slot, slot, slot, 0, 0, 0, 0, 0, 0),
+                'wrong direct sampler array binding')
+        sampler = struct.unpack('<16I', space.read(samplers + slot * 64, 64))
+        require(sampler[:11] == (0x47585301, 64, 1, *ident, slot, 2, 0, 1, 1),
+                'wrong sampler array endpoint filters or wrap')
+        image = struct.unpack('<32I', space.read(images + slot * 128, 128))
+        require(image[:15] == (0x47584901, 128, 1, *ident, slot, 0, 3, 0, 0, 2, 2, 1, 1),
+                'wrong original sampler array endpoint image')
+        base = image[15]
+        level = struct.unpack('<32I', space.read(image[19], 128))
+        physical, allocation = original_gem(initial, view['allocation'])
+        offset = uint(view['offset'])
+        require(view['bytes'] == 16 and offset + 16 <= allocation and image[16:18] == (base + 16, 0) and
+                level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 16, 0, base, 2, 2, 1, 1, 8, 0) and
+                level[24] == 4 and space.physical(base, 16) == physical + offset and
+                space.read(base, 16) == bytes.fromhex(rgba) * 4 and
+                all(b <= physical or a >= physical + allocation for a, b in writable),
+                'sampler array endpoint lost its original readonly texels')
+
+    color_images = description['images']
+    require(len(color_images) == 3 and color_images[1:] == [None, None], 'wrong sampler array framebuffer')
+    physical, allocation = original_gem(initial, color_images[0])
+    target = 'FRAME_IMAGE_VIEWS0_'
+    require(get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 35 and
+            get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_CHANNELMASK') == 15 and get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and
+            tuple(get(target + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'STORE')) == (4, 4, 64, 1) and
+            allocation >= 256 and public_multisample_writable(space, writable,
+                get(target + 'BASE'), get(target + 'LIMIT')) == (physical, physical + 256) and
+            initial.read(physical, 256) == struct.pack('<4f', .25, .5, .75, 1) * 16,
+            'wrong original RGBA32F sampler array attachment')
+    if returned is not None:
+        expected = struct.pack('<4f', 1, 0, 0, 1) if index == 0 else struct.pack('<4f', 0, 0, 1, 1)
+        require(returned.read(physical, 256) == expected * 16, 'ordinary sampler selection returned the wrong pixels')
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable,
+                              [(physical, physical + 256)])
+    return command
 
 
 def verify_public_gles_border_draw(initial, returned, description, programs, capture_data, observed_profile,

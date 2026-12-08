@@ -62,6 +62,52 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --sampler-arrays \
   --executor-build "$GJP5_EXECUTOR_BUILD" --dut-dir "$GJP5_DUT" --timeout 14400
 ```
 
+## Ordinary fragment sampler arrays
+
+On sample hosts with the GTO1 fragment sampler-array capability, the ordinary
+Gallium draw retains the linked NIR array extents and lowers an indirect
+fragment sampler to the same native array selector. The ordinary path uses 32
+stage-local GXR1 slots and accepts arrays of up to sixteen entries. The selector
+checks the full index and active lanes before reading the immutable root and
+selected binding. An empty slot fails before sampler, image or texel reads.
+The DRM driver reports `OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS`
+after sample and descriptor discovery and gates the selector at code admission.
+
+The original ESSL 3.20 sampler program passed the sanitized Mesa and Linux
+CPU preflight through ordinary `draw_vbo`. Two indexed draws changed the
+uniform between 0 and 15. The native fragment code contained the vector
+selector and the binding list retained only the two original RGBA8 views.
+The RTL test checked both endpoints in a grouped fragment engine alongside
+the unbound slot, full-width index, invalid descriptor and divergent active
+lanes. It checked the subsequent fetch and reuse after rejection. The existing
+checked graphics and compute selector tests also passed. Shared-model pixel
+replay and public GLES qualification remain pending. Dynamic sampler indexing
+through the public EXT extension requires OpenGL ES 3.1 and ESSL 3.10.
+[EXT_gpu_shader5](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_gpu_shader5.txt)
+
+Build the sanitized Gallium producer in the pinned Mesa environment. The
+CPU preflight models GTO1 on the combined `float-depth.bin` profile.
+[Modeled profile reproduction](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/geometry"
+python3 -B - "$OUT/float-depth.bin" "$OUT/sampler-array.bin" <<'PY'
+from pathlib import Path
+from struct import pack_into, unpack_from
+import sys
+
+profile = bytearray(Path(sys.argv[1]).read_bytes())
+assert profile[-104:-96] == b'OGGTO001'
+features = len(profile) - 8
+pack_into('<I', profile, features, unpack_from('<I', profile, features)[0] | 256)
+Path(sys.argv[2]).write_bytes(profile)
+PY
+"$OUT/geometry/native-five-geometry" --sample-sampler-array-preflight \
+  userspace/tests/native_sample_essl "$OUT/sampler-array.bin"
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.TextureSampleExecuteUnitSpec -- -z "authorize ordinary sampler arrays"'
+```
+
 ## Checked compute sampler arrays
 
 The compute selector checks the index and active-lane agreement before reading
