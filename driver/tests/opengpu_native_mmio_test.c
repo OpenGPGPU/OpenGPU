@@ -897,7 +897,7 @@ static void test_visibility_peer(struct native_mmio_state *m)
     m->regs[GPU_REG_UCMD_STATUS / 4] = GPU_UCMD_STATUS_COMPLETION | GPU_UCMD_STATUS_VM_BUSY;
     m->regs[GPU_REG_UCMD_COMPLETION / 4] = regs[GPU_REG_UCMD_ID / 4] |
         ((opcode & 7u) << 8) | (1u << OPENGPU_QUERY_OPCODE_HIGH_BIT) | (1u << 15);
-    m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO / 4] = end ? 3 : 0;
+    m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO / 4] = end ? 2 : 0;
     m->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI / 4] = 0;
 }
 
@@ -906,7 +906,7 @@ static u32 test_visibility_read_reg(void *context, u32 address)
     return opengpu_reg_read(context, address);
 }
 
-static void test_visibility_submission(void)
+static void test_visibility_submission(const char *directory)
 {
     const u32 capabilities[] = {
         OPENGPU_QUERY_CAPABILITY_MAGIC, OPENGPU_QUERY_CAPABILITY_WORDS,
@@ -940,11 +940,18 @@ static void test_visibility_submission(void)
         GPU_UCMD_OP_QUERY_BEGIN, &accepted, &root) == -EOPNOTSUPP && !accepted);
     assert(opengpu_read_visibility_query_features(true, gpu.hw.capabilities, sizeof(m->regs),
         &gpu, test_visibility_read_reg, &gpu.hw.native_visibility_features));
+    const size_t first = m->count;
     for (u32 opcode = GPU_UCMD_OP_QUERY_BEGIN; opcode <= GPU_UCMD_OP_QUERY_END; ++opcode) {
         assert(!opengpu_hw_visibility_query_locked(&gpu, &vm, &command, opcode, &accepted, &root));
         assert(accepted && root == 0x80c71000u && !gpu.hw.unified_fence);
     }
     assert(m->pops == 2 && !m->native_submissions);
+    char path[4096];
+    test_path(path, sizeof(path), directory, "visibility.actions");
+    FILE *wire = fopen(path, "wb");
+    assert(wire && fwrite("OGVQACT1", 1, 8, wire) == 8);
+    assert(!native_mmio_le(wire, m->count - first, 4));
+    assert(!native_mmio_actions(wire, m, first) && !fclose(wire));
     mutex_unlock(&gpu.hw.submit_lock);
     free(m->actions);
     free(m);
@@ -1393,7 +1400,7 @@ static void test_native_binned_feedback(void)
 int main(int argc,char **argv)
 {
     assert(argc==2);char memory[4096],capture[2][4096],retire[2][4096];
-    test_visibility_submission();
+    test_visibility_submission(argv[1]);
     test_feedback_completion();
     test_feedback_drm_capture();
     test_combined_geometry_sample_profile();

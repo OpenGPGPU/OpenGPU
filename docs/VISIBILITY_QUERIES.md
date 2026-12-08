@@ -196,8 +196,15 @@ admission in each mode. The color, depth and stencil readbacks also match.
 The multisample check verifies admission of the original resolve command.
 Query retirement and GPU draw completion use the CPU peer in these checks.
 
-Actual device execution through the DRM query and replay across GSS6 and
-GJP in one scope remain to be qualified.
+The Linux MMIO fixture's counted BEGIN and END register sequence replayed
+on the assertion-enabled dual-CU GSS6/GJP6 model at `b2413f8b5`. The DUT
+retired both commands, wrote the exact empty GQO2 record, and preserved
+the rest of the result page. This control-only replay uses a test page
+mapping. Full DRM query replay around original Mesa draws remains pending.
+
+```sh
+python3 -B scripts/test_native_mmio_capture.py --visibility-model "$DUT/verilator/model"
+```
 
 ### Attachmentless Mesa draws
 
