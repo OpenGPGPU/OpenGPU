@@ -1557,6 +1557,44 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
     return command
 
 
+def verify_public_attachmentless_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                     *, owner_profile):
+    command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
+                                                             owner_profile=owner_profile, samples=1)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    require(description['colors'] == [] and not any(get(
+        f'FRAME_IMAGE_PIXELS_COLORS_COLORS{i}_ENABLED') for i in range(4)) and
+        not get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') and not get('FRAME_IMAGE_PIXELS_STENCIL_FORMAT'),
+        'attachmentless Mesa draw acquired a framebuffer attachment')
+    for i in range(6):
+        require(not get(f'FRAME_IMAGE_RESOLVES{i}_ENABLE') and not any(
+            get(f'FRAME_IMAGE_VIEWS{i}_{flag}') for flag in ('READABLE', 'WRITABLE', 'STORE')),
+            'attachmentless Mesa draw acquired an image or resolve view')
+    require(not any(field(state, sc, name) for name in
+                    ('fragment.colorMask', 'fragment.sampleMode', 'tests.depthEnable', 'tests.stencilEnable')),
+            'attachmentless Mesa draw changed fragment export, sample or test state')
+    vertices = b''.join(struct.pack('<4f', x, y, 0, 1) for x, y in ((-1, -1), (3, -1), (-1, 3)))
+    public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
+                          field(state, sc, 'fragment.shaderPc'), vertices, vertex_offset=0)
+    query = description['visibility']
+    address = query['physical']
+    require(initial.read(address, 4096) == b'\xa5' * 4096, 'visibility result page was not guarded')
+    if returned is not None:
+        words = struct.unpack('<16I', returned.read(address, 64))
+        require(words == (0x47514f02, 64, query['context'], query['cookie'], 0, 0, 0, query['root'], *([0] * 8)),
+                'active visibility record changed before the draw retired')
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable,
+                              [(address, address + 64)])
+    return command
+
+
 def verify_public_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
                                    *, stencil=False, center=False, textured=False, sample_test=None, samples=4,
                                    owner_profile=SAMPLE_RASTER_MASK_PROFILE):

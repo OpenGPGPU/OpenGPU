@@ -1,7 +1,7 @@
 // Execute actual native owner captures using the shared owner AXI runtime.
 #include "native_owner_runtime.hpp"
 #ifdef OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE
-#include "native_sample_owner_runtime.hpp"
+#include "native_sample_visibility_runtime.hpp"
 #endif
 #include <cstdlib>
 #include <type_traits>
@@ -38,7 +38,7 @@ int main(int argc,char **argv) {
       sim.model->final();return 0;
     }
     const bool continued_sample=mode=="--active-gl-multisample" || mode=="--active-gl-depth-texture";
-    if(mode=="--active-owner" || continued_sample) {
+    if(mode=="--active-owner" || continued_sample || mode=="--active-gl-visibility") {
       require(argc==5,"usage: native_owner_driver --active-owner INPUT.memory NEW_OUTPUT SESSION");
       const std::filesystem::path output=argv[3],session=argv[4];
       require(std::filesystem::is_directory(session) && !std::filesystem::is_symlink(session),
@@ -50,7 +50,10 @@ int main(int argc,char **argv) {
       require(std::filesystem::create_directory(output),"cannot create native sample output");
       Simulation sim(argc,argv);sim.reset(Simulation::SramPresence::functional);
       Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
-      active_sample_owner(sim,agent,bus,memory,capture,output,session,response_timeout,{},continued_sample);
+      if(mode=="--active-gl-visibility")
+        active_sample_visibility(sim,agent,bus,memory,capture,output,session,response_timeout);
+      else
+        active_sample_owner(sim,agent,bus,memory,capture,output,session,response_timeout,{},continued_sample);
       sim.model->final();return 0;
     }
 #endif
