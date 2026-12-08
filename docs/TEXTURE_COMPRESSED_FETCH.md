@@ -350,3 +350,17 @@ draw in 76,509 service cycles. The producer source is `4cfe4b87a`.
 Use the public ASTC bridge setup with
 `native-gl-vertex --gles-etc2 {ipc}/profile.bin {ipc}` and run the controller
 with `--public-gles-etc2`.
+
+## Public GLES ASTC block replacement
+
+The native ASTC subimage fixture uploads two identical 4×4 blocks into
+an 8×4 texture. It verifies that Mesa rejects a `glCompressedTexSubImage2D`
+update at an unaligned X offset, then replaces the right block with an
+aligned update. The independent oracle verifies the unchanged left block,
+the new right block and the exact read-only compressed view. The final
+four RGBA8 pixels, GLES readback, GNY2 and cleanup passed in 39,861 service
+cycles on the dual-CU GSS6/GJP6 model at `b2413f8b5`.
+
+Use the public ASTC bridge setup with
+`native-gl-vertex --gles-astc-subimage {ipc}/profile.bin {ipc}` and run the
+controller with `--public-gles-astc-subimage`.
