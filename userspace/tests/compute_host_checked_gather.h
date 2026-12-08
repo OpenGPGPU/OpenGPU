@@ -124,6 +124,11 @@ static struct pipe_sampler_view *checked_gather_multisample(struct pipe_screen *
     return bound;
 }
 
+static unsigned checked_gather_buffer_offset(void)
+{
+    return checked_gather_border ? 4 : (4u << 20) + 4092;
+}
+
 static void checked_gather_bind(struct pipe_screen *screen, struct pipe_context *pipe, void *frontend)
 {
     struct pipe_sampler_view *views[5];
@@ -134,7 +139,8 @@ static void checked_gather_bind(struct pipe_screen *screen, struct pipe_context 
         struct pipe_resource shape = {
             .target = buffer_view ? PIPE_BUFFER : PIPE_TEXTURE_2D,
             .format = buffer_view ? PIPE_FORMAT_R32_UINT : PIPE_FORMAT_R8G8B8A8_UINT,
-            .width0 = buffer_view ? 64 : 2, .height0 = buffer_view ? 1 : 2,
+            .width0 = buffer_view ? checked_gather_buffer_offset() + 60 : 2,
+            .height0 = buffer_view ? 1 : 2,
             .depth0 = 1, .array_size = 1, .bind = PIPE_BIND_SAMPLER_VIEW,
         };
         struct pipe_resource *resource = screen->resource_create(screen, &shape);
@@ -148,10 +154,11 @@ static void checked_gather_bind(struct pipe_screen *screen, struct pipe_context 
             .swizzle_g = PIPE_SWIZZLE_Y, .swizzle_b = PIPE_SWIZZLE_Z, .swizzle_a = PIPE_SWIZZLE_W,
         };
         if (buffer_view) {
-            ((uint32_t *)bytes)[1] = 0x13579bdf;
+            const unsigned offset = checked_gather_buffer_offset();
+            ((uint32_t *)(bytes + offset))[0] = 0x13579bdf;
             view.swizzle_g = view.swizzle_b = PIPE_SWIZZLE_0;
             view.swizzle_a = PIPE_SWIZZLE_1;
-            view.u.buf.offset = 4;
+            view.u.buf.offset = offset;
             view.u.buf.size = 32;
         } else {
             const struct opengpu_image_level *level = &opengpu_resource(resource)->image.level[0];
@@ -220,7 +227,7 @@ static void checked_gather_write_oracle(FILE *f)
     fputc(',', f);
     source_window(f, texture_handles[1], 0, 128, 4);
     fputc(',', f);
-    source_window(f, texture_handles[2], 4, 32, 5);
+    source_window(f, texture_handles[2], checked_gather_buffer_offset(), 32, 5);
     if (checked_gather_msaa) {
         fputc(',', f);
         const unsigned layer_pitch = checked_gather_interleaved ? 128 : 256;

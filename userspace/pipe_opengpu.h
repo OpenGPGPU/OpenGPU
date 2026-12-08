@@ -200,7 +200,8 @@ int pipe_opengpu_native_uniform_stages(struct pipe_opengpu_screen *screen,
     struct drm_opengpu_native_uniform_stage stages[2]);
 struct pipe_opengpu_buffer_texture {
     struct pipe_opengpu_resource *resource;
-    uint64_t binding_bytes; /* complete logical BO, never a shortened view */
+    uint64_t binding_bytes;
+    uint64_t binding_offset; /* nonzero only for a rebased buffer texture */
     struct drm_opengpu_compute_texture_view view;
     struct drm_opengpu_compute_texture_border border;
 };

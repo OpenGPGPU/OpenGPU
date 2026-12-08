@@ -47,6 +47,9 @@ def views(memory, description):
         for y in range(2):
             expected = b''.join(bytes((0xa5, 16 + 40 * unit + 7 * y + 3 * x, 0xa5, 0xa5)) for x in range(2))
             require(memory.read(source + y * 64, 8) == expected, 'original gather texels differ')
+    if case == CHECKED_GATHER_CASE:
+        require(textures[2]['offset'] == (4 << 20) + 4092,
+                'buffer view no longer crosses a page beyond the first 4 MiB')
     require(memory.read(sources[2], 4) == struct.pack('<I', 0x13579bdf), 'original buffer texel differs')
     if case == CHECKED_GATHER_CUBE_CASE:
         cube = sources[3]
