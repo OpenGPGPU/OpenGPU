@@ -1268,6 +1268,11 @@ int main(int argc,char **argv)
  assert(!compute_host_query(session,OPENGPU_PARAM_CONTEXT_RESET_SUPPORT,&query) &&
         query==!!(session->gpu.hw.capabilities&GPU_CAP_UNIFIED_RESET));
  session->gpu.hw.capabilities |= GPU_CAP_UNIFIED_RESET;
+ struct opengpu_file peer_render={.session=session,.gpu=&session->gpu};
+ struct drm_file peer_file={.driver_priv=&peer_render};
+ struct drm_opengpu_context peer_context={0};
+ assert(!opengpu_compute_context_create_ioctl(&session->drm,&peer_context,&peer_file) &&
+        peer_context.id==1);
  assert(!compute_host_query(session,OPENGPU_PARAM_CONTEXT_RESET_SUPPORT,&query) && query==1);
  mutex_lock(&session->render.lock);
  struct opengpu_render_context *first=opengpu_context_lookup(&session->render,1);
@@ -1275,6 +1280,10 @@ int main(int argc,char **argv)
  assert(first && other && first->vm.owner_cookie && first->vm.owner_cookie != other->vm.owner_cookie);
  const u64 owner_cookie=first->vm.owner_cookie;
  mutex_unlock(&session->render.lock);
+ mutex_lock(&peer_render.lock);
+ struct opengpu_render_context *peer=opengpu_context_lookup(&peer_render,peer_context.id);
+ assert(peer && peer->vm.owner_cookie && peer->vm.owner_cookie!=owner_cookie);
+ mutex_unlock(&peer_render.lock);
  unsigned long irq_flags;
  spin_lock_irqsave(&session->gpu.hw.fence_lock,irq_flags);
  opengpu_hw_notify_context_reset_locked(&session->gpu,owner_cookie);
@@ -1286,6 +1295,12 @@ int main(int argc,char **argv)
  assert(opengpu_compute_context_reset_ioctl(NULL,&reset_status,&session->file)==-EINVAL);
  reset_status.status=0;
  assert(!opengpu_compute_context_reset_ioctl(NULL,&reset_status,&session->file) && !reset_status.status);
+ struct drm_opengpu_context_reset peer_status={.context_id=peer_context.id};
+ assert(!opengpu_compute_context_reset_ioctl(NULL,&peer_status,&peer_file) &&
+        peer_status.status==OPENGPU_CONTEXT_RESET_INNOCENT);
+ peer_status.status=0;
+ assert(!opengpu_compute_context_reset_ioctl(NULL,&peer_status,&peer_file) && !peer_status.status);
+ assert(!opengpu_compute_context_destroy_ioctl(&session->drm,&peer_context,&peer_file));
  reset_status.context_id=extra_context;
  assert(!opengpu_compute_context_reset_ioctl(NULL,&reset_status,&session->file) &&
         reset_status.status==OPENGPU_CONTEXT_RESET_INNOCENT);
@@ -1298,7 +1313,7 @@ int main(int argc,char **argv)
  reset_status.context_id=fresh_context;
  assert(!opengpu_compute_context_reset_ioctl(NULL,&reset_status,&session->file) &&
         reset_status.status==OPENGPU_CONTEXT_RESET_UNKNOWN);
- puts("Per-context reset notification: first cause, scoped ioctl, consume and fresh context PASS");
+ puts("Per-context reset notification: first cause, cross-file ID isolation, consume and fresh context PASS");
 
  assert(!compute_host_destroy(session));assert(!live_allocations && !fixture_buffers);
 

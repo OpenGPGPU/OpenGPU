@@ -94,8 +94,10 @@ abort reports unknown cause. The new `DRM_IOCTL_OPENGPU_CONTEXT_RESET`
 consumes the pending notification by looking up the context in the calling
 DRM file. The CPU transport preflight checked guilty, innocent and unknown
 causes, first-cause retention, repeated queries, invalid IDs and fresh
-contexts. It also read and consumed the unknown cause during the modeled
-Linux cancellation handshake.
+contexts. Two DRM files with context ID 1 on the same GPU received distinct
+guilty and innocent notifications. Consuming one notification left the
+other available. The preflight also consumed the unknown cause during the
+modeled Linux cancellation handshake.
 
 Gallium enables its device reset status callback when the hardware advertises
 safe unified reset and the Linux driver confirms context reset queries. The
