@@ -977,6 +977,17 @@ static void close_sample_preflight_session(void)
 }
 
 static int (*visibility_screen_get_param)(struct pipe_screen *, enum pipe_cap);
+static bool (*visibility_screen_format_supported)(struct pipe_screen *, enum pipe_format,
+    enum pipe_texture_target, unsigned, unsigned, unsigned);
+
+static bool attachmentless_fixture_format_supported(struct pipe_screen *screen, enum pipe_format format,
+    enum pipe_texture_target target, unsigned samples, unsigned storage, unsigned bindings)
+{
+    if (format == PIPE_FORMAT_NONE && target == PIPE_TEXTURE_2D && bindings == PIPE_BIND_RENDER_TARGET)
+        return samples == storage && (samples == 1 || samples == 2 || samples == 4);
+    return visibility_screen_format_supported(screen, format, target, samples, storage, bindings);
+}
+
 
 static int attachmentless_fixture_get_param(struct pipe_screen *screen, enum pipe_cap cap)
 {
@@ -984,7 +995,7 @@ static int attachmentless_fixture_get_param(struct pipe_screen *screen, enum pip
     return cap == PIPE_CAP_FRAMEBUFFER_NO_ATTACHMENT ? 1 : visibility_screen_get_param(screen, cap);
 }
 
-static void public_attachmentless_draw(GLuint query, GLuint attached)
+static void public_attachmentless_draw(GLuint attached)
 {
     typedef void (GLAPIENTRY *framebuffer_parameter_fn)(GLenum, GLenum, GLint);
     const framebuffer_parameter_fn parameter =
@@ -1002,6 +1013,8 @@ static void public_attachmentless_draw(GLuint query, GLuint attached)
     parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_LAYERS, 1);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     const unsigned before = sample_expected.submits;
+    GLuint query;
+    glGenQueries(1, &query);
     visibility_fixture.attachmentless = true;
     glBeginQuery(GL_SAMPLES_PASSED, query);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -1010,6 +1023,8 @@ static void public_attachmentless_draw(GLuint query, GLuint attached)
     glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
     assert(glGetError() == GL_NO_ERROR && result == WIDTH * HEIGHT &&
            sample_expected.submits == before + 1);
+    glDeleteQueries(1, &query);
+    puts("Mesa attachmentless submission and modeled visibility: PASS");
     visibility_fixture.attachmentless = false;
     glBindFramebuffer(GL_FRAMEBUFFER, attached);
     glDeleteFramebuffers(1, &framebuffer);
@@ -1031,6 +1046,8 @@ static int public_visibility_preflight(const char *path, bool attachmentless)
     if (attachmentless) {
         visibility_screen_get_param = screen->get_param;
         screen->get_param = attachmentless_fixture_get_param;
+        visibility_screen_format_supported = screen->is_format_supported;
+        screen->is_format_supported = attachmentless_fixture_format_supported;
     }
     const bool fp32_filtering = pipe_opengpu_screen_native_fp32_filtering(opengpu_screen_gpu(screen));
     assert(!!screen->get_param(screen, PIPE_CAP_TEXTURE_FLOAT_LINEAR) == fp32_filtering);
@@ -1137,7 +1154,7 @@ static int public_visibility_preflight(const char *path, bool attachmentless)
     pipe->destroy_query(pipe, conservative);
 
     if (attachmentless)
-        public_attachmentless_draw(queries[0], framebuffer);
+        public_attachmentless_draw(framebuffer);
 
     public_conditional_draws(framebuffer, color, queries[0], queries[1]);
     public_srgb_texture_views(GL_TEXTURE_1D, framebuffer);
