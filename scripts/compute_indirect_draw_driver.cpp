@@ -129,6 +129,7 @@ void replay_indirect_draw(int argc,char **argv,const std::filesystem::path &outp
 
   Simulation sim(argc,argv);sim.reset(Simulation::SramPresence::functional);
   Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
+  const auto sample_profile=probe_sample_profile(sim,agent,bus);
   auto held=hold_compute(sim,agent,bus,memory,dispatch);
   atomic_json(compute/"record-0.held.json",[&](auto &out){
     compute_json(out,held.result,dispatch.command_id,false,false);
@@ -153,10 +154,9 @@ void replay_indirect_draw(int argc,char **argv,const std::filesystem::path &outp
   memory.write(pending);
   std::filesystem::rename(pending,baseline);
   const auto draw=SampleCapture::read((graphics/"record-0.capture").string(),true);
-  const auto profile=probe_sample_profile(sim,agent,bus);
   PtePages graphics_ptes;
   native_frame::ExecutionProgress progress(graphics_output);
-  run_sample_record(sim,agent,bus,memory,graphics_ptes,profile,draw,graphics_output,graphics,timeout,0,1,&progress);
+  run_sample_record(sim,agent,bus,memory,graphics_ptes,sample_profile,draw,graphics_output,graphics,timeout,0,1,&progress);
   cleanup_records(sim,agent,bus,memory,graphics,graphics_ptes,1,timeout);
   sim.model->final();
 }
