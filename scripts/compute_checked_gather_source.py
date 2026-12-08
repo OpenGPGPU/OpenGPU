@@ -3,7 +3,8 @@ import struct
 
 from compute_counter_source import translate
 from compute_indirect_oracle import executable_physical
-from compute_owner_cases import CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_MSAA_CASE
+from compute_owner_cases import (CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_INTERLEAVED_CASE,
+    CHECKED_GATHER_MSAA_CASES)
 from compute_owner_oracle import allocation_window, verify_byte_changes
 from compute_owner_protocol import required_flags, uint
 
@@ -20,10 +21,12 @@ def views(memory, description):
     required_flags(description, dict(schema=SCHEMA))
     case = description.get('sourceCase')
     require(case in CHECKED_GATHER_CASES, 'unknown gather source case')
-    multisample = case == CHECKED_GATHER_MSAA_CASE
+    multisample = case in CHECKED_GATHER_MSAA_CASES
+    interleaved = case == CHECKED_GATHER_INTERLEAVED_CASE
     offset = 1 if case == CHECKED_GATHER_CASE else 2
     storage_bytes = 128 if multisample else 64
-    sizes = (128, 128, 32, 512, 512) if multisample else (128, 128, 32)
+    layer_pitch = 128 if interleaved else 256
+    sizes = (128, 128, 32, 2 * layer_pitch, 512) if multisample else (128, 128, 32)
     buffers, textures = description.get('buffers'), description.get('textures')
     require(type(buffers) is list and len(buffers) == 2 and type(textures) is list and len(textures) == len(sizes),
             'gather needs the original SSBOs and texture views')
@@ -40,11 +43,13 @@ def views(memory, description):
             require(memory.read(source + y * 64, 8) == expected, 'original gather texels differ')
     require(memory.read(sources[2], 4) == struct.pack('<I', 0x13579bdf), 'original buffer texel differs')
     if multisample:
-        require(textures[3]['offset'] == 256 and not textures[4]['offset'],
+        require(textures[3]['offset'] == layer_pitch and not textures[4]['offset'],
                 'multisample view lost the original layer origin')
         for lane in range(4):
             expected = bytes((255 * (lane & 1), 255 * (lane >> 1), 0xa5, 0xa5))
-            require(memory.read(sources[3] + 128 * lane + 4, 4) == expected and
+            offset = layer_pitch * (lane >> 1) + (4 if interleaved else 128) * (lane & 1)
+            offset += 8 if interleaved else 4
+            require(memory.read(sources[3] + offset, 4) == expected and
                     memory.read(sources[4] + 128 * lane + 64, 4) == expected,
                     'the original layer/sample values differ')
     return (params, output), sources, storage_bytes
@@ -52,7 +57,8 @@ def views(memory, description):
 
 def ready(memory, description, capture, wire):
     (params, output), sources, storage_bytes = views(memory, description)
-    multisample = description['sourceCase'] == CHECKED_GATHER_MSAA_CASE
+    multisample = description['sourceCase'] in CHECKED_GATHER_MSAA_CASES
+    interleaved = description['sourceCase'] == CHECKED_GATHER_INTERLEAVED_CASE
     cursor = 8
 
     def take(fmt):
@@ -69,6 +75,11 @@ def ready(memory, description, capture, wire):
     main_end = 12 + 112 * 8
     require(capture[cursor:cursor + count * 8] == wire[12:main_end] + wire[main_end + 4:main_end + 84],
             'gather capture differs from the probed shared model')
+    if interleaved:
+        gto = main_end + 84
+        require(wire[gto:gto + 8] == b'OGGTO001' and wire[gto + 104:gto + 112] == b'OGNP0002' and
+                struct.unpack_from('<I', wire, gto + 8 + (8 + 14) * 4)[0] & (1 << 9),
+                'the interleaved attachment requires observed sample and GTO1 discovery')
     cursor += count * 8
     arg, arg_bytes = uint(description['kernargPhysical']), uint(description['kernargBytes'])
     require(take('<I') == (2,) and [take('<QQ') for _ in range(2)] ==
@@ -146,11 +157,14 @@ def ready(memory, description, capture, wire):
         require(root <= image[19] <= root + description['textureBytes'] - 128, 'gather level escapes its table')
         level = struct.unpack('<32I', memory.read(translate(memory, satp, image[19], 15), 128))
         if unit >= 3:
-            target, fmt, extent = (7 if unit == 3 else 6), 3, 512
-            shape = (2, 2, 1, 2 if unit == 3 else 1, 64)
+            array = unit == 3
+            attachment = array and interleaved
+            target, fmt, extent = (7 if array else 6), 3, (256 if attachment else 512)
+            shape = (2, 2, 1, 2 if array else 1, 64)
             payload = (4, 0, 0)
-            require(level[19:23] == (0, 0, 256 if unit == 3 else 0, 0) and
-                    level[30:32] == (2 if unit == 3 else 4, 128),
+            layer_pitch = extent // 2 if array else 0
+            require(level[19:23] == (0, 0, layer_pitch, 0) and
+                    level[30:32] == (2 if array else 4, 0 if attachment else 128),
                     'the protected multisample view changed its layer or sample pitch')
         elif unit < 2:
             target, fmt, extent, shape, payload = 0, 22, 128, (2, 2, 1, 1, 64), (4, 0, 0)
@@ -170,7 +184,7 @@ def verify(initial, returned, description):
     # reads green at (1,1), while +2 reaches the configured border.
     green = 66 if description['sourceCase'] == CHECKED_GATHER_CASE else 191
     expected = struct.pack('<I', 0x13579bdf + green) * 4
-    if description['sourceCase'] == CHECKED_GATHER_MSAA_CASE:
+    if description['sourceCase'] in CHECKED_GATHER_MSAA_CASES:
         one = 0x3f800000
         expected += struct.pack('<8I', 0, one, 0, one, 0, 0, one, one) * 2
         expected += struct.pack('<8I', *([2] * 8))

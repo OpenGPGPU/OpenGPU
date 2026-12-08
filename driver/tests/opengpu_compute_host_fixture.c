@@ -36,6 +36,7 @@
 #include "opengpu_tessellation_joint_host.h"
 #include "opengpu_native_completion.h"
 #include "opengpu_native_preflight_features.h"
+#include "opengpu_native_sample_transport_features.h"
 #include "opengpu_unified_completion.h"
 #include <stddef.h>
 _Static_assert(sizeof(struct drm_opengpu_compute_uniform_view)==16,"uniform UAPI view size");
@@ -374,10 +375,49 @@ int compute_host_enable_checked_gather(struct compute_host_session *s, uint32_t 
         return -EOPNOTSUPP;
     s->gpu.hw.native_texture_gather = true;
     s->gpu.hw.native_texture_multisample = multisample;
+    s->gpu.hw.native_descriptor_preflight = preflight;
     s->gpu.hw.native_interleaved_multisample =
         !!(features & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_INTERLEAVED_MULTISAMPLE);
     return 0;
 }
+
+static u32 compute_sample_profile_read(void *opaque, u32 address)
+{
+    const struct compute_host_profile_word *words = opaque;
+    for (u32 i = 0; i < OPENGPU_PARAM_NATIVE_SAMPLE_WORDS; ++i)
+        if (words[i].address == address)
+            return words[i].value;
+    return 0;
+}
+
+int compute_host_enable_sample_profile(struct compute_host_session *s,
+    const struct compute_host_profile_word *words, size_t count)
+{
+    bool layered = false, sample = false;
+    struct opengpu_native_source_limits limits;
+    if (!s || s->context || !words || count != OPENGPU_PARAM_NATIVE_SAMPLE_WORDS ||
+        !s->gpu.hw.native_descriptor_preflight || !s->gpu.hw.native_interleaved_multisample)
+        return -EINVAL;
+    for (u32 i = 0; i < count; ++i) {
+        if (words[i].address != opengpu_native_sample_discovery_register(i))
+            return -EINVAL;
+        for (size_t j = 0; j < s->profile_count; ++j)
+            if (words[i].address == s->profile[j].address && words[i].value != s->profile[j].value)
+                return -EINVAL;
+    }
+    if (!opengpu_read_native_sample_transport_limits(compute_profile_read(s, GPU_REG_ID),
+            s->gpu.hw.compute_resource_flags, s->gpu.hw.capabilities, 0x1000, (void *)words,
+            compute_sample_profile_read, &limits, &layered, &sample) || !layered || !sample ||
+        !opengpu_native_source_shader_config_valid(&limits, s->gpu.hw.capabilities, s->gpu.hw.shader_config))
+        return -EINVAL;
+    s->gpu.hw.native_sources = limits;
+    s->gpu.hw.native_layered_transport = layered;
+    s->gpu.hw.native_sample_transport = sample;
+    for (u32 i = 0; i < count; ++i)
+        s->gpu.hw.native_sample_discovery[i] = words[i].value;
+    return 0;
+}
+
 struct compute_host_session *compute_host_open_indirect(const struct compute_host_profile_word *words,size_t count)
 {return compute_host_initialize(false,true,words,count);}
 int compute_host_allocation_base(uint64_t physical)

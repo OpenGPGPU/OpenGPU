@@ -11,10 +11,11 @@ import tempfile
 from functools import partial
 
 from compute_checked_gather_source import ready, verify
-from compute_owner_cases import CHECKED_GATHER_CASE, CHECKED_GATHER_CASES
+from compute_owner_cases import CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_INTERLEAVED_CASE
 from compute_owner_controller import atomic, finish_compute_session, input_digest, wait_file
 from compute_owner_oracle import SparseMemory
 from compute_owner_protocol import profile_bytes, strict_json
+from native_sample_owner_protocol import profile_bytes as sample_profile_bytes
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
 from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_PROFILE
 from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, digest, link_verilator_program,
@@ -42,7 +43,7 @@ def producer(gpu, source, directory, image, name, timeout, case):
 
 def replay(gpu, source, directory, dut, image, timeout, case):
     build = dut / 'verilator'
-    _, identities, _, sample = verilator_qualification(build, dut / 'rtl')
+    sample_executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     generation = strict_json(regular(build / 'generation.json'))
     require(sample and generation.get('joint_sample_inputs') is True, 'compute gather requires shared GSS6/GJP6')
     flags = ['-DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1', '-include',
@@ -57,6 +58,10 @@ def replay(gpu, source, directory, dut, image, timeout, case):
     require(observed.get('ownerProfile') == SAMPLE_JOINT_GEOMETRY_PROFILE, 'wrong shared compute discovery')
     texture = observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering')
     wire = profile_bytes(observed) + texture
+    if case == CHECKED_GATHER_INTERLEAVED_CASE:
+        sample_profile = directory / 'sample-profile.json'
+        subprocess.run([sample_executor, '--probe-sample-profile', sample_profile], check=True, timeout=180)
+        wire += sample_profile_bytes(strict_json(regular(sample_profile)), owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE)
     atomic(directory / 'profile.bin', wire)
     identities[directory / 'profile.bin'] = digest(directory / 'profile.bin')
     check_inputs(identities)

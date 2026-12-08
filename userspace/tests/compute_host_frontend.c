@@ -25,6 +25,7 @@
 #include "cs_glsl_frontend.h"
 #include "../../driver/tests/opengpu_compute_host_fixture.h"
 #include "../../driver/opengpu_native_binned_abi.h"
+#include "../../driver/opengpu_native_sample_transport_features.h"
 
 static struct compute_host_session *session;
 static struct {void *data;uint64_t bytes;unsigned maps,closed;} bos[512];
@@ -36,7 +37,7 @@ static int shared_barrier_mask_case, workgroup_barrier_case;
 static int capture_only,expect_image_source_fault,uniform_case,dynamic_case,address_case,counter_case,counter_dynamic,counter_coexist,p12_counter_coexist,p12_shared_coexist,p12_texture_coexist,p12_combined_coexist;
 static unsigned image_permission_fault;
 static unsigned image_reset;
-static bool checked_gather, checked_gather_border, checked_gather_msaa;
+static bool checked_gather, checked_gather_border, checked_gather_msaa, checked_gather_interleaved;
 static unsigned storage_view_failure,expect_storage_fault,expect_image_write_fault;
 static int expect_compute_failure(void){return expect_image_source_fault || image_permission_fault || storage_view_failure || expect_storage_fault || expect_image_write_fault;}
 static unsigned dynamic_operation,dynamic_signed;
@@ -513,7 +514,8 @@ int main(int argc,char **argv)
  }
  const char *address_names[]={"shared-address-add","shared-address-cas-match","shared-address-cas-miss"};
  for(unsigned i=0;i<3;i++)if(!strcmp(argv[4],address_names[i])){address_case=1;address_kind=i;}
- checked_gather_msaa=!strcmp(argv[4],"checked-gather-msaa");
+ checked_gather_interleaved=!strcmp(argv[4],"checked-gather-msaa-interleaved");
+ checked_gather_msaa=checked_gather_interleaved || !strcmp(argv[4],"checked-gather-msaa");
  checked_gather_border=checked_gather_msaa || !strcmp(argv[4],"checked-gather-border");
  checked_gather=checked_gather_border || !strcmp(argv[4],"checked-gather");
  assert(storage_case || publication_case || image_publication_case || texture_publication_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || counter_case || loop_case || uniform_case || dynamic_case || address_case || p12_shared_coexist || p12_texture_coexist || checked_gather || !strcmp(argv[4],"shared"));
@@ -533,11 +535,24 @@ int main(int argc,char **argv)
   magic(f,"OGGTO001");
   for(unsigned i=0;i<ARRAY_SIZE(gather_words);i++)gather_words[i]=read32(f);
  }
+ struct compute_host_profile_word sample_words[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS];
+ if (checked_gather_interleaved) {
+  magic(f,"OGNP0002");
+  assert(read32(f)==OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS);
+  for (unsigned i=0;i<ARRAY_SIZE(sample_words);++i) {
+   if (i==OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS)
+    assert(read32(f)==OPENGPU_NATIVE_SAMPLE_AUXILIARY_WORDS);
+   sample_words[i].address=read32(f);
+   sample_words[i].value=read32(f);
+  }
+ }
  end(f);
  if(physical_base)assert(!compute_host_allocation_base(physical_base));
  session=compute_host_open(words,count+10);free(words);assert(session);
  if(checked_gather)
   assert(!compute_host_enable_checked_gather(session,gather_words,ARRAY_SIZE(gather_words)));
+ if (checked_gather_interleaved)
+  assert(!compute_host_enable_sample_profile(session,sample_words,ARRAY_SIZE(sample_words)));
  if(storage_case){uint64_t features=0;assert(!compute_host_query(session,OPENGPU_PARAM_DRIVER_FEATURES,&features) &&
   (features&OPENGPU_DRIVER_FEATURE_COMPUTE_STORAGE_ATOMICS));}
  if(counter_case || counter_publication_case){uint64_t features=0;assert(!compute_host_query(session,OPENGPU_PARAM_DRIVER_FEATURES,&features) &&
