@@ -220,6 +220,10 @@ The pinned Mesa OpenGL 2.1 context also passed the host preflight with 1,
 2 and 256 layers at each sample count. The Gallium submission preserved the
 layer count and omitted all image and resolve resources. Mesa rejected a
 257-layer request. This test used the fixture's capability and CPU peer.
+The Linux DRM submit fixture preserved the 256-layer frame in its private
+snapshot, with a zero image address, and rejected 257 layers before assigning
+a fence. Reproduce DRM admission with
+`python3 -B scripts/test_native_layered_submit.py`.
 Device visibility and layer selection for these multilayer draws remain
 pending.
 
