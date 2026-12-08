@@ -278,10 +278,10 @@ samples in the same draw. The tests checked the selected render layer and
 both read-only ranges, including the last texel in each view. Directed RTL
 tests verified scalar and vector fetches from both layouts on the vertex
 and fragment paths. The assertion-enabled dual-CU GSS6/GJP6 model at
-`b2413f8b5` completed the 2× two-draw replay. The independent oracle
-verified the rendered layer, interleaved and planar reads in the same
-second draw, allocation guards, retirement and mapping cleanup. The 4×
-device replay and public GLES qualification for this path remain pending.
+`b2413f8b5` completed the 2× and 4× two-draw replays. The independent
+oracle verified the rendered layer, interleaved and planar reads in the
+same second draw, allocation guards, retirement and mapping cleanup.
+Public GLES qualification for this path remains pending.
 
 Build the sanitized producer as above. Add bit 9 to GTO1 word 14 in the
 modeled `float-depth.bin` profile, keeping the other fields intact.
@@ -467,6 +467,22 @@ that selects the integer border, the original Mesa shader matched all four
 output words, physical guards, IRQ retirement and context cleanup in
 7,013 service cycles on the same model. Public GLES exposure remains pending.
 
+Checked compute also accepts `sampler2DMS` and `sampler2DMSArray` when
+GTO1 advertises the multisample fetch and all parameter pairs. The driver
+validates the single level, sample and layer pitch, and the extent in the
+original texture binding. Interleaved views require the corresponding
+GTO1 feature. Multisample fetches read explicit sample indices and the
+size queries read the selected view metadata.
+
+The original Mesa ESSL 3.20 dispatch on the same `b2413f8b5` model ran a
+2× planar array starting at layer one and a separate 4× planar 2D view
+alongside the indexed integer gather with border color and buffer fetch.
+All 28 SSBO words matched, including the sizes and results selected by
+four distinct invocation indices. The protected image records, original
+GEMs, guards, IRQ retirement and context cleanup passed in 16,175 service
+cycles. Device replay of compute sampling from an interleaved attachment
+and public GLES exposure remain pending.
+
 In the pinned Linux Mesa environment, run the original frontend and
 protected submitter with the checked texture fixtures.
 
@@ -481,6 +497,7 @@ compute executor from the same compiled Verilator model.
 ```sh
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT"
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --case checked-gather-border
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --case checked-gather-msaa
 ```
 
 ## Directed hardware tests
