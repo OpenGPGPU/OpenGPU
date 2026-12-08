@@ -331,6 +331,12 @@ operands. The device returned the expected texels from both layers, all eight
 pixels matched the oracle and `glReadPixels`, and retirement and cleanup
 were observed.
 
+Run `"$OUT/producer/native-gl-vertex" --stencil-raster-preflight "$PROFILE"`
+to check submission of a masked `GL_REPLACE` draw targeting a standalone
+stencil texture. Use `--stencil-raster-live` in the bridge and
+`--public-gles-stencil-raster` in the controller to verify the stored bits,
+preserved depth values, scissor boundaries and GLES color readback.
+
 ### Public GLES fragment texture capacity
 
 The protected ordinary fragment path reports sixteen texture units and

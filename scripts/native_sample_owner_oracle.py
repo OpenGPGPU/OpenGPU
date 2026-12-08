@@ -1423,6 +1423,64 @@ def verify_public_gles_stencil_draw(initial, returned, description, programs, ca
     return command
 
 
+def verify_public_gles_stencil_raster(initial, returned, description, programs, capture_data, observed_profile,
+                                      *, owner_profile):
+    command, space, job, get, writable = public_gl_sample_job(
+        initial, description, capture_data, observed_profile, 1, owner_profile=owner_profile, samples=1, draw_height=2)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    require(tuple(field(draw, dc, 'DRAW_RASTER_SCISSOR' + name)
+                  for name in ('ENABLE', 'MINX', 'MINY', 'MAXX', 'MAXY')) == (1, 1, 0, 3, 2),
+            'wrong stencil raster scissor')
+    require(tuple(field(state, sc, 'tests.' + name) for name in ('depthEnable', 'depthWrite', 'stencilEnable'))
+            == (0, 0, 1), 'wrong stencil-only raster test state')
+    for face in ('front', 'back'):
+        require(tuple(field(state, sc, f'tests.{face}.{name}') for name in
+                      ('function', 'reference', 'readMask', 'writeMask', 'fail', 'depthFail', 'depthPass')) ==
+                (6, 37, 0xff, 0x3f, 0, 0, 2), f'wrong {face} stencil replacement')
+    vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
+                          field(state, sc, 'fragment.shaderPc'), vertices, vertex_offset=0)
+    require(len(description['colors']) == 2 and get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 4 and
+            get('FRAME_IMAGE_PIXELS_DEPTH_LOADOP') == 0 and
+            tuple(get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_' + name)
+                  for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) == (1, 3, 15, 0),
+            'wrong stencil raster attachments')
+    stencil = ((3, 71, 139, 19), (67, 135, 203, 51))
+    allowed = []
+    for slot, allocation in zip((0, 4), description['colors'], strict=True):
+        start, size = original_gem(initial, allocation)
+        view = f'FRAME_IMAGE_VIEWS{slot}_'
+        pitch = get(view + 'ROWPITCH')
+        extent = pitch + 16
+        require(pitch == 64 and extent <= size and
+                tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'READABLE', 'WRITABLE', 'STORE')) ==
+                (4, 2, 1, 1, 1) and public_multisample_writable(space, writable, get(view + 'BASE'),
+                    get(view + 'LIMIT')) == (start, start + extent), 'wrong stencil raster attachment range')
+        for y in range(2):
+            row = start + y * pitch
+            allowed.append((row, row + 16))
+            before = initial.read(row, 16)
+            if slot == 4:
+                require(tuple(before[3::4]) == stencil[y], 'stencil attachment lost its original texels')
+                expected = bytearray(before)
+                for x in (1, 2):
+                    expected[4 * x + 3] = stencil[y][x] & 0xc0 | 37
+            else:
+                require(before == bytes(16), 'wrong initial stencil raster color')
+                expected = bytes(4) + b'\xff' * 8 + bytes(4)
+            if returned is not None:
+                require(returned.read(row, 16) == expected, f'wrong stencil raster output in slot {slot}, row {y}')
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
+    return command
+
+
 def verify_public_gles_border_draw(initial, returned, description, programs, capture_data, observed_profile,
                                    *, owner_profile):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(

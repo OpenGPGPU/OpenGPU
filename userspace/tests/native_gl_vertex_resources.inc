@@ -788,6 +788,10 @@ int main(int argc, char **argv)
         return public_stencil_texture(argv[2], NULL, STENCIL_CLEAR);
     if (argc == 3 && !strcmp(argv[1], "--stencil-array-preflight"))
         return public_stencil_texture(argv[2], NULL, STENCIL_ARRAY);
+    if (argc == 3 && !strcmp(argv[1], "--stencil-raster-preflight"))
+        return public_stencil_raster(argv[2], NULL);
+    if (argc == 4 && !strcmp(argv[1], "--stencil-raster-live"))
+        return public_stencil_raster(argv[2], argv[3]);
     if (argc == 4 && !strcmp(argv[1], "--stencil-texture-live"))
         return public_stencil_texture(argv[2], argv[3], STENCIL_UPLOAD);
     if (argc == 4 && !strcmp(argv[1], "--stencil-clear-live"))

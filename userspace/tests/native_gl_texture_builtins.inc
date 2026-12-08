@@ -258,6 +258,111 @@ static int public_stencil_texture(const char *path, const char *directory, enum 
     return 0;
 }
 
+static unsigned public_stencil_raster_images[2];
+
+static int submit_public_stencil_raster(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *draw = argument;
+    assert(draw->version == OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION && draw->plan_count == 1);
+    const struct opengpu_native_layered_frame *frame = (const void *)(uintptr_t)draw->frame;
+    const struct opengpu_typed_fragment_state *state = (const void *)(uintptr_t)draw->states;
+    assert(frame->words[OPENGPU_NATIVE_LAYERED_FRAME_FRAME_IMAGE_PIXELS_DEPTH_FORMAT_WORD] == 4);
+    assert(!state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_DEPTHENABLE_WORD] &&
+           !state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_DEPTHWRITE_WORD] &&
+           state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_STENCILENABLE_WORD]);
+    assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_FRONT_REFERENCE_WORD] == 37 &&
+           state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_FRONT_WRITEMASK_WORD] == 0x3f &&
+           state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_FRONT_DEPTHPASS_WORD] == PIPE_STENCIL_OP_REPLACE);
+    const struct opengpu_native_frame_resource *resources = (const void *)(uintptr_t)draw->resources;
+    for (unsigned i = 0; i < draw->resource_count; ++i) {
+        if (resources[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE)
+            continue;
+        assert((resources[i].index == 0 || resources[i].index == 4) && resources[i].access == 3);
+        public_stencil_raster_images[resources[i].index == 4] = resources[i].gem_handle;
+    }
+    assert(public_stencil_raster_images[0] && public_stencil_raster_images[1]);
+    assert(!native_kernel_syncobj_register(session, draw->out_syncobj));
+    const int error = native_kernel_submit(session, draw, NULL, NULL);
+    if (error) {
+        errno = -error;
+        return -1;
+    }
+    assert(draw->fence_seqno);
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)draw->plans;
+    sample_live_plan = plan->draw;
+    sample_expected.syncobj = draw->out_syncobj;
+    ++sample_expected.submits;
+    return 0;
+}
+
+static int wait_public_stencil_raster(unsigned handle, int *status)
+{
+    if (!sample_live_directory)
+        return sample_fixture_wait(handle, status);
+    assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
+    native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
+        public_stencil_raster_images, ARRAY_SIZE(public_stencil_raster_images), false);
+    *status = native_kernel_syncobj_status(session, handle);
+    assert(*status == 1);
+    ++sample_expected.waits;
+    return 0;
+}
+
+static int public_stencil_raster(const char *path, const char *directory)
+{
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_stencil_raster);
+    native_sync_wait = wait_public_stencil_raster;
+    GLuint texture, framebuffer;
+    static const GLubyte stencil[2][WIDTH] = {{3, 71, 139, 19}, {67, 135, 203, 51}};
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_STENCIL_INDEX8, WIDTH, 2, 0, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, stencil);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 2);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(1, 0, 2, 2);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_ALWAYS, 37, 0xff);
+    glStencilMask(0x3f);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    const GLuint buffer = bind_gl_positions(gl_positions, sizeof(gl_positions), 4 * sizeof(float), 2);
+    const GLuint program = link_gl_program("#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 300 es\n precision highp float; out vec4 color; void main(){color=vec4(1.0);}", 1, NULL);
+    glUseProgram(program);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[2][WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 2, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned y = 0; y < 2; ++y)
+            for (unsigned x = 0; x < WIDTH; ++x)
+                for (unsigned channel = 0; channel < 4; ++channel)
+                    assert(pixels[y][x][channel] == (x == 1 || x == 2 ? 255 : 0));
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteBuffers(1, &buffer);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    glDeleteTextures(1, &texture);
+    close_public_texture_context(&manager, context);
+    puts(directory ? "Default OpenGL ES standalone stencil texture completed with device readback." :
+                     "Default GLES standalone stencil raster submission: PASS");
+    return 0;
+}
+
 static int public_border_textures(const char *path, const char *directory)
 {
     enum { height = 1, stride = 2048, position_bytes = 4 * sizeof(float) };
