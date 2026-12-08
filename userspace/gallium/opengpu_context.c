@@ -23,6 +23,7 @@
  * A GTK position that is only CONST[0][4] times the matrix is still
  * vertex_mvp: the draw stages that vec4 in place of an attribute. */
 #include "opengpu_internal.h"
+#include "opengpu_kernarg_va.h"
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 #include "opengpu.h"
 #include "opengpu_native_advanced_blend_abi.h"
@@ -8291,9 +8292,14 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
         if (!pipe_opengpu_screen_compute_buffer_textures(screen)) goto invalid;
         if (!opengpu_gallium_buffer_sampler_init(&textures[i].view, 3 + i, v->texture, v) ||
             ((needed || selectable) && opengpu_buffer_native_kind(textures[i].view.format) !=
-                ctx->cs->program.texture_kind[i]) || v->texture->width0 > 4u * 1024u * 1024u) goto invalid;
+                ctx->cs->program.texture_kind[i])) goto invalid;
         textures[i].resource = opengpu_resource(v->texture)->gpu;
         textures[i].binding_bytes = v->texture->width0;
+        if (textures[i].binding_bytes > OPENGPU_TEXTURE_VA_STRIDE) {
+            textures[i].binding_offset = v->u.buf.offset;
+            textures[i].binding_bytes = v->u.buf.size;
+            textures[i].view.levels[0].offset = 0;
+        }
         buffer_views = 1;
     }
     for (i = 0; i < 4; i++) {

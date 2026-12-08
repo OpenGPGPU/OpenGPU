@@ -1425,11 +1425,16 @@ static int pack_compute_texture_views(const struct pipe_opengpu_screen *screen,
             goto invalid;
         if (!v->resource) {
             static const struct drm_opengpu_compute_texture_view empty;
-            if (v->binding_bytes || v->border.flags || memcmp(&v->view, &empty, sizeof(empty))) goto invalid;
+            if (v->binding_offset || v->binding_bytes || v->border.flags ||
+                memcmp(&v->view, &empty, sizeof(empty))) goto invalid;
             continue;
         }
-        if (!live_buffer(screen, v->resource, v->binding_bytes) ||
-            v->binding_bytes > OPENGPU_TEXTURE_VA_STRIDE) goto invalid;
+        struct opengpu_kernarg_va_plan span;
+        if (!v->binding_bytes || v->binding_bytes > OPENGPU_TEXTURE_VA_STRIDE ||
+            v->binding_offset > UINT64_MAX - v->binding_bytes ||
+            !live_buffer(screen, v->resource, v->binding_offset + v->binding_bytes) ||
+            opengpu_texture_va_plan(v->binding_offset, v->binding_bytes, i, 4096, &span))
+            goto invalid;
         if (v->view.target == OPENGPU_TEXTURE_BUFFER_TARGET) {
             if (v->border.flags) goto invalid;
             if (!pipe_opengpu_screen_compute_buffer_textures(screen)) { errno = ENOTSUP; return -1; }
@@ -1444,6 +1449,7 @@ static int pack_compute_texture_views(const struct pipe_opengpu_screen *screen,
             }
             if (memcmp(&expected, &v->view, sizeof(expected))) goto invalid;
         } else {
+            if (v->binding_offset) goto invalid;
             const bool multisample = v->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS ||
                 v->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY;
             if (!checked || !(multisample ? pipe_opengpu_screen_compute_multisample_textures(screen) :
@@ -1561,7 +1567,8 @@ static int launch_grid_buffers(struct pipe_opengpu_context *ctx,
         uint32_t bit, *mask;
         if (i < 32) {
             resource = textures[i].resource; binding.slot = 3 + i;
-            binding.type = OPENGPU_RESOURCE_COMPUTE_TEXTURE; binding.size = textures[i].binding_bytes;
+            binding.type = OPENGPU_RESOURCE_COMPUTE_TEXTURE;
+            binding.offset = textures[i].binding_offset; binding.size = textures[i].binding_bytes;
             bit = UINT32_C(1) << i; mask = &ctx->cs_textures_bound;
         } else if (i < 36) {
             unsigned j = i - 32;
@@ -1794,7 +1801,8 @@ static int launch_grid_counter_resources(struct pipe_opengpu_context *ctx,
         uint32_t bit, *mask;
         if (i < 32) {
             resource = textures[i].resource; binding.slot = 3 + i;
-            binding.type = OPENGPU_RESOURCE_COMPUTE_TEXTURE; binding.size = textures[i].binding_bytes;
+            binding.type = OPENGPU_RESOURCE_COMPUTE_TEXTURE;
+            binding.offset = textures[i].binding_offset; binding.size = textures[i].binding_bytes;
             bit = UINT32_C(1) << i; mask = &ctx->cs_textures_bound;
         } else if (i < 36) {
             unsigned j = i - 32;
