@@ -58,8 +58,8 @@ checks the four native tap instructions in each immutable program and the
 sample words in all four color attachments. Its Sv32 walker checks the exact
 eight-byte buffer with an empty sampler record and all sixteen gather texels.
 The walker accepted the original protected command and RX program bytes from
-the 2D, buffer and gather preflights. Full GJP5 replay and public GLES
-exposure remain pending.
+the 2D, buffer and gather preflights. See the shared five-stage replay
+below for device results. Public GLES exposure remains pending.
 
 The ordinary GJP5 Gallium PATCHES path passed original Mesa DRM and Sv32
 preflight for plain gather, a dynamic offset, and four constant offsets.
@@ -70,6 +70,40 @@ at `ba71bf952`, the original ordinary isoline, triangle and quad draws
 retired in 84,980, 95,656 and 129,384 service cycles, respectively. The
 oracle verified all four multisampled color attachments, allocation guards
 and acknowledged retirement.
+
+## Shared five-stage gather and multisample replay
+
+Both fixtures use the original Mesa source at `4a2a39505` and the
+assertion-enabled dual-CU GSS6/GJP6 model at `b2413f8b5`. The gather replay
+verified plain gather on isolines, a runtime offset on triangles and four
+constant offsets on quads. All three records matched the native taps,
+sample words in four multisampled attachments and allocation guards.
+Device retirement and context cleanup passed.
+
+The multisample replay verified 2× 2D fetch and size on isolines, 2×
+2D-array fetch and size on triangles, and 4× 2D-array fetch and size on
+quads. The oracle checked the original read-only sample views and sample
+words, four multisampled attachments, allocation guards, retirement and
+acknowledged context cleanup.
+
+| Tessellation domain | Gather service cycles | Multisample service cycles |
+| --- | ---: | ---: |
+| Isoline | 117,190 | 107,772 |
+| Triangle | 124,090 | 115,352 |
+| Quad | 157,172 | 148,876 |
+
+Reuse the assertion-enabled dual-CU GSS6/GJP6 executor and RTL from the
+[shared model preparation](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw).
+Each option replays isoline, triangle and quad using the original five
+linked graphics stages.
+
+```sh
+for mode in gather multisample; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --"$mode"-textures --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" \
+    --producer-memory-mib 6144 --timeout 10800
+done
+```
 
 ## Checked cube-array and stencil views
 
@@ -142,8 +176,9 @@ texel read. The size operation reads only metadata.
 Original Mesa five-stage programs passed sanitized DRM and Sv32 preflight
 on all three geometry domains. The directed RTL tests fetched all four sample
 planes, distinguished two layers, checked scalar and vector operands and
-rejected out-of-range indices and opcode/target mismatches. Composed GJP5
-replay and public API qualification remain pending.
+rejected out-of-range indices and opcode/target mismatches. The shared
+five-stage replay above verifies these fetch and size operations on the
+dual-CU model. Public API qualification remains pending.
 
 On the verified GJP5 Gallium draw path, RGBA8 multisample sampler views
 retain the original allocation, sample count and selected layer range.
