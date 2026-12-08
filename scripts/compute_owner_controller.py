@@ -269,6 +269,45 @@ def unchanged_inputs(directory, inputs):
         require(input_digest(directory/name)==digest, 'counter immutable READY input changed: '+name)
 
 
+def finish_compute_session(directory, bridge, running, timeout, description, inputs, check_qualification,
+                           *, image_source_fault=False, storage_view_fault=False, verify_outputs=verify):
+    """Verify execution, byte guards and producer cleanup before authorizing release."""
+    wait_file(directory / 'record-0.held.json', bridge, running, timeout)
+    held = strict_json(directory / 'record-0.held.json')
+    failed = image_source_fault or storage_view_fault
+    if image_source_fault:
+        from compute_image_source import source_read_fault_proof
+        source_read_fault_proof(held)
+    held_response = failed_held_bytes(held) if failed else held_bytes(held)
+    atomic(directory / 'record-0.held.response', held_response)
+    wait_file(directory / 'record-0.retired.json', bridge, running, timeout)
+    returned = strict_json(directory / 'record-0.retired.json')
+    response = failed_retired_bytes(returned, held) if failed else retired_bytes(returned, held)
+    if image_source_fault:
+        source_read_fault_proof(returned, held)
+    unchanged_inputs(directory, inputs)
+    with SparseMemory(directory / 'union.memory') as before, SparseMemory(directory / 'results/record-0.memory') as after:
+        if image_source_fault:
+            from compute_image_source import verify_source_read_fault
+            verify_source_read_fault(before, after, description)
+        else:
+            verify_outputs(before, after, description)
+    atomic(directory / 'record-0.retired.response', response)
+    wait_file(directory / 'cleanup_wait', bridge, running, timeout)
+    require(bridge.poll() is None and running.poll() is None, 'owner did not remain live through all oracles')
+    unchanged_inputs(directory, inputs)
+    atomic(directory / 'BEGIN_CLEANUP', cleanup_authorization())
+    wait_file(directory / 'cleanup.json', bridge, running, timeout)
+    checked_cleanup(strict_json(directory / 'cleanup.json'))
+    require(running.wait(timeout=timeout) == 0, 'DUT executor rejected final context cleanup')
+    require(bridge.poll() is None, 'producer freed resources before successful DUT/context receipt')
+    check_qualification()
+    unchanged_inputs(directory, inputs)
+    atomic(directory / 'FINAL_RESPONSE', b'OGCMOK01\x01\x00\x00\x00')
+    require(bridge.wait(timeout=timeout) == 0, 'producer rejected observed final cleanup')
+    return returned
+
+
 def recovery_commands(value, *, case=RECOVERY_CASE, permission=None, reset=None):
     require(case==RECOVERY_CASE or reset_case_supported(case,reset) or permission_case_supported(case,permission),
             'unsupported source for continuous recovery')
@@ -844,36 +883,9 @@ def main():
                                 '--active-image-source-fault' if args.expect_image_source_fault else '--active-owner')
                 running = subprocess.Popen([executor, execution_mode, directory / 'union.memory', results, directory],
                     env=env, stdout=output, stderr=subprocess.STDOUT)
-                wait_file(directory / 'record-0.held.json', bridge, running, args.timeout)
-                held = strict_json(directory / 'record-0.held.json')
-                if args.expect_image_source_fault:
-                    from compute_image_source import source_read_fault_proof
-                    source_read_fault_proof(held)
-                atomic(directory / 'record-0.held.response', (failed_held_bytes if args.expect_image_source_fault or storage_view_fault else held_bytes)(held))
-                wait_file(directory / 'record-0.retired.json', bridge, running, args.timeout)
-                returned = strict_json(directory / 'record-0.retired.json')
-                response = (failed_retired_bytes if args.expect_image_source_fault or storage_view_fault else retired_bytes)(returned, held)
-                if args.expect_image_source_fault:
-                    source_read_fault_proof(returned,held)
-                unchanged_inputs(directory,inputs)
-                with SparseMemory(directory / 'union.memory') as before, SparseMemory(results / 'record-0.memory') as after:
-                    if args.expect_image_source_fault:
-                        from compute_image_source import verify_source_read_fault
-                        verify_source_read_fault(before,after,description)
-                    else:verify(before, after, description)
-                atomic(directory / 'record-0.retired.response', response)
-                wait_file(directory / 'cleanup_wait', bridge, running, args.timeout)
-                require(bridge.poll() is None and running.poll() is None, 'owner did not remain live through all oracles')
-                unchanged_inputs(directory,inputs)
-                atomic(directory / 'BEGIN_CLEANUP', cleanup_authorization())
-                wait_file(directory / 'cleanup.json', bridge, running, args.timeout)
-                checked_cleanup(strict_json(directory / 'cleanup.json'))
-                require(running.wait(timeout=args.timeout) == 0, 'DUT executor rejected final context cleanup')
-                require(bridge.poll() is None, 'producer freed resources before successful DUT/context receipt')
-                qualified(env, output)
-                unchanged_inputs(directory,inputs)
-                atomic(directory / 'FINAL_RESPONSE', b'OGCMOK01\x01\x00\x00\x00')
-                require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected observed final cleanup')
+                finish_compute_session(directory, bridge, running, args.timeout, description, inputs,
+                    lambda: qualified(env, output), image_source_fault=args.expect_image_source_fault,
+                    storage_view_fault=storage_view_fault)
             print('actual compute '+('source-read fault, unchanged physical bytes' if args.expect_image_source_fault else 'returned bytes, physical guards')+
                   ' and observed context cleanup: PASS')
         except BaseException:

@@ -31,7 +31,8 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
             LEGACY_IMAGE_CASES, CONTENDED_IMAGE_CASES, MIXED_ATOMIC_CASES, STORAGE_ATOMIC_CASES,
             STORAGE_PUBLICATION_CASES, IMAGE_PUBLICATION_CASES, TEXTURE_PUBLICATION_CASES,
             COUNTER_PUBLICATION_CASES, SHARED_PUBLICATION_CASES, DMA_PUBLICATION_CASES, P12_SHARED_CASES,
-            P12_TEXTURE_CASES, COMPUTE_LOOP_CASES, LOOP_BARRIER_CASE, WORKGROUP_BARRIER_CASES)
+            P12_TEXTURE_CASES, COMPUTE_LOOP_CASES, LOOP_BARRIER_CASE, WORKGROUP_BARRIER_CASES,
+            CHECKED_GATHER_CASE)
         from compute_storage_atomic_cases import parameters as storage_parameters
         from compute_storage_publication_cases import parameters as publication_parameters
         from compute_image_publication_cases import parameters as image_publication_parameters
@@ -46,7 +47,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         from compute_counter_publication import PHASES as COUNTER_PUBLICATION_PHASES
         from compute_shared_publication import PHASES as SHARED_PUBLICATION_PHASES
         from compute_dma_publication import PHASES as DMA_PUBLICATION_PHASES
-        ap.add_argument('--case', choices=('indirect-pipeline',) if continuous_compute else CASES,
+        ap.add_argument('--case', choices=('indirect-pipeline',) if continuous_compute else (*CASES, CHECKED_GATHER_CASE),
                         default='indirect-pipeline' if continuous_compute else 'shared')
         ap.add_argument('--profile-wire', type=Path, required=True)
         ap.add_argument('--session', type=Path, required=True)
@@ -106,7 +107,9 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         ap.add_argument("--checked-texture-arrays", action="store_true",
                         help="compile ESSL320 through the production linked compute callbacks and Linux snapshot")
     args = ap.parse_args()
-    checked_arrays = texture_namespaces and args.checked_texture_arrays
+    checked_gather = host_execution and args.case == CHECKED_GATHER_CASE
+    checked_arrays = checked_gather or (texture_namespaces and args.checked_texture_arrays)
+    texture_namespaces = texture_namespaces or checked_gather
     if host_execution and args.image_accepted_matrix:
         if (args.case!=CONTENDED_IMAGE_CASES[0] or args.capture_only or args.capture_counter_matrix or
             args.capture_image_matrix or args.storage_matrix or args.storage_recovery_matrix or args.storage_accepted_matrix or
@@ -436,7 +439,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         run(compiler + flags + inc + extra + san + ["-MMD", "-MF", obj.with_suffix(".d"), "-c", source, "-o", obj],
             "compile-" + source.stem)
         objects.append(obj)
-    if host_execution:
+    if host_execution and not checked_arrays:
         obj = out / 'compute_host_gallium_stubs.o'
         run(cc + common + inc + san + ['-MMD', '-MF', obj.with_suffix('.d'), '-c', ROOT / 'userspace/tests/compute_host_gallium_stubs.c', '-o', obj], 'compile-compute-host-stubs')
         objects.append(obj)
