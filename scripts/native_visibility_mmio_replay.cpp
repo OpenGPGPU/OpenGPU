@@ -1,51 +1,8 @@
-// Replay Linux visibility command staging on the shared RTL model.
-#include "native_sample_owner_runtime.hpp"
+// Replay the Linux visibility fixture on a prepared shared RTL model.
+#include "native_sample_visibility_runtime.hpp"
 #include "native_verilator_initial_time.hpp"
-#include "../driver/opengpu_visibility_query_abi.h"
 
 using namespace native_owner;
-
-struct VisibilityTrace {
-  uint64_t page, root, context, cookie, begin, end;
-
-  static VisibilityTrace read(std::istream &input, bool draw) {
-    magic(input, draw ? "OGVQDRW1" : "OGVQACT3");
-    VisibilityTrace trace{};
-    trace.page = read_le(input, 8);
-    trace.root = read_le(input, 4);
-    trace.context = draw ? read_le(input, 4) : 7;
-    trace.cookie = draw ? read_le(input, 4) : 11;
-    trace.begin = read_le(input, 4);
-    trace.end = read_le(input, 4);
-    require(trace.begin && trace.begin <= 4096 && trace.end && trace.end <= 4096,
-            "invalid query action count");
-    return trace;
-  }
-};
-
-static void replay_phase(ReplayBus<Simulation> &bus, const Agent &agent, const Memory &memory,
-                         std::istream &input, const VisibilityTrace &trace, bool end, uint32_t samples) {
-  bus.begin_record(20000);
-  const auto count = end ? trace.end : trace.begin;
-  for (uint64_t i = 0; i < count; ++i) {
-    Action action{Kind(read_le(input, 4)), uint32_t(read_le(input, 4)),
-                  uint32_t(read_le(input, 4)), uint32_t(read_le(input, 4))};
-    Capture::address(action.address);
-    bus.action(action);
-  }
-  const std::array<uint32_t, 16> expected = {
-    OPENGPU_QUERY_COUNTED_RECORD_MAGIC, OPENGPU_QUERY_RECORD_BYTES,
-    uint32_t(trace.context), uint32_t(trace.cookie), uint32_t(end), samples, 0, uint32_t(trace.root),
-  };
-  for (unsigned word = 0; word < expected.size(); ++word)
-    for (unsigned byte = 0; byte < 4; ++byte)
-      require(memory.byte(trace.page + word * 4 + byte) == uint8_t(expected[word] >> (byte * 8)),
-              ("unexpected device query record at word " + std::to_string(word)).c_str());
-  for (uint64_t address = trace.page + OPENGPU_QUERY_RECORD_BYTES; address < trace.page + Memory::page_bytes; ++address)
-    require(memory.byte(address) == 0xa5, "query modified the record guard");
-  require(agent.drained() && !(bus.read(GPU_REG_UCMD_STATUS) & GPU_UCMD_STATUS_COMPLETION),
-          "device query completion did not retire");
-}
 
 int main(int argc, char **argv) {
   try {
@@ -64,7 +21,7 @@ int main(int argc, char **argv) {
     Agent agent(memory);
     ReplayBus<Simulation> bus(sim, agent, 100000);
     const auto profile = draw ? std::optional(probe_sample_profile(sim, agent, bus)) : std::nullopt;
-    replay_phase(bus, agent, memory, input, trace, false, 0);
+    replay_visibility_phase(bus, agent, memory, input, trace, false, 0);
     if (draw) {
       const auto capture = SampleCapture::read((session / "record-0.capture").string(), true);
       match_profile(capture, *profile);
@@ -78,14 +35,10 @@ int main(int argc, char **argv) {
       bus.write(GPU_REG_IRQ, GPU_IRQ_ENABLE | GPU_IRQ_PENDING);
       progress.finish(native_frame::progress_counters(bus.cycles - held.start_cycles, bus.cycles, agent.traffic));
     }
-    replay_phase(bus, agent, memory, input, trace, true, draw ? 16 : 0);
+    replay_visibility_phase(bus, agent, memory, input, trace, true, draw ? 16 : 0);
     require(input.peek() == EOF, "trailing query actions");
     if (draw)
-      atomic_json(session / "visibility.result", [&](auto &out) {
-        out.write("OGVQRES1", 8);
-        for (unsigned byte = 0; byte < OPENGPU_QUERY_RECORD_BYTES; ++byte)
-          out.put(char(memory.byte(trace.page + byte)));
-      });
+      publish_visibility_result(session / "visibility.result", memory, trace.page);
     sim.model->final();
     std::cout << (draw ? "Dual-CU RTL counted 16 samples from the captured Mesa draw.\n" :
                  "Dual-CU RTL retired Linux counted BEGIN and END; empty GQO2 record and guard matched.\n");

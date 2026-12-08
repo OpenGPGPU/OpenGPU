@@ -30,7 +30,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles_astc_draw, verify_public_gles_border_draw,
                                         verify_public_gles_texture_capacity_draw,
                                         verify_public_indexed_blend_draw,
-                                        verify_public_multisample_draw,
+                                        verify_public_multisample_draw, verify_public_attachmentless_draw,
                                         verify_public_multisample_resolve)
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 from owner_resource_contract import (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE, SAMPLE_RASTER_MASK_PROFILE,
@@ -169,7 +169,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         geometry_feedback=False, gl_color_readback=False, public_multisample=None, depth_texture=False,
         screen_linear=False, depth_rows=4, depth_bits=16, shadow_compare='lequal', legacy_clamp=False,
         gles_sample_rate=False, indexed_blend=False, advanced_blend=False, public_gles_textures=None,
-        gallium_textures=None):
+        gallium_textures=None, attachmentless=False):
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
@@ -262,7 +262,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if screen_linear:
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='fragment-input')
-        if (shadow_compare == 'none' or default_shadow or gles_sample_rate or advanced_blend or public_gles_textures or
+        if (attachmentless or shadow_compare == 'none' or default_shadow or gles_sample_rate or advanced_blend or public_gles_textures or
                 gallium_textures or (indexed_blend and depth_bits == 32)):
             texture_capabilities = observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                                  kind='fixed-depth-filtering')
@@ -301,6 +301,16 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 wait_file(textures, bridge, None, args.timeout)
                 description['textures'] = strict_json(textures)
                 guarded.append(textures)
+            if attachmentless:
+                wait_file(directory / 'visibility.actions', bridge, None, args.timeout)
+                wire = regular(directory / 'visibility.actions').read_bytes()
+                require(len(wire) >= 36, 'truncated visibility trace')
+                magic, page, root, identity, cookie, begin, end = struct.unpack_from('<8sQ5I', wire)
+                require(magic == b'OGVQDRW1' and 0 < begin <= 4096 and 0 < end <= 4096 and
+                        len(wire) == 36 + 16 * (begin + end) and page and not page & 4095 and
+                        identity == context[0] and cookie, 'invalid visibility trace identity or extent')
+                description['visibility'] = dict(physical=page, root=root, context=identity, cookie=cookie)
+                guarded.append(directory / 'visibility.actions')
             capture_data = (directory / 'record-0.capture').read_bytes()
             with SparseMemory(directory / 'union.memory') as before:
                 command_id = verify_case(before, None, description, original, capture_data, observed)
@@ -315,7 +325,9 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             results = directory / 'results'
             mode = '--active-owner'
             continued = public_multisample is not None or two_draws
-            if geometry_feedback:
+            if attachmentless:
+                mode = '--active-gl-visibility'
+            elif geometry_feedback:
                 mode = '--active-geometry-feedback'
             elif public_multisample or blend_draws or rendered_msaa:
                 mode = '--active-gl-multisample'
@@ -353,6 +365,14 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             draw_image_digest = digest(draw_image) if continued else None
             atomic(directory / 'record-0.retired.response', response)
             records = 1
+            if attachmentless:
+                wait_file(directory / 'visibility.result', bridge, running, args.timeout)
+                result = regular(directory / 'visibility.result').read_bytes()
+                query = description['visibility']
+                require(len(result) == 72 and result[:8] == b'OGVQRES1' and
+                        struct.unpack_from('<16I', result, 8) ==
+                        (0x47514f02, 64, query['context'], query['cookie'], 1, 16, 0, query['root'], *([0] * 8)),
+                        'Mesa attachmentless device count or query identity changed')
             if continued:
                 _, registers, _ = capture(capture_data, observed, owner_profile=owner_profile)
                 if depth_texture:
@@ -384,6 +404,9 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 atomic(directory / 'gl-vertex-readback.bin', gl_color)
             atomic(directory / 'final-authorized.response', final_authorization(records))
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final observed cleanup')
+            if attachmentless:
+                require('Mesa attachmentless device visibility: PASS' in (directory / 'bridge.log').read_text(),
+                        'Mesa did not confirm the original query count')
             if public_gles_textures:
                 confirmation = f'Default OpenGL ES {public_gles_textures} completed with device readback.'
                 require(confirmation in (directory / 'bridge.log').read_text(),
@@ -515,6 +538,8 @@ def main():
                       help='replay two public OpenGL draws with four independent blend states and shared attachments')
     mode.add_argument('--public-gles-advanced-blend', choices=('rgba32f', 'srgb'),
                       help='replay public OpenGL ES advanced Multiply through a framebuffer barrier')
+    mode.add_argument('--public-gl-attachmentless', action='store_true',
+                      help='replay an original attachmentless draw inside a counted query')
     mode.add_argument('--public-gles-border-textures', dest='public_gles_textures', action='store_const',
                       const='border textures',
                       help='replay normalized and unsigned integer OpenGL ES border textures')
@@ -573,7 +598,7 @@ def main():
     if gles_sample_rate and not shared_profile:
         parser.error('GLES sample-rate replay requires shared Verilator discovery')
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
-    if shared_profile and not (args.public_gl_depth_texture or args.public_gl_multisample or
+    if shared_profile and not (args.public_gl_attachmentless or args.public_gl_depth_texture or args.public_gl_multisample or
                                args.public_gl_sample_rate or minimum or args.public_gl_indexed_blend or
                                args.public_gles_advanced_blend or args.public_gles_textures or
                                args.gallium_sample_qualifiers or args.gallium_screen_linear or args.gallium_sampler_array or
@@ -581,6 +606,16 @@ def main():
                                args.gallium_rendered_msaa or args.gallium_indirect_draw or args.public_gl_indirect_draw or
                                args.gallium_resolve or draw):
         parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
+
+    if args.public_gl_attachmentless:
+        if not shared_profile or args.program or args.samples not in (None, 1):
+            parser.error('public attachmentless replay requires the shared Verilator model and its own 1x draw')
+        run(args, owner_profile=shared_profile, input_name='gl-vertex-inputs.json',
+            source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
+            verify_case=partial(verify_public_attachmentless_draw, owner_profile=shared_profile),
+            context=GALLIUM_SAMPLE_IDENTITY, attachmentless=True)
+        print('Original Mesa attachmentless draw matched 16 samples, GNY2 and observed cleanup: PASS')
+        return
 
     if args.public_gl_indexed_blend:
         if not shared_profile or args.program:
