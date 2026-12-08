@@ -359,6 +359,7 @@ int main(int argc,char **argv) {
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--executor-root',type=Path,help='checkout containing native_owner_capture.hpp; use its actual executor parser too')
+    parser.add_argument('--visibility-model',type=Path,help='prepared native Verilator model directory for GQV1 replay')
     args=parser.parse_args()
     parent=ROOT/'.artifacts';parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='native-mmio-',dir=parent) as directory:
@@ -375,3 +376,14 @@ if __name__=='__main__':
             '-fsyntax-only',str(ROOT/'scripts/native_joint_geometry_live_kernel.c')],env=env,check=True)
         subprocess.run([str(out/'test'),str(out)],env=env,check=True)
         if args.executor_root:check_capture_parser(out,args.executor_root.resolve(strict=True),env)
+        if args.visibility_model:
+            model=args.visibility_model.resolve(strict=True)
+            verilator=subprocess.check_output(['verilator','--getenv','VERILATOR_ROOT'],text=True).strip()
+            binary=out/'visibility-replay'
+            subprocess.run(shlex.split(os.environ.get('CXX','c++'))+[
+                '-std=c++17','-O1','-include',str(ROOT/'scripts/native_verilator_initial_time.hpp'),
+                '-I'+str(model),'-I'+str(Path(verilator)/'include'),'-I'+str(Path(verilator)/'include/vltstd'),
+                str(ROOT/'scripts/native_visibility_mmio_replay.cpp'),
+                *[str(model/name) for name in ('verilated.o','verilated_dpi.o','verilated_threads.o','VGpuHostSystemAxi__ALL.a')],
+                '-pthread','-o',str(binary)],env=env,check=True)
+            subprocess.run([str(binary),str(out/'visibility.actions')],env=env,check=True)
