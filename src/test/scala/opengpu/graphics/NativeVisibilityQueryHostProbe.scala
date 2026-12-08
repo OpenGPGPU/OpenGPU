@@ -19,6 +19,7 @@ class NativeVisibilityQueryHostProbe(
   private var cookie = 0; private var conservative = false; private var counted = false; private var root = BigInt(0)
   private var prepared = false; private var running = false; private var pendingEnd = false; private var frameStatus = 0
   private var frameValue = true
+  private var expectedSamples = Option.empty[BigInt]
   private var checkedFrames = 0; private var commands = 0; private var abortedScopes = 0
   private var recordResetCuts = 0; private var emptyScopes = 0
   def active: Boolean = running
@@ -77,18 +78,19 @@ class NativeVisibilityQueryHostProbe(
     assert(running && !pendingEnd); stage(1); pendingEnd = true
   }
   private def verifyRecord(available: Boolean, value: Boolean, status: Int): Unit = {
-    assert(!counted || !value, "the counted MMIO fixture uses an empty scope")
+    val samples = if (counted && value) expectedSamples.get else BigInt(0)
     val expected = Seq(
       if (counted) BigInt(0x47514f02) else BigInt(0x47514f01),
       BigInt(64),
       context,
       BigInt(cookie),
       BigInt((status << 2) | (if (conservative) 2 else 0) | (if (available) 1 else 0)),
-      BigInt(if (value) 1 else 0)
-    ) ++ (if (counted) Seq(BigInt(0), root) else Seq(root))
+      if (counted) samples & 0xffffffffL else BigInt(if (value) 1 else 0)
+    ) ++ (if (counted) Seq(samples >> 32, root) else Seq(root))
+    val actual = (0 until 16).map(i => word(physical + i * 4))
     assert(
-      (0 until 16).map(i => word(physical + i * 4)) == expected.padTo(16, BigInt(0)),
-      s"query GPU record disagrees with MMIO cookie=$cookie status=$status"
+      actual == expected.padTo(16, BigInt(0)),
+      s"query GPU record mismatch cookie=$cookie status=$status expected=$expected actual=$actual"
     )
   }
   private def begin(countSamples: Boolean = false): Unit = {
@@ -128,7 +130,7 @@ class NativeVisibilityQueryHostProbe(
     axiWrite(d, RenderHostRegs.IRQ, 3); axiWrite(d, GpuCommandMmioRegs.TLB_FLUSH, 1)
     recordResetCuts += 1
   }
-  def beforeFrame(): Unit = {
+  def beforeFrame(sampleCount: Option[BigInt] = None): Unit = {
     assert(!running); installMapping()
     if (!prepared) {
       for ((expected, i) <- NativeVisibilityQueryCapabilities.words.zipWithIndex)
@@ -137,7 +139,8 @@ class NativeVisibilityQueryHostProbe(
       resetDuringRecordStore()
       begin(countSamples = true); finish(0, value = false); emptyScopes += 1; prepared = true
     }
-    begin(); frameStatus = 0
+    expectedSamples = sampleCount
+    begin(countSamples = sampleCount.nonEmpty); frameStatus = 0
   }
   def completed(status: Int, expectedValue: Boolean = true): Unit = {
     assert(running); frameStatus = status; frameValue = expectedValue

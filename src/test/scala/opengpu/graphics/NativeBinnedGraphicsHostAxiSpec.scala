@@ -225,7 +225,8 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
         fragmentVersion: Int = 0,
         polygon: Boolean = false,
         sign: Int = 1,
-        shaderOverride: Boolean = false
+        shaderOverride: Boolean = false,
+        attachmentless: Boolean = false
     ): Unit = {
       require(fragmentVersion == 0 || fragmentVersion == 3 || fragmentVersion == 4)
       centroidVersion = fragmentVersion
@@ -308,13 +309,13 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
           "scratch[0].allocationBase" -> b,
           "scratch[0].allocationLimit" -> (b + allocation),
           "tests.version" -> 1,
-          "tests.depthEnable" -> 1,
-          "tests.depthWrite" -> 1,
+          "tests.depthEnable" -> (if (attachmentless) 0 else 1),
+          "tests.depthWrite" -> (if (attachmentless) 0 else 1),
           "tests.depthFunction" -> 1,
           "tests.front.function" -> 6,
           "tests.back.function" -> 6,
           "blend.version" -> 1,
-          "blend.enable" -> h,
+          "blend.enable" -> (if (attachmentless) 0 else h),
           "blend.srcRGB" -> 4,
           "blend.dstRGB" -> 5,
           "blend.srcAlpha" -> 1
@@ -375,40 +376,49 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
         identity("frame.bins.producer.arena.identity.") ++ identity("frame.bins.bins.pool.identity.") ++ identity(
           "frame.states.identity."
         ) ++ identity("frame.image.pixels.colors.identity.")
-      var offset = 4096
-      for (i <- 0 until 4) {
-        val k = s"frame.image.pixels.colors.colors[$i].";
-        frame ++= Map[String, BigInt](
-          k + "enabled" -> 1,
-          k + "format" -> TypedColorFormat.id(names(i)),
-          k + "offset" -> offset,
-          k + "channelMask" -> 15,
-          k + "loadOp" -> (if (loadImages) 0 else 1)
-        ) ++ clear.zipWithIndex.map { case (v, c) => (k + s"clear[$c]", v) }
-        offset += ((64 * (1 << mode) * format(names(i)).bytes + 63) & ~63)
-      }
-      for (resolve <- Seq(false, true); i <- 0 until 5) {
-        val bytes = if (i == 4) 4 else format(names(i)).bytes; val samples = if (resolve) 1 else 1 << mode
-        val alloc = imageBase + (if (resolve) 0x80000 else 0) + i * 0x10000;
-        val base = alloc + (if (resolve) 59 else 61); val pitch = 17 * samples * bytes + 7
-        val end = (base + 9 * pitch + 63) & ~BigInt(63);
-        val k = if (resolve) s"frame.image.resolves[$i].destination." else s"frame.image.views[$i]."
-        if (resolve) frame += (s"frame.image.resolves[$i].enable" -> BigInt(1))
-        val delta = if (virtualImages) imageVaBase - imageBase else BigInt(0)
-        frame ++= Map[String, BigInt](
-          k + "base" -> (base + delta),
-          k + "limit" -> (base + delta + 8 * pitch + 17 * samples * bytes),
-          k + "allocationBase" -> (alloc + delta),
-          k + "allocationLimit" -> (end + delta),
-          k + "imageWidth" -> 17,
-          k + "imageHeight" -> 9,
-          k + "rowPitch" -> pitch,
-          k + "readable" -> (if (resolve) 0 else 1),
-          k + "writable" -> 1,
-          k + "store" -> 1
+      if (attachmentless) {
+        frame = frame -- Seq(
+          "frame.image.pixels.colors.reservedBytes",
+          "frame.image.pixels.depth.format",
+          "frame.image.pixels.depth.loadOp",
+          "frame.image.pixels.depth.clearDepth"
         )
-        for (a <- alloc until end) { memory(a) = 0xa7; initial(a) = 0xa7 };
-        backings += Backing(i, base, pitch, bytes, resolve)
+      } else {
+        var offset = 4096
+        for (i <- 0 until 4) {
+          val k = s"frame.image.pixels.colors.colors[$i].";
+          frame ++= Map[String, BigInt](
+            k + "enabled" -> 1,
+            k + "format" -> TypedColorFormat.id(names(i)),
+            k + "offset" -> offset,
+            k + "channelMask" -> 15,
+            k + "loadOp" -> (if (loadImages) 0 else 1)
+          ) ++ clear.zipWithIndex.map { case (v, c) => (k + s"clear[$c]", v) }
+          offset += ((64 * (1 << mode) * format(names(i)).bytes + 63) & ~63)
+        }
+        for (resolve <- Seq(false, true); i <- 0 until 5) {
+          val bytes = if (i == 4) 4 else format(names(i)).bytes; val samples = if (resolve) 1 else 1 << mode
+          val alloc = imageBase + (if (resolve) 0x80000 else 0) + i * 0x10000;
+          val base = alloc + (if (resolve) 59 else 61); val pitch = 17 * samples * bytes + 7
+          val end = (base + 9 * pitch + 63) & ~BigInt(63);
+          val k = if (resolve) s"frame.image.resolves[$i].destination." else s"frame.image.views[$i]."
+          if (resolve) frame += (s"frame.image.resolves[$i].enable" -> BigInt(1))
+          val delta = if (virtualImages) imageVaBase - imageBase else BigInt(0)
+          frame ++= Map[String, BigInt](
+            k + "base" -> (base + delta),
+            k + "limit" -> (base + delta + 8 * pitch + 17 * samples * bytes),
+            k + "allocationBase" -> (alloc + delta),
+            k + "allocationLimit" -> (end + delta),
+            k + "imageWidth" -> 17,
+            k + "imageHeight" -> 9,
+            k + "rowPitch" -> pitch,
+            k + "readable" -> (if (resolve) 0 else 1),
+            k + "writable" -> 1,
+            k + "store" -> 1
+          )
+          for (a <- alloc until end) { memory(a) = 0xa7; initial(a) = 0xa7 };
+          backings += Backing(i, base, pitch, bytes, resolve)
+        }
       }
       record(
         region + 0x11000,
@@ -512,7 +522,7 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
         )
       )
     }
-    def expectedBytes: Map[BigInt, Int] = {
+    private def referenceTriangle = {
       val data = FragmentInterpolationReference.Data(
         Vector.fill(3)(Fp32ViewportReference.decode(fp(1))),
         if (polygonOffset) Vector(0.25, 0.75, 0.5).map(fp) else Vector.fill(3)(fp(0.5)),
@@ -520,16 +530,24 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
         0,
         1
       )
-      val tri = TriangleRasterReference.Triangle(
+      TriangleRasterReference.Triangle(
         Vector((BigInt(0), BigInt(0)), (BigInt(17 * 256), BigInt(0)), (BigInt(0), BigInt(9 * 256))),
         data
       )
-      val coverage = TriangleRasterReference
-        .raster(tri, TriangleRasterReference.Settings(width = 17, height = 9, mode = mode), graphics)
+    }
+    private def referenceCoverage(triangle: TriangleRasterReference.Triangle) = TriangleRasterReference
+        .raster(triangle, TriangleRasterReference.Settings(width = 17, height = 9, mode = mode), graphics)
         .flatMap(
           _.samples.flatMap(p => (0 until (1 << mode)).filter(s => (p.mask & (1 << s)) != 0).map(s => (p.x, p.y, s)))
         )
         .toSet
+
+    def expectedPassingSamples: BigInt = BigInt(drawCount) * referenceCoverage(referenceTriangle).size
+
+    def expectedBytes: Map[BigInt, Int] = {
+      val tri = referenceTriangle
+      val data = tri.values
+      val coverage = referenceCoverage(tri)
       val shades = Vector.tabulate(2) { h =>
         val values = data.copy(flat = 8, values = Vector.tabulate(3)(i => gradient(h, i).padTo(8, BigInt(0))))
         val triangle = tri.copy(values = values)
@@ -656,9 +674,10 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
         id: Int = 23,
         bytes: Int = 512,
         feedback: Option[(NativeTransformFeedbackHostProbe, Boolean)] = None,
-        feedbackScope: () => Unit = () => ()
+        feedbackScope: () => Unit = () => (),
+        expectedSamples: Option[BigInt] = None
     ): Unit = {
-      queryProbe.foreach(_.beforeFrame()); parkMemory(d); axiWrite(d, GpuCommandMmioRegs.COMMAND_ID, id);
+      queryProbe.foreach(_.beforeFrame(expectedSamples)); parkMemory(d); axiWrite(d, GpuCommandMmioRegs.COMMAND_ID, id);
       axiWrite(d, GpuCommandMmioRegs.OPCODE, 7)
       axiWrite(d, GpuCommandMmioRegs.SOURCE, (region + 0x10000).toInt);
       axiWrite(d, GpuCommandMmioRegs.DESTINATION, (region + 0x10200).toInt)
@@ -1269,6 +1288,26 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
     axiWrite(d, GpuCommandMmioRegs.INSTRUCTION_SATP, 0x80000030)
     axiWrite(d, GpuCommandMmioRegs.TLB_FLUSH, 1); axiWrite(d, RenderHostRegs.IRQ, 1)
   }
+  if (visibilityQueries && groupedTexture && virtualImages && !tessellationHostCompatibility)
+    it should "publish native visibility without framebuffer attachments" in {
+      simulate(host(local = true)) { d =>
+        initialize(d)
+        val image = new Image(d)
+        vm(d)
+        for (mode <- 0 to 2) {
+          image.setup(sampleMode = mode, attachmentless = true)
+          val expectedSamples = image.expectedPassingSamples
+          assert(expectedSamples > 0)
+          axiWrite(d, GpuCommandMmioRegs.TLB_FLUSH, 1)
+          image.submit(expectedSamples = Some(expectedSamples))
+          image.run()
+          image.pop()
+          assert(!(image.reads ++ image.writes).exists(a => a >= image.imageBase && a < image.imageBase + 0x100000))
+        }
+        image.queryProbe.get.report("ATTACHMENTLESS_BINNED", local = true, expectedFrames = 3)
+      }
+    }
+
   if (tessellationHostCompatibility && !combinedTessellationFeedbackQuery)
     for (local <- if (fragmentImagesWithTessellation) Seq(false) else Seq(true, false))
       it should s"preserve native binned images across tessellation ownership handoffs local=$local" in {
