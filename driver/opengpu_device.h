@@ -139,6 +139,7 @@ struct opengpu_hw {
      * submissions with -EBUSY until the hardware drain acknowledges;
      * `wedged` means the drain never completed, so the device keeps failing
      * unified submissions with -EIO until it is reloaded. */
+    struct opengpu_vm *reset_contexts;
     u64 reset_owner_cookie;
     bool reset_pending;
     bool wedged;
@@ -300,6 +301,10 @@ struct opengpu_vm {
     struct opengpu_vm *next;
     /* Stable across address-space and per-file context identifier reuse. */
     u64 owner_cookie;
+    /* Membership and notification are protected by gpu->hw.fence_lock. */
+    struct opengpu_vm *reset_next;
+    u32 reset_status;
+    bool reset_lost;
     struct opengpu_vm_reservation *reservations;
     struct opengpu_buffer root;
     u32 asid;
@@ -709,6 +714,7 @@ int opengpu_compute_query_ioctl(struct drm_device *drm, void *data,
                                 struct drm_file *file);
 int opengpu_compute_context_destroy_ioctl(struct drm_device *drm, void *data,
                                           struct drm_file *file);
+int opengpu_compute_context_reset_ioctl(struct drm_device *drm, void *data, struct drm_file *file);
 int opengpu_compute_resource_bind_ioctl(struct drm_device *drm, void *data,
                                         struct drm_file *file);
 int opengpu_compute_resource_unbind_ioctl(struct drm_device *drm, void *data,

@@ -231,6 +231,7 @@ typedef int irqreturn_t;
 #include "native_mmio_complete_under_test.inc"
 #include "native_mmio_reset_request_under_test.inc"
 #define opengpu_hw_abort native_mmio_abort_actual
+#include "native_mmio_reset_notify_under_test.inc"
 #include "native_mmio_abort_under_test.inc"
 #undef opengpu_hw_abort
 #undef opengpu_hw_complete

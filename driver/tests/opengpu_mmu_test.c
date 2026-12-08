@@ -55,6 +55,9 @@ struct opengpu_mmu {
 struct opengpu_vm {
     struct opengpu_vm *next;
     u64 owner_cookie;
+    struct opengpu_vm *reset_next;
+    u32 reset_status;
+    bool reset_lost;
     struct opengpu_vm_reservation *reservations;
     struct opengpu_buffer root;
     u32 asid;
@@ -90,6 +93,7 @@ struct opengpu_device {
         struct opengpu_private_snapshot *feedback_owner;
         unsigned fence_lock;
         u64 unified_owner_cookie, reset_owner_cookie;
+        struct opengpu_vm *reset_contexts;
 #ifdef OPENGPU_MMU_TEST_HW_EXTRA
         OPENGPU_MMU_TEST_HW_EXTRA
 #endif

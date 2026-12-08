@@ -66,6 +66,7 @@ def write_bodies(out, compute_stage=False, full_profile=None):
         'reset_pending': 'static bool opengpu_hw_unified_reset_pending(',
         'reset_request': 'static void opengpu_hw_unified_reset_request(',
         'complete': 'static void opengpu_hw_complete(',
+        'reset_notify': 'static void opengpu_hw_notify_context_reset_locked(',
         'abort': 'void opengpu_hw_abort(',
         'result_error': 'static int opengpu_hw_unified_result_error(',
         'drain': 'static bool opengpu_hw_unified_drain(',

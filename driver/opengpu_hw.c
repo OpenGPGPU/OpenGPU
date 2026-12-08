@@ -372,6 +372,25 @@ static void opengpu_job_fill(struct gpu_job_record *rec, u32 id,
 }
 
 
+static void opengpu_hw_notify_context_reset_locked(struct opengpu_device *gpu, u64 guilty_cookie)
+{
+    struct opengpu_vm *vm;
+
+    if (!(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET) || gpu->hw.reset_pending)
+        return;
+    for (vm = gpu->hw.reset_contexts; vm; vm = vm->reset_next) {
+        if (vm->reset_lost)
+            continue;
+        vm->reset_lost = true;
+        if (!guilty_cookie)
+            vm->reset_status = OPENGPU_CONTEXT_RESET_UNKNOWN;
+        else if (guilty_cookie == vm->owner_cookie)
+            vm->reset_status = OPENGPU_CONTEXT_RESET_GUILTY;
+        else
+            vm->reset_status = OPENGPU_CONTEXT_RESET_INNOCENT;
+    }
+}
+
 void opengpu_hw_abort(struct opengpu_device *gpu, int error)
 {
     struct dma_fence *unified, *companion;
@@ -411,6 +430,7 @@ void opengpu_hw_abort(struct opengpu_device *gpu, int error)
             id, opcode, id, opcode, 0, 0,
             unified ? gpu->hw.unified_expected_bytes : 0, owner_cookie);
     }
+    opengpu_hw_notify_context_reset_locked(gpu, error == -ETIMEDOUT ? owner_cookie : 0);
     if (unified) {
         dma_fence_set_error(unified, error ?: -ECANCELED);
         dma_fence_signal_locked(unified);
@@ -471,6 +491,7 @@ static void opengpu_timeout_work(struct work_struct *work)
             gpu, -ETIMEDOUT, fault_flags,
             id, opcode, id, opcode, 0, 0,
             fence ? gpu->hw.unified_expected_bytes : 0, owner_cookie);
+        opengpu_hw_notify_context_reset_locked(gpu, owner_cookie);
         if (fence) {
             dma_fence_set_error(fence, -ETIMEDOUT);
             dma_fence_signal_locked(fence);

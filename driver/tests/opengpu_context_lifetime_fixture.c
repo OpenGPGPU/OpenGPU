@@ -10,12 +10,12 @@
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 typedef uint32_t u32;
 struct kref { int refs; };
-struct opengpu_device { struct { bool wedged; } hw; };
+struct opengpu_device { struct { bool wedged; struct opengpu_vm *reset_contexts; int fence_lock; } hw; };
 struct dma_fence { int unused; };
 struct drm_sched_entity { int unused; };
 struct drm_gem_object { int refs; };
 struct opengpu_resource_binding { struct drm_gem_object *object; };
-struct opengpu_vm { int unused; };
+struct opengpu_vm { struct opengpu_vm *reset_next; };
 struct opengpu_render_context {
     struct kref refcount;
     struct opengpu_device *gpu;
@@ -29,6 +29,8 @@ struct opengpu_file { struct opengpu_device *gpu; struct idr contexts; int lock;
 struct drm_device { int unused; };
 struct drm_file { void *driver_priv; };
 struct drm_opengpu_context { u32 id, flags; };
+#define spin_lock_irqsave(lock, flags) do { (flags) = 0; assert(!*(lock)); *(lock) = 1; } while (0)
+#define spin_unlock_irqrestore(lock, flags) do { (void)(flags); assert(*(lock)); *(lock) = 0; } while (0)
 static void mutex_lock(int *lock) { assert(!*lock); *lock=1; }
 static void mutex_unlock(int *lock) { assert(*lock); *lock=0; }
 static struct opengpu_render_context *idr_remove(struct idr *id, u32 key)
