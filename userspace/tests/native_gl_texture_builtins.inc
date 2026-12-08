@@ -220,8 +220,9 @@ static int public_stencil_texture(const char *path, const char *directory, enum 
     const GLuint program = link_gl_program("#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}", array ?
         "#version 300 es\n precision highp float; precision highp usampler2DArray;"
         "uniform usampler2DArray stencilImage; layout(location=0) out vec4 color;"
-        "void main(){int x=int(gl_FragCoord.x);"
-        "uint s=texelFetch(stencilImage,ivec3(x&1,int(gl_FragCoord.y),x>>1),0).r;"
+        "void main(){int x=int(gl_FragCoord.x),y=int(gl_FragCoord.y);"
+        "int layer=(x+3*(y-1))/2+1-y;"
+        "uint s=texelFetch(stencilImage,ivec3(x%2,y,layer),0).r;"
         "color=vec4(float(s)*(1.0/255.0),0.0,0.0,1.0);}" :
         "#version 300 es\n precision highp float; precision highp usampler2D;"
         "uniform usampler2D stencilImage; layout(location=0) out vec4 color;"

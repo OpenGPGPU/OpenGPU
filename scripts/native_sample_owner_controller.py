@@ -408,7 +408,9 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 require('Mesa attachmentless device visibility: PASS' in (directory / 'bridge.log').read_text(),
                         'Mesa did not confirm the original query count')
             if public_gles_textures:
-                confirmation = f'Default OpenGL ES {public_gles_textures} completed with device readback.'
+                producer_case = ('standalone stencil texture' if public_gles_textures.startswith('standalone stencil ')
+                                 else public_gles_textures)
+                confirmation = f'Default OpenGL ES {producer_case} completed with device readback.'
                 require(confirmation in (directory / 'bridge.log').read_text(),
                         'GLES texture producer did not confirm readback')
             if continued:
