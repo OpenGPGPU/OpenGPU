@@ -289,7 +289,10 @@ bound all sixteen samplers to the highest distinct API units and sampled
 sixteen independent RGBA8UI allocations. Its four distinct X coordinates
 expose every sampler's contribution. The protected input oracle verified
 the stage-local slots, nearest filtering, read-only extents and all
-original texels. The public border texture preflight also passed.
+original texels. The original fragment shader reads one component per
+view. The compiler now emits sixteen sample instructions for the draw,
+and the input oracle checks their component selection. The public border
+texture preflight also passed with its RGB and integer samples.
 The default Mesa context reported GLES 3.0 and ESSL 3.00. It rejected a
 uniform sampler-array index and rejected an ESSL 3.10 `textureGatherOffset`
 shader at the version check. The language and extension prerequisites for
