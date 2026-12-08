@@ -2002,8 +2002,15 @@ inputs after completion. Keep the broad `Scala regression` workflow disabled.
 The pinned Mesa producer submitted a single-layer attachmentless triangular patch
 at 1×, 2× and 4× sampling through the private GJP4 Linux DRM and Sv32 CPU
 preflight. Each submission encoded the requested sample mode and carried no
-frame image resources. DUT execution and public framebuffer capability
-qualification remain pending.
+frame image resources.
+
+The assertion-enabled two-CU GSS6/GJP6 model built from `b2413f8b5` retired
+the original Gallium patch in 83,294 service cycles at each of 1×, 2× and
+4×. The controller checked the original shaders and protected frame,
+the requested sample mode, disabled color/depth/stencil attachments,
+zero image addresses, memory guards, retirement and cleanup. This is a
+single-layer private Gallium result. Public framebuffer capability and
+layered patch execution remain pending.
 
 ```sh
 out="$PWD/.artifacts/attachmentless-patch"
@@ -2013,5 +2020,15 @@ for mode in 0 1 2; do
   mkdir -p "$out/mode-$mode"
   "$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight "$out/mode-$mode" \
     "--attachmentless-patch-sample-mode-$mode" --gjp4-profile || exit
+done
+```
+
+Use the shared GSS6/GJP6 Verilator build directory and its matching RTL:
+
+```sh
+for samples in 1 2 4; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --attachmentless-patch-samples "$samples" --executor-build "$out_verilator" \
+    --dut-dir "$out_rtl" --timeout 3600 || exit
 done
 ```
