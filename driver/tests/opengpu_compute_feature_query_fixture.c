@@ -71,6 +71,7 @@ int main(void)
             gpu.hw.native_texture_gather = gather;
             assert(!opengpu_compute_get_param_ioctl(&drm, &p, &file));
             assert(!!(p.value & OPENGPU_DRIVER_FEATURE_COMPUTE_GATHER) == (checked && gather));
+            assert(!!(p.value & OPENGPU_DRIVER_FEATURE_COMPUTE_TEXTURE_BORDER) == (checked && gather));
         }
     }
     gpu.hw.capabilities = 0;

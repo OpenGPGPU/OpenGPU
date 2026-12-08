@@ -32,7 +32,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
             STORAGE_PUBLICATION_CASES, IMAGE_PUBLICATION_CASES, TEXTURE_PUBLICATION_CASES,
             COUNTER_PUBLICATION_CASES, SHARED_PUBLICATION_CASES, DMA_PUBLICATION_CASES, P12_SHARED_CASES,
             P12_TEXTURE_CASES, COMPUTE_LOOP_CASES, LOOP_BARRIER_CASE, WORKGROUP_BARRIER_CASES,
-            CHECKED_GATHER_CASE)
+            CHECKED_GATHER_CASE, CHECKED_GATHER_CASES)
         from compute_storage_atomic_cases import parameters as storage_parameters
         from compute_storage_publication_cases import parameters as publication_parameters
         from compute_image_publication_cases import parameters as image_publication_parameters
@@ -47,7 +47,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         from compute_counter_publication import PHASES as COUNTER_PUBLICATION_PHASES
         from compute_shared_publication import PHASES as SHARED_PUBLICATION_PHASES
         from compute_dma_publication import PHASES as DMA_PUBLICATION_PHASES
-        ap.add_argument('--case', choices=('indirect-pipeline',) if continuous_compute else (*CASES, CHECKED_GATHER_CASE),
+        ap.add_argument('--case', choices=('indirect-pipeline',) if continuous_compute else (*CASES, *CHECKED_GATHER_CASES),
                         default='indirect-pipeline' if continuous_compute else 'shared')
         ap.add_argument('--profile-wire', type=Path, required=True)
         ap.add_argument('--session', type=Path, required=True)
@@ -107,7 +107,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         ap.add_argument("--checked-texture-arrays", action="store_true",
                         help="compile ESSL320 through the production linked compute callbacks and Linux snapshot")
     args = ap.parse_args()
-    checked_gather = host_execution and args.case == CHECKED_GATHER_CASE
+    checked_gather = host_execution and args.case in CHECKED_GATHER_CASES
     checked_arrays = checked_gather or (texture_namespaces and args.checked_texture_arrays)
     texture_namespaces = texture_namespaces or checked_gather
     if host_execution and args.image_accepted_matrix:
@@ -713,7 +713,8 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
                  [(case,args.session/case if matrix else args.session,None) for case in cases])
         for case,session,stage in entries:
             if matrix or stage is not None:session.mkdir(exist_ok=False)
-            source=('' if continuous_compute else 'full128.comp' if case=='uniforms' else 'full.comp' if case=='shared' else
+            source=('' if continuous_compute else CHECKED_GATHER_CASE+'.comp' if case in CHECKED_GATHER_CASES else
+                    'full128.comp' if case=='uniforms' else 'full.comp' if case=='shared' else
                     counter_parameters(case)['source'] if case in COUNTER_CASES else
                     shared_publication_parameters(case)['source'] if case in SHARED_PUBLICATION_CASES else
                     dma_publication_parameters(case)['source'] if case in DMA_PUBLICATION_CASES else
