@@ -281,7 +281,7 @@ void native_sample_gl_textures_live(struct native_kernel_session *session, const
 
 static void publish_sample_gl_draw(struct native_kernel_session *session, unsigned index,
     const struct drm_opengpu_native_draw_plan *plan, unsigned bindings, const unsigned *colors, unsigned count,
-    const struct drm_opengpu_compute_uniform_view *depth_texture)
+    const struct drm_opengpu_compute_uniform_view *texture, const char *texture_key)
 {
     char path[4096], *temporary;
     live_path(path, index ? "second-draw-inputs.json" : "gl-vertex-inputs.json");
@@ -334,9 +334,10 @@ static void publish_sample_gl_draw(struct native_kernel_session *session, unsign
         }
         fputc(']', f);
     }
-    if (depth_texture) {
-        fputs(",\"depthTexture\":", f);
-        sample_buffer_view(f, session, depth_texture);
+    if (texture) {
+        live_require(texture_key != NULL, "missing original texture key");
+        fprintf(f, ",\"%s\":", texture_key);
+        sample_buffer_view(f, session, texture);
     }
     publish_sample_inputs(session, index, f, path, temporary);
 }
@@ -346,7 +347,7 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
     bool continued)
 {
     live_set_directory(directory);
-    publish_sample_gl_draw(session, 0, plan, bindings, colors, count, NULL);
+    publish_sample_gl_draw(session, 0, plan, bindings, colors, count, NULL, NULL);
     if (continued) {
         live_sample_export(session);
         sample_draw_frontier = next_dma;
@@ -361,14 +362,14 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
 
 void native_sample_gl_continue_draw_live(struct native_kernel_session *session, const char *directory,
     const struct drm_opengpu_native_draw_plan *plan, const struct drm_opengpu_compute_uniform_view *texture,
-    const unsigned *colors, unsigned count)
+    const char *texture_key, const unsigned *colors, unsigned count)
 {
     const struct native_kernel_record *draw = native_session_record(session, 0);
     live_require(sample_draw_frontier && session->record_count == 2 && draw && draw->verified && !draw->freed,
                  "second GL draw requires its original retired draw owner");
     live_set_directory(directory);
     live_publish_append(session, sample_draw_frontier, "record-1.append.memory", "record-1.append.ptes");
-    publish_sample_gl_draw(session, 1, plan, 1, colors, count, texture);
+    publish_sample_gl_draw(session, 1, plan, 1, colors, count, texture, texture_key);
     live_sample_capture(session, 1);
     live_sample_observe(session, 1);
     live_sample_finish(session, 2);
