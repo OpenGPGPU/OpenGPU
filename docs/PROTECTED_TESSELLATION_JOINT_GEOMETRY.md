@@ -1996,3 +1996,22 @@ rm -rf "$stage"
 
 The owner/MMU runner bounds each process group and removes its temporary build
 inputs after completion. Keep the broad `Scala regression` workflow disabled.
+
+### Single-layer attachmentless patches
+
+The pinned Mesa producer submitted a single-layer attachmentless triangular patch
+at 1×, 2× and 4× sampling through the private GJP4 Linux DRM and Sv32 CPU
+preflight. Each submission encoded the requested sample mode and carried no
+frame image resources. DUT execution and public framebuffer capability
+qualification remain pending.
+
+```sh
+out="$PWD/.artifacts/attachmentless-patch"
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
+  --build "$out/build"
+for mode in 0 1 2; do
+  mkdir -p "$out/mode-$mode"
+  "$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight "$out/mode-$mode" \
+    "--attachmentless-patch-sample-mode-$mode" --gjp4-profile || exit
+done
+```
