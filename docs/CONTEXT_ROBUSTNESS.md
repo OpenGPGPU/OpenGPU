@@ -48,9 +48,8 @@ sbt 'testOnly opengpu.graphics.GraphicsContextRobustnessSpec'
 
 Robust memory access behavior at each resource owner (out-of-range reads
 returning zero, discarded writes, shader memory fault handling), API object
-lifetime and context-destroy semantics, `glReadnPixels`/`glGetnUniform`
-clamping, delivery of reset events from all fault owners, and product/API
-qualification remain open.
+lifetime and context-destroy semantics, delivery of reset events from all
+fault owners, and product/API qualification remain open.
 
 ## Host status mapping
 
@@ -78,9 +77,7 @@ carries command tags, opcode, status and reset flags. The ioctl has no
 context selector, and command tags are reused. Returning a Mesa context
 reset status requires the original command's context ownership to survive
 through fault retirement, with reset notifications retained independently
-for each affected context. The standalone context-robustness RTL owner
-and the Linux reset transport still need that connection.
-
+for each affected context.
 
 Unified submissions with a context VM now capture a driver-private owner
 cookie before the doorbell. The Linux fault snapshot and reset request
@@ -117,3 +114,22 @@ resource-level robust access remain pending.
 
 Use the pinned Mesa producer and profile from the
 [public language preflight](SAMPLE_RATE_SHADING.md#public-shading-language-version-checks).
+
+## Bounded desktop OpenGL getters
+
+The pinned Mesa default desktop OpenGL 2.1 preflight checked
+`glReadnPixelsARB`, `glGetnUniformfvARB` and `glGetnUniformivARB`.
+The pixel case used a 2×2 RGBA8 region with row and pixel skips and
+required 52 accessible bytes. The uniform cases returned a four-component
+vector as floats and as integers, requiring 16 bytes each. Each one-byte
+undersize raised `GL_INVALID_OPERATION` and preserved the entire
+destination. Exact-size calls returned the expected values and preserved
+padding and adjacent guard bytes. The uniform getters execute in Mesa on
+the CPU. These checks leave shader resource-level robust access open.
+
+Use the pinned Mesa producer and profile from the
+[public language preflight](SAMPLE_RATE_SHADING.md#public-shading-language-version-checks).
+
+```sh
+"$OUT/producer/native-gl-vertex" --visibility-preflight "$OUT/joint-samples.bin"
+```
