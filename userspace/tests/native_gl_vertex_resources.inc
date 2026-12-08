@@ -388,8 +388,8 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
     const char *fragment;
     char capacity_vertex[GL_BLOCK_SHADER_BYTES], capacity_fragment[GL_BLOCK_SHADER_BYTES];
     if (instanced) {
-        vertex = gl_instance_vertex_shader;
-        fragment = gl_instance_fragment_shader;
+        vertex = gl_public_indirect_instancing ? gl_indirect_desktop_vertex_shader : gl_instance_vertex_shader;
+        fragment = gl_public_indirect_instancing ? gl_indirect_desktop_fragment_shader : gl_instance_fragment_shader;
     } else if (blocks) {
         for (unsigned s = 0; s < 2; s++) {
             gl_uniform_block_shader(capacity_vertex, 0, s ? 1 : GL_BLOCKS_PER_STAGE + 1, GL_BLOCK_VECTORS);
@@ -847,6 +847,11 @@ int main(int argc, char **argv)
         gl_case = GL_DEFAULT_UNIFORM_CAPACITY;
     else if (argc >= 2 && !strcmp(argv[1], "--uniform-block-capacity"))
         gl_case = GL_UNIFORM_BLOCK_CAPACITY;
+    else if (argc >= 2 && (!strcmp(argv[1], "--public-indirect-arrays") ||
+                          !strcmp(argv[1], "--public-indirect-elements"))) {
+        gl_case = !strcmp(argv[1], "--public-indirect-arrays") ? GL_INSTANCED_ARRAYS : GL_INSTANCED_ELEMENTS;
+        gl_public_indirect_instancing = gl_indirect_instancing = true;
+    }
     else if (argc >= 2 && !strcmp(argv[1], "--indirect-arrays")) {
         gl_case = GL_INSTANCED_ARRAYS;
         gl_indirect_instancing = true;
@@ -864,7 +869,7 @@ int main(int argc, char **argv)
     const bool blocks = gl_case == GL_UNIFORM_BLOCK_CAPACITY;
     const bool instanced = gl_is_instanced_case();
     const bool mixed = gl_case == GL_MIXED_FRAMEBUFFER;
-    const bool desktop = blocks || mixed;
+    const bool desktop = blocks || mixed || gl_public_indirect_instancing;
     assert(!gl_indirect_instancing || argc >= 3);
     if (gl_case != GL_VERTEX_CAPACITY) {
         argc--;
@@ -893,7 +898,11 @@ int main(int argc, char **argv)
 
     if (instanced) {
         const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
-        assert(extensions && !!strstr(extensions, "GL_EXT_draw_instanced") == (argc >= 2));
+        if (gl_public_indirect_instancing)
+            assert(extensions && strstr(extensions, "GL_ARB_draw_indirect") &&
+                   strstr(extensions, "GL_ARB_draw_instanced"));
+        else
+            assert(extensions && !!strstr(extensions, "GL_EXT_draw_instanced") == (argc >= 2));
     }
     if (mixed) {
         const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
@@ -949,6 +958,7 @@ int main(int argc, char **argv)
     const char *api = desktop ? "OpenGL" : "GLES";
     if (instanced && argc >= 2)
         printf("%s checked a four-instance %s draw with %s.\n",
+               gl_public_indirect_instancing ? "Public OpenGL indirect drawing" :
                gl_indirect_instancing ? "Gallium indirect drawing" : "Public GLES instancing",
                gl_case == GL_INSTANCED_ARRAYS ? "non-indexed" : "16-bit indexed",
                sample_live_directory ? "instance-ID pixels, image readback and observed cleanup" : "modeled retirement");

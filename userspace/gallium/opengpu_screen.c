@@ -208,6 +208,7 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return opengpu_screen_sample_runtime(screen) && opengpu_screen_joint_advanced_blend(screen);
     case PIPE_CAP_VS_INSTANCEID:
     case PIPE_CAP_MIXED_FRAMEBUFFER_SIZES:
+    case PIPE_CAP_DRAW_INDIRECT:
         return opengpu_screen_sample_runtime(screen) != NULL;
 #endif
     case PIPE_CAP_NPOT_TEXTURES:
