@@ -1328,9 +1328,9 @@ def verify_gallium_rendered_msaa(initial, returned, description, programs, captu
     return command
 
 
-def public_gles_textured_job(initial, description, programs, capture_data, observed_profile, owner_profile):
+def public_gles_textured_job(initial, description, programs, capture_data, observed_profile, owner_profile, *, height=4):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
-        owner_profile=owner_profile, samples=1)
+        owner_profile=owner_profile, samples=1, draw_height=height)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
     dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
     sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
@@ -1350,19 +1350,20 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
 
 
 def verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                        expected):
+                                        expected, *, height=4):
     color = 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
     view = 'FRAME_IMAGE_VIEWS0_'
     require(len(description['colors']) == 1, 'missing original GLES textured output')
     physical, size = original_gem(initial, description['colors'][0])
+    extent = (height - 1) * 64 + 16
     require(tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) == (1, 3, 15, 0) and
-            get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and size >= 208 and
+            get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and size >= extent and
             tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE',
-                                                'STORE')) == (4, 4, 64, 1, 1, 1) and
+                                                'STORE')) == (4, height, 64, 1, 1, 1) and
             public_multisample_writable(space, writable, get(view + 'BASE'), get(view + 'LIMIT')) ==
-            (physical, physical + 208), 'wrong GLES textured draw writable image')
+            (physical, physical + extent), 'wrong GLES textured draw writable image')
     allowed = []
-    for row in range(4):
+    for row in range(height):
         start = physical + row * 64
         allowed.append((start, start + 16))
         require(initial.read(start, 16) == bytes(16), 'wrong initial GLES textured output row')
@@ -1425,8 +1426,9 @@ def verify_public_gles_border_draw(initial, returned, description, programs, cap
 
 def verify_public_gles_texture_capacity_draw(initial, returned, description, programs, capture_data, observed_profile,
                                              *, owner_profile):
+    height = 1  # Each of the four pixels exercises a different source coordinate.
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
-        initial, description, programs, capture_data, observed_profile, owner_profile)
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=height)
     ident = GALLIUM_SAMPLE_IDENTITY
     bindings = root_va + 128
     images = bindings + 16 * 64
@@ -1460,7 +1462,7 @@ def verify_public_gles_texture_capacity_draw(initial, returned, description, pro
         require(space.read(base, 16) == texels, 'GLES texture unit lost its original uploaded texels')
     expected = bytes(17 << ((x - component) % 4) for x in range(4) for component in range(4))
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                       expected)
+                                       expected, height=height)
     return command
 
 
