@@ -6,6 +6,51 @@ static unsigned checked_gather_storage_bytes(void)
     return checked_gather_msaa ? 128 : 64;
 }
 
+static unsigned checked_gather_view_count(void)
+{
+    return 3u + (checked_gather_msaa ? 2u : checked_gather_cube);
+}
+
+static struct pipe_sampler_view *checked_gather_cube_array(struct pipe_screen *screen,
+    struct pipe_context *pipe, const struct pipe_sampler_state *nearest)
+{
+    const struct pipe_resource shape = {
+        .target = PIPE_TEXTURE_CUBE_ARRAY, .format = PIPE_FORMAT_R8G8B8A8_UNORM,
+        .width0 = 2, .height0 = 2, .depth0 = 1, .array_size = 18, .last_level = 1,
+        .bind = PIPE_BIND_SAMPLER_VIEW,
+    };
+    struct pipe_resource *resource = screen->resource_create(screen, &shape);
+    assert(resource);
+    const struct opengpu_resource *original = opengpu_resource(resource);
+    texture_handles[3] = pipe_opengpu_resource_handle(original->gpu);
+    uint8_t *bytes = pipe_opengpu_resource_map(original->gpu);
+    assert(bytes);
+    const struct opengpu_image_level *base = &original->image.level[0], *mip = &original->image.level[1];
+    assert(!base->offset && base->row_pitch == 64 && base->plane_pitch == 128 &&
+           mip->offset == 2304 && mip->row_pitch == 64 && mip->plane_pitch == 64);
+    const uint8_t red[] = {255, 0, 0, 255}, green[] = {0, 255, 0, 255};
+    for (unsigned y = 0; y < 2; ++y)
+        for (unsigned x = 0; x < 2; ++x)
+            memcpy(bytes + 6 * base->plane_pitch + y * base->row_pitch + x * sizeof(red), red, sizeof(red));
+    memcpy(bytes + mip->offset + 13 * mip->plane_pitch, green, sizeof(green));
+    const struct pipe_sampler_view view = {
+        .target = shape.target, .format = shape.format,
+        .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_Y,
+        .swizzle_b = PIPE_SWIZZLE_Z, .swizzle_a = PIPE_SWIZZLE_W,
+        .u.tex = {.first_layer = 6, .last_layer = 17, .last_level = 1},
+    };
+    struct pipe_sampler_view *bound = pipe->create_sampler_view(pipe, resource, &view);
+    assert(bound);
+    pipe_resource_reference(&resource, NULL);
+    struct pipe_sampler_state sampler_state = *nearest;
+    sampler_state.min_mip_filter = PIPE_TEX_MIPFILTER_NEAREST;
+    sampler_state.max_lod = 1;
+    void *sampler = pipe->create_sampler_state(pipe, &sampler_state);
+    assert(sampler);
+    pipe->bind_sampler_states(pipe, PIPE_SHADER_COMPUTE, 3, 1, &sampler);
+    return bound;
+}
+
 static struct pipe_sampler_view *checked_gather_multisample(struct pipe_screen *screen,
     struct pipe_context *pipe, unsigned unit, bool array)
 {
@@ -107,8 +152,11 @@ static void checked_gather_bind(struct pipe_screen *screen, struct pipe_context 
         assert(cs_frontend_sampler_binding(frontend, 3) == 44 && cs_frontend_sampler_binding(frontend, 4) == 45);
         views[3] = checked_gather_multisample(screen, pipe, 3, true);
         views[4] = checked_gather_multisample(screen, pipe, 4, false);
+    } else if (checked_gather_cube) {
+        assert(cs_frontend_sampler_binding(frontend, 3) == 44);
+        views[3] = checked_gather_cube_array(screen, pipe, &nearest);
     }
-    pipe->set_sampler_views(pipe, PIPE_SHADER_COMPUTE, 0, checked_gather_msaa ? 5 : 3, 0, true, views);
+    pipe->set_sampler_views(pipe, PIPE_SHADER_COMPUTE, 0, checked_gather_view_count(), 0, true, views);
 }
 
 static void checked_gather_write_oracle(FILE *f)
@@ -116,7 +164,8 @@ static void checked_gather_write_oracle(FILE *f)
     struct compute_host_snapshot snap;
     assert(!compute_host_snapshot_get(session, &snap));
     const char *source_case = checked_gather_interleaved ? "checked-gather-msaa-interleaved" :
-        checked_gather_msaa ? "checked-gather-msaa" : checked_gather_border ? "checked-gather-border" : "checked-gather";
+        checked_gather_msaa ? "checked-gather-msaa" : checked_gather_cube ? "checked-gather-cube-array" :
+        checked_gather_border ? "checked-gather-border" : "checked-gather";
     fprintf(f, "{\"schema\":\"opengpu-compute-checked-gather-oracle-v1\","
         "\"sourceCase\":\"%s\",\"context\":%u,\"codePhysical\":%llu,\"codeBytes\":%llu,"
         "\"texturePhysical\":%llu,\"textureRoot\":%u,\"textureBytes\":%llu,"
@@ -140,6 +189,9 @@ static void checked_gather_write_oracle(FILE *f)
         source_window(f, texture_handles[3], layer_pitch, 2 * layer_pitch, 6);
         fputc(',', f);
         source_window(f, texture_handles[4], 0, 512, 7);
+    } else if (checked_gather_cube) {
+        fputc(',', f);
+        source_window(f, texture_handles[3], 768, 2628, 6);
     }
     fputs("]}", f);
 }

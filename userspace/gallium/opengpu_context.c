@@ -5352,7 +5352,7 @@ static bool capture_joint_simple_2d(const struct pipe_sampler_view *view,
     return true;
 }
 
-static bool capture_compute_gather(const struct opengpu_context *ctx, unsigned slot,
+static bool capture_compute_mips(const struct opengpu_context *ctx, unsigned slot,
     const struct pipe_sampler_view *view, struct pipe_opengpu_buffer_texture *texture)
 {
     static const enum pipe_texture_target targets[] = {
@@ -7992,11 +7992,11 @@ static void *create_compute_state(struct pipe_context *pipe,
     }
     const unsigned shader_images = cs->program.image_reads | cs->program.image_writes | cs->program.image_queries;
     const bool checked_resources = pipe_opengpu_screen_compute_checked_texture_resources(screen);
-    const uint32_t sampled_views = cs->textures.gather_units | cs->textures.multisample_units;
+    const uint32_t sampled_views = cs->textures.mip_units | cs->textures.multisample_units;
     const uint32_t checked_views = cs->textures.array_units | sampled_views;
     const uint32_t buffer_views = (cs->program.textures | cs->textures.array_units) & ~sampled_views;
     if ((buffer_views && !pipe_opengpu_screen_compute_buffer_textures(screen)) ||
-        (cs->textures.gather_units && !pipe_opengpu_screen_compute_gather(screen)) ||
+        (cs->textures.mip_units && !pipe_opengpu_screen_compute_gather(screen)) ||
         (cs->textures.multisample_units && !pipe_opengpu_screen_compute_multisample_textures(screen)) ||
         (checked_views && !checked_resources &&
          (shader_images || cs->program.counter_reads || cs->program.counter_writes)) ||
@@ -8143,7 +8143,7 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
         ctx->cs_image_error || info->pc || info->input ||
         info->work_dim > 3) goto invalid;
     const bool checked_textures =
-        (ctx->cs->textures.array_units | ctx->cs->textures.gather_units | ctx->cs->textures.multisample_units) != 0;
+        (ctx->cs->textures.array_units | ctx->cs->textures.mip_units | ctx->cs->textures.multisample_units) != 0;
     const bool checked_resources = checked_textures && pipe_opengpu_screen_compute_checked_texture_resources(screen);
     if (checked_textures && info->indirect &&
         (!checked_resources || !pipe_opengpu_screen_compute_indirect(screen))) goto invalid;
@@ -8221,8 +8221,8 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
             if (!capture_compute_multisample(ctx, i, v, &textures[i])) goto invalid;
             continue;
         }
-        if (ctx->cs->textures.gather_units & bit) {
-            if (!capture_compute_gather(ctx, i, v, &textures[i])) goto invalid;
+        if (ctx->cs->textures.mip_units & bit) {
+            if (!capture_compute_mips(ctx, i, v, &textures[i])) goto invalid;
             continue;
         }
 #endif
