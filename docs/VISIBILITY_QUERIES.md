@@ -208,17 +208,20 @@ export mask, with no image or resolve resource. The CPU peer returned the
 expected samples-passed count for each draw. The fixture supplies the
 attachmentless capability locally.
 
-A separate four-CU native binned AXI simulation retired one 1× and one 4×
-attachmentless frame. The GPU returned the expected Boolean visibility
-records, with no access to the attachment memory range. Production
-capability discovery and device replay of the original Mesa draws remain
-pending.
+A separate four-CU native binned AXI simulation retired 1×, 2× and 4×
+attachmentless frames. The GPU's 64-bit counts matched the independent
+triangle coverage reference for two draws per frame. The fixture checked
+all query record words and observed no access to the attachment memory
+range. Production capability discovery and device replay of the original
+Mesa draws remain pending.
 
 Build the public producer as above and use the modeled `float-depth.bin`
 profile from the [public depth setup](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments).
 
 ```sh
 "$OUT/producer/native-gl-vertex" --attachmentless-preflight "$OUT/float-depth.bin"
+sbt -batch -Dopengpu.productQualification=0 \
+  'Test / testOnly opengpu.graphics.NativeVisibilityQueryBinnedHostAxiSpec -- -z "publish native visibility without framebuffer attachments"'
 ```
 
 ### Completion and VM ownership
