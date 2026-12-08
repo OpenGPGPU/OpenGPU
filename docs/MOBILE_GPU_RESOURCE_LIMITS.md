@@ -586,6 +586,36 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --gpu-indirect-draw arrays --gpu-indirect-draw elements
 ```
 
+### Public OpenGL single indirect draws
+
+The native sample runtime exposes `GL_ARB_draw_indirect` through the pinned
+Mesa default desktop OpenGL profile. The public fixture exercises
+`glDrawArraysIndirect` and `glDrawElementsIndirect` without a version override.
+In the GPU-producer fixture, an original ESSL dispatch writes the command
+into the same buffer allocated by the application with `glBufferData`.
+The public OpenGL call consumes that buffer after compute retirement and
+cache publication. The fixtures exercise the array and indexed layouts
+independently. Both application-written layouts passed on the assertion-enabled
+dual-CU model at `b2413f8b5`. Each matched four instance IDs, all 16 RGBA8
+pixels, GNY2 retirement and observed context cleanup.
+
+On the same model, both GPU-written layouts passed with one DUT RAM image
+per replay. Compute retired in 2,827 service cycles for each layout, and
+graphics retired in 42,142 cycles for arrays and 42,298 for elements.
+The independent oracle checked the command bytes, buffer guards, all 16
+RGBA8 pixels, OpenGL readback, GNY2 retirement and both mapping cleanups.
+
+To reproduce the application-written command, use the Gallium replay
+setup below with `--public-gl-indirect-draw "$MODE"` and
+`native-gl-vertex --public-indirect-$MODE {ipc}/profile.bin {ipc}` in the
+bridge. To reproduce the GPU-written command, run both layouts on the
+same prepared model.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --gpu-indirect-draw arrays --gpu-indirect-draw elements --public-gl-indirect
+```
+
 The pinned Mesa GLES 3.1 profile also requires at least 128 compute
 invocations per workgroup and compute SSBOs, atomic buffers and images.
 The single-command Gallium replay leaves those public capabilities pending.
