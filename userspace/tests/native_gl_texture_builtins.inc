@@ -123,12 +123,21 @@ static int submit_public_stencil_texture(unsigned long request, void *argument)
            entry->view.format == OPENGPU_TEXTURE_FORMAT_X24_STENCIL8);
     assert(entry->texels.handle && entry->view.width == 2 && entry->view.height == 2 &&
            entry->view.level_count == 1 && entry->view.mag_filter == OPENGPU_TEXTURE_SAMPLER_MAG_NEAREST);
+    if (!sample_live_directory) {
+        const struct bo *buffer = &bos[entry->texels.handle];
+        const unsigned bytes = entry->view.format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 ? 1 : 4;
+        const unsigned pitch = 64;
+        assert(buffer->data && entry->texels.offset + pitch + 2 * bytes <= buffer->size);
+        const uint8_t *texels = buffer->data + entry->texels.offset + bytes - 1;
+        assert(texels[0] == 3 && texels[bytes] == 7 &&
+               texels[pitch] == 11 && texels[pitch + bytes] == 23);
+    }
     public_texture_views[0] = entry->texels;
     public_texture_count = 1;
     return submit_public_textured_draw(draw);
 }
 
-static int public_stencil_texture(const char *path, const char *directory)
+static int public_stencil_texture(const char *path, const char *directory, bool scissored_clear)
 {
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_stencil_texture);
@@ -173,6 +182,14 @@ static int public_stencil_texture(const char *path, const char *directory)
     glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT,
                                            GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE, &bits);
     assert(bits == 8 && glGetError() == GL_NO_ERROR);
+    if (scissored_clear) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(1, 1, 1, 1);
+        glClearStencil(23);
+        glClear(GL_STENCIL_BUFFER_BIT);
+        glDisable(GL_SCISSOR_TEST);
+        assert(glGetError() == GL_NO_ERROR);
+    }
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
     const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 2);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
@@ -197,7 +214,9 @@ static int public_stencil_texture(const char *path, const char *directory)
         assert(glGetError() == GL_NO_ERROR);
         for (unsigned y = 0; y < 2; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
-                const GLubyte expected[] = {stencil[2 * y + x / 2], 0, 0, 255};
+                const GLubyte value = scissored_clear && y == 1 && x / 2 == 1 ?
+                    23 : stencil[2 * y + x / 2];
+                const GLubyte expected[] = {value, 0, 0, 255};
                 assert(!memcmp(pixels[y][x], expected, sizeof(expected)));
             }
     }

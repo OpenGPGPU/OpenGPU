@@ -785,9 +785,11 @@ int main(int argc, char **argv)
     }
 #endif
     if (argc == 3 && !strcmp(argv[1], "--stencil-texture-preflight"))
-        return public_stencil_texture(argv[2], NULL);
+        return public_stencil_texture(argv[2], NULL, true);
     if (argc == 4 && !strcmp(argv[1], "--stencil-texture-live"))
-        return public_stencil_texture(argv[2], argv[3]);
+        return public_stencil_texture(argv[2], argv[3], false);
+    if (argc == 4 && !strcmp(argv[1], "--stencil-clear-live"))
+        return public_stencil_texture(argv[2], argv[3], true);
     if (argc == 3 && !strcmp(argv[1], "--sample-extension-preflight"))
         return public_sample_extension_preflight(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--reset-status-preflight"))
