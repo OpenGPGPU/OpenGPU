@@ -320,7 +320,8 @@ def driver_files(kind, profile=owner.PROFILE):
             'scripts/native_sample_owner_capture.hpp', *SHARED]
     if kind == 'native':
         return ['scripts/native_owner_driver.cpp', 'scripts/native_sample_owner_runtime.hpp',
-                'scripts/native_sample_owner_capture.hpp', *SHARED]
+                'scripts/native_sample_visibility_runtime.hpp', 'scripts/native_sample_owner_capture.hpp',
+                'driver/opengpu_visibility_query_abi.h', *SHARED]
     if profile == COMPUTE_STAGE or profile in FULL_COMPUTE_CONTRACTS:
         wrapper = {COMPUTE_STAGE: 'compute_stage', FULL_PROFILE: 'geometry_compute',
                    SAMPLE_PROFILE: 'geometry_compute_sample', IMAGE_FLOAT_PROFILE: 'image_float'}[profile]
