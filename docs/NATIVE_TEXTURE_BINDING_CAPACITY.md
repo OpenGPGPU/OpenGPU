@@ -219,6 +219,65 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --ordinary-
   --executor-build "$gjp5_out/verilator" --dut-dir "$gjp5_out/rtl" --timeout 14400
 ```
 
+### Shared five-stage border replay
+
+On the assertion-enabled dual-CU GSS6/GJP6 model at `bd1dfe20b`, an
+ordinary Gallium triangle PATCHES draw verified RGBA8UI border sampling
+and gathers in the linked five-stage program. The quad PATCHES draw
+verified linear footprints containing both texel and float border taps.
+The triangle and quad retired in 102,040 and 147,192 service cycles
+respectively. Each draw passed independent pixel checks on four
+multisample attachments, original allocation guards and acknowledged
+device cleanup.
+
+Use the prepared shared GSS6/GJP6 model for `DUT`.
+[Shared model preparation](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw)
+
+```sh
+for domain in triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --ordinary-border-textures "$domain" \
+    --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --timeout 10800
+done
+```
+
+### Public GLES border textures
+
+Default OpenGL ES 3.0 on pinned Mesa 22.3.6 exposed
+`GL_EXT_texture_border_clamp`. The original fragment shader sampled RGBA8
+with linear filtering and RGBA8UI with nearest filtering in one 4×4 draw.
+The producer set and queried both border colors through GLES and assigned the
+samplers to distinct nonzero texture units. [EXT_texture_border_clamp](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_border_clamp.txt)
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `bd1dfe20b` matched the
+protected GXS2 colors and filters, both original read-only texture views,
+and all RGBA8 pixels. The four columns cover partial border footprints,
+interior sampling and a full border footprint. The producer's
+`glReadPixels` matched the device bytes after GNY2 retirement and observed
+cleanup.
+
+Build the sanitized public Mesa producer and the modeled `float-depth.bin`
+profile in the pinned Linux Mesa environment.
+[Floating-point depth preflight](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
+
+```sh
+"$OUT/producer/native-gl-vertex" --border-textures "$OUT/float-depth.bin"
+```
+
+Set `DUT` to the prepared shared GSS6/GJP6 model. Set `BRIDGE` to the Docker
+argv JSON that mounts the active IPC directory and launches
+`native-gl-vertex --border-textures {ipc}/profile.bin {ipc}`. Use the same
+container name in the controller and the bridge.
+[Shared model preparation](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw)
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gles-border-textures \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
+
+### Focused sampler and host tests
+
 ```sh
 sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.SixStageTextureSpec opengpu.graphics.NativeShaderTextureUnitSpec opengpu.system.TessellationNativeRecordKernelAbiSpec'
