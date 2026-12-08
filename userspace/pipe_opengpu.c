@@ -1155,6 +1155,12 @@ int pipe_opengpu_screen_compute_gather(const struct pipe_opengpu_screen *screen)
         (screen->driver_features & OPENGPU_DRIVER_FEATURE_COMPUTE_GATHER);
 }
 
+int pipe_opengpu_screen_compute_texture_border(const struct pipe_opengpu_screen *screen)
+{
+    return pipe_opengpu_screen_compute_gather(screen) &&
+        (screen->driver_features & OPENGPU_DRIVER_FEATURE_COMPUTE_TEXTURE_BORDER);
+}
+
 int pipe_opengpu_screen_compute_buffer_images(const struct pipe_opengpu_screen *screen)
 {
     const uint64_t need=OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGES |
@@ -1378,24 +1384,48 @@ static int live_buffer(const struct pipe_opengpu_screen *screen,
 union compute_texture_views {
     struct drm_opengpu_compute_texture_view legacy[32];
     struct drm_opengpu_compute_checked_texture_view checked[32];
+    struct drm_opengpu_compute_checked_texture_border_view border[32];
 };
+
+static uint32_t compute_texture_view_flags(uint32_t version)
+{
+    if (version == OPENGPU_COMPUTE_TEXTURE_BORDER_VERSION)
+        return OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS | OPENGPU_COMPUTE_RESOURCE_TEXTURE_BORDER_VIEWS;
+    return version ? OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS : 0;
+}
 
 static int pack_compute_texture_views(const struct pipe_opengpu_screen *screen,
     const struct pipe_opengpu_buffer_texture textures[32], bool checked,
-    union compute_texture_views *views, uint32_t *count)
+    union compute_texture_views *views, uint32_t *count, uint32_t *version)
 {
     *count = 0;
+    *version = checked ? OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION : 0;
+    for (unsigned i = 0; i < 32; ++i) {
+        if (!textures[i].border.flags)
+            continue;
+        if (!checked || !pipe_opengpu_screen_compute_texture_border(screen)) {
+            errno = ENOTSUP;
+            return -1;
+        }
+        *version = OPENGPU_COMPUTE_TEXTURE_BORDER_VERSION;
+        break;
+    }
     for (unsigned i = 0; i < 32; i++) {
         const struct pipe_opengpu_buffer_texture *v = &textures[i];
         struct drm_opengpu_compute_texture_view expected;
+        static const struct drm_opengpu_compute_texture_border empty_border;
+        if (v->border.pad || (v->border.flags & ~OPENGPU_COMPUTE_TEXTURE_HAS_BORDER_COLOR) ||
+            (!v->border.flags && memcmp(&v->border, &empty_border, sizeof(v->border))))
+            goto invalid;
         if (!v->resource) {
             static const struct drm_opengpu_compute_texture_view empty;
-            if (v->binding_bytes || memcmp(&v->view, &empty, sizeof(empty))) goto invalid;
+            if (v->binding_bytes || v->border.flags || memcmp(&v->view, &empty, sizeof(empty))) goto invalid;
             continue;
         }
         if (!live_buffer(screen, v->resource, v->binding_bytes) ||
             v->binding_bytes > OPENGPU_TEXTURE_VA_STRIDE) goto invalid;
         if (v->view.target == OPENGPU_TEXTURE_BUFFER_TARGET) {
+            if (v->border.flags) goto invalid;
             if (!pipe_opengpu_screen_compute_buffer_textures(screen)) { errno = ENOTSUP; return -1; }
             /* Validate the exact bounded buffer view. */
             if (!opengpu_buffer_texture_view_init(&expected, 3 + i, v->view.format,
@@ -1419,8 +1449,11 @@ static int pack_compute_texture_views(const struct pipe_opengpu_screen *screen,
                  v->view.target != OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY)) goto invalid;
         }
         if (checked) {
-            views->checked[*count] =
-                (struct drm_opengpu_compute_checked_texture_view){.unit = i, .view = v->view};
+            const struct drm_opengpu_compute_checked_texture_view entry = {.unit = i, .view = v->view};
+            if (*version == OPENGPU_COMPUTE_TEXTURE_BORDER_VERSION)
+                views->border[*count] = (struct drm_opengpu_compute_checked_texture_border_view){entry, v->border};
+            else
+                views->checked[*count] = entry;
             (*count)++;
         } else {
             views->legacy[i] = v->view;
@@ -1445,7 +1478,7 @@ static int launch_grid_buffers(struct pipe_opengpu_context *ctx,
     struct drm_opengpu_compute_uniform_resources gum = {0};
     union compute_texture_views views = {0};
     struct drm_opengpu_compute *launch = uniforms ? &gum.resources.launch : &command.launch;
-    uint32_t items, axis, texture_count = 0, image_mask = 0;
+    uint32_t items, axis, texture_count = 0, image_mask = 0, texture_version;
     uint64_t product = 1;
     struct pipe_opengpu_fence *fence = NULL;
     int ret, saved, accepted = 0;
@@ -1483,7 +1516,7 @@ static int launch_grid_buffers(struct pipe_opengpu_context *ctx,
     if (checked && (uniforms || image_mask) && !pipe_opengpu_screen_compute_checked_texture_resources(ctx->screen)) {
         errno = ENOTSUP; return -1;
     }
-    if (pack_compute_texture_views(ctx->screen, textures, checked, &views, &texture_count)) return -1;
+    if (pack_compute_texture_views(ctx->screen, textures, checked, &views, &texture_count, &texture_version)) return -1;
     {
         uint64_t combined = image_mask ?
             (texture_count ? OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGE_STORAGE_TEXTURE :
@@ -1548,14 +1581,14 @@ static int launch_grid_buffers(struct pipe_opengpu_context *ctx,
     memcpy(launch->grid, grid, sizeof(launch->grid)); memcpy(launch->local, local, sizeof(launch->local));
     launch->out_syncobj = fence->handle;
     command.textures = texture_count ? (uintptr_t)&views : 0; command.texture_count = texture_count;
-    command.texture_version = checked ? OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION : 0;
+    command.texture_version = texture_version;
     if (uniforms) {
         memcpy(gum.resources.bindings, command.bindings, sizeof(command.bindings));
         memcpy(gum.resources.images, command.images, sizeof(command.images));
         gum.resources.textures = command.textures; gum.resources.texture_count = texture_count;
         gum.resources.resource_flags = OPENGPU_COMPUTE_COUNTER_RESOURCE_STORAGE |
             (image_mask ? OPENGPU_COMPUTE_COUNTER_RESOURCE_IMAGES : 0) |
-            (checked ? OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS : 0);
+            compute_texture_view_flags(texture_version);
         ret = opengpu_compute_uniform_resources(ctx->screen->fd, &gum);
     } else if (image_mask) ret = opengpu_compute_image_resources(ctx->screen->fd, &command);
     else {
@@ -1625,8 +1658,8 @@ static int launch_grid_counter_resources(struct pipe_opengpu_context *ctx,
     struct drm_opengpu_compute_uniform_resources gum = {0};
     union compute_texture_views views = {0};
     struct drm_opengpu_compute *launch = uniforms || independent ? &gum.resources.launch : &command.launch;
-    uint32_t items, axis, texture_count = 0, image_mask = 0;
-    uint32_t resource_flags = checked ? OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS : 0;
+    uint32_t items, axis, texture_count = 0, image_mask = 0, texture_version;
+    uint32_t resource_flags = 0;
     uint64_t product = 1;
     struct pipe_opengpu_fence *fence = NULL;
     int ret, saved, accepted = 0;
@@ -1707,7 +1740,8 @@ static int launch_grid_counter_resources(struct pipe_opengpu_context *ctx,
             !opengpu_compute_image_view_valid(&v->view,39+i,v->binding_bytes)) goto invalid;
         command.images[i] = v->view; image_mask |= 1u << i;
     }
-    if (pack_compute_texture_views(ctx->screen, textures, checked, &views, &texture_count)) return -1;
+    if (pack_compute_texture_views(ctx->screen, textures, checked, &views, &texture_count, &texture_version)) return -1;
+    resource_flags |= compute_texture_view_flags(texture_version);
     if (!indirect) {
         uint64_t combined = image_mask ?
             (texture_count ? OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGE_STORAGE_TEXTURE :

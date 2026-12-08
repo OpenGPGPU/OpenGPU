@@ -3,7 +3,7 @@ import struct
 
 from compute_counter_source import translate
 from compute_indirect_oracle import executable_physical
-from compute_owner_cases import CHECKED_GATHER_CASE
+from compute_owner_cases import CHECKED_GATHER_BORDER_CASE, CHECKED_GATHER_CASES
 from compute_owner_oracle import allocation_window, verify_byte_changes
 from compute_owner_protocol import required_flags, uint
 
@@ -17,7 +17,9 @@ def require(value, error):
 
 
 def views(memory, description):
-    required_flags(description, dict(schema=SCHEMA, sourceCase=CHECKED_GATHER_CASE))
+    required_flags(description, dict(schema=SCHEMA))
+    require(description.get('sourceCase') in CHECKED_GATHER_CASES, 'unknown gather source case')
+    offset = 2 if description['sourceCase'] == CHECKED_GATHER_BORDER_CASE else 1
     buffers, textures = description.get('buffers'), description.get('textures')
     require(type(buffers) is list and len(buffers) == 2 and type(textures) is list and len(textures) == 3,
             'gather requires the two original SSBOs and three original textures')
@@ -26,7 +28,7 @@ def views(memory, description):
     params, output = (allocation_window(memory, view, 64, i) for i, view in enumerate(buffers))
     sources = [allocation_window(memory, view, 128 if i < 2 else 32, i + 3)
                for i, view in enumerate(textures)]
-    require(memory.read(params, 64) == struct.pack('<3i', 1, 1, 0) + GUARD * 13 and
+    require(memory.read(params, 64) == struct.pack('<3i', 1, offset, 0) + GUARD * 13 and
             memory.read(output, 64) == GUARD * 16, 'gather input or output guards differ')
     for unit, source in enumerate(sources[:2]):
         for y in range(2):
@@ -101,6 +103,26 @@ def ready(memory, description, capture, wire):
     table = struct.unpack('<32I', memory.read(physical, 128))
     require(table[:8] == (0x47585202, 128, 1, context, 0, 0, 2, 3) and
             table[18:20] == (7, (1 << 7) | (2 << 14)), 'gather checked API mapping differs')
+    colored = description['sourceCase'] == CHECKED_GATHER_BORDER_CASE
+    stride = 128 if colored else 64
+    require(table[16] == table[14] + 3 * stride and not table[17], 'gather sampler table extent differs')
+    for unit in range(2):
+        extended = colored and unit == 1
+        size = 128 if extended else 64
+        handle = unit * stride // 64
+        binding = translate(memory, satp, table[8] + unit * 64, 15)
+        require(struct.unpack('<10I', memory.read(binding, 40)) ==
+                (0x47584202, 64, 1, context, 0, 0, 2, unit, unit, handle),
+                'gather binding selects a different protected sampler')
+        sampler = table[14] + unit * stride
+        header = struct.unpack('<16I', memory.read(translate(memory, satp, sampler, 15), 64))
+        require(header[:7] == (0x47585302 if extended else 0x47585301, size, 1, context, 0, 0, handle) and
+                header[9] == (3 if extended else 1),
+                'gather sampler handle or wrap mode differs')
+        if extended:
+            payload = translate(memory, satp, sampler + 64, 15)
+            require(memory.read(payload, 64) == struct.pack('<16I', 0, 0, 0, 0, 0, 191, *([0] * 10)),
+                    'gather lost the original integer border color')
     for unit, source in enumerate(sources):
         address = table[11] + unit * 128
         require(root <= address <= root + uint(description['textureBytes']) - 128, 'gather image escapes its table')
@@ -120,6 +142,7 @@ def ready(memory, description, capture, wire):
 def verify(initial, returned, description):
     (_, output), _ = views(initial, description)
     # The first gather component selects i0,j1. The runtime +1 x offset
-    # on texture 1 therefore reads green at (1,1), then adds buffer texel 0.
-    expected = struct.pack('<I', 0x13579bdf + 66) * 4
+    # reads green at (1,1), while +2 reaches the configured border.
+    green = 191 if description['sourceCase'] == CHECKED_GATHER_BORDER_CASE else 66
+    expected = struct.pack('<I', 0x13579bdf + green) * 4
     verify_byte_changes(initial, returned, [(output, expected)])

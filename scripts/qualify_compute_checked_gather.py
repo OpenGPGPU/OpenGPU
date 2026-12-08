@@ -11,7 +11,7 @@ import tempfile
 from functools import partial
 
 from compute_checked_gather_source import ready, verify
-from compute_owner_cases import CHECKED_GATHER_CASE
+from compute_owner_cases import CHECKED_GATHER_CASE, CHECKED_GATHER_CASES
 from compute_owner_controller import atomic, finish_compute_session, input_digest, wait_file
 from compute_owner_oracle import SparseMemory
 from compute_owner_protocol import profile_bytes, strict_json
@@ -23,7 +23,7 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def producer(gpu, source, directory, image, name, timeout):
+def producer(gpu, source, directory, image, name, timeout, case):
     deps = gpu / 'depends'
     libraries = deps / 'aarch64-root/lib'
     env = dict(OPENGPU_MESA_DIR=deps / 'mesa', OPENGPU_MESA_BUILD=deps / 'mesa-build',
@@ -37,10 +37,10 @@ def producer(gpu, source, directory, image, name, timeout):
         command.extend(('-e', f'{key}={value}'))
     return command + [image, 'python3', '-B', '/source/scripts/test_gallium_compute_host.py', '--sanitize',
                       '--profile-wire', '/replay/profile.bin', '--build', '/replay/build',
-                      '--session', '/replay/active', '--case', CHECKED_GATHER_CASE]
+                      '--session', '/replay/active', '--case', case]
 
 
-def replay(gpu, source, directory, dut, image, timeout):
+def replay(gpu, source, directory, dut, image, timeout, case):
     build = dut / 'verilator'
     _, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     generation = strict_json(regular(build / 'generation.json'))
@@ -66,11 +66,12 @@ def replay(gpu, source, directory, dut, image, timeout):
     bridge = running = None
     try:
         with (directory / 'bridge.log').open('x') as bridge_log, (directory / 'execution.log').open('x') as execution_log:
-            bridge = subprocess.Popen(producer(gpu, source, directory, image, name, timeout),
+            bridge = subprocess.Popen(producer(gpu, source, directory, image, name, timeout, case),
                                       stdout=bridge_log, stderr=subprocess.STDOUT, start_new_session=True)
             wait_file(session / 'READY', bridge, None, timeout)
             inputs = {file: input_digest(session / file) for file in ('union.memory', 'record-0.capture', 'oracle.json')}
             description = strict_json(session / 'oracle.json')
+            require(description.get('sourceCase') == case, 'producer supplied a different gather case')
             with SparseMemory(session / 'union.memory') as initial:
                 ready(initial, description, (session / 'record-0.capture').read_bytes(), wire)
             results = session / 'results'
@@ -106,6 +107,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dut', type=Path, required=True, help='existing shared GSS6/GJP6 build with rtl and verilator')
     parser.add_argument('--compiler-image', default='gpu-gtk-ci-check-full')
+    parser.add_argument('--case', choices=CHECKED_GATHER_CASES, default=CHECKED_GATHER_CASE)
     parser.add_argument('--timeout', type=int, default=1080)
     args = parser.parse_args()
     require(0 < args.timeout <= 604800, 'timeout must be 1..604800 seconds')
@@ -130,7 +132,7 @@ def main():
             require(archive.wait() == 0, 'could not archive checked compute source')
         with regular(dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            replay(gpu, source, directory, dut, image, args.timeout)
+            replay(gpu, source, directory, dut, image, args.timeout, args.case)
     except CleanupIncomplete:
         preserve = True
         print(f'Live consumers could not be excluded. Inputs remain at {directory}', file=sys.stderr)

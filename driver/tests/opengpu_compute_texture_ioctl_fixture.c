@@ -57,7 +57,7 @@ struct opengpu_sched_dep { struct drm_gem_object *object; int wait_usage, signal
 struct opengpu_command_events { u32 flags; };
 struct opengpu_buffer { void *cpu; u64 dma; size_t size; };
 struct opengpu_kernel_launch { u32 indirect_base,indirect_bytes,indirect_offset; u64 kernel_pc,kernarg; u32 grid[3],local[3]; bool texture_enabled,storage_enabled,image_enabled,counter_enabled,uniform_enabled,indirect_enabled; struct opengpu_compute_texture_command_context texture; struct opengpu_storage_command_context storage; struct opengpu_image_command_context image; struct opengpu_atomic_counter_command_context counter; struct opengpu_compute_uniform_command_context uniform; };
-struct opengpu_device { struct { bool compute_texture_transport,compute_storage_transport,compute_image_transport,compute_counter_transport,compute_uniform_transport,compute_indirect_transport; bool native_compressed_texture_formats, native_packed_stencil; u32 capabilities,compute_resource_flags; struct opengpu_compute_local_limits compute_local_limits; struct opengpu_compute_shared_limits compute_shared_limits; } hw; };
+struct opengpu_device { struct { bool compute_texture_transport,compute_storage_transport,compute_image_transport,compute_counter_transport,compute_uniform_transport,compute_indirect_transport; bool native_compressed_texture_formats, native_packed_stencil, native_texture_gather; u32 capabilities,compute_resource_flags; struct opengpu_compute_local_limits compute_local_limits; struct opengpu_compute_shared_limits compute_shared_limits; } hw; };
 struct opengpu_file { int lock; struct opengpu_render_context *context; };
 struct drm_device { struct opengpu_device *dev; };
 struct drm_file { struct opengpu_file *driver_priv; };
@@ -474,6 +474,22 @@ static void checked_texture_ioctl_checks(void)
     combined.texture_count = 0;
     assert(opengpu_compute_textured_images_ioctl(&drm, &combined, &file) == -EINVAL);
     assert(submitted == before + 3 && !alloc_live);
+
+    struct drm_opengpu_compute_checked_texture_border_view colored[2] = {
+        {.texture = views[0], .border = {.flags = OPENGPU_COMPUTE_TEXTURE_HAS_BORDER_COLOR,
+            .color_float = {0, 0x3f000000, 0, 0}}},
+        {.texture = views[1]},
+    };
+    colored[0].texture.view.wrap_s = OPENGPU_TEXTURE_SAMPLER_WRAP_CLAMP_TO_BORDER;
+    combined.texture_count = 2;
+    combined.textures = (uintptr_t)colored;
+    combined.texture_version = OPENGPU_COMPUTE_TEXTURE_BORDER_VERSION;
+    assert(opengpu_compute_textured_images_ioctl(&drm, &combined, &file) == -EOPNOTSUPP);
+    gpu.hw.native_texture_gather = true;
+    assert(!opengpu_compute_textured_images_ioctl(&drm, &combined, &file));
+    colored[1].border.color_float[0] = 0x3f800000;
+    assert(opengpu_compute_textured_images_ioctl(&drm, &combined, &file) == -EINVAL);
+    assert(submitted == before + 4 && !alloc_live);
 }
 
 int main(void)

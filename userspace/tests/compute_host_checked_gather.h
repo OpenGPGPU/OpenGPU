@@ -48,6 +48,14 @@ static void checked_gather_bind(struct pipe_screen *screen, struct pipe_context 
     void *sampler = pipe->create_sampler_state(pipe, &nearest);
     assert(sampler);
     void *samplers[] = {sampler, sampler};
+    if (checked_gather_border) {
+        struct pipe_sampler_state border = nearest;
+        border.wrap_s = PIPE_TEX_WRAP_CLAMP_TO_BORDER;
+        border.border_color_is_integer = true;
+        border.border_color.ui[1] = 191;
+        samplers[1] = pipe->create_sampler_state(pipe, &border);
+        assert(samplers[1]);
+    }
     pipe->bind_sampler_states(pipe, PIPE_SHADER_COMPUTE, 0, 2, samplers);
     pipe->set_sampler_views(pipe, PIPE_SHADER_COMPUTE, 0, 3, 0, true, views);
 }
@@ -57,9 +65,10 @@ static void checked_gather_write_oracle(FILE *f)
     struct compute_host_snapshot snap;
     assert(!compute_host_snapshot_get(session, &snap));
     fprintf(f, "{\"schema\":\"opengpu-compute-checked-gather-oracle-v1\","
-        "\"sourceCase\":\"checked-gather\",\"context\":%u,\"codePhysical\":%llu,\"codeBytes\":%llu,"
+        "\"sourceCase\":\"%s\",\"context\":%u,\"codePhysical\":%llu,\"codeBytes\":%llu,"
         "\"texturePhysical\":%llu,\"textureRoot\":%u,\"textureBytes\":%llu,"
         "\"storageRoot\":%u,\"kernargPhysical\":%llu,\"kernargBytes\":%llu,\"buffers\":[",
+        checked_gather_border ? "checked-gather-border" : "checked-gather",
         snap.context, (unsigned long long)snap.code_physical, (unsigned long long)snap.code_bytes,
         (unsigned long long)snap.texture_physical, snap.texture_root, (unsigned long long)snap.texture_bytes,
         snap.storage_root, (unsigned long long)snap.kernarg_physical, (unsigned long long)snap.kernarg_bytes);

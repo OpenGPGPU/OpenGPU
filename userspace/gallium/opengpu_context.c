@@ -5372,7 +5372,8 @@ static bool capture_compute_gather(const struct opengpu_context *ctx, unsigned s
         !capture_joint_mips(view, target, &source) ||
         !capture_joint_sampler(&ctx->joint_samplers[PIPE_SHADER_COMPUTE][slot], (info->shadows & bit) != 0,
             false, pipe_opengpu_screen_native_fixed_depth_filtering(screen),
-            pipe_opengpu_screen_native_fp32_filtering(screen), &source) || source.has_border_color ||
+            pipe_opengpu_screen_native_fp32_filtering(screen), &source) ||
+        (source.has_border_color && !pipe_opengpu_screen_compute_texture_border(screen)) ||
         opengpu_compute_texture_formats[source.view.format].kind != ctx->cs->program.texture_kind[slot])
         return false;
     /* Compute texture slots bind the original allocation. Level offsets in
@@ -5383,6 +5384,11 @@ static bool capture_compute_gather(const struct opengpu_context *ctx, unsigned s
     *texture = (struct pipe_opengpu_buffer_texture){
         .resource = resource->gpu, .binding_bytes = resource->image.bytes, .view = source.view,
     };
+    if (source.has_border_color) {
+        texture->border.flags = OPENGPU_COMPUTE_TEXTURE_HAS_BORDER_COLOR;
+        memcpy(texture->border.color_float, source.border_float, sizeof(texture->border.color_float));
+        memcpy(texture->border.color_int, source.border_int, sizeof(texture->border.color_int));
+    }
     return true;
 }
 

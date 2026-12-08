@@ -36,7 +36,7 @@ static int shared_barrier_mask_case, workgroup_barrier_case;
 static int capture_only,expect_image_source_fault,uniform_case,dynamic_case,address_case,counter_case,counter_dynamic,counter_coexist,p12_counter_coexist,p12_shared_coexist,p12_texture_coexist,p12_combined_coexist;
 static unsigned image_permission_fault;
 static unsigned image_reset;
-static bool checked_gather;
+static bool checked_gather, checked_gather_border;
 static unsigned storage_view_failure,expect_storage_fault,expect_image_write_fault;
 static int expect_compute_failure(void){return expect_image_source_fault || image_permission_fault || storage_view_failure || expect_storage_fault || expect_image_write_fault;}
 static unsigned dynamic_operation,dynamic_signed;
@@ -166,7 +166,19 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
   int error=compute_host_submit_storage(session,&copy);if(!error)submitted++;return result(error);}
  if(request==DRM_IOCTL_OPENGPU_COMPUTE_RESOURCES){struct drm_opengpu_compute_resources copy=*(struct drm_opengpu_compute_resources *)arg;
   if(checked_gather) {
-   assert(copy.version==OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION && copy.view_count==3 && copy.views);
+   assert(copy.version==(checked_gather_border ? OPENGPU_COMPUTE_TEXTURE_BORDER_VERSION :
+                         OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION) && copy.view_count==3 && copy.views);
+   if(checked_gather_border) {
+    const struct drm_opengpu_compute_checked_texture_border_view *views=(const void *)(uintptr_t)copy.views;
+    struct drm_opengpu_compute_checked_texture_border_view invalid[3];
+    assert(!views[0].border.flags && views[1].border.flags==OPENGPU_COMPUTE_TEXTURE_HAS_BORDER_COLOR &&
+           views[1].border.color_int[1]==191 && !views[2].border.flags);
+    memcpy(invalid,views,sizeof(invalid));
+    invalid[2].border=views[1].border;
+    struct drm_opengpu_compute_resources wrong=copy;
+    wrong.views=(uintptr_t)invalid;
+    assert(compute_host_submit_resources(session,&wrong)==-EINVAL);
+   }
   } else {
    assert(texture_publication_case && copy.view_count==1 && copy.views);
    texture_publication_prepare_submission(&copy.launch);
@@ -495,7 +507,8 @@ int main(int argc,char **argv)
  }
  const char *address_names[]={"shared-address-add","shared-address-cas-match","shared-address-cas-miss"};
  for(unsigned i=0;i<3;i++)if(!strcmp(argv[4],address_names[i])){address_case=1;address_kind=i;}
- checked_gather=!strcmp(argv[4],"checked-gather");
+ checked_gather_border=!strcmp(argv[4],"checked-gather-border");
+ checked_gather=checked_gather_border || !strcmp(argv[4],"checked-gather");
  assert(storage_case || publication_case || image_publication_case || texture_publication_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || counter_case || loop_case || uniform_case || dynamic_case || address_case || p12_shared_coexist || p12_texture_coexist || checked_gather || !strcmp(argv[4],"shared"));
  directory=argv[2];FILE *f=fopen(argv[1],"rb");assert(f);
  char wire[8];assert(fread(wire,1,8,f)==8 && (!memcmp(wire,"OGCP0001",8) ||
@@ -552,7 +565,7 @@ int main(int argc,char **argv)
   uint32_t *data=pipe_opengpu_resource_map(opengpu_resource(output[binding])->gpu);for(unsigned i=0;i<storage_bytes/4;i++)data[i]=0xdeadbeefu;}
  if(checked_gather) {
   uint32_t *parameters=pipe_opengpu_resource_map(opengpu_resource(output[0])->gpu);
-  parameters[0]=1; parameters[1]=1; parameters[2]=0;
+  parameters[0]=1; parameters[1]=checked_gather_border ? 2 : 1; parameters[2]=0;
   checked_gather_bind(s,p,frontend);
  }
  if(storage_loop_case){

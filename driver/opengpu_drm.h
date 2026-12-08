@@ -330,6 +330,8 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_NATIVE_PACKED_STENCIL (1ull << 59)
 /* The checked compute sampler can run the discovered native gather operation. */
 #define OPENGPU_DRIVER_FEATURE_COMPUTE_GATHER (1ull << 60)
+/* Checked compute texture views can carry protected sampler border colors. */
+#define OPENGPU_DRIVER_FEATURE_COMPUTE_TEXTURE_BORDER (1ull << 61)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u
@@ -656,6 +658,18 @@ struct drm_opengpu_compute_checked_texture_view {
     __u32 unit, pad;
     struct drm_opengpu_compute_texture_view view;
 };
+/* Version 3 appends optional sampler colors to each compact entry. Absent
+ * colors and reserved fields are zero. Buffer views cannot carry a color. */
+#define OPENGPU_COMPUTE_TEXTURE_BORDER_VERSION 3u
+#define OPENGPU_COMPUTE_TEXTURE_HAS_BORDER_COLOR (1u << 0)
+struct drm_opengpu_compute_texture_border {
+    __u32 flags, pad;
+    __u32 color_float[4], color_int[4];
+};
+struct drm_opengpu_compute_checked_texture_border_view {
+    struct drm_opengpu_compute_checked_texture_view texture;
+    struct drm_opengpu_compute_texture_border border;
+};
 
 /* Four native storage bindings use COMPUTE_STORAGE resources in slots 13–16
  * or 35–38 (each pair shares a private VM window). A zero slot and
@@ -727,6 +741,8 @@ struct drm_opengpu_compute_image_resources {
 #define OPENGPU_COMPUTE_COUNTER_RESOURCE_IMAGES (1u << 1)
 /* Select compact version-2 entries in the nested texture view array. */
 #define OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS (1u << 3)
+/* With CHECKED_TEXTURE_VIEWS, select compact version-3 entries. */
+#define OPENGPU_COMPUTE_RESOURCE_TEXTURE_BORDER_VIEWS (1u << 4)
 struct drm_opengpu_compute_counter_binding {
     __aligned_u64 offset;
     __u32 slot, count;
