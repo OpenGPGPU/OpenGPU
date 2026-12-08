@@ -1484,6 +1484,10 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         footprints = footprints[:1]
     views = description['textures']
     count = len(footprints)
+    if matrix:
+        samples = [word for word, in struct.iter_unpack('<I', programs[1])
+                   if word & 0xfe00007f == (4 << 26) | (1 << 25) | 0x2b]
+        require(len(samples) == count, 'public compressed shader must sample each uploaded texture')
     require(root[:8] == (0x47585201, 128, 1, *ident, 1, count) and len(views) == count,
             'wrong GLES ASTC resource table')
     expected = bytearray(16)
