@@ -5,6 +5,7 @@
 #include "opengpu_native_uniform_emit.h"
 #include "opengpu_native_fragment_emit_internal.h"
 #include "opengpu_native_texture_tgsi.h"
+#include "opengpu_native_advanced_blend_abi.h"
 #include "opengpu_native_sample_transport_features.h"
 #include "opengpu_typed_fragment_state_abi.h"
 #include "opengpu_uniform_abi.h"
@@ -1054,7 +1055,10 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
             if(v2){
                 unsigned name=parse.FullToken.FullProperty.Property.PropertyName,value=parse.FullToken.FullProperty.u[0].Data;
                 if(name==TGSI_PROPERTY_FS_BLEND_EQUATION_ADVANCED) {
-                    if(!value||observed_blend_modes||value!=advanced_blend_modes)ret=-1;
+                    if (!value || observed_blend_modes ||
+                        (value & ~(OPENGPU_NATIVE_ADVANCED_BLEND_EQUATIONS << 1)) ||
+                        (!ordinary && value != advanced_blend_modes))
+                        ret = -1;
                     observed_blend_modes=value;
                 }else if(name != TGSI_PROPERTY_FS_COLOR0_WRITES_ALL_CBUFS &&
                          value!=(name==TGSI_PROPERTY_FS_COORD_ORIGIN?TGSI_FS_COORD_ORIGIN_LOWER_LEFT:
@@ -1090,7 +1094,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     } else if (!b.position || b.written[b.position - 1] != 15 ||
                (layout->point_size && (!b.point_size_output || b.written[b.point_size_output - 1] != 1))) b.failed = 1;
     word(&b, 0x0330000fu); word(&b, 0x30500073u);
-    if (!ended || b.failed || observed_blend_modes != advanced_blend_modes ||
+    if (!ended || b.failed || (!ordinary && observed_blend_modes != advanced_blend_modes) ||
         (layout->stage && !v2 && !b.p.color_mask)) return -1;
     if(ordinary){
         ordinary->samplers = b.direct_samplers;
@@ -1098,6 +1102,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         ordinary->center_varyings=b.default_varyings&~(b.sample_varyings|v2->flat_mask);
         ordinary->linear_mask=b.linear_mask&b.p.varying_mask;
         ordinary->interpolation_version=b.interpolation_version;
+        ordinary->advanced_blend_modes = observed_blend_modes;
     }
     if(interpolation_version)*interpolation_version=b.interpolation_version;
     *out = b.p; return 0;

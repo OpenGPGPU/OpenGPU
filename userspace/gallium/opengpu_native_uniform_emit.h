@@ -52,6 +52,7 @@ struct opengpu_native_ordinary_fragment {
     uint64_t sample_varyings, center_varyings;
     uint64_t linear_mask;
     unsigned interpolation_version;
+    unsigned advanced_blend_modes;
     struct opengpu_native_fragment_samplers samplers;
 };
 int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned token_words,unsigned version,

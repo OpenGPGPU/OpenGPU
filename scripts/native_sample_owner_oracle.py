@@ -1197,6 +1197,69 @@ def verify_public_indexed_blend_draw(initial, returned, description, programs, c
     return command
 
 
+def verify_public_advanced_blend_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                      *, owner_profile, srgb=False, original_colors=None):
+    second = original_colors is not None
+    command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
+        owner_profile=owner_profile, samples=1, epoch=2 if second else 1)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    mask = 13 if second else 15
+    controls = (mask << 23) | (1 << 27) | 1
+    state_fields = ('version', 'blend.version', 'blend.enable', 'blend.buffers[0]', 'blend.buffers[1]',
+                    'blend.buffers[2]', 'blend.buffers[3]', 'fragment.version', 'fragment.colorMask',
+                    'fragment.sampleMode', 'rasterMask', 'tests.depthEnable', 'tests.stencilEnable')
+    state_values = tuple(field(state, sc, name) for name in state_fields)
+    require(state_values == (3, 3, 0, controls, 0, 0, 0, 4, 1, 0, 0, 0, 0),
+            f'wrong GLES advanced Multiply state: {dict(zip(state_fields, state_values))}')
+    vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
+                          field(state, sc, 'fragment.shaderPc'), vertices, vertex_offset=0)
+    colors = description['colors']
+    color = 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
+    color_format = 8 if srgb else 35
+    require(len(colors) == 1 and (not second or colors == original_colors) and
+            tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) ==
+            (1, color_format, mask, 0) and
+            get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0, 'wrong original GLES advanced blending attachment')
+    physical, size = original_gem(initial, colors[0])
+    row_bytes = 16 if srgb else 64
+    extent = 3 * 64 + row_bytes
+    view = 'FRAME_IMAGE_VIEWS0_'
+    require(size >= extent and
+            tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE',
+                                                'STORE')) == (4, 4, 64, 1, 1, 1) and
+            public_multisample_writable(space, writable, get(view + 'BASE'), get(view + 'LIMIT')) ==
+            (physical, physical + extent), 'wrong original advanced blend writable image')
+
+    # GLES Multiply uses premultiplied s*d + s*(1-da) + d*(1-sa), with source-over alpha.
+    # sRGB decodes the stored RGB bytes before each draw and re-encodes the result. Alpha is linear.
+    if srgb:
+        clear, first, final = map(bytes, ((99, 137, 71, 159), (152, 125, 105, 207), (171, 125, 109, 231)))
+    else:
+        clear = struct.pack('<4f', 0.125, 0.25, 0.0625, 0.5)
+        first = struct.pack('<4f', 0.375, 0.21875, 0.171875, 0.75)
+        final = struct.pack('<4f', 0.5, 0.21875, 0.19140625, 0.875)
+    old, new = (first, final) if second else (clear, first)
+    allowed = []
+    for row in range(4):
+        start = physical + row * 64
+        allowed.append((start, start + row_bytes))
+        actual = initial.read(start, row_bytes)
+        require(actual == old * 4, f'wrong GLES advanced Multiply input at row {row}: {actual.hex()}')
+        if returned is not None:
+            actual = returned.read(start, row_bytes)
+            require(actual == new * 4, f'wrong GLES advanced Multiply result at row {row}: {actual.hex()}')
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
+    return command
+
+
 def depth_texture_values(data, depth_bits):
     word = '<I' if depth_bits == 24 else '<H'
     mask = (1 << depth_bits) - 1

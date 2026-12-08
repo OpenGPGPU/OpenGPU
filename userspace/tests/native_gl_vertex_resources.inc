@@ -555,6 +555,7 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 
 #include "native_gl_multisample.inc"
 #include "native_gl_indexed_blend.inc"
+#include "native_gl_advanced_blend.inc"
 #include "native_gl_visibility.inc"
 
 enum { PUBLIC_FEEDBACK_BYTES = 512, PUBLIC_FEEDBACK_FIRST = 64, PUBLIC_FEEDBACK_SECOND = 320,
@@ -762,6 +763,10 @@ int main(int argc, char **argv)
         return public_indexed_blend(argv[3], strtoul(argv[2], NULL, 10), NULL);
     if (argc == 5 && !strcmp(argv[1], "--indexed-blend-live"))
         return public_indexed_blend(argv[3], strtoul(argv[2], NULL, 10), argv[4]);
+    if (argc == 4 && !strcmp(argv[1], "--advanced-blend-preflight"))
+        return public_advanced_blend(argv[2], argv[3], NULL);
+    if (argc == 5 && !strcmp(argv[1], "--advanced-blend-live"))
+        return public_advanced_blend(argv[2], argv[3], argv[4]);
     if (argc >= 2 && !strcmp(argv[1], "--multisample"))
         return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_COVERAGE_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--multisample-stencil"))
