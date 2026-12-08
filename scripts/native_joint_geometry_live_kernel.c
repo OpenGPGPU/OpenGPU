@@ -357,7 +357,8 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
         return;
     }
     live_run_record(session);
-    sample_gl_readback(session, colors, count);
+    if (count)
+        sample_gl_readback(session, colors, count);
 }
 
 void native_sample_gl_continue_draw_live(struct native_kernel_session *session, const char *directory,
