@@ -5061,20 +5061,30 @@ static int capture_native_blend(const struct pipe_rt_blend_state *rt, unsigned a
 }
 #undef NATIVE_BLEND_SHIFT
 
+static unsigned attachmentless_frame_samples(const struct opengpu_context *ctx)
+{
+    const unsigned samples = ctx->attachmentless_samples;
+    if (ctx->attachmentless_layers > 1 || (samples != 1 && samples != 2 && samples != 4))
+        return 0;
+    return samples;
+}
+
 static int capture_joint_frame(const struct opengpu_context *ctx,
     const struct opengpu_native_five_description *shader,
     const struct opengpu_native_frame_limits *limits, struct opengpu_native_joint_frame *frame,
     struct opengpu_native_joint_blend *blend_state, struct opengpu_native_tile_layout *tile)
 {
     const struct opengpu_native_fragment_metadata_v2 *fragment = &shader->fragment.metadata;
-    if (!ctx->width || !ctx->height || (ctx->dsa.depth_enabled && !ctx->zsbuf) ||
-        ctx->dsa.stencil[0].enabled || ctx->dsa.stencil[1].enabled ||
+    const unsigned attachmentless_samples = attachmentless_frame_samples(ctx);
+    if (!ctx->width || !ctx->height ||
+        (!attachmentless_samples && ((ctx->dsa.depth_enabled && !ctx->zsbuf) ||
+            ctx->dsa.stencil[0].enabled || ctx->dsa.stencil[1].enabled)) ||
         ctx->dsa.alpha_enabled || ctx->dsa.depth_bounds_test || ctx->blend.logicop_enable ||
         ctx->blend.alpha_to_coverage || ctx->blend.alpha_to_one) {
         errno = ENOTSUP;
         return -1;
     }
-    const unsigned advanced = ctx->blend.advanced_blend_func;
+    const unsigned advanced = attachmentless_samples ? 0 : ctx->blend.advanced_blend_func;
     if (advanced) {
         if (advanced < BLEND_MULTIPLY || advanced > BLEND_HSL_LUMINOSITY ||
             !opengpu_screen_joint_advanced_blend(ctx->base.screen) ||
@@ -5121,8 +5131,10 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
             },
         };
     }
-    if (!request.color_mask || (ctx->joint_sample_mask & BITFIELD_MASK(request.samples)) !=
-        BITFIELD_MASK(request.samples)) {
+    if (attachmentless_samples)
+        request.samples = attachmentless_samples;
+    if ((!request.color_mask && !attachmentless_samples) ||
+        (ctx->joint_sample_mask & BITFIELD_MASK(request.samples)) != BITFIELD_MASK(request.samples)) {
         errno = ENOTSUP;
         return -1;
     }
@@ -5744,10 +5756,9 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
         request->source_pitch[4] = frame->attachments[4].image.gem.bytes;
     }
     if (!frame->samples) {
-        const unsigned samples = ctx->attachmentless_samples;
-        if ((samples != 1 && samples != 2 && samples != 4) || ctx->attachmentless_layers > 1)
+        frame->samples = attachmentless_frame_samples(ctx);
+        if (!frame->samples)
             goto unsupported;
-        frame->samples = samples;
     }
     const bool center_coverage = frame->samples > 1 && !ctx->rast.multisample;
     if ((center_coverage && !opengpu_native_sample_center_coverage(&runtime->limits)) ||
