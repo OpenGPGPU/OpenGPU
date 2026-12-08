@@ -85,6 +85,19 @@ int main(int argc, char **argv)
         assert(fwrite(&e.frame,1,sizeof(e.frame),stdout)==sizeof(e.frame)); return 0;
     }
     assert(argc==1);
+    q = r;
+    q.color_mask = 0;
+    memset(q.attachments, 0, sizeof(q.attachments));
+    for (unsigned samples = 1; samples <= 4; samples *= 2) {
+        q.samples = samples;
+        assert(!opengpu_native_frame_encode(&q, &e));
+        assert(e.tile.used_bytes == 0 && e.tile.tile_count != 0);
+        assert((1u << e.frame.words[W(FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE)]) == samples);
+        for (unsigned i = 0; i < e.resource_count; ++i) {
+            assert(e.resources[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE);
+            assert(e.resources[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_RESOLVE);
+        }
+    }
     /* Exact surface endpoints, source/resolve independence and transient tile
      * attachments, while preserving all six typed attachment slots.
      */
