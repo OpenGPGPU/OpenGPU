@@ -444,6 +444,10 @@ def compressed_catalog_texel(stage, mip, format_set):
     slot = (0, 5, 3, 1).index(stage)
     require(0 <= format_set < COMPRESSED_FORMAT_SET_COUNT, 'invalid compression format set')
     format_id = COMPRESSED_FORMATS[(4 * format_set + slot) % len(COMPRESSED_FORMATS)]
+    return compressed_format_texel(format_id, mip)
+
+
+def compressed_format_texel(format_id, mip):
     footprint = (0, 0)
     if format_id >= 65:
         footprint = ASTC_FOOTPRINTS[(format_id - 65) // 2]

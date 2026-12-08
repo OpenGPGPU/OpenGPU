@@ -789,8 +789,10 @@ int main(int argc, char **argv)
         return public_visibility_preflight(argv[2]);
     if ((argc == 3 || argc == 4) && (!strcmp(argv[1], "--gles-astc-linear") ||
                                     !strcmp(argv[1], "--gles-astc-srgb")))
-        return public_gles_astc_matrix(argv[2], argc == 4 ? argv[3] : NULL,
-                                      !strcmp(argv[1], "--gles-astc-srgb"));
+        return public_gles_compressed_matrix(argv[2], argc == 4 ? argv[3] : NULL,
+                                             !strcmp(argv[1], "--gles-astc-srgb"), false);
+    if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--gles-etc2"))
+        return public_gles_compressed_matrix(argv[2], argc == 4 ? argv[3] : NULL, false, true);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--gles-astc"))
         return public_gles_astc(argv[2], argc == 4 ? argv[3] : NULL);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--border-textures"))
