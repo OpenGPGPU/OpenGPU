@@ -7,9 +7,6 @@
 #include "state_tracker/st_extensions.h"
 #include "opengpu_native_layered_abi.h"
 #include "native_gl_uniform_blocks.inc"
-#ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
-#include "cs_glsl_frontend.h"
-#endif
 
 enum { GL_ATTRIBUTES = 16, GL_ATTRIBUTE_OFFSET = 64, GL_COLOR_TARGETS = 4,
        GL_VARYING_SLOTS = 16, GL_EXTENDED_VIEWPORT = 8, GL_DEFAULT_VECTORS = 256 };
@@ -34,6 +31,9 @@ static const float gl_varying_positions[] = {
 static unsigned gl_color_handles[GL_COLOR_TARGETS];
 static enum gl_draw_case gl_case;
 
+#ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
+#include "native_gpu_indirect_draw.inc"
+#endif
 #include "native_gl_instancing.inc"
 
 static unsigned gl_color_targets(void)
@@ -758,6 +758,13 @@ static int public_vertex_feedback_preflight(const char *path)
 int main(int argc, char **argv)
 {
 #ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
+    if (argc == 6 && (!strcmp(argv[1], "--gpu-indirect-arrays-capture") ||
+                      !strcmp(argv[1], "--gpu-indirect-elements-capture"))) {
+        open_gpu_indirect_capture(argv[3], argv[4], argv[5]);
+        native_compute_ioctl = gpu_indirect_ioctl;
+        argv[1] = !strcmp(argv[1], "--gpu-indirect-arrays-capture") ? "--indirect-arrays" : "--indirect-elements";
+        argc = 3;
+    }
     if (argc == 3 && !strcmp(argv[1], "--indirect-command-compiler-preflight")) {
         void *program = cs_frontend_compile_buffers(argv[2], NULL);
         assert(program && !cs_frontend_shared_bytes(program) &&

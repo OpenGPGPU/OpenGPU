@@ -3444,7 +3444,7 @@ int main(int argc, char **argv)
         rendered_compute.directory = compute;
         rendered_compute.capture_only = !strcmp(argv[1], "--rendered-attachment-compute-preflight");
         rendered_compute.host = native_rendered_compute_open(argv[4]);
-        rendered_attachment_ioctl = rendered_compute_request;
+        native_compute_ioctl = rendered_compute_request;
         return sample_fixture(argv[2], argv[3], rendered_compute.capture_only ? NULL : graphics,
             SAMPLE_DRAW_MSAA_ATTACHMENT, NULL, argv[6][0] - '0');
     }

@@ -61,6 +61,10 @@ static void submit_indirect_instancing(struct pipe_context *pipe, const struct p
     pipe->draw_vbo = original_instance_draw;
     original_instance_draw = NULL;
 
+#ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
+    if (gpu_indirect.host)
+        dispatch_gpu_indirect_capture(pipe);
+#endif
     const unsigned bytes = (info->index_size ? 5u : 4u) * sizeof(uint32_t);
     struct opengpu_native_joint_view view_args = view(pipe->screen, bytes, 64);
     uint32_t *arguments = map_view(&view_args);
