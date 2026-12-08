@@ -224,6 +224,21 @@ static int public_texture_capacity(const char *path, const char *directory)
     fflush(stdout);
     assert(limit == (GLint)ARRAY_SIZE(public_texture_views) && combined >= limit && glGetError() == GL_NO_ERROR);
 
+    const char *vertex = "#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}";
+    const char *fragment =
+        "#version 300 es\n precision highp float; precision highp int; precision highp usampler2D;"
+        "uniform usampler2D images[%d]; layout(location=0) out vec4 color;"
+        "void main(){vec2 p=vec2(gl_FragCoord.x*0.25,0.5);"
+        "uint r=texture(images[0],p).r+texture(images[1],p).r+texture(images[2],p).r+texture(images[3],p).r;"
+        "uint g=texture(images[4],p).r+texture(images[5],p).r+texture(images[6],p).r+texture(images[7],p).r;"
+        "uint b=texture(images[8],p).r+texture(images[9],p).r+texture(images[10],p).r+texture(images[11],p).r;"
+        "uint a=texture(images[12],p).r+texture(images[13],p).r+texture(images[14],p).r+texture(images[15],p).r%s;"
+        "color=vec4(r,g,b,a)*(1.0/255.0);}";
+    char shader[1024];
+    int length = snprintf(shader, sizeof(shader), fragment, limit + 1, "+texture(images[16],p).r");
+    assert(length > 0 && (size_t)length < sizeof(shader));
+    glDeleteProgram(link_gl_program(vertex, shader, 1, "Too many fragment shader texture samplers"));
+
     GLuint framebuffer, textures[ARRAY_SIZE(public_texture_views)];
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
@@ -249,15 +264,9 @@ static int public_texture_capacity(const char *path, const char *directory)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     }
-    const GLuint program = link_gl_program("#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}",
-        "#version 300 es\n precision highp float; precision highp int; precision highp usampler2D;"
-        "uniform usampler2D images[16]; layout(location=0) out vec4 color;"
-        "void main(){vec2 p=vec2(gl_FragCoord.x*0.25,0.5);"
-        "uint r=texture(images[0],p).r+texture(images[1],p).r+texture(images[2],p).r+texture(images[3],p).r;"
-        "uint g=texture(images[4],p).r+texture(images[5],p).r+texture(images[6],p).r+texture(images[7],p).r;"
-        "uint b=texture(images[8],p).r+texture(images[9],p).r+texture(images[10],p).r+texture(images[11],p).r;"
-        "uint a=texture(images[12],p).r+texture(images[13],p).r+texture(images[14],p).r+texture(images[15],p).r;"
-        "color=vec4(r,g,b,a)*(1.0/255.0);}", 1, NULL);
+    length = snprintf(shader, sizeof(shader), fragment, limit, "");
+    assert(length > 0 && (size_t)length < sizeof(shader));
+    const GLuint program = link_gl_program(vertex, shader, 1, NULL);
     glUseProgram(program);
     glUniform1iv(glGetUniformLocation(program, "images[0]"), ARRAY_SIZE(units), units);
     assert(glGetError() == GL_NO_ERROR);
