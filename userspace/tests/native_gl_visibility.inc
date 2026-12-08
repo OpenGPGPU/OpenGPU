@@ -998,7 +998,7 @@ static int attachmentless_fixture_get_param(struct pipe_screen *screen, enum pip
     return cap == PIPE_CAP_FRAMEBUFFER_NO_ATTACHMENT ? 1 : visibility_screen_get_param(screen, cap);
 }
 
-static void public_attachmentless_draw(GLuint attached)
+static void public_attachmentless_draw(GLuint attached, GLuint previous_program)
 {
     typedef void (GLAPIENTRY *framebuffer_parameter_fn)(GLenum, GLenum, GLint);
     const framebuffer_parameter_fn parameter =
@@ -1015,6 +1015,9 @@ static void public_attachmentless_draw(GLuint attached)
     parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_HEIGHT, HEIGHT);
     parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_LAYERS, 1);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    const GLuint program = link_gl_program("attribute vec4 a0; void main(){gl_Position=a0;}",
+        "void main(){}", 1, NULL);
+    glUseProgram(program);
     GLuint query;
     glGenQueries(1, &query);
     for (unsigned samples = 1; samples <= 4; samples *= 2) {
@@ -1032,6 +1035,8 @@ static void public_attachmentless_draw(GLuint attached)
     }
     visibility_fixture.attachmentless_samples = 0;
     glDeleteQueries(1, &query);
+    glUseProgram(previous_program);
+    glDeleteProgram(program);
     puts("Mesa attachmentless 1x/2x/4x submissions and modeled visibility: PASS");
     glBindFramebuffer(GL_FRAMEBUFFER, attached);
     glDeleteFramebuffers(1, &framebuffer);
@@ -1161,7 +1166,7 @@ static int public_visibility_preflight(const char *path, bool attachmentless)
     pipe->destroy_query(pipe, conservative);
 
     if (attachmentless)
-        public_attachmentless_draw(framebuffer);
+        public_attachmentless_draw(framebuffer, program);
 
     public_conditional_draws(framebuffer, color, queries[0], queries[1]);
     public_srgb_texture_views(GL_TEXTURE_1D, framebuffer);
