@@ -570,6 +570,18 @@ instancing state and supplies CPU-written arguments at the Gallium
 callback. Public GLES indirect calls and GPU-written arguments still
 require device qualification.
 
+An original ESSL dispatch produced both command layouts in one guarded
+8192-byte buffer on the shared dual-CU model at `b2413f8b5`. The indexed
+command crossed the page boundary at byte 4092 and encoded a base vertex
+of −1. The independent byte oracle checked both commands and the untouched
+bytes. Compute retirement and mapping cleanup passed in 2,827 service
+cycles. The Gallium draw that consumes this GPU-written buffer remains
+pending.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --indirect-draw-args
+```
+
 The pinned Mesa GLES 3.1 profile also requires at least 128 compute
 invocations per workgroup and compute SSBOs, atomic buffers and images.
 The single-command Gallium replay leaves those public capabilities pending.
