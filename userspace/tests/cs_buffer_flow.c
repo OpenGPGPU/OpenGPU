@@ -906,9 +906,12 @@ static void first_execution(struct pipe_screen *s, struct pipe_context *p, void 
     denied = image_views[0]; denied.access = PIPE_IMAGE_ACCESS_WRITE;
     p->set_shader_images(p, PIPE_SHADER_COMPUTE, 0, 1, 0, &denied); reject_launch(p, &grid);
     p->set_shader_images(p, PIPE_SHADER_COMPUTE, 0, 1, 0, &image_views[0]);
-    /* A valid small view cannot conceal an over-window complete BO. */
-    struct pipe_resource *too_large = new_buffer(s, 4u * 1024u * 1024u + 1);
-    struct pipe_sampler_view *large_view = p->create_sampler_view(p, too_large, samplers[31]); assert(large_view);
+    /* An unaligned 4 MiB view exceeds the window after page rounding. */
+    const unsigned window_bytes = 4u * 1024u * 1024u;
+    struct pipe_resource *too_large = new_buffer(s, window_bytes + 63);
+    struct pipe_sampler_view oversized = *samplers[31];
+    oversized.u.buf.size = window_bytes;
+    struct pipe_sampler_view *large_view = p->create_sampler_view(p, too_large, &oversized); assert(large_view);
     p->set_sampler_views(p, PIPE_SHADER_COMPUTE, 31, 1, 0, false, &large_view); reject_launch(p, &grid);
     p->set_sampler_views(p, PIPE_SHADER_COMPUTE, 31, 1, 0, false, &samplers[31]);
     pipe_sampler_view_reference(&large_view, NULL); pipe_resource_reference(&too_large, NULL);

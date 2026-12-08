@@ -349,10 +349,11 @@ their declaration types; this does not add general floating-point arithmetic.
 Submission assembles all 32 textures, four SSBOs, four independent images and
 13 constant slots through the existing copied-request interfaces. Features
 28/29/30 and the original combined transports gate the required paths before
-mapping changes. Whole logical BOs retain the 4 MiB texture and 128 MiB
-SSBO/image Linux windows; a small view never conceals an oversized backing.
-Partial binding or submission failure discards the private compute namespace,
-without replaying a shader.
+mapping changes. Texture bindings have a 4 MiB Linux address window and
+SSBO/image bindings have a 128 MiB window. A buffer sampler backed by a
+larger BO maps the selected byte range of that BO. The mapping, including
+page rounding, must fit the texture window. Partial binding or submission
+failure discards the private compute namespace without replaying a shader.
 
 Within one serialized compute context, every accepted writable SSBO/image BO
 is retained until publication, including ordinary SSBO-only producers whose
