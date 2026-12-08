@@ -205,9 +205,10 @@ def owned_writable(rows, row, writable):
         require(previous <= first < end <= 1 << 32, 'invalid or overlapping synthetic writable range')
         intervals.append((first, end))
         previous = end
-    image = row['allocation'] + row['imageOffset']
-    require(any(first <= image and image + row['imageBytes'] <= end for first, end in intervals),
-            'synthetic command does not own its original image')
+    if 'attachmentlessSampleMode' not in row:
+        image = row['allocation'] + row['imageOffset']
+        require(any(first <= image and image + row['imageBytes'] <= end for first, end in intervals),
+                'synthetic command does not own its original image')
     for other in rows:
         if other is row:
             continue
@@ -221,16 +222,18 @@ def verify_guards(before, after, rows, row, writable, *, mode='normal', fault=No
     require(before.ranges == after.ranges, 'synthetic DUT replaced physical allocations')
     require(mode in GEOMETRY_MODES, 'invalid geometry preservation mode')
     intervals = owned_writable(rows, row, writable)
-    image = row['allocation'] + row['imageOffset']
-    image_end = image + row['imageBytes']
+    attachmentless = 'attachmentlessSampleMode' in row
+    require(not attachmentless or mode == 'normal', 'attachmentless guard check requires a normal draw')
     preserved = mode in (*READ_FAULT_MODES, 'write-fault', 'cancel')
     if mode == 'write-fault':
+        image = row['allocation'] + row['imageOffset']
         require(type(fault) is tuple and len(fault) == 2 and
                 fault[0] == image + WRITE_FAULT_OFFSET and fault[1] and not fault[1] & 63,
                 'geometry write fault is not the first actual frame image line')
     else:
         require(fault is None, 'unexpected geometry write fault')
     if preserved:
+        image = row['allocation'] + row['imageOffset']
         old_image, new_image = before.read(image, row['imageBytes']), after.read(image, row['imageBytes'])
         if old_image != new_image:
             offset = next(i for i, (left, right) in enumerate(zip(old_image, new_image)) if left != right)
@@ -247,6 +250,8 @@ def verify_guards(before, after, rows, row, writable, *, mode='normal', fault=No
                         address = chunk + offset
                         require(any(first <= address < end for first, end in intervals),
                                 'synthetic DUT changed a read-only byte or guard')
+    if attachmentless:
+        return
     allocation, size = row['allocation'], row['allocationBytes']
     image = allocation + row['imageOffset']
     image_end = image + row['imageBytes']
