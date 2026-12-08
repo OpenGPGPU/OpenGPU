@@ -796,7 +796,9 @@ int main(int argc, char **argv)
     if ((argc == 3 || argc == 4) && (!strcmp(argv[1], "--gles-astc") ||
                                     !strcmp(argv[1], "--gles-astc-subimage")))
         return public_gles_astc(argv[2], argc == 4 ? argv[3] : NULL,
-                               !strcmp(argv[1], "--gles-astc-subimage"));
+                               !strcmp(argv[1], "--gles-astc-subimage") ? ASTC_SUBIMAGE : ASTC_VOID_EXTENT);
+    if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--gles-astc-blocks"))
+        return public_gles_astc(argv[2], argc == 4 ? argv[3] : NULL, ASTC_BLOCK_MODES);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--border-textures"))
         return public_border_textures(argv[2], argc == 4 ? argv[3] : NULL);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--texture-capacity"))
