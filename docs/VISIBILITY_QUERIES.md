@@ -238,8 +238,11 @@ Verilator model archive. The standard 2× and 4× repeats passed on the
 source-qualified GSS6/GJP6 executor built from `00317c8fd`, with the pinned
 Mesa producer integrated on `e9a154128`. The protected draw and device
 query records agreed with Mesa's 32 and 64 samples. The controller also
-checked GNY2 retirement and observed cleanup. The 256-layer full-host
-result remains pending.
+checked GNY2 retirement and observed cleanup. The same qualified executor
+and Mesa producer replayed the 256-layer 4× ordinary draw. The device
+returned exactly 64 visible samples, and the controller verified GNY2
+retirement and observed Linux resource cleanup. The draw selected one
+raster layer in the 256-layer framebuffer.
 
 ```sh
 sbt -batch -J-Xmx4g -J-XX:ActiveProcessorCount=4 -Dopengpu.productQualification=0 \
