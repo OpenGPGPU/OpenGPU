@@ -553,6 +553,11 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
             return false;
         bindings &= ~PIPE_BIND_BLENDABLE;
     }
+    if (format == PIPE_FORMAT_X24S8_UINT)
+        return opengpu_gallium_sampled_mip_format(format, target, sample_count,
+                storage_sample_count, bindings) &&
+            opengpu_screen_joint_textures(screen) &&
+            pipe_opengpu_screen_native_packed_stencil(oscreen(screen)->gpu);
     const bool fp32_depth = opengpu_fp32_depth_format(format);
     if (fp32_depth && (!opengpu_screen_fragment_textures(screen) ||
         !pipe_opengpu_screen_native_fp32_filtering(oscreen(screen)->gpu)))

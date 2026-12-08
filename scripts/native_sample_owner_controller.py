@@ -28,7 +28,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_gallium_special_textures, verify_gl_vertex_capacity,
                                         verify_gl_depth_texture_draw, verify_public_advanced_blend_draw,
                                         verify_public_gles_astc_draw, verify_public_gles_border_draw,
-                                        verify_public_gles_texture_capacity_draw,
+                                        verify_public_gles_texture_capacity_draw, verify_public_gles_stencil_draw,
                                         verify_public_indexed_blend_draw,
                                         verify_public_multisample_draw, verify_public_attachmentless_draw,
                                         verify_public_multisample_resolve)
@@ -540,6 +540,8 @@ def main():
                       help='replay public OpenGL ES advanced Multiply through a framebuffer barrier')
     mode.add_argument('--public-gl-attachmentless', action='store_true',
                       help='replay an original attachmentless draw inside a counted query')
+    mode.add_argument('--public-gles-stencil-texture', dest='public_gles_textures', action='store_const',
+                      const='standalone stencil texture', help='verify original GLES standalone stencil texture and readback')
     mode.add_argument('--public-gles-border-textures', dest='public_gles_textures', action='store_const',
                       const='border textures',
                       help='replay normalized and unsigned integer OpenGL ES border textures')
@@ -649,6 +651,7 @@ def main():
             parser.error('public GLES textures require the shared Verilator model and their own 1x draw')
         verify_case, inputs = {
             'border textures': (verify_public_gles_border_draw, 'protected GXS2 state'),
+            'standalone stencil texture': (verify_public_gles_stencil_draw, 'the original read-only stencil texture'),
             'sixteen fragment textures': (verify_public_gles_texture_capacity_draw, 'all sixteen read-only texture views'),
             'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
             'native ASTC block modes': (partial(verify_public_gles_astc_draw, block_modes=True),

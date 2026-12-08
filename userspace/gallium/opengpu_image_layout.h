@@ -175,6 +175,8 @@ static inline bool opengpu_gallium_fragment_mip_format(enum pipe_format format, 
 
 static inline int opengpu_gallium_mip_sampler_format(enum pipe_format format)
 {
+    if (format == PIPE_FORMAT_X24S8_UINT)
+        return OPENGPU_TEXTURE_FORMAT_X24_STENCIL8;
     int native = opengpu_gallium_compressed_sampler_format(format);
     if (native < 0)
         native = opengpu_gallium_depth_texture_format(format);
@@ -263,7 +265,8 @@ static inline bool opengpu_gallium_sampled_mip_format(enum pipe_format format,
             target == PIPE_TEXTURE_CUBE || target == PIPE_TEXTURE_CUBE_ARRAY;
     return (target == PIPE_TEXTURE_CUBE_ARRAY && format == PIPE_FORMAT_R8G8B8A8_UNORM) ||
         (target == PIPE_TEXTURE_2D && format == PIPE_FORMAT_R8G8B8A8_UINT) ||
-        ((target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) && format == PIPE_FORMAT_S8_UINT) ||
+        ((target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) &&
+            (format == PIPE_FORMAT_S8_UINT || format == PIPE_FORMAT_X24S8_UINT)) ||
         opengpu_gallium_fragment_mip_format(format, target) ||
         ((target == PIPE_TEXTURE_2D_ARRAY || target == PIPE_TEXTURE_CUBE_ARRAY) &&
             format == PIPE_FORMAT_Z16_UNORM);

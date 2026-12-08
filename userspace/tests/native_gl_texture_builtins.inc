@@ -109,6 +109,110 @@ static void close_public_texture_context(struct st_manager *manager, struct st_c
     no_leaks();
 }
 
+static int submit_public_stencil_texture(unsigned long request, void *argument)
+{
+    assert(request == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *draw = argument;
+    assert(draw->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && draw->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)draw->reserved[1];
+    assert(list && list->count == 1 &&
+           (list->version == 1 || list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION));
+    const struct drm_opengpu_joint_texture_binding *entry = (const void *)(uintptr_t)list->bindings;
+    assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && !entry->unit);
+    assert(entry->view.format == OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8 ||
+           entry->view.format == OPENGPU_TEXTURE_FORMAT_X24_STENCIL8);
+    assert(entry->texels.handle && entry->view.width == 2 && entry->view.height == 2 &&
+           entry->view.level_count == 1 && entry->view.mag_filter == OPENGPU_TEXTURE_SAMPLER_MAG_NEAREST);
+    public_texture_views[0] = entry->texels;
+    public_texture_count = 1;
+    return submit_public_textured_draw(draw);
+}
+
+static int public_stencil_texture(const char *path, const char *directory)
+{
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_stencil_texture);
+    const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+    assert(extensions && strstr(extensions, "GL_OES_texture_stencil8 "));
+    if (!directory) {
+        struct pipe_screen *screen = manager.screen;
+        const struct pipe_resource template = {
+            .target = PIPE_TEXTURE_2D_ARRAY,
+            .format = PIPE_FORMAT_X24S8_UINT,
+            .width0 = 2,
+            .height0 = 2,
+            .depth0 = 1,
+            .array_size = 2,
+            .last_level = 1,
+            .bind = PIPE_BIND_SAMPLER_VIEW,
+        };
+        assert(screen->is_format_supported(screen, template.format, template.target, 1, 1, template.bind));
+        assert(!screen->is_format_supported(screen, template.format, template.target, 2, 2, template.bind));
+        assert(!screen->is_format_supported(screen, template.format, template.target, 1, 1,
+                                            PIPE_BIND_DEPTH_STENCIL));
+        struct pipe_resource *resource = screen->resource_create(screen, &template);
+        assert(resource);
+        pipe_resource_reference(&resource, NULL);
+    }
+    GLuint texture, framebuffer;
+    static const GLubyte stencil[] = {3, 7, 11, 19};
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_STENCIL_INDEX8, 2, 2, 0, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, stencil);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    assert(glGetError() == GL_NO_ERROR);
+
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    GLint bits;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT,
+                                           GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE, &bits);
+    assert(bits == 8 && glGetError() == GL_NO_ERROR);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 2);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    const GLuint buffer = bind_gl_positions(gl_positions, sizeof(gl_positions), 4 * sizeof(float), 2);
+    const GLuint program = link_gl_program("#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 300 es\n precision highp float; precision highp usampler2D;"
+        "uniform usampler2D stencilImage; layout(location=0) out vec4 color;"
+        "void main(){uint s=texelFetch(stencilImage,ivec2(gl_FragCoord.x*0.5,gl_FragCoord.y),0).r;"
+        "color=vec4(float(s)*(1.0/255.0),0.0,0.0,1.0);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "stencilImage"), 0);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[2][WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 2, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned y = 0; y < 2; ++y)
+            for (unsigned x = 0; x < WIDTH; ++x) {
+                const GLubyte expected[] = {stencil[2 * y + x / 2], 0, 0, 255};
+                assert(!memcmp(pixels[y][x], expected, sizeof(expected)));
+            }
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteBuffers(1, &buffer);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    glDeleteTextures(1, &texture);
+    close_public_texture_context(&manager, context);
+    puts(directory ? "Default OpenGL ES standalone stencil texture completed with device readback." :
+                     "Default GLES standalone stencil upload, attachment and original texture submission: PASS");
+    return 0;
+}
+
 static int public_border_textures(const char *path, const char *directory)
 {
     enum { height = 1, stride = 2048, position_bytes = 4 * sizeof(float) };
