@@ -109,6 +109,23 @@ int main(int argc,char **argv) {
   Memory memory;memory.ranges={{0x1000,0x4000,0x57}};
   SamplePeer peer(argc,argv);peer.reset();Agent agent(memory);ReplayBus<SamplePeer> bus(peer,agent,100000);
   const auto profile=probe_sample_profile(peer,agent,bus);
+  {
+    namespace fs = std::filesystem;
+    auto directory=fs::temp_directory_path();
+    const auto report=directory/"progress.json";
+    native_frame::ExecutionProgress progress(directory);
+    progress.begin("sample-peer",0,1,c.max_cycles,native_frame::progress_counters(0,bus.cycles,agent.traffic),
+      native_frame::ExecutionProgress::Clock::now()-std::chrono::seconds(16));
+    bus.monitor_progress(&progress);
+    for(unsigned n=0;n<256;++n)bus.read(GPU_REG_UCMD_STATUS);
+    bus.monitor_progress(nullptr);
+    std::ifstream stream(report);
+    const std::string published((std::istreambuf_iterator<char>(stream)),std::istreambuf_iterator<char>());
+    require(published.find("\"state\":\"running\"")!=std::string::npos &&
+      published.find("\"serviceCycles\":0,")==std::string::npos,
+      "MMIO polling did not publish advancing sample replay progress");
+    fs::remove(report);
+  }
   auto held=hold_record(peer,agent,bus,memory,c,true);
   require(held.result.gnx[2]==0x12345678 && held.result.gnx[3]==0x89abcdef &&
     held.result.append_read_bytes==UINT64_C(0x100000040),"sample receipt substituted expected raw reader/telemetry values");
