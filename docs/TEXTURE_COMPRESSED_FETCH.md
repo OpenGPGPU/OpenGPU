@@ -364,3 +364,18 @@ cycles on the dual-CU GSS6/GJP6 model at `b2413f8b5`.
 Use the public ASTC bridge setup with
 `native-gl-vertex --gles-astc-subimage {ipc}/profile.bin {ipc}` and run the
 controller with `--public-gles-astc-subimage`.
+
+## Public GLES ASTC general and rejected blocks
+
+One original 16×4 ASTC 4×4 texture contains two general LDR CEM 12 blocks,
+a zero header and an HDR void-extent block. A 4×1 draw samples one texel
+from each block. The independent oracle verified the original compressed
+bytes and read-only view, both decoded LDR colors and opaque magenta from
+both rejected blocks. GLES readback, GNY2 retirement and acknowledged
+context cleanup passed in 41,334 service cycles on the assertion-enabled
+dual-CU GSS6/GJP6 model at `b2413f8b5`. The replay used producer source
+`bb769028b`.
+
+Use the public ASTC bridge setup with
+`native-gl-vertex --gles-astc-blocks {ipc}/profile.bin {ipc}` and run the
+controller with `--public-gles-astc-blocks`.
