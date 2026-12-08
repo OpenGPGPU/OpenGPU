@@ -579,6 +579,8 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
             args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES;
             if (gpu->hw.native_fragment_sampler_arrays)
                 args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS;
+            if (gpu->hw.native_interleaved_multisample)
+                args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_INTERLEAVED_MULTISAMPLE;
         }
         if (gpu->hw.native_screen_linear)
             args->value |= OPENGPU_DRIVER_FEATURE_NATIVE_SCREEN_LINEAR;

@@ -670,6 +670,8 @@ int opengpu_hw_init(struct opengpu_device *gpu, struct platform_device *pdev)
         gpu->hw.native_fp32_filtering = features & OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FP32_FILTERING;
         gpu->hw.native_fragment_sampler_arrays = features &
             OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FRAGMENT_SAMPLER_ARRAYS;
+        gpu->hw.native_interleaved_multisample = features &
+            OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_INTERLEAVED_MULTISAMPLE;
     }
     if (!opengpu_read_visibility_query_features(
             of_property_read_bool(pdev->dev.of_node, "opengpu,gqv1"),

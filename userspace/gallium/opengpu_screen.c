@@ -522,9 +522,9 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
     if (fp32_depth && (!opengpu_screen_fragment_textures(screen) ||
         !pipe_opengpu_screen_native_fp32_filtering(oscreen(screen)->gpu)))
         return false;
-    if ((bindings & PIPE_BIND_DEPTH_STENCIL) &&
+    if (sample_count <= 1 && storage_sample_count <= 1 && (bindings & PIPE_BIND_DEPTH_STENCIL) &&
         (format == PIPE_FORMAT_Z16_UNORM ||
-         (fp32_depth && sample_count <= 1 && storage_sample_count <= 1) ||
+         fp32_depth ||
          (opengpu_gallium_depth_texture_format(format) >= 0 &&
           (target == PIPE_TEXTURE_1D || opengpu_gallium_layer_attachment_target(target) ||
            (target == PIPE_TEXTURE_2D && (bindings & PIPE_BIND_SAMPLER_VIEW))))))
@@ -547,10 +547,16 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
         const unsigned binding = opengpu_native_depth_format(format) >= 0 ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET;
         unsigned samples = sample_count ? sample_count : 1;
         unsigned storage = storage_sample_count ? storage_sample_count : 1;
-        return target == PIPE_TEXTURE_2D &&
-            (bindings & binding) && !(bindings & ~(binding | PIPE_BIND_LINEAR)) &&
-            (samples == 1 || samples == 2 || samples == 4) &&
-            samples == storage && samples <= limits->samples;
+        if (!(bindings & binding) || (samples != 1 && samples != 2 && samples != 4) ||
+            samples != storage || samples > limits->samples)
+            return false;
+        if (samples > 1 && (bindings & PIPE_BIND_SAMPLER_VIEW))
+            return (target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) &&
+                !(bindings & ~(binding | PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR)) &&
+                opengpu_screen_fragment_textures(screen) &&
+                pipe_opengpu_screen_native_interleaved_multisample(oscreen(screen)->gpu) &&
+                opengpu_gallium_mip_sampler_format(format) >= 0;
+        return target == PIPE_TEXTURE_2D && !(bindings & ~(binding | PIPE_BIND_LINEAR));
     }
 #endif
     if (sample_count > 1 || storage_sample_count > 1)
@@ -625,19 +631,24 @@ static bool native_attachment_layout(struct pipe_screen *screen, const struct pi
             templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
         !templ->width0 || templ->width0 > limits->width ||
         !templ->height0 || templ->height0 > limits->height ||
-        templ->last_level || templ->depth0 != 1 || templ->array_size != 1)
+        templ->last_level || templ->depth0 != 1 || !templ->array_size ||
+        (templ->target == PIPE_TEXTURE_2D_ARRAY ? templ->array_size > OPENGPU_GALLIUM_TEXTURE_ARRAY_LAYERS :
+            templ->array_size != 1))
         return false;
     unsigned samples = templ->nr_samples ? templ->nr_samples : 1;
     unsigned pixel_bytes = util_format_get_blocksize(templ->format) * samples;
     unsigned pitch = align_cacheline(templ->width0 * pixel_bytes);
-    uint64_t bytes = (uint64_t)pitch * templ->height0;
-    if (bytes > UINT32_MAX)
+    const bool sampled = samples > 1 && (templ->bind & PIPE_BIND_SAMPLER_VIEW);
+    const uint64_t layer_bytes = (uint64_t)pitch * templ->height0;
+    const uint64_t bytes = layer_bytes * templ->array_size;
+    if (bytes > (sampled ? 128u * 1024u * 1024u : UINT32_MAX))
         return false;
     *image = (struct opengpu_image_layout){
-        .bytes = bytes, .format = format,
+        .bytes = bytes, .format = sampled ? (unsigned)opengpu_gallium_mip_sampler_format(templ->format) : format,
+        .target = sampled ? opengpu_gallium_multisample_target(templ->target) : OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D,
         .block_bytes = pixel_bytes, .levels = 1,
         .level = {{.width = templ->width0, .height = templ->height0, .depth = 1,
-                   .layers = 1, .planes = 1, .row_pitch = pitch, .plane_pitch = bytes}},
+                   .layers = templ->array_size, .planes = templ->array_size, .row_pitch = pitch, .plane_pitch = layer_bytes}},
     };
     return true;
 }

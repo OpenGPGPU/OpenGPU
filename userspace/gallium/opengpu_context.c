@@ -2788,7 +2788,9 @@ static struct pipe_surface *create_surface(struct pipe_context *ctx,
     mip_attachment = (image->joint_depth && opengpu_gallium_depth_texture_format(resource->format) >= 0) ||
         (image->joint_color && opengpu_gallium_color_texture_attachment_format(resource->format,
             resource->target, resource->nr_samples, resource->nr_storage_samples, resource->bind));
-    layer_attachment = mip_attachment && opengpu_gallium_layer_attachment_target(resource->target) &&
+    layer_attachment = (mip_attachment || (native_attachment &&
+        image->image.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY)) &&
+        opengpu_gallium_layer_attachment_target(resource->target) &&
         templ->u.tex.level < image->image.levels &&
         templ->u.tex.first_layer < image->image.level[templ->u.tex.level].planes;
 #endif
@@ -5243,11 +5245,14 @@ static bool capture_joint_sampler(const struct pipe_sampler_state *state, bool s
     return true;
 }
 
-static bool joint_multisample_view(const struct pipe_resource *texture, const struct pipe_sampler_view *view)
+static bool joint_multisample_view(struct pipe_resource *texture, const struct pipe_sampler_view *view)
 {
+    const struct opengpu_resource *resource = opengpu_resource(texture);
+    const bool attachment = (resource->joint_color || resource->joint_depth) &&
+        resource->image.target == opengpu_gallium_multisample_target(texture->target);
     return view && view->target == texture->target && view->format == texture->format &&
-        opengpu_gallium_sampled_multisample_format(texture->format, texture->target, texture->nr_samples,
-            texture->nr_storage_samples, texture->bind) &&
+        (attachment || opengpu_gallium_sampled_multisample_format(texture->format, texture->target,
+            texture->nr_samples, texture->nr_storage_samples, texture->bind)) &&
         !view->u.tex.first_level && !view->u.tex.last_level &&
         view->u.tex.first_layer <= view->u.tex.last_layer && view->u.tex.last_layer < texture->array_size &&
         joint_sampler_swizzle(view);
@@ -5344,13 +5349,15 @@ static bool capture_joint_multisample(const struct pipe_sampler_view *view, unsi
     struct opengpu_native_joint_texture_binding *binding)
 {
     struct pipe_resource *texture = view->texture;
-    const struct opengpu_image_layout *image = &opengpu_resource(texture)->image;
+    const struct opengpu_resource *resource = opengpu_resource(texture);
+    const struct opengpu_image_layout *image = &resource->image;
     if (!joint_multisample_view(texture, view) || image->levels != 1 || image->target != target)
         return false;
     const struct opengpu_image_level *level = &image->level[0];
     const unsigned samples = texture->nr_samples;
     const unsigned layers = view->u.tex.last_layer - view->u.tex.first_layer + 1;
-    const unsigned sample_pitch = level->plane_pitch / samples;
+    const bool attachment = resource->joint_color || resource->joint_depth;
+    const unsigned sample_pitch = attachment ? 0 : level->plane_pitch / samples;
     const uint64_t offset = (uint64_t)view->u.tex.first_layer * level->plane_pitch;
     const uint64_t extent = (uint64_t)(layers - 1) * level->plane_pitch +
         (uint64_t)(samples - 1) * sample_pitch + (uint64_t)(level->height - 1) * level->row_pitch +
@@ -5363,7 +5370,7 @@ static bool capture_joint_multisample(const struct pipe_sampler_view *view, unsi
         .levels = {{.width = level->width, .height = level->height, .depth = 1, .layers = layers,
             .row_pitch = level->row_pitch, .sample_pitch = sample_pitch, .samples = samples,
             .layer_pitch = target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY ? level->plane_pitch : 0,
-            .block_bytes = image->block_bytes}},
+            .block_bytes = util_format_get_blocksize(view->format)}},
     };
     return true;
 }
@@ -5441,8 +5448,7 @@ static int capture_sample_textures(const struct opengpu_context *ctx,
         if (expected == PIPE_BUFFER)
             target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER;
         else if (samplers->multisample & bit)
-            target = expected == PIPE_TEXTURE_2D ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS :
-                OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY;
+            target = opengpu_gallium_multisample_target(expected);
         if (!view || view->target != expected || !joint_texture_binding(ctx, PIPE_SHADER_FRAGMENT, slot, slot,
                 target, samplers->shadows & bit, &binding)) {
             free(entries);
@@ -7535,7 +7541,9 @@ static struct pipe_sampler_view *create_sampler_view(
         }
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     } else if (texture->nr_samples > 1) {
-        if (!octx(pipe)->joint_textures || !joint_multisample_view(texture, templ)) {
+        const bool interleaved = octx(pipe)->fragment_textures &&
+            pipe_opengpu_screen_native_interleaved_multisample(opengpu_screen_gpu(pipe->screen));
+        if ((!octx(pipe)->joint_textures && !interleaved) || !joint_multisample_view(texture, templ)) {
             errno = ENOTSUP;
             return NULL;
         }

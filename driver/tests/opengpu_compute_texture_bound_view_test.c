@@ -146,6 +146,28 @@ int main(void)
             ms_image.max_level = 1;
             assert(!opengpu_compute_texture_bound_view(&out,out_levels,2,&ms_image,NULL,&ms_level,1,0x10000,extent));
             ms_image.max_level = 0;
+
+            const u32 row_bytes = 8 * sample_count;
+            const u32 layer_span = 64 + row_bytes;
+            ms_level.row_pitch = 64;
+            ms_level.layer_pitch = array ? 128 : 0;
+            ms_level.sample_pitch = 0;
+            const u32 interleaved_extent = layer_span + ms_level.layer_pitch;
+            assert(opengpu_compute_texture_bound_view(&out,out_levels,2,&ms_image,NULL,&ms_level,1,
+                0x10000,interleaved_extent));
+            assert(opengpu_encode_compute_texture_level(words,out_levels));
+            assert(words[OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_SAMPLES_WORD] == sample_count);
+            assert(!words[OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_SAMPLEPITCH_WORD]);
+            assert(opengpu_build_compute_texture_tables(table,sizeof(table),0x8000,7,11,13,&out,1));
+            assert(!opengpu_compute_texture_bound_view(&out,out_levels,2,&ms_image,NULL,&ms_level,1,
+                0x10000,interleaved_extent - 1));
+            ms_level.row_pitch = row_bytes - 1;
+            assert(!opengpu_compute_texture_bound_view(&out,out_levels,2,&ms_image,NULL,&ms_level,1,
+                0x10000,interleaved_extent));
+            ms_level.row_pitch = 64;
+            ms_level.layer_pitch = array ? layer_span - 1 : 64;
+            assert(!opengpu_compute_texture_bound_view(&out,out_levels,2,&ms_image,NULL,&ms_level,1,
+                0x10000,interleaved_extent));
         }
     }
 

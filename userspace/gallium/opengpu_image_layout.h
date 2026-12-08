@@ -76,6 +76,12 @@ static inline int opengpu_gallium_depth_texture_format(enum pipe_format format)
 #include "opengpu_compute_texture_format_info.h"
 #include "opengpu_texture_image_level_abi.h"
 
+static inline unsigned opengpu_gallium_multisample_target(enum pipe_texture_target target)
+{
+    return target == PIPE_TEXTURE_2D_ARRAY ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY :
+        OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS;
+}
+
 static inline bool opengpu_gallium_sampled_multisample_format(enum pipe_format format,
     enum pipe_texture_target target, unsigned samples, unsigned storage_samples, unsigned bindings)
 {
@@ -100,8 +106,7 @@ static inline bool opengpu_gallium_sampled_multisample_layout(const struct pipe_
         return false;
     *out = (struct opengpu_image_layout){
         .bytes = bytes, .format = OPENGPU_TEXTURE_FORMAT_RGBA8, .block_bytes = texel_bytes,
-        .target = r->target == PIPE_TEXTURE_2D ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS :
-            OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY,
+        .target = opengpu_gallium_multisample_target(r->target),
         .levels = 1,
         .level = {{.width = r->width0, .height = r->height0, .depth = 1, .layers = r->array_size,
             .planes = r->array_size, .row_pitch = row_pitch, .plane_pitch = layer_pitch}},

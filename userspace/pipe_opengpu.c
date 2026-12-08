@@ -275,6 +275,12 @@ int pipe_opengpu_screen_native_fragment_sampler_arrays(const struct pipe_opengpu
         (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS);
 }
 
+int pipe_opengpu_screen_native_interleaved_multisample(const struct pipe_opengpu_screen *screen)
+{
+    return pipe_opengpu_screen_native_fragment_textures(screen) &&
+        (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_INTERLEAVED_MULTISAMPLE);
+}
+
 int pipe_opengpu_screen_native_screen_linear(const struct pipe_opengpu_screen *screen)
 {
     return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_SCREEN_LINEAR);

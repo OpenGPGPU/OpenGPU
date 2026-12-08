@@ -42,7 +42,9 @@ class TextureImageLevelView extends Bundle {
   /** Block footprint for non-4x4 codecs; both zero for packed and 4x4 views. */
   val blockWidth = UInt(4.W); val blockHeight = UInt(4.W)
 
-  /** Multisample texel-fetch contract: 0 selects a single-sample view. */
+  /** A zero sample count selects a single-sample view. Multisample views with a zero sample pitch store samples
+    * consecutively within each texel. A positive pitch gives the byte stride between sample planes.
+    */
   val samples = UInt(3.W); val samplePitch = UInt(32.W)
 
   /** Buffer-only fields. Dimensions are one and all pitches are zero. The range may contain an incomplete final texel;
@@ -86,9 +88,9 @@ class TextureImageAddressUnit(
     val tag = UInt(32.W); val level = UInt(4.W); val target = UInt(3.W)
     val allocationBase = UInt(32.W); val allocationLimit = UInt(33.W); val base = UInt(32.W)
     val rowPitch = UInt(33.W); val slicePitch = UInt(33.W); val layerPitch = UInt(33.W); val samplePitch = UInt(33.W)
-    val rowBytes = UInt(19.W); val lastRow = UInt(47.W); val lastSlice = UInt(47.W); val lastLayer = UInt(49.W)
+    val rowBytes = UInt(21.W); val lastRow = UInt(47.W); val lastSlice = UInt(47.W); val lastLayer = UInt(49.W)
     val lastSample = UInt(49.W); val sampleOffset = UInt(49.W); val samples = UInt(3.W)
-    val column = UInt(19.W); val row = UInt(47.W); val slice = UInt(47.W); val layer = UInt(49.W)
+    val column = UInt(21.W); val row = UInt(47.W); val slice = UInt(47.W); val layer = UInt(49.W)
     val bufferTexels = UInt(32.W); val bufferBytes = UInt(33.W)
     val bufferSpan = UInt(37.W); val bufferColumn = UInt(37.W)
     val bytes = UInt(5.W); val blockX = UInt(4.W); val blockY = UInt(4.W)
@@ -98,7 +100,7 @@ class TextureImageAddressUnit(
     val tag = UInt(32.W); val level = UInt(4.W); val target = UInt(3.W); val invalid = Bool();
     val badCoordinate = Bool()
     val base = UInt(32.W); val allocationBase = UInt(32.W); val allocationLimit = UInt(33.W)
-    val rowPitch = UInt(33.W); val rowBytes = UInt(19.W); val planePitch = UInt(33.W); val needsPlanePitch = Bool()
+    val rowPitch = UInt(33.W); val rowBytes = UInt(21.W); val planePitch = UInt(33.W); val needsPlanePitch = Bool()
     val samplePitch = UInt(33.W); val samples = UInt(3.W)
     val planeSpan = UInt(64.W); val levelEnd = UInt(64.W); val address = UInt(64.W); val selectedEnd = UInt(64.W)
     val bytes = UInt(5.W); val blockX = UInt(4.W); val blockY = UInt(4.W)
@@ -184,8 +186,7 @@ class TextureImageAddressUnit(
       .reduce(_ || _)
   private val msShape = Mux(
     msaa,
-    (incoming.samples === 2.U || incoming.samples === 4.U) && incoming.samplePitch =/= 0.U &&
-      incoming.level === 0.U && !incoming.block4x4,
+    (incoming.samples === 2.U || incoming.samples === 4.U) && incoming.level === 0.U && !blocked,
     incoming.samples === 0.U && incoming.samplePitch === 0.U
   )
   operands.invalid := incoming.target > TextureImageTarget.array2DMS.U || !msShape || !blockCanonical ||
@@ -215,6 +216,9 @@ class TextureImageAddressUnit(
   multiply.valid := prepare.valid; prepare.ready := multiply.ready
   private val q = prepare.bits.request; private val v = q.view; private val a = multiply.bits;
   private val coefficients = prepare.bits
+  private val interleaved = v.samples =/= 0.U && v.samplePitch === 0.U
+  private val columnBytes = Mux(interleaved, Mux(v.samples === 4.U, v.blockBytes << 2, v.blockBytes << 1), v.blockBytes)
+  private val selectedSamplePitch = Mux(interleaved, v.blockBytes, v.samplePitch)
   private val pitchOperands = Seq(
     coefficients.rowsMinusOne -> v.rowPitch,
     coefficients.slicesMinusOne -> v.slicePitch,
@@ -223,15 +227,15 @@ class TextureImageAddressUnit(
     coefficients.row -> v.rowPitch,
     coefficients.slice -> v.slicePitch,
     coefficients.layer -> v.layerPitch,
-    coefficients.sample -> v.samplePitch
+    coefficients.sample -> selectedSamplePitch
   )
   a.invalid := coefficients.invalid; a.badCoordinate := coefficients.badCoordinate
   a.tag := q.tag; a.level := v.level; a.target := v.target; a.allocationBase := v.allocationBase
   a.allocationLimit := v.allocationLimit; a.base := v.base
   a.rowPitch := v.rowPitch; a.slicePitch := v.slicePitch; a.layerPitch := v.layerPitch
   a.samplePitch := v.samplePitch; a.samples := v.samples
-  a.rowBytes := coefficients.columns * v.blockBytes
-  a.column := coefficients.column * v.blockBytes
+  a.rowBytes := coefficients.columns * columnBytes
+  a.column := coefficients.column * columnBytes
   a.bufferTexels := v.bufferTexels; a.bufferBytes := v.bufferBytes
   a.bufferSpan := v.bufferTexels * v.blockBytes; a.bufferColumn := q.x * v.blockBytes
   productFields(a).zip(pitchOperands).foreach { case (field, (coefficient, pitch)) =>
@@ -315,7 +319,7 @@ class TextureImageAddressUnit(
     a.bytes := b.bytes; a.blockX := b.blockX; a.blockY := b.blockY
     val summed = Queue(sum, 1, pipe = true, flow = false); val q = summed.bits
     finish.valid := summed.valid; summed.ready := finish.ready
-    val msaaBounds = (q.target === TextureImageTarget.image2DMS.U || q.target === TextureImageTarget.array2DMS.U) &&
+    val msaaBounds = q.samplePitch =/= 0.U &&
       (q.samplePitch < q.planeSpan || (q.target === TextureImageTarget.array2DMS.U &&
         q.planePitch < q.samplePitch.pad(64) * q.samples.pad(64)))
     val badBounds = msaaBounds || q.rowPitch < q.rowBytes || (q.needsPlanePitch && q.planePitch < q.planeSpan) ||
@@ -359,7 +363,7 @@ class TextureImageAddressUnit(
         b.target === TextureImageTarget.cubeArray.U ||
         b.target === TextureImageTarget.array2DMS.U) && b.layerPitch < planeSpan
     )
-    val msaaBounds = (b.target === TextureImageTarget.image2DMS.U || b.target === TextureImageTarget.array2DMS.U) &&
+    val msaaBounds = b.samplePitch =/= 0.U &&
       (b.samplePitch < planeSpan || (b.target === TextureImageTarget.array2DMS.U &&
         b.layerPitch < b.samplePitch.pad(64) * b.samples.pad(64)))
     val badBounds =

@@ -48,7 +48,8 @@ struct joint_texture_capture {
     bool uses_astc;
 };
 
-static int joint_capture_textures(u64 pointer, bool direct_fragment, struct joint_texture_capture **out);
+static int joint_capture_textures(u64 pointer, bool direct_fragment, bool interleaved_multisample,
+    struct joint_texture_capture **out);
 static int joint_retain_textures(struct native_sources *sources, const struct joint_texture_capture *capture);
 
 struct opengpu_joint_feedback_object {
@@ -572,7 +573,7 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     if(layered)source.completion=((const struct drm_opengpu_native_completion_view *)records[6])->view;
     if(texture_pointer){
         if(!gpu->hw.native_sample_transport){ret=-EOPNOTSUPP;goto out;}
-        ret=joint_capture_textures(texture_pointer,true,&textures);
+        ret=joint_capture_textures(texture_pointer,true,gpu->hw.native_interleaved_multisample,&textures);
         if(ret)goto out;
         if(textures->uses_astc && !gpu->hw.native_compressed_texture_formats){ret=-EOPNOTSUPP;goto out;}
         source.fragment_textures=&textures->source;
@@ -1049,7 +1050,8 @@ static int joint_collect_sources(struct native_sources *sources,
 
 static int joint_texture_binding(const struct drm_opengpu_joint_texture_binding *input,
     const struct drm_opengpu_joint_texture_binding_v2 *color,
-    struct opengpu_six_stage_texture_binding_source *binding, struct opengpu_compute_texture_level_config *levels)
+    struct opengpu_six_stage_texture_binding_source *binding, struct opengpu_compute_texture_level_config *levels,
+    bool interleaved_multisample)
 {
     const struct drm_opengpu_compute_texture_view *view = &input->view;
     bool buffer = view->target == OPENGPU_TEXTURE_BUFFER_TARGET;
@@ -1099,6 +1101,8 @@ static int joint_texture_binding(const struct drm_opengpu_joint_texture_binding 
             (multisample ? level->sample_pitch > 0xffffffffu : level->pad != 0) ||
             (level->flags & ~OPENGPU_COMPUTE_TEXTURE_LEVEL_BLOCK_4X4))
             return -EINVAL;
+        if (multisample && !level->sample_pitch && !interleaved_multisample)
+            return -EOPNOTSUPP;
         levels[i] = (struct opengpu_compute_texture_level_config) {
             .target = view->target, .level = level->level, .base = (u32)level->offset,
             .width = buffer ? 1u : level->width, .height = level->height,
@@ -1116,7 +1120,8 @@ static int joint_texture_binding(const struct drm_opengpu_joint_texture_binding 
     return 0;
 }
 
-static int joint_capture_textures(u64 pointer, bool direct_fragment, struct joint_texture_capture **out)
+static int joint_capture_textures(u64 pointer, bool direct_fragment, bool interleaved_multisample,
+    struct joint_texture_capture **out)
 {
     struct drm_opengpu_joint_texture_bindings *list;
     void *bindings;
@@ -1170,7 +1175,8 @@ static int joint_capture_textures(u64 pointer, bool direct_fragment, struct join
             ret = -EINVAL;
             goto free_capture;
         }
-        ret = joint_texture_binding(input, color, &capture->bindings[stage][slot], capture->levels[i]);
+        ret = joint_texture_binding(input, color, &capture->bindings[stage][slot], capture->levels[i],
+                                    interleaved_multisample);
         if (ret)
             goto free_capture;
         map->units[slot] = unit;
@@ -1277,7 +1283,7 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
         if (!captured.range_count)
             return -EINVAL;
         u64 texture_list = (u64)geometry_args->feedback_id | ((u64)geometry_args->feedback_flags << 32);
-        ret = joint_capture_textures(texture_list, false, &textures);
+        ret = joint_capture_textures(texture_list, false, gpu->hw.native_interleaved_multisample, &textures);
         if (ret)
             return ret;
         if (textures->uses_astc && !gpu->hw.native_compressed_texture_formats) {

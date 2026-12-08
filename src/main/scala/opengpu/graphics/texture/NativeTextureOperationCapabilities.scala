@@ -13,7 +13,8 @@ object NativeTextureOperationCapabilities {
   private val fixedDepthFiltering = BigInt(64)
   private val fp32Filtering = BigInt(128)
   private val fragmentSamplerArrays = BigInt(256)
-  val features = BigInt(0x3f) | fixedDepthFiltering | fp32Filtering
+  private val interleavedMultisample = BigInt(512)
+  val features = BigInt(0x3f) | fixedDepthFiltering | fp32Filtering | interleavedMultisample
   val offsetRange = BigInt("0007fff8", 16) // Signed16-bit minimum and maximum: -8,+7.
   val words: Seq[BigInt] = Seq(
     magic,
@@ -71,6 +72,7 @@ object NativeTextureOperationCapabilities {
     "TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING" -> s"${fixedDepthFiltering}u",
     "TEXTURE_OPERATION_CAP_FP32_FILTERING" -> s"${fp32Filtering}u",
     "TEXTURE_OPERATION_CAP_FRAGMENT_SAMPLER_ARRAYS" -> s"${fragmentSamplerArrays}u",
+    "TEXTURE_OPERATION_CAP_INTERLEAVED_MULTISAMPLE" -> s"${interleavedMultisample}u",
     "TEXTURE_OPERATION_LOD_AUTOMATIC" -> "0u",
     "TEXTURE_OPERATION_LOD_EXPLICIT" -> "1u",
     "TEXTURE_OPERATION_LOD_GRADIENT" -> "2u",

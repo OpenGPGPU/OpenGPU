@@ -79,6 +79,7 @@ class TextureImageAddressUnitSpec extends AnyFlatSpec {
     val v = q.view; val array = v.target == 1; val cube = v.target == 2; val volume = v.target == 3;
     val cubeArray = v.target == 4
     val msaa = v.target == 6 || v.target == 7; val msArray = v.target == 7
+    val interleaved = msaa && v.samplePitch == 0
     val layered = array || cube || cubeArray || msArray; val squareCube = cube || cubeArray
     val cubePlanes = BigInt(v.layers) * TextureImageTarget.cubeFaces
     val badShape = v.width < 1 || v.height < 1 || v.depth < 1 || v.layers < 1 ||
@@ -93,7 +94,7 @@ class TextureImageAddressUnitSpec extends AnyFlatSpec {
       else v.blockW == 0 && v.blockH == 0
     val badEncoding = if (blocked) !Set(8, 16)(v.bytes) else !Set(1, 2, 3, 4, 6, 8, 12, 16)(v.bytes)
     val msShape =
-      if (msaa) (v.samples == 2 || v.samples == 4) && v.samplePitch > 0 && v.level == 0 && !v.block
+      if (msaa) (v.samples == 2 || v.samples == 4) && v.level == 0 && !blocked
       else v.samples == 0 && v.samplePitch == 0
     val invalid =
       v.target < 0 || v.target > 7 || badShape || badEncoding || !blockCanonical || !msShape || v.bufferTexels != 0 || v.bufferBytes != 0 ||
@@ -105,7 +106,8 @@ class TextureImageAddressUnitSpec extends AnyFlatSpec {
     val blockW = if (v.block) 4 else if (blocked) v.blockW else 1
     val blockH = if (v.block) 4 else if (blocked) v.blockH else 1
     val columns = (v.width + blockW - 1) / blockW; val rows = (v.height + blockH - 1) / blockH
-    val rowBytes = BigInt(columns) * v.bytes
+    val pixelBytes = v.bytes * (if (interleaved) v.samples else 1)
+    val rowBytes = BigInt(columns) * pixelBytes
     val planeSpan = BigInt(rows - 1) * v.rowPitch + rowBytes
     val lastSample = if (msaa) BigInt(v.samples - 1) * v.samplePitch else BigInt(0)
     val lastPlane =
@@ -120,10 +122,11 @@ class TextureImageAddressUnitSpec extends AnyFlatSpec {
       else if (array || msArray) q.layer
       else if (cube) BigInt(q.face)
       else BigInt(0)
-    val offset = (q.x / blockW) * v.bytes + (q.y / blockH) * v.rowPitch +
+    val offset = (q.x / blockW) * pixelBytes + (q.y / blockH) * v.rowPitch +
       (if (volume) q.z * v.slicePitch else BigInt(0)) + planeIndex * v.layerPitch +
-      (if (msaa) BigInt(q.sample) * v.samplePitch else BigInt(0))
-    val msBounds = msaa && (v.samplePitch < planeSpan || (msArray && v.layerPitch < v.samplePitch * v.samples))
+      (if (interleaved) BigInt(q.sample) * v.bytes else if (msaa) BigInt(q.sample) * v.samplePitch else BigInt(0))
+    val msBounds = msaa && !interleaved &&
+      (v.samplePitch < planeSpan || (msArray && v.layerPitch < v.samplePitch * v.samples))
     val bounds = msBounds || v.rowPitch < rowBytes || (volume && v.slicePitch < planeSpan) ||
       (layered && v.layerPitch < planeSpan) || v.allocationBase >= v.allocationLimit ||
       v.allocationLimit > addressSpace || v.base < v.allocationBase || end > v.allocationLimit ||
@@ -592,6 +595,43 @@ class TextureImageAddressUnitSpec extends AnyFlatSpec {
       info("IMAGE_ADDRESS_MSAA samples2x4=true samplePlanePitch=true arrayLayers=true sampleBounds=true")
     }
   }
+  for (pipelined <- Seq(false, true))
+    it should s"address interleaved multisample attachments and reject short bounds pipelined=$pipelined" in {
+      simulate(new TextureImageAddressUnit(pipelineBounds = pipelined, pipelineProducts = pipelined)) { d =>
+        initialize(d)
+        for (samples <- Seq(2, 4)) {
+          val rowBytes = 3 * samples * 4
+          val planeSpan = 64 + rowBytes
+          val frame = View(
+            target = 6,
+            width = 3,
+            height = 2,
+            rowPitch = 64,
+            samples = samples,
+            allocationLimit = 0x103b + planeSpan
+          )
+          val array = frame.copy(target = 7, layers = 2, layerPitch = 128, allocationLimit = 0x103b + 128 + planeSpan)
+          val requests = for {
+            view <- Seq(frame, array)
+            layer <- 0 until view.layers
+            sample <- 0 until samples
+            x <- Seq(0, 2)
+            y <- Seq(0, 1)
+          } yield Request(view, x = x, y = y, layer = layer, sample = sample)
+          sequential(
+            d,
+            requests ++ Seq(
+              Request(frame.copy(rowPitch = rowBytes - 1)),
+              Request(array.copy(layerPitch = planeSpan - 1)),
+              Request(array.copy(allocationLimit = array.allocationLimit - 1)),
+              Request(frame, sample = samples),
+              Request(array, layer = 2),
+              Request(array, x = BigInt(1) << 31)
+            )
+          )
+        }
+      }
+    }
   it should "address buffer ranges beyond image dimensions with full count products and exclusive 4GiB ends" in {
     simulate(new TextureImageAddressUnit(pipelineBounds = true, pipelineProducts = true)) { d =>
       initialize(d)
