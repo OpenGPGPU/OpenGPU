@@ -876,7 +876,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     indexed_blend = row.get('indexedBlend', False)
     advanced_blend = row.get('advancedBlend')
     varying_capacity = row.get('varyingCapacity', False)
-    attachment_version = 2 if indexed_blend or advanced_blend or row.get('checkedTextures', False) else 1
+    attachmentless = 'attachmentlessSampleMode' in row
+    attachment_version = 2 if attachmentless or indexed_blend or advanced_blend or row.get('checkedTextures', False) else 1
     center = -0.25 if pixel_mask else -0.375
 
     def read(address, count, permission=3):
@@ -1052,7 +1053,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     geometry = words(job[37] + 64, 256)
     require(geometry[:8] == (0, 0, domain, 0, *identity, 0), 'wrong geometry attachment for original invocation')
     compressed_fragment_line = None
-    if indexed_blend or advanced_blend:
+    if attachmentless or indexed_blend or advanced_blend:
         require(not any(geometry[181:211]) and not any(geometry[226:256]),
                 'original untextured fixture acquired unexpected stage texture bindings')
     elif attachment_version == 2:
@@ -1071,9 +1072,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
                 tuple(zip(gng[96:232:2], gng[97:232:2])) == tuple(sources),
                 'linked GS/FS interface lost a flat component, position word or the location 14 gap')
     frame = words(job[21], 512)
-    attachmentless = 'attachmentlessSampleMode' in row
     sample_mode = row.get('attachmentlessSampleMode', 2 if pixel_mask else 0)
-    tile_log2 = 4 if advanced_blend else 3
+    tile_log2 = 4 if attachmentless or advanced_blend else 3
     require(frame[0] == 0x474e4601 and frame[64:67] == (4, 4, tile_log2) and
             frame[110] == sample_mode and frame[299] == 2,
             'published frame changed the original viewport or layout')
