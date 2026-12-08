@@ -1017,7 +1017,8 @@ static int wait_public_attachmentless(unsigned handle, int *status)
     return 0;
 }
 
-static void public_attachmentless_draw(GLuint attached, GLuint previous_program)
+static void public_attachmentless_draw(GLuint attached, GLuint previous_program,
+                                      unsigned live_layers, unsigned live_samples)
 {
     typedef void (GLAPIENTRY *framebuffer_parameter_fn)(GLenum, GLenum, GLint);
     const framebuffer_parameter_fn parameter =
@@ -1044,12 +1045,12 @@ static void public_attachmentless_draw(GLuint attached, GLuint previous_program)
     assert(glGetError() == GL_NO_ERROR && max_layers == PUBLIC_ARRAY_LAYERS);
     const unsigned layer_counts[] = {1, 2, PUBLIC_ARRAY_LAYERS};
     const unsigned layer_cases = sample_live_directory ? 1 : ARRAY_SIZE(layer_counts);
-    const unsigned max_samples = sample_live_directory ? 1 : 4;
+    const unsigned max_samples = sample_live_directory ? live_samples : 4;
     for (unsigned i = 0; i < layer_cases; ++i) {
-        const unsigned layers = layer_counts[i];
+        const unsigned layers = sample_live_directory ? live_layers : layer_counts[i];
         parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_LAYERS, layers);
         visibility_fixture.attachmentless_layers = layers;
-        for (unsigned samples = 1; samples <= max_samples; samples *= 2) {
+        for (unsigned samples = sample_live_directory ? live_samples : 1; samples <= max_samples; samples *= 2) {
             parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_SAMPLES, samples == 1 ? 0 : samples);
             assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
             const unsigned before = sample_expected.submits;
@@ -1151,7 +1152,8 @@ static void public_bounded_uniform_read(void)
     puts("Default OpenGL bounded uniform reads preserved destination guards: PASS");
 }
 
-static int public_visibility_preflight(const char *path, bool attachmentless, const char *directory)
+static int public_visibility_preflight(const char *path, bool attachmentless, const char *directory,
+                                       unsigned live_layers, unsigned live_samples)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE") &&
            !getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_GLES_VERSION_OVERRIDE"));
@@ -1205,7 +1207,7 @@ static int public_visibility_preflight(const char *path, bool attachmentless, co
         sample_live_directory = directory;
         native_sync_wait = wait_public_attachmentless;
         const GLuint buffer = bind_gl_triangle();
-        public_attachmentless_draw(0, 0);
+        public_attachmentless_draw(0, 0, live_layers, live_samples);
         assert(sample_expected.submits == 1 && sample_expected.waits == 1);
         glDeleteBuffers(1, &buffer);
         assert(st_api_make_current(NULL, NULL, NULL));
@@ -1291,7 +1293,7 @@ static int public_visibility_preflight(const char *path, bool attachmentless, co
     pipe->destroy_query(pipe, conservative);
 
     if (attachmentless)
-        public_attachmentless_draw(framebuffer, program);
+        public_attachmentless_draw(framebuffer, program, 0, 0);
 
     public_conditional_draws(framebuffer, color, queries[0], queries[1]);
     public_srgb_texture_views(GL_TEXTURE_1D, framebuffer);

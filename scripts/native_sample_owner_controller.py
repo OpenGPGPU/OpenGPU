@@ -373,7 +373,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 query = description['visibility']
                 require(len(result) == 72 and result[:8] == b'OGVQRES1' and
                         struct.unpack_from('<16I', result, 8) ==
-                        (0x47514f02, 64, query['context'], query['cookie'], 1, 16, 0, query['root'], *([0] * 8)),
+                        (0x47514f02, 64, query['context'], query['cookie'], 1, 16 * (args.samples or 1), 0, query['root'], *([0] * 8)),
                         'Mesa attachmentless device count or query identity changed')
             if continued:
                 _, registers, _ = capture(capture_data, observed, owner_profile=owner_profile)
@@ -594,7 +594,11 @@ def main():
                         help='use an OpenGL comparison function or sample linearly with comparison disabled')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
     parser.add_argument('--timeout', type=int, default=3600)
+    parser.add_argument('--attachmentless-layers', type=int, default=1, choices=range(1, 257),
+                        metavar='1..256', help='layer count expected from the original attachmentless draw')
     args = parser.parse_args()
+    if args.attachmentless_layers != 1 and not args.public_gl_attachmentless:
+        parser.error('--attachmentless-layers requires --public-gl-attachmentless')
     if (args.depth_texture_target or args.depth_texture_bits or args.shadow_compare or args.default_shadow_capability or
             args.depth_texture_clamp) and not args.public_gl_depth_texture:
         parser.error('depth-texture options require --public-gl-depth-texture')
@@ -620,13 +624,16 @@ def main():
         parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
 
     if args.public_gl_attachmentless:
-        if not shared_profile or args.program or args.samples not in (None, 1):
-            parser.error('public attachmentless replay requires the shared Verilator model and its own 1x draw')
+        if not shared_profile or args.program:
+            parser.error('public attachmentless replay requires the shared Verilator model and its own draw')
+        samples = args.samples or 1
         run(args, owner_profile=shared_profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=partial(verify_public_attachmentless_draw, owner_profile=shared_profile),
+            verify_case=partial(verify_public_attachmentless_draw, owner_profile=shared_profile,
+                                layers=args.attachmentless_layers, samples=samples),
             context=GALLIUM_SAMPLE_IDENTITY, attachmentless=True)
-        print('Original Mesa attachmentless draw matched 16 samples, GNY2 and observed cleanup: PASS')
+        print(f'Original Mesa attachmentless draw matched {16 * samples} samples across '
+              f'{args.attachmentless_layers} framebuffer layers, GNY2 and observed cleanup: PASS')
         return
 
     if args.public_gl_indexed_blend:
