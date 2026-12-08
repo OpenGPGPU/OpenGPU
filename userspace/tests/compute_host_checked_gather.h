@@ -10,9 +10,11 @@ static struct pipe_sampler_view *checked_gather_multisample(struct pipe_screen *
     struct pipe_context *pipe, unsigned unit, bool array)
 {
     const bool interleaved = array && checked_gather_interleaved;
+    const bool integer = !array && checked_gather_interleaved;
     const struct pipe_resource shape = {
         .target = array ? PIPE_TEXTURE_2D_ARRAY : PIPE_TEXTURE_2D,
-        .format = PIPE_FORMAT_R8G8B8A8_UNORM, .width0 = 2, .height0 = 2, .depth0 = 1,
+        .format = integer ? PIPE_FORMAT_R8G8B8A8_UINT : PIPE_FORMAT_R8G8B8A8_UNORM,
+        .width0 = 2, .height0 = 2, .depth0 = 1,
         .array_size = array ? 3 : 1,
         .bind = PIPE_BIND_SAMPLER_VIEW | (interleaved ? PIPE_BIND_RENDER_TARGET : 0),
         .nr_samples = array ? 2 : 4, .nr_storage_samples = array ? 2 : 4,

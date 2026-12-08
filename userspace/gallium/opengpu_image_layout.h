@@ -73,6 +73,7 @@ static inline int opengpu_gallium_depth_texture_format(enum pipe_format format)
 }
 
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+#include "util/format/u_format.h"
 #include "opengpu_compute_texture_format_info.h"
 #include "opengpu_texture_image_level_abi.h"
 
@@ -80,38 +81,6 @@ static inline unsigned opengpu_gallium_multisample_target(enum pipe_texture_targ
 {
     return target == PIPE_TEXTURE_2D_ARRAY ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY :
         OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS;
-}
-
-static inline bool opengpu_gallium_sampled_multisample_format(enum pipe_format format,
-    enum pipe_texture_target target, unsigned samples, unsigned storage_samples, unsigned bindings)
-{
-    return format == PIPE_FORMAT_R8G8B8A8_UNORM && samples == storage_samples &&
-        (samples == 2 || samples == 4) && (target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) &&
-        (bindings & PIPE_BIND_SAMPLER_VIEW) && !(bindings & ~(PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR));
-}
-
-static inline bool opengpu_gallium_sampled_multisample_layout(const struct pipe_resource *r,
-    struct opengpu_image_layout *out)
-{
-    if (!opengpu_gallium_sampled_multisample_format(r->format, r->target, r->nr_samples, r->nr_storage_samples, r->bind) ||
-        !r->width0 || r->width0 > 2048 || !r->height0 || r->height0 > 2048 ||
-        r->depth0 != 1 || r->last_level || !r->array_size ||
-        (r->target == PIPE_TEXTURE_2D ? r->array_size != 1 : r->array_size > OPENGPU_GALLIUM_TEXTURE_ARRAY_LAYERS))
-        return false;
-    const unsigned texel_bytes = OPENGPU_TEXTURE_FORMAT_RGBA8_BYTES;
-    const unsigned row_pitch = (r->width0 * texel_bytes + 63u) & ~63u;
-    const unsigned layer_pitch = row_pitch * r->height0 * r->nr_samples;
-    const uint64_t bytes = (uint64_t)layer_pitch * r->array_size;
-    if (bytes > 128u * 1024u * 1024u)
-        return false;
-    *out = (struct opengpu_image_layout){
-        .bytes = bytes, .format = OPENGPU_TEXTURE_FORMAT_RGBA8, .block_bytes = texel_bytes,
-        .target = opengpu_gallium_multisample_target(r->target),
-        .levels = 1,
-        .level = {{.width = r->width0, .height = r->height0, .depth = 1, .layers = r->array_size,
-            .planes = r->array_size, .row_pitch = row_pitch, .plane_pitch = layer_pitch}},
-    };
-    return true;
 }
 
 static inline int opengpu_gallium_compressed_sampler_format(enum pipe_format format)
@@ -210,6 +179,51 @@ static inline int opengpu_gallium_mip_sampler_format(enum pipe_format format)
     if (native < 0)
         native = opengpu_gallium_depth_texture_format(format);
     return native >= 0 ? native : opengpu_buffer_sampler_format(format);
+}
+
+static inline int opengpu_gallium_multisample_native_format(enum pipe_format format)
+{
+    const int native = opengpu_gallium_mip_sampler_format(format);
+    /* The typed multisample descriptor covers the uncompressed color/depth
+     * formats. Gallium and the descriptor must agree on the texel width. */
+    if (native < 0 || native >= OPENGPU_TEXTURE_FORMAT_RGB8_ETC2 ||
+        util_format_get_blocksize(format) != opengpu_compute_texture_formats[native].block_bytes)
+        return -1;
+    return native;
+}
+
+static inline bool opengpu_gallium_sampled_multisample_format(enum pipe_format format,
+    enum pipe_texture_target target, unsigned samples, unsigned storage_samples, unsigned bindings)
+{
+    return samples == storage_samples && (samples == 2 || samples == 4) &&
+        (target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) &&
+        (bindings & PIPE_BIND_SAMPLER_VIEW) && !(bindings & ~(PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR)) &&
+        opengpu_gallium_multisample_native_format(format) >= 0;
+}
+
+static inline bool opengpu_gallium_sampled_multisample_layout(const struct pipe_resource *r,
+    struct opengpu_image_layout *out)
+{
+    if (!opengpu_gallium_sampled_multisample_format(r->format, r->target, r->nr_samples, r->nr_storage_samples, r->bind) ||
+        !r->width0 || r->width0 > 2048 || !r->height0 || r->height0 > 2048 ||
+        r->depth0 != 1 || r->last_level || !r->array_size ||
+        (r->target == PIPE_TEXTURE_2D ? r->array_size != 1 : r->array_size > OPENGPU_GALLIUM_TEXTURE_ARRAY_LAYERS))
+        return false;
+    const unsigned format = (unsigned)opengpu_gallium_mip_sampler_format(r->format);
+    const unsigned texel_bytes = opengpu_compute_texture_formats[format].block_bytes;
+    const unsigned row_pitch = (r->width0 * texel_bytes + 63u) & ~63u;
+    const unsigned layer_pitch = row_pitch * r->height0 * r->nr_samples;
+    const uint64_t bytes = (uint64_t)layer_pitch * r->array_size;
+    if (bytes > 128u * 1024u * 1024u)
+        return false;
+    *out = (struct opengpu_image_layout){
+        .bytes = bytes, .format = format, .block_bytes = texel_bytes,
+        .target = opengpu_gallium_multisample_target(r->target),
+        .levels = 1,
+        .level = {{.width = r->width0, .height = r->height0, .depth = 1, .layers = r->array_size,
+            .planes = r->array_size, .row_pitch = row_pitch, .plane_pitch = layer_pitch}},
+    };
+    return true;
 }
 
 static inline bool opengpu_gallium_depth_texture_attachment_format(enum pipe_format format,

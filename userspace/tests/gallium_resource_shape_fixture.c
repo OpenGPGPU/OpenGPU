@@ -68,8 +68,15 @@ int pipe_opengpu_screen_native_vertex_feedback(const struct pipe_opengpu_screen 
 
 const struct util_format_description *util_format_description(enum pipe_format format)
 {
-    /* Native attachment layout uses Mesa's format table. This fixture only
-     * enables native sampler and shader-image layouts. */
+    static const struct util_format_description rgba8 = {.block = {.width = 1, .height = 1, .bits = 32}};
+    static const struct util_format_description rgba32 = {.block = {.width = 1, .height = 1, .bits = 128}};
+    static const struct util_format_description r8 = {.block = {.width = 1, .height = 1, .bits = 8}};
+    if (format == PIPE_FORMAT_R8G8B8A8_UNORM || format == PIPE_FORMAT_R8G8B8A8_UINT)
+        return &rgba8;
+    if (format == PIPE_FORMAT_R32G32B32A32_UINT)
+        return &rgba32;
+    if (format == PIPE_FORMAT_R8_SRGB)
+        return &r8;
     fprintf(stderr, "unexpected native attachment format query: %u\n", (unsigned)format);
     abort();
 }
@@ -95,6 +102,17 @@ static void check_graphics_resource_limits(void)
     compute_multisample = true;
     assert(screen_is_format_supported(&legacy.base, ms_format, PIPE_TEXTURE_2D_ARRAY, 2, 2, PIPE_BIND_SAMPLER_VIEW));
     assert(screen_is_format_supported(&legacy.base, ms_format, PIPE_TEXTURE_2D, 4, 4, PIPE_BIND_SAMPLER_VIEW));
+    assert(screen_is_format_supported(&legacy.base, PIPE_FORMAT_R8G8B8A8_UINT,
+        PIPE_TEXTURE_2D, 4, 4, PIPE_BIND_SAMPLER_VIEW));
+    assert(!screen_is_format_supported(&legacy.base, PIPE_FORMAT_R8_SRGB,
+        PIPE_TEXTURE_2D, 4, 4, PIPE_BIND_SAMPLER_VIEW));
+    struct pipe_resource typed_ms = {.format=PIPE_FORMAT_R32G32B32A32_UINT, .target=PIPE_TEXTURE_2D_ARRAY,
+        .width0=5, .height0=2, .depth0=1, .array_size=3, .nr_samples=4, .nr_storage_samples=4,
+        .bind=PIPE_BIND_SAMPLER_VIEW};
+    struct opengpu_image_layout ms_layout;
+    assert(opengpu_gallium_sampled_multisample_layout(&typed_ms, &ms_layout));
+    assert(ms_layout.format==OPENGPU_TEXTURE_FORMAT_RGBA32UI && ms_layout.block_bytes==16 &&
+           ms_layout.level[0].row_pitch==128 && ms_layout.level[0].plane_pitch==1024 && ms_layout.bytes==3072);
     assert(!screen_is_format_supported(&legacy.base, ms_format, PIPE_TEXTURE_2D, 4, 2, PIPE_BIND_SAMPLER_VIEW));
     assert(!screen_is_format_supported(&legacy.base, ms_format, PIPE_TEXTURE_CUBE, 4, 4, PIPE_BIND_SAMPLER_VIEW));
     compute_multisample = false;

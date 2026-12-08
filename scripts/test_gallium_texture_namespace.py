@@ -43,22 +43,27 @@ layout(std430,binding=1) writeonly buffer Results { uint value[]; } r;
     r.value[gl_GlobalInvocationID.x] = gathered + texelFetch(other, 0).x;
 }
 """)
-        (out / "checked-gather-msaa.comp").write_text(gather + """\
+        for interleaved in (False, True):
+            name = "checked-gather-msaa-interleaved" if interleaved else "checked-gather-msaa"
+            type_prefix = "u" if interleaved else ""
+            red = "sampleValue.r" if interleaved else "floatBitsToUint(sampleValue.r)"
+            green = "sampleValue.g" if interleaved else "floatBitsToUint(sampleValue.g)"
+            (out / f"{name}.comp").write_text(gather + f"""\
 layout(binding=44) uniform highp sampler2DMSArray planes;
-layout(binding=45) uniform highp sampler2DMS samples;
-void main() {
+layout(binding=45) uniform highp {type_prefix}sampler2DMS samples;
+void main() {{
     uint lane = gl_LocalInvocationID.x;
     uint gathered = textureGatherOffset(bank[p.index], vec2(0.5), ivec2(p.x, p.y), 1).x;
     r.value[lane] = gathered + texelFetch(other, 0).x;
     vec2 arrayValue = texelFetch(planes, ivec3(1, 0, int(lane >> 1u)), int(lane & 1u)).rg;
-    vec2 sampleValue = texelFetch(samples, ivec2(0, 1), int(lane)).rg;
+    {type_prefix}vec2 sampleValue = texelFetch(samples, ivec2(0, 1), int(lane)).rg;
     r.value[4u + lane] = floatBitsToUint(arrayValue.r);
     r.value[8u + lane] = floatBitsToUint(arrayValue.g);
-    r.value[12u + lane] = floatBitsToUint(sampleValue.r);
-    r.value[16u + lane] = floatBitsToUint(sampleValue.g);
+    r.value[12u + lane] = {red};
+    r.value[16u + lane] = {green};
     r.value[20u + lane] = uint(textureSize(planes).z);
     r.value[24u + lane] = uint(textureSize(samples).x);
-}
+}}
 """)
         for mode in ("image", "mixed", "counter"):
             bindings = "layout(r32ui,binding=2) writeonly uniform highp uimageBuffer sink;\n"
