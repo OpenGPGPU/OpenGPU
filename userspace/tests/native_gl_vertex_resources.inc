@@ -7,6 +7,9 @@
 #include "state_tracker/st_extensions.h"
 #include "opengpu_native_layered_abi.h"
 #include "native_gl_uniform_blocks.inc"
+#ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
+#include "cs_glsl_frontend.h"
+#endif
 
 enum { GL_ATTRIBUTES = 16, GL_ATTRIBUTE_OFFSET = 64, GL_COLOR_TARGETS = 4,
        GL_VARYING_SLOTS = 16, GL_EXTENDED_VIEWPORT = 8, GL_DEFAULT_VECTORS = 256 };
@@ -754,6 +757,16 @@ static int public_vertex_feedback_preflight(const char *path)
 
 int main(int argc, char **argv)
 {
+#ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
+    if (argc == 3 && !strcmp(argv[1], "--indirect-command-compiler-preflight")) {
+        void *program = cs_frontend_compile_buffers(argv[2], NULL);
+        assert(program && !cs_frontend_shared_bytes(program) &&
+               cs_frontend_storage_binding(program, 0) == 0 && cs_frontend_tokens(program));
+        cs_frontend_destroy(program);
+        puts("Original Mesa indirect command producer compiled in the GL replay executable.");
+        return 0;
+    }
+#endif
     if (argc == 3 && !strcmp(argv[1], "--sample-extension-preflight"))
         return public_sample_extension_preflight(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--visibility-preflight"))

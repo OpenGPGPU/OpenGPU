@@ -645,6 +645,8 @@ def main():
                           help='build the public Mesa GL graphics resource fixtures')
     ap.add_argument('--rendered-attachment-compute', action='store_true',
                     help='include the original compute host in the rendered attachment producer')
+    ap.add_argument('--gpu-indirect-draw-compute', action='store_true',
+                    help='include the original ESSL compiler and compute host in the GL indirect draw producer')
     geometry_cases=ap.add_mutually_exclusive_group()
     geometry_cases.add_argument('--geometry-vertex-mutation',action='store_true',
                     help='also generate the three original geometry vertex shader variants')
@@ -749,6 +751,9 @@ def main():
         ap.error('the geometry texture and blend cases require the standard joint geometry pixel mask producer')
     if a.rendered_attachment_compute and not a.joint_geometry_producer:
         ap.error('--rendered-attachment-compute requires --joint-geometry-producer')
+    if a.gpu_indirect_draw_compute and (not a.public_gl_vertex_producer or a.rendered_attachment_compute):
+        ap.error('--gpu-indirect-draw-compute requires the standalone public GL producer')
+    compute_host = a.rendered_attachment_compute or a.gpu_indirect_draw_compute
     if a.five_chain_handoff:a.five_chain_only=True
     out=a.build.resolve();out.mkdir(parents=True,exist_ok=a.reuse_objects)
     mesa=Path(os.environ['OPENGPU_MESA_DIR']).resolve();mb=Path(os.environ['OPENGPU_MESA_BUILD']).resolve()
@@ -832,7 +837,7 @@ def main():
             if v.startswith('-I') and not Path(v[2:]).is_absolute():v='-I'+str((Path(e['directory'])/v[2:]).resolve())
             r.append(v)
         return r
-    if not a.public_gl_vertex_producer:
+    if not a.public_gl_vertex_producer or a.gpu_indirect_draw_compute:
         base=(mesa/'src/compiler/glsl/standalone.cpp').read_text();anchor='   if (options->lower_precision) {';assert base.count(anchor)==1
         limits = '   opengpu_tess_frontend_limits(ctx);\n'
         declaration = ''
@@ -841,6 +846,9 @@ def main():
         if a.rendered_attachment_compute:
             declaration = 'void opengpu_rendered_compute_compiler_limits(gl_context *);\n'
             limits += '   opengpu_rendered_compute_compiler_limits(ctx);\n'
+        if a.gpu_indirect_draw_compute:
+            declaration = 'void opengpu_compute_frontend_compiler_limits(gl_context *);\n'
+            limits = '   opengpu_compute_frontend_compiler_limits(ctx);\n'
         base=base.replace(anchor,limits+'\n'+anchor)
         generated(out/'standalone.cpp','#include "main/mtypes.h"\nextern "C" void opengpu_tess_frontend_limits(gl_context *);\n'
                   + declaration + base)
@@ -855,10 +863,13 @@ def main():
     profile=[(w['address'],w['value']) for w in SAMPLE_WORDS]+aux
     generated(out/'native_graphics_v2_profile.inc','/* Explicit synthetic CPU observations, NOT device discovery. */\nstatic const struct opengpu_native_sample_word cpu_profile[117]={\n'+''.join('{%du,%du},\n'%p for p in profile)+'};\n')
     mesa_units = (*MESA_UNITS, 'compiler/nir/nir_lower_io.c')
+    compute_compiler_objects = []
     stream_output_unit = 'mesa/state_tracker/st_program.c'
     if a.joint_geometry_producer:
         mesa_units += (stream_output_unit,)
-    for unit in () if a.public_gl_vertex_producer else mesa_units:
+    if a.public_gl_vertex_producer:
+        mesa_units = MESA_UNITS if a.gpu_indirect_draw_compute else ()
+    for unit in mesa_units:
         src=out/'standalone.cpp' if unit==MESA_UNITS[0] else mesa/'src'/unit
         if unit == stream_output_unit:
             # Use Mesa's linked stream-output translator without linking the
@@ -870,8 +881,10 @@ def main():
             generated(src, '#include <string.h>\n#include "main/mtypes.h"\n'
                            '#include "state_tracker/st_program.h"\n' + body[begin:end])
         obj=out/(unit.replace('/','_')+'.o')
-        run((cxx if src.suffix=='.cpp' else cc)+flags(unit)+['-UNDEBUG','-ffunction-sections','-fdata-sections']+san+
-            ['-MMD','-MF',obj.with_suffix('.d'),'-c',src,'-o',obj],obj.stem);objects.append(obj)
+        pic = ['-fPIC'] if a.gpu_indirect_draw_compute else []
+        run((cxx if src.suffix=='.cpp' else cc)+flags(unit)+['-UNDEBUG','-ffunction-sections','-fdata-sections']+san+pic+
+            ['-MMD','-MF',obj.with_suffix('.d'),'-c',src,'-o',obj],obj.stem)
+        (compute_compiler_objects if a.gpu_indirect_draw_compute else objects).append(obj)
     if a.public_gl_vertex_producer:
         overlay = out / 'mesa-gles'
         apply_gles_uniform_patch(mesa, overlay=overlay)
@@ -893,7 +906,7 @@ def main():
     links={}
     gpu_units = GEOMETRY_UNITS if a.joint_geometry_producer else GPU_UNITS
     compute_fixture = []
-    if a.rendered_attachment_compute:
+    if compute_host:
         gpu_units += ('userspace/tests/cs_glsl_frontend.cpp',)
         kernel = out / 'compute-kernel'
         kernel.mkdir(exist_ok=a.reuse_objects)
@@ -923,8 +936,10 @@ def main():
             extra += ['-DOPENGPU_GALLIUM_JOINT_GEOMETRY=1']
         if a.rendered_attachment_compute:
             extra += ['-DOPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE=1', '-I' + str(ROOT/'driver/tests')]
-            if unit == 'userspace/tests/cs_glsl_frontend.cpp':
-                extra += ['-Dopengpu_frontend_compiler_limits=opengpu_compute_frontend_compiler_limits']
+        if a.gpu_indirect_draw_compute:
+            extra += ['-DOPENGPU_TEST_GPU_INDIRECT_DRAW=1', '-I' + str(ROOT/'driver/tests')]
+        if compute_host and unit == 'userspace/tests/cs_glsl_frontend.cpp':
+            extra += ['-Dopengpu_frontend_compiler_limits=opengpu_compute_frontend_compiler_limits']
         if a.public_gl_vertex_producer and unit == 'userspace/tests/native_joint_geometry_mesa_flow.c':
             extra += ['-DOPENGPU_TEST_GL_VERTEX_RESOURCES=1']
             # Match the patched state tracker prototypes used by this producer.
@@ -944,8 +959,25 @@ def main():
             compiler_flags = flags(MESA_UNITS[0])+['-UNDEBUG','-Wall','-Wextra','-Werror','-Wno-unused-parameter']
         elif unit == 'userspace/gallium/opengpu_native_five_stage.c':
             compiler_flags = flags('compiler/nir/nir_lower_io.c') + common
+        private_compiler = a.gpu_indirect_draw_compute and unit == 'userspace/tests/cs_glsl_frontend.cpp'
+        if private_compiler:
+            extra += ['-fPIC', '-fvisibility=default']
         run((cxx if cpp else cc)+compiler_flags+extra+inc+san+
-            ['-MMD','-MF',obj.with_suffix('.d'),'-c',ROOT/unit,'-o',obj],obj.stem);objects.append(obj)
+            ['-MMD','-MF',obj.with_suffix('.d'),'-c',ROOT/unit,'-o',obj],obj.stem)
+        (compute_compiler_objects if private_compiler else objects).append(obj)
+    if compute_compiler_objects:
+        # Standalone Mesa scaffolding exports names also used by the live GL
+        # state tracker. Keep its symbols private to the offline compiler.
+        exports = out / 'compute-compiler.exports'
+        generated(exports, '{ global: cs_frontend_compile_buffers; cs_frontend_destroy; '
+                  'cs_frontend_shared_bytes; cs_frontend_storage_binding; cs_frontend_tokens; local: *; };\n')
+        library = out / 'libopengpu-compute-compiler.so'
+        run(cxx + san + ['-shared', '-Wl,-z,defs', '-Wl,--gc-sections', '-Wl,--version-script=' + str(exports),
+            '-Wl,-soname,' + library.name, '-o', library] + compute_compiler_objects +
+            ['-Wl,--start-group'] + [mb / p for p in MESA_LIBRARIES] + ['-Wl,--end-group'] +
+            shlex.split(os.environ['OPENGPU_MESA_LINK_LIBS']) + ['-ldl', '-lm', '-pthread'],
+            'link-indirect-compute-compiler')
+        compute_fixture.append(library)
     binary = out / ('native-gl-vertex' if a.public_gl_vertex_producer else
                     'native-five-geometry' if a.joint_geometry_producer else 'native-five')
     link_flags = [] if a.public_gl_vertex_producer else ['-rdynamic']
@@ -957,7 +989,7 @@ def main():
             ['-ldl', '-lm', '-pthread', '-o', binary])
     run(link,'link')
     dependencies=set()
-    for dep in (obj.with_suffix('.d') for obj in objects):
+    for dep in (obj.with_suffix('.d') for obj in objects + compute_compiler_objects):
         for name in shlex.split(dep.read_text().replace('\\\n',' ').split(':',1)[1]):
             path=Path(name).resolve(strict=True);dependencies.add(path)
             assert str(path) in bound or str(path) in private or str(path) in external,'unbound MMD '+str(path)
