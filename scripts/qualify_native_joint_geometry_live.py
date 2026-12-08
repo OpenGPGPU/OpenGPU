@@ -110,7 +110,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
                    producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False, texture_extents=False,
-                   varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False):
+                   varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False,
+                   attachmentless_sample_mode=None):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     if producer_memory_mib is None:
@@ -237,7 +238,9 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         recipe += ' --instance-divisor'
     if attribute_capacity and ordinary_domain is None:
         recipe += ' --attribute-capacity'
-    if ordinary_domain is not None:
+    if attachmentless_sample_mode is not None:
+        recipe += f' --attachmentless-patch-sample-mode-{attachmentless_sample_mode}'
+    elif ordinary_domain is not None:
         if feedback_capture:
             operation = 'feedback-append' if feedback_append else 'feedback-live'
         elif indexed_blend:
@@ -513,7 +516,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
              indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
              wide_raster_shape=None, polygon_offset=False, texture_extents=False, varying_capacity=False,
-             sample_followup_profile=None, joint_sample_inputs=False):
+             sample_followup_profile=None, joint_sample_inputs=False, attachmentless_sample_mode=None):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -535,7 +538,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          indexed_blend=indexed_blend,
                                          advanced_blend=advanced_blend, advanced_srgb=advanced_srgb,
                                          advanced_barrier=advanced_barrier, polygon_offset=polygon_offset,
-                                         joint_sample_inputs=joint_sample_inputs)
+                                         joint_sample_inputs=joint_sample_inputs,
+                                         attachmentless_sample_mode=attachmentless_sample_mode)
         else:
             context, rows = original_records(inputs, initial, recovery=recovery)
     if sample_followup_profile is not None:
@@ -892,12 +896,13 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         compressed_recovery=False, compressed_format_set=None,
         indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
         verilator=False, producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False,
-        texture_extents=False, varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False):
+        texture_extents=False, varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False,
+        attachmentless_sample_mode=None):
     sampler_arrays = sampler_arrays or varying_capacity
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
                         compressed_textures or texture_extents)
-    gjp5 = checked_textures or indexed_blend or advanced_blend is not None
+    gjp5 = checked_textures or indexed_blend or advanced_blend is not None or attachmentless_sample_mode is not None
     require(not advanced_barrier or advanced_blend, 'framebuffer blend barrier requires original advanced draws')
     require(not joint_then_sample or (verilator and advanced_blend and ordinary_domain is not None and not advanced_barrier),
             'sample follow-up requires one original advanced blend draw on the shared Verilator model')
@@ -1115,7 +1120,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     advanced_blend=advanced_blend, advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
                     producer_memory_mib=producer_memory_mib, wide_raster_shape=wide_raster_shape,
                     polygon_offset=polygon_offset, texture_extents=texture_extents, varying_capacity=varying_capacity,
-                    joint_then_sample=joint_then_sample, joint_sample_inputs=joint_sample_inputs)
+                    joint_then_sample=joint_then_sample, joint_sample_inputs=joint_sample_inputs,
+                    attachmentless_sample_mode=attachmentless_sample_mode)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -1164,7 +1170,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
                                        texture_extents=texture_extents, varying_capacity=varying_capacity,
                                        sample_followup_profile=sample_followup_profile,
-                                       joint_sample_inputs=joint_sample_inputs)
+                                       joint_sample_inputs=joint_sample_inputs,
+                                       attachmentless_sample_mode=attachmentless_sample_mode)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
             return records
@@ -1267,6 +1274,8 @@ def main():
                          help='verify original float and integer border sampling across all graphics stages on GJP5')
     fixture.add_argument('--sampler-arrays', action='store_true',
                          help='verify original dynamically uniform sampler array selections across graphics stages')
+    fixture.add_argument('--attachmentless-patch-samples', type=int, choices=(1, 2, 4),
+                         help='replay a single-layer attachmentless Gallium triangle patch')
     fixture.add_argument('--ordinary-draw', choices=MESA_DOMAINS,
                          help='use Gallium draw_vbo and wait on its real DRM fence on GJP3')
     fixture.add_argument('--ordinary-indexed-blend', choices=MESA_DOMAINS,
@@ -1360,6 +1369,11 @@ def main():
     fixture.add_argument('--recovery', action='store_true',
                         help='run 15 normal/fault/cancel/healthy records instead of three Stage A records')
     args = parser.parse_args()
+    attachmentless_sample_mode = None
+    if args.attachmentless_patch_samples is not None:
+        if not args.verilator:
+            parser.error('--attachmentless-patch-samples requires --verilator')
+        attachmentless_sample_mode = args.attachmentless_patch_samples.bit_length() - 1
     ordinary_arrays = args.ordinary_sampler_arrays or args.ordinary_sampler_array_attributes
     ordinary_draw = (args.ordinary_draw or args.ordinary_attribute_capacity or args.ordinary_indexed_blend or
                      args.ordinary_advanced_blend or
@@ -1367,7 +1381,8 @@ def main():
                      args.ordinary_multisample_textures or args.ordinary_layered_textures or
                      args.ordinary_gather_textures or args.ordinary_shadow_gather_textures or
                      args.ordinary_border_textures or args.ordinary_compressed_textures or args.ordinary_texture_extents or
-                     ('triangle' if args.ordinary_volume_extent or args.ordinary_varying_capacity else None))
+                     ('triangle' if args.ordinary_volume_extent or args.ordinary_varying_capacity
+                      or attachmentless_sample_mode is not None else None))
     sampler_arrays = args.sampler_arrays or ordinary_arrays is not None or args.ordinary_varying_capacity
     buffer_textures = args.buffer_textures or args.ordinary_buffer_textures is not None
     multisample_textures = args.multisample_textures or args.ordinary_multisample_textures is not None
@@ -1462,7 +1477,7 @@ def main():
         parser.error('ordinary texture extent cases require --verilator')
     if args.compressed_format_set is not None and not compressed_textures:
         parser.error('--compressed-format-set requires --ordinary-compressed-textures')
-    gjp5 = textures or indexed_blend or advanced_blend
+    gjp5 = textures or indexed_blend or advanced_blend or attachmentless_sample_mode is not None
     if args.verilator and (args.build_only or not gjp5):
         parser.error('--verilator requires a prepared Verilator executor and a GJP5 replay')
     pixel_mask = args.original_pixel_mask or textures or ordinary_domain is not None
@@ -1512,8 +1527,11 @@ def main():
         producer_memory_mib=args.producer_memory_mib, wide_raster_shape=args.wide_raster_shape,
         polygon_offset=args.polygon_offset, texture_extents=texture_extents,
         varying_capacity=args.ordinary_varying_capacity, joint_then_sample=args.joint_then_sample,
-        joint_sample_inputs=args.joint_sample_inputs)
-    if args.joint_then_sample:
+        joint_sample_inputs=args.joint_sample_inputs, attachmentless_sample_mode=attachmentless_sample_mode)
+    if attachmentless_sample_mode is not None:
+        print(f'Attachmentless Gallium PATCHES at {args.attachmentless_patch_samples} samples verified '
+              'private frame state, memory guards, retirement and cleanup.')
+    elif args.joint_then_sample:
         patches = 'sample-shaded PATCHES' if args.joint_sample_inputs else 'PATCHES'
         print(f'Original Gallium {patches} and sample-qualified draws verified pixels, retained memory, '
               'and acknowledged retirement and cleanup in one protected context.')

@@ -1937,6 +1937,25 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'MRT3 byte'):
                         verify_mesa_images(original, output, validated, first, owned)
 
+    def test_attachmentless_patch_keeps_read_only_guards(self):
+        record = {'record': 0, 'domain': 1, 'pass': 1, 'generation': 1, 'images': []}
+        layout = {'context': 7, 'cpuPreflight': False, 'ordinaryDraw': True, 'galliumInputs': True,
+                  'records': [record]}
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = (Path(tmp) / name for name in ('before.memory', 'after.memory'))
+            sparse(before, {0x1000: bytes(4096), 0x2000: bytes(4096)})
+            sparse(after, {0x1000: b'\x01' + bytes(4095), 0x2000: bytes(4096)})
+            with SparseMemory(before) as initial, SparseMemory(after) as output:
+                for mode in range(3):
+                    _, rows = mesa_records(layout, initial, pixel_mask=True, ordinary_domain=1,
+                                           attachmentless_sample_mode=mode)
+                    self.assertEqual(rows[0]['attachmentlessSampleMode'], mode)
+                    verify_mesa_images(initial, output, rows, rows[0], [(0x1000, 0x2000)])
+                    with self.assertRaisesRegex(ValueError, 'read-only byte or guard'):
+                        verify_mesa_images(initial, output, rows, rows[0], [(0x2000, 0x3000)])
+                with self.assertRaisesRegex(ValueError, 'wrong number of images'):
+                    mesa_records(layout, initial, pixel_mask=True, ordinary_domain=1)
+
     def test_compressed_recovery_requires_disjoint_output_attachments(self):
         images = [{'allocation': 4096 * (index + 1), 'allocationBytes': 4096,
                    'imageOffset': 0, 'imageBytes': ORDINARY_MASK_PITCH * 4} for index in range(8)]

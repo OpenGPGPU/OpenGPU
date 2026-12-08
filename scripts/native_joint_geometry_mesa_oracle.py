@@ -172,11 +172,17 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
                  tessellation_mode=None, paired_recovery=False, compressed_recovery=False,
                  indexed_blend=False, advanced_blend=None,
-                 advanced_srgb=False, advanced_barrier=False, polygon_offset=False, joint_sample_inputs=None):
+                 advanced_srgb=False, advanced_barrier=False, polygon_offset=False, joint_sample_inputs=None,
+                 attachmentless_sample_mode=None):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     if ordinary:
         require(ordinary_domain in range(RECORDS) and pixel_mask, 'invalid ordinary Gallium draw domain')
+    attachmentless = attachmentless_sample_mode is not None
+    if attachmentless:
+        require(attachmentless_sample_mode in (0, 1, 2) and ordinary_domain == 1 and
+                not (indexed_blend or advanced_blend or polygon_offset or compressed_recovery),
+                'attachmentless replay requires an unblended triangular patch')
     require(not indexed_blend or ordinary, 'indexed blend requires an ordinary Gallium draw')
     require(not advanced_blend or (ordinary and not indexed_blend and advanced_blend in ADVANCED_BLEND_EQUATIONS),
             'invalid advanced blend draw')
@@ -247,6 +253,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
     offset = 0 if ordinary else IMAGE_OFFSET
     rows, allocations = [], set()
     backing = {(start, end) for start, end, _ in memory.ranges}
+    expected_images = 0 if attachmentless else 1 if advanced_blend else 4
     for index, row in enumerate(records):
         require(type(row) is dict and set(row) == row_fields,
                 'invalid Mesa geometry record fields')
@@ -259,7 +266,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             assigned, endpoint, _ = CONTEXT_SWITCH_CASES[variant]
             required_flags(row, {'context': contexts[assigned]})
         images = row['images']
-        require(type(images) is list and len(images) == (1 if advanced_blend else 4),
+        require(type(images) is list and len(images) == expected_images,
                 'the original recipe has the wrong number of images')
         shared = advanced_barrier and index == 1
         if shared:
@@ -289,7 +296,11 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                 expected = (expected_image(attachment, pixel_mask=True, ordinary=True, rendered=False)
                             if ordinary else b'\xa5' * size)
             require(memory.read(start, size) == expected, 'original Mesa image changed before execution')
-        rows.append({**row, **images[0]})
+        rows.append(dict(row))
+        if attachmentless:
+            rows[-1]['attachmentlessSampleMode'] = attachmentless_sample_mode
+        else:
+            rows[-1].update(images[0])
         if ordinary:
             rows[-1]['ordinaryDraw'] = True
         if indexed_blend:
@@ -1060,11 +1071,17 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
                 tuple(zip(gng[96:232:2], gng[97:232:2])) == tuple(sources),
                 'linked GS/FS interface lost a flat component, position word or the location 14 gap')
     frame = words(job[21], 512)
-    sample_mode = 2 if pixel_mask else 0
+    attachmentless = 'attachmentlessSampleMode' in row
+    sample_mode = row.get('attachmentlessSampleMode', 2 if pixel_mask else 0)
     tile_log2 = 4 if advanced_blend else 3
     require(frame[0] == 0x474e4601 and frame[64:67] == (4, 4, tile_log2) and
             frame[110] == sample_mode and frame[299] == 2,
             'published frame changed the original viewport or layout')
+    if attachmentless:
+        require(not any(frame[word] for word in (73, 82, 91, 100, 117, 122)),
+                'attachmentless frame enabled a color, depth or stencil image')
+        require(not any(frame[210 + 12 * index] for index in range(6)),
+                'attachmentless frame bound an image store address')
     state = words(frame[292], 128)
     fragment_abi = 7 if row.get('jointSampleInputs', False) else (10 if pixel_mask or abi10_profile else 5)
     require(state[0] == 0x47465301 and state[56] == fragment_abi and
