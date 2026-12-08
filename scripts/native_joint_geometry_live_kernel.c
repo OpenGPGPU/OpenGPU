@@ -603,6 +603,7 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
     u32 blend[OPENGPU_NATIVE_BINNED_BLEND_CAPABILITY_WORDS];
     struct live_texture_discovery texture_discovery;
     bool fragment_observed = false;
+    bool formats_observed = false;
     bool texture_observed = false;
     bool blend_observed = false;
     if(path) {
@@ -629,11 +630,6 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
             registers[i].address=live_u32(f);
             registers[i].value=live_u32(f);
         }
-        if (compressed) {
-            live_magic(f, "OGGTF001");
-            for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS; ++i)
-                formats[i] = live_u32(f);
-        }
         char suffix[8];
         size_t read;
         while ((read = fread(suffix, 1, sizeof(suffix), f))) {
@@ -642,6 +638,10 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
                 for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_WORDS; ++i)
                     fragment[i] = live_u32(f);
                 fragment_observed = true;
+            } else if (!memcmp(suffix, "OGGTF001", sizeof(suffix)) && !formats_observed) {
+                for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS; ++i)
+                    formats[i] = live_u32(f);
+                formats_observed = true;
             } else if (!memcmp(suffix, "OGGTO001", sizeof(suffix)) && !texture_observed) {
                 for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_WORDS; ++i)
                     texture_discovery.texture[i] = live_u32(f);
@@ -705,9 +705,10 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
         live_require(profile->indexed_blend, "live indexed blend discovery rejected");
     }
     if(paired)live_require(profile->capabilities&GPU_CAP_UNIFIED_RESET,"joint geometry pair requires unified reset");
-    if (compressed) {
+    if (compressed || formats_observed) {
         live_require(profile->joint_geometry.checked_textures, "compressed textures require checked geometry");
         if (path) {
+            live_require(formats_observed, "missing live compression format discovery");
             bool preflight = false;
             live_require(opengpu_read_native_preflight_support(native_profile_read(profile, GPU_REG_ID),
                 native_profile_read(profile, OPENGPU_COMPUTE_RESOURCE_REG_FLAGS), profile->capabilities, 0x1000,
