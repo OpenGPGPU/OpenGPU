@@ -19,6 +19,15 @@ void native_sample_gl_textures_live(struct native_kernel_session *, const char *
 void native_sample_gl_continue_draw_live(struct native_kernel_session *, const char *,
     const struct drm_opengpu_native_draw_plan *, const struct drm_opengpu_compute_uniform_view *, const char *,
     const unsigned *, unsigned);
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+struct compute_host_session;
+struct compute_host_session *native_rendered_compute_open(const char *profile);
+void native_rendered_compute_capture(struct compute_host_session *, const char *directory,
+    unsigned input, unsigned output, unsigned samples);
+int native_rendered_compute_retire(struct compute_host_session *, const char *directory);
+void native_rendered_compute_finish(struct compute_host_session *, const char *directory);
+void native_rendered_draw_finish(struct native_kernel_session *, const char *directory);
+#endif
 
 enum {
     JOINT_GEOMETRY_LIVE_RECORDS = 3,

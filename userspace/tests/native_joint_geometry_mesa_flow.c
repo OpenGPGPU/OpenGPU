@@ -3196,6 +3196,10 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     graphics_uniform_destroy(linked);
 }
 
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+#include "native_rendered_attachment_compute.inc"
+#endif
+
 static int sample_fixture(const char *sources, const char *profile_path, const char *live_directory,
     enum sample_draw_variant variant, const struct sample_resolve_fixture *live_resolve, unsigned live_samples)
 {
@@ -3219,6 +3223,17 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     resource_ioctl = sample_preflight_submit;
     native_sync_wait = sample_fixture_wait;
     sample_live_directory = live_directory;
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+    if (rendered_compute.host) {
+        assert(variant == SAMPLE_DRAW_MSAA_ATTACHMENT &&
+            pipe_opengpu_screen_native_interleaved_multisample(opengpu_screen_gpu(screen)));
+        sample_draw_case(pipe, sources, live_samples, variant, ~0u);
+        assert(sample_expected.submits == 1 && sample_expected.waits == 1);
+        run_rendered_attachment_compute(pipe, sources);
+        puts("Original Mesa draw and compute attachment ownership retired and cleaned up.");
+        return 0;
+    }
+#endif
     if (variant == SAMPLE_DRAW_MSAA_ATTACHMENT) {
         assert(pipe_opengpu_screen_native_interleaved_multisample(opengpu_screen_gpu(screen)));
         const unsigned first = live_directory ? live_samples : 2, last = live_directory ? live_samples : 4;
@@ -3417,6 +3432,23 @@ static int image_extent_preflight(void)
 #else
 int main(int argc, char **argv)
 {
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+    if (argc == 7 && (!strcmp(argv[1], "--rendered-attachment-compute-live") ||
+                      !strcmp(argv[1], "--rendered-attachment-compute-preflight"))) {
+        assert(!strcmp(argv[6], "2") || !strcmp(argv[6], "4"));
+        char graphics[4096], compute[4096];
+        int n = snprintf(graphics, sizeof(graphics), "%s/graphics", argv[5]);
+        assert(n > 0 && (size_t)n < sizeof(graphics));
+        n = snprintf(compute, sizeof(compute), "%s/compute", argv[5]);
+        assert(n > 0 && (size_t)n < sizeof(compute));
+        rendered_compute.directory = compute;
+        rendered_compute.capture_only = !strcmp(argv[1], "--rendered-attachment-compute-preflight");
+        rendered_compute.host = native_rendered_compute_open(argv[4]);
+        rendered_attachment_ioctl = rendered_compute_request;
+        return sample_fixture(argv[2], argv[3], rendered_compute.capture_only ? NULL : graphics,
+            SAMPLE_DRAW_MSAA_ATTACHMENT, NULL, argv[6][0] - '0');
+    }
+#endif
     if (argc == 2 && !strcmp(argv[1], "--image-extent-preflight"))
         return image_extent_preflight();
     if (argc == 4 && !strcmp(argv[1], "--sample-draw-preflight"))

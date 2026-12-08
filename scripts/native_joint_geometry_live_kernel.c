@@ -375,6 +375,132 @@ void native_sample_gl_continue_draw_live(struct native_kernel_session *session, 
     live_sample_finish(session, 2);
     sample_gl_readback(session, colors, count);
 }
+
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+#include "opengpu_compute_host_fixture.h"
+
+struct compute_host_session *native_rendered_compute_open(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    live_require(f != NULL, "compute discovery open");
+    live_magic(f, "OGCP0003");
+    struct compute_host_profile_word words[122], sample[OPENGPU_PARAM_NATIVE_SAMPLE_WORDS];
+    uint32_t gather[OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITY_WORDS +
+                    OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS];
+    live_require(live_u32(f) == 112, "compute discovery count");
+    for (unsigned i = 0; i < 122; ++i) {
+        if (i == 112)
+            live_require(live_u32(f) == 10, "compute auxiliary discovery count");
+        words[i].address = live_u32(f);
+        words[i].value = live_u32(f);
+    }
+    live_magic(f, "OGGTO001");
+    for (unsigned i = 0; i < sizeof(gather) / sizeof(gather[0]); ++i)
+        gather[i] = live_u32(f);
+    live_magic(f, "OGNP0002");
+    live_require(live_u32(f) == OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS, "compute sample discovery count");
+    for (unsigned i = 0; i < OPENGPU_PARAM_NATIVE_SAMPLE_WORDS; ++i) {
+        if (i == OPENGPU_NATIVE_SAMPLE_DISCOVERY_WORDS)
+            live_require(live_u32(f) == OPENGPU_NATIVE_SAMPLE_AUXILIARY_WORDS, "compute sample auxiliary count");
+        sample[i].address = live_u32(f);
+        sample[i].value = live_u32(f);
+    }
+    live_end(f);
+    live_require(!compute_host_allocation_base(0x30000000), "disjoint compute allocation range");
+    struct compute_host_session *compute = compute_host_open(words, 122);
+    live_require(compute && !compute_host_enable_checked_gather(compute, gather, sizeof(gather) / sizeof(gather[0])) &&
+        !compute_host_enable_sample_profile(compute, sample, OPENGPU_PARAM_NATIVE_SAMPLE_WORDS),
+        "compute attachment capability validation");
+    return compute;
+}
+
+void native_rendered_compute_capture(struct compute_host_session *compute, const char *directory,
+    unsigned input, unsigned output, unsigned samples)
+{
+    live_set_directory(directory);
+    struct compute_host_snapshot snapshot;
+    uint64_t source, source_bytes, result, result_bytes;
+    live_require(!compute_host_begin_execution(compute) && !compute_host_snapshot_get(compute, &snapshot) &&
+        !compute_host_original_physical(compute, input, &source, &source_bytes) &&
+        !compute_host_original_physical(compute, output, &result, &result_bytes), "compute attachment snapshot");
+    char path[4096], *temporary;
+    live_path(path, "oracle.json");
+    FILE *f = native_mmio_file(path, &temporary);
+    live_require(f != NULL, "compute attachment input export");
+    fprintf(f, "{\"inputHandle\":%u,\"inputPhysical\":%llu,\"inputBytes\":%llu,\"outputPhysical\":%llu,"
+        "\"outputBytes\":%llu,\"samples\":%u,\"context\":%u,\"textureRoot\":%u,\"texturePhysical\":%llu,"
+        "\"textureBytes\":%llu,\"storageRoot\":%u,\"codePhysical\":%llu,\"codeBytes\":%llu}\n",
+        input, (unsigned long long)source, (unsigned long long)source_bytes, (unsigned long long)result,
+        (unsigned long long)result_bytes, samples, snapshot.context, snapshot.texture_root,
+        (unsigned long long)snapshot.texture_physical, (unsigned long long)snapshot.texture_bytes,
+        snapshot.storage_root, (unsigned long long)snapshot.code_physical, (unsigned long long)snapshot.code_bytes);
+    live_require(!native_mmio_close(f, path, temporary), "compute attachment input publication");
+    live_path(path, "union.memory");
+    live_require(!compute_host_export_memory(compute, path), "compute attachment upload");
+    live_path(path, "record-0.capture");
+    live_require(!compute_host_capture(compute, path, 2000000, 37), "compute attachment enqueue capture");
+    live_sample_ready();
+}
+
+static struct compute_host_held_receipt rendered_compute_receipt(FILE *f)
+{
+    struct compute_host_held_receipt receipt;
+    receipt.command_id = live_u32(f);
+    receipt.completion = live_u32(f);
+    receipt.processed_bytes = live_u32(f);
+    receipt.processed_bytes |= (uint64_t)live_u32(f) << 32;
+    receipt.legacy_status = live_u32(f);
+    receipt.status = live_u32(f);
+    receipt.irq = live_u32(f);
+    receipt.irq_asserted = live_u32(f);
+    return receipt;
+}
+
+int native_rendered_compute_retire(struct compute_host_session *compute, const char *directory)
+{
+    live_set_directory(directory);
+    FILE *f = live_wait("record-0.held.response");
+    live_magic(f, "OGCMH001");
+    const struct compute_host_held_receipt held = rendered_compute_receipt(f);
+    live_end(f);
+    char path[4096];
+    live_path(path, "record-0.retire");
+    live_require(!compute_host_drain_held(compute, &held, path), "compute attachment IRQ drain");
+    f = live_wait("record-0.retired.response");
+    live_magic(f, "OGCMR001");
+    struct compute_host_retired_receipt retired = {.held = rendered_compute_receipt(f)};
+    retired.status = live_u32(f);
+    retired.irq = live_u32(f);
+    retired.irq_asserted = live_u32(f);
+    retired.external_drained = live_u32(f);
+    live_end(f);
+    int32_t status;
+    live_require(!compute_host_observe_retired(compute, &retired) &&
+        !compute_host_completion_status(compute, &status) && status == 1, "compute attachment retirement");
+    return status;
+}
+
+void native_rendered_compute_finish(struct compute_host_session *compute, const char *directory)
+{
+    live_set_directory(directory);
+    FILE *f = live_wait("BEGIN_CLEANUP");
+    live_magic(f, "OGCMBA01");
+    live_require(live_u32(f) == 1, "compute attachment cleanup authorization");
+    live_end(f);
+    live_require(!compute_host_begin_cleanup(compute, directory) && !compute_host_finish_observed(compute) &&
+        !compute_host_end_cleanup(compute), "compute attachment cleanup");
+    f = live_wait("FINAL_RESPONSE");
+    live_magic(f, "OGCMOK01");
+    live_require(live_u32(f) == 1, "compute attachment final authorization");
+    live_end(f);
+}
+
+void native_rendered_draw_finish(struct native_kernel_session *session, const char *directory)
+{
+    live_set_directory(directory);
+    live_sample_finish(session, 1);
+}
+#endif
 #endif
 
 static u32 live_texture_format_word(void *data, u32 address)

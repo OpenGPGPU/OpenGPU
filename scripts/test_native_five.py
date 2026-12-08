@@ -643,6 +643,8 @@ def main():
                           help='build original five-stage sources for the private geometry DUT replay')
     producer.add_argument('--public-gl-vertex-producer', action='store_true',
                           help='build the public Mesa GL graphics resource fixtures')
+    ap.add_argument('--rendered-attachment-compute', action='store_true',
+                    help='include the original compute host in the rendered attachment producer')
     geometry_cases=ap.add_mutually_exclusive_group()
     geometry_cases.add_argument('--geometry-vertex-mutation',action='store_true',
                     help='also generate the three original geometry vertex shader variants')
@@ -745,6 +747,8 @@ def main():
             a.geometry_feedback or a.geometry_full_patch or a.geometry_mixed_patch or a.geometry_uniform_rebind or
             a.geometry_vertex_mutation or (a.geometry_attribute_capacity and not a.geometry_sampler_arrays)):
         ap.error('the geometry texture and blend cases require the standard joint geometry pixel mask producer')
+    if a.rendered_attachment_compute and not a.joint_geometry_producer:
+        ap.error('--rendered-attachment-compute requires --joint-geometry-producer')
     if a.five_chain_handoff:a.five_chain_only=True
     out=a.build.resolve();out.mkdir(parents=True,exist_ok=a.reuse_objects)
     mesa=Path(os.environ['OPENGPU_MESA_DIR']).resolve();mb=Path(os.environ['OPENGPU_MESA_BUILD']).resolve()
@@ -753,10 +757,11 @@ def main():
         'src/mesa/libmesa.a', 'src/util/libmesa_util_sse41.a',
         'src/mapi/shared-glapi/libglapi.so.0.0.0', 'src/mapi/es2api/libGLESv2.so.2.0.0',
     )) if a.public_gl_vertex_producer else ()
+    compute_tracker = (mb / 'src/mesa/libmesa.a.p/state_tracker_st_atom_storagebuf.c.o',) if a.rendered_attachment_compute else ()
 
     def external_inputs():
         inputs = snapshot(mesa, mb, libraries, drm, gpu)
-        for path in gl_libraries:
+        for path in (*gl_libraries, *compute_tracker):
             resolved = path.resolve(strict=True)
             assert resolved.is_relative_to(mb) and resolved.is_file()
             inputs[str(path)] = [str(resolved), sha256(resolved)]
@@ -767,7 +772,7 @@ def main():
     # are fixed BEFORE compilation. Actual MMD must be a subset, not posthoc.
     bound={str(p.resolve()):sha256(p) for root in ('userspace','driver','scripts','docs/abi')
            for p in (ROOT/root).rglob('*') if p.is_file() and not p.is_symlink() and
-           p.suffix in ('.c','.cpp','.h','.inc','.patch','.py','.json','.vert','.frag','.tesc','.tese','.geom','.glsl')}
+           p.suffix in ('.c','.cpp','.h','.inc','.patch','.py','.json','.vert','.frag','.tesc','.tese','.geom','.glsl','.comp')}
     private={};commands=[];objects=[]
     def unchanged():
         assert all(sha256(Path(p))==h for p,h in {**bound,**private}.items())
@@ -830,10 +835,15 @@ def main():
     if not a.public_gl_vertex_producer:
         base=(mesa/'src/compiler/glsl/standalone.cpp').read_text();anchor='   if (options->lower_precision) {';assert base.count(anchor)==1
         limits = '   opengpu_tess_frontend_limits(ctx);\n'
+        declaration = ''
         if a.joint_geometry_producer:
             limits += '   ctx->Extensions.OES_sample_variables = true;\n'
+        if a.rendered_attachment_compute:
+            declaration = 'void opengpu_rendered_compute_compiler_limits(gl_context *);\n'
+            limits += '   opengpu_rendered_compute_compiler_limits(ctx);\n'
         base=base.replace(anchor,limits+'\n'+anchor)
-        generated(out/'standalone.cpp','#include "main/mtypes.h"\nextern "C" void opengpu_tess_frontend_limits(gl_context *);\n'+base)
+        generated(out/'standalone.cpp','#include "main/mtypes.h"\nextern "C" void opengpu_tess_frontend_limits(gl_context *);\n'
+                  + declaration + base)
     if a.joint_geometry_producer:
         runpy.run_path(str(ROOT / 'scripts/test_native_mmio_capture.py'))['write_bodies'](out)
         for path in out.glob('*_under_test.inc'):
@@ -882,6 +892,28 @@ def main():
             '-Wno-unused-parameter','-Wno-unused-function','-Wno-sign-compare','-ffunction-sections','-fdata-sections']
     links={}
     gpu_units = GEOMETRY_UNITS if a.joint_geometry_producer else GPU_UNITS
+    compute_fixture = []
+    if a.rendered_attachment_compute:
+        gpu_units += ('userspace/tests/cs_glsl_frontend.cpp',)
+        kernel = out / 'compute-kernel'
+        kernel.mkdir(exist_ok=a.reuse_objects)
+        from test_compute_host import write_bodies
+        write_bodies(kernel)
+        for path in kernel.glob('*.inc'):
+            private[str(path)] = sha256(path)
+        obj = out / 'rendered-compute-kernel.o'
+        extra = ['-I' + str(path) for path in (kernel, ROOT/'driver/tests/compute_submit_stubs',
+                                               ROOT/'driver/tests/mmu_stubs', ROOT/'driver')]
+        run(cc + common + extra + san + ['-fPIC', '-MMD', '-MF', obj.with_suffix('.d'), '-c',
+            ROOT/'driver/tests/opengpu_compute_host_fixture.c', '-o', obj], 'compile-rendered-compute-kernel')
+        # The two host fixtures each compile private copies of Linux helpers.
+        # Only the compute fixture entry points are visible in the producer.
+        exports = out / 'compute-fixture.exports'
+        generated(exports, '{ global: compute_host_*; local: *; };\n')
+        library = out / 'libopengpu-compute-fixture.so'
+        run(cc + san + ['-shared', '-Wl,--version-script=' + str(exports),
+            '-Wl,-soname,' + library.name, obj, '-o', library], 'link-rendered-compute-kernel')
+        compute_fixture = [library, '-Wl,-rpath,$ORIGIN']
     if a.public_gl_vertex_producer:
         gpu_units = tuple(unit for unit in gpu_units if unit != 'userspace/tests/graphics_uniform_frontend.cpp')
     for unit in gpu_units:
@@ -889,6 +921,10 @@ def main():
         extra=['-D'+n+'=cs_fixture_'+n for n in ('ioctl','mmap','munmap','dup','close')] if unit in primitive_units else []
         if a.joint_geometry_producer:
             extra += ['-DOPENGPU_GALLIUM_JOINT_GEOMETRY=1']
+        if a.rendered_attachment_compute:
+            extra += ['-DOPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE=1', '-I' + str(ROOT/'driver/tests')]
+            if unit == 'userspace/tests/cs_glsl_frontend.cpp':
+                extra += ['-Dopengpu_frontend_compiler_limits=opengpu_compute_frontend_compiler_limits']
         if a.public_gl_vertex_producer and unit == 'userspace/tests/native_joint_geometry_mesa_flow.c':
             extra += ['-DOPENGPU_TEST_GL_VERTEX_RESOURCES=1']
             # Match the patched state tracker prototypes used by this producer.
@@ -914,8 +950,9 @@ def main():
                     'native-five-geometry' if a.joint_geometry_producer else 'native-five')
     link_flags = [] if a.public_gl_vertex_producer else ['-rdynamic']
     mesa_objects = [] if a.public_gl_vertex_producer else [mb/'src/mesa/libmesa.a.p/state_tracker_st_atom_constbuf.c.o']
+    mesa_objects.extend(compute_tracker)
     link = (cxx + san + link_flags + ['-Wl,--gc-sections'] + objects + mesa_objects +
-            ['-Wl,--start-group'] + [mb / p for p in MESA_LIBRARIES] + list(gl_libraries) +
+            ['-Wl,--start-group'] + [mb / p for p in MESA_LIBRARIES] + list(gl_libraries) + compute_fixture +
             ['-Wl,--end-group'] + shlex.split(os.environ['OPENGPU_MESA_LINK_LIBS']) +
             ['-ldl', '-lm', '-pthread', '-o', binary])
     run(link,'link')
