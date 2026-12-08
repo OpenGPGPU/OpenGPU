@@ -320,9 +320,10 @@ struct drm_opengpu_param {
 #define OPENGPU_DRIVER_FEATURE_NATIVE_FP32_FILTERING (1ull << 54)
 /* GDB1 indexed blending on the protected native sample transport. */
 #define OPENGPU_DRIVER_FEATURE_NATIVE_INDEXED_BLEND (1ull << 55)
-#define OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS (1ull << 56)
 /* Version-4 protected layered draws can use an active feedback object. */
 #define OPENGPU_DRIVER_FEATURE_NATIVE_VERTEX_FEEDBACK (1ull << 56)
+/* Dynamically uniform indices on the protected ordinary fragment texture path. */
+#define OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS (1ull << 57)
 #define OPENGPU_SHADER_CONFIG_LANES_SHIFT 0u
 #define OPENGPU_SHADER_CONFIG_WARPS_SHIFT 8u
 #define OPENGPU_SHADER_CONFIG_BANKS_SHIFT 16u

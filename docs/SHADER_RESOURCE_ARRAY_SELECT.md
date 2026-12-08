@@ -72,6 +72,8 @@ checks the full index and active lanes before reading the immutable root and
 selected binding. An empty slot fails before sampler, image or texel reads.
 The DRM driver reports `OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_SAMPLER_ARRAYS`
 after sample and descriptor discovery and gates the selector at code admission.
+The feature-query test verifies joint discovery with vertex transform feedback
+in every combination of the two capabilities.
 
 The original ESSL 3.20 sampler program passed the sanitized Mesa and Linux
 CPU preflight through ordinary `draw_vbo`. Two indexed draws changed the
@@ -104,6 +106,7 @@ Path(sys.argv[2]).write_bytes(profile)
 PY
 "$OUT/geometry/native-five-geometry" --sample-sampler-array-preflight \
   userspace/tests/native_sample_essl "$OUT/sampler-array.bin"
+python3 -B scripts/test_compute_feature_query.py
 sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.TextureSampleExecuteUnitSpec -- -z "authorize ordinary sampler arrays"'
 ```
