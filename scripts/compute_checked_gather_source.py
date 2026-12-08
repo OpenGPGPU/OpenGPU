@@ -40,6 +40,8 @@ def views(memory, description):
             require(memory.read(source + y * 64, 8) == expected, 'original gather texels differ')
     require(memory.read(sources[2], 4) == struct.pack('<I', 0x13579bdf), 'original buffer texel differs')
     if multisample:
+        require(textures[3]['offset'] == 256 and not textures[4]['offset'],
+                'multisample view lost the original layer origin')
         for lane in range(4):
             expected = bytes((255 * (lane & 1), 255 * (lane >> 1), 0xa5, 0xa5))
             require(memory.read(sources[3] + 128 * lane + 4, 4) == expected and
@@ -97,7 +99,7 @@ def ready(memory, description, capture, wire):
     require(0 < code_bytes <= 4096 and executable_physical(memory, satp, registers[0xcc]) == code,
             'gather shader is outside the original RX snapshot')
     opcodes = {word & 0xfe00007f for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))}
-    functions = (5, 28, 29, 62) if multisample else (5, 28, 62)
+    functions = (5, 6, 28, 29, 62) if multisample else (5, 28, 62)
     require({function << 26 | 0x0200002b for function in functions} <= opcodes,
             'gather shader lost a required fetch, gather, or dynamic selection')
     context = uint(description['context'])
@@ -171,4 +173,5 @@ def verify(initial, returned, description):
     if description['sourceCase'] == CHECKED_GATHER_MSAA_CASE:
         one = 0x3f800000
         expected += struct.pack('<8I', 0, one, 0, one, 0, 0, one, one) * 2
+        expected += struct.pack('<8I', *([2] * 8))
     verify_byte_changes(initial, returned, [(output, expected)])

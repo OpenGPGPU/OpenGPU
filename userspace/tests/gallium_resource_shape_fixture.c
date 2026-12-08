@@ -12,6 +12,7 @@ static unsigned allocations;
 static unsigned buffer_allocations, image_allocations, linear_allocations;
 static unsigned fd_exports;
 static int typed_images;
+static bool compute_multisample;
 static bool compressed_textures, fragment_textures, fp32_filtering, vertex_feedback;
 static struct pipe_opengpu_resource backing;
 struct pipe_opengpu_resource *pipe_opengpu_resource_create(struct pipe_opengpu_screen *s, uint32_t bytes)
@@ -44,6 +45,9 @@ int pipe_opengpu_screen_compute_limits(const struct pipe_opengpu_screen *s, uint
 { (void)s; (void)items; (void)axis; return -1; }
 int pipe_opengpu_screen_compute_uniforms(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
 int pipe_opengpu_screen_compute_checked_textures(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
+int pipe_opengpu_screen_compute_gather(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
+int pipe_opengpu_screen_compute_multisample_textures(const struct pipe_opengpu_screen *s)
+{ (void)s; return compute_multisample; }
 
 int pipe_opengpu_screen_native_compressed_textures(const struct pipe_opengpu_screen *s)
 { (void)s; return compressed_textures; }
@@ -86,6 +90,14 @@ static void check_graphics_resource_limits(void)
     struct opengpu_screen legacy = {0};
     struct opengpu_screen sample = {.sample_frame = {.width = 640, .colors = 4}};
     struct opengpu_screen joint = {.joint_frame = {.width = 640, .colors = 4}};
+    const enum pipe_format ms_format = PIPE_FORMAT_R8G8B8A8_UNORM;
+    assert(!screen_is_format_supported(&legacy.base, ms_format, PIPE_TEXTURE_2D_ARRAY, 2, 2, PIPE_BIND_SAMPLER_VIEW));
+    compute_multisample = true;
+    assert(screen_is_format_supported(&legacy.base, ms_format, PIPE_TEXTURE_2D_ARRAY, 2, 2, PIPE_BIND_SAMPLER_VIEW));
+    assert(screen_is_format_supported(&legacy.base, ms_format, PIPE_TEXTURE_2D, 4, 4, PIPE_BIND_SAMPLER_VIEW));
+    assert(!screen_is_format_supported(&legacy.base, ms_format, PIPE_TEXTURE_2D, 4, 2, PIPE_BIND_SAMPLER_VIEW));
+    assert(!screen_is_format_supported(&legacy.base, ms_format, PIPE_TEXTURE_CUBE, 4, 4, PIPE_BIND_SAMPLER_VIEW));
+    compute_multisample = false;
     sample.sample_runtime.limits.frame.words[OPENGPU_NATIVE_BINNED_HOST_VARYINGS_WORD] =
         16u << OPENGPU_NATIVE_BINNED_HOST_VARYINGS_SHIFT;
     assert(screen_get_param(&legacy.base, PIPE_CAP_MAX_VARYINGS) == 8);
