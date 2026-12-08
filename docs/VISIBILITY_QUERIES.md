@@ -199,8 +199,9 @@ Query retirement and GPU draw completion use the CPU peer in these checks.
 The Linux MMIO fixture's counted BEGIN and END register sequence replayed
 on the assertion-enabled dual-CU GSS6/GJP6 model at `b2413f8b5`. The DUT
 retired both commands, wrote the exact empty GQO2 record, and preserved
-the rest of the result page. This control-only replay uses a test page
-mapping. Full DRM query replay around original Mesa draws remains pending.
+the rest of the result page. The Linux MMU fixture allocates the private
+result page and exports its uncached mapping and page tables for replay.
+Full DRM query replay around original Mesa draws remains pending.
 
 ```sh
 python3 -B scripts/test_native_mmio_capture.py --visibility-model "$DUT/verilator/model"
