@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from report_ppa_sram_inventory import inventory
-from qualify_ppa import sram_macro_gate
+from qualify_ppa import physical_sources, sram_macro_gate
 
 M32, M64 = 'srambank_64x4x32_6t122', 'srambank_64x4x64_6t122'
 
@@ -27,6 +27,30 @@ class SramInventoryTest(unittest.TestCase):
             report = f'OPENGPU_SRAM_MACROS_BEGIN\nOPENGPU_SRAM_MACRO {M32} 2 2\nOPENGPU_SRAM_MACROS_END\n'
             self.assertTrue(sram_macro_gate(report, 0, dict(inventory(root, 'Top')))['passed'])
             self.assertFalse(sram_macro_gate(report, 0, {M32: 1, M64: 0})['passed'])
+
+    def test_standalone_simulation_models_are_external_physical_leaves(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / 'Models.sv').write_text(f'module {M32}(); endmodule\nmodule {M64}(); endmodule\n')
+            self.assertEqual(inventory(root, 'Top'), {M32: 2, M64: 0})
+            with (root / 'Models.sv').open('a') as stream:
+                stream.write(f'module {M32}(); endmodule\n')
+            with self.assertRaisesRegex(ValueError, 'Duplicate simulation macro'):
+                inventory(root, 'Top')
+
+    def test_ppa_uses_physical_views_for_standalone_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            top = root / 'Top.sv'
+            models = root / 'Models.sv'
+            top.write_text(f'module Top(input clock); {M32} memory(); endmodule\n')
+            models.write_text(f'module {M32}(); endmodule\nmodule {M64}(); endmodule\n')
+            self.assertEqual(physical_sources([top, models], 'Top', 'clock'), ([top], [models], {M32, M64}))
+            with models.open('a') as stream:
+                stream.write('module RealLogic(); endmodule\n')
+            with self.assertRaisesRegex(ValueError, 'Real RTL and behavioral SRAM'):
+                physical_sources([top, models], 'Top', 'clock')
 
     def test_unlisted_sources_match_qualifier_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
