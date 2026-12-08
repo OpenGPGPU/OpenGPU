@@ -234,8 +234,12 @@ the two-layer draw returned 16, 32 and 64 samples at 1×, 2× and 4× and
 checked the GNY2 record and observed cleanup. The 1× replay used the
 source-qualified executable built from `84b1bf937`. The 2× and 4×
 diagnostic replays linked the updated visibility driver against the same
-Verilator model archive. Their standard source-qualified repeat and the
-256-layer full-host result remain pending.
+Verilator model archive. The standard 2× and 4× repeats passed on the
+source-qualified GSS6/GJP6 executor built from `00317c8fd`, with the pinned
+Mesa producer integrated on `e9a154128`. The protected draw and device
+query records agreed with Mesa's 32 and 64 samples. The controller also
+checked GNY2 retirement and observed cleanup. The 256-layer full-host
+result remains pending.
 
 ```sh
 sbt -batch -J-Xmx4g -J-XX:ActiveProcessorCount=4 -Dopengpu.productQualification=0 \
