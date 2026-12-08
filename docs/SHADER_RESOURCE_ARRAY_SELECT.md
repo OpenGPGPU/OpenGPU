@@ -217,6 +217,30 @@ at `786461d701`. The ordinary isoline and quad draws took 78,311 and
 124,415 service cycles on the dual-CU model at `ba71bf952`. All three passed
 the same attachment and lifetime checks. Public GLES limits remain pending.
 
+### Shared GSS6/GJP6 device replay
+
+The original linked source at `4a2a39505` replayed all three tessellation
+domains on the assertion-enabled dual-CU GSS6/GJP6 model at `b2413f8b5`.
+The independent oracle checked the selected elements across VS, TCS, TES,
+GS and FS, the original read-only sampler views, four multisampled
+attachments, allocation guards, retirement and acknowledged context cleanup.
+
+| Tessellation domain | Service cycles |
+| --- | ---: |
+| Isoline | 109,370 |
+| Triangle | 118,752 |
+| Quad | 150,814 |
+
+Use the [shared model preparation](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw)
+and set `DUT` to that build directory.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --sampler-arrays \
+  --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --producer-memory-mib 6144 --timeout 10800
+```
+
+### Gallium draw reproduction
+
 In the pinned Mesa build environment, run each ordinary domain for the
 sampler-array sources above and build the buffer sources in a separate
 directory.
