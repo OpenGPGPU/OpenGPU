@@ -201,6 +201,11 @@ static void opengpu_hw_unified_reset_request(struct opengpu_device *g, u64 owner
     assert(g->hw.aborting);
     atomic_fetch_add(&g->resets, 1);
 }
+static void opengpu_hw_notify_context_reset_locked(struct opengpu_device *g, u64 guilty_cookie)
+{
+    (void)g;
+    (void)guilty_cookie;
+}
 #include "drain_under_test.inc"
 
 static void test_joint_profile(void)

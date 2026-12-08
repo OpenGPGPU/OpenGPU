@@ -88,5 +88,15 @@ retain this value after the active fence is detached. The cancellation
 preflight checks the cookie against the original context during the
 reset-BUSY handshake. The cookie is allocated independently of per-file
 IDs, command tags and ASIDs. Commands submitted without a context VM carry
-unknown ownership. Per-context notification delivery and the Mesa reset
-status callback remain pending.
+unknown ownership.
+
+Before signalling the failed fence, Linux latches the first notification
+for each registered context. A watchdog timeout attributes the reset to
+the captured owner when available. An unattributed reset or administrative
+abort reports unknown cause. The new `DRM_IOCTL_OPENGPU_CONTEXT_RESET`
+consumes the pending notification by looking up the context in the calling
+DRM file. The CPU transport preflight checked guilty, innocent and unknown
+causes, first-cause retention, repeated queries, invalid IDs and fresh
+contexts. It also read and consumed the unknown cause during the modeled
+Linux cancellation handshake. The Mesa callback and device-level
+reset notification qualification remain pending.

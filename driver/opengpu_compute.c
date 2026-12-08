@@ -311,8 +311,19 @@ static void opengpu_context_release(struct kref *ref)
 {
     struct opengpu_render_context *context =
         container_of(ref, struct opengpu_render_context, refcount);
+    struct opengpu_device *gpu = context->gpu;
+    struct opengpu_vm **registered;
+    unsigned long flags;
     u32 i;
 
+    spin_lock_irqsave(&gpu->hw.fence_lock, flags);
+    for (registered = &gpu->hw.reset_contexts; *registered; registered = &(*registered)->reset_next) {
+        if (*registered == &context->vm) {
+            *registered = context->vm.reset_next;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
     if (opengpu_visibility_context_release(context)) {
         WRITE_ONCE(context->gpu->hw.wedged, true);
         return; /* Retain the VM and query page until hardware is safe. */
@@ -704,7 +715,13 @@ int opengpu_compute_context_create_ioctl(struct drm_device *drm, void *data,
     mutex_lock(&render_file->lock);
     ret = idr_alloc(&render_file->contexts, context, 1, 0, GFP_KERNEL);
     if (ret >= 0) {
+        unsigned long flags;
+
         context->id = ret;
+        spin_lock_irqsave(&gpu->hw.fence_lock, flags);
+        context->vm.reset_next = gpu->hw.reset_contexts;
+        gpu->hw.reset_contexts = &context->vm;
+        spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
         args->id = ret;
         ret = 0;
     }
@@ -739,6 +756,33 @@ int opengpu_compute_context_destroy_ioctl(struct drm_device *drm, void *data,
         return -ENOENT;
     opengpu_context_free(render_file, context);
     return 0;
+}
+
+int opengpu_compute_context_reset_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
+{
+    struct drm_opengpu_context_reset *args = data;
+    struct opengpu_file *render_file = file->driver_priv;
+    struct opengpu_device *gpu = render_file->gpu;
+    struct opengpu_render_context *context;
+    unsigned long flags;
+    int ret = -ENOENT;
+
+    (void)drm;
+    if (!args->context_id || args->status)
+        return -EINVAL;
+    if (!(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET))
+        return -EOPNOTSUPP;
+    mutex_lock(&render_file->lock);
+    context = opengpu_context_lookup(render_file, args->context_id);
+    if (context) {
+        spin_lock_irqsave(&gpu->hw.fence_lock, flags);
+        args->status = context->vm.reset_status;
+        context->vm.reset_status = OPENGPU_CONTEXT_RESET_NONE;
+        spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
+        ret = 0;
+    }
+    mutex_unlock(&render_file->lock);
+    return ret;
 }
 
 static bool opengpu_is_power_of_two(u32 value)

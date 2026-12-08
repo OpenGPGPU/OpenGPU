@@ -91,8 +91,6 @@ static void opengpu_reg_write(struct opengpu_device *gpu,u32 address,u32 value)
 }
 static u32 opengpu_mmio_read_callback(void *gpu,u32 address){return opengpu_reg_read(gpu,address);}
 static void opengpu_mmio_write_callback(void *gpu,u32 address,u32 value){opengpu_reg_write(gpu,address,value);}
-#define spin_lock_irqsave(p,f) do {(f)=0;assert(!*(p));*(p)=1;}while(0)
-#define spin_unlock_irqrestore(p,f) do {(void)(f);assert(*(p));*(p)=0;}while(0)
 #define dma_fence_set_error(f,e) ((f)->error=(e))
 #define OPENGPU_HW_POLL_INTERVAL_MS 5
 #define system_dfl_wq 0
@@ -117,6 +115,7 @@ typedef int irqreturn_t;
 #include "compute_host_hw_complete_under_test.inc"
 #include "compute_host_hw_reset_request_under_test.inc"
 #define opengpu_hw_abort compute_mmio_abort_actual
+#include "compute_host_hw_reset_notify_under_test.inc"
 #include "compute_host_hw_abort_under_test.inc"
 #undef opengpu_hw_abort
 #undef opengpu_hw_complete

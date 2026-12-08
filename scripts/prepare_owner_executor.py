@@ -130,7 +130,7 @@ COMPUTE_GENERATED_INCLUDES = frozenset((
       ('bind', 'context', 'context_lifetime', 'memory', 'query', 'run', 'events', 'lookup',
        'wait_reservation', 'ioctl', 'scheduler', 'admission', 'gem', 'visibility')),
     *(f'compute_host_hw_{name}_under_test.inc' for name in
-      ('fault_record', 'job_id', 'reset_pending', 'reset_request', 'complete', 'abort', 'result_error', 'drain', 'irq', 'enable_irqs',
+      ('fault_record', 'job_id', 'reset_pending', 'reset_request', 'reset_notify', 'complete', 'abort', 'result_error', 'drain', 'irq', 'enable_irqs',
        'quiesce', 'kick', 'set_satp', 'activate_locked', 'busy', 'wait_idle', 'activate', 'enable',
        'disable', 'flush', 'flush_asid', 'submit', 'visibility_submit', 'invalidate', 'invalidate_validate',
        'invalidate_sync', 'invalidate_async', 'snapshot_submission', 'compute', 'fence'))))
@@ -165,7 +165,7 @@ SAMPLE_GENERATED_INCLUDES = frozenset((
     'native_enqueue_under_test.inc', 'native_scheduler_under_test.inc',
     'native_admission_under_test.inc', 'native_submit_under_test.inc',
     *(f'native_mmio_{name}_under_test.inc' for name in
-      ('fault', 'fence', 'fault_record', 'job_id', 'complete', 'reset_request',
+      ('fault', 'fence', 'fault_record', 'job_id', 'complete', 'reset_request', 'reset_notify',
        'abort', 'reset_pending', 'result_error',
        'drain', 'irq', 'enable_irqs', 'quiesce', 'kick', 'set_satp', 'activate_locked',
        'busy', 'wait_idle', 'activate', 'enable', 'flush', 'flush_asid', 'disable',

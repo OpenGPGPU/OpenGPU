@@ -26,6 +26,7 @@ static void compute_host_test_reset_peer(struct opengpu_device *gpu,const char *
  const u64 owner_cookie = compute_running->context->vm.owner_cookie;
  assert(owner_cookie && gpu->hw.reset_owner_cookie == owner_cookie &&
   gpu->hw.last_fault.owner_cookie == owner_cookie);
+ assert(compute_running->context->vm.reset_status==OPENGPU_CONTEXT_RESET_UNKNOWN);
  assert(compute_running->hardware->error==-ECANCELED && dma_fence_is_signaled(compute_running->hardware));
  assert(!(m->regs[GPU_REG_UCMD_STATUS/4]&GPU_UCMD_STATUS_RESET_BUSY));
  assert(!(m->regs[GPU_REG_IRQ/4]&GPU_IRQ_ENABLE));
@@ -121,6 +122,11 @@ static void test_image_cancel_retire(struct compute_host_session *s,const char *
   fflush(stdout);_Exit(0);
  }
  assert(!error && s->cancelled && s->gpu.hw.reset_pending && m->kernel_waiting && m->reset_busy_observed);
+ struct drm_opengpu_context_reset notification={.context_id=s->context_id};
+ assert(!opengpu_compute_context_reset_ioctl(NULL,&notification,&s->file) &&
+  notification.status==OPENGPU_CONTEXT_RESET_UNKNOWN);
+ notification.status=0;
+ assert(!opengpu_compute_context_reset_ioctl(NULL,&notification,&s->file) && !notification.status);
  assert(s->hardware->error==-ECANCELED && !s->head->s_fence->finished.signaled && m->pops==pops);
  assert(m->regs[GPU_REG_UCMD_COMPLETION/4]==0xdeadbeefu && m->count-m->reset_tail_start==1);
  assert(m->actions[m->reset_tail_start].kind==1 && m->actions[m->reset_tail_start].address==GPU_REG_IRQ &&

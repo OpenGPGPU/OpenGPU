@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory(prefix="opengpu-context-lifetime-") as tmp:
     path = Path(tmp)
     (path / "context_lifetime_under_test.inc").write_text(source[start:end])
     begin = source.index("int opengpu_compute_context_destroy_ioctl(")
-    finish = source.index("\nstatic bool opengpu_is_power_of_two", begin)
+    finish = source.index("\nint opengpu_compute_context_reset_ioctl(", begin)
     (path / "context_destroy_under_test.inc").write_text(source[begin:finish])
     cc = shlex.split(os.environ.get("CC", "cc"))
     subprocess.run(cc + ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",

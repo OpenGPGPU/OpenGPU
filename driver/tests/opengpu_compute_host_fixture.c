@@ -123,6 +123,8 @@ static int compute_mmio_disable_mmu(struct opengpu_device *);
 #define DRM_EXEC_INTERRUPTIBLE_WAIT 1
 #define DRM_EXEC_IGNORE_DUPLICATES 2
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
+#define spin_lock_irqsave(p,f) do {(f)=0;assert(!*(p));*(p)=1;}while(0)
+#define spin_unlock_irqrestore(p,f) do {(void)(f);assert(*(p));*(p)=0;}while(0)
 #define spin_lock_init(p) (*(p)=0)
 #define atomic64_set(p,v) (*(p)=(v))
 #define atomic64_read(p) (*(p))
@@ -1237,6 +1239,38 @@ int main(int argc,char **argv)
  assert(!compute_host_unbind(session,2));
  assert(!session->render.originals[1]->refs && !session->render.originals[1]->backing.cpu);
  u32 extra_context=0;assert(!compute_host_context_create(session,&extra_context) && extra_context==2);
+ session->gpu.hw.capabilities |= GPU_CAP_UNIFIED_RESET;
+ mutex_lock(&session->render.lock);
+ struct opengpu_render_context *first=opengpu_context_lookup(&session->render,1);
+ struct opengpu_render_context *other=opengpu_context_lookup(&session->render,extra_context);
+ assert(first && other && first->vm.owner_cookie && first->vm.owner_cookie != other->vm.owner_cookie);
+ const u64 owner_cookie=first->vm.owner_cookie;
+ mutex_unlock(&session->render.lock);
+ unsigned long irq_flags;
+ spin_lock_irqsave(&session->gpu.hw.fence_lock,irq_flags);
+ opengpu_hw_notify_context_reset_locked(&session->gpu,owner_cookie);
+ opengpu_hw_notify_context_reset_locked(&session->gpu,0);
+ spin_unlock_irqrestore(&session->gpu.hw.fence_lock,irq_flags);
+ struct drm_opengpu_context_reset reset_status={.context_id=1};
+ assert(!opengpu_compute_context_reset_ioctl(NULL,&reset_status,&session->file) &&
+        reset_status.status==OPENGPU_CONTEXT_RESET_GUILTY);
+ assert(opengpu_compute_context_reset_ioctl(NULL,&reset_status,&session->file)==-EINVAL);
+ reset_status.status=0;
+ assert(!opengpu_compute_context_reset_ioctl(NULL,&reset_status,&session->file) && !reset_status.status);
+ reset_status.context_id=extra_context;
+ assert(!opengpu_compute_context_reset_ioctl(NULL,&reset_status,&session->file) &&
+        reset_status.status==OPENGPU_CONTEXT_RESET_INNOCENT);
+ reset_status=(struct drm_opengpu_context_reset){.context_id=511};
+ assert(opengpu_compute_context_reset_ioctl(NULL,&reset_status,&session->file)==-ENOENT);
+ u32 fresh_context=0;assert(!compute_host_context_create(session,&fresh_context) && fresh_context==3);
+ spin_lock_irqsave(&session->gpu.hw.fence_lock,irq_flags);
+ opengpu_hw_notify_context_reset_locked(&session->gpu,0);
+ spin_unlock_irqrestore(&session->gpu.hw.fence_lock,irq_flags);
+ reset_status.context_id=fresh_context;
+ assert(!opengpu_compute_context_reset_ioctl(NULL,&reset_status,&session->file) &&
+        reset_status.status==OPENGPU_CONTEXT_RESET_UNKNOWN);
+ puts("Per-context reset notification: first cause, scoped ioctl, consume and fresh context PASS");
+
  assert(!compute_host_destroy(session));assert(!live_allocations && !fixture_buffers);
 
 
