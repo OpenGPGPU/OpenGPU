@@ -567,19 +567,23 @@ vertex of −1 and a nonzero index offset. Both matched the four instance
 IDs, all 16 RGBA8 pixels, GLES readback, allocation guards, GNY2 retirement
 and observed context cleanup. The producer starts with original GLES
 instancing state and supplies CPU-written arguments at the Gallium
-callback. Public GLES indirect calls and GPU-written arguments still
-require device qualification.
+callback. Public GLES indirect calls still require device qualification.
 
-An original ESSL dispatch produced both command layouts in one guarded
-8192-byte buffer on the shared dual-CU model at `b2413f8b5`. The indexed
+On the shared dual-CU model at `b2413f8b5`, an original ESSL dispatch
+produced both command layouts in one guarded 8192-byte buffer. The indexed
 command crossed the page boundary at byte 4092 and encoded a base vertex
-of −1. The independent byte oracle checked both commands and the untouched
-bytes. Compute retirement and mapping cleanup passed in 2,827 service
-cycles. The Gallium draw that consumes this GPU-written buffer remains
-pending.
+of −1. In each replay, the same Gallium context consumed the original buffer
+after actual scheduler retirement, PTE revocation and cache publication.
+One reset and one DUT RAM image covered the full sequence. Compute retired
+in 2,827 service cycles per replay. The array and indexed draws retired in
+42,142 and 42,298 service cycles, respectively. The independent checks
+covered both command layouts, allocation guards, all 16 RGBA8 pixels, GLES
+readback, GNY2 and both mapping cleanups.
 
 ```sh
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --indirect-draw-args
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --gpu-indirect-draw arrays --gpu-indirect-draw elements
 ```
 
 The pinned Mesa GLES 3.1 profile also requires at least 128 compute
