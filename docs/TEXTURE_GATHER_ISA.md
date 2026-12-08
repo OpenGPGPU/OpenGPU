@@ -500,6 +500,13 @@ SSBO words matched. The protected sampler and both mip ranges, original
 GEM, guards, IRQ retirement and cleanup passed in 15,496 service cycles
 on the same dual-CU model.
 
+The shared model also ran an original ESSL 3.20 dispatch that sampled depth
+and stencil views of the same D24S8 array GEM. Both views started at layer
+one. The four invocations selected two layers with distinct packed depth and
+stencil values. The same dispatch ran indexed border gather and buffer fetch.
+All twelve SSBO words, both read-only views of the original packed backing,
+allocation guards, IRQ retirement and cleanup passed in 15,431 service cycles.
+
 In the pinned Linux Mesa environment, run the original frontend and
 protected submitter with the checked texture fixtures.
 
@@ -515,7 +522,8 @@ Mesa frontend build. Each case checks the original output and cleanup.
 ```sh
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --case checked-gather --case checked-gather-border --case checked-gather-msaa \
-  --case checked-gather-msaa-interleaved --case checked-gather-cube-array
+  --case checked-gather-msaa-interleaved --case checked-gather-cube-array \
+  --case checked-gather-stencil-array
 ```
 
 ## Directed hardware tests
