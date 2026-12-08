@@ -488,9 +488,16 @@ texture. The fixture initialized each sample through its original Gallium
 allocation. The same submission included the integer border gather,
 buffer fetch and multisample size queries. The independent oracle matched
 all 28 words, the typed pitches and original backing, allocation guards,
-IRQ retirement and cleanup in 16,157 service cycles. The device sequence
-that renders into the attachment before the compute dispatch and public
-GLES exposure remain pending.
+IRQ retirement and cleanup in 16,157 service cycles.
+
+The same model also ran an original Gallium draw followed by an original
+ESSL dispatch against the same RGBA8 array attachment, using one DUT reset
+per sequence. The draw occupied 25,756 service cycles at 2× and 27,904 at
+4×. Both compute dispatches occupied 11,333 service cycles. The oracle
+checked all 32 output words, including the rendered samples, the untouched
+layer and texture size. It also checked the original backing in both
+protected VMs, allocation guards, IRQ retirement and both mapping cleanups.
+Public GLES submissions for this sequence remain pending.
 
 A third original ESSL 3.20 dispatch exercised baseline `texture` and
 `textureLod` on two faces in different layers of a cube-array view that
@@ -524,6 +531,13 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --case checked-gather --case checked-gather-border --case checked-gather-msaa \
   --case checked-gather-msaa-interleaved --case checked-gather-cube-array \
   --case checked-gather-stencil-array
+```
+
+Run the two render-to-compute sequences against the same model.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --rendered-attachment 2 --rendered-attachment 4
 ```
 
 ## Directed hardware tests
