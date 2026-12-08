@@ -106,7 +106,7 @@ def gl_readback_payload(after, allocations):
 
 
 def continued_gl_job(directory, results, bridge, running, observed, timeout, first_command, satp,
-                     draw_image, draw_image_digest, *, owner_profile, verify_case, draw):
+                     draw_image, draw_image_digest, *, owner_profile, verify_case, draw, read_textures=False):
     from compute_owner_oracle import verify_continued_memory
     from native_sample_graphics_protocol import admission_bytes
 
@@ -118,11 +118,16 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
     program_paths = tuple(directory / name for name in ('second-vs.words', 'second-fs.words')) if draw else ()
     baseline = results / (stem + '.before.memory')
     guarded = (upload, mappings, packet, layout, baseline, *program_paths)
+    textures = directory / 'gl-fragment-textures.json'
+    if read_textures:
+        guarded += (textures,)
     for path in guarded:
         wait_file(path, bridge, running, timeout)
     identities = [digest(path) for path in guarded]
     capture_data = packet.read_bytes()
     description = strict_json(layout)
+    if read_textures:
+        description['textures'] = strict_json(textures)
     _, registers, _ = capture(capture_data, observed, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150] == satp and digest(draw_image) == draw_image_digest,
             'second OpenGL command did not continue the original protected draw')
@@ -360,7 +365,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                         samples=args.samples or 4, same_rect=gles_sample_rate)
                 gl_color = continued_gl_job(directory, results, bridge, running, observed, args.timeout,
                     command_id, registers[0x14c], draw_image, draw_image_digest, owner_profile=owner_profile,
-                    verify_case=verify_second, draw=two_draws)
+                    verify_case=verify_second, draw=two_draws, read_textures=rendered_msaa)
                 require([digest(path) for path in guarded] == identities, 'first OpenGL draw inputs changed')
                 records = 2
             atomic(directory / 'oracle-authorized.response', cleanup_authorization(records))
@@ -708,7 +713,7 @@ def main():
             verify_case=partial(verify_gallium_rendered_msaa, owner_profile=shared_profile, samples=args.samples),
             context=GALLIUM_SAMPLE_IDENTITY, gallium_textures='rendered-msaa')
         print(f'Original Gallium {args.samples}x rendered multisample array matched both draws, '
-              'original texture alias and cleanup: PASS')
+              'interleaved and planar reads, and cleanup: PASS')
         return
 
     if args.gallium_sampler_array or args.gallium_special_textures or args.gallium_packed_stencil:
