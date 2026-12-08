@@ -167,7 +167,7 @@ static inline u32 opengpu_native_texture_operation_features(
     bool native_preflight, unsigned long long mmio_bytes, void *context,
     u32 (*read_reg)(void *, u32))
 {
-    return opengpu_native_texture_operation_discovery(native_preflight, mmio_bytes, context, read_reg, NULL);
+    return opengpu_native_texture_operation_discovery(native_preflight, mmio_bytes, context, read_reg, 0);
 }
 
 static inline bool opengpu_native_fixed_depth_filtering_supported(
