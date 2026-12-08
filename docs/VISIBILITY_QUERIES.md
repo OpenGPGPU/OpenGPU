@@ -229,8 +229,13 @@ a fence. Reproduce DRM admission with
 The layered tile RTL replay passed a 256-layer, 4× frame with no
 attachments. The original ordinary and geometry-sideband records each
 launched once on their selected layer, all layers retired, and no memory
-request touched the guarded image allocations. Full-host replay of the
-original multilayer Mesa draw remains pending.
+request touched the guarded image allocations. Full-host Mesa replay of
+the two-layer draw returned 16, 32 and 64 samples at 1×, 2× and 4× and
+checked the GNY2 record and observed cleanup. The 1× replay used the
+source-qualified executable built from `84b1bf937`. The 2× and 4×
+diagnostic replays linked the updated visibility driver against the same
+Verilator model archive. Their standard source-qualified repeat and the
+256-layer full-host result remain pending.
 
 ```sh
 sbt -batch -J-Xmx4g -J-XX:ActiveProcessorCount=4 -Dopengpu.productQualification=0 \
