@@ -232,6 +232,11 @@ and acknowledged owner and context cleanup. The Mesa fixture supplies the
 attachmentless capability locally. Default GLES capability discovery
 remains pending.
 
+The standard controller also passed on the source-qualified GSS6/GJP6
+executor built from `84b1bf937` with `--joint-sample-inputs`. It confirmed
+the original Mesa draw counted 16 samples, returned the GNY2 completion
+and completed observed Linux owner and context cleanup.
+
 Build the public producer as above and use the modeled `float-depth.bin`
 profile from the [public depth setup](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments).
 
