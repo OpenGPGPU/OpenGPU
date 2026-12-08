@@ -80,6 +80,12 @@ int main(int argc, char **argv) {
     }
     replay_phase(bus, agent, memory, input, trace, true, draw ? 16 : 0);
     require(input.peek() == EOF, "trailing query actions");
+    if (draw)
+      atomic_json(session / "visibility.result", [&](auto &out) {
+        out.write("OGVQRES1", 8);
+        for (unsigned byte = 0; byte < OPENGPU_QUERY_RECORD_BYTES; ++byte)
+          out.put(char(memory.byte(trace.page + byte)));
+      });
     sim.model->final();
     std::cout << (draw ? "Dual-CU RTL counted 16 samples from the captured Mesa draw.\n" :
                  "Dual-CU RTL retired Linux counted BEGIN and END; empty GQO2 record and guard matched.\n");

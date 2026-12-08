@@ -378,7 +378,7 @@ static void live_visibility_release(struct native_kernel_session *session, void 
     opengpu_buffer_free(gpu, &page->backing);
 }
 
-static void live_visibility_draw(struct native_kernel_session *session)
+static uint64_t live_visibility_draw(struct native_kernel_session *session)
 {
     struct live_visibility_page page = {0};
     struct opengpu_device *gpu = &session->gpu;
@@ -429,7 +429,33 @@ static void live_visibility_draw(struct native_kernel_session *session)
     live_sample_capture(session, 0);
     live_sample_ready();
     live_sample_observe(session, 0);
+
+    FILE *receipt = live_wait("visibility.result");
+    live_magic(receipt, "OGVQRES1");
+    uint32_t record[OPENGPU_QUERY_RECORD_WORDS];
+    for (unsigned i = 0; i < OPENGPU_QUERY_RECORD_WORDS; ++i)
+        record[i] = live_u32(receipt);
+    live_end(receipt);
+    live_require(record[OPENGPU_QUERY_MAGIC_WORD] == OPENGPU_QUERY_COUNTED_RECORD_MAGIC &&
+        record[OPENGPU_QUERY_BYTES_WORD] == OPENGPU_QUERY_RECORD_BYTES &&
+        record[OPENGPU_QUERY_CONTEXT_WORD] == command.context &&
+        record[OPENGPU_QUERY_COOKIE_WORD] == command.cookie &&
+        record[OPENGPU_QUERY_FLAGS_WORD] == OPENGPU_QUERY_RECORD_AVAILABLE &&
+        record[OPENGPU_QUERY_COUNTED_ROOT_WORD] == root, "device visibility record identity");
+    for (unsigned i = OPENGPU_QUERY_COUNTED_ROOT_WORD + 1; i < OPENGPU_QUERY_RECORD_WORDS; ++i)
+        live_require(!record[i], "device visibility record reserved words");
+    const uint64_t count = record[OPENGPU_QUERY_VALUE_WORD] |
+        ((uint64_t)record[OPENGPU_QUERY_COUNTED_COUNT_HI_WORD] << 32);
     live_sample_finish_with_cleanup(session, 1, live_visibility_release, &page);
+    return count;
+}
+
+uint64_t native_sample_gl_visibility_live(struct native_kernel_session *session, const char *directory,
+    const struct drm_opengpu_native_draw_plan *plan)
+{
+    live_set_directory(directory);
+    publish_sample_gl_draw(session, 0, plan, 1, NULL, 0, NULL, NULL);
+    return live_visibility_draw(session);
 }
 
 void native_sample_gl_vertex_live(struct native_kernel_session *session, const char *directory,
@@ -444,10 +470,6 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
         live_sample_capture(session, 0);
         live_sample_ready();
         live_sample_observe(session, 0);
-        return;
-    }
-    if (!count) {
-        live_visibility_draw(session);
         return;
     }
     live_run_record(session);

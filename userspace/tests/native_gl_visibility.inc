@@ -193,7 +193,7 @@ static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
         if (visibility_fixture.attachmentless_samples) {
             assert(mode <= 2 && (1u << mode) == visibility_fixture.attachmentless_samples);
             const struct opengpu_native_frame_resource *views = (const void *)(uintptr_t)request->resources;
-            assert(request->plan_count == 1 && (visibility_fixture.active || sample_live_directory));
+            assert(request->plan_count == 1 && visibility_fixture.active);
             const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
             if (sample_live_directory)
                 sample_live_plan = plan->draw;
@@ -233,7 +233,7 @@ static int visibility_fixture_ioctl(unsigned long ioctl, void *argument)
         }
         if (!request->plan_count)
             ++visibility_fixture.resolves;
-        else if (visibility_fixture.active)
+        else if (visibility_fixture.active && !sample_live_directory)
             visibility_fixture.pending += WIDTH * HEIGHT * (1u << mode);
         assert(!native_kernel_syncobj_register(session, request->out_syncobj));
         assert(!native_kernel_submit(session, request, NULL, NULL) && request->fence_seqno);
@@ -1007,7 +1007,8 @@ static int attachmentless_fixture_get_param(struct pipe_screen *screen, enum pip
 static int wait_public_attachmentless(unsigned handle, int *status)
 {
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
-    native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1, NULL, 0, false);
+    assert(visibility_fixture.active && !visibility_fixture.pending);
+    visibility_fixture.pending = native_sample_gl_visibility_live(session, sample_live_directory, &sample_live_plan);
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     ++sample_expected.waits;
@@ -1034,32 +1035,28 @@ static void public_attachmentless_draw(GLuint attached, GLuint previous_program)
     const GLuint program = link_gl_program("attribute vec4 a0; void main(){gl_Position=a0;}",
         "void main(){}", 1, NULL);
     glUseProgram(program);
-    GLuint query = 0;
-    if (!sample_live_directory)
-        glGenQueries(1, &query);
+    GLuint query;
+    glGenQueries(1, &query);
     const unsigned maximum = sample_live_directory ? 1 : 4;
     for (unsigned samples = 1; samples <= maximum; samples *= 2) {
         parameter(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_SAMPLES, samples == 1 ? 0 : samples);
         assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
         const unsigned before = sample_expected.submits;
         visibility_fixture.attachmentless_samples = samples;
-        if (query)
-            glBeginQuery(GL_SAMPLES_PASSED, query);
+        glBeginQuery(GL_SAMPLES_PASSED, query);
         glDrawArrays(GL_TRIANGLES, 0, 3);
-        if (query) {
-            glEndQuery(GL_SAMPLES_PASSED);
-            GLuint result;
-            glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
-            assert(result == WIDTH * HEIGHT * samples);
-        }
-        assert(glGetError() == GL_NO_ERROR && sample_expected.submits == before + 1);
+        glEndQuery(GL_SAMPLES_PASSED);
+        GLuint result;
+        glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
+        assert(glGetError() == GL_NO_ERROR && result == WIDTH * HEIGHT * samples &&
+               sample_expected.submits == before + 1);
     }
     visibility_fixture.attachmentless_samples = 0;
     glDeleteQueries(1, &query);
     glUseProgram(previous_program);
     glDeleteProgram(program);
-    if (query)
-        puts("Mesa attachmentless 1x/2x/4x submissions and modeled visibility: PASS");
+    puts(sample_live_directory ? "Mesa attachmentless device visibility: PASS" :
+         "Mesa attachmentless 1x/2x/4x submissions and modeled visibility: PASS");
     glBindFramebuffer(GL_FRAMEBUFFER, attached);
     glDeleteFramebuffers(1, &framebuffer);
 }
