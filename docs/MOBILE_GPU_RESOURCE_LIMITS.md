@@ -570,6 +570,15 @@ instancing state and supplies CPU-written arguments at the Gallium
 callback. Public GLES indirect calls and GPU-written arguments still
 require device qualification.
 
+The pinned Mesa GLES 3.1 profile also requires at least 128 compute
+invocations per workgroup and compute SSBOs, atomic buffers and images.
+The single-command Gallium replay leaves those public capabilities pending.
+For the P22 public texture cases, Mesa gates `OES_texture_buffer` on
+compute images, buffer ranges and RGB32 buffer views. Mesa gates
+`OES_texture_cube_map_array` on its ES 3.1 compatibility or ESSL 3.10 path,
+geometry shader support and cube-array formats. The full GLES 3.2 profile
+also requires public ASTC LDR support, tracked in P23.
+
 Build the same public GLES producer used for the [border texture replay](NATIVE_TEXTURE_BINDING_CAPACITY.md#public-gles-border-textures).
 Use one prepared GSS6/GJP6 model for `DUT` and reuse the producer for both
 layouts. Set `MODE` to `arrays` or `elements` with the matching `BRIDGE`
