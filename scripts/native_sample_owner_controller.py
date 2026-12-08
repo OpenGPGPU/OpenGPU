@@ -527,6 +527,8 @@ def main():
                       help='render to a multisample array layer and sample the original attachment')
     mode.add_argument('--gallium-indirect-draw', choices=('arrays', 'elements'),
                       help='replay an instanced draw sourced from a Gallium indirect parameter buffer')
+    mode.add_argument('--public-gl-indirect-draw', choices=('arrays', 'elements'),
+                      help='replay an original public OpenGL indirect draw')
     parser.add_argument('--depth-texture-target', choices=('1d', '2d'),
                         help='check OpenGL comparison controls on this depth texture target')
     parser.add_argument('--depth-texture-bits', type=int, choices=(16, 24),
@@ -560,7 +562,8 @@ def main():
                                args.public_gles_advanced_blend or args.public_gles_textures or
                                args.gallium_sample_qualifiers or args.gallium_screen_linear or args.gallium_sampler_array or
                                args.gallium_special_textures or args.gallium_packed_stencil or
-                               args.gallium_rendered_msaa or args.gallium_indirect_draw or args.gallium_resolve or draw):
+                               args.gallium_rendered_msaa or args.gallium_indirect_draw or args.public_gl_indirect_draw or
+                               args.gallium_resolve or draw):
         parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
 
     if args.public_gl_indexed_blend:
@@ -674,7 +677,8 @@ def main():
         return
 
     uniform_blocks = args.public_gl_uniform_block_capacity
-    instancing = args.gallium_indirect_draw or args.public_gl_instancing
+    indirect = args.gallium_indirect_draw or args.public_gl_indirect_draw
+    instancing = indirect or args.public_gl_instancing
     mixed = args.public_gl_mixed_framebuffer
     if (args.public_gl_vertex_capacity or args.public_gl_draw_buffers or args.public_gl_varying_capacity or
             args.public_gl_default_uniform_capacity or uniform_blocks or instancing or mixed):
@@ -691,10 +695,11 @@ def main():
                                 varying_capacity=args.public_gl_varying_capacity,
                                 default_uniform_capacity=args.public_gl_default_uniform_capacity,
                                 uniform_block_capacity=uniform_blocks, instancing=instancing,
-                                mixed_framebuffer=mixed, indirect_draw=bool(args.gallium_indirect_draw)),
+                                mixed_framebuffer=mixed, indirect_draw=bool(indirect)),
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
         if instancing:
-            path = 'Gallium indirect draw' if args.gallium_indirect_draw else 'Public GLES instancing'
+            path = ('Public OpenGL indirect draw' if args.public_gl_indirect_draw else
+                    'Gallium indirect draw' if indirect else 'Public GLES instancing')
             print(f'{path} ({instancing}) matched four instance IDs, RGBA8 pixels, '
                   'GNY2 and observed context cleanup: PASS')
             return

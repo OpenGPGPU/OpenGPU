@@ -13,6 +13,7 @@ static const GLushort gl_instance_indices[] = {0, 7, 4, 5, 6, 1, 2, 3, 7};
 static const GLushort gl_indirect_indices[] = {0, 7, 5, 6, 7, 2, 3, 4, 7};
 enum { GL_INSTANCE_INDEX_OFFSET = 2 * sizeof(GLushort) };
 static bool gl_indirect_instancing;
+static bool gl_public_indirect_instancing;
 static void (*original_instance_draw)(struct pipe_context *, const struct pipe_draw_info *,
     unsigned, const struct pipe_draw_indirect_info *, const struct pipe_draw_start_count_bias *, unsigned);
 
@@ -25,6 +26,14 @@ static const char gl_instance_vertex_shader[] =
 static const char gl_instance_fragment_shader[] =
     "precision highp float; varying highp vec4 instanceColor;"
     "void main(){gl_FragColor=instanceColor;}";
+static const char gl_indirect_desktop_vertex_shader[] =
+    "#extension GL_ARB_draw_instanced : require\n"
+    "attribute vec4 a0; varying vec4 instanceColor;"
+    "void main(){float id=float(gl_InstanceIDARB);"
+    "gl_Position=a0+vec4(id*0.5,0.0,0.0,0.0);"
+    "instanceColor=vec4(0.06640625+0.11328125*id,0.19921875+0.04296875*id,0.12109375+0.06640625*id,1.0);}";
+static const char gl_indirect_desktop_fragment_shader[] =
+    "varying vec4 instanceColor;void main(){gl_FragColor=instanceColor;}";
 
 static bool gl_is_instanced_case(void)
 {
@@ -113,8 +122,46 @@ static void bind_indirect_instancing_entry(struct pipe_context *pipe)
     }
 }
 
+static GLuint submit_public_gl_indirect(void)
+{
+    typedef void (GL_APIENTRYP draw_arrays_indirect)(GLenum, const void *);
+    typedef void (GL_APIENTRYP draw_elements_indirect)(GLenum, GLenum, const void *);
+    const draw_arrays_indirect arrays = (draw_arrays_indirect)_glapi_get_proc_address("glDrawArraysIndirect");
+    const draw_elements_indirect elements = (draw_elements_indirect)_glapi_get_proc_address("glDrawElementsIndirect");
+    assert(arrays && elements);
+
+    const bool indexed = gl_case == GL_INSTANCED_ELEMENTS;
+    GLuint indices = 0, arguments;
+    if (indexed) {
+        glGenBuffers(1, &indices);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(gl_indirect_indices), gl_indirect_indices, GL_STATIC_DRAW);
+    }
+    const unsigned offset = indexed ? 4092u : 64u;
+    const uint32_t command[] = {GL_INSTANCE_VERTEX_COUNT, GL_INSTANCES,
+        indexed ? GL_INSTANCE_INDEX_OFFSET / sizeof(GLushort) : 1u, indexed ? UINT32_MAX : 0u, 0u};
+    uint8_t initial[8192];
+    memset(initial, 0xa5, sizeof(initial));
+    memcpy(initial + offset, command, (indexed ? 5u : 4u) * sizeof(uint32_t));
+    glGenBuffers(1, &arguments);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, arguments);
+    glBufferData(GL_DRAW_INDIRECT_BUFFER, sizeof(initial), initial, GL_STATIC_DRAW);
+    assert(glGetError() == GL_NO_ERROR);
+
+    const void *address = (const void *)(uintptr_t)offset;
+    if (indexed)
+        elements(GL_TRIANGLES, GL_UNSIGNED_SHORT, address);
+    else
+        arrays(GL_TRIANGLES, address);
+    assert(glGetError() == GL_NO_ERROR);
+    glDeleteBuffers(1, &arguments);
+    return indices;
+}
+
 static GLuint submit_gl_instanced(struct pipe_context *pipe)
 {
+    if (gl_public_indirect_instancing)
+        return submit_public_gl_indirect();
     const PFNGLDRAWARRAYSINSTANCEDEXTPROC arrays =
         (PFNGLDRAWARRAYSINSTANCEDEXTPROC)_glapi_get_proc_address("glDrawArraysInstancedEXT");
     const PFNGLDRAWELEMENTSINSTANCEDEXTPROC elements =
