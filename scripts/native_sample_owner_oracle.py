@@ -1378,38 +1378,46 @@ def verify_public_gles_textured_pixels(initial, returned, description, command, 
 
 
 def verify_public_gles_stencil_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                    *, owner_profile, scissored_clear=False):
+                                    *, owner_profile, scissored_clear=False, array=False):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=2)
     ident = GALLIUM_SAMPLE_IDENTITY
     inputs = description['textures']
+    target, layers = (1, 2) if array else (0, 1)
     require(len(inputs) == 1 and root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and
             root[8:18] == (root_va + 128, root_va + 192, 0, root_va + 192, root_va + 320, 0,
                            root_va + 320, 0, root_va + 384, 0) and not any(root[18:]),
             'wrong protected standalone stencil descriptor bounds')
     binding = struct.unpack('<16I', space.read(root[8], 64))
-    require(binding == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0),
-            'standalone stencil sampler is not an unsigned integer 2D view')
+    require(binding == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 1, target, 0, 0, 0, 0),
+            'wrong unsigned integer stencil sampler binding')
     image = struct.unpack('<32I', space.read(root[11], 128))
     texel_bytes = {64: 1, 93: 4}.get(image[8])
-    require(texel_bytes and image[:15] == (0x47584901, 128, 1, *ident, 0, 0, image[8], 0, 0, 2, 2, 1, 1),
+    require(texel_bytes and image[:15] ==
+            (0x47584901, 128, 1, *ident, 0, target, image[8], 0, 0, 2, 2, 1, layers),
             'wrong protected standalone stencil image')
     base, pitch, view = image[15], 64, inputs[0]
-    extent = pitch + 2 * texel_bytes
+    layer_pitch = 2 * pitch if array else 0
+    extent = layer_pitch + pitch + 2 * texel_bytes
     physical, size = original_gem(initial, view['allocation'])
     require(image[16:18] == (base + extent, 0) and view['offset'] + extent <= size and view['bytes'] == extent and
             space.physical(base, extent) == physical + view['offset'] and
             all(end <= physical or start >= physical + size for start, end in writable),
             'standalone stencil sampler lost its original read-only GEM')
     level = struct.unpack('<32I', space.read(image[19], 128))
-    require(level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + extent, 0,
-                           base, 2, 2, 1, 1, pitch, 0) and level[24] == texel_bytes,
+    require(level[:25] == (0x47584c01, 128, 1, *ident, 0, target, 0, base, base + extent, 0,
+                           base, 2, 2, 1, layers, pitch, 0, 0, 0, layer_pitch, 0, 0, texel_bytes),
             'wrong standalone stencil level extent')
-    data = ((3, 7), (11, 23 if scissored_clear else 19))
-    for y, row in enumerate(data):
-        original = space.read(base + y * pitch, 2 * texel_bytes)
-        require(tuple(original[texel_bytes - 1::texel_bytes]) == row, 'standalone stencil texels differ')
-    expected = tuple(b''.join(bytes((value, 0, 0, 255)) * 2 for value in row) for row in data)
+    data = (((3, 7), (11, 23 if scissored_clear else 19)),)
+    if array:
+        data += (((29, 47), (67, 89)),)
+    for layer, rows in enumerate(data):
+        for y, row in enumerate(rows):
+            original = space.read(base + layer * layer_pitch + y * pitch, 2 * texel_bytes)
+            require(tuple(original[texel_bytes - 1::texel_bytes]) == row, 'standalone stencil texels differ')
+    pixels = tuple(data[0][y] + data[1][y] if array else
+                   tuple(value for value in data[0][y] for _ in range(2)) for y in range(2))
+    expected = tuple(b''.join(bytes((value, 0, 0, 255)) for value in row) for row in pixels)
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        expected, height=2)
     return command

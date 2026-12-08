@@ -318,6 +318,13 @@ python3 -B scripts/native_sample_owner_controller.py --public-gles-stencil-textu
 For the scissored clear variant, use `--stencil-clear-live` in the bridge and
 `--public-gles-stencil-clear` in the controller.
 
+The array preflight uploads two distinct 2×2 stencil layers, checks layer 1
+as a framebuffer attachment, and verifies both layers in the original
+texture submission. Run it with
+`"$OUT/producer/native-gl-vertex" --stencil-array-preflight "$PROFILE"`.
+Use `--stencil-array-live` in the bridge and
+`--public-gles-stencil-array` in the controller for device playback.
+
 ### Public GLES fragment texture capacity
 
 The protected ordinary fragment path reports sixteen texture units and
