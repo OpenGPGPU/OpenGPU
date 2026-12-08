@@ -480,8 +480,17 @@ alongside the indexed integer gather with border color and buffer fetch.
 All 28 SSBO words matched, including the sizes and results selected by
 four distinct invocation indices. The protected image records, original
 GEMs, guards, IRQ retirement and context cleanup passed in 16,175 service
-cycles. Device replay of compute sampling from an interleaved attachment
-and public GLES exposure remain pending.
+cycles.
+
+On the same model, a second original ESSL dispatch read a 2× interleaved
+RGBA8 renderable array from layer one and a separate 4× planar RGBA8UI
+texture. The fixture initialized each sample through its original Gallium
+allocation. The same submission included the integer border gather,
+buffer fetch and multisample size queries. The independent oracle matched
+all 28 words, the typed pitches and original backing, allocation guards,
+IRQ retirement and cleanup in 16,157 service cycles. The device sequence
+that renders into the attachment before the compute dispatch and public
+GLES exposure remain pending.
 
 In the pinned Linux Mesa environment, run the original frontend and
 protected submitter with the checked texture fixtures.
@@ -498,6 +507,7 @@ compute executor from the same compiled Verilator model.
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT"
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --case checked-gather-border
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --case checked-gather-msaa
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --case checked-gather-msaa-interleaved
 ```
 
 ## Directed hardware tests
