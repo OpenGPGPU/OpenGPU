@@ -3,8 +3,8 @@ import struct
 
 from compute_counter_source import translate
 from compute_indirect_oracle import executable_physical
-from compute_owner_cases import (CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_INTERLEAVED_CASE,
-    CHECKED_GATHER_MSAA_CASES)
+from compute_owner_cases import (CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_CUBE_CASE,
+    CHECKED_GATHER_INTERLEAVED_CASE, CHECKED_GATHER_MSAA_CASES)
 from compute_owner_oracle import allocation_window, verify_byte_changes
 from compute_owner_protocol import required_flags, uint
 
@@ -27,6 +27,8 @@ def views(memory, description):
     storage_bytes = 128 if multisample else 64
     layer_pitch = 128 if interleaved else 256
     sizes = (128, 128, 32, 2 * layer_pitch, 512) if multisample else (128, 128, 32)
+    if case == CHECKED_GATHER_CUBE_CASE:
+        sizes += (2628,)
     buffers, textures = description.get('buffers'), description.get('textures')
     require(type(buffers) is list and len(buffers) == 2 and type(textures) is list and len(textures) == len(sizes),
             'gather needs the original SSBOs and texture views')
@@ -42,6 +44,13 @@ def views(memory, description):
             expected = b''.join(bytes((0xa5, 16 + 40 * unit + 7 * y + 3 * x, 0xa5, 0xa5)) for x in range(2))
             require(memory.read(source + y * 64, 8) == expected, 'original gather texels differ')
     require(memory.read(sources[2], 4) == struct.pack('<I', 0x13579bdf), 'original buffer texel differs')
+    if case == CHECKED_GATHER_CUBE_CASE:
+        cube = sources[3]
+        require(textures[3]['offset'] == 768 and
+                memory.read(cube, 8) == b'\xff\x00\x00\xff' * 2 and
+                memory.read(cube + 64, 8) == b'\xff\x00\x00\xff' * 2 and
+                memory.read(cube + 2368, 4) == b'\x00\xff\x00\xff',
+                'the original cube faces or nonzero mip differ')
     if multisample:
         require(textures[3]['offset'] == layer_pitch and not textures[4]['offset'],
                 'multisample view lost the original layer origin')
@@ -59,6 +68,7 @@ def ready(memory, description, capture, wire):
     (params, output), sources, storage_bytes = views(memory, description)
     multisample = description['sourceCase'] in CHECKED_GATHER_MSAA_CASES
     interleaved = description['sourceCase'] == CHECKED_GATHER_INTERLEAVED_CASE
+    cube_array = description['sourceCase'] == CHECKED_GATHER_CUBE_CASE
     cursor = 8
 
     def take(fmt):
@@ -111,6 +121,8 @@ def ready(memory, description, capture, wire):
             'gather shader is outside the original RX snapshot')
     opcodes = {word & 0xfe00007f for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))}
     functions = (5, 6, 28, 29, 62) if multisample else (5, 28, 62)
+    if cube_array:
+        functions += (4,)
     require({function << 26 | 0x0200002b for function in functions} <= opcodes,
             'gather shader lost a required fetch, gather, or dynamic selection')
     context = uint(description['context'])
@@ -127,7 +139,8 @@ def ready(memory, description, capture, wire):
             translate(memory, satp, root, 15) == physical, 'gather checked texture table differs')
     table = struct.unpack('<32I', memory.read(physical, 128))
     count = len(sources)
-    map_words = (31, (1 << 7) | (2 << 14) | (3 << 21), 4) if multisample else (7, (1 << 7) | (2 << 14), 0)
+    map_words = ((1 << count) - 1, sum(unit << (unit * 7) for unit in range(min(count, 4))),
+                 4 if count == 5 else 0)
     require(table[:8] == (0x47585202, 128, 1, context, 0, 0, 2, count) and table[18:21] == map_words,
             'gather checked API mapping differs')
     colored = description['sourceCase'] != CHECKED_GATHER_CASE
@@ -156,7 +169,21 @@ def ready(memory, description, capture, wire):
         image = struct.unpack('<32I', memory.read(translate(memory, satp, address, 15), 128))
         require(root <= image[19] <= root + description['textureBytes'] - 128, 'gather level escapes its table')
         level = struct.unpack('<32I', memory.read(translate(memory, satp, image[19], 15), 128))
-        if unit >= 3:
+        if cube_array and unit == 3:
+            target, fmt, extent, shape, payload = 4, 3, 1480, (2, 2, 1, 2, 64), (4, 0, 0)
+            require(image[9:11] == (0, 1) and level[19:23] == (0, 0, 128, 0) and
+                    root <= image[19] <= root + description['textureBytes'] - 256,
+                    'the protected cube array changed its base level or face pitch')
+            mip = struct.unpack('<32I', memory.read(translate(memory, satp, image[19] + 128, 15), 128))
+            require(mip[:9] == (0x47584c01, 128, 1, context, 0, 0, 1, target, 1) and
+                    mip[13:18] == (1, 1, 1, 2, 64) and mip[19:23] == (0, 0, 64, 0) and
+                    mip[24:27] == (4, 0, 0) and translate(memory, satp, mip[12], 15) == source + 1920 and
+                    translate(memory, satp, mip[12] + 707, 15) == source + 2627,
+                    'the protected cube array changed the nonzero mip or its original backing')
+            sampler = struct.unpack('<16I', memory.read(translate(memory, satp, table[14] + unit * stride, 15), 64))
+            require(sampler[:9] == (0x47585301, 64, 1, context, 0, 0, unit * stride // 64, 2, 0) and
+                    sampler[12:14] == (0, 0x3f800000), 'the protected cube sampler changed its mip state')
+        elif multisample and unit >= 3:
             array = unit == 3
             attachment = array and interleaved
             target = 7 if array else 6
@@ -186,6 +213,8 @@ def verify(initial, returned, description):
     # reads green at (1,1), while +2 reaches the configured border.
     green = 66 if description['sourceCase'] == CHECKED_GATHER_CASE else 191
     expected = struct.pack('<I', 0x13579bdf + green) * 4
+    if description['sourceCase'] == CHECKED_GATHER_CUBE_CASE:
+        expected += struct.pack('<I', 0x3f800000) * 8
     if description['sourceCase'] in CHECKED_GATHER_MSAA_CASES:
         one = 0x3f800000
         expected += struct.pack('<8I', 0, one, 0, one, 0, 0, one, one)

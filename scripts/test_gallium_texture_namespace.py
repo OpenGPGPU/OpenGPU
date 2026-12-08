@@ -43,6 +43,16 @@ layout(std430,binding=1) writeonly buffer Results { uint value[]; } r;
     r.value[gl_GlobalInvocationID.x] = gathered + texelFetch(other, 0).x;
 }
 """)
+        (out / "checked-gather-cube-array.comp").write_text(gather + """\
+layout(binding=44) uniform highp samplerCubeArray cubes;
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint gathered = textureGatherOffset(bank[p.index], vec2(0.5), ivec2(p.x, p.y), 1).x;
+    r.value[lane] = gathered + texelFetch(other, 0).x;
+    r.value[4u + lane] = floatBitsToUint(texture(cubes, vec4(1., 0., 0., 0.)).r);
+    r.value[8u + lane] = floatBitsToUint(textureLod(cubes, vec4(-1., 0., 0., 1.), 1.).g);
+}
+""")
         for interleaved in (False, True):
             name = "checked-gather-msaa-interleaved" if interleaved else "checked-gather-msaa"
             type_prefix = "u" if interleaved else ""

@@ -38,6 +38,7 @@ static int capture_only,expect_image_source_fault,uniform_case,dynamic_case,addr
 static unsigned image_permission_fault;
 static unsigned image_reset;
 static bool checked_gather, checked_gather_border, checked_gather_msaa, checked_gather_interleaved;
+static bool checked_gather_cube;
 static unsigned storage_view_failure,expect_storage_fault,expect_image_write_fault;
 static int expect_compute_failure(void){return expect_image_source_fault || image_permission_fault || storage_view_failure || expect_storage_fault || expect_image_write_fault;}
 static unsigned dynamic_operation,dynamic_signed;
@@ -169,7 +170,7 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
   if(checked_gather) {
    assert(copy.version==(checked_gather_border ? OPENGPU_COMPUTE_TEXTURE_BORDER_VERSION :
                          OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION) &&
-          copy.view_count==(checked_gather_msaa ? 5u : 3u) && copy.views);
+          copy.view_count==checked_gather_view_count() && copy.views);
    if(checked_gather_border) {
     const struct drm_opengpu_compute_checked_texture_border_view *views=(const void *)(uintptr_t)copy.views;
     struct drm_opengpu_compute_checked_texture_border_view invalid[5];
@@ -516,7 +517,8 @@ int main(int argc,char **argv)
  for(unsigned i=0;i<3;i++)if(!strcmp(argv[4],address_names[i])){address_case=1;address_kind=i;}
  checked_gather_interleaved=!strcmp(argv[4],"checked-gather-msaa-interleaved");
  checked_gather_msaa=checked_gather_interleaved || !strcmp(argv[4],"checked-gather-msaa");
- checked_gather_border=checked_gather_msaa || !strcmp(argv[4],"checked-gather-border");
+ checked_gather_cube=!strcmp(argv[4],"checked-gather-cube-array");
+ checked_gather_border=checked_gather_cube || checked_gather_msaa || !strcmp(argv[4],"checked-gather-border");
  checked_gather=checked_gather_border || !strcmp(argv[4],"checked-gather");
  assert(storage_case || publication_case || image_publication_case || texture_publication_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || counter_case || loop_case || uniform_case || dynamic_case || address_case || p12_shared_coexist || p12_texture_coexist || checked_gather || !strcmp(argv[4],"shared"));
  directory=argv[2];FILE *f=fopen(argv[1],"rb");assert(f);
