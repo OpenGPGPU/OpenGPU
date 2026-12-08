@@ -43,14 +43,33 @@ void finish_indirect_producer(Simulation &sim,Agent &agent,ReplayBus<Simulation>
     Cleanup scope{batch.actions};
     if(submits) {
       require(!published && submits==1,"expected one actual indirect argument publication");
-      scope=batch.revocations(originals,dispatch.writable);
+      // The physical invalidate may reprogram the current VM without a
+      // shootdown. Only an idempotent pair before the submit is permitted.
+      compute_phase::Batch publication;
+      unsigned repeated_satps=0;
+      bool submitted=false;
       for(const auto &action:batch.actions) {
-        if(action.kind!=Kind::write)continue;
-        if(action.address==GPU_REG_UCMD_SOURCE)
-          require(action.value==arguments.physical,"publication changed the original argument GEM");
-        if(action.address==GPU_REG_UCMD_BYTES)
-          require(action.value==arguments.bytes.size(),"publication changed the original argument span");
+        if(action.kind==Kind::write) {
+          if(action.address==GPU_REG_UCMD_VECTOR_SATP || action.address==GPU_REG_UCMD_INSTRUCTION_SATP) {
+            const unsigned bit=action.address==GPU_REG_UCMD_VECTOR_SATP?1u:2u;
+            require(!submitted && !action.mask && !(repeated_satps&bit) &&
+                ptes.satps.count(action.value) && action.value==bus.read(action.address),
+                "publication switched the active VM instead of reasserting it");
+            repeated_satps|=bit;
+            continue;
+          }
+          if(action.address==GPU_REG_UCMD_SOURCE)
+            require(action.value==arguments.physical,"publication changed the original argument GEM");
+          if(action.address==GPU_REG_UCMD_BYTES)
+            require(action.value==arguments.bytes.size(),"publication changed the original argument span");
+          submitted|=action.address==GPU_REG_UCMD_SUBMIT;
+        }
+        publication.actions.push_back(action);
       }
+      require(!repeated_satps || (repeated_satps==3 &&
+          bus.read(GPU_REG_UCMD_VECTOR_SATP)==bus.read(GPU_REG_UCMD_INSTRUCTION_SATP)),
+          "publication reasserted only one SATP");
+      scope=publication.revocations(originals,dispatch.writable);
       published=true;
     }else scope.validate();
     ptes.validate_scope(scope,&memory);
