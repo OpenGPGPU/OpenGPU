@@ -225,6 +225,7 @@ struct opengpu_context {
     unsigned joint_patch_vertices;
     unsigned joint_pass;
     unsigned joint_sample_mask;
+    unsigned attachmentless_samples, attachmentless_layers;
     struct pipe_fence_handle *joint_fence;
     bool joint_fence_complete;
     struct pipe_stream_output_target *joint_targets[PIPE_MAX_SO_BUFFERS];
@@ -2871,6 +2872,18 @@ static void set_framebuffer(struct pipe_context *pipe,
     ctx->zsbuf = depth;
     ctx->width = state->width;
     ctx->height = state->height;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    ctx->attachmentless_samples = 0;
+    if (!state->zsbuf && count == state->nr_cbufs) {
+        bool has_color = false;
+        for (i = 0; i < count; ++i)
+            has_color |= colors[i] != NULL;
+        if (!has_color) {
+            ctx->attachmentless_samples = MAX2(state->samples, 1);
+            ctx->attachmentless_layers = state->layers;
+        }
+    }
+#endif
     if (ctx->zsbuf && ctx->zsbuf->texture) {
         dres = opengpu_resource(ctx->zsbuf->texture);
         if (dres->joint_depth)
@@ -5730,8 +5743,12 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
             return -1;
         request->source_pitch[4] = frame->attachments[4].image.gem.bytes;
     }
-    if (!frame->samples)
-        goto unsupported;
+    if (!frame->samples) {
+        const unsigned samples = ctx->attachmentless_samples;
+        if ((samples != 1 && samples != 2 && samples != 4) || ctx->attachmentless_layers > 1)
+            goto unsupported;
+        frame->samples = samples;
+    }
     const bool center_coverage = frame->samples > 1 && !ctx->rast.multisample;
     if ((center_coverage && !opengpu_native_sample_center_coverage(&runtime->limits)) ||
         (!center_coverage && (ctx->joint_sample_mask & BITFIELD_MASK(frame->samples)) != BITFIELD_MASK(frame->samples) &&
@@ -6074,7 +6091,7 @@ static bool uses_native_sample_draw(struct opengpu_context *ctx, const struct pi
     if (!ctx->native_sample_cache || !opengpu_screen_sample_runtime(ctx->base.screen))
         return false;
     /* The protected sample draw carries advanced blend state and the visibility counter identity. */
-    if (ctx->blend.advanced_blend_func || ctx->active_visibility_query)
+    if (ctx->blend.advanced_blend_func || ctx->active_visibility_query || ctx->attachmentless_samples)
         return true;
     if (ctx->blend.independent_blend_enable && ctx->cbufs[0] &&
         opengpu_native_color_format(ctx->cbufs[0]->format) >= 0 &&
