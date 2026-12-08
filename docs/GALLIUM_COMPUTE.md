@@ -7,8 +7,19 @@ submitted through the production private pipe and library to the existing
 Linux `COMPUTE_STORAGE` or `COMPUTE_UNIFORM_RESOURCES` ioctl. Shader admission
 retains the 512-word/four-forward-branch kernel sandbox.
 
-`PIPE_CAP_COMPUTE` remains zero and GL/GLES versions remain unchanged. These
-callbacks do not establish a complete GL, GLES or OpenCL compute profile.
+The native linked compiler reports `PIPE_CAP_COMPUTE` when discovery
+confirms checked texture resources, image backings, original-GEM counters,
+uniforms, at least 128 invocations per workgroup and at least 16 KiB of
+shared memory. The screen reports four compute image uniforms, one counter
+buffer and eight counters when their respective native paths are available.
+Legacy bounded profiles keep the compute capability disabled. Public GL,
+GLES and OpenCL compute profiles remain pending.
+
+The original ESSL checked gather replay verified these Gallium capability
+queries before its dispatch on the dual-CU GSS6/GJP6 model at `b2413f8b5`.
+The device matched the four output words, guards, retirement and cleanup
+in 8,613 service cycles. Reproduce with
+`python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --case checked-gather`.
 
 ## Accepted contract
 
@@ -618,8 +629,8 @@ Require the ordered producer/consumer, exact-fault and fresh-reuse `PASS`
 markers, final `GALLIUM_LINUX_RUNTIME` counts, normal Linux powerdown, observer
 `actualProfile=true peakActiveCUs=2 status=PASS`, exit 0, unchanged input hashes
 and no remaining owned process. The module's 900000ms fence timeout is fixture
-configuration; it does not change production defaults. Keep normal
-`PIPE_CAP_COMPUTE=0` and resource limits.
+configuration; it does not change production defaults. This legacy
+fixture uses `PIPE_CAP_COMPUTE=0` and its original resource limits.
 
 This proves bounded synchronous visibility of original GEM storage through
 running Linux and actual hardware. It does not force a pending reservation
