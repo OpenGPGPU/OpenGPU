@@ -1,24 +1,70 @@
 struct public_debug_messages {
-    unsigned count;
+    unsigned count, driver_errors;
     GLuint id;
 };
 
 static void GLAPIENTRY public_debug_message(GLenum source, GLenum type, GLuint id, GLenum severity,
     GLsizei length, const GLchar *message, const void *data)
 {
+    struct public_debug_messages *seen = (void *)data;
+    if (type == GL_DEBUG_TYPE_ERROR &&
+        strstr(message, "opengpu: native sample submission or retirement failed")) {
+        assert(source == GL_DEBUG_SOURCE_API && severity == GL_DEBUG_SEVERITY_MEDIUM);
+        ++seen->driver_errors;
+        return;
+    }
     if (type != GL_DEBUG_TYPE_MARKER)
         return;
-    struct public_debug_messages *seen = (void *)data;
     assert(source == GL_DEBUG_SOURCE_APPLICATION && severity == GL_DEBUG_SEVERITY_NOTIFICATION);
     assert(length == 6 && !memcmp(message, "marker", length));
     ++seen->count;
     seen->id = id;
 }
 
+static unsigned public_debug_rejected_draws;
+
+static int reject_public_debug_draw(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && argument);
+    ++public_debug_rejected_draws;
+    errno = EIO;
+    return -1;
+}
+
+static void public_debug_draw_errors(struct public_debug_messages *seen)
+{
+    const PFNGLDRAWARRAYSINSTANCEDPROC draw_instanced =
+        (PFNGLDRAWARRAYSINSTANCEDPROC)_glapi_get_proc_address("glDrawArraysInstanced");
+    assert(draw_instanced);
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, HEIGHT);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    const GLuint program = link_gl_program(
+        "#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 300 es\n precision highp float; out vec4 color; void main(){color=vec4(1.0);}", 1, NULL);
+    const GLuint vertices = bind_gl_triangle();
+    glUseProgram(program);
+    glViewport(0, 0, WIDTH, HEIGHT);
+    draw_instanced(GL_TRIANGLES, 0, 3, 2);
+    assert(public_debug_rejected_draws == 1 && seen->driver_errors == 1);
+    glDisable(GL_DEBUG_OUTPUT);
+    draw_instanced(GL_TRIANGLES, 0, 3, 2);
+    assert(public_debug_rejected_draws == 2 && seen->driver_errors == 1 && glGetError() == GL_NO_ERROR);
+    glEnable(GL_DEBUG_OUTPUT);
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteBuffers(1, &vertices);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+}
+
 static int public_debug_object_preflight(const char *path)
 {
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, path, NULL, NULL);
+    struct st_context_iface *context = public_texture_context(&manager, path, NULL, reject_public_debug_draw);
     assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_debug "));
 
     const PFNGLDEBUGMESSAGECALLBACKPROC callback =
@@ -65,6 +111,7 @@ static int public_debug_object_preflight(const char *path)
     insert(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, marker,
            GL_DEBUG_SEVERITY_NOTIFICATION, -1, "marker");
     assert(seen.count == 2 && seen.id == marker && glGetError() == GL_NO_ERROR);
+    public_debug_draw_errors(&seen);
     callback(NULL, NULL);
 
     GLint capacity, queued;
@@ -103,6 +150,6 @@ static int public_debug_object_preflight(const char *path)
     assert(glGetError() == GL_INVALID_VALUE);
 
     close_public_texture_context(&manager, context);
-    puts("Default OpenGL ES KHR_debug callback, scoped filters, bounded log and buffer labels: PASS");
+    puts("Default OpenGL ES KHR_debug driver callback, scoped filters, bounded log and buffer labels: PASS");
     return 0;
 }

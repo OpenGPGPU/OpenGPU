@@ -23,6 +23,7 @@
  * A GTK position that is only CONST[0][4] times the matrix is still
  * vertex_mvp: the draw stages that vec4 in place of an attribute. */
 #include "opengpu_internal.h"
+#include "util/u_debug_cb.h"
 #include "opengpu_kernarg_va.h"
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 #include "opengpu.h"
@@ -337,6 +338,14 @@ static void reject(const char *why)
 static void gpu_failed(const char *why)
 {
     fprintf(stderr, "opengpu: %s (%s)\n", why, strerror(errno));
+}
+
+static void gpu_draw_failed(struct pipe_context *pipe, const char *why)
+{
+    const int error = errno;
+    gpu_failed(why);
+    util_debug_message(&pipe->debug, ERROR, "opengpu: %s (%s)", why, strerror(error));
+    errno = error;
 }
 
 static bool conditional_render_discards(const struct opengpu_context *ctx)
@@ -4838,7 +4847,7 @@ static void draw_vbo_impl(struct pipe_context *pipe,
                 errno = saved_errno;
             }
             if (draw_status)
-                gpu_failed("GPU draw failed");
+                gpu_draw_failed(pipe, "GPU draw failed");
             else if (ctx->vs->mvp)
                 pipe_opengpu_log_vs_kernarg(ctx->gpu);
             pipe_opengpu_fence_reference(&fence, NULL);
@@ -6180,7 +6189,7 @@ static void draw_native_samples(struct pipe_context *pipe, const struct pipe_dra
             : submit_sample_draw(octx(pipe), info, draws + i, token);
         if (result) {
             draw_queries_failed(octx(pipe));
-            gpu_failed("native sample submission or retirement failed");
+            gpu_draw_failed(pipe, "native sample submission or retirement failed");
             return;
         }
     }
@@ -6330,7 +6339,7 @@ static void draw_joint_patches(struct pipe_context *pipe, const struct pipe_draw
             unsigned token = drawid_offset + (info->increment_draw_id ? i : 0);
             if (submit_joint_draw(octx(pipe), info, draws + i, token, source, &shader, textures, texture_count)) {
                 draw_queries_failed(octx(pipe));
-                gpu_failed("joint PATCHES submission or retirement failed");
+                gpu_draw_failed(pipe, "joint PATCHES submission or retirement failed");
                 break;
             }
         }
@@ -8506,6 +8515,7 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
     ctx->base.priv = priv;
     ctx->base.destroy = context_destroy;
     ctx->base.draw_vbo = draw_vbo;
+    ctx->base.set_debug_callback = u_default_set_debug_callback;
     ctx->base.create_compute_state = create_compute_state;
     ctx->base.bind_compute_state = bind_compute_state;
     ctx->base.delete_compute_state = delete_compute_state;
