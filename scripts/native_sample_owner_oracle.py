@@ -1474,35 +1474,53 @@ def verify_public_gles_texture_capacity_draw(initial, returned, description, pro
 
 
 def verify_public_gles_astc_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                *, owner_profile):
-    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+                                *, owner_profile, matrix=False, srgb=False):
+    command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=1)
     ident = GALLIUM_SAMPLE_IDENTITY
+    footprints = ((4, 4), (5, 4), (5, 5), (6, 5), (6, 6), (8, 5), (8, 6),
+                  (8, 8), (10, 5), (10, 6), (10, 8), (10, 10), (12, 10), (12, 12))
+    if not matrix:
+        footprints = footprints[:1]
     views = description['textures']
-    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+    count = len(footprints)
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, count) and len(views) == count,
             'wrong GLES ASTC resource table')
-    binding = struct.unpack('<16I', space.read(root_va + 128, 64))
-    require(binding[:10] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0) and not any(binding[10:]),
-            'GLES ASTC selected a different protected texture')
-    image = struct.unpack('<32I', space.read(root[11], 128))
-    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 65, 0, 0, 8, 4, 1, 1),
-            'GLES upload lost the native ASTC 4x4 format or image extent')
-    base = image[15]
-    blocks = bytes.fromhex('fcfdffffffffffff2020a0a00000ffff fcfdffffffffffff808040400000ffff')
-    view = views[0]
-    source, size = original_gem(initial, view['allocation'])
-    level = struct.unpack('<32I', space.read(image[19], 128))
-    require(image[16:18] == (base + len(blocks), 0) and
-            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + len(blocks), 0,
-                           base, 8, 4, 1, 1, 64, 0) and level[24] == 16 and
-            view['bytes'] == len(blocks) and view['offset'] + len(blocks) <= size and
-            space.physical(base, len(blocks)) == source + view['offset'] and
-            all(end <= source or start >= source + size for start, end in writable) and
-            space.read(base, len(blocks)) == blocks,
-            'GLES ASTC lost its original compressed blocks or read-only allocation')
-    expected = bytes((32, 160, 0, 255)) * 2 + bytes((128, 64, 0, 255)) * 2
+    expected = bytearray(16)
+    sources = set()
+    for slot, ((block_width, height), view) in enumerate(zip(footprints, views, strict=True)):
+        binding = struct.unpack('<16I', space.read(root[8] + slot * 64, 64))
+        require(binding[:10] == (0x47584201, 64, 1, *ident, 1, slot, slot, slot) and not any(binding[10:]),
+                'GLES ASTC selected a different protected texture')
+        image = struct.unpack('<32I', space.read(root[11] + slot * 128, 128))
+        fmt, width = 65 + 2 * slot + srgb, 2 * block_width
+        require(image[:15] == (0x47584901, 128, 1, *ident, slot, 0, fmt, 0, 0, width, height, 1, 1),
+                'GLES upload lost the native ASTC format or extent')
+        base = image[15]
+        if matrix:
+            blocks = bytearray()
+            for block in range(2):
+                red = 255 if slot % 2 == block else 0
+                blocks.extend(bytes.fromhex('fcfdffffffffffff') + bytes((red, red, slot, slot, 0, 0, 255, 255)))
+                if red:
+                    for pixel in range(2 * block, 2 * block + 2):
+                        expected[4 * pixel + slot // 4] += 17 << (slot % 4)
+        else:
+            blocks = bytes.fromhex('fcfdffffffffffff2020a0a00000ffff fcfdffffffffffff808040400000ffff')
+            expected[:] = bytes((32, 160, 0, 255)) * 2 + bytes((128, 64, 0, 255)) * 2
+        source, size = original_gem(initial, view['allocation'])
+        level = struct.unpack('<32I', space.read(image[19], 128))
+        require(image[16:18] == (base + len(blocks), 0) and
+                level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + len(blocks), 0,
+                               base, width, height, 1, 1, 64, 0) and level[24] == 16 and
+                view['bytes'] == len(blocks) and view['offset'] + len(blocks) <= size and
+                space.physical(base, len(blocks)) == source + view['offset'] and source not in sources and
+                all(end <= source or start >= source + size for start, end in writable) and
+                space.read(base, len(blocks)) == blocks,
+                'GLES ASTC lost its original compressed blocks or read-only allocation')
+        sources.add(source)
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                       expected, height=1)
+                                       bytes(expected), height=1)
     return command
 
 
