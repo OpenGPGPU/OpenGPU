@@ -8,7 +8,7 @@ import bisect
 import mmap
 from pathlib import Path
 import struct
-from compute_owner_cases import (COMPUTE_LOOP_SCHEMAS, FP32_SCHEMA, INDEXED_UNIFORM_LOOP_CASE, LOOP_BARRIER_CASE,
+from compute_owner_cases import (COMPUTE_LOOP_SCHEMAS, FP32_SCHEMA, HALF_PACKING_SCHEMA, INDEXED_UNIFORM_LOOP_CASE, LOOP_BARRIER_CASE,
     MASKED_STORAGE_LOOP_CASE, NESTED_LOOP_CASE, SHARED_BARRIER_MASK_CASE, STORAGE_LOOP_CASE,
     WORKGROUP_BARRIER_CASES)
 from compute_owner_protocol import required_flags, strict_json, uint
@@ -304,6 +304,37 @@ def verify(initial, returned, description):
             predicates = int(x >= y) | (int(x < 0) << 1) | (int(x == 0) << 2) | (int(x != y) << 3)
             expected.extend(struct.pack('<5f2I', x + y, x / y, -epsilon**2, clamped,
                                         root + 1 / root, integer, predicates))
+        verify_byte_changes(initial, returned, [(output, expected)])
+        return
+    if schema == HALF_PACKING_SCHEMA:
+        output = allocation_window(initial, description.get('output'), 8192, 0)
+        source = allocation_window(initial, description.get('input'), 8192, 1)
+        guard = struct.pack('<I', 0xdeadbeef)
+        if abs(source - output) < 8192 or initial.read(output, 8192) != guard * 2048:
+            raise ValueError('half packing needs a distinct guard-initialized output')
+        input_size = 16 * 3 * 4
+        cases = tuple(struct.iter_unpack('<3I', initial.read(source, input_size)))
+        if len(set(cases)) != 16 or initial.read(source + input_size, 8192 - input_size) != guard * (2048 - 48):
+            raise ValueError('half packing input cases or guards differ')
+
+        def pack_half(word):
+            magnitude = word & 0x7fffffff
+            if magnitude > 0x7f800000:
+                return ((word >> 16) & 0x8000) | 0x7c00 | max(1, (word >> 13) & 0x3ff)
+            value, = struct.unpack('<f', struct.pack('<I', word))
+            try:
+                return int.from_bytes(struct.pack('<e', value), 'little')
+            except OverflowError:
+                return ((word >> 16) & 0x8000) | 0x7c00
+
+        def unpack_half(half):
+            if (half & 0x7fff) > 0x7c00:
+                return struct.pack('<I', ((half & 0x8000) << 16) | 0x7f800000 | ((half & 0x03ff) << 13))
+            value, = struct.unpack('<e', struct.pack('<H', half))
+            return struct.pack('<f', value)
+
+        expected = b''.join(struct.pack('<HH', pack_half(lo), pack_half(hi)) +
+                            unpack_half(pair & 0xffff) + unpack_half(pair >> 16) for lo, hi, pair in cases)
         verify_byte_changes(initial, returned, [(output, expected)])
         return
     if schema in COMPUTE_LOOP_SCHEMAS.values():

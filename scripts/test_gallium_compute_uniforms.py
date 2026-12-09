@@ -32,7 +32,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
             STORAGE_PUBLICATION_CASES, IMAGE_PUBLICATION_CASES, TEXTURE_PUBLICATION_CASES,
             COUNTER_PUBLICATION_CASES, SHARED_PUBLICATION_CASES, DMA_PUBLICATION_CASES, P12_SHARED_CASES,
             P12_TEXTURE_CASES, COMPUTE_LOOP_CASES, LOOP_BARRIER_CASE, WORKGROUP_BARRIER_CASES,
-            CHECKED_GATHER_CASES, FP32_CASE, checked_gather_shader)
+            CHECKED_GATHER_CASES, FP32_CASE, HALF_PACKING_CASE, checked_gather_shader)
         from compute_storage_atomic_cases import parameters as storage_parameters
         from compute_storage_publication_cases import parameters as publication_parameters
         from compute_image_publication_cases import parameters as image_publication_parameters
@@ -109,7 +109,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     args = ap.parse_args()
     checked_gather = host_execution and args.case in CHECKED_GATHER_CASES
     checked_arrays = checked_gather or (texture_namespaces and args.checked_texture_arrays)
-    linked_compute = checked_arrays or (host_execution and args.case == FP32_CASE)
+    linked_compute = checked_arrays or (host_execution and args.case in (FP32_CASE, HALF_PACKING_CASE))
     texture_namespaces = texture_namespaces or checked_gather
     if host_execution and args.image_accepted_matrix:
         if (args.case!=CONTENDED_IMAGE_CASES[0] or args.capture_only or args.capture_counter_matrix or
@@ -628,6 +628,9 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     elif host_execution and args.case == FP32_CASE:
         from test_gallium_compute_control_flow import write_fp32_source
         write_fp32_source(sources)
+    elif host_execution and args.case == HALF_PACKING_CASE:
+        from test_gallium_compute_control_flow import write_half_packing_source
+        write_half_packing_source(sources)
     elif shared_memory and not (host_execution and args.case == 'uniforms'):
         from test_gallium_compute_shared import write_sources
         write_sources(sources)

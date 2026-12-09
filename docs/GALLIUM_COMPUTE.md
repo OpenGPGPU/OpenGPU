@@ -392,6 +392,33 @@ python3 -B scripts/qualify_compute_checked_gather.py \
 python3 -B scripts/test_gallium_compute_uniforms.py --sanitize --build "$OUT/compute-uniforms"
 ```
 
+## Protected half packing
+
+The shared Gallium NIR conversion lowers `packHalf2x16` and `unpackHalf2x16`
+to integer and FP32 operations with round-to-nearest-even packing. The
+original ESSL 3.10 compute shader ran on the assertion-enabled dual-CU
+GSS6/GJP6 Verilator model at `84b1bf937`. An independent oracle matched 48
+SSBO words from 16 invocations covering signed zero, subnormal and normal
+boundaries, overflow, infinity and NaN payloads. The dispatch took 14,765
+service cycles. Allocation guards, device retirement and context cleanup passed.
+
+The Linux ASan/UBSan producer also linked an original ESSL 3.10 fragment
+shader using both builtins and passed protected admission and modeled
+retirement for a 4×4 RGBA32UI draw. Fragment device pixels, normalized
+packing and default public GLES version qualification remain pending.
+
+Use the matching qualified shared model and controller source for compute.
+Build the fragment producer in the pinned Mesa environment and generate the
+profile using the [sample draw preflight](SAMPLE_RATE_SHADING.md#ordinary-gallium-sample-submission).
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py \
+  --dut "$DUT" --half-packing --compiler-image "$MESA_IMAGE" --timeout 1800
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/build"
+"$OUT/build/native-five-geometry" --sample-half-packing-preflight \
+  userspace/tests/native_sample_essl "$OUT/profile.bin"
+```
+
 ## Local validation
 
 With the pinned actual Mesa and libdrm headers available, run on Linux:

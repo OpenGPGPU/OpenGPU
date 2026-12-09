@@ -35,6 +35,29 @@ void main()
 ''')
 
 
+def write_half_packing_source(out):
+    from compute_owner_cases import HALF_PACKING_CASE
+
+    (out / (HALF_PACKING_CASE + '.comp')).write_text('''#version 310 es
+precision highp float;
+precision highp int;
+layout(local_size_x=16) in;
+layout(std430, binding=0) writeonly buffer Output { uint words[]; } result;
+layout(std430, binding=1) readonly buffer Input { uint words[]; } sourceData;
+
+void main()
+{
+    uint first = 3u * gl_LocalInvocationID.x;
+    vec2 values = uintBitsToFloat(uvec2(sourceData.words[first], sourceData.words[first + 1u]));
+    uint pair = packHalf2x16(values);
+    uvec2 unpacked = floatBitsToUint(unpackHalf2x16(sourceData.words[first + 2u]));
+    result.words[first] = pair;
+    result.words[first + 1u] = unpacked.x;
+    result.words[first + 2u] = unpacked.y;
+}
+''')
+
+
 def write_sources(out):
     def prefix(local=(8, 4, 4)):
         return ("#version 310 es\nprecision highp int;\n"

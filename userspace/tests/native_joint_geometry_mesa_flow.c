@@ -2653,6 +2653,7 @@ enum sample_draw_variant {
     SAMPLE_DRAW_CUBE_ATTACHMENT,
     SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT,
     SAMPLE_DRAW_EXTENDED_MULTIPLY,
+    SAMPLE_DRAW_HALF_PACKING,
 };
 
 static void bind_sample_sampler_array(struct pipe_context *pipe, void *linked)
@@ -3009,9 +3010,10 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     const bool render_cube = variant == SAMPLE_DRAW_CUBE_ATTACHMENT;
     const bool sample_cube = variant == SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT;
     const bool extended_multiply = variant == SAMPLE_DRAW_EXTENDED_MULTIPLY;
+    const bool integer_output = extended_multiply || variant == SAMPLE_DRAW_HALF_PACKING;
     const bool coverage = variant != SAMPLE_DRAW_RATE && !texture_arrays && !texture_formats && !sampler_array &&
         !special_textures && !packed_stencil && !render_msaa && !sample_msaa && !render_cube && !sample_cube &&
-        !extended_multiply;
+        !integer_output;
     const bool array_attachments = texture_arrays && samples == 1;
     const bool has_depth = coverage || array_attachments;
     const bool pixel_mask = variant == SAMPLE_DRAW_PIXEL_MASK;
@@ -3034,8 +3036,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     }
     char vertex[4096], fragment[4096];
     const bool linked_nir = sampler_array || special_textures || packed_stencil || render_msaa || sample_msaa ||
-        render_cube || sample_cube || extended_multiply;
-    path(vertex, directory, extended_multiply ? "extended-multiply.vert" : linked_nir ? "sampler-array.vert" :
+        render_cube || sample_cube || integer_output;
+    path(vertex, directory, integer_output ? "extended-multiply.vert" : linked_nir ? "sampler-array.vert" :
         screen_linear ? "screen-linear-locations.vert" : qualifiers ? "sample-qualifier-locations.vert" :
         "sample-qualifier.vert");
     const char *const fragments[] = {
@@ -3054,6 +3056,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         [SAMPLE_DRAW_CUBE_ATTACHMENT] = "cube-array-attachment.frag",
         [SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT] = "cube-array-attachment-fetch.frag",
         [SAMPLE_DRAW_EXTENDED_MULTIPLY] = "extended-multiply.frag",
+        [SAMPLE_DRAW_HALF_PACKING] = "half-packing.frag",
     };
     path(fragment, directory, screen_linear ? "screen-linear-locations.frag" :
         qualifiers ? "sample-qualifier-locations.frag" : fragments[variant]);
@@ -3156,7 +3159,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         surface.u.tex.first_layer = surface.u.tex.last_layer = CUBE_ARRAY_RENDER_FACE;
     }
     for (unsigned i = 0; i < fb.nr_cbufs; ++i) {
-        templ.format = extended_multiply ? PIPE_FORMAT_R32G32B32A32_UINT :
+        templ.format = integer_output ? PIPE_FORMAT_R32G32B32A32_UINT :
             (coverage && i == 0) || render_msaa || render_cube ?
             PIPE_FORMAT_R8G8B8A8_UNORM : PIPE_FORMAT_R32G32B32A32_FLOAT;
         struct pipe_resource *image = screen->resource_create(screen, &templ);
@@ -3193,7 +3196,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         pipe_resource_reference(&image, NULL);
     }
     pipe->set_framebuffer_state(pipe, &fb);
-    union pipe_color_union color = extended_multiply ? (union pipe_color_union){.ui = {7, 11, 13, 17}} :
+    union pipe_color_union color = integer_output ? (union pipe_color_union){.ui = {7, 11, 13, 17}} :
         (union pipe_color_union){.f = {0.25f, 0.5f, 0.75f, 1}};
     const unsigned clear_flags = PIPE_CLEAR_COLOR0 | (coverage ? PIPE_CLEAR_COLOR1 : 0) |
         (has_depth ? PIPE_CLEAR_DEPTHSTENCIL : 0);
@@ -3253,7 +3256,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         .index_size = 2, .index.resource = indices.resource};
     const struct pipe_draw_start_count_bias draw = {.start = 1, .count = 3, .index_bias = -1};
     const unsigned last_minimum = special_textures || packed_stencil || render_msaa || sample_msaa || render_cube || sample_cube ||
-        extended_multiply ||
+        integer_output ||
         (sampler_array && sample_live_directory) ? 1u :
         !coverage || (pixel_mask && !sample_live_directory) ? 2u : 1u;
     for (unsigned minimum = 1; minimum <= last_minimum; ++minimum) {
@@ -3404,7 +3407,7 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
         sample_draw_case(pipe, sources, 1, variant, ~0u);
         assert(sample_expected.submits == 2 && sample_expected.waits == 2);
     } else if (variant == SAMPLE_DRAW_SPECIAL_TEXTURES || variant == SAMPLE_DRAW_PACKED_STENCIL ||
-               variant == SAMPLE_DRAW_EXTENDED_MULTIPLY) {
+               variant == SAMPLE_DRAW_EXTENDED_MULTIPLY || variant == SAMPLE_DRAW_HALF_PACKING) {
         sample_draw_case(pipe, sources, 1, variant, ~0u);
         assert(sample_expected.submits == 1 && sample_expected.waits == 1);
     } else if (variant == SAMPLE_DRAW_TEXTURE_FORMATS) {
@@ -3501,6 +3504,10 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     }
     if (variant == SAMPLE_DRAW_EXTENDED_MULTIPLY) {
         puts("Original ESSL extended integer multiplication passed protected Gallium submission.");
+        return 0;
+    }
+    if (variant == SAMPLE_DRAW_HALF_PACKING) {
+        puts("Original ESSL half packing passed protected Gallium submission.");
         return 0;
     }
     puts("Gallium indexed sample draws passed DRM discovery, protected submission and modeled retirement at 1x, 2x and 4x.");
@@ -3632,6 +3639,8 @@ int main(int argc, char **argv)
         return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_CUBE_ATTACHMENT, NULL, 1);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--sample-extended-multiply"))
         return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_EXTENDED_MULTIPLY, NULL, 1);
+    if (argc == 4 && !strcmp(argv[1], "--sample-half-packing-preflight"))
+        return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_HALF_PACKING, NULL, 1);
     if ((argc == 4 && !strcmp(argv[1], "--sample-special-textures-preflight")) ||
         (argc == 5 && !strcmp(argv[1], "--sample-special-textures-live")))
         return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_SPECIAL_TEXTURES, NULL, 1);
