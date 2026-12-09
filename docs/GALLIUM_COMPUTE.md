@@ -442,6 +442,49 @@ python3 -B scripts/qualify_compute_checked_gather.py \
 python3 -B scripts/test_tessellation_uniform_emit.py
 ```
 
+## Protected integer bitfields
+
+Original ESSL 3.10 uses protected native integer operations for extraction,
+insertion, reversal, population count and bit scans. The highest-bit lowering
+propagates the most significant set bit toward the low bits and counts the
+result. Native compute ALU sources reuse resident registers while each
+instruction still stages all destination channels before writing them.
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` matched all 64
+SSBO words from the combined signed and unsigned highest-bit shader in
+13,922 service cycles. The inputs cover zero, signed minus one, the signed
+minimum and differences between signed and unsigned searches. The shader
+fit the 512-word native limit and passed the input and output guards,
+retirement and context cleanup.
+
+The pinned Mesa ASan/UBSan producer passed protected submission preflight
+for five original vertex and five original fragment shaders. The same
+dual-CU model independently matched all sixteen RGBA32UI pixels, completion
+and guards for each of the vertex and fragment field cases. The vertex case
+returns the field results through a flat integer varying and exercises
+native float absolute value and truncating unsigned conversion on its input.
+Default public GLES version qualification remains pending.
+
+Use the matching qualified shared model and the
+[sample draw preflight](SAMPLE_RATE_SHADING.md#ordinary-gallium-sample-submission)
+to prepare the observed profile for the graphics producer.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py \
+  --dut "$DUT" --integer-bitfields --compiler-image "$MESA_IMAGE" --timeout 2400
+PYTHONPATH=scripts python3 -B -c 'import sys
+from pathlib import Path
+from test_gallium_compute_control_flow import write_bitfield_graphics_sources
+write_bitfield_graphics_sources(Path(sys.argv[1]))' "$OUT/bitfield-shaders"
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/producer"
+"$OUT/producer/native-five-geometry" --sample-integer-bitfields "$STAGE" \
+  "$OUT/bitfield-shaders/$STAGE/$CASE" "$OUT/profile.bin"
+```
+
+For a device replay, give the producer the controller's `{ipc}/profile.bin`
+and `{ipc}` as its last two arguments. Select the same stage and case with
+`native_sample_owner_controller.py --gallium-integer-bitfields "$STAGE" "$CASE"`.
+
 ## Local validation
 
 With the pinned actual Mesa and libdrm headers available, run on Linux:
