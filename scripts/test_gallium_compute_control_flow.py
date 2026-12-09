@@ -123,6 +123,37 @@ void main()
 ''')
 
 
+def write_carry_borrow_source(out):
+    from compute_owner_cases import CARRY_BORROW_CASE
+
+    (out / f'{CARRY_BORROW_CASE}.comp').write_text('''#version 310 es
+precision highp int;
+layout(local_size_x=16) in;
+layout(std430, binding=0) writeonly buffer Output { uint words[]; } result;
+layout(std430, binding=1) readonly buffer Input { uint words[]; } sourceData;
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint inputBase = 4u * lane;
+    uint outputBase = 8u * lane;
+    uvec2 left = uvec2(sourceData.words[inputBase], sourceData.words[inputBase + 1u]);
+    uvec2 right = uvec2(sourceData.words[inputBase + 2u], sourceData.words[inputBase + 3u]);
+    uvec2 carry, borrow;
+    uvec2 sum = uaddCarry(left, right, carry);
+    uvec2 difference = usubBorrow(left, right, borrow);
+    result.words[outputBase] = sum.x;
+    result.words[outputBase + 1u] = sum.y;
+    result.words[outputBase + 2u] = carry.x;
+    result.words[outputBase + 3u] = carry.y;
+    result.words[outputBase + 4u] = difference.x;
+    result.words[outputBase + 5u] = difference.y;
+    result.words[outputBase + 6u] = borrow.x;
+    result.words[outputBase + 7u] = borrow.y;
+}
+''')
+
+
 def write_bitfield_graphics_sources(out):
     from compute_owner_cases import GRAPHICS_BITFIELD_CASES
 

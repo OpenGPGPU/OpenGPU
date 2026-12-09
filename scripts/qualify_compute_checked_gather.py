@@ -14,7 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from compute_checked_gather_source import ready, verify
 from compute_indirect_draw import run_indirect_draw
 from compute_rendered_attachment import run_attachment
-from compute_owner_cases import (BITFIELD_CASES, BITFIELD_SCHEMA, CHECKED_GATHER_CASE, CHECKED_GATHER_CASES,
+from compute_owner_cases import (BITFIELD_CASES, BITFIELD_SCHEMA, CARRY_BORROW_CASE, CARRY_BORROW_SCHEMA,
+                                 CHECKED_GATHER_CASE, CHECKED_GATHER_CASES,
                                  CHECKED_GATHER_ATTACHMENT_CASES,
                                  FP32_CASE, FP32_SCHEMA, HALF_PACKING_CASE, HALF_PACKING_SCHEMA,
                                  NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA, checked_gather_shader)
@@ -34,6 +35,7 @@ PLAIN_COMPUTE_SCHEMAS = {
     HALF_PACKING_CASE: HALF_PACKING_SCHEMA,
     **dict.fromkeys(NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA),
     **dict.fromkeys(BITFIELD_CASES, BITFIELD_SCHEMA),
+    CARRY_BORROW_CASE: CARRY_BORROW_SCHEMA,
 }
 
 
@@ -312,6 +314,8 @@ def main():
                        help='replay signed and unsigned 2x16 and 4x8 packing from original ESSL compute shaders')
     cases.add_argument('--integer-bitfields', nargs='*', choices=BITFIELD_CASES,
                        metavar='CASE', help='replay all ESSL bitfield operations or the named cases')
+    cases.add_argument('--carry-borrow', action='store_true',
+                       help='replay unsigned vector carry and borrow from original ESSL')
     cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
                        help='produce and consume the original indirect draw buffer on one DUT')
     parser.add_argument('--public-gl-indirect', action='store_true',
@@ -323,6 +327,7 @@ def main():
              [HALF_PACKING_CASE] if args.half_packing else
              list(NORMALIZED_PACKING_FORMATS) if args.normalized_packing else
              (args.integer_bitfields or list(BITFIELD_CASES)) if args.integer_bitfields is not None else
+             [CARRY_BORROW_CASE] if args.carry_borrow else
              args.case or ([] if args.rendered_attachment or args.gpu_indirect_draw else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
     indirect = args.gpu_indirect_draw or []
