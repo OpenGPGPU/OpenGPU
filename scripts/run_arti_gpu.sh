@@ -441,7 +441,7 @@ cleanup() {
 }
 trap cleanup EXIT
 cp "$GPU_DIR/driver/Makefile" "$DRIVER_STAGE/"
-cp "$GPU_DIR"/driver/*.c "$GPU_DIR"/driver/*.h "$DRIVER_STAGE/"
+cp "$GPU_DIR"/driver/*.c "$GPU_DIR"/driver/*.h "$GPU_DIR"/driver/*.inc "$DRIVER_STAGE/"
 LINUX_BUILD="$LINUX_BUILD" \
 ARTI_DIR="$ARTI_DIR" \
 KCFLAGS="${KCFLAGS:-} -DOPENGPU_DRAW_WAIT_MS=$ARTI_GPU_DRAW_WAIT_MS \

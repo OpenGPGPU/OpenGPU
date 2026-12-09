@@ -16,7 +16,7 @@ ARTI_GPU_DRAW_WAIT_MS="${ARTI_GPU_DRAW_WAIT_MS:-$draw_default}"
 ARTI_GPU_FENCE_SLICE_MS="${ARTI_GPU_FENCE_SLICE_MS:-4}"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/opengpu-sim-driver.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-cp "$GPU_DIR/driver/Makefile" "$GPU_DIR"/driver/*.c "$GPU_DIR"/driver/*.h "$stage/"
+cp "$GPU_DIR/driver/Makefile" "$GPU_DIR"/driver/*.c "$GPU_DIR"/driver/*.h "$GPU_DIR"/driver/*.inc "$stage/"
 flags="${KCFLAGS:-} -DOPENGPU_DRAW_WAIT_MS=$ARTI_GPU_DRAW_WAIT_MS -DOPENGPU_DEFAULT_WIDTH=$GPU_WIDTH -DOPENGPU_DEFAULT_HEIGHT=$GPU_HEIGHT -DOPENGPU_FENCE_SLICE_MS=$ARTI_GPU_FENCE_SLICE_MS"
 LINUX_BUILD="$LINUX_BUILD" ARTI_DIR="$ARTI_DIR" KCFLAGS="$flags" \
     "$ARTI_DIR/examples/linux_arti_driver/build_driver.sh" \
