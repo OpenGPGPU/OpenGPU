@@ -498,8 +498,9 @@ class TextureSampleExecuteUnit(
         words(5) === values(warp)(lane)(5) && words(6) === 0.U &&
         !words(13)(31, 8).orR && words(14) === 0.U && words(15) === 0.U)
     }).asUInt.andR
+    // A plain component-zero gather uses the same control word as an implicit sample.
     val snapshotEligible =
-      vector && !integer && !query && uniform && !noFill && !io.invalidate && !io.cancel && status === 0.U
+      vector && !integer && !query && !gather && uniform && !noFill && !io.invalidate && !io.cancel && status === 0.U
     val templateReusable = right(lane) === 1.U || template.lodIndependent
     val eligible = snapshotEligible && templateReusable && templateValid && template.group.tag === lane &&
       lane < (config.lanes - 1).U && sample.io.out.bits.status === 0.U
