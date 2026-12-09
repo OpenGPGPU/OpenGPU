@@ -662,6 +662,10 @@ Mesa 将无附件帧缓冲的层数上限取自屏幕的纹理数组层数，当
 48 个 SSBO 结果字、保护区和退役清理。普通片元绘制通过 Gallium 保护提交预检。
 [结果与复现](GALLIUM_COMPUTE.md#protected-half-packing)
 
+原 ESSL 3.10 的有符号和无符号 2×16、4×8 归一化打包与解包已通过双 CU 计算派发。
+四组共核对了 320 个 SSBO 结果字、保护区和退役清理。八个原始顶点和片元用例通过保护提交预检。
+[结果与复现](GALLIUM_COMPUTE.md#protected-normalized-packing)
+
 P31 的默认 Mesa GLES 公开 API 预检已覆盖 `KHR_debug` 的同步 callback、ID 过滤、
 debug group 过滤作用域、日志容量及短缓冲区读回。原 Gallium buffer 的标签通过了
 读取、截断、清除和删除后拒绝检查。Linux 预检从原 GLES 实例绘制发起受保护提交，

@@ -404,8 +404,8 @@ service cycles. Allocation guards, device retirement and context cleanup passed.
 
 The Linux ASan/UBSan producer also linked an original ESSL 3.10 fragment
 shader using both builtins and passed protected admission and modeled
-retirement for a 4×4 RGBA32UI draw. Fragment device pixels, normalized
-packing and default public GLES version qualification remain pending.
+retirement for a 4×4 RGBA32UI draw. Fragment device pixels and default
+public GLES version qualification remain pending.
 
 Use the matching qualified shared model and controller source for compute.
 Build the fragment producer in the pinned Mesa environment and generate the
@@ -417,6 +417,29 @@ python3 -B scripts/qualify_compute_checked_gather.py \
 python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/build"
 "$OUT/build/native-five-geometry" --sample-half-packing-preflight \
   userspace/tests/native_sample_essl "$OUT/profile.bin"
+```
+
+## Protected normalized packing
+
+Original ESSL 3.10 compute shaders exercised the signed and unsigned 2×16
+and 4×8 packing and unpacking builtins. The assertion-enabled dual-CU
+GSS6/GJP6 Verilator model at `84b1bf937` matched all 320 SSBO words from
+the four 16-invocation dispatches. The input pairs covered saturation,
+rounding ties and the most negative signed encodings. The unsigned and
+signed 2×16 dispatches took 10,778 and 11,858 service cycles. The unsigned
+and signed 4×8 dispatches took 15,284 and 17,402 service cycles. Allocation
+guards, retirement and context cleanup passed in each case.
+
+Original ESSL 3.10 vertex and fragment shaders passed protected submission
+preflight for all four layouts with the Linux ASan/UBSan producer. The
+native vertex emitter accepts the unsigned minimum used by the compiler to
+clamp normalized inputs. Graphics device results and default public GLES
+version qualification remain pending.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py \
+  --dut "$DUT" --normalized-packing --compiler-image "$MESA_IMAGE" --timeout 1800
+python3 -B scripts/test_tessellation_uniform_emit.py
 ```
 
 ## Local validation
