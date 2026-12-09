@@ -6,7 +6,7 @@
  * discovery and context identity; these are not public runtime admissions. */
 struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_checked(
     struct pipe_context *,const void *,const void *,const struct opengpu_native_runtime *,
-    const struct opengpu_native_ordinary_fragment *);
+    const struct opengpu_native_ordinary_fragment *,bool allow_vertex_textures);
 int opengpu_native_graphics_program_sources_checked(struct pipe_context *,
     const struct opengpu_native_graphics_program *,const struct opengpu_native_runtime *,
     int (*)(struct pipe_context *,const unsigned [2][13],struct drm_opengpu_native_uniform_stage [2]),

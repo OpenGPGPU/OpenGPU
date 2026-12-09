@@ -172,9 +172,10 @@ extern "C" unsigned graphics_uniform_components(void *p, unsigned stage)
 { assert(stage < 2); return static_cast<graphics_program *>(p)->program->_LinkedShaders[stages[stage]]->Program->Parameters->NumParameterValues; }
 extern "C" unsigned graphics_uniform_color_type(void *p, unsigned color)
 { assert(color < 4); return static_cast<graphics_program *>(p)->color_types[color]; }
-extern "C" int graphics_uniform_fragment_sampler_slot(void *p, unsigned binding)
+extern "C" int graphics_uniform_sampler_slot(void *p, unsigned stage, unsigned binding)
 {
-    const auto *program = static_cast<graphics_program *>(p)->program->_LinkedShaders[MESA_SHADER_FRAGMENT]->Program;
+    assert(stage < ARRAY_SIZE(stages));
+    const auto *program = static_cast<graphics_program *>(p)->program->_LinkedShaders[stages[stage]]->Program;
     for (unsigned slot = 0; slot < ARRAY_SIZE(program->SamplerUnits); ++slot)
         if ((program->SamplersUsed & (1u << slot)) && program->SamplerUnits[slot] == binding)
             return slot;

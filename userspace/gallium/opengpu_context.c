@@ -5535,45 +5535,47 @@ static bool joint_texture_binding(const struct opengpu_context *ctx, unsigned st
     return true;
 }
 
-static int capture_sample_textures(const struct opengpu_context *ctx,
+static int capture_sample_textures(const struct opengpu_context *ctx, const struct opengpu_native_graphics_sources *sources,
     struct drm_opengpu_joint_texture_bindings *list)
 {
-    const struct opengpu_native_fragment_samplers *samplers =
-        opengpu_native_sample_program_samplers(ctx->sample_program);
-    const uint32_t slots = samplers->used;
-    if (!slots)
+    const enum pipe_shader_type stages[] = {PIPE_SHADER_VERTEX, PIPE_SHADER_FRAGMENT};
+    const unsigned count = util_bitcount(sources->samplers[0].used) + util_bitcount(sources->samplers[1].used);
+    if (!count)
         return 0;
     const unsigned version = OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION;
-    const unsigned count = util_bitcount(slots);
     struct drm_opengpu_joint_texture_binding_v2 *entries = calloc(count, sizeof(*entries));
     if (!entries)
         return -1;
     unsigned entry = 0;
-    for (unsigned slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot) {
-        const uint32_t bit = UINT32_C(1) << slot;
-        if (!(slots & bit))
-            continue;
-        struct opengpu_native_joint_texture_binding binding;
-        const struct pipe_sampler_view *view = ctx->joint_views[PIPE_SHADER_FRAGMENT][slot];
-        if (!view && !(samplers->required & bit))
-            continue;
-        const enum pipe_texture_target expected = samplers->targets[slot];
-        unsigned target = opengpu_gallium_sampled_mip_target(expected);
-        if (expected == PIPE_BUFFER)
-            target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER;
-        else if (samplers->multisample & bit)
-            target = opengpu_gallium_multisample_target(expected);
-        if (!view || view->target != expected || !joint_texture_binding(ctx, PIPE_SHADER_FRAGMENT, slot, slot,
-                target, samplers->shadows & bit, &binding)) {
-            free(entries);
-            errno = ENOTSUP;
-            return -1;
-        }
-        /* The bound sampler view holds the original resource through ioctl
-         * capture. The kernel retains it through device completion. */
-        if (opengpu_native_texture_source_binding(ctx->base.screen, &binding, version, &entries[entry++])) {
-            free(entries);
-            return -1;
+    for (unsigned i = 0; i < ARRAY_SIZE(stages); ++i) {
+        const enum pipe_shader_type stage = stages[i];
+        const struct opengpu_native_sampler_bindings *samplers = &sources->samplers[i];
+        for (unsigned slot = 0; slot < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++slot) {
+            const uint32_t bit = UINT32_C(1) << slot;
+            if (!(samplers->used & bit))
+                continue;
+            struct opengpu_native_joint_texture_binding binding;
+            const struct pipe_sampler_view *view = ctx->joint_views[stage][slot];
+            if (!view && !(samplers->required & bit))
+                continue;
+            const enum pipe_texture_target expected = samplers->targets[slot];
+            unsigned target = opengpu_gallium_sampled_mip_target(expected);
+            if (expected == PIPE_BUFFER)
+                target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER;
+            else if (samplers->multisample & bit)
+                target = opengpu_gallium_multisample_target(expected);
+            if (!view || view->target != expected || !joint_texture_binding(ctx, stage, slot, slot,
+                    target, samplers->shadows & bit, &binding)) {
+                free(entries);
+                errno = ENOTSUP;
+                return -1;
+            }
+            /* The bound sampler view holds the original GEM through ioctl
+             * capture. The kernel retains it through device completion. */
+            if (opengpu_native_texture_source_binding(ctx->base.screen, &binding, version, &entries[entry++])) {
+                free(entries);
+                return -1;
+            }
         }
     }
     if (!entry) {
@@ -6099,7 +6101,7 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
         goto done;
     }
     struct drm_opengpu_joint_texture_bindings textures = {0};
-    if (capture_sample_textures(ctx, &textures))
+    if (capture_sample_textures(ctx, &sources, &textures))
         goto done;
     const unsigned kind = info->mode == PIPE_PRIM_POINTS ? 0 : info->mode <= PIPE_PRIM_LINE_STRIP ? 1 : 2;
     if (feedback)
@@ -6142,6 +6144,9 @@ static bool uses_native_sample_draw(struct opengpu_context *ctx, const struct pi
         if (ctx->cbufs[i] && (i > 0 || opengpu_resource(ctx->cbufs[i]->texture)->joint_color))
             return true;
     if (ctx->zsbuf && opengpu_resource(ctx->zsbuf->texture)->joint_depth)
+        return true;
+    if (ctx->fragment_textures && ctx->sample_shaders[0] && ctx->sample_shaders[0]->joint &&
+        ctx->sample_shaders[0]->joint->textures.samplers)
         return true;
     if (ctx->fragment_textures && !ctx->fs_view && ctx->sample_shaders[1] && ctx->sample_shaders[1]->samples)
         return true;
@@ -7785,7 +7790,7 @@ static void bind_sampler_states(struct pipe_context *pipe,
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     const bool checked = shader == PIPE_SHADER_COMPUTE ?
         pipe_opengpu_screen_compute_gather(opengpu_screen_gpu(pipe->screen)) :
-        ctx->joint_textures || (ctx->fragment_textures && shader == PIPE_SHADER_FRAGMENT);
+        ctx->joint_textures || (ctx->fragment_textures && (shader == PIPE_SHADER_VERTEX || shader == PIPE_SHADER_FRAGMENT));
     if (checked && (unsigned)shader < ARRAY_SIZE(ctx->joint_samplers)) {
         const unsigned capacity = ARRAY_SIZE(ctx->joint_samplers[0]);
         if (start > capacity || num > capacity - start) {
@@ -7903,7 +7908,7 @@ invalid_compute:
         return;
     }
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-    if ((ctx->joint_textures || (ctx->fragment_textures && shader == PIPE_SHADER_FRAGMENT)) &&
+    if ((ctx->joint_textures || (ctx->fragment_textures && (shader == PIPE_SHADER_VERTEX || shader == PIPE_SHADER_FRAGMENT))) &&
         (unsigned)shader < ARRAY_SIZE(ctx->joint_views)) {
         set_joint_sampler_views(ctx, shader, start, num, unbind, take_ownership, views);
         return;

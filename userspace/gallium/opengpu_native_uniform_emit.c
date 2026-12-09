@@ -31,7 +31,6 @@ struct build {
     struct opengpu_native_fragment_metadata_v2 *v2;
     const struct opengpu_native_tess_texture_link *texture;
     uint32_t samplers;
-    struct opengpu_native_fragment_samplers direct_samplers;
     struct opengpu_checked_texture_views texture_views;
     uint64_t sample_varyings, sampled_centroid_varyings;
     uint64_t default_varyings, explicit_centroid_varyings, center_inputs;
@@ -748,7 +747,7 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     if (b->direct_textures) {
         const enum pipe_texture_target pipe_target = direct_sampler_target(target);
         const bool shadow = reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
-        struct opengpu_native_fragment_samplers *bindings = &b->direct_samplers;
+        struct opengpu_native_sampler_bindings *bindings = &b->p.samplers;
         if (pipe_target == PIPE_MAX_TEXTURE_TYPES)
             return -1;
         const unsigned first = sampler->Register.Index;
@@ -1158,7 +1157,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         packets_mode(tokens, layout->stage, v2 != NULL, texture != NULL,
             fragment_interpolation, ordinary != NULL, ordinary ? &b.broadcast_color : NULL)) return -1;
     b.layout = *layout; b.next = 2;b.v2=v2; b.texture=texture;
-    b.direct_textures = ordinary && texture;
+    b.direct_textures = texture && (ordinary || (!layout->stage && next_stage == PIPE_SHADER_FRAGMENT));
     if (b.direct_textures && observe_sample_components(tokens, observed)) return -1;
     b.geometry_pixel_mask = v2 && v2->abi_version == 10;
     b.fragment_interpolation=fragment_interpolation;
@@ -1228,7 +1227,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     if (!ended || b.failed || (!ordinary && observed_blend_modes != advanced_blend_modes) ||
         (layout->stage && !v2 && !b.p.color_mask)) return -1;
     if(ordinary){
-        ordinary->samplers = b.direct_samplers;
+        ordinary->samplers = b.p.samplers;
         ordinary->sample_varyings=b.sample_varyings&b.p.varying_mask;
         ordinary->center_varyings=b.default_varyings&~(b.sample_varyings|v2->flat_mask);
         ordinary->linear_mask=b.linear_mask&b.p.varying_mask;
@@ -1296,9 +1295,7 @@ int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned
     return compile_ordinary_fragment(tokens,token_words,version,fragment_interpolation,center_inputs,NULL,out);
 }
 
-int opengpu_native_fragment_uniform_compile_direct_textures(const void *tokens,unsigned token_words,
-    unsigned version,bool fragment_interpolation,uint64_t center_inputs,
-    const struct opengpu_native_tess_texture_link *linked,struct opengpu_native_ordinary_fragment *out)
+static struct opengpu_native_tess_texture_link direct_texture_slots(const struct opengpu_native_tess_texture_link *linked)
 {
     /* Mesa resolves API texture units to Gallium slots before setting the views.
      * Indirect operands also need the linked NIR array extents. */
@@ -1308,6 +1305,14 @@ int opengpu_native_fragment_uniform_compile_direct_textures(const void *tokens,u
         if (linked && (linked->samplers & (UINT32_C(1) << slot)) && linked->units[slot] == slot)
             textures.array_remaining[slot] = linked->array_remaining[slot];
     }
+    return textures;
+}
+
+int opengpu_native_fragment_uniform_compile_direct_textures(const void *tokens,unsigned token_words,
+    unsigned version,bool fragment_interpolation,uint64_t center_inputs,
+    const struct opengpu_native_tess_texture_link *linked,struct opengpu_native_ordinary_fragment *out)
+{
+    const struct opengpu_native_tess_texture_link textures = direct_texture_slots(linked);
     return compile_ordinary_fragment(tokens,token_words,version,fragment_interpolation,center_inputs,&textures,out);
 }
 int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token_words,
@@ -1375,6 +1380,22 @@ int opengpu_native_uniform_emit(const void *tokens,const struct opengpu_native_u
 int opengpu_native_uniform_compile(const void *tokens,unsigned stage,unsigned capacity,
     struct opengpu_native_uniform_layout *layout,struct opengpu_native_uniform_program *out)
 { return compile_next(tokens,stage,capacity,layout,out,PIPE_SHADER_FRAGMENT,NULL); }
+
+int opengpu_native_vertex_uniform_compile_direct_textures(const void *tokens, unsigned capacity,
+    struct opengpu_native_uniform_layout *layout, struct opengpu_native_uniform_program *out)
+{
+    const struct opengpu_native_tess_texture_link textures = direct_texture_slots(NULL);
+    return compile_next(tokens, 0, capacity, layout, out, PIPE_SHADER_FRAGMENT, &textures);
+}
+
+int opengpu_native_vertex_uniform_emit_direct_textures(const void *tokens,
+    const struct opengpu_native_uniform_layout *layout, struct opengpu_native_uniform_program *out)
+{
+    if (!layout || layout->stage)
+        return -1;
+    const struct opengpu_native_tess_texture_link textures = direct_texture_slots(NULL);
+    return emit_mode(tokens, layout, out, PIPE_SHADER_FRAGMENT, NULL, &textures, false, NULL, 0, NULL, false);
+}
 /* Explicit actual linked VS->TCS compiler. Identical VS SoA v1 word layout,
  * original NEXT_SHADER property retained; no token rewriting or public gate. */
 int opengpu_native_vertex_tess_compile(const void *tokens,unsigned capacity,
