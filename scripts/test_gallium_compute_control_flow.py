@@ -58,6 +58,36 @@ void main()
 ''')
 
 
+def write_normalized_packing_sources(out):
+    from compute_owner_cases import NORMALIZED_PACKING_FORMATS
+
+    for case, (bits, signed) in NORMALIZED_PACKING_FORMATS.items():
+        components = 32 // bits
+        suffix = f'{"S" if signed else "U"}norm{components}x{bits}'
+        swizzle = '.xy' if components == 2 else ''
+        padding = ', vec2(0.0)' if components == 2 else ''
+        (out / f'{case}.comp').write_text(f'''#version 310 es
+precision highp float;
+precision highp int;
+layout(local_size_x=16) in;
+layout(std430, binding=0) writeonly buffer Output {{ uint words[]; }} result;
+layout(std430, binding=1) readonly buffer Input {{ uint words[]; }} sourceData;
+
+void main()
+{{
+    uint first = 5u * gl_LocalInvocationID.x;
+    vec4 values = uintBitsToFloat(uvec4(sourceData.words[first], sourceData.words[first + 1u],
+                                      sourceData.words[first + 2u], sourceData.words[first + 3u]));
+    result.words[first] = pack{suffix}(values{swizzle});
+    uvec4 unpacked = floatBitsToUint(vec4(unpack{suffix}(sourceData.words[first + 4u]){padding}));
+    result.words[first + 1u] = unpacked.x;
+    result.words[first + 2u] = unpacked.y;
+    result.words[first + 3u] = unpacked.z;
+    result.words[first + 4u] = unpacked.w;
+}}
+''')
+
+
 def write_sources(out):
     def prefix(local=(8, 4, 4)):
         return ("#version 310 es\nprecision highp int;\n"

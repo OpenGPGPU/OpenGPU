@@ -15,7 +15,8 @@ from compute_checked_gather_source import ready, verify
 from compute_indirect_draw import run_indirect_draw
 from compute_rendered_attachment import run_attachment
 from compute_owner_cases import (CHECKED_GATHER_CASE, CHECKED_GATHER_CASES, CHECKED_GATHER_ATTACHMENT_CASES,
-                                 FP32_CASE, FP32_SCHEMA, HALF_PACKING_CASE, HALF_PACKING_SCHEMA, checked_gather_shader)
+                                 FP32_CASE, FP32_SCHEMA, HALF_PACKING_CASE, HALF_PACKING_SCHEMA,
+                                 NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA, checked_gather_shader)
 from compute_owner_controller import atomic, finish_compute_session, input_digest, wait_file
 from compute_owner_oracle import SparseMemory, verify as verify_compute
 from compute_owner_protocol import profile_bytes, strict_json
@@ -30,6 +31,7 @@ PLAIN_COMPUTE_SCHEMAS = {
     'indirect-draw-args': 'opengpu-compute-indirect-draw-args-oracle-v1',
     FP32_CASE: FP32_SCHEMA,
     HALF_PACKING_CASE: HALF_PACKING_SCHEMA,
+    **dict.fromkeys(NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA),
 }
 
 
@@ -83,7 +85,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     subprocess.run([executor, '--probe-profile', profile], check=True, timeout=180)
     observed = strict_json(profile)
     require(observed.get('ownerProfile') == SAMPLE_JOINT_GEOMETRY_PROFILE, 'wrong shared compute discovery')
-    plain_compute = len(cases) == 1 and cases[0] in PLAIN_COMPUTE_SCHEMAS
+    plain_compute = cases and all(case in PLAIN_COMPUTE_SCHEMAS for case in cases)
     texture = (b'' if plain_compute else
                observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering'))
     wire = profile_bytes(observed) + (b'' if indirect_layouts else texture)
@@ -238,8 +240,12 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             wait_file(session / 'READY', bridge, None, timeout)
             if prepare:
                 build = directory / 'build'
-                shaders = ([case + '.comp'] if case in PLAIN_COMPUTE_SCHEMAS else
-                           sorted({checked_gather_shader(item) for item in CHECKED_GATHER_CASES}))
+                if case in NORMALIZED_PACKING_FORMATS:
+                    shaders = [item + '.comp' for item in NORMALIZED_PACKING_FORMATS]
+                elif case in PLAIN_COMPUTE_SCHEMAS:
+                    shaders = [case + '.comp']
+                else:
+                    shaders = sorted({checked_gather_shader(item) for item in CHECKED_GATHER_CASES})
                 for path in (build / 'compute_host_frontend', *(build / 'glsl' / shader for shader in shaders)):
                     identities[path] = digest(regular(path))
             check_inputs(identities)
@@ -248,6 +254,8 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             if case in PLAIN_COMPUTE_SCHEMAS:
                 require(description.get('schema') == PLAIN_COMPUTE_SCHEMAS[case],
                         'producer supplied a different compute result schema')
+                if case in NORMALIZED_PACKING_FORMATS:
+                    require(description.get('sourceCase') == case, 'producer supplied a different packing format')
             else:
                 require(description.get('sourceCase') == case, 'producer supplied a different gather case')
                 with SparseMemory(session / 'union.memory') as initial:
@@ -296,6 +304,8 @@ def main():
                        help='verify the compute producer of both original indirect draw command layouts')
     cases.add_argument('--fp32', action='store_true', help='replay arithmetic from the original ESSL compute shader')
     cases.add_argument('--half-packing', action='store_true', help='replay half packing from the original ESSL compute shader')
+    cases.add_argument('--normalized-packing', action='store_true',
+                       help='replay signed and unsigned 2x16 and 4x8 packing from original ESSL compute shaders')
     cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
                        help='produce and consume the original indirect draw buffer on one DUT')
     parser.add_argument('--public-gl-indirect', action='store_true',
@@ -305,6 +315,7 @@ def main():
     cases = (['indirect-draw-args'] if args.indirect_draw_args else
              [FP32_CASE] if args.fp32 else
              [HALF_PACKING_CASE] if args.half_packing else
+             list(NORMALIZED_PACKING_FORMATS) if args.normalized_packing else
              args.case or ([] if args.rendered_attachment or args.gpu_indirect_draw else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
     indirect = args.gpu_indirect_draw or []

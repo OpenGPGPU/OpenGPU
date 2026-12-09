@@ -60,11 +60,16 @@ FP32_CASE = 'fp32-arithmetic'
 FP32_SCHEMA = 'opengpu-compute-fp32-arithmetic-oracle-v1'
 HALF_PACKING_CASE = 'half-packing'
 HALF_PACKING_SCHEMA = 'opengpu-compute-half-packing-oracle-v1'
+NORMALIZED_PACKING_FORMATS = {
+    'pack-unorm2x16': (16, False), 'pack-snorm2x16': (16, True),
+    'pack-unorm4x8': (8, False), 'pack-snorm4x8': (8, True),
+}
+NORMALIZED_PACKING_SCHEMA = 'opengpu-compute-normalized-packing-oracle-v1'
 CASES = (LEGACY_CASES + COMPUTE_LOOP_CASES + COUNTER_CASES + IMAGE_CASES + STORAGE_ATOMIC_CASES +
          STORAGE_PUBLICATION_CASES + IMAGE_PUBLICATION_CASES + TEXTURE_PUBLICATION_CASES +
          COUNTER_PUBLICATION_CASES + SHARED_PUBLICATION_CASES + DMA_PUBLICATION_CASES +
          L1_PUBLICATION_CASES + GLOBAL_ATOMIC_CASES + P12_SHARED_CASES + P12_TEXTURE_CASES +
-         ('indirect-draw-args', FP32_CASE, HALF_PACKING_CASE))
+         ('indirect-draw-args', FP32_CASE, HALF_PACKING_CASE, *NORMALIZED_PACKING_FORMATS))
 
 
 def p12_shared_parameters(name):
