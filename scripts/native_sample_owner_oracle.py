@@ -2001,14 +2001,18 @@ def verify_public_gl_combined_textures(initial, returned, description, programs,
         initial, description, programs, capture_data, observed_profile, owner_profile, height=1, color_mask=15)
     identity = GALLIUM_SAMPLE_IDENTITY
     views = description['textures']
+    originals = [original_gem(initial, view['allocation']) for view in views]
     bindings = root_va + 128
     images = bindings + 3 * 64
     samplers = images + 3 * 128
-    require(len(views) == 3 and len({view['allocation'] for view in views}) == 3 and
+    require(len(views) == 3 and len({address for address, _ in originals}) == 3 and
             root[:8] == (0x47585201, 128, 1, *identity, 1, 3) and
             root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + 3 * 128, 0) and
             not any(root[18:]), 'wrong cube, multisample and gather binding table')
     for slot, (target, width, height, layers) in enumerate(((4, 1, 1, 42), (7, 4, 2, 2), (0, 2, 2, 1))):
+        binding = struct.unpack('<16I', space.read(bindings + slot * 64, 64))
+        require(binding == (0x47584201, 64, 1, *identity, 1, slot, slot, 2 * slot, 0, target, 0, 0, 0, 0),
+                'wrong combined public texture binding')
         image = struct.unpack('<32I', space.read(images + slot * 128, 128))
         level = struct.unpack('<32I', space.read(image[19], 128))
         base, pitch = image[15], level[17]
@@ -2035,7 +2039,7 @@ def verify_public_gl_combined_textures(initial, returned, description, programs,
                     sampler[16:24] == (0x3f800000, 0, 0, 0x3f800000, 0, 0, 0, 0),
                     'public gather lost its clamp-to-border sampler')
         view = views[slot]
-        physical, allocation = original_gem(initial, view['allocation'])
+        physical, allocation = originals[slot]
         require(view['offset'] == 0 and view['bytes'] == extent and extent <= allocation and
                 image[16:18] == (base + extent, 0) and space.physical(base, extent) == physical and
                 all(end <= physical or start >= physical + allocation for start, end in writable) and
