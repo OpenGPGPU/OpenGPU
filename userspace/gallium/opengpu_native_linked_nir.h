@@ -7,6 +7,24 @@
 #include "opengpu_native_tess_uniform_emit.h"
 #include <string.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+#include "nir/nir_to_tgsi.h"
+#ifdef __cplusplus
+}
+#endif
+
+/* Mesa builds both halves of extended multiplication as a single 64-bit
+ * result. TGSI represents them as separate 32-bit operations. */
+static inline const struct tgsi_token *opengpu_native_nir_to_tgsi(nir_shader *nir, struct pipe_screen *screen)
+{
+    nir_shader_compiler_options options = *nir->options;
+    options.lower_mul_2x32_64 = true;
+    nir->options = &options;
+    return (const struct tgsi_token *)nir_to_tgsi(nir, screen);
+}
+
 /* Native EmitVertex consumes a fresh output staging record. Materialize
  * every output before each emit, including values Mesa assigned once for
  * multiple vertices. Mesa's output temporaries are local to the GS invocation. */

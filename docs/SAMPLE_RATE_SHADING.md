@@ -1595,6 +1595,37 @@ python3 -B scripts/qualify_native_sample_owner.py --case fused-rounding --sample
   --executor-checker-python "$(command -v python3)"
 ```
 
+## Protected extended integer multiplication
+
+Mesa 22.3.6 lowers ESSL `imulExtended` and `umulExtended` to a 64-bit
+product and two 32-bit extracts. The Gallium NIR conversion splits the
+product into a low multiply and a signed or unsigned high multiply. The
+native vector emitters use `vmul`, `vmulh` and `vmulhu`. The scalar geometry
+emitter uses `mul`, `mulh` and `mulhu`.
+
+The Linux ASan/UBSan producer linked original ESSL 3.10 and submitted its
+fragment program through protected Gallium. An assertion-enabled dual-CU
+GSS6/GJP6 Verilator model at `84b1bf937` executed one indexed draw to a 4×4
+RGBA32UI attachment. The independent oracle matched both halves of both
+products in all 16 pixels. The four columns cover distinct unsigned
+products and positive, zero and negative signed products. The replay also
+verified original program and index views, GNY2, memory guards and context
+cleanup. Default GLES 3.1 and 3.2 context qualification remains pending.
+
+Build the producer in the pinned Mesa environment. For the replay, set
+`BRIDGE_JSON` to the Linux producer command with arguments
+`--sample-extended-multiply /source/userspace/tests/native_sample_essl
+{ipc}/profile.bin {ipc}`. Use a qualified shared model with matching RTL
+and controller source. Supply `--bridge-container-name` for a Docker bridge.
+
+```sh
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/build"
+python3 -B scripts/native_sample_owner_controller.py --gallium-extended-multiply \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" \
+  --joint-verilator-rtl "$DUT/rtl" --bridge-command "$BRIDGE_JSON"
+```
+
 ## Complete sample owner preparation
 
 `PrepareOwnerResourceSampleHost --describe` describes only the new factory.
