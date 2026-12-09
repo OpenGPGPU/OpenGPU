@@ -987,25 +987,6 @@ static void close_sample_preflight_session(void)
     session = NULL;
 }
 
-static int (*visibility_screen_get_param)(struct pipe_screen *, enum pipe_cap);
-static bool (*visibility_screen_format_supported)(struct pipe_screen *, enum pipe_format,
-    enum pipe_texture_target, unsigned, unsigned, unsigned);
-
-static bool attachmentless_fixture_format_supported(struct pipe_screen *screen, enum pipe_format format,
-    enum pipe_texture_target target, unsigned samples, unsigned storage, unsigned bindings)
-{
-    if (format == PIPE_FORMAT_NONE && target == PIPE_TEXTURE_2D && bindings == PIPE_BIND_RENDER_TARGET)
-        return samples == storage && (samples == 1 || samples == 2 || samples == 4);
-    return visibility_screen_format_supported(screen, format, target, samples, storage, bindings);
-}
-
-
-static int attachmentless_fixture_get_param(struct pipe_screen *screen, enum pipe_cap cap)
-{
-    /* Exercise the Mesa state tracker before exposing a production capability. */
-    return cap == PIPE_CAP_FRAMEBUFFER_NO_ATTACHMENT ? 1 : visibility_screen_get_param(screen, cap);
-}
-
 static int wait_public_attachmentless(unsigned handle, int *status)
 {
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
@@ -1040,9 +1021,13 @@ static void public_attachmentless_draw(GLuint attached, GLuint previous_program,
     glUseProgram(program);
     GLuint query;
     glGenQueries(1, &query);
-    GLint max_layers;
+    GLint max_width, max_height, max_layers, max_framebuffer_samples;
+    glGetIntegerv(GL_MAX_FRAMEBUFFER_WIDTH, &max_width);
+    glGetIntegerv(GL_MAX_FRAMEBUFFER_HEIGHT, &max_height);
     glGetIntegerv(GL_MAX_FRAMEBUFFER_LAYERS, &max_layers);
-    assert(glGetError() == GL_NO_ERROR && max_layers == PUBLIC_ARRAY_LAYERS);
+    glGetIntegerv(GL_MAX_FRAMEBUFFER_SAMPLES, &max_framebuffer_samples);
+    assert(glGetError() == GL_NO_ERROR && max_width == 2048 && max_height == 2048 &&
+           max_layers == PUBLIC_ARRAY_LAYERS && max_framebuffer_samples == 4);
     const unsigned layer_counts[] = {1, 2, PUBLIC_ARRAY_LAYERS};
     const unsigned layer_cases = sample_live_directory ? 1 : ARRAY_SIZE(layer_counts);
     const unsigned max_samples = sample_live_directory ? live_samples : 4;
@@ -1167,10 +1152,14 @@ static int public_visibility_preflight(const char *path, bool attachmentless, co
     visibility_fixture.features |= OPENGPU_DRIVER_FEATURE_NATIVE_COUNTED_VISIBILITY_QUERY;
     screen = sample_preflight_screen();
     if (attachmentless) {
-        visibility_screen_get_param = screen->get_param;
-        screen->get_param = attachmentless_fixture_get_param;
-        visibility_screen_format_supported = screen->is_format_supported;
-        screen->is_format_supported = attachmentless_fixture_format_supported;
+        assert(screen->get_param(screen, PIPE_CAP_FRAMEBUFFER_NO_ATTACHMENT));
+        for (unsigned samples = 1; samples <= 4; samples *= 2)
+            assert(screen->is_format_supported(screen, PIPE_FORMAT_NONE, PIPE_TEXTURE_2D,
+                                               samples, samples, PIPE_BIND_RENDER_TARGET));
+        assert(!screen->is_format_supported(screen, PIPE_FORMAT_NONE, PIPE_TEXTURE_2D,
+                                            8, 8, PIPE_BIND_RENDER_TARGET));
+        assert(!screen->is_format_supported(screen, PIPE_FORMAT_NONE, PIPE_TEXTURE_2D,
+                                            4, 2, PIPE_BIND_RENDER_TARGET));
     }
     const bool fp32_filtering = pipe_opengpu_screen_native_fp32_filtering(opengpu_screen_gpu(screen));
     assert(!!screen->get_param(screen, PIPE_CAP_TEXTURE_FLOAT_LINEAR) == fp32_filtering);
