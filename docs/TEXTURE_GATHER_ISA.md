@@ -329,7 +329,11 @@ multisample layer. A uniform selects stencil array element `[1][0]` from a
 sparse nested array. The stencil gather uses a signed runtime offset, so
 one column reads the unsigned border and the other three read distinct texels.
 The sanitized Gallium preflight rejected a buffer view past its original GEM
-and submitted all four bindings in a single 4×4 draw.
+and submitted all four bindings in a single 4×4 draw. The assertion-enabled
+dual-CU GSS6/GJP6 model at `84b1bf937` replayed that draw. The independent
+oracle matched the original shader and read-only views, all 16 RGBA32F
+pixels, and the allocation guards. Device retirement and context cleanup
+passed.
 
 Gallium also reports cube arrays to default desktop OpenGL when the
 ordinary fragment path and the checked joint texture path are discovered.
