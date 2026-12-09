@@ -49,7 +49,7 @@ struct joint_texture_capture {
     bool uses_packed_stencil;
 };
 
-static int joint_capture_textures(u64 pointer, bool direct_fragment, bool interleaved_multisample,
+static int joint_capture_textures(u64 pointer, bool direct_draw, bool interleaved_multisample,
     struct joint_texture_capture **out);
 static int joint_retain_textures(struct native_sources *sources, const struct joint_texture_capture *capture);
 
@@ -525,7 +525,7 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     plans_bytes=(u64)args->plan_count*args->plan_stride;
     resources_bytes=(u64)args->resource_count*sizeof(struct opengpu_native_frame_resource);
     max_refs=(u64)args->plan_count*(layered?61u:47u)+args->resource_count+(layered?1u:0u)+
-        ((textured || capturing)?OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE:0u)+
+        ((textured || capturing)?2u*OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE:0u)+
         (capturing?OPENGPU_TF_BINDINGS:0u);
     if(plans_bytes>(u64)(~(size_t)0) || max_refs>0xffffffffu ||
        max_refs*sizeof(*sources.refs)>(u64)(~(size_t)0) ||
@@ -581,7 +581,7 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
             ret = -EOPNOTSUPP;
             goto out;
         }
-        source.fragment_textures=&textures->source;
+        source.direct_textures=&textures->source;
         source.fragment_sampler_arrays=gpu->hw.native_fragment_sampler_arrays;
     }
     /* These identities are checked against every copied record by the builder. */
@@ -1125,7 +1125,7 @@ static int joint_texture_binding(const struct drm_opengpu_joint_texture_binding 
     return 0;
 }
 
-static int joint_capture_textures(u64 pointer, bool direct_fragment, bool interleaved_multisample,
+static int joint_capture_textures(u64 pointer, bool direct_draw, bool interleaved_multisample,
     struct joint_texture_capture **out)
 {
     struct drm_opengpu_joint_texture_bindings *list;
@@ -1140,7 +1140,7 @@ static int joint_capture_textures(u64 pointer, bool direct_fragment, bool interl
     if (IS_ERR(list))
         return PTR_ERR(list);
     if (!list->count || list->count > OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
-        (direct_fragment && list->count > OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE) ||
+        (direct_draw && list->count > 2u * OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE) ||
         (list->version && list->version != OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION) ||
         !list->bindings || !native_pointer_valid(list->bindings))
         goto free_list;
@@ -1167,14 +1167,14 @@ static int joint_capture_textures(u64 pointer, bool direct_fragment, bool interl
         struct opengpu_six_stage_texture_map *map;
 
         if (stage >= OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT || unit >= OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS ||
-            (direct_fragment && (stage != OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT ||
-                                 unit >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE))) {
+            (direct_draw && (stage > OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT ||
+                             unit >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE))) {
             ret = -EINVAL;
             goto free_capture;
         }
         target = &capture->source.stages[stage];
         map = &capture->source.maps[stage];
-        slot = direct_fragment ? unit : target->binding_count;
+        slot = direct_draw ? unit : target->binding_count;
         bit = 1u << (unit % 32u);
         if (slot >= OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE || (seen[stage][unit / 32u] & bit)) {
             ret = -EINVAL;

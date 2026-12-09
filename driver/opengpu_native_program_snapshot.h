@@ -20,7 +20,7 @@ struct opengpu_native_program_profile {
      * old geometry/sample permission nor compiler metadata grants this flag. */
     bool geometry_pixel_mask;
     bool fragment_interpolation;
-    bool fragment_texture_root;
+    bool direct_texture_root;
     bool fragment_sampler_arrays;
     u32 texture_units[3];
 };

@@ -30,7 +30,7 @@ struct opengpu_native_job_source {
     bool layered;
     const struct drm_opengpu_native_layered_draw_plan *layered_plans;
     struct drm_opengpu_compute_uniform_view completion;
-    const struct opengpu_six_stage_texture_source *fragment_textures;
+    const struct opengpu_six_stage_texture_source *direct_textures;
     bool fragment_sampler_arrays;
     const struct opengpu_native_feedback_source *feedback;
 };
