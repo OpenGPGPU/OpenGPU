@@ -671,8 +671,9 @@ Mesa 将无附件帧缓冲的层数上限取自屏幕的纹理数组层数，当
 [结果与复现](GALLIUM_COMPUTE.md#protected-normalized-packing)
 
 原 ESSL 3.10 的位域提取、插入、反转、计数和位扫描在双 CU 上核对了
-320 个结果字、保护区及退役清理。原始顶点和片元位域绘制分别核对了
-16 个 RGBA32UI 像素。[结果与复现](GALLIUM_COMPUTE.md#protected-integer-bitfields)
+320 个结果字、保护区及退役清理。原始顶点和片元各五个用例均通过设备回放，
+每笔核对了 16 个 RGBA32UI 像素、保护区、退役和清理。
+[结果与复现](GALLIUM_COMPUTE.md#protected-integer-bitfields)
 
 原 ESSL 3.10 的进位借位及有符号和无符号 `min`、`max` 在双 CU 上分别核对了
 128 个 SSBO 结果字、保护区和退役清理。原始顶点和片元着色器通过保护提交预检。

@@ -467,10 +467,13 @@ context cleanup passed for every dispatch.
 
 The pinned Mesa ASan/UBSan producer passed protected submission preflight
 for five original vertex and five original fragment shaders. The same
-dual-CU model independently matched all sixteen RGBA32UI pixels, completion
-and guards for each of the vertex and fragment field cases. The vertex case
-returns the field results through a flat integer varying and exercises
-native float absolute value and truncating unsigned conversion on its input.
+dual-CU model independently matched sixteen RGBA32UI pixels in each of the
+ten draws. The five cases for each stage covered field extraction and
+insertion, reversal and population count, lowest-bit scan, signed highest-bit
+scan and unsigned highest-bit scan. The oracles also verified the original
+programs, guards, GNY2 retirement and context cleanup. The vertex programs
+returned their results through a flat integer varying and exercised float
+absolute value and truncating unsigned conversion on their input.
 Default public GLES version qualification remains pending.
 
 Use the matching qualified shared model and the
