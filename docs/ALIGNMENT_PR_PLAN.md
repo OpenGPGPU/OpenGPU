@@ -655,6 +655,9 @@ Mesa 将无附件帧缓冲的层数上限取自屏幕的纹理数组层数，当
 保护提交和 RGBA32UI 像素核对。默认 GLES 版本验收仍待完成。
 [结果与复现](SAMPLE_RATE_SHADING.md#protected-extended-integer-multiplication)
 
+原 ESSL 3.20 计算着色器的 FP32 运算已通过双 CU 保护提交。独立核对了 128 个线程的
+896 个 SSBO 结果字、保护区和退役清理。[结果与复现](GALLIUM_COMPUTE.md#protected-fp32-arithmetic)
+
 P31 的默认 Mesa GLES 公开 API 预检已覆盖 `KHR_debug` 的同步 callback、ID 过滤、
 debug group 过滤作用域、日志容量及短缓冲区读回。原 Gallium buffer 的标签通过了
 读取、截断、清除和删除后拒绝检查。Linux 预检从原 GLES 实例绘制发起受保护提交，

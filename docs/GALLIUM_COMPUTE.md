@@ -31,6 +31,11 @@ in 8,613 service cycles. Reproduce with
   predicates are materialized before becoming TGSI values.
   Components and swizzles retain parallel TGSI assignment semantics. Register
   pressure or expansion beyond 512 native words fails compilation.
+* Straight-line FP32 uses the native vector arithmetic, comparison and
+  conversion instructions. TGSI float source modifiers and saturation apply
+  before source use and after result calculation respectively. Float
+  comparisons produce full-width boolean words. Float results and conversions
+  discard any prior integer shared-address proof for the destination.
 * Integer `UIF`/`ELSE`/`ENDIF` lower to canonical forward native SIMT scopes.
   Conditions use per-lane full-width values; the hardware warp mask is separate
   from packed v0 scratch predicates. Four nested scopes consume at most eight
@@ -364,6 +369,28 @@ destination/selector alias; this is not a new native execution result.
 Public GL/GLES compute admission, general indexing/control flow,
 remaining resource/API coexistence and ordering, four-CU and physical/H7
 acceptance remain open.
+
+## Protected FP32 arithmetic
+
+Original Mesa 22.3.6 linked an ESSL 3.20 compute shader and submitted its NIR
+through the Gallium compute entry point. The assertion-enabled dual-CU
+GSS6/GJP6 Verilator model at `84b1bf937` executed one 8×4×4 workgroup. The
+independent oracle matched all 896 SSBO words, including add, multiply,
+division, fused rounding, signed and unsigned conversions, min/max,
+saturation, square root and reciprocal square root, and float predicates.
+The inputs distinguish fused from separately rounded multiplication and
+addition. The dispatch took 45,532 service cycles. Original allocation
+guards, device retirement and context cleanup also passed.
+
+The Linux ASan/UBSan compute uniform tests also passed with the existing
+integer shaders. Default public GLES version qualification remains pending.
+Use the matching qualified shared model and controller source for the replay.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py \
+  --dut "$DUT" --fp32 --compiler-image "$MESA_IMAGE" --timeout 1800
+python3 -B scripts/test_gallium_compute_uniforms.py --sanitize --build "$OUT/compute-uniforms"
+```
 
 ## Local validation
 
