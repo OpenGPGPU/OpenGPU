@@ -320,8 +320,15 @@ Pinned Mesa 22.3.6 reported `GL_ARB_texture_multisample` in its default
 desktop OpenGL context using discovery from the dual-CU GSS6/GJP6
 executor at `84b1bf937`. The sanitized host preflight allocated 2× and
 4× RGBA8 2D and array textures, attached array layer one, and verified
-framebuffer completeness and the reported sample count. Public shader
-fetch and default GLES qualification remain pending.
+framebuffer completeness and the reported sample count.
+
+The same executor completed a 4×1 draw from the default desktop context.
+The original GLSL shader fetched from a 2× 2D image and two layers of
+a 4× array. The fixture initialized distinct samples in the original
+allocations before submit. The oracle matched the four sample lookups,
+the original read-only views, all four RGBA8 pixels `(21, 10, 94, 70)`,
+guards and GNY2 retirement. OpenGL readback and context cleanup passed.
+Default GLES qualification remains pending.
 
 Build the [public Mesa producer](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)
 and use a profile combining the shared executor's sample discovery
@@ -329,6 +336,17 @@ with its observed GTX1 and GTO1 records.
 
 ```sh
 "$OUT/producer/native-gl-vertex" --gl-multisample-texture-storage "$PROFILE"
+"$OUT/producer/native-gl-vertex" --gl-multisample-texture-fetch "$PROFILE"
+```
+
+For device replay, configure `BRIDGE` to launch
+`native-gl-vertex --gl-multisample-texture-fetch {ipc}/profile.bin {ipc}`.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --public-gl-multisample-texture-fetch \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 1800
 ```
 
 Build the sanitized producer as above. Add bit 9 to GTO1 word 14 in the
