@@ -2655,6 +2655,8 @@ enum sample_draw_variant {
     SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT,
     SAMPLE_DRAW_EXTENDED_MULTIPLY,
     SAMPLE_DRAW_HALF_PACKING,
+    SAMPLE_DRAW_VERTEX_NORMALIZED_PACKING,
+    SAMPLE_DRAW_FRAGMENT_NORMALIZED_PACKING,
     SAMPLE_DRAW_VERTEX_BITFIELDS,
     SAMPLE_DRAW_FRAGMENT_BITFIELDS,
 };
@@ -3014,8 +3016,10 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     const bool sample_cube = variant == SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT;
     const bool extended_multiply = variant == SAMPLE_DRAW_EXTENDED_MULTIPLY;
     const bool vertex_bitfields = variant == SAMPLE_DRAW_VERTEX_BITFIELDS;
+    const bool vertex_normalized_packing = variant == SAMPLE_DRAW_VERTEX_NORMALIZED_PACKING;
+    const bool normalized_packing = vertex_normalized_packing || variant == SAMPLE_DRAW_FRAGMENT_NORMALIZED_PACKING;
     const bool bitfields = vertex_bitfields || variant == SAMPLE_DRAW_FRAGMENT_BITFIELDS;
-    const bool integer_output = extended_multiply || bitfields || variant == SAMPLE_DRAW_HALF_PACKING;
+    const bool integer_output = extended_multiply || bitfields || normalized_packing || variant == SAMPLE_DRAW_HALF_PACKING;
     const bool coverage = variant != SAMPLE_DRAW_RATE && !texture_arrays && !texture_formats && !sampler_array &&
         !special_textures && !packed_stencil && !render_msaa && !sample_msaa && !render_cube && !sample_cube &&
         !integer_output;
@@ -3043,6 +3047,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     const bool linked_nir = sampler_array || special_textures || packed_stencil || render_msaa || sample_msaa ||
         render_cube || sample_cube || integer_output;
     path(vertex, directory, bitfields ? "integer-bitfields.vert" :
+        normalized_packing ? "normalized-packing.vert" :
         integer_output ? "extended-multiply.vert" : linked_nir ? "sampler-array.vert" :
         screen_linear ? "screen-linear-locations.vert" : qualifiers ? "sample-qualifier-locations.vert" :
         "sample-qualifier.vert");
@@ -3064,6 +3069,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         [SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT] = "cube-array-attachment-fetch.frag",
         [SAMPLE_DRAW_EXTENDED_MULTIPLY] = "extended-multiply.frag",
         [SAMPLE_DRAW_HALF_PACKING] = "half-packing.frag",
+        [SAMPLE_DRAW_VERTEX_NORMALIZED_PACKING] = "normalized-packing.frag",
+        [SAMPLE_DRAW_FRAGMENT_NORMALIZED_PACKING] = "normalized-packing.frag",
         [SAMPLE_DRAW_VERTEX_BITFIELDS] = "integer-bitfields.frag",
         [SAMPLE_DRAW_FRAGMENT_BITFIELDS] = "integer-bitfields.frag",
     };
@@ -3282,7 +3289,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         }
         pipe->set_min_samples(pipe, minimum);
         sample_expected.fragment_version = pixel_mask ? 8 : 4;
-        if (render_cube || vertex_bitfields)
+        if (render_cube || vertex_bitfields || vertex_normalized_packing)
             sample_expected.fragment_version = OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTER;
         if (variant == SAMPLE_DRAW_COVERAGE || variant == SAMPLE_DRAW_DISCARD || qualifiers || render_msaa ||
             (samples > 1 && minimum > 1))
@@ -3421,6 +3428,7 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
         assert(sample_expected.submits == 2 && sample_expected.waits == 2);
     } else if (variant == SAMPLE_DRAW_SPECIAL_TEXTURES || variant == SAMPLE_DRAW_PACKED_STENCIL ||
                variant == SAMPLE_DRAW_EXTENDED_MULTIPLY || variant == SAMPLE_DRAW_HALF_PACKING ||
+               variant == SAMPLE_DRAW_VERTEX_NORMALIZED_PACKING || variant == SAMPLE_DRAW_FRAGMENT_NORMALIZED_PACKING ||
                variant == SAMPLE_DRAW_VERTEX_BITFIELDS || variant == SAMPLE_DRAW_FRAGMENT_BITFIELDS) {
         sample_draw_case(pipe, sources, 1, variant, ~0u);
         assert(sample_expected.submits == 1 && sample_expected.waits == 1);
@@ -3522,6 +3530,10 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     }
     if (variant == SAMPLE_DRAW_HALF_PACKING) {
         puts("Original ESSL half packing passed protected Gallium submission.");
+        return 0;
+    }
+    if (variant == SAMPLE_DRAW_VERTEX_NORMALIZED_PACKING || variant == SAMPLE_DRAW_FRAGMENT_NORMALIZED_PACKING) {
+        puts("Original ESSL normalized packing passed protected Gallium submission.");
         return 0;
     }
     if (variant == SAMPLE_DRAW_VERTEX_BITFIELDS || variant == SAMPLE_DRAW_FRAGMENT_BITFIELDS) {
@@ -3662,6 +3674,12 @@ int main(int argc, char **argv)
     if ((argc == 4 && !strcmp(argv[1], "--sample-half-packing-preflight")) ||
         (argc == 5 && !strcmp(argv[1], "--sample-half-packing-live")))
         return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_HALF_PACKING, NULL, 1);
+    if ((argc == 5 || argc == 6) && !strcmp(argv[1], "--sample-normalized-packing")) {
+        assert(!strcmp(argv[2], "vertex") || !strcmp(argv[2], "fragment"));
+        enum sample_draw_variant variant = !strcmp(argv[2], "vertex")
+            ? SAMPLE_DRAW_VERTEX_NORMALIZED_PACKING : SAMPLE_DRAW_FRAGMENT_NORMALIZED_PACKING;
+        return sample_fixture(argv[3], argv[4], argc == 6 ? argv[5] : NULL, variant, NULL, 1);
+    }
     if ((argc == 5 || argc == 6) && !strcmp(argv[1], "--sample-integer-bitfields")) {
         assert(!strcmp(argv[2], "vertex") || !strcmp(argv[2], "fragment"));
         enum sample_draw_variant variant = !strcmp(argv[2], "vertex")

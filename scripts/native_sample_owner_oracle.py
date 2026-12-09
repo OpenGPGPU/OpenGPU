@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import struct
 
+from compute_owner_cases import NORMALIZED_PACKING_FORMATS
 from compute_owner_oracle import SparseMemory, bitfield_results
 from compute_owner_protocol import required_flags, uint
 from native_sample_owner_protocol import profile_bytes
@@ -1094,6 +1095,30 @@ def verify_gallium_half_packing(initial, returned, description, programs, captur
                     for column in range(1, 4))
     return verify_gallium_integer_shader(initial, returned, description, programs, capture_data, observed_profile,
                                          owner_profile=owner_profile, version=4, pixels=row * 4)
+
+
+def verify_gallium_normalized_packing(initial, returned, description, programs, capture_data, observed_profile,
+                                      *, owner_profile, stage, case):
+    bits, signed = NORMALIZED_PACKING_FORMATS[case]
+    mask = (1 << bits) - 1
+    scale = mask >> signed
+    # The first and last vertices both choose column two for the flat varying.
+    columns = (2,) * 4 if stage == 'vertex' else range(4)
+    row = bytearray()
+    for column in columns:
+        values = ((column - 1) / 2, 0.5, 1.5, -1.5)
+        fields = [round(min(1, max(-1 if signed else 0, value)) * scale) & mask
+                  for value in values[:32 // bits]]
+        packed = sum(field << (bits * index) for index, field in enumerate(fields))
+        if bits == 16:
+            low = max(-32767, column - 32768) if signed else 32768 + column
+            row.extend(struct.pack('<IffI', packed, low / scale, 32767 / scale, column))
+        else:
+            row.extend(struct.pack('<I3f', packed, (1 << column) / scale, -1.0 if signed else 1.0,
+                                   1.0 if signed else 128 / scale))
+    return verify_gallium_integer_shader(initial, returned, description, programs, capture_data, observed_profile,
+                                         owner_profile=owner_profile, version=1 if stage == 'vertex' else 4,
+                                         pixels=row * 4)
 
 
 def verify_gallium_bitfields(initial, returned, description, programs, capture_data, observed_profile,
