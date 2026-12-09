@@ -756,8 +756,32 @@ static int public_vertex_feedback_preflight(const char *path)
     return 0;
 }
 
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+static int public_compute_uniform_preflight(const char *graphics_profile, const char *compute_profile)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, NULL, NULL, false);
+    assert(manager.screen->get_param(manager.screen, PIPE_CAP_COMPUTE));
+    assert(manager.screen->get_shader_param(manager.screen, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_INDIRECT_CONST_ADDR));
+    gl_require_integer(GL_MAX_VERTEX_UNIFORM_BLOCKS, GL_BLOCKS_PER_STAGE);
+    gl_require_integer(GL_MAX_FRAGMENT_UNIFORM_BLOCKS, GL_BLOCKS_PER_STAGE);
+    gl_require_integer(GL_MAX_UNIFORM_BLOCK_SIZE, UBO_BYTES);
+    printf("Default %s retained graphics uniform blocks with native compute discovery.\n",
+           (const char *)glGetString(GL_VERSION));
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+    if (argc == 4 && !strcmp(argv[1], "--compute-uniform-preflight"))
+        return public_compute_uniform_preflight(argv[2], argv[3]);
+#endif
 #ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
     const bool capture_indirect = argc == 6 && (!strcmp(argv[1], "--gpu-indirect-arrays-capture") ||
                                                 !strcmp(argv[1], "--gpu-indirect-elements-capture"));

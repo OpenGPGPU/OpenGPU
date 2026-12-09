@@ -450,6 +450,8 @@ static int screen_get_shader_param(struct pipe_screen *screen,
             return pipe_opengpu_screen_compute_uniforms(gpu) ? 13 : 0;
         case PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE:
             return pipe_opengpu_screen_compute_uniforms(gpu) ? 4096 : 0;
+        case PIPE_SHADER_CAP_INDIRECT_CONST_ADDR:
+            return pipe_opengpu_screen_compute_uniforms(gpu);
         case PIPE_SHADER_CAP_MAX_TEMPS: return 5; /* twenty native component registers */
         case PIPE_SHADER_CAP_INTEGERS: return 1;
         default: return 0;

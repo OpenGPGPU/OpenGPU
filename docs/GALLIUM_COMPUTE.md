@@ -822,6 +822,36 @@ or full H7. Product capacities and API capability declarations are unchanged.
 
 ## Mesa version query
 
+### Default GLES uniform blocks with compute discovery
+
+Mesa 22.3.6 uses the compute stage's indirect constant addressing capability
+when deciding whether to expose uniform blocks for the context. Gallium now
+reports this capability when the native compute uniform path is discovered.
+The compiler supports dynamic element addresses within the bound constant
+buffer.
+
+The Linux ASan/UBSan preflight used graphics and compute discovery from the
+same assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937`. Before the
+change, the combined profile caused the default context to report GLES 2.0.
+With the change it reports GLES 3.0 and keeps twelve uniform blocks per vertex
+and fragment stage with a 16 KiB block limit. The preflight checks version
+and resource queries. Public GLES 3.1 and compute dispatch remain pending.
+
+Set `GRAPHICS_PROFILE` and `ATTACHMENT_PROFILE` to the `graphics-profile.bin`
+and `attachment-profile.bin` inputs from the
+[rendered attachment compute replay](TEXTURE_GATHER_ISA.md#rendered-multisample-arrays)
+for the same qualified executor.
+
+```sh
+python3 -B scripts/test_native_five.py --public-gl-vertex-producer \
+  --rendered-attachment-compute --sanitize --build "$OUT/producer"
+"$OUT/producer/native-gl-vertex" --compute-uniform-preflight \
+  "$GRAPHICS_PROFILE" "$ATTACHMENT_PROFILE"
+python3 -B scripts/test_gallium_resource_shapes.py
+```
+
+### Legacy version queries
+
 The sanitizer-enabled `test_gallium_compute_control_flow.py` run calls the
 pinned Mesa state tracker's DRI version query using the real OpenGPU Gallium
 screen and modeled Linux queries. With Mesa version overrides unset, it
