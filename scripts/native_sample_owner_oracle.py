@@ -1282,6 +1282,8 @@ def verify_gallium_special_textures(initial, returned, description, programs, ca
     require(len(inputs) == 4, 'missing original special-texture allocations')
 
     if packed_stencil:
+        require(vertex('RESOURCES_VERSION') == 0 and vertex('RESOURCES_ADDRESS') == 0,
+                'packed stencil unexpectedly bound vertex resources')
         require(inputs[0] == inputs[1] and inputs[2] == inputs[3] and
                 inputs[0]['allocation'] != inputs[2]['allocation'],
                 'depth and stencil views did not share each original packed attachment')
@@ -1315,14 +1317,16 @@ def verify_gallium_special_textures(initial, returned, description, programs, ca
                 'stencil gather lost its unsigned border sampler')
         require(space.read(samplers, stride) == bytes(stride), 'buffer view acquired a sampler record')
         row = b''.join(struct.pack('<4f', value, 1, sample, stencil)
-                       for value, sample, stencil in zip((.25, .75, .25, .75), sample_values, (73, 44, 45, 46)))
-    for slot, view, layout in zip(slots, inputs, layouts, strict=True):
+                       for value, sample, stencil in zip((.875, 1.375, .875, 1.375), sample_values, (73, 44, 45, 46)))
+
+    def verify_view(stage, table, sampler_stride, slot, view, layout):
         (target, image_format, kind, width, height, layers, row_pitch, layer_pitch, samples, sample_pitch,
          texel_bytes, offset, extent, source_texels) = layout
-        binding = struct.unpack('<16I', space.read(bindings + slot * 64, 64))
-        require(binding == (0x47584201, 64, 1, *ident, 1, slot, slot, slot * (stride // 64), kind, target, 0, 0, 0, 0),
+        binding = struct.unpack('<16I', space.read(table[8] + slot * 64, 64))
+        require(binding == (0x47584201, 64, 1, *ident, stage, slot, slot, slot * (sampler_stride // 64),
+                            kind, target, 0, 0, 0, 0),
                 'wrong direct special-texture binding')
-        image = struct.unpack('<32I', space.read(images + slot * 128, 128))
+        image = struct.unpack('<32I', space.read(table[11] + slot * 128, 128))
         base = image[15]
         level = struct.unpack('<32I', space.read(image[19], 128))
         buffer_layout = (extent // texel_bytes, extent, 0) if target == 5 else (0, 0, 0)
@@ -1338,6 +1342,22 @@ def verify_gallium_special_textures(initial, returned, description, programs, ca
                 space.physical(base, extent) == physical + offset and
                 all(space.read(base + selected, len(data)) == data for selected, data in source_texels),
                 'special-texture binding lost its original read-only GEM range or texels')
+
+    for slot, view, layout in zip(slots, inputs, layouts, strict=True):
+        verify_view(1, root, stride, slot, view, layout)
+
+    if not packed_stencil:
+        vertex_functions = {word >> 26 for word, in struct.iter_unpack('<I', programs[0])
+                            if word & 0x0200007f == 0x0200002b}
+        vertex_va = vertex('RESOURCES_ADDRESS')
+        require({5, 6} <= vertex_functions and vertex('RESOURCES_VERSION') == 1 and vertex_va != root_va,
+                'original vertex code lacks a separately bound buffer query and fetch')
+        vertex_root = struct.unpack('<32I', space.read(vertex_va, 128))
+        require(vertex_root[:8] == (0x47585201, 128, 1, *ident, 0, 1) and
+                vertex_root[8:18] == (vertex_va + 128, vertex_va + 192, 0,
+                                      vertex_va + 192, vertex_va + 320, 0, 0, 0, 0, 0) and
+                not any(vertex_root[18:]), 'wrong buffer-only vertex texture table')
+        verify_view(0, vertex_root, 64, 0, inputs[0], layouts[0])
 
     verify_gallium_color_output(initial, returned, description, command, space, job, get, vertex, writable,
         color_format=35, clear=struct.pack('<4f', .25, .5, .75, 1), pixels=row * 4)

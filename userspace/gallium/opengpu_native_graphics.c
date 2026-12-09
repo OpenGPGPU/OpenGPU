@@ -29,7 +29,8 @@ void opengpu_native_graphics_program_destroy(struct opengpu_native_graphics_prog
 
 struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_checked(
     struct pipe_context *pipe, const void *vertex_tokens, const void *fragment_tokens,
-    const struct opengpu_native_runtime *runtime, const struct opengpu_native_ordinary_fragment *ordinary)
+    const struct opengpu_native_runtime *runtime, const struct opengpu_native_ordinary_fragment *ordinary,
+    bool allow_vertex_textures)
 {
     const struct opengpu_native_fragment_program_v2 *fragment=ordinary?&ordinary->program:NULL;
     if (!pipe || !vertex_tokens || (!fragment_tokens && !fragment) || !runtime) { errno=EINVAL;return NULL; }
@@ -47,6 +48,7 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_c
     program->context=pipe;
     struct pipe_opengpu_screen *screen=opengpu_screen_gpu(pipe->screen);
     const void *tokens[2]={vertex_tokens,fragment_tokens};
+    bool vertex_textures=false;
     program->runtime=*runtime;
     program->fragment_version=OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTER;
     for (unsigned stage=0;stage<2;stage++) {
@@ -59,6 +61,7 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_c
             memcpy(program->shader[1].constant_bytes,metadata->constant_bytes,sizeof(metadata->constant_bytes));
             program->shader[1].varying_mask=metadata->varying_mask;
             program->shader[1].color_mask=metadata->output_color_mask;
+            program->shader[1].samplers=ordinary->samplers;
             program->fragment_version=metadata->abi_version;
             program->fragment_writes_depth=metadata->writes_depth;
             program->fragment_centroid_mask=metadata->centroid_mask;
@@ -66,7 +69,12 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_c
             program->interpolation_version=ordinary->interpolation_version;
             program->advanced_blend_modes = ordinary->advanced_blend_modes;
         } else if (opengpu_native_uniform_compile(tokens[stage],stage,program->runtime.shader.capacity,
-                &program->layout[stage],&program->shader[stage])) { errno=ENOTSUP;goto fail; }
+                &program->layout[stage],&program->shader[stage])) {
+            if (stage || !allow_vertex_textures ||
+                opengpu_native_vertex_uniform_compile_direct_textures(vertex_tokens,program->runtime.shader.capacity,
+                    &program->layout[0],&program->shader[0])) { errno=ENOTSUP;goto fail; }
+            vertex_textures=true;
+        }
         const struct opengpu_native_uniform_layout *layout=&program->layout[stage];
         if (layout->attributes>program->runtime.shader.attributes ||
             layout->varyings>program->runtime.shader.varyings ||
@@ -78,7 +86,10 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_c
         program->layout[0].varyings:program->layout[1].varyings;
     for (unsigned stage=0;stage<2;stage++) if (program->layout[stage].varyings!=varyings) {
         program->layout[stage].varyings=varyings;
-        if (opengpu_native_uniform_emit(tokens[stage],&program->layout[stage],&program->shader[stage])) {
+        const int error = !stage && vertex_textures
+            ? opengpu_native_vertex_uniform_emit_direct_textures(vertex_tokens,&program->layout[0],&program->shader[0])
+            : opengpu_native_uniform_emit(tokens[stage],&program->layout[stage],&program->shader[stage]);
+        if (error) {
             errno=ENOTSUP;goto fail;
         }
     }
@@ -114,6 +125,7 @@ int opengpu_native_graphics_program_sources_checked(struct pipe_context *pipe,
         result.programs[stage].bytes=program->shader[stage].words*4;
         memcpy(required[stage],program->shader[stage].constant_bytes,sizeof(required[stage]));
         result.varying_mask[stage]=program->shader[stage].varying_mask;
+        result.samplers[stage]=program->shader[stage].samplers;
     }
     result.color_mask=program->shader[1].color_mask;
     result.fragment_flat_mask=program->fragment_flat_mask;
@@ -134,7 +146,7 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create(
     struct opengpu_native_runtime runtime;
     if(!pipe || !vs || !fs){errno=EINVAL;return NULL;}
     if(opengpu_native_runtime_query(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)),&runtime))return NULL;
-    return opengpu_native_graphics_program_create_checked(pipe,vs,fs,&runtime,NULL);
+    return opengpu_native_graphics_program_create_checked(pipe,vs,fs,&runtime,NULL,false);
 }
 int opengpu_native_graphics_program_sources(struct pipe_context *pipe,
     const struct opengpu_native_graphics_program *program,struct opengpu_native_graphics_sources *out)

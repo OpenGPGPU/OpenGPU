@@ -10,6 +10,7 @@
 
 struct opengpu_native_sample_variant {
     struct opengpu_native_ordinary_fragment fragment;
+    bool allow_vertex_textures;
     struct tgsi_token vertex_tokens[];
 };
 
@@ -17,7 +18,6 @@ struct opengpu_native_sample_program {
     struct pipe_context *context;
     struct opengpu_native_graphics_program *pixel, *sample, *sample_with_center_inputs;
     struct opengpu_native_sample_variant *pending_sample;
-    struct opengpu_native_fragment_samplers samplers;
 };
 
 enum sample_input_location {
@@ -101,10 +101,9 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
     struct opengpu_native_sample_program *program=calloc(1,sizeof(*program));
     if(!program)return NULL;
     program->context=pipe;
-    if (can_sample)
-        program->samplers = sampled.samplers;
+    const bool fragment_textures=can_sample && sampled.samplers.used;
     if(static_sample&&!sampled.center_varyings){
-        program->sample=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&sampled);
+        program->sample=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&sampled,direct_textures);
         if(!program->sample)goto fail;
         return program;
     }
@@ -117,12 +116,12 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
             errno=ENOTSUP;
             goto fail;
         }
-        program->sample_with_center_inputs=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&centered);
+        program->sample_with_center_inputs=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&centered,direct_textures);
         if(!program->sample_with_center_inputs)goto fail;
     }else{
-        if (!program->samplers.used)
-            program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,NULL);
-        if(!program->pixel&&(program->samplers.used||errno==ENOTSUP)){
+        if (!fragment_textures)
+            program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,NULL,direct_textures);
+        if(!program->pixel&&(fragment_textures||errno==ENOTSUP)){
             struct opengpu_native_ordinary_fragment pixel;
             bool compiled=!compile_fragment(fs,fs_words,OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,
                 interpolation,0,direct_textures,arrays,&pixel);
@@ -131,8 +130,7 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
                     interpolation,0,direct_textures,arrays,&pixel) &&
                     pixel.program.metadata.writes_sample_mask;
             if(compiled) {
-                program->samplers = pixel.samplers;
-                program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&pixel);
+                program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&pixel,direct_textures);
             } else
                 errno = ENOTSUP;
         }
@@ -144,6 +142,7 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
         struct opengpu_native_sample_variant *variant=malloc(sizeof(*variant)+bytes);
         if(!variant)goto fail;
         variant->fragment=sampled;
+        variant->allow_vertex_textures=direct_textures;
         memcpy(variant->vertex_tokens,vs,bytes);
         program->pending_sample=variant;
     }
@@ -162,12 +161,6 @@ struct opengpu_native_sample_program *opengpu_native_sample_program_create_textu
     const void *vs,const void *fs,const struct opengpu_native_tess_texture_link *arrays)
 {
     return sample_program_create(pipe,vs,fs,true,arrays);
-}
-
-const struct opengpu_native_fragment_samplers *opengpu_native_sample_program_samplers(
-    const struct opengpu_native_sample_program *program)
-{
-    return &program->samplers;
 }
 
 static bool dynamic_sample_rate(struct pipe_context *pipe,unsigned sample_mode)
@@ -196,7 +189,7 @@ int opengpu_native_sample_program_sources(struct pipe_context *pipe,struct openg
         struct opengpu_native_sample_variant *variant=program->pending_sample;
         if(!variant){errno=ENOTSUP;return -1;}
         program->sample=opengpu_native_graphics_program_create_checked(pipe,
-            variant->vertex_tokens,NULL,&c,&variant->fragment);
+            variant->vertex_tokens,NULL,&c,&variant->fragment,variant->allow_vertex_textures);
         if(!program->sample)return -1;
         free(variant);
         program->pending_sample=NULL;

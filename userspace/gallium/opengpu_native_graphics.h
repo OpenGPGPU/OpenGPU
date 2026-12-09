@@ -12,6 +12,7 @@ struct opengpu_native_graphics_sources {
     struct opengpu_native_uniform_layout layout[2];
     struct drm_opengpu_native_program_view programs[2];
     struct drm_opengpu_native_uniform_stage uniforms[2];
+    struct opengpu_native_sampler_bindings samplers[2];
     uint64_t varying_mask[2];
     uint64_t fragment_flat_mask, fragment_centroid_mask, fragment_linear_mask;
     unsigned color_mask;

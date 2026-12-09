@@ -7,6 +7,7 @@ layout(binding = 7) uniform highp samplerCubeArray cubeLayers;
 layout(binding = 11) uniform highp usampler2DMSArray sampleLayers;
 layout(binding = 15) uniform highp usampler2DArray stencilLayers[2][2];
 uniform uint selected;
+layout(location = 0) flat in float lastTexel;
 layout(location = 0) out vec4 color;
 
 void main()
@@ -17,7 +18,7 @@ void main()
     int layer = textureSize(sampleLayers).z - 1;
     uvec4 stencil = textureGatherOffset(stencilLayers[selected & 1u][selected >> 1u],
                                       vec3(0.375, 0.375, 1.0), ivec2(column - 2, 1));
-    color = vec4(texelFetch(texelBuffer, index).r,
+    color = vec4(texelFetch(texelBuffer, index).r + 0.125 * lastTexel,
                  textureLod(cubeLayers, vec4(0.0, 0.0, -1.0, cube), 0.0).g,
                  float(texelFetch(sampleLayers, ivec3(1, 1, layer), column).b),
                  float(stencil.x));

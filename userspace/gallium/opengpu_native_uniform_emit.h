@@ -16,11 +16,16 @@ static inline uint64_t opengpu_native_uniform_vertex_bytes(const struct opengpu_
     return (7u + 4u * layout->attributes + 4u * layout->varyings + layout->point_size)
         * (uint64_t)layout->capacity * sizeof(uint32_t);
 }
+struct opengpu_native_sampler_bindings {
+    uint32_t used, required, shadows, multisample;
+    uint8_t targets[OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
+};
 struct opengpu_native_uniform_program {
     uint32_t code[512];
     unsigned words, constant_bytes[13]; /* default, then logical UBOs 0..11 */
     uint64_t varying_mask; /* VS written components; FS actually read components */
     unsigned color_mask;
+    struct opengpu_native_sampler_bindings samplers;
 };
 /* Straight-line raw MOV and unsigned word ALU. Unsupported shapes fail without
  * changing *out; this entry point neither advertises nor enables an API. */
@@ -33,6 +38,10 @@ int opengpu_native_uniform_emit(const void *tokens,
 int opengpu_native_uniform_compile(const void *tokens, unsigned stage,
     unsigned capacity, struct opengpu_native_uniform_layout *layout,
     struct opengpu_native_uniform_program *program);
+int opengpu_native_vertex_uniform_compile_direct_textures(const void *tokens, unsigned capacity,
+    struct opengpu_native_uniform_layout *layout, struct opengpu_native_uniform_program *program);
+int opengpu_native_vertex_uniform_emit_direct_textures(const void *tokens,
+    const struct opengpu_native_uniform_layout *layout, struct opengpu_native_uniform_program *program);
 /* Explicit VS-to-GS path with FP32 add in the native vertex SoA layout. */
 int opengpu_native_vertex_geometry_compile(const void *tokens, unsigned token_words,
     unsigned capacity, struct opengpu_native_uniform_layout *layout,
@@ -41,10 +50,6 @@ int opengpu_native_vertex_geometry_compile(const void *tokens, unsigned token_wo
 int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token_words,
     const struct opengpu_native_fragment_reflection_v2 *,const struct opengpu_native_fragment_config_v2 *,
     struct opengpu_native_fragment_program_v2 *);
-struct opengpu_native_fragment_samplers {
-    uint32_t used, required, shadows, multisample;
-    uint8_t targets[OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE];
-};
 /* In-memory ordinary ABI4/6 with checked uniforms and the full 128/16/4
  * layout. Keep the GSS3 program opt-in outside the serialized FS formats. */
 struct opengpu_native_ordinary_fragment {
@@ -53,7 +58,7 @@ struct opengpu_native_ordinary_fragment {
     uint64_t linear_mask;
     unsigned interpolation_version;
     unsigned advanced_blend_modes;
-    struct opengpu_native_fragment_samplers samplers;
+    struct opengpu_native_sampler_bindings samplers;
 };
 int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned token_words,unsigned version,
     bool fragment_interpolation,uint64_t center_inputs,struct opengpu_native_ordinary_fragment *);
