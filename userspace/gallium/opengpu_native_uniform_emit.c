@@ -166,7 +166,7 @@ static int sources(unsigned op, bool v2, bool fragment_interpolation, bool ordin
         return fragment_interpolation ? 2 : -1;
     case TGSI_OPCODE_ADD: case TGSI_OPCODE_MUL: case TGSI_OPCODE_MAX: return 2;
     case TGSI_OPCODE_UCMP: case TGSI_OPCODE_MAD: case TGSI_OPCODE_FMA: return 3;
-    case TGSI_OPCODE_UADD: case TGSI_OPCODE_UMUL: case TGSI_OPCODE_XOR:
+    case TGSI_OPCODE_UADD: case TGSI_OPCODE_UMIN: case TGSI_OPCODE_UMUL: case TGSI_OPCODE_XOR:
     case TGSI_OPCODE_IMUL_HI: case TGSI_OPCODE_UMUL_HI:
     case TGSI_OPCODE_AND: case TGSI_OPCODE_OR: case TGSI_OPCODE_SHL: case TGSI_OPCODE_USHR: return 2;
     default:
@@ -287,7 +287,6 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
             int count = texture ? (gradients ? 4 : i.Opcode == TGSI_OPCODE_TXB2 ? 3 :
                 (int)opengpu_checked_texture_sources(i.Opcode)) :
                 i.Opcode == TGSI_OPCODE_UARL ? 1 :
-                checked_texture && i.Opcode == TGSI_OPCODE_UMIN ? 2 :
                 sources(i.Opcode, v2, fragment_interpolation, ordinary_fragment);
             n = i.NrTokens + 1;
             if (count < 0 || (bias && (!stage || !texture)) ||
@@ -998,7 +997,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in, 
     case TGSI_OPCODE_MAX: fn = 0x06; f3 = 1; break;
     case TGSI_OPCODE_UCMP: case TGSI_OPCODE_MAD: case TGSI_OPCODE_FMA: break;
     case TGSI_OPCODE_UADD: break;
-    case TGSI_OPCODE_UMIN: if (!b->texture) return -1; fn = 0x04; break;
+    case TGSI_OPCODE_UMIN: fn = 0x04; break;
     case TGSI_OPCODE_UMUL: fn = 0x25; f3 = 2; break;
     case TGSI_OPCODE_IMUL_HI: fn = 0x27; f3 = 2; break;
     case TGSI_OPCODE_UMUL_HI: fn = 0x24; f3 = 2; break;
