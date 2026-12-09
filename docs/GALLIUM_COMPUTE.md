@@ -515,6 +515,21 @@ python3 -B scripts/test_tessellation_uniform_emit.py
 python3 -B scripts/test_native_geometry_emit.py
 ```
 
+## Protected integer minimum and maximum
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` matched all
+128 SSBO words from an original ESSL 3.10 compute shader in 13,661 service
+cycles. The shader computed signed and unsigned minimum and maximum on
+two-component inputs, including ties, zero and values on both sides of the
+signed boundary. Input and output guards, retirement and context cleanup
+passed. Original vertex and fragment shaders using all four operations
+passed protected submission preflight with the pinned Mesa producer.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py \
+  --dut "$DUT" --integer-minmax --compiler-image "$MESA_IMAGE" --timeout 1800
+```
+
 ## Local validation
 
 With the pinned actual Mesa and libdrm headers available, run on Linux:
