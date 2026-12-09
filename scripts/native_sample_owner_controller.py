@@ -24,7 +24,8 @@ from native_sample_owner_protocol import (strict_json, bridge_profile_bytes, hel
 from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, PUBLIC_SAMPLE_TESTS,
                                         SparseMemory, capture,
                                         case_owner_profile, original_gem, program, verify, verify_gallium_draw,
-                                        verify_gallium_rendered_msaa, verify_gallium_resolve, verify_gallium_sampler_array,
+                                        verify_gallium_rendered_cube_array, verify_gallium_rendered_msaa,
+                                        verify_gallium_resolve, verify_gallium_sampler_array,
                                         verify_gallium_special_textures, verify_gl_vertex_capacity,
                                         verify_gl_depth_texture_draw, verify_public_advanced_blend_draw, verify_public_gl_texture_gather,
                                         verify_public_gl_multisample_texture_fetch,
@@ -179,7 +180,9 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     default_shadow = getattr(args, 'default_shadow_capability', False)
     blend_draws = indexed_blend or advanced_blend
     rendered_msaa = gallium_textures == 'rendered-msaa'
-    two_draws = depth_texture or blend_draws or rendered_msaa
+    rendered_cube = gallium_textures == 'rendered-cube-array'
+    rendered_texture = rendered_msaa or rendered_cube
+    two_draws = depth_texture or blend_draws or rendered_texture
     require((joint_rtl is not None) == (owner_profile == SAMPLE_JOINT_GEOMETRY_PROFILE),
             'joint sample replays require the matching shared Verilator RTL and profile')
     require(not screen_linear or joint_rtl is not None, 'screen-linear replay requires the shared Verilator model')
@@ -299,7 +302,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             guarded = [*packets, directory / 'record-0.capture', directory / input_name, directory / 'union.memory']
             if public_multisample == 'textures' or (public_gles_textures and
                     public_gles_textures != 'standalone stencil raster') or (
-                    gallium_textures and not rendered_msaa):
+                    gallium_textures and not rendered_texture):
                 textures = directory / 'gl-fragment-textures.json'
                 wait_file(textures, bridge, None, args.timeout)
                 description['textures'] = strict_json(textures)
@@ -332,7 +335,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 mode = '--active-gl-visibility'
             elif geometry_feedback:
                 mode = '--active-geometry-feedback'
-            elif public_multisample or blend_draws or rendered_msaa:
+            elif public_multisample or blend_draws or rendered_texture:
                 mode = '--active-gl-multisample'
             elif depth_texture:
                 mode = '--active-gl-depth-texture'
@@ -385,7 +388,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                         legacy_clamp=legacy_clamp)
                 elif blend_draws:
                     verify_second = partial(verify_case, original_colors=description['colors'])
-                elif rendered_msaa:
+                elif rendered_texture:
                     verify_second = partial(verify_case, original_attachment=description['colors'][0])
                 else:
                     verify_second = partial(verify_public_multisample_resolve, source_allocation=description['colors'][0],
@@ -440,6 +443,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     confirmation = f'Default OpenGL ES advanced blend Multiply with {format_name} completed with device readback.'
                 elif rendered_msaa:
                     confirmation = f'Gallium {args.samples}x layered draws retired with observed GPU mapping cleanup.'
+                elif rendered_cube:
+                    confirmation = 'Gallium cube-array face draw and sampling retired with observed GPU mapping cleanup.'
                 else:
                     api = 'OpenGL ES' if gles_sample_rate else 'OpenGL'
                     confirmation = f'Public {api} {args.samples or 4}x draw and resolve completed with device readback.'
@@ -585,6 +590,8 @@ def main():
                       help='replay depth and stencil texture views of the same original packed attachments')
     mode.add_argument('--gallium-rendered-msaa', action='store_true',
                       help='render to a multisample array layer and sample the original attachment')
+    mode.add_argument('--gallium-rendered-cube-array', action='store_true',
+                      help='render to a cube-array face and sample the original attachment')
     mode.add_argument('--gallium-indirect-draw', choices=('arrays', 'elements'),
                       help='replay an instanced draw sourced from a Gallium indirect parameter buffer')
     mode.add_argument('--public-gl-indirect-draw', choices=('arrays', 'elements'),
@@ -626,7 +633,8 @@ def main():
                                args.public_gles_advanced_blend or args.public_gles_textures or
                                args.gallium_sample_qualifiers or args.gallium_screen_linear or args.gallium_sampler_array or
                                args.gallium_special_textures or args.gallium_packed_stencil or
-                               args.gallium_rendered_msaa or args.gallium_indirect_draw or args.public_gl_indirect_draw or
+                               args.gallium_rendered_msaa or args.gallium_rendered_cube_array or
+                               args.gallium_indirect_draw or args.public_gl_indirect_draw or
                                args.gallium_resolve or draw):
         parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
 
@@ -820,6 +828,16 @@ def main():
             context=GALLIUM_SAMPLE_IDENTITY, gallium_textures='rendered-msaa')
         print(f'Original Gallium {args.samples}x rendered multisample array matched both draws, '
               'interleaved and planar reads, and cleanup: PASS')
+        return
+
+    if args.gallium_rendered_cube_array:
+        if not shared_profile or args.program or args.samples not in (None, 1):
+            parser.error('rendered cube-array replay requires shared Verilator discovery and its own 1x draws')
+        run(args, owner_profile=shared_profile, input_name='gl-vertex-inputs.json',
+            source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
+            verify_case=partial(verify_gallium_rendered_cube_array, owner_profile=shared_profile),
+            context=GALLIUM_SAMPLE_IDENTITY, gallium_textures='rendered-cube-array')
+        print('Original Gallium cube-array face matched both mips, read-only sampling, pixels and cleanup: PASS')
         return
 
     if args.gallium_sampler_array or args.gallium_special_textures or args.gallium_packed_stencil:
