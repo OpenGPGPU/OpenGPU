@@ -220,34 +220,60 @@ def write_bitfield_graphics_sources(out):
         'find-unsigned-msb': 'color = uvec4(uint(findMSB(source)), source, column, 0u);',
         'reverse-count': 'color = uvec4(bitfieldReverse(source), uint(bitCount(source)), source, column);',
     }
+    write_integer_graphics_sources(out, 'integer-bitfields', {
+        case: 'uint source = 0xf1234560u | column;\n    ' + bodies[case]
+        for case in GRAPHICS_BITFIELD_CASES
+    })
+
+
+def write_normalized_packing_graphics_sources(out):
+    from compute_owner_cases import NORMALIZED_PACKING_FORMATS
+
+    bodies = {}
+    for case, (bits, signed) in NORMALIZED_PACKING_FORMATS.items():
+        count = 32 // bits
+        suffix = f'{"S" if signed else "U"}norm{count}x{bits}'
+        swizzle = '.xy' if count == 2 else ''
+        if bits == 16:
+            fields = '0x7fff8000u | column'
+        else:
+            high = '0x7f80ff00' if signed else '0x8080ff00'
+            fields = f'{high}u | (1u << column)'
+        bodies[case] = f"""vec4 values = vec4(float(column) * 0.5 - 0.5, 0.5, 1.5, -1.5);
+    uint packedValue = pack{suffix}(values{swizzle});
+    vec{count} unpacked = unpack{suffix}({fields});
+    color = uvec4(packedValue, floatBitsToUint(unpacked.x), floatBitsToUint(unpacked.y),
+                  {'column' if count == 2 else 'floatBitsToUint(unpacked.w)'});"""
+    write_integer_graphics_sources(out, 'normalized-packing', bodies)
+
+
+def write_integer_graphics_sources(out, name, bodies):
     header = '#version 310 es\nprecision highp float;\nprecision highp int;\n'
-    for case in GRAPHICS_BITFIELD_CASES:
+    for case, body in bodies.items():
         fragment = out / 'fragment' / case
         fragment.mkdir(parents=True)
-        (fragment / 'integer-bitfields.vert').write_text(header + '''layout(location=0) in vec4 position;
+        (fragment / f'{name}.vert').write_text(header + '''layout(location=0) in vec4 position;
 void main() { gl_Position = position; }
 ''')
-        (fragment / 'integer-bitfields.frag').write_text(header + f'''layout(location=0) out uvec4 color;
+        (fragment / f'{name}.frag').write_text(header + f'''layout(location=0) out uvec4 color;
 void main()
 {{
     uint column = uint(gl_FragCoord.x);
-    uint source = 0xf1234560u | column;
-    {bodies[case]}
+    {body}
 }}
 ''')
         vertex = out / 'vertex' / case
         vertex.mkdir(parents=True)
-        (vertex / 'integer-bitfields.vert').write_text(header + f'''layout(location=0) in vec4 position;
+        (vertex / f'{name}.vert').write_text(header + f'''layout(location=0) in vec4 position;
 flat out uvec4 color;
 void main()
 {{
     gl_Position = position;
     uint column = uint(abs(position.x) * 2.0);
-    uint source = 0xf1234560u | column;
-    {bodies[case]}
+    {body}
 }}
 ''')
-        (vertex / 'integer-bitfields.frag').write_text(header + '''flat in uvec4 color;
+        (vertex / f'{name}.frag').write_text(header + '''flat in uvec4 color;
 layout(location=0) out uvec4 result;
 void main() { result = color; }
 ''')
