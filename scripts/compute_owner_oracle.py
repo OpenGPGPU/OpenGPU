@@ -9,7 +9,8 @@ import mmap
 from pathlib import Path
 import struct
 from compute_owner_cases import (COMPUTE_LOOP_SCHEMAS, FP32_SCHEMA, HALF_PACKING_SCHEMA, INDEXED_UNIFORM_LOOP_CASE, LOOP_BARRIER_CASE,
-    MASKED_STORAGE_LOOP_CASE, NESTED_LOOP_CASE, SHARED_BARRIER_MASK_CASE, STORAGE_LOOP_CASE,
+    MASKED_STORAGE_LOOP_CASE, NESTED_LOOP_CASE, NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA,
+    SHARED_BARRIER_MASK_CASE, STORAGE_LOOP_CASE,
     WORKGROUP_BARRIER_CASES)
 from compute_owner_protocol import required_flags, strict_json, uint
 
@@ -335,6 +336,44 @@ def verify(initial, returned, description):
 
         expected = b''.join(struct.pack('<HH', pack_half(lo), pack_half(hi)) +
                             unpack_half(pair & 0xffff) + unpack_half(pair >> 16) for lo, hi, pair in cases)
+        verify_byte_changes(initial, returned, [(output, expected)])
+        return
+    if schema == NORMALIZED_PACKING_SCHEMA:
+        source_case = description.get('sourceCase')
+        if not isinstance(source_case, str) or source_case not in NORMALIZED_PACKING_FORMATS:
+            raise ValueError('unknown normalized packing format')
+        bits, signed = NORMALIZED_PACKING_FORMATS[source_case]
+        output = allocation_window(initial, description.get('output'), 8192, 0)
+        source = allocation_window(initial, description.get('input'), 8192, 1)
+        guard = struct.pack('<I', 0xdeadbeef)
+        if abs(source - output) < 8192 or initial.read(output, 8192) != guard * 2048:
+            raise ValueError('normalized packing needs a distinct guard-initialized output')
+        input_size = 16 * 5 * 4
+        cases = tuple(struct.iter_unpack('<4fI', initial.read(source, input_size)))
+        if len(set(cases)) != 16 or initial.read(source + input_size, 8192 - input_size) != guard * (2048 - 80):
+            raise ValueError('normalized packing cases or guards differ')
+
+        def fp32(value):
+            return struct.unpack('<f', struct.pack('<f', value))[0]
+
+        count = 32 // bits
+        mask = (1 << bits) - 1
+        sign = 1 << (bits - 1)
+        scale = mask >> signed
+        reciprocal = fp32(1 / scale)
+        expected = bytearray()
+        for *values, fields in cases:
+            packed = 0
+            unpacked = []
+            for index, value in enumerate(values[:count]):
+                clamped = min(max(value, -1.0 if signed else 0.0), 1.0)
+                quantized = round(fp32(clamped * scale))
+                packed |= (quantized & mask) << (index * bits)
+                field = (fields >> (index * bits)) & mask
+                if signed and field >= sign:
+                    field -= mask + 1
+                unpacked.append(max(-scale, field) * reciprocal)
+            expected.extend(struct.pack('<I4f', packed, *unpacked, *([0.0] * (4 - count))))
         verify_byte_changes(initial, returned, [(output, expected)])
         return
     if schema in COMPUTE_LOOP_SCHEMAS.values():
