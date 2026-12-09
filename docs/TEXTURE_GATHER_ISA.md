@@ -378,6 +378,16 @@ python3 -B scripts/native_sample_owner_controller.py "$MODE" \
 Use `MODE=--gallium-special-textures` or `MODE=--public-gl-combined-textures`
 according to the bridge.
 
+Plain component-zero gather shares its control word with an implicit
+normalized sample. The lane-stream regression warms the RGBA8 sample
+snapshot, checks that gather returns the neighboring tap, and confirms
+that a following normalized sample still reuses the snapshot.
+
+```sh
+sbt -batch -Dopengpu.simBackend=verilator \
+  'testOnly opengpu.graphics.NativeTextureLaneStreamSpec -- -z "plain gather taps"'
+```
+
 ## Rendered multisample arrays
 
 The GTO1 interleaved multisample capability requires scalar and vector

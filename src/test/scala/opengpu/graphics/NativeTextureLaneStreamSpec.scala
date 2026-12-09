@@ -15,12 +15,12 @@ class NativeTextureLaneStreamSpec extends AnyFlatSpec {
       param: Boolean,
       field: Int,
       integer: Boolean = false,
-      query: Boolean = false
+      query: Boolean = false,
+      gather: Boolean = false
   ): BigInt = {
     val shift = if (vector) 26 else 25; val vm = if (vector) BigInt(1) << 25 else BigInt(0)
-    (BigInt(if (param) 3 else if (query) 6 else if (integer) 5 else 4) << shift) | vm | (BigInt(6) << 20) | (BigInt(
-      5
-    ) << 15) | (BigInt(field) << 12) |
+    val function = if (gather) 28 else if (param) 3 else if (query) 6 else if (integer) 5 else 4
+    (BigInt(function) << shift) | vm | (BigInt(6) << 20) | (BigInt(5) << 15) | (BigInt(field) << 12) |
       (if (param) BigInt(0) else BigInt(10) << 7) | (if (vector) 0x2b else 0x0b)
   }
 
@@ -85,12 +85,13 @@ class NativeTextureLaneStreamSpec extends AnyFlatSpec {
         right: Seq[BigInt],
         mask: BigInt = all,
         integer: Boolean = false,
-        query: Boolean = false
+        query: Boolean = false,
+        gather: Boolean = false
     ): Unit = {
       context(); before = memory.seen.size
       if (vector) {
         zero(d.io.native.vectorIn.bits); val q = d.io.native.vectorIn.bits
-        q.issued.decode.instruction.poke(instruction(true, param, field, integer, query).U);
+        q.issued.decode.instruction.poke(instruction(true, param, field, integer, query, gather).U);
         q.issued.decode.warpId.poke(warp.U)
         q.issued.decode.pc.poke(0x200.U); q.issued.decode.activeMask.poke(all.U); q.executionMask.poke(mask.U)
         q.issued.vs1Data.zip(left).foreach { case (a, b) => a.poke(b.U) };
@@ -100,7 +101,8 @@ class NativeTextureLaneStreamSpec extends AnyFlatSpec {
         d.io.native.vectorIn.valid.poke(false.B); zero(q)
       } else {
         zero(d.io.native.in.bits); val q = d.io.native.in.bits
-        q.decode.instruction.poke(instruction(false, param, field, integer, query).U); q.decode.warpId.poke(warp.U);
+        q.decode.instruction.poke(instruction(false, param, field, integer, query, gather).U);
+        q.decode.warpId.poke(warp.U);
         q.decode.pc.poke(0x200.U); q.decode.activeMask.poke(all.U)
         q.rs1Data.poke(left.head.U); q.rs2Data.poke(right.head.U)
         d.io.native.in.valid.poke(true.B); until(d.io.native.in.ready.peek().litToBoolean); tick();
@@ -215,6 +217,35 @@ class NativeTextureLaneStreamSpec extends AnyFlatSpec {
         assert(t.memory.seen.size == before, "finite implicit extremes lost their validated metadata snapshot")
       }
     }
+
+  it should "return plain gather taps with a warm normalized sample snapshot" in {
+    simulate(new StreamingNativeTextureHarness(GpuConfig(lanes = 4, warps = 2), 1)) { d =>
+      val t = new Driver(d)
+      aligned(t, 1)
+      tuples(t)
+      // At (0.25, 0.25) the normalized sample reads (0, 0) and gather tap 0 reads (0, 1).
+      t.put(BigInt(0x20000) + 64, BigInt(0x00102030))
+
+      def sample(): Unit = {
+        t.sample(vector = true, control = 0)
+        t.retire(true, false, Seq.fill(4)(fp(1f)), probeCancel = false)
+      }
+      sample()
+      val warmReads = t.memory.seen.size
+      sample()
+      assert(t.memory.seen.size == warmReads)
+
+      val groups = t.admitted.size
+      val zeroWords = Seq.fill(4)(BigInt(0))
+      t.issue(true, false, 0, zeroWords, zeroWords, gather = true)
+      t.retire(true, false, zeroWords, probeCancel = false)
+      assert(t.admitted.size == groups)
+
+      val afterGather = t.memory.seen.size
+      sample()
+      assert(t.memory.seen.size == afterGather)
+    }
+  }
 
   it should "retain implicit single-level helper faults after warming the metadata snapshot" in {
     simulate(new StreamingNativeTextureHarness(cfg, 1)) { d =>

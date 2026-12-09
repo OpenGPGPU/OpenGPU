@@ -59,6 +59,7 @@ private[graphics] class StreamingNativeTextureHarness(
   endpoint.io.invalidate := io.native.invalidate
   io.native.busy := endpoint.io.busy; io.native.coordinateFault := endpoint.io.coordinateFault
   io.native.responseFault := endpoint.io.responseFault; io.native.faultAddress := endpoint.io.faultAddress
+  io.native.faultAddressValid := endpoint.io.faultAddressValid
   val port = endpoint.io.grouped.get; val shared = cluster.io.client(0)
   shared.request <> port.request; shared.cancelGroup := port.cancelGroup; shared.invalidate := port.invalidate
   port.response.valid := shared.response.valid && !io.holdGroupReplies; port.response.bits := shared.response.bits
