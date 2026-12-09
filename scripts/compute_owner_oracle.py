@@ -8,7 +8,8 @@ import bisect
 import mmap
 from pathlib import Path
 import struct
-from compute_owner_cases import (COMPUTE_LOOP_SCHEMAS, FP32_SCHEMA, HALF_PACKING_SCHEMA, INDEXED_UNIFORM_LOOP_CASE, LOOP_BARRIER_CASE,
+from compute_owner_cases import (BITFIELD_CASES, BITFIELD_SCHEMA, COMPUTE_LOOP_SCHEMAS, FP32_SCHEMA,
+    HALF_PACKING_SCHEMA, INDEXED_UNIFORM_LOOP_CASE, LOOP_BARRIER_CASE,
     MASKED_STORAGE_LOOP_CASE, NESTED_LOOP_CASE, NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA,
     SHARED_BARRIER_MASK_CASE, STORAGE_LOOP_CASE,
     WORKGROUP_BARRIER_CASES)
@@ -278,10 +279,49 @@ def allocation_window(memory, value, count, binding):
     return physical + offset
 
 
+def bitfield_results(case, a, b, offset, width):
+    if offset > 32 or width > 32 - offset:
+        raise ValueError('original bitfield input is outside the ESSL range')
+    mask = (1 << width) - 1
+    if case == 'bitfield-extract':
+        fields = ((a >> offset) & mask, (b >> offset) & mask)
+        sign = (1 << width) >> 1
+        return (*fields, *(field - (1 << width) if field & sign else field for field in fields))
+    if case == 'bitfield-insert':
+        field_mask = mask << offset
+        first = (a & ~field_mask) | ((b & mask) << offset)
+        second = (b & ~field_mask) | ((a & mask) << offset)
+        return first, second, first, second
+    if case == 'bitfield-reverse-count':
+        return int(f'{a:032b}'[::-1], 2), int(f'{b:032b}'[::-1], 2), a.bit_count(), b.bit_count()
+    if case == 'bitfield-find-lsb':
+        return ((a & -a).bit_length() - 1, (b & -b).bit_length() - 1) * 2
+    signed_a = a ^ 0xffffffff if a >= 0x80000000 else a
+    signed_b = b ^ 0xffffffff if b >= 0x80000000 else b
+    return a.bit_length() - 1, b.bit_length() - 1, signed_a.bit_length() - 1, signed_b.bit_length() - 1
+
+
 def verify(initial, returned, description):
     if [(a, b) for a, b, _ in initial.ranges] != [(a, b) for a, b, _ in returned.ranges]:
         raise ValueError('DUT memory replaced original physical allocations')
     schema = description.get('schema')
+    if schema == BITFIELD_SCHEMA:
+        case = description.get('sourceCase')
+        if case not in BITFIELD_CASES:
+            raise ValueError('unknown original bitfield source')
+        output = allocation_window(initial, description.get('output'), 8192, 0)
+        source = allocation_window(initial, description.get('input'), 8192, 1)
+        guard = struct.pack('<I', 0xdeadbeef)
+        if abs(source - output) < 8192 or initial.read(output, 8192) != guard * 2048:
+            raise ValueError('bitfield replay needs a distinct guard-initialized output')
+        input_size = 16 * 4 * 4
+        records = tuple(struct.iter_unpack('<4I', initial.read(source, input_size)))
+        if len(set(records)) != 16 or initial.read(source + input_size, 8192 - input_size) != guard * (2048 - 64):
+            raise ValueError('bitfield input records or guards differ')
+        expected = b''.join(struct.pack('<4I', *(value & 0xffffffff for value in bitfield_results(case, *record)))
+                            for record in records)
+        verify_byte_changes(initial, returned, [(output, expected)])
+        return
     if schema == 'opengpu-compute-indirect-draw-args-oracle-v1':
         output = allocation_window(initial, description.get('output'), 8192, 0)
         if description['output']['offset'] != 0 or initial.read(output, 8192) != struct.pack('<I', 0xdeadbeef) * 2048:
