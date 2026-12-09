@@ -440,11 +440,14 @@ signed 2×16 dispatches took 10,778 and 11,858 service cycles. The unsigned
 and signed 4×8 dispatches took 15,284 and 17,402 service cycles. Allocation
 guards, retirement and context cleanup passed in each case.
 
-Original ESSL 3.10 vertex and fragment shaders passed protected submission
-preflight for all four layouts with the Linux ASan/UBSan producer. The
-native vertex emitter accepts the unsigned minimum used by the compiler to
-clamp normalized inputs. Graphics device results and default public GLES
-version qualification remain pending.
+The Linux ASan/UBSan Gallium producer compiled and submitted original ESSL
+3.10 vertex and fragment shaders for all four layouts. The same dual-CU
+model matched all 128 RGBA32UI pixels across the eight 4×4 draws. The
+packed word and both unpacked 2×16 components were checked. The 4×8
+draws checked the packed word and unpacked X, Y and W. The oracle also
+checked original program and index views, allocation guards, GNY2
+retirement and context cleanup. Default public GLES version qualification
+remains pending.
 
 ```sh
 python3 -B scripts/qualify_compute_checked_gather.py \
@@ -477,7 +480,7 @@ executor sources.
 python3 -B scripts/native_sample_owner_controller.py --gallium-normalized-packing "$STAGE" "$CASE" \
   --executor "$DUT/verilator/model/native_product_driver" \
   --executor-qualification "$DUT/verilator/executor.json" \
-  --joint-verilator-rtl "$DUT/rtl" --bridge-command "$BRIDGE_JSON"
+  --joint-verilator-rtl "$DUT/rtl" --bridge-command "$BRIDGE_JSON" --timeout 1800
 ```
 
 ## Protected integer bitfields
