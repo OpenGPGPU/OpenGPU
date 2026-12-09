@@ -530,6 +530,24 @@ python3 -B scripts/qualify_compute_checked_gather.py \
   --dut "$DUT" --integer-minmax --compiler-image "$MESA_IMAGE" --timeout 1800
 ```
 
+## Protected signed integer absolute value and sign
+
+The pinned Mesa frontend lowers signed integer `abs` and `sign` into
+negation and signed minimum and maximum operations. The lowering options
+also prevent algebraic optimization from reconstructing the original opcodes.
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` matched all
+128 SSBO words from an original ESSL 3.10 compute shader in 12,419 service
+cycles. The shader clamps `INT_MIN` before taking the absolute value and
+uses the original value for `sign`. The oracle checked negative, zero and
+positive inputs, both buffer guards, device retirement and context cleanup.
+Original vertex and fragment shaders passed protected submission preflight.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py \
+  --dut "$DUT" --integer-abs-sign --compiler-image "$MESA_IMAGE" --timeout 1800
+```
+
 ## Local validation
 
 With the pinned actual Mesa and libdrm headers available, run on Linux:
