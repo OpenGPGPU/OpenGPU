@@ -108,7 +108,10 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
     const struct opengpu_native_job_source *s,const struct opengpu_native_job_copy *copy,u32 *out)
 {
     const struct drm_opengpu_native_draw_plan **plans=NULL;
-    u32 *first=NULL,count,stride,state_count,i,draw_segment=0,state_segment,frame_segment,job_segment,texture_root=0;
+    u32 *first=NULL,count,stride,state_count,i,draw_segment=0,state_segment,frame_segment,job_segment;
+    const u32 vertex=OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX;
+    const u32 fragment=OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT;
+    struct opengpu_six_stage_texture_snapshot_roots texture_roots={0};
     unsigned char *draws=NULL,*states=NULL;
     int ret=-EINVAL;
     if(!owner || !s || !copy || !copy->copy || !copy->resolve || !out ||
@@ -123,7 +126,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
        (s->raster_sample_mask && !s->fragment_interpolation) ||
        (s->fragment_pixel_mask && !s->raster_sample_mask) ||
        (s->raster_center_coverage && !s->fragment_pixel_mask) ||
-       (s->fragment_textures && (!s->layered || !s->sample_inputs || !s->plan_count)) ||
+       (s->direct_textures && (!s->layered || !s->sample_inputs || !s->plan_count)) ||
        (s->feedback && (!s->layered || !s->plan_count || !s->feedback->program || !s->feedback->cookie)) ||
        (s->layered && (s->plans || !s->completion.handle)) ||
        (!s->layered && (s->layered_plans || !all_zero(&s->completion,sizeof(s->completion)))))return -EINVAL;
@@ -192,7 +195,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         const void *link=gs?(const void *)s->layered_plans[i].geometry_metadata:d;
         const u32 flat_word=gs?OPENGPU_NATIVE_GEOMETRY_PROGRAM_FLATMASK_WORD:D(VERTEX_GEOMETRY_FLATMASK);
         const u64 flat=get(link,flat_word)|((u64)get(link,flat_word+1)<<32);
-        if(gs && (pixel_mask || s->fragment_textures))goto done;
+        if(gs && (pixel_mask || s->direct_textures))goto done;
         if(!layered_header(d,gs?OPENGPU_NATIVE_GEOMETRY_DRAW_MAGIC:OPENGPU_NATIVE_BINNED_DRAW_MAGIC,
                 gs?2:1,2048,s->screen_linear?linear_word+2:8) ||
             (linear && (slots>16 || (slots<16 && (linear>>(slots*4))) || (linear&flat))) ||
@@ -235,14 +238,20 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         if(p->fragment_uniforms.active_mask || p->fragment_uniforms.defaults.handle)
             put(f,F(FRAGMENT_UNIFORMS_VERSION),1);
     }
-    if(s->fragment_textures){
+    if(s->direct_textures){
         struct opengpu_native_job_copy callbacks=*copy;
-        ret=opengpu_native_fragment_texture_snapshot_append(owner,s->fragment_textures,
-            s->context,s->pass,s->generation,native_job_resolve_texture,&callbacks,&texture_root);
+        ret=opengpu_native_draw_texture_snapshot_append(owner,s->direct_textures,
+            s->context,s->pass,s->generation,native_job_resolve_texture,&callbacks,&texture_roots);
         if(ret)goto done;
+    }
+    const bool vertex_textures=texture_roots.stage_mask&(1u<<vertex);
+    const bool fragment_textures=texture_roots.stage_mask&(1u<<fragment);
+    if(vertex_textures)
+        for(i=0;i<count;++i)
+            put(draws+(size_t)i*stride,D(VERTEX_GEOMETRY_VERTEX_RESOURCES_VERSION),1);
+    if(fragment_textures)
         for(i=0;i<state_count;++i)
             if(first[i])put(states+(size_t)i*512,F(FRAGMENT_RESOURCES_VERSION),1);
-    }
     ret=opengpu_private_snapshot_append(owner,states,s->states_bytes,&state_segment);
     if(ret)goto done;
     if(count){ret=opengpu_private_snapshot_append(owner,draws,s->draws_bytes,&draw_segment);if(ret)goto done;}
@@ -259,10 +268,16 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         profile.attributes=get(d,D(VERTEX_GEOMETRY_VERTEX_ATTRIBUTESLOTS));
         profile.varyings=get(d,D(VERTEX_GEOMETRY_VERTEX_VARYINGSLOTS));
         profile.staging_bytes=p->vertex_scratch.bytes;profile.owned_uniforms=roots.present[0];
+        if(vertex_textures){
+            profile.direct_texture_root=true;
+            profile.texture_units[0]=s->direct_textures->maps[vertex].active_mask;
+        }
         ret=opengpu_native_program_snapshot_append(owner,&p->vertex_program,&profile,copy->copy,copy->context,&program);
         if(!ret)ret=reloc(owner,draw_segment,(u64)i*stride,D(VERTEX_GEOMETRY_VERTEX_SHADERPC),program.segment,program.entry_offset,false);
         if(!ret && roots.present[0])ret=reloc(owner,draw_segment,(u64)i*stride,
             D(VERTEX_GEOMETRY_VERTEX_UNIFORMS_ADDRESS),roots.segment,roots.root_offset[0],false);
+        if(!ret && vertex_textures)ret=reloc(owner,draw_segment,(u64)i*stride,
+            D(VERTEX_GEOMETRY_VERTEX_RESOURCES_ADDRESS),texture_roots.segments[vertex],0,false);
         if(ret)goto done;
         /* The input patch verifies these exact CPU bytes already in the array. */
         const bool gs=s->layered && get(d,0)==OPENGPU_NATIVE_GEOMETRY_DRAW_MAGIC;
@@ -294,17 +309,15 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         profile.primitive_inputs=profile.version==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION;
         profile.fragment_interpolation=get(f,F(INTERPOLATIONPROGRAMVERSION))==
             OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION;
-        if(s->fragment_textures){
-            profile.fragment_texture_root=true;
-            profile.fragment_sampler_arrays=s->fragment_sampler_arrays;
-            profile.texture_units[0]=s->fragment_textures->maps[OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT].active_mask;
-        }
+        profile.direct_texture_root=fragment_textures;
+        profile.fragment_sampler_arrays=fragment_textures && s->fragment_sampler_arrays;
+        profile.texture_units[0]=fragment_textures?s->direct_textures->maps[fragment].active_mask:0;
         ret=opengpu_native_program_snapshot_append(owner,&p->fragment_program,&profile,copy->copy,copy->context,&program);
         if(!ret)ret=reloc(owner,state_segment,(u64)p->state_handle*512,F(FRAGMENT_SHADERPC),program.segment,program.entry_offset,false);
         if(!ret && roots.present[1])ret=reloc(owner,state_segment,(u64)p->state_handle*512,
             F(FRAGMENT_UNIFORMS_ADDRESS),roots.segment,roots.root_offset[1],false);
-        if(!ret && s->fragment_textures)ret=reloc(owner,state_segment,(u64)p->state_handle*512,
-            F(FRAGMENT_RESOURCES_ADDRESS),texture_root,0,false);
+        if(!ret && fragment_textures)ret=reloc(owner,state_segment,(u64)p->state_handle*512,
+            F(FRAGMENT_RESOURCES_ADDRESS),texture_roots.segments[fragment],0,false);
         if(ret)goto done;
     }
     ret=(s->layered?opengpu_native_frame_snapshot_append_layered_complete:opengpu_native_frame_snapshot_append_complete)(owner,s->frame,state_segment,s->states_bytes,

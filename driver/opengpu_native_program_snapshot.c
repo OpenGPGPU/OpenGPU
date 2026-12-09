@@ -28,10 +28,10 @@ int opengpu_native_program_snapshot_append(struct opengpu_private_snapshot *owne
         ((view->offset|view->bytes|view->entry_offset)&3u) ||
         view->entry_offset>=view->bytes || view->offset>~(u64)0-view->bytes ||
         !profile->capacity || profile->capacity>255 || profile->stage>1 ||
-        (checked_textures && profile->stage == 1 && !profile->geometry_inputs && !profile->fragment_texture_root) ||
-        (profile->fragment_texture_root && (profile->stage != 1 || profile->geometry_inputs ||
+        (checked_textures && profile->stage == 1 && !profile->geometry_inputs && !profile->direct_texture_root) ||
+        (profile->direct_texture_root && (profile->geometry_inputs ||
             !profile->texture_units[0] || profile->texture_units[1] || profile->texture_units[2])) ||
-        (profile->fragment_sampler_arrays && !profile->fragment_texture_root) ||
+        (profile->fragment_sampler_arrays && (!profile->direct_texture_root || profile->stage != 1)) ||
         profile->attributes>16 || profile->varyings>16 || profile->colors>4 ||
         !profile->staging_bytes || profile->staging_bytes>0xffffffffu ||
         (!profile->stage && ((profile->version!=1 && profile->version!=2) || profile->colors)) ||
@@ -55,9 +55,9 @@ int opengpu_native_program_snapshot_append(struct opengpu_private_snapshot *owne
     if(ret)goto done;
     for(u32 i=0;i<view->bytes/4;++i){
         words[i]=(u32)bytes[4*i]|(u32)bytes[4*i+1]<<8|(u32)bytes[4*i+2]<<16|(u32)bytes[4*i+3]<<24;
-        if(profile->fragment_texture_root && !profile->fragment_sampler_arrays && i>=view->entry_offset/4){
+        if(profile->direct_texture_root && !profile->fragment_sampler_arrays && i>=view->entry_offset/4){
             const u32 opcode=words[i]&127u;
-            /* Older fragment owners accept only static GXR1 slots. */
+            /* Direct vertex and older fragment owners accept static GXR1 slots. */
             if((opcode==0x0bu && (words[i]>>25)==OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION) ||
                (opcode==0x2bu && (words[i]>>26)==OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION)){
                 ret=-EINVAL;goto done;

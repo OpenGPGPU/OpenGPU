@@ -70,14 +70,20 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
     int ret=0;
     if(!s || !resolve || (s->plan_count && (s->layered ? !s->layered_plans : !s->plans)) ||
        (s->resource_count && !s->resources))return -EINVAL;
-    const u32 fragment=OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT;
-    const struct opengpu_six_stage_texture_stage_source *textures=
-        s->fragment_textures?&s->fragment_textures->stages[fragment]:NULL;
+    const struct opengpu_six_stage_texture_source *textures=s->direct_textures;
     const struct opengpu_feedback_layout *feedback=s->feedback?&s->feedback->layout:NULL;
-    if(textures && (!textures->bindings || !textures->binding_count ||
-       textures->binding_count>OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE))return -EINVAL;
+    u32 texture_count=0;
+    if(textures){
+        for(u32 stage=0;stage<=OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT;++stage){
+            const struct opengpu_six_stage_texture_stage_source *views=&textures->stages[stage];
+            if(views->binding_count>OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE ||
+               (!!views->binding_count!=!!views->bindings))return -EINVAL;
+            texture_count+=views->binding_count;
+        }
+        if(!texture_count)return -EINVAL;
+    }
     if(feedback && !opengpu_feedback_layout_valid(feedback))return -EINVAL;
-    maximum=(u64)s->plan_count*19u+s->resource_count+(textures?textures->binding_count:0)+
+    maximum=(u64)s->plan_count*19u+s->resource_count+texture_count+
         ((textures || feedback)?1u:0u);
     if(feedback)maximum+=feedback->buffers+(u64)s->plan_count*2u*(OPENGPU_NATIVE_UNIFORM_BLOCKS+2u);
     if(maximum>(u64)(~(size_t)0)/sizeof(*spans))return -ERANGE;
@@ -126,12 +132,15 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
         if(ret)goto done;
     }
     if(textures){
-        const u32 mask=s->fragment_textures->maps[fragment].active_mask;
-        for(i=0;i<textures->binding_count;i++){
-            if(!(mask&(1u<<i)))continue;
-            const struct drm_opengpu_compute_uniform_view *v=&textures->bindings[i].texels;
-            ret=alias_view(spans,&count,v->handle,v->offset,v->bytes,ALIAS_TEXTURE,resolve,context);
-            if(ret)goto done;
+        for(u32 stage=0;stage<=OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT;++stage){
+            const struct opengpu_six_stage_texture_stage_source *views=&textures->stages[stage];
+            const u32 mask=textures->maps[stage].active_mask;
+            for(i=0;i<views->binding_count;i++){
+                if(!(mask&(1u<<i)))continue;
+                const struct drm_opengpu_compute_uniform_view *v=&views->bindings[i].texels;
+                ret=alias_view(spans,&count,v->handle,v->offset,v->bytes,ALIAS_TEXTURE,resolve,context);
+                if(ret)goto done;
+            }
         }
     }
     if(textures || feedback){

@@ -218,6 +218,27 @@ static void fragment_texture_submit_gate(void)
     assert(!session->count && submit->fence_seqno == identity &&
         native_kernel_original_refcount(session, texels) == 1);
 
+    u32 *vertex_code = original_handle(session, vertex)->backing.cpu;
+    vertex_code[0] = 0x00300513u; /* addi a0, zero, 3 */
+    for (u32 pair = 0; pair < 8; ++pair)
+        vertex_code[1 + pair] = 3u << 25 | pair << 12 | 0x0bu;
+    vertex_code[9] = 4u << 25 | 10u << 15 | 3u << 7 | 0x0bu;
+    vertex_code[10] = OPENGPU_SHADER_CEASE;
+    plan.draw.vertex_program.bytes = 44;
+    assert(native_kernel_submit(session, submit, NULL, NULL) == -EINVAL);
+    struct drm_opengpu_joint_texture_binding stages[] = {texture, texture};
+    stages[0].stage = OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX;
+    list.bindings = (uintptr_t)stages;
+    list.count = 2;
+    stages[0].unit = 2;
+    assert(native_kernel_submit(session, submit, NULL, NULL) == -EINVAL);
+    stages[0].unit = 3;
+    stages[0].texels.handle = completion.view.handle;
+    assert(native_kernel_submit(session, submit, NULL, NULL) == -EINVAL);
+    stages[0].texels.handle = texels;
+    assert(!session->count && submit->fence_seqno == identity &&
+           native_kernel_original_refcount(session, texels) == 1);
+
     assert(!native_kernel_submit(session, submit, NULL, NULL) && session->count == 1);
     struct opengpu_sched_job *job = native_record(session, 0);
     u32 job_va;
@@ -234,11 +255,22 @@ static void fragment_texture_submit_gate(void)
     const struct opengpu_buffer *l1 = vm_live_l1(&session->context.vm, address / MMU_SUPERPAGE_SIZE);
     assert(l1 && (((u32 *)l1->cpu)[(address % MMU_SUPERPAGE_SIZE) / 4096] & 14u) == 2u &&
         test_read_va(session, address) == 0x7f443322u);
+
+    const u32 draw = test_read_va(session, job_va + OPENGPU_NATIVE_BINNED_JOB_JOB_DRAWBASE_WORD * 4);
+    const u32 vertex_root = test_read_va(session, draw + OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_RESOURCES_ADDRESS_WORD * 4);
+    assert(test_read_va(session, draw + OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_RESOURCES_VERSION_WORD * 4) == 1 &&
+           vertex_root != root && test_read_va(session, vertex_root) == 0x47585201u &&
+           test_read_va(session, vertex_root + 6 * 4) == 0 && test_read_va(session, vertex_root + 7 * 4) == 4);
+    const u32 vertex_images = test_read_va(session, vertex_root + 11 * 4);
+    const u32 vertex_texels = test_read_va(session, vertex_images + 3 * 128 + 15 * 4);
+    const struct opengpu_buffer *vertex_l1 = vm_live_l1(&session->context.vm, vertex_texels / MMU_SUPERPAGE_SIZE);
+    assert(vertex_l1 && (((u32 *)vertex_l1->cpu)[(vertex_texels % MMU_SUPERPAGE_SIZE) / 4096] & 14u) == 2u &&
+           test_read_va(session, vertex_texels) == 0x7f443322u);
     assert(!native_kernel_original_close(session, texels) && native_kernel_original_refcount(session, texels));
     assert(!native_kernel_run(session, 0) && !native_kernel_retire(session, 0, 0));
     assert(!native_kernel_original_refcount(session, texels));
     assert(!native_kernel_session_destroy(session) && !live_allocations && !fixture_buffers);
-    puts("layered fragment texture submit: sparse direct slots, completion isolation, read-only GEM and retire PASS");
+    puts("layered vertex and fragment texture submit: stage slots, completion isolation, read-only GEM and retire PASS");
 }
 
 static void compiled_geometry_submit(const char *const paths[4])

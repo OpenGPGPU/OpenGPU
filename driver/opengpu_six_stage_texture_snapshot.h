@@ -42,9 +42,10 @@ int opengpu_six_stage_texture_snapshot_append(struct opengpu_private_snapshot *o
     u32 context, u32 pass, u32 generation, opengpu_six_stage_texture_resolve resolve,
     void *resolve_context, struct opengpu_six_stage_texture_snapshot_roots *roots);
 
-/* The ordinary fragment stage indexes its GXR1 root directly by bound pipe
- * sampler slot. Original GEMs have the same immutable, read-only lease. */
-int opengpu_native_fragment_texture_snapshot_append(struct opengpu_private_snapshot *owner,
+/* Ordinary vertex and fragment shaders index each GXR1 root directly by
+ * bound pipe sampler slot. Original GEMs have the same read-only lease. */
+int opengpu_native_draw_texture_snapshot_append(struct opengpu_private_snapshot *owner,
     const struct opengpu_six_stage_texture_source *source, u32 context, u32 pass, u32 generation,
-    opengpu_six_stage_texture_resolve resolve, void *resolve_context, u32 *root);
+    opengpu_six_stage_texture_resolve resolve, void *resolve_context,
+    struct opengpu_six_stage_texture_snapshot_roots *roots);
 #endif
