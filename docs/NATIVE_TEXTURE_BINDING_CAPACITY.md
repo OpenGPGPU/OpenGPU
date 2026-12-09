@@ -341,29 +341,32 @@ scissored fragments replaced the low six stencil bits with 37, preserved the
 upper stencil bits and packed depth, and left the outer columns untouched.
 GLES color readback and GNY2 retirement and cleanup also matched.
 
-### Public GLES fragment texture capacity
+### Public GLES vertex and fragment texture capacity
 
-The protected ordinary fragment path reports sixteen texture units and
-sampler views to Mesa. The version query and public draw use the normal
-state tracker. The fragment compiler uses sixteen constant sampler-array
-indices in an ESSL 3.00 shader.
+With protected GSS6 vertex texture discovery, the ordinary path reports
+sixteen texture units and sampler views for each raster stage. The default
+Mesa state tracker reported sixteen vertex, sixteen fragment and eighty
+combined texture units. The Linux ASan/UBSan preflight verified the previous
+limits of eight vertex and sixteen fragment units against a modeled driver
+that rejects the new query. On the GSS6 path the Mesa linker rejected a
+seventeenth active sampler in each stage.
 
-Sanitized CPU preflight reported sixteen fragment units and seventy-two
-combined units. The public linker rejected a seventeenth active fragment
-sampler. One 4×1 public draw
-bound all sixteen samplers to the highest distinct API units and sampled
-sixteen independent RGBA8UI allocations. Its four distinct X coordinates
-expose every sampler's contribution. The protected input oracle verified
-the stage-local slots, nearest filtering, read-only extents and all
-original texels. The original fragment shader reads one component per
-view. The compiler now emits sixteen sample instructions for the draw,
-and the input oracle checks their component selection. The public border
-texture preflight also passed with its RGB and integer samples.
+One 4×1 public draw binds the same sixteen original RGBA8UI allocations to
+both ESSL 3.00 stages at the highest distinct API units. The vertex shader uses
+explicit LOD zero and adds one nonzero texel from each view. A flat varying
+carries the sum into the fragment result. Four fragment X coordinates expose
+each fragment sampler's contribution. The input oracle checks sixteen
+red-component sample instructions per stage, independent GXR1 roots and the
+original read-only texels.
 
-The assertion-enabled dual-CU GSS6/GJP6 model at `b2413f8b5` replayed
-the public draw from `fa4e8c275`. All sixteen original read-only texture
-views, the four RGBA8 pixels, `glReadPixels`, retirement and observed
-context cleanup passed.
+The guest driver passed AArch64 Linux 7.2 Kbuild, MODPOST and module linking
+with GCC 15.2. Guest module loading and a full Linux graphics run remain
+pending.
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` verified all
+sixteen original views in both stages, the four RGBA8 pixels,
+`glReadPixels`, GNY2 retirement and observed context cleanup. The final
+capability-gated producer captured byte-identical execution inputs.
 
 The default Mesa context reported GLES 3.0 and ESSL 3.00. It rejected a
 uniform sampler-array index and rejected an ESSL 3.10 `textureGatherOffset`
@@ -371,12 +374,17 @@ shader at the version check. The language and extension prerequisites for
 the dynamic array and gather paths remain open.
 [EXT_gpu_shader5](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_gpu_shader5.txt)
 
-Build the sanitized public Mesa producer and the modeled
-`float-depth.bin` profile as above.
+Build the sanitized public Mesa producer and use the shared model's GSS6/GJP6
+profile with the observed texture capabilities.
 [Modeled profile reproduction](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
 
 ```sh
-"$OUT/producer/native-gl-vertex" --texture-capacity "$OUT/float-depth.bin"
+python3 -B scripts/test_native_five.py --public-gl-vertex-producer --sanitize --build "$OUT/producer"
+"$OUT/producer/native-gl-vertex" --texture-capacity "$PROFILE"
+python3 -B scripts/test_compute_feature_query.py
+python3 -B scripts/test_native_layered_submit.py
+python3 -B scripts/test_native_sample_owner_oracle.py
+scripts/build_arti_guest_driver.sh "$OUT/guest-driver"
 ```
 
 Set `BRIDGE` to launch
