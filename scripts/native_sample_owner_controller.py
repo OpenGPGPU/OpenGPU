@@ -595,8 +595,8 @@ def main():
     mode.add_argument('--public-gles-etc2', dest='public_gles_textures', action='store_const',
                       const='native ETC2/EAC', help='replay all ten core OpenGL ES ETC2 and EAC formats')
     mode.add_argument('--public-gles-texture-capacity', dest='public_gles_textures', action='store_const',
-                      const='sixteen fragment textures',
-                      help='replay a public OpenGL ES draw that uses all sixteen fragment texture units')
+                      const='sixteen vertex and fragment textures',
+                      help='replay a public OpenGL ES draw using all sixteen vertex and fragment texture units')
     mode.add_argument('--gallium-sampler-array', choices=('first', 'last'),
                       help='replay an original ordinary fragment draw using a sampler array endpoint')
     mode.add_argument('--gallium-nested-sampler-array', type=int, choices=(6, 9),
@@ -710,7 +710,8 @@ def main():
                                          'both original read-only stencil layers'),
             'standalone stencil raster': (verify_public_gles_stencil_raster,
                                           'masked stencil attachment writes and preserved depth and texels'),
-            'sixteen fragment textures': (verify_public_gles_texture_capacity_draw, 'all sixteen read-only texture views'),
+            'sixteen vertex and fragment textures': (verify_public_gles_texture_capacity_draw,
+                                                     'all sixteen read-only views in both stages'),
             'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
             'native ASTC block modes': (partial(verify_public_gles_astc_draw, block_modes=True),
                                         'general LDR blocks and both rejected block classes'),

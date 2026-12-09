@@ -458,20 +458,25 @@ static int submit_public_texture_capacity(unsigned long ioctl, void *argument)
     struct drm_opengpu_submit_native_binned *request = argument;
     assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
     const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
-    assert(list && list->count == ARRAY_SIZE(public_texture_views) &&
+    const unsigned units = ARRAY_SIZE(public_texture_views);
+    assert(list && list->count == 2 * units &&
            list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
     const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
-    for (unsigned slot = 0; slot < list->count; ++slot) {
-        const struct drm_opengpu_joint_texture_binding *entry = &entries[slot].binding;
-        assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && entry->unit == slot &&
-               entry->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8UI && entry->view.width == WIDTH &&
-               entry->view.height == 1 && entry->view.level_count == 1 &&
-               entry->texels.handle && entry->texels.bytes == WIDTH * 4);
+    for (unsigned slot = 0; slot < units; ++slot) {
+        const struct drm_opengpu_joint_texture_binding *vertex = &entries[slot].binding;
+        const struct drm_opengpu_joint_texture_binding *fragment = &entries[units + slot].binding;
+        assert(vertex->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX && vertex->unit == slot &&
+               fragment->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && fragment->unit == slot &&
+               !memcmp(&vertex->view, &fragment->view, sizeof(vertex->view)) &&
+               !memcmp(&vertex->texels, &fragment->texels, sizeof(vertex->texels)) &&
+               vertex->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8UI && vertex->view.width == WIDTH &&
+               vertex->view.height == 1 && vertex->view.level_count == 1 &&
+               vertex->texels.handle && vertex->texels.bytes == WIDTH * 4);
         for (unsigned previous = 0; previous < slot; ++previous)
-            assert(entry->texels.handle != public_texture_views[previous].handle);
-        public_texture_views[slot] = entry->texels;
+            assert(vertex->texels.handle != public_texture_views[previous].handle);
+        public_texture_views[slot] = vertex->texels;
     }
-    public_texture_count = list->count;
+    public_texture_count = units;
     return submit_public_textured_draw(request);
 }
 
@@ -480,27 +485,48 @@ static int public_texture_capacity(const char *path, const char *directory)
     const unsigned height = 1; /* All four source coordinates vary along X. */
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_texture_capacity, false);
-    GLint limit, combined;
+    GLint vertex_limit, limit, combined;
+    glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &vertex_limit);
     glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &limit);
     glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
-    printf("Default GLES reported %d fragment texture units and %d combined units.\n", limit, combined);
+    printf("Default GLES reported %d vertex, %d fragment and %d combined texture units.\n", vertex_limit, limit, combined);
     fflush(stdout);
-    assert(limit == (GLint)ARRAY_SIZE(public_texture_views) && combined >= limit && glGetError() == GL_NO_ERROR);
+    assert(limit == (GLint)ARRAY_SIZE(public_texture_views) && vertex_limit == limit &&
+           combined >= limit + vertex_limit && glGetError() == GL_NO_ERROR);
 
-    const char *vertex = "#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}";
+    const char *vertex =
+        "#version 300 es\n precision highp int; precision highp usampler2D;"
+        "in vec4 a0; flat out uint vertexSum; uniform usampler2D vertexImages[%d];"
+        "void main(){vec2 p0=vec2(0.125,0.5),p1=vec2(0.375,0.5),"
+        "p2=vec2(0.625,0.5),p3=vec2(0.875,0.5); gl_Position=a0;"
+        "uint s=textureLod(vertexImages[0],p0,0.0).r+textureLod(vertexImages[1],p1,0.0).r"
+        "+textureLod(vertexImages[2],p2,0.0).r+textureLod(vertexImages[3],p3,0.0).r;"
+        "s+=textureLod(vertexImages[4],p1,0.0).r+textureLod(vertexImages[5],p2,0.0).r"
+        "+textureLod(vertexImages[6],p3,0.0).r+textureLod(vertexImages[7],p0,0.0).r;"
+        "s+=textureLod(vertexImages[8],p2,0.0).r+textureLod(vertexImages[9],p3,0.0).r"
+        "+textureLod(vertexImages[10],p0,0.0).r+textureLod(vertexImages[11],p1,0.0).r;"
+        "vertexSum=s+textureLod(vertexImages[12],p3,0.0).r+textureLod(vertexImages[13],p0,0.0).r"
+        "+textureLod(vertexImages[14],p1,0.0).r+textureLod(vertexImages[15],p2,0.0).r%s;}";
     const char *fragment =
         "#version 300 es\n precision highp float; precision highp int; precision highp usampler2D;"
-        "uniform usampler2D images[%d]; layout(location=0) out vec4 color;"
+        "flat in uint vertexSum; uniform usampler2D images[%d]; layout(location=0) out vec4 color;"
         "void main(){vec2 p=vec2(gl_FragCoord.x*0.25,0.5);"
         "uint r=texture(images[0],p).r+texture(images[1],p).r+texture(images[2],p).r+texture(images[3],p).r;"
         "uint g=texture(images[4],p).r+texture(images[5],p).r+texture(images[6],p).r+texture(images[7],p).r;"
         "uint b=texture(images[8],p).r+texture(images[9],p).r+texture(images[10],p).r+texture(images[11],p).r;"
         "uint a=texture(images[12],p).r+texture(images[13],p).r+texture(images[14],p).r+texture(images[15],p).r%s;"
-        "color=vec4(r,g,b,a)*(1.0/255.0);}";
-    char shader[1024];
-    int length = snprintf(shader, sizeof(shader), fragment, limit + 1, "+texture(images[16],p).r");
-    assert(length > 0 && (size_t)length < sizeof(shader));
-    glDeleteProgram(link_gl_program(vertex, shader, 1, "Too many fragment shader texture samplers"));
+        "color=vec4(r,g,b,a^(vertexSum^1020u))*(1.0/255.0);}";
+    char vertex_shader[1024], fragment_shader[1024];
+    int length = snprintf(fragment_shader, sizeof(fragment_shader), fragment, limit, "");
+    assert(length > 0 && (size_t)length < sizeof(fragment_shader));
+    length = snprintf(vertex_shader, sizeof(vertex_shader), vertex, vertex_limit + 1, "+textureLod(vertexImages[16],p0,0.0).r");
+    assert(length > 0 && (size_t)length < sizeof(vertex_shader));
+    glDeleteProgram(link_gl_program(vertex_shader, fragment_shader, 1, "Too many vertex shader texture samplers"));
+    length = snprintf(vertex_shader, sizeof(vertex_shader), vertex, vertex_limit, "");
+    assert(length > 0 && (size_t)length < sizeof(vertex_shader));
+    length = snprintf(fragment_shader, sizeof(fragment_shader), fragment, limit + 1, "+texture(images[16],p).r");
+    assert(length > 0 && (size_t)length < sizeof(fragment_shader));
+    glDeleteProgram(link_gl_program(vertex_shader, fragment_shader, 1, "Too many fragment shader texture samplers"));
 
     GLuint framebuffer, textures[ARRAY_SIZE(public_texture_views)];
     glGenFramebuffers(1, &framebuffer);
@@ -527,10 +553,11 @@ static int public_texture_capacity(const char *path, const char *directory)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     }
-    length = snprintf(shader, sizeof(shader), fragment, limit, "");
-    assert(length > 0 && (size_t)length < sizeof(shader));
-    const GLuint program = link_gl_program(vertex, shader, 1, NULL);
+    length = snprintf(fragment_shader, sizeof(fragment_shader), fragment, limit, "");
+    assert(length > 0 && (size_t)length < sizeof(fragment_shader));
+    const GLuint program = link_gl_program(vertex_shader, fragment_shader, 1, NULL);
     glUseProgram(program);
+    glUniform1iv(glGetUniformLocation(program, "vertexImages[0]"), ARRAY_SIZE(units), units);
     glUniform1iv(glGetUniformLocation(program, "images[0]"), ARRAY_SIZE(units), units);
     assert(glGetError() == GL_NO_ERROR);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -551,8 +578,8 @@ static int public_texture_capacity(const char *path, const char *directory)
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
-    puts(directory ? "Default OpenGL ES sixteen fragment textures completed with device readback." :
-                     "Default OpenGL ES sixteen fragment textures passed original texture submission.");
+    puts(directory ? "Default OpenGL ES sixteen vertex and fragment textures completed with device readback." :
+                     "Default OpenGL ES sixteen textures per stage passed original texture submission.");
     return 0;
 }
 
