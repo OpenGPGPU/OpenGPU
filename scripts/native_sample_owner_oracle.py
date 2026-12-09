@@ -1085,6 +1085,17 @@ def verify_gallium_extended_multiply(initial, returned, description, programs, c
                                          owner_profile=owner_profile, version=4, pixels=row * 4)
 
 
+def verify_gallium_half_packing(initial, returned, description, programs, capture_data, observed_profile,
+                               *, owner_profile):
+    # Column zero rounds to the largest positive subnormal and the largest
+    # finite negative magnitude. The next column hits the two midpoints.
+    row = struct.pack('<4I', 0xfbff03ff, 0x387fc000, 0xc77fe000, 0)
+    row += b''.join(struct.pack('<4I', 0xfc000400, 0x38800000, 0xff800000, column)
+                    for column in range(1, 4))
+    return verify_gallium_integer_shader(initial, returned, description, programs, capture_data, observed_profile,
+                                         owner_profile=owner_profile, version=4, pixels=row * 4)
+
+
 def verify_gallium_bitfields(initial, returned, description, programs, capture_data, observed_profile,
                              *, owner_profile, stage, case):
     def color(column):
