@@ -95,6 +95,15 @@ static struct {
     struct drm_opengpu_compute_uniform_view planar_view;
     bool rendering;
 } sample_msaa_attachment;
+enum {
+    CUBE_ARRAY_FACES = 12, CUBE_ARRAY_RENDER_FACE = 9, CUBE_ARRAY_ROW_PITCH = 64,
+    CUBE_ARRAY_MIP_OFFSET = CUBE_ARRAY_FACES * HEIGHT * 2 * CUBE_ARRAY_ROW_PITCH,
+};
+static struct {
+    struct pipe_resource *texture;
+    unsigned slot;
+    bool rendering;
+} sample_cube_attachment;
 static unsigned sample_format_case;
 static struct {
     unsigned source, destination, width, height, sample_mode, slot, format, submits;
@@ -2306,6 +2315,35 @@ static struct drm_opengpu_compute_uniform_view sample_msaa_texture_range(void)
     };
 }
 
+static struct drm_opengpu_compute_uniform_view sample_cube_texture_range(void)
+{
+    return (struct drm_opengpu_compute_uniform_view){
+        .handle = handle_of(sample_cube_attachment.texture),
+        .bytes = CUBE_ARRAY_MIP_OFFSET + (CUBE_ARRAY_FACES * HEIGHT - 1) * CUBE_ARRAY_ROW_PITCH + WIDTH * 4,
+    };
+}
+
+static void verify_sample_cube_texture(const struct drm_opengpu_submit_native_binned *request)
+{
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    const struct drm_opengpu_joint_texture_binding_v2 *entry = (const void *)(uintptr_t)list->bindings;
+    const struct drm_opengpu_joint_texture_binding *binding = &entry->binding;
+    const struct drm_opengpu_compute_texture_view *view = &binding->view;
+    const struct drm_opengpu_compute_uniform_view original = sample_cube_texture_range();
+    assert(binding->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && binding->unit == sample_cube_attachment.slot &&
+           view->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY && view->format == OPENGPU_TEXTURE_FORMAT_RGBA8 &&
+           view->width == WIDTH * 2 && view->height == HEIGHT * 2 && view->layers == CUBE_ARRAY_FACES / 6 &&
+           !view->base_level && view->max_level == 1 && view->level_count == 2);
+    assert(binding->texels.handle == original.handle && !binding->texels.offset && binding->texels.bytes == original.bytes);
+    for (unsigned mip = 0; mip < 2; ++mip) {
+        const struct drm_opengpu_compute_texture_level *level = &view->levels[mip];
+        assert(level->offset == mip * CUBE_ARRAY_MIP_OFFSET && level->layers == CUBE_ARRAY_FACES / 6 &&
+               level->row_pitch == CUBE_ARRAY_ROW_PITCH &&
+               level->layer_pitch == (HEIGHT * 2 >> mip) * CUBE_ARRAY_ROW_PITCH);
+    }
+}
+
 static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_binned *request)
 {
     const struct opengpu_native_binned_draw *draw = (const void *)(uintptr_t)request->draws;
@@ -2315,7 +2353,8 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
     const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
     const bool has_textures = sample_expected.arrays[0] || sample_format_views[0].handle ||
         sample_expected.sampler_handles[0] || sample_special_views.texels[0].handle ||
-        (sample_msaa_attachment.texture && !sample_msaa_attachment.rendering);
+        (sample_msaa_attachment.texture && !sample_msaa_attachment.rendering) ||
+        (sample_cube_attachment.texture && !sample_cube_attachment.rendering);
     assert(request->version == (has_textures ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION :
                                                OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION) &&
            request->plan_count == 1 && request->out_syncobj);
@@ -2327,6 +2366,8 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
         verify_sample_sampler_array(request, plan);
     if (sample_special_views.texels[0].handle)
         verify_sample_special_views(request);
+    if (sample_cube_attachment.texture && !sample_cube_attachment.rendering)
+        verify_sample_cube_texture(request);
     if (sample_msaa_attachment.texture && !sample_msaa_attachment.rendering) {
         const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
         assert(list && list->count == 2 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
@@ -2396,6 +2437,11 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
             assert(image->index == 0 && image->offset == ARRAY_RENDER_LAYER * HEIGHT * 64 &&
                    image->bytes == (HEIGHT - 1) * 64 + WIDTH * 4 * sample_msaa_attachment.samples);
         }
+        if (sample_cube_attachment.rendering) {
+            const unsigned face = CUBE_ARRAY_RENDER_FACE * HEIGHT * CUBE_ARRAY_ROW_PITCH;
+            assert(image->index == 0 && image->offset == CUBE_ARRAY_MIP_OFFSET + face &&
+                   image->bytes == (HEIGHT - 1) * CUBE_ARRAY_ROW_PITCH + WIDTH * 4);
+        }
         found++;
     }
     assert(found == 1u + !!sample_expected.color[1] + !!sample_expected.depth);
@@ -2443,13 +2489,15 @@ static int sample_fixture_wait(unsigned handle, int *status)
         assert(!native_kernel_retire(session, 0, 0));
     else if (resolve_expected.source)
         native_sample_resolve_live(session, sample_live_directory, resolve_expected.source, resolve_expected.destination);
-    else if (sample_msaa_attachment.texture) {
-        if (sample_msaa_attachment.rendering) {
+    else if (sample_msaa_attachment.texture || sample_cube_attachment.texture) {
+        if (sample_msaa_attachment.rendering || sample_cube_attachment.rendering) {
             native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
                 sample_expected.color, 1, true);
         } else {
-            const struct drm_opengpu_compute_uniform_view original = sample_msaa_texture_range();
-            native_sample_gl_textures_live(session, sample_live_directory, &sample_msaa_attachment.planar_view, 1);
+            const struct drm_opengpu_compute_uniform_view original = sample_msaa_attachment.texture ?
+                sample_msaa_texture_range() : sample_cube_texture_range();
+            if (sample_msaa_attachment.texture)
+                native_sample_gl_textures_live(session, sample_live_directory, &sample_msaa_attachment.planar_view, 1);
             native_sample_gl_continue_draw_live(session, sample_live_directory, &sample_live_plan, &original,
                 "colorTexture", sample_expected.color, 1);
         }
@@ -2591,6 +2639,8 @@ enum sample_draw_variant {
     SAMPLE_DRAW_PACKED_STENCIL,
     SAMPLE_DRAW_MSAA_ATTACHMENT,
     SAMPLE_DRAW_SAMPLE_MSAA_ATTACHMENT,
+    SAMPLE_DRAW_CUBE_ATTACHMENT,
+    SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT,
 };
 
 static void bind_sample_sampler_array(struct pipe_context *pipe, void *linked)
@@ -2896,6 +2946,43 @@ static void bind_sample_texture_arrays(struct pipe_context *pipe, void *linked)
     }
 }
 
+static void upload_cube_attachment(struct pipe_context *pipe, struct pipe_resource *texture)
+{
+    uint32_t face_texels[WIDTH * HEIGHT * 4];
+    for (unsigned mip = 0; mip < 2; ++mip) {
+        const unsigned size = WIDTH * 2 >> mip;
+        for (unsigned face = 0; face < CUBE_ARRAY_FACES; ++face) {
+            const uint32_t pixel = (21u + 7u * face + 48u * mip) |
+                (32u + 9u * face + 64u * mip) << 8 | (48u + 11u * face + 32u * mip) << 16 | 0xff000000u;
+            for (unsigned i = 0; i < size * size; ++i)
+                face_texels[i] = pixel;
+            const struct pipe_box box = {.z = face, .width = size, .height = size, .depth = 1};
+            pipe->texture_subdata(pipe, texture, mip, 0, &box, face_texels,
+                size * sizeof(pixel), size * size * sizeof(pixel));
+        }
+    }
+}
+
+static void *bind_sample_cube_attachment(struct pipe_context *pipe, void *linked)
+{
+    struct pipe_resource *texture = sample_cube_attachment.texture;
+    const struct pipe_sampler_view template = {.format = texture->format, .target = texture->target,
+        .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_Y, .swizzle_b = PIPE_SWIZZLE_Z,
+        .swizzle_a = PIPE_SWIZZLE_W, .u.tex = {.last_layer = CUBE_ARRAY_FACES - 1, .last_level = 1}};
+    const struct pipe_sampler_state sampler = {.wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+        .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE, .wrap_r = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+        .min_img_filter = PIPE_TEX_FILTER_NEAREST, .mag_img_filter = PIPE_TEX_FILTER_NEAREST,
+        .min_mip_filter = PIPE_TEX_MIPFILTER_NEAREST, .max_lod = 1.0f};
+    const int slot = graphics_uniform_fragment_sampler_slot(linked, 11);
+    struct pipe_sampler_view *view = pipe->create_sampler_view(pipe, texture, &template);
+    void *state = pipe->create_sampler_state(pipe, &sampler);
+    assert(slot >= 0 && view && state);
+    sample_cube_attachment.slot = slot;
+    pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, slot, 1, 0, true, &view);
+    pipe->bind_sampler_states(pipe, PIPE_SHADER_FRAGMENT, slot, 1, &state);
+    return state;
+}
+
 static void sample_draw_case(struct pipe_context *pipe, const char *directory, unsigned samples, enum sample_draw_variant variant,
     unsigned raster_mask)
 {
@@ -2907,8 +2994,10 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     const bool packed_stencil = variant == SAMPLE_DRAW_PACKED_STENCIL;
     const bool render_msaa = variant == SAMPLE_DRAW_MSAA_ATTACHMENT;
     const bool sample_msaa = variant == SAMPLE_DRAW_SAMPLE_MSAA_ATTACHMENT;
+    const bool render_cube = variant == SAMPLE_DRAW_CUBE_ATTACHMENT;
+    const bool sample_cube = variant == SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT;
     const bool coverage = variant != SAMPLE_DRAW_RATE && !texture_arrays && !texture_formats && !sampler_array &&
-        !special_textures && !packed_stencil && !render_msaa && !sample_msaa;
+        !special_textures && !packed_stencil && !render_msaa && !sample_msaa && !render_cube && !sample_cube;
     const bool array_attachments = texture_arrays && samples == 1;
     const bool has_depth = coverage || array_attachments;
     const bool pixel_mask = variant == SAMPLE_DRAW_PIXEL_MASK;
@@ -2930,7 +3019,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         assert(position[0] == locations[sample_mode][sample][0] && position[1] == locations[sample_mode][sample][1]);
     }
     char vertex[4096], fragment[4096];
-    const bool linked_nir = sampler_array || special_textures || packed_stencil || render_msaa || sample_msaa;
+    const bool linked_nir = sampler_array || special_textures || packed_stencil || render_msaa || sample_msaa ||
+        render_cube || sample_cube;
     path(vertex, directory, linked_nir ? "sampler-array.vert" :
         screen_linear ? "screen-linear-locations.vert" : qualifiers ? "sample-qualifier-locations.vert" :
         "sample-qualifier.vert");
@@ -2947,6 +3037,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         [SAMPLE_DRAW_PACKED_STENCIL] = "packed-stencil.frag",
         [SAMPLE_DRAW_MSAA_ATTACHMENT] = "msaa-attachment.frag",
         [SAMPLE_DRAW_SAMPLE_MSAA_ATTACHMENT] = "msaa-attachment-fetch.frag",
+        [SAMPLE_DRAW_CUBE_ATTACHMENT] = "cube-array-attachment.frag",
+        [SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT] = "cube-array-attachment-fetch.frag",
     };
     path(fragment, directory, screen_linear ? "screen-linear-locations.frag" :
         qualifiers ? "sample-qualifier-locations.frag" : fragments[variant]);
@@ -2975,6 +3067,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         bind_sample_special_textures(pipe, linked);
     if (packed_stencil)
         bind_sample_packed_stencil(pipe, linked);
+    void *cube_sampler = sample_cube ? bind_sample_cube_attachment(pipe, linked) : NULL;
     if (sample_msaa) {
         struct pipe_resource *texture = sample_msaa_attachment.texture;
         const struct pipe_sampler_view template = {.format = texture->format, .target = texture->target,
@@ -3037,8 +3130,19 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         templ.bind |= PIPE_BIND_SAMPLER_VIEW;
         surface.u.tex.first_layer = surface.u.tex.last_layer = ARRAY_RENDER_LAYER;
     }
+    sample_cube_attachment.rendering = render_cube;
+    if (render_cube) {
+        templ.target = PIPE_TEXTURE_CUBE_ARRAY;
+        templ.width0 *= 2;
+        templ.height0 *= 2;
+        templ.array_size = CUBE_ARRAY_FACES;
+        templ.last_level = surface.u.tex.level = 1;
+        templ.bind |= PIPE_BIND_SAMPLER_VIEW;
+        surface.u.tex.first_layer = surface.u.tex.last_layer = CUBE_ARRAY_RENDER_FACE;
+    }
     for (unsigned i = 0; i < fb.nr_cbufs; ++i) {
-        templ.format = (coverage && i == 0) || render_msaa ? PIPE_FORMAT_R8G8B8A8_UNORM : PIPE_FORMAT_R32G32B32A32_FLOAT;
+        templ.format = (coverage && i == 0) || render_msaa || render_cube ?
+            PIPE_FORMAT_R8G8B8A8_UNORM : PIPE_FORMAT_R32G32B32A32_FLOAT;
         struct pipe_resource *image = screen->resource_create(screen, &templ);
         surface.format = templ.format;
         assert(image);
@@ -3049,6 +3153,11 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         }
         sample_expected.color[i] = handle_of(image);
         memset(bos[sample_expected.color[i]].data, 0xa5, bos[sample_expected.color[i]].size);
+        if (render_cube) {
+            assert(!sample_cube_attachment.texture);
+            pipe_resource_reference(&sample_cube_attachment.texture, image);
+            upload_cube_attachment(pipe, image);
+        }
         fb.cbufs[i] = pipe->create_surface(pipe, image, &surface);
         assert(fb.cbufs[i]);
         pipe_resource_reference(&image, NULL);
@@ -3125,7 +3234,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     const struct pipe_draw_info info = {.mode = PIPE_PRIM_TRIANGLES, .instance_count = 1,
         .index_size = 2, .index.resource = indices.resource};
     const struct pipe_draw_start_count_bias draw = {.start = 1, .count = 3, .index_bias = -1};
-    const unsigned last_minimum = special_textures || packed_stencil || render_msaa || sample_msaa ||
+    const unsigned last_minimum = special_textures || packed_stencil || render_msaa || sample_msaa || render_cube || sample_cube ||
         (sampler_array && sample_live_directory) ? 1u :
         !coverage || (pixel_mask && !sample_live_directory) ? 2u : 1u;
     for (unsigned minimum = 1; minimum <= last_minimum; ++minimum) {
@@ -3184,6 +3293,12 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, sample_msaa_attachment.slot, 0, 1, false, NULL);
         pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, sample_msaa_attachment.planar_slot, 0, 1, false, NULL);
         pipe_resource_reference(&sample_msaa_attachment.texture, NULL);
+    }
+    if (sample_cube) {
+        pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, sample_cube_attachment.slot, 0, 1, false, NULL);
+        pipe->bind_sampler_states(pipe, PIPE_SHADER_FRAGMENT, sample_cube_attachment.slot, 1, NULL);
+        pipe->delete_sampler_state(pipe, cube_sampler);
+        pipe_resource_reference(&sample_cube_attachment.texture, NULL);
     }
     pipe->set_sample_mask(pipe, ~0u);
     pipe->set_vertex_buffers(pipe, 0, 0, 1, false, NULL);
@@ -3253,6 +3368,10 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
             sample_draw_case(pipe, sources, 1, SAMPLE_DRAW_SAMPLE_MSAA_ATTACHMENT, ~0u);
         }
         assert(sample_expected.submits == (live_directory ? 2u : 4u) && sample_expected.waits == sample_expected.submits);
+    } else if (variant == SAMPLE_DRAW_CUBE_ATTACHMENT) {
+        sample_draw_case(pipe, sources, 1, variant, ~0u);
+        sample_draw_case(pipe, sources, 1, SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT, ~0u);
+        assert(sample_expected.submits == 2 && sample_expected.waits == 2);
     } else if (live_directory && sources) {
         const unsigned raster_mask = variant == SAMPLE_DRAW_PIXEL_MASK ? 11u :
             variant == SAMPLE_DRAW_RASTER_MASK ? 5u : ~0u;
@@ -3316,6 +3435,11 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     assert(!native_kernel_session_destroy(session));
     native_kernel_profile_destroy(profile);
     no_leaks();
+    if (variant == SAMPLE_DRAW_CUBE_ATTACHMENT) {
+        puts(live_directory ? "Gallium cube-array face draw and sampling retired with observed GPU mapping cleanup." :
+                              "Gallium cube-array face draw and sampling passed protected admission.");
+        return 0;
+    }
     if (live_directory) {
         if (variant == SAMPLE_DRAW_MSAA_ATTACHMENT)
             printf("Gallium %ux layered draws retired with observed GPU mapping cleanup.\n", live_samples);
@@ -3478,6 +3602,8 @@ int main(int argc, char **argv)
         assert(!strcmp(argv[5], "2") || !strcmp(argv[5], "4"));
         return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_MSAA_ATTACHMENT, NULL, argv[5][0] - '0');
     }
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--sample-rendered-cube-array"))
+        return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_CUBE_ATTACHMENT, NULL, 1);
     if ((argc == 4 && !strcmp(argv[1], "--sample-special-textures-preflight")) ||
         (argc == 5 && !strcmp(argv[1], "--sample-special-textures-live")))
         return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_SPECIAL_TEXTURES, NULL, 1);

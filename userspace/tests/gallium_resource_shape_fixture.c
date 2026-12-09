@@ -390,6 +390,46 @@ static void check_array_layer_limit(void)
     fragment_textures = false;
 }
 
+static void check_cube_array_attachment_layouts(void)
+{
+    struct opengpu_screen screen = {.sample_frame.width = 640, .joint_frame.width = 640};
+    struct pipe_resource info = {.target = PIPE_TEXTURE_CUBE_ARRAY, .format = PIPE_FORMAT_R8G8B8A8_UNORM,
+        .bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW,
+        .width0 = 8, .height0 = 8, .depth0 = 1, .array_size = 12, .last_level = 1};
+    fragment_textures = true;
+    assert(!resource_create(&screen.base, &info));
+    screen.joint_textures = true;
+
+    for (unsigned depth = 0; depth < 2; ++depth) {
+        info.format = depth ? PIPE_FORMAT_Z24_UNORM_S8_UINT : PIPE_FORMAT_R8G8B8A8_UNORM;
+        info.bind = PIPE_BIND_SAMPLER_VIEW | (depth ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET);
+        assert(screen_is_format_supported(&screen.base, info.format, info.target, 1, 1, info.bind));
+        assert(!screen_is_format_supported(&screen.base, info.format, info.target, 4, 4, info.bind));
+        struct pipe_resource *resource = resource_create(&screen.base, &info);
+        assert(resource && opengpu_resource(resource)->joint_depth == depth &&
+               opengpu_resource(resource)->joint_color == !depth);
+        const struct opengpu_image_layout *layout = &opengpu_resource(resource)->image;
+        const struct opengpu_image_level *mip = &layout->level[1];
+        assert(layout->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY && layout->levels == 2 &&
+               layout->bytes == 9216 && mip->layers == 2 && mip->planes == 12 &&
+               mip->row_pitch == 64 && mip->plane_pitch == 256 &&
+               opengpu_gallium_image_plane_offset(mip, 9) == 8448);
+        resource_destroy(&screen.base, resource);
+    }
+
+    info.format = PIPE_FORMAT_R8G8B8A8_SINT;
+    info.bind = PIPE_BIND_SAMPLER_VIEW;
+    info.array_size = 252;
+    struct pipe_resource *resource = resource_create(&screen.base, &info);
+    assert(resource && opengpu_resource(resource)->image.level[1].layers == 42);
+    resource_destroy(&screen.base, resource);
+    info.array_size = 258;
+    assert(!resource_create(&screen.base, &info));
+    info.array_size = 11;
+    assert(!resource_create(&screen.base, &info));
+    fragment_textures = false;
+}
+
 static void check_compressed_layouts(struct opengpu_screen *screen)
 {
     const struct {
@@ -602,6 +642,7 @@ int main(void)
     check_color_mip_layouts();
     check_sample_only_color_mips();
     check_array_layer_limit();
+    check_cube_array_attachment_layouts();
     puts("Gallium resource shape fixture: legacy, typed, color and compressed mip/layer layouts PASS");
     return 0;
 }
