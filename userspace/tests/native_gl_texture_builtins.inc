@@ -938,3 +938,104 @@ static int public_gl_multisample_texture_storage(const char *path)
     puts("Default OpenGL 2x and 4x multisample texture storage and framebuffer layers: PASS");
     return 0;
 }
+
+static int submit_public_multisample_texture_fetch(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *draw = argument;
+    assert(draw->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && draw->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)draw->reserved[1];
+    assert(list && list->count == 2 &&
+           (list->version == 1 || list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION));
+    const size_t stride = list->version == 1 ? sizeof(struct drm_opengpu_joint_texture_binding) :
+        sizeof(struct drm_opengpu_joint_texture_binding_v2);
+    for (unsigned slot = 0; slot < list->count; slot++) {
+        const struct drm_opengpu_joint_texture_binding *entry =
+            (const void *)(uintptr_t)(list->bindings + slot * stride);
+        const unsigned samples = slot ? 4 : 2, layers = slot + 1;
+        const struct drm_opengpu_compute_texture_level *level = entry->view.levels;
+        assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && entry->unit == slot &&
+               entry->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS + slot &&
+               entry->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8 && entry->view.level_count == 1 &&
+               level->width == 4 && level->height == 2 && level->layers == layers && level->samples == samples);
+        assert(!level->sample_pitch && level->row_pitch == 64 &&
+               level->layer_pitch == (slot ? 128 : 0));
+        struct bo *buffer = &bos[entry->texels.handle];
+        const uint64_t offset = entry->texels.offset + level->offset;
+        assert(buffer->data && offset + (layers - 1) * level->layer_pitch + samples * 4 <= buffer->size);
+        /* Seed the original multisample allocation before native admission.
+         * OpenGL has no pixel upload entry point for multisample storage. */
+        for (unsigned layer = 0; layer < layers; layer++)
+            for (unsigned sample = 0; sample < samples; sample++) {
+                uint8_t *pixel = buffer->data + offset + layer * level->layer_pitch + sample * 4;
+                pixel[0] = 10 + 38 * slot + 13 * layer + 11 * sample;
+                pixel[1] = pixel[2] = 0;
+                pixel[3] = 255;
+            }
+        public_texture_views[slot] = entry->texels;
+    }
+    public_texture_count = list->count;
+    return submit_public_textured_draw(draw);
+}
+
+static int public_gl_multisample_texture_fetch(const char *path, const char *directory)
+{
+    struct st_manager manager;
+    struct st_context_iface *context =
+        public_texture_context(&manager, path, directory, submit_public_multisample_texture_fetch, true);
+    assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_texture_multisample "));
+    const PFNGLTEXIMAGE2DMULTISAMPLEPROC image_2d =
+        (PFNGLTEXIMAGE2DMULTISAMPLEPROC)_glapi_get_proc_address("glTexImage2DMultisample");
+    const PFNGLTEXIMAGE3DMULTISAMPLEPROC image_3d =
+        (PFNGLTEXIMAGE3DMULTISAMPLEPROC)_glapi_get_proc_address("glTexImage3DMultisample");
+    assert(image_2d && image_3d);
+    GLuint textures[2], framebuffer;
+    glGenTextures(2, textures);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, textures[0]);
+    image_2d(GL_TEXTURE_2D_MULTISAMPLE, 2, GL_RGBA8, 4, 2, GL_TRUE);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D_MULTISAMPLE_ARRAY, textures[1]);
+    image_3d(GL_TEXTURE_2D_MULTISAMPLE_ARRAY, 4, GL_RGBA8, 4, 2, 2, GL_TRUE);
+    assert(glGetError() == GL_NO_ERROR);
+
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 1);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    const GLuint buffer = bind_gl_triangle();
+    glViewport(0, 0, WIDTH, 1);
+    const GLuint program = link_gl_program(
+        "#version 120\n attribute vec4 a0; void main(){gl_Position=a0;}",
+        "#version 120\n #extension GL_ARB_texture_multisample : require\n"
+        "uniform sampler2DMS image; uniform sampler2DMSArray layers;"
+        "void main(){gl_FragColor=vec4(texelFetch(image,ivec2(0),1).r,"
+        "texelFetch(image,ivec2(0),0).r,texelFetch(layers,ivec3(0,0,1),3).r,"
+        "texelFetch(layers,ivec3(0),2).r);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "image"), 0);
+    glUniform1i(glGetUniformLocation(program, "layers"), 1);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        const GLubyte expected[] = {21, 10, 94, 70};
+        GLubyte pixels[WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        for (unsigned x = 0; x < WIDTH; x++)
+            assert(!memcmp(pixels[x], expected, sizeof(expected)));
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(2, textures);
+    glDeleteBuffers(1, &buffer);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    puts(directory ? "Default OpenGL multisample texture fetch completed with device readback." :
+                     "Default OpenGL multisample texture fetch passed protected submission.");
+    return 0;
+}
