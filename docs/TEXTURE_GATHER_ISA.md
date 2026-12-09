@@ -469,6 +469,46 @@ sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.SixStageTextureSpec -- -z "checked depth comparison binding"'
 ```
 
+## Default OpenGL texture gather
+
+Linux reports graphics gather when GTO1 discovery verifies the operation
+and the protected joint path supports checked textures. Gallium also
+requires the ordinary fragment texture path before reporting four gather
+components and an offset range of −8 to 7 to Mesa.
+
+The pinned Mesa 22.3.6 producer exposed `GL_ARB_texture_gather` on the
+default desktop OpenGL 2.1 context and submitted an original GLSL 1.20
+draw with plain gather and a constant offset. The Linux ASan/UBSan
+preflight verified the original 2×2 RGBA8 texture and the public offset
+queries.
+
+The assertion-enabled dual-CU GSS6/GJP6 executor built from `84b1bf937`
+replayed the same 4×1 draw. The protected program contained four native
+tap instructions for each gather and read the original texture through
+a read-only Sv32 view. All four RGBA8 pixels and the API readback matched
+`(128, 224, 64, 64)`. Allocation guards, GNY2 retirement and observed
+context cleanup also passed.
+
+With the same discovery data, default GLES reported ES 3.0 and ESSL 3.00.
+Public GLES gather with a runtime offset remains pending.
+
+Build the [pinned Mesa producer](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes).
+Use the profile from the shared executor's GTX1 and GTO1 probes for
+`PROFILE`. Set `BRIDGE` to the Docker argv JSON that runs
+`native-gl-vertex --gl-texture-gather {ipc}/profile.bin {ipc}` and mounts
+the active IPC directory. Use the shared GSS6/GJP6 executor built with
+`prepare_joint_geometry_verilator.py --joint-sample-inputs`.
+
+```sh
+"$OUT/producer/native-gl-vertex" --gl-texture-gather "$PROFILE"
+python3 -B scripts/test_compute_feature_query.py
+python3 -B scripts/test_gallium_resource_shapes.py
+python3 -B scripts/native_sample_owner_controller.py --public-gl-texture-gather \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 1800
+```
+
 ## Checked compute gather
 
 Compute gather uses the checked texture namespace when GCR1 advertises
