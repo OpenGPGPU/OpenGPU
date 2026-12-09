@@ -696,6 +696,8 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
     fn=0x25;
     f3=2;
     break;
+    case TGSI_OPCODE_IMUL_HI:count=2;fn=0x27;f3=2;break;
+    case TGSI_OPCODE_UMUL_HI:count=2;fn=0x24;f3=2;break;
     case TGSI_OPCODE_XOR:count=2;
     fn=11;
     break;

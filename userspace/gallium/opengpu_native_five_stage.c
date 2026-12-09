@@ -4,7 +4,6 @@
 #include "opengpu_native_linked_nir.h"
 #include "opengpu_texture_image_level_abi.h"
 #include "opengpu_transform_feedback_abi.h"
-#include "nir/nir_to_tgsi.h"
 #include "tgsi/tgsi_parse.h"
 #include "tgsi/tgsi_ureg.h"
 #include "util/ralloc.h"
@@ -221,7 +220,7 @@ struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_s
         (stage == PIPE_SHADER_FRAGMENT ? fragment_reflection(nir, &result->fragment) :
             opengpu_native_linked_nir_map(nir, true, &result->output));
     opengpu_native_linked_geometry_exports(nir);
-    result->tokens = nir_to_tgsi(nir, screen);
+    result->tokens = opengpu_native_nir_to_tgsi(nir, screen);
     if (!result->tokens) {
         free(result);
         errno = ENOTSUP;
@@ -243,7 +242,7 @@ int opengpu_native_compute_nir_emit(struct pipe_screen *screen, const void *shad
         ralloc_free(nir);
         return -1;
     }
-    const struct tgsi_token *tokens = nir_to_tgsi(nir, screen);
+    const struct tgsi_token *tokens = opengpu_native_nir_to_tgsi(nir, screen);
     if (!tokens)
         return -1;
     const int ret = opengpu_cs_emit_linked_textures(tokens, shared, &textures, program, images, &info);

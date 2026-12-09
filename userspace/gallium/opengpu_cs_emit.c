@@ -1216,6 +1216,8 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     case TGSI_OPCODE_UADD: fn = 0; break;
     case TGSI_OPCODE_UMIN: fn = 4; break;
     case TGSI_OPCODE_UMUL: fn = 0x25; f3 = 2; break;
+    case TGSI_OPCODE_IMUL_HI: fn = 0x27; f3 = 2; break;
+    case TGSI_OPCODE_UMUL_HI: fn = 0x24; f3 = 2; break;
     case TGSI_OPCODE_AND: fn = 9; break;
     case TGSI_OPCODE_OR: fn = 10; break;
     case TGSI_OPCODE_XOR: fn = 11; break;

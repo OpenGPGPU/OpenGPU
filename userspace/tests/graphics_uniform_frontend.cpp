@@ -13,15 +13,13 @@
 #include "compiler/glsl/gl_nir.h"
 #include "compiler/glsl/gl_nir_linker.h"
 #include "compiler/nir/nir.h"
-extern "C" {
-#include "nir/nir_to_tgsi.h"
-}
 #include "pipe/p_screen.h"
 #include "tgsi/tgsi_dump.h"
 #include "tgsi/tgsi_parse.h"
 #include "tgsi/tgsi_ureg.h"
 #include "graphics_uniform_frontend.h"
 #include "native_fragment_reflection_v2.h"
+#include "opengpu_native_linked_nir.h"
 
 static const gl_shader_stage stages[] = {MESA_SHADER_VERTEX, MESA_SHADER_FRAGMENT};
 static int param(pipe_screen *, pipe_cap) { return 0; }
@@ -85,7 +83,7 @@ static void *compile(const char *vertex,const char *fragment,const char *prefix,
     }
     auto *program = f->program;
     const unsigned version = program->data->Version;
-    const bool supported = (v2 || keep_nir) ? version == 320 : version == 300 || version == 310;
+    const bool supported = v2 ? version == 320 : version == 300 || version == 310 || (keep_nir && version == 320);
     if(!program->IsES||!supported||
        (v2&&!native_fragment_reflect_v2(program,&f->reflection))){graphics_uniform_destroy(f);return nullptr;}
     exec_list_make_empty(&program->EmptyUniformLocations);
@@ -149,7 +147,7 @@ static void *compile(const char *vertex,const char *fragment,const char *prefix,
         }
         if (keep_nir)
             f->nir_sources[i] = nir_shader_clone(nullptr, nir);
-        f->tokens[i] = static_cast<const tgsi_token *>(nir_to_tgsi(nir, &screen));
+        f->tokens[i] = opengpu_native_nir_to_tgsi(nir, &screen);
         shader->Program->nir = nullptr; assert(f->tokens[i]);
         if (prefix) {
             char filename[4096]; int n = snprintf(filename, sizeof(filename), "%s.%s.tgsi.txt", prefix, i ? "fragment" : "vertex");

@@ -1025,24 +1025,59 @@ def public_gl_draw_completion(initial, returned, command, space, job, get, verte
         verify_guards(initial, returned, allowed)
 
 
-def verify_gallium_texture_output(initial, returned, description, command, space, job, get, vertex, writable,
-                                   expected_color):
+def verify_gallium_color_output(initial, returned, description, command, space, job, get, vertex, writable,
+                                *, color_format, clear, pixels):
     color_images = description['images']
-    require(len(color_images) == 3 and color_images[1:] == [None, None], 'wrong ordinary texture framebuffer')
+    require(len(color_images) == 3 and color_images[1:] == [None, None], 'wrong ordinary color framebuffer')
     physical, allocation = original_gem(initial, color_images[0])
     target = 'FRAME_IMAGE_VIEWS0_'
-    require(get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 35 and
+    require(get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == color_format and
             get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_CHANNELMASK') == 15 and get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and
             tuple(get(target + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'STORE')) == (4, 4, 64, 1) and
             allocation >= 256 and public_multisample_writable(space, writable,
                 get(target + 'BASE'), get(target + 'LIMIT')) == (physical, physical + 256) and
-            initial.read(physical, 256) == struct.pack('<4f', .25, .5, .75, 1) * 16,
-            'wrong original RGBA32F attachment for ordinary texture draw')
+            initial.read(physical, 256) == clear * 16, 'wrong original color attachment for ordinary draw')
     if returned is not None:
-        require(returned.read(physical, 256) == struct.pack('<4f', *expected_color) * 16,
-                'ordinary texture draw returned the wrong pixels')
+        require(returned.read(physical, 256) == pixels, 'ordinary draw returned the wrong color pixels')
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable,
                               [(physical, physical + 256)])
+
+
+def verify_gallium_texture_output(initial, returned, description, command, space, job, get, vertex, writable,
+                                   expected_color):
+    verify_gallium_color_output(initial, returned, description, command, space, job, get, vertex, writable,
+        color_format=35, clear=struct.pack('<4f', .25, .5, .75, 1), pixels=struct.pack('<4f', *expected_color) * 16)
+
+
+def verify_gallium_extended_multiply(initial, returned, description, programs, capture_data, observed_profile,
+                                    *, owner_profile):
+    command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
+        owner_profile=owner_profile, samples=1)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    require(tuple(field(state, sc, name) for name in
+        ('fragment.version', 'fragment.sampleMode', 'fragment.colorMask')) == (4, 0, 1),
+        'wrong fragment state for extended integer multiplication')
+    triangle = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    verify_gallium_draw_inputs(initial, description, programs, space, writable, vertex,
+                               field(state, sc, 'fragment.shaderPc'), triangle)
+
+    mask = (1 << 32) - 1
+    row = bytearray()
+    for x in range(4):
+        unsigned_product = (mask - x) * ((1 << 31) + 4 + x)
+        signed_product = (x + 1 - (1 << 31)) * ((x - 2) * (1 << 16))
+        row.extend(struct.pack('<4I', unsigned_product >> 32, unsigned_product & mask,
+                               (signed_product >> 32) & mask, signed_product & mask))
+    verify_gallium_color_output(initial, returned, description, command, space, job, get, vertex, writable,
+        color_format=26, clear=struct.pack('<4I', 7, 11, 13, 17), pixels=row * 4)
+    return command
 
 
 def verify_gallium_sampler_array(initial, returned, description, programs, capture_data, observed_profile,

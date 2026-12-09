@@ -322,6 +322,7 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
     case TGSI_OPCODE_UCMP:n=3;break;
     case TGSI_OPCODE_UMIN:if(!b->texture)return -1;n=2;break;
     case TGSI_OPCODE_UADD:case TGSI_OPCODE_UMUL:case TGSI_OPCODE_XOR:case TGSI_OPCODE_AND:case TGSI_OPCODE_OR:
+    case TGSI_OPCODE_IMUL_HI:case TGSI_OPCODE_UMUL_HI:
     case TGSI_OPCODE_SHL:case TGSI_OPCODE_USHR:case TGSI_OPCODE_ISHR:case TGSI_OPCODE_ISLT:case TGSI_OPCODE_ISGE:
     case TGSI_OPCODE_USLT:case TGSI_OPCODE_USGE:case TGSI_OPCODE_USEQ:case TGSI_OPCODE_USNE:
     case TGSI_OPCODE_ADD:case TGSI_OPCODE_MUL:n=2;break;
@@ -361,6 +362,8 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
         unsigned f=0,f3=0;
         switch(op){
         case TGSI_OPCODE_UADD:break;case TGSI_OPCODE_UMUL:f=1;break;
+        case TGSI_OPCODE_IMUL_HI:f=1;f3=1;break;
+        case TGSI_OPCODE_UMUL_HI:f=1;f3=3;break;
         case TGSI_OPCODE_XOR:f3=4;break;case TGSI_OPCODE_AND:f3=7;break;case TGSI_OPCODE_OR:f3=6;break;
         case TGSI_OPCODE_SHL:f3=1;break;case TGSI_OPCODE_USHR:f3=5;break;case TGSI_OPCODE_ISHR:f=32;f3=5;break;
         case TGSI_OPCODE_ISLT:case TGSI_OPCODE_ISGE:f3=2;break;
@@ -382,6 +385,8 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
             put(b,alu(32,0,r,0,r)); /* TGSI true is all ones. */
         if(a.known&&z.known){uint32_t x=a.value,y=z.value,v=0;unsigned valid=1;
             switch(op){case TGSI_OPCODE_UADD:v=x+y;break;case TGSI_OPCODE_UMUL:v=x*y;break;
+            case TGSI_OPCODE_IMUL_HI:v=(uint64_t)((int64_t)(int32_t)x*(int32_t)y)>>32;break;
+            case TGSI_OPCODE_UMUL_HI:v=((uint64_t)x*y)>>32;break;
             case TGSI_OPCODE_XOR:v=x^y;break;case TGSI_OPCODE_AND:v=x&y;break;case TGSI_OPCODE_OR:v=x|y;break;
             case TGSI_OPCODE_SHL:v=x<<(y&31);break;case TGSI_OPCODE_USHR:v=x>>(y&31);break;case TGSI_OPCODE_ISHR:v=(uint32_t)((int32_t)x>>(y&31));break;
             case TGSI_OPCODE_ISLT:v=-(uint32_t)((int32_t)x<(int32_t)y);break;case TGSI_OPCODE_ISGE:v=-(uint32_t)((int32_t)x>=(int32_t)y);break;

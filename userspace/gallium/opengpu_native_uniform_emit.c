@@ -167,6 +167,7 @@ static int sources(unsigned op, bool v2, bool fragment_interpolation, bool ordin
     case TGSI_OPCODE_ADD: case TGSI_OPCODE_MUL: case TGSI_OPCODE_MAX: return 2;
     case TGSI_OPCODE_UCMP: case TGSI_OPCODE_MAD: case TGSI_OPCODE_FMA: return 3;
     case TGSI_OPCODE_UADD: case TGSI_OPCODE_UMUL: case TGSI_OPCODE_XOR:
+    case TGSI_OPCODE_IMUL_HI: case TGSI_OPCODE_UMUL_HI:
     case TGSI_OPCODE_AND: case TGSI_OPCODE_OR: case TGSI_OPCODE_SHL: case TGSI_OPCODE_USHR: return 2;
     default:
         if(v2){
@@ -999,6 +1000,8 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in, 
     case TGSI_OPCODE_UADD: break;
     case TGSI_OPCODE_UMIN: if (!b->texture) return -1; fn = 0x04; break;
     case TGSI_OPCODE_UMUL: fn = 0x25; f3 = 2; break;
+    case TGSI_OPCODE_IMUL_HI: fn = 0x27; f3 = 2; break;
+    case TGSI_OPCODE_UMUL_HI: fn = 0x24; f3 = 2; break;
     case TGSI_OPCODE_IABS: case TGSI_OPCODE_ISSG: case TGSI_OPCODE_INEG: break;
     case TGSI_OPCODE_XOR: fn = 11; break;
     case TGSI_OPCODE_AND: fn = 9; break;

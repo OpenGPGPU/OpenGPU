@@ -24,7 +24,8 @@ from native_sample_owner_protocol import (strict_json, bridge_profile_bytes, hel
 from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, PUBLIC_SAMPLE_TESTS,
                                         SparseMemory, capture,
                                         case_owner_profile, original_gem, program, verify, verify_gallium_draw,
-                                        verify_gallium_rendered_cube_array, verify_gallium_rendered_msaa,
+                                        verify_gallium_extended_multiply, verify_gallium_rendered_cube_array,
+                                        verify_gallium_rendered_msaa,
                                         verify_gallium_resolve, verify_gallium_sampler_array,
                                         verify_gallium_special_textures, verify_gl_vertex_capacity,
                                         verify_gl_depth_texture_draw, verify_public_advanced_blend_draw, verify_public_gl_texture_gather,
@@ -507,6 +508,8 @@ def main():
                       help='replay an indexed 4x draw with pixel-rate shader sample mask output')
     mode.add_argument('--gallium-draw-discard', action='store_true',
                       help='replay an indexed 4x draw with sample discard, coverage, mask and depth')
+    mode.add_argument('--gallium-extended-multiply', action='store_true',
+                      help='replay signed and unsigned extended multiplication from the original fragment shader')
     mode.add_argument('--gallium-sample-qualifiers', action='store_true',
                       help='replay an indexed draw with center, centroid and sample interpolation')
     mode.add_argument('--gallium-screen-linear', action='store_true',
@@ -634,6 +637,7 @@ def main():
                                args.gallium_sample_qualifiers or args.gallium_screen_linear or args.gallium_sampler_array or
                                args.gallium_special_textures or args.gallium_packed_stencil or
                                args.gallium_rendered_msaa or args.gallium_rendered_cube_array or
+                               args.gallium_extended_multiply or
                                args.gallium_indirect_draw or args.public_gl_indirect_draw or
                                args.gallium_resolve or draw):
         parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
@@ -860,6 +864,17 @@ def main():
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=verify_case, context=GALLIUM_SAMPLE_IDENTITY, gallium_textures=fixture)
         print(f'Original Gallium {name} matched protected inputs, pixels and cleanup: PASS')
+        return
+
+    if args.gallium_extended_multiply:
+        if not shared_profile or args.program or args.samples not in (None, 1):
+            parser.error('extended integer multiplication requires the shared Verilator model and its own 1x draw')
+        run(args, owner_profile=shared_profile, input_name='draw-inputs.json',
+            source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
+            verify_case=partial(verify_gallium_extended_multiply, owner_profile=shared_profile),
+            context=GALLIUM_SAMPLE_IDENTITY)
+        print('Original ESSL extended integer multiplication matched sixteen RGBA32UI pixels, '
+              'GNY2, guards and observed context cleanup: PASS')
         return
 
     if args.gallium_sample_qualifiers or args.gallium_screen_linear:
