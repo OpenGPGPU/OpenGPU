@@ -337,7 +337,11 @@ In one public 4×1 draw, the default context samples the final face of a
 252-face cube array, reads the last sample of an interleaved 4× array,
 and gathers across a border with a constant offset. The sanitized public
 preflight queried the cube, array and gather limits and rejected 258 cube
-faces. Default public GLES qualification remains pending.
+faces. On the assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937`,
+the oracle matched the original read-only views and all four RGBA8 pixels
+`(179, 94, 255, 128)`. Allocation guards, GNY2 retirement,
+`glReadPixels` and observed context cleanup passed. Default public GLES
+qualification remains pending.
 
 Build both producers once in the pinned Mesa environment. Use a profile with
 the shared model's observed GTX1 and GTO1 records, including sampler arrays
