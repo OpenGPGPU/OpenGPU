@@ -69,17 +69,27 @@ static struct drm_opengpu_compute_uniform_view sample_sampler_views[2];
 static struct {
     unsigned handle, slot, format, bytes;
 } sample_format_views[3];
+enum {
+    SAMPLE_BUFFER_TEXELS = 65536,
+    SAMPLE_BUFFER_OFFSET = 4096 - 4,
+    SAMPLE_BUFFER_BYTES = SAMPLE_BUFFER_TEXELS * 3 * sizeof(float),
+    SAMPLE_CUBE_ARRAY_FACES = 252,
+    SAMPLE_MS_ARRAY_LAYERS = 256,
+};
 static const struct {
     unsigned unit, pipe_target, pipe_format, target, format;
     unsigned width, height, layers, samples, first_layer, last_layer, offset, bytes;
 } sample_special_textures[] = {
-    {3, PIPE_BUFFER, PIPE_FORMAT_R8G8B8A8_UNORM, OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER,
-        OPENGPU_TEXTURE_FORMAT_RGBA8, 72, 1, 1, 0, 0, 0, 64, 8},
+    {3, PIPE_BUFFER, PIPE_FORMAT_R32G32B32_FLOAT, OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER,
+        OPENGPU_TEXTURE_FORMAT_RGB32F, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES + 16,
+        1, 1, 0, 0, 0, SAMPLE_BUFFER_OFFSET, SAMPLE_BUFFER_BYTES},
     {7, PIPE_TEXTURE_CUBE_ARRAY, PIPE_FORMAT_R8G8B8A8_UNORM, OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_CUBE_ARRAY,
-        OPENGPU_TEXTURE_FORMAT_RGBA8, 1, 1, 18, 0, 6, 17, 384, 708},
-    {11, PIPE_TEXTURE_2D_ARRAY, PIPE_FORMAT_R8G8B8A8_UNORM, OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY,
-        OPENGPU_TEXTURE_FORMAT_RGBA8, 2, 2, 3, 4, 1, 2, 512, 968},
-    {15, PIPE_TEXTURE_2D_ARRAY, PIPE_FORMAT_S8_UINT, OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY,
+        OPENGPU_TEXTURE_FORMAT_RGBA8, 1, 1, SAMPLE_CUBE_ARRAY_FACES, 0, 6, SAMPLE_CUBE_ARRAY_FACES - 1,
+        6 * 64, (SAMPLE_CUBE_ARRAY_FACES - 7) * 64 + 4},
+    {11, PIPE_TEXTURE_2D_ARRAY, PIPE_FORMAT_R8G8B8A8_UINT, OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY,
+        OPENGPU_TEXTURE_FORMAT_RGBA8UI, 2, 2, SAMPLE_MS_ARRAY_LAYERS, 4, 1, SAMPLE_MS_ARRAY_LAYERS - 1,
+        512, (SAMPLE_MS_ARRAY_LAYERS - 2) * 512 + 3 * 128 + 64 + 8},
+    {17, PIPE_TEXTURE_2D_ARRAY, PIPE_FORMAT_S8_UINT, OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_ARRAY,
         OPENGPU_TEXTURE_FORMAT_STENCIL_INDEX8, 4, 4, 3, 0, 1, 2, 256, 452},
 };
 static struct {
@@ -2696,12 +2706,16 @@ static void bind_sample_sampler_array(struct pipe_context *pipe, void *linked, b
 
 static void bind_sample_special_textures(struct pipe_context *pipe, void *linked)
 {
-    const struct pipe_sampler_state sampler = {.wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+    struct pipe_sampler_state sampler = {.wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
         .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE, .wrap_r = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
         .min_img_filter = PIPE_TEX_FILTER_NEAREST, .mag_img_filter = PIPE_TEX_FILTER_NEAREST,
         .min_mip_filter = PIPE_TEX_MIPFILTER_NONE, .seamless_cube_map = true};
     void *state = pipe->create_sampler_state(pipe, &sampler);
-    assert(state);
+    sampler.wrap_s = PIPE_TEX_WRAP_CLAMP_TO_BORDER;
+    sampler.border_color_is_integer = true;
+    sampler.border_color.ui[0] = 73;
+    void *border = pipe->create_sampler_state(pipe, &sampler);
+    assert(state && border);
     for (unsigned i = 0; i < ARRAY_SIZE(sample_special_textures); ++i) {
         const struct pipe_resource shape = {.target = sample_special_textures[i].pipe_target,
             .format = sample_special_textures[i].pipe_format, .width0 = sample_special_textures[i].width,
@@ -2711,7 +2725,9 @@ static void bind_sample_special_textures(struct pipe_context *pipe, void *linked
         const unsigned offset = sample_special_textures[i].offset, bytes = sample_special_textures[i].bytes;
         struct pipe_resource *texture = pipe->screen->resource_create(pipe->screen, &shape);
         const int slot = graphics_uniform_fragment_sampler_slot(linked, sample_special_textures[i].unit);
-        assert(texture && slot == (int)i);
+        const bool stencil = shape.format == PIPE_FORMAT_S8_UINT;
+        /* The stencil array starts at slot three and only [1][0] is bound. */
+        assert(texture && slot == (int)i + (stencil ? 2 : 0));
         const unsigned handle = handle_of(texture);
         uint8_t *data = (uint8_t *)bos[handle].data;
         memset(data, 0xa5, bos[handle].size);
@@ -2719,9 +2735,13 @@ static void bind_sample_special_textures(struct pipe_context *pipe, void *linked
             .swizzle_r = PIPE_SWIZZLE_X, .swizzle_g = PIPE_SWIZZLE_Y, .swizzle_b = PIPE_SWIZZLE_Z,
             .swizzle_a = PIPE_SWIZZLE_W};
         if (shape.target == PIPE_BUFFER) {
-            const uint8_t texels[] = {0, 0, 0, 255, 255, 0, 0, 255};
-            memcpy(data + offset, texels, sizeof(texels));
+            const float first[] = {0.25f, 2.0f, 3.0f};
+            const float last[] = {0.75f, 5.0f, 6.0f};
+            memcpy(data + offset, first, sizeof(first));
+            memcpy(data + offset + bytes - sizeof(last), last, sizeof(last));
             template.u.buf.offset = offset;
+            template.u.buf.size = shape.width0 - offset + 1;
+            assert(!pipe->create_sampler_view(pipe, texture, &template));
             template.u.buf.size = bytes;
         } else {
             template.u.tex.first_layer = sample_special_textures[i].first_layer;
@@ -2729,7 +2749,7 @@ static void bind_sample_special_textures(struct pipe_context *pipe, void *linked
             const struct opengpu_image_level *level = &opengpu_resource(texture)->image.level[0];
             if (shape.target == PIPE_TEXTURE_CUBE_ARRAY) {
                 for (unsigned face = 0; face < shape.array_size; ++face) {
-                    const uint8_t texel[] = {0, face == 12 ? 255 : face, 0, 255};
+                    const uint8_t texel[] = {0, face == SAMPLE_CUBE_ARRAY_FACES - 1 ? 255 : face, 0, 255};
                     memcpy(data + face * level->plane_pitch, texel, sizeof(texel));
                 }
             } else if (shape.nr_samples) {
@@ -2738,7 +2758,7 @@ static void bind_sample_special_textures(struct pipe_context *pipe, void *linked
                     for (unsigned sample = 0; sample < shape.nr_samples; ++sample)
                         for (unsigned y = 0; y < shape.height0; ++y)
                             for (unsigned x = 0; x < shape.width0; ++x) {
-                                const uint8_t blue = 208 + 16 * layer + 4 * sample + 2 * y + x;
+                                const uint8_t blue = layer + 17 * sample + 2 * y + x;
                                 const uint8_t texel[] = {0, 0, blue, 255};
                                 memcpy(data + layer * level->plane_pitch + sample * sample_pitch +
                                        y * level->row_pitch + x * 4, texel, sizeof(texel));
@@ -2758,10 +2778,11 @@ static void bind_sample_special_textures(struct pipe_context *pipe, void *linked
         sample_special_views.samples[i] = sample_special_textures[i].samples;
         sample_special_views.texels[i] = (struct drm_opengpu_compute_uniform_view){
             .handle = handle, .offset = offset, .bytes = bytes};
-        pipe->bind_sampler_states(pipe, PIPE_SHADER_FRAGMENT, slot, 1, &state);
+        pipe->bind_sampler_states(pipe, PIPE_SHADER_FRAGMENT, slot, 1, stencil ? &border : &state);
         pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, slot, 1, 0, true, &view);
         pipe_resource_reference(&texture, NULL);
     }
+    pipe->delete_sampler_state(pipe, border);
     pipe->delete_sampler_state(pipe, state);
 }
 
@@ -3097,8 +3118,13 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         bind_sample_format_views(pipe, linked);
     if (sampler_array)
         bind_sample_sampler_array(pipe, linked, nested_sampler_array);
-    if (special_textures)
+    if (special_textures) {
         bind_sample_special_textures(pipe, linked);
+        const unsigned components = graphics_uniform_components(linked, 1);
+        const unsigned selection[4] = {1};
+        assert(components && components <= ARRAY_SIZE(selection));
+        graphics_uniform_defaults(linked, pipe, 1, selection, components);
+    }
     if (packed_stencil)
         bind_sample_packed_stencil(pipe, linked);
     void *cube_sampler = sample_cube ? bind_sample_cube_attachment(pipe, linked) : NULL;
@@ -3513,7 +3539,7 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
         return 0;
     }
     if (variant == SAMPLE_DRAW_SPECIAL_TEXTURES) {
-        puts("Original Mesa buffer, cube-array, multisample-array and stencil textures passed ordinary protected admission.");
+        puts("Original Mesa buffer, cube-array, multisample-array and runtime stencil border gathers passed protected admission.");
         return 0;
     }
     if (variant == SAMPLE_DRAW_PACKED_STENCIL) {

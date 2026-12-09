@@ -275,7 +275,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 gallium_textures or (indexed_blend and depth_bits == 32)):
             texture_capabilities = observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                                  kind='fixed-depth-filtering')
-            if gallium_textures == 'sampler-array' or rendered_msaa:
+            if gallium_textures in ('sampler-array', 'special-textures') or rendered_msaa:
                 features = struct.unpack_from('<I', texture_capabilities, 8 + 4 * (8 + 14))[0]
                 if rendered_msaa:
                     require(features & (1 << 9), 'DUT did not advertise interleaved multisample texture views')
@@ -878,7 +878,7 @@ def main():
         else:
             verify_case = partial(verify_gallium_special_textures, owner_profile=shared_profile)
             fixture = 'special-textures'
-            name = 'buffer, cube-array, multisample-array and stencil textures'
+            name = 'buffer, cube-array, multisample-array and runtime stencil border gathers'
         run(args, owner_profile=shared_profile, input_name='draw-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=verify_case, context=GALLIUM_SAMPLE_IDENTITY, gallium_textures=fixture)
