@@ -310,8 +310,8 @@ def main():
     cases.add_argument('--half-packing', action='store_true', help='replay half packing from the original ESSL compute shader')
     cases.add_argument('--normalized-packing', action='store_true',
                        help='replay signed and unsigned 2x16 and 4x8 packing from original ESSL compute shaders')
-    cases.add_argument('--integer-bitfields', action='store_true',
-                       help='replay ESSL bitfield operations, bit count and bit scans')
+    cases.add_argument('--integer-bitfields', nargs='?', const='all', choices=('all', *BITFIELD_CASES),
+                       metavar='CASE', help='replay all ESSL bitfield operations or one named case')
     cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
                        help='produce and consume the original indirect draw buffer on one DUT')
     parser.add_argument('--public-gl-indirect', action='store_true',
@@ -322,7 +322,8 @@ def main():
              [FP32_CASE] if args.fp32 else
              [HALF_PACKING_CASE] if args.half_packing else
              list(NORMALIZED_PACKING_FORMATS) if args.normalized_packing else
-             list(BITFIELD_CASES) if args.integer_bitfields else
+             list(BITFIELD_CASES) if args.integer_bitfields == 'all' else
+             [args.integer_bitfields] if args.integer_bitfields else
              args.case or ([] if args.rendered_attachment or args.gpu_indirect_draw else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
     indirect = args.gpu_indirect_draw or []
