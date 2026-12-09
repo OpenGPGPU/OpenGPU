@@ -450,12 +450,20 @@ propagates the most significant set bit toward the low bits and counts the
 result. Native compute ALU sources reuse resident registers while each
 instruction still stages all destination channels before writing them.
 
-The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` matched all 64
-SSBO words from the combined signed and unsigned highest-bit shader in
-13,922 service cycles. The inputs cover zero, signed minus one, the signed
-minimum and differences between signed and unsigned searches. The shader
-fit the 512-word native limit and passed the input and output guards,
-retirement and context cleanup.
+The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` matched all 320
+SSBO words across five sixteen-invocation dispatches. The inputs cover
+zero-width and full-width fields, signed extension, zero, signed minus
+one, the signed minimum and signed and unsigned bit searches. The shaders
+fit the 512-word native limit. Input and output guards, retirement and
+context cleanup passed for every dispatch.
+
+| Original ESSL case | Service cycles |
+| --- | ---: |
+| Signed and unsigned extraction | 11,144 |
+| Signed and unsigned insertion | 11,786 |
+| Reversal and population count | 11,663 |
+| Lowest-bit scan | 11,450 |
+| Signed and unsigned highest-bit scan | 13,922 |
 
 The pinned Mesa ASan/UBSan producer passed protected submission preflight
 for five original vertex and five original fragment shaders. The same
