@@ -174,6 +174,10 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
     case TGSI_OPCODE_ADD:n=2;f3=1;break;
     case TGSI_OPCODE_MUL:n=2;fn=0x24;f3=1;break;
     case TGSI_OPCODE_UADD:n=2;break;
+    case TGSI_OPCODE_UMIN:n=2;fn=0x04;break;
+    case TGSI_OPCODE_IMIN:n=2;fn=0x05;break;
+    case TGSI_OPCODE_UMAX:n=2;fn=0x06;break;
+    case TGSI_OPCODE_IMAX:n=2;fn=0x07;break;
     case TGSI_OPCODE_AND:n=2;fn=9;break;
     case TGSI_OPCODE_OR:n=2;fn=10;break;
     case TGSI_OPCODE_XOR:n=2;fn=11;break;

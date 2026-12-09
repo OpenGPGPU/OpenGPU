@@ -1333,6 +1333,9 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     case TGSI_OPCODE_MOV: case TGSI_OPCODE_INEG: break;
     case TGSI_OPCODE_UADD: fn = 0; break;
     case TGSI_OPCODE_UMIN: fn = 4; break;
+    case TGSI_OPCODE_IMIN: fn = 5; break;
+    case TGSI_OPCODE_UMAX: fn = 6; break;
+    case TGSI_OPCODE_IMAX: fn = 7; break;
     case TGSI_OPCODE_UMUL: fn = 0x25; f3 = 2; break;
     case TGSI_OPCODE_IMUL_HI: fn = 0x27; f3 = 2; break;
     case TGSI_OPCODE_UMUL_HI: fn = 0x24; f3 = 2; break;
