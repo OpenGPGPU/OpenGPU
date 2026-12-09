@@ -36,6 +36,7 @@ int pipe_opengpu_screen_constant_blend(const struct pipe_opengpu_screen *screen)
 int pipe_opengpu_screen_joint_geometry(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_compressed_textures(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_fragment_textures(const struct pipe_opengpu_screen *screen);
+int pipe_opengpu_screen_native_vertex_textures(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_fragment_sampler_arrays(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_interleaved_multisample(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_native_packed_stencil(const struct pipe_opengpu_screen *screen);

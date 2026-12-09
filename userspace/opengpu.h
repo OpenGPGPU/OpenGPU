@@ -31,6 +31,7 @@ int opengpu_driver_features(int fd, uint64_t *value);
 int opengpu_context_reset_supported(int fd);
 int opengpu_context_reset_status(int fd, uint32_t context_id);
 int opengpu_native_layout(int fd, uint64_t *value);
+int opengpu_native_vertex_textures_supported(int fd);
 struct opengpu_line_width_range;
 int opengpu_native_raster_line_width(int fd, struct opengpu_line_width_range *range);
 /* Read the complete frozen GNC block. Reject any nonzero upper word and leave

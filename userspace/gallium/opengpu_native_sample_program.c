@@ -84,7 +84,8 @@ static int compile_fragment(const void *fs,unsigned words,unsigned version,bool 
 }
 
 static struct opengpu_native_sample_program *sample_program_create(struct pipe_context *pipe,
-    const void *vs,const void *fs,bool direct_textures,const struct opengpu_native_tess_texture_link *arrays)
+    const void *vs,const void *fs,bool direct_textures,const struct opengpu_native_tess_texture_link *arrays,
+    bool allow_vertex_textures)
 {
     struct opengpu_native_sample_runtime r;unsigned id;
     if(!vs||!fs){errno=EINVAL;return NULL;}
@@ -103,7 +104,7 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
     program->context=pipe;
     const bool fragment_textures=can_sample && sampled.samplers.used;
     if(static_sample&&!sampled.center_varyings){
-        program->sample=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&sampled,direct_textures);
+        program->sample=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&sampled,allow_vertex_textures);
         if(!program->sample)goto fail;
         return program;
     }
@@ -116,11 +117,11 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
             errno=ENOTSUP;
             goto fail;
         }
-        program->sample_with_center_inputs=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&centered,direct_textures);
+        program->sample_with_center_inputs=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&centered,allow_vertex_textures);
         if(!program->sample_with_center_inputs)goto fail;
     }else{
         if (!fragment_textures)
-            program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,NULL,direct_textures);
+            program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,NULL,allow_vertex_textures);
         if(!program->pixel&&(fragment_textures||errno==ENOTSUP)){
             struct opengpu_native_ordinary_fragment pixel;
             bool compiled=!compile_fragment(fs,fs_words,OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,
@@ -130,7 +131,7 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
                     interpolation,0,direct_textures,arrays,&pixel) &&
                     pixel.program.metadata.writes_sample_mask;
             if(compiled) {
-                program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&pixel,direct_textures);
+                program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&pixel,allow_vertex_textures);
             } else
                 errno = ENOTSUP;
         }
@@ -142,7 +143,7 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
         struct opengpu_native_sample_variant *variant=malloc(sizeof(*variant)+bytes);
         if(!variant)goto fail;
         variant->fragment=sampled;
-        variant->allow_vertex_textures=direct_textures;
+        variant->allow_vertex_textures=allow_vertex_textures;
         memcpy(variant->vertex_tokens,vs,bytes);
         program->pending_sample=variant;
     }
@@ -154,13 +155,13 @@ fail:
 struct opengpu_native_sample_program *opengpu_native_sample_program_create(struct pipe_context *pipe,
     const void *vs,const void *fs)
 {
-    return sample_program_create(pipe,vs,fs,false,NULL);
+    return sample_program_create(pipe,vs,fs,false,NULL,false);
 }
 
 struct opengpu_native_sample_program *opengpu_native_sample_program_create_textured(struct pipe_context *pipe,
-    const void *vs,const void *fs,const struct opengpu_native_tess_texture_link *arrays)
+    const void *vs,const void *fs,const struct opengpu_native_tess_texture_link *arrays,bool allow_vertex_textures)
 {
-    return sample_program_create(pipe,vs,fs,true,arrays);
+    return sample_program_create(pipe,vs,fs,true,arrays,allow_vertex_textures);
 }
 
 static bool dynamic_sample_rate(struct pipe_context *pipe,unsigned sample_mode)

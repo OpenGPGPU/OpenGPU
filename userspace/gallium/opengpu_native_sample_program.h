@@ -12,7 +12,7 @@ struct opengpu_native_sample_program;
 struct opengpu_native_tess_texture_link;
 struct opengpu_native_sample_program *opengpu_native_sample_program_create(struct pipe_context *,const void *,const void *);
 struct opengpu_native_sample_program *opengpu_native_sample_program_create_textured(struct pipe_context *,
-    const void *,const void *,const struct opengpu_native_tess_texture_link *);
+    const void *,const void *,const struct opengpu_native_tess_texture_link *, bool allow_vertex_textures);
 void opengpu_native_sample_program_destroy(struct opengpu_native_sample_program *);
 /* Capture the code selected by the bound Gallium minimum for this raster
  * sample mode. The program and context own the views through submission. */

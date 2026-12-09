@@ -26,6 +26,7 @@
 #include "opengpu_compute_counter_source.h"
 #include "opengpu_compute_indirect_source.h"
 #include "opengpu_compute_image_descriptor.h"
+#include "opengpu_native_sample_transport_features.h"
 #include "opengpu_storage_descriptor.h"
 #include "opengpu_storage_slot.h"
 #include "opengpu_device.h"
@@ -449,6 +450,11 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
         break;
     case OPENGPU_PARAM_CONTEXT_RESET_SUPPORT:
         args->value = !!(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET);
+        break;
+    case OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES:
+        args->value = gpu->mmu.enabled && gpu->hw.native_sample_transport &&
+            gpu->hw.native_layered_transport && gpu->hw.native_descriptor_preflight &&
+            gpu->hw.native_sources.available && opengpu_native_sample_center_coverage(&gpu->hw.native_sources);
         break;
     case OPENGPU_PARAM_SHADER_CONFIG:
         args->value = gpu->hw.shader_config;

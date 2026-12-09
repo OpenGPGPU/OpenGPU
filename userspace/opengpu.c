@@ -58,6 +58,12 @@ int opengpu_context_reset_supported(int fd)
     return ioctl(fd, DRM_IOCTL_OPENGPU_GET_PARAM, &param) == 0 && param.value == 1;
 }
 
+int opengpu_native_vertex_textures_supported(int fd)
+{
+    struct drm_opengpu_param param = {.param = OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES};
+    return ioctl(fd, DRM_IOCTL_OPENGPU_GET_PARAM, &param) == 0 && param.value == 1;
+}
+
 int opengpu_context_reset_status(int fd, uint32_t context_id)
 {
     struct drm_opengpu_context_reset request = {.context_id = context_id};

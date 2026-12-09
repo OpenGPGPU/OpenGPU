@@ -46,6 +46,7 @@ struct pipe_opengpu_screen {
     uint64_t caps;
     uint64_t driver_features;
     bool reset_status_query;
+    bool native_vertex_textures;
     uint32_t shader_config;
     struct pipe_opengpu_resource *resources;
     struct pipe_opengpu_context *orphans;
@@ -170,6 +171,11 @@ static struct pipe_opengpu_screen *screen_from_fd(int fd)
         screen->reset_status_query = opengpu_context_reset_supported(fd);
         errno = saved;
     }
+    if (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES) {
+        const int saved = errno;
+        screen->native_vertex_textures = opengpu_native_vertex_textures_supported(fd);
+        errno = saved;
+    }
     screen->fd = fd;
     return screen;
 }
@@ -274,6 +280,11 @@ int pipe_opengpu_screen_native_compressed_textures(const struct pipe_opengpu_scr
 int pipe_opengpu_screen_native_fragment_textures(const struct pipe_opengpu_screen *screen)
 {
     return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_NATIVE_FRAGMENT_TEXTURES);
+}
+
+int pipe_opengpu_screen_native_vertex_textures(const struct pipe_opengpu_screen *screen)
+{
+    return screen && screen->native_vertex_textures;
 }
 
 int pipe_opengpu_screen_native_fragment_sampler_arrays(const struct pipe_opengpu_screen *screen)

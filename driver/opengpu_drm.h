@@ -217,6 +217,8 @@ struct drm_opengpu_param {
 #define OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH 9u
 /* One when the driver can report per-context reset notifications. */
 #define OPENGPU_PARAM_CONTEXT_RESET_SUPPORT 10u
+/* One when layered draw submissions accept direct vertex texture bindings. */
+#define OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES 11u
 /* Eight individually queried, validated GNC words. Upper value bits are zero;
  * all return zero until DRIVER_FEATURE_NATIVE_BINNED is available. */
 #define OPENGPU_PARAM_NATIVE_CAPS_BASE 0x100u
@@ -871,7 +873,8 @@ struct drm_opengpu_submit_native_binned {
     /* Version 1: both zero. Versions 2 through 4: reserved[0] points to a
      * drm_opengpu_native_completion_view (24 bytes) for exact writable GNY2.
      * Version 3: reserved[1] points to drm_opengpu_joint_texture_bindings,
-     * restricted to direct fragment slots on an ordinary layered draw.
+     * with direct fragment slots and, if discovered, direct vertex slots
+     * for an ordinary layered draw.
      * Version 4: reserved[1] points to drm_opengpu_native_layered_feedback.
      * The feedback object belongs to context_id and must be active. */
     __aligned_u64 reserved[2];

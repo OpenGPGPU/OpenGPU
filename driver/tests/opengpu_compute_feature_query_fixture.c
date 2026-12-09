@@ -7,6 +7,7 @@
 #include "gpu_abi.h"
 #include "opengpu_compute_resource_abi.h"
 #include "opengpu_compute_features.h"
+#include "opengpu_native_sample_transport_features.h"
 #include "opengpu_tessellation_joint_host.h"
 #include "opengpu_visibility_query_abi.h"
 struct opengpu_device { struct { bool clip_depth,sampler_nearest,pixel_center,sampler_axis_wrap,sampler_biased_clamp,sampler_mirrored_repeat,viewport,depth_range,constant_blend,compute_texture_transport,compute_storage_transport,compute_image_transport,compute_counter_transport,compute_uniform_transport,compute_indirect_transport; u32 capabilities,shader_config,compute_resource_flags,native_raster_line_width; struct opengpu_compute_local_limits compute_local_limits; struct opengpu_compute_shared_limits compute_shared_limits;
@@ -61,6 +62,25 @@ int main(void)
     gpu.hw.native_descriptor_preflight = false;
     gpu.hw.native_fragment_sampler_arrays = false;
     gpu.hw.native_interleaved_multisample = false;
+    {
+        struct drm_opengpu_param vertex = {.param = OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES, .value = ~0ull};
+        assert(!opengpu_compute_get_param_ioctl(&drm, &vertex, &file) && !vertex.value);
+        gpu.mmu.enabled = true;
+        gpu.hw.native_sources.available = true;
+        gpu.hw.native_layered_transport = true;
+        gpu.hw.native_sample_transport = true;
+        gpu.hw.native_descriptor_preflight = true;
+        gpu.hw.native_sources.sample_words[0] = OPENGPU_NATIVE_SAMPLE_TRANSPORT_RASTER_MASK_MAGIC;
+        assert(!opengpu_compute_get_param_ioctl(&drm, &vertex, &file) && !vertex.value);
+        gpu.hw.native_sources.sample_words[0] = OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC;
+        assert(!opengpu_compute_get_param_ioctl(&drm, &vertex, &file) && vertex.value == 1);
+        gpu.hw.native_descriptor_preflight = false;
+        assert(!opengpu_compute_get_param_ioctl(&drm, &vertex, &file) && !vertex.value);
+        gpu.hw.native_sample_transport = false;
+        gpu.hw.native_layered_transport = false;
+        gpu.hw.native_sources = (struct opengpu_native_source_limits){0};
+        gpu.mmu.enabled = false;
+    }
     gpu.hw.capabilities = GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_PROTECTED_VM_STATE;
     gpu.hw.compute_texture_transport = true;
     gpu.hw.compute_resource_flags = OPENGPU_COMPUTE_RESOURCE_TEXTURE_COMMANDS |
