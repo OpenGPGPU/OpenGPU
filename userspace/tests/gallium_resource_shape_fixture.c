@@ -12,7 +12,7 @@ static unsigned allocations;
 static unsigned buffer_allocations, image_allocations, linear_allocations;
 static unsigned fd_exports;
 static int typed_images;
-static bool compute_multisample, native_gather;
+static bool compute_multisample, native_gather, native_interleaved_multisample;
 static bool compressed_textures, fragment_textures, fp32_filtering, vertex_feedback;
 static struct pipe_opengpu_resource backing;
 struct pipe_opengpu_resource *pipe_opengpu_resource_create(struct pipe_opengpu_screen *s, uint32_t bytes)
@@ -58,7 +58,7 @@ int pipe_opengpu_screen_native_compressed_textures(const struct pipe_opengpu_scr
 int pipe_opengpu_screen_native_fragment_textures(const struct pipe_opengpu_screen *s)
 { (void)s; return fragment_textures; }
 int pipe_opengpu_screen_native_interleaved_multisample(const struct pipe_opengpu_screen *s)
-{ (void)s; return 0; }
+{ (void)s; return native_interleaved_multisample; }
 int pipe_opengpu_screen_native_fixed_depth_filtering(const struct pipe_opengpu_screen *s)
 { (void)s; return 0; }
 int pipe_opengpu_screen_native_texture_gather(const struct pipe_opengpu_screen *s)
@@ -120,6 +120,25 @@ static void check_native_gather_caps(void)
     screen.sample_frame.width = 0;
     assert(!screen_get_param(&screen.base, PIPE_CAP_MAX_TEXTURE_GATHER_COMPONENTS));
     fragment_textures = native_gather = false;
+}
+
+static void check_public_multisample_texture_cap(void)
+{
+    struct opengpu_screen screen = {
+        .sample_frame = {.width = 640, .samples = 4},
+        .joint_frame = {.width = 640, .samples = 4},
+        .joint_textures = true,
+    };
+    fragment_textures = true;
+    assert(!screen_get_param(&screen.base, PIPE_CAP_TEXTURE_MULTISAMPLE));
+    native_interleaved_multisample = true;
+    assert(screen_get_param(&screen.base, PIPE_CAP_TEXTURE_MULTISAMPLE));
+    screen.joint_frame.samples = 1;
+    assert(!screen_get_param(&screen.base, PIPE_CAP_TEXTURE_MULTISAMPLE));
+    screen.joint_frame.samples = 4;
+    screen.sample_frame.samples = 1;
+    assert(!screen_get_param(&screen.base, PIPE_CAP_TEXTURE_MULTISAMPLE));
+    fragment_textures = native_interleaved_multisample = false;
 }
 
 static void check_graphics_resource_limits(void)
@@ -410,6 +429,7 @@ int main(void)
     struct winsys_handle wh={0};
     uint64_t value;
     check_native_gather_caps();
+    check_public_multisample_texture_cap();
     check_graphics_resource_limits();
     assert(screen_get_param(&screen.base, PIPE_CAP_MAX_RENDER_TARGETS)==1);
     assert(screen_get_param(&screen.base, PIPE_CAP_CLEAR_SCISSORED)==1);
