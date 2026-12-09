@@ -160,7 +160,8 @@ static int sources(unsigned op, bool v2, bool fragment_interpolation, bool ordin
     switch (op) {
     case TGSI_OPCODE_END: return 0;
     case TGSI_OPCODE_MOV: return 1;
-    case TGSI_OPCODE_U2F: case TGSI_OPCODE_I2F: return 1;
+    case TGSI_OPCODE_U2F: case TGSI_OPCODE_I2F:
+    case TGSI_OPCODE_F2U: case TGSI_OPCODE_F2I: return 1;
     case TGSI_OPCODE_INTERP_CENTROID: return v2 ? 1 : -1;
     case TGSI_OPCODE_INTERP_SAMPLE: case TGSI_OPCODE_INTERP_OFFSET:
         return fragment_interpolation ? 2 : -1;
@@ -169,12 +170,8 @@ static int sources(unsigned op, bool v2, bool fragment_interpolation, bool ordin
     case TGSI_OPCODE_UADD: case TGSI_OPCODE_UMIN: case TGSI_OPCODE_UMUL: case TGSI_OPCODE_XOR:
     case TGSI_OPCODE_IMUL_HI: case TGSI_OPCODE_UMUL_HI:
     case TGSI_OPCODE_AND: case TGSI_OPCODE_OR: case TGSI_OPCODE_SHL: case TGSI_OPCODE_USHR: return 2;
-    default:
-        if(v2){
-            if(op==TGSI_OPCODE_F2U||op==TGSI_OPCODE_F2I)return 1;
-            if(op==TGSI_OPCODE_ISHR)return 2;
-        }
-        return -1;
+    case TGSI_OPCODE_ISHR: return v2 ? 2 : -1;
+    default: return -1;
     }
 }
 static bool exact_fragment_operation(unsigned op)
@@ -185,6 +182,20 @@ static bool exact_fragment_operation(unsigned op)
     case TGSI_OPCODE_MUL:
     case TGSI_OPCODE_MAD:
     case TGSI_OPCODE_FMA:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool float_source_modifiers(unsigned op)
+{
+    switch (op) {
+    case TGSI_OPCODE_MOV:
+    case TGSI_OPCODE_ADD: case TGSI_OPCODE_MUL: case TGSI_OPCODE_MAX:
+    case TGSI_OPCODE_MAD: case TGSI_OPCODE_FMA:
+    case TGSI_OPCODE_FSEQ: case TGSI_OPCODE_FSNE: case TGSI_OPCODE_FSLT: case TGSI_OPCODE_FSGE:
+    case TGSI_OPCODE_F2U: case TGSI_OPCODE_F2I:
         return true;
     default:
         return false;
@@ -314,7 +325,8 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
             for (unsigned k = 0; k < i.NumSrcRegs; k++) {
                 struct tgsi_src_register s; if (q >= pos + n) return -1;
                 memcpy(&s, t + q++, 4);
-                if (!conditional_discard && (s.Absolute || s.Negate)) return -1;
+                if ((s.Absolute || s.Negate) && !conditional_discard && !float_source_modifiers(i.Opcode))
+                    return -1;
                 if (s.Indirect) {
                     struct tgsi_ind_register index;
                     const bool sampler = texture && k + 1 == i.NumSrcRegs && s.File == TGSI_FILE_SAMPLER;
@@ -632,15 +644,28 @@ static int source(struct build *b, const struct tgsi_full_src_register *s, unsig
 static unsigned alu_source(struct build *b, const struct tgsi_full_src_register *s,
     unsigned channel, unsigned scratch, bool centroid)
 {
+    unsigned reg = scratch;
     if ((b->geometry_pixel_mask || (b->tessellation_vertex && b->texture)) &&
         s->Register.File == TGSI_FILE_TEMPORARY) {
         /* ALU results stay in scratch until all source channels have been read. */
         const int i = s->Register.Index;
         if (i < 0 || i >= 32)
             return 0;
-        return b->temp[i][source_component(&s->Register, channel)];
+        reg = b->temp[i][source_component(&s->Register, channel)];
+        if (!reg)
+            return 0;
+    } else if (source(b, s, channel, scratch, centroid)) {
+        return 0;
     }
-    return source(b, s, channel, scratch, centroid) ? 0 : scratch;
+    if (s->Register.Absolute) {
+        word(b, vec(0x0a, 1, scratch, reg, reg)); /* vfsgnjx clears the sign bit. */
+        reg = scratch;
+    }
+    if (s->Register.Negate) {
+        word(b, vec(0x09, 1, scratch, reg, reg)); /* vfsgnjn flips the sign bit. */
+        reg = scratch;
+    }
+    return reg;
 }
 
 static int interpolation_source(struct build *b, const struct tgsi_src_register *s,
@@ -1009,13 +1034,14 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in, 
     case TGSI_OPCODE_USHR: fn = 0x28; break;
     case TGSI_OPCODE_U2F: convert = 2; break;
     case TGSI_OPCODE_I2F: convert = 3; break;
+    case TGSI_OPCODE_F2U: convert = 6; break;
+    case TGSI_OPCODE_F2I: convert = 7; break;
+    case TGSI_OPCODE_ISHR:
+        if (!b->v2) return -1;
+        fn = 0x29;
+        break;
     default:
-        if (compare.function) break;
-        if(!b->v2)return -1;
-        switch(op){
-        case TGSI_OPCODE_F2U:convert=6;break;case TGSI_OPCODE_F2I:convert=7;break;
-        case TGSI_OPCODE_ISHR:fn=0x29;break;default:return -1;
-        }
+        if (!compare.function) return -1;
     }
     if(b->v2&&dst->File==TGSI_FILE_OUTPUT){
         if((b->output_kind[i]==TGSI_SEMANTIC_POSITION&&mask!=4)||
@@ -1028,7 +1054,8 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in, 
             if(interpolation_source(b,&in->Src[0].Register,c,22+c,interpolation))return -1;
             continue;
         }
-        if ((b->geometry_vertex || b->geometry_pixel_mask) && op == TGSI_OPCODE_MOV) {
+        if ((b->geometry_vertex || b->geometry_pixel_mask) && op == TGSI_OPCODE_MOV &&
+            !in->Src[0].Register.Absolute && !in->Src[0].Register.Negate) {
             if (source(b, &in->Src[0], c, 22 + c, false)) return -1;
             continue;
         }
@@ -1060,10 +1087,12 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in, 
             if(source(b,&in->Src[1],c,27,false)||source(b,&in->Src[2],c,28,false))return -1;
             copy(b,22+c,28);word(b,vec(0x19,3,0,0,first));word(b,vec(23,0,22+c,27,28)&~(1u<<25));
         }else if(op==TGSI_OPCODE_MAD || op==TGSI_OPCODE_FMA){
-            if(source(b,&in->Src[1],c,27,false)||source(b,&in->Src[2],c,28,false))return -1;
+            const unsigned second = alu_source(b, &in->Src[1], c, 27, false);
+            const unsigned third = alu_source(b, &in->Src[2], c, 28, false);
+            if (!second || !third) return -1;
             /* Mesa's NIR-to-TGSI path encodes fused ffma as MAD. */
-            copy(b, 22 + c, 28);
-            word(b, vec(0x2c, 1, 22 + c, 27, first));
+            copy(b, 22 + c, third);
+            word(b, vec(0x2c, 1, 22 + c, second, first));
         }else if(convert!=99)word(b,vec(0x12,1,22+c,convert,first));
         else {
             const unsigned second = alu_source(b, &in->Src[1], c, 27, false);
