@@ -28,6 +28,8 @@
 #include <stdio.h>
 #include <string.h>
 
+enum { OPENGPU_MAX_TEXTURE_2D_SIZE = 2048 };
+
 struct opengpu_screen {
     struct pipe_screen base;
     struct pipe_opengpu_screen *gpu;
@@ -149,6 +151,20 @@ static const struct opengpu_native_frame_limits *native_attachment_limits(struct
         return &gpu->sample_frame;
     return joint_render_target_format(format) >= 0 ? opengpu_screen_joint_frame_limits(screen) : NULL;
 }
+
+static bool screen_attachmentless_samples(struct pipe_screen *screen, unsigned samples)
+{
+    if (!opengpu_screen_fragment_textures(screen))
+        return false;
+    /* Mesa derives the advertised framebuffer extent from the 2D texture limit. */
+    const struct opengpu_native_tile_request request = {
+        .width = OPENGPU_MAX_TEXTURE_2D_SIZE,
+        .height = OPENGPU_MAX_TEXTURE_2D_SIZE,
+        .samples = samples,
+    };
+    struct opengpu_native_tile_layout layout;
+    return !opengpu_native_tile_plan_joint(&request, &oscreen(screen)->sample_frame, &layout);
+}
 #endif
 
 static void screen_destroy(struct pipe_screen *screen)
@@ -229,6 +245,8 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         if (param == PIPE_CAP_MAX_TEXTURE_GATHER_COMPONENTS)
             return 4;
         return param == PIPE_CAP_MIN_TEXTURE_GATHER_OFFSET ? -8 : 7;
+    case PIPE_CAP_FRAMEBUFFER_NO_ATTACHMENT:
+        return screen_attachmentless_samples(screen, 1);
     case PIPE_CAP_OCCLUSION_QUERY:
     case PIPE_CAP_CONDITIONAL_RENDER:
         return opengpu_screen_sample_runtime(screen) &&
@@ -298,7 +316,7 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
          * never reaches the rasterizer. */
         return 1;
     case PIPE_CAP_MAX_TEXTURE_2D_SIZE:
-        return 2048;
+        return OPENGPU_MAX_TEXTURE_2D_SIZE;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     case PIPE_CAP_MAX_TEXTURE_ARRAY_LAYERS:
         return opengpu_screen_fragment_textures(screen) ? OPENGPU_GALLIUM_TEXTURE_ARRAY_LAYERS : 0;
@@ -573,6 +591,9 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
 {
     (void)screen;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (format == PIPE_FORMAT_NONE)
+        return target == PIPE_TEXTURE_2D && bindings == PIPE_BIND_RENDER_TARGET &&
+            sample_count == storage_sample_count && screen_attachmentless_samples(screen, sample_count);
     if (format == PIPE_FORMAT_R32G32B32A32_FLOAT && (bindings & PIPE_BIND_BLENDABLE)) {
         /* Mesa uses this extra query bit to decide whether to expose EXT_float_blend. */
         if (!opengpu_screen_sample_runtime(screen) ||

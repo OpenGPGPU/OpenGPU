@@ -156,6 +156,13 @@ static void frames(void)
     }
     r.attachmentless_layers = 257;
     frame_reject(&r);
+    /* Check the advertised extent and layer limit together without rendering a large frame. */
+    r.attachmentless_layers = 256;
+    r.frame.width = 2048;
+    r.frame.height = 2048;
+    assert(!opengpu_native_sample_frame_encode(&r, &out));
+    assert(out.frame.words[OPENGPU_NATIVE_LAYERED_FRAME_LAYERED_LAYERS_WORD] == 256);
+    assert(out.tile.tile_count == 16384u);
     r=request(4,4,4);
     r.frame.tile_log2=4;frame_reject(&r);r.frame.tile_log2=0;
     r.source_pitch[0]=UINT64_C(1)<<32;
