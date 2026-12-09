@@ -1063,10 +1063,11 @@ change, the combined profile caused the default context to report GLES 2.0.
 With the change it reports GLES 3.0 and keeps twelve uniform blocks per vertex
 and fragment stage with a 16 KiB block limit. Mesa observes 128 compute
 invocations per workgroup, four compute SSBOs, one compute atomic-counter
-buffer and four compute images. The GLSL feature level is 1.20. On this
-configuration Mesa's arrays-of-arrays, packing and integer-function flags
-are unset, as is attachmentless framebuffer support. Public GLES 3.1 and
-dispatch from that context remain pending.
+buffer and four compute images. With native attachmentless discovery,
+Mesa sets the framebuffer-without-attachments flag on the same profile.
+The GLSL feature level is 1.20 and the arrays-of-arrays, packing and
+integer-function flags remain unset. Public GLES 3.1 and dispatch from
+that context remain pending.
 
 Set `DUT` to the qualified GSS6/GJP6 build. The preflight reads its graphics
 and compute capabilities, builds the sanitizer-enabled pinned Mesa producer
