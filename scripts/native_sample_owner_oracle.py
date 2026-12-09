@@ -1157,13 +1157,16 @@ def verify_gallium_sampler_array(initial, returned, description, programs, captu
 
     root_va = field(state, sc, 'fragment.resources.address')
     root = struct.unpack('<32I', space.read(root_va, 128))
+    # Direct fragment snapshots extend through the highest bound slot.
+    binding_count = slots[-1] + 1
     bindings = root_va + 128
-    images = bindings + 16 * 64
-    samplers = images + 16 * 128
-    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 16) and
-            root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + 16 * 64, 0) and
+    images = bindings + binding_count * 64
+    samplers = images + binding_count * 128
+    samplers_limit = samplers + binding_count * 64
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, binding_count) and
+            root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers_limit, 0) and
             not any(root[18:]) and all(space.read(bindings + slot * 64, 64) == bytes(64)
-                                       for slot in range(16) if slot not in slots),
+                                       for slot in range(binding_count) if slot not in slots),
             'GXR1 array bounds or unbound slots changed')
     inputs = description['textures']
     require(len(inputs) == 2, 'missing original sampler array views')
