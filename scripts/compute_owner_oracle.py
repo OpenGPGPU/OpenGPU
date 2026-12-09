@@ -9,6 +9,7 @@ import mmap
 from pathlib import Path
 import struct
 from compute_owner_cases import (BITFIELD_CASES, BITFIELD_SCHEMA, CARRY_BORROW_SCHEMA, COMPUTE_LOOP_SCHEMAS, FP32_SCHEMA,
+    INTEGER_MINMAX_SCHEMA,
     HALF_PACKING_SCHEMA, INDEXED_UNIFORM_LOOP_CASE, LOOP_BARRIER_CASE,
     MASKED_STORAGE_LOOP_CASE, NESTED_LOOP_CASE, NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA,
     SHARED_BARRIER_MASK_CASE, STORAGE_LOOP_CASE,
@@ -305,22 +306,31 @@ def verify(initial, returned, description):
     if [(a, b) for a, b, _ in initial.ranges] != [(a, b) for a, b, _ in returned.ranges]:
         raise ValueError('DUT memory replaced original physical allocations')
     schema = description.get('schema')
-    if schema == CARRY_BORROW_SCHEMA:
+    if schema in (CARRY_BORROW_SCHEMA, INTEGER_MINMAX_SCHEMA):
         output = allocation_window(initial, description.get('output'), 8192, 0)
         source = allocation_window(initial, description.get('input'), 8192, 1)
         guard = struct.pack('<I', 0xdeadbeef)
         if abs(source - output) < 8192 or initial.read(output, 8192) != guard * 2048:
-            raise ValueError('carry and borrow need a distinct guard-initialized output')
+            raise ValueError('integer vector replay needs a distinct guard-initialized output')
         input_size = 16 * 4 * 4
         records = tuple(struct.iter_unpack('<4I', initial.read(source, input_size)))
         if len(set(records)) != 16 or initial.read(source + input_size, 8192 - input_size) != guard * (2048 - 64):
-            raise ValueError('carry and borrow input records or guards differ')
+            raise ValueError('integer vector input records or guards differ')
+
+        def signed_word(word):
+            return word if word < 0x80000000 else word - (1 << 32)
+
         expected = bytearray()
         for ax, ay, bx, by in records:
-            sums = ax + bx, ay + by
-            expected.extend(struct.pack('<8I', *(value & 0xffffffff for value in sums),
-                                        *(value >> 32 for value in sums),
-                                        (ax - bx) & 0xffffffff, (ay - by) & 0xffffffff, ax < bx, ay < by))
+            if schema == CARRY_BORROW_SCHEMA:
+                sums = ax + bx, ay + by
+                words = (*(value & 0xffffffff for value in sums), *(value >> 32 for value in sums),
+                         (ax - bx) & 0xffffffff, (ay - by) & 0xffffffff, ax < bx, ay < by)
+            else:
+                words = (min(ax, bx), min(ay, by), max(ax, bx), max(ay, by),
+                         min(ax, bx, key=signed_word), min(ay, by, key=signed_word),
+                         max(ax, bx, key=signed_word), max(ay, by, key=signed_word))
+            expected.extend(struct.pack('<8I', *words))
         verify_byte_changes(initial, returned, [(output, expected)])
         return
     if schema == BITFIELD_SCHEMA:

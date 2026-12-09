@@ -32,7 +32,7 @@ static struct {void *data;uint64_t bytes;unsigned maps,closed;} bos[512];
 static unsigned next_bo=1,next_sync=1,submitted,retired;
 static const char *directory;
 static const char *loop_case;
-static bool fp32_case, half_packing_case, carry_borrow_case;
+static bool fp32_case, half_packing_case, carry_borrow_case, minmax_case;
 static const char *normalized_packing_case;
 static const char *bitfield_case;
 static int storage_loop_case,dynamic_loop_case,loop_barrier_case,indexed_uniform_loop_case;
@@ -425,13 +425,15 @@ static void write_oracle(void)
   fputs(",\"output\":",f);
   source_window(f,output_handles[0],0,8192,0);
   fputs("}\n",f);
- }else if(indirect_draw_args || fp32_case || half_packing_case || normalized_packing_case || bitfield_case || carry_borrow_case){
+ }else if(indirect_draw_args || fp32_case || half_packing_case || normalized_packing_case || bitfield_case ||
+          carry_borrow_case || minmax_case){
   fprintf(f,"{\"schema\":\"opengpu-compute-%s-oracle-v1\",\"output\":",
+      minmax_case?"integer-minmax":
       carry_borrow_case?"integer-carry-borrow":
       bitfield_case?"bitfield":normalized_packing_case?"normalized-packing":half_packing_case?"half-packing":
       fp32_case?"fp32-arithmetic":"indirect-draw-args");
   source_window(f,output_handles[0],0,8192,0);
-  if(half_packing_case || normalized_packing_case || bitfield_case || carry_borrow_case){
+  if(half_packing_case || normalized_packing_case || bitfield_case || carry_borrow_case || minmax_case){
    fputs(",\"input\":",f);
    source_window(f,output_handles[1],0,8192,1);
   }
@@ -466,7 +468,9 @@ int main(int argc,char **argv)
     !strcmp(argv[4],"bitfield-find-msb"))
   bitfield_case=argv[4];
  carry_borrow_case=!strcmp(argv[4],"integer-carry-borrow");
- const bool word_input_case=half_packing_case || normalized_packing_case || bitfield_case || carry_borrow_case;
+ minmax_case=!strcmp(argv[4],"integer-minmax");
+ const bool word_input_case=half_packing_case || normalized_packing_case || bitfield_case ||
+                           carry_borrow_case || minmax_case;
  p12_combined_coexist=!strcmp(argv[4],"p12-combined-coexist");
  storage_parse_case(argv[4]);publication_parse_case(argv[4]);
  image_publication_parse_case(argv[4]);texture_publication_parse_case(argv[4]);
@@ -687,7 +691,7 @@ int main(int argc,char **argv)
   void *input=pipe_opengpu_resource_map(opengpu_resource(output[1])->gpu);
   memcpy(input,inputs,sizeof(inputs));
  }
- if(carry_borrow_case){
+ if(carry_borrow_case || minmax_case){
   const uint32_t inputs[16][4]={
    {0,0xffffffff,1,1}, {0xffffffff,0,0xffffffff,0},
    {0x80000000,0x7fffffff,0x80000000,0x80000000}, {1,2,2,1},
