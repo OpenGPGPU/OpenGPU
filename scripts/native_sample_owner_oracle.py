@@ -1149,6 +1149,23 @@ def verify_gallium_bitfields(initial, returned, description, programs, capture_d
                                          pixels=row * 4)
 
 
+def verify_gallium_sampler_index(initial, description, space, writable, address, selector):
+    view = description['fragmentDefault']
+    source, allocation = original_gem(initial, view['allocation'])
+    size, offset = uint(view['bytes']), uint(view['offset'])
+    require(size == 16 and offset + size <= allocation, 'wrong original sampler-index uniform extent')
+    source += offset
+    ident = GALLIUM_SAMPLE_IDENTITY
+    uniforms = struct.unpack('<16I', space.read(address, 64))
+    require(uniforms[:13] == (0x47555201, 64, 1, *ident, 1, 0, 0, 0, 0, 0, 0) and uniforms[14:] == (1, 0),
+            'wrong fragment sampler-index uniform root')
+    private = gl_uniform_snapshot(space, uniforms[13], 31, 1, size)
+    data = initial.read(source, size)
+    require(data[:4] == struct.pack('<I', selector) and initial.read(private, size) == data and private != source and
+            all(b <= base or a >= base + size for base in (source, private) for a, b in writable),
+            'protected sampler index differs from the original readonly uniform')
+
+
 def verify_gallium_sampler_array(initial, returned, description, programs, capture_data, observed_profile,
                                  *, owner_profile, index, nested=False):
     slots = (6, 9) if nested else (0, 15)
@@ -1177,21 +1194,9 @@ def verify_gallium_sampler_array(initial, returned, description, programs, captu
                 for word, in struct.iter_unpack('<I', programs[1])),
             'original fragment code has no native vector sampler selection')
 
-    view = description['fragmentDefault']
-    source, allocation = original_gem(initial, view['allocation'])
-    size, offset = uint(view['bytes']), uint(view['offset'])
-    require(size == 16 and offset + size <= allocation, 'wrong original sampler-index uniform extent')
-    source += offset
+    verify_gallium_sampler_index(initial, description, space, writable,
+                                 field(state, sc, 'fragment.uniforms.address'), selector)
     ident = GALLIUM_SAMPLE_IDENTITY
-    uniforms = struct.unpack('<16I', space.read(field(state, sc, 'fragment.uniforms.address'), 64))
-    require(uniforms[:13] == (0x47555201, 64, 1, *ident, 1, 0, 0, 0, 0, 0, 0) and uniforms[14:] == (1, 0),
-            'wrong fragment sampler-index uniform root')
-    private = gl_uniform_snapshot(space, uniforms[13], 31, 1, size)
-    data = initial.read(source, size)
-    require(data[:4] == struct.pack('<I', selector) and initial.read(private, size) == data and private != source and
-            all(b <= base or a >= base + size for base in (source, private) for a, b in writable),
-            'protected sampler index differs from the original readonly uniform')
-
     root_va = field(state, sc, 'fragment.resources.address')
     root = struct.unpack('<32I', space.read(root_va, 128))
     # Direct fragment snapshots extend through the highest bound slot.
@@ -1252,53 +1257,75 @@ def verify_gallium_special_textures(initial, returned, description, programs, ca
     verify_gallium_draw_inputs(initial, description, programs, space, writable, vertex,
                                field(state, sc, 'fragment.shaderPc'), triangle)
     functions = {word >> 26 for word, in struct.iter_unpack('<I', programs[1]) if word & 0x0200007f == 0x0200002b}
-    require(({5} if packed_stencil else {4, 5, 28, 29}) <= functions,
+    require(({5} if packed_stencil else {4, 5, 6, 28, 29, 62}) <= functions,
             'original fragment code lost a special-texture operation')
+    if not packed_stencil:
+        require(field(state, sc, 'fragment.uniforms.version') == 1, 'missing original stencil array selector')
+        verify_gallium_sampler_index(initial, description, space, writable,
+                                     field(state, sc, 'fragment.uniforms.address'), 1)
 
     ident = GALLIUM_SAMPLE_IDENTITY
+    slots = (0, 1, 2, 3) if packed_stencil else (0, 1, 2, 5)
+    count = slots[-1] + 1
+    stride = 64 if packed_stencil else 128
     root_va = field(state, sc, 'fragment.resources.address')
     root = struct.unpack('<32I', space.read(root_va, 128))
     bindings = root_va + 128
-    images = bindings + 4 * 64
-    samplers = images + 4 * 128
-    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 4) and
-            root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + 4 * 64, 0) and
-            not any(root[18:]), 'wrong GXR1 bounds for the four special textures')
+    images = bindings + count * 64
+    samplers = images + count * 128
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, count) and
+            root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + count * stride, 0) and
+            not any(root[18:]) and all(space.read(bindings + slot * 64, 64) == bytes(64)
+                                       for slot in range(count) if slot not in slots),
+            'wrong GXR1 bounds or unbound slots for the four special textures')
     inputs = description['textures']
     require(len(inputs) == 4, 'missing original special-texture allocations')
 
-    # Descriptor targets are buffer, cube array, multisample array and stencil array.
-    # The final column identifies the source value used by each output channel.
     if packed_stencil:
         require(inputs[0] == inputs[1] and inputs[2] == inputs[3] and
                 inputs[0]['allocation'] != inputs[2]['allocation'],
                 'depth and stencil views did not share each original packed attachment')
         d24, d32 = struct.pack('<I', 0x40ffffff), struct.pack('<2I', 0x3f000000, 0xa5b6c7c0)
         layouts = (
-            (1, 52, 0, 2, 2, 2, 64, 128, 0, 0, 4, 128, 200, 196, d24),
-            (1, 93, 1, 2, 2, 2, 64, 128, 0, 0, 4, 128, 200, 196, d24),
-            (1, 53, 0, 2, 2, 2, 64, 128, 0, 0, 8, 128, 208, 200, d32),
-            (1, 94, 1, 2, 2, 2, 64, 128, 0, 0, 8, 128, 208, 200, d32),
+            (1, 52, 0, 2, 2, 2, 64, 128, 0, 0, 4, 128, 200, ((196, d24),)),
+            (1, 93, 1, 2, 2, 2, 64, 128, 0, 0, 4, 128, 200, ((196, d24),)),
+            (1, 53, 0, 2, 2, 2, 64, 128, 0, 0, 8, 128, 208, ((200, d32),)),
+            (1, 94, 1, 2, 2, 2, 64, 128, 0, 0, 8, 128, 208, ((200, d32),)),
         )
-        expected = (1, 64, .5, 192)
+        row = struct.pack('<4f', 1, 64, .5, 192) * 4
     else:
+        buffer_bytes = 65536 * 12
+        cube_last = (41 * 6 - 1) * 64
+        sample_layer = (255 - 1) * 512
+        sample_values = (2, 19, 36, 53)
         layouts = (
-            (5, 3, 0, 1, 1, 1, 0,   0, 0,   0, 4,  64,   8,   4, bytes((255, 0, 0, 255))),
-            (4, 3, 0, 1, 1, 2, 64, 64, 0,   0, 4, 384, 708, 384, bytes((0, 255, 0, 255))),
-            (7, 3, 0, 2, 2, 2, 64, 512, 4, 128, 4, 512, 968, 964, bytes((0, 0, 255, 255))),
-            (1, 64, 1, 4, 4, 2, 64, 256, 0,  0, 1, 256, 452, 448, bytes((44,))),
+            (5, 33, 0, 1, 1, 1, 0, 0, 0, 0, 12, 4092, buffer_bytes,
+             ((0, struct.pack('<3f', .25, 2, 3)), (buffer_bytes - 12, struct.pack('<3f', .75, 5, 6)))),
+            (4, 3, 0, 1, 1, 41, 64, 64, 0, 0, 4, 384, cube_last + 4,
+             ((cube_last, bytes((0, 255, 0, 255))),)),
+            (7, 22, 1, 2, 2, 255, 64, 512, 4, 128, 4, 512, sample_layer + 3 * 128 + 72,
+             tuple((sample_layer + sample * 128 + 68, bytes((0, 0, value, 255)))
+                   for sample, value in enumerate(sample_values))),
+            (1, 64, 1, 4, 4, 2, 64, 256, 0, 0, 1, 256, 452,
+             ((448, bytes((44, 45, 46, 47))),)),
         )
-        expected = (1, 1, 1, 44)
-    for slot, (view, layout) in enumerate(zip(inputs, layouts, strict=True)):
+        border = struct.unpack('<32I', space.read(samplers + 5 * stride, stride))
+        require(border[:11] == (0x47585302, 128, 1, *ident, 10, 0, 0, 3, 1) and
+                border[16:24] == (0, 0, 0, 0, 73, 0, 0, 0),
+                'stencil gather lost its unsigned border sampler')
+        require(space.read(samplers, stride) == bytes(stride), 'buffer view acquired a sampler record')
+        row = b''.join(struct.pack('<4f', value, 1, sample, stencil)
+                       for value, sample, stencil in zip((.25, .75, .25, .75), sample_values, (73, 44, 45, 46)))
+    for slot, view, layout in zip(slots, inputs, layouts, strict=True):
         (target, image_format, kind, width, height, layers, row_pitch, layer_pitch, samples, sample_pitch,
-         texel_bytes, offset, extent, selected, data) = layout
+         texel_bytes, offset, extent, source_texels) = layout
         binding = struct.unpack('<16I', space.read(bindings + slot * 64, 64))
-        require(binding == (0x47584201, 64, 1, *ident, 1, slot, slot, slot, kind, target, 0, 0, 0, 0),
+        require(binding == (0x47584201, 64, 1, *ident, 1, slot, slot, slot * (stride // 64), kind, target, 0, 0, 0, 0),
                 'wrong direct special-texture binding')
         image = struct.unpack('<32I', space.read(images + slot * 128, 128))
         base = image[15]
         level = struct.unpack('<32I', space.read(image[19], 128))
-        buffer_layout = (2, 8, 0) if target == 5 else (0, 0, 0)
+        buffer_layout = (extent // texel_bytes, extent, 0) if target == 5 else (0, 0, 0)
         require(image[:15] == (0x47584901, 128, 1, *ident, slot, target, image_format, 0, 0, width, height, 1, layers) and
                 image[16:18] == (base + extent, 0) and image[28:31] == buffer_layout and
                 level[:13] == (0x47584c01, 128, 1, *ident, 0, target, 0, base, base + extent, 0, base) and
@@ -1308,11 +1335,12 @@ def verify_gallium_special_textures(initial, returned, description, programs, ca
         physical, allocation = original_gem(initial, view['allocation'])
         require(uint(view['offset']) == offset and uint(view['bytes']) == extent and offset + extent <= allocation and
                 all(b <= physical or a >= physical + allocation for a, b in writable) and
-                space.physical(base, extent) == physical + offset and space.read(base + selected, len(data)) == data,
+                space.physical(base, extent) == physical + offset and
+                all(space.read(base + selected, len(data)) == data for selected, data in source_texels),
                 'special-texture binding lost its original read-only GEM range or texels')
 
-    verify_gallium_texture_output(initial, returned, description, command, space, job, get, vertex, writable,
-                                   expected)
+    verify_gallium_color_output(initial, returned, description, command, space, job, get, vertex, writable,
+        color_format=35, clear=struct.pack('<4f', .25, .5, .75, 1), pixels=row * 4)
     return command
 
 

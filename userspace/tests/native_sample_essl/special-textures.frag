@@ -4,14 +4,21 @@ precision highp int;
 
 layout(binding = 3) uniform highp samplerBuffer texelBuffer;
 layout(binding = 7) uniform highp samplerCubeArray cubeLayers;
-layout(binding = 11) uniform highp sampler2DMSArray sampleLayers;
-layout(binding = 15) uniform highp usampler2DArray stencilLayers;
+layout(binding = 11) uniform highp usampler2DMSArray sampleLayers;
+layout(binding = 15) uniform highp usampler2DArray stencilLayers[2][2];
+uniform uint selected;
 layout(location = 0) out vec4 color;
 
 void main()
 {
-    color = vec4(texelFetch(texelBuffer, 1).r,
-                 textureLod(cubeLayers, vec4(1.0, 0.0, 0.0, 1.0), 0.0).g,
-                 texelFetch(sampleLayers, ivec3(1, 1, 1), 3).b,
-                 float(textureGatherOffset(stencilLayers, vec3(0.375, 0.375, 1.0), ivec2(-1, 1)).x));
+    int column = int(gl_FragCoord.x);
+    int index = (column & 1) * (textureSize(texelBuffer) - 1);
+    float cube = float(textureSize(cubeLayers, 0).z - 1);
+    int layer = textureSize(sampleLayers).z - 1;
+    uvec4 stencil = textureGatherOffset(stencilLayers[selected & 1u][selected >> 1u],
+                                      vec3(0.375, 0.375, 1.0), ivec2(column - 2, 1));
+    color = vec4(texelFetch(texelBuffer, index).r,
+                 textureLod(cubeLayers, vec4(0.0, 0.0, -1.0, cube), 0.0).g,
+                 float(texelFetch(sampleLayers, ivec3(1, 1, layer), column).b),
+                 float(stencil.x));
 }
