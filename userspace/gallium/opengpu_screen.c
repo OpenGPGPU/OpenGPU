@@ -576,6 +576,14 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
                 storage_sample_count, bindings) &&
             opengpu_screen_joint_textures(screen) &&
             pipe_opengpu_screen_native_packed_stencil(oscreen(screen)->gpu);
+    const bool joint_textures = opengpu_screen_joint_textures(screen);
+    const bool compute_sampler = (bindings & PIPE_BIND_SAMPLER_VIEW) &&
+        !(bindings & ~(PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR)) &&
+        (target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY ||
+         target == PIPE_TEXTURE_CUBE || target == PIPE_TEXTURE_CUBE_ARRAY) &&
+        pipe_opengpu_screen_compute_gather(oscreen(screen)->gpu);
+    if (target == PIPE_TEXTURE_CUBE_ARRAY && !joint_textures && !compute_sampler)
+        return false;
     const bool fp32_depth = opengpu_fp32_depth_format(format);
     if (fp32_depth && (!opengpu_screen_fragment_textures(screen) ||
         !pipe_opengpu_screen_native_fp32_filtering(oscreen(screen)->gpu)))
@@ -595,12 +603,8 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
     if (sample_count > 1 &&
         opengpu_gallium_sampled_multisample_format(format, target, sample_count, storage_sample_count, bindings))
         return pipe_opengpu_screen_compute_multisample_textures(oscreen(screen)->gpu) ||
-            (opengpu_screen_joint_textures(screen) && sample_count <= opengpu_screen_joint_frame_limits(screen)->samples);
-    const bool compute_sampler = pipe_opengpu_screen_compute_gather(oscreen(screen)->gpu) &&
-        (bindings & PIPE_BIND_SAMPLER_VIEW) && !(bindings & ~(PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR)) &&
-        (target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY ||
-         target == PIPE_TEXTURE_CUBE || target == PIPE_TEXTURE_CUBE_ARRAY);
-    if ((compute_sampler || opengpu_screen_joint_textures(screen) || (opengpu_gallium_fragment_mip_format(format, target) &&
+            (joint_textures && sample_count <= opengpu_screen_joint_frame_limits(screen)->samples);
+    if ((compute_sampler || joint_textures || (opengpu_gallium_fragment_mip_format(format, target) &&
             opengpu_screen_fragment_textures(screen))) &&
         opengpu_gallium_sampled_mip_format(format, target, sample_count, storage_sample_count, bindings))
         return opengpu_gallium_compressed_sampler_format(format) < 0 ||

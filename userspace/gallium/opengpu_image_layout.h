@@ -35,7 +35,8 @@ static inline bool opengpu_gallium_texture_array_target(enum pipe_texture_target
 
 static inline bool opengpu_gallium_layer_attachment_target(enum pipe_texture_target target)
 {
-    return target == PIPE_TEXTURE_CUBE || opengpu_gallium_texture_array_target(target);
+    return target == PIPE_TEXTURE_CUBE || target == PIPE_TEXTURE_CUBE_ARRAY ||
+        opengpu_gallium_texture_array_target(target);
 }
 
 /* Transfers use texel coordinates. Interior edges align to complete blocks,
@@ -161,7 +162,7 @@ static inline bool opengpu_gallium_fragment_mip_format(enum pipe_format format, 
         opengpu_gallium_sample_only_color_mip_format(format);
     const bool depth = opengpu_gallium_depth_texture_format(format) >= 0;
     const bool rgba8 = format == PIPE_FORMAT_R8G8B8A8_UNORM;
-    if (opengpu_gallium_texture_array_target(target)) {
+    if (opengpu_gallium_texture_array_target(target) || target == PIPE_TEXTURE_CUBE_ARRAY) {
         const int native = opengpu_buffer_sampler_format(format);
         if (native >= 0 && opengpu_compute_texture_formats[native].kind)
             return true;
@@ -263,13 +264,10 @@ static inline bool opengpu_gallium_sampled_mip_format(enum pipe_format format,
     if (opengpu_gallium_compressed_sampler_format(format) >= 0)
         return target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY ||
             target == PIPE_TEXTURE_CUBE || target == PIPE_TEXTURE_CUBE_ARRAY;
-    return (target == PIPE_TEXTURE_CUBE_ARRAY && format == PIPE_FORMAT_R8G8B8A8_UNORM) ||
-        (target == PIPE_TEXTURE_2D && format == PIPE_FORMAT_R8G8B8A8_UINT) ||
+    return (target == PIPE_TEXTURE_2D && format == PIPE_FORMAT_R8G8B8A8_UINT) ||
         ((target == PIPE_TEXTURE_2D || target == PIPE_TEXTURE_2D_ARRAY) &&
             (format == PIPE_FORMAT_S8_UINT || format == PIPE_FORMAT_X24S8_UINT)) ||
-        opengpu_gallium_fragment_mip_format(format, target) ||
-        ((target == PIPE_TEXTURE_2D_ARRAY || target == PIPE_TEXTURE_CUBE_ARRAY) &&
-            format == PIPE_FORMAT_Z16_UNORM);
+        opengpu_gallium_fragment_mip_format(format, target);
 }
 
 static inline unsigned opengpu_gallium_sampled_mip_target(enum pipe_texture_target target)
