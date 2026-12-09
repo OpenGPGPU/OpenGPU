@@ -65,11 +65,14 @@ NORMALIZED_PACKING_FORMATS = {
     'pack-unorm4x8': (8, False), 'pack-snorm4x8': (8, True),
 }
 NORMALIZED_PACKING_SCHEMA = 'opengpu-compute-normalized-packing-oracle-v1'
+BITFIELD_CASES = ('bitfield-extract', 'bitfield-insert', 'bitfield-reverse-count',
+                  'bitfield-find-lsb', 'bitfield-find-msb')
+BITFIELD_SCHEMA = 'opengpu-compute-bitfield-oracle-v1'
 CASES = (LEGACY_CASES + COMPUTE_LOOP_CASES + COUNTER_CASES + IMAGE_CASES + STORAGE_ATOMIC_CASES +
          STORAGE_PUBLICATION_CASES + IMAGE_PUBLICATION_CASES + TEXTURE_PUBLICATION_CASES +
          COUNTER_PUBLICATION_CASES + SHARED_PUBLICATION_CASES + DMA_PUBLICATION_CASES +
          L1_PUBLICATION_CASES + GLOBAL_ATOMIC_CASES + P12_SHARED_CASES + P12_TEXTURE_CASES +
-         ('indirect-draw-args', FP32_CASE, HALF_PACKING_CASE, *NORMALIZED_PACKING_FORMATS))
+         ('indirect-draw-args', FP32_CASE, HALF_PACKING_CASE, *NORMALIZED_PACKING_FORMATS, *BITFIELD_CASES))
 
 
 def p12_shared_parameters(name):

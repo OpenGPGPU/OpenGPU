@@ -88,6 +88,41 @@ void main()
 ''')
 
 
+def write_bitfield_sources(out):
+    from compute_owner_cases import BITFIELD_CASES
+
+    expressions = {
+        'bitfield-extract': ('bitfieldExtract(words, offset, width)',
+                             'bitfieldExtract(ivec2(words), offset, width)'),
+        'bitfield-insert': ('bitfieldInsert(words, words.yx, offset, width)',
+                            'bitfieldInsert(ivec2(words), ivec2(words.yx), offset, width)'),
+        'bitfield-reverse-count': ('bitfieldReverse(words)', 'bitCount(ivec2(words))'),
+        'bitfield-find-lsb': ('findLSB(words)', 'findLSB(ivec2(words))'),
+        'bitfield-find-msb': ('findMSB(words)', 'findMSB(ivec2(words))'),
+    }
+    for case in BITFIELD_CASES:
+        lower, upper = expressions[case]
+        (out / f'{case}.comp').write_text(f'''#version 310 es
+precision highp int;
+layout(local_size_x=16) in;
+layout(std430, binding=0) writeonly buffer Output {{ uint words[]; }} result;
+layout(std430, binding=1) readonly buffer Input {{ uint words[]; }} sourceData;
+
+void main()
+{{
+    uint first = 4u * gl_LocalInvocationID.x;
+    uvec2 words = uvec2(sourceData.words[first], sourceData.words[first + 1u]);
+    int offset = int(sourceData.words[first + 2u]);
+    int width = int(sourceData.words[first + 3u]);
+    uvec4 values = uvec4(uvec2({lower}), uvec2({upper}));
+    result.words[first] = values.x;
+    result.words[first + 1u] = values.y;
+    result.words[first + 2u] = values.z;
+    result.words[first + 3u] = values.w;
+}}
+''')
+
+
 def write_sources(out):
     def prefix(local=(8, 4, 4)):
         return ("#version 310 es\nprecision highp int;\n"

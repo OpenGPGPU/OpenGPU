@@ -32,7 +32,8 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
             STORAGE_PUBLICATION_CASES, IMAGE_PUBLICATION_CASES, TEXTURE_PUBLICATION_CASES,
             COUNTER_PUBLICATION_CASES, SHARED_PUBLICATION_CASES, DMA_PUBLICATION_CASES, P12_SHARED_CASES,
             P12_TEXTURE_CASES, COMPUTE_LOOP_CASES, LOOP_BARRIER_CASE, WORKGROUP_BARRIER_CASES,
-            CHECKED_GATHER_CASES, FP32_CASE, HALF_PACKING_CASE, NORMALIZED_PACKING_FORMATS, checked_gather_shader)
+            BITFIELD_CASES, CHECKED_GATHER_CASES, FP32_CASE, HALF_PACKING_CASE, NORMALIZED_PACKING_FORMATS,
+            checked_gather_shader)
         from compute_storage_atomic_cases import parameters as storage_parameters
         from compute_storage_publication_cases import parameters as publication_parameters
         from compute_image_publication_cases import parameters as image_publication_parameters
@@ -110,7 +111,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     checked_gather = host_execution and args.case in CHECKED_GATHER_CASES
     checked_arrays = checked_gather or (texture_namespaces and args.checked_texture_arrays)
     linked_compute = checked_arrays or (host_execution and
-        args.case in (FP32_CASE, HALF_PACKING_CASE, *NORMALIZED_PACKING_FORMATS))
+        args.case in (FP32_CASE, HALF_PACKING_CASE, *NORMALIZED_PACKING_FORMATS, *BITFIELD_CASES))
     texture_namespaces = texture_namespaces or checked_gather
     if host_execution and args.image_accepted_matrix:
         if (args.case!=CONTENDED_IMAGE_CASES[0] or args.capture_only or args.capture_counter_matrix or
@@ -635,6 +636,9 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     elif host_execution and args.case in NORMALIZED_PACKING_FORMATS:
         from test_gallium_compute_control_flow import write_normalized_packing_sources
         write_normalized_packing_sources(sources)
+    elif host_execution and args.case in BITFIELD_CASES:
+        from test_gallium_compute_control_flow import write_bitfield_sources
+        write_bitfield_sources(sources)
     elif shared_memory and not (host_execution and args.case == 'uniforms'):
         from test_gallium_compute_shared import write_sources
         write_sources(sources)
