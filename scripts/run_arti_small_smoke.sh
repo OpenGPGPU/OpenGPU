@@ -222,7 +222,7 @@ SH
     chmod +x "$run_dir/qemu-with-dtb"
     qemu="$run_dir/qemu-with-dtb"
 fi
-cp "$repo_dir/driver/Makefile" "$repo_dir"/driver/*.c "$repo_dir"/driver/*.h "$run_dir/driver/"
+cp "$repo_dir/driver/Makefile" "$repo_dir"/driver/*.c "$repo_dir"/driver/*.h "$repo_dir"/driver/*.inc "$run_dir/driver/"
 cp "$repo_dir/driver/tests/arti-linux-init.c" "$run_dir/harness/arti-linux-init.c"
 for file in run_linux_test.sh integration_env.sh driver_preflight.sh; do
     cp "$arti_dir/examples/linux_arti_driver/$file" "$run_dir/harness/$file"
