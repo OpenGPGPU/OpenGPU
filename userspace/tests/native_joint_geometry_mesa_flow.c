@@ -2646,6 +2646,7 @@ enum sample_draw_variant {
     SAMPLE_DRAW_TEXTURE_ARRAYS,
     SAMPLE_DRAW_TEXTURE_FORMATS,
     SAMPLE_DRAW_SAMPLER_ARRAY,
+    SAMPLE_DRAW_NESTED_SAMPLER_ARRAY,
     SAMPLE_DRAW_SPECIAL_TEXTURES,
     SAMPLE_DRAW_PACKED_STENCIL,
     SAMPLE_DRAW_MSAA_ATTACHMENT,
@@ -2658,9 +2659,9 @@ enum sample_draw_variant {
     SAMPLE_DRAW_FRAGMENT_BITFIELDS,
 };
 
-static void bind_sample_sampler_array(struct pipe_context *pipe, void *linked)
+static void bind_sample_sampler_array(struct pipe_context *pipe, void *linked, bool nested)
 {
-    const unsigned units[] = {23, 38};
+    const unsigned slots[] = {nested ? 6u : 0u, nested ? 9u : 15u};
     const uint32_t colors[] = {0xff0000ff, 0xffff0000};
     const struct pipe_resource shape = {.target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_R8G8B8A8_UNORM,
         .width0 = 2, .height0 = 2, .depth0 = 1, .array_size = 1, .bind = PIPE_BIND_SAMPLER_VIEW};
@@ -2674,10 +2675,10 @@ static void bind_sample_sampler_array(struct pipe_context *pipe, void *linked)
     const struct pipe_box box = {.width = 2, .height = 2, .depth = 1};
     void *state = pipe->create_sampler_state(pipe, &sampler);
     assert(state);
-    for (unsigned i = 0; i < ARRAY_SIZE(units); ++i) {
-        const int slot = graphics_uniform_fragment_sampler_slot(linked, units[i]);
+    for (unsigned i = 0; i < ARRAY_SIZE(slots); ++i) {
+        const int slot = graphics_uniform_fragment_sampler_slot(linked, 23 + slots[i]);
         struct pipe_resource *texture = pipe->screen->resource_create(pipe->screen, &shape);
-        assert(slot >= 0 && texture);
+        assert(slot == (int)slots[i] && texture);
         const uint32_t pixels[] = {colors[i], colors[i], colors[i], colors[i]};
         pipe->texture_subdata(pipe, texture, 0, 0, &box, pixels, 8, 16);
         struct pipe_sampler_view *view = pipe->create_sampler_view(pipe, texture, &template);
@@ -2688,7 +2689,6 @@ static void bind_sample_sampler_array(struct pipe_context *pipe, void *linked)
         pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, slot, 1, 0, true, &view);
         pipe_resource_reference(&texture, NULL);
     }
-    assert(sample_expected.sampler_slots[0] == 0 && sample_expected.sampler_slots[1] == 15);
     pipe->delete_sampler_state(pipe, state);
 }
 
@@ -3004,7 +3004,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     struct pipe_screen *screen = pipe->screen;
     const bool texture_arrays = variant == SAMPLE_DRAW_TEXTURE_ARRAYS;
     const bool texture_formats = variant == SAMPLE_DRAW_TEXTURE_FORMATS;
-    const bool sampler_array = variant == SAMPLE_DRAW_SAMPLER_ARRAY;
+    const bool nested_sampler_array = variant == SAMPLE_DRAW_NESTED_SAMPLER_ARRAY;
+    const bool sampler_array = variant == SAMPLE_DRAW_SAMPLER_ARRAY || nested_sampler_array;
     const bool special_textures = variant == SAMPLE_DRAW_SPECIAL_TEXTURES;
     const bool packed_stencil = variant == SAMPLE_DRAW_PACKED_STENCIL;
     const bool render_msaa = variant == SAMPLE_DRAW_MSAA_ATTACHMENT;
@@ -3054,6 +3055,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         [SAMPLE_DRAW_TEXTURE_ARRAYS] = "texture-arrays.frag",
         [SAMPLE_DRAW_TEXTURE_FORMATS] = "texture-formats.frag",
         [SAMPLE_DRAW_SAMPLER_ARRAY] = "sampler-array.frag",
+        [SAMPLE_DRAW_NESTED_SAMPLER_ARRAY] = "nested-sampler-array.frag",
         [SAMPLE_DRAW_SPECIAL_TEXTURES] = "special-textures.frag",
         [SAMPLE_DRAW_PACKED_STENCIL] = "packed-stencil.frag",
         [SAMPLE_DRAW_MSAA_ATTACHMENT] = "msaa-attachment.frag",
@@ -3087,7 +3089,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     if (texture_formats)
         bind_sample_format_views(pipe, linked);
     if (sampler_array)
-        bind_sample_sampler_array(pipe, linked);
+        bind_sample_sampler_array(pipe, linked, nested_sampler_array);
     if (special_textures)
         bind_sample_special_textures(pipe, linked);
     if (packed_stencil)
@@ -3268,8 +3270,11 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         !coverage || (pixel_mask && !sample_live_directory) ? 2u : 1u;
     for (unsigned minimum = 1; minimum <= last_minimum; ++minimum) {
         if (sampler_array) {
-            if (!sample_live_directory)
-                sample_expected.sampler_index = minimum == 1 ? 0 : 15;
+            if (!sample_live_directory) {
+                /* The nested shader puts selected's low bits in the outer dimension. */
+                const unsigned selectors[] = {nested_sampler_array ? 9u : 0u, nested_sampler_array ? 6u : 15u};
+                sample_expected.sampler_index = selectors[minimum - 1];
+            }
             const unsigned components = graphics_uniform_components(linked, 1);
             unsigned values[4] = {sample_expected.sampler_index};
             assert(components && components <= ARRAY_SIZE(values));
@@ -3366,7 +3371,8 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     assert(variant != SAMPLE_DRAW_PIXEL_MASK || opengpu_native_sample_pixel_mask(&sample_profile.limits));
     struct pipe_screen *screen = sample_preflight_screen();
     assert(screen && opengpu_screen_sample_runtime(screen));
-    if (variant == SAMPLE_DRAW_SAMPLER_ARRAY)
+    const bool sampler_array = variant == SAMPLE_DRAW_SAMPLER_ARRAY || variant == SAMPLE_DRAW_NESTED_SAMPLER_ARRAY;
+    if (sampler_array)
         assert(pipe_opengpu_screen_native_fragment_sampler_arrays(opengpu_screen_gpu(screen)));
     if (variant == SAMPLE_DRAW_PACKED_STENCIL)
         assert(pipe_opengpu_screen_native_packed_stencil(opengpu_screen_gpu(screen)));
@@ -3410,7 +3416,7 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     } else if (live_directory) {
         assert(live_resolve);
         sample_resolve_case(pipe, live_resolve);
-    } else if (variant == SAMPLE_DRAW_SAMPLER_ARRAY) {
+    } else if (sampler_array) {
         sample_draw_case(pipe, sources, 1, variant, ~0u);
         assert(sample_expected.submits == 2 && sample_expected.waits == 2);
     } else if (variant == SAMPLE_DRAW_SPECIAL_TEXTURES || variant == SAMPLE_DRAW_PACKED_STENCIL ||
@@ -3494,8 +3500,8 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
         puts("Gallium packed LOD, SNORM volume gradients and biased depth cube comparisons passed protected admission.");
         return 0;
     }
-    if (variant == SAMPLE_DRAW_SAMPLER_ARRAY) {
-        puts("Original Mesa sampler array endpoints passed ordinary Gallium submission and protected CPU snapshot.");
+    if (sampler_array) {
+        puts("Original Mesa sampler array draws passed ordinary Gallium submission and protected CPU snapshot.");
         return 0;
     }
     if (variant == SAMPLE_DRAW_SPECIAL_TEXTURES) {
@@ -3641,6 +3647,8 @@ int main(int argc, char **argv)
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_TEXTURE_FORMATS, NULL, 0);
     if (argc == 4 && !strcmp(argv[1], "--sample-sampler-array-preflight"))
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_SAMPLER_ARRAY, NULL, 0);
+    if (argc == 4 && !strcmp(argv[1], "--sample-nested-sampler-array-preflight"))
+        return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_NESTED_SAMPLER_ARRAY, NULL, 0);
     if (argc == 4 && !strcmp(argv[1], "--sample-rendered-msaa-preflight"))
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_MSAA_ATTACHMENT, NULL, 0);
     if (argc == 6 && !strcmp(argv[1], "--sample-rendered-msaa-live")) {
@@ -3669,6 +3677,11 @@ int main(int argc, char **argv)
         assert(!strcmp(argv[5], "first") || !strcmp(argv[5], "last"));
         sample_expected.sampler_index = !strcmp(argv[5], "first") ? 0 : 15;
         return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_SAMPLER_ARRAY, NULL, 1);
+    }
+    if (argc == 6 && !strcmp(argv[1], "--sample-nested-sampler-array-live")) {
+        assert(!strcmp(argv[5], "6") || !strcmp(argv[5], "9"));
+        sample_expected.sampler_index = !strcmp(argv[5], "6") ? 9 : 6;
+        return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_NESTED_SAMPLER_ARRAY, NULL, 1);
     }
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--sample-resolve-live")) {
         const char *name = argc == 4 ? "rgba8" : argv[4];

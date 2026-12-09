@@ -1113,7 +1113,13 @@ def verify_gallium_bitfields(initial, returned, description, programs, capture_d
 
 
 def verify_gallium_sampler_array(initial, returned, description, programs, capture_data, observed_profile,
-                                 *, owner_profile, index):
+                                 *, owner_profile, index, nested=False):
+    slots = (6, 9) if nested else (0, 15)
+    require(index in slots, 'wrong sampler-array test slot')
+    selector = index
+    if nested:
+        row, column = divmod(index, 4)
+        selector = 4 * column + row
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
         owner_profile=owner_profile, samples=1)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -1145,7 +1151,7 @@ def verify_gallium_sampler_array(initial, returned, description, programs, captu
             'wrong fragment sampler-index uniform root')
     private = gl_uniform_snapshot(space, uniforms[13], 31, 1, size)
     data = initial.read(source, size)
-    require(data[:4] == struct.pack('<I', index) and initial.read(private, size) == data and private != source and
+    require(data[:4] == struct.pack('<I', selector) and initial.read(private, size) == data and private != source and
             all(b <= base or a >= base + size for base in (source, private) for a, b in writable),
             'protected sampler index differs from the original readonly uniform')
 
@@ -1156,11 +1162,12 @@ def verify_gallium_sampler_array(initial, returned, description, programs, captu
     samplers = images + 16 * 128
     require(root[:8] == (0x47585201, 128, 1, *ident, 1, 16) and
             root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + 16 * 64, 0) and
-            not any(root[18:]) and space.read(bindings + 64, 14 * 64) == bytes(14 * 64),
-            'GXR1 array bounds or unbound interior slots changed')
+            not any(root[18:]) and all(space.read(bindings + slot * 64, 64) == bytes(64)
+                                       for slot in range(16) if slot not in slots),
+            'GXR1 array bounds or unbound slots changed')
     inputs = description['textures']
-    require(len(inputs) == 2, 'missing original sampler array endpoints')
-    for slot, rgba, view in zip((0, 15), ('ff0000ff', '0000ffff'), inputs, strict=True):
+    require(len(inputs) == 2, 'missing original sampler array views')
+    for slot, rgba, view in zip(slots, ('ff0000ff', '0000ffff'), inputs, strict=True):
         binding = struct.unpack('<16I', space.read(bindings + slot * 64, 64))
         require(binding == (0x47584201, 64, 1, *ident, 1, slot, slot, slot, 0, 0, 0, 0, 0, 0),
                 'wrong direct sampler array binding')
@@ -1181,7 +1188,7 @@ def verify_gallium_sampler_array(initial, returned, description, programs, captu
                 all(b <= physical or a >= physical + allocation for a, b in writable),
                 'sampler array endpoint lost its original readonly texels')
 
-    expected = (1, 0, 0, 1) if index == 0 else (0, 0, 1, 1)
+    expected = (1, 0, 0, 1) if index == slots[0] else (0, 0, 1, 1)
     verify_gallium_texture_output(initial, returned, description, command, space, job, get, vertex, writable, expected)
     return command
 
