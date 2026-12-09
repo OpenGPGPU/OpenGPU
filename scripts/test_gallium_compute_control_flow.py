@@ -154,6 +154,38 @@ void main()
 ''')
 
 
+def write_integer_minmax_source(out):
+    from compute_owner_cases import INTEGER_MINMAX_CASE
+
+    (out / f'{INTEGER_MINMAX_CASE}.comp').write_text('''#version 310 es
+precision highp int;
+layout(local_size_x=16) in;
+layout(std430, binding=0) writeonly buffer Output { uint words[]; } result;
+layout(std430, binding=1) readonly buffer Input { uint words[]; } sourceData;
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint inputBase = 4u * lane;
+    uint outputBase = 8u * lane;
+    uvec2 a = uvec2(sourceData.words[inputBase], sourceData.words[inputBase + 1u]);
+    uvec2 b = uvec2(sourceData.words[inputBase + 2u], sourceData.words[inputBase + 3u]);
+    uvec2 unsignedMin = min(a, b);
+    uvec2 unsignedMax = max(a, b);
+    uvec2 signedMin = uvec2(min(ivec2(a), ivec2(b)));
+    uvec2 signedMax = uvec2(max(ivec2(a), ivec2(b)));
+    result.words[outputBase] = unsignedMin.x;
+    result.words[outputBase + 1u] = unsignedMin.y;
+    result.words[outputBase + 2u] = unsignedMax.x;
+    result.words[outputBase + 3u] = unsignedMax.y;
+    result.words[outputBase + 4u] = signedMin.x;
+    result.words[outputBase + 5u] = signedMin.y;
+    result.words[outputBase + 6u] = signedMax.x;
+    result.words[outputBase + 7u] = signedMax.y;
+}
+''')
+
+
 def write_bitfield_graphics_sources(out):
     from compute_owner_cases import GRAPHICS_BITFIELD_CASES
 
