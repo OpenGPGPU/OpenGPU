@@ -999,19 +999,20 @@ The Linux ASan/UBSan preflight used graphics and compute discovery from the
 same assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937`. Before the
 change, the combined profile caused the default context to report GLES 2.0.
 With the change it reports GLES 3.0 and keeps twelve uniform blocks per vertex
-and fragment stage with a 16 KiB block limit. The preflight checks version
-and resource queries. Public GLES 3.1 and compute dispatch remain pending.
+and fragment stage with a 16 KiB block limit. Mesa observes 128 compute
+invocations per workgroup, four compute SSBOs, one compute atomic-counter
+buffer and four compute images. The GLSL feature level is 1.20. On this
+configuration Mesa's arrays-of-arrays, packing and integer-function flags
+are unset, as is attachmentless framebuffer support. Public GLES 3.1 and
+dispatch from that context remain pending.
 
-Set `GRAPHICS_PROFILE` and `ATTACHMENT_PROFILE` to the `graphics-profile.bin`
-and `attachment-profile.bin` inputs from the
-[rendered attachment compute replay](TEXTURE_GATHER_ISA.md#rendered-multisample-arrays)
-for the same qualified executor.
+Set `DUT` to the qualified GSS6/GJP6 build. The preflight reads its graphics
+and compute capabilities, builds the sanitizer-enabled pinned Mesa producer
+and queries the default context with version and extension overrides unset.
 
 ```sh
-python3 -B scripts/test_native_five.py --public-gl-vertex-producer \
-  --rendered-attachment-compute --sanitize --build "$OUT/producer"
-"$OUT/producer/native-gl-vertex" --compute-uniform-preflight \
-  "$GRAPHICS_PROFILE" "$ATTACHMENT_PROFILE"
+python3 -B scripts/qualify_compute_checked_gather.py \
+  --dut "$DUT" --gles-version-preflight --compiler-image "$MESA_IMAGE"
 python3 -B scripts/test_gallium_resource_shapes.py
 ```
 

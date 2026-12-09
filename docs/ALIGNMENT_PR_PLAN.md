@@ -651,6 +651,10 @@ Mesa 将无附件帧缓冲的层数上限取自屏幕的纹理数组层数，当
 并核对版本、扩展及各阶段资源上限。GLES 3.2 还须通过片元 image、SSBO 和原子计数器
 的原 API 提交与结果验证，以及 P13–P31 中对应的扩展合同。
 
+双 CU GSS6/GJP6 的联合发现预检中，Mesa 读取到了 GLES 3.1 判定所需的计算资源。
+该配置仍报告 GLES 3.0，数组套数组、打包、整数函数和无附件帧缓冲四个标志未置位。
+[结果与复现](GALLIUM_COMPUTE.md#default-gles-uniform-blocks-with-compute-discovery)
+
 原 ESSL 3.10 的 `imulExtended` 和 `umulExtended` 已通过双 CU 的普通 Gallium
 保护提交和 RGBA32UI 像素核对。默认 GLES 版本验收仍待完成。
 [结果与复现](SAMPLE_RATE_SHADING.md#protected-extended-integer-multiplication)
