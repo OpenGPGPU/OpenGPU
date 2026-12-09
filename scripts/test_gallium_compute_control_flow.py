@@ -186,6 +186,26 @@ void main()
 ''')
 
 
+def write_integer_abs_sign_source(out):
+    from compute_owner_cases import INTEGER_ABS_SIGN_CASE
+
+    (out / f'{INTEGER_ABS_SIGN_CASE}.comp').write_text('''#version 310 es
+precision highp int;
+layout(local_size_x=16) in;
+layout(std430, binding=0) writeonly buffer Output { ivec4 vectors[]; } result;
+layout(std430, binding=1) readonly buffer Input { ivec4 vectors[]; } sourceData;
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    ivec4 value = sourceData.vectors[lane];
+    // Clamp INT_MIN before taking its unrepresentable absolute value.
+    result.vectors[2u * lane] = abs(max(value, ivec4(-2147483647)));
+    result.vectors[2u * lane + 1u] = sign(value);
+}
+''')
+
+
 def write_bitfield_graphics_sources(out):
     from compute_owner_cases import GRAPHICS_BITFIELD_CASES
 
