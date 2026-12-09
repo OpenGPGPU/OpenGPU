@@ -493,6 +493,28 @@ For a device replay, give the producer the controller's `{ipc}/profile.bin`
 and `{ipc}` as its last two arguments. Select the same stage and case with
 `native_sample_owner_controller.py --gallium-integer-bitfields "$STAGE" "$CASE"`.
 
+## Protected integer carry and borrow
+
+The pinned Mesa frontend lowers original ESSL 3.10 `uaddCarry` and
+`usubBorrow` to unsigned comparisons and wrapping arithmetic. Native
+emitters implement the integer negation in the subtraction as a subtract
+from zero.
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` matched 128
+SSBO words from sixteen vector invocations in 14,348 service cycles. The
+inputs include exact wraparound, equal operands, unsigned underflow and
+values on both sides of the signed boundary. Both arithmetic results and
+both flag vectors passed, along with the input and output guards, retirement
+and context cleanup. The CPU tessellation and scalar geometry emitter
+checks passed. Default public GLES version qualification remains pending.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py \
+  --dut "$DUT" --carry-borrow --compiler-image "$MESA_IMAGE" --timeout 1800
+python3 -B scripts/test_tessellation_uniform_emit.py
+python3 -B scripts/test_native_geometry_emit.py
+```
+
 ## Local validation
 
 With the pinned actual Mesa and libdrm headers available, run on Linux:
