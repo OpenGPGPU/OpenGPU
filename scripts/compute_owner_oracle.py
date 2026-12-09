@@ -9,7 +9,7 @@ import mmap
 from pathlib import Path
 import struct
 from compute_owner_cases import (BITFIELD_CASES, BITFIELD_SCHEMA, CARRY_BORROW_SCHEMA, COMPUTE_LOOP_SCHEMAS, FP32_SCHEMA,
-    INTEGER_MINMAX_SCHEMA,
+    INTEGER_ABS_SIGN_SCHEMA, INTEGER_MINMAX_SCHEMA,
     HALF_PACKING_SCHEMA, INDEXED_UNIFORM_LOOP_CASE, LOOP_BARRIER_CASE,
     MASKED_STORAGE_LOOP_CASE, NESTED_LOOP_CASE, NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA,
     SHARED_BARRIER_MASK_CASE, STORAGE_LOOP_CASE,
@@ -306,7 +306,7 @@ def verify(initial, returned, description):
     if [(a, b) for a, b, _ in initial.ranges] != [(a, b) for a, b, _ in returned.ranges]:
         raise ValueError('DUT memory replaced original physical allocations')
     schema = description.get('schema')
-    if schema in (CARRY_BORROW_SCHEMA, INTEGER_MINMAX_SCHEMA):
+    if schema in (CARRY_BORROW_SCHEMA, INTEGER_MINMAX_SCHEMA, INTEGER_ABS_SIGN_SCHEMA):
         output = allocation_window(initial, description.get('output'), 8192, 0)
         source = allocation_window(initial, description.get('input'), 8192, 1)
         guard = struct.pack('<I', 0xdeadbeef)
@@ -326,10 +326,15 @@ def verify(initial, returned, description):
                 sums = ax + bx, ay + by
                 words = (*(value & 0xffffffff for value in sums), *(value >> 32 for value in sums),
                          (ax - bx) & 0xffffffff, (ay - by) & 0xffffffff, ax < bx, ay < by)
-            else:
+            elif schema == INTEGER_MINMAX_SCHEMA:
                 words = (min(ax, bx), min(ay, by), max(ax, bx), max(ay, by),
                          min(ax, bx, key=signed_word), min(ay, by, key=signed_word),
                          max(ax, bx, key=signed_word), max(ay, by, key=signed_word))
+            else:
+                signed = tuple(signed_word(word) for word in (ax, ay, bx, by))
+                magnitude = tuple(min(abs(value), 0x7fffffff) for value in signed)
+                signs = tuple(((value > 0) - (value < 0)) & 0xffffffff for value in signed)
+                words = magnitude + signs
             expected.extend(struct.pack('<8I', *words))
         verify_byte_changes(initial, returned, [(output, expected)])
         return

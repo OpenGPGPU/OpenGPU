@@ -18,7 +18,7 @@ from compute_owner_cases import (BITFIELD_CASES, BITFIELD_SCHEMA, CARRY_BORROW_C
                                  CHECKED_GATHER_CASE, CHECKED_GATHER_CASES,
                                  CHECKED_GATHER_ATTACHMENT_CASES,
                                  FP32_CASE, FP32_SCHEMA, HALF_PACKING_CASE, HALF_PACKING_SCHEMA,
-                                 INTEGER_MINMAX_CASE, INTEGER_MINMAX_SCHEMA,
+                                 INTEGER_ABS_SIGN_CASE, INTEGER_ABS_SIGN_SCHEMA, INTEGER_MINMAX_CASE, INTEGER_MINMAX_SCHEMA,
                                  NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA, checked_gather_shader)
 from compute_owner_controller import atomic, finish_compute_session, input_digest, wait_file
 from compute_owner_oracle import SparseMemory, verify as verify_compute
@@ -38,6 +38,7 @@ PLAIN_COMPUTE_SCHEMAS = {
     **dict.fromkeys(BITFIELD_CASES, BITFIELD_SCHEMA),
     CARRY_BORROW_CASE: CARRY_BORROW_SCHEMA,
     INTEGER_MINMAX_CASE: INTEGER_MINMAX_SCHEMA,
+    INTEGER_ABS_SIGN_CASE: INTEGER_ABS_SIGN_SCHEMA,
 }
 
 
@@ -346,6 +347,8 @@ def main():
                        help='replay unsigned vector carry and borrow from original ESSL')
     cases.add_argument('--integer-minmax', action='store_true',
                        help='replay signed and unsigned vector minimum and maximum from original ESSL')
+    cases.add_argument('--integer-abs-sign', action='store_true',
+                       help='replay signed vector absolute value and sign from original ESSL')
     cases.add_argument('--gles-version-preflight', action='store_true',
                        help='query the default Mesa GLES version using the combined graphics and compute discovery')
     cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
@@ -361,6 +364,7 @@ def main():
              (args.integer_bitfields or list(BITFIELD_CASES)) if args.integer_bitfields is not None else
              [CARRY_BORROW_CASE] if args.carry_borrow else
              [INTEGER_MINMAX_CASE] if args.integer_minmax else
+             [INTEGER_ABS_SIGN_CASE] if args.integer_abs_sign else
              args.case or ([] if args.rendered_attachment or args.gpu_indirect_draw or args.gles_version_preflight
                            else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []

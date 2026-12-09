@@ -267,6 +267,8 @@ static inline const struct tgsi_token *opengpu_native_nir_to_tgsi(nir_shader *ni
     options.lower_bit_count = true;
     options.lower_uadd_carry = true;
     options.lower_usub_borrow = true;
+    options.lower_iabs = true;
+    options.lower_isign = true;
     /* nir_to_tgsi consumes the shader before the temporary options expire. */
     nir->options = &options;
     NIR_PASS_V(nir, nir_shader_lower_instructions, opengpu_lowered_alu, opengpu_lower_alu, NULL);
