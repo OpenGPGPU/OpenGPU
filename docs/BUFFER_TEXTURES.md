@@ -5,9 +5,9 @@ owners. It implements integer fetch, scalar texture size, image load/store
 addressing and R32 image atomic addressing. GLES capability advertisement stays
 disabled. Linux copied texture/image views carry the native count and range;
 versioned discovery gates their admission. The bounded Gallium compute path
-below lowers buffer operations and submits retained views, with CPU composition
-evidence. Composed native execution, complete API/compiler coverage and general
-visibility integration remain required for E32-04o.
+below lowers buffer operations and submits retained views. Protected compute
+and graphics replay results are recorded below. Complete public API/compiler
+coverage and general visibility integration remain required for E32-04o.
 
 The format policy follows [GLES 3.2 §8.9/table 8.18](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf)
 and [EXT_texture_buffer](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_buffer.txt).
@@ -143,6 +143,29 @@ done
 ```
 
 Public API exposure and broader stage and format combinations remain pending.
+
+## Protected compute buffer texture range
+
+Mesa 22.3.6 compiled the original ESSL 3.20 compute shader for the assertion-enabled
+dual-CU GSS6/GJP6 Verilator model at `84b1bf937`. A single original GEM backed
+three 65,536-texel RGB32F, RGB32I and RGB32UI views and a one-texel unsigned
+decoy. The shader selected the full unsigned view at runtime. Each full view
+used a 12-byte stride and started four bytes before a page boundary.
+
+The Linux producer rejected a view extending past the GEM. The replay verified
+the immutable buffer-only descriptor table, the Sv32 mapping of every page in
+each view, and the compiled direct and dynamic size queries. Four invocations
+checked indices 0, 1, 32,768 and 65,535 and the three view sizes. All 64 output
+words, original memory guards, acknowledged retirement and context cleanup
+passed in 33,379 service cycles. Public GLES buffer texture exposure remains
+pending.
+
+Use a qualified GSS6/GJP6 build with matching RTL and native owner inputs.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py \
+  --dut "$DUT" --case buffer-texture-range --compiler-image "$MESA_IMAGE" --timeout 2400
+```
 
 ## Native transport discovery
 
