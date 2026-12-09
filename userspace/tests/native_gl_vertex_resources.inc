@@ -3,6 +3,7 @@
 #include "GLES2/gl2ext.h"
 #include "frontend/api.h"
 #include "mapi/glapi/glapi.h"
+#include "main/context.h"
 #include "main/mtypes.h"
 #include "state_tracker/st_extensions.h"
 #include "opengpu_native_layered_abi.h"
@@ -759,6 +760,8 @@ static int public_vertex_feedback_preflight(const char *path)
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
 static int public_compute_uniform_preflight(const char *graphics_profile, const char *compute_profile)
 {
+    assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLES_VERSION_OVERRIDE") &&
+           !getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
@@ -768,6 +771,25 @@ static int public_compute_uniform_preflight(const char *graphics_profile, const 
     gl_require_integer(GL_MAX_VERTEX_UNIFORM_BLOCKS, GL_BLOCKS_PER_STAGE);
     gl_require_integer(GL_MAX_FRAGMENT_UNIFORM_BLOCKS, GL_BLOCKS_PER_STAGE);
     gl_require_integer(GL_MAX_UNIFORM_BLOCK_SIZE, UBO_BYTES);
+    const struct gl_context *mesa = _mesa_get_current_context();
+    assert(mesa && mesa->API == API_OPENGLES2);
+    const struct gl_constants *limits = &mesa->Const;
+    const struct gl_extensions *extensions = &mesa->Extensions;
+    const struct gl_program_constants *compute = &limits->Program[MESA_SHADER_COMPUTE];
+    printf("Mesa GLSL feature level %u, ES version %u, vertex stride %u.\n",
+           limits->GLSLVersion, mesa->Version, limits->MaxVertexAttribStride);
+    printf("Compute invocations %u, shader storage blocks %u, atomic buffers %u, image uniforms %u.\n",
+           limits->MaxComputeWorkGroupInvocations, compute->MaxShaderStorageBlocks,
+           compute->MaxAtomicBuffers, compute->MaxImageUniforms);
+    printf("Arrays of arrays %d, packing %d, integer functions %d, integer mix %d.\n",
+           extensions->ARB_arrays_of_arrays, extensions->ARB_shading_language_packing,
+           extensions->MESA_shader_integer_functions, extensions->EXT_shader_integer_mix);
+    printf("Indirect draw %d, explicit uniform location %d, attachmentless framebuffer %d.\n",
+           extensions->ARB_draw_indirect, extensions->ARB_explicit_uniform_location,
+           extensions->ARB_framebuffer_no_attachments);
+    printf("Stencil texturing %d, multisample textures %d, texture gather %d.\n",
+           extensions->ARB_stencil_texturing, extensions->ARB_texture_multisample,
+           extensions->ARB_texture_gather);
     printf("Default %s retained graphics uniform blocks with native compute discovery.\n",
            (const char *)glGetString(GL_VERSION));
     close_public_texture_context(&manager, context);
