@@ -403,13 +403,19 @@ boundaries, overflow, infinity and NaN payloads. The dispatch took 14,765
 service cycles. Allocation guards, device retirement and context cleanup passed.
 
 The Linux ASan/UBSan producer also linked an original ESSL 3.10 fragment
-shader using both builtins and passed protected admission and modeled
-retirement for a 4×4 RGBA32UI draw. Fragment device pixels and default
-public GLES version qualification remain pending.
+shader using both builtins. On the same dual-CU model, its protected
+4×4 draw matched all sixteen RGBA32UI pixels. The four columns covered
+rounding at the largest subnormal to smallest normal transition and
+negative overflow to infinity. The original shader and memory guards,
+GNY2 retirement and context cleanup passed. Default public GLES version
+qualification remains pending.
 
 Use the matching qualified shared model and controller source for compute.
 Build the fragment producer in the pinned Mesa environment and generate the
 profile using the [sample draw preflight](SAMPLE_RATE_SHADING.md#ordinary-gallium-sample-submission).
+For the fragment replay, set `BRIDGE_JSON` to the Linux producer command
+with arguments `--sample-half-packing-live /source/userspace/tests/native_sample_essl
+{ipc}/profile.bin {ipc}`. Supply the exact `--bridge-container-name` for a Docker bridge.
 
 ```sh
 python3 -B scripts/qualify_compute_checked_gather.py \
@@ -417,6 +423,10 @@ python3 -B scripts/qualify_compute_checked_gather.py \
 python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/build"
 "$OUT/build/native-five-geometry" --sample-half-packing-preflight \
   userspace/tests/native_sample_essl "$OUT/profile.bin"
+python3 -B scripts/native_sample_owner_controller.py --gallium-half-packing \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" \
+  --joint-verilator-rtl "$DUT/rtl" --bridge-command "$BRIDGE_JSON"
 ```
 
 ## Protected normalized packing
