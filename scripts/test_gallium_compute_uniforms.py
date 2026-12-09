@@ -32,7 +32,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
             STORAGE_PUBLICATION_CASES, IMAGE_PUBLICATION_CASES, TEXTURE_PUBLICATION_CASES,
             COUNTER_PUBLICATION_CASES, SHARED_PUBLICATION_CASES, DMA_PUBLICATION_CASES, P12_SHARED_CASES,
             P12_TEXTURE_CASES, COMPUTE_LOOP_CASES, LOOP_BARRIER_CASE, WORKGROUP_BARRIER_CASES,
-            CHECKED_GATHER_CASES, checked_gather_shader)
+            CHECKED_GATHER_CASES, FP32_CASE, checked_gather_shader)
         from compute_storage_atomic_cases import parameters as storage_parameters
         from compute_storage_publication_cases import parameters as publication_parameters
         from compute_image_publication_cases import parameters as image_publication_parameters
@@ -109,6 +109,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     args = ap.parse_args()
     checked_gather = host_execution and args.case in CHECKED_GATHER_CASES
     checked_arrays = checked_gather or (texture_namespaces and args.checked_texture_arrays)
+    linked_compute = checked_arrays or (host_execution and args.case == FP32_CASE)
     texture_namespaces = texture_namespaces or checked_gather
     if host_execution and args.image_accepted_matrix:
         if (args.case!=CONTENDED_IMAGE_CASES[0] or args.capture_only or args.capture_counter_matrix or
@@ -272,7 +273,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     if (mesa / "VERSION").read_text().strip() != "22.3.6":
         raise SystemExit("the pinned actual Mesa 22.3.6 source is required")
     checked_source = None
-    if not checked_arrays or args.mesa_nir_lower_io:
+    if not linked_compute or args.mesa_nir_lower_io:
         checked_source = (args.mesa_nir_lower_io or mesa / "src/compiler/nir/nir_lower_io.c").resolve(strict=True)
         if hashlib.sha256(checked_source.read_bytes()).hexdigest() != CHECKED_NIR_SHA:
             raise SystemExit("stage the checked Mesa uniform index patch, or pass its exact private --mesa-nir-lower-io source")
@@ -411,14 +412,14 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         ("userspace/gallium/opengpu_fs_emit.c", []),
         ("userspace/gallium/opengpu_vs_emit.c", []),
         ("userspace/pipe_opengpu.c", primitives), ("userspace/opengpu.c", primitives)]
-    if checked_arrays:
+    if linked_compute:
         from test_native_five import GEOMETRY_UNITS
         compiled = {relative for relative, _ in gpu_units}
         gpu_units.extend((relative, []) for relative in GEOMETRY_UNITS
                          if relative not in compiled and not relative.startswith(("userspace/tests/", "scripts/")))
         inc += ["-I" + str(mesa / "src/compiler/nir"), "-I" + str(mb / "src/compiler/nir")]
     for relative, extra in gpu_units:
-        if (graphics_uniforms or typed_images or image_atomics or checked_arrays) and relative == "userspace/tests/cs_graphics_unused_stubs.c":
+        if (graphics_uniforms or typed_images or image_atomics or linked_compute) and relative == "userspace/tests/cs_graphics_unused_stubs.c":
             continue  # These compiler paths link actual Mesa format/surface helpers.
         if native_kernel and relative in ("userspace/tests/graphics_uniform_flow.c", "userspace/tests/graphics_sample_flow.c"):
             extra = extra + ["-DOPENGPU_CS_NATIVE_KERNEL"] + (["-Wno-unused-function"] if sample_graphics else []) + (["-DOPENGPU_NATIVE_MMIO=1"] if active_host else [])
@@ -427,7 +428,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         source = ROOT / relative
         obj = out / (source.stem + ".o")
         compiler, flags = cc, common
-        if checked_arrays:
+        if linked_compute:
             extra = extra + ["-DOPENGPU_GALLIUM_JOINT_GEOMETRY=1", "-DOPENGPU_CS_NATIVE_LAYOUT",
                              "-DOPENGPU_CS_REAL_MESA_UPLOAD", "-DOPENGPU_CS_REAL_MESA_SURFACES",
                              "-Wno-unused-function", "-Wno-sign-compare"]
@@ -439,7 +440,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         run(compiler + flags + inc + extra + san + ["-MMD", "-MF", obj.with_suffix(".d"), "-c", source, "-o", obj],
             "compile-" + source.stem)
         objects.append(obj)
-    if host_execution and not checked_arrays:
+    if host_execution and not linked_compute:
         obj = out / 'compute_host_gallium_stubs.o'
         run(cc + common + inc + san + ['-MMD', '-MF', obj.with_suffix('.d'), '-c', ROOT / 'userspace/tests/compute_host_gallium_stubs.c', '-o', obj], 'compile-compute-host-stubs')
         objects.append(obj)
@@ -624,6 +625,9 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     elif host_execution and args.case in COMPUTE_LOOP_CASES:
         from test_gallium_compute_control_flow import write_sources
         write_sources(sources)
+    elif host_execution and args.case == FP32_CASE:
+        from test_gallium_compute_control_flow import write_fp32_source
+        write_fp32_source(sources)
     elif shared_memory and not (host_execution and args.case == 'uniforms'):
         from test_gallium_compute_shared import write_sources
         write_sources(sources)
@@ -695,7 +699,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
         env["OPENGPU_ATOMIC_COUNTER_QUALIFICATION"] = "1"
     if texture_namespaces:
         env["OPENGPU_TEXTURE_NAMESPACE_QUALIFICATION"] = "1"
-    if checked_arrays:
+    if linked_compute:
         env["OPENGPU_CHECKED_TEXTURE_ARRAY_QUALIFICATION"] = "1"
     artifacts = args.artifacts.resolve() if (control_flow or buffer_resources) and args.artifacts else None
     if artifacts:

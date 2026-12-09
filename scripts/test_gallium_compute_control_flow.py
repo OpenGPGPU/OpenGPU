@@ -6,6 +6,35 @@ uniform fixture. Captures can also be consumed by the native CU replay.
 """
 
 
+def write_fp32_source(out):
+    from compute_owner_cases import FP32_CASE
+
+    (out / (FP32_CASE + '.comp')).write_text('''#version 310 es
+precision highp float;
+precision highp int;
+layout(local_size_x=8, local_size_y=4, local_size_z=4) in;
+layout(std430, binding=0) buffer Output { uint words[]; } result;
+
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint first = 7u * lane;
+    float x = float(int(lane) - 64) * 0.25;
+    float y = float((lane & 7u) + 1u);
+    float epsilon = y / 8192.0;
+    float square = float(1u << (2u * (lane & 3u)));
+    result.words[first] = floatBitsToUint(x + y);
+    result.words[first + 1u] = floatBitsToUint(x / y);
+    result.words[first + 2u] = floatBitsToUint(fma(1.0 + epsilon, 1.0 - epsilon, -1.0));
+    result.words[first + 3u] = floatBitsToUint(min(max(-abs(x), -y), -0.25));
+    result.words[first + 4u] = floatBitsToUint(sqrt(square) + inversesqrt(square));
+    result.words[first + 5u] = (uint(int(-abs(x) - 0.25)) << 8u) | uint(clamp(x * 0.25, 0.0, 1.0) * 255.0);
+    result.words[first + 6u] = uint(x >= y) | (uint(x < 0.0) << 1u) |
+                              (uint(x == 0.0) << 2u) | (uint(x != y) << 3u);
+}
+''')
+
+
 def write_sources(out):
     def prefix(local=(8, 4, 4)):
         return ("#version 310 es\nprecision highp int;\n"

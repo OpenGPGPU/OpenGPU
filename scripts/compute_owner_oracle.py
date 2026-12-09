@@ -8,7 +8,7 @@ import bisect
 import mmap
 from pathlib import Path
 import struct
-from compute_owner_cases import (COMPUTE_LOOP_SCHEMAS, INDEXED_UNIFORM_LOOP_CASE, LOOP_BARRIER_CASE,
+from compute_owner_cases import (COMPUTE_LOOP_SCHEMAS, FP32_SCHEMA, INDEXED_UNIFORM_LOOP_CASE, LOOP_BARRIER_CASE,
     MASKED_STORAGE_LOOP_CASE, NESTED_LOOP_CASE, SHARED_BARRIER_MASK_CASE, STORAGE_LOOP_CASE,
     WORKGROUP_BARRIER_CASES)
 from compute_owner_protocol import required_flags, strict_json, uint
@@ -288,6 +288,23 @@ def verify(initial, returned, description):
         arrays = struct.pack('<4I', 6, 4, 1, 0)
         indexed = struct.pack('<IIIiI', 6, 4, 2, -1, 0)
         verify_byte_changes(initial, returned, [(output + 64, arrays), (output + 4092, indexed)])
+        return
+    if schema == FP32_SCHEMA:
+        output = allocation_window(initial, description.get('output'), 8192, 0)
+        if description['output']['offset'] != 0 or initial.read(output, 8192) != struct.pack('<I', 0xdeadbeef) * 2048:
+            raise ValueError('original FP32 output was not guard-initialized')
+        expected = bytearray()
+        for lane in range(128):
+            x = (lane - 64) / 4
+            y = (lane % 8) + 1
+            epsilon = y / 8192
+            root = 1 << (lane % 4)
+            clamped = min(max(-abs(x), -y), -0.25)
+            integer = ((int(-abs(x) - 0.25) << 8) & 0xffffff00) | int(min(max(x / 4, 0), 1) * 255)
+            predicates = int(x >= y) | (int(x < 0) << 1) | (int(x == 0) << 2) | (int(x != y) << 3)
+            expected.extend(struct.pack('<5f2I', x + y, x / y, -epsilon**2, clamped,
+                                        root + 1 / root, integer, predicates))
+        verify_byte_changes(initial, returned, [(output, expected)])
         return
     if schema in COMPUTE_LOOP_SCHEMAS.values():
         case = description.get('sourceCase')
