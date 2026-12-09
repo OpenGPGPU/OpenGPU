@@ -2,6 +2,7 @@
 #include "opengpu_native_five_stage.h"
 #include "opengpu_cs_emit.h"
 #include "opengpu_native_linked_nir.h"
+#include "opengpu_native_nir_to_tgsi.h"
 #include "opengpu_texture_image_level_abi.h"
 #include "opengpu_transform_feedback_abi.h"
 #include "tgsi/tgsi_parse.h"
