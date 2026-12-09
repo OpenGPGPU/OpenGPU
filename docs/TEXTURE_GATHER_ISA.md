@@ -320,20 +320,25 @@ and context cleanup. Public GLES qualification remains pending.
 
 ### Combined texture replay
 
-One original ESSL 3.20 fragment draw reads the first and last texel of a
-65,536-texel RGB32F buffer view that starts four bytes before a page
-boundary. The same shader samples the last face of a 252-face cube-array
-allocation and all four sample planes in the last layer of a 256-layer
-multisample allocation. The view bases exclude the first cube and the first
-multisample layer. A uniform selects stencil array element `[1][0]` from a
-sparse nested array. The stencil gather uses a signed runtime offset, so
-one column reads the unsigned border and the other three read distinct texels.
-The sanitized Gallium preflight rejected a buffer view past its original GEM
-and submitted all four bindings in a single 4×4 draw. The assertion-enabled
-dual-CU GSS6/GJP6 model at `84b1bf937` replayed that draw. The independent
-oracle matched the original shader and read-only views, all 16 RGBA32F
-pixels, and the allocation guards. Device retirement and context cleanup
-passed.
+One original Gallium 4×4 draw links ESSL 3.20 vertex and fragment shaders. Both
+sample the same original 65,536-texel RGB32F buffer view, which starts four
+bytes before a page boundary. The vertex shader fetches the green component
+of the last texel and passes it through a flat varying. The fragment shader
+combines that varying with its red samples from the first and last texels.
+It also samples the last face of a 252-face cube-array allocation and all
+four samples in the last layer of a 256-layer multisample allocation. The
+view bases exclude the first cube and first multisample layer. A uniform
+selects stencil array element `[1][0]` from a sparse nested array. Its gather
+uses a signed runtime offset, so one column reads the unsigned border and
+the other three read distinct texels.
+
+The Linux ASan/UBSan Gallium preflight rejected a buffer view past its
+original GEM. The protected input oracle checked the original programs,
+independent stage roots and read-only mappings to the same buffer.
+The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` matched all
+16 RGBA32F pixels and allocation guards. GNY2 retirement and observed
+context cleanup passed. The final capability-gated producer captured
+byte-identical execution inputs.
 
 Gallium also reports cube arrays to default desktop OpenGL when the
 ordinary fragment path and the checked joint texture path are discovered.
@@ -372,7 +377,7 @@ Use the matching container name with each bridge.
 python3 -B scripts/native_sample_owner_controller.py "$MODE" \
   --executor "$DUT/verilator/model/native_product_driver" \
   --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
-  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 2400
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 5400
 ```
 
 Use `MODE=--gallium-special-textures` or `MODE=--public-gl-combined-textures`

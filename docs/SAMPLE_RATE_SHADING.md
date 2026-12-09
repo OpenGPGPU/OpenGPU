@@ -1142,12 +1142,15 @@ Public sample-rate shader interfaces and 640×480 at 60 FPS remain open.
 
 ### Public OpenGL 2D fragment textures
 
-Layered submission version 3 captures the bound fragment sampler state and
-retains the original GEM windows as read-only dependencies. The kernel
-constructs the GXR1 table with direct fragment slots and validates overlap
-with writable render, scratch and completion ranges at cache-line
-granularity. The kernel validates the original program before publishing
-its private RX snapshot.
+Layered submission version 3 captures bound sampler state and retains the
+original GEM windows as read-only dependencies. The kernel constructs a GXR1
+root for each stage with bindings and validates overlap with writable render,
+scratch and completion ranges at cache-line granularity. It validates each
+original program against its own stage-local slots before publishing its
+private RX snapshot. The GSS6 host exposes
+`OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES` for direct vertex bindings. A driver
+without that query retains fragment-only submission.
+[Public GLES capacity](NATIVE_TEXTURE_BINDING_CAPACITY.md#public-gles-vertex-and-fragment-texture-capacity)
 
 Pinned Mesa 22.3.6 submitted a 4× OpenGL draw with two uploaded 2×2
 textures and four 4×4 RGBA8 attachments plus D24S8. Public GLSL
