@@ -65,6 +65,13 @@ static void old_vs_isolation(void)
     i.Instruction.Opcode=TGSI_OPCODE_UMIN;i.Instruction.NumSrcRegs=2;
     i.Src[1]=i.Src[0];i.Src[1].Register.Index=254;
     APPEND(&b,tgsi_build_full_instruction,i);
+    i.Instruction.NumSrcRegs=1;
+    i.Instruction.Opcode=TGSI_OPCODE_F2U;
+    i.Src[0].Register.Absolute=1;
+    APPEND(&b,tgsi_build_full_instruction,i);
+    i.Instruction.Opcode=TGSI_OPCODE_F2I;
+    i.Src[0].Register.Negate=1;
+    APPEND(&b,tgsi_build_full_instruction,i);
     i=tgsi_default_full_instruction();i.Instruction.Opcode=TGSI_OPCODE_END;i.Instruction.NumDstRegs=i.Instruction.NumSrcRegs=0;APPEND(&b,tgsi_build_full_instruction,i);
     struct opengpu_native_uniform_program old,next,sentinel;struct opengpu_native_uniform_layout l,ln;
     assert(!opengpu_native_uniform_compile(b.t,0,128,&l,&old));
