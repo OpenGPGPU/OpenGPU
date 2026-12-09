@@ -9,7 +9,7 @@ uniform fixture. Captures can also be consumed by the native CU replay.
 def write_fp32_source(out):
     from compute_owner_cases import FP32_CASE
 
-    (out / (FP32_CASE + '.comp')).write_text('''#version 310 es
+    (out / (FP32_CASE + '.comp')).write_text('''#version 320 es
 precision highp float;
 precision highp int;
 layout(local_size_x=8, local_size_y=4, local_size_z=4) in;

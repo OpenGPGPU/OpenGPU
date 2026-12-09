@@ -583,9 +583,9 @@ int main(int argc,char **argv)
   assert(s->get_param(s,PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTERS)==8);
   assert(s->get_param(s,PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTER_BUFFERS)==1);
  }
- char dump[4096];path(dump,"actual-shared");void *frontend=checked_gather?cs_frontend_compile_checked_textures(argv[3],dump):
+ char dump[4096];path(dump,"actual-shared");void *frontend=(checked_gather || fp32_case)?cs_frontend_compile_checked_textures(argv[3],dump):
   (counter_case || counter_publication_case)?cs_frontend_compile_atomic_counters(argv[3],dump):
-  (indirect_draw_args || fp32_case || loop_case || image_case || storage_case || publication_case || image_publication_case || texture_publication_case || shared_publication_case || dma_publication_case || p12_shared_coexist || p12_texture_coexist)?cs_frontend_compile_buffers(argv[3],dump):cs_frontend_compile(argv[3],dump);assert(frontend);
+  (indirect_draw_args || loop_case || image_case || storage_case || publication_case || image_publication_case || texture_publication_case || shared_publication_case || dma_publication_case || p12_shared_coexist || p12_texture_coexist)?cs_frontend_compile_buffers(argv[3],dump):cs_frontend_compile(argv[3],dump);assert(frontend);
  {
   unsigned expected_shared=0;
   if(shared_barrier_mask_case || workgroup_barrier_case)expected_shared=128*sizeof(uint32_t);
