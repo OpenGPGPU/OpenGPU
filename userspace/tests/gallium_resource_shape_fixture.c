@@ -12,6 +12,7 @@ static unsigned allocations;
 static unsigned buffer_allocations, image_allocations, linear_allocations;
 static unsigned fd_exports;
 static int typed_images;
+static bool compute_limits_available, compute_uniforms_available;
 static bool compute_multisample, native_gather, native_interleaved_multisample;
 static bool compressed_textures, fragment_textures, fp32_filtering, vertex_feedback;
 static struct pipe_opengpu_resource backing;
@@ -42,8 +43,15 @@ int pipe_opengpu_screen_compute_buffer_images(const struct pipe_opengpu_screen *
 int pipe_opengpu_screen_compute_image_backings(const struct pipe_opengpu_screen *s) { (void)s; return typed_images; }
 uint32_t pipe_opengpu_screen_storage_alignment(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
 int pipe_opengpu_screen_compute_limits(const struct pipe_opengpu_screen *s, uint32_t *items, uint32_t *axis)
-{ (void)s; (void)items; (void)axis; return -1; }
-int pipe_opengpu_screen_compute_uniforms(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
+{
+    (void)s;
+    if (!compute_limits_available)
+        return -1;
+    *items = *axis = 128;
+    return 0;
+}
+int pipe_opengpu_screen_compute_uniforms(const struct pipe_opengpu_screen *s)
+{ (void)s; return compute_uniforms_available; }
 int pipe_opengpu_screen_compute_checked_textures(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
 int pipe_opengpu_screen_compute_checked_texture_resources(const struct pipe_opengpu_screen *s)
 { (void)s; return 0; }
@@ -139,6 +147,18 @@ static void check_public_multisample_texture_cap(void)
     screen.sample_frame.samples = 1;
     assert(!screen_get_param(&screen.base, PIPE_CAP_TEXTURE_MULTISAMPLE));
     fragment_textures = native_interleaved_multisample = false;
+}
+
+static void check_compute_uniform_caps(void)
+{
+    struct opengpu_screen screen = {0};
+    compute_limits_available = true;
+    assert(!screen_get_shader_param(&screen.base, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_INDIRECT_CONST_ADDR));
+    compute_uniforms_available = true;
+    assert(screen_get_shader_param(&screen.base, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_INDIRECT_CONST_ADDR));
+    compute_limits_available = false;
+    assert(!screen_get_shader_param(&screen.base, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_INDIRECT_CONST_ADDR));
+    compute_uniforms_available = false;
 }
 
 static void check_graphics_resource_limits(void)
@@ -423,6 +443,7 @@ static void check_compressed_layouts(struct opengpu_screen *screen)
 
 int main(void)
 {
+    check_compute_uniform_caps();
     struct opengpu_screen screen={0};
     struct pipe_resource t={0}, bad;
     struct pipe_resource *r;
