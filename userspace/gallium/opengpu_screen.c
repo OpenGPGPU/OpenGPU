@@ -198,6 +198,26 @@ static bool screen_has_compute_runtime(struct pipe_opengpu_screen *gpu)
         !pipe_opengpu_screen_compute_limits(gpu, &items, &axis) && items >= 128 &&
         !pipe_opengpu_screen_compute_shared_limits(gpu, &base, &bytes, &lanes) && bytes >= 16384;
 }
+
+static bool screen_has_es31_runtime(struct pipe_screen *screen)
+{
+    const struct opengpu_screen *native = oscreen(screen);
+    uint32_t items, axis;
+
+    return opengpu_screen_vertex_feedback(screen) && opengpu_screen_vertex_textures(screen) &&
+        opengpu_screen_fragment_textures(screen) && opengpu_screen_joint_textures(screen) &&
+        native->sample_frame.samples >= 4 && screen_attachmentless_samples(screen, native->sample_frame.samples) &&
+        pipe_opengpu_screen_native_interleaved_multisample(native->gpu) &&
+        pipe_opengpu_screen_native_texture_gather(native->gpu) &&
+        screen_has_compute_runtime(native->gpu) &&
+        !pipe_opengpu_screen_compute_limits(native->gpu, &items, &axis) && axis >= 128;
+}
+
+static bool screen_has_public_buffer_textures(struct pipe_screen *screen)
+{
+    return screen_has_es31_runtime(screen) &&
+        pipe_opengpu_screen_compute_buffer_images(oscreen(screen)->gpu);
+}
 #endif
 
 static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
@@ -247,6 +267,12 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return param == PIPE_CAP_MIN_TEXTURE_GATHER_OFFSET ? -8 : 7;
     case PIPE_CAP_FRAMEBUFFER_NO_ATTACHMENT:
         return screen_attachmentless_samples(screen, 1);
+    case PIPE_CAP_TEXTURE_BUFFER_OBJECTS:
+        return screen_has_public_buffer_textures(screen);
+    case PIPE_CAP_MAX_TEXEL_BUFFER_ELEMENTS_UINT:
+        return screen_has_public_buffer_textures(screen) ? OPENGPU_TEXTURE_BUFFER_MAX_TEXELS : 0;
+    case PIPE_CAP_TEXTURE_BUFFER_OFFSET_ALIGNMENT:
+        return screen_has_public_buffer_textures(screen) ? 4 : 0;
     case PIPE_CAP_OCCLUSION_QUERY:
     case PIPE_CAP_CONDITIONAL_RENDER:
         return opengpu_screen_sample_runtime(screen) &&
@@ -287,6 +313,8 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return 1;
     case PIPE_CAP_ESSL_FEATURE_LEVEL:
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        if (screen_has_es31_runtime(screen))
+            return 310;
         if (opengpu_screen_vertex_feedback(screen))
             return 300;
 #endif
@@ -334,6 +362,11 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
 #endif
         return 1;
     case PIPE_CAP_GLSL_FEATURE_LEVEL:
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        if (screen_has_es31_runtime(screen))
+            return 130;
+#endif
+        return 120;
     case PIPE_CAP_GLSL_FEATURE_LEVEL_COMPATIBILITY:
         return 120;
     case PIPE_CAP_CONSTANT_BUFFER_OFFSET_ALIGNMENT:
