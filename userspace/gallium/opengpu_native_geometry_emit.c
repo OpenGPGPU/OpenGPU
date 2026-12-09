@@ -318,7 +318,7 @@ static int assign(struct build *b,const struct tgsi_dst_register *d,unsigned c,u
 static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
     const struct tgsi_dst_register *d=&in->Dst[0].Register;unsigned op=in->Instruction.Opcode,mask=d->WriteMask,n=1;
     if(in->Instruction.NumDstRegs!=1||!mask)return -1;
-    switch(op){case TGSI_OPCODE_MOV:case TGSI_OPCODE_UARL:break;
+    switch(op){case TGSI_OPCODE_MOV:case TGSI_OPCODE_UARL:case TGSI_OPCODE_INEG:break;
     case TGSI_OPCODE_UCMP:n=3;break;
     case TGSI_OPCODE_UMIN:if(!b->texture)return -1;n=2;break;
     case TGSI_OPCODE_UADD:case TGSI_OPCODE_UMUL:case TGSI_OPCODE_XOR:case TGSI_OPCODE_AND:case TGSI_OPCODE_OR:
@@ -335,8 +335,14 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
         const unsigned source_reg = n == 1 && b->texture ? r : 26;
         if(source(b,in->Src,c,source_reg,&a))return -1;
         if(n==1){
-            if(source_reg!=r)move(b,r,source_reg);
-            values[c]=a;
+            if (op == TGSI_OPCODE_INEG) {
+                put(b, alu(32, 0, r, 0, source_reg)); /* sub from x0 */
+                if (a.known)
+                    values[c] = (struct value){1, 0u - a.value};
+            } else {
+                if(source_reg!=r)move(b,r,source_reg);
+                values[c]=a;
+            }
             continue;
         }
         if(source(b,in->Src+1,c,27,&z))return -1;

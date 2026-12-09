@@ -419,6 +419,8 @@ static struct shared_expr expression_op(unsigned op, struct shared_expr a,
 {
     struct shared_expr unknown = {0};
     if (op == TGSI_OPCODE_MOV) return a;
+    if (op == TGSI_OPCODE_INEG)
+        return a.kind == EXPR_CONSTANT ? (struct shared_expr){EXPR_CONSTANT, 0, 0u - a.offset} : unknown;
     if (!a.kind || !z.kind) return unknown;
     if (a.kind == EXPR_CONSTANT && z.kind == EXPR_CONSTANT) {
         uint32_t value;
@@ -1328,7 +1330,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         return 0;
     }
     switch (op) {
-    case TGSI_OPCODE_MOV: break;
+    case TGSI_OPCODE_MOV: case TGSI_OPCODE_INEG: break;
     case TGSI_OPCODE_UADD: fn = 0; break;
     case TGSI_OPCODE_UMIN: fn = 4; break;
     case TGSI_OPCODE_UMUL: fn = 0x25; f3 = 2; break;
@@ -1346,7 +1348,8 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     case TGSI_OPCODE_UCMP: break;
     default: return -1;
     }
-    if (i->NumSrcRegs != (op == TGSI_OPCODE_MOV ? 1u : op == TGSI_OPCODE_UCMP ? 3u : 2u)) return -1;
+    const bool unary = op == TGSI_OPCODE_MOV || op == TGSI_OPCODE_INEG;
+    if (i->NumSrcRegs != (unary ? 1u : op == TGSI_OPCODE_UCMP ? 3u : 2u)) return -1;
     struct opengpu_shared_range ranges[4] = {{0}};
     if (b->shared) for (c = 0; c < 4; ++c) if (d->WriteMask & (1u << c))
         ranges[c] = range_op(op, source_range(b, &in->Src[0], c),
@@ -1374,6 +1377,10 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         unsigned left, right, third;
         if (source_register(b, &in->Src[0], c, 22, &left)) return -1;
         if (op == TGSI_OPCODE_MOV) copy(b, 26 + c, left);
+        else if (op == TGSI_OPCODE_INEG) {
+            splat(b, 26 + c, 0);
+            word(b, vec(0x02, 0, 26 + c, left, 26 + c)); /* vsub.vv */
+        }
         else if (op == TGSI_OPCODE_UCMP) {
             if (source_register(b, &in->Src[1], c, 23, &right) ||
                 source_register(b, &in->Src[2], c, 24, &third)) return -1;
