@@ -318,26 +318,57 @@ matched all 4×4 RGBA32F output pixels, allocation guards, device retirement
 and context cleanup. Public GLES qualification remains pending.
 [EXT_texture_buffer](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_buffer.txt) · [OES multisample texture arrays](https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_storage_multisample_2d_array.txt) · [OES_texture_stencil8](https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_stencil8.txt)
 
-Build the original Mesa producer in the pinned Linux environment and
-generate the modeled `float-depth.bin` sample profile.
-[Modeled profile reproduction](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
+### Combined texture replay
+
+One original ESSL 3.20 fragment draw reads the first and last texel of a
+65,536-texel RGB32F buffer view that starts four bytes before a page
+boundary. The same shader samples the last face of a 252-face cube-array
+allocation and all four sample planes in the last layer of a 256-layer
+multisample allocation. The view bases exclude the first cube and the first
+multisample layer. A uniform selects stencil array element `[1][0]` from a
+sparse nested array. The stencil gather uses a signed runtime offset, so
+one column reads the unsigned border and the other three read distinct texels.
+The sanitized Gallium preflight rejected a buffer view past its original GEM
+and submitted all four bindings in a single 4×4 draw.
+
+Gallium also reports cube arrays to default desktop OpenGL when the
+ordinary fragment path and the checked joint texture path are discovered.
+In one public 4×1 draw, the default context samples the final face of a
+252-face cube array, reads the last sample of an interleaved 4× array,
+and gathers across a border with a constant offset. The sanitized public
+preflight queried the cube, array and gather limits and rejected 258 cube
+faces. Default public GLES qualification remains pending.
+
+Build both producers once in the pinned Mesa environment. Use a profile with
+the shared model's observed GTX1 and GTO1 records, including sampler arrays
+and interleaved multisample support.
 
 ```sh
-python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/geometry"
-"$OUT/geometry/native-five-geometry" --sample-special-textures-preflight \
-  userspace/tests/native_sample_essl "$OUT/float-depth.bin"
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/gallium"
+python3 -B scripts/test_native_five.py --public-gl-vertex-producer --sanitize --build "$OUT/public"
+"$OUT/gallium/native-five-geometry" --sample-special-textures-preflight \
+  userspace/tests/native_sample_essl "$PROFILE"
+"$OUT/public/native-gl-vertex" --gl-combined-textures "$PROFILE"
 ```
 
-Set `DUT` to the shared GSS6/GJP6 build and configure `BRIDGE` to start
-`native-five-geometry --sample-special-textures-live userspace/tests/native_sample_essl {ipc}/profile.bin {ipc}`.
+Reuse one qualified GSS6/GJP6 model for both device draws. Configure the
+Gallium producer to run
+`native-five-geometry --sample-special-textures-live SHADERS {ipc}/profile.bin {ipc}`
+and the public producer to run
+`native-gl-vertex --gl-combined-textures {ipc}/profile.bin {ipc}`.
+Set `SHADERS` to the original `userspace/tests/native_sample_essl` directory.
+Use the matching container name with each bridge.
 [Shared model preparation](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw)
 
 ```sh
-python3 -B scripts/native_sample_owner_controller.py --gallium-special-textures \
+python3 -B scripts/native_sample_owner_controller.py "$MODE" \
   --executor "$DUT/verilator/model/native_product_driver" \
   --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
-  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 2400
 ```
+
+Use `MODE=--gallium-special-textures` or `MODE=--public-gl-combined-textures`
+according to the bridge.
 
 ## Rendered multisample arrays
 
