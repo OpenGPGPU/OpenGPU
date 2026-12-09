@@ -893,3 +893,48 @@ static int public_gl_texture_gather(const char *path, const char *directory)
                      "Default OpenGL texture gather passed original texture submission.");
     return 0;
 }
+
+static int public_gl_multisample_texture_storage(const char *path)
+{
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, path, NULL, NULL, true);
+    assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_texture_multisample "));
+    const PFNGLTEXIMAGE2DMULTISAMPLEPROC image_2d =
+        (PFNGLTEXIMAGE2DMULTISAMPLEPROC)_glapi_get_proc_address("glTexImage2DMultisample");
+    const PFNGLTEXIMAGE3DMULTISAMPLEPROC image_3d =
+        (PFNGLTEXIMAGE3DMULTISAMPLEPROC)_glapi_get_proc_address("glTexImage3DMultisample");
+    assert(image_2d && image_3d);
+    GLint limit;
+    glGetIntegerv(GL_MAX_COLOR_TEXTURE_SAMPLES, &limit);
+    assert(limit == 4 && glGetError() == GL_NO_ERROR);
+
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    for (unsigned samples = 2; samples <= (unsigned)limit; samples *= 2) {
+        GLuint textures[2];
+        glGenTextures(2, textures);
+        glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, textures[0]);
+        image_2d(GL_TEXTURE_2D_MULTISAMPLE, samples, GL_RGBA8, 4, 2, GL_TRUE);
+        assert(glGetError() == GL_NO_ERROR);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D_MULTISAMPLE, textures[0], 0);
+        assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+        GLint actual;
+        glGetIntegerv(GL_SAMPLES, &actual);
+        assert(actual == (GLint)samples && glGetError() == GL_NO_ERROR);
+
+        glBindTexture(GL_TEXTURE_2D_MULTISAMPLE_ARRAY, textures[1]);
+        image_3d(GL_TEXTURE_2D_MULTISAMPLE_ARRAY, samples, GL_RGBA8, 4, 2, 2, GL_TRUE);
+        assert(glGetError() == GL_NO_ERROR);
+        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, textures[1], 0, 1);
+        assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+        glGetIntegerv(GL_SAMPLES, &actual);
+        assert(actual == (GLint)samples && glGetError() == GL_NO_ERROR);
+        glDeleteTextures(2, textures);
+    }
+    glDeleteFramebuffers(1, &framebuffer);
+    close_public_texture_context(&manager, context);
+    puts("Default OpenGL 2x and 4x multisample texture storage and framebuffer layers: PASS");
+    return 0;
+}
