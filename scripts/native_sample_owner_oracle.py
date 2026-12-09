@@ -1114,7 +1114,8 @@ def verify_gallium_normalized_packing(initial, returned, description, programs, 
             low = max(-32767, column - 32768) if signed else 32768 + column
             row.extend(struct.pack('<IffI', packed, low / scale, 32767 / scale, column))
         else:
-            row.extend(struct.pack('<I3f', packed, (1 << column) / scale, -1.0 if signed else 1.0,
+            # The second byte is 0xff, which encodes -1 for SNORM and 255 for UNORM.
+            row.extend(struct.pack('<I3f', packed, (1 << column) / scale, -1 / scale if signed else 1.0,
                                    1.0 if signed else 128 / scale))
     return verify_gallium_integer_shader(initial, returned, description, programs, capture_data, observed_profile,
                                          owner_profile=owner_profile, version=1 if stage == 'vertex' else 4,
