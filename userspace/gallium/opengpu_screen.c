@@ -200,6 +200,8 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
             return 0;
         return param == PIPE_CAP_SAMPLE_SHADING ? OPENGPU_MESA_SAMPLE_SHADING_WITH_INTERPOLATION : 1;
     }
+    case PIPE_CAP_CUBE_MAP_ARRAY:
+        return opengpu_screen_fragment_textures(screen) && opengpu_screen_joint_textures(screen);
     case PIPE_CAP_TEXTURE_MULTISAMPLE: {
         const struct opengpu_native_frame_limits *joint = opengpu_screen_joint_frame_limits(screen);
         return opengpu_screen_fragment_textures(screen) &&

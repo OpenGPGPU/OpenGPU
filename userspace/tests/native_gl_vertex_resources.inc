@@ -881,6 +881,8 @@ int main(int argc, char **argv)
         return public_gl_multisample_texture_storage(argv[2]);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--gl-texture-gather"))
         return public_gl_texture_gather(argv[2], argc == 4 ? argv[3] : NULL);
+    if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--gl-combined-textures"))
+        return public_gl_combined_textures(argv[2], argc == 4 ? argv[3] : NULL);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--border-textures"))
         return public_border_textures(argv[2], argc == 4 ? argv[3] : NULL);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--texture-capacity"))

@@ -32,7 +32,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_gallium_resolve, verify_gallium_sampler_array,
                                         verify_gallium_special_textures, verify_gl_vertex_capacity,
                                         verify_gl_depth_texture_draw, verify_public_advanced_blend_draw, verify_public_gl_texture_gather,
-                                        verify_public_gl_multisample_texture_fetch,
+                                        verify_public_gl_combined_textures, verify_public_gl_multisample_texture_fetch,
                                         verify_public_gles_astc_draw, verify_public_gles_border_draw,
                                         verify_public_gles_texture_capacity_draw, verify_public_gles_stencil_draw,
                                         verify_public_gles_stencil_raster,
@@ -45,6 +45,7 @@ from owner_resource_contract import (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFIL
                                      SAMPLE_JOINT_GEOMETRY_PROFILE)
 
 ROOT = Path(__file__).resolve().parents[1]
+PUBLIC_DESKTOP_TEXTURE_CASES = ('texture gather', 'multisample texture fetch', 'combined texture targets')
 
 
 def require(value, message):
@@ -421,7 +422,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             if public_gles_textures:
                 producer_case = ('standalone stencil texture' if public_gles_textures.startswith('standalone stencil ')
                                  else public_gles_textures)
-                api = 'OpenGL' if public_gles_textures in ('texture gather', 'multisample texture fetch') else 'OpenGL ES'
+                api = 'OpenGL' if public_gles_textures in PUBLIC_DESKTOP_TEXTURE_CASES else 'OpenGL ES'
                 confirmation = f'Default {api} {producer_case} completed with device readback.'
                 require(confirmation in (directory / 'bridge.log').read_text(),
                         'texture producer did not confirm readback')
@@ -577,6 +578,8 @@ def main():
                       help='replay normalized and unsigned integer OpenGL ES border textures')
     mode.add_argument('--public-gl-multisample-texture-fetch', dest='public_gles_textures', action='store_const',
                       const='multisample texture fetch', help='replay reads from public 2D and array multisample textures')
+    mode.add_argument('--public-gl-combined-textures', dest='public_gles_textures', action='store_const',
+                      const='combined texture targets', help='replay public cube arrays, multisample arrays and border gather together')
     mode.add_argument('--public-gl-texture-gather', dest='public_gles_textures', action='store_const',
                       const='texture gather', help='replay the default OpenGL texture gather extension')
     mode.add_argument('--public-gles-astc', dest='public_gles_textures', action='store_const', const='native ASTC',
@@ -697,7 +700,7 @@ def main():
 
     if args.public_gles_textures:
         if not shared_profile or args.program or args.samples not in (None, 1):
-            parser.error('public GLES textures require the shared Verilator model and their own 1x draw')
+            parser.error('public textures require the shared Verilator model and their own 1x draw')
         verify_case, inputs = {
             'border textures': (verify_public_gles_border_draw, 'protected GXS2 state'),
             'standalone stencil texture': (verify_public_gles_stencil_draw, 'the original read-only stencil texture'),
@@ -714,6 +717,7 @@ def main():
             'native ASTC subimage': (verify_public_gles_astc_draw, 'the retained and replaced compressed blocks'),
             'multisample texture fetch': (verify_public_gl_multisample_texture_fetch, 'original sample and layer reads'),
             'texture gather': (verify_public_gl_texture_gather, 'original gather and constant offset taps'),
+            'combined texture targets': (verify_public_gl_combined_textures, 'original cube, multisample and border views'),
             'native ASTC linear': (partial(verify_public_gles_astc_draw, matrix=True), 'all fourteen linear compressed views'),
             'native ASTC sRGB': (partial(verify_public_gles_astc_draw, matrix=True, srgb=True), 'all fourteen sRGB compressed views'),
             'native ETC2/EAC': (partial(verify_public_gles_astc_draw, etc2=True), 'all ten original compressed views'),
@@ -722,7 +726,7 @@ def main():
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_case, owner_profile=shared_profile),
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True, public_gles_textures=args.public_gles_textures)
-        api = 'OpenGL' if args.public_gles_textures in ('texture gather', 'multisample texture fetch') else 'OpenGL ES'
+        api = 'OpenGL' if args.public_gles_textures in PUBLIC_DESKTOP_TEXTURE_CASES else 'OpenGL ES'
         print(f'Public {api} {args.public_gles_textures} matched {inputs}, all pixels, '
               'API readback and observed cleanup: PASS')
         return

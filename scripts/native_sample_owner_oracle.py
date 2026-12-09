@@ -1995,6 +1995,59 @@ def verify_public_gl_multisample_texture_fetch(initial, returned, description, p
     return command
 
 
+def verify_public_gl_combined_textures(initial, returned, description, programs, capture_data, observed_profile,
+                                       *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=1, color_mask=15)
+    identity = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    bindings = root_va + 128
+    images = bindings + 3 * 64
+    samplers = images + 3 * 128
+    require(len(views) == 3 and len({view['allocation'] for view in views}) == 3 and
+            root[:8] == (0x47585201, 128, 1, *identity, 1, 3) and
+            root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + 3 * 128, 0) and
+            not any(root[18:]), 'wrong cube, multisample and gather binding table')
+    for slot, (target, width, height, layers) in enumerate(((4, 1, 1, 42), (7, 4, 2, 2), (0, 2, 2, 1))):
+        image = struct.unpack('<32I', space.read(images + slot * 128, 128))
+        level = struct.unpack('<32I', space.read(image[19], 128))
+        base, pitch = image[15], level[17]
+        require(image[:15] == (0x47584901, 128, 1, *identity, slot, target, 3, 0, 0, width, height, 1, layers) and
+                level[13:17] == (width, height, 1, layers) and level[24] == 4,
+                'wrong combined public texture shape')
+        if target == 4:
+            require(pitch == level[21] == 64, 'wrong cube-array face stride')
+            extent = 251 * 64 + 4
+            texels = [(face * 64, bytes((0, 179 if face == 251 else face & 127, 0, 255))) for face in range(252)]
+        elif target == 7:
+            require(pitch == 64 and level[21] == 128 and level[30:32] == (4, 0),
+                    'wrong public interleaved multisample layout')
+            extent = 256
+            texels = [(layer * 128 + sample * 4, bytes((48 + 13 * layer + 11 * sample, 0, 0, 255)))
+                      for layer in range(2) for sample in range(4)]
+        else:
+            require(pitch in (8, 64), 'wrong gather row pitch')
+            extent = pitch + 8
+            texels = [(0, bytes((16, 0, 0, 255, 64, 0, 0, 255))),
+                      (pitch, bytes((128, 0, 0, 255, 224, 0, 0, 255)))]
+            sampler = struct.unpack('<32I', space.read(samplers + slot * 128, 128))
+            require(sampler[:8] == (0x47585302, 128, 1, *identity, 2 * slot, 0) and sampler[9:11] == (3, 1) and
+                    sampler[16:24] == (0x3f800000, 0, 0, 0x3f800000, 0, 0, 0, 0),
+                    'public gather lost its clamp-to-border sampler')
+        view = views[slot]
+        physical, allocation = original_gem(initial, view['allocation'])
+        require(view['offset'] == 0 and view['bytes'] == extent and extent <= allocation and
+                image[16:18] == (base + extent, 0) and space.physical(base, extent) == physical and
+                all(end <= physical or start >= physical + allocation for start, end in writable) and
+                all(space.read(base + offset, len(data)) == data for offset, data in texels),
+                'combined public texture lost its original read-only GEM or uploaded texels')
+    functions = {word >> 26 for word, in struct.iter_unpack('<I', programs[1]) if word & 0x0200007f == 0x0200002b}
+    require({4, 28, 29} <= functions, 'original public program lost a cube lookup, gather or multisample fetch')
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       bytes((179, 94, 255, 128)) * 4, height=1)
+    return command
+
+
 def verify_public_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
                                    *, stencil=False, center=False, textured=False, sample_test=None, samples=4,
                                    owner_profile=SAMPLE_RASTER_MASK_PROFILE):
