@@ -591,6 +591,8 @@ def main():
                       help='replay a public OpenGL ES draw that uses all sixteen fragment texture units')
     mode.add_argument('--gallium-sampler-array', choices=('first', 'last'),
                       help='replay an original ordinary fragment draw using a sampler array endpoint')
+    mode.add_argument('--gallium-nested-sampler-array', type=int, choices=(6, 9),
+                      help='replay a dynamic two-dimensional sampler array at the named flattened slot')
     mode.add_argument('--gallium-special-textures', action='store_true',
                       help='replay an ordinary draw with buffer, cube-array, multisample-array and stencil textures')
     mode.add_argument('--gallium-packed-stencil', action='store_true',
@@ -639,6 +641,7 @@ def main():
                                args.public_gl_sample_rate or minimum or args.public_gl_indexed_blend or
                                args.public_gles_advanced_blend or args.public_gles_textures or
                                args.gallium_sample_qualifiers or args.gallium_screen_linear or args.gallium_sampler_array or
+                               args.gallium_nested_sampler_array or
                                args.gallium_special_textures or args.gallium_packed_stencil or
                                args.gallium_rendered_msaa or args.gallium_rendered_cube_array or
                                args.gallium_extended_multiply or args.gallium_integer_bitfields or
@@ -848,10 +851,16 @@ def main():
         print('Original Gallium cube-array face matched both mips, read-only sampling, pixels and cleanup: PASS')
         return
 
-    if args.gallium_sampler_array or args.gallium_special_textures or args.gallium_packed_stencil:
+    if (args.gallium_sampler_array or args.gallium_nested_sampler_array or
+            args.gallium_special_textures or args.gallium_packed_stencil):
         if not shared_profile or args.program or args.samples not in (None, 1):
             parser.error('ordinary fragment textures require the shared Verilator model and their own 1x draw')
-        if args.gallium_sampler_array:
+        if args.gallium_nested_sampler_array:
+            index = args.gallium_nested_sampler_array
+            verify_case = partial(verify_gallium_sampler_array, owner_profile=shared_profile, index=index, nested=True)
+            fixture = 'sampler-array'
+            name = f'nested sampler array slot {index}'
+        elif args.gallium_sampler_array:
             index = 0 if args.gallium_sampler_array == 'first' else 15
             verify_case = partial(verify_gallium_sampler_array, owner_profile=shared_profile, index=index)
             fixture = 'sampler-array'
