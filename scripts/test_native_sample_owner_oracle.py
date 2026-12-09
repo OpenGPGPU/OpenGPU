@@ -37,6 +37,18 @@ class ScreenLinearOracleTests(unittest.TestCase):
         self.assertEqual(oracle.qualifier_draw_sample(1, 3, 0, 3, 4, clear, screen_linear=True), clear)
 
 
+class NormalizedPackingOracleTests(unittest.TestCase):
+    def test_signed_ff_byte_is_one_negative_step_in_both_graphics_stages(self):
+        for stage in ('vertex', 'fragment'):
+            with self.subTest(stage=stage), patch.object(oracle, 'verify_gallium_integer_shader') as verify:
+                oracle.verify_gallium_normalized_packing(None, None, None, None, None, None,
+                    owner_profile=None, stage=stage, case='pack-snorm4x8')
+                pixels = verify.call_args.kwargs['pixels']
+                self.assertEqual(len(pixels), 256)
+                self.assertEqual([color[2] for color in struct.iter_unpack('<4I', pixels)],
+                                 [0xbc010204] * 16)
+
+
 class SampleByteOracleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
