@@ -26,6 +26,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         SparseMemory, capture,
                                         case_owner_profile, original_gem, program, verify, verify_gallium_draw,
                                         verify_gallium_bitfields, verify_gallium_extended_multiply,
+                                        verify_gallium_half_packing,
                                         verify_gallium_rendered_cube_array,
                                         verify_gallium_rendered_msaa,
                                         verify_gallium_resolve, verify_gallium_sampler_array,
@@ -512,6 +513,8 @@ def main():
                       help='replay an indexed 4x draw with sample discard, coverage, mask and depth')
     mode.add_argument('--gallium-extended-multiply', action='store_true',
                       help='replay signed and unsigned extended multiplication from the original fragment shader')
+    mode.add_argument('--gallium-half-packing', action='store_true',
+                      help='replay packHalf2x16 and unpackHalf2x16 from the original fragment shader')
     mode.add_argument('--gallium-integer-bitfields', nargs=2, metavar=('STAGE', 'CASE'),
                       help='replay vertex or fragment bitfield builtins from original ESSL')
     mode.add_argument('--gallium-sample-qualifiers', action='store_true',
@@ -644,7 +647,7 @@ def main():
                                args.gallium_nested_sampler_array or
                                args.gallium_special_textures or args.gallium_packed_stencil or
                                args.gallium_rendered_msaa or args.gallium_rendered_cube_array or
-                               args.gallium_extended_multiply or args.gallium_integer_bitfields or
+                               args.gallium_extended_multiply or args.gallium_half_packing or args.gallium_integer_bitfields or
                                args.gallium_indirect_draw or args.public_gl_indirect_draw or
                                args.gallium_resolve or draw):
         parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
@@ -879,14 +882,18 @@ def main():
         print(f'Original Gallium {name} matched protected inputs, pixels and cleanup: PASS')
         return
 
-    if args.gallium_extended_multiply:
+    if args.gallium_extended_multiply or args.gallium_half_packing:
+        if args.gallium_half_packing:
+            operation, verify_case = 'half packing', verify_gallium_half_packing
+        else:
+            operation, verify_case = 'extended integer multiplication', verify_gallium_extended_multiply
         if not shared_profile or args.program or args.samples not in (None, 1):
-            parser.error('extended integer multiplication requires the shared Verilator model and its own 1x draw')
+            parser.error(f'{operation} requires the shared Verilator model and its own 1x draw')
         run(args, owner_profile=shared_profile, input_name='draw-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=partial(verify_gallium_extended_multiply, owner_profile=shared_profile),
+            verify_case=partial(verify_case, owner_profile=shared_profile),
             context=GALLIUM_SAMPLE_IDENTITY)
-        print('Original ESSL extended integer multiplication matched sixteen RGBA32UI pixels, '
+        print(f'Original ESSL {operation} matched sixteen RGBA32UI pixels, '
               'GNY2, guards and observed context cleanup: PASS')
         return
 

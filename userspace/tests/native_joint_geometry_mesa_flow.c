@@ -3659,8 +3659,9 @@ int main(int argc, char **argv)
         return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_CUBE_ATTACHMENT, NULL, 1);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--sample-extended-multiply"))
         return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_EXTENDED_MULTIPLY, NULL, 1);
-    if (argc == 4 && !strcmp(argv[1], "--sample-half-packing-preflight"))
-        return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_HALF_PACKING, NULL, 1);
+    if ((argc == 4 && !strcmp(argv[1], "--sample-half-packing-preflight")) ||
+        (argc == 5 && !strcmp(argv[1], "--sample-half-packing-live")))
+        return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_HALF_PACKING, NULL, 1);
     if ((argc == 5 || argc == 6) && !strcmp(argv[1], "--sample-integer-bitfields")) {
         assert(!strcmp(argv[2], "vertex") || !strcmp(argv[2], "fragment"));
         enum sample_draw_variant variant = !strcmp(argv[2], "vertex")
