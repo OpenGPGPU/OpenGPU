@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import struct
 
-from compute_owner_oracle import SparseMemory
+from compute_owner_oracle import SparseMemory, bitfield_results
 from compute_owner_protocol import required_flags, uint
 from native_sample_owner_protocol import profile_bytes
 from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE,
@@ -1049,8 +1049,8 @@ def verify_gallium_texture_output(initial, returned, description, command, space
         color_format=35, clear=struct.pack('<4f', .25, .5, .75, 1), pixels=struct.pack('<4f', *expected_color) * 16)
 
 
-def verify_gallium_extended_multiply(initial, returned, description, programs, capture_data, observed_profile,
-                                    *, owner_profile):
+def verify_gallium_integer_shader(initial, returned, description, programs, capture_data, observed_profile,
+                                  *, owner_profile, version, pixels):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
         owner_profile=owner_profile, samples=1)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -1062,12 +1062,18 @@ def verify_gallium_extended_multiply(initial, returned, description, programs, c
         return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
 
     require(tuple(field(state, sc, name) for name in
-        ('fragment.version', 'fragment.sampleMode', 'fragment.colorMask')) == (4, 0, 1),
-        'wrong fragment state for extended integer multiplication')
+        ('fragment.version', 'fragment.sampleMode', 'fragment.colorMask')) == (version, 0, 1),
+        'wrong fragment state for the original integer shader')
     triangle = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
     verify_gallium_draw_inputs(initial, description, programs, space, writable, vertex,
                                field(state, sc, 'fragment.shaderPc'), triangle)
+    verify_gallium_color_output(initial, returned, description, command, space, job, get, vertex, writable,
+        color_format=26, clear=struct.pack('<4I', 7, 11, 13, 17), pixels=pixels)
+    return command
 
+
+def verify_gallium_extended_multiply(initial, returned, description, programs, capture_data, observed_profile,
+                                    *, owner_profile):
     mask = (1 << 32) - 1
     row = bytearray()
     for x in range(4):
@@ -1075,9 +1081,35 @@ def verify_gallium_extended_multiply(initial, returned, description, programs, c
         signed_product = (x + 1 - (1 << 31)) * ((x - 2) * (1 << 16))
         row.extend(struct.pack('<4I', unsigned_product >> 32, unsigned_product & mask,
                                (signed_product >> 32) & mask, signed_product & mask))
-    verify_gallium_color_output(initial, returned, description, command, space, job, get, vertex, writable,
-        color_format=26, clear=struct.pack('<4I', 7, 11, 13, 17), pixels=row * 4)
-    return command
+    return verify_gallium_integer_shader(initial, returned, description, programs, capture_data, observed_profile,
+                                         owner_profile=owner_profile, version=4, pixels=row * 4)
+
+
+def verify_gallium_bitfields(initial, returned, description, programs, capture_data, observed_profile,
+                             *, owner_profile, stage, case):
+    def color(column):
+        source = 0xf1234560 | column
+        if case == 'fields':
+            width = 8 + (column & 1)
+            field, _, signed, _ = bitfield_results('bitfield-extract', source, source, column, width)
+            inserted, _, _, _ = bitfield_results('bitfield-insert', source, 0xbb, column, width)
+            return field, signed, inserted, column
+        if case == 'reverse-count':
+            reversed_bits, _, count, _ = bitfield_results('bitfield-reverse-count', source, source, 0, 0)
+            return reversed_bits, count, source, column
+        if case == 'find-lsb':
+            index = (source & -source).bit_length() - 1
+        else:
+            bits = source ^ 0xffffffff if case == 'find-signed-msb' else source
+            index = bits.bit_length() - 1
+        return index, source, column, 0
+
+    # Both the first and last provoking vertices of the original triangle have x = -1.
+    columns = (2,) * 4 if stage == 'vertex' else range(4)
+    row = b''.join(struct.pack('<4I', *(word & 0xffffffff for word in color(column))) for column in columns)
+    return verify_gallium_integer_shader(initial, returned, description, programs, capture_data, observed_profile,
+                                         owner_profile=owner_profile, version=1 if stage == 'vertex' else 4,
+                                         pixels=row * 4)
 
 
 def verify_gallium_sampler_array(initial, returned, description, programs, capture_data, observed_profile,

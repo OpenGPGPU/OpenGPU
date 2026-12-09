@@ -68,6 +68,7 @@ NORMALIZED_PACKING_SCHEMA = 'opengpu-compute-normalized-packing-oracle-v1'
 BITFIELD_CASES = ('bitfield-extract', 'bitfield-insert', 'bitfield-reverse-count',
                   'bitfield-find-lsb', 'bitfield-find-msb')
 BITFIELD_SCHEMA = 'opengpu-compute-bitfield-oracle-v1'
+GRAPHICS_BITFIELD_CASES = ('fields', 'find-lsb', 'find-signed-msb', 'find-unsigned-msb', 'reverse-count')
 CASES = (LEGACY_CASES + COMPUTE_LOOP_CASES + COUNTER_CASES + IMAGE_CASES + STORAGE_ATOMIC_CASES +
          STORAGE_PUBLICATION_CASES + IMAGE_PUBLICATION_CASES + TEXTURE_PUBLICATION_CASES +
          COUNTER_PUBLICATION_CASES + SHARED_PUBLICATION_CASES + DMA_PUBLICATION_CASES +
