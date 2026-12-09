@@ -164,23 +164,30 @@ static inline nir_ssa_def *opengpu_count_bits(nir_builder *b, nir_ssa_def *sourc
     return nir_ushr_imm(b, nir_imul_imm(b, bytes, 0x01010101), 24);
 }
 
-static inline nir_ssa_def *opengpu_find_bit(nir_builder *b, nir_ssa_def *source, nir_op op)
+static inline nir_ssa_def *opengpu_find_msb(nir_builder *b, nir_ssa_def *source, bool is_signed)
 {
-    if (op == nir_op_ifind_msb) {
+    if (is_signed) {
         /* Signed findMSB locates the first zero below a negative sign bit. */
         nir_ssa_def *negative = nir_ult(b, nir_imm_int(b, INT32_MAX), source);
         source = nir_ixor(b, source, nir_b2b32(b, negative));
     }
 
+    /* Fill every bit below the highest one. The population minus one is
+     * its index, including -1 when the original word had no set bits. */
+    for (unsigned shift = 1; shift < 32; shift <<= 1)
+        source = nir_ior(b, source, nir_ushr_imm(b, source, shift));
+    return nir_iadd_imm(b, opengpu_count_bits(b, source), -1);
+}
+
+static inline nir_ssa_def *opengpu_find_lsb(nir_builder *b, nir_ssa_def *source)
+{
     nir_ssa_def *zero = nir_imm_int(b, 0);
     nir_ssa_def *value = source;
     nir_ssa_def *index = zero;
     for (unsigned span = 16; span; span >>= 1) {
         const unsigned mask = (1u << span) - 1;
-        nir_ssa_def *upper = op == nir_op_find_lsb
-            ? nir_ieq_imm(b, nir_iand_imm(b, value, mask), 0)
-            : nir_ult(b, nir_imm_int(b, mask), value);
-        nir_ssa_def *shift = nir_bcsel(b, upper, nir_imm_int(b, span), zero);
+        nir_ssa_def *empty = nir_ieq_imm(b, nir_iand_imm(b, value, mask), 0);
+        nir_ssa_def *shift = nir_bcsel(b, empty, nir_imm_int(b, span), zero);
         index = nir_ior(b, index, shift);
         if (span > 1)
             value = nir_ushr(b, value, shift);
@@ -223,8 +230,9 @@ static inline nir_ssa_def *opengpu_lower_alu(nir_builder *b, nir_instr *instruct
         return opengpu_extract_bits(b, src, nir_ssa_for_alu_src(b, alu, 1),
             nir_ssa_for_alu_src(b, alu, 2), alu->op == nir_op_ibitfield_extract);
     case nir_op_bit_count: return opengpu_count_bits(b, src);
-    case nir_op_find_lsb: case nir_op_ufind_msb: case nir_op_ifind_msb:
-        return opengpu_find_bit(b, src, alu->op);
+    case nir_op_find_lsb: return opengpu_find_lsb(b, src);
+    case nir_op_ufind_msb: case nir_op_ifind_msb:
+        return opengpu_find_msb(b, src, alu->op == nir_op_ifind_msb);
     case nir_op_pack_unorm_2x16: return opengpu_pack_normalized(b, src, 16, false);
     case nir_op_pack_unorm_4x8: return opengpu_pack_normalized(b, src, 8, false);
     case nir_op_pack_snorm_2x16: return opengpu_pack_normalized(b, src, 16, true);
