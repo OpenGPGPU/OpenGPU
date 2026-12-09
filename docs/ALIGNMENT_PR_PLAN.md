@@ -668,7 +668,8 @@ Mesa 将无附件帧缓冲的层数上限取自屏幕的纹理数组层数，当
 [结果与复现](GALLIUM_COMPUTE.md#protected-half-packing)
 
 原 ESSL 3.10 的有符号和无符号 2×16、4×8 归一化打包与解包已通过双 CU 计算派发。
-四组共核对了 320 个 SSBO 结果字、保护区和退役清理。八个原始顶点和片元用例通过保护提交预检。
+四组共核对了 320 个 SSBO 结果字、保护区和退役清理。四种格式各在顶点和片元阶段完成一次
+双 CU 保护绘制，共核对 128 个 RGBA32UI 像素，以及保护区、GNY2 退役和上下文清理。
 [结果与复现](GALLIUM_COMPUTE.md#protected-normalized-packing)
 
 原 ESSL 3.10 的位域提取、插入、反转、计数和位扫描在双 CU 上核对了
