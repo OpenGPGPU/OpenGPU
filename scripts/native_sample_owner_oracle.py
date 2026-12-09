@@ -1734,6 +1734,44 @@ def verify_public_gl_texture_gather(initial, returned, description, programs, ca
     return command
 
 
+def verify_public_gl_multisample_texture_fetch(initial, returned, description, programs, capture_data,
+                                               observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=1, color_mask=15)
+    identity = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(len(views) == 2 and root[:8] == (0x47585201, 128, 1, *identity, 1, 2),
+            'wrong public multisample texture resource table')
+    for slot, (view, layout) in enumerate(zip(views, ((2, 1, 0), (4, 2, 128)), strict=True)):
+        samples, layers, layer_pitch = layout
+        target = 6 + slot
+        image = struct.unpack('<32I', space.read(root[11] + slot * 128, 128))
+        base = image[15]
+        extent = (layers - 1) * layer_pitch + 64 + 16 * samples
+        level = struct.unpack('<32I', space.read(image[19], 128))
+        require(image[:17] == (0x47584901, 128, 1, *identity, slot, target, 3, 0, 0,
+                              4, 2, 1, layers, base, base + extent) and
+                level[13:25] == (4, 2, 1, layers, 64, 0, 0, 0, layer_pitch, 0, 0, 4) and
+                level[30:32] == (samples, 0), 'wrong protected interleaved multisample layout')
+        physical, allocation = original_gem(initial, view['allocation'])
+        require(view['bytes'] == extent and view['offset'] + extent <= allocation and
+                space.physical(base, extent) == physical + view['offset'] and
+                all(end <= physical or start >= physical + allocation for start, end in writable),
+                'multisample fetch lost its original read-only allocation')
+        for layer in range(layers):
+            expected = b''.join(bytes((10 + 38 * slot + 13 * layer + 11 * sample, 0, 0, 255))
+                                for sample in range(samples))
+            require(space.read(base + layer * layer_pitch, len(expected)) == expected,
+                    'multisample source texels changed')
+    fetches = [word for word, in struct.iter_unpack('<I', programs[1])
+               if word & 0xfe00007f == (29 << 26) | (1 << 25) | 0x2b]
+    require(len(fetches) == 16 and all(len(set(fetches[i:i + 4])) == 4 for i in range(0, 16, 4)),
+            'each public sample lookup must emit four native component fetches')
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       bytes((21, 10, 94, 70)) * 4, height=1)
+    return command
+
+
 def verify_public_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
                                    *, stencil=False, center=False, textured=False, sample_test=None, samples=4,
                                    owner_profile=SAMPLE_RASTER_MASK_PROFILE):
