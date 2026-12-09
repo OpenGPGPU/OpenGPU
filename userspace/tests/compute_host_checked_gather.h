@@ -1,14 +1,85 @@
 #ifndef OPENGPU_COMPUTE_HOST_CHECKED_GATHER_H
 #define OPENGPU_COMPUTE_HOST_CHECKED_GATHER_H
 
+enum { BUFFER_RANGE_TEXELS = 65536, BUFFER_RANGE_STRIDE = 3 * sizeof(uint32_t),
+       BUFFER_RANGE_BYTES = BUFFER_RANGE_TEXELS * BUFFER_RANGE_STRIDE };
+static const uint32_t buffer_range_indices[] = {0, 1, 32768, BUFFER_RANGE_TEXELS - 1};
+
+static unsigned buffer_range_offset(unsigned unit)
+{
+    /* Each full RGB32 range starts one word before a page boundary. */
+    return unit == 2 ? 64 : 4092 + (unit - (unit == 3)) * (BUFFER_RANGE_BYTES + 4096);
+}
+
+static unsigned buffer_range_size(unsigned unit)
+{
+    return unit == 2 ? BUFFER_RANGE_STRIDE : BUFFER_RANGE_BYTES;
+}
+
 static unsigned checked_gather_storage_bytes(void)
 {
+    if (checked_buffer_range)
+        return 320;
     return checked_gather_msaa ? 128 : 64;
 }
 
 static unsigned checked_gather_view_count(void)
 {
+    if (checked_buffer_range)
+        return 4;
     return 3u + (checked_gather_msaa || checked_gather_stencil ? 2u : checked_gather_cube);
+}
+
+static void checked_buffer_range_bind(struct pipe_screen *screen, struct pipe_context *pipe, void *frontend)
+{
+    const struct pipe_resource shape = {
+        .target = PIPE_BUFFER, .format = PIPE_FORMAT_R8_UNORM,
+        .width0 = buffer_range_offset(3) + BUFFER_RANGE_BYTES + 64,
+        .height0 = 1, .depth0 = 1, .array_size = 1, .bind = PIPE_BIND_SAMPLER_VIEW,
+    };
+    struct pipe_resource *resource = screen->resource_create(screen, &shape);
+    assert(resource);
+    struct pipe_opengpu_resource *gpu = opengpu_resource(resource)->gpu;
+    const unsigned handle = pipe_opengpu_resource_handle(gpu);
+    uint8_t *backing = pipe_opengpu_resource_map(gpu);
+    assert(backing);
+    memset(backing, 0xa5, shape.width0);
+
+    const enum pipe_format formats[] = {PIPE_FORMAT_R32G32B32_FLOAT, PIPE_FORMAT_R32G32B32_SINT,
+                                       PIPE_FORMAT_R32G32B32_UINT, PIPE_FORMAT_R32G32B32_UINT};
+    const unsigned bindings[] = {8, 9, 43, 44};
+    struct pipe_sampler_view *views[ARRAY_SIZE(formats)];
+    for (unsigned unit = 0; unit < ARRAY_SIZE(formats); ++unit) {
+        assert(cs_frontend_sampler_binding(frontend, unit) == bindings[unit]);
+        const unsigned offset = buffer_range_offset(unit);
+        const struct pipe_sampler_view view = {
+            .target = PIPE_BUFFER, .format = formats[unit], .swizzle_r = PIPE_SWIZZLE_X,
+            .swizzle_g = PIPE_SWIZZLE_Y, .swizzle_b = PIPE_SWIZZLE_Z, .swizzle_a = PIPE_SWIZZLE_1,
+            .u.buf = {.offset = offset, .size = buffer_range_size(unit)},
+        };
+        texture_handles[unit] = handle;
+        if (unit != 2) {
+            for (unsigned lane = 0; lane < ARRAY_SIZE(buffer_range_indices); ++lane) {
+                uint32_t *texel = (void *)(backing + offset + BUFFER_RANGE_STRIDE * buffer_range_indices[lane]);
+                for (unsigned component = 0; component < 3; ++component) {
+                    const unsigned entry = lane * 3 + component;
+                    if (unit == 0)
+                        texel[component] = (0x3f800000u + (entry << 20)) | ((entry & 1u) << 31);
+                    else if (unit == 1)
+                        texel[component] = 0u - 100u - entry;
+                    else
+                        texel[component] = 0x89abcdefu + entry;
+                }
+            }
+        }
+        views[unit] = pipe->create_sampler_view(pipe, resource, &view);
+        assert(views[unit]);
+    }
+    struct pipe_sampler_view invalid = *views[0];
+    invalid.u.buf.offset = shape.width0 - 4;
+    assert(!pipe->create_sampler_view(pipe, resource, &invalid) && errno == EINVAL);
+    pipe_resource_reference(&resource, NULL);
+    pipe->set_sampler_views(pipe, PIPE_SHADER_COMPUTE, 0, ARRAY_SIZE(views), 0, true, views);
 }
 
 static void checked_gather_depth_stencil_views(struct pipe_screen *screen,
@@ -131,6 +202,10 @@ static unsigned checked_gather_buffer_offset(void)
 
 static void checked_gather_bind(struct pipe_screen *screen, struct pipe_context *pipe, void *frontend)
 {
+    if (checked_buffer_range) {
+        checked_buffer_range_bind(screen, pipe, frontend);
+        return;
+    }
     struct pipe_sampler_view *views[5];
     const unsigned bindings[] = {8, 9, 43};
     for (unsigned unit = 0; unit < 3; ++unit) {
@@ -207,7 +282,8 @@ static void checked_gather_write_oracle(FILE *f)
 {
     struct compute_host_snapshot snap;
     assert(!compute_host_snapshot_get(session, &snap));
-    const char *source_case = checked_gather_interleaved ? "checked-gather-msaa-interleaved" :
+    const char *source_case = checked_buffer_range ? "buffer-texture-range" :
+        checked_gather_interleaved ? "checked-gather-msaa-interleaved" :
         checked_gather_msaa ? "checked-gather-msaa" : checked_gather_cube ? "checked-gather-cube-array" :
         checked_gather_stencil ? "checked-gather-stencil-array" :
         checked_gather_border ? "checked-gather-border" : "checked-gather";
@@ -223,6 +299,15 @@ static void checked_gather_write_oracle(FILE *f)
     fputc(',', f);
     source_window(f, output_handles[1], 0, checked_gather_storage_bytes(), 1);
     fputs("],\"textures\":[", f);
+    if (checked_buffer_range) {
+        for (unsigned unit = 0; unit < checked_gather_view_count(); ++unit) {
+            if (unit)
+                fputc(',', f);
+            source_window(f, texture_handles[unit], buffer_range_offset(unit), buffer_range_size(unit), unit + 3);
+        }
+        fputs("]}", f);
+        return;
+    }
     source_window(f, texture_handles[0], 0, 128, 3);
     fputc(',', f);
     source_window(f, texture_handles[1], 0, 128, 4);

@@ -29,6 +29,27 @@ void main() {
         uint(textureSize(bank[p.index])) + texelFetch(other, 0).x;
 }
 """)
+        (out / "buffer-texture-range.comp").write_text("""#version 320 es
+precision highp int;
+precision highp float;
+layout(local_size_x=4) in;
+layout(binding=8) uniform highp samplerBuffer floats;
+layout(binding=9) uniform highp isamplerBuffer integers;
+layout(binding=43) uniform highp usamplerBuffer unsigneds[2];
+layout(std430,binding=0) readonly buffer Params { uint bank; int indices[4]; } params;
+layout(std430,binding=1) writeonly buffer Results { uvec4 values[]; } result;
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    int index = params.indices[lane];
+    uint base = lane * 4u;
+    result.values[base] = floatBitsToUint(texelFetch(floats, index));
+    result.values[base + 1u] = uvec4(texelFetch(integers, index));
+    result.values[base + 2u] = texelFetch(unsigneds[params.bank], index);
+    result.values[base + 3u] = uvec4(textureSize(floats), textureSize(integers),
+                                     textureSize(unsigneds[params.bank]), 0);
+}
+""")
         gather = """#version 320 es
 precision highp float;
 precision highp int;
