@@ -42,7 +42,7 @@ static int capture_only,expect_image_source_fault,uniform_case,dynamic_case,addr
 static unsigned image_permission_fault;
 static unsigned image_reset;
 static bool checked_gather, checked_gather_border, checked_gather_msaa, checked_gather_interleaved;
-static bool checked_gather_cube, checked_gather_stencil;
+static bool checked_gather_cube, checked_gather_stencil, checked_buffer_range;
 static unsigned storage_view_failure,expect_storage_fault,expect_image_write_fault;
 static int expect_compute_failure(void){return expect_image_source_fault || image_permission_fault || storage_view_failure || expect_storage_fault || expect_image_write_fault;}
 static unsigned dynamic_operation,dynamic_signed;
@@ -554,7 +554,8 @@ int main(int argc,char **argv)
  checked_gather_stencil=!strcmp(argv[4],"checked-gather-stencil-array");
  checked_gather_border=checked_gather_cube || checked_gather_msaa || checked_gather_stencil ||
   !strcmp(argv[4],"checked-gather-border");
- checked_gather=checked_gather_border || !strcmp(argv[4],"checked-gather");
+ checked_buffer_range=!strcmp(argv[4],"buffer-texture-range");
+ checked_gather=checked_gather_border || checked_buffer_range || !strcmp(argv[4],"checked-gather");
  assert(storage_case || publication_case || image_publication_case || texture_publication_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || counter_case || loop_case || uniform_case || dynamic_case || address_case || p12_shared_coexist || p12_texture_coexist || checked_gather || indirect_draw_args || fp32_case || word_input_case || !strcmp(argv[4],"shared"));
  directory=argv[2];FILE *f=fopen(argv[1],"rb");assert(f);
  char wire[8];assert(fread(wire,1,8,f)==8 && (!memcmp(wire,"OGCP0001",8) ||
@@ -635,6 +636,8 @@ int main(int argc,char **argv)
  if(checked_gather) {
   uint32_t *parameters=pipe_opengpu_resource_map(opengpu_resource(output[0])->gpu);
   parameters[0]=1; parameters[1]=checked_gather_border ? 2 : 1; parameters[2]=0;
+  if(checked_buffer_range)
+   memcpy(parameters + 1, buffer_range_indices, sizeof(buffer_range_indices));
   checked_gather_bind(s,p,frontend);
  }
  if(storage_loop_case){

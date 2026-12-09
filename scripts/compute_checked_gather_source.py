@@ -3,7 +3,7 @@ import struct
 
 from compute_counter_source import translate
 from compute_indirect_oracle import executable_physical
-from compute_owner_cases import (CHECKED_GATHER_ATTACHMENT_CASES, CHECKED_GATHER_CASE, CHECKED_GATHER_CASES,
+from compute_owner_cases import (BUFFER_TEXTURE_RANGE_CASE, CHECKED_GATHER_ATTACHMENT_CASES, CHECKED_GATHER_CASE, CHECKED_GATHER_CASES,
     CHECKED_GATHER_CUBE_CASE, CHECKED_GATHER_INTERLEAVED_CASE, CHECKED_GATHER_MSAA_CASES,
     CHECKED_GATHER_STENCIL_CASE)
 from compute_owner_oracle import allocation_window, verify_byte_changes
@@ -11,6 +11,14 @@ from compute_owner_protocol import required_flags, uint
 
 SCHEMA = 'opengpu-compute-checked-gather-oracle-v1'
 GUARD = struct.pack('<I', 0xdeadbeef)
+BUFFER_RANGE_TEXELS = 65536
+BUFFER_RANGE_STRIDE = 12
+BUFFER_RANGE_BYTES = BUFFER_RANGE_TEXELS * BUFFER_RANGE_STRIDE
+BUFFER_RANGE_STEP = BUFFER_RANGE_BYTES + 4096
+BUFFER_RANGE_INDICES = (0, 1, 32768, BUFFER_RANGE_TEXELS - 1)
+BUFFER_VIEW_OFFSETS = (4092, 4092 + BUFFER_RANGE_STEP, 64, 4092 + 2 * BUFFER_RANGE_STEP)
+BUFFER_VIEW_BYTES = (BUFFER_RANGE_BYTES, BUFFER_RANGE_BYTES, BUFFER_RANGE_STRIDE, BUFFER_RANGE_BYTES)
+BUFFER_BINDING_BYTES = BUFFER_VIEW_OFFSETS[-1] + BUFFER_RANGE_BYTES + 64
 
 
 def require(value, error):
@@ -18,10 +26,46 @@ def require(value, error):
         raise ValueError(error)
 
 
+def buffer_range_texel(unit, lane):
+    components = range(3 * lane, 3 * lane + 3)
+    if unit == 0:
+        return tuple((0x3f800000 + (item << 20)) | ((item & 1) << 31) for item in components)
+    if unit == 1:
+        return tuple((-100 - item) & 0xffffffff for item in components)
+    return tuple(0x89abcdef + item for item in components)
+
+
+def buffer_range_views(memory, description):
+    storage_bytes = 320
+    buffers, textures = description['buffers'], description['textures']
+    require(len(buffers) == 2 and len(textures) == 4, 'the buffer shader needs two SSBOs and four views')
+    allocation = textures[0]['allocationPhysical']
+    require(all(view['allocationPhysical'] == allocation for view in textures) and
+            len({allocation, *(view['allocationPhysical'] for view in buffers)}) == 3,
+            'the four ranges must alias one original buffer separate from the SSBOs')
+    require(tuple(view['offset'] for view in textures) == BUFFER_VIEW_OFFSETS,
+            'the buffer views lost their distinct nonzero origins')
+    params, output = (allocation_window(memory, view, storage_bytes, i) for i, view in enumerate(buffers))
+    sources = [allocation_window(memory, view, size, unit + 3)
+               for unit, (view, size) in enumerate(zip(textures, BUFFER_VIEW_BYTES, strict=True))]
+    input_bytes = struct.pack('<5I', 1, *BUFFER_RANGE_INDICES)
+    require(memory.read(params, storage_bytes) == input_bytes + GUARD * (storage_bytes // 4 - 5) and
+            memory.read(output, storage_bytes) == GUARD * (storage_bytes // 4), 'buffer SSBO guards differ')
+    require(memory.read(sources[2], BUFFER_RANGE_STRIDE) == b'\xa5' * BUFFER_RANGE_STRIDE,
+            'the unselected unsigned view lost its decoy bytes')
+    for unit in (0, 1, 3):
+        for lane, index in enumerate(BUFFER_RANGE_INDICES):
+            require(memory.read(sources[unit] + BUFFER_RANGE_STRIDE * index, BUFFER_RANGE_STRIDE) ==
+                    struct.pack('<3I', *buffer_range_texel(unit, lane)), 'the original RGB32 texel differs')
+    return (params, output), sources, storage_bytes
+
+
 def views(memory, description):
     required_flags(description, dict(schema=SCHEMA))
     case = description.get('sourceCase')
     require(case in CHECKED_GATHER_CASES, 'unknown gather source case')
+    if case == BUFFER_TEXTURE_RANGE_CASE:
+        return buffer_range_views(memory, description)
     multisample = case in CHECKED_GATHER_MSAA_CASES
     interleaved = case == CHECKED_GATHER_INTERLEAVED_CASE
     stencil_array = case == CHECKED_GATHER_STENCIL_CASE
@@ -134,12 +178,19 @@ def ready(memory, description, capture, wire):
     code_bytes = uint(description['codeBytes'])
     require(0 < code_bytes <= 4096 and executable_physical(memory, satp, registers[0xcc]) == code,
             'gather shader is outside the original RX snapshot')
-    opcodes = {word & 0xfe00007f for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))}
-    functions = (5, 6, 28, 29, 62) if multisample else (5, 28, 62)
+    words = tuple(word for word, in struct.iter_unpack('<I', memory.read(code, code_bytes)))
+    opcodes = {word & 0xfe00007f for word in words}
+    if case == BUFFER_TEXTURE_RANGE_CASE:
+        # Direct TXQ uses scalar texsize0. Indexed TXQ uses vector texsize0.
+        require(sum(word & 0xfe00707f == 0x0c00000b for word in words) == 2,
+                'buffer shader lost a direct size query')
+        functions = (5, 6, 62)
+    else:
+        functions = (5, 6, 28, 29, 62) if multisample else (5, 28, 62)
     if cube_array or stencil_array:
         functions += (4,)
-    require({function << 26 | 0x0200002b for function in functions} <= opcodes,
-            'gather shader lost a required fetch, gather, or dynamic selection')
+    missing = [function for function in functions if function << 26 | 0x0200002b not in opcodes]
+    require(not missing, f'checked texture shader lost required resource functions {missing}')
     context = uint(description['context'])
     storage = uint(description['storageRoot'])
     require(registers[0x424] == storage and registers[0x430] == context, 'gather storage owner differs')
@@ -158,6 +209,9 @@ def ready(memory, description, capture, wire):
                  4 if count == 5 else 0)
     require(table[:8] == (0x47585202, 128, 1, context, 0, 0, 2, count) and table[18:21] == map_words,
             'gather checked API mapping differs')
+    if case == BUFFER_TEXTURE_RANGE_CASE:
+        verify_buffer_range_table(memory, satp, context, root, uint(description['textureBytes']), table, sources)
+        return
     colored = description['sourceCase'] != CHECKED_GATHER_CASE
     stride = 128 if colored else 64
     require(table[16] == table[14] + count * stride and not table[17], 'gather sampler table extent differs')
@@ -230,8 +284,47 @@ def ready(memory, description, capture, wire):
                 'gather image record lost the original protected view')
 
 
+def verify_buffer_range_table(memory, satp, context, root, table_bytes, table, sources):
+    require(not any(table[14:18]), 'a buffer-only table must have no sampler range')
+    for unit, (source, extent, fmt, kind) in enumerate(
+            zip(sources, BUFFER_VIEW_BYTES, (33, 44, 45, 45), (0, 2, 1, 1), strict=True)):
+        binding = translate(memory, satp, table[8] + unit * 64, 15)
+        require(struct.unpack('<12I', memory.read(binding, 48)) ==
+                (0x47584202, 64, 1, context, 0, 0, 2, unit, unit, unit, kind, 5),
+                'RGB32 binding changed format class or slot')
+        image_va = table[11] + unit * 128
+        require(root <= image_va <= root + table_bytes - 128, 'buffer image escapes its descriptor table')
+        image = struct.unpack('<32I', memory.read(translate(memory, satp, image_va, 15), 128))
+        require(root <= image[19] <= root + table_bytes - 128, 'buffer level escapes its descriptor table')
+        level = struct.unpack('<32I', memory.read(translate(memory, satp, image[19], 15), 128))
+        texels = extent // BUFFER_RANGE_STRIDE
+        base = level[12]
+        allocation = base - BUFFER_VIEW_OFFSETS[unit]
+        limit = allocation + BUFFER_BINDING_BYTES
+        require(image[:15] == (0x47584901, 128, 1, context, 0, 0, unit, 5, fmt, 0, 0, 1, 1, 1, 1) and
+                image[15:18] == level[9:12] == (allocation, limit & 0xffffffff, limit >> 32) and
+                image[23:31] == (1, 0, 1, 2, 5, texels, extent, 0) and
+                level[:9] == (0x47584c01, 128, 1, context, 0, 0, 0, 5, 0) and
+                level[13:28] == (1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, BUFFER_RANGE_STRIDE, texels, extent, 0),
+                f'RGB32 width, swizzle or range differs for view {unit}')
+        # Walk every admitted page plus both exact endpoints. The first texel
+        # crosses a page boundary and must stay in the same original buffer.
+        addresses = range((base + 4095) & ~4095, base + extent, 4096)
+        require(all(translate(memory, satp, address, 15) == source + address - base
+                    for address in (base, *addresses, base + extent - 1)),
+                f'RGB32 view {unit} lost a mapped page of the original buffer')
+
+
 def verify(initial, returned, description):
     (_, output), _, _ = views(initial, description)
+    if description['sourceCase'] == BUFFER_TEXTURE_RANGE_CASE:
+        expected = bytearray()
+        for lane in range(4):
+            for unit, alpha in ((0, 0x3f800000), (1, 1), (3, 1)):
+                expected.extend(struct.pack('<4I', *buffer_range_texel(unit, lane), alpha))
+            expected.extend(struct.pack('<4I', *([BUFFER_RANGE_TEXELS] * 3), 0))
+        verify_byte_changes(initial, returned, [(output, expected)])
+        return
     # The first gather component selects i0,j1. The runtime +1 x offset
     # reads green at (1,1), while +2 reaches the configured border.
     green = 66 if description['sourceCase'] == CHECKED_GATHER_CASE else 191
