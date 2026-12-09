@@ -676,6 +676,7 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
             value |= OPENGPU_DRIVER_FEATURE_NATIVE_INDEXED_BLEND;
     }
     else if(param==OPENGPU_PARAM_CAPABILITIES)value=p->capabilities;
+    else if(param==OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES)value=opengpu_native_sample_center_coverage(&p->limits);
     else if(param==OPENGPU_PARAM_SHADER_CONFIG){
         for(unsigned i=0;i<p->word_count;i++)if(p->words[i].address==GPU_REG_SHADER_CONFIG)value=p->words[i].value;
     }

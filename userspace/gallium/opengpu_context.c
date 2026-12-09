@@ -212,7 +212,7 @@ struct opengpu_context {
     struct opengpu_native_joint_runtime native_joint_runtime;
     bool native_joint_geometry;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-    bool joint_textures, fragment_textures;
+    bool joint_textures, fragment_textures, vertex_textures;
     struct pipe_query *queries, *active_visibility_query, *active_feedback_query;
     bool queries_paused;
     bool discard_conditional_rendering;
@@ -6033,7 +6033,8 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
             pipe_opengpu_screen_native_fragment_sampler_arrays(opengpu_screen_gpu(screen)))
             arrays = &fs->joint->textures;
         ctx->sample_program = ctx->fragment_textures
-            ? opengpu_native_sample_program_create_textured(&ctx->base, vs_tokens, fs_tokens, arrays)
+            ? opengpu_native_sample_program_create_textured(&ctx->base, vs_tokens, fs_tokens, arrays,
+                                                          ctx->vertex_textures)
             : opengpu_native_sample_program_create(&ctx->base, vs_tokens, fs_tokens);
     }
     if (!ctx->sample_program)
@@ -6145,7 +6146,7 @@ static bool uses_native_sample_draw(struct opengpu_context *ctx, const struct pi
             return true;
     if (ctx->zsbuf && opengpu_resource(ctx->zsbuf->texture)->joint_depth)
         return true;
-    if (ctx->fragment_textures && ctx->sample_shaders[0] && ctx->sample_shaders[0]->joint &&
+    if (ctx->vertex_textures && ctx->sample_shaders[0] && ctx->sample_shaders[0]->joint &&
         ctx->sample_shaders[0]->joint->textures.samplers)
         return true;
     if (ctx->fragment_textures && !ctx->fs_view && ctx->sample_shaders[1] && ctx->sample_shaders[1]->samples)
@@ -7790,7 +7791,8 @@ static void bind_sampler_states(struct pipe_context *pipe,
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     const bool checked = shader == PIPE_SHADER_COMPUTE ?
         pipe_opengpu_screen_compute_gather(opengpu_screen_gpu(pipe->screen)) :
-        ctx->joint_textures || (ctx->fragment_textures && (shader == PIPE_SHADER_VERTEX || shader == PIPE_SHADER_FRAGMENT));
+        ctx->joint_textures || (ctx->vertex_textures && shader == PIPE_SHADER_VERTEX) ||
+        (ctx->fragment_textures && shader == PIPE_SHADER_FRAGMENT);
     if (checked && (unsigned)shader < ARRAY_SIZE(ctx->joint_samplers)) {
         const unsigned capacity = ARRAY_SIZE(ctx->joint_samplers[0]);
         if (start > capacity || num > capacity - start) {
@@ -7908,7 +7910,8 @@ invalid_compute:
         return;
     }
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-    if ((ctx->joint_textures || (ctx->fragment_textures && (shader == PIPE_SHADER_VERTEX || shader == PIPE_SHADER_FRAGMENT))) &&
+    if ((ctx->joint_textures || (ctx->vertex_textures && shader == PIPE_SHADER_VERTEX) ||
+         (ctx->fragment_textures && shader == PIPE_SHADER_FRAGMENT)) &&
         (unsigned)shader < ARRAY_SIZE(ctx->joint_views)) {
         set_joint_sampler_views(ctx, shader, start, num, unbind, take_ownership, views);
         return;
@@ -8521,6 +8524,7 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
         ctx->native_joint_geometry = opengpu_screen_joint_frame_limits(screen) != NULL;
         ctx->joint_textures = opengpu_screen_joint_textures(screen);
         ctx->fragment_textures = opengpu_screen_fragment_textures(screen);
+        ctx->vertex_textures = opengpu_screen_vertex_textures(screen);
         const struct opengpu_native_sample_runtime *runtime = opengpu_screen_sample_runtime(screen);
         if (runtime && opengpu_native_sample_context_bootstrap(&ctx->base, runtime)) {
             pipe_opengpu_context_destroy(ctx->gpu);

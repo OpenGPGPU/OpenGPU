@@ -65,6 +65,8 @@ int pipe_opengpu_screen_native_compressed_textures(const struct pipe_opengpu_scr
 { (void)s; return compressed_textures; }
 int pipe_opengpu_screen_native_fragment_textures(const struct pipe_opengpu_screen *s)
 { (void)s; return fragment_textures; }
+int pipe_opengpu_screen_native_vertex_textures(const struct pipe_opengpu_screen *s)
+{ (void)s; return 0; }
 int pipe_opengpu_screen_native_interleaved_multisample(const struct pipe_opengpu_screen *s)
 { (void)s; return native_interleaved_multisample; }
 int pipe_opengpu_screen_native_fixed_depth_filtering(const struct pipe_opengpu_screen *s)

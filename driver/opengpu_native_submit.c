@@ -576,7 +576,9 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         if(!gpu->hw.native_sample_transport){ret=-EOPNOTSUPP;goto out;}
         ret=joint_capture_textures(texture_pointer,true,gpu->hw.native_interleaved_multisample,&textures);
         if(ret)goto out;
-        if ((textures->uses_astc && !gpu->hw.native_compressed_texture_formats) ||
+        if ((textures->source.stages[OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX].binding_count &&
+             !source.raster_center_coverage) ||
+            (textures->uses_astc && !gpu->hw.native_compressed_texture_formats) ||
             (textures->uses_packed_stencil && !gpu->hw.native_packed_stencil)) {
             ret = -EOPNOTSUPP;
             goto out;

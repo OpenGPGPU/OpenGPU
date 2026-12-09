@@ -480,11 +480,24 @@ static int submit_public_texture_capacity(unsigned long ioctl, void *argument)
     return submit_public_textured_draw(request);
 }
 
+static int legacy_vertex_texture_parameter(unsigned param, uint64_t *value)
+{
+    return param == OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES ? -EINVAL : sample_preflight_parameter(param, value);
+}
+
 static int public_texture_capacity(const char *path, const char *directory)
 {
     const unsigned height = 1; /* All four source coordinates vary along X. */
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_texture_capacity, false);
+    if (!directory) {
+        native_parameter_query = legacy_vertex_texture_parameter;
+        struct pipe_screen *legacy = sample_preflight_screen();
+        assert(legacy->get_shader_param(legacy, PIPE_SHADER_VERTEX, PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS) == 8 &&
+               legacy->get_shader_param(legacy, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS) == 16);
+        legacy->destroy(legacy);
+        native_parameter_query = sample_preflight_parameter;
+    }
     GLint vertex_limit, limit, combined;
     glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &vertex_limit);
     glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &limit);

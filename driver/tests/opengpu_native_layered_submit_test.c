@@ -198,6 +198,8 @@ static void fragment_texture_submit_gate(void)
     const u32 identity = submit->fence_seqno;
 
     texture.stage = OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX;
+    assert(native_kernel_submit(session, submit, NULL, NULL) == -EOPNOTSUPP);
+    session->gpu.hw.native_sources.sample_words[0] = OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC;
     assert(native_kernel_submit(session, submit, NULL, NULL) == -EINVAL);
     texture.stage = OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT;
     texture.unit = 32;
