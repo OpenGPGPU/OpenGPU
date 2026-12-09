@@ -3248,6 +3248,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         }
         pipe->set_min_samples(pipe, minimum);
         sample_expected.fragment_version = pixel_mask ? 8 : 4;
+        if (render_cube)
+            sample_expected.fragment_version = OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTER;
         if (variant == SAMPLE_DRAW_COVERAGE || variant == SAMPLE_DRAW_DISCARD || qualifiers || render_msaa ||
             (samples > 1 && minimum > 1))
             sample_expected.fragment_version = 6;

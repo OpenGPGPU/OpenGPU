@@ -1329,6 +1329,87 @@ def verify_gallium_rendered_msaa(initial, returned, description, programs, captu
     return command
 
 
+def verify_cube_array_backing(memory, physical, selected_pixel):
+    expected = bytearray()
+    for mip, size in enumerate((8, 4)):
+        for face in range(12):
+            pixel = bytes((21 + 7 * face + 48 * mip, 32 + 9 * face + 64 * mip, 48 + 11 * face + 32 * mip, 255))
+            if mip == 1 and face == 9:
+                pixel = selected_pixel
+            expected.extend((pixel * size + bytes([0xa5]) * (64 - 4 * size)) * size)
+    require(memory.read(physical, len(expected)) == expected,
+            'the cube-array face, its neighbors, mip data or row padding changed')
+
+
+def verify_gallium_rendered_cube_array(initial, returned, description, programs, capture_data, observed_profile,
+                                       *, owner_profile, original_attachment=None):
+    sampling = original_attachment is not None
+    epoch = 2 if sampling else 1
+    command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data,
+        observed_profile, 1, owner_profile=owner_profile, samples=1, epoch=epoch)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    require(tuple(field(state, sc, name) for name in
+        ('fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'fragment.resources.version')) ==
+        (4 if sampling else 1, 0, 1, int(sampling)), 'wrong cube-array fragment state')
+    bindings, colors, index = description['bindings'], description['colors'], description['indexView']
+    require(len(bindings) == len(colors) == 1 and (index['offset'], index['bytes']) == (2, 6),
+            'wrong original cube-array draw bindings')
+    triangle = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    verify_gallium_draw_inputs(initial, dict(description, vertex=bindings[0], indices=index['allocation']),
+                               programs, space, writable, vertex, field(state, sc, 'fragment.shaderPc'), triangle)
+
+    physical, size = original_gem(initial, original_attachment if sampling else colors[0])
+    require(size >= 9216, 'the original cube-array GEM is undersized')
+    shaded = bytes((255, 0, 64, 255))
+    verify_cube_array_backing(initial, physical, shaded if sampling else bytes((64, 128, 191, 255)))
+    if not sampling:
+        start = physical + 6144 + 9 * 256
+        end = start + 3 * 64 + 16
+        target = 'FRAME_IMAGE_VIEWS0_'
+        require(get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT') == 3 and
+                get('FRAME_IMAGE_PIXELS_COLORS_COLORS0_CHANNELMASK') == 15 and
+                get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and
+                tuple(get(target + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'STORE')) ==
+                (4, 4, 64, 1) and public_multisample_writable(space, writable,
+                    get(target + 'BASE'), get(target + 'LIMIT')) == (start, end),
+                'the draw lost the original cube-array face attachment or its pitch')
+        if returned is not None:
+            verify_cube_array_backing(returned, physical, shaded)
+        public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, [(start, end)])
+        return command
+
+    view = description['colorTexture']
+    require(view['allocation'] == original_attachment and (view['offset'], view['bytes']) == (0, 9168) and
+            all(end <= physical or start >= physical + size for start, end in writable),
+            'the sampling draw did not retain the original read-only cube-array GEM')
+    identity = (1, epoch, epoch)
+    root = struct.unpack('<32I', space.read(field(state, sc, 'fragment.resources.address'), 128))
+    require(root[:8] == (0x47585201, 128, 1, *identity, 1, 1), 'wrong cube-array texture table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding == (0x47584201, 64, 1, *identity, 1, 0, 0, 0, 0, 4, 0, 0, 0, 0),
+            'wrong protected cube-array binding')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    base = image[15]
+    limit = base + 9168
+    require(image[:18] == (0x47584901, 128, 1, *identity, 0, 4, 3, 0, 1, 8, 8, 1, 2, base, limit, 0) and
+            space.physical(base, 9168) == physical, 'wrong protected cube-array image view')
+    for mip, (extent, offset) in enumerate(((8, 0), (4, 6144))):
+        level = struct.unpack('<32I', space.read(image[19] + mip * 128, 128))
+        require(level[:25] == (0x47584c01, 128, 1, *identity, mip, 4, mip, base, limit, 0, base + offset,
+                              extent, extent, 1, 2, 64, 0, 0, 0, extent * 64, 0, 0, 4),
+                'wrong protected cube-array mip view')
+    verify_gallium_texture_output(initial, returned, {'images': [colors[0], None, None]},
+        command, space, job, get, vertex, writable, (1, 123 / 255, 147 / 255, .5))
+    return command
+
+
 def public_gles_textured_job(initial, description, programs, capture_data, observed_profile, owner_profile, *,
                              height=4, vertex_stride=16, color_mask=1):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
