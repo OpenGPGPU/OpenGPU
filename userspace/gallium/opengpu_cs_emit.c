@@ -576,7 +576,9 @@ static int source_register(struct build *b, const struct tgsi_full_src_register 
     if (b->shared && e.kind == EXPR_LOCAL && e.scale == 1 && !e.offset) {
         *reg = 1; return 0;
     }
-    if (b->shared && !e.kind && s->File == TGSI_FILE_TEMPORARY &&
+    /* ALU sources can read resident temporaries directly. All destination
+     * channels are still staged before the instruction commits them. */
+    if (!e.kind && s->File == TGSI_FILE_TEMPORARY &&
         s->Index >= 0 && index < CS_TEMPS && b->reg[index][c]) {
         *reg = b->reg[index][c]; return 0;
     }
