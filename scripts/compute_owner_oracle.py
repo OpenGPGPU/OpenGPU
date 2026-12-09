@@ -8,7 +8,7 @@ import bisect
 import mmap
 from pathlib import Path
 import struct
-from compute_owner_cases import (BITFIELD_CASES, BITFIELD_SCHEMA, COMPUTE_LOOP_SCHEMAS, FP32_SCHEMA,
+from compute_owner_cases import (BITFIELD_CASES, BITFIELD_SCHEMA, CARRY_BORROW_SCHEMA, COMPUTE_LOOP_SCHEMAS, FP32_SCHEMA,
     HALF_PACKING_SCHEMA, INDEXED_UNIFORM_LOOP_CASE, LOOP_BARRIER_CASE,
     MASKED_STORAGE_LOOP_CASE, NESTED_LOOP_CASE, NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA,
     SHARED_BARRIER_MASK_CASE, STORAGE_LOOP_CASE,
@@ -305,6 +305,24 @@ def verify(initial, returned, description):
     if [(a, b) for a, b, _ in initial.ranges] != [(a, b) for a, b, _ in returned.ranges]:
         raise ValueError('DUT memory replaced original physical allocations')
     schema = description.get('schema')
+    if schema == CARRY_BORROW_SCHEMA:
+        output = allocation_window(initial, description.get('output'), 8192, 0)
+        source = allocation_window(initial, description.get('input'), 8192, 1)
+        guard = struct.pack('<I', 0xdeadbeef)
+        if abs(source - output) < 8192 or initial.read(output, 8192) != guard * 2048:
+            raise ValueError('carry and borrow need a distinct guard-initialized output')
+        input_size = 16 * 4 * 4
+        records = tuple(struct.iter_unpack('<4I', initial.read(source, input_size)))
+        if len(set(records)) != 16 or initial.read(source + input_size, 8192 - input_size) != guard * (2048 - 64):
+            raise ValueError('carry and borrow input records or guards differ')
+        expected = bytearray()
+        for ax, ay, bx, by in records:
+            sums = ax + bx, ay + by
+            expected.extend(struct.pack('<8I', *(value & 0xffffffff for value in sums),
+                                        *(value >> 32 for value in sums),
+                                        (ax - bx) & 0xffffffff, (ay - by) & 0xffffffff, ax < bx, ay < by))
+        verify_byte_changes(initial, returned, [(output, expected)])
+        return
     if schema == BITFIELD_SCHEMA:
         case = description.get('sourceCase')
         if case not in BITFIELD_CASES:
