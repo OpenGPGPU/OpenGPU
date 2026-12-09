@@ -115,6 +115,34 @@ sbt -batch -Dopengpu.simBackend=verilator \
   'testOnly opengpu.graphics.TextureSampleExecuteUnitSpec -- -z "authorize ordinary sampler arrays"'
 ```
 
+### Nested fragment sampler arrays
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` replayed two
+ordinary Gallium draws from an original ESSL 3.20 shader with a 4×4 sampler
+array at API binding 23. The uniform supplied the row in its low bits and
+the column in its high bits. The `[1][2]` draw selected the red texture at
+flattened slot 6. The `[2][1]` draw selected the blue texture at slot 9.
+Each replay checked sixteen pixels, the original shader and uniform bytes,
+both read-only texture views, the sparse binding table through slot 9,
+allocation guards, device retirement and context cleanup. Public GLES
+version qualification remains pending.
+
+Use the sanitized `native-five-geometry` producer from the build above.
+Set `REPLAY_SLOT` to 6 and then 9. The Linux bridge command for each run
+invokes `native-five-geometry --sample-nested-sampler-array-live SHADERS
+{ipc}/profile.bin {ipc} REPLAY_SLOT`, with the original
+`userspace/tests/native_sample_essl` directory at `SHADERS`. The controller
+reads the sampler-array capability from the bound executor.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py \
+  --executor "$BUILD/model/native_product_driver" \
+  --executor-qualification "$BUILD/executor.json" --joint-verilator-rtl "$RTL" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_CONTAINER" \
+  --gallium-nested-sampler-array "$REPLAY_SLOT" --samples 1 --timeout 3600
+python3 -B scripts/test_native_sample_owner_oracle.py
+```
+
 ## Checked compute sampler arrays
 
 The compute selector checks the index and active-lane agreement before reading
