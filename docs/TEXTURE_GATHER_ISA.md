@@ -159,6 +159,50 @@ cube-array isoline, stencil-array triangle and cube-array quad replays
 retired in 86,068, 84,674 and 130,540 service cycles, respectively. All
 three passed the attachment, guard and retirement checks.
 
+### Cube-array face attachments
+
+Gallium uses the original cube-array storage for a color or depth attachment
+that selects one face and mip. The framebuffer view uses the selected face's
+offset and the mip's row pitch. Sampling retains the typed cube-array view
+and uses its own face pitch at each mip.
+
+The sanitized Linux preflight verified the protected attachment and the
+two-mip texture view. The resource fixture also checked D24S8 attachment
+layout, signed integer sampler layout, and rejection of incomplete or
+oversized cube counts.
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` ran the
+two original ESSL 3.20 draws in one protected context. The first draw
+wrote the −Y face of the second cube at mip 1. The replay checked the
+neighboring faces, the base mip and row padding. The second draw sampled
+the same GEM through a read-only Sv32 view and combined the rendered face,
+the corresponding face of the first cube, a base-mip texel and the cube
+count. All sixteen RGBA32F pixels matched `(1, 123/255, 147/255, 0.5)`.
+Both GNY2 completions, allocation guards and observed cleanup passed.
+Default public GLES cube-array qualification remains pending.
+
+Build the sanitized Mesa producer and run the protected submission preflight
+with the matching observed graphics discovery packet.
+
+```sh
+python3 -B scripts/test_gallium_resource_shapes.py
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/geometry"
+"$OUT/geometry/native-five-geometry" --sample-rendered-cube-array \
+  userspace/tests/native_sample_essl "$PROFILE"
+```
+
+Set `BRIDGE` to the Docker argv JSON that runs
+`native-five-geometry --sample-rendered-cube-array userspace/tests/native_sample_essl {ipc}/profile.bin {ipc}`.
+Use the shared assertion-enabled GSS6/GJP6 executor.
+[Shared model preparation](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw)
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --gallium-rendered-cube-array \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 1800
+```
+
 ## Checked multisample textures
 
 The checked compiler lowers original `texelFetch` on 2D multisample and
