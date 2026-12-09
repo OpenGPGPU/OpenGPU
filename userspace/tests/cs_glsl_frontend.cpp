@@ -18,9 +18,7 @@ extern "C" {
 #include "compiler/glsl/gl_nir.h"
 #include "compiler/glsl/gl_nir_linker.h"
 #include "compiler/nir/nir.h"
-extern "C" {
-#include "nir/nir_to_tgsi.h"
-}
+#include "opengpu_native_nir_to_tgsi.h"
 #include "pipe/p_screen.h"
 #include "tgsi/tgsi_dump.h"
 #include "tgsi/tgsi_parse.h"
@@ -140,7 +138,8 @@ static void *compile(const char *path, const char *dump_prefix, bool retain_link
         delete f;
         return nullptr;
     }
-    assert(prog->IsES && prog->data->Version == (retain_linked_nir ? 320 : 310));
+    const unsigned version = prog->data->Version;
+    assert(prog->IsES && (version == 310 || (retain_linked_nir && version == 320)));
     exec_list_make_empty(&prog->EmptyUniformLocations);
     gl_linked_shader *shader = prog->_LinkedShaders[MESA_SHADER_COMPUTE];
     assert(shader && shader->Program);
@@ -231,7 +230,7 @@ static void *compile(const char *path, const char *dump_prefix, bool retain_link
     }
     if (retain_linked_nir)
         f->linked_nir = nir_shader_clone(nullptr, nir);
-    f->tokens = static_cast<const tgsi_token *>(nir_to_tgsi(nir, &screen));
+    f->tokens = opengpu_native_nir_to_tgsi(nir, &screen);
     shader->Program->nir = nullptr; /* nir_to_tgsi consumed the actual NIR. */
     assert(f->tokens);
     if (dump_prefix) {

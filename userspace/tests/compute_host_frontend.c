@@ -32,7 +32,7 @@ static struct {void *data;uint64_t bytes;unsigned maps,closed;} bos[512];
 static unsigned next_bo=1,next_sync=1,submitted,retired;
 static const char *directory;
 static const char *loop_case;
-static bool fp32_case;
+static bool fp32_case, half_packing_case;
 static int storage_loop_case,dynamic_loop_case,loop_barrier_case,indexed_uniform_loop_case;
 static int shared_barrier_mask_case, workgroup_barrier_case;
 static int capture_only,expect_image_source_fault,uniform_case,dynamic_case,address_case,counter_case,counter_dynamic,counter_coexist,p12_counter_coexist,p12_shared_coexist,p12_texture_coexist,p12_combined_coexist;
@@ -423,10 +423,14 @@ static void write_oracle(void)
   fputs(",\"output\":",f);
   source_window(f,output_handles[0],0,8192,0);
   fputs("}\n",f);
- }else if(indirect_draw_args || fp32_case){
+ }else if(indirect_draw_args || fp32_case || half_packing_case){
   fprintf(f,"{\"schema\":\"opengpu-compute-%s-oracle-v1\",\"output\":",
-      fp32_case?"fp32-arithmetic":"indirect-draw-args");
+      half_packing_case?"half-packing":fp32_case?"fp32-arithmetic":"indirect-draw-args");
   source_window(f,output_handles[0],0,8192,0);
+  if(half_packing_case){
+   fputs(",\"input\":",f);
+   source_window(f,output_handles[1],0,8192,1);
+  }
   fputs("}\n",f);
  }else if(uniform_case){
   assert(accepted_uniforms.active_mask==4095 && accepted_uniforms.defaults.handle && accepted_uniforms.defaults.bytes==4096);
@@ -447,6 +451,7 @@ int main(int argc,char **argv)
  assert(argc>=5);uint64_t physical_base=0;
  indirect_draw_args=!strcmp(argv[4],"indirect-draw-args");
  fp32_case=!strcmp(argv[4],"fp32-arithmetic");
+ half_packing_case=!strcmp(argv[4],"half-packing");
  p12_combined_coexist=!strcmp(argv[4],"p12-combined-coexist");
  storage_parse_case(argv[4]);publication_parse_case(argv[4]);
  image_publication_parse_case(argv[4]);texture_publication_parse_case(argv[4]);
@@ -531,7 +536,7 @@ int main(int argc,char **argv)
  checked_gather_border=checked_gather_cube || checked_gather_msaa || checked_gather_stencil ||
   !strcmp(argv[4],"checked-gather-border");
  checked_gather=checked_gather_border || !strcmp(argv[4],"checked-gather");
- assert(storage_case || publication_case || image_publication_case || texture_publication_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || counter_case || loop_case || uniform_case || dynamic_case || address_case || p12_shared_coexist || p12_texture_coexist || checked_gather || indirect_draw_args || fp32_case || !strcmp(argv[4],"shared"));
+ assert(storage_case || publication_case || image_publication_case || texture_publication_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || counter_case || loop_case || uniform_case || dynamic_case || address_case || p12_shared_coexist || p12_texture_coexist || checked_gather || indirect_draw_args || fp32_case || half_packing_case || !strcmp(argv[4],"shared"));
  directory=argv[2];FILE *f=fopen(argv[1],"rb");assert(f);
  char wire[8];assert(fread(wire,1,8,f)==8 && (!memcmp(wire,"OGCP0001",8) ||
   !memcmp(wire,"OGCP0002",8) || !memcmp(wire,"OGCP0003",8)));
@@ -583,18 +588,19 @@ int main(int argc,char **argv)
   assert(s->get_param(s,PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTERS)==8);
   assert(s->get_param(s,PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTER_BUFFERS)==1);
  }
- char dump[4096];path(dump,"actual-shared");void *frontend=(checked_gather || fp32_case)?cs_frontend_compile_checked_textures(argv[3],dump):
+ const bool linked_compute=checked_gather || fp32_case || half_packing_case;
+ char dump[4096];path(dump,"actual-shared");void *frontend=linked_compute?cs_frontend_compile_checked_textures(argv[3],dump):
   (counter_case || counter_publication_case)?cs_frontend_compile_atomic_counters(argv[3],dump):
   (indirect_draw_args || loop_case || image_case || storage_case || publication_case || image_publication_case || texture_publication_case || shared_publication_case || dma_publication_case || p12_shared_coexist || p12_texture_coexist)?cs_frontend_compile_buffers(argv[3],dump):cs_frontend_compile(argv[3],dump);assert(frontend);
  {
   unsigned expected_shared=0;
   if(shared_barrier_mask_case || workgroup_barrier_case)expected_shared=128*sizeof(uint32_t);
   else if(shared_publication_case && shared_publication_index==1)expected_shared=128; /* dual own-stripe */
-  else if(p12_combined_coexist || !(checked_gather || indirect_draw_args || fp32_case || loop_case || uniform_case || counter_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || storage_case || publication_case || image_publication_case || texture_publication_case || p12_texture_coexist))expected_shared=16384;
+  else if(p12_combined_coexist || !(linked_compute || indirect_draw_args || loop_case || uniform_case || counter_case || counter_publication_case || shared_publication_case || dma_publication_case || image_case || storage_case || publication_case || image_publication_case || texture_publication_case || p12_texture_coexist))expected_shared=16384;
   assert(cs_frontend_shared_bytes(frontend)==expected_shared);
  }
  struct pipe_compute_state state={.ir_type=PIPE_SHADER_IR_TGSI,.prog=cs_frontend_tokens(frontend),.req_local_mem=cs_frontend_shared_bytes(frontend)};
- if(checked_gather || fp32_case) {
+ if(linked_compute) {
   state.ir_type=PIPE_SHADER_IR_NIR;
   state.prog=cs_frontend_take_linked_nir(frontend);
  }
@@ -603,7 +609,8 @@ int main(int argc,char **argv)
  p->bind_compute_state(p,cs);
  struct pipe_resource *output[4]={0};
  const unsigned storage_bytes=checked_gather ? checked_gather_storage_bytes() : 8192;
- for(unsigned binding=0;binding<(indirect_draw_args || fp32_case?1u:checked_gather?2u:4u);binding++){output[binding]=mixed_case && !binding?mixed_target_buffer(s):buffer(s,storage_bytes);assert(output[binding]);
+ const unsigned bindings=checked_gather || half_packing_case?2u:indirect_draw_args || fp32_case?1u:4u;
+ for(unsigned binding=0;binding<bindings;binding++){output[binding]=mixed_case && !binding?mixed_target_buffer(s):buffer(s,storage_bytes);assert(output[binding]);
   output_handles[binding]=pipe_opengpu_resource_handle(opengpu_resource(output[binding])->gpu);
   uint32_t *data=pipe_opengpu_resource_map(opengpu_resource(output[binding])->gpu);for(unsigned i=0;i<storage_bytes/4;i++)data[i]=0xdeadbeefu;}
  if(checked_gather) {
@@ -614,6 +621,20 @@ int main(int argc,char **argv)
  if(storage_loop_case){
   uint32_t *input=pipe_opengpu_resource_map(opengpu_resource(output[1])->gpu);
   for(unsigned lane=0;lane<128;lane++)input[lane]=uniform_value(1,lane);
+ }
+ if(half_packing_case){
+  const uint32_t inputs[16][3]={
+   {0x00000000,0x80000000,0x80000000}, {0x33000000,0x33000001,0x80010001},
+   {0x33800000,0x33c00000,0x00020003}, {0x387fdfff,0x387fe000,0x040003ff},
+   {0x3f801000,0x3f803000,0x3c023c01}, {0x3f801001,0xbf801000,0xbc013c00},
+   {0x477fe000,0x477fefff,0xfbff7bff}, {0x477ff000,0xc77ff000,0xfc007c00},
+   {0x4f000000,0xff7fffff,0x00017bff}, {0x7f800000,0xff800000,0x7c00fc00},
+   {0x7fc12345,0xff880000,0xfc407e09}, {0x7f800001,0xff800001,0x7c01fc01},
+   {0x00000001,0x80000001,0x83ff8000}, {0xbeaaaaab,0x3eaaaaab,0xb5553555},
+   {0x38801000,0x38801001,0x84010400}, {0x45000000,0x45001000,0xe8006800},
+  };
+  void *input=pipe_opengpu_resource_map(opengpu_resource(output[1])->gpu);
+  memcpy(input,inputs,sizeof(inputs));
  }
  cs_frontend_storage(frontend,p,output);
  if(dynamic_loop_case){
@@ -701,6 +722,7 @@ int main(int argc,char **argv)
  }
  struct pipe_grid_info grid={.grid={4,1,1},.block={128,1,1}};
  if(checked_gather){grid.grid[0]=1;grid.block[0]=4;}
+ if(half_packing_case){grid.grid[0]=1;grid.block[0]=16;}
  if(indirect_draw_args){grid.grid[0]=1;grid.block[0]=1;}
  if(counter_case){grid.block[0]=4;if(counter_dynamic)grid.grid[0]=counter_index?1:2;}
  if(p12_counter_coexist || p12_shared_coexist || p12_texture_coexist){grid.grid[0]=1;grid.block[0]=128;}
