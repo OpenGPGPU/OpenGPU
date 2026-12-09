@@ -452,6 +452,34 @@ python3 -B scripts/qualify_compute_checked_gather.py \
 python3 -B scripts/test_tessellation_uniform_emit.py
 ```
 
+Build the graphics producer in the pinned Mesa environment and prepare the
+profile as in [ordinary Gallium sample submission](SAMPLE_RATE_SHADING.md#ordinary-gallium-sample-submission).
+Choose `STAGE=vertex` or `fragment` and one of `pack-snorm2x16`,
+`pack-unorm2x16`, `pack-snorm4x8` and `pack-unorm4x8`.
+
+```sh
+PYTHONPATH=scripts python3 -B -c 'import sys
+from pathlib import Path
+from test_gallium_compute_control_flow import write_normalized_packing_graphics_sources
+write_normalized_packing_graphics_sources(Path(sys.argv[1]))' "$OUT/packing-shaders"
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$OUT/producer"
+"$OUT/producer/native-five-geometry" --sample-normalized-packing "$STAGE" \
+  "$OUT/packing-shaders/$STAGE/$CASE" "$OUT/profile.bin"
+```
+
+For device replay, set `BRIDGE_JSON` to the Linux producer command with its
+last two arguments set to `{ipc}/profile.bin` and `{ipc}`. Mount the same IPC
+directory writable and supply `--bridge-container-name` when using Docker.
+The controller checkout must match the model's qualified RTL and native
+executor sources.
+
+```sh
+python3 -B scripts/native_sample_owner_controller.py --gallium-normalized-packing "$STAGE" "$CASE" \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" \
+  --joint-verilator-rtl "$DUT/rtl" --bridge-command "$BRIDGE_JSON"
+```
+
 ## Protected integer bitfields
 
 Original ESSL 3.10 uses protected native integer operations for extraction,
