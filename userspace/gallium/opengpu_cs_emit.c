@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Bounded uint32 TGSI -> checked resources and canonical forward SIMT scopes. */
+/* Bounded 32-bit TGSI -> checked resources and canonical forward SIMT scopes. */
 #include "opengpu_cs_emit.h"
 #include "pipe/p_defines.h"
 #include "tgsi/tgsi_parse.h"
@@ -51,6 +51,42 @@ struct build {
     unsigned shared_address_valid[2], shared_address_offset[2];
     int failed;
 };
+
+enum fp_form {
+    FP_MOVE, FP_BINARY, FP_COMPARE, FP_FUSED, FP_FROM_INTEGER, FP_TO_INTEGER,
+    FP_SQRT, FP_RECIPROCAL, FP_RECIPROCAL_SQRT,
+};
+
+struct fp_operation {
+    enum fp_form form;
+    unsigned sources, function;
+};
+
+static const struct fp_operation *compute_fp_operation(unsigned opcode)
+{
+    static const struct fp_operation operations[] = {
+        [TGSI_OPCODE_MOV]  = {FP_MOVE, 1, 0},
+        [TGSI_OPCODE_ADD]  = {FP_BINARY, 2, 0x00},
+        [TGSI_OPCODE_MUL]  = {FP_BINARY, 2, 0x24},
+        [TGSI_OPCODE_DIV]  = {FP_BINARY, 2, 0x20},
+        [TGSI_OPCODE_MIN]  = {FP_BINARY, 2, 0x04},
+        [TGSI_OPCODE_MAX]  = {FP_BINARY, 2, 0x06},
+        [TGSI_OPCODE_FSEQ] = {FP_COMPARE, 2, 0x18},
+        [TGSI_OPCODE_FSNE] = {FP_COMPARE, 2, 0x1c},
+        [TGSI_OPCODE_FSLT] = {FP_COMPARE, 2, 0x1b},
+        [TGSI_OPCODE_FSGE] = {FP_COMPARE, 2, 0x19},
+        [TGSI_OPCODE_MAD]  = {FP_FUSED, 3, 0x2c},
+        [TGSI_OPCODE_FMA]  = {FP_FUSED, 3, 0x2c},
+        [TGSI_OPCODE_U2F]  = {FP_FROM_INTEGER, 1, 2},
+        [TGSI_OPCODE_I2F]  = {FP_FROM_INTEGER, 1, 3},
+        [TGSI_OPCODE_F2U]  = {FP_TO_INTEGER, 1, 6},
+        [TGSI_OPCODE_F2I]  = {FP_TO_INTEGER, 1, 7},
+        [TGSI_OPCODE_SQRT] = {FP_SQRT, 1, 0},
+        [TGSI_OPCODE_RCP]  = {FP_RECIPROCAL, 1, 0},
+        [TGSI_OPCODE_RSQ]  = {FP_RECIPROCAL_SQRT, 1, 0},
+    };
+    return opcode < ARRAY_SIZE(operations) && operations[opcode].sources ? &operations[opcode] : NULL;
+}
 
 static bool filtered_texture_opcode(unsigned opcode)
 {
@@ -119,7 +155,7 @@ static int packets(const struct tgsi_token *t, bool linked, bool *sampler_array,
 {
     struct tgsi_header h;
     struct tgsi_processor processor;
-    unsigned pos, end, float_immediate=0, float_exchange=0;
+    unsigned pos, end;
     memcpy(&h, t, 4);
     if (h.HeaderSize != 2 || !h.BodySize || h.BodySize > CS_TOKENS) return -1;
     memcpy(&processor, t + 1, 4);
@@ -137,7 +173,6 @@ static int packets(const struct tgsi_token *t, bool linked, bool *sampler_array,
             if (n != 5 || imm.Padding ||
                 (imm.DataType != TGSI_IMM_UINT32 && imm.DataType != TGSI_IMM_INT32 &&
                  imm.DataType != TGSI_IMM_FLOAT32)) return -1;
-            if(imm.DataType==TGSI_IMM_FLOAT32)float_immediate=1;
         } else if (token.Type == TGSI_TOKEN_TYPE_DECLARATION) {
             struct tgsi_declaration d;
             memcpy(&d, t + pos, 4);
@@ -160,7 +195,6 @@ static int packets(const struct tgsi_token *t, bool linked, bool *sampler_array,
             if (p.NrTokens != 2 || p.Padding) return -1;
         } else if (token.Type == TGSI_TOKEN_TYPE_INSTRUCTION) {
             struct tgsi_instruction insn;
-            unsigned float_instruction=0;
             memcpy(&insn, t + pos, 4);
             /* TGSI instruction NrTokens counts its following tokens, unlike
              * declaration/immediate/property lengths, which include the head. */
@@ -169,10 +203,12 @@ static int packets(const struct tgsi_token *t, bool linked, bool *sampler_array,
             const bool gather_instruction = linked && insn.Texture && insn.Opcode == TGSI_OPCODE_TG4;
             const bool filtered_instruction = linked && insn.Texture && filtered_texture_opcode(insn.Opcode);
             const unsigned texture_sources = opengpu_checked_texture_sources(insn.Opcode);
+            const struct fp_operation *fp = compute_fp_operation(insn.Opcode);
             if ((insn.Label && !loop_label && insn.Opcode != TGSI_OPCODE_UIF && insn.Opcode != TGSI_OPCODE_ELSE) ||
-                insn.Padding || insn.Saturate || (insn.Memory && insn.Texture) ||
+                insn.Padding || (insn.Memory && insn.Texture) ||
+                (insn.Saturate && (!fp || fp->form == FP_TO_INTEGER || fp->form == FP_COMPARE)) ||
                 insn.NumDstRegs > 1 ||
-                insn.NumSrcRegs > (insn.Opcode == TGSI_OPCODE_ATOMCAS ? 4u :
+                insn.NumSrcRegs > (fp ? fp->sources : insn.Opcode == TGSI_OPCODE_ATOMCAS ? 4u :
                     storage_atomic_operation(insn.Opcode) >= 0 || insn.Opcode == TGSI_OPCODE_UCMP ? 3u :
                     gather_instruction || filtered_instruction ? texture_sources : 2u)) return -1;
             if (n > end - pos) return -1;
@@ -203,11 +239,6 @@ static int packets(const struct tgsi_token *t, bool linked, bool *sampler_array,
                      insn.Opcode != TGSI_OPCODE_TXQ)) return -1;
             }
             if (insn.Memory && q >= pos + n) return -1;
-            if(insn.Memory){
-                struct tgsi_instruction_memory memory;
-                memcpy(&memory,t+q,4);
-                float_instruction=insn.Opcode==TGSI_OPCODE_ATOMXCHG && memory.Format==PIPE_FORMAT_R32_FLOAT;
-            }
             q += insn.Memory;
             for (i = 0; i < insn.NumDstRegs; i++, q++) {
                 struct tgsi_dst_register dst;
@@ -219,8 +250,7 @@ static int packets(const struct tgsi_token *t, bool linked, bool *sampler_array,
                 struct tgsi_src_register src;
                 if (q >= pos + n) return -1;
                 memcpy(&src, t + q, 4);
-                if(!i && float_instruction && src.File==TGSI_FILE_IMAGE)float_exchange=1;
-                if (src.Absolute || src.Negate) return -1;
+                if ((src.Absolute || src.Negate) && (!fp || fp->form == FP_FROM_INTEGER)) return -1;
                 if (src.Indirect) {
                     struct tgsi_ind_register ind;
                     const bool sampler = linked && insn.Texture && src.File == TGSI_FILE_SAMPLER &&
@@ -246,8 +276,7 @@ static int packets(const struct tgsi_token *t, bool linked, bool *sampler_array,
         if (!n || n > end - pos) return -1;
         pos += n;
     }
-    /* Checked texture coordinates and R32F exchange operands use the literal bits. */
-    return float_immediate && !float_exchange && !*checked_sample ? -1 : 0;
+    return 0;
 }
 
 static int declaration(struct build *b, const struct tgsi_full_declaration *d)
@@ -600,6 +629,87 @@ static int destination(struct build *b, const struct tgsi_dst_register *d)
         copy(b, b->reg[i][c], 26 + c);
     }
     return 0;
+}
+
+static int fp_source_register(struct build *b, const struct tgsi_full_src_register *src,
+    unsigned component, unsigned scratch, unsigned *reg)
+{
+    if (source_register(b, src, component, scratch, reg)) return -1;
+    if (src->Register.Absolute) {
+        word(b, vec(0x0a, 1, scratch, *reg, *reg)); /* vfsgnjx clears the sign. */
+        *reg = scratch;
+    }
+    if (src->Register.Negate) {
+        word(b, vec(0x09, 1, scratch, *reg, *reg)); /* vfsgnjn flips the sign. */
+        *reg = scratch;
+    }
+    return 0;
+}
+
+static int fp_instruction(struct build *b, const struct tgsi_full_instruction *in, const struct fp_operation *fp)
+{
+    const struct tgsi_dst_register *dst = &in->Dst[0].Register;
+    if (in->Instruction.NumSrcRegs != fp->sources) return -1;
+    const bool replicate = fp->form == FP_SQRT || fp->form == FP_RECIPROCAL || fp->form == FP_RECIPROCAL_SQRT;
+    unsigned replicated = 0;
+    for (unsigned c = 0; c < 4; ++c) if (dst->WriteMask & (1u << c)) {
+        unsigned operands[3];
+        const unsigned result = 26 + c;
+        if (replicated) {
+            copy(b, result, replicated);
+            continue;
+        }
+        for (unsigned s = 0; s < fp->sources; ++s)
+            if (fp_source_register(b, &in->Src[s], replicate ? 0 : c, 22 + s, &operands[s])) return -1;
+        const unsigned left = operands[0];
+        switch (fp->form) {
+        case FP_MOVE:
+            copy(b, result, left);
+            break;
+        case FP_BINARY:
+            word(b, vec(fp->function, 1, result, operands[1], left));
+            break;
+        case FP_COMPARE: {
+            const unsigned right = operands[1];
+            const bool reverse = in->Instruction.Opcode == TGSI_OPCODE_FSGE;
+            word(b, vec(fp->function, 1, 0, reverse ? left : right, reverse ? right : left));
+            splat(b, result, 0);
+            word(b, vec(0x17, 3, result, 31, result) & ~(1u << 25));
+            break;
+        }
+        case FP_FUSED:
+            /* Mesa encodes ffma as MAD. vfmacc reads its old destination. */
+            copy(b, result, operands[2]);
+            word(b, vec(fp->function, 1, result, operands[1], left));
+            break;
+        case FP_FROM_INTEGER:
+        case FP_TO_INTEGER:
+            word(b, vec(0x12, 1, result, fp->function, left));
+            break;
+        case FP_SQRT:
+            word(b, vec(0x13, 1, result, 0, left));
+            break;
+        case FP_RECIPROCAL:
+        case FP_RECIPROCAL_SQRT:
+            if (fp->form == FP_RECIPROCAL_SQRT)
+                word(b, vec(0x13, 1, result, 0, left));
+            splat(b, 23, 0x3f800000u);
+            word(b, vec(0x20, 1, result, fp->form == FP_RECIPROCAL ? left : result, 23));
+            break;
+        }
+        if (replicate) replicated = result;
+    }
+    if (in->Instruction.Saturate) {
+        splat(b, 22, 0);
+        splat(b, 23, 0x3f800000u);
+        for (unsigned c = 0; c < 4; ++c) if (dst->WriteMask & (1u << c)) {
+            const unsigned result = 26 + c;
+            word(b, vec(0x06, 1, result, 22, result));
+            word(b, vec(0x04, 1, result, 23, result));
+        }
+    }
+    /* destination clears shared address provenance for every written component. */
+    return destination(b, dst);
 }
 
 static void storage(struct build *b, unsigned fn, unsigned rd, unsigned a, unsigned z)
@@ -1199,6 +1309,10 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         return 0;
     }
     if (i->Memory) return -1;
+    const struct fp_operation *fp = compute_fp_operation(op);
+    if (fp && (op != TGSI_OPCODE_MOV || i->Saturate || in->Src[0].Register.Absolute ||
+        in->Src[0].Register.Negate))
+        return fp_instruction(b, in, fp);
     if (op == TGSI_OPCODE_UARL) {
         if ((d->Index != 0 && d->Index != 2) || !(b->address_declared & (1u << d->Index)) ||
             i->NumSrcRegs != 1 || d->File != TGSI_FILE_ADDRESS || d->WriteMask != 1 ||

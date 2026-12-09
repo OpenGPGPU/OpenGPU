@@ -704,12 +704,12 @@ static void compiler_negatives(struct pipe_context *p)
  program(&b,7);b.h->HeaderSize=1;reject_program(p,&b);
  program(&b,7);((struct tgsi_processor *)(b.t+1))->Processor=PIPE_SHADER_FRAGMENT;reject_program(p,&b);
  program(&b,7);b.h->BodySize--;reject_program(p,&b); /* missing END */
- program(&b,7);struct tgsi_instruction *i=(struct tgsi_instruction *)(b.t+find_token(&b,TGSI_TOKEN_TYPE_INSTRUCTION,TGSI_OPCODE_UADD));i->Opcode=TGSI_OPCODE_ADD;reject_program(p,&b);
+ program(&b,7);struct tgsi_instruction *i=(struct tgsi_instruction *)(b.t+find_token(&b,TGSI_TOKEN_TYPE_INSTRUCTION,TGSI_OPCODE_UADD));i->Opcode=TGSI_OPCODE_DADD;reject_program(p,&b);
  program(&b,7);i=(struct tgsi_instruction *)(b.t+find_token(&b,TGSI_TOKEN_TYPE_INSTRUCTION,TGSI_OPCODE_MOV));i->NrTokens--;reject_program(p,&b);
  program(&b,7);unsigned pos=find_token(&b,TGSI_TOKEN_TYPE_INSTRUCTION,TGSI_OPCODE_UMUL);((struct tgsi_src_register *)(b.t+pos+2))->Indirect=1;reject_program(p,&b);
  program(&b,7);((struct tgsi_declaration *)(b.t+2))->File=TGSI_FILE_IMAGE;reject_program(p,&b); /* parser would otherwise read an extra image word */
  program(&b,7);((struct tgsi_immediate *)(b.t+find_token(&b,TGSI_TOKEN_TYPE_IMMEDIATE,-1)))->NrTokens=1;reject_program(p,&b);
- program(&b,7);((struct tgsi_immediate *)(b.t+find_token(&b,TGSI_TOKEN_TYPE_IMMEDIATE,-1)))->DataType=TGSI_IMM_FLOAT32;reject_program(p,&b);
+ program(&b,7);((struct tgsi_immediate *)(b.t+find_token(&b,TGSI_TOKEN_TYPE_IMMEDIATE,-1)))->DataType=TGSI_IMM_FLOAT64;reject_program(p,&b);
  program(&b,7);pos=find_token(&b,TGSI_TOKEN_TYPE_INSTRUCTION,TGSI_OPCODE_LOAD);((struct tgsi_instruction_memory *)(b.t+pos+1))->Qualifier=TGSI_MEMORY_COHERENT;reject_program(p,&b);
  begin(&b,PIPE_SHADER_COMPUTE);append_decl(&b,TGSI_FILE_TEMPORARY,0,1,-1);insn(&b,TGSI_OPCODE_MOV,TGSI_FILE_TEMPORARY,0,1,T(1,0),T(1,0));insn(&b,TGSI_OPCODE_END,0,0,0,I(0),I(0));reject_program(p,&b);
  begin(&b,PIPE_SHADER_COMPUTE);append_decl(&b,TGSI_FILE_TEMPORARY,0,31,-1);immediate(&b,1,2,3,4);
