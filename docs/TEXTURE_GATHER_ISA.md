@@ -316,7 +316,20 @@ and fragment paths. The assertion-enabled dual-CU GSS6/GJP6 model at
 `b2413f8b5` completed the 2× and 4× two-draw replays. The independent
 oracle verified the rendered layer, interleaved and planar reads in the
 same second draw, allocation guards, retirement and mapping cleanup.
-Public GLES qualification for this path remains pending.
+Pinned Mesa 22.3.6 reported `GL_ARB_texture_multisample` in its default
+desktop OpenGL context using discovery from the dual-CU GSS6/GJP6
+executor at `84b1bf937`. The sanitized host preflight allocated 2× and
+4× RGBA8 2D and array textures, attached array layer one, and verified
+framebuffer completeness and the reported sample count. Public shader
+fetch and default GLES qualification remain pending.
+
+Build the [public Mesa producer](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)
+and use a profile combining the shared executor's sample discovery
+with its observed GTX1 and GTO1 records.
+
+```sh
+"$OUT/producer/native-gl-vertex" --gl-multisample-texture-storage "$PROFILE"
+```
 
 Build the sanitized producer as above. Add bit 9 to GTO1 word 14 in the
 modeled `float-depth.bin` profile, keeping the other fields intact.
