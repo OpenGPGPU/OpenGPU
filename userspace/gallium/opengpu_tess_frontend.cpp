@@ -34,6 +34,7 @@ extern "C" {
 #include "opengpu_native_fragment_reflection_v3.h"
 #include "opengpu_native_five_internal.h"
 #include "opengpu_native_linked_nir.h"
+#include "opengpu_native_nir_to_tgsi.h"
 
 static const gl_shader_stage stages[] = {MESA_SHADER_VERTEX, MESA_SHADER_TESS_CTRL,
     MESA_SHADER_TESS_EVAL, MESA_SHADER_GEOMETRY, MESA_SHADER_FRAGMENT};

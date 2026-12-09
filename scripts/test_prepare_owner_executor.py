@@ -553,6 +553,7 @@ class ExecutorTests(unittest.TestCase):
             'userspace/tests/graphics_sample_live.inc','userspace/tests/graphics_sample_source_plan.inc',
             'userspace/tests/graphics_sample_entry.h','userspace/tests/graphics_sample_owner_ipc.h',
             'userspace/gallium/opengpu_native_graphics_internal.h',
+            'userspace/gallium/opengpu_native_nir_to_tgsi.h',
             'driver/opengpu_native_program_snapshot.c','driver/opengpu_shader_validator.h',
             'driver/tests/private_snapshot_stubs/linux/slab.h')
         for name in mandatory:
@@ -574,6 +575,7 @@ class ExecutorTests(unittest.TestCase):
             'userspace/tests/graphics_uniform_frontend.cpp','userspace/tests/graphics_uniform_flow.c',
             'userspace/gallium/opengpu_native_sample_program.c','userspace/gallium/opengpu_native_uniform_emit.c',
             'userspace/gallium/opengpu_native_fragment_v2.c','userspace/gallium/opengpu_native_fragment_v2.h',
+            'userspace/gallium/opengpu_native_nir_to_tgsi.h',
             'userspace/tests/native_fragment_reflection_v2.h',
             'scripts/native_sample_graphics_driver.cpp','scripts/native_sample_graphics_runtime.hpp')
         for name in names:

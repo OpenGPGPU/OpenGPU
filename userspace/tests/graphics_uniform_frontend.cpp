@@ -19,7 +19,7 @@
 #include "tgsi/tgsi_ureg.h"
 #include "graphics_uniform_frontend.h"
 #include "native_fragment_reflection_v2.h"
-#include "opengpu_native_linked_nir.h"
+#include "opengpu_native_nir_to_tgsi.h"
 
 static const gl_shader_stage stages[] = {MESA_SHADER_VERTEX, MESA_SHADER_FRAGMENT};
 static int param(pipe_screen *, pipe_cap) { return 0; }
