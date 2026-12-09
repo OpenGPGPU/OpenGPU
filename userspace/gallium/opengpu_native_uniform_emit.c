@@ -154,12 +154,12 @@ static int sources(unsigned op, bool v2, bool fragment_interpolation, bool ordin
         if (op == TGSI_OPCODE_KILL_IF) return 1;
         if (op == TGSI_OPCODE_DDX || op == TGSI_OPCODE_DDY ||
             op == TGSI_OPCODE_DDX_FINE || op == TGSI_OPCODE_DDY_FINE) return 1;
-        if (op == TGSI_OPCODE_IABS || op == TGSI_OPCODE_ISSG || op == TGSI_OPCODE_INEG) return 1;
+        if (op == TGSI_OPCODE_IABS || op == TGSI_OPCODE_ISSG) return 1;
     }
     if (compare_opcode(op).function) return 2;
     switch (op) {
     case TGSI_OPCODE_END: return 0;
-    case TGSI_OPCODE_MOV: return 1;
+    case TGSI_OPCODE_MOV: case TGSI_OPCODE_INEG: return 1;
     case TGSI_OPCODE_U2F: case TGSI_OPCODE_I2F:
     case TGSI_OPCODE_F2U: case TGSI_OPCODE_F2I: return 1;
     case TGSI_OPCODE_INTERP_CENTROID: return v2 ? 1 : -1;

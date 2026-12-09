@@ -680,7 +680,7 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
         return 0;
         }
     unsigned count=1,fn=0,f3=0,compare=0,convert=99;
-    switch(op){case TGSI_OPCODE_MOV:case TGSI_OPCODE_UARL:break;
+    switch(op){case TGSI_OPCODE_MOV:case TGSI_OPCODE_UARL:case TGSI_OPCODE_INEG:break;
     case TGSI_OPCODE_TEX:case TGSI_OPCODE_TEX2:case TGSI_OPCODE_TXL:case TGSI_OPCODE_TXL2:
     case TGSI_OPCODE_TXF:case TGSI_OPCODE_TXF_LZ:
     case TGSI_OPCODE_TXQ:case TGSI_OPCODE_TG4:count=opengpu_checked_texture_sources(op);break;
@@ -759,6 +759,10 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
         const unsigned dest=direct_temp?temp_register(b,i,c):22+c;
         if(!dest)return -1;
         if(op==TGSI_OPCODE_MOV){if(dest!=lhs)copy(b,dest,lhs);}
+        else if (op == TGSI_OPCODE_INEG) {
+            splat(b, 27, 0);
+            word(b, vec(0x02, 0, dest, lhs, 27)); /* vsub.vv */
+        }
         else if(convert!=99)word(b,vec(0x12,1,dest,convert,lhs));
         else {if(operand(b,&in->Src[1],c,&rhs))return -1;
             if(op==TGSI_OPCODE_UCMP){

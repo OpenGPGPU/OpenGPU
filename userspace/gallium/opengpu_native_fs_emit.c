@@ -165,7 +165,7 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
     unsigned op=in->Instruction.Opcode,n=0,fn=0,f3=0,convert=99,c;
     const struct tgsi_dst_register *d=&in->Dst[0].Register;
     switch(op){
-    case TGSI_OPCODE_MOV:n=1;break;
+    case TGSI_OPCODE_MOV:case TGSI_OPCODE_INEG:n=1;break;
     case TGSI_OPCODE_UCMP:if(!b->v2)return -1;n=3;break;
     case TGSI_OPCODE_U2F:n=1;convert=2;break;
     case TGSI_OPCODE_I2F:n=1;convert=3;break;
@@ -199,6 +199,10 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
         unsigned a,z=0;
         if(source(b,in->Src,c,28,&a)||(n>=2&&source(b,in->Src+1,c,29,&z)))return -1;
         if(op==TGSI_OPCODE_MOV)copy(b,24+c,a);
+        else if (op == TGSI_OPCODE_INEG) {
+            emit(b, vec(0x17, 3, 24 + c, 0, 0)); /* vmv.v.i vD, 0 */
+            emit(b, vec(0x02, 0, 24 + c, a, 24 + c)); /* vsub.vv */
+        }
         else if(op==TGSI_OPCODE_UCMP){
             unsigned f;if(source(b,in->Src+2,c,31,&f))return -1;
             copy(b,24+c,f);emit(b,vec(0x19,3,0,0,a));emit(b,vec(23,0,24+c,z,f)&~(1u<<25));
