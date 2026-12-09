@@ -19,12 +19,14 @@ import subprocess
 import tempfile
 import time
 
+from compute_owner_cases import GRAPHICS_BITFIELD_CASES
 from native_sample_owner_protocol import (strict_json, bridge_profile_bytes, held_bytes,
     retired_bytes, cleanup_authorization, final_authorization, checked_cleanup)
 from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, PUBLIC_SAMPLE_TESTS,
                                         SparseMemory, capture,
                                         case_owner_profile, original_gem, program, verify, verify_gallium_draw,
-                                        verify_gallium_extended_multiply, verify_gallium_rendered_cube_array,
+                                        verify_gallium_bitfields, verify_gallium_extended_multiply,
+                                        verify_gallium_rendered_cube_array,
                                         verify_gallium_rendered_msaa,
                                         verify_gallium_resolve, verify_gallium_sampler_array,
                                         verify_gallium_special_textures, verify_gl_vertex_capacity,
@@ -510,6 +512,8 @@ def main():
                       help='replay an indexed 4x draw with sample discard, coverage, mask and depth')
     mode.add_argument('--gallium-extended-multiply', action='store_true',
                       help='replay signed and unsigned extended multiplication from the original fragment shader')
+    mode.add_argument('--gallium-integer-bitfields', nargs=2, metavar=('STAGE', 'CASE'),
+                      help='replay vertex or fragment bitfield builtins from original ESSL')
     mode.add_argument('--gallium-sample-qualifiers', action='store_true',
                       help='replay an indexed draw with center, centroid and sample interpolation')
     mode.add_argument('--gallium-screen-linear', action='store_true',
@@ -637,7 +641,7 @@ def main():
                                args.gallium_sample_qualifiers or args.gallium_screen_linear or args.gallium_sampler_array or
                                args.gallium_special_textures or args.gallium_packed_stencil or
                                args.gallium_rendered_msaa or args.gallium_rendered_cube_array or
-                               args.gallium_extended_multiply or
+                               args.gallium_extended_multiply or args.gallium_integer_bitfields or
                                args.gallium_indirect_draw or args.public_gl_indirect_draw or
                                args.gallium_resolve or draw):
         parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
@@ -875,6 +879,19 @@ def main():
             context=GALLIUM_SAMPLE_IDENTITY)
         print('Original ESSL extended integer multiplication matched sixteen RGBA32UI pixels, '
               'GNY2, guards and observed context cleanup: PASS')
+        return
+
+    if args.gallium_integer_bitfields:
+        stage, case = args.gallium_integer_bitfields
+        if stage not in ('vertex', 'fragment') or case not in GRAPHICS_BITFIELD_CASES:
+            parser.error('bitfields require vertex or fragment and one of ' + ', '.join(GRAPHICS_BITFIELD_CASES))
+        if not shared_profile or args.program or args.samples not in (None, 1):
+            parser.error('integer bitfields require the shared Verilator model and their own 1x draw')
+        run(args, owner_profile=shared_profile, input_name='draw-inputs.json',
+            source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
+            verify_case=partial(verify_gallium_bitfields, owner_profile=shared_profile, stage=stage, case=case),
+            context=GALLIUM_SAMPLE_IDENTITY)
+        print(f'Original ESSL {stage} {case} matched sixteen RGBA32UI pixels, GNY2, guards and cleanup: PASS')
         return
 
     if args.gallium_sample_qualifiers or args.gallium_screen_linear:

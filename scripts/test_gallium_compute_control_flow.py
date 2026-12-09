@@ -123,6 +123,53 @@ void main()
 ''')
 
 
+def write_bitfield_graphics_sources(out):
+    from compute_owner_cases import GRAPHICS_BITFIELD_CASES
+
+    bodies = {
+        'fields': '''int offset = int(column);
+    int width = 8 + int(column & 1u);
+    color = uvec4(bitfieldExtract(source, offset, width),
+                  uint(bitfieldExtract(int(source), offset, width)),
+                  bitfieldInsert(source, 0xbbu, offset, width), column);''',
+        'find-lsb': 'color = uvec4(uint(findLSB(source)), source, column, 0u);',
+        'find-signed-msb': 'color = uvec4(uint(findMSB(int(source))), source, column, 0u);',
+        'find-unsigned-msb': 'color = uvec4(uint(findMSB(source)), source, column, 0u);',
+        'reverse-count': 'color = uvec4(bitfieldReverse(source), uint(bitCount(source)), source, column);',
+    }
+    header = '#version 310 es\nprecision highp float;\nprecision highp int;\n'
+    for case in GRAPHICS_BITFIELD_CASES:
+        fragment = out / 'fragment' / case
+        fragment.mkdir(parents=True)
+        (fragment / 'integer-bitfields.vert').write_text(header + '''layout(location=0) in vec4 position;
+void main() { gl_Position = position; }
+''')
+        (fragment / 'integer-bitfields.frag').write_text(header + f'''layout(location=0) out uvec4 color;
+void main()
+{{
+    uint column = uint(gl_FragCoord.x);
+    uint source = 0xf1234560u | column;
+    {bodies[case]}
+}}
+''')
+        vertex = out / 'vertex' / case
+        vertex.mkdir(parents=True)
+        (vertex / 'integer-bitfields.vert').write_text(header + f'''layout(location=0) in vec4 position;
+flat out uvec4 color;
+void main()
+{{
+    gl_Position = position;
+    uint column = uint(abs(position.x) * 2.0);
+    uint source = 0xf1234560u | column;
+    {bodies[case]}
+}}
+''')
+        (vertex / 'integer-bitfields.frag').write_text(header + '''flat in uvec4 color;
+layout(location=0) out uvec4 result;
+void main() { result = color; }
+''')
+
+
 def write_sources(out):
     def prefix(local=(8, 4, 4)):
         return ("#version 310 es\nprecision highp int;\n"
