@@ -691,7 +691,10 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
     case TGSI_OPCODE_UCMP:if(b->p.layout.stage!=5||(b->p.layout.version!=2&&b->p.layout.version!=3))return -1;count=3;break;
     case TGSI_OPCODE_UADD:count=2;
     break;
-    case TGSI_OPCODE_UMIN:if(!b->texture)return -1;count=2;fn=0x04;break;
+    case TGSI_OPCODE_UMIN:count=2;fn=0x04;break;
+    case TGSI_OPCODE_IMIN:count=2;fn=0x05;break;
+    case TGSI_OPCODE_UMAX:count=2;fn=0x06;break;
+    case TGSI_OPCODE_IMAX:count=2;fn=0x07;break;
     case TGSI_OPCODE_UMUL:count=2;
     fn=0x25;
     f3=2;

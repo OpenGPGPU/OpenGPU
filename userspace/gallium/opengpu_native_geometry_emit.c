@@ -320,7 +320,7 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
     if(in->Instruction.NumDstRegs!=1||!mask)return -1;
     switch(op){case TGSI_OPCODE_MOV:case TGSI_OPCODE_UARL:case TGSI_OPCODE_INEG:break;
     case TGSI_OPCODE_UCMP:n=3;break;
-    case TGSI_OPCODE_UMIN:if(!b->texture)return -1;n=2;break;
+    case TGSI_OPCODE_UMIN:case TGSI_OPCODE_IMIN:case TGSI_OPCODE_UMAX:case TGSI_OPCODE_IMAX:n=2;break;
     case TGSI_OPCODE_UADD:case TGSI_OPCODE_UMUL:case TGSI_OPCODE_XOR:case TGSI_OPCODE_AND:case TGSI_OPCODE_OR:
     case TGSI_OPCODE_IMUL_HI:case TGSI_OPCODE_UMUL_HI:
     case TGSI_OPCODE_SHL:case TGSI_OPCODE_USHR:case TGSI_OPCODE_ISHR:case TGSI_OPCODE_ISLT:case TGSI_OPCODE_ISGE:
@@ -346,11 +346,19 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
             continue;
         }
         if(source(b,in->Src+1,c,27,&z))return -1;
-        if(op==TGSI_OPCODE_UMIN){
+        if (op == TGSI_OPCODE_UMIN || op == TGSI_OPCODE_IMIN ||
+            op == TGSI_OPCODE_UMAX || op == TGSI_OPCODE_IMAX) {
+            const bool signed_compare = op == TGSI_OPCODE_IMIN || op == TGSI_OPCODE_IMAX;
+            const bool minimum = op == TGSI_OPCODE_UMIN || op == TGSI_OPCODE_IMIN;
+            /* BLT or BLTU keeps the smaller left operand. BGE or BGEU keeps the larger. */
+            const unsigned branch = (signed_compare ? 4u : 6u) + !minimum;
             move(b,r,26);
             const unsigned skip=b->p.words;
-            put(b,0);move(b,r,27);patch_branch(b,skip,6,26,27);
-            if(a.known&&z.known)values[c]=(struct value){1,a.value<z.value?a.value:z.value};
+            put(b,0);move(b,r,27);patch_branch(b,skip,branch,26,27);
+            if (a.known && z.known) {
+                const bool less = signed_compare ? (int32_t)a.value < (int32_t)z.value : a.value < z.value;
+                values[c] = minimum == less ? a : z;
+            }
             continue;
         }
         if(op==TGSI_OPCODE_UCMP){
