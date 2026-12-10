@@ -374,9 +374,11 @@ shader at the version check. The pinned Mesa `st_extensions` patch now exposes
 `GL_EXT_gpu_shader5` on the combined GLES 3.1 profile, so an ESSL 3.10 shader
 may index a sampler array with a dynamically uniform expression. The public
 `--gles31-sampler-array` preflight binds sixteen integer views and submits one
-draw that selects the last entry through a uniform index, verifying the
-observed extension, the original binding table and the native selector
-lowering. Live pixel readback remains pending.
+draw that selects the last entry through a uniform index. The rebuilt shared
+GSS6/GJP6 model (head `2e92b1948`) accepted the preflight: ES 3.1,
+`GL_EXT_gpu_shader5`, the original sixteen-entry binding table and the native
+`GTO1` selector lowering. Live pixel readback and the ordinary API replay
+remain pending.
 [EXT_gpu_shader5](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_gpu_shader5.txt)
 
 ```sh
