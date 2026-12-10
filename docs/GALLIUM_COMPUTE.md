@@ -1097,7 +1097,7 @@ words in the original SSBO. The output used buffer values 11 and 37, a
 reported size of 65,536, and gather values 27 and 43. The command retired
 after 15,603 service cycles. Allocation guards and observed context cleanup
 passed.
-Public SSBO readback and write publication remain pending.
+The producer also imports the returned union memory into the original GEM and reads the SSBO back through the public `glMapBufferRange` API; all 16 words matched. Write publication through a second dispatch remains pending.
 
 Use a qualified shared GSS6/GJP6 model and the pinned Linux Mesa compiler image.
 
