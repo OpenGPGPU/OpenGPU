@@ -359,7 +359,7 @@ def public_gles31_ready(memory, description, data, profile):
             'default GLES compute lost its executable program')
     program = [word for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))]
     vector_texture_ops = {word >> 26 for word in program if word & 0x0200007f == 0x0200002b}
-    require({5, 28} <= vector_texture_ops and
+    require({5, 29 if description['gather'].get('msaa') else 28} <= vector_texture_ops and
             (6 in vector_texture_ops or any(word & 0xfe00707f == 0x0c00000b for word in program)),
             'default GLES compute lost a fetch, buffer size query or gather')
 
@@ -390,15 +390,18 @@ def public_gles31_ready(memory, description, data, profile):
     gather_float = bool(description['gather'].get('float'))
     gather_signed = bool(description['gather'].get('signed'))
     gather_border = bool(description['gather'].get('border'))
+    gather_msaa = bool(description['gather'].get('msaa'))
     for slot, (target, image_format) in enumerate(
-            ((5, 33 if gather_float else 44 if gather_signed else 45), (0, 22))):
+            ((5, 33 if gather_float else 44 if gather_signed else 45),
+             (7, 3) if gather_msaa else (0, 22))):
         binding = words(table[8] + slot * 64, 16)
         image = words(table[11] + slot * 128, 32)
         level = words(image[19], 32)
         require(binding[:12] == (0x47584202, 64, 1, context, 0, 0, 2, slot, slot,
                                  slot * 2 if gather_border else slot,
                                  0 if slot == 0 and gather_float else
-                                 2 if slot == 0 and gather_signed else 1, target) and
+                                 2 if slot == 0 and gather_signed else
+                                 0 if slot == 1 and gather_msaa else 1, target) and
                 image[:9] == (0x47584901, 128, 1, context, 0, 0, slot, target, image_format) and
                 level[:9] == (0x47584c01, 128, 1, context, 0, 0, 0, target, 0),
                 'default GLES compute changed a source format, target or slot')
@@ -415,6 +418,16 @@ def public_gles31_ready(memory, description, data, profile):
                     memory.read(last, 12) == struct.pack('<3I', 0x42140000 if gather_float else 37, 0, 0),
                     'default GLES compute lost the cross-page buffer range')
         else:
+            if gather_msaa:
+                require(level[13:17] == (2, 2, 1, 2) and level[17] == 64 and level[19] == 0 and
+                        level[21] == 128 and level[24] == 4 and level[30:32] == (4, 0) and
+                        translate(memory, satp, base, 15) == gather[0] and
+                        memory.read(gather[0], 16) ==
+                        b''.join(bytes((21 + 11 * sample, 0, 0, 255)) for sample in range(4)) and
+                        memory.read(gather[0] + 128, 16) ==
+                        b''.join(bytes((34 + 11 * sample, 0, 0, 255)) for sample in range(4)),
+                        'default GLES compute lost the multisample layer/sample extents or seeded texels')
+                continue
             if gather_border:
                 sampler = words(table[14] + slot * 128, 32)
                 require(sampler[:7] == (0x47585302, 128, 1, context, 0, 0, 2) and
@@ -432,6 +445,13 @@ def public_gles31_ready(memory, description, data, profile):
 
 def verify_public_gles31(initial, returned, description):
     values = ((0x41300000, 0x42140000) * 2 if description['gather'].get('float') else (11, 37, 11, 37))
-    gathered = (77, 77) if description['gather'].get('border') else (27, 43)
-    expected = b''.join(struct.pack('<4I', value, BUFFER_RANGE_TEXELS, *gathered) for value in values)
+    if description['gather'].get('msaa'):
+        # Lane selects (layer=lane&1, sample=lane>>1) of the seeded (0,0) texel;
+        # the float sampler returns red/255, stored via floatBitsToUint.
+        expected = b''.join(struct.pack('<4I', value, BUFFER_RANGE_TEXELS, bits, bits)
+                            for value, bits in zip(values, (struct.unpack('<I', struct.pack('<f', red / 255))[0]
+                                                             for red in (21, 34, 32, 45)), strict=True))
+    else:
+        gathered = (77, 77) if description['gather'].get('border') else (27, 43)
+        expected = b''.join(struct.pack('<4I', value, BUFFER_RANGE_TEXELS, *gathered) for value in values)
     verify_byte_changes(initial, returned, [(description['outputPhysical'], expected)])

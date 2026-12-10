@@ -820,6 +820,8 @@ int main(int argc, char **argv)
         return public_compute_textures_f(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-compute-textures-border"))
         return public_compute_textures_border(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-compute-textures-msaa"))
+        return public_compute_textures_msaa(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
 #endif
 #ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
     const bool capture_indirect = argc == 6 && (!strcmp(argv[1], "--gpu-indirect-arrays-capture") ||
