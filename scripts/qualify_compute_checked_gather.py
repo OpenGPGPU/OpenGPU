@@ -149,7 +149,7 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             identities[path] = digest(path)
         check_inputs(identities)
         executable = ['/replay/build/native-gl-vertex', mode]
-        profiles = (['/replay/graphics-profile.bin'] if mode == '--gles31-sampler-array' else
+        profiles = (['/replay/graphics-profile.bin'] if mode in ('--gles31-sampler-array', '--gles31-runtime-gather') else
                     ['/replay/graphics-profile.bin', '/replay/attachment-profile.bin'])
         if dut:
             from native_sample_owner_controller import main as sample_replay
@@ -395,6 +395,9 @@ def main():
     cases.add_argument('--public-gles31-sampler-array-preflight', dest='gles_preflight', action='store_const',
                        const='--gles31-sampler-array',
                        help='submit a dynamically indexed sampler-array draw through default GLES 3.1')
+    cases.add_argument('--public-gles31-runtime-gather-preflight', dest='gles_preflight', action='store_const',
+                       const='--gles31-runtime-gather',
+                       help='submit runtime and independent gather offsets through default GLES 3.1')
     cases.add_argument('--public-gles31-compute-preflight', dest='gles_preflight', action='store_const',
                        const='--gles31-compute-textures',
                        help='check protected buffer and gather submission through glDispatchCompute')
