@@ -379,3 +379,18 @@ dual-CU GSS6/GJP6 model at `b2413f8b5`. The replay used producer source
 Use the public ASTC bridge setup with
 `native-gl-vertex --gles-astc-blocks {ipc}/profile.bin {ipc}` and run the
 controller with `--public-gles-astc-blocks`.
+
+The sRGB variant uploads the same two general blocks as
+`GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR`. The decoded colors convert to
+linear light (`(4, 51, 125, 224)` and `(216, 10, 30, 178)`); the illegal
+zero header and HDR void-extent block still return opaque magenta. The
+oracle checks the original sRGB blocks, format 66 view, pixels, GLES
+readback, retirement and cleanup on the shared dual-CU model.
+
+```sh
+native-gl-vertex --gles-astc-blocks-srgb {ipc}/profile.bin {ipc}
+python3 -B scripts/native_sample_owner_controller.py --public-gles-astc-blocks-srgb \
+  --executor "$DUT/verilator/model/native_product_driver" \
+  --executor-qualification "$DUT/verilator/executor.json" --joint-verilator-rtl "$DUT/rtl" \
+  --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+```
