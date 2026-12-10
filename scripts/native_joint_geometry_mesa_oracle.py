@@ -476,13 +476,39 @@ def compressed_format_texel(format_id, mip):
             mode_bits = 0x71f
             cem = 12
             endpoint_integers = bytes(byte for byte in color for _ in range(2))
-        else:
+        elif mip < 6:
             # Public-fixture-only blocks: LDR RGB direct endpoints (CEM 8),
             # six 8-bit endpoint integers (QUANT_256); both endpoints match.
             color = ((212, 96, 48, 255), (37, 158, 203, 255))[mip - 4]
             mode_bits = 0x42
             cem = 8
             endpoint_integers = bytes(byte for byte in color[:3] for _ in range(2))
+        else:
+            # Public-fixture-only blocks: two partitions sharing CEM 12.
+            # With 67 color bits the endpoint integers use QUANT_16 (four
+            # bits each, steps of 17); partition 0 is (85,170,136,255) and
+            # partition 1 is (34,221,119,255); seeds 0 and 3 place texel
+            # (2,2) in partitions 0 and 1 (spec partition hash).
+            color = ((85, 170, 136, 255), (34, 221, 119, 255))[mip - 6]
+            quantized = (5, 5, 10, 10, 8, 8, 15, 15, 2, 2, 13, 13, 7, 7, 15, 15)
+            block = bytearray(16)
+            def put(pos, value, width):
+                for bit in range(width):
+                    if (value >> bit) & 1:
+                        block[(pos + bit) // 8] |= 1 << ((pos + bit) % 8)
+            pos = 0
+            for field, width in zip((0x42, 1, 0 if mip == 6 else 3, 12 << 2), (11, 2, 10, 6)):
+                put(pos, field, width)
+                pos += width
+            for value in quantized:
+                put(pos, value, 4)
+                pos += 4
+            block = bytes(block)
+            if format_id % 2 == 0:
+                rgba = (*(srgb_linear(byte) for byte in color[:3]), color[3] / 255)
+            else:
+                rgba = tuple(astc_linear(257 * byte) for byte in color)
+            return format_id, footprint, block, rgba
         block = (mode_bits | (cem << 13) | (int.from_bytes(endpoint_integers, 'little') << 17)).to_bytes(16, 'little')
         if format_id % 2 == 0:
             rgba = (*(srgb_linear(byte) for byte in color[:3]), color[3] / 255)
