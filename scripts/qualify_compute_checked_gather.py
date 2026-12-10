@@ -149,8 +149,7 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             identities[path] = digest(path)
         check_inputs(identities)
         executable = ['/replay/build/native-gl-vertex', mode]
-        profiles = (['/replay/graphics-profile.bin'] if mode in ('--gles31-sampler-array', '--gles31-runtime-gather') else
-                    ['/replay/graphics-profile.bin', '/replay/attachment-profile.bin'])
+        profiles = ['/replay/graphics-profile.bin', '/replay/attachment-profile.bin']
         if dut:
             from native_sample_owner_controller import main as sample_replay
 
