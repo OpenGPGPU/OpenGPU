@@ -657,7 +657,11 @@ a read-only Sv32 view. All four RGBA8 pixels and the API readback matched
 context cleanup also passed.
 
 With the same discovery data, default GLES reported ES 3.0 and ESSL 3.00.
-Public GLES gather with a runtime offset remains pending.
+The combined GLES 3.1 profile now exposes `GL_EXT_gpu_shader5`; the public
+`--gles31-runtime-gather` preflight compiles an ESSL 3.10 shader with a
+non-constant `textureGatherOffset` and four independent
+`textureGatherOffsets`, binds the original two-by-two integer view and
+submits one draw. Live pixel readback remains pending.
 
 Build the [pinned Mesa producer](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes).
 Use the profile from the shared executor's GTX1 and GTO1 probes for
