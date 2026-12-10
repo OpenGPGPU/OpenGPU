@@ -3,6 +3,7 @@ static struct {
     const char *directory;
     unsigned handles[OPENGPU_MAX_RESOURCE_BINDINGS + 1];
     unsigned buffer, gather, output;
+    bool buffer_signed;
     bool owned[ARRAY_SIZE(bos)];
 } public_compute;
 
@@ -52,7 +53,8 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         const struct drm_opengpu_compute_texture_view *buffer = &views[0].view;
         const struct drm_opengpu_compute_texture_view *gather = &views[1].view;
         assert(views[0].unit == 0 && buffer->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER &&
-               buffer->format == OPENGPU_TEXTURE_FORMAT_RGB32UI && buffer->buffer_texels == SAMPLE_BUFFER_TEXELS &&
+               (public_compute.buffer_signed ? buffer->format == OPENGPU_TEXTURE_FORMAT_RGB32I :
+                buffer->format == OPENGPU_TEXTURE_FORMAT_RGB32UI) && buffer->buffer_texels == SAMPLE_BUFFER_TEXELS &&
                buffer->levels[0].offset == SAMPLE_BUFFER_OFFSET && buffer->levels[0].buffer_bytes == SAMPLE_BUFFER_BYTES &&
                views[1].unit == 1 && gather->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D &&
                gather->format == OPENGPU_TEXTURE_FORMAT_RGBA8UI && gather->width == 2 && gather->height == 2);
@@ -83,8 +85,9 @@ static int public_compute_texture_wait(unsigned handle, int *result)
         const int length = snprintf(path, sizeof(path), "%s/gather-input.json", public_compute.directory);
         assert(length > 0 && (size_t)length < sizeof(path));
         FILE *metadata = fopen(path, "wx");
-        assert(metadata && fprintf(metadata, "{\"physical\":%llu,\"bytes\":%llu}\n",
-                                   (unsigned long long)physical, (unsigned long long)bytes) > 0 &&
+        assert(metadata && fprintf(metadata, "{\"physical\":%llu,\"bytes\":%llu,\"signed\":%d}\n",
+                                   (unsigned long long)physical, (unsigned long long)bytes,
+                                   public_compute.buffer_signed) > 0 &&
                !fclose(metadata));
         native_rendered_compute_capture(rendered_compute.host, public_compute.directory,
                                         public_compute.buffer, public_compute.output, 1);
@@ -101,7 +104,7 @@ static int public_compute_texture_wait(unsigned handle, int *result)
     _Exit(0);
 }
 
-static int public_compute_textures(const char *graphics_profile, const char *compute_profile, const char *directory)
+static int public_compute_textures_impl(const char *graphics_profile, const char *compute_profile, const char *directory)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = public_compute_textures_request;
@@ -123,16 +126,21 @@ static int public_compute_textures(const char *graphics_profile, const char *com
         (PFNGLTEXBUFFERRANGEOESPROC)_glapi_get_proc_address("glTexBufferRangeOES");
     const PFNGLDISPATCHCOMPUTEPROC dispatch = (PFNGLDISPATCHCOMPUTEPROC)_glapi_get_proc_address("glDispatchCompute");
     assert(tex_buffer_range && dispatch);
-    const char *source =
+    char source_buffer[1024];
+    const int source_length = snprintf(source_buffer, sizeof(source_buffer),
         "#version 310 es\n #extension GL_OES_texture_buffer : require\n"
         "precision highp int; precision highp float; layout(local_size_x=4) in;"
-        "layout(binding=0) uniform highp usamplerBuffer bufferView;"
+        "layout(binding=0) uniform highp %sBuffer bufferView;"
         "layout(binding=1) uniform highp usampler2D gatherView;"
         "layout(std430,binding=0) writeonly buffer Output { uvec4 pixels[]; };"
         "void main(){uint lane=gl_LocalInvocationID.x; int count=textureSize(bufferView);"
-        "uint value=texelFetch(bufferView,int(lane&1u)*(count-1)).r;"
+        "%s value=texelFetch(bufferView,int(lane&1u)*(count-1)).r;"
         "uvec4 gathered=textureGatherOffset(gatherView,vec2(0.5),ivec2(0));"
-        "pixels[lane]=uvec4(value,uint(count),gathered.xy);}";
+        "pixels[lane]=uvec4(uint(value),uint(count),gathered.xy);}",
+        public_compute.buffer_signed ? "isampler" : "usampler",
+        public_compute.buffer_signed ? "int" : "uint");
+    assert(source_length > 0 && (size_t)source_length < sizeof(source_buffer));
+    const char *source = source_buffer;
     const GLuint program = glCreateProgram(), shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
     glAttachShader(program, shader);
     glLinkProgram(program);
@@ -160,7 +168,8 @@ static int public_compute_textures(const char *graphics_profile, const char *com
     glBufferSubData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES - sizeof(last), sizeof(last), last);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_BUFFER_OES, textures[0]);
-    tex_buffer_range(GL_TEXTURE_BUFFER_OES, GL_RGB32UI, data[1], SAMPLE_BUFFER_OFFSET, SAMPLE_BUFFER_BYTES);
+    tex_buffer_range(GL_TEXTURE_BUFFER_OES, public_compute.buffer_signed ? GL_RGB32I : GL_RGB32UI,
+                     data[1], SAMPLE_BUFFER_OFFSET, SAMPLE_BUFFER_BYTES);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, textures[1]);
     const GLubyte pixels[4][4] = {{13, 0, 0, 255}, {19, 0, 0, 255}, {27, 0, 0, 255}, {43, 0, 0, 255}};
@@ -199,4 +208,16 @@ static int public_compute_textures(const char *graphics_profile, const char *com
     native_kernel_profile_destroy(profile);
     puts("Default GLES 3.1 glDispatchCompute completed with observed context cleanup.");
     return 0;
+}
+
+static int public_compute_textures(const char *graphics_profile, const char *compute_profile, const char *directory)
+{
+    public_compute.buffer_signed = false;
+    return public_compute_textures_impl(graphics_profile, compute_profile, directory);
+}
+
+static int public_compute_textures_i(const char *graphics_profile, const char *compute_profile, const char *directory)
+{
+    public_compute.buffer_signed = true;
+    return public_compute_textures_impl(graphics_profile, compute_profile, directory);
 }

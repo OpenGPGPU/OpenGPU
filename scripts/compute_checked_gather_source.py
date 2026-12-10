@@ -387,11 +387,12 @@ def public_gles31_ready(memory, description, data, profile):
             (root, context, description['texturePhysical']) and
             table[:8] == (0x47585202, 128, 1, context, 0, 0, 2, 2) and table[18:21] == (3, 128, 0),
             'default GLES compute changed its protected sampler table')
-    for slot, (target, image_format) in enumerate(((5, 45), (0, 22))):
+    for slot, (target, image_format) in enumerate(((5, 44 if description['gather'].get('signed') else 45), (0, 22))):
         binding = words(table[8] + slot * 64, 16)
         image = words(table[11] + slot * 128, 32)
         level = words(image[19], 32)
-        require(binding[:12] == (0x47584202, 64, 1, context, 0, 0, 2, slot, slot, slot, 1, target) and
+        require(binding[:12] == (0x47584202, 64, 1, context, 0, 0, 2, slot, slot, slot,
+                                 2 if slot == 0 and description['gather'].get('signed') else 1, target) and
                 image[:9] == (0x47584901, 128, 1, context, 0, 0, slot, target, image_format) and
                 level[:9] == (0x47584c01, 128, 1, context, 0, 0, 0, target, 0),
                 'default GLES compute changed a source format, target or slot')
