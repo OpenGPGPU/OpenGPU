@@ -370,9 +370,19 @@ capability-gated producer captured byte-identical execution inputs.
 
 The graphics-only Mesa profile reported GLES 3.0 and ESSL 3.00. It rejected a
 uniform sampler-array index and rejected an ESSL 3.10 `textureGatherOffset`
-shader at the version check. Public dynamic sampler-array indexing remains
-pending on the combined graphics and compute profile.
+shader at the version check. The pinned Mesa `st_extensions` patch now exposes
+`GL_EXT_gpu_shader5` on the combined GLES 3.1 profile, so an ESSL 3.10 shader
+may index a sampler array with a dynamically uniform expression. The public
+`--gles31-sampler-array` preflight binds sixteen integer views and submits one
+draw that selects the last entry through a uniform index, verifying the
+observed extension, the original binding table and the native selector
+lowering. Live pixel readback remains pending.
 [EXT_gpu_shader5](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_gpu_shader5.txt)
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-sampler-array-preflight --timeout 3600
+```
 
 Build the sanitized public Mesa producer and use the shared model's GSS6/GJP6
 profile with the observed texture capabilities.

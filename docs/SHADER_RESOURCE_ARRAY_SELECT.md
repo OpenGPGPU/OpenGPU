@@ -86,9 +86,16 @@ checked graphics and compute selector tests also passed. Shared-model pixel
 replays of indices 0 and 15 passed on the assertion-enabled dual-CU
 GSS6/GJP6 model at `56286b415`. Both original Mesa draws retained their
 protected sampler and uniform views and matched all 4×4 output pixels,
-allocation guards, device retirement and context cleanup. Public GLES
-qualification remains pending. Dynamic sampler indexing through the public
-EXT extension requires OpenGL ES 3.1 and ESSL 3.10.
+allocation guards, device retirement and context cleanup.
+
+The default Mesa GLES 3.1 combined profile now advertises
+`GL_EXT_gpu_shader5` through the pinned `st_extensions` patch, so ESSL 3.10
+accepts a dynamically uniform sampler-array index. The public
+`--gles31-sampler-array` preflight binds sixteen integer sampler views and
+submits one draw that selects the last entry through a uniform index. The
+preflight checks the observed extension string, the original protected
+sixteen-entry binding table and the GTO1 selector lowering; live pixel
+readback and the ordinary API replay remain pending.
 [EXT_gpu_shader5](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_gpu_shader5.txt)
 
 Build the sanitized Gallium producer in the pinned Mesa environment. The
