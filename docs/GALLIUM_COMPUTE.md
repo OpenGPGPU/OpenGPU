@@ -1067,8 +1067,7 @@ blocks per vertex and fragment stage with a 16 KiB block limit. Mesa
 observes 128 compute invocations per workgroup, four compute SSBOs, one
 compute atomic-counter buffer and four compute images. The combined
 profile reports OpenGL ES 3.1 and GLSL feature level 1.30, with arrays of
-arrays, packing and integer functions. Public dispatch from that context
-remains pending.
+arrays, packing and integer functions.
 [Public texture replay](TEXTURE_GATHER_ISA.md#public-gles-31-buffer-multisample-and-gather-textures)
 
 Set `DUT` to the qualified GSS6/GJP6 build. The preflight reads its graphics
@@ -1080,6 +1079,34 @@ python3 -B scripts/qualify_compute_checked_gather.py \
   --dut "$DUT" --gles-version-preflight --compiler-image "$MESA_IMAGE"
 python3 -B scripts/test_gallium_resource_shapes.py
 ```
+
+### Public GLES 3.1 compute texture replay
+
+The default Mesa 22.3.6 GLES 3.1 context compiled an ESSL 3.10 shader and
+submitted one `glDispatchCompute` with four invocations. `glTexBufferRangeOES`
+bound 65,536 RGB32UI texels starting four bytes before a page boundary.
+The shader combined `textureSize` and first- and last-texel fetches with
+`textureGatherOffset` at a constant offset on a 2×2 RGBA8UI texture.
+The Linux ASan/UBSan preflight confirmed protected admission of the two original
+texture views and the pending fence.
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` replayed the
+original command. The oracle verified the executable program, the original
+Sv32 texture pages outside the command's writable ranges, and all 16 output
+words in the original SSBO. The output used buffer values 11 and 37, a
+reported size of 65,536, and gather values 27 and 43. The command retired
+after 15,603 service cycles. Allocation guards and observed context cleanup
+passed.
+Public SSBO readback and write publication remain pending.
+
+Use a qualified shared GSS6/GJP6 model and the pinned Linux Mesa compiler image.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-compute --compiler-image "$MESA_IMAGE" --timeout 5400
+```
+
+Use `--public-gles31-compute-preflight` for the host submission check.
 
 ### Legacy version queries
 
