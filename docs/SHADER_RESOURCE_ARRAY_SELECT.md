@@ -93,9 +93,10 @@ The default Mesa GLES 3.1 combined profile now advertises
 accepts a dynamically uniform sampler-array index. The public
 `--gles31-sampler-array` preflight binds sixteen integer sampler views and
 submits one draw that selects the last entry through a uniform index. The
-preflight checks the observed extension string, the original protected
-sixteen-entry binding table and the GTO1 selector lowering; live pixel
-readback and the ordinary API replay remain pending.
+rebuilt shared GSS6/GJP6 model (head `2e92b1948`) accepted the preflight: ES
+3.1, the observed extension string, the original protected sixteen-entry
+binding table and the GTO1 selector lowering. Live pixel readback and the
+ordinary API replay remain pending.
 [EXT_gpu_shader5](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_gpu_shader5.txt)
 
 Build the sanitized Gallium producer in the pinned Mesa environment. The
