@@ -1827,6 +1827,55 @@ def verify_public_gles_texture_capacity_draw(initial, returned, description, pro
     return command
 
 
+def verify_public_gles_sampler_array_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                          *, owner_profile):
+    height = 1
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=height)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(len(views) == 16, 'missing the original GLES sampler array')
+    bindings = root_va + 128
+    images = bindings + 16 * 64
+    samplers = images + 16 * 128
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 16) and
+            root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + 16 * 64, 0) and
+            not any(root[18:]), 'wrong GLES fragment sampler-array table')
+    selector = [word for word, in struct.iter_unpack('<I', programs[1]) if (word >> 26) == 62]
+    sample = [word for word, in struct.iter_unpack('<I', programs[1])
+              if word & 0xfe00007f in ((4 << 26) | (1 << 25) | 0x2b, (4 << 26) | 0x2b)]
+    require(len(selector) >= 1 and len(sample) >= 1,
+            'sampler-array shader lost its selector or sampled texture')
+    sources = set()
+    for slot, view in enumerate(views):
+        binding = struct.unpack('<16I', space.read(bindings + slot * 64, 64))
+        sampler = struct.unpack('<16I', space.read(samplers + slot * 64, 64))
+        image = struct.unpack('<32I', space.read(images + slot * 128, 128))
+        require(binding[:11] == (0x47584201, 64, 1, *ident, 1, slot, slot, slot, 1) and not any(binding[11:]) and
+                sampler[:11] == (0x47585301, 64, 1, *ident, slot, 2, 0, 1, 1) and
+                image[:15] == (0x47584901, 128, 1, *ident, slot, 0, 22, 0, 0, 4, 1, 1, 1),
+                'wrong direct integer sampler-array view')
+        base = image[15]
+        level = struct.unpack('<32I', space.read(image[19], 128))
+        source, size = original_gem(initial, view['allocation'])
+        require(image[16:18] == (base + 16, 0) and
+                level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 16, 0, base, 4, 1, 1, 1, 64, 0) and
+                level[24] == 4 and view['bytes'] == 16 and view['offset'] + 16 <= size and
+                space.physical(base, 16) == source + view['offset'] and source not in sources and
+                all(b <= source or a >= source + size for a, b in writable),
+                'sampler-array draw lost an original read-only GEM or its extent')
+        sources.add(source)
+        texels = bytearray(16)
+        for x in range(4):
+            texels[4 * x] = 16 + slot
+            texels[4 * x + 3] = 255
+        require(space.read(base, 16) == texels, 'sampler-array unit lost its original uploaded texels')
+    expected = bytes((31, 0, 0, 255)) * 4
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       expected, height=height)
+    return command
+
+
 def verify_public_gles_astc_draw(initial, returned, description, programs, capture_data, observed_profile,
                                 *, owner_profile, matrix=False, srgb=False, etc2=False, block_modes=False):
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
