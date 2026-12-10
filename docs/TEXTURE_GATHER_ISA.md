@@ -759,7 +759,12 @@ per sequence. The draw occupied 25,756 service cycles at 2× and 27,904 at
 checked all 32 output words, including the rendered samples, the untouched
 layer and texture size. It also checked the original backing in both
 protected VMs, allocation guards, IRQ retirement and both mapping cleanups.
-Public GLES submissions for this sequence remain pending.
+Public GLES submissions for this render-to-compute sequence remain pending.
+A direct public GLES 3.1 compute dispatch does fetch `sampler2DMSArray`
+samples through the `GL_OES_texture_storage_multisample_2d_array` storage
+extension: per-lane layer/sample selection over texels seeded in the
+original allocation retired in 11,772 service cycles with guards and
+cleanup verified.
 
 A third original ESSL 3.20 dispatch exercised baseline `texture` and
 `textureLod` on two faces in different layers of a cube-array view that
