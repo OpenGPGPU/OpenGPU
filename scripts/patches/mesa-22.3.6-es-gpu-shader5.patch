@@ -1,0 +1,17 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1195,7 +1195,13 @@
+     * ARB_gpu_shader5 does not exist in GLES, but this flag is what
+     * switches on EXT_gpu_shader5:
+     */
+-   if (api == API_OPENGLES2 && ESSLVersion >= 320)
++   /* OpenGPU's combined ES 3.1 profile retains the native fragment
++    * sampler-array selector, so the ES gpu_shader5 bundle (which relaxes
++    * sampler-array indexing and gather-offset constness) is available on
++    * ES 3.1 as well as ES 3.2. Other drivers keep the core rule.
++    */
++   if (api == API_OPENGLES2 && (ESSLVersion >= 320 ||
++       (ESSLVersion >= 310 && strcmp(screen->get_name(screen), "opengpu") == 0)))
+       extensions->ARB_gpu_shader5 = GL_TRUE;
+ 
+    if (GLSLVersion >= 400 && !options->disable_arb_gpu_shader5)
