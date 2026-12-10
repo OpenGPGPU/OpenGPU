@@ -367,19 +367,21 @@ controller with `--public-gles-astc-subimage`.
 
 ## Public GLES ASTC general and rejected blocks
 
-One original 24×4 ASTC 4×4 texture contains two general LDR CEM 12 blocks
+One original 32×4 ASTC 4×4 texture contains two general LDR CEM 12 blocks
 with a 4×4 weight grid, two CEM 12 blocks with a 2×2 dual-plane weight grid
-and high-precision quantization (mode `0x71f`), a zero header and an HDR
-void-extent block. A 6×1 draw samples one texel from each block; both
-endpoints of every general block match, so each decoded color is exact
-regardless of weights. The independent oracle verified the original
-compressed bytes and read-only view, all four decoded LDR colors and opaque
-magenta from both rejected blocks. GLES readback, GNY2 retirement and
-acknowledged context cleanup passed in 41,334 service cycles on the
-assertion-enabled dual-CU GSS6/GJP6 model at `b2413f8b5`. The replay used
-producer source `bb769028b`. The dual-plane blocks and the 6-pixel frame
-also pass through the public sRGB variant; the linear matrix replay still
-passes with the corrected row-pitch and block-bytes expectations.
+and high-precision quantization (mode `0x71f`), two LDR RGB direct-endpoint
+blocks (CEM 8, six 8-bit endpoint integers at the QUANT_256 level), a zero
+header and an HDR void-extent block. An 8×1 draw samples one texel from
+each block; both endpoints of every general block match, so each decoded
+color is exact regardless of weights. The independent oracle verified the
+original compressed bytes and read-only view, all six decoded LDR colors
+and opaque magenta from both rejected blocks. GLES readback, GNY2
+retirement and acknowledged context cleanup passed in 41,334 service
+cycles on the assertion-enabled dual-CU GSS6/GJP6 model at `b2413f8b5`.
+The replay used producer source `bb769028b`. The dual-plane and CEM 8
+blocks and the 8-pixel frame also pass through the public sRGB variant;
+the linear matrix replay still passes with the corrected row-pitch and
+block-bytes expectations.
 
 Use the public ASTC bridge setup with
 `native-gl-vertex --gles-astc-blocks {ipc}/profile.bin {ipc}` and run the
