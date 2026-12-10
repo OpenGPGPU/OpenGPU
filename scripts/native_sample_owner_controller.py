@@ -490,7 +490,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 signal.signal(signal.SIGTERM, previous)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--executor', type=Path, required=True)
     parser.add_argument('--executor-qualification', type=Path, required=True)
@@ -580,6 +580,8 @@ def main():
                       const='multisample texture fetch', help='replay reads from public 2D and array multisample textures')
     mode.add_argument('--public-gl-combined-textures', dest='public_gles_textures', action='store_const',
                       const='combined texture targets', help='replay public cube arrays, multisample arrays and border gather together')
+    mode.add_argument('--public-gles31-combined-textures', dest='public_gles_textures', action='store_const',
+                      const='3.1 combined textures', help='replay public GLES buffer sampling, multisample arrays and gather together')
     mode.add_argument('--public-gl-texture-gather', dest='public_gles_textures', action='store_const',
                       const='texture gather', help='replay the default OpenGL texture gather extension')
     mode.add_argument('--public-gles-astc', dest='public_gles_textures', action='store_const', const='native ASTC',
@@ -627,7 +629,7 @@ def main():
     parser.add_argument('--timeout', type=int, default=3600)
     parser.add_argument('--attachmentless-layers', type=int, default=1, choices=range(1, 257),
                         metavar='1..256', help='layer count expected from the original attachmentless draw')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.attachmentless_layers != 1 and not args.public_gl_attachmentless:
         parser.error('--attachmentless-layers requires --public-gl-attachmentless')
     if (args.depth_texture_target or args.depth_texture_bits or args.shadow_compare or args.default_shadow_capability or
@@ -719,6 +721,8 @@ def main():
             'multisample texture fetch': (verify_public_gl_multisample_texture_fetch, 'original sample and layer reads'),
             'texture gather': (verify_public_gl_texture_gather, 'original gather and constant offset taps'),
             'combined texture targets': (verify_public_gl_combined_textures, 'original cube, multisample and border views'),
+            '3.1 combined textures': (partial(verify_public_gl_combined_textures, es31=True),
+                                      'original buffer, multisample and border views'),
             'native ASTC linear': (partial(verify_public_gles_astc_draw, matrix=True), 'all fourteen linear compressed views'),
             'native ASTC sRGB': (partial(verify_public_gles_astc_draw, matrix=True, srgb=True), 'all fourteen sRGB compressed views'),
             'native ETC2/EAC': (partial(verify_public_gles_astc_draw, etc2=True), 'all ten original compressed views'),

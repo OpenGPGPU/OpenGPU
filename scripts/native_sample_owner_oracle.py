@@ -2022,9 +2022,10 @@ def verify_public_gl_multisample_texture_fetch(initial, returned, description, p
 
 
 def verify_public_gl_combined_textures(initial, returned, description, programs, capture_data, observed_profile,
-                                       *, owner_profile):
+                                       *, owner_profile, es31=False):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
-        initial, description, programs, capture_data, observed_profile, owner_profile, height=1, color_mask=15)
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=1,
+        color_mask=1 if es31 else 15)
     identity = GALLIUM_SAMPLE_IDENTITY
     views = description['textures']
     originals = [original_gem(initial, view['allocation']) for view in views]
@@ -2034,8 +2035,51 @@ def verify_public_gl_combined_textures(initial, returned, description, programs,
     require(len(views) == 3 and len({address for address, _ in originals}) == 3 and
             root[:8] == (0x47585201, 128, 1, *identity, 1, 3) and
             root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + 3 * 128, 0) and
-            not any(root[18:]), 'wrong cube, multisample and gather binding table')
-    for slot, (target, width, height, layers) in enumerate(((4, 1, 1, 42), (7, 4, 2, 2), (0, 2, 2, 1))):
+            not any(root[18:]), 'wrong combined texture binding table')
+
+    def verify_buffer_root(stage, table):
+        binding = struct.unpack('<16I', space.read(table[8], 64))
+        require(binding == (0x47584201, 64, 1, *identity, stage, 0, 0, 0, 0, 5, 0, 0, 0, 0),
+                'wrong direct public buffer binding')
+        image = struct.unpack('<32I', space.read(table[11], 128))
+        base = image[15]
+        texels, offset = 65536, 4092
+        extent = texels * 12
+        limit = base + extent
+        level = struct.unpack('<32I', space.read(image[19], 128))
+        require(image[:15] == (0x47584901, 128, 1, *identity, 0, 5, 33, 0, 0, 1, 1, 1, 1) and
+                image[16:18] == (limit, 0) and image[28:31] == (texels, extent, 0) and
+                level[:17] == (0x47584c01, 128, 1, *identity, 0, 5, 0, base, limit, 0, base, 1, 1, 1, 1) and
+                not any(level[17:24]) and level[24:28] == (12, texels, extent, 0) and not any(level[28:]),
+                'wrong public RGB32F buffer range')
+        physical, allocation = originals[0]
+        view = views[0]
+        require((view['offset'], view['bytes']) == (offset, extent) and offset + extent <= allocation and
+                space.physical(base, extent) == physical + offset and
+                all(end <= physical or start >= physical + allocation for start, end in writable) and
+                space.read(base, 12) == struct.pack('<3f', .125, 0, 0) and
+                space.read(limit - 12, 12) == struct.pack('<3f', .375, .125, 0),
+                'public buffer target lost its original read-only range or endpoint texels')
+
+    if es31:
+        vertex_va = vertex('RESOURCES_ADDRESS')
+        require(vertex('RESOURCES_VERSION') == 1 and vertex_va != root_va,
+                'missing separate vertex buffer root')
+        vertex_table = struct.unpack('<32I', space.read(vertex_va, 128))
+        require(vertex_table[:8] == (0x47585201, 128, 1, *identity, 0, 1) and
+                vertex_table[8:18] == (vertex_va + 128, vertex_va + 192, 0, vertex_va + 192,
+                                       vertex_va + 320, 0, 0, 0, 0, 0) and not any(vertex_table[18:]),
+                'wrong public buffer-only vertex table')
+        verify_buffer_root(0, vertex_table)
+        verify_buffer_root(1, root)
+        require(space.read(samplers, 128) == bytes(128), 'public buffer acquired a sampler record')
+        vertex_functions = {word >> 26 for word, in struct.iter_unpack('<I', programs[0])
+                            if word & 0x0200007f == 0x0200002b}
+        require({5, 6} <= vertex_functions, 'original public vertex code lost a buffer query or fetch')
+    shapes = ((4, 1, 1, 42), (7, 4, 2, 2), (0, 2, 2, 1))
+    for slot, (target, width, height, layers) in enumerate(shapes):
+        if es31 and slot == 0:
+            continue
         binding = struct.unpack('<16I', space.read(bindings + slot * 64, 64))
         require(binding == (0x47584201, 64, 1, *identity, 1, slot, slot, 2 * slot, 0, target, 0, 0, 0, 0),
                 'wrong combined public texture binding')
@@ -2072,9 +2116,12 @@ def verify_public_gl_combined_textures(initial, returned, description, programs,
                 all(space.read(base + offset, len(data)) == data for offset, data in texels),
                 'combined public texture lost its original read-only GEM or uploaded texels')
     functions = {word >> 26 for word, in struct.iter_unpack('<I', programs[1]) if word & 0x0200007f == 0x0200002b}
-    require({4, 28, 29} <= functions, 'original public program lost a cube lookup, gather or multisample fetch')
+    require(({5, 6, 28, 29} if es31 else {4, 28, 29}) <= functions,
+            'original public program lost a texture operation')
+    expected = b''.join(bytes((value, 94, 255, 128)) for value in (64, 128, 64, 128)) if es31 else (
+        bytes((179, 94, 255, 128)) * 4)
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                       bytes((179, 94, 255, 128)) * 4, height=1)
+                                       expected, height=1)
     return command
 
 
