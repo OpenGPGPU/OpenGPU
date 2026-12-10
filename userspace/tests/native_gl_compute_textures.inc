@@ -1,23 +1,28 @@
 /* SPDX-License-Identifier: MIT */
-static bool public_compute_objects[ARRAY_SIZE(bos)];
+static struct {
+    const char *directory;
+    unsigned handles[OPENGPU_MAX_RESOURCE_BINDINGS + 1];
+    unsigned buffer, gather, output;
+    bool owned[ARRAY_SIZE(bos)];
+} public_compute;
 
 static void *public_compute_allocate(unsigned handle, uint64_t bytes)
 {
     void *storage = compute_host_original_allocate(rendered_compute.host, handle, bytes);
     if (storage)
-        public_compute_objects[handle] = true;
+        public_compute.owned[handle] = true;
     return storage;
 }
 
 static int public_compute_close(unsigned handle)
 {
-    return public_compute_objects[handle] ? compute_host_original_close(rendered_compute.host, handle) :
+    return public_compute.owned[handle] ? compute_host_original_close(rendered_compute.host, handle) :
         close_original(handle);
 }
 
 static int public_compute_refcount(unsigned handle)
 {
-    return public_compute_objects[handle] ? compute_host_original_refcount(rendered_compute.host, handle) :
+    return public_compute.owned[handle] ? compute_host_original_refcount(rendered_compute.host, handle) :
         references(handle);
 }
 
@@ -27,7 +32,9 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         const struct drm_opengpu_resource *binding = argument;
         if (!rendered_compute.context || binding->context_id != rendered_compute.context)
             return false;
-        assert(public_compute_objects[binding->handle]);
+        assert(binding->slot && binding->slot < ARRAY_SIZE(public_compute.handles) &&
+               public_compute.owned[binding->handle]);
+        public_compute.handles[binding->slot] = binding->handle;
         *error = compute_host_bind(rendered_compute.host, binding);
         return true;
     }
@@ -49,6 +56,13 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
                buffer->levels[0].offset == SAMPLE_BUFFER_OFFSET && buffer->levels[0].buffer_bytes == SAMPLE_BUFFER_BYTES &&
                views[1].unit == 1 && gather->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D &&
                gather->format == OPENGPU_TEXTURE_FORMAT_RGBA8UI && gather->width == 2 && gather->height == 2);
+        assert(buffer->slot < ARRAY_SIZE(public_compute.handles) &&
+               gather->slot < ARRAY_SIZE(public_compute.handles) &&
+               submit->bindings[0].slot < ARRAY_SIZE(public_compute.handles));
+        public_compute.buffer = public_compute.handles[buffer->slot];
+        public_compute.gather = public_compute.handles[gather->slot];
+        public_compute.output = public_compute.handles[submit->bindings[0].slot];
+        assert(public_compute.buffer && public_compute.gather && public_compute.output);
         *error = compute_host_submit_resources(rendered_compute.host, submit);
         if (!*error)
             rendered_compute.syncobj = launch->out_syncobj;
@@ -57,13 +71,27 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
     return rendered_compute_request(request, argument, error);
 }
 
-static int public_compute_texture_preflight_wait(unsigned handle, int *result)
+static int public_compute_texture_wait(unsigned handle, int *result)
 {
-    (void)result;
     assert(handle == rendered_compute.syncobj);
     int32_t status;
-    struct compute_host_snapshot snapshot;
     assert(!compute_host_sync_status(rendered_compute.host, handle, &status) && !status);
+    if (public_compute.directory) {
+        uint64_t physical, bytes;
+        assert(!compute_host_original_physical(rendered_compute.host, public_compute.gather, &physical, &bytes));
+        char path[4096];
+        const int length = snprintf(path, sizeof(path), "%s/gather-input.json", public_compute.directory);
+        assert(length > 0 && (size_t)length < sizeof(path));
+        FILE *metadata = fopen(path, "wx");
+        assert(metadata && fprintf(metadata, "{\"physical\":%llu,\"bytes\":%llu}\n",
+                                   (unsigned long long)physical, (unsigned long long)bytes) > 0 &&
+               !fclose(metadata));
+        native_rendered_compute_capture(rendered_compute.host, public_compute.directory,
+                                        public_compute.buffer, public_compute.output, 1);
+        *result = native_compute_job_retire(rendered_compute.host, public_compute.directory);
+        return 0;
+    }
+    struct compute_host_snapshot snapshot;
     assert(!compute_host_begin_execution(rendered_compute.host) &&
            !compute_host_snapshot_get(rendered_compute.host, &snapshot) && snapshot.code_bytes &&
            snapshot.context == rendered_compute.context && snapshot.texture_root && snapshot.storage_root &&
@@ -73,7 +101,7 @@ static int public_compute_texture_preflight_wait(unsigned handle, int *result)
     _Exit(0);
 }
 
-static int public_compute_textures_preflight(const char *graphics_profile, const char *compute_profile)
+static int public_compute_textures(const char *graphics_profile, const char *compute_profile, const char *directory)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = public_compute_textures_request;
@@ -84,11 +112,12 @@ static int public_compute_textures_preflight(const char *graphics_profile, const
     unsigned reserved;
     assert(!compute_host_context_create(rendered_compute.host, &reserved) &&
            reserved == opengpu_gallium_context_id(context->pipe));
+    public_compute.directory = directory;
     rendered_compute.dispatching = true;
     native_original_allocate = public_compute_allocate;
     native_original_close = public_compute_close;
     native_original_refcount = public_compute_refcount;
-    native_sync_wait = public_compute_texture_preflight_wait;
+    native_sync_wait = public_compute_texture_wait;
 
     const PFNGLTEXBUFFERRANGEOESPROC tex_buffer_range =
         (PFNGLTEXBUFFERRANGEOESPROC)_glapi_get_proc_address("glTexBufferRangeOES");
@@ -121,7 +150,8 @@ static int public_compute_textures_preflight(const char *graphics_profile, const
     glGenBuffers(ARRAY_SIZE(data), data);
     glGenTextures(ARRAY_SIZE(textures), textures);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, data[0]);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 16 * sizeof(uint32_t), NULL, GL_DYNAMIC_READ);
+    const uint32_t initial[16] = {0};
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initial), initial, GL_DYNAMIC_READ);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, data[0]);
     glBindBuffer(GL_TEXTURE_BUFFER_OES, data[1]);
     glBufferData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES, NULL, GL_STATIC_DRAW);
@@ -140,6 +170,11 @@ static int public_compute_textures_preflight(const char *graphics_profile, const
     assert(glGetError() == GL_NO_ERROR);
     dispatch(1, 1, 1);
     glFinish();
-    fputs("The public compute dispatch produced no protected submission.\n", stderr);
-    return 1;
+    assert(directory && glGetError() == GL_NO_ERROR && rendered_compute.syncobj &&
+           sync_status[rendered_compute.syncobj] == 1);
+    native_compute_job_finish(rendered_compute.host, directory);
+    assert(!compute_host_destroy(rendered_compute.host) && !native_kernel_session_destroy(session));
+    native_kernel_profile_destroy(profile);
+    puts("Default GLES 3.1 glDispatchCompute completed with observed context cleanup.");
+    return 0;
 }

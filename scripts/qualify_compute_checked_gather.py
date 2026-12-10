@@ -12,7 +12,7 @@ import tempfile
 from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 
-from compute_checked_gather_source import ready, verify
+from compute_checked_gather_source import public_gles31_ready, ready, verify, verify_public_gles31
 from compute_indirect_draw import run_indirect_draw
 from compute_rendered_attachment import run_attachment
 from compute_owner_cases import (BITFIELD_CASES, BITFIELD_SCHEMA, CARRY_BORROW_CASE, CARRY_BORROW_SCHEMA,
@@ -31,6 +31,7 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
     observe_graphics_capabilities, regular, require, verilator_qualification)
 
 ROOT = Path(__file__).resolve().parents[1]
+PUBLIC_COMPUTE_TEXTURES = 'public-gles31-compute'
 PLAIN_COMPUTE_SCHEMAS = {
     'indirect-draw-args': 'opengpu-compute-indirect-draw-args-oracle-v1',
     FP32_CASE: FP32_SCHEMA,
@@ -75,7 +76,7 @@ def producer(gpu, source, directory, image, name, timeout, case, profile_wire, p
 
 
 def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=(), indirect_layouts=(),
-           public_gl_indirect=False, *, gles_preflight=None, gles_live=False):
+           public_gl_indirect=False, *, gles_preflight=None, gles_live=False, gles_compute=False):
     build = dut / 'verilator'
     sample_executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     generation = strict_json(regular(build / 'generation.json'))
@@ -102,7 +103,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering'))
     wire = profile_bytes(observed) + (b'' if indirect_layouts else texture)
     profiles = {'profile.bin': wire}
-    combined_profile = bool(rendered_samples or indirect_layouts or gles_preflight or gles_live)
+    combined_profile = bool(rendered_samples or indirect_layouts or gles_preflight or gles_live or gles_compute)
     if combined_profile or any(case in CHECKED_GATHER_ATTACHMENT_CASES for case in cases):
         sample_profile = directory / 'sample-profile.json'
         subprocess.run([sample_executor, '--probe-sample-profile', sample_profile], check=True, timeout=180)
@@ -116,9 +117,10 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     for name, profile in profiles.items():
         atomic(directory / name, profile)
         identities[directory / name] = digest(directory / name)
-    if gles_preflight or gles_live:
-        mode = gles_preflight or '--gles31-combined-textures'
-        replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut if gles_live else None)
+    if gles_preflight or gles_live or gles_compute:
+        mode = gles_preflight or ('--gles31-compute-textures' if gles_compute else '--gles31-combined-textures')
+        replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut if gles_live else None,
+                           (executor, observed) if gles_compute else None)
         return
     if rendered_samples:
         replay_rendered(gpu, source, directory, image, timeout, executor, identities, sample_observed,
@@ -135,7 +137,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                     prepare=index == 0)
 
 
-def replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut):
+def replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut, compute):
     name = f'gpu-{directory.name}-gles'
     container = producer_container(gpu, source, directory, image, name, timeout, public_gl=True)
     try:
@@ -147,6 +149,7 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             identities[path] = digest(path)
         check_inputs(identities)
         executable = ['/replay/build/native-gl-vertex', mode]
+        profiles = ['/replay/graphics-profile.bin', '/replay/attachment-profile.bin']
         if dut:
             from native_sample_owner_controller import main as sample_replay
 
@@ -160,9 +163,13 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                            str(build / 'model/native_product_driver'), '--executor-qualification',
                            str(build / 'executor.json'), '--joint-verilator-rtl', str(dut / 'rtl'),
                            '--bridge-command', str(bridge), '--bridge-container-name', name, '--timeout', str(timeout)])
+        elif compute:
+            executor, observed = compute
+            argv = container + executable + profiles + [f'/replay/{PUBLIC_COMPUTE_TEXTURES}']
+            replay_case(gpu, source, directory, image, timeout, PUBLIC_COMPUTE_TEXTURES, None, None, executor,
+                        identities, prepare=False, public_bridge=(argv, name, observed))
         else:
-            subprocess.run(container + executable + ['/replay/graphics-profile.bin', '/replay/attachment-profile.bin'],
-                           check=True, timeout=timeout)
+            subprocess.run(container + executable + profiles, check=True, timeout=timeout)
         check_inputs(identities)
     finally:
         remove_container(name)
@@ -278,15 +285,19 @@ def replay_indirect(gpu, source, directory, image, timeout, executor, identities
         list(pool.map(replay_one, layouts))
 
 
-def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire, executor, identities, *, prepare):
+def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire, executor, identities, *, prepare,
+                public_bridge=None):
     session = directory / case
     session.mkdir()
-    name = f'gpu-{directory.name}'
+    if public_bridge:
+        argv, name, observed = public_bridge
+    else:
+        name = f'gpu-{directory.name}'
+        argv = producer(gpu, source, directory, image, name, timeout, case, profile_wire, prepare)
     bridge = running = None
     try:
         with (session / 'bridge.log').open('x') as bridge_log, (session / 'execution.log').open('x') as execution_log:
-            bridge = subprocess.Popen(producer(gpu, source, directory, image, name, timeout, case, profile_wire, prepare),
-                                      stdout=bridge_log, stderr=subprocess.STDOUT, start_new_session=True)
+            bridge = subprocess.Popen(argv, stdout=bridge_log, stderr=subprocess.STDOUT, start_new_session=True)
             wait_file(session / 'READY', bridge, None, timeout)
             if prepare:
                 build = directory / 'build'
@@ -303,7 +314,14 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             check_inputs(identities)
             inputs = {file: input_digest(session / file) for file in ('union.memory', 'record-0.capture', 'oracle.json')}
             description = strict_json(session / 'oracle.json')
-            if case in PLAIN_COMPUTE_SCHEMAS:
+            verify_outputs = verify_compute
+            if public_bridge:
+                inputs['gather-input.json'] = input_digest(session / 'gather-input.json')
+                description['gather'] = strict_json(session / 'gather-input.json')
+                with SparseMemory(session / 'union.memory') as initial:
+                    public_gles31_ready(initial, description, (session / 'record-0.capture').read_bytes(), observed)
+                verify_outputs = verify_public_gles31
+            elif case in PLAIN_COMPUTE_SCHEMAS:
                 require(description.get('schema') == PLAIN_COMPUTE_SCHEMAS[case],
                         'producer supplied a different compute result schema')
                 if case in NORMALIZED_PACKING_FORMATS or case in BITFIELD_CASES:
@@ -312,13 +330,14 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 require(description.get('sourceCase') == case, 'producer supplied a different gather case')
                 with SparseMemory(session / 'union.memory') as initial:
                     ready(initial, description, (session / 'record-0.capture').read_bytes(), wire)
+                verify_outputs = verify
             results = session / 'results'
             env = dict(os.environ, OPENGPU_COMPUTE_HOST_TIMEOUT=str(timeout))
             running = subprocess.Popen([executor, '--active-owner', session / 'union.memory', results, session],
                                        env=env, stdout=execution_log, stderr=subprocess.STDOUT, start_new_session=True)
             returned = finish_compute_session(session, bridge, running, timeout, description, inputs,
                                               partial(check_inputs, identities),
-                                              verify_outputs=verify if case in CHECKED_GATHER_CASES else verify_compute)
+                                              verify_outputs=verify_outputs)
         print(f"{case} passed original output, guards, retirement and cleanup in "
               f"{returned['serviceCycles']} service cycles.", flush=True)
     except BaseException:
@@ -375,6 +394,8 @@ def main():
     cases.add_argument('--public-gles31-compute-preflight', dest='gles_preflight', action='store_const',
                        const='--gles31-compute-textures',
                        help='check protected buffer and gather submission through glDispatchCompute')
+    cases.add_argument('--public-gles31-compute', action='store_true',
+                       help='replay default GLES 3.1 compute buffer and gather sampling on the shared model')
     cases.add_argument('--public-gles31-textures', action='store_true',
                        help='replay public GLES 3.1 buffer, multisample and gather textures on the shared model')
     cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
@@ -392,7 +413,7 @@ def main():
              [INTEGER_MINMAX_CASE] if args.integer_minmax else
              [INTEGER_ABS_SIGN_CASE] if args.integer_abs_sign else
              args.case or ([] if (args.rendered_attachment or args.gpu_indirect_draw or args.gles_preflight or
-                                  args.public_gles31_textures)
+                                  args.public_gles31_textures or args.public_gles31_compute)
                            else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
     indirect = args.gpu_indirect_draw or []
@@ -424,7 +445,8 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             replay(gpu, source, directory, dut, image, args.timeout, cases,
                    rendered_samples=rendered, indirect_layouts=indirect, public_gl_indirect=args.public_gl_indirect,
-                   gles_preflight=args.gles_preflight, gles_live=args.public_gles31_textures)
+                   gles_preflight=args.gles_preflight, gles_live=args.public_gles31_textures,
+                   gles_compute=args.public_gles31_compute)
     except CleanupIncomplete:
         preserve = True
         print(f'Live consumers could not be excluded. Inputs remain at {directory}', file=sys.stderr)

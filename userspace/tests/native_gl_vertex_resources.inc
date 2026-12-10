@@ -808,8 +808,8 @@ int main(int argc, char **argv)
         return public_compute_uniform_preflight(argv[2], argv[3]);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-combined-textures"))
         return public_es31_textures(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
-    if (argc == 4 && !strcmp(argv[1], "--gles31-compute-textures"))
-        return public_compute_textures_preflight(argv[2], argv[3]);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-compute-textures"))
+        return public_compute_textures(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
 #endif
 #ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
     const bool capture_indirect = argc == 6 && (!strcmp(argv[1], "--gpu-indirect-arrays-capture") ||
