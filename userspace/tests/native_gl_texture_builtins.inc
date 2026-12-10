@@ -1353,4 +1353,103 @@ static int public_es31_textures(const char *graphics_profile, const char *comput
                      "Default OpenGL ES 3.1 combined textures passed protected submission.");
     return 0;
 }
+
+static int submit_public_es31_sampler_array(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *request = argument;
+    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    const unsigned units = ARRAY_SIZE(public_texture_views);
+    assert(list && list->count == units &&
+           list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
+    for (unsigned slot = 0; slot < units; ++slot) {
+        const struct drm_opengpu_joint_texture_binding *binding = &entries[slot].binding;
+        assert(binding->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && binding->unit == slot &&
+               binding->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8UI &&
+               binding->view.width == WIDTH && binding->view.height == 1 && binding->view.level_count == 1 &&
+               binding->texels.handle && binding->texels.bytes == WIDTH * 4);
+        for (unsigned previous = 0; previous < slot; ++previous)
+            assert(binding->texels.handle != public_texture_views[previous].handle);
+        public_texture_views[slot] = binding->texels;
+    }
+    public_texture_count = units;
+    return submit_public_textured_draw(request);
+}
+
+static int public_es31_sampler_array(const char *path, const char *directory)
+{
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, path, directory,
+                                                             submit_public_es31_sampler_array, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+    assert(extensions && strstr(extensions, "GL_EXT_gpu_shader5 "));
+
+    const unsigned units = ARRAY_SIZE(public_texture_views);
+    char fragment[1024];
+    const int length = snprintf(fragment, sizeof(fragment),
+        "#version 310 es\n #extension GL_EXT_gpu_shader5 : require\n"
+        "precision highp float; precision highp int; precision highp usampler2D;"
+        "uniform usampler2D images[%u]; uniform int selector; layout(location=0) out vec4 color;"
+        "void main(){float u=(gl_FragCoord.x+0.5)/%d.0;"
+        "uint value=texture(images[selector],vec2(u,0.5)).r; color=vec4(float(value)/255.0);}",
+        units, WIDTH);
+    assert(length > 0 && (size_t)length < sizeof(fragment));
+
+    GLuint framebuffer, textures[ARRAY_SIZE(public_texture_views)];
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 1);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    const GLuint vertex = bind_gl_triangle();
+    glViewport(0, 0, WIDTH, 1);
+    glGenTextures(ARRAY_SIZE(textures), textures);
+    GLint slots[ARRAY_SIZE(textures)];
+    for (unsigned slot = 0; slot < ARRAY_SIZE(textures); ++slot) {
+        GLubyte texels[WIDTH][4] = {{0}};
+        const unsigned value = 16 + slot;
+        for (unsigned x = 0; x < WIDTH; ++x)
+            texels[x][0] = (GLubyte)value, texels[x][3] = 255;
+        slots[slot] = (GLint)slot;
+        glActiveTexture(GL_TEXTURE0 + slot);
+        glBindTexture(GL_TEXTURE_2D, textures[slot]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8UI, WIDTH, 1, 0, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, texels);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    const GLuint program = link_gl_program(
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}", fragment, 1, NULL);
+    glUseProgram(program);
+    glUniform1iv(glGetUniformLocation(program, "images[0]"), ARRAY_SIZE(slots), slots);
+    glUniform1i(glGetUniformLocation(program, "selector"), (GLint)(units - 1));
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned x = 0; x < WIDTH; ++x)
+            assert(pixels[x][0] == 16 + units - 1 && !pixels[x][1] && !pixels[x][2] && pixels[x][3] == 255);
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(ARRAY_SIZE(textures), textures);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    puts(directory ? "Default OpenGL ES 3.1 dynamic sampler array completed with device readback." :
+                     "Default OpenGL ES 3.1 dynamic sampler array passed protected submission.");
+    return 0;
+}
 #endif
