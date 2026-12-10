@@ -203,7 +203,7 @@ static inline bool opengpu_checked_texture_offsets(const struct tgsi_token *toke
         if (offset.Padding || offset.Index < 0 ||
             (offset.File != TGSI_FILE_IMMEDIATE && (count != 1 ||
               (offset.File != TGSI_FILE_TEMPORARY && offset.File != TGSI_FILE_INPUT &&
-               offset.File != TGSI_FILE_SYSTEM_VALUE))))
+               offset.File != TGSI_FILE_CONSTANT && offset.File != TGSI_FILE_SYSTEM_VALUE))))
             return false;
     }
     return true;
