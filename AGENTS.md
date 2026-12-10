@@ -79,3 +79,10 @@ Keep supported RTL capacities. The mandatory GPU alignment product target is
 2 CUs at 640x480 and 60 FPS; 720p and four-CU profiles are optional extensions.
 Large numeric/address inputs for bounded arithmetic or metadata boundary tests
 are allowed when they do not render or exhaustively traverse a large frame.
+
+# Local qualification environment
+
+Before searching the machine for Verilator, firtool, sbt, Java, Mesa or the
+qualification container, read [Local qualification environment](docs/LOCAL_QUALIFICATION_ENVIRONMENT.md).
+It records the pinned tool paths, the shared GSS6/GJP6 model build command and
+the artifact/worktree layout used by earlier sessions.
