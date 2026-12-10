@@ -1398,7 +1398,7 @@ static int public_es31_sampler_array(const char *graphics_profile, const char *c
         "precision highp float; precision highp int; precision highp usampler2D;"
         "uniform usampler2D images[%u]; uniform int selector; layout(location=0) out vec4 color;"
         "void main(){float u=(gl_FragCoord.x+0.5)*%g;"
-        "uint value=texture(images[selector],vec2(u,0.5)).r; color=vec4(float(value)/255.0);}",
+        "uint value=texture(images[selector],vec2(u,0.5)).r; color=vec4(float(value)*(1.0/255.0));}",
         units, 1.0 / (double)WIDTH);
     assert(length > 0 && (size_t)length < sizeof(fragment));
 
@@ -1496,7 +1496,7 @@ static int public_es31_runtime_gather(const char *graphics_profile, const char *
         "void main(){uvec4 g=textureGatherOffset(gatherImage,vec2(0.5),runtimeOffset);"
         "const ivec2 offsets[4]=ivec2[4](ivec2(0),ivec2(1,0),ivec2(0,1),ivec2(-1,0));"
         "uvec4 o=textureGatherOffsets(gatherImage,vec2(0.5),offsets);"
-        "color=vec4(g+o)/255.0;}";
+        "color=vec4(g+o)*(1.0/255.0);}";
 
     GLuint framebuffer, texture;
     glGenFramebuffers(1, &framebuffer);
