@@ -754,6 +754,8 @@ int compute_host_cancel_unexecuted(struct compute_host_session *s)
 }
 static int compute_memory_le(FILE *f,u64 value,unsigned bytes)
 {for(unsigned i=0;i<bytes;i++)if(fputc((value>>(8*i))&255,f)==EOF)return -EIO;return 0;}
+static int compute_memory_in(FILE *f,u64 *value,unsigned bytes)
+{*value=0;for(unsigned i=0;i<bytes;i++){int c=fgetc(f);if(c==EOF)return -EIO;*value|=(u64)c<<(8*i);}return 0;}
 static int compute_memory_compare(const void *a,const void *b)
 {const struct fixture_buffer_record *x=*(const struct fixture_buffer_record *const *)a;
  const struct fixture_buffer_record *y=*(const struct fixture_buffer_record *const *)b;return x->dma<y->dma?-1:x->dma>y->dma;}
@@ -786,6 +788,58 @@ int compute_host_export_memory(struct compute_host_session *s,const char *path)
  if(error){remove(path);return error;}s->exported=true;return 0;
 }
 
+int compute_host_import_returned(struct compute_host_session *s,const char *path)
+{
+ if(!s || !path || !s->exported || compute_mmio_state(&s->gpu)->cleanup_active)return -EBUSY;
+ struct stat st;if(lstat(path,&st)||!S_ISREG(st.st_mode))return -ENOENT;
+ int flags=O_RDONLY;
+#ifdef O_NOFOLLOW
+ flags|=O_NOFOLLOW;
+#endif
+ int fd=open(path,flags);if(fd<0)return -errno;
+ FILE *f=fdopen(fd,"rb");if(!f){close(fd);return -EIO;}
+ char magic[8];u64 ranges=0,pages=0;int error=-EINVAL;
+ if(fread(magic,1,8,f)!=8||memcmp(magic,"OGMEM001",8))goto out;
+ if(compute_memory_in(f,&ranges,4)||compute_memory_in(f,&pages,4))goto out;
+ if(ranges>0x7fffffff||pages>(1ull<<28))goto out;
+ {
+  u64 previous_end=0;
+  for(u64 i=0;i<ranges;i++){
+   u64 start=0,end=0,fill=0,reserved=0;
+   if(compute_memory_in(f,&start,8)||compute_memory_in(f,&end,8)||compute_memory_in(f,&fill,4)||
+      compute_memory_in(f,&reserved,4))goto out;
+   if(reserved||start<previous_end||start>=end||end>(1ull<<32)||fill>255)goto out;
+   previous_end=end;
+  }
+  u64 *bases=calloc(pages?pages:1,sizeof(*bases));
+  u8 **datas=calloc(pages?pages:1,sizeof(*datas));
+  if(!bases||!datas){free(bases);free(datas);error=-ENOMEM;goto out;}
+  u64 previous=0;int ok=1;
+  for(u64 i=0;i<pages;i++){
+   u64 base=0;
+   if(compute_memory_in(f,&base,8)||(base&(4095ull))||base+4096>(1ull<<32)||(i&&base<=previous)){ok=0;break;}
+   datas[i]=malloc(4096);if(!datas[i]){ok=0;break;}
+   if(fread(datas[i],1,4096,f)!=4096){ok=0;break;}
+   bases[i]=base;previous=base;
+  }
+  if(ok&&fgetc(f)!=EOF)ok=0;
+  if(ok)for(u64 i=0;i<pages;i++)if(!datas[i]){ok=0;break;}
+  if(ok){
+   for(u64 i=0;i<pages;i++){
+    const u64 base=bases[i];
+    for(unsigned h=1;h<512;h++){struct compute_original *o=s->render.originals[h];
+     if(o&&o->refs&&base>=o->gem.dma_addr&&base+4096<=o->gem.dma_addr+o->gem.base.size){
+      memcpy((u8 *)o->gem.vaddr+(base-o->gem.dma_addr),datas[i],4096);break;}}
+   }
+   error=0;
+  }
+  for(u64 i=0;i<pages;i++)free(datas[i]);
+  free(bases);free(datas);
+ }
+out:
+ if(fclose(f)&&!error)error=-EIO;
+ return error;
+}
 static int compute_host_empty_contexts(struct compute_host_session *s,FILE *out)
 {
  unsigned count=0;

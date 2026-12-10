@@ -142,5 +142,6 @@ struct compute_host_phase_receipt {
 };
 int compute_host_resume_phase(struct compute_host_session *,const struct compute_host_phase_receipt *);
 int compute_host_export_memory(struct compute_host_session *,const char *path);
+int compute_host_import_returned(struct compute_host_session *,const char *path);
 int compute_host_destroy(struct compute_host_session *);
 #endif
