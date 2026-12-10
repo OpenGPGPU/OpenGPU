@@ -661,7 +661,9 @@ The combined GLES 3.1 profile now exposes `GL_EXT_gpu_shader5`; the public
 `--gles31-runtime-gather` preflight compiles an ESSL 3.10 shader with a
 non-constant `textureGatherOffset` and four independent
 `textureGatherOffsets`, binds the original two-by-two integer view and
-submits one draw. Live pixel readback remains pending.
+submits one draw. The public live replay passes on the same model: the runtime
+offset and four independent offsets produced `(40,46,40,26)` at all four
+pixels with API readback, device retirement and context cleanup.
 
 Build the [pinned Mesa producer](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes).
 Use the profile from the shared executor's GTX1 and GTO1 probes for

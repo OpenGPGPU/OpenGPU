@@ -95,8 +95,7 @@ accepts a dynamically uniform sampler-array index. The public
 submits one draw that selects the last entry through a uniform index. The
 rebuilt shared GSS6/GJP6 model (head `2e92b1948`) accepted the preflight: ES
 3.1, the observed extension string, the original protected sixteen-entry
-binding table and the GTO1 selector lowering. Live pixel readback and the
-ordinary API replay remain pending.
+binding table and the GTO1 selector lowering. The public live replay passes on the same model: the original ESSL 3.10 shader selects entry 15 through a uniform index, and all four pixels, API readback, device retirement and context cleanup matched.
 [EXT_gpu_shader5](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_gpu_shader5.txt)
 
 Build the sanitized Gallium producer in the pinned Mesa environment. The
