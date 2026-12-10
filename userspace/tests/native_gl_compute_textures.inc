@@ -172,6 +172,28 @@ static int public_compute_textures(const char *graphics_profile, const char *com
     glFinish();
     assert(directory && glGetError() == GL_NO_ERROR && rendered_compute.syncobj &&
            sync_status[rendered_compute.syncobj] == 1);
+    {
+        char result_path[4096];
+        const int path_length = snprintf(result_path, sizeof(result_path), "%s/results/record-0.memory", directory);
+        assert(path_length > 0 && (size_t)path_length < sizeof(result_path));
+        assert(!compute_host_import_returned(rendered_compute.host, result_path));
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, data[0]);
+        const PFNGLMAPBUFFERRANGEPROC map_buffer_range =
+            (PFNGLMAPBUFFERRANGEPROC)_glapi_get_proc_address("glMapBufferRange");
+        const PFNGLUNMAPBUFFERPROC unmap_buffer =
+            (PFNGLUNMAPBUFFERPROC)_glapi_get_proc_address("glUnmapBuffer");
+        assert(map_buffer_range && unmap_buffer);
+        GLuint words[16];
+        const GLuint *mapped = map_buffer_range(GL_SHADER_STORAGE_BUFFER, 0, sizeof(words), GL_MAP_READ_BIT);
+        assert(mapped && glGetError() == GL_NO_ERROR);
+        memcpy(words, mapped, sizeof(words));
+        unmap_buffer(GL_SHADER_STORAGE_BUFFER);
+        const GLuint expected[16] = {11, 65536, 27, 43, 37, 65536, 27, 43,
+                                     11, 65536, 27, 43, 37, 65536, 27, 43};
+        assert(glGetError() == GL_NO_ERROR && !memcmp(words, expected, sizeof(words)));
+        puts("Default GLES 3.1 compute SSBO read back through the public API.");
+        fflush(stdout);
+    }
     native_compute_job_finish(rendered_compute.host, directory);
     assert(!compute_host_destroy(rendered_compute.host) && !native_kernel_session_destroy(session));
     native_kernel_profile_destroy(profile);
