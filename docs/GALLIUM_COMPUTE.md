@@ -1097,16 +1097,18 @@ words in the original SSBO. The output used buffer values 11 and 37, a
 reported size of 65,536, and gather values 27 and 43. The command retired
 after 15,603 service cycles. Allocation guards and observed context cleanup
 passed.
-The producer also imports the returned union memory into the original GEM and reads the SSBO back through the public `glMapBufferRange` API; all 16 words matched. Write publication through a second dispatch remains pending.
+The producer also imports the returned union memory into the original GEM and reads the SSBO back through the public `glMapBufferRange` API; all 16 words matched. Write publication through a second dispatch remains pending. The signed RGB32I variant and the floating-point RGB32F variant replay through the same public compute path on the shared model at `2e92b1948`; the float dispatch stores `floatBitsToUint` of the first and last texels (11.0 and 37.0) with the same 65,536-texel range, gather results, API readback, guards, retirement and cleanup.
 
 Use a qualified shared GSS6/GJP6 model and the pinned Linux Mesa compiler image.
 
 ```sh
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-compute --compiler-image "$MESA_IMAGE" --timeout 5400
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-compute-f --compiler-image "$MESA_IMAGE" --timeout 5400
 ```
 
-Use `--public-gles31-compute-preflight` for the host submission check.
+Use `--public-gles31-compute-preflight` or `--public-gles31-compute-f-preflight` for the host submission check.
 
 ### Legacy version queries
 
