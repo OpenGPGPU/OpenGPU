@@ -622,6 +622,12 @@ static void native_finish_compute_cleanup(struct compute_host_session *compute)
 void native_compute_job_finish(struct compute_host_session *compute, const char *directory)
 {
     live_set_directory(directory);
+    char path[4096], *temporary;
+    live_path(path, "cleanup_wait");
+    FILE *file = native_mmio_file(path, &temporary);
+    live_require(file != NULL, "compute job cleanup marker open");
+    fputs("original compute fence retired; waiting for cleanup authorization\n", file);
+    live_require(!native_mmio_close(file, path, temporary), "compute job cleanup marker publication");
     native_begin_compute_cleanup();
     live_require(!compute_host_begin_cleanup(compute, directory), "begin compute job cleanup");
     native_finish_compute_cleanup(compute);

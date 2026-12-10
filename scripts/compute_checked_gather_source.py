@@ -2,7 +2,7 @@
 import struct
 
 from compute_counter_source import translate
-from compute_indirect_oracle import executable_physical
+from compute_indirect_oracle import capture as compute_capture, executable_physical
 from compute_owner_cases import (BUFFER_TEXTURE_RANGE_CASE, CHECKED_GATHER_ATTACHMENT_CASES, CHECKED_GATHER_CASE, CHECKED_GATHER_CASES,
     CHECKED_GATHER_CUBE_CASE, CHECKED_GATHER_INTERLEAVED_CASE, CHECKED_GATHER_MSAA_CASES,
     CHECKED_GATHER_STENCIL_CASE)
@@ -340,3 +340,83 @@ def verify(initial, returned, description):
         expected += struct.pack('<8I', 0, component, 0, component, 0, 0, component, component)
         expected += struct.pack('<8I', *([2] * 8))
     verify_byte_changes(initial, returned, [(output, expected)])
+
+
+def public_gles31_ready(memory, description, data, profile):
+    _, _, writable, inactive, _, registers = compute_capture(data, 0, profile)
+    context = description['context']
+    satp = registers[0x14c]
+    require(satp == registers[0x150] and len(inactive) == 1 and context != inactive[0][0] and
+            (satp >> 22) & 511 != (inactive[0][1] >> 22) & 511 and
+            [registers[i] for i in range(0xd4, 0xe9, 4)] == [1, 1, 1, 4, 1, 1],
+            'default GLES compute changed its VM or dispatch geometry')
+
+    def words(va, count):
+        return struct.unpack(f'<{count}I', memory.read(translate(memory, satp, va, 15), count * 4))
+
+    code, code_bytes = description['codePhysical'], description['codeBytes']
+    require(0 < code_bytes <= 4096 and executable_physical(memory, satp, registers[0xcc]) == code,
+            'default GLES compute lost its executable program')
+    program = [word for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))]
+    vector_texture_ops = {word >> 26 for word in program if word & 0x0200007f == 0x0200002b}
+    require({5, 28} <= vector_texture_ops and
+            (6 in vector_texture_ops or any(word & 0xfe00707f == 0x0c00000b for word in program)),
+            'default GLES compute lost a fetch, buffer size query or gather')
+
+    buffer = (description['inputPhysical'], description['inputBytes'])
+    gather = (description['gather']['physical'], description['gather']['bytes'])
+    output = (description['outputPhysical'], description['outputBytes'])
+    require(len({buffer[0], gather[0], output[0]}) == 3 and
+            all(any(start == base and end == base + size for start, end, _ in memory.ranges)
+                for base, size in (buffer, gather, output)) and
+            all(end <= base or start >= base + size for base, size in (buffer, gather) for start, end in writable),
+            'default GLES compute lost an original GEM or added a sampled range to the writable regions')
+
+    storage = description['storageRoot']
+    descriptor = words(storage, 16)
+    require((registers[0x424], registers[0x430]) == (storage, context) and
+            descriptor[:8] == (0x47534201, 64, 1, context, 0, 0, 0, 1) and descriptor[9] == 1 and
+            descriptor[11] - descriptor[10] == 64 and
+            translate(memory, satp, descriptor[10], 15) == output[0] and
+            (output[0], output[0] + 64) in writable and memory.read(output[0], 64) == bytes(64),
+            'default GLES compute lost its original writable SSBO extent')
+
+    root = description['textureRoot']
+    table = words(root, 32)
+    require((registers[0x484], registers[0x488], translate(memory, satp, root, 15)) ==
+            (root, context, description['texturePhysical']) and
+            table[:8] == (0x47585202, 128, 1, context, 0, 0, 2, 2) and table[18:21] == (3, 128, 0),
+            'default GLES compute changed its protected sampler table')
+    for slot, (target, image_format) in enumerate(((5, 45), (0, 22))):
+        binding = words(table[8] + slot * 64, 16)
+        image = words(table[11] + slot * 128, 32)
+        level = words(image[19], 32)
+        require(binding[:12] == (0x47584202, 64, 1, context, 0, 0, 2, slot, slot, slot, 1, target) and
+                image[:9] == (0x47584901, 128, 1, context, 0, 0, slot, target, image_format) and
+                level[:9] == (0x47584c01, 128, 1, context, 0, 0, 0, target, 0),
+                'default GLES compute changed a source format, target or slot')
+        base = level[12]
+        if slot == 0:
+            first = buffer[0] + 4092
+            last = first + BUFFER_RANGE_BYTES - BUFFER_RANGE_STRIDE
+            pages = range((base + 4095) & ~4095, base + BUFFER_RANGE_BYTES, 4096)
+            require(first + BUFFER_RANGE_BYTES <= sum(buffer) and
+                    level[24:28] == (BUFFER_RANGE_STRIDE, BUFFER_RANGE_TEXELS, BUFFER_RANGE_BYTES, 0) and
+                    all(translate(memory, satp, address, 15) == first + address - base
+                        for address in (base, *pages, base + BUFFER_RANGE_BYTES - 1)) and
+                    memory.read(first, 12) == struct.pack('<3I', 11, 0, 0) and
+                    memory.read(last, 12) == struct.pack('<3I', 37, 0, 0),
+                    'default GLES compute lost the cross-page RGB32UI range')
+        else:
+            pitch = level[17]
+            require(level[13:17] == (2, 2, 1, 1) and pitch in (8, 64) and level[24] == 4 and
+                    translate(memory, satp, base, 15) == gather[0] and
+                    translate(memory, satp, base + pitch + 7, 15) == gather[0] + pitch + 7 and
+                    memory.read(gather[0], 8) == bytes((13, 0, 0, 255, 19, 0, 0, 255)) and
+                    memory.read(gather[0] + pitch, 8) == bytes((27, 0, 0, 255, 43, 0, 0, 255)),
+                    'default GLES compute lost the original gather rows')
+
+
+def verify_public_gles31(initial, returned, description):
+    expected = b''.join(struct.pack('<4I', value, BUFFER_RANGE_TEXELS, 27, 43) for value in (11, 37, 11, 37))
+    verify_byte_changes(initial, returned, [(description['outputPhysical'], expected)])
