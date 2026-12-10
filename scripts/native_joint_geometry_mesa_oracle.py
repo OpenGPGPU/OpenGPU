@@ -483,6 +483,14 @@ def compressed_format_texel(format_id, mip):
             mode_bits = 0x42
             cem = 8
             endpoint_integers = bytes(byte for byte in color[:3] for _ in range(2))
+        elif mip >= 8:
+            # Public-fixture-only blocks: LDR luminance+alpha endpoints
+            # (CEM 4), four 8-bit endpoint integers (QUANT_256) ordered
+            # L0,L1,A0,A1; both endpoints match.
+            color = ((173, 173, 173, 64), (52, 52, 52, 231))[mip - 8]
+            mode_bits = 0x42
+            cem = 4
+            endpoint_integers = bytes((color[0], color[0], color[3], color[3]))
         else:
             # Public-fixture-only blocks: two partitions sharing CEM 12.
             # With 67 color bits the endpoint integers use QUANT_16 (four
