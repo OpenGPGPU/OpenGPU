@@ -722,7 +722,12 @@ dispatch can bind a sampler without a border and a buffer texture. Linux
 rejects a border color attached to the buffer view. With a runtime offset
 that selects the integer border, the original Mesa shader matched all four
 output words, physical guards, IRQ retirement and context cleanup in
-7,013 service cycles on the same model. Public GLES exposure remains pending.
+7,013 service cycles on the same model. The default GLES 3.1 public compute
+path also replays an integer border gather: the producer binds the gather
+texture with clamp-to-border wrapping and border color `{77, 88, 99, 111}`,
+and a `(2, 2)` offset selects the border texel for all four taps. The shared
+model retired the dispatch in 12,399 service cycles with API readback,
+guards and cleanup verified.
 
 Checked compute also accepts `sampler2DMS` and `sampler2DMSArray` when
 GTO1 advertises the multisample fetch and all parameter pairs. The driver
@@ -788,6 +793,8 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --case checked-gather --case checked-gather-border --case checked-gather-msaa \
   --case checked-gather-msaa-interleaved --case checked-gather-cube-array \
   --case checked-gather-stencil-array
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-compute-border
 ```
 
 Run the two render-to-compute sequences against the same model.
