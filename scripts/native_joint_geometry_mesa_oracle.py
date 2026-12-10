@@ -466,14 +466,24 @@ def compressed_format_texel(format_id, mip):
             # 4x4 weight grid, quantization method 2.
             color = ((34, 124, 186, 224), (237, 57, 97, 178))[mip]
             mode_bits = 0x42
-        else:
+            cem = 12
+            endpoint_integers = bytes(byte for byte in color for _ in range(2))
+        elif mip < 4:
             # Public-fixture-only blocks: 2x2 dual-plane weight grid with
             # high-precision quantization method 11 (mode 0x71f, 37 weight
             # bits); both endpoints match, so weights cannot change the color.
             color = ((201, 77, 145, 60), (90, 180, 33, 250))[mip - 2]
             mode_bits = 0x71f
-        endpoint_integers = bytes(byte for byte in color for _ in range(2))
-        block = (mode_bits | (12 << 13) | (int.from_bytes(endpoint_integers, 'little') << 17)).to_bytes(16, 'little')
+            cem = 12
+            endpoint_integers = bytes(byte for byte in color for _ in range(2))
+        else:
+            # Public-fixture-only blocks: LDR RGB direct endpoints (CEM 8),
+            # six 8-bit endpoint integers (QUANT_256); both endpoints match.
+            color = ((212, 96, 48, 255), (37, 158, 203, 255))[mip - 4]
+            mode_bits = 0x42
+            cem = 8
+            endpoint_integers = bytes(byte for byte in color[:3] for _ in range(2))
+        block = (mode_bits | (cem << 13) | (int.from_bytes(endpoint_integers, 'little') << 17)).to_bytes(16, 'little')
         if format_id % 2 == 0:
             rgba = (*(srgb_linear(byte) for byte in color[:3]), color[3] / 255)
         else:

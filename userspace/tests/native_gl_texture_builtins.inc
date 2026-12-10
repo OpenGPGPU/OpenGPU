@@ -621,9 +621,9 @@ static int submit_public_astc(unsigned long ioctl, void *argument)
         const struct drm_opengpu_joint_texture_binding *entry = &entries[slot].binding;
         const unsigned format = public_texture_etc2 ? OPENGPU_TEXTURE_FORMAT_RGB8_ETC2 + slot :
             OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR + 2 * slot + public_astc_srgb;
-        const unsigned width = public_astc_block_modes ? 24 : public_texture_etc2 ? 8 : 2 * astc_footprints[slot][0];
+        const unsigned width = public_astc_block_modes ? 32 : public_texture_etc2 ? 8 : 2 * astc_footprints[slot][0];
         const unsigned height = public_texture_etc2 ? 4 : astc_footprints[slot][1];
-        const unsigned bytes = (public_astc_block_modes ? 6 : 2) * opengpu_compute_texture_formats[format].block_bytes;
+        const unsigned bytes = (public_astc_block_modes ? 8 : 2) * opengpu_compute_texture_formats[format].block_bytes;
         assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && entry->unit == slot &&
                !entries[slot].border_flags && entry->view.format == format &&
                entry->view.width == width && entry->view.height == height && entry->view.level_count == 1 &&
@@ -641,7 +641,7 @@ static int public_gles_astc(const char *path, const char *directory, enum public
     const bool subimage = recipe == ASTC_SUBIMAGE;
     public_astc_block_modes = recipe == ASTC_BLOCK_MODES || recipe == ASTC_BLOCK_MODES_SRGB;
     public_astc_srgb = recipe == ASTC_BLOCK_MODES_SRGB;
-    const unsigned columns = public_astc_block_modes ? 6 : WIDTH;
+    const unsigned columns = public_astc_block_modes ? 8 : WIDTH;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_astc, false);
     assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_texture_compression_astc_ldr "));
@@ -661,18 +661,18 @@ static int public_gles_astc(const char *path, const char *directory, enum public
     const PFNGLCOMPRESSEDTEXIMAGE2DPROC upload =
         (PFNGLCOMPRESSEDTEXIMAGE2DPROC)_glapi_get_proc_address("glCompressedTexImage2D");
     assert(upload);
-    GLubyte blocks[6][16] = {{0}};
+    GLubyte blocks[8][16] = {{0}};
     if (public_astc_block_modes) {
-        for (unsigned block = 0; block < 4; ++block)
+        for (unsigned block = 0; block < 6; ++block)
             compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, block, blocks[block]);
-        /* Block 4 has an illegal zero header. Block 5 is an HDR void extent. */
-        memcpy(blocks[5], public_astc_blocks[0], sizeof(blocks[5]));
-        blocks[5][1] |= 2;
+        /* Block 6 has an illegal zero header. Block 7 is an HDR void extent. */
+        memcpy(blocks[7], public_astc_blocks[0], sizeof(blocks[7]));
+        blocks[7][1] |= 2;
     } else {
         memcpy(blocks[0], public_astc_blocks[0], sizeof(blocks[0]));
         memcpy(blocks[1], public_astc_blocks[subimage ? 0 : 1], sizeof(blocks[1]));
     }
-    const unsigned block_count = public_astc_block_modes ? 6 : 2;
+    const unsigned block_count = public_astc_block_modes ? 8 : 2;
     upload(GL_TEXTURE_2D, 0, public_astc_srgb ? GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR :
              GL_COMPRESSED_RGBA_ASTC_4x4_KHR,
            4 * block_count, 4, 0, block_count * sizeof(blocks[0]), blocks);
@@ -697,7 +697,7 @@ static int public_gles_astc(const char *path, const char *directory, enum public
     const int fragment_length = snprintf(fragment, sizeof(fragment),
         "#version 300 es\n precision highp float; uniform sampler2D blocks; out vec4 color;"
         "void main(){color=texture(blocks,vec2(gl_FragCoord.x*%g,0.5));}",
-        public_astc_block_modes ? 1.0 / 6.0 : 0.25);
+        public_astc_block_modes ? 1.0 / 8.0 : 0.25);
     assert(fragment_length > 0 && (size_t)fragment_length < sizeof(fragment));
     const GLuint program = link_gl_program(
         "#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}", fragment, 1, NULL);
@@ -707,7 +707,7 @@ static int public_gles_astc(const char *path, const char *directory, enum public
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (directory) {
-        GLubyte pixels[6][4];
+        GLubyte pixels[8][4];
         glReadPixels(0, 0, columns, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         assert(glGetError() == GL_NO_ERROR);
         if (public_astc_block_modes) {
@@ -715,13 +715,13 @@ static int public_gles_astc(const char *path, const char *directory, enum public
              * high-precision quantization; both endpoints match, so every
              * weight decodes to the same color. sRGB blocks decode to linear
              * light; alpha and the rejected-block magenta are unchanged. */
-            static const GLubyte expected_linear[6][4] = {
+            static const GLubyte expected_linear[8][4] = {
                 {34, 124, 186, 224}, {237, 57, 97, 178}, {201, 77, 145, 60}, {90, 180, 33, 250},
-                {255, 0, 255, 255}, {255, 0, 255, 255},
+                {212, 96, 48, 255}, {37, 158, 203, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
             };
-            static const GLubyte expected_srgb[6][4] = {
+            static const GLubyte expected_srgb[8][4] = {
                 {4, 51, 125, 224}, {216, 10, 30, 178}, {149, 19, 72, 60}, {26, 116, 4, 250},
-                {255, 0, 255, 255}, {255, 0, 255, 255},
+                {168, 30, 8, 255}, {5, 87, 152, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
             };
             const GLubyte (*expected)[4] = public_astc_srgb ? expected_srgb : expected_linear;
             assert(!memcmp(pixels, expected, sizeof(expected_linear)));
