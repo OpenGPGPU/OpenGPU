@@ -2,6 +2,7 @@
 """Replay original Mesa compute gather on a built shared GSS6/GJP6 DUT."""
 import argparse
 import fcntl
+import json
 import os
 from pathlib import Path
 import shutil
@@ -74,7 +75,7 @@ def producer(gpu, source, directory, image, name, timeout, case, profile_wire, p
 
 
 def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=(), indirect_layouts=(),
-           public_gl_indirect=False, *, gles_preflight=None):
+           public_gl_indirect=False, *, gles_preflight=None, gles_live=False):
     build = dut / 'verilator'
     sample_executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     generation = strict_json(regular(build / 'generation.json'))
@@ -101,7 +102,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering'))
     wire = profile_bytes(observed) + (b'' if indirect_layouts else texture)
     profiles = {'profile.bin': wire}
-    combined_profile = bool(rendered_samples or indirect_layouts or gles_preflight)
+    combined_profile = bool(rendered_samples or indirect_layouts or gles_preflight or gles_live)
     if combined_profile or any(case in CHECKED_GATHER_ATTACHMENT_CASES for case in cases):
         sample_profile = directory / 'sample-profile.json'
         subprocess.run([sample_executor, '--probe-sample-profile', sample_profile], check=True, timeout=180)
@@ -115,8 +116,9 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     for name, profile in profiles.items():
         atomic(directory / name, profile)
         identities[directory / name] = digest(directory / name)
-    if gles_preflight:
-        preflight_public_gles(gpu, source, directory, image, timeout, identities, gles_preflight)
+    if gles_preflight or gles_live:
+        mode = gles_preflight or '--gles31-combined-textures'
+        replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut if gles_live else None)
         return
     if rendered_samples:
         replay_rendered(gpu, source, directory, image, timeout, executor, identities, sample_observed,
@@ -133,7 +135,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                     prepare=index == 0)
 
 
-def preflight_public_gles(gpu, source, directory, image, timeout, identities, mode):
+def replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut):
     name = f'gpu-{directory.name}-gles'
     container = producer_container(gpu, source, directory, image, name, timeout, public_gl=True)
     try:
@@ -144,8 +146,23 @@ def preflight_public_gles(gpu, source, directory, image, timeout, identities, mo
             path = regular(directory / 'build' / binary)
             identities[path] = digest(path)
         check_inputs(identities)
-        subprocess.run(container + ['/replay/build/native-gl-vertex', mode,
-            '/replay/graphics-profile.bin', '/replay/attachment-profile.bin'], check=True, timeout=timeout)
+        executable = ['/replay/build/native-gl-vertex', mode]
+        if dut:
+            from native_sample_owner_controller import main as sample_replay
+
+            container[container.index(f'{directory}:/replay:rw')] = f'{directory}:/replay:ro'
+            container[-1:-1] = ['-v', '{ipc}:{ipc}:rw']
+            bridge = directory / 'gles-texture-bridge.json'
+            atomic(bridge, json.dumps(container + executable + [
+                '{ipc}/profile.bin', '/replay/attachment-profile.bin', '{ipc}']).encode() + b'\n')
+            build = dut / 'verilator'
+            sample_replay(['--public-gles31-combined-textures', '--executor',
+                           str(build / 'model/native_product_driver'), '--executor-qualification',
+                           str(build / 'executor.json'), '--joint-verilator-rtl', str(dut / 'rtl'),
+                           '--bridge-command', str(bridge), '--bridge-container-name', name, '--timeout', str(timeout)])
+        else:
+            subprocess.run(container + executable + ['/replay/graphics-profile.bin', '/replay/attachment-profile.bin'],
+                           check=True, timeout=timeout)
         check_inputs(identities)
     finally:
         remove_container(name)
@@ -355,6 +372,8 @@ def main():
     cases.add_argument('--public-gles31-textures-preflight', dest='gles_preflight', action='store_const',
                        const='--gles31-combined-textures',
                        help='submit a combined texture draw through default GLES 3.1')
+    cases.add_argument('--public-gles31-textures', action='store_true',
+                       help='replay public GLES 3.1 buffer, multisample and gather textures on the shared model')
     cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
                        help='produce and consume the original indirect draw buffer on one DUT')
     parser.add_argument('--public-gl-indirect', action='store_true',
@@ -369,7 +388,8 @@ def main():
              [CARRY_BORROW_CASE] if args.carry_borrow else
              [INTEGER_MINMAX_CASE] if args.integer_minmax else
              [INTEGER_ABS_SIGN_CASE] if args.integer_abs_sign else
-             args.case or ([] if args.rendered_attachment or args.gpu_indirect_draw or args.gles_preflight
+             args.case or ([] if (args.rendered_attachment or args.gpu_indirect_draw or args.gles_preflight or
+                                  args.public_gles31_textures)
                            else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
     indirect = args.gpu_indirect_draw or []
@@ -401,7 +421,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             replay(gpu, source, directory, dut, image, args.timeout, cases,
                    rendered_samples=rendered, indirect_layouts=indirect, public_gl_indirect=args.public_gl_indirect,
-                   gles_preflight=args.gles_preflight)
+                   gles_preflight=args.gles_preflight, gles_live=args.public_gles31_textures)
     except CleanupIncomplete:
         preserve = True
         print(f'Live consumers could not be excluded. Inputs remain at {directory}', file=sys.stderr)
