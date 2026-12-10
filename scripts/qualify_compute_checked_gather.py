@@ -119,8 +119,8 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
         atomic(directory / name, profile)
         identities[directory / name] = digest(directory / name)
     if gles_preflight or gles_live or gles_compute:
-        mode = (gles_preflight or '--gles31-sampler-array' if gles_sampler_array else
-                '--gles31-compute-textures' if gles_compute else '--gles31-combined-textures')
+        mode = gles_preflight or ('--gles31-sampler-array' if gles_sampler_array else
+                                  '--gles31-compute-textures' if gles_compute else '--gles31-combined-textures')
         replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut if gles_live else None,
                            (executor, observed) if gles_compute else None)
         return
