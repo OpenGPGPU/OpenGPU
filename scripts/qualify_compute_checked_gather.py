@@ -74,7 +74,7 @@ def producer(gpu, source, directory, image, name, timeout, case, profile_wire, p
 
 
 def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=(), indirect_layouts=(),
-           public_gl_indirect=False, *, gles_version_preflight=False):
+           public_gl_indirect=False, *, gles_preflight=None):
     build = dut / 'verilator'
     sample_executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     generation = strict_json(regular(build / 'generation.json'))
@@ -101,7 +101,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering'))
     wire = profile_bytes(observed) + (b'' if indirect_layouts else texture)
     profiles = {'profile.bin': wire}
-    combined_profile = bool(rendered_samples or indirect_layouts or gles_version_preflight)
+    combined_profile = bool(rendered_samples or indirect_layouts or gles_preflight)
     if combined_profile or any(case in CHECKED_GATHER_ATTACHMENT_CASES for case in cases):
         sample_profile = directory / 'sample-profile.json'
         subprocess.run([sample_executor, '--probe-sample-profile', sample_profile], check=True, timeout=180)
@@ -115,8 +115,8 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     for name, profile in profiles.items():
         atomic(directory / name, profile)
         identities[directory / name] = digest(directory / name)
-    if gles_version_preflight:
-        preflight_gles_version(gpu, source, directory, image, timeout, identities)
+    if gles_preflight:
+        preflight_public_gles(gpu, source, directory, image, timeout, identities, gles_preflight)
         return
     if rendered_samples:
         replay_rendered(gpu, source, directory, image, timeout, executor, identities, sample_observed,
@@ -133,8 +133,8 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                     prepare=index == 0)
 
 
-def preflight_gles_version(gpu, source, directory, image, timeout, identities):
-    name = f'gpu-{directory.name}-gles-version'
+def preflight_public_gles(gpu, source, directory, image, timeout, identities, mode):
+    name = f'gpu-{directory.name}-gles'
     container = producer_container(gpu, source, directory, image, name, timeout, public_gl=True)
     try:
         subprocess.run(container + ['python3', '-B', '/source/scripts/test_native_five.py',
@@ -144,7 +144,7 @@ def preflight_gles_version(gpu, source, directory, image, timeout, identities):
             path = regular(directory / 'build' / binary)
             identities[path] = digest(path)
         check_inputs(identities)
-        subprocess.run(container + ['/replay/build/native-gl-vertex', '--compute-uniform-preflight',
+        subprocess.run(container + ['/replay/build/native-gl-vertex', mode,
             '/replay/graphics-profile.bin', '/replay/attachment-profile.bin'], check=True, timeout=timeout)
         check_inputs(identities)
     finally:
@@ -349,8 +349,12 @@ def main():
                        help='replay signed and unsigned vector minimum and maximum from original ESSL')
     cases.add_argument('--integer-abs-sign', action='store_true',
                        help='replay signed vector absolute value and sign from original ESSL')
-    cases.add_argument('--gles-version-preflight', action='store_true',
+    cases.add_argument('--gles-version-preflight', dest='gles_preflight', action='store_const',
+                       const='--compute-uniform-preflight',
                        help='query the default Mesa GLES version using the combined graphics and compute discovery')
+    cases.add_argument('--public-gles31-textures-preflight', dest='gles_preflight', action='store_const',
+                       const='--gles31-combined-textures',
+                       help='submit a combined texture draw through default GLES 3.1')
     cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
                        help='produce and consume the original indirect draw buffer on one DUT')
     parser.add_argument('--public-gl-indirect', action='store_true',
@@ -365,7 +369,7 @@ def main():
              [CARRY_BORROW_CASE] if args.carry_borrow else
              [INTEGER_MINMAX_CASE] if args.integer_minmax else
              [INTEGER_ABS_SIGN_CASE] if args.integer_abs_sign else
-             args.case or ([] if args.rendered_attachment or args.gpu_indirect_draw or args.gles_version_preflight
+             args.case or ([] if args.rendered_attachment or args.gpu_indirect_draw or args.gles_preflight
                            else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
     indirect = args.gpu_indirect_draw or []
@@ -397,7 +401,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             replay(gpu, source, directory, dut, image, args.timeout, cases,
                    rendered_samples=rendered, indirect_layouts=indirect, public_gl_indirect=args.public_gl_indirect,
-                   gles_version_preflight=args.gles_version_preflight)
+                   gles_preflight=args.gles_preflight)
     except CleanupIncomplete:
         preserve = True
         print(f'Live consumers could not be excluded. Inputs remain at {directory}', file=sys.stderr)
