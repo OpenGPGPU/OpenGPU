@@ -1397,9 +1397,9 @@ static int public_es31_sampler_array(const char *graphics_profile, const char *c
         "#version 310 es\n #extension GL_EXT_gpu_shader5 : require\n"
         "precision highp float; precision highp int; precision highp usampler2D;"
         "uniform usampler2D images[%u]; uniform int selector; layout(location=0) out vec4 color;"
-        "void main(){float u=(gl_FragCoord.x+0.5)/%d.0;"
+        "void main(){float u=(gl_FragCoord.x+0.5)*%g;"
         "uint value=texture(images[selector],vec2(u,0.5)).r; color=vec4(float(value)/255.0);}",
-        units, WIDTH);
+        units, 1.0 / (double)WIDTH);
     assert(length > 0 && (size_t)length < sizeof(fragment));
 
     GLuint framebuffer, textures[ARRAY_SIZE(public_texture_views)];
