@@ -762,7 +762,7 @@ def gl_instanced_vertices():
 
 
 def public_gl_sample_job(initial, description, capture_data, observed_profile, draw_count, *,
-                         owner_profile, samples, epoch=1, draw_height=4, layers=1):
+                         owner_profile, samples, epoch=1, draw_height=4, draw_width=4, layers=1):
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'OpenGL multisample command changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
@@ -781,7 +781,7 @@ def public_gl_sample_job(initial, description, capture_data, observed_profile, d
             get('LAYERED_LAYERS') == layers and get('FRAME_BINS_BINS_TILECOUNT') == 1 and
             get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == samples.bit_length() - 1 and
             (get('FRAME_BINS_PRODUCER_SCREENWIDTH'), get('FRAME_BINS_PRODUCER_SCREENHEIGHT')) ==
-            (4, draw_height if draw_count else 3), 'wrong OpenGL multisample frame extent or sample count')
+            (draw_width, draw_height if draw_count else 3), 'wrong OpenGL multisample frame extent or sample count')
     return command, space, job, get, writable
 
 
@@ -1573,9 +1573,9 @@ def verify_gallium_rendered_cube_array(initial, returned, description, programs,
 
 
 def public_gles_textured_job(initial, description, programs, capture_data, observed_profile, owner_profile, *,
-                             height=4, vertex_stride=16, color_mask=1):
+                             height=4, width=4, vertex_stride=16, color_mask=1):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
-        owner_profile=owner_profile, samples=1, draw_height=height)
+        owner_profile=owner_profile, samples=1, draw_height=height, draw_width=width)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
     dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
     sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
@@ -1596,25 +1596,25 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
 
 
 def verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                        expected, *, height=4):
+                                        expected, *, height=4, width=4):
     color = 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
     view = 'FRAME_IMAGE_VIEWS0_'
     require(len(description['colors']) == 1, 'missing original GLES textured output')
     physical, size = original_gem(initial, description['colors'][0])
-    extent = (height - 1) * 64 + 16
+    extent = (height - 1) * 64 + 4 * width
     require(tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) == (1, 3, 15, 0) and
             get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and size >= extent and
             tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE',
-                                                'STORE')) == (4, height, 64, 1, 1, 1) and
+                                                'STORE')) == (width, height, 64, 1, 1, 1) and
             public_multisample_writable(space, writable, get(view + 'BASE'), get(view + 'LIMIT')) ==
             (physical, physical + extent), 'wrong GLES textured draw writable image')
     allowed = []
     for row in range(height):
         start = physical + row * 64
-        allowed.append((start, start + 16))
-        require(initial.read(start, 16) == bytes(16), 'wrong initial GLES textured output row')
+        allowed.append((start, start + 4 * width))
+        require(initial.read(start, 4 * width) == bytes(4 * width), 'wrong initial GLES textured output row')
         if returned is not None:
-            result = returned.read(start, 16)
+            result = returned.read(start, 4 * width)
             expected_row = expected if isinstance(expected, bytes) else expected[row]
             require(result == expected_row, f'wrong GLES textured output at row {row}: {result.hex()}')
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
@@ -1918,7 +1918,8 @@ def verify_public_gles_runtime_gather_draw(initial, returned, description, progr
 def verify_public_gles_astc_draw(initial, returned, description, programs, capture_data, observed_profile,
                                 *, owner_profile, matrix=False, srgb=False, etc2=False, block_modes=False):
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
-        initial, description, programs, capture_data, observed_profile, owner_profile, height=1)
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=1,
+        width=6 if block_modes else 4)
     ident = GALLIUM_SAMPLE_IDENTITY
     footprints = ((4, 4), (5, 4), (5, 5), (6, 5), (6, 6), (8, 5), (8, 6),
                   (8, 8), (10, 5), (10, 6), (10, 8), (10, 10), (12, 10), (12, 12))
@@ -1944,7 +1945,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
                 'GLES ASTC selected a different protected texture')
         image = struct.unpack('<32I', space.read(root[11] + slot * 128, 128))
         fmt = 54 + slot if etc2 else 65 + 2 * slot + srgb
-        width = 16 if block_modes else 2 * block_width
+        width = 24 if block_modes else 2 * block_width
         require(image[:15] == (0x47584901, 128, 1, *ident, slot, 0, fmt, 0, 0, width, height, 1, 1),
                 'GLES upload lost the native ASTC format or extent')
         base = image[15]
@@ -1962,7 +1963,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         elif block_modes:
             blocks = bytearray()
             expected = []
-            for index in range(2):
+            for index in range(4):
                 _, _, data, rgba = compressed_format_texel(fmt, index)
                 blocks.extend(data)
                 expected.extend(round(channel * 255) for channel in rgba)
@@ -1984,7 +1985,8 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         level = struct.unpack('<32I', space.read(image[19], 128))
         require(image[16:18] == (base + len(blocks), 0) and
                 level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + len(blocks), 0,
-                               base, width, height, 1, 1, 64, 0) and level[24] == len(blocks) // (4 if block_modes else 2) and
+                               base, width, height, 1, 1, ((width // block_width) * 16 + 63) & ~63, 0) and
+                level[24] == 16 and
                 view['bytes'] == len(blocks) and view['offset'] + len(blocks) <= size and
                 space.physical(base, len(blocks)) == source + view['offset'] and source not in sources and
                 all(end <= source or start >= source + size for start, end in writable) and
@@ -1995,7 +1997,8 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         linear_red = ((128 / 255 + 0.055) / 1.055) ** 2.4
         expected = bytes(round(channel * linear_red) for channel in expected)
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                       bytes(round(channel) for channel in expected), height=1)
+                                       bytes(round(channel) for channel in expected), height=1,
+                                       width=6 if block_modes else 4)
     return command
 
 
