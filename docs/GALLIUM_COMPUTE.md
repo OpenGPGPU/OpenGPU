@@ -1058,15 +1058,18 @@ The compiler supports dynamic element addresses within the bound constant
 buffer.
 
 The Linux ASan/UBSan preflight used graphics and compute discovery from the
-same assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937`. Before the
-change, the combined profile caused the default context to report GLES 2.0.
-With the change it reports GLES 3.0 and keeps twelve uniform blocks per vertex
-and fragment stage with a 16 KiB block limit. Mesa observes 128 compute
-invocations per workgroup, four compute SSBOs, one compute atomic-counter
-buffer and four compute images. The GLSL feature level is 1.20. On this
-configuration Mesa's arrays-of-arrays, packing and integer-function flags
-are unset, as is attachmentless framebuffer support. Public GLES 3.1 and
-dispatch from that context remain pending.
+same assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937`. The
+protected vertex and fragment sampler paths, attachmentless draw support,
+texture gather, multisample views and compute limits qualify the shader
+capabilities used for default GLES 3.1 negotiation. The graphics-only
+profile continues to report GLES 3.0. Both profiles keep twelve uniform
+blocks per vertex and fragment stage with a 16 KiB block limit. Mesa
+observes 128 compute invocations per workgroup, four compute SSBOs, one
+compute atomic-counter buffer and four compute images. The combined
+profile reports OpenGL ES 3.1 and GLSL feature level 1.30, with arrays of
+arrays, packing and integer functions. Public dispatch from that context
+remains pending.
+[Public texture replay](TEXTURE_GATHER_ISA.md#public-gles-31-buffer-multisample-and-gather-textures)
 
 Set `DUT` to the qualified GSS6/GJP6 build. The preflight reads its graphics
 and compute capabilities, builds the sanitizer-enabled pinned Mesa producer

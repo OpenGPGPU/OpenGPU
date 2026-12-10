@@ -383,6 +383,44 @@ python3 -B scripts/native_sample_owner_controller.py "$MODE" \
 Use `MODE=--gallium-special-textures` or `MODE=--public-gl-combined-textures`
 according to the bridge.
 
+### Public GLES 3.1 buffer, multisample, and gather textures
+
+The default GLES 3.1 context binds a 65,536-texel RGB32F range at byte
+offset 4092 through `glTexBufferRangeOES`. Both ESSL 3.10 stages read
+the original allocation through separate GXR1 roots. The vertex stage
+supplies the last texel's green component, and the fragment stage adds
+red from alternating endpoints. The same fragment program reads sample
+three from the second layer of a four-sample array and gathers across
+a normalized border with a constant signed offset.
+
+The Linux ASan/UBSan preflight used graphics and compute observations from
+the shared model. Mesa reported the buffer texture ceiling of 2²⁷ texels
+and four-byte range alignment. It rejected an unaligned range and a range
+past the allocation. The original program and all four stage bindings
+passed protected admission.
+
+The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` checked both
+original programs, the independent sampler roots and all three original
+read-only views. It returned RGBA8 pixels with alternating red values 64
+and 128 and constant green, blue and alpha values of 94, 255 and 128.
+`glReadPixels`, allocation guards, GNY2 retirement and observed context
+cleanup matched.
+
+Use the qualified GSS6/GJP6 model and pinned Mesa compiler image.
+[Shared model preparation](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw)
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-textures --compiler-image "$MESA_IMAGE" --timeout 5400
+```
+
+Use `--public-gles31-textures-preflight` for the host submission check.
+Public cube arrays, dynamically indexed sampler arrays and runtime gather
+offsets remain pending. The cube-array extension requires public geometry
+shader support. [Khronos OES_texture_cube_map_array](https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_cube_map_array.txt)
+
+### Plain gather snapshot reuse
+
 Plain component-zero gather shares its control word with an implicit
 normalized sample. The lane-stream regression warms the RGBA8 sample
 snapshot, checks that gather returns the neighboring tap, and confirms
