@@ -1919,7 +1919,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
                                 *, owner_profile, matrix=False, srgb=False, etc2=False, block_modes=False):
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=1,
-        width=14 if block_modes else 4)
+        width=16 if block_modes else 4)
     ident = GALLIUM_SAMPLE_IDENTITY
     footprints = ((4, 4), (5, 4), (5, 5), (6, 5), (6, 6), (8, 5), (8, 6),
                   (8, 8), (10, 5), (10, 6), (10, 8), (10, 10), (12, 10), (12, 12))
@@ -1945,7 +1945,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
                 'GLES ASTC selected a different protected texture')
         image = struct.unpack('<32I', space.read(root[11] + slot * 128, 128))
         fmt = 54 + slot if etc2 else 65 + 2 * slot + srgb
-        width = 56 if block_modes else 2 * block_width
+        width = 64 if block_modes else 2 * block_width
         require(image[:15] == (0x47584901, 128, 1, *ident, slot, 0, fmt, 0, 0, width, height, 1, 1),
                 'GLES upload lost the native ASTC format or extent')
         base = image[15]
@@ -1963,7 +1963,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         elif block_modes:
             blocks = bytearray()
             expected = []
-            for index in range(12):
+            for index in range(14):
                 _, _, data, rgba = compressed_format_texel(fmt, index)
                 blocks.extend(data)
                 expected.extend(round(channel * 255) for channel in rgba)
@@ -1998,7 +1998,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         expected = bytes(round(channel * linear_red) for channel in expected)
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        bytes(round(channel) for channel in expected), height=1,
-                                       width=14 if block_modes else 4)
+                                       width=16 if block_modes else 4)
     return command
 
 

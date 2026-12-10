@@ -995,7 +995,20 @@ static enum pipe_format compressed_stage_format(unsigned stage)
 static void compressed_catalog_block(unsigned format, unsigned mip, uint8_t block[16])
 {
     static const uint8_t endpoints[2][4] = {{0x22, 0x7c, 0xba, 0xe0}, {0xed, 0x39, 0x61, 0xb2}};
-    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 10) {
+    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 12) {
+        /* Catalog blocks 12/13 (public block-modes fixture only): single
+         * partition, LDR luminance endpoints (CEM 1), 4x4 weight grid.
+         * The two QUANT_256 integers derive both endpoints (l0 from the
+         * high bits, l1 = l0 + low delta); deltas are zero so both match. */
+        static const uint8_t integers[2][2] = {{182, 128}, {98, 64}};
+        memset(block, 0, 16);
+        block[0] = 0x42;
+        block[1] = 0x20;
+        for (unsigned i = 0; i < 2; ++i) {
+            block[2 + i] |= (uint8_t)(integers[mip - 12][i] << 1);
+            block[3 + i] |= (uint8_t)(integers[mip - 12][i] >> 7);
+        }
+    } else if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 10) {
         /* Catalog blocks 10/11 (public block-modes fixture only): single
          * partition, LDR luminance endpoints (CEM 0), 4x4 weight grid.
          * Two 8-bit endpoint integers at bit 17 (QUANT_256), both equal. */

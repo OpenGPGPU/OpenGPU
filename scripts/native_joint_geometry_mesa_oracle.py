@@ -491,13 +491,21 @@ def compressed_format_texel(format_id, mip):
             mode_bits = 0x42
             cem = 4
             endpoint_integers = bytes((color[0], color[0], color[3], color[3]))
-        elif mip >= 10:
+        elif mip >= 10 and mip < 12:
             # Public-fixture-only blocks: LDR luminance endpoints (CEM 0),
             # two 8-bit endpoint integers (QUANT_256); both endpoints match.
             color = ((201, 201, 201, 255), (88, 88, 88, 255))[mip - 10]
             mode_bits = 0x42
             cem = 0
             endpoint_integers = bytes((color[0], color[0]))
+        elif mip >= 12:
+            # Public-fixture-only blocks: LDR luminance endpoints (CEM 1).
+            # The two QUANT_256 integers derive both endpoints; the low
+            # delta bits are zero so both endpoints match.
+            color = ((173, 173, 173, 255), (88, 88, 88, 255))[mip - 12]
+            mode_bits = 0x42
+            cem = 1
+            endpoint_integers = bytes(((182, 128), (98, 64))[mip - 12])
         else:
             # Public-fixture-only blocks: two partitions sharing CEM 12.
             # With 67 color bits the endpoint integers use QUANT_16 (four
