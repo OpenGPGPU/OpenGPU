@@ -1,0 +1,145 @@
+/* SPDX-License-Identifier: MIT */
+static bool public_compute_objects[ARRAY_SIZE(bos)];
+
+static void *public_compute_allocate(unsigned handle, uint64_t bytes)
+{
+    void *storage = compute_host_original_allocate(rendered_compute.host, handle, bytes);
+    if (storage)
+        public_compute_objects[handle] = true;
+    return storage;
+}
+
+static int public_compute_close(unsigned handle)
+{
+    return public_compute_objects[handle] ? compute_host_original_close(rendered_compute.host, handle) :
+        close_original(handle);
+}
+
+static int public_compute_refcount(unsigned handle)
+{
+    return public_compute_objects[handle] ? compute_host_original_refcount(rendered_compute.host, handle) :
+        references(handle);
+}
+
+static bool public_compute_textures_request(unsigned long request, void *argument, int *error)
+{
+    if (request == DRM_IOCTL_OPENGPU_RESOURCE_BIND) {
+        const struct drm_opengpu_resource *binding = argument;
+        if (!rendered_compute.context || binding->context_id != rendered_compute.context)
+            return false;
+        assert(public_compute_objects[binding->handle]);
+        *error = compute_host_bind(rendered_compute.host, binding);
+        return true;
+    }
+    if (request == DRM_IOCTL_OPENGPU_COMPUTE_RESOURCES) {
+        const struct drm_opengpu_compute_resources *submit = argument;
+        const struct drm_opengpu_compute *launch = &submit->launch;
+        const uint32_t grid[] = {1, 1, 1}, local[] = {4, 1, 1};
+        assert(rendered_compute.context && launch->context_id == rendered_compute.context &&
+               !rendered_compute.syncobj && launch->out_syncobj &&
+               !memcmp(launch->grid, grid, sizeof(grid)) && !memcmp(launch->local, local, sizeof(local)) &&
+               submit->version == OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION && submit->view_count == 2 &&
+               submit->bindings[0].slot && (submit->bindings[0].access & OPENGPU_COMPUTE_STORAGE_WRITE) &&
+               !submit->bindings[1].slot && !submit->bindings[2].slot && !submit->bindings[3].slot);
+        const struct drm_opengpu_compute_checked_texture_view *views = (const void *)(uintptr_t)submit->views;
+        const struct drm_opengpu_compute_texture_view *buffer = &views[0].view;
+        const struct drm_opengpu_compute_texture_view *gather = &views[1].view;
+        assert(views[0].unit == 0 && buffer->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER &&
+               buffer->format == OPENGPU_TEXTURE_FORMAT_RGB32UI && buffer->buffer_texels == SAMPLE_BUFFER_TEXELS &&
+               buffer->levels[0].offset == SAMPLE_BUFFER_OFFSET && buffer->levels[0].buffer_bytes == SAMPLE_BUFFER_BYTES &&
+               views[1].unit == 1 && gather->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D &&
+               gather->format == OPENGPU_TEXTURE_FORMAT_RGBA8UI && gather->width == 2 && gather->height == 2);
+        *error = compute_host_submit_resources(rendered_compute.host, submit);
+        if (!*error)
+            rendered_compute.syncobj = launch->out_syncobj;
+        return true;
+    }
+    return rendered_compute_request(request, argument, error);
+}
+
+static int public_compute_texture_preflight_wait(unsigned handle, int *result)
+{
+    (void)result;
+    assert(handle == rendered_compute.syncobj);
+    int32_t status;
+    struct compute_host_snapshot snapshot;
+    assert(!compute_host_sync_status(rendered_compute.host, handle, &status) && !status);
+    assert(!compute_host_begin_execution(rendered_compute.host) &&
+           !compute_host_snapshot_get(rendered_compute.host, &snapshot) && snapshot.code_bytes &&
+           snapshot.context == rendered_compute.context && snapshot.texture_root && snapshot.storage_root &&
+           !compute_host_sync_status(rendered_compute.host, handle, &status) && !status);
+    puts("Default GLES 3.1 glDispatchCompute submitted the original buffer and gather views with a pending fence.");
+    fflush(stdout);
+    _Exit(0);
+}
+
+static int public_compute_textures_preflight(const char *graphics_profile, const char *compute_profile)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = public_compute_textures_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, NULL, NULL, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    unsigned reserved;
+    assert(!compute_host_context_create(rendered_compute.host, &reserved) &&
+           reserved == opengpu_gallium_context_id(context->pipe));
+    rendered_compute.dispatching = true;
+    native_original_allocate = public_compute_allocate;
+    native_original_close = public_compute_close;
+    native_original_refcount = public_compute_refcount;
+    native_sync_wait = public_compute_texture_preflight_wait;
+
+    const PFNGLTEXBUFFERRANGEOESPROC tex_buffer_range =
+        (PFNGLTEXBUFFERRANGEOESPROC)_glapi_get_proc_address("glTexBufferRangeOES");
+    const PFNGLDISPATCHCOMPUTEPROC dispatch = (PFNGLDISPATCHCOMPUTEPROC)_glapi_get_proc_address("glDispatchCompute");
+    assert(tex_buffer_range && dispatch);
+    const char *source =
+        "#version 310 es\n #extension GL_OES_texture_buffer : require\n"
+        "precision highp int; precision highp float; layout(local_size_x=4) in;"
+        "layout(binding=0) uniform highp usamplerBuffer bufferView;"
+        "layout(binding=1) uniform highp usampler2D gatherView;"
+        "layout(std430,binding=0) writeonly buffer Output { uvec4 pixels[]; };"
+        "void main(){uint lane=gl_LocalInvocationID.x; int count=textureSize(bufferView);"
+        "uint value=texelFetch(bufferView,int(lane&1u)*(count-1)).r;"
+        "uvec4 gathered=textureGatherOffset(gatherView,vec2(0.5),ivec2(0));"
+        "pixels[lane]=uvec4(value,uint(count),gathered.xy);}";
+    const GLuint program = glCreateProgram(), shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
+    glAttachShader(program, shader);
+    glLinkProgram(program);
+    GLint linked;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char message[4096];
+        glGetProgramInfoLog(program, sizeof(message), NULL, message);
+        fprintf(stderr, "%s\n", message);
+    }
+    assert(linked && glGetError() == GL_NO_ERROR);
+    glUseProgram(program);
+
+    GLuint data[2], textures[2];
+    glGenBuffers(ARRAY_SIZE(data), data);
+    glGenTextures(ARRAY_SIZE(textures), textures);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, data[0]);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 16 * sizeof(uint32_t), NULL, GL_DYNAMIC_READ);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, data[0]);
+    glBindBuffer(GL_TEXTURE_BUFFER_OES, data[1]);
+    glBufferData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES, NULL, GL_STATIC_DRAW);
+    const GLuint first[] = {11, 0, 0}, last[] = {37, 0, 0};
+    glBufferSubData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET, sizeof(first), first);
+    glBufferSubData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES - sizeof(last), sizeof(last), last);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_BUFFER_OES, textures[0]);
+    tex_buffer_range(GL_TEXTURE_BUFFER_OES, GL_RGB32UI, data[1], SAMPLE_BUFFER_OFFSET, SAMPLE_BUFFER_BYTES);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, textures[1]);
+    const GLubyte pixels[4][4] = {{13, 0, 0, 255}, {19, 0, 0, 255}, {27, 0, 0, 255}, {43, 0, 0, 255}};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8UI, 2, 2, 0, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, pixels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    assert(glGetError() == GL_NO_ERROR);
+    dispatch(1, 1, 1);
+    glFinish();
+    fputs("The public compute dispatch produced no protected submission.\n", stderr);
+    return 1;
+}
