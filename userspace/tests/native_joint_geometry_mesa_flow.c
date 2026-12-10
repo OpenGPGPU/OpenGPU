@@ -995,7 +995,24 @@ static enum pipe_format compressed_stage_format(unsigned stage)
 static void compressed_catalog_block(unsigned format, unsigned mip, uint8_t block[16])
 {
     static const uint8_t endpoints[2][4] = {{0x22, 0x7c, 0xba, 0xe0}, {0xed, 0x39, 0x61, 0xb2}};
-    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 2) {
+    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 4) {
+        /* Catalog blocks 4/5 (public block-modes fixture only): single
+         * partition, LDR RGB direct endpoints (CEM 8), 4x4 weight grid.
+         * Six 8-bit endpoint integers at bit 17 (the QUANT_256 level);
+         * both endpoints match, so every texel is the endpoint color. */
+        static const uint8_t rgb[2][3] = {{212, 96, 48}, {37, 158, 203}};
+        uint8_t integers[6];
+        /* Endpoint integers alternate endpoints per channel: R0,R1,G0,G1,B0,B1. */
+        for (unsigned channel = 0; channel < 3; ++channel)
+            integers[2 * channel] = integers[2 * channel + 1] = rgb[mip - 4][channel];
+        memset(block, 0, 16);
+        block[0] = 0x42;
+        block[2] = 1;
+        for (unsigned i = 0; i < 6; ++i) {
+            block[2 + i] |= integers[i] << 1;
+            block[3 + i] |= integers[i] >> 7;
+        }
+    } else if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 2) {
         /* Catalog blocks 2/3 (public block-modes fixture only): single
          * partition, direct RGBA (CEM 12), 2x2 dual-plane weight grid with
          * high-precision quantization (mode 0x71f, 37 weight bits). Both
