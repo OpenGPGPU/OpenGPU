@@ -5,9 +5,10 @@ owners. It implements integer fetch, scalar texture size, image load/store
 addressing and R32 image atomic addressing. Linux copied texture and image
 views carry the native count and range. The protected Gallium graphics and
 compute paths submit retained views. On the combined GLES 3.1 profile,
-ordinary vertex and fragment shaders can sample public buffer textures.
-Public compute dispatch and general visibility remain pending for E32-04o.
-[Public GLES buffer texture replay](TEXTURE_GATHER_ISA.md#public-gles-31-buffer-multisample-and-gather-textures)
+ordinary vertex, fragment and compute shaders sampled buffer textures bound
+through the public API. General visibility remains pending for E32-04o.
+[Public GLES draw](TEXTURE_GATHER_ISA.md#public-gles-31-buffer-multisample-and-gather-textures)
+· [Public GLES dispatch](GALLIUM_COMPUTE.md#public-gles-31-compute-texture-replay)
 
 The format policy follows [GLES 3.2 §8.9/table 8.18](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf)
 and [EXT_texture_buffer](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_buffer.txt).
@@ -158,8 +159,9 @@ the immutable buffer-only descriptor table, the Sv32 mapping of every page in
 each view, and the compiled direct and dynamic size queries. Four invocations
 checked indices 0, 1, 32,768 and 65,535 and the three view sizes. All 64 output
 words, original memory guards, acknowledged retirement and context cleanup
-passed in 33,379 service cycles. A default GLES compute dispatch through
-the public buffer texture API remains pending.
+passed in 33,379 service cycles. A separate default GLES 3.1 dispatch read
+the first and last RGB32UI texels and size from a public 65,536-texel view.
+[Public compute replay](GALLIUM_COMPUTE.md#public-gles-31-compute-texture-replay)
 
 Use a qualified GSS6/GJP6 build with matching RTL and native owner inputs.
 
