@@ -28,9 +28,10 @@ if sys.platform == 'darwin':
 elif sys.platform == 'linux':
     flags += ['-DHAVE_ENDIAN_H']
 link = ['-Wl,-dead_strip'] if sys.platform == 'darwin' else ['-Wl,--gc-sections']
+sources = [ROOT / 'userspace/tests/gallium_resource_shape_fixture.c',
+           ROOT / 'driver/opengpu_native_frame.c']
 with tempfile.TemporaryDirectory(prefix='opengpu-resource-shape-') as tmp:
     binary = Path(tmp) / 'test'
     subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + flags +
-                   [str(ROOT / 'userspace/tests/gallium_resource_shape_fixture.c')] +
-                   link + ['-o', str(binary)], check=True)
+                   list(map(str, sources)) + link + ['-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
