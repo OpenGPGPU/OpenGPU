@@ -368,10 +368,10 @@ sixteen original views in both stages, the four RGBA8 pixels,
 `glReadPixels`, GNY2 retirement and observed context cleanup. The final
 capability-gated producer captured byte-identical execution inputs.
 
-The default Mesa context reported GLES 3.0 and ESSL 3.00. It rejected a
+The graphics-only Mesa profile reported GLES 3.0 and ESSL 3.00. It rejected a
 uniform sampler-array index and rejected an ESSL 3.10 `textureGatherOffset`
-shader at the version check. The language and extension prerequisites for
-the dynamic array and gather paths remain open.
+shader at the version check. Public dynamic sampler-array indexing remains
+pending on the combined graphics and compute profile.
 [EXT_gpu_shader5](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_gpu_shader5.txt)
 
 Build the sanitized public Mesa producer and use the shared model's GSS6/GJP6

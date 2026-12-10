@@ -2,12 +2,12 @@
 
 Target 5 adds buffer-backed views to the native typed texture and GIU1 image
 owners. It implements integer fetch, scalar texture size, image load/store
-addressing and R32 image atomic addressing. GLES capability advertisement stays
-disabled. Linux copied texture/image views carry the native count and range;
-versioned discovery gates their admission. The bounded Gallium compute path
-below lowers buffer operations and submits retained views. Protected compute
-and graphics replay results are recorded below. Complete public API/compiler
-coverage and general visibility integration remain required for E32-04o.
+addressing and R32 image atomic addressing. Linux copied texture and image
+views carry the native count and range. The protected Gallium graphics and
+compute paths submit retained views. On the combined GLES 3.1 profile,
+ordinary vertex and fragment shaders can sample public buffer textures.
+Public compute dispatch and general visibility remain pending for E32-04o.
+[Public GLES buffer texture replay](TEXTURE_GATHER_ISA.md#public-gles-31-buffer-multisample-and-gather-textures)
 
 The format policy follows [GLES 3.2 §8.9/table 8.18](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf)
 and [EXT_texture_buffer](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_buffer.txt).
@@ -38,7 +38,7 @@ checked allocation bounds identify retained backing. The count is
 width is not a buffer limit. The entire declared byte range must fit backing,
 including unused trailing bytes or bytes beyond a clamped count. Products and
 sums retain full width before accepting the exclusive 2^32 endpoint. Native
-byte alignment is 1; no GL binding-alignment capability is advertised.
+byte alignment is 1. The public GLES 3.1 range alignment is four bytes.
 
 Integer fetch uses full 32-bit x and requires y/z/layer/face and offsets 0.
 Normalized sampling is rejected. Texture size returns the 32-bit count in
@@ -78,8 +78,7 @@ Read-only textures and writable image views retain the established alias rules.
 The current texture namespace has a 4 MiB window per binding; this is a Linux
 mapping limit, not a reduction of the native 2^27-texel count capacity.
 
-These copied views alone do not establish general visibility or composed
-execution. GLES buffer capabilities remain disabled.
+General visibility is tracked separately from this copied-view contract.
 
 ## Checked graphics compiler and tessellation
 
@@ -142,7 +141,9 @@ for domain in isoline triangle quad; do
 done
 ```
 
-Public API exposure and broader stage and format combinations remain pending.
+The ordinary GLES 3.1 draw covers public RGB32F buffer views in vertex and
+fragment shaders. Other public stage and format combinations remain pending.
+[Public GLES buffer texture replay](TEXTURE_GATHER_ISA.md#public-gles-31-buffer-multisample-and-gather-textures)
 
 ## Protected compute buffer texture range
 
@@ -157,8 +158,8 @@ the immutable buffer-only descriptor table, the Sv32 mapping of every page in
 each view, and the compiled direct and dynamic size queries. Four invocations
 checked indices 0, 1, 32,768 and 65,535 and the three view sizes. All 64 output
 words, original memory guards, acknowledged retirement and context cleanup
-passed in 33,379 service cycles. Public GLES buffer texture exposure remains
-pending.
+passed in 33,379 service cycles. A default GLES compute dispatch through
+the public buffer texture API remains pending.
 
 Use a qualified GSS6/GJP6 build with matching RTL and native owner inputs.
 

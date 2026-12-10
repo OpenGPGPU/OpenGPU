@@ -209,7 +209,15 @@ python3 -B scripts/test_native_mmio_capture.py --visibility-model "$DUT/verilato
 
 ### Attachmentless Mesa draws
 
-The pinned Mesa 22.3.6 public GL producer completed draws without framebuffer
+Gallium reports attachmentless framebuffers when the protected sample host
+can plan an empty frame at the advertised extent. The driver answers the
+`PIPE_FORMAT_NONE` render-target sample queries for that extent. Default
+Mesa 22.3.6 OpenGL reported 2048×2048, 256 layers and four samples. Its
+ASan/UBSan preflight submitted 4×4 draws with 1, 2 and 256 layers at 1×,
+2× and 4× and rejected 257 layers. The combined extent, layers and sample
+limit were also checked with frame metadata.
+
+An earlier Mesa 22.3.6 public GL producer completed draws without framebuffer
 attachments at 1×, 2× and 4× using a fragment shader with no color exports.
 The protected submission carried the requested sample mode and a zero color
 export mask, with no image or resolve resource. The CPU peer returned the
@@ -261,9 +269,9 @@ visibility executor relinked against that model. The device counted 16
 samples under the same Linux VM as the original draw. The original
 programs, vertices, attachmentless frame, GNY2, and DMA guards matched.
 Mesa returned 16 from `glGetQueryObjectuiv` after 22,199 draw service cycles
-and acknowledged owner and context cleanup. The Mesa fixture supplies the
-attachmentless capability locally. Default GLES capability discovery
-remains pending.
+and acknowledged owner and context cleanup. The Mesa fixture supplied the
+attachmentless capability locally.
+[Current default GLES discovery](GALLIUM_COMPUTE.md#default-gles-uniform-blocks-with-compute-discovery)
 
 The standard controller also passed on the source-qualified GSS6/GJP6
 executor built from `84b1bf937` with `--joint-sample-inputs`. It confirmed
