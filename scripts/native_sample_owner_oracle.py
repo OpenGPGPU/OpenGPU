@@ -1876,6 +1876,45 @@ def verify_public_gles_sampler_array_draw(initial, returned, description, progra
     return command
 
 
+def verify_public_gles_runtime_gather_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                           *, owner_profile):
+    height = 1
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=height)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(len(views) == 1, 'missing the original GLES gather view')
+    gathers = [word for word, in struct.iter_unpack('<I', programs[1]) if (word >> 26) == 28]
+    require(len(gathers) >= 4, 'gather shader lost its gather taps')
+    bindings = root_va + 128
+    images = bindings + 64
+    samplers = images + 128
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and
+            root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + 64, 0) and
+            not any(root[18:]), 'wrong GLES gather table')
+    view = views[0]
+    binding = struct.unpack('<16I', space.read(bindings, 64))
+    image = struct.unpack('<32I', space.read(images, 128))
+    require(binding[:11] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 1) and
+            image[:11] == (0x47584901, 128, 1, *ident, 0, 0, 22, 0, 0, 2, 2),
+            'wrong direct integer GLES gather view')
+    base = image[15]
+    source, size = original_gem(initial, view['allocation'])
+    texels = bytearray(16)
+    for y, row in enumerate(((13, 19), (27, 43))):
+        for x, value in enumerate(row):
+            texels[4 * (2 * y + x)] = value
+            texels[4 * (2 * y + x) + 3] = 255
+    require(view['bytes'] == 16 and view['offset'] + 16 <= size and
+            space.physical(base, 16) == source + view['offset'] and space.read(base, 16) == texels and
+            all(b <= source or a >= source + size for a, b in writable),
+            'gather view lost its original read-only GEM or texels')
+    expected = bytes((40, 46, 40, 26)) * 4
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       expected, height=height)
+    return command
+
+
 def verify_public_gles_astc_draw(initial, returned, description, programs, capture_data, observed_profile,
                                 *, owner_profile, matrix=False, srgb=False, etc2=False, block_modes=False):
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
