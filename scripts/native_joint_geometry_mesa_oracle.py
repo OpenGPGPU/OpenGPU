@@ -462,9 +462,18 @@ def compressed_format_texel(format_id, mip):
     footprint = (0, 0)
     if format_id >= 65:
         footprint = ASTC_FOOTPRINTS[(format_id - 65) // 2]
-        color = ((34, 124, 186, 224), (237, 57, 97, 178))[mip]
+        if mip < 2:
+            # 4x4 weight grid, quantization method 2.
+            color = ((34, 124, 186, 224), (237, 57, 97, 178))[mip]
+            mode_bits = 0x42
+        else:
+            # Public-fixture-only blocks: 2x2 dual-plane weight grid with
+            # high-precision quantization method 11 (mode 0x71f, 37 weight
+            # bits); both endpoints match, so weights cannot change the color.
+            color = ((201, 77, 145, 60), (90, 180, 33, 250))[mip - 2]
+            mode_bits = 0x71f
         endpoint_integers = bytes(byte for byte in color for _ in range(2))
-        block = (0x42 | (12 << 13) | (int.from_bytes(endpoint_integers, 'little') << 17)).to_bytes(16, 'little')
+        block = (mode_bits | (12 << 13) | (int.from_bytes(endpoint_integers, 'little') << 17)).to_bytes(16, 'little')
         if format_id % 2 == 0:
             rgba = (*(srgb_linear(byte) for byte in color[:3]), color[3] / 255)
         else:
