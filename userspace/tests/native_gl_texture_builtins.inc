@@ -634,12 +634,13 @@ static int submit_public_astc(unsigned long ioctl, void *argument)
     return submit_public_textured_draw(request);
 }
 
-enum public_astc_recipe { ASTC_VOID_EXTENT, ASTC_SUBIMAGE, ASTC_BLOCK_MODES };
+enum public_astc_recipe { ASTC_VOID_EXTENT, ASTC_SUBIMAGE, ASTC_BLOCK_MODES, ASTC_BLOCK_MODES_SRGB };
 
 static int public_gles_astc(const char *path, const char *directory, enum public_astc_recipe recipe)
 {
     const bool subimage = recipe == ASTC_SUBIMAGE;
-    public_astc_block_modes = recipe == ASTC_BLOCK_MODES;
+    public_astc_block_modes = recipe == ASTC_BLOCK_MODES || recipe == ASTC_BLOCK_MODES_SRGB;
+    public_astc_srgb = recipe == ASTC_BLOCK_MODES_SRGB;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_astc, false);
     assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_texture_compression_astc_ldr "));
@@ -671,7 +672,8 @@ static int public_gles_astc(const char *path, const char *directory, enum public
         memcpy(blocks[1], public_astc_blocks[subimage ? 0 : 1], sizeof(blocks[1]));
     }
     const unsigned block_count = public_astc_block_modes ? 4 : 2;
-    upload(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGBA_ASTC_4x4_KHR,
+    upload(GL_TEXTURE_2D, 0, public_astc_srgb ? GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR :
+             GL_COMPRESSED_RGBA_ASTC_4x4_KHR,
            4 * block_count, 4, 0, block_count * sizeof(blocks[0]), blocks);
     assert(glGetError() == GL_NO_ERROR);
     if (subimage) {
@@ -704,10 +706,16 @@ static int public_gles_astc(const char *path, const char *directory, enum public
         glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         assert(glGetError() == GL_NO_ERROR);
         if (public_astc_block_modes) {
-            const GLubyte expected[WIDTH][4] = {
+            /* sRGB blocks decode to linear light; alpha and the rejected-block
+             * magenta are unchanged. */
+            static const GLubyte expected_linear[WIDTH][4] = {
                 {34, 124, 186, 224}, {237, 57, 97, 178}, {255, 0, 255, 255}, {255, 0, 255, 255},
             };
-            assert(!memcmp(pixels, expected, sizeof(expected)));
+            static const GLubyte expected_srgb[WIDTH][4] = {
+                {4, 51, 125, 224}, {216, 10, 30, 178}, {255, 0, 255, 255}, {255, 0, 255, 255},
+            };
+            const GLubyte (*expected)[4] = public_astc_srgb ? expected_srgb : expected_linear;
+            assert(!memcmp(pixels, expected, sizeof(expected_linear)));
         } else {
             for (unsigned x = 0; x < WIDTH; ++x) {
                 const GLubyte *block = public_astc_blocks[x / 2];
@@ -723,7 +731,8 @@ static int public_gles_astc(const char *path, const char *directory, enum public
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
-    const char *label = public_astc_block_modes ? " block modes" : subimage ? " subimage" : "";
+    const char *label = public_astc_block_modes ? (public_astc_srgb ? " sRGB block modes" : " block modes") :
+        subimage ? " subimage" : "";
     printf("Default OpenGL ES native ASTC%s %s.\n", label,
         directory ? "completed with device readback" : "passed original compressed submission");
     return 0;

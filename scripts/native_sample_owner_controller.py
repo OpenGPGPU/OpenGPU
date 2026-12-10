@@ -596,6 +596,9 @@ def main(argv=None):
                       help='replay an original compressed OpenGL ES texture upload and draw')
     mode.add_argument('--public-gles-astc-blocks', dest='public_gles_textures', action='store_const',
                       const='native ASTC block modes', help='replay general LDR and rejected ASTC blocks')
+    mode.add_argument('--public-gles-astc-blocks-srgb', dest='public_gles_textures', action='store_const',
+                      const='native ASTC sRGB block modes',
+                      help='replay general sRGB LDR and rejected ASTC blocks')
     mode.add_argument('--public-gles-astc-subimage', dest='public_gles_textures', action='store_const',
                       const='native ASTC subimage', help='replay a public OpenGL ES compressed block replacement')
     mode.add_argument('--public-gles-astc-linear', dest='public_gles_textures', action='store_const',
@@ -729,6 +732,8 @@ def main(argv=None):
             'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
             'native ASTC block modes': (partial(verify_public_gles_astc_draw, block_modes=True),
                                         'general LDR blocks and both rejected block classes'),
+            'native ASTC sRGB block modes': (partial(verify_public_gles_astc_draw, block_modes=True, srgb=True),
+                                             'general sRGB LDR blocks and both rejected block classes'),
             'native ASTC subimage': (verify_public_gles_astc_draw, 'the retained and replaced compressed blocks'),
             'multisample texture fetch': (verify_public_gl_multisample_texture_fetch, 'original sample and layer reads'),
             'texture gather': (verify_public_gl_texture_gather, 'original gather and constant offset taps'),

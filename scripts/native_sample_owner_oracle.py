@@ -1991,7 +1991,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
                 space.read(base, len(blocks)) == blocks,
                 'GLES ASTC lost its original compressed blocks or read-only allocation')
         sources.add(source)
-    if srgb:
+    if srgb and not block_modes:
         linear_red = ((128 / 255 + 0.055) / 1.055) ** 2.4
         expected = bytes(round(channel * linear_red) for channel in expected)
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
