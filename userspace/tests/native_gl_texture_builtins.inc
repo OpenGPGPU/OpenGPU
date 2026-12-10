@@ -1378,10 +1378,13 @@ static int submit_public_es31_sampler_array(unsigned long ioctl, void *argument)
     return submit_public_textured_draw(request);
 }
 
-static int public_es31_sampler_array(const char *path, const char *directory)
+static int public_es31_sampler_array(const char *graphics_profile, const char *compute_profile,
+    const char *directory)
 {
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, path, directory,
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
                                                              submit_public_es31_sampler_array, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
@@ -1448,6 +1451,7 @@ static int public_es31_sampler_array(const char *path, const char *directory)
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
     puts(directory ? "Default OpenGL ES 3.1 dynamic sampler array completed with device readback." :
                      "Default OpenGL ES 3.1 dynamic sampler array passed protected submission.");
     return 0;
@@ -1472,10 +1476,13 @@ static int submit_public_es31_runtime_gather(unsigned long ioctl, void *argument
     return submit_public_textured_draw(request);
 }
 
-static int public_es31_runtime_gather(const char *path, const char *directory)
+static int public_es31_runtime_gather(const char *graphics_profile, const char *compute_profile,
+    const char *directory)
 {
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, path, directory,
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
                                                              submit_public_es31_runtime_gather, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
@@ -1536,6 +1543,7 @@ static int public_es31_runtime_gather(const char *path, const char *directory)
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
     puts(directory ? "Default OpenGL ES 3.1 runtime gather offsets completed with device readback." :
                      "Default OpenGL ES 3.1 runtime gather offsets passed protected submission.");
     return 0;
