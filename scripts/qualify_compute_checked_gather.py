@@ -77,7 +77,7 @@ def producer(gpu, source, directory, image, name, timeout, case, profile_wire, p
 
 def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=(), indirect_layouts=(),
            public_gl_indirect=False, *, gles_preflight=None, gles_live=False, gles_compute=False,
-           gles_sampler_array=False, gles_runtime_gather=False, gles_compute_i=False):
+           gles_sampler_array=False, gles_runtime_gather=False, gles_compute_i=False, gles_compute_f=False):
     build = dut / 'verilator'
     sample_executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     generation = strict_json(regular(build / 'generation.json'))
@@ -104,7 +104,8 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering'))
     wire = profile_bytes(observed) + (b'' if indirect_layouts else texture)
     profiles = {'profile.bin': wire}
-    combined_profile = bool(rendered_samples or indirect_layouts or gles_preflight or gles_live or gles_compute or gles_compute_i)
+    combined_profile = bool(rendered_samples or indirect_layouts or gles_preflight or gles_live or gles_compute or
+                            gles_compute_i or gles_compute_f)
     if combined_profile or any(case in CHECKED_GATHER_ATTACHMENT_CASES for case in cases):
         sample_profile = directory / 'sample-profile.json'
         subprocess.run([sample_executor, '--probe-sample-profile', sample_profile], check=True, timeout=180)
@@ -118,13 +119,14 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     for name, profile in profiles.items():
         atomic(directory / name, profile)
         identities[directory / name] = digest(directory / name)
-    if gles_preflight or gles_live or gles_compute or gles_compute_i:
+    if gles_preflight or gles_live or gles_compute or gles_compute_i or gles_compute_f:
         mode = gles_preflight or ('--gles31-sampler-array' if gles_sampler_array else
                                   '--gles31-runtime-gather' if gles_runtime_gather else
                                   '--gles31-compute-textures-i' if gles_compute_i else
+                                  '--gles31-compute-textures-f' if gles_compute_f else
                                   '--gles31-compute-textures' if gles_compute else '--gles31-combined-textures')
         replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut if gles_live else None,
-                           (executor, observed) if (gles_compute or gles_compute_i) else None)
+                           (executor, observed) if (gles_compute or gles_compute_i or gles_compute_f) else None)
         return
     if rendered_samples:
         replay_rendered(gpu, source, directory, image, timeout, executor, identities, sample_observed,
@@ -407,6 +409,9 @@ def main():
     cases.add_argument('--public-gles31-compute-i-preflight', dest='gles_preflight', action='store_const',
                        const='--gles31-compute-textures-i',
                        help='check protected RGB32I buffer submission through glDispatchCompute')
+    cases.add_argument('--public-gles31-compute-f-preflight', dest='gles_preflight', action='store_const',
+                       const='--gles31-compute-textures-f',
+                       help='check protected RGB32F buffer submission through glDispatchCompute')
     cases.add_argument('--public-gles31-compute-preflight', dest='gles_preflight', action='store_const',
                        const='--gles31-compute-textures',
                        help='check protected buffer and gather submission through glDispatchCompute')
@@ -414,6 +419,8 @@ def main():
                        help='replay default GLES 3.1 compute buffer and gather sampling on the shared model')
     cases.add_argument('--public-gles31-compute-i', action='store_true',
                        help='replay default GLES 3.1 signed RGB32I compute buffer sampling on the shared model')
+    cases.add_argument('--public-gles31-compute-f', action='store_true',
+                       help='replay default GLES 3.1 floating-point RGB32F compute buffer sampling on the shared model')
     cases.add_argument('--public-gles31-textures', action='store_true',
                        help='replay public GLES 3.1 buffer, multisample and gather textures on the shared model')
     cases.add_argument('--public-gles31-sampler-array', action='store_true',
@@ -435,7 +442,8 @@ def main():
              [INTEGER_MINMAX_CASE] if args.integer_minmax else
              [INTEGER_ABS_SIGN_CASE] if args.integer_abs_sign else
              args.case or ([] if (args.rendered_attachment or args.gpu_indirect_draw or args.gles_preflight or
-                                  args.public_gles31_textures or args.public_gles31_compute or args.public_gles31_compute_i)
+                                  args.public_gles31_textures or args.public_gles31_compute or
+                                  args.public_gles31_compute_i or args.public_gles31_compute_f)
                            else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
     indirect = args.gpu_indirect_draw or []
@@ -473,7 +481,8 @@ def main():
                    gles_compute=args.public_gles31_compute,
                    gles_sampler_array=args.public_gles31_sampler_array,
                    gles_runtime_gather=args.public_gles31_runtime_gather,
-                   gles_compute_i=args.public_gles31_compute_i)
+                   gles_compute_i=args.public_gles31_compute_i,
+                   gles_compute_f=args.public_gles31_compute_f)
     except CleanupIncomplete:
         preserve = True
         print(f'Live consumers could not be excluded. Inputs remain at {directory}', file=sys.stderr)
