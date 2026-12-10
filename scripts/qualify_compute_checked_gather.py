@@ -77,7 +77,7 @@ def producer(gpu, source, directory, image, name, timeout, case, profile_wire, p
 
 def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=(), indirect_layouts=(),
            public_gl_indirect=False, *, gles_preflight=None, gles_live=False, gles_compute=False,
-           gles_sampler_array=False):
+           gles_sampler_array=False, gles_runtime_gather=False):
     build = dut / 'verilator'
     sample_executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     generation = strict_json(regular(build / 'generation.json'))
@@ -120,6 +120,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
         identities[directory / name] = digest(directory / name)
     if gles_preflight or gles_live or gles_compute:
         mode = gles_preflight or ('--gles31-sampler-array' if gles_sampler_array else
+                                  '--gles31-runtime-gather' if gles_runtime_gather else
                                   '--gles31-compute-textures' if gles_compute else '--gles31-combined-textures')
         replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut if gles_live else None,
                            (executor, observed) if gles_compute else None)
@@ -161,8 +162,9 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             atomic(bridge, json.dumps(container + executable + [
                 '{ipc}/profile.bin', '/replay/attachment-profile.bin', '{ipc}']).encode() + b'\n')
             build = dut / 'verilator'
-            controller_mode = ('--public-gles31-sampler-array' if mode == '--gles31-sampler-array'
-                               else '--public-gles31-combined-textures')
+            controller_mode = ('--public-gles31-sampler-array' if mode == '--gles31-sampler-array' else
+                               '--public-gles31-runtime-gather' if mode == '--gles31-runtime-gather' else
+                               '--public-gles31-combined-textures')
             sample_replay([controller_mode, '--executor',
                            str(build / 'model/native_product_driver'), '--executor-qualification',
                            str(build / 'executor.json'), '--joint-verilator-rtl', str(dut / 'rtl'),
@@ -410,6 +412,8 @@ def main():
                        help='replay public GLES 3.1 buffer, multisample and gather textures on the shared model')
     cases.add_argument('--public-gles31-sampler-array', action='store_true',
                        help='replay a dynamically indexed public GLES 3.1 sampler array on the shared model')
+    cases.add_argument('--public-gles31-runtime-gather', action='store_true',
+                       help='replay runtime and independent public GLES 3.1 gather offsets on the shared model')
     cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
                        help='produce and consume the original indirect draw buffer on one DUT')
     parser.add_argument('--public-gl-indirect', action='store_true',
@@ -458,9 +462,11 @@ def main():
             replay(gpu, source, directory, dut, image, args.timeout, cases,
                    rendered_samples=rendered, indirect_layouts=indirect, public_gl_indirect=args.public_gl_indirect,
                    gles_preflight=args.gles_preflight,
-                   gles_live=(args.public_gles31_textures or args.public_gles31_sampler_array),
+                   gles_live=(args.public_gles31_textures or args.public_gles31_sampler_array or
+                              args.public_gles31_runtime_gather),
                    gles_compute=args.public_gles31_compute,
-                   gles_sampler_array=args.public_gles31_sampler_array)
+                   gles_sampler_array=args.public_gles31_sampler_array,
+                   gles_runtime_gather=args.public_gles31_runtime_gather)
     except CleanupIncomplete:
         preserve = True
         print(f'Live consumers could not be excluded. Inputs remain at {directory}', file=sys.stderr)
