@@ -372,6 +372,9 @@ def main():
     cases.add_argument('--public-gles31-textures-preflight', dest='gles_preflight', action='store_const',
                        const='--gles31-combined-textures',
                        help='submit a combined texture draw through default GLES 3.1')
+    cases.add_argument('--public-gles31-compute-preflight', dest='gles_preflight', action='store_const',
+                       const='--gles31-compute-textures',
+                       help='check protected buffer and gather submission through glDispatchCompute')
     cases.add_argument('--public-gles31-textures', action='store_true',
                        help='replay public GLES 3.1 buffer, multisample and gather textures on the shared model')
     cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
