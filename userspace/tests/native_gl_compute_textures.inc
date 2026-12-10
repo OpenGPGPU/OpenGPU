@@ -4,6 +4,7 @@ static struct {
     unsigned handles[OPENGPU_MAX_RESOURCE_BINDINGS + 1];
     unsigned buffer, gather, output;
     bool buffer_signed;
+    bool buffer_float;
     bool owned[ARRAY_SIZE(bos)];
 } public_compute;
 
@@ -53,7 +54,8 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         const struct drm_opengpu_compute_texture_view *buffer = &views[0].view;
         const struct drm_opengpu_compute_texture_view *gather = &views[1].view;
         assert(views[0].unit == 0 && buffer->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER &&
-               (public_compute.buffer_signed ? buffer->format == OPENGPU_TEXTURE_FORMAT_RGB32I :
+               (public_compute.buffer_float ? buffer->format == OPENGPU_TEXTURE_FORMAT_RGB32F :
+                public_compute.buffer_signed ? buffer->format == OPENGPU_TEXTURE_FORMAT_RGB32I :
                 buffer->format == OPENGPU_TEXTURE_FORMAT_RGB32UI) && buffer->buffer_texels == SAMPLE_BUFFER_TEXELS &&
                buffer->levels[0].offset == SAMPLE_BUFFER_OFFSET && buffer->levels[0].buffer_bytes == SAMPLE_BUFFER_BYTES &&
                views[1].unit == 1 && gather->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D &&
@@ -85,9 +87,9 @@ static int public_compute_texture_wait(unsigned handle, int *result)
         const int length = snprintf(path, sizeof(path), "%s/gather-input.json", public_compute.directory);
         assert(length > 0 && (size_t)length < sizeof(path));
         FILE *metadata = fopen(path, "wx");
-        assert(metadata && fprintf(metadata, "{\"physical\":%llu,\"bytes\":%llu,\"signed\":%d}\n",
+        assert(metadata && fprintf(metadata, "{\"physical\":%llu,\"bytes\":%llu,\"signed\":%d,\"float\":%d}\n",
                                    (unsigned long long)physical, (unsigned long long)bytes,
-                                   public_compute.buffer_signed) > 0 &&
+                                   public_compute.buffer_signed, public_compute.buffer_float) > 0 &&
                !fclose(metadata));
         native_rendered_compute_capture(rendered_compute.host, public_compute.directory,
                                         public_compute.buffer, public_compute.output, 1);
@@ -136,9 +138,10 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         "void main(){uint lane=gl_LocalInvocationID.x; int count=textureSize(bufferView);"
         "%s value=texelFetch(bufferView,int(lane&1u)*(count-1)).r;"
         "uvec4 gathered=textureGatherOffset(gatherView,vec2(0.5),ivec2(0));"
-        "pixels[lane]=uvec4(uint(value),uint(count),gathered.xy);}",
-        public_compute.buffer_signed ? "isampler" : "usampler",
-        public_compute.buffer_signed ? "int" : "uint");
+        "pixels[lane]=uvec4(%s,uint(count),gathered.xy);}",
+        public_compute.buffer_float ? "sampler" : public_compute.buffer_signed ? "isampler" : "usampler",
+        public_compute.buffer_float ? "float" : public_compute.buffer_signed ? "int" : "uint",
+        public_compute.buffer_float ? "floatBitsToUint(value)" : "uint(value)");
     assert(source_length > 0 && (size_t)source_length < sizeof(source_buffer));
     const char *source = source_buffer;
     const GLuint program = glCreateProgram(), shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
@@ -163,12 +166,15 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, data[0]);
     glBindBuffer(GL_TEXTURE_BUFFER_OES, data[1]);
     glBufferData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES, NULL, GL_STATIC_DRAW);
-    const GLuint first[] = {11, 0, 0}, last[] = {37, 0, 0};
+    const GLuint first[] = {public_compute.buffer_float ? 0x41300000u : 11, 0, 0};
+    /* 0x41300000 is the bit pattern of 11.0f; 0x42140000 is 37.0f. */
+    const GLuint last[] = {public_compute.buffer_float ? 0x42140000u : 37, 0, 0};
     glBufferSubData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET, sizeof(first), first);
     glBufferSubData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES - sizeof(last), sizeof(last), last);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_BUFFER_OES, textures[0]);
-    tex_buffer_range(GL_TEXTURE_BUFFER_OES, public_compute.buffer_signed ? GL_RGB32I : GL_RGB32UI,
+    tex_buffer_range(GL_TEXTURE_BUFFER_OES, public_compute.buffer_float ? GL_RGB32F :
+                     public_compute.buffer_signed ? GL_RGB32I : GL_RGB32UI,
                      data[1], SAMPLE_BUFFER_OFFSET, SAMPLE_BUFFER_BYTES);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, textures[1]);
@@ -197,8 +203,10 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         assert(mapped && glGetError() == GL_NO_ERROR);
         memcpy(words, mapped, sizeof(words));
         unmap_buffer(GL_SHADER_STORAGE_BUFFER);
-        const GLuint expected[16] = {11, 65536, 27, 43, 37, 65536, 27, 43,
-                                     11, 65536, 27, 43, 37, 65536, 27, 43};
+        const GLuint expected[16] = {public_compute.buffer_float ? 0x41300000u : 11, 65536, 27, 43,
+                                     public_compute.buffer_float ? 0x42140000u : 37, 65536, 27, 43,
+                                     public_compute.buffer_float ? 0x41300000u : 11, 65536, 27, 43,
+                                     public_compute.buffer_float ? 0x42140000u : 37, 65536, 27, 43};
         assert(glGetError() == GL_NO_ERROR && !memcmp(words, expected, sizeof(words)));
         puts("Default GLES 3.1 compute SSBO read back through the public API.");
         fflush(stdout);
@@ -213,11 +221,20 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
 static int public_compute_textures(const char *graphics_profile, const char *compute_profile, const char *directory)
 {
     public_compute.buffer_signed = false;
+    public_compute.buffer_float = false;
     return public_compute_textures_impl(graphics_profile, compute_profile, directory);
 }
 
 static int public_compute_textures_i(const char *graphics_profile, const char *compute_profile, const char *directory)
 {
     public_compute.buffer_signed = true;
+    public_compute.buffer_float = false;
+    return public_compute_textures_impl(graphics_profile, compute_profile, directory);
+}
+
+static int public_compute_textures_f(const char *graphics_profile, const char *compute_profile, const char *directory)
+{
+    public_compute.buffer_signed = false;
+    public_compute.buffer_float = true;
     return public_compute_textures_impl(graphics_profile, compute_profile, directory);
 }

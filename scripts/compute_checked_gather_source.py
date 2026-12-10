@@ -387,12 +387,16 @@ def public_gles31_ready(memory, description, data, profile):
             (root, context, description['texturePhysical']) and
             table[:8] == (0x47585202, 128, 1, context, 0, 0, 2, 2) and table[18:21] == (3, 128, 0),
             'default GLES compute changed its protected sampler table')
-    for slot, (target, image_format) in enumerate(((5, 44 if description['gather'].get('signed') else 45), (0, 22))):
+    gather_float = bool(description['gather'].get('float'))
+    gather_signed = bool(description['gather'].get('signed'))
+    for slot, (target, image_format) in enumerate(
+            ((5, 33 if gather_float else 44 if gather_signed else 45), (0, 22))):
         binding = words(table[8] + slot * 64, 16)
         image = words(table[11] + slot * 128, 32)
         level = words(image[19], 32)
         require(binding[:12] == (0x47584202, 64, 1, context, 0, 0, 2, slot, slot, slot,
-                                 2 if slot == 0 and description['gather'].get('signed') else 1, target) and
+                                 0 if slot == 0 and gather_float else
+                                 2 if slot == 0 and gather_signed else 1, target) and
                 image[:9] == (0x47584901, 128, 1, context, 0, 0, slot, target, image_format) and
                 level[:9] == (0x47584c01, 128, 1, context, 0, 0, 0, target, 0),
                 'default GLES compute changed a source format, target or slot')
@@ -405,9 +409,9 @@ def public_gles31_ready(memory, description, data, profile):
                     level[24:28] == (BUFFER_RANGE_STRIDE, BUFFER_RANGE_TEXELS, BUFFER_RANGE_BYTES, 0) and
                     all(translate(memory, satp, address, 15) == first + address - base
                         for address in (base, *pages, base + BUFFER_RANGE_BYTES - 1)) and
-                    memory.read(first, 12) == struct.pack('<3I', 11, 0, 0) and
-                    memory.read(last, 12) == struct.pack('<3I', 37, 0, 0),
-                    'default GLES compute lost the cross-page RGB32UI range')
+                    memory.read(first, 12) == struct.pack('<3I', 0x41300000 if gather_float else 11, 0, 0) and
+                    memory.read(last, 12) == struct.pack('<3I', 0x42140000 if gather_float else 37, 0, 0),
+                    'default GLES compute lost the cross-page buffer range')
         else:
             pitch = level[17]
             require(level[13:17] == (2, 2, 1, 1) and pitch in (8, 64) and level[24] == 4 and
@@ -419,5 +423,6 @@ def public_gles31_ready(memory, description, data, profile):
 
 
 def verify_public_gles31(initial, returned, description):
-    expected = b''.join(struct.pack('<4I', value, BUFFER_RANGE_TEXELS, 27, 43) for value in (11, 37, 11, 37))
+    values = ((0x41300000, 0x42140000) * 2 if description['gather'].get('float') else (11, 37, 11, 37))
+    expected = b''.join(struct.pack('<4I', value, BUFFER_RANGE_TEXELS, 27, 43) for value in values)
     verify_byte_changes(initial, returned, [(description['outputPhysical'], expected)])
