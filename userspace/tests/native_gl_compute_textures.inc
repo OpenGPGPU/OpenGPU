@@ -5,6 +5,7 @@ static struct {
     unsigned buffer, gather, output;
     bool buffer_signed;
     bool buffer_float;
+    bool border;
     bool owned[ARRAY_SIZE(bos)];
 } public_compute;
 
@@ -47,19 +48,37 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         assert(rendered_compute.context && launch->context_id == rendered_compute.context &&
                !rendered_compute.syncobj && launch->out_syncobj &&
                !memcmp(launch->grid, grid, sizeof(grid)) && !memcmp(launch->local, local, sizeof(local)) &&
-               submit->version == OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION && submit->view_count == 2 &&
+               (public_compute.border ? submit->version == OPENGPU_COMPUTE_TEXTURE_BORDER_VERSION :
+                submit->version == OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION) && submit->view_count == 2 &&
                submit->bindings[0].slot && (submit->bindings[0].access & OPENGPU_COMPUTE_STORAGE_WRITE) &&
                !submit->bindings[1].slot && !submit->bindings[2].slot && !submit->bindings[3].slot);
-        const struct drm_opengpu_compute_checked_texture_view *views = (const void *)(uintptr_t)submit->views;
-        const struct drm_opengpu_compute_texture_view *buffer = &views[0].view;
-        const struct drm_opengpu_compute_texture_view *gather = &views[1].view;
-        assert(views[0].unit == 0 && buffer->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER &&
+        const unsigned entry_stride = public_compute.border ?
+            sizeof(struct drm_opengpu_compute_checked_texture_border_view) :
+            sizeof(struct drm_opengpu_compute_checked_texture_view);
+        const char *entries = (const char *)(uintptr_t)submit->views;
+        const struct drm_opengpu_compute_checked_texture_view *first = (const void *)entries;
+        const struct drm_opengpu_compute_checked_texture_view *second = (const void *)(entries + entry_stride);
+        const struct drm_opengpu_compute_texture_view *buffer = &first->view;
+        const struct drm_opengpu_compute_texture_view *gather = &second->view;
+        assert(first->unit == 0 && buffer->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_BUFFER &&
                (public_compute.buffer_float ? buffer->format == OPENGPU_TEXTURE_FORMAT_RGB32F :
                 public_compute.buffer_signed ? buffer->format == OPENGPU_TEXTURE_FORMAT_RGB32I :
                 buffer->format == OPENGPU_TEXTURE_FORMAT_RGB32UI) && buffer->buffer_texels == SAMPLE_BUFFER_TEXELS &&
                buffer->levels[0].offset == SAMPLE_BUFFER_OFFSET && buffer->levels[0].buffer_bytes == SAMPLE_BUFFER_BYTES &&
-               views[1].unit == 1 && gather->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D &&
+               second->unit == 1 && gather->target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D &&
                gather->format == OPENGPU_TEXTURE_FORMAT_RGBA8UI && gather->width == 2 && gather->height == 2);
+        if (public_compute.border) {
+            const struct drm_opengpu_compute_checked_texture_border_view *border_views =
+                (const void *)(uintptr_t)submit->views;
+            const uint32_t border_color[4] = {77, 88, 99, 111};
+            const uint32_t zero_color[4] = {0};
+            assert(!border_views[0].border.flags &&
+                   !memcmp(border_views[0].border.color_int, zero_color, sizeof(zero_color)) &&
+                   !memcmp(border_views[0].border.color_float, zero_color, sizeof(zero_color)) &&
+                   (border_views[1].border.flags & OPENGPU_COMPUTE_TEXTURE_HAS_BORDER_COLOR) &&
+                   !memcmp(border_views[1].border.color_int, border_color, sizeof(border_color)) &&
+                   !memcmp(border_views[1].border.color_float, zero_color, sizeof(zero_color)));
+        }
         assert(buffer->slot < ARRAY_SIZE(public_compute.handles) &&
                gather->slot < ARRAY_SIZE(public_compute.handles) &&
                submit->bindings[0].slot < ARRAY_SIZE(public_compute.handles));
@@ -87,9 +106,10 @@ static int public_compute_texture_wait(unsigned handle, int *result)
         const int length = snprintf(path, sizeof(path), "%s/gather-input.json", public_compute.directory);
         assert(length > 0 && (size_t)length < sizeof(path));
         FILE *metadata = fopen(path, "wx");
-        assert(metadata && fprintf(metadata, "{\"physical\":%llu,\"bytes\":%llu,\"signed\":%d,\"float\":%d}\n",
+        assert(metadata && fprintf(metadata, "{\"physical\":%llu,\"bytes\":%llu,\"signed\":%d,\"float\":%d,\"border\":%d}\n",
                                    (unsigned long long)physical, (unsigned long long)bytes,
-                                   public_compute.buffer_signed, public_compute.buffer_float) > 0 &&
+                                   public_compute.buffer_signed, public_compute.buffer_float,
+                                   public_compute.border) > 0 &&
                !fclose(metadata));
         native_rendered_compute_capture(rendered_compute.host, public_compute.directory,
                                         public_compute.buffer, public_compute.output, 1);
@@ -137,10 +157,11 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         "layout(std430,binding=0) writeonly buffer Output { uvec4 pixels[]; };"
         "void main(){uint lane=gl_LocalInvocationID.x; int count=textureSize(bufferView);"
         "%s value=texelFetch(bufferView,int(lane&1u)*(count-1)).r;"
-        "uvec4 gathered=textureGatherOffset(gatherView,vec2(0.5),ivec2(0));"
+        "uvec4 gathered=textureGatherOffset(gatherView,vec2(0.5),ivec2(%d));"
         "pixels[lane]=uvec4(%s,uint(count),gathered.xy);}",
         public_compute.buffer_float ? "sampler" : public_compute.buffer_signed ? "isampler" : "usampler",
         public_compute.buffer_float ? "float" : public_compute.buffer_signed ? "int" : "uint",
+        public_compute.border ? 2 : 0,
         public_compute.buffer_float ? "floatBitsToUint(value)" : "uint(value)");
     assert(source_length > 0 && (size_t)source_length < sizeof(source_buffer));
     const char *source = source_buffer;
@@ -182,6 +203,15 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8UI, 2, 2, 0, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, pixels);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    if (public_compute.border) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+        const PFNGLTEXPARAMETERIUIVEXTPROC set_uint =
+            (PFNGLTEXPARAMETERIUIVEXTPROC)_glapi_get_proc_address("glTexParameterIuivEXT");
+        const GLuint border_color[4] = {77, 88, 99, 111};
+        assert(set_uint);
+        set_uint(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border_color);
+    }
     assert(glGetError() == GL_NO_ERROR);
     dispatch(1, 1, 1);
     glFinish();
@@ -203,10 +233,12 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         assert(mapped && glGetError() == GL_NO_ERROR);
         memcpy(words, mapped, sizeof(words));
         unmap_buffer(GL_SHADER_STORAGE_BUFFER);
-        const GLuint expected[16] = {public_compute.buffer_float ? 0x41300000u : 11, 65536, 27, 43,
-                                     public_compute.buffer_float ? 0x42140000u : 37, 65536, 27, 43,
-                                     public_compute.buffer_float ? 0x41300000u : 11, 65536, 27, 43,
-                                     public_compute.buffer_float ? 0x42140000u : 37, 65536, 27, 43};
+        const GLuint gathered_first = public_compute.border ? 77 : 27;
+        const GLuint gathered_second = public_compute.border ? 77 : 43;
+        const GLuint expected[16] = {public_compute.buffer_float ? 0x41300000u : 11, 65536, gathered_first, gathered_second,
+                                     public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second,
+                                     public_compute.buffer_float ? 0x41300000u : 11, 65536, gathered_first, gathered_second,
+                                     public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second};
         assert(glGetError() == GL_NO_ERROR && !memcmp(words, expected, sizeof(words)));
         puts("Default GLES 3.1 compute SSBO read back through the public API.");
         fflush(stdout);
@@ -222,6 +254,7 @@ static int public_compute_textures(const char *graphics_profile, const char *com
 {
     public_compute.buffer_signed = false;
     public_compute.buffer_float = false;
+    public_compute.border = false;
     return public_compute_textures_impl(graphics_profile, compute_profile, directory);
 }
 
@@ -229,6 +262,7 @@ static int public_compute_textures_i(const char *graphics_profile, const char *c
 {
     public_compute.buffer_signed = true;
     public_compute.buffer_float = false;
+    public_compute.border = false;
     return public_compute_textures_impl(graphics_profile, compute_profile, directory);
 }
 
@@ -236,5 +270,14 @@ static int public_compute_textures_f(const char *graphics_profile, const char *c
 {
     public_compute.buffer_signed = false;
     public_compute.buffer_float = true;
+    public_compute.border = false;
+    return public_compute_textures_impl(graphics_profile, compute_profile, directory);
+}
+
+static int public_compute_textures_border(const char *graphics_profile, const char *compute_profile, const char *directory)
+{
+    public_compute.buffer_signed = false;
+    public_compute.buffer_float = false;
+    public_compute.border = true;
     return public_compute_textures_impl(graphics_profile, compute_profile, directory);
 }
