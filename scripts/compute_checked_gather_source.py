@@ -389,12 +389,14 @@ def public_gles31_ready(memory, description, data, profile):
             'default GLES compute changed its protected sampler table')
     gather_float = bool(description['gather'].get('float'))
     gather_signed = bool(description['gather'].get('signed'))
+    gather_border = bool(description['gather'].get('border'))
     for slot, (target, image_format) in enumerate(
             ((5, 33 if gather_float else 44 if gather_signed else 45), (0, 22))):
         binding = words(table[8] + slot * 64, 16)
         image = words(table[11] + slot * 128, 32)
         level = words(image[19], 32)
-        require(binding[:12] == (0x47584202, 64, 1, context, 0, 0, 2, slot, slot, slot,
+        require(binding[:12] == (0x47584202, 64, 1, context, 0, 0, 2, slot, slot,
+                                 slot * 2 if gather_border else slot,
                                  0 if slot == 0 and gather_float else
                                  2 if slot == 0 and gather_signed else 1, target) and
                 image[:9] == (0x47584901, 128, 1, context, 0, 0, slot, target, image_format) and
@@ -413,6 +415,12 @@ def public_gles31_ready(memory, description, data, profile):
                     memory.read(last, 12) == struct.pack('<3I', 0x42140000 if gather_float else 37, 0, 0),
                     'default GLES compute lost the cross-page buffer range')
         else:
+            if gather_border:
+                sampler = words(table[14] + slot * 128, 32)
+                require(sampler[:7] == (0x47585302, 128, 1, context, 0, 0, 2) and
+                        sampler[9:12] == (3, 3, 0) and
+                        sampler[16:32] == (0, 0, 0, 0, 77, 88, 99, 111, 0, 0, 0, 0, 0, 0, 0, 0),
+                        'default GLES compute lost the integer border color or clamp-to-border wrap')
             pitch = level[17]
             require(level[13:17] == (2, 2, 1, 1) and pitch in (8, 64) and level[24] == 4 and
                     translate(memory, satp, base, 15) == gather[0] and
@@ -424,5 +432,6 @@ def public_gles31_ready(memory, description, data, profile):
 
 def verify_public_gles31(initial, returned, description):
     values = ((0x41300000, 0x42140000) * 2 if description['gather'].get('float') else (11, 37, 11, 37))
-    expected = b''.join(struct.pack('<4I', value, BUFFER_RANGE_TEXELS, 27, 43) for value in values)
+    gathered = (77, 77) if description['gather'].get('border') else (27, 43)
+    expected = b''.join(struct.pack('<4I', value, BUFFER_RANGE_TEXELS, *gathered) for value in values)
     verify_byte_changes(initial, returned, [(description['outputPhysical'], expected)])
