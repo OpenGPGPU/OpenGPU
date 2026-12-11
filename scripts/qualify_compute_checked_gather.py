@@ -79,7 +79,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
            public_gl_indirect=False, *, gles_preflight=None, gles_live=False, gles_compute=False,
            gles_sampler_array=False, gles_runtime_gather=False, gles_compute_i=False, gles_compute_f=False,
            gles_compute_border=False, gles_compute_msaa=False, gles_multisample_texture=False,
-           gles_cube_texture=False, gles_cube_array_texture=False):
+           gles_cube_texture=False, gles_cube_array_texture=False, gles_scissor_draw=False):
     build = dut / 'verilator'
     sample_executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     generation = strict_json(regular(build / 'generation.json'))
@@ -108,7 +108,8 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     profiles = {'profile.bin': wire}
     combined_profile = bool(rendered_samples or indirect_layouts or gles_preflight or gles_live or gles_compute or
                             gles_compute_i or gles_compute_f or gles_compute_border or gles_compute_msaa or
-                            gles_multisample_texture or gles_cube_texture or gles_cube_array_texture)
+                            gles_multisample_texture or gles_cube_texture or gles_cube_array_texture or
+                            gles_scissor_draw)
     if combined_profile or any(case in CHECKED_GATHER_ATTACHMENT_CASES for case in cases):
         sample_profile = directory / 'sample-profile.json'
         subprocess.run([sample_executor, '--probe-sample-profile', sample_profile], check=True, timeout=180)
@@ -123,12 +124,14 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
         atomic(directory / name, profile)
         identities[directory / name] = digest(directory / name)
     if gles_preflight or gles_live or gles_compute or gles_compute_i or gles_compute_f or gles_compute_border or \
-            gles_compute_msaa or gles_multisample_texture or gles_cube_texture or gles_cube_array_texture:
+            gles_compute_msaa or gles_multisample_texture or gles_cube_texture or gles_cube_array_texture or \
+            gles_scissor_draw:
         mode = gles_preflight or ('--gles31-sampler-array' if gles_sampler_array else
                                   '--gles31-runtime-gather' if gles_runtime_gather else
                                   '--gles31-multisample-texture-fetch' if gles_multisample_texture else
                                   '--gles31-cube-texture-fetch' if gles_cube_texture else
                                   '--gles31-cube-array-texture-fetch' if gles_cube_array_texture else
+                                  '--gles31-scissor-draw' if gles_scissor_draw else
                                   '--gles31-compute-textures-i' if gles_compute_i else
                                   '--gles31-compute-textures-f' if gles_compute_f else
                                   '--gles31-compute-textures-border' if gles_compute_border else
@@ -183,6 +186,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                                if mode == '--gles31-cube-texture-fetch' else
                                '--public-gles31-cube-array-texture-fetch'
                                if mode == '--gles31-cube-array-texture-fetch' else
+                               '--public-gles31-scissor-draw'
+                               if mode == '--gles31-scissor-draw' else
                                '--public-gles31-combined-textures')
             sample_replay([controller_mode, '--executor',
                            str(build / 'model/native_product_driver'), '--executor-qualification',
@@ -477,6 +482,11 @@ def main():
                        help='query resource limits through default GLES 3.1')
     cases.add_argument('--public-gles31-cube-array-texture-fetch', action='store_true',
                        help='replay a public GLES 3.1 samplerCubeArray texture fetch on the shared model')
+    cases.add_argument('--public-gles31-scissor-draw-preflight', dest='gles_preflight',
+                       action='store_const', const='--gles31-scissor-draw',
+                       help='submit a scissored draw through default GLES 3.1')
+    cases.add_argument('--public-gles31-scissor-draw', action='store_true',
+                       help='replay a public GLES 3.1 scissored draw on the shared model')
     cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
                        help='produce and consume the original indirect draw buffer on one DUT')
     parser.add_argument('--public-gl-indirect', action='store_true',
@@ -497,7 +507,8 @@ def main():
                                   args.public_gles31_compute_border or args.public_gles31_compute_msaa or
                                   args.public_gles31_multisample_texture_fetch or
                                   args.public_gles31_cube_texture_fetch or
-                                  args.public_gles31_cube_array_texture_fetch)
+                                  args.public_gles31_cube_array_texture_fetch or
+                                  args.public_gles31_scissor_draw)
                            else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
     indirect = args.gpu_indirect_draw or []
@@ -533,7 +544,8 @@ def main():
                    gles_live=(args.public_gles31_textures or args.public_gles31_sampler_array or
                               args.public_gles31_runtime_gather or args.public_gles31_multisample_texture_fetch or
                               args.public_gles31_cube_texture_fetch or
-                              args.public_gles31_cube_array_texture_fetch),
+                              args.public_gles31_cube_array_texture_fetch or
+                              args.public_gles31_scissor_draw),
                    gles_compute=args.public_gles31_compute,
                    gles_sampler_array=args.public_gles31_sampler_array,
                    gles_runtime_gather=args.public_gles31_runtime_gather,
@@ -543,7 +555,8 @@ def main():
                    gles_compute_msaa=args.public_gles31_compute_msaa,
                    gles_multisample_texture=args.public_gles31_multisample_texture_fetch,
                    gles_cube_texture=args.public_gles31_cube_texture_fetch,
-                   gles_cube_array_texture=args.public_gles31_cube_array_texture_fetch)
+                   gles_cube_array_texture=args.public_gles31_cube_array_texture_fetch,
+                   gles_scissor_draw=args.public_gles31_scissor_draw)
     except CleanupIncomplete:
         preserve = True
         print(f'Live consumers could not be excluded. Inputs remain at {directory}', file=sys.stderr)
