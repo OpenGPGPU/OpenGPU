@@ -6448,6 +6448,13 @@ static void draw_vbo(struct pipe_context *pipe,
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     if (info->mode == PIPE_PRIM_PATCHES) {
         body = draw_joint_patches;
+    } else if (ctx->joint_stages[PIPE_SHADER_GEOMETRY] &&
+               ctx->joint_stages[PIPE_SHADER_TESS_CTRL] &&
+               ctx->joint_stages[PIPE_SHADER_TESS_EVAL]) {
+        /* Ordinary draws with a bound geometry stage (and passthrough
+         * tessellation) go through the joint five-stage submission
+         * instead of the sample path, which rejects GS-bound contexts. */
+        body = draw_joint_patches;
     } else if (ctx->joint_feedback_error || (ctx->joint_target_count &&
         !opengpu_screen_vertex_feedback(pipe->screen))) {
         reject("ordinary stream output requires protected vertex feedback");

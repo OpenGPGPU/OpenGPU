@@ -12,7 +12,8 @@ from apply_mesa_gles_uniform_patch import (
     DEPTH_CUBE_PATCH, DEPTH_CUBE_POSTIMAGE, ES_TEXTURE_FORMATS_PATCH, ES_TEXTURE_FORMATS_POSTIMAGE,
     ES_VERTEX_FEEDBACK_PATCH, ES_VERTEX_FEEDBACK_POSTIMAGE,
     ES_GPU_SHADER5_PATCH, ES_GPU_SHADER5_POSTIMAGE, ES_CUBE_ARRAY_PATCH, ES_CUBE_ARRAY_POSTIMAGE,
-    ES_GEOMETRY_SHADER_PATCH, ES_GEOMETRY_SHADER_POSTIMAGE,
+    ES_GEOMETRY_SHADER_PATCH, ES_GEOMETRY_SHADER_POSTIMAGE, ES_TESSELLATION_SHADER_PATCH,
+    ES_TESSELLATION_SHADER_POSTIMAGE,
     OCCLUSION_QUERY_PATCH, OCCLUSION_QUERY_POSTIMAGE,
     PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH, SAMPLE_SHADING_POSTIMAGE,
     OVERLAY_SOURCES, QUERY_OBJECT, QUERY_POSTIMAGE, SOURCES, STATE_TRACKER, TEXTURE_OBJECT, TEXTURE_POSTIMAGE,
@@ -76,6 +77,7 @@ def main():
     context = mesa / STATE_TRACKER / "st_context.c"
     reverse = ["patch", "-p1", "--batch", "--fuzz=0", "--no-backup-if-mismatch", "--reverse",
                "--directory", str(mesa), "--input"]
+    run([*reverse, str(ES_TESSELLATION_SHADER_PATCH)])
     run([*reverse, str(ES_GEOMETRY_SHADER_PATCH)])
     run([*reverse, str(ES_CUBE_ARRAY_PATCH)])
     run([*reverse, str(ES_GPU_SHADER5_PATCH)])
@@ -84,6 +86,7 @@ def main():
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == DEPTH_CUBE_POSTIMAGE
     run(stage)
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
+    run([*reverse, str(ES_TESSELLATION_SHADER_PATCH)])
     run([*reverse, str(ES_GEOMETRY_SHADER_PATCH)])
     run([*reverse, str(ES_CUBE_ARRAY_PATCH)])
     run([*reverse, str(ES_GPU_SHADER5_PATCH)])
@@ -98,6 +101,7 @@ def main():
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
     run([*reverse, str(CONTEXT_SAMPLE_SHADING_PATCH)])
     assert hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE
+    run([*reverse, str(ES_TESSELLATION_SHADER_PATCH)])
     run([*reverse, str(ES_GEOMETRY_SHADER_PATCH)])
     run([*reverse, str(ES_CUBE_ARRAY_PATCH)])
     run([*reverse, str(ES_GPU_SHADER5_PATCH)])
@@ -112,6 +116,7 @@ def main():
     run(stage)
     assert hashlib.sha256(context.read_bytes()).hexdigest() == SOURCES["st_context.c"][1]
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
+    run([*reverse, str(ES_TESSELLATION_SHADER_PATCH)])
     run([*reverse, str(ES_GEOMETRY_SHADER_PATCH)])
     run([*reverse, str(ES_CUBE_ARRAY_PATCH)])
     run([*reverse, str(ES_GPU_SHADER5_PATCH)])

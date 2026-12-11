@@ -1,0 +1,17 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1347,6 +1347,12 @@
+    /* The compatibility profile also requires GLSLVersionCompat >= 400. */
+-   if (screen->get_shader_param(screen, PIPE_SHADER_TESS_CTRL,
+-                                PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0 &&
++   /* OpenGPU's joint geometry path implements tessellation on the
++    * ES 3.1 profile without reporting a TCS instruction budget through
++    * the Gallium shader param (which would downgrade the context).
++    * Other drivers keep the core rule.
++    */
++   if ((screen->get_shader_param(screen, PIPE_SHADER_TESS_CTRL,
++                                 PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0 ||
++        (ESSLVersion >= 310 && strcmp(screen->get_name(screen), "opengpu") == 0)) &&
+        (api != API_OPENGL_COMPAT || consts->GLSLVersionCompat >= 400)) {
+       extensions->ARB_tessellation_shader = GL_TRUE;
+    }
