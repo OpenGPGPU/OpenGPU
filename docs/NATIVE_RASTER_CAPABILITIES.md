@@ -83,6 +83,11 @@ match. The protected two-CU GJP5 Verilator host returned the GRI1 word
 tests cover the 1–64 range and granularity 1, a distinct advertised range,
 malformed records and a missing native query.
 
+The default GLES 3.1 context also reports the bounds through the public
+API: `GL_ALIASED_LINE_WIDTH_RANGE` and `GL_ALIASED_POINT_SIZE_RANGE` both
+return `[1, 64]` on the combined profile
+(`--public-gles31-raster-query-preflight`).
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
