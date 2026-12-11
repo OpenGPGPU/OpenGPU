@@ -1,0 +1,23 @@
+--- a/src/gallium/auxiliary/cso_cache/cso_context.c
++++ b/src/gallium/auxiliary/cso_cache/cso_context.c
+@@ -285,12 +285,18 @@
+    /* Enable for testing: */
+    if (0) cso_set_maximum_cache_size(&ctx->cache, 4);
+ 
++   /* OpenGPU implements geometry/tessellation on the ES 3.1 profile
++    * without reporting instruction budgets through the Gallium shader
++    * param (which would downgrade the context). Other drivers keep the
++    * core rule. */
+    if (pipe->screen->get_shader_param(pipe->screen, PIPE_SHADER_GEOMETRY,
+-                                PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0) {
++                                PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0 ||
++       !strcmp(pipe->screen->get_name(pipe->screen), "opengpu")) {
+       ctx->has_geometry_shader = TRUE;
+    }
+    if (pipe->screen->get_shader_param(pipe->screen, PIPE_SHADER_TESS_CTRL,
+-                                PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0) {
++                                PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0 ||
++       !strcmp(pipe->screen->get_name(pipe->screen), "opengpu")) {
+       ctx->has_tessellation = TRUE;
+    }
+    if (pipe->screen->get_shader_param(pipe->screen, PIPE_SHADER_COMPUTE,
