@@ -516,6 +516,15 @@ def compressed_format_texel(format_id, mip):
             cem = (9, 13)[mip - 14]
             endpoint_integers = bytes(((201, 77, 145, 201, 77, 145),
                                        (201, 77, 145, 60, 201, 77, 145, 60))[mip - 14])
+        elif mip >= 22:
+            # Public-fixture-only blocks: scaled RGBA endpoints (CEM 10).
+            # The fourth integer scales the first endpoint's RGB channels
+            # ((v*scale)>>8); zero weights select it exactly.
+            color = ((200, 76, 144, 60), (45, 90, 15, 200))[mip - 22]
+            mode_bits = 0x42
+            cem = 10
+            endpoint_integers = bytes(((201, 77, 145, 255, 60, 60),
+                                       (90, 180, 30, 128, 200, 200))[mip - 22])
         elif mip >= 20:
             # Public-fixture-only blocks: scaled luminance endpoints
             # (CEM 6). The fourth integer scales the first endpoint

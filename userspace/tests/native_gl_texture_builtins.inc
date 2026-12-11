@@ -667,11 +667,11 @@ static int public_gles_astc(const char *path, const char *directory, enum public
     assert(upload);
     GLubyte blocks[32][16] = {{0}};
     if (public_astc_block_modes) {
-        for (unsigned block = 0; block < 22; ++block)
+        for (unsigned block = 0; block < 24; ++block)
             compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, block, blocks[block]);
-        /* Block 22 has an illegal zero header. Block 23 is an HDR void extent. */
-        memcpy(blocks[23], public_astc_blocks[0], sizeof(blocks[23]));
-        blocks[23][1] |= 2;
+        /* Block 24 has an illegal zero header. Block 25 is an HDR void extent. */
+        memcpy(blocks[25], public_astc_blocks[0], sizeof(blocks[25]));
+        blocks[25][1] |= 2;
     } else {
         memcpy(blocks[0], public_astc_blocks[0], sizeof(blocks[0]));
         memcpy(blocks[1], public_astc_blocks[subimage ? 0 : 1], sizeof(blocks[1]));
@@ -728,7 +728,8 @@ static int public_gles_astc(const char *path, const char *directory, enum public
              * they decode to (124,173,174,255) and (74,88,74,102); blocks
              * 16/17 use per-partition formats (CEM 12 + CEM 8); blocks
              * 18/19 use CEM 5 base/offset luminance+alpha endpoints;
-             * blocks 20/21 use CEM 6 scaled luminance endpoints.
+             * blocks 20/21 use CEM 6 scaled luminance endpoints; blocks
+             * 22/23 use CEM 10 scaled RGBA endpoints.
              * Both endpoints match per partition, so every weight decodes
              * to that partition's color. sRGB blocks decode to linear
              * light; alpha and the rejected-block magenta are unchanged. */
@@ -743,7 +744,7 @@ static int public_gles_astc(const char *path, const char *directory, enum public
                 {88, 88, 88, 255}, {124, 173, 174, 255}, {74, 88, 74, 102}, {85, 170, 136, 255},
                 {34, 221, 119, 255}, {173, 173, 173, 231}, {52, 52, 52, 90}, {200, 76, 144, 255},
             }, {
-                {45, 90, 15, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
+                {45, 90, 15, 255}, {200, 76, 144, 60}, {45, 90, 15, 200}, {255, 0, 255, 255},
                 {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
             }};
             static const GLubyte expected_srgb[3][8][4] = {{
@@ -753,7 +754,7 @@ static int public_gles_astc(const char *path, const char *directory, enum public
                 {25, 25, 25, 255}, {51, 107, 108, 255}, {17, 25, 17, 102}, {23, 103, 63, 255},
                 {4, 184, 47, 255}, {107, 107, 107, 231}, {9, 9, 9, 90}, {147, 18, 71, 255},
             }, {
-                {7, 26, 1, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
+                {7, 26, 1, 255}, {147, 18, 71, 60}, {7, 26, 1, 200}, {255, 0, 255, 255},
                 {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
             }};
             const GLubyte (*expected)[8][4] = public_astc_srgb ? expected_srgb : expected_linear;
