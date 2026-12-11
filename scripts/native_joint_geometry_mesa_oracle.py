@@ -498,7 +498,7 @@ def compressed_format_texel(format_id, mip):
             mode_bits = 0x42
             cem = 0
             endpoint_integers = bytes((color[0], color[0]))
-        elif mip >= 12:
+        elif mip >= 12 and mip < 14:
             # Public-fixture-only blocks: LDR luminance endpoints (CEM 1).
             # The two QUANT_256 integers derive both endpoints; the low
             # delta bits are zero so both endpoints match.
@@ -506,6 +506,16 @@ def compressed_format_texel(format_id, mip):
             mode_bits = 0x42
             cem = 1
             endpoint_integers = bytes(((182, 128), (98, 64))[mip - 12])
+        elif mip >= 14:
+            # Public-fixture-only blocks: HDR general blocks (CEM 9 RGB and
+            # CEM 13 RGBA). The LDR endpoint unit unpacks base/offset pairs
+            # and applies the blue contract (offset sum < 0), giving the
+            # colors below at zero weight.
+            color = ((124, 173, 174, 255), (74, 88, 74, 102))[mip - 14]
+            mode_bits = 0x42
+            cem = (9, 13)[mip - 14]
+            endpoint_integers = bytes(((201, 77, 145, 201, 77, 145),
+                                       (201, 77, 145, 60, 201, 77, 145, 60))[mip - 14])
         else:
             # Public-fixture-only blocks: two partitions sharing CEM 12.
             # With 67 color bits the endpoint integers use QUANT_16 (four
