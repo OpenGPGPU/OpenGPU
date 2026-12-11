@@ -19,6 +19,7 @@ ES_TEXTURE_FORMATS_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-texture-format
 DEPTH_CUBE_PATCH = ROOT / "scripts/patches/mesa-22.3.6-depth-cube-capability.patch"
 ES_VERTEX_FEEDBACK_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-vertex-feedback.patch"
 ES_GPU_SHADER5_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-gpu-shader5.patch"
+ES_CUBE_ARRAY_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-cube-array.patch"
 QUERY_RETIREMENT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-occlusion-query-retirement.patch"
 TEXTURE_BIND_PATCH = ROOT / "scripts/patches/mesa-22.3.6-texture-bind-target.patch"
 QUERY_OBJECT = Path("src/mesa/main/queryobj.c")
@@ -37,6 +38,7 @@ ES_TEXTURE_FORMATS_POSTIMAGE = "68c22b85037a82e847a1757db63c5884878c79f482441053
 DEPTH_CUBE_POSTIMAGE = "0be9e0972ec7684f92aebf1bf73e25ba33098aeca35cae8e1abcae7ee21bd48f"
 ES_VERTEX_FEEDBACK_POSTIMAGE = "58c94753c32649854682cf7f8346e365b7a112d443e8ae4b62a7375feba14427"
 ES_GPU_SHADER5_POSTIMAGE = "e15c171ddc81562f3e7c3090a6836f2fa96a697b734c773178a2b7b159f716c3"
+ES_CUBE_ARRAY_POSTIMAGE = "7463b9dc75dd802cc4feb400bc0ad2b04f1fe42da09adf42419fbf22975f007c"
 SOURCES = {
     "st_extensions.h": (
         "28dd91cdfa72dbfd8c9a175d63fad1273cb79080b7535e70f8dfdfcc20d83888",
@@ -52,14 +54,14 @@ SOURCES = {
     ),
     "st_extensions.c": (
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
-        ES_GPU_SHADER5_POSTIMAGE,
+        ES_CUBE_ARRAY_POSTIMAGE,
     ),
 }
 PRIOR_POSTIMAGES = {
     "st_context.c": (GLES_CONTEXT_POSTIMAGE,),
     "st_extensions.c": (GLES_EXTENSIONS_POSTIMAGE, PUBLIC_BLOCKS_POSTIMAGE, SAMPLE_SHADING_POSTIMAGE,
                         ES_SAMPLE_POSTIMAGE, OCCLUSION_QUERY_POSTIMAGE, ES_TEXTURE_FORMATS_POSTIMAGE,
-                        DEPTH_CUBE_POSTIMAGE, ES_VERTEX_FEEDBACK_POSTIMAGE),
+                        DEPTH_CUBE_POSTIMAGE, ES_VERTEX_FEEDBACK_POSTIMAGE, ES_GPU_SHADER5_POSTIMAGE),
 }
 SINGLE_FILE_PATCHES = {
     QUERY_OBJECT: (QUERY_PREIMAGE, QUERY_POSTIMAGE, QUERY_RETIREMENT_PATCH),
@@ -127,6 +129,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, ES_VERTEX_FEEDBACK_PATCH.read_text())
     if hashlib.sha256(extensions.read_bytes()).hexdigest() == ES_VERTEX_FEEDBACK_POSTIMAGE:
         apply_patch(target, ES_GPU_SHADER5_PATCH.read_text())
+    if hashlib.sha256(extensions.read_bytes()).hexdigest() == ES_GPU_SHADER5_POSTIMAGE:
+        apply_patch(target, ES_CUBE_ARRAY_PATCH.read_text())
     context = target / STATE_TRACKER / "st_context.c"
     if hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE:
         apply_patch(target, CONTEXT_SAMPLE_SHADING_PATCH.read_text())
