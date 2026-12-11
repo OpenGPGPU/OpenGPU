@@ -1916,6 +1916,40 @@ def verify_public_gles_runtime_gather_draw(initial, returned, description, progr
     return command
 
 
+def verify_public_gles31_cube_array_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                         *, owner_profile):
+    command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=1, width=4)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES cube array resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 4) and not any(binding[12:]),
+            'GLES cube array selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 4, 3, 0, 0, 2, 2, 1, 4),
+            'GLES cube array upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 3016, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 4, 0, base, base + 3016, 0,
+                           base, 2, 2, 1, 4, 64, 0) and
+            level[21] == 128 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 3016 and view['offset'] + 3016 <= size and
+            space.physical(base, 3016) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            all(space.read(base + plane * 128, 8) == bytes((20 + 10 * plane, 0, 0, 255)) * 2
+                for plane in range(24)),
+            'GLES cube array lost its original allocation or layer texels')
+    expected = b''.join(bytes((20 + 60 * layer, 0, 0, 255)) for layer in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       expected, height=1, width=4)
+    return command
+
+
 def verify_public_gles31_cube_draw(initial, returned, description, programs, capture_data, observed_profile,
                                    *, owner_profile):
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(

@@ -1,0 +1,19 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1723,9 +1723,15 @@
+       extensions->EXT_shader_integer_mix;
+ 
+    extensions->OES_texture_cube_map_array =
+       (extensions->ARB_ES3_1_compatibility || ESSLVersion >= 310) &&
+-      extensions->OES_geometry_shader &&
++      /* OpenGPU's checked texture path implements cube-array storage and
++       * sampling on ES 3.1 without geometry shaders; only the texture
++       * extension is exposed, OES_geometry_shader itself stays disabled.
++       * Other drivers keep the core rule.
++       */
++      (extensions->OES_geometry_shader ||
++       strcmp(screen->get_name(screen), "opengpu") == 0) &&
+       extensions->ARB_texture_cube_map_array;
+ 
+    extensions->OES_viewport_array =
+       (extensions->ARB_ES3_1_compatibility || ESSLVersion >= 310) &&
