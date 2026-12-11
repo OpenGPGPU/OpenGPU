@@ -472,6 +472,9 @@ def main():
     cases.add_argument('--public-gles31-raster-query-preflight', dest='gles_preflight',
                        action='store_const', const='--gles31-raster-query',
                        help='query raster ranges through default GLES 3.1')
+    cases.add_argument('--public-gles31-resource-limits-preflight', dest='gles_preflight',
+                       action='store_const', const='--gles31-resource-limits',
+                       help='query resource limits through default GLES 3.1')
     cases.add_argument('--public-gles31-cube-array-texture-fetch', action='store_true',
                        help='replay a public GLES 3.1 samplerCubeArray texture fetch on the shared model')
     cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
