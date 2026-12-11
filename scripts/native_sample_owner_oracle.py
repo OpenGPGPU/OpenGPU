@@ -1916,6 +1916,47 @@ def verify_public_gles_runtime_gather_draw(initial, returned, description, progr
     return command
 
 
+def verify_public_gles31_cube_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                   *, owner_profile):
+    command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=1, width=4)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES cube resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 2) and not any(binding[12:]),
+            'GLES cube selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 2, 3, 0, 0, 2, 2, 1, 1),
+            'GLES cube upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    faces = bytearray()
+    for face in range(6):
+        plane = bytearray(128)
+        plane[0:8] = bytes((30 + 40 * face, 0, 0, 255)) * 2
+        plane[64:72] = plane[0:8]
+        faces.extend(plane)
+    require(image[16:18] == (base + 712, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 2, 0, base, base + 712, 0,
+                           base, 2, 2, 1, 1, 64, 0) and
+            level[21] == 128 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 712 and view['offset'] + 712 <= size and
+            space.physical(base, 712) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            all(space.read(base + face * 128 + row * 64, 8) == bytes((30 + 40 * face, 0, 0, 255)) * 2
+                for face in range(6) for row in range(2)),
+            'GLES cube lost its original allocation or face texels')
+    # Direction (x*0.5, 0.25, 1) selects +Z for pixels 0,1 and +X for 2,3.
+    expected = b''.join(bytes((red, 0, 0, 255)) for red in (190, 190, 30, 30))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       expected, height=1, width=4)
+    return command
+
+
 def verify_public_gles31_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
                                           *, owner_profile):
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
