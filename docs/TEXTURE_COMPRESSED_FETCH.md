@@ -367,7 +367,7 @@ controller with `--public-gles-astc-subimage`.
 
 ## Public GLES ASTC general and rejected blocks
 
-One original 64×4 ASTC 4×4 texture contains two general LDR CEM 12 blocks
+One original 128×4 ASTC 4×4 texture contains two general LDR CEM 12 blocks
 with a 4×4 weight grid, two CEM 12 blocks with a 2×2 dual-plane weight grid
 and high-precision quantization (mode `0x71f`), two LDR RGB direct-endpoint
 blocks (CEM 8, six 8-bit endpoint integers at the QUANT_256 level), two
@@ -375,19 +375,21 @@ two-partition CEM 12 blocks (shared format, QUANT_16 endpoint integers;
 seeds 0 and 3 place the sampled texel in partitions 0 and 1), two LDR
 luminance+alpha blocks (CEM 4, four 8-bit endpoint integers), two LDR
 luminance blocks (CEM 0, two 8-bit endpoint integers), two derived
-luminance blocks (CEM 1, two endpoint integers with zero delta), a zero
-header and an HDR void-extent block. A 16×1 draw samples one texel from
-each block; both endpoints of every general block match within its
-partition, so each decoded color is exact regardless of weights. The
-independent oracle verified the original compressed bytes and read-only
-view, all fourteen decoded LDR colors and opaque magenta from both
-rejected blocks. GLES readback, GNY2 retirement and acknowledged context
-cleanup passed in 41,334 service cycles on the assertion-enabled dual-CU
-GSS6/GJP6 model at `b2413f8b5`. The replay used producer source
-`bb769028b`. The dual-plane, CEM 8, two-partition, CEM 4, CEM 0 and CEM 1
-blocks and the 16-pixel frame also pass through the public sRGB variant;
-the linear matrix replay still passes with the corrected row-pitch and
-block-bytes expectations.
+luminance blocks (CEM 1, two endpoint integers with zero delta), two HDR
+general blocks (CEM 9 RGB and CEM 13 RGBA, decoded by the LDR endpoint
+unit's base/offset unpacking with the blue contract), a zero header and an
+HDR void-extent block. An 8×3 draw over the 128-wide texture samples one
+texel from each block plus zero padding; both endpoints of every LDR
+general block match within its partition, so each decoded color is exact
+regardless of weights. The independent oracle verified the original
+compressed bytes and read-only view, all sixteen decoded HDR/LDR colors
+and opaque magenta from both rejected classes and the padding. GLES
+readback, GNY2 retirement and acknowledged context cleanup passed in
+41,334 service cycles on the assertion-enabled dual-CU GSS6/GJP6 model at
+`b2413f8b5`. The replay used producer source `bb769028b`. All block modes
+and the 8×3 frame also pass through the public sRGB variant; the linear
+matrix replay still passes with the corrected row-pitch and block-bytes
+expectations.
 
 Use the public ASTC bridge setup with
 `native-gl-vertex --gles-astc-blocks {ipc}/profile.bin {ipc}` and run the
