@@ -908,7 +908,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     require(not advanced_barrier or advanced_blend, 'framebuffer blend barrier requires original advanced draws')
     require(not joint_then_sample or (verilator and advanced_blend and ordinary_domain is not None and not advanced_barrier),
             'sample follow-up requires one original advanced blend draw on the shared Verilator model')
-    require(not verilator or gjp5, 'the Verilator executor requires a GJP5 replay')
+    require(not verilator or gjp5 or ordinary_gs_draw, 'the Verilator executor requires a GJP5 replay')
     require(not wide_raster_shape or (wide_raster_shape in ('point', 'line') and verilator and
                                      gather_textures and ordinary_domain is not None),
             'the wide raster fixture requires an ordinary Gallium gather draw on GJP5 Verilator')
@@ -1483,7 +1483,7 @@ def main():
     if args.compressed_format_set is not None and not compressed_textures:
         parser.error('--compressed-format-set requires --ordinary-compressed-textures')
     gjp5 = textures or indexed_blend or advanced_blend or attachmentless_sample_mode is not None
-    if args.verilator and (args.build_only or not gjp5):
+    if args.verilator and (args.build_only or not (gjp5 or args.ordinary_gs_draw)):
         parser.error('--verilator requires a prepared Verilator executor and a GJP5 replay')
     pixel_mask = args.original_pixel_mask or textures or ordinary_domain is not None
     attribute_capacity = (args.original_attribute_capacity or args.ordinary_attribute_capacity is not None or
