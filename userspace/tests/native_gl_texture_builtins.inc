@@ -1484,6 +1484,89 @@ static int public_es31_sampler_array(const char *graphics_profile, const char *c
     return 0;
 }
 
+static int submit_public_es31_multisample_texture(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *request = argument;
+    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
+    const struct drm_opengpu_joint_texture_binding *binding = &entries[0].binding;
+    assert(binding->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && !binding->unit &&
+           binding->view.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS &&
+           binding->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8 && binding->view.width == 4 &&
+           binding->view.height == 2 && binding->view.layers == 1 && binding->view.level_count == 1 &&
+           binding->texels.handle && binding->texels.bytes == 128);
+    seed_public_multisample_texture(binding, 4, 1, 21);
+    public_texture_views[0] = binding->texels;
+    public_texture_count = 1;
+    return submit_public_textured_draw(request);
+}
+
+static int public_es31_multisample_texture(const char *graphics_profile, const char *compute_profile,
+    const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_es31_multisample_texture, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+    assert(extensions && strstr(extensions, "GL_OES_texture_storage_multisample_2d_array "));
+    const PFNGLTEXSTORAGE2DMULTISAMPLEPROC storage_msaa =
+        (PFNGLTEXSTORAGE2DMULTISAMPLEPROC)_glapi_get_proc_address("glTexStorage2DMultisample");
+    assert(storage_msaa);
+
+    GLuint framebuffer, texture;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 1);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    const GLuint vertex = bind_gl_triangle();
+    glViewport(0, 0, WIDTH, 1);
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, texture);
+    storage_msaa(GL_TEXTURE_2D_MULTISAMPLE, 4, GL_RGBA8, 4, 2, GL_TRUE);
+    assert(glGetError() == GL_NO_ERROR);
+    const GLuint program = link_gl_program(
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 310 es\n #extension GL_OES_texture_storage_multisample_2d_array : require\n"
+        "precision highp float; uniform highp sampler2DMS samples; layout(location=0) out vec4 color;"
+        "void main(){float r=texelFetch(samples,ivec2(0),int(gl_FragCoord.x)).r; color=vec4(r,0.0,0.0,1.0);}",
+        1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "samples"), 0);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned x = 0; x < WIDTH; ++x)
+            assert(pixels[x][0] == 21 + 11 * x && !pixels[x][1] && !pixels[x][2] && pixels[x][3] == 255);
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default OpenGL ES 3.1 multisample texture fetch completed with device readback." :
+                     "Default OpenGL ES 3.1 multisample texture fetch passed protected submission.");
+    return 0;
+}
+
 static int submit_public_es31_runtime_gather(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);

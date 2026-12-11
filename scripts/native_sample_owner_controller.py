@@ -35,6 +35,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gl_combined_textures, verify_public_gl_multisample_texture_fetch,
                                         verify_public_gles_astc_draw, verify_public_gles_border_draw,
                                         verify_public_gles_texture_capacity_draw, verify_public_gles_sampler_array_draw,
+                                        verify_public_gles31_multisample_draw,
                                         verify_public_gles_runtime_gather_draw,
                                         verify_public_gles_stencil_draw,
                                         verify_public_gles_stencil_raster,
@@ -588,6 +589,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-runtime-gather', dest='public_gles_textures', action='store_const',
                       const='3.1 runtime gather offsets',
                       help='replay runtime and independent public GLES 3.1 gather offsets')
+    mode.add_argument('--public-gles31-multisample-texture-fetch', dest='public_gles_textures',
+                      action='store_const', const='3.1 multisample texture fetch',
+                      help='replay a public GLES 3.1 sampler2DMS multisample texture fetch')
     mode.add_argument('--public-gles31-combined-textures', dest='public_gles_textures', action='store_const',
                       const='3.1 combined textures', help='replay public GLES buffer sampling, multisample arrays and gather together')
     mode.add_argument('--public-gl-texture-gather', dest='public_gles_textures', action='store_const',
@@ -729,6 +733,8 @@ def main(argv=None):
                                           'the original sixteen-entry sampler array and its selector'),
             '3.1 runtime gather offsets': (verify_public_gles_runtime_gather_draw,
                                            'the original two-by-two gather view and its offsets'),
+            '3.1 multisample texture fetch': (verify_public_gles31_multisample_draw,
+                                              'the original read-only multisample texture'),
             'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
             'native ASTC block modes': (partial(verify_public_gles_astc_draw, block_modes=True),
                                         'general LDR blocks and both rejected block classes'),
