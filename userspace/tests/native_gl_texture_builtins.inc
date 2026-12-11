@@ -1843,10 +1843,62 @@ static int public_es31_geometry_preflight(const char *graphics_profile, const ch
     return 0;
 }
 
+static unsigned public_geometry_context_id;
+static struct pipe_context *public_geometry_pipe;
+
+static int wait_public_geometry(unsigned handle, int *status)
+{
+    assert(handle == sample_expected.syncobj);
+    if (!sample_live_directory)
+        return sample_fixture_wait(handle, status);
+    joint_geometry_live_export(session, sample_live_directory);
+    joint_geometry_live_run(session, 1, false, JOINT_GEOMETRY_LIVE_NORMAL, false);
+    *status = native_kernel_syncobj_status(session, handle);
+    assert(*status == 1);
+    ++sample_expected.waits;
+    return 0;
+}
+
 static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY && !sample_expected.submits);
     struct drm_opengpu_submit_tessellation_joint_geometry *request = argument;
+    if (sample_live_directory) {
+        char path[4096];
+        const int path_length = snprintf(path, sizeof(path), "%s/original-inputs.json",
+                                         sample_live_directory);
+        assert(path_length > 0 && (size_t)path_length < sizeof(path));
+        FILE *layout = fopen(path, "wx");
+        assert(layout);
+        const struct opengpu_native_frame_resource *resources =
+            (const void *)(uintptr_t)request->joint.resources;
+        fprintf(layout, "{\"context\":%u,\"cpuPreflight\":false,\"galliumInputs\":true,"
+            "\"ordinaryDraw\":true,\"records\":[{\"record\":0,\"domain\":1,\"pass\":1,"
+            "\"generation\":1,\"images\":[", public_geometry_context_id);
+        unsigned image_index = 0;
+        for (unsigned r = 0; r < request->joint.resource_count; ++r) {
+            if (resources[r].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE)
+                continue;
+            uint64_t physical, allocation;
+            assert(!native_kernel_original_physical(session, resources[r].gem_handle,
+                                                    &physical, &allocation));
+            fprintf(layout, "%s{\"allocation\":%llu,\"allocationBytes\":%llu,"
+                "\"imageOffset\":0,\"imageBytes\":%llu}", image_index ? "," : "",
+                (unsigned long long)physical, (unsigned long long)allocation,
+                (unsigned long long)(WIDTH * 4 * 4 * 16));
+            ++image_index;
+        }
+        assert(image_index == 4);
+        fputs("]}]}\n", layout);
+        assert(!fclose(layout));
+        struct opengpu_native_five_source *source =
+            opengpu_native_five_context_source(public_geometry_pipe);
+        assert(source);
+        struct opengpu_native_five_description shader;
+        assert(!opengpu_native_five_source_describe(source, &shader));
+        write_code(&shader, 0, sample_live_directory);
+        opengpu_native_five_source_destroy(source);
+    }
     assert(request && !native_kernel_syncobj_register(session, request->joint.out_syncobj));
     const int error = native_kernel_submit_joint_geometry(session, request, NULL, NULL);
     if (error) {
@@ -1859,18 +1911,23 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
     return 0;
 }
 
-/* Public-entrypoint GS draw preflight: a five-stage program linked and
- * drawn through the default ES 3.1 context takes the joint submission
- * route in the Gallium driver; the unified modelled-kernel session
- * validates the joint submission in-process. Device replay through the
- * controller joint exchange remains a follow-up. */
-static int public_es31_geometry_draw(const char *graphics_profile, const char *compute_profile)
+/* Public-entrypoint GS draw: a five-stage program linked and drawn
+ * through the default ES 3.1 context takes the joint submission route
+ * in the Gallium driver. Preflight validates the joint submission in
+ * the unified modelled-kernel session; live mode exports the session
+ * for the controller joint exchange and reads back the targets. */
+static int public_es31_geometry_draw(const char *graphics_profile, const char *compute_profile,
+                                     const char *directory)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, NULL,
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
                                                              submit_public_es31_geometry_draw, false);
+    public_geometry_context_id = opengpu_gallium_context_id(context->pipe);
+    public_geometry_pipe = context->pipe;
+    if (directory)
+        native_sync_wait = wait_public_geometry;
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
@@ -1880,12 +1937,31 @@ static int public_es31_geometry_draw(const char *graphics_profile, const char *c
     GLuint framebuffer;
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    /* The joint frame capture accepts sRGB (not plain RGBA8) targets. */
-    const GLuint color = new_sample_renderbuffer(NULL, GL_SRGB8_ALPHA8, 1, WIDTH, 4);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    /* Joint ordinary captures use four 4x multisampled integer targets
+     * cleared to the oracle frame-clear words. */
+    GLuint textures[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        glGenRenderbuffers(1, &textures[i]);
+        glBindRenderbuffer(GL_RENDERBUFFER, textures[i]);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_RGBA32UI, WIDTH, 4);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i,
+                                  GL_RENDERBUFFER, textures[i]);
+    }
+    static const GLenum draw_buffers[4] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT0 + 1,
+                                           GL_COLOR_ATTACHMENT0 + 2, GL_COLOR_ATTACHMENT0 + 3};
+    glDrawBuffers(4, draw_buffers);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     const GLuint vertex = bind_gl_triangle();
     glViewport(0, 0, WIDTH, 4);
+    glDepthRangef(0.25f, 0.75f);
+    for (unsigned i = 0; i < 4; ++i) {
+        const GLuint clear[4] = {0x10203040u + 16u * i, 0x10203041u + 16u * i,
+                                 0x10203042u + 16u * i, 0x10203043u + 16u * i};
+        glClearBufferuiv(GL_COLOR, i, clear);
+    }
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(1, 1, 2, 2);
+    assert(glGetError() == GL_NO_ERROR);
     const GLuint program = glCreateProgram();
     const GLuint vs = compile_gl_shader(GL_VERTEX_SHADER,
         "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}");
@@ -1906,8 +1982,10 @@ static int public_es31_geometry_draw(const char *graphics_profile, const char *c
         "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
         "void main(){gl_Position=gl_in[0].gl_Position; EmitVertex(); EndPrimitive();}");
     const GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER,
-        "#version 310 es\n precision highp float; layout(location=0) out vec4 color;"
-        "void main(){color=vec4(1.0,0.0,0.0,1.0);}");
+        "#version 310 es\n precision highp float;"
+        "layout(location=0) out highp uvec4 out0;layout(location=1) out highp uvec4 out1;"
+        "layout(location=2) out highp uvec4 out2;layout(location=3) out highp uvec4 out3;"
+        "void main(){out0=uvec4(255u,0u,0u,255u);out1=out0;out2=out0;out3=out0;}");
     glAttachShader(program, vs);
     glAttachShader(program, tcs);
     glAttachShader(program, tes);
@@ -1929,6 +2007,8 @@ static int public_es31_geometry_draw(const char *graphics_profile, const char *c
     glDrawArrays(GL_PATCHES, 0, 3);
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    /* Multisample targets cannot be read back directly; the controller
+     * verifies the retired targets against the clear pattern. */
     glUseProgram(0);
     glDeleteProgram(program);
     glDeleteShader(vs);
@@ -1936,12 +2016,13 @@ static int public_es31_geometry_draw(const char *graphics_profile, const char *c
     glDeleteShader(tes);
     glDeleteShader(gs);
     glDeleteShader(fs);
+    glDeleteRenderbuffers(4, textures);
     glDeleteBuffers(1, &vertex);
     glDeleteFramebuffers(1, &framebuffer);
-    glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts("Default OpenGL ES 3.1 geometry draw passed protected submission.");
+    puts(directory ? "Default OpenGL ES 3.1 geometry draw completed with device readback." :
+                     "Default OpenGL ES 3.1 geometry draw passed protected submission.");
     return 0;
 }
 

@@ -814,8 +814,8 @@ int main(int argc, char **argv)
         return public_es31_cube_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if (argc == 4 && !strcmp(argv[1], "--gles31-geometry-preflight"))
         return public_es31_geometry_preflight(argv[2], argv[3]);
-    if (argc == 4 && !strcmp(argv[1], "--gles31-geometry-draw"))
-        return public_es31_geometry_draw(argv[2], argv[3]);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-geometry-draw"))
+        return public_es31_geometry_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if (argc == 4 && !strcmp(argv[1], "--gles31-raster-query"))
         return public_es31_raster_query(argv[2], argv[3]);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-scissor-draw"))
