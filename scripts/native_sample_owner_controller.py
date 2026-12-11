@@ -494,6 +494,195 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 signal.signal(signal.SIGTERM, previous)
 
 
+def run_public_geometry_live(args):
+    """Public-entrypoint GS draw replay through the joint exchange.
+
+    The producer draws through the default ES 3.1 context; its modelled
+    kernel session exports the joint submission, this controller runs the
+    shared Verilator executor in joint-geometry mode, verifies the
+    protected submission graph and the cleared targets, and drives the
+    oracle/final cleanup handshake.
+    """
+    from five_stage_frame_oracle import bits
+    from native_joint_geometry_live_oracle import (capture, cleanup_checked, owned_writable, physical,
+                                                    profile_words, receipt_words, retired_receipt)
+    from native_joint_geometry_mesa_oracle import expected_image, mesa_records
+    from native_sample_graphics_controller import wait_cleanup
+    from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, digest as joint_digest,
+                                                    observe_graphics_capabilities, verilator_qualification)
+    require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
+    executor = regular(args.executor.absolute())
+    qualification = regular(args.executor_qualification.absolute())
+    joint_rtl = getattr(args, 'joint_verilator_rtl', None)
+    require(joint_rtl is not None, 'geometry draw replay requires the shared Verilator RTL')
+    joint_rtl = joint_rtl.resolve(strict=True)
+    require(qualification == qualification.parent.resolve(strict=True) / 'executor.json',
+            'wrong shared Verilator qualification')
+    selected, identities, advanced_blend, sample_transport = verilator_qualification(
+        qualification.parent, joint_rtl)
+    require(selected == executor and sample_transport,
+            'geometry draw replay requires the exact shared GSS6 and joint geometry executor')
+    command = strict_json(regular(args.bridge_command))
+    require(type(command) is list and command and all(type(x) is str and x for x in command) and
+            any('{ipc}' in x for x in command), 'bridge command must consume exact active IPC directory')
+    docker = Path(command[0]).name == 'docker'
+    require(not docker or (args.bridge_container_name and
+            re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.bridge_container_name) and
+            len(command) > 3 and command[1] == 'run' and command.count('--name') == 1 and
+            not any(x.startswith('--name=') for x in command) and
+            command.index('--name') + 1 < len(command) and
+            command[command.index('--name') + 1] == args.bridge_container_name),
+            'Docker bridge requires one exact owned container name')
+    require(not args.bridge_container_name or docker, 'container cleanup requires direct Docker bridge argv')
+    if docker:
+        command[2:2] = ['--env', 'OPENGPU_NATIVE_HOST_TIMEOUT']
+    gpu = next(p for p in (ROOT, *ROOT.parents) if (p / '.git').is_dir())
+    parent = gpu / '.artifacts'; parent.mkdir(exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix='ns', dir=parent))
+    joint = directory / 'joint'; session = joint / 'session'; results = joint / 'results'
+    session.mkdir(parents=True)  # the executor creates the results directory itself
+    env = dict(os.environ, TMPDIR=str(directory), OPENGPU_NATIVE_HOST_TIMEOUT=str(args.timeout),
+               PYTHONDONTWRITEBYTECODE='1')
+    bridge = running = None
+    lock = None
+
+    def terminate(_signal, _frame):
+        raise KeyboardInterrupt('geometry draw terminated')
+
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        lock = regular(qualification.parent / VERILATOR_LOCK).open('rb')
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        check_inputs(identities)
+        with (directory / 'probe.log').open('w') as log:
+            subprocess.run([executor, '--probe-joint-geometry-profile', directory / 'joint-probe.json'],
+                           env=env, stdout=log, stderr=subprocess.STDOUT, timeout=args.timeout, check=True)
+            subprocess.run([executor, '--probe-sample-profile', directory / 'sample-probe.json'],
+                           env=env, stdout=log, stderr=subprocess.STDOUT, timeout=args.timeout, check=True)
+        discovery = profile_words(strict_json(directory / 'joint-probe.json'), pixel_mask=True,
+                                  checked_textures=True, advanced_blend=advanced_blend,
+                                  sample_transport=sample_transport)
+        atomic(joint / 'profile.bin', discovery.packet())
+        joint_profile = strict_json(regular(qualification.parent / 'profile.json'))
+        packet = bridge_profile_bytes(strict_json(directory / 'sample-probe.json'),
+                                      owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE,
+                                      joint_profile=joint_profile)
+        texture = observe_graphics_capabilities(qualification.parent, directory, {},
+                                                kind='fixed-depth-filtering')
+        atomic(directory / 'profile.bin', packet + texture)
+        with (directory / 'bridge.log').open('w') as log, (directory / 'execution.log').open('w') as output:
+            bridge = subprocess.Popen([x.replace('{ipc}', str(directory)) for x in command],
+                                      env=env, stdout=log, stderr=subprocess.STDOUT,
+                                      start_new_session=True)
+            memory = session / 'union.memory'
+            layout = session / 'original-inputs.json'
+            first = session / 'record-0.capture'
+            for path in (layout, memory, first):
+                wait_file(path, bridge, None, args.timeout)
+            with SparseMemory(memory) as initial:
+                context, rows = mesa_records(strict_json(layout), initial, pixel_mask=True,
+                                             ordinary_domain=1)
+            require(len(rows) == 1, 'geometry draw requires one joint record')
+            row = rows[0]
+            row['ordinaryGsDraw'] = True
+            identities.update({path: joint_digest(path) for path in (layout, memory, first)})
+            code_paths = [session / f'record-0-stage-{stage}.words' for stage in range(5)]
+            for path in code_paths:
+                wait_file(path, bridge, None, args.timeout)
+            code = [regular(path).read_bytes() for path in code_paths]
+            identities.update({path: joint_digest(path) for path in code_paths})
+            running = subprocess.Popen([executor, '--active-joint-geometry-owner-series',
+                                        str(memory), str(results), str(session), '1'],
+                                       stdout=output, stderr=subprocess.STDOUT, env=env,
+                                       start_new_session=True)
+            command_id, regs, writable, fault = capture(first.read_bytes(), discovery.discovery,
+                                                        context, row, mode='normal')
+            require(not fault, 'geometry draw capture reported a fault')
+            owned_writable(rows, row, writable)
+            # Structure checks that are independent of the producer's
+            # vertex-payload conventions (the shared protected graph
+            # walk encodes the Mesa producer's patch layout).
+            with SparseMemory(memory) as initial:
+                satp = regs[0x14c]
+
+                def _read(address, count, permission=3):
+                    return initial.read(physical(initial, satp, address, count, permission), count)
+
+                def _words(address, count):
+                    return struct.unpack(f'<{count}I', _read(address, count * 4))
+
+                job = _words(regs[0xf4], 128)
+                require(job[:3] == (0x474e5108, 512, 3) and
+                        job[24:27] == (context, row['generation'], row['pass']) and
+                        all(job[i] == 1 for i in (17, 31, 34, 35, 40)) and job[36] == 2,
+                        'published GNQ lost its identity or domain')
+                entry = _words(job[28] + 64, 16)
+                require(entry[:5] == (0, 0, row['pass'], 0, 3) and entry[6:10] == (0, 1, 0, 1) and
+                        entry[11] == 1, 'published GVM lost the patch ordinal')
+                sequence = _words(job[16], 512)
+                require(sequence[:3] == (0x474e5408, 2048, 8) and sequence[16] == 1 and
+                        sequence[509] == entry[12], 'published GNT lost its patch range')
+                require(sequence[32:37] == (1, 3, 3, 1, 1), 'published GNT lost scissor state')
+                require(sequence[485:492] == (4, 4, bits(0.75), bits(0.25), 1, 0, 0),
+                        'published GNT lost viewport state')
+                source = _words(entry[12], 64)
+                require(source[0] == 0x47565301 and source[22] == 1 and
+                        source[32:37] == (1, 0, 1, 0, 1),
+                        'published GVS lost the patch slice')
+            held_path = session / 'record-0.held.json'
+            wait_file(held_path, bridge, running, args.timeout)
+            held_words = receipt_words(strict_json(held_path), 'held', command_id, context, row,
+                                       mode='normal', read_fault_line=0)
+            check_inputs(identities)
+            atomic(session / 'record-0.held.response', b'OGJH0001' + held_words)
+            retired_path = session / 'record-0.retired.json'
+            wait_file(retired_path, bridge, running, args.timeout)
+            response = retired_receipt(strict_json(retired_path), held_words, command_id, context,
+                                       row, mode='normal', read_fault_line=0, companion_pending=False)
+            result = results / 'record-0.memory'
+            wait_file(result, bridge, running, args.timeout)
+            identities[result] = joint_digest(result)
+            with SparseMemory(memory) as before, SparseMemory(result) as after:
+                for attachment, image in enumerate(row['images']):
+                    expected = expected_image(attachment, pixel_mask=True, ordinary=True,
+                                              rendered=False)
+                    require(after.read(image['allocation'] + image['imageOffset'], 4096) == expected,
+                            'geometry draw changed a cleared target')
+                spans = sorted((int(first), int(end)) for first, end in writable)
+                for start, end, _ in before.ranges:
+                    cursor = start
+                    for span_start, span_end in spans:
+                        if span_end <= cursor or span_start >= end:
+                            continue
+                        if cursor < span_start:
+                            require(after.read(cursor, span_start - cursor) ==
+                                    before.read(cursor, span_start - cursor),
+                                    'geometry draw changed protected memory outside its targets')
+                        cursor = max(cursor, span_end)
+                    if cursor < end:
+                        require(after.read(cursor, end - cursor) == before.read(cursor, end - cursor),
+                                'geometry draw changed protected memory outside its targets')
+            check_inputs(identities)
+            atomic(session / 'record-0.retired.response', response)
+            atomic(session / 'oracle-authorized.response', b'OGJBA001' + struct.pack('<I', 1))
+            wait_cleanup(session / 'cleanup.json', bridge, running, args.timeout)
+            cleanup_checked(strict_json(session / 'cleanup.json'), 1)
+            require(running.wait(timeout=args.timeout) == 0, 'DUT rejected geometry context cleanup')
+            check_inputs(identities)
+            atomic(session / 'final-authorized.response', b'OGJOK001' + struct.pack('<I', 1))
+            require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final release')
+        require('Default OpenGL ES 3.1 geometry draw completed with device readback.' in
+                (directory / 'bridge.log').read_text(), 'producer did not confirm readback')
+    finally:
+        if bridge is not None:
+            stop_group(bridge)
+        if running is not None:
+            stop_group(running)
+        if lock is not None:
+            lock.close()
+        signal.signal(signal.SIGTERM, previous)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--executor', type=Path, required=True)
@@ -602,6 +791,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-scissor-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 scissor draw',
                       help='replay a public GLES 3.1 scissored draw')
+    mode.add_argument('--public-gles31-geometry-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 geometry draw',
+                      help='replay a public GLES 3.1 geometry draw through the joint route')
     mode.add_argument('--public-gles31-combined-textures', dest='public_gles_textures', action='store_const',
                       const='3.1 combined textures', help='replay public GLES buffer sampling, multisample arrays and gather together')
     mode.add_argument('--public-gl-texture-gather', dest='public_gles_textures', action='store_const',
@@ -728,6 +920,11 @@ def main(argv=None):
     if args.public_gles_textures:
         if not shared_profile or args.program or args.samples not in (None, 1):
             parser.error('public textures require the shared Verilator model and their own 1x draw')
+        if args.public_gles_textures == '3.1 geometry draw':
+            run_public_geometry_live(args)
+            print('Public OpenGL ES 3.1 geometry draw matched the joint submission, cleared targets, '
+                  'API readback and observed cleanup: PASS')
+            return
         verify_case, inputs = {
             'border textures': (verify_public_gles_border_draw, 'protected GXS2 state'),
             'standalone stencil texture': (verify_public_gles_stencil_draw, 'the original read-only stencil texture'),
