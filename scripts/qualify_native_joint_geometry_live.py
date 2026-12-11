@@ -518,7 +518,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              compressed_textures=False, compressed_read_fault=False, compressed_recovery=False, compressed_format_set=None,
              indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
              wide_raster_shape=None, polygon_offset=False, texture_extents=False, varying_capacity=False,
-             sample_followup_profile=None, joint_sample_inputs=False, attachmentless_sample_mode=None):
+             sample_followup_profile=None, joint_sample_inputs=False, attachmentless_sample_mode=None,
+             ordinary_gs_draw=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -663,6 +664,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         row['ordinaryTwoPatches'] = True
                     if full_input_patch:
                         row['fullInputPatch'] = True
+                    if ordinary_gs_draw:
+                        row['ordinaryGsDraw'] = True
                     if wide_raster_shape:
                         row['wideRasterShape'] = wide_raster_shape
                     if ordinary_index_bytes != 1:
@@ -1173,6 +1176,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
                                        texture_extents=texture_extents, varying_capacity=varying_capacity,
                                        sample_followup_profile=sample_followup_profile,
+                                       ordinary_gs_draw=ordinary_gs_draw,
                                        joint_sample_inputs=joint_sample_inputs,
                                        attachmentless_sample_mode=attachmentless_sample_mode)
             lines = (directory / 'producer.log').read_text().splitlines()
