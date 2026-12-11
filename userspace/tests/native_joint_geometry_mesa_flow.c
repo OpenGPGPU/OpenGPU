@@ -995,7 +995,22 @@ static enum pipe_format compressed_stage_format(unsigned stage)
 static void compressed_catalog_block(unsigned format, unsigned mip, uint8_t block[16])
 {
     static const uint8_t endpoints[2][4] = {{0x22, 0x7c, 0xba, 0xe0}, {0xed, 0x39, 0x61, 0xb2}};
-    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 12) {
+    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 14) {
+        /* Catalog blocks 14/15 (public block-modes fixture only): HDR
+         * general blocks (CEM 9 RGB and CEM 13 RGBA), decoded by the LDR
+         * endpoint unit's base/offset + blue-contract rules. */
+        static const uint8_t hdr_integers[2][8] = {{201, 77, 145, 201, 77, 145, 0, 0},
+                                                  {201, 77, 145, 60, 201, 77, 145, 60}};
+        const unsigned count = mip == 14 ? 6 : 8;
+        memset(block, 0, 16);
+        block[0] = 0x42;
+        block[1] = (uint8_t)(mip == 14 ? 0x20 : 0xa0);
+        block[2] = 1;
+        for (unsigned i = 0; i < count; ++i) {
+            block[2 + i] |= (uint8_t)(hdr_integers[mip - 14][i] << 1);
+            block[3 + i] |= (uint8_t)(hdr_integers[mip - 14][i] >> 7);
+        }
+    } else if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 12) {
         /* Catalog blocks 12/13 (public block-modes fixture only): single
          * partition, LDR luminance endpoints (CEM 1), 4x4 weight grid.
          * The two QUANT_256 integers derive both endpoints (l0 from the

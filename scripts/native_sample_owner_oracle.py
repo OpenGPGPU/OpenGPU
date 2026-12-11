@@ -1615,7 +1615,8 @@ def verify_public_gles_textured_pixels(initial, returned, description, command, 
         require(initial.read(start, 4 * width) == bytes(4 * width), 'wrong initial GLES textured output row')
         if returned is not None:
             result = returned.read(start, 4 * width)
-            expected_row = expected if isinstance(expected, bytes) else expected[row]
+            expected_row = (expected[row * 4 * width:(row + 1) * 4 * width]
+                            if isinstance(expected, bytes) else expected[row])
             require(result == expected_row, f'wrong GLES textured output at row {row}: {result.hex()}')
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
 
@@ -1951,8 +1952,8 @@ def verify_public_gles31_multisample_draw(initial, returned, description, progra
 def verify_public_gles_astc_draw(initial, returned, description, programs, capture_data, observed_profile,
                                 *, owner_profile, matrix=False, srgb=False, etc2=False, block_modes=False):
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
-        initial, description, programs, capture_data, observed_profile, owner_profile, height=1,
-        width=16 if block_modes else 4)
+        initial, description, programs, capture_data, observed_profile, owner_profile,
+        height=3 if block_modes else 1, width=8 if block_modes else 4)
     ident = GALLIUM_SAMPLE_IDENTITY
     footprints = ((4, 4), (5, 4), (5, 5), (6, 5), (6, 6), (8, 5), (8, 6),
                   (8, 8), (10, 5), (10, 6), (10, 8), (10, 10), (12, 10), (12, 12))
@@ -1978,7 +1979,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
                 'GLES ASTC selected a different protected texture')
         image = struct.unpack('<32I', space.read(root[11] + slot * 128, 128))
         fmt = 54 + slot if etc2 else 65 + 2 * slot + srgb
-        width = 64 if block_modes else 2 * block_width
+        width = 128 if block_modes else 2 * block_width
         require(image[:15] == (0x47584901, 128, 1, *ident, slot, 0, fmt, 0, 0, width, height, 1, 1),
                 'GLES upload lost the native ASTC format or extent')
         base = image[15]
@@ -1996,12 +1997,13 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         elif block_modes:
             blocks = bytearray()
             expected = []
-            for index in range(14):
+            for index in range(16):
                 _, _, data, rgba = compressed_format_texel(fmt, index)
                 blocks.extend(data)
                 expected.extend(round(channel * 255) for channel in rgba)
             blocks.extend(bytes(16))
             blocks.extend(bytes.fromhex('fcffffffffffffff2020a0a00000ffff'))
+            blocks.extend(bytes(512 - len(blocks)))
             expected.extend((255, 0, 255, 255) * 2)
         elif matrix:
             blocks = bytearray()
@@ -2029,9 +2031,15 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
     if srgb and not block_modes:
         linear_red = ((128 / 255 + 0.055) / 1.055) ** 2.4
         expected = bytes(round(channel * linear_red) for channel in expected)
+    if block_modes:
+        # Pixel (x,y) samples block x+8y+5; blocks 18..28 are zero padding
+        # (illegal headers -> magenta).
+        order = list(range(5, 18)) + [None] * 11
+        expected = [channel for index in order
+                    for channel in (expected[4 * index:4 * index + 4] if index is not None else (255, 0, 255, 255))]
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                       bytes(round(channel) for channel in expected), height=1,
-                                       width=16 if block_modes else 4)
+                                       bytes(round(channel) for channel in expected),
+                                       height=3 if block_modes else 1, width=8 if block_modes else 4)
     return command
 
 
