@@ -2113,11 +2113,11 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
                 expected.extend(round(channel * 255) for channel in rgba)
             blocks.extend(bytes(16))
             blocks.extend(bytes.fromhex('fcffffffffffffff2020a0a00000ffff'))
-            for index in (24, 25, 26, 27):
+            for index in (24, 25, 26, 27, 28, 29):
                 _, _, data, _ = compressed_format_texel(fmt, index)
                 blocks.extend(data)
             blocks.extend(bytes(512 - len(blocks)))
-            expected.extend((255, 0, 255, 255) * 6)
+            expected.extend((255, 0, 255, 255) * 8)
         elif matrix:
             blocks = bytearray()
             for block in range(2):
@@ -2145,9 +2145,10 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         linear_red = ((128 / 255 + 0.055) / 1.055) ** 2.4
         expected = bytes(round(channel * linear_red) for channel in expected)
     if block_modes:
-        # Pixel (x,y) samples block x+8y+5; blocks 26/27 are unsupported
-        # CEM 2 blocks and 28 is an unsupported CEM 3 block (all -> magenta).
-        order = list(range(5, 29))
+        # Pixel (x,y) samples block x+8y+7; blocks 26/27 are unsupported
+        # CEM 2 blocks, 28/29 unsupported CEM 3 blocks and 30 an
+        # unsupported CEM 7 block (all -> magenta).
+        order = list(range(7, 31))
         expected = [channel for index in order
                     for channel in (expected[4 * index:4 * index + 4] if index is not None else (255, 0, 255, 255))]
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,

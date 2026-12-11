@@ -686,6 +686,8 @@ static int public_gles_astc(const char *path, const char *directory, enum public
         compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 25, blocks[27]);
         compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 26, blocks[28]);
         compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 27, blocks[29]);
+        compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 28, blocks[30]);
+        compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 29, blocks[31]);
     } else {
         memcpy(blocks[0], public_astc_blocks[0], sizeof(blocks[0]));
         memcpy(blocks[1], public_astc_blocks[subimage ? 0 : 1], sizeof(blocks[1]));
@@ -716,7 +718,7 @@ static int public_gles_astc(const char *path, const char *directory, enum public
         "#version 300 es\n precision highp float; uniform sampler2D blocks; out vec4 color;"
         "void main(){color=texture(blocks,vec2(%s,0.5));}",
         public_astc_block_modes ?
-            "(gl_FragCoord.x*4.0+gl_FragCoord.y*32.0+4.5)*0.0078125" :
+            "(gl_FragCoord.x*4.0+gl_FragCoord.y*32.0+12.5)*0.0078125" :
             "gl_FragCoord.x*0.25");
     assert(fragment_length > 0 && (size_t)fragment_length < sizeof(fragment));
     const GLuint program = link_gl_program(
@@ -747,30 +749,30 @@ static int public_gles_astc(const char *path, const char *directory, enum public
              * Both endpoints match per partition, so every weight decodes
              * to that partition's color. sRGB blocks decode to linear
              * light; alpha and the rejected-block magenta are unchanged. */
-            /* The positive-constant coordinate lands five blocks ahead:
-             * pixel (x,y) samples block x+8y+5 texel 0 (uniform per
+            /* The positive-constant coordinate lands seven blocks ahead:
+             * pixel (x,y) samples block x+8y+7 texel 2 (uniform per
              * block). Blocks 24/25 (illegal header, HDR void extent),
-             * 26/27 (unsupported CEM 2), 28 (unsupported CEM 3, pixel
-             * row 2 column 7) and 29 (CEM 3, uploaded but unsampled)
-             * are all magenta. */
+             * 26/27 (unsupported CEM 2), 28/29 (unsupported CEM 3) and
+             * 30 (unsupported CEM 7, pixel row 2 column 7) are magenta;
+             * block 31 (CEM 7) is uploaded but unsampled. */
             static const GLubyte expected_linear[3][8][4] = {{
-                {37, 158, 203, 255}, {85, 170, 136, 255}, {34, 221, 119, 255}, {173, 173, 173, 64},
-                {52, 52, 52, 231}, {201, 201, 201, 255}, {88, 88, 88, 255}, {173, 173, 173, 255},
+                {34, 221, 119, 255}, {173, 173, 173, 64}, {52, 52, 52, 231}, {201, 201, 201, 255},
+                {88, 88, 88, 255}, {173, 173, 173, 255}, {88, 88, 88, 255}, {124, 173, 174, 255},
             }, {
-                {88, 88, 88, 255}, {124, 173, 174, 255}, {74, 88, 74, 102}, {85, 170, 136, 255},
-                {34, 221, 119, 255}, {173, 173, 173, 231}, {52, 52, 52, 90}, {200, 76, 144, 255},
+                {74, 88, 74, 102}, {85, 170, 136, 255}, {34, 221, 119, 255}, {173, 173, 173, 231},
+                {52, 52, 52, 90}, {200, 76, 144, 255}, {45, 90, 15, 255}, {200, 76, 144, 60},
             }, {
-                {45, 90, 15, 255}, {200, 76, 144, 60}, {45, 90, 15, 200}, {255, 0, 255, 255},
+                {45, 90, 15, 200}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
                 {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
             }};
             static const GLubyte expected_srgb[3][8][4] = {{
-                {5, 87, 152, 255}, {23, 103, 63, 255}, {4, 184, 47, 255}, {107, 107, 107, 64},
-                {9, 9, 9, 231}, {149, 149, 149, 255}, {25, 25, 25, 255}, {107, 107, 107, 255},
+                {4, 184, 47, 255}, {107, 107, 107, 64}, {9, 9, 9, 231}, {149, 149, 149, 255},
+                {25, 25, 25, 255}, {107, 107, 107, 255}, {25, 25, 25, 255}, {51, 107, 108, 255},
             }, {
-                {25, 25, 25, 255}, {51, 107, 108, 255}, {17, 25, 17, 102}, {23, 103, 63, 255},
-                {4, 184, 47, 255}, {107, 107, 107, 231}, {9, 9, 9, 90}, {147, 18, 71, 255},
+                {17, 25, 17, 102}, {23, 103, 63, 255}, {4, 184, 47, 255}, {107, 107, 107, 231},
+                {9, 9, 9, 90}, {147, 18, 71, 255}, {7, 26, 1, 255}, {147, 18, 71, 60},
             }, {
-                {7, 26, 1, 255}, {147, 18, 71, 60}, {7, 26, 1, 200}, {255, 0, 255, 255},
+                {7, 26, 1, 200}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
                 {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
             }};
             const GLubyte (*expected)[8][4] = public_astc_srgb ? expected_srgb : expected_linear;
