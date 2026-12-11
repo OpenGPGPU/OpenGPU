@@ -1829,6 +1829,32 @@ static int public_es31_geometry_preflight(const char *graphics_profile, const ch
     return 0;
 }
 
+/* Public raster-state queries: the GRI1 line-width word (1..64,
+ * granularity 1, multisample-same) and point-size bounds reach Mesa
+ * through the Gallium screen callbacks. No draw is submitted. */
+static int public_es31_raster_query(const char *graphics_profile, const char *compute_profile)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, NULL,
+                                                             submit_public_es31_sampler_array, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    GLfloat line_width[2] = {0, 0}, point_size[2] = {0, 0};
+    glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, line_width);
+    glGetFloatv(GL_ALIASED_POINT_SIZE_RANGE, point_size);
+    assert(glGetError() == GL_NO_ERROR);
+    printf("ALIASED_LINE_WIDTH_RANGE %g %g ALIASED_POINT_SIZE_RANGE %g %g\n",
+           line_width[0], line_width[1], point_size[0], point_size[1]);
+    assert(line_width[0] == 1.0f && line_width[1] == 64.0f);
+    assert(point_size[0] == 1.0f && point_size[1] == 64.0f);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts("Default OpenGL ES 3.1 raster range queries matched the GRI1 bounds.");
+    return 0;
+}
+
 static int submit_public_es31_runtime_gather(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
