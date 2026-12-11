@@ -1091,7 +1091,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                          stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 require(probe.wait(timeout=timeout) == 0, 'protected geometry DUT discovery failed')
             discovery = profile_words(strict_json(regular(profile)), pixel_mask=pixel_mask or gjp3_profile,
-                                      feedback=gjp4_profile, full_capacity=full_capacity, checked_textures=gjp5,
+                                      feedback=gjp4_profile, full_capacity=full_capacity,
+                                      checked_textures=gjp5 or ordinary_gs_draw,
                                       advanced_blend=model_advanced_blend, sample_transport=model_sample_transport,
                                       joint_sample_inputs=True if joint_sample_inputs else None)
             compressed_view = compressed_textures or (texture_extents and ordinary_domain != 1)
