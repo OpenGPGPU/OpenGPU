@@ -474,6 +474,9 @@ def main():
     cases.add_argument('--public-gles31-geometry-preflight', dest='gles_preflight',
                        action='store_const', const='--gles31-geometry-preflight',
                        help='link a geometry shader program through default GLES 3.1')
+    cases.add_argument('--public-gles31-geometry-draw-preflight', dest='gles_preflight',
+                       action='store_const', const='--gles31-geometry-draw',
+                       help='draw through default GLES 3.1 with a five-stage program')
     cases.add_argument('--public-gles31-raster-query-preflight', dest='gles_preflight',
                        action='store_const', const='--gles31-raster-query',
                        help='query raster ranges through default GLES 3.1')

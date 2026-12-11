@@ -1843,6 +1843,108 @@ static int public_es31_geometry_preflight(const char *graphics_profile, const ch
     return 0;
 }
 
+static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY && !sample_expected.submits);
+    struct drm_opengpu_submit_tessellation_joint_geometry *request = argument;
+    assert(request && !native_kernel_syncobj_register(session, request->joint.out_syncobj));
+    const int error = native_kernel_submit_joint_geometry(session, request, NULL, NULL);
+    if (error) {
+        errno = -error;
+        return -1;
+    }
+    assert(request->joint.fence_seqno);
+    sample_expected.syncobj = request->joint.out_syncobj;
+    ++sample_expected.submits;
+    return 0;
+}
+
+/* Public-entrypoint GS draw preflight: a five-stage program linked and
+ * drawn through the default ES 3.1 context takes the joint submission
+ * route in the Gallium driver; the unified modelled-kernel session
+ * validates the joint submission in-process. Device replay through the
+ * controller joint exchange remains a follow-up. */
+static int public_es31_geometry_draw(const char *graphics_profile, const char *compute_profile)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, NULL,
+                                                             submit_public_es31_geometry_draw, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+    assert(extensions && strstr(extensions, "GL_OES_geometry_shader ") &&
+           strstr(extensions, "GL_OES_tessellation_shader "));
+
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    /* The joint frame capture accepts sRGB (not plain RGBA8) targets. */
+    const GLuint color = new_sample_renderbuffer(NULL, GL_SRGB8_ALPHA8, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    const GLuint vertex = bind_gl_triangle();
+    glViewport(0, 0, WIDTH, 4);
+    const GLuint program = glCreateProgram();
+    const GLuint vs = compile_gl_shader(GL_VERTEX_SHADER,
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}");
+    const GLuint tcs = compile_gl_shader(GL_TESS_CONTROL_SHADER,
+        "#version 310 es\n #extension GL_OES_tessellation_shader : require\n"
+        "layout(vertices=3) out;"
+        "void main(){gl_out[gl_InvocationID].gl_Position=gl_in[0].gl_Position;"
+        "gl_TessLevelOuter[gl_InvocationID]=1.0;"
+        "if(gl_InvocationID==0)gl_TessLevelInner[0]=1.0;barrier();}");
+    const GLuint tes = compile_gl_shader(GL_TESS_EVALUATION_SHADER,
+        "#version 310 es\n #extension GL_OES_tessellation_shader : require\n"
+        "layout(triangles) in;"
+        "void main(){gl_Position=gl_in[0].gl_Position*gl_TessCoord.x+"
+        "gl_in[1].gl_Position*gl_TessCoord.y+gl_in[2].gl_Position*gl_TessCoord.z;"
+        "gl_Position.x+=gl_TessLevelOuter[0]-1.0;}");
+    const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER,
+        "#version 310 es\n #extension GL_OES_geometry_shader : require\n"
+        "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
+        "void main(){gl_Position=gl_in[0].gl_Position; EmitVertex(); EndPrimitive();}");
+    const GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER,
+        "#version 310 es\n precision highp float; layout(location=0) out vec4 color;"
+        "void main(){color=vec4(1.0,0.0,0.0,1.0);}");
+    glAttachShader(program, vs);
+    glAttachShader(program, tcs);
+    glAttachShader(program, tes);
+    glAttachShader(program, gs);
+    glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "a0");
+    glLinkProgram(program);
+    GLint linked;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char message[4096];
+        glGetProgramInfoLog(program, sizeof(message), NULL, message);
+        fprintf(stderr, "%s\n", message);
+    }
+    assert(linked && glGetError() == GL_NO_ERROR);
+    glUseProgram(program);
+    assert(glGetError() == GL_NO_ERROR);
+    /* Tessellation programs draw patches through the public API. */
+    glDrawArrays(GL_PATCHES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteShader(vs);
+    glDeleteShader(tcs);
+    glDeleteShader(tes);
+    glDeleteShader(gs);
+    glDeleteShader(fs);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts("Default OpenGL ES 3.1 geometry draw passed protected submission.");
+    return 0;
+}
+
 /* Public raster-state queries: the GRI1 line-width word (1..64,
  * granularity 1, multisample-same) and point-size bounds reach Mesa
  * through the Gallium screen callbacks. No draw is submitted. */
