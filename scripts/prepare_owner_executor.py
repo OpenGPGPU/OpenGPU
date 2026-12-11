@@ -205,6 +205,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-es-vertex-feedback.patch',
     'scripts/patches/mesa-22.3.6-es-gpu-shader5.patch',
     'scripts/patches/mesa-22.3.6-es-cube-array.patch',
+    'scripts/patches/mesa-22.3.6-es-geometry-shader.patch',
     'userspace/tests/cs_callback_flow.c', 'userspace/tests/native_joint_geometry_mesa_flow.c',
     'userspace/tests/native_sample_essl/sample-qualifier-locations.vert',
     'userspace/tests/native_sample_essl/sample-qualifier-locations.frag',
