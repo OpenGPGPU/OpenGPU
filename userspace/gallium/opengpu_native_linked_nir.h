@@ -104,6 +104,12 @@ static inline bool opengpu_native_linked_nir_map(nir_shader *nir, bool output,
         } else {
             tgsi_get_gl_varying_semantic((gl_varying_slot)location, true, &span->semantic, &span->index);
         }
+        if (span->semantic == TGSI_SEMANTIC_TESSOUTER || span->semantic == TGSI_SEMANTIC_TESSINNER) {
+            /* nir_to_tgsi packs the level vectors into one compact span
+             * of four (outer) or two (inner) scalar slots. */
+            span->compact = 1;
+            span->slots = span->semantic == TGSI_SEMANTIC_TESSOUTER ? 4 : 2;
+        }
         span->mask = (1u << components) - 1;
     }
     *map = result;
