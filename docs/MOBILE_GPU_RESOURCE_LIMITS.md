@@ -281,7 +281,14 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
 ### Public GLES vertex attributes
 
 Mesa 22.3.6 returns 16 from `glGetIntegerv(GL_MAX_VERTEX_ATTRIBS)` on the
-protected sample route and 8 on the legacy route. The GSS1 through GSS5
+protected sample route and 8 on the legacy route. The combined ES 3.1
+profile also reports `GL_MAX_DRAW_BUFFERS` and `GL_MAX_COLOR_ATTACHMENTS`
+as 4, `GL_MAX_TEXTURE_SIZE` 2048, `GL_MAX_3D_TEXTURE_SIZE` and
+`GL_MAX_ARRAY_TEXTURE_LAYERS` 256, `GL_MAX_VERTEX_ATTRIB_STRIDE` 2048,
+`GL_MAX_UNIFORM_BLOCK_SIZE` 16384, `GL_MAX_TEXTURE_IMAGE_UNITS` 16 and
+gather offsets −8..7 through the public API
+(`--public-gles31-resource-limits-preflight`); combined texture units
+report 112 and uniform buffer bindings 72. The GSS1 through GSS5
 CPU preflights compile and link the original GLES shaders through Mesa,
 bind all 16 attributes and reject attribute index 16 with
 `GL_INVALID_VALUE`. Each draw reaches the original protected submitter
