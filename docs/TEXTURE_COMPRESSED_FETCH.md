@@ -377,19 +377,21 @@ luminance+alpha blocks (CEM 4, four 8-bit endpoint integers), two LDR
 luminance blocks (CEM 0, two 8-bit endpoint integers), two derived
 luminance blocks (CEM 1, two endpoint integers with zero delta), two HDR
 general blocks (CEM 9 RGB and CEM 13 RGBA, decoded by the LDR endpoint
-unit's base/offset unpacking with the blue contract), a zero header and an
-HDR void-extent block. An 8×3 draw over the 128-wide texture samples one
-texel from each block plus zero padding; both endpoints of every LDR
-general block match within its partition, so each decoded color is exact
-regardless of weights. The independent oracle verified the original
-compressed bytes and read-only view, all sixteen decoded HDR/LDR colors
-and opaque magenta from both rejected classes and the padding. GLES
-readback, GNY2 retirement and acknowledged context cleanup passed in
-41,334 service cycles on the assertion-enabled dual-CU GSS6/GJP6 model at
-`b2413f8b5`. The replay used producer source `bb769028b`. All block modes
-and the 8×3 frame also pass through the public sRGB variant; the linear
-matrix replay still passes with the corrected row-pitch and block-bytes
-expectations.
+unit's base/offset unpacking with the blue contract), two per-partition
+format blocks (CEM 12 + CEM 8, base class 3, QUANT_16 endpoint integers;
+seeds 0 and 3 place the sampled texel in partitions 0 and 1), a zero header
+and an HDR void-extent block. An 8×3 draw over the 128-wide texture
+samples one texel from each block plus zero padding; both endpoints of
+every LDR general block match within its partition, so each decoded color
+is exact regardless of weights. The independent oracle verified the
+original compressed bytes and read-only view, all eighteen decoded
+HDR/LDR colors and opaque magenta from both rejected classes and the
+padding. GLES readback, GNY2 retirement and acknowledged context cleanup
+passed in 41,334 service cycles on the assertion-enabled dual-CU GSS6/GJP6
+model at `b2413f8b5`. The replay used producer source `bb769028b`. All
+block modes and the 8×3 frame also pass through the public sRGB variant;
+the linear matrix replay still passes with the corrected row-pitch and
+block-bytes expectations.
 
 Use the public ASTC bridge setup with
 `native-gl-vertex --gles-astc-blocks {ipc}/profile.bin {ipc}` and run the
