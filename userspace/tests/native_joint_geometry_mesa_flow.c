@@ -995,7 +995,20 @@ static enum pipe_format compressed_stage_format(unsigned stage)
 static void compressed_catalog_block(unsigned format, unsigned mip, uint8_t block[16])
 {
     static const uint8_t endpoints[2][4] = {{0x22, 0x7c, 0xba, 0xe0}, {0xed, 0x39, 0x61, 0xb2}};
-    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 18) {
+    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 20) {
+        /* Catalog blocks 20/21 (public block-modes fixture only): single
+         * partition, scaled luminance endpoints (CEM 6), 4x4 weight grid.
+         * The fourth integer scales the first endpoint ((v*scale)>>8);
+         * zero weights select it exactly. */
+        static const uint8_t scaled[2][4] = {{201, 77, 145, 255}, {90, 180, 30, 128}};
+        memset(block, 0, 16);
+        block[0] = 0x42;
+        block[1] = 0xc0;
+        for (unsigned i = 0; i < 4; ++i) {
+            block[2 + i] |= (uint8_t)(scaled[mip - 20][i] << 1);
+            block[3 + i] |= (uint8_t)(scaled[mip - 20][i] >> 7);
+        }
+    } else if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 18) {
         /* Catalog blocks 18/19 (public block-modes fixture only): single
          * partition, LDR luminance+alpha endpoints (CEM 5), 4x4 weight
          * grid. Endpoint integers are base/offset pairs (QUANT_256) with
