@@ -1781,6 +1781,54 @@ static int public_es31_cube_array_texture(const char *graphics_profile, const ch
     return 0;
 }
 
+/* Link-only enabler check: the ES 3.1 combined profile reports
+ * GL_OES_geometry_shader and Mesa links a VS+GS+FS program through the
+ * Gallium geometry-shader state. Ordinary-draw GS routing (the sample
+ * submit path rejects bound geometry stages) is a follow-up. */
+static int public_es31_geometry_preflight(const char *graphics_profile, const char *compute_profile)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, NULL,
+                                                             submit_public_es31_sampler_array, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+    assert(extensions && strstr(extensions, "GL_OES_geometry_shader "));
+    const GLuint program = glCreateProgram();
+    const GLuint vs = compile_gl_shader(GL_VERTEX_SHADER,
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}");
+    const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER,
+        "#version 310 es\n #extension GL_OES_geometry_shader : require\n"
+        "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
+        "void main(){for(int i=0;i<3;i++){gl_Position=gl_in[i].gl_Position; EmitVertex();} EndPrimitive();}");
+    const GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER,
+        "#version 310 es\n precision highp float; layout(location=0) out vec4 color;"
+        "void main(){color=vec4(1.0,0.0,0.0,1.0);}");
+    glAttachShader(program, vs);
+    glAttachShader(program, gs);
+    glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "a0");
+    glLinkProgram(program);
+    GLint linked;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char message[4096];
+        glGetProgramInfoLog(program, sizeof(message), NULL, message);
+        fprintf(stderr, "%s\n", message);
+    }
+    assert(linked && glGetError() == GL_NO_ERROR);
+    glDeleteProgram(program);
+    glDeleteShader(vs);
+    glDeleteShader(gs);
+    glDeleteShader(fs);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts("Default OpenGL ES 3.1 geometry shader linked on the combined profile.");
+    return 0;
+}
+
 static int submit_public_es31_runtime_gather(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);

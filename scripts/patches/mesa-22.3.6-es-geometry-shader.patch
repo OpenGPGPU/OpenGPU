@@ -1,0 +1,24 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1352,10 +1352,17 @@
+    }
+ 
+    /* OES_geometry_shader requires instancing */
+-   if ((GLSLVersion >= 400 || ESSLVersion >= 310) &&
+-       screen->get_shader_param(screen, PIPE_SHADER_GEOMETRY,
+-                                PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0 &&
+-       consts->MaxGeometryShaderInvocations >= 32) {
++   /* OpenGPU's joint geometry path implements geometry shaders on the
++    * ES 3.1 profile without reporting a GS instruction budget through
++    * the Gallium shader param (which would downgrade the context);
++    * ordinary-draw GS routing is enabled separately. Other drivers
++    * keep the core rule.
++    */
++   if ((GLSLVersion >= 400 || ESSLVersion >= 310) &&
++       (screen->get_shader_param(screen, PIPE_SHADER_GEOMETRY,
++                                 PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0 ||
++        (ESSLVersion >= 310 && strcmp(screen->get_name(screen), "opengpu") == 0)) &&
++       consts->MaxGeometryShaderInvocations >= 32) {
+       extensions->OES_geometry_shader = GL_TRUE;
+    }
+ 

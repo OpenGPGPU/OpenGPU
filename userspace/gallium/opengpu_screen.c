@@ -229,6 +229,12 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return opengpu_screen_joint_frame_limits(screen) != NULL;
     case PIPE_CAP_MAX_CONSTANT_BUFFER_SIZE_UINT:
         return opengpu_screen_sample_runtime(screen) ? OPENGPU_UNIFORM_BLOCK_BYTES : 0;
+    case PIPE_CAP_MAX_GEOMETRY_OUTPUT_VERTICES:
+        return opengpu_screen_joint_frame_limits(screen) ? 256 : 0;
+    case PIPE_CAP_MAX_GEOMETRY_TOTAL_OUTPUT_COMPONENTS:
+        return opengpu_screen_joint_frame_limits(screen) ? 1024 : 0;
+    case PIPE_CAP_MAX_GS_INVOCATIONS:
+        return opengpu_screen_joint_frame_limits(screen) ? 32 : 0;
     case PIPE_CAP_MAX_STREAM_OUTPUT_BUFFERS:
         return opengpu_screen_vertex_feedback(screen) ? OPENGPU_JOINT_FEEDBACK_BINDINGS : 0;
     case PIPE_CAP_MAX_STREAM_OUTPUT_SEPARATE_COMPONENTS:
@@ -450,6 +456,10 @@ static int screen_get_shader_param(struct pipe_screen *screen,
         switch (param) {
         case PIPE_SHADER_CAP_PREFERRED_IR: return PIPE_SHADER_IR_NIR;
         case PIPE_SHADER_CAP_SUPPORTED_IRS: return (1u << PIPE_SHADER_IR_NIR) | (1u << PIPE_SHADER_IR_TGSI);
+        case PIPE_SHADER_CAP_MAX_INSTRUCTIONS:
+            break;
+        case PIPE_SHADER_CAP_MAX_ALU_INSTRUCTIONS:
+            break;
         case PIPE_SHADER_CAP_INTEGERS: return 1;
         case PIPE_SHADER_CAP_MAX_TEMPS: return 5;
         case PIPE_SHADER_CAP_MAX_CONST_BUFFERS: return 13;

@@ -812,6 +812,8 @@ int main(int argc, char **argv)
         return public_es31_sampler_array(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-cube-texture-fetch"))
         return public_es31_cube_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if (argc == 4 && !strcmp(argv[1], "--gles31-geometry-preflight"))
+        return public_es31_geometry_preflight(argv[2], argv[3]);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-cube-array-texture-fetch"))
         return public_es31_cube_array_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-multisample-texture-fetch"))
