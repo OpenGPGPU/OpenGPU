@@ -506,7 +506,7 @@ def compressed_format_texel(format_id, mip):
             mode_bits = 0x42
             cem = 1
             endpoint_integers = bytes(((182, 128), (98, 64))[mip - 12])
-        elif mip >= 14:
+        elif mip >= 14 and mip < 16:
             # Public-fixture-only blocks: HDR general blocks (CEM 9 RGB and
             # CEM 13 RGBA). The LDR endpoint unit unpacks base/offset pairs
             # and applies the blue contract (offset sum < 0), giving the
@@ -516,6 +516,33 @@ def compressed_format_texel(format_id, mip):
             cem = (9, 13)[mip - 14]
             endpoint_integers = bytes(((201, 77, 145, 201, 77, 145),
                                        (201, 77, 145, 60, 201, 77, 145, 60))[mip - 14])
+        elif mip >= 16:
+            # Public-fixture-only blocks: two partitions with per-partition
+            # formats (base class 3: CEM 12 and CEM 8), QUANT_16 endpoint
+            # integers (four bits each, steps of 17) at 59 color bits.
+            # Partition 0 is (85,170,136,255), partition 1 is
+            # (34,221,119,255); seeds 0 and 3 place texel (2,2) in
+            # partitions 0 and 1 (spec partition hash).
+            color = ((85, 170, 136, 255), (34, 221, 119, 255))[mip - 16]
+            quantized = (5, 5, 10, 10, 8, 8, 15, 15, 2, 2, 13, 13, 7, 7)
+            block = bytearray(16)
+            def put(pos, value, width):
+                for bit in range(width):
+                    if (value >> bit) & 1:
+                        block[(pos + bit) // 8] |= 1 << ((pos + bit) % 8)
+            pos = 0
+            for field, width in zip((0x52, 1, 0 if mip == 16 else 3, 7), (11, 2, 10, 6)):
+                put(pos, field, width)
+                pos += width
+            for value in quantized:
+                put(pos, value, 4)
+                pos += 4
+            block = bytes(block)
+            if format_id % 2 == 0:
+                rgba = (*(srgb_linear(byte) for byte in color[:3]), color[3] / 255)
+            else:
+                rgba = tuple(astc_linear(257 * byte) for byte in color)
+            return format_id, footprint, block, rgba
         else:
             # Public-fixture-only blocks: two partitions sharing CEM 12.
             # With 67 color bits the endpoint integers use QUANT_16 (four

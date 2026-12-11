@@ -995,7 +995,28 @@ static enum pipe_format compressed_stage_format(unsigned stage)
 static void compressed_catalog_block(unsigned format, unsigned mip, uint8_t block[16])
 {
     static const uint8_t endpoints[2][4] = {{0x22, 0x7c, 0xba, 0xe0}, {0xed, 0x39, 0x61, 0xb2}};
-    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 14) {
+    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 16) {
+        /* Catalog blocks 16/17 (public block-modes fixture only): two
+         * partitions with per-partition formats (base class 3: partition 0
+         * CEM 12, partition 1 CEM 8), 4x4 weight grid (mode 0x52, 38 weight
+         * bits; 59 color bits select QUANT_16). Partition 0 is
+         * (85,170,136,255), partition 1 is (34,221,119,255), endpoints
+         * matching per partition. Seeds 0 and 3 place texel (2,2) in
+         * partitions 0 and 1 respectively. */
+        static const uint8_t quantized[14] = {5, 5, 10, 10, 8, 8, 15, 15, 2, 2, 13, 13, 7, 7};
+        memset(block, 0, 16);
+        unsigned pos = 0;
+        const uint32_t fields[4] = {0x52, 1, mip == 16 ? 0u : 3u, 7u};
+        const unsigned widths[4] = {11, 2, 10, 6};
+        for (unsigned field = 0; field < 4; ++field)
+            for (unsigned bit = 0; bit < widths[field]; ++bit, ++pos)
+                if ((fields[field] >> bit) & 1)
+                    block[pos / 8] |= (uint8_t)(1u << (pos % 8));
+        for (unsigned i = 0; i < 14; ++i)
+            for (unsigned bit = 0; bit < 4; ++bit, ++pos)
+                if ((quantized[i] >> bit) & 1)
+                    block[pos / 8] |= (uint8_t)(1u << (pos % 8));
+    } else if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 14) {
         /* Catalog blocks 14/15 (public block-modes fixture only): HDR
          * general blocks (CEM 9 RGB and CEM 13 RGBA), decoded by the LDR
          * endpoint unit's base/offset + blue-contract rules. */

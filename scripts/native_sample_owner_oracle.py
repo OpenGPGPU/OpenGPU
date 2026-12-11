@@ -1997,7 +1997,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
         elif block_modes:
             blocks = bytearray()
             expected = []
-            for index in range(16):
+            for index in range(18):
                 _, _, data, rgba = compressed_format_texel(fmt, index)
                 blocks.extend(data)
                 expected.extend(round(channel * 255) for channel in rgba)
@@ -2034,7 +2034,7 @@ def verify_public_gles_astc_draw(initial, returned, description, programs, captu
     if block_modes:
         # Pixel (x,y) samples block x+8y+5; blocks 18..28 are zero padding
         # (illegal headers -> magenta).
-        order = list(range(5, 18)) + [None] * 11
+        order = list(range(5, 20)) + [None] * 9
         expected = [channel for index in order
                     for channel in (expected[4 * index:4 * index + 4] if index is not None else (255, 0, 255, 255))]
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
