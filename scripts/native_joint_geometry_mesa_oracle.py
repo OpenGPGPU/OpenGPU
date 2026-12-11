@@ -516,6 +516,14 @@ def compressed_format_texel(format_id, mip):
             cem = (9, 13)[mip - 14]
             endpoint_integers = bytes(((201, 77, 145, 201, 77, 145),
                                        (201, 77, 145, 60, 201, 77, 145, 60))[mip - 14])
+        elif mip >= 24:
+            # Public-fixture-only blocks: HDR luminance endpoints (CEM 2).
+            # The LDR decoder reports the mode unsupported and supplies
+            # the error color.
+            color = (255, 0, 255, 255)
+            mode_bits = 0x42
+            cem = 2
+            endpoint_integers = bytes(((201, 201), (88, 88))[mip - 24])
         elif mip >= 22:
             # Public-fixture-only blocks: scaled RGBA endpoints (CEM 10).
             # The fourth integer scales the first endpoint's RGB channels
