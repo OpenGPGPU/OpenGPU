@@ -1536,7 +1536,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                                  enum patch_recipe patch, const struct feedback_link_case *feedback,
                                  bool feedback_append, enum joint_geometry_texture_recipe texture_recipe,
                                  bool indexed_blend, bool advanced_blend, bool varying_capacity,
-                                 bool sample_inputs, bool minimum_samples)
+                                 bool sample_inputs, bool minimum_samples, bool ordinary_gs_draw)
 {
     const bool instanced_patches = getenv("OPENGPU_TEST_INSTANCED_PATCHES") != NULL;
     const unsigned advanced_mode = advanced_blend ? selected_advanced_blend_mode() : BLEND_NONE;
@@ -1545,6 +1545,9 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     const bool polygon_offset = getenv("OPENGPU_TEST_POLYGON_OFFSET") != NULL;
     assert(!polygon_offset || (domain == 1 && texture_recipe == JOINT_GEOMETRY_TEXTURE_GATHER &&
         !getenv("OPENGPU_TEST_WIDE_RASTER_SHAPE")));
+    /* The ordinary GS draw flips only the Gallium primitive mode; the
+     * captured submission is identical to the PATCHES draw. */
+    assert(!ordinary_gs_draw || !feedback);
     const unsigned attributes = attribute_capacity ? WIDE_ATTRIBUTES : instanced_patches ? 2 : 1;
     const unsigned input_vertices = patch == PATCH_DEFAULT ? 2 : PATCH_CONTROL_POINTS;
     const char *level_option = getenv("OPENGPU_TEST_TESS_LEVEL_INDEX");
@@ -1822,7 +1825,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     }
     struct pipe_resource *transferred_index = NULL;
     pipe_resource_reference(&transferred_index, indices.resource);
-    const struct pipe_draw_info info = {.mode = PIPE_PRIM_PATCHES, .index_size = index_size,
+    const struct pipe_draw_info info = {.mode = ordinary_gs_draw ? PIPE_PRIM_TRIANGLES : PIPE_PRIM_PATCHES,
+        .index_size = index_size,
         .primitive_restart = index_size != 0, .restart_index = index_size ? 255 : 0, .index.resource = transferred_index,
         .start_instance = 7, .instance_count = instanced_patches ? 3 : 1, .take_index_buffer_ownership = index_size != 0};
     const struct pipe_draw_start_count_bias draw = {
@@ -4056,6 +4060,10 @@ int main(int argc, char **argv)
     const int attribute_domain = draw_option_domain(option, "--ordinary-attribute-capacity-");
     if (attribute_domain >= 0)
         ordinary_domain = attribute_domain;
+    const int ordinary_gs_domain = draw_option_domain(option, "--ordinary-gs-draw-");
+    const bool ordinary_gs_draw = ordinary_gs_domain >= 0;
+    if (ordinary_gs_draw)
+        ordinary_domain = ordinary_gs_domain;
     const bool feedback_link = !strcmp(option, "--feedback-link");
     const bool feedback_draw = !strcmp(option, "--feedback-draw");
     if (feedback_draw)
@@ -4184,7 +4192,8 @@ int main(int argc, char **argv)
         else
             submit_ordinary_draw(pipe, argv[1], argv[3], context, ordinary_domain, cpu_preflight, attribute_capacity,
                 patch, feedback ? &feedback_links[ordinary_domain] : NULL, feedback_append, texture_recipe,
-                blend_domain >= 0, advanced_blend, varying_capacity, sample_inputs, minimum_samples);
+                blend_domain >= 0, advanced_blend, varying_capacity, sample_inputs, minimum_samples,
+                ordinary_gs_draw);
         if (ordinary_followup_sample) {
             const struct opengpu_native_sample_runtime *runtime = opengpu_screen_sample_runtime(screen);
             assert(runtime && opengpu_native_sample_center_coverage(&runtime->limits) && pipe->set_min_samples);
