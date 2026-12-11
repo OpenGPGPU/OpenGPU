@@ -179,7 +179,11 @@ the same GEM through a read-only Sv32 view and combined the rendered face,
 the corresponding face of the first cube, a base-mip texel and the cube
 count. All sixteen RGBA32F pixels matched `(1, 123/255, 147/255, 0.5)`.
 Both GNY2 completions, allocation guards and observed cleanup passed.
-Default public GLES cube-array qualification remains pending.
+Default public GLES cube-array qualification remains pending. The
+non-array cube target does replay through default GLES 3.1: `textureLod`
+with direction `(x*0.5, 0.25, 1)` selects the +Z face for the first two
+pixels and the +X face for the last two, with all six face uploads
+verified in the original allocation, plus API readback and cleanup.
 
 Build the sanitized Mesa producer and run the protected submission preflight
 with the matching observed graphics discovery packet.
