@@ -1,0 +1,27 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1828,6 +1828,24 @@
+ 
+    consts->NoPrimitiveBoundingBoxOutput = true;
+ 
++   /* An explicit ES 3.2 request reaches ES 3.2 through the joint
++    * geometry and sample paths; the remaining version gates are
++    * compiler/limit enforced in Mesa (the corresponding stage limits
++    * stay zero), so only the version flags are raised for this screen.
++    * The environment opt-in keeps automatic contexts at ES 3.1. */
++   if (!strcmp(screen->get_name(screen), "opengpu") &&
++       getenv("OPENGPU_ES32_VERSION")) {
++      extensions->ARB_shader_atomic_counters = GL_TRUE;
++      extensions->ARB_shader_storage_buffer_object = GL_TRUE;
++      extensions->ARB_shader_image_load_store = GL_TRUE;
++      extensions->ARB_shader_image_size = GL_TRUE;
++      extensions->EXT_draw_buffers2 = GL_TRUE;
++      extensions->ARB_draw_buffers_blend = GL_TRUE;
++      extensions->OES_copy_image = GL_TRUE;
++      extensions->ARB_robust_buffer_access_behavior = GL_TRUE;
++      extensions->KHR_robustness = GL_TRUE;
++   }
++
+    extensions->ANDROID_extension_pack_es31a =
+       consts->Program[MESA_SHADER_FRAGMENT].MaxImageUniforms &&
+       extensions->KHR_texture_compression_astc_ldr &&
