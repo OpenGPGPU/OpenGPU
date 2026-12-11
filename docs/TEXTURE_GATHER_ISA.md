@@ -464,7 +464,11 @@ a 4× array. The fixture initialized distinct samples in the original
 allocations before submit. The oracle matched the four sample lookups,
 the original read-only views, all four RGBA8 pixels `(21, 10, 94, 70)`,
 guards and GNY2 retirement. OpenGL readback and context cleanup passed.
-Default GLES qualification remains pending.
+Default GLES now also fetches `sampler2DMS` samples in a 4×1 draw: storage
+through `glTexStorage2DMultisample`, per-pixel sample selection over texels
+seeded in the original allocation, with pixels, API readback, retirement
+and cleanup verified on the shared dual-CU model. The rendered-array GLES
+sequence remains pending.
 
 Build the [public Mesa producer](MOBILE_GPU_RESOURCE_LIMITS.md#public-gles-vertex-attributes)
 and use a profile combining the shared executor's sample discovery
