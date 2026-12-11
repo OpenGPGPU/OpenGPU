@@ -183,7 +183,11 @@ Default public GLES cube-array qualification remains pending. The
 non-array cube target does replay through default GLES 3.1: `textureLod`
 with direction `(x*0.5, 0.25, 1)` selects the +Z face for the first two
 pixels and the +X face for the last two, with all six face uploads
-verified in the original allocation, plus API readback and cleanup.
+verified in the original allocation, plus API readback and cleanup. Cube
+arrays also replay through default GLES 3.1 after the pinned Mesa patch
+exposes `GL_OES_texture_cube_map_array` for the OpenGPU ES 3.1 profile
+without enabling geometry shaders: `textureLod` layer selection over
+four uploaded cube layers is verified in the original allocation.
 
 Build the sanitized Mesa producer and run the protected submission preflight
 with the matching observed graphics discovery packet.
