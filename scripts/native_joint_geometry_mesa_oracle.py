@@ -1032,7 +1032,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             'published GVM lost the original instance/patch ordinal')
     sequence = words(job[16], 512)
     require(sequence[:3] == (0x474e5407 + domain, 2048, 7 + domain) and sequence[16] == patch_count and
-            sequence[509] == entry[12] and sequence[499] == sequence[504] == 3,
+            sequence[509] == entry[12] and (sequence[499] == sequence[504] == 3 or
+            (row.get('ordinaryGsDraw', False) and sequence[499] == sequence[504] == 0)),
             'published GNT lost its original patch range or TCS/TES roots')
     require(sequence[501:504] == sequence[506:509] == (0, 0, 0),
             'published GNT treats read-only uniforms as writable scratch')
