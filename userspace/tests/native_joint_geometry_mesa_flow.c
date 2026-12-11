@@ -995,7 +995,18 @@ static enum pipe_format compressed_stage_format(unsigned stage)
 static void compressed_catalog_block(unsigned format, unsigned mip, uint8_t block[16])
 {
     static const uint8_t endpoints[2][4] = {{0x22, 0x7c, 0xba, 0xe0}, {0xed, 0x39, 0x61, 0xb2}};
-    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 26) {
+    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 28) {
+        /* Catalog blocks 28/29 (public block-modes fixture only): HDR
+         * scaled RGB endpoints (CEM 7), unsupported like CEM 2/3. */
+        static const uint8_t integers[2][4] = {{201, 88, 201, 88}, {88, 201, 88, 201}};
+        memset(block, 0, 16);
+        block[0] = 0x42;
+        block[1] = 0xe0;
+        for (unsigned i = 0; i < 4; ++i) {
+            block[2 + i] |= (uint8_t)(integers[mip - 28][i] << 1);
+            block[3 + i] |= (uint8_t)(integers[mip - 28][i] >> 7);
+        }
+    } else if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 26) {
         /* Catalog blocks 26/27 (public block-modes fixture only): HDR
          * luminance+alpha endpoints (CEM 3), unsupported like CEM 2. */
         static const uint8_t lum[2] = {201, 88};
