@@ -82,7 +82,7 @@ static int packets(const struct tgsi_token *t,unsigned n,unsigned stage,unsigned
         memcpy(&i,t+at,4);
         size=i.NrTokens+1;
             const unsigned max_sources=i.Texture?opengpu_checked_texture_sources(i.Opcode):
-                (dynamic&&i.Opcode==TGSI_OPCODE_UCMP?3u:2u);
+                (i.Opcode==TGSI_OPCODE_MAD||((dynamic||linked_store)&&i.Opcode==TGSI_OPCODE_UCMP)?3u:2u);
             if(i.Memory||i.Saturate||i.Padding||i.NumDstRegs>1||
                 i.NumSrcRegs>max_sources||size>n-at||
                 (i.Label&&i.Opcode!=TGSI_OPCODE_UIF&&i.Opcode!=TGSI_OPCODE_ELSE))return -1;
@@ -528,9 +528,8 @@ static int operand(struct builder *b,const struct tgsi_full_src_register *r,unsi
 }
 static unsigned reserve_temp_register(struct builder *b){
     if(b->next<20)return b->next++;
-    if(b->p.layout.stage!=5)return 0;
-    /* TES instructions are straight line. Keep every component referenced
-     * by the current or any later instruction in its assigned register. */
+    /* Keep every component referenced by the current or any later
+     * instruction in its assigned register; reuse only past the last use. */
     for(unsigned i=0;i<REGS;i++)for(unsigned c=0;c<4;c++)
         if(b->reg[i][c]&&b->last_temp_use[i][c]<b->instruction_index){
             unsigned reg=b->reg[i][c];
@@ -688,7 +687,8 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
         /* Explicit linked dialect only; old entry-point acceptance is frozen. */
         if(!b->packing[0]||!b->packing[1])return -1;
         convert=op==TGSI_OPCODE_U2F?2:op==TGSI_OPCODE_I2F?3:op==TGSI_OPCODE_F2U?6:7;break;
-    case TGSI_OPCODE_UCMP:if(b->p.layout.stage!=5||(b->p.layout.version!=2&&b->p.layout.version!=3))return -1;count=3;break;
+    case TGSI_OPCODE_UCMP:if((b->p.layout.stage!=4&&b->p.layout.stage!=5)||(b->p.layout.version!=2&&b->p.layout.version!=3))return -1;count=3;break;
+    case TGSI_OPCODE_MAD:count=3;break;
     case TGSI_OPCODE_UADD:count=2;
     break;
     case TGSI_OPCODE_UMIN:count=2;fn=0x04;break;
@@ -774,6 +774,12 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
                 copy(b,22+c,28); /* Define old vd independently of prior ops. */
                 word(b,vec(0x19,3,0,0,lhs)); /* vmsne.vi condition,0 */
                 word(b,vec(23,0,22+c,rhs,28)&~(1u<<25));
+            }
+            else if(op==TGSI_OPCODE_MAD){
+                word(b,vec(0x24,1,28,rhs,lhs)); /* v28 = lhs * rhs */
+                b->vertex_cached=0; /* v28 now holds the product. */
+                if(operand(b,&in->Src[2],c,&rhs))return -1;
+                word(b,vec(0,1,dest,rhs,28));
             }
             else if(compare){word(b,vec(fn,0,0,rhs,lhs));
             splat(b,dest,0);
@@ -966,7 +972,7 @@ static int emit_attempt(const void *tokens,unsigned n,const struct opengpu_nativ
     }tgsi_parse_free(&parse);
     if(map&&interface_map_valid(&b,layout->stage==4))return -1;
     if(b.failed||b.properties!=(layout->stage==4?1u:62u)||!b.ended||depth)return -1;
-    if(layout->stage==5)find_last_temp_uses(&b,nodes,count);
+    find_last_temp_uses(&b,nodes,count);
     /* An overflowing TCS branch cannot finish patching its branch targets.
      * Report buffer exhaustion so the linked emitter can retry it. */
     if(span(&b,nodes,0,count))return b.failed ? EMIT_LENGTH_OVERFLOW : -1;
