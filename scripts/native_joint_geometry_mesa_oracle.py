@@ -1007,7 +1007,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     advanced_blend = row.get('advancedBlend')
     varying_capacity = row.get('varyingCapacity', False)
     attachmentless = 'attachmentlessSampleMode' in row
-    attachment_version = 2 if attachmentless or indexed_blend or advanced_blend or row.get('checkedTextures', False) else 1
+    attachment_version = 2 if attachmentless or indexed_blend or advanced_blend or \
+        row.get('checkedTextures', False) or row.get('ordinaryGsDraw', False) else 1
     center = -0.25 if pixel_mask else -0.375
 
     def read(address, count, permission=3):
@@ -1183,7 +1184,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     geometry = words(job[37] + 64, 256)
     require(geometry[:8] == (0, 0, domain, 0, *identity, 0), 'wrong geometry attachment for original invocation')
     compressed_fragment_line = None
-    if attachmentless or indexed_blend or advanced_blend:
+    if attachmentless or indexed_blend or advanced_blend or row.get('ordinaryGsDraw', False):
         require(not any(geometry[181:211]) and not any(geometry[226:256]),
                 'original untextured fixture acquired unexpected stage texture bindings')
     elif attachment_version == 2:
