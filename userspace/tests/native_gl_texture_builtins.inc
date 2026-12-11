@@ -1855,6 +1855,55 @@ static int public_es31_raster_query(const char *graphics_profile, const char *co
     return 0;
 }
 
+/* Public resource-limit queries on the combined ES 3.1 profile: the
+ * advertised limits must match the joint/sample discovery bounds. */
+static int public_es31_resource_limits(const char *graphics_profile, const char *compute_profile)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, NULL,
+                                                             submit_public_es31_sampler_array, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    struct {
+        GLenum name;
+        GLint expected;
+        const char *label;
+    } const limits[] = {
+        {GL_MAX_VERTEX_ATTRIBS, 16, "MAX_VERTEX_ATTRIBS"},
+        {GL_MAX_DRAW_BUFFERS, 4, "MAX_DRAW_BUFFERS"},
+        {GL_MAX_COLOR_ATTACHMENTS, 4, "MAX_COLOR_ATTACHMENTS"},
+        {GL_MAX_TEXTURE_SIZE, 2048, "MAX_TEXTURE_SIZE"},
+        {GL_MAX_3D_TEXTURE_SIZE, 256, "MAX_3D_TEXTURE_SIZE"},
+        {GL_MAX_ARRAY_TEXTURE_LAYERS, 256, "MAX_ARRAY_TEXTURE_LAYERS"},
+        {GL_MAX_VERTEX_ATTRIB_STRIDE, 2048, "MAX_VERTEX_ATTRIB_STRIDE"},
+        {GL_MAX_UNIFORM_BLOCK_SIZE, 16384, "MAX_UNIFORM_BLOCK_SIZE"},
+        {GL_MAX_TEXTURE_IMAGE_UNITS, 16, "MAX_TEXTURE_IMAGE_UNITS"},
+        {GL_MIN_PROGRAM_TEXTURE_GATHER_OFFSET_ARB, -8, "MIN_PROGRAM_TEXTURE_GATHER_OFFSET_ARB"},
+        {GL_MAX_PROGRAM_TEXTURE_GATHER_OFFSET_ARB, 7, "MAX_PROGRAM_TEXTURE_GATHER_OFFSET_ARB"},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(limits); ++i) {
+        GLint value = -1;
+        glGetIntegerv(limits[i].name, &value);
+        assert(glGetError() == GL_NO_ERROR);
+        printf("%s %d\n", limits[i].label, value);
+        assert(value == limits[i].expected);
+    }
+    {
+        GLint combined = -1, uniform_blocks = -1;
+        glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
+        glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS, &uniform_blocks);
+        assert(glGetError() == GL_NO_ERROR);
+        printf("MAX_COMBINED_TEXTURE_IMAGE_UNITS %d MAX_UNIFORM_BUFFER_BINDINGS %d\n",
+               combined, uniform_blocks);
+    }
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts("Default OpenGL ES 3.1 resource limits matched the combined profile bounds.");
+    return 0;
+}
+
 static int submit_public_es31_runtime_gather(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
