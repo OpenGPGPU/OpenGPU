@@ -4121,6 +4121,7 @@ int main(int argc, char **argv)
     const bool full_patch_preflight = !strcmp(argv[2], "--full-patch-preflight");
     if ((full_patch_preflight && argc != 4) || (patch_endpoints && !gjp4_profile)) return 2;
     const bool gjp5_profile = checked_textures || blend_domain >= 0 || advanced_blend || varying_capacity ||
+        ordinary_gs_draw ||
         (attachmentless_patch_sample_mode >= 0 && !gjp4_profile);
     if (gjp5_profile && (gjp3_profile || gjp4_profile)) return 2;
     const bool use_fixture_profile = full_patch_preflight || !strcmp(argv[2], "--cpu-preflight");
