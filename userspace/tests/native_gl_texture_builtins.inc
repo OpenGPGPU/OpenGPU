@@ -676,9 +676,13 @@ static int public_gles_astc(const char *path, const char *directory, enum public
     if (public_astc_block_modes) {
         for (unsigned block = 0; block < 24; ++block)
             compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, block, blocks[block]);
-        /* Block 24 has an illegal zero header. Block 25 is an HDR void extent. */
+        /* Block 24 has an illegal zero header. Block 25 is an HDR void extent.
+         * Blocks 26/27 are CEM 2 HDR luminance blocks (unsupported mode,
+         * hence the error color like the padding blocks). */
         memcpy(blocks[25], public_astc_blocks[0], sizeof(blocks[25]));
         blocks[25][1] |= 2;
+        compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 24, blocks[26]);
+        compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 25, blocks[27]);
     } else {
         memcpy(blocks[0], public_astc_blocks[0], sizeof(blocks[0]));
         memcpy(blocks[1], public_astc_blocks[subimage ? 0 : 1], sizeof(blocks[1]));
@@ -742,8 +746,9 @@ static int public_gles_astc(const char *path, const char *directory, enum public
              * light; alpha and the rejected-block magenta are unchanged. */
             /* The positive-constant coordinate lands five blocks ahead:
              * pixel (x,y) samples block x+8y+5 texel 0 (uniform per
-             * block). Rows are blocks 5..12, 13..17 plus padding, then
-             * padding blocks (illegal headers, hence magenta). */
+             * block). Blocks 24/25 (illegal header, HDR void extent),
+             * 26/27 (unsupported CEM 2) and 28 (zero padding) are all
+             * magenta. */
             static const GLubyte expected_linear[3][8][4] = {{
                 {37, 158, 203, 255}, {85, 170, 136, 255}, {34, 221, 119, 255}, {173, 173, 173, 64},
                 {52, 52, 52, 231}, {201, 201, 201, 255}, {88, 88, 88, 255}, {173, 173, 173, 255},

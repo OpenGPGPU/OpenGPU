@@ -995,7 +995,19 @@ static enum pipe_format compressed_stage_format(unsigned stage)
 static void compressed_catalog_block(unsigned format, unsigned mip, uint8_t block[16])
 {
     static const uint8_t endpoints[2][4] = {{0x22, 0x7c, 0xba, 0xe0}, {0xed, 0x39, 0x61, 0xb2}};
-    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 22) {
+    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 24) {
+        /* Catalog blocks 24/25 (public block-modes fixture only): HDR
+         * luminance endpoints (CEM 2). The LDR decoder reports the mode
+         * unsupported and supplies the error color. */
+        static const uint8_t lum[2] = {201, 88};
+        memset(block, 0, 16);
+        block[0] = 0x42;
+        block[1] = 0x40;
+        for (unsigned i = 0; i < 2; ++i) {
+            block[2 + i] |= (uint8_t)(lum[mip - 24] << 1);
+            block[3 + i] |= (uint8_t)(lum[mip - 24] >> 7);
+        }
+    } else if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 22) {
         /* Catalog blocks 22/23 (public block-modes fixture only): single
          * partition, scaled RGBA endpoints (CEM 10), 4x4 weight grid.
          * The fourth integer scales the first endpoint's RGB channels;
