@@ -1915,6 +1915,39 @@ def verify_public_gles_runtime_gather_draw(initial, returned, description, progr
     return command
 
 
+def verify_public_gles31_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                          *, owner_profile):
+    command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=1, width=4)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES multisample resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 6) and not any(binding[12:]),
+            'GLES multisample selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 6, 3, 0, 0, 4, 2, 1, 1),
+            'GLES multisample upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    seeded = b''.join(bytes((21 + 11 * sample, 0, 0, 255)) for sample in range(4))
+    require(image[16:18] == (base + 128, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 6, 0, base, base + 128, 0,
+                           base, 4, 2, 1, 1, 64, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (4, 0) and
+            view['bytes'] == 128 and view['offset'] + 128 <= size and
+            space.physical(base, 128) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 16) == seeded,
+            'GLES multisample lost its original allocation or seeded samples')
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       seeded, height=1, width=4)
+    return command
+
+
 def verify_public_gles_astc_draw(initial, returned, description, programs, capture_data, observed_profile,
                                 *, owner_profile, matrix=False, srgb=False, etc2=False, block_modes=False):
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
