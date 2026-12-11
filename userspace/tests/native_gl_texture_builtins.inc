@@ -1795,10 +1795,20 @@ static int public_es31_geometry_preflight(const char *graphics_profile, const ch
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
-    assert(extensions && strstr(extensions, "GL_OES_geometry_shader "));
+    assert(extensions && strstr(extensions, "GL_OES_geometry_shader ") &&
+           strstr(extensions, "GL_OES_tessellation_shader "));
     const GLuint program = glCreateProgram();
     const GLuint vs = compile_gl_shader(GL_VERTEX_SHADER,
         "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}");
+    const GLuint tcs = compile_gl_shader(GL_TESS_CONTROL_SHADER,
+        "#version 310 es\n #extension GL_OES_tessellation_shader : require\n"
+        "layout(vertices=3) out;"
+        "void main(){gl_out[gl_InvocationID].gl_Position=gl_in[gl_InvocationID].gl_Position;}");
+    const GLuint tes = compile_gl_shader(GL_TESS_EVALUATION_SHADER,
+        "#version 310 es\n #extension GL_OES_tessellation_shader : require\n"
+        "layout(triangles) in;"
+        "void main(){gl_Position=gl_in[0].gl_Position*gl_TessCoord.x+"
+        "gl_in[1].gl_Position*gl_TessCoord.y+gl_in[2].gl_Position*gl_TessCoord.z;}");
     const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER,
         "#version 310 es\n #extension GL_OES_geometry_shader : require\n"
         "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
@@ -1807,6 +1817,8 @@ static int public_es31_geometry_preflight(const char *graphics_profile, const ch
         "#version 310 es\n precision highp float; layout(location=0) out vec4 color;"
         "void main(){color=vec4(1.0,0.0,0.0,1.0);}");
     glAttachShader(program, vs);
+    glAttachShader(program, tcs);
+    glAttachShader(program, tes);
     glAttachShader(program, gs);
     glAttachShader(program, fs);
     glBindAttribLocation(program, 0, "a0");
@@ -1821,6 +1833,8 @@ static int public_es31_geometry_preflight(const char *graphics_profile, const ch
     assert(linked && glGetError() == GL_NO_ERROR);
     glDeleteProgram(program);
     glDeleteShader(vs);
+    glDeleteShader(tcs);
+    glDeleteShader(tes);
     glDeleteShader(gs);
     glDeleteShader(fs);
     close_public_texture_context(&manager, context);
