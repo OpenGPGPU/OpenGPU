@@ -2782,7 +2782,14 @@ int opengpu_native_joint_capture_draw(struct pipe_context *pipe,
         errno = EINVAL;
         return -1;
     }
-    if (!octx(pipe)->native_joint_geometry || info->mode != PIPE_PRIM_PATCHES) {
+    /* Ordinary draws reach the joint path only with geometry and
+     * tessellation stages bound (see draw_vbo routing); capture accepts
+     * both PATCHES and those ordinary draws. The submission derives its
+     * patch count from the TCS layout, so the API mode is not recorded. */
+    const struct opengpu_context *ctx = octx(pipe);
+    const bool ordinary_gs = ctx->joint_stages[PIPE_SHADER_GEOMETRY] &&
+        ctx->joint_stages[PIPE_SHADER_TESS_CTRL] && ctx->joint_stages[PIPE_SHADER_TESS_EVAL];
+    if (!ctx->native_joint_geometry || (info->mode != PIPE_PRIM_PATCHES && !ordinary_gs)) {
         errno = ENOTSUP;
         return -1;
     }

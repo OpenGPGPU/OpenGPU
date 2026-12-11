@@ -111,7 +111,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
                    producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False, texture_extents=False,
                    varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False,
-                   attachmentless_sample_mode=None):
+                   attachmentless_sample_mode=None, ordinary_gs_draw=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     if producer_memory_mib is None:
@@ -271,6 +271,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             operation = f'ordinary-{patch_recipe}-patch'
             if attribute_capacity:
                 operation += '-attributes'
+        elif ordinary_gs_draw:
+            operation = 'ordinary-gs-draw'
         else:
             operation = 'ordinary-attribute-capacity' if attribute_capacity else 'ordinary-draw'
         recipe += f' --{operation}'
@@ -897,7 +899,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
         verilator=False, producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False,
         texture_extents=False, varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False,
-        attachmentless_sample_mode=None):
+        attachmentless_sample_mode=None, ordinary_gs_draw=False):
     sampler_arrays = sampler_arrays or varying_capacity
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
@@ -1121,7 +1123,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     producer_memory_mib=producer_memory_mib, wide_raster_shape=wide_raster_shape,
                     polygon_offset=polygon_offset, texture_extents=texture_extents, varying_capacity=varying_capacity,
                     joint_then_sample=joint_then_sample, joint_sample_inputs=joint_sample_inputs,
-                    attachmentless_sample_mode=attachmentless_sample_mode)
+                    attachmentless_sample_mode=attachmentless_sample_mode, ordinary_gs_draw=ordinary_gs_draw)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -1278,6 +1280,8 @@ def main():
                          help='replay a single-layer attachmentless Gallium triangle patch')
     fixture.add_argument('--ordinary-draw', choices=MESA_DOMAINS,
                          help='use Gallium draw_vbo and wait on its real DRM fence on GJP3')
+    fixture.add_argument('--ordinary-gs-draw', choices=MESA_DOMAINS,
+                         help='ordinary non-PATCHES draw with GS bound through the joint route on GJP3')
     fixture.add_argument('--ordinary-indexed-blend', choices=MESA_DOMAINS,
                          help='verify indexed blend and float, sRGB and integer MRT samples on GJP5')
     fixture.add_argument('--ordinary-advanced-blend', choices=MESA_DOMAINS,
@@ -1375,7 +1379,8 @@ def main():
             parser.error('--attachmentless-patch-samples requires --verilator')
         attachmentless_sample_mode = args.attachmentless_patch_samples.bit_length() - 1
     ordinary_arrays = args.ordinary_sampler_arrays or args.ordinary_sampler_array_attributes
-    ordinary_draw = (args.ordinary_draw or args.ordinary_attribute_capacity or args.ordinary_indexed_blend or
+    ordinary_draw = (args.ordinary_draw or args.ordinary_gs_draw or
+                     args.ordinary_attribute_capacity or args.ordinary_indexed_blend or
                      args.ordinary_advanced_blend or
                      ordinary_arrays or args.ordinary_buffer_textures or
                      args.ordinary_multisample_textures or args.ordinary_layered_textures or
@@ -1527,7 +1532,8 @@ def main():
         producer_memory_mib=args.producer_memory_mib, wide_raster_shape=args.wide_raster_shape,
         polygon_offset=args.polygon_offset, texture_extents=texture_extents,
         varying_capacity=args.ordinary_varying_capacity, joint_then_sample=args.joint_then_sample,
-        joint_sample_inputs=args.joint_sample_inputs, attachmentless_sample_mode=attachmentless_sample_mode)
+        joint_sample_inputs=args.joint_sample_inputs, attachmentless_sample_mode=attachmentless_sample_mode,
+        ordinary_gs_draw=args.ordinary_gs_draw)
     if attachmentless_sample_mode is not None:
         print(f'Attachmentless Gallium PATCHES at {args.attachmentless_patch_samples} samples verified '
               'private frame state, memory guards, retirement and cleanup.')
@@ -1558,6 +1564,9 @@ def main():
     elif args.compressed_read_fault:
         print(f'Original Gallium {ordinary_draw} PATCHES draw propagated the fragment compressed read fault, '
               'preserved four multisampled attachments and acknowledged retirement on GJP5.')
+    elif args.ordinary_gs_draw:
+        print(f'Original Gallium {ordinary_draw} ordinary GS draw verified pixels, allocation guards, '
+              'retirement and cleanup through the joint route on GJP3.')
     elif compressed_textures:
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified five compressed mip views, '
               'four multisampled color attachments and acknowledged retirement on GJP5.')
