@@ -74,8 +74,8 @@ static int wait_public_textures(unsigned handle, int *status)
     return 0;
 }
 
-static struct st_context_iface *public_texture_context(struct st_manager *manager, const char *path,
-    const char *directory, int (*submit)(unsigned long, void *), bool desktop)
+static struct st_context_iface *public_texture_context_ex(struct st_manager *manager, const char *path,
+    const char *directory, int (*submit)(unsigned long, void *), bool desktop, bool es32)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLES_VERSION_OVERRIDE") &&
            !getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
@@ -83,7 +83,8 @@ static struct st_context_iface *public_texture_context(struct st_manager *manage
     sample_live_directory = directory;
     *manager = (struct st_manager){.screen = sample_preflight_screen(), .get_param = gl_manager_param};
     struct st_context_attribs attribs = {.profile = desktop ? ST_PROFILE_DEFAULT : ST_PROFILE_OPENGL_ES2,
-                                        .major = desktop ? 1 : 2};
+                                        .major = desktop ? 1 : (es32 ? 3 : 2),
+                                        .minor = desktop ? 0 : (es32 ? 2 : 0)};
     enum st_context_error error = ST_CONTEXT_SUCCESS;
     struct st_context_iface *context = st_api_create_context(manager, &attribs, &error, NULL);
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
@@ -96,6 +97,12 @@ static struct st_context_iface *public_texture_context(struct st_manager *manage
     resource_ioctl = submit;
     native_sync_wait = wait_public_textures;
     return context;
+}
+
+static struct st_context_iface *public_texture_context(struct st_manager *manager, const char *path,
+    const char *directory, int (*submit)(unsigned long, void *), bool desktop)
+{
+    return public_texture_context_ex(manager, path, directory, submit, desktop, false);
 }
 
 static void close_public_texture_context(struct st_manager *manager, struct st_context_iface *context)
@@ -2023,6 +2030,118 @@ static int public_es31_geometry_draw(const char *graphics_profile, const char *c
     assert(!compute_host_destroy(rendered_compute.host));
     puts(directory ? "Default OpenGL ES 3.1 geometry draw completed with device readback." :
                      "Default OpenGL ES 3.1 geometry draw passed protected submission.");
+    return 0;
+}
+
+/* Public-entrypoint ES 3.2 geometry draw: the same five-stage draw
+ * through a core ES 3.2 context (GLSL ES 3.20 shaders, no
+ * extension directives) on the joint submission route. */
+static int public_es32_geometry_draw(const char *graphics_profile, const char *compute_profile,
+                                     const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    setenv("OPENGPU_ES32_VERSION", "1", 1);
+    struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
+                                                                submit_public_es31_geometry_draw, false, true);
+    public_geometry_context_id = opengpu_gallium_context_id(context->pipe);
+    public_geometry_pipe = context->pipe;
+    if (directory)
+        native_sync_wait = wait_public_geometry;
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 2);
+    assert(!strncmp((const char *)glGetString(GL_VERSION), "OpenGL ES 3.2", 13));
+
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    /* Joint ordinary captures use four 4x multisampled integer targets
+     * cleared to the oracle frame-clear words. */
+    GLuint textures[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        glGenRenderbuffers(1, &textures[i]);
+        glBindRenderbuffer(GL_RENDERBUFFER, textures[i]);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_RGBA32UI, WIDTH, 4);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i,
+                                  GL_RENDERBUFFER, textures[i]);
+    }
+    static const GLenum draw_buffers[4] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT0 + 1,
+                                           GL_COLOR_ATTACHMENT0 + 2, GL_COLOR_ATTACHMENT0 + 3};
+    glDrawBuffers(4, draw_buffers);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    const GLuint vertex = bind_gl_triangle();
+    glViewport(0, 0, WIDTH, 4);
+    glDepthRangef(0.25f, 0.75f);
+    for (unsigned i = 0; i < 4; ++i) {
+        const GLuint clear[4] = {0x10203040u + 16u * i, 0x10203041u + 16u * i,
+                                 0x10203042u + 16u * i, 0x10203043u + 16u * i};
+        glClearBufferuiv(GL_COLOR, i, clear);
+    }
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(1, 1, 2, 2);
+    assert(glGetError() == GL_NO_ERROR);
+    const GLuint program = glCreateProgram();
+    const GLuint vs = compile_gl_shader(GL_VERTEX_SHADER,
+        "#version 320 es\n in vec4 a0; void main(){gl_Position=a0;}");
+    const GLuint tcs = compile_gl_shader(GL_TESS_CONTROL_SHADER,
+        "#version 320 es\n"
+        "layout(vertices=3) out;"
+        "void main(){gl_out[gl_InvocationID].gl_Position=gl_in[0].gl_Position;"
+        "gl_TessLevelOuter[gl_InvocationID]=1.0;"
+        "if(gl_InvocationID==0)gl_TessLevelInner[0]=1.0;barrier();}");
+    const GLuint tes = compile_gl_shader(GL_TESS_EVALUATION_SHADER,
+        "#version 320 es\n"
+        "layout(triangles) in;"
+        "void main(){gl_Position=gl_in[0].gl_Position*gl_TessCoord.x+"
+        "gl_in[1].gl_Position*gl_TessCoord.y+gl_in[2].gl_Position*gl_TessCoord.z;"
+        "gl_Position.x+=gl_TessLevelOuter[0]-1.0;}");
+    const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER,
+        "#version 320 es\n"
+        "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
+        "void main(){gl_Position=gl_in[0].gl_Position; EmitVertex(); EndPrimitive();}");
+    const GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER,
+        "#version 320 es\n precision highp float;"
+        "layout(location=0) out highp uvec4 out0;layout(location=1) out highp uvec4 out1;"
+        "layout(location=2) out highp uvec4 out2;layout(location=3) out highp uvec4 out3;"
+        "void main(){out0=uvec4(255u,0u,0u,255u);out1=out0;out2=out0;out3=out0;}");
+    glAttachShader(program, vs);
+    glAttachShader(program, tcs);
+    glAttachShader(program, tes);
+    glAttachShader(program, gs);
+    glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "a0");
+    glLinkProgram(program);
+    GLint linked;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char message[4096];
+        glGetProgramInfoLog(program, sizeof(message), NULL, message);
+        fprintf(stderr, "%s\n", message);
+    }
+    assert(linked && glGetError() == GL_NO_ERROR);
+    glUseProgram(program);
+    assert(glGetError() == GL_NO_ERROR);
+    /* Tessellation programs draw patches through the public API. */
+    glDrawArrays(GL_PATCHES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    /* Multisample targets cannot be read back directly; the controller
+     * verifies the retired targets against the clear pattern. */
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteShader(vs);
+    glDeleteShader(tcs);
+    glDeleteShader(tes);
+    glDeleteShader(gs);
+    glDeleteShader(fs);
+    glDeleteRenderbuffers(4, textures);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default OpenGL ES 3.2 geometry draw completed with device readback." :
+                     "Default OpenGL ES 3.2 geometry draw passed protected submission.");
     return 0;
 }
 
