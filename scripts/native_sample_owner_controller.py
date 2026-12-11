@@ -494,7 +494,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 signal.signal(signal.SIGTERM, previous)
 
 
-def run_public_geometry_live(args):
+def run_public_geometry_live(args, es32=False):
     """Public-entrypoint GS draw replay through the joint exchange.
 
     The producer draws through the default ES 3.1 context; its modelled
@@ -671,7 +671,7 @@ def run_public_geometry_live(args):
             check_inputs(identities)
             atomic(session / 'final-authorized.response', b'OGJOK001' + struct.pack('<I', 1))
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final release')
-        require('Default OpenGL ES 3.1 geometry draw completed with device readback.' in
+        require(f'Default OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.' in
                 (directory / 'bridge.log').read_text(), 'producer did not confirm readback')
     finally:
         if bridge is not None:
@@ -794,6 +794,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-geometry-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 geometry draw',
                       help='replay a public GLES 3.1 geometry draw through the joint route')
+    mode.add_argument('--public-gles32-geometry-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 geometry draw',
+                      help='replay a public GLES 3.2 geometry draw through the joint route')
     mode.add_argument('--public-gles31-combined-textures', dest='public_gles_textures', action='store_const',
                       const='3.1 combined textures', help='replay public GLES buffer sampling, multisample arrays and gather together')
     mode.add_argument('--public-gl-texture-gather', dest='public_gles_textures', action='store_const',
@@ -923,6 +926,11 @@ def main(argv=None):
         if args.public_gles_textures == '3.1 geometry draw':
             run_public_geometry_live(args)
             print('Public OpenGL ES 3.1 geometry draw matched the joint submission, cleared targets, '
+                  'API readback and observed cleanup: PASS')
+            return
+        if args.public_gles_textures == '3.2 geometry draw':
+            run_public_geometry_live(args, es32=True)
+            print('Public OpenGL ES 3.2 geometry draw matched the joint submission, cleared targets, '
                   'API readback and observed cleanup: PASS')
             return
         verify_case, inputs = {
