@@ -2510,7 +2510,6 @@ static int public_es31_point(const char *graphics_profile, const char *compute_p
     glViewport(0, 0, WIDTH, 4);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-    glPointSize(3.0f);
     GLuint texture;
     glGenTextures(1, &texture);
     glActiveTexture(GL_TEXTURE0);
@@ -2521,7 +2520,7 @@ static int public_es31_point(const char *graphics_profile, const char *compute_p
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     assert(glGetError() == GL_NO_ERROR);
     const GLuint program = link_gl_program(
-        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0; gl_PointSize=3.0;}",
         "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
         "layout(location=0) out vec4 color;"
         "void main(){color=texture(tex,vec2(0.5,0.5))*vec4(1.0,0.0,0.0,1.0);}", 1, NULL);
