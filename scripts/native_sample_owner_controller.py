@@ -45,6 +45,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_divisor_draw,
                                         verify_public_gles31_depth_range_draw,
                                         verify_public_gles31_vec3_attribute_draw,
+                                        verify_public_gles31_vec2_attribute_draw,
                                         verify_public_gles31_triangle_fan_draw,
                                         verify_public_gles31_offset_attribute_draw,
                                         verify_public_gles31_triangle_strip_draw,
@@ -839,6 +840,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-vec3-attribute-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 vec3-attribute draw',
                       help='replay a public GLES 3.1 vec3-attribute draw')
+    mode.add_argument('--public-gles31-vec2-attribute-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 vec2-attribute draw',
+                      help='replay a public GLES 3.1 vec2-attribute draw')
     mode.add_argument('--public-gles31-triangle-fan-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 triangle-fan draw',
                       help='replay a public GLES 3.1 triangle-fan draw')
@@ -1048,6 +1052,8 @@ def main(argv=None):
                                      'the depth-range framebuffer output'),
             '3.1 vec3-attribute draw': (verify_public_gles31_vec3_attribute_draw,
                                         'the vec3-attribute framebuffer output'),
+            '3.1 vec2-attribute draw': (verify_public_gles31_vec2_attribute_draw,
+                                        'the vec2-attribute framebuffer output'),
             '3.1 triangle-fan draw': (verify_public_gles31_triangle_fan_draw,
                                       'the triangle-fan framebuffer output'),
             '3.1 offset-attribute draw': (verify_public_gles31_offset_attribute_draw,
