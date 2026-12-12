@@ -1597,14 +1597,14 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
 
 
 def verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                        expected, *, height=4, width=4):
+                                        expected, *, height=4, width=4, depth_format=0):
     color = 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
     view = 'FRAME_IMAGE_VIEWS0_'
     require(len(description['colors']) == 1, 'missing original GLES textured output')
     physical, size = original_gem(initial, description['colors'][0])
     extent = (height - 1) * 64 + 4 * width
     require(tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) == (1, 3, 15, 0) and
-            get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and size >= extent and
+            get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == depth_format and size >= extent and
             tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE',
                                                 'STORE')) == (width, height, 64, 1, 1, 1) and
             public_multisample_writable(space, writable, get(view + 'BASE'), get(view + 'LIMIT')) ==
@@ -1619,6 +1619,12 @@ def verify_public_gles_textured_pixels(initial, returned, description, command, 
             expected_row = (expected[row * 4 * width:(row + 1) * 4 * width]
                             if isinstance(expected, bytes) else expected[row])
             require(result == expected_row, f'wrong GLES textured output at row {row}: {result.hex()}')
+    if depth_format:
+        # The depth attachment is a stored writable image: the rasterizer
+        # writes fragment depths there, so its view is an allowed output
+        # range for completion guards rather than untouched backing.
+        allowed.append(public_multisample_writable(space, writable, get('FRAME_IMAGE_VIEWS4_BASE'),
+                                                   get('FRAME_IMAGE_VIEWS4_LIMIT')))
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
 
 
@@ -2022,6 +2028,45 @@ def verify_public_gles31_line_draw(initial, returned, description, programs, cap
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        rows, height=4, width=4)
     return command
+
+
+
+
+def verify_public_gles31_polygon_offset_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                      *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, -0.5, 1), (3, -1, -0.5, 1), (-1, 3, -0.5, 1)))
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES polygon-offset resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES polygon-offset selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES polygon-offset upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES polygon-offset lost its original allocation or texel')
+    red = bytes((255, 0, 0, 255))
+    black = bytes(4)
+    rows = tuple(red * 4 for _ in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4, depth_format=2)
+    return command
+
 
 
 
