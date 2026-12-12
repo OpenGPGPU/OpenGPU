@@ -42,6 +42,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_base_vertex_draw,
                                         verify_public_gles31_restart_draw,
                                         verify_public_gles31_instanced_draw,
+                                        verify_public_gles31_divisor_draw,
                                         verify_public_gles31_facing_cull_draw,
                                         verify_public_gles_runtime_gather_draw,
                                         verify_public_gles_stencil_draw,
@@ -821,6 +822,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-instanced-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 instanced draw',
                       help='replay a public GLES 3.1 instanced draw')
+    mode.add_argument('--public-gles31-divisor-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 divisor draw',
+                      help='replay a public GLES 3.1 divisor-attribute draw')
     mode.add_argument('--public-gles31-facing-cull-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 facing-cull draw',
                       help='replay a public GLES 3.1 facing-cull draw')
@@ -1006,6 +1010,8 @@ def main(argv=None):
                                  'the primitive-restart framebuffer output'),
             '3.1 instanced draw': (verify_public_gles31_instanced_draw,
                                    'the instanced framebuffer output'),
+            '3.1 divisor draw': (verify_public_gles31_divisor_draw,
+                                 'the divisor framebuffer output'),
             '3.1 facing-cull draw': (verify_public_gles31_facing_cull_draw,
                                      'the facing-cull framebuffer output'),
             '3.1 point draw': (verify_public_gles31_point_draw,

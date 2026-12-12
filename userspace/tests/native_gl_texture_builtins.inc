@@ -66,7 +66,12 @@ static int wait_public_textures(unsigned handle, int *status)
         return sample_fixture_wait(handle, status);
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
     native_sample_gl_textures_live(session, sample_live_directory, public_texture_views, public_texture_count);
-    native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
+    unsigned bindings = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(sample_live_plan.bindings); ++i)
+        if (sample_live_plan.bindings[i].handle)
+            bindings = i + 1;
+    assert(bindings);
+    native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, bindings,
                                  &public_texture_color, 1, false);
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);

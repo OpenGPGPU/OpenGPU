@@ -980,11 +980,13 @@ def verify_public_gl_texture_inputs(initial, space, writable, state, catalog, in
 
 def public_gl_draw_inputs(initial, space, writable, description, programs, vertex, fragment_pc, vertices,
                           *, vertex_offset=64, vertex_stride=16, index_format=0, base_vertex=0,
-                          index_count=None, position_count=None, restart=False, instances=1):
+                          index_count=None, position_count=None, restart=False, instances=1,
+                          instance_data=None, instance_divisor=1):
     count = vertex('INPUT_COUNT')
     index_count = count if index_count is None else index_count
     position_count = count if position_count is None else position_count
-    require(vertex('ATTRIBUTESLOTS') == 1 and count == index_count and count and
+    slots = 1 if instance_data is None else 2
+    require(vertex('ATTRIBUTESLOTS') == slots and count == index_count and count and
             len(vertices) == (position_count - 1) * vertex_stride + 16 and
             vertex('INPUT_FIRSTVERTEX') == 0 and vertex('INPUT_BASEVERTEX') == base_vertex and
             vertex('INPUT_RESTART') == restart and vertex('INPUT_INSTANCES') == instances and
@@ -993,6 +995,13 @@ def public_gl_draw_inputs(initial, space, writable, description, programs, verte
             vertex('INPUT_ATTRIBUTES0_BINDINGINDEX') == vertex('INPUT_ATTRIBUTES0_FORMAT') ==
             vertex('INPUT_ATTRIBUTES0_OFFSET') == 0 and vertex('INPUT_BINDINGS0_STRIDE') == vertex_stride,
             'wrong original OpenGL vertex input')
+    if instance_data is not None:
+        require(vertex('INPUT_ATTRIBUTES1_ENABLED') == 1 and vertex('INPUT_ATTRIBUTES1_COMPONENTS') == 4 and
+                vertex('INPUT_ATTRIBUTES1_BINDINGINDEX') == 1 and vertex('INPUT_ATTRIBUTES1_FORMAT') ==
+                vertex('INPUT_ATTRIBUTES1_OFFSET') == 0 and vertex('INPUT_BINDINGS0_DIVISOR') == 0 and
+                vertex('INPUT_BINDINGS1_STRIDE') == 16 and
+                vertex('INPUT_BINDINGS1_DIVISOR') == instance_divisor,
+                'wrong original OpenGL divisor attribute input')
 
     def original_read(allocation, offset, data):
         start, size = original_gem(initial, allocation)
@@ -1001,7 +1010,7 @@ def public_gl_draw_inputs(initial, space, writable, description, programs, verte
                 'OpenGL original shader or vertex source changed bytes or permissions')
         return start + offset
 
-    require(len(programs) == len(description['programs']) == 2 and len(description['bindings']) == 1,
+    require(len(programs) == len(description['programs']) == 2 and len(description['bindings']) == slots,
             'missing original OpenGL programs or vertex buffer')
     for code, view, pc in zip(programs, description['programs'], (vertex('SHADERPC'), fragment_pc), strict=True):
         require(0 < len(code) == view['codeBytes'] <= 2048 and len(code) % 4 == view['entry'] == 0,
@@ -1014,6 +1023,12 @@ def public_gl_draw_inputs(initial, space, writable, description, programs, verte
             space.physical(base, len(vertices)) ==
             original_read(description['bindings'][0], vertex_offset, vertices),
             'protected draw moved the original OpenGL vertices')
+    if instance_data is not None:
+        ibase = vertex('INPUT_BINDINGS1_BASE')
+        require(vertex('INPUT_BINDINGS1_LIMIT') == ibase + len(instance_data) and
+                space.physical(ibase, len(instance_data)) ==
+                original_read(description['bindings'][1], vertex_offset, instance_data),
+                'protected draw moved the original OpenGL instance offsets')
 
 
 def public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, pixels):
@@ -1581,7 +1596,7 @@ def verify_gallium_rendered_cube_array(initial, returned, description, programs,
 def public_gles_textured_job(initial, description, programs, capture_data, observed_profile, owner_profile, *,
                              height=4, width=4, vertex_stride=16, color_mask=1, index_format=0,
                              base_vertex=0, index_count=None, position_count=None, restart=False,
-                             instances=1,
+                             instances=1, instance_data=None, instance_divisor=1,
                              positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1))):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
         owner_profile=owner_profile, samples=1, draw_height=height, draw_width=width)
@@ -1600,7 +1615,8 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
                           field(state, sc, 'fragment.shaderPc'), vertices, vertex_offset=0,
                           vertex_stride=vertex_stride, index_format=index_format,
                           base_vertex=base_vertex, index_count=index_count,
-                          position_count=position_count, restart=restart, instances=instances)
+                          position_count=position_count, restart=restart, instances=instances,
+                          instance_data=instance_data, instance_divisor=instance_divisor)
     root_va = field(state, sc, 'fragment.resources.address')
     root = struct.unpack('<32I', space.read(root_va, 128))
     return command, space, job, get, vertex, writable, root_va, root
@@ -2076,6 +2092,47 @@ def verify_public_gles31_instanced_draw(initial, returned, description, programs
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        rows, height=4, width=4)
     return command
+
+
+
+
+
+def verify_public_gles31_divisor_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                      *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)), instances=2,
+                                 instance_data=struct.pack('<8f', 3, 3, 0, 0, 0, 0, 0, 0))
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES divisor resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES divisor selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES divisor upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES divisor lost its original allocation or texel')
+    red = bytes((255, 0, 0, 255))
+    black = bytes(4)
+    rows = tuple(red * 4 for _ in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4)
+    return command
+
 
 
 
