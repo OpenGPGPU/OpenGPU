@@ -2113,6 +2113,47 @@ def verify_public_gles31_s8_normalized_draw(initial, returned, description, prog
 
 
 
+def verify_public_gles31_f16_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                      *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=(b'\x00\xbc\x00\xbc\x00\x00\x00\x3c', b'\x00\x42\x00\xbc\x00\x00\x00\x3c',
+                                 b'\x00\xbc\x00\x42\x00\x00\x00\x3c'),
+                                 attr_format=7, attr_elem_bytes=2, vertex_stride=8)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES f16 resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES f16 selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES f16 upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES f16 lost its original allocation or texel')
+    red = bytes((255, 0, 0, 255))
+    black = bytes(4)
+    rows = tuple(red * 4 for _ in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4)
+    return command
+
+
+
+
+
 def verify_public_gles31_first_vertex_draw(initial, returned, description, programs, capture_data, observed_profile,
                                       *, owner_profile):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
