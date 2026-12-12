@@ -37,6 +37,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles_texture_capacity_draw, verify_public_gles_sampler_array_draw,
                                         verify_public_gles31_multisample_draw, verify_public_gles31_cube_draw,
                                         verify_public_gles31_cube_array_draw, verify_public_gles31_scissor_draw, verify_public_gles31_viewport_draw,
+                                        verify_public_gles31_line_draw,
                                         verify_public_gles_runtime_gather_draw,
                                         verify_public_gles_stencil_draw,
                                         verify_public_gles_stencil_raster,
@@ -797,6 +798,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-viewport-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 viewport draw',
                       help='replay a public GLES 3.1 viewport-offset draw')
+    mode.add_argument('--public-gles31-line-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 line draw',
+                      help='replay a public GLES 3.1 line draw')
     mode.add_argument('--public-gles31-geometry-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 geometry draw',
                       help='replay a public GLES 3.1 geometry draw through the joint route')
@@ -964,6 +968,8 @@ def main(argv=None):
                                  'the scissored framebuffer output'),
             '3.1 viewport draw': (verify_public_gles31_viewport_draw,
                                   'the viewport-offset framebuffer output'),
+            '3.1 line draw': (verify_public_gles31_line_draw,
+                              'the horizontal line framebuffer output'),
             'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
             'native ASTC block modes': (partial(verify_public_gles_astc_draw, block_modes=True),
                                         'general LDR blocks and both rejected block classes'),

@@ -979,10 +979,10 @@ def verify_public_gl_texture_inputs(initial, space, writable, state, catalog, in
 
 
 def public_gl_draw_inputs(initial, space, writable, description, programs, vertex, fragment_pc, vertices,
-                          *, vertex_offset=64, vertex_stride=16):
+                          *, vertex_offset=64, vertex_stride=16, index_format=0):
     count = vertex('INPUT_COUNT')
     require(vertex('ATTRIBUTESLOTS') == 1 and count and len(vertices) == (count - 1) * vertex_stride + 16 and
-            vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0 and
+            vertex('INPUT_FIRSTVERTEX') == 0 and vertex('INPUT_INDEXFORMAT') == index_format and
             vertex('INPUT_ATTRIBUTES0_ENABLED') == 1 and vertex('INPUT_ATTRIBUTES0_COMPONENTS') == 4 and
             vertex('INPUT_ATTRIBUTES0_BINDINGINDEX') == vertex('INPUT_ATTRIBUTES0_FORMAT') ==
             vertex('INPUT_ATTRIBUTES0_OFFSET') == 0 and vertex('INPUT_BINDINGS0_STRIDE') == vertex_stride,
@@ -1573,7 +1573,8 @@ def verify_gallium_rendered_cube_array(initial, returned, description, programs,
 
 
 def public_gles_textured_job(initial, description, programs, capture_data, observed_profile, owner_profile, *,
-                             height=4, width=4, vertex_stride=16, color_mask=1):
+                             height=4, width=4, vertex_stride=16, color_mask=1, index_format=0,
+                             positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1))):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
         owner_profile=owner_profile, samples=1, draw_height=height, draw_width=width)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -1586,10 +1587,10 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
 
     require(tuple(field(state, sc, name) for name in ('fragment.version', 'fragment.sampleMode',
         'fragment.colorMask', 'fragment.resources.version')) == (4, 0, color_mask, 1), 'wrong textured fragment state')
-    positions = ((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1))
     vertices = (b'\xa5' * (vertex_stride - 16)).join(struct.pack('<4f', *position) for position in positions)
     public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
-                          field(state, sc, 'fragment.shaderPc'), vertices, vertex_offset=0, vertex_stride=vertex_stride)
+                          field(state, sc, 'fragment.shaderPc'), vertices, vertex_offset=0,
+                          vertex_stride=vertex_stride, index_format=index_format)
     root_va = field(state, sc, 'fragment.resources.address')
     root = struct.unpack('<32I', space.read(root_va, 128))
     return command, space, job, get, vertex, writable, root_va, root
@@ -1984,6 +1985,44 @@ def verify_public_gles31_viewport_draw(initial, returned, description, programs,
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        rows, height=4, width=4)
     return command
+
+
+
+def verify_public_gles31_line_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                      *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-0.75, -0.25, 0, 1), (0.75, -0.25, 0, 1)), index_format=2)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES line resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES line selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES line upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES line lost its original allocation or texel')
+    red = bytes((255, 0, 0, 255))
+    black = bytes(4)
+    rows = tuple(b''.join((red if y == 1 and x < 3 else black) for x in range(4)) for y in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4)
+    return command
+
 
 
 
