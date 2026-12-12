@@ -628,9 +628,9 @@ static int submit_public_astc(unsigned long ioctl, void *argument)
         const struct drm_opengpu_joint_texture_binding *entry = &entries[slot].binding;
         const unsigned format = public_texture_etc2 ? OPENGPU_TEXTURE_FORMAT_RGB8_ETC2 + slot :
             OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR + 2 * slot + public_astc_srgb;
-        const unsigned width = public_astc_block_modes ? 128 : public_texture_etc2 ? 8 : 2 * astc_footprints[slot][0];
+        const unsigned width = public_astc_block_modes ? 136 : public_texture_etc2 ? 8 : 2 * astc_footprints[slot][0];
         const unsigned height = public_texture_etc2 ? 4 : astc_footprints[slot][1];
-        const unsigned bytes = (public_astc_block_modes ? 32 : 2) * opengpu_compute_texture_formats[format].block_bytes;
+        const unsigned bytes = (public_astc_block_modes ? 34 : 2) * opengpu_compute_texture_formats[format].block_bytes;
         assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && entry->unit == slot &&
                !entries[slot].border_flags && entry->view.format == format &&
                entry->view.width == width && entry->view.height == height && entry->view.level_count == 1 &&
@@ -648,9 +648,8 @@ static int public_gles_astc(const char *path, const char *directory, enum public
     const bool subimage = recipe == ASTC_SUBIMAGE;
     public_astc_block_modes = recipe == ASTC_BLOCK_MODES || recipe == ASTC_BLOCK_MODES_SRGB;
     public_astc_srgb = recipe == ASTC_BLOCK_MODES_SRGB;
-    /* Block modes use an 8x3 frame (one 16x16 frame tile) over the 128x4
-     * texture: pixel (x,y) samples block y*8+x texel (2,2). Coordinate
-     * fractions are exact binary fractions over the 128-wide texture. */
+    /* Block modes use an 8x3 frame (one 16x16 frame tile) over the 136x4
+     * texture: pixel (x,y) samples block y*8+x+9 texel (2,2). */
     const unsigned columns = public_astc_block_modes ? 8 : WIDTH;
     const unsigned rows = public_astc_block_modes ? 3 : 1;
     struct st_manager manager;
@@ -672,7 +671,7 @@ static int public_gles_astc(const char *path, const char *directory, enum public
     const PFNGLCOMPRESSEDTEXIMAGE2DPROC upload =
         (PFNGLCOMPRESSEDTEXIMAGE2DPROC)_glapi_get_proc_address("glCompressedTexImage2D");
     assert(upload);
-    GLubyte blocks[32][16] = {{0}};
+    GLubyte blocks[34][16] = {{0}};
     if (public_astc_block_modes) {
         for (unsigned block = 0; block < 24; ++block)
             compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, block, blocks[block]);
@@ -688,11 +687,13 @@ static int public_gles_astc(const char *path, const char *directory, enum public
         compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 27, blocks[29]);
         compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 28, blocks[30]);
         compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 29, blocks[31]);
+        compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 30, blocks[32]);
+        compressed_catalog_block(OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR, 31, blocks[33]);
     } else {
         memcpy(blocks[0], public_astc_blocks[0], sizeof(blocks[0]));
         memcpy(blocks[1], public_astc_blocks[subimage ? 0 : 1], sizeof(blocks[1]));
     }
-    const unsigned block_count = public_astc_block_modes ? 32 : 2;
+    const unsigned block_count = public_astc_block_modes ? 34 : 2;
     upload(GL_TEXTURE_2D, 0, public_astc_srgb ? GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR :
              GL_COMPRESSED_RGBA_ASTC_4x4_KHR,
            4 * block_count, 4, 0, block_count * sizeof(blocks[0]), blocks);
@@ -718,7 +719,7 @@ static int public_gles_astc(const char *path, const char *directory, enum public
         "#version 300 es\n precision highp float; uniform sampler2D blocks; out vec4 color;"
         "void main(){color=texture(blocks,vec2(%s,0.5));}",
         public_astc_block_modes ?
-            "(gl_FragCoord.x*4.0+gl_FragCoord.y*32.0+12.5)*0.0078125" :
+            "(gl_FragCoord.x*4.0+gl_FragCoord.y*32.0+20.5)*0.0073529412" :
             "gl_FragCoord.x*0.25");
     assert(fragment_length > 0 && (size_t)fragment_length < sizeof(fragment));
     const GLuint program = link_gl_program(
@@ -749,30 +750,31 @@ static int public_gles_astc(const char *path, const char *directory, enum public
              * Both endpoints match per partition, so every weight decodes
              * to that partition's color. sRGB blocks decode to linear
              * light; alpha and the rejected-block magenta are unchanged. */
-            /* The positive-constant coordinate lands seven blocks ahead:
-             * pixel (x,y) samples block x+8y+7 texel 2 (uniform per
+            /* The positive-constant coordinate lands nine blocks ahead:
+             * pixel (x,y) samples block x+8y+9 texel 2 (uniform per
              * block). Blocks 24/25 (illegal header, HDR void extent),
-             * 26/27 (unsupported CEM 2), 28/29 (unsupported CEM 3) and
-             * 30 (unsupported CEM 7, pixel row 2 column 7) are magenta;
-             * block 31 (CEM 7) is uploaded but unsampled. */
+             * 26/27 (unsupported CEM 2), 28/29 (unsupported CEM 3),
+             * 30/31 (unsupported CEM 7) and 32 (unsupported CEM 11, pixel
+             * row 2 column 7) are magenta; block 33 (CEM 11) is uploaded
+             * but unsampled. */
             static const GLubyte expected_linear[3][8][4] = {{
-                {34, 221, 119, 255}, {173, 173, 173, 64}, {52, 52, 52, 231}, {201, 201, 201, 255},
-                {88, 88, 88, 255}, {173, 173, 173, 255}, {88, 88, 88, 255}, {124, 173, 174, 255},
+                {52, 52, 52, 231}, {201, 201, 201, 255}, {88, 88, 88, 255}, {173, 173, 173, 255},
+                {88, 88, 88, 255}, {124, 173, 174, 255}, {74, 88, 74, 102}, {85, 170, 136, 255},
             }, {
-                {74, 88, 74, 102}, {85, 170, 136, 255}, {34, 221, 119, 255}, {173, 173, 173, 231},
-                {52, 52, 52, 90}, {200, 76, 144, 255}, {45, 90, 15, 255}, {200, 76, 144, 60},
+                {34, 221, 119, 255}, {173, 173, 173, 231}, {52, 52, 52, 90}, {200, 76, 144, 255},
+                {45, 90, 15, 255}, {200, 76, 144, 60}, {45, 90, 15, 200}, {255, 0, 255, 255},
             }, {
-                {45, 90, 15, 200}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
+                {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
                 {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
             }};
             static const GLubyte expected_srgb[3][8][4] = {{
-                {4, 184, 47, 255}, {107, 107, 107, 64}, {9, 9, 9, 231}, {149, 149, 149, 255},
-                {25, 25, 25, 255}, {107, 107, 107, 255}, {25, 25, 25, 255}, {51, 107, 108, 255},
+                {9, 9, 9, 231}, {149, 149, 149, 255}, {25, 25, 25, 255}, {107, 107, 107, 255},
+                {25, 25, 25, 255}, {51, 107, 108, 255}, {17, 25, 17, 102}, {23, 103, 63, 255},
             }, {
-                {17, 25, 17, 102}, {23, 103, 63, 255}, {4, 184, 47, 255}, {107, 107, 107, 231},
-                {9, 9, 9, 90}, {147, 18, 71, 255}, {7, 26, 1, 255}, {147, 18, 71, 60},
+                {4, 184, 47, 255}, {107, 107, 107, 231}, {9, 9, 9, 90}, {147, 18, 71, 255},
+                {7, 26, 1, 255}, {147, 18, 71, 60}, {7, 26, 1, 200}, {255, 0, 255, 255},
             }, {
-                {7, 26, 1, 200}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
+                {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
                 {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255},
             }};
             const GLubyte (*expected)[8][4] = public_astc_srgb ? expected_srgb : expected_linear;
