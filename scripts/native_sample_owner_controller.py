@@ -430,6 +430,9 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 confirmation = f'Default {api} {producer_case} completed with device readback.'
                 require(confirmation in (directory / 'bridge.log').read_text(),
                         'texture producer did not confirm readback')
+                if public_gles_textures in ('native ASTC block modes', 'native ASTC sRGB block modes'):
+                    retired = strict_json(directory / 'record-0.retired.json')
+                    print(f"Public ASTC block modes retired in {retired['serviceCycles']} service cycles.")
             if continued:
                 if depth_texture:
                     target = '1D' if depth_rows == 1 else '2D'
