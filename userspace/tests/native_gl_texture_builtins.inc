@@ -2485,7 +2485,26 @@ static int submit_public_es31_polygon_offset(unsigned long ioctl, void *argument
     assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
     public_texture_count = 1;
     public_texture_views[0] = ((const struct drm_opengpu_joint_texture_binding_v2 *)(uintptr_t)list->bindings)[0].binding.texels;
-    return submit_public_textured_draw(request);
+    /* Capture only the color image; the depth attachment is not read back. */
+    const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
+    for (unsigned i = 0; i < request->resource_count; ++i) {
+        if (images[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE || images[i].index)
+            continue;
+        assert(!public_texture_color && images[i].access == 3);
+        public_texture_color = images[i].gem_handle;
+    }
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+    sample_live_plan = plan->draw;
+    assert(public_texture_color && !native_kernel_syncobj_register(session, request->out_syncobj));
+    const int error = native_kernel_submit(session, request, NULL, NULL);
+    if (error) {
+        errno = -error;
+        return -1;
+    }
+    assert(request->fence_seqno);
+    sample_expected.syncobj = request->out_syncobj;
+    ++sample_expected.submits;
+    return 0;
 }
 
 static int public_es31_polygon_offset(const char *graphics_profile, const char *compute_profile,
@@ -2507,8 +2526,8 @@ static int public_es31_polygon_offset(const char *graphics_profile, const char *
     const GLuint depth = new_sample_renderbuffer(NULL, GL_DEPTH_COMPONENT24, 1, WIDTH, 4);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-    static const float offset_positions[] = {-1.0f, -1.0f, 0.1f, 1.0f, 3.0f, -1.0f, 0.1f, 1.0f,
-                                             -1.0f, 3.0f, 0.1f, 1.0f};
+    static const float offset_positions[] = {-1.0f, -1.0f, -0.5f, 1.0f, 3.0f, -1.0f, -0.5f, 1.0f,
+                                             -1.0f, 3.0f, -0.5f, 1.0f};
     const GLuint vertex = bind_gl_positions(offset_positions, sizeof(offset_positions), 0, 4);
     glViewport(0, 0, WIDTH, 4);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
