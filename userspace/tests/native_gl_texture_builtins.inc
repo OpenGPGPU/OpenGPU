@@ -2621,7 +2621,7 @@ static int public_es31_restart(const char *graphics_profile, const char *compute
     glUseProgram(program);
     glUniform1i(glGetUniformLocation(program, "tex"), 0);
     assert(glGetError() == GL_NO_ERROR);
-    glEnable(GL_PRIMITIVE_RESTART_FIXED);
+    glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
     glDrawElements(GL_TRIANGLES, 7, GL_UNSIGNED_SHORT, NULL);
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
@@ -2644,8 +2644,8 @@ static int public_es31_restart(const char *graphics_profile, const char *compute
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default OpenGL ES 3.1 primitive-restart draw completed with device readback." :
-                     "Default OpenGL ES 3.1 primitive-restart draw passed protected submission.");
+    puts(directory ? "Default OpenGL ES 3.1 restart draw completed with device readback." :
+                     "Default OpenGL ES 3.1 restart draw passed protected submission.");
     return 0;
 }
 

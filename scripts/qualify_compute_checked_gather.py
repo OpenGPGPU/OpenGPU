@@ -83,7 +83,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
            gles_geometry_draw=False, gles_es32_geometry_draw=False, gles_viewport_draw=False,
            gles_line_draw=False, gles_point_draw=False, gles_wide_line_draw=False,
            gles_polygon_offset_draw=False, gles_facing_cull_draw=False,
-           gles_base_vertex_draw=False):
+           gles_base_vertex_draw=False, gles_restart_draw=False):
     build = dut / 'verilator'
     sample_executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     generation = strict_json(regular(build / 'generation.json'))
@@ -116,7 +116,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                             gles_scissor_draw or gles_geometry_draw or gles_es32_geometry_draw or
                             gles_viewport_draw or gles_line_draw or gles_point_draw or
                             gles_wide_line_draw or gles_polygon_offset_draw or
-                            gles_facing_cull_draw or gles_base_vertex_draw)
+                            gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw)
     if combined_profile or any(case in CHECKED_GATHER_ATTACHMENT_CASES for case in cases):
         sample_profile = directory / 'sample-profile.json'
         subprocess.run([sample_executor, '--probe-sample-profile', sample_profile], check=True, timeout=180)
@@ -133,7 +133,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     if gles_preflight or gles_live or gles_compute or gles_compute_i or gles_compute_f or gles_compute_border or \
             gles_compute_msaa or gles_multisample_texture or gles_cube_texture or gles_cube_array_texture or \
             gles_scissor_draw or gles_geometry_draw or gles_es32_geometry_draw or gles_viewport_draw or \
-            gles_line_draw or gles_point_draw or gles_wide_line_draw or gles_polygon_offset_draw or gles_facing_cull_draw or gles_base_vertex_draw:
+            gles_line_draw or gles_point_draw or gles_wide_line_draw or gles_polygon_offset_draw or gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw:
         mode = gles_preflight or ('--gles31-sampler-array' if gles_sampler_array else
                                   '--gles31-runtime-gather' if gles_runtime_gather else
                                   '--gles31-multisample-texture-fetch' if gles_multisample_texture else
@@ -142,6 +142,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                                   '--gles32-geometry-draw' if gles_es32_geometry_draw else
                                   '--gles31-geometry-draw' if gles_geometry_draw else
                                   '--gles31-point-draw' if gles_point_draw else
+                                  '--gles31-restart-draw' if gles_restart_draw else
                                   '--gles31-base-vertex-draw' if gles_base_vertex_draw else
                                   '--gles31-facing-cull-draw' if gles_facing_cull_draw else
                                   '--gles31-polygon-offset-draw' if gles_polygon_offset_draw else
@@ -210,6 +211,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                                if mode == '--gles31-geometry-draw' else
                                '--public-gles31-point-draw'
                                if mode == '--gles31-point-draw' else
+                               '--public-gles31-restart-draw'
+                               if mode == '--gles31-restart-draw' else
                                '--public-gles31-base-vertex-draw'
                                if mode == '--gles31-base-vertex-draw' else
                                '--public-gles31-facing-cull-draw'
@@ -561,6 +564,11 @@ def main():
                        help='submit a base-vertex draw through default GLES 3.1')
     cases.add_argument('--public-gles31-base-vertex-draw', action='store_true',
                        help='replay a public GLES 3.1 base-vertex draw on the shared model')
+    cases.add_argument('--public-gles31-restart-draw-preflight', dest='gles_preflight',
+                       action='store_const', const='--gles31-restart-draw',
+                       help='submit a primitive-restart draw through default GLES 3.1')
+    cases.add_argument('--public-gles31-restart-draw', action='store_true',
+                       help='replay a public GLES 3.1 primitive-restart draw on the shared model')
     cases.add_argument('--public-gles31-geometry-draw', action='store_true',
                        help='replay a public GLES 3.1 geometry draw on the shared model')
     cases.add_argument('--public-gles32-geometry-draw-preflight', dest='gles_preflight',
@@ -598,7 +606,8 @@ def main():
                                   args.public_gles31_wide_line_draw or
                                   args.public_gles31_polygon_offset_draw or
                                   args.public_gles31_facing_cull_draw or
-                                  args.public_gles31_base_vertex_draw)
+                                  args.public_gles31_base_vertex_draw or
+                                  args.public_gles31_restart_draw)
                            else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
     indirect = args.gpu_indirect_draw or []
@@ -644,7 +653,8 @@ def main():
                               args.public_gles31_wide_line_draw or
                               args.public_gles31_polygon_offset_draw or
                               args.public_gles31_facing_cull_draw or
-                              args.public_gles31_base_vertex_draw),
+                              args.public_gles31_base_vertex_draw or
+                              args.public_gles31_restart_draw),
                    gles_compute=args.public_gles31_compute,
                    gles_sampler_array=args.public_gles31_sampler_array,
                    gles_runtime_gather=args.public_gles31_runtime_gather,
@@ -664,7 +674,8 @@ def main():
                    gles_wide_line_draw=args.public_gles31_wide_line_draw,
                    gles_polygon_offset_draw=args.public_gles31_polygon_offset_draw,
                    gles_facing_cull_draw=args.public_gles31_facing_cull_draw,
-                   gles_base_vertex_draw=args.public_gles31_base_vertex_draw)
+                   gles_base_vertex_draw=args.public_gles31_base_vertex_draw,
+                   gles_restart_draw=args.public_gles31_restart_draw)
     except CleanupIncomplete:
         preserve = True
         print(f'Live consumers could not be excluded. Inputs remain at {directory}', file=sys.stderr)
