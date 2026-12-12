@@ -316,8 +316,8 @@ in 96,423 service cycles. Independent checks matched all original
 void-extent blocks, the protected descriptor for each footprint, the
 four RGBA8 pixels, GLES readback, GNY2 and context cleanup. The sRGB
 matrix used an encoded red value of 128 to check conversion to linear
-light. Other ASTC block modes through public GLES and product timing
-remain pending.
+light. All sixteen endpoint modes through public GLES and their product
+timing (128,222 service cycles, linear and sRGB) are covered below.
 
 Use the [public GLES producer setup](NATIVE_TEXTURE_BINDING_CAPACITY.md#public-gles-border-textures)
 and the same prepared model for `DUT`. Select a fixture and configure the
@@ -367,7 +367,7 @@ controller with `--public-gles-astc-subimage`.
 
 ## Public GLES ASTC general and rejected blocks
 
-One original 128×4 ASTC 4×4 texture contains two general LDR CEM 12 blocks
+One original 152×4 ASTC 4×4 texture contains two general LDR CEM 12 blocks
 with a 4×4 weight grid, two CEM 12 blocks with a 2×2 dual-plane weight grid
 and high-precision quantization (mode `0x71f`), two LDR RGB direct-endpoint
 blocks (CEM 8, six 8-bit endpoint integers at the QUANT_256 level), two
@@ -383,16 +383,21 @@ seeds 0 and 3 place the sampled texel in partitions 0 and 1), two CEM 5
 base/offset luminance+alpha blocks (zero offsets, both endpoints matching),
 two CEM 6 scaled luminance blocks (fourth integer scales the first
 endpoint; zero weights select it), two CEM 10 scaled RGBA blocks (fourth
-integer scales the first endpoint's RGB channels), a zero header and an
-HDR void-extent block. An 8×3 draw over the 128-wide texture samples one
+integer scales the first endpoint's RGB channels), two CEM 2 HDR
+luminance blocks, two CEM 3 HDR luminance+alpha blocks, two CEM 7 HDR
+scaled RGB blocks, two CEM 11 HDR scaled RGBA blocks, two CEM 14 HDR RGB
+blocks and two CEM 15 HDR RGBA blocks (all unsupported by the LDR decoder,
+hence the error color), a zero header and an HDR void-extent block. An 8×3
+draw over the 152-wide texture samples one
 texel from each block plus zero padding; both endpoints of every LDR
 general block match within its partition, so each decoded color is exact
 regardless of weights. The independent oracle verified the original
-compressed bytes and read-only view, all twenty-four decoded HDR/LDR
-colors and opaque magenta from both rejected classes and the padding.
-GLES readback, GNY2 retirement and acknowledged context cleanup passed in
-41,334 service cycles on the assertion-enabled dual-CU GSS6/GJP6 model at
-`b2413f8b5`. The replay used producer source `bb769028b`. All block modes
+compressed bytes and read-only view, all decoded HDR/LDR colors and
+opaque magenta from the rejected and unsupported classes. GLES readback,
+GNY2 retirement and acknowledged context cleanup passed in 128,222 service
+cycles on the assertion-enabled dual-CU GSS6/GJP6 model at `2e92b1948`
+(linear and sRGB alike). The replay used producer source `205f89711`. All
+block modes
 and the 8×3 frame also pass through the public sRGB variant; the linear
 matrix replay still passes with the corrected row-pitch and block-bytes
 expectations.
@@ -401,10 +406,10 @@ Use the public ASTC bridge setup with
 `native-gl-vertex --gles-astc-blocks {ipc}/profile.bin {ipc}` and run the
 controller with `--public-gles-astc-blocks`.
 
-The sRGB variant uploads the same two general blocks as
+The sRGB variant uploads the same blocks as
 `GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR`. The decoded colors convert to
-linear light (`(4, 51, 125, 224)` and `(216, 10, 30, 178)`); the illegal
-zero header and HDR void-extent block still return opaque magenta. The
+linear light; the illegal zero header, HDR void-extent and unsupported-mode
+blocks still return opaque magenta. The
 oracle checks the original sRGB blocks, format 66 view, pixels, GLES
 readback, retirement and cleanup on the shared dual-CU model.
 
