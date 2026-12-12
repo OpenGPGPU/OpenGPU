@@ -995,7 +995,20 @@ static enum pipe_format compressed_stage_format(unsigned stage)
 static void compressed_catalog_block(unsigned format, unsigned mip, uint8_t block[16])
 {
     static const uint8_t endpoints[2][4] = {{0x22, 0x7c, 0xba, 0xe0}, {0xed, 0x39, 0x61, 0xb2}};
-    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 32) {
+    if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 34) {
+        /* Catalog blocks 34/35 (public block-modes fixture only): HDR
+         * RGBA endpoints (CEM 15), unsupported like CEM 2/3/7/11/14. */
+        static const uint8_t integers[2][8] = {{201, 88, 201, 88, 201, 88, 201, 88},
+                                               {88, 201, 88, 201, 88, 201, 88, 201}};
+        memset(block, 0, 16);
+        block[0] = 0x42;
+        block[1] = 0xe0;
+        block[2] = 1; /* CEM bit 3 lands on block bit 16. */
+        for (unsigned i = 0; i < 8; ++i) {
+            block[2 + i] |= (uint8_t)(integers[mip - 34][i] << 1);
+            block[3 + i] |= (uint8_t)(integers[mip - 34][i] >> 7);
+        }
+    } else if (format >= OPENGPU_TEXTURE_FORMAT_COMPRESSED_RGBA_ASTC_4x4_KHR && mip >= 32) {
         /* Catalog blocks 32/33 (public block-modes fixture only): HDR
          * RGB endpoints (CEM 14), unsupported like CEM 2/3/7/11. */
         static const uint8_t integers[2][8] = {{201, 88, 201, 88, 201, 88, 201, 88},
