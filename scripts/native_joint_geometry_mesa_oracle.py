@@ -516,6 +516,14 @@ def compressed_format_texel(format_id, mip):
             cem = (9, 13)[mip - 14]
             endpoint_integers = bytes(((201, 77, 145, 201, 77, 145),
                                        (201, 77, 145, 60, 201, 77, 145, 60))[mip - 14])
+        elif mip >= 34:
+            # Public-fixture-only blocks: HDR RGBA endpoints (CEM 15),
+            # unsupported like CEM 2/3/7/11/14 -> error color.
+            color = (255, 0, 255, 255)
+            mode_bits = 0x42
+            cem = 15
+            endpoint_integers = bytes(((201, 88, 201, 88, 201, 88, 201, 88),
+                                        (88, 201, 88, 201, 88, 201, 88, 201))[mip - 34])
         elif mip >= 32:
             # Public-fixture-only blocks: HDR RGB endpoints (CEM 14),
             # unsupported like CEM 2/3/7/11 -> error color.
