@@ -981,7 +981,8 @@ def verify_public_gl_texture_inputs(initial, space, writable, state, catalog, in
 def public_gl_draw_inputs(initial, space, writable, description, programs, vertex, fragment_pc, vertices,
                           *, vertex_offset=64, vertex_stride=16, index_format=0, base_vertex=0,
                           index_count=None, position_count=None, restart=False, instances=1,
-                          instance_data=None, instance_divisor=1, components=4, first_vertex=0):
+                          instance_data=None, instance_divisor=1, components=4, first_vertex=0,
+                          instance_stride=16, instance_format=0):
     count = vertex('INPUT_COUNT')
     index_count = count if index_count is None else index_count
     position_count = count if position_count is None else position_count
@@ -997,9 +998,10 @@ def public_gl_draw_inputs(initial, space, writable, description, programs, verte
             'wrong original OpenGL vertex input')
     if instance_data is not None:
         require(vertex('INPUT_ATTRIBUTES1_ENABLED') == 1 and vertex('INPUT_ATTRIBUTES1_COMPONENTS') == 4 and
-                vertex('INPUT_ATTRIBUTES1_BINDINGINDEX') == 1 and vertex('INPUT_ATTRIBUTES1_FORMAT') ==
+                vertex('INPUT_ATTRIBUTES1_BINDINGINDEX') == 1 and
+                vertex('INPUT_ATTRIBUTES1_FORMAT') == instance_format and
                 vertex('INPUT_ATTRIBUTES1_OFFSET') == 0 and vertex('INPUT_BINDINGS0_DIVISOR') == 0 and
-                vertex('INPUT_BINDINGS1_STRIDE') == 16 and
+                vertex('INPUT_BINDINGS1_STRIDE') == instance_stride and
                 vertex('INPUT_BINDINGS1_DIVISOR') == instance_divisor,
                 'wrong original OpenGL divisor attribute input')
 
@@ -1596,7 +1598,8 @@ def verify_gallium_rendered_cube_array(initial, returned, description, programs,
 def public_gles_textured_job(initial, description, programs, capture_data, observed_profile, owner_profile, *,
                              height=4, width=4, vertex_stride=16, color_mask=1, index_format=0,
                              base_vertex=0, index_count=None, position_count=None, restart=False,
-                             instances=1, instance_data=None, instance_divisor=1, components=4,
+                             instances=1, instance_data=None, instance_divisor=1, components=4, instance_stride=16,
+                             instance_format=0,
                              binding_offset=0, pad_position=None, first_vertex=0,
                              positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1))):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
@@ -1621,6 +1624,7 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
                           base_vertex=base_vertex, index_count=index_count,
                           position_count=position_count, restart=restart, instances=instances,
                           instance_data=instance_data, instance_divisor=instance_divisor,
+                          instance_stride=instance_stride, instance_format=instance_format,
                           components=components, first_vertex=first_vertex)
     root_va = field(state, sc, 'fragment.resources.address')
     root = struct.unpack('<32I', space.read(root_va, 128))
@@ -2453,6 +2457,48 @@ def verify_public_gles31_divisor_draw(initial, returned, description, programs, 
             space.read(base, 4) == bytes((255, 255, 255, 255)),
             'GLES divisor lost its original allocation or texel')
     red = bytes((255, 0, 0, 255))
+    black = bytes(4)
+    rows = tuple(red * 4 for _ in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4)
+    return command
+
+
+
+
+
+
+def verify_public_gles31_normalized_attribute_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                      *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)),
+                                 instance_data=b'\x80\x00\x00\xff' * 3,
+                                 instance_divisor=0, instance_stride=4, instance_format=14)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES normalized-attribute resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES normalized-attribute selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES normalized-attribute upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES normalized-attribute lost its original allocation or texel')
+    red = bytes((128, 0, 0, 255))
     black = bytes(4)
     rows = tuple(red * 4 for _ in range(4))
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,

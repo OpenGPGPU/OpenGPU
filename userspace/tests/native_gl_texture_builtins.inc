@@ -3387,7 +3387,7 @@ static int public_es31_normalized(const char *graphics_profile, const char *comp
         for (unsigned y = 0; y < 4; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
                 const bool inside = true;
-                assert(pixels[y][x][0] == (inside ? 255 : 0) && !pixels[y][x][1] && !pixels[y][x][2] &&
+                assert(pixels[y][x][0] == (inside ? 128 : 0) && !pixels[y][x][1] && !pixels[y][x][2] &&
                        pixels[y][x][3] == (inside ? 255 : 0));
             }
     }
