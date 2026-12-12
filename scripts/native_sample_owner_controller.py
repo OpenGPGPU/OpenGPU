@@ -39,6 +39,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_cube_array_draw, verify_public_gles31_scissor_draw, verify_public_gles31_viewport_draw,
                                         verify_public_gles31_line_draw, verify_public_gles31_point_draw, verify_public_gles31_wide_line_draw,
                                         verify_public_gles31_polygon_offset_draw,
+                                        verify_public_gles31_facing_cull_draw,
                                         verify_public_gles_runtime_gather_draw,
                                         verify_public_gles_stencil_draw,
                                         verify_public_gles_stencil_raster,
@@ -808,6 +809,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-polygon-offset-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 polygon-offset draw',
                       help='replay a public GLES 3.1 polygon-offset draw')
+    mode.add_argument('--public-gles31-facing-cull-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 facing-cull draw',
+                      help='replay a public GLES 3.1 facing-cull draw')
     mode.add_argument('--public-gles31-point-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 point draw',
                       help='replay a public GLES 3.1 point draw')
@@ -984,6 +988,8 @@ def main(argv=None):
                                    'the wide-line framebuffer output'),
             '3.1 polygon-offset draw': (verify_public_gles31_polygon_offset_draw,
                                         'the polygon-offset framebuffer output'),
+            '3.1 facing-cull draw': (verify_public_gles31_facing_cull_draw,
+                                     'the facing-cull framebuffer output'),
             '3.1 point draw': (verify_public_gles31_point_draw,
                                'the point framebuffer output'),
             'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
