@@ -84,7 +84,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
            gles_line_draw=False, gles_point_draw=False, gles_wide_line_draw=False,
            gles_polygon_offset_draw=False, gles_facing_cull_draw=False,
            gles_base_vertex_draw=False, gles_restart_draw=False,
-           gles_instanced_draw=False, gles_divisor_draw=False, gles_depth_range_draw=False, gles_vec3_attribute_draw=False, gles_vec2_attribute_draw=False,
+           gles_instanced_draw=False, gles_divisor_draw=False, gles_depth_range_draw=False, gles_vec3_attribute_draw=False, gles_vec2_attribute_draw=False, gles_uint_index_draw=False,
            gles_triangle_fan_draw=False, gles_offset_attribute_draw=False,
            gles_triangle_strip_draw=False, gles_line_loop_draw=False,
            gles_line_strip_draw=False, gles_first_vertex_draw=False):
@@ -120,7 +120,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                             gles_scissor_draw or gles_geometry_draw or gles_es32_geometry_draw or
                             gles_viewport_draw or gles_line_draw or gles_point_draw or
                             gles_wide_line_draw or gles_polygon_offset_draw or
-                            gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw or gles_instanced_draw or gles_divisor_draw or gles_depth_range_draw or gles_vec3_attribute_draw or gles_triangle_fan_draw or gles_offset_attribute_draw or gles_triangle_strip_draw or gles_line_loop_draw or gles_line_strip_draw or gles_first_vertex_draw or gles_vec2_attribute_draw)
+                            gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw or gles_instanced_draw or gles_divisor_draw or gles_depth_range_draw or gles_vec3_attribute_draw or gles_triangle_fan_draw or gles_offset_attribute_draw or gles_triangle_strip_draw or gles_line_loop_draw or gles_line_strip_draw or gles_first_vertex_draw or gles_vec2_attribute_draw or gles_uint_index_draw)
     if combined_profile or any(case in CHECKED_GATHER_ATTACHMENT_CASES for case in cases):
         sample_profile = directory / 'sample-profile.json'
         subprocess.run([sample_executor, '--probe-sample-profile', sample_profile], check=True, timeout=180)
@@ -137,7 +137,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     if gles_preflight or gles_live or gles_compute or gles_compute_i or gles_compute_f or gles_compute_border or \
             gles_compute_msaa or gles_multisample_texture or gles_cube_texture or gles_cube_array_texture or \
             gles_scissor_draw or gles_geometry_draw or gles_es32_geometry_draw or gles_viewport_draw or \
-            gles_line_draw or gles_point_draw or gles_wide_line_draw or gles_polygon_offset_draw or gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw or gles_instanced_draw or gles_divisor_draw or gles_depth_range_draw or gles_vec3_attribute_draw or gles_triangle_fan_draw or gles_offset_attribute_draw or gles_triangle_strip_draw or gles_line_loop_draw or gles_line_strip_draw or gles_first_vertex_draw or gles_vec2_attribute_draw:
+            gles_line_draw or gles_point_draw or gles_wide_line_draw or gles_polygon_offset_draw or gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw or gles_instanced_draw or gles_divisor_draw or gles_depth_range_draw or gles_vec3_attribute_draw or gles_triangle_fan_draw or gles_offset_attribute_draw or gles_triangle_strip_draw or gles_line_loop_draw or gles_line_strip_draw or gles_first_vertex_draw or gles_vec2_attribute_draw or gles_uint_index_draw:
         mode = gles_preflight or ('--gles31-sampler-array' if gles_sampler_array else
                                   '--gles31-runtime-gather' if gles_runtime_gather else
                                   '--gles31-multisample-texture-fetch' if gles_multisample_texture else
@@ -152,6 +152,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                                   '--gles31-triangle-strip-draw' if gles_triangle_strip_draw else
                                   '--gles31-offset-attribute-draw' if gles_offset_attribute_draw else
                                   '--gles31-triangle-fan-draw' if gles_triangle_fan_draw else
+                                  '--gles31-uint-index-draw' if gles_uint_index_draw else
                                   '--gles31-vec2-attribute-draw' if gles_vec2_attribute_draw else
                                   '--gles31-vec3-attribute-draw' if gles_vec3_attribute_draw else
                                   '--gles31-depth-range-draw' if gles_depth_range_draw else
@@ -238,6 +239,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                                if mode == '--gles31-offset-attribute-draw' else
                                '--public-gles31-triangle-fan-draw'
                                if mode == '--gles31-triangle-fan-draw' else
+                               '--public-gles31-uint-index-draw'
+                               if mode == '--gles31-uint-index-draw' else
                                '--public-gles31-vec2-attribute-draw'
                                if mode == '--gles31-vec2-attribute-draw' else
                                '--public-gles31-vec3-attribute-draw'
@@ -631,6 +634,11 @@ def main():
                        help='submit a vec2-attribute draw through default GLES 3.1')
     cases.add_argument('--public-gles31-vec2-attribute-draw', action='store_true',
                        help='replay a public GLES 3.1 vec2-attribute draw on the shared model')
+    cases.add_argument('--public-gles31-uint-index-draw-preflight', dest='gles_preflight',
+                       action='store_const', const='--gles31-uint-index-draw',
+                       help='submit a uint-index draw through default GLES 3.1')
+    cases.add_argument('--public-gles31-uint-index-draw', action='store_true',
+                       help='replay a public GLES 3.1 uint-index draw on the shared model')
     cases.add_argument('--public-gles31-triangle-fan-draw-preflight', dest='gles_preflight',
                        action='store_const', const='--gles31-triangle-fan-draw',
                        help='submit a triangle-fan draw through default GLES 3.1')
@@ -710,7 +718,8 @@ def main():
                                   args.public_gles31_line_loop_draw or
                                   args.public_gles31_line_strip_draw or
                                   args.public_gles31_first_vertex_draw or
-                                  args.public_gles31_vec2_attribute_draw)
+                                  args.public_gles31_vec2_attribute_draw or
+                                  args.public_gles31_uint_index_draw)
                            else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
     indirect = args.gpu_indirect_draw or []
@@ -768,7 +777,8 @@ def main():
                               args.public_gles31_line_loop_draw or
                               args.public_gles31_line_strip_draw or
                               args.public_gles31_first_vertex_draw or
-                              args.public_gles31_vec2_attribute_draw),
+                              args.public_gles31_vec2_attribute_draw or
+                              args.public_gles31_uint_index_draw),
                    gles_compute=args.public_gles31_compute,
                    gles_sampler_array=args.public_gles31_sampler_array,
                    gles_runtime_gather=args.public_gles31_runtime_gather,
@@ -800,7 +810,8 @@ def main():
                    gles_line_loop_draw=args.public_gles31_line_loop_draw,
                    gles_line_strip_draw=args.public_gles31_line_strip_draw,
                    gles_first_vertex_draw=args.public_gles31_first_vertex_draw,
-                   gles_vec2_attribute_draw=args.public_gles31_vec2_attribute_draw)
+                   gles_vec2_attribute_draw=args.public_gles31_vec2_attribute_draw,
+                   gles_uint_index_draw=args.public_gles31_uint_index_draw)
     except CleanupIncomplete:
         preserve = True
         print(f'Live consumers could not be excluded. Inputs remain at {directory}', file=sys.stderr)
