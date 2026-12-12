@@ -36,7 +36,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles_astc_draw, verify_public_gles_border_draw,
                                         verify_public_gles_texture_capacity_draw, verify_public_gles_sampler_array_draw,
                                         verify_public_gles31_multisample_draw, verify_public_gles31_cube_draw,
-                                        verify_public_gles31_cube_array_draw, verify_public_gles31_scissor_draw,
+                                        verify_public_gles31_cube_array_draw, verify_public_gles31_scissor_draw, verify_public_gles31_viewport_draw,
                                         verify_public_gles_runtime_gather_draw,
                                         verify_public_gles_stencil_draw,
                                         verify_public_gles_stencil_raster,
@@ -794,6 +794,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-scissor-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 scissor draw',
                       help='replay a public GLES 3.1 scissored draw')
+    mode.add_argument('--public-gles31-viewport-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 viewport draw',
+                      help='replay a public GLES 3.1 viewport-offset draw')
     mode.add_argument('--public-gles31-geometry-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 geometry draw',
                       help='replay a public GLES 3.1 geometry draw through the joint route')
@@ -959,6 +962,8 @@ def main(argv=None):
                                              'the original read-only cube array texture'),
             '3.1 scissor draw': (verify_public_gles31_scissor_draw,
                                  'the scissored framebuffer output'),
+            '3.1 viewport draw': (verify_public_gles31_viewport_draw,
+                                  'the viewport-offset framebuffer output'),
             'native ASTC': (verify_public_gles_astc_draw, 'original read-only compressed blocks'),
             'native ASTC block modes': (partial(verify_public_gles_astc_draw, block_modes=True),
                                         'general LDR blocks and both rejected block classes'),
