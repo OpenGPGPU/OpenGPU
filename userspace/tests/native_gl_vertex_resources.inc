@@ -840,6 +840,8 @@ int main(int argc, char **argv)
         return public_es31_divisor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-depth-range-draw"))
         return public_es31_depth_range(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-vec3-attribute-draw"))
+        return public_es31_vec3_attribute(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-facing-cull-draw"))
         return public_es31_facing_cull(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-point-draw"))
