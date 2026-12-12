@@ -50,6 +50,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_triangle_strip_draw,
                                         verify_public_gles31_line_loop_draw,
                                         verify_public_gles31_line_strip_draw,
+                                        verify_public_gles31_first_vertex_draw,
                                         verify_public_gles31_facing_cull_draw,
                                         verify_public_gles_runtime_gather_draw,
                                         verify_public_gles_stencil_draw,
@@ -853,6 +854,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-line-strip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 line-strip draw',
                       help='replay a public GLES 3.1 line-strip draw')
+    mode.add_argument('--public-gles31-first-vertex-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 first-vertex draw',
+                      help='replay a public GLES 3.1 first-vertex draw')
     mode.add_argument('--public-gles31-facing-cull-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 facing-cull draw',
                       help='replay a public GLES 3.1 facing-cull draw')
@@ -1054,6 +1058,8 @@ def main(argv=None):
                                    'the line-loop framebuffer output'),
             '3.1 line-strip draw': (verify_public_gles31_line_strip_draw,
                                     'the line-strip framebuffer output'),
+            '3.1 first-vertex draw': (verify_public_gles31_first_vertex_draw,
+                                      'the first-vertex framebuffer output'),
             '3.1 facing-cull draw': (verify_public_gles31_facing_cull_draw,
                                      'the facing-cull framebuffer output'),
             '3.1 point draw': (verify_public_gles31_point_draw,
