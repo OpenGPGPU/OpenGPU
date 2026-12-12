@@ -824,6 +824,8 @@ int main(int argc, char **argv)
         return public_es31_scissor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-viewport-draw"))
         return public_es31_viewport(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-line-draw"))
+        return public_es31_line(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if (argc == 4 && !strcmp(argv[1], "--gles31-resource-limits"))
         return public_es31_resource_limits(argv[2], argv[3]);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-cube-array-texture-fetch"))
