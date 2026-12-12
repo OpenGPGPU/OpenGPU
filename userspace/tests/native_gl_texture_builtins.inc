@@ -2512,7 +2512,7 @@ static int public_es31_triangle_fan(const char *graphics_profile, const char *co
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     static const float fan_positions[] = {0.125f, 0.0625f, 0.0f, 1.0f, -1.0f, -1.0f, 0.0f, 1.0f,
                                              1.0f, -1.0f, 0.0f, 1.0f, 1.0f, 3.0f, 0.0f, 1.0f,
-                                             -1.0f, 3.0f, 0.0f, 1.0f};
+                                             -1.0f, 3.0f, 0.0f, 1.0f, -1.0f, -1.0f, 0.0f, 1.0f};
     const GLuint vertex = bind_gl_positions(fan_positions, sizeof(fan_positions), 0, 4);
     glViewport(0, 0, WIDTH, 4);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -2534,7 +2534,7 @@ static int public_es31_triangle_fan(const char *graphics_profile, const char *co
     glUseProgram(program);
     glUniform1i(glGetUniformLocation(program, "tex"), 0);
     assert(glGetError() == GL_NO_ERROR);
-    glDrawArrays(GL_TRIANGLE_FAN, 0, 5);
+    glDrawArrays(GL_TRIANGLE_FAN, 0, 6);
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (directory) {
