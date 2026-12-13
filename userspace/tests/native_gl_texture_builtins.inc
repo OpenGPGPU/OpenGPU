@@ -2542,7 +2542,7 @@ static int public_es31_edge_tie(const char *graphics_profile, const char *comput
         assert(glGetError() == GL_NO_ERROR);
         for (unsigned y = 0; y < 4; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
-                const bool inside = x + y < 3;
+                const bool inside = x + y <= 3;
                 assert(pixels[y][x][0] == (inside ? 255 : 0) && !pixels[y][x][1] && !pixels[y][x][2] &&
                        pixels[y][x][3] == (inside ? 255 : 0));
             }
