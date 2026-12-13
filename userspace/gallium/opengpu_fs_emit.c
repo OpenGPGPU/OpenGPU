@@ -38,6 +38,7 @@
 #define OP_ENDIF 19
 #define OP_KILL 20
 #define OP_KILL_IF 21
+#define OP_AND 25
 #define OP_TEX 22
 #define OP_FMA 23
 #define OP_DP3 24
@@ -1179,6 +1180,9 @@ static int emit_one(struct bld *b, const struct fs_insn *in)
          * form fp_binary already runs. */
         if (bin(b, 0x06, vd, &a, in->src[0].neg, &c, in->src[1].neg, 1))
             return -1;
+    } else if (in->op == OP_AND) {
+        if (bin(b, 0x09, vd, &a, in->src[0].neg, &c, in->src[1].neg, 0))
+            return -1;
     } else if (in->op == OP_MIN) {
         if (bin(b, 0x04, vd, &a, in->src[0].neg, &c, in->src[1].neg, 0))
             return -1;
@@ -1833,6 +1837,7 @@ static const char *fs_op_name(int op)
     case OP_ENDIF: return "ENDIF";
     case OP_KILL: return "KILL";
     case OP_KILL_IF: return "KILL_IF";
+    case OP_AND: return "AND";
     case OP_TEX: return "TEX";
     default: return "?";
     }
@@ -1958,7 +1963,7 @@ int opengpu_fs_emit(const void *tokens, struct opengpu_fs_alu *out)
                 saw_end = 1;
                 break;
             }
-            if (op == TGSI_OPCODE_IF || op == TGSI_OPCODE_ELSE ||
+            if (op == TGSI_OPCODE_IF || op == TGSI_OPCODE_UIF || op == TGSI_OPCODE_ELSE ||
                 op == TGSI_OPCODE_ENDIF || op == TGSI_OPCODE_KILL ||
                 op == TGSI_OPCODE_KILL_IF || op == TGSI_OPCODE_TEX) {
                 struct fs_insn *in;
@@ -1969,7 +1974,7 @@ int opengpu_fs_emit(const void *tokens, struct opengpu_fs_alu *out)
                 }
                 in = &ir[n++];
                 memset(in, 0, sizeof(*in));
-                if (op == TGSI_OPCODE_IF)
+                if (op == TGSI_OPCODE_IF || op == TGSI_OPCODE_UIF)
                     in->op = OP_IF;
                 else if (op == TGSI_OPCODE_ELSE)
                     in->op = OP_ELSE;
@@ -2023,7 +2028,7 @@ int opengpu_fs_emit(const void *tokens, struct opengpu_fs_alu *out)
                     }
                     break;
                 }
-                if (op == TGSI_OPCODE_IF || op == TGSI_OPCODE_KILL_IF) {
+                if (op == TGSI_OPCODE_IF || op == TGSI_OPCODE_UIF || op == TGSI_OPCODE_KILL_IF) {
                     int file, index;
                     const struct tgsi_full_src_register *src;
 
@@ -2101,6 +2106,9 @@ int opengpu_fs_emit(const void *tokens, struct opengpu_fs_alu *out)
             case TGSI_OPCODE_DP4:
                 kind = OP_DP4;
                 comps = 4;
+                break;
+            case TGSI_OPCODE_AND:
+                kind = OP_AND;
                 break;
             case TGSI_OPCODE_MAD:
                 kind = OP_MAD;

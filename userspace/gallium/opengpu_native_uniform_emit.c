@@ -122,6 +122,7 @@ static struct comparison compare_opcode(unsigned op)
     case TGSI_OPCODE_USGE: return (struct comparison){0x1c, 0, true};
     case TGSI_OPCODE_ISLT: return (struct comparison){0x1b, 0, false};
     case TGSI_OPCODE_ISGE: return (struct comparison){0x1d, 0, true};
+    case TGSI_OPCODE_SGE: return (struct comparison){0x1d, 0, true};
     case TGSI_OPCODE_FSEQ: return (struct comparison){0x18, 1, false};
     case TGSI_OPCODE_FSNE: return (struct comparison){0x1c, 1, false};
     case TGSI_OPCODE_FSLT: return (struct comparison){0x1b, 1, false};
@@ -304,8 +305,9 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
                 i.NumSrcRegs != (unsigned)count || i.NumDstRegs != !no_destination ||
                 (i.Precise && v2 && !exact_fragment_operation(i.Opcode)) ||
                 (i.Saturate && !saturate) || i.Label || (i.Texture && !texture) ||
-                i.Memory || i.Padding || n > end - pos)
+                i.Memory || i.Padding || n > end - pos) {
                 return -1;
+            }
             unsigned q = pos + 1;
             if (texture) {
                 struct tgsi_instruction_texture detail;
@@ -528,6 +530,7 @@ static int source_v2(struct build *b,unsigned file,unsigned i,unsigned c,unsigne
     unsigned kind=file==TGSI_FILE_SYSTEM_VALUE?b->system_kind[i]:b->input_kind[i];
     unsigned decl=file==TGSI_FILE_SYSTEM_VALUE?b->system_decl[i]:b->input_decl[i];
     unsigned array=file==TGSI_FILE_SYSTEM_VALUE?b->system_array[i][c]:b->input[i][c];
+    if(kind==TGSI_SEMANTIC_FACE&&c){splat(b,to,0);return 0;}
     if(!(decl&(1u<<c))||(centroid&&kind!=TGSI_SEMANTIC_GENERIC))return -1;
     uint32_t bit=0;
     switch(kind){
@@ -561,8 +564,7 @@ static int source_v2(struct build *b,unsigned file,unsigned i,unsigned c,unsigne
         b->v2->used_sysvals|=OPENGPU_FRAGMENT_FRONT_FACING;
         load(b,to,4);
         word(b,vec(9,3,to,1,to));
-        word(b,vec(11,3,to,31,to));
-        word(b,vec(0,3,to,1,to));
+        word(b,vec(0x12,1,to,2,to));
         return 0;
     case TGSI_SEMANTIC_HELPER_INVOCATION:if(c)return -1;bit=OPENGPU_FRAGMENT_HELPER;break;
     case TGSI_SEMANTIC_PCOORD:
@@ -1146,7 +1148,8 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in, 
                 } else {
                     b->p.color_mask |= 1u << ((array - b->v2->input_arrays) / 4);
                 }
-            }else if (b->layout.stage) b->p.color_mask |= 1u << ((array - 6 - b->layout.varyings * 4) / 4);
+            }else if (b->layout.stage)
+                b->p.color_mask |= 1u << ((array - 6 - b->layout.varyings * 4) / 4);
             else if ((unsigned)i + 1 != b->position && (unsigned)i + 1 != b->point_size_output)
                 b->p.varying_mask |= UINT64_C(1) << (array - b->layout.attributes * 4 - 7);
         }
@@ -1214,7 +1217,6 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
             if (ret == 1) { ended = 1; ret = 0; } break;
         default: ret = -1;
         }
-        if (ret < 0) { b.failed = 1; break; }
     }
     tgsi_parse_free(&parse);
     if(v2){

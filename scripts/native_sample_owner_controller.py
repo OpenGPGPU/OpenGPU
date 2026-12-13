@@ -72,6 +72,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_pointcoord_draw,
                                         verify_public_gles31_index_offset_draw,
                                         verify_public_gles31_lowp_draw,
+                                        verify_public_gles31_frontfacing_draw,
                                         verify_public_gles31_depth_greater_draw,
                                         verify_public_gles31_triangle_fan_draw,
                                         verify_public_gles31_offset_attribute_draw,
@@ -948,6 +949,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-lowp-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 lowp draw',
                       help='replay a public GLES 3.1 lowp draw')
+    mode.add_argument('--public-gles31-frontfacing-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 frontfacing draw',
+                      help='replay a public GLES 3.1 frontfacing draw')
     mode.add_argument('--public-gles31-depth-greater-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 depth-greater draw',
                       help='replay a public GLES 3.1 depth-greater draw')
@@ -1214,6 +1218,8 @@ def main(argv=None):
                                       'the index-offset framebuffer output'),
             '3.1 lowp draw': (verify_public_gles31_lowp_draw,
                               'the lowp framebuffer output'),
+            '3.1 frontfacing draw': (verify_public_gles31_frontfacing_draw,
+                                     'the frontfacing framebuffer output'),
             '3.1 depth-greater draw': (verify_public_gles31_depth_greater_draw,
                                        'the depth-greater framebuffer output'),
             '3.1 triangle-fan draw': (verify_public_gles31_triangle_fan_draw,
