@@ -394,6 +394,8 @@ static int declaration_v2(struct build *b,const struct tgsi_full_declaration *d)
                        mode==TGSI_INTERPOLATE_PERSPECTIVE&&
                        loc==TGSI_INTERPOLATE_LOC_CENTER)b->center_inputs|=bits;
                     if(ordinary_sample&&loc==TGSI_INTERPOLATE_LOC_SAMPLE)b->sample_varyings|=bits;
+                }else if(name==TGSI_SEMANTIC_FACE){
+                    if(index||(mask&~1u))return -1;
                 }else if(name==TGSI_SEMANTIC_PCOORD){
                     /* Actual Mesa ESSL PointCoord is PCOORD/PERSPECTIVE at
                      * center. Its kind selects the existing geometry point
@@ -410,6 +412,7 @@ static int declaration_v2(struct build *b,const struct tgsi_full_declaration *d)
                 else if(name==TGSI_SEMANTIC_PRIMID&&!index)arrays[c]=8+4*b->layout.varyings;
                 else if(name==TGSI_SEMANTIC_LAYER&&!index)arrays[c]=b->v2->requires_geometry_owner?9+4*b->layout.varyings:~0u;
                 else if(name==TGSI_SEMANTIC_PCOORD&&!index)arrays[c]=6+4*b->layout.varyings+c;
+                else if(name==TGSI_SEMANTIC_FACE&&!index)arrays[c]=~3u;
                 else if(name==TGSI_SEMANTIC_HELPER_INVOCATION&&!index)arrays[c]=~1u;
                 else if(name==TGSI_SEMANTIC_SAMPLEMASK&&!index)arrays[c]=5;
                 else if(name==TGSI_SEMANTIC_SAMPLEID&&!index&&sample_inputs)arrays[c]=b->v2->input_arrays-3;
@@ -553,6 +556,14 @@ static int source_v2(struct build *b,unsigned file,unsigned i,unsigned c,unsigne
     case TGSI_SEMANTIC_SAMPLEMASK:if(c)return -1;bit=OPENGPU_FRAGMENT_SAMPLE_MASK_IN;break;
     case TGSI_SEMANTIC_PRIMID:if(c)return -1;bit=OPENGPU_FRAGMENT_PRIMITIVE_ID;break;
     case TGSI_SEMANTIC_LAYER:if(c)return -1;bit=OPENGPU_FRAGMENT_LAYER_ZERO;break;
+    case TGSI_SEMANTIC_FACE:
+        if(c)return -1;
+        b->v2->used_sysvals|=OPENGPU_FRAGMENT_FRONT_FACING;
+        load(b,to,4);
+        word(b,vec(9,3,to,1,to));
+        word(b,vec(11,3,to,31,to));
+        word(b,vec(0,3,to,1,to));
+        return 0;
     case TGSI_SEMANTIC_HELPER_INVOCATION:if(c)return -1;bit=OPENGPU_FRAGMENT_HELPER;break;
     case TGSI_SEMANTIC_PCOORD:
         if(c>1||(!b->v2->requires_geometry_owner&&

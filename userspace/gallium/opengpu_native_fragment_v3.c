@@ -3,7 +3,7 @@
 #include "opengpu_native_advanced_blend_abi.h"
 #include <stdio.h>
 #include <string.h>
-#define INPUT_BITS (1u|2u|4u|8u|16u|32u|64u|128u|256u|512u)
+#define INPUT_BITS (1u|2u|4u|8u|16u|32u|64u|128u|256u|512u|1024u)
 int opengpu_native_fragment_metadata_init_v3(const struct opengpu_native_fragment_reflection_v3 *r,
     const struct opengpu_native_fragment_config_v3 *c,struct opengpu_native_fragment_metadata_v2 *out)
 {

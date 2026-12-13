@@ -24,7 +24,7 @@ static bool native_fragment_reflect_v2(gl_shader_program *program,
                 {"gl_SampleID",OPENGPU_FRAGMENT_SAMPLE_ID},{"gl_SamplePosition",OPENGPU_FRAGMENT_SAMPLE_POSITION},
                 {"gl_SampleMaskIn",OPENGPU_FRAGMENT_SAMPLE_MASK_IN},{"gl_FragCoord",OPENGPU_FRAGMENT_FRAG_COORD},
                 {"gl_PrimitiveID",OPENGPU_FRAGMENT_PRIMITIVE_ID},{"gl_Layer",OPENGPU_FRAGMENT_LAYER_ZERO},
-                {"gl_HelperInvocation",OPENGPU_FRAGMENT_HELPER}};
+                {"gl_HelperInvocation",OPENGPU_FRAGMENT_HELPER},{"gl_FrontFacing",OPENGPU_FRAGMENT_FRONT_FACING}};
             for(auto &n:names)if(!strcmp(v->name,n.name))r.static_inputs|=n.flag;
         }
     }
