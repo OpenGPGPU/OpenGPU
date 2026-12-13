@@ -2542,7 +2542,7 @@ static int public_es31_discard(const char *graphics_profile, const char *compute
         assert(glGetError() == GL_NO_ERROR);
         for (unsigned y = 0; y < 4; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
-                const bool inside = x < 2;
+                const bool inside = x < 3;
                 assert(pixels[y][x][0] == (inside ? 255 : 0) && !pixels[y][x][1] && !pixels[y][x][2] &&
                        pixels[y][x][3] == (inside ? 255 : 0));
             }
