@@ -982,7 +982,8 @@ def public_gl_draw_inputs(initial, space, writable, description, programs, verte
                           *, vertex_offset=64, vertex_stride=16, index_format=0, base_vertex=0,
                           index_count=None, position_count=None, restart=False, instances=1,
                           instance_data=None, instance_divisor=1, components=4, first_vertex=0,
-                          instance_stride=16, instance_format=0, attr_format=0, attr_elem_bytes=4):
+                          instance_stride=16, instance_format=0, attr_format=0, attr_elem_bytes=4,
+                          first_index=0):
     count = vertex('INPUT_COUNT')
     index_count = count if index_count is None else index_count
     position_count = count if position_count is None else position_count
@@ -990,6 +991,7 @@ def public_gl_draw_inputs(initial, space, writable, description, programs, verte
     require(vertex('ATTRIBUTESLOTS') == slots and count == index_count and count and
             len(vertices) == (position_count - 1) * vertex_stride + attr_elem_bytes * components and
             vertex('INPUT_FIRSTVERTEX') == first_vertex and vertex('INPUT_BASEVERTEX') == base_vertex and
+            vertex('INPUT_FIRSTINDEX') == first_index and
             vertex('INPUT_RESTART') == restart and vertex('INPUT_INSTANCES') == instances and
             vertex('INPUT_INDEXFORMAT') == index_format and
             vertex('INPUT_ATTRIBUTES0_ENABLED') == 1 and vertex('INPUT_ATTRIBUTES0_COMPONENTS') == components and
@@ -1600,7 +1602,7 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
                              height=4, width=4, vertex_stride=16, color_mask=1, index_format=0,
                              base_vertex=0, index_count=None, position_count=None, restart=False,
                              instances=1, instance_data=None, instance_divisor=1, components=4, instance_stride=16,
-                             instance_format=0, attr_format=0, attr_elem_bytes=4,
+                             instance_format=0, attr_format=0, attr_elem_bytes=4, first_index=0,
                              binding_offset=0, pad_position=None, first_vertex=0,
                              positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1))):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
@@ -1631,6 +1633,7 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
                           instance_data=instance_data, instance_divisor=instance_divisor,
                           instance_stride=instance_stride, instance_format=instance_format,
                           attr_format=attr_format, attr_elem_bytes=attr_elem_bytes,
+                          first_index=first_index,
                           components=components, first_vertex=first_vertex)
     root_va = field(state, sc, 'fragment.resources.address')
     root = struct.unpack('<32I', space.read(root_va, 128))
@@ -3358,6 +3361,53 @@ def verify_public_gles31_base_vertex_draw(initial, returned, description, progra
             all(end <= source or start >= source + size for start, end in writable) and
             space.read(base, 4) == bytes((255, 255, 255, 255)),
             'GLES base-vertex lost its original allocation or texel')
+    red = bytes((255, 0, 0, 255))
+    black = bytes(4)
+    rows = tuple(red * 4 for _ in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4)
+    return command
+
+
+
+
+
+def verify_public_gles31_index_offset_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                      *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)),
+                                 index_format=2, index_count=3, position_count=3,
+                                 first_index=0)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    index_view = description.get('indexView')
+    require(index_view is not None and uint(index_view['offset']) == 4 and uint(index_view['bytes']) == 6 and
+            vertex('INPUT_INDICES_LIMIT') - vertex('INPUT_INDICES_BASE') == 6 and
+            space.physical(vertex('INPUT_INDICES_BASE'), 6) ==
+            original_gem(initial, index_view['allocation'])[0] + 4,
+            'GLES index-offset lost its index buffer offset')
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES index-offset resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES index-offset selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES index-offset upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES index-offset lost its original allocation or texel')
     red = bytes((255, 0, 0, 255))
     black = bytes(4)
     rows = tuple(red * 4 for _ in range(4))
