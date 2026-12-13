@@ -2510,7 +2510,8 @@ static int public_es31_frontfacing(const char *graphics_profile, const char *com
     const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-    static const float frontface_positions[] = {-0.75f, -0.25f, 0.0f, 1.0f, 0.75f, -0.25f, 0.0f, 1.0f};
+    static const float frontface_positions[] = {-1.0f, -1.0f, 0.0f, 1.0f, 3.0f, -1.0f, 0.0f, 1.0f,
+                                             -1.0f, 3.0f, 0.0f, 1.0f};
     const GLuint vertex = bind_gl_positions(frontface_positions, sizeof(frontface_positions), 0, 4);
     glViewport(0, 0, WIDTH, 4);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -2528,11 +2529,11 @@ static int public_es31_frontfacing(const char *graphics_profile, const char *com
         "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
         "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
         "layout(location=0) out vec4 color;"
-        "void main(){color=gl_FrontFacing?texture(tex,vec2(0.5,0.5))*vec4(1.0,0.0,0.0,1.0):texture(tex,vec2(0.5,0.5))*vec4(0.0,0.0,1.0,1.0);}", 1, NULL);
+        "void main(){vec4 f=vec4(gl_FrontFacing); color=texture(tex,vec2(0.5,0.5))*vec4(f.x,0.0,1.0-f.x,1.0);}", 1, NULL);
     glUseProgram(program);
     glUniform1i(glGetUniformLocation(program, "tex"), 0);
     assert(glGetError() == GL_NO_ERROR);
-    glDrawArrays(GL_LINES, 0, 2);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (directory) {
@@ -2541,7 +2542,7 @@ static int public_es31_frontfacing(const char *graphics_profile, const char *com
         assert(glGetError() == GL_NO_ERROR);
         for (unsigned y = 0; y < 4; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
-                const bool inside = y == 1 && x < 3;
+                const bool inside = true;
                 assert(pixels[y][x][0] == (inside ? 255 : 0) && !pixels[y][x][1] && !pixels[y][x][2] &&
                        pixels[y][x][3] == (inside ? 255 : 0));
             }
