@@ -57,6 +57,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_unorm16_draw,
                                         verify_public_gles31_snorm16_draw,
                                         verify_public_gles31_s16_raw_draw,
+                                        verify_public_gles31_u16_raw_draw,
                                         verify_public_gles31_triangle_fan_draw,
                                         verify_public_gles31_offset_attribute_draw,
                                         verify_public_gles31_triangle_strip_draw,
@@ -887,6 +888,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-s16-raw-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 s16-raw draw',
                       help='replay a public GLES 3.1 s16-raw draw')
+    mode.add_argument('--public-gles31-u16-raw-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 u16-raw draw',
+                      help='replay a public GLES 3.1 u16-raw draw')
     mode.add_argument('--public-gles31-triangle-fan-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 triangle-fan draw',
                       help='replay a public GLES 3.1 triangle-fan draw')
@@ -1120,6 +1124,8 @@ def main(argv=None):
                                  'the snorm16 framebuffer output'),
             '3.1 s16-raw draw': (verify_public_gles31_s16_raw_draw,
                                  'the s16-raw framebuffer output'),
+            '3.1 u16-raw draw': (verify_public_gles31_u16_raw_draw,
+                                 'the u16-raw framebuffer output'),
             '3.1 triangle-fan draw': (verify_public_gles31_triangle_fan_draw,
                                       'the triangle-fan framebuffer output'),
             '3.1 offset-attribute draw': (verify_public_gles31_offset_attribute_draw,
