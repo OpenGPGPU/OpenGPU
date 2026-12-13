@@ -2779,7 +2779,7 @@ static int public_es31_unorm16(const char *graphics_profile, const char *compute
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     assert(glGetError() == GL_NO_ERROR);
     const GLuint program = link_gl_program(
-        "#version 310 es\n in vec4 a0; void main(){gl_Position=vec4(a0.xy*0.000030518509476-vec2(1.0),0.0,1.0);}",
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=vec4(a0.xy+a0.xy-1.0,0.0,1.0);}",
         "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
         "layout(location=0) out vec4 color;"
         "void main(){color=texture(tex,vec2(0.5,0.5))*vec4(1.0,0.0,0.0,1.0);}", 1, NULL);
