@@ -528,7 +528,11 @@ units and 64 input/output components per stage; geometry also reports 256
 output vertices, 1024 total output components, 32 shader invocations and
 the tessellation stages report `MAX_TESS_GEN_LEVEL` 64, patch components
 128, total control output components 4096, and the same 16-output-stage
-binding limits.
+binding limits. Indexed uniform and storage binding state is also checked:
+the same buffer aliases two binding points, the last bindings (71 for
+uniform, 3 for storage) accept aliases or ranges, and binding 72/4,
+misaligned offsets (32 against 64, 128 against 256) and zero sizes raise
+`GL_INVALID_VALUE` while preserving the previous bindings.
 
 A second preflight (`--public-gles31-stage-interfaces-preflight`) links
 vertex/fragment, compute and five-stage vertex/tess-control/tess-evaluation/
@@ -543,9 +547,13 @@ compute uniform, shader-storage-block and buffer-variable metadata
 offset 0 and 16-byte stride), and five-stage block/default-uniform
 references for tessellation control, tessellation evaluation and geometry
 blocks (`TessControlBlock.tc`, `TessEvalBlock.te`, `GeometryBlock.gb` and
-the four stage defaults). Both preflights pass against the original
-Mesa 22.3.6 shared producer and modeled protected sample session on the
-prepared model; they do not render or perform a live replay.
+the four stage defaults). Invalid interfaces and pnames, out-of-range
+indices, negative buffer sizes, zero property counts, invalid properties,
+invalid location interfaces and unlinked programs are asserted to return
+their specified errors without altering valid results. Both preflights
+pass against the original Mesa 22.3.6 shared producer and modeled protected
+sample session on the prepared model; they do not render or perform a live
+replay.
 
 ```sh
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
