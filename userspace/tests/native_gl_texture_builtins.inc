@@ -3955,7 +3955,7 @@ static int public_es31_s32_pure(const char *graphics_profile, const char *comput
                                              (-2147483647 - 1), 805306368, 0, 2147483647};
     const GLuint vertex = bind_gl_positions(s32pure_positions, sizeof(s32pure_positions), 0, 4);
     /* Re-specify the same buffer as a signed-int vec4 attribute for an ivec4 input. */
-    glVertexAttribPointer(0, 4, GL_INT, GL_FALSE, 0, NULL);
+    glVertexAttribIPointer(0, 4, GL_INT, 0, NULL);
     glViewport(0, 0, WIDTH, 4);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
