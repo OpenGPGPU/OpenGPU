@@ -2899,6 +2899,17 @@ static int submit_public_es31_uniform_block(unsigned long ioctl, void *argument)
     assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
     public_texture_count = 1;
     public_texture_views[0] = ((const struct drm_opengpu_joint_texture_binding_v2 *)(uintptr_t)list->bindings)[0].binding.texels;
+    /* The protected plan carries the fragment std140 block as one stage-0 range
+     * over the uploaded GEM; the vertex stage has no block and the range must
+     * not alias the sampled texture. */
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+    const struct drm_opengpu_native_uniform_stage *u = &plan->draw.fragment_uniforms;
+    assert(u->active_mask == 1 && u->blocks[0].offset == 0 && u->blocks[0].bytes == 16 &&
+           u->blocks[0].handle && u->blocks[0].offset + u->blocks[0].bytes <= bos[u->blocks[0].handle].size &&
+           u->blocks[0].handle != public_texture_views[0].handle);
+    static const float tint_word[] = {0.0f, 1.0f, 0.0f, 1.0f};
+    assert(!memcmp(bos[u->blocks[0].handle].data + u->blocks[0].offset, tint_word, sizeof(tint_word)));
+    assert(!plan->draw.vertex_uniforms.active_mask);
     return submit_public_textured_draw(request);
 }
 
@@ -2989,6 +3000,16 @@ static int submit_public_es31_vertex_uniform_block(unsigned long ioctl, void *ar
     assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
     public_texture_count = 1;
     public_texture_views[0] = ((const struct drm_opengpu_joint_texture_binding_v2 *)(uintptr_t)list->bindings)[0].binding.texels;
+    /* The vertex std140 block is the mirror case: one stage-0 range with the
+     * shift value, no fragment block, and no aliasing with the texture. */
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+    const struct drm_opengpu_native_uniform_stage *u = &plan->draw.vertex_uniforms;
+    assert(u->active_mask == 1 && u->blocks[0].offset == 0 && u->blocks[0].bytes == 16 &&
+           u->blocks[0].handle && u->blocks[0].offset + u->blocks[0].bytes <= bos[u->blocks[0].handle].size &&
+           u->blocks[0].handle != public_texture_views[0].handle);
+    static const float shift_word[] = {1.0f, 0.0f, 0.0f, 0.0f};
+    assert(!memcmp(bos[u->blocks[0].handle].data + u->blocks[0].offset, shift_word, sizeof(shift_word)));
+    assert(!plan->draw.fragment_uniforms.active_mask);
     return submit_public_textured_draw(request);
 }
 
