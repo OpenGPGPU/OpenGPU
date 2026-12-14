@@ -2308,6 +2308,74 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
     assert(glGetError() == GL_NO_ERROR &&
            group_count[0] == 2147483646 && group_count[1] == 2147483646 && group_count[2] == 2147483646 &&
            group_size[0] == 128 && group_size[1] == 128 && group_size[2] == 128);
+    {
+        const PFNGLBINDBUFFERBASEPROC bind_base =
+            (PFNGLBINDBUFFERBASEPROC)_glapi_get_proc_address("glBindBufferBase");
+        const PFNGLBINDBUFFERRANGEPROC bind_range =
+            (PFNGLBINDBUFFERRANGEPROC)_glapi_get_proc_address("glBindBufferRange");
+        assert(bind_base && bind_range);
+        GLuint buffers[2] = {0, 0};
+        glGenBuffers(2, buffers);
+        assert(buffers[0] && buffers[1] && buffers[0] != buffers[1]);
+        bind_base(GL_UNIFORM_BUFFER, 0, buffers[0]);
+        bind_base(GL_UNIFORM_BUFFER, 71, buffers[0]);
+        bind_range(GL_UNIFORM_BUFFER, 5, buffers[1], 64, 128);
+        assert(glGetError() == GL_NO_ERROR);
+        GLint low = -1, last = -1, ranged = -1, start = -1, size = -1;
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 0, &low);
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 71, &last);
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 5, &ranged);
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_START, 5, &start);
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_SIZE, 5, &size);
+        assert(glGetError() == GL_NO_ERROR && low == (GLint)buffers[0] &&
+               last == (GLint)buffers[0] && ranged == (GLint)buffers[1] &&
+               start == 64 && size == 128);
+        bind_base(GL_UNIFORM_BUFFER, 72, buffers[0]);
+        assert(glGetError() == GL_INVALID_VALUE);
+        bind_range(GL_UNIFORM_BUFFER, 72, buffers[1], 64, 128);
+        assert(glGetError() == GL_INVALID_VALUE);
+        bind_range(GL_UNIFORM_BUFFER, 5, buffers[1], 32, 128);
+        assert(glGetError() == GL_INVALID_VALUE);
+        bind_range(GL_UNIFORM_BUFFER, 5, buffers[1], 64, 0);
+        assert(glGetError() == GL_INVALID_VALUE);
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 71, &last);
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 5, &ranged);
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_START, 5, &start);
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_SIZE, 5, &size);
+        assert(glGetError() == GL_NO_ERROR && last == (GLint)buffers[0] &&
+               ranged == (GLint)buffers[1] && start == 64 && size == 128);
+        bind_base(GL_SHADER_STORAGE_BUFFER, 0, buffers[0]);
+        bind_base(GL_SHADER_STORAGE_BUFFER, 3, buffers[1]);
+        bind_range(GL_SHADER_STORAGE_BUFFER, 2, buffers[1], 256, 16);
+        assert(glGetError() == GL_NO_ERROR);
+        GLint ssbo_alias = -1, ssbo_range = -1, ssbo_start = -1, ssbo_size = -1;
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_BINDING, 3, &ssbo_alias);
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_BINDING, 2, &ssbo_range);
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_START, 2, &ssbo_start);
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_SIZE, 2, &ssbo_size);
+        assert(glGetError() == GL_NO_ERROR && ssbo_alias == (GLint)buffers[1] &&
+               ssbo_range == (GLint)buffers[1] && ssbo_start == 256 && ssbo_size == 16);
+        bind_base(GL_SHADER_STORAGE_BUFFER, 4, buffers[0]);
+        assert(glGetError() == GL_INVALID_VALUE);
+        bind_range(GL_SHADER_STORAGE_BUFFER, 2, buffers[1], 128, 16);
+        assert(glGetError() == GL_INVALID_VALUE);
+        bind_range(GL_SHADER_STORAGE_BUFFER, 2, buffers[1], 256, 0);
+        assert(glGetError() == GL_INVALID_VALUE);
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_BINDING, 3, &ssbo_alias);
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_BINDING, 2, &ssbo_range);
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_START, 2, &ssbo_start);
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_SIZE, 2, &ssbo_size);
+        assert(glGetError() == GL_NO_ERROR && ssbo_alias == (GLint)buffers[1] &&
+               ssbo_range == (GLint)buffers[1] && ssbo_start == 256 && ssbo_size == 16);
+        bind_base(GL_UNIFORM_BUFFER, 0, 0);
+        bind_base(GL_UNIFORM_BUFFER, 5, 0);
+        bind_base(GL_UNIFORM_BUFFER, 71, 0);
+        bind_base(GL_SHADER_STORAGE_BUFFER, 0, 0);
+        bind_base(GL_SHADER_STORAGE_BUFFER, 2, 0);
+        bind_base(GL_SHADER_STORAGE_BUFFER, 3, 0);
+        glDeleteBuffers(2, buffers);
+        assert(glGetError() == GL_NO_ERROR);
+    }
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
     puts("Default OpenGL ES 3.1 resource limits matched the combined profile bounds.");
@@ -2474,6 +2542,39 @@ static int public_es31_stage_interfaces(const char *graphics_profile, const char
         const GLint output_expected[] = {GL_FLOAT_VEC4, 1, 0, 6};
         public_es31_check_resource_properties(get_properties, program, GL_PROGRAM_OUTPUT, output_index,
                                               output_props, output_expected, ARRAY_SIZE(output_props));
+    }
+    {
+        GLint value = -1;
+        get_interface(program, 0xffffu, GL_ACTIVE_RESOURCES, &value);
+        assert(glGetError() == GL_INVALID_OPERATION);
+        get_interface(program, GL_PROGRAM_INPUT, 0xffffu, &value);
+        assert(glGetError() == GL_INVALID_OPERATION);
+        assert(get_index(program, 0xffffu, "a0") == GL_INVALID_INDEX);
+        assert(glGetError() == GL_INVALID_ENUM);
+        assert(get_location(program, 0xffffu, "a0") == -1);
+        assert(glGetError() == GL_INVALID_ENUM);
+        GLchar error_name[16] = {0};
+        GLsizei error_length = -1;
+        get_name(program, GL_PROGRAM_INPUT, 3, sizeof(error_name), &error_length, error_name);
+        assert(glGetError() == GL_INVALID_VALUE);
+        get_name(program, GL_PROGRAM_INPUT, 0, -1, &error_length, error_name);
+        assert(glGetError() == GL_INVALID_VALUE);
+        GLint error_values[2] = {0, 0};
+        const GLenum error_prop = GL_TYPE;
+        get_properties(program, GL_PROGRAM_INPUT, 3, 1, &error_prop, 1, &error_length, error_values);
+        assert(glGetError() == GL_INVALID_VALUE);
+        get_properties(program, GL_PROGRAM_INPUT, 0, 0, &error_prop, 1, &error_length, error_values);
+        assert(glGetError() == GL_INVALID_VALUE);
+        get_properties(program, GL_PROGRAM_INPUT, 0, 1, &error_prop, -1, &error_length, error_values);
+        assert(glGetError() == GL_INVALID_VALUE);
+        const GLenum invalid_prop = 0xffffu;
+        get_properties(program, GL_PROGRAM_INPUT, 0, 1, &invalid_prop, 1, &error_length, error_values);
+        assert(glGetError() == GL_INVALID_ENUM);
+        GLuint unlinked = glCreateProgram();
+        assert(unlinked && get_location(unlinked, GL_PROGRAM_INPUT, "a0") == -1);
+        assert(glGetError() == GL_INVALID_OPERATION);
+        glDeleteProgram(unlinked);
+        assert(glGetError() == GL_NO_ERROR);
     }
 
     const GLuint vertex_block = get_block_index(program, "VertexBlock");
