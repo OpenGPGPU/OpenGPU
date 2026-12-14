@@ -685,6 +685,9 @@ def main():
     cases.add_argument('--public-gles31-resource-limits-preflight', dest='gles_preflight',
                        action='store_const', const='--gles31-resource-limits',
                        help='query resource limits through default GLES 3.1')
+    cases.add_argument('--public-gles31-stage-interfaces-preflight', dest='gles_preflight',
+                       action='store_const', const='--gles31-stage-interfaces',
+                       help='query linked stage interfaces through default GLES 3.1')
     cases.add_argument('--public-gles31-cube-array-texture-fetch', action='store_true',
                        help='replay a public GLES 3.1 samplerCubeArray texture fetch on the shared model')
     cases.add_argument('--public-gles31-scissor-draw-preflight', dest='gles_preflight',
