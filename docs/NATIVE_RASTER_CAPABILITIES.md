@@ -88,6 +88,22 @@ API: `GL_ALIASED_LINE_WIDTH_RANGE` and `GL_ALIASED_POINT_SIZE_RANGE` both
 return `[1, 64]` on the combined profile
 (`--public-gles31-raster-query-preflight`).
 
+The public GLES 3.1 near/far plane clipping draw
+(`--public-gles31-clip-draw`) submits a full rectangle whose clip-space z
+increases linearly from −2 at the bottom to +2 at the top, plus full-frame
+triangles wholly behind the near plane (z=−2) and beyond the far plane
+(z=+2). Clipping must retain only the central band y=−0.5..0.5 (window rows
+1 and 2) and reject both out-of-range triangles. The shared model live
+replay matched all 4×4 RGBA8 pixels, API `glReadPixels` readback, the
+original allocation guard and acknowledged context cleanup.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-clip-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-clip-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
