@@ -2258,6 +2258,30 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
         {GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, 256, "SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT"},
         {GL_MAX_COMPUTE_IMAGE_UNIFORMS, 4, "MAX_COMPUTE_IMAGE_UNIFORMS"},
         {GL_MAX_COMBINED_IMAGE_UNIFORMS, 4, "MAX_COMBINED_IMAGE_UNIFORMS"},
+        {GL_MAX_GEOMETRY_UNIFORM_BLOCKS_OES, 12, "MAX_GEOMETRY_UNIFORM_BLOCKS_OES"},
+        {GL_MAX_GEOMETRY_UNIFORM_COMPONENTS_OES, 1024, "MAX_GEOMETRY_UNIFORM_COMPONENTS_OES"},
+        {GL_MAX_COMBINED_GEOMETRY_UNIFORM_COMPONENTS_OES, 50176, "MAX_COMBINED_GEOMETRY_UNIFORM_COMPONENTS_OES"},
+        {GL_MAX_GEOMETRY_INPUT_COMPONENTS_OES, 64, "MAX_GEOMETRY_INPUT_COMPONENTS_OES"},
+        {GL_MAX_GEOMETRY_OUTPUT_COMPONENTS_OES, 64, "MAX_GEOMETRY_OUTPUT_COMPONENTS_OES"},
+        {GL_MAX_GEOMETRY_OUTPUT_VERTICES_OES, 256, "MAX_GEOMETRY_OUTPUT_VERTICES_OES"},
+        {GL_MAX_GEOMETRY_TOTAL_OUTPUT_COMPONENTS_OES, 1024, "MAX_GEOMETRY_TOTAL_OUTPUT_COMPONENTS_OES"},
+        {GL_MAX_GEOMETRY_SHADER_INVOCATIONS_OES, 32, "MAX_GEOMETRY_SHADER_INVOCATIONS_OES"},
+        {GL_MAX_GEOMETRY_TEXTURE_IMAGE_UNITS_OES, 16, "MAX_GEOMETRY_TEXTURE_IMAGE_UNITS_OES"},
+        {GL_MAX_TESS_GEN_LEVEL_OES, 64, "MAX_TESS_GEN_LEVEL_OES"},
+        {GL_MAX_TESS_PATCH_COMPONENTS_OES, 128, "MAX_TESS_PATCH_COMPONENTS_OES"},
+        {GL_MAX_TESS_CONTROL_TOTAL_OUTPUT_COMPONENTS_OES, 4096, "MAX_TESS_CONTROL_TOTAL_OUTPUT_COMPONENTS_OES"},
+        {GL_MAX_TESS_CONTROL_UNIFORM_BLOCKS_OES, 12, "MAX_TESS_CONTROL_UNIFORM_BLOCKS_OES"},
+        {GL_MAX_TESS_CONTROL_UNIFORM_COMPONENTS_OES, 1024, "MAX_TESS_CONTROL_UNIFORM_COMPONENTS_OES"},
+        {GL_MAX_COMBINED_TESS_CONTROL_UNIFORM_COMPONENTS_OES, 50176, "MAX_COMBINED_TESS_CONTROL_UNIFORM_COMPONENTS_OES"},
+        {GL_MAX_TESS_CONTROL_TEXTURE_IMAGE_UNITS_OES, 16, "MAX_TESS_CONTROL_TEXTURE_IMAGE_UNITS_OES"},
+        {GL_MAX_TESS_CONTROL_INPUT_COMPONENTS_OES, 64, "MAX_TESS_CONTROL_INPUT_COMPONENTS_OES"},
+        {GL_MAX_TESS_CONTROL_OUTPUT_COMPONENTS_OES, 64, "MAX_TESS_CONTROL_OUTPUT_COMPONENTS_OES"},
+        {GL_MAX_TESS_EVALUATION_UNIFORM_BLOCKS_OES, 12, "MAX_TESS_EVALUATION_UNIFORM_BLOCKS_OES"},
+        {GL_MAX_TESS_EVALUATION_UNIFORM_COMPONENTS_OES, 1024, "MAX_TESS_EVALUATION_UNIFORM_COMPONENTS_OES"},
+        {GL_MAX_COMBINED_TESS_EVALUATION_UNIFORM_COMPONENTS_OES, 50176, "MAX_COMBINED_TESS_EVALUATION_UNIFORM_COMPONENTS_OES"},
+        {GL_MAX_TESS_EVALUATION_TEXTURE_IMAGE_UNITS_OES, 16, "MAX_TESS_EVALUATION_TEXTURE_IMAGE_UNITS_OES"},
+        {GL_MAX_TESS_EVALUATION_INPUT_COMPONENTS_OES, 64, "MAX_TESS_EVALUATION_INPUT_COMPONENTS_OES"},
+        {GL_MAX_TESS_EVALUATION_OUTPUT_COMPONENTS_OES, 64, "MAX_TESS_EVALUATION_OUTPUT_COMPONENTS_OES"},
         {GL_MIN_PROGRAM_TEXTURE_GATHER_OFFSET_ARB, -8, "MIN_PROGRAM_TEXTURE_GATHER_OFFSET_ARB"},
         {GL_MAX_PROGRAM_TEXTURE_GATHER_OFFSET_ARB, 7, "MAX_PROGRAM_TEXTURE_GATHER_OFFSET_ARB"},
     };
@@ -2341,10 +2365,8 @@ static GLuint public_es31_find_program_resource(PFNGLGETPROGRAMRESOURCEINDEXPROC
 
 /* Linked-stage interface queries through the ES 3.1 program interface API:
  * input/output locations, uniform block membership, stage references,
- * transform feedback varyings and the compute resource namespaces. */
-/* Linked-stage interface queries through the ES 3.1 program interface API:
- * input/output locations, uniform block membership, stage references,
- * transform feedback varyings and the compute resource namespaces. */
+ * transform feedback varyings, compute resource namespaces and a five-stage
+ * geometry/tessellation link. */
 static int public_es31_stage_interfaces(const char *graphics_profile, const char *compute_profile)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
@@ -2777,9 +2799,235 @@ static int public_es31_stage_interfaces(const char *graphics_profile, const char
     }
     assert(glGetError() == GL_NO_ERROR);
     glDeleteProgram(compute_program);
+
+    {
+        GLuint five_program = glCreateProgram();
+        GLuint five_vs = compile_gl_shader(GL_VERTEX_SHADER,
+            "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}\n");
+        GLuint five_tcs = compile_gl_shader(GL_TESS_CONTROL_SHADER,
+            "#version 310 es\n #extension GL_OES_tessellation_shader : require\n"
+            "layout(vertices=3) out;\n"
+            "layout(std140, binding=2) uniform TessControlBlock { vec4 tc; } tcb;\n"
+            "uniform vec4 tessControlDefault;\n"
+            "void main(){\n"
+            "  gl_out[gl_InvocationID].gl_Position =\n"
+            "    gl_in[gl_InvocationID].gl_Position + tcb.tc + tessControlDefault;\n"
+            "}\n");
+        GLuint five_tes = compile_gl_shader(GL_TESS_EVALUATION_SHADER,
+            "#version 310 es\n #extension GL_OES_tessellation_shader : require\n"
+            "layout(triangles) in;\n"
+            "layout(std140, binding=3) uniform TessEvalBlock { vec4 te; } teb;\n"
+            "uniform vec4 tessEvalDefault;\n"
+            "void main(){\n"
+            "  gl_Position = gl_in[0].gl_Position * gl_TessCoord.x +\n"
+            "    gl_in[1].gl_Position * gl_TessCoord.y +\n"
+            "    gl_in[2].gl_Position * gl_TessCoord.z + teb.te + tessEvalDefault;\n"
+            "}\n");
+        GLuint five_gs = compile_gl_shader(GL_GEOMETRY_SHADER,
+            "#version 310 es\n #extension GL_OES_geometry_shader : require\n"
+            "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;\n"
+            "layout(std140, binding=4) uniform GeometryBlock { vec4 gb; } geom;\n"
+            "uniform vec4 geometryDefault;\n"
+            "void main(){\n"
+            "  for (int i = 0; i < 3; i++) {\n"
+            "    gl_Position = gl_in[i].gl_Position + geom.gb + geometryDefault;\n"
+            "    EmitVertex();\n"
+            "  }\n"
+            "  EndPrimitive();\n"
+            "}\n");
+        GLuint five_fs = compile_gl_shader(GL_FRAGMENT_SHADER,
+            "#version 310 es\n precision highp float;\n"
+            "uniform vec4 fragmentDefault;\n"
+            "layout(location=0) out vec4 color;\n"
+            "void main(){color=fragmentDefault;}\n");
+        glAttachShader(five_program, five_vs);
+        glAttachShader(five_program, five_tcs);
+        glAttachShader(five_program, five_tes);
+        glAttachShader(five_program, five_gs);
+        glAttachShader(five_program, five_fs);
+        glBindAttribLocation(five_program, 0, "a0");
+        glLinkProgram(five_program);
+        glGetProgramiv(five_program, GL_LINK_STATUS, &linked);
+        if (!linked) {
+            char message[4096];
+            glGetProgramInfoLog(five_program, sizeof(message), NULL, message);
+            fprintf(stderr, "%s\n", message);
+        }
+        assert(linked && glGetError() == GL_NO_ERROR);
+        glDeleteShader(five_vs);
+        glDeleteShader(five_tcs);
+        glDeleteShader(five_tes);
+        glDeleteShader(five_gs);
+        glDeleteShader(five_fs);
+
+        get_interface(five_program, GL_PROGRAM_INPUT, GL_ACTIVE_RESOURCES, &active);
+        get_interface(five_program, GL_PROGRAM_INPUT, GL_MAX_NAME_LENGTH, &max_length);
+        assert(glGetError() == GL_NO_ERROR && active == 1 && max_length == 3);
+        get_interface(five_program, GL_PROGRAM_OUTPUT, GL_ACTIVE_RESOURCES, &active);
+        get_interface(five_program, GL_PROGRAM_OUTPUT, GL_MAX_NAME_LENGTH, &max_length);
+        assert(glGetError() == GL_NO_ERROR && active == 1 && max_length == 6);
+        get_interface(five_program, GL_UNIFORM_BLOCK, GL_ACTIVE_RESOURCES, &active);
+        get_interface(five_program, GL_UNIFORM_BLOCK, GL_MAX_NAME_LENGTH, &max_length);
+        assert(glGetError() == GL_NO_ERROR && active == 3 && max_length == 17);
+        get_interface(five_program, GL_UNIFORM_BLOCK, GL_MAX_NUM_ACTIVE_VARIABLES, &max_length);
+        assert(glGetError() == GL_NO_ERROR && max_length == 1);
+        get_interface(five_program, GL_UNIFORM, GL_ACTIVE_RESOURCES, &active);
+        get_interface(five_program, GL_UNIFORM, GL_MAX_NAME_LENGTH, &max_length);
+        assert(glGetError() == GL_NO_ERROR && active == 7 && max_length == 20);
+
+        const GLuint five_input = public_es31_find_program_resource(
+            get_index, five_program, GL_PROGRAM_INPUT, "a0", 1);
+        public_es31_check_resource_name(get_name, five_program, GL_PROGRAM_INPUT, five_input, "a0");
+        assert(get_location(five_program, GL_PROGRAM_INPUT, "a0") == 0);
+        const GLuint five_output = public_es31_find_program_resource(
+            get_index, five_program, GL_PROGRAM_OUTPUT, "color", 1);
+        public_es31_check_resource_name(get_name, five_program, GL_PROGRAM_OUTPUT, five_output, "color");
+        assert(get_location(five_program, GL_PROGRAM_OUTPUT, "color") == 0);
+
+        const GLuint tcs_block = get_block_index(five_program, "TessControlBlock");
+        const GLuint tes_block = get_block_index(five_program, "TessEvalBlock");
+        const GLuint gs_block = get_block_index(five_program, "GeometryBlock");
+        assert(glGetError() == GL_NO_ERROR && tcs_block != GL_INVALID_INDEX &&
+               tes_block != GL_INVALID_INDEX && gs_block != GL_INVALID_INDEX &&
+               tcs_block < 3 && tes_block < 3 && gs_block < 3 &&
+               tcs_block != tes_block && tcs_block != gs_block && tes_block != gs_block);
+        const struct {
+            const char *name;
+            GLuint block;
+            GLint binding;
+            GLsizei name_length;
+        } five_blocks[] = {
+            {"TessControlBlock", tcs_block, 2, 16},
+            {"TessEvalBlock", tes_block, 3, 13},
+            {"GeometryBlock", gs_block, 4, 13},
+        };
+        for (unsigned i = 0; i < ARRAY_SIZE(five_blocks); ++i) {
+            char block_name[32] = {0};
+            GLsizei length = -1;
+            get_block_name(five_program, five_blocks[i].block, sizeof(block_name), &length, block_name);
+            assert(glGetError() == GL_NO_ERROR && length == five_blocks[i].name_length &&
+                   !strcmp(block_name, five_blocks[i].name));
+            get_block(five_program, five_blocks[i].block, GL_UNIFORM_BLOCK_BINDING, &block_binding);
+            get_block(five_program, five_blocks[i].block, GL_UNIFORM_BLOCK_DATA_SIZE, &block_size);
+            get_block(five_program, five_blocks[i].block, GL_UNIFORM_BLOCK_ACTIVE_UNIFORMS,
+                      &block_uniforms);
+            assert(glGetError() == GL_NO_ERROR && block_binding == five_blocks[i].binding &&
+                   block_size == 16 && block_uniforms == 1);
+        }
+        const GLuint tcs_block_index = public_es31_find_program_resource(
+            get_index, five_program, GL_UNIFORM_BLOCK, "TessControlBlock", 3);
+        const GLuint tes_block_index = public_es31_find_program_resource(
+            get_index, five_program, GL_UNIFORM_BLOCK, "TessEvalBlock", 3);
+        const GLuint gs_block_index = public_es31_find_program_resource(
+            get_index, five_program, GL_UNIFORM_BLOCK, "GeometryBlock", 3);
+        assert(tcs_block_index == tcs_block && tes_block_index == tes_block &&
+               gs_block_index == gs_block);
+        const GLuint tcs_member = public_es31_find_program_resource(
+            get_index, five_program, GL_UNIFORM, "TessControlBlock.tc", 7);
+        const GLuint tes_member = public_es31_find_program_resource(
+            get_index, five_program, GL_UNIFORM, "TessEvalBlock.te", 7);
+        const GLuint gs_member = public_es31_find_program_resource(
+            get_index, five_program, GL_UNIFORM, "GeometryBlock.gb", 7);
+        public_es31_check_resource_name(get_name, five_program, GL_UNIFORM, tcs_member,
+                                        "TessControlBlock.tc");
+        public_es31_check_resource_name(get_name, five_program, GL_UNIFORM, tes_member,
+                                        "TessEvalBlock.te");
+        public_es31_check_resource_name(get_name, five_program, GL_UNIFORM, gs_member,
+                                        "GeometryBlock.gb");
+        {
+            const GLenum block_props[] = {GL_NUM_ACTIVE_VARIABLES, GL_REFERENCED_BY_VERTEX_SHADER,
+                                          GL_REFERENCED_BY_TESS_CONTROL_SHADER_OES,
+                                          GL_REFERENCED_BY_TESS_EVALUATION_SHADER_OES,
+                                          GL_REFERENCED_BY_GEOMETRY_SHADER_OES,
+                                          GL_REFERENCED_BY_FRAGMENT_SHADER, GL_BUFFER_BINDING,
+                                          GL_BUFFER_DATA_SIZE, GL_NAME_LENGTH};
+            const GLint block_expected[3][ARRAY_SIZE(block_props)] = {
+                {1, 0, 1, 0, 0, 0, 2, 16, 17},
+                {1, 0, 0, 1, 0, 0, 3, 16, 14},
+                {1, 0, 0, 0, 1, 0, 4, 16, 14},
+            };
+            const GLuint block_indices[3] = {tcs_block_index, tes_block_index, gs_block_index};
+            for (unsigned i = 0; i < 3; ++i)
+                public_es31_check_resource_properties(get_properties, five_program, GL_UNIFORM_BLOCK,
+                                                      block_indices[i], block_props, block_expected[i],
+                                                      ARRAY_SIZE(block_props));
+        }
+        {
+            const GLenum member_props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_BLOCK_INDEX, GL_OFFSET,
+                                           GL_ARRAY_STRIDE, GL_MATRIX_STRIDE, GL_IS_ROW_MAJOR,
+                                           GL_LOCATION, GL_REFERENCED_BY_VERTEX_SHADER,
+                                           GL_REFERENCED_BY_TESS_CONTROL_SHADER_OES,
+                                           GL_REFERENCED_BY_TESS_EVALUATION_SHADER_OES,
+                                           GL_REFERENCED_BY_GEOMETRY_SHADER_OES,
+                                           GL_REFERENCED_BY_FRAGMENT_SHADER, GL_NAME_LENGTH};
+            const GLint tcs_expected[] = {GL_FLOAT_VEC4, 1, (GLint)tcs_block, 0, 0, 0, 0, -1,
+                                          0, 1, 0, 0, 0, 20};
+            const GLint tes_expected[] = {GL_FLOAT_VEC4, 1, (GLint)tes_block, 0, 0, 0, 0, -1,
+                                          0, 0, 1, 0, 0, 17};
+            const GLint gs_expected[] = {GL_FLOAT_VEC4, 1, (GLint)gs_block, 0, 0, 0, 0, -1,
+                                         0, 0, 0, 1, 0, 17};
+            public_es31_check_resource_properties(get_properties, five_program, GL_UNIFORM, tcs_member,
+                                                  member_props, tcs_expected, ARRAY_SIZE(member_props));
+            public_es31_check_resource_properties(get_properties, five_program, GL_UNIFORM, tes_member,
+                                                  member_props, tes_expected, ARRAY_SIZE(member_props));
+            public_es31_check_resource_properties(get_properties, five_program, GL_UNIFORM, gs_member,
+                                                  member_props, gs_expected, ARRAY_SIZE(member_props));
+        }
+        {
+            const GLenum active_props[] = {GL_ACTIVE_VARIABLES};
+            const GLuint block_indices[3] = {tcs_block_index, tes_block_index, gs_block_index};
+            const GLuint members[3] = {tcs_member, tes_member, gs_member};
+            for (unsigned i = 0; i < 3; ++i) {
+                GLint variable = -1;
+                GLsizei length = -1;
+                get_properties(five_program, GL_UNIFORM_BLOCK, block_indices[i], 1, active_props, 1,
+                               &length, &variable);
+                assert(glGetError() == GL_NO_ERROR && length == 1 &&
+                       variable == (GLint)members[i]);
+            }
+        }
+        {
+            const char *names[] = {"tessControlDefault", "tessEvalDefault",
+                                   "geometryDefault", "fragmentDefault"};
+            const GLsizei name_lengths[] = {19, 16, 16, 16};
+            const GLint stage_refs[4][5] = {
+                {0, 1, 0, 0, 0},
+                {0, 0, 1, 0, 0},
+                {0, 0, 0, 1, 0},
+                {0, 0, 0, 0, 1},
+            };
+            const GLenum uniform_props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_BLOCK_INDEX, GL_LOCATION,
+                                            GL_NAME_LENGTH, GL_REFERENCED_BY_VERTEX_SHADER,
+                                            GL_REFERENCED_BY_TESS_CONTROL_SHADER_OES,
+                                            GL_REFERENCED_BY_TESS_EVALUATION_SHADER_OES,
+                                            GL_REFERENCED_BY_GEOMETRY_SHADER_OES,
+                                            GL_REFERENCED_BY_FRAGMENT_SHADER};
+            assert(ARRAY_SIZE(uniform_props) == 10);
+            for (unsigned i = 0; i < ARRAY_SIZE(names); ++i) {
+                const GLuint index = public_es31_find_program_resource(
+                    get_index, five_program, GL_UNIFORM, names[i], 7);
+                public_es31_check_resource_name(get_name, five_program, GL_UNIFORM, index, names[i]);
+                const GLint location = glGetUniformLocation(five_program, names[i]);
+                if (location < 0 || get_location(five_program, GL_UNIFORM, names[i]) != location)
+                    fprintf(stderr, "uniform %s location %d resource %d\n", names[i], location,
+                            get_location(five_program, GL_UNIFORM, names[i]));
+                assert(location >= 0 &&
+                       get_location(five_program, GL_UNIFORM, names[i]) == location);
+                const GLint expected[] = {GL_FLOAT_VEC4, 1, -1, location, name_lengths[i],
+                                          stage_refs[i][0], stage_refs[i][1], stage_refs[i][2],
+                                          stage_refs[i][3], stage_refs[i][4]};
+                public_es31_check_resource_properties(get_properties, five_program, GL_UNIFORM,
+                                                      index, uniform_props, expected,
+                                                      ARRAY_SIZE(uniform_props));
+            }
+        }
+        assert(glGetError() == GL_NO_ERROR);
+        glDeleteProgram(five_program);
+    }
+
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts("Default OpenGL ES 3.1 stage interfaces matched linked graphics and compute resources.");
+    puts("Default OpenGL ES 3.1 stage interfaces matched linked graphics, compute and five-stage resources.");
     return 0;
 }
 
