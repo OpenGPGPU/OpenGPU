@@ -465,6 +465,38 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-default-uniform
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Public GLES 3.1 uniform blocks
+
+Mesa 22.3.6's default OpenGL ES 3.1 context on the shared GSS6/GJP6
+profile exposes the fragment and vertex std140 block bindings. The fragment
+fixture uploads `Tint { vec4 value; }` at binding 0 and multiplies the sampled
+1×1 white texture by it; the vertex fixture uploads `Shift { vec4 offset; }`
+and shifts the drawn rectangle. Both draws produce the exact green/black 4×4
+RGBA8 output and match `glReadPixels`.
+
+The producer submit checks assert the captured uniform plan before submission:
+exactly one active program block on the matching stage at offset 0 with a
+16-byte range, the other stage inactive, a valid original GEM handle that
+differs from the sampled texture handle, and the original uploaded block
+words. Both preflight submissions pass. The assertion-enabled dual-CU shared
+GSS6/GJP6 live replay recorded for these fixtures verifies the surviving
+pixels, API readback, allocation guards, retirement and acknowledged context
+cleanup. These two draws exercise one block per stage; the remaining ordinary
+GL resource queries and stage interfaces stay pending.
+
+Use the [public GL producer build and GSS6/GJP6 setup](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw).
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-uniform-block-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-uniform-block-draw --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-vertex-uniform-block-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-vertex-uniform-block-draw --timeout 10800
+```
+
 ### Public OpenGL uniform blocks
 
 Mesa 22.3.6 exposed `GL_ARB_uniform_buffer_object` in its OpenGL
@@ -490,8 +522,9 @@ the pixels, along with sixteen vertex bindings.
 
 The independent pixel reference and OpenGL `glReadPixels` matched all 64
 RGBA8 pixels in four 4×4 single-sample renderbuffers. Allocation guards,
-GNY2 retirement and acknowledged context cleanup passed. Public GLES
-uniform blocks and product timing remain pending.
+GNY2 retirement and acknowledged context cleanup passed. The public GLES 3.1
+uniform-block draws are recorded [above](#public-gles-31-uniform-blocks);
+product timing remains pending.
 
 Use the [public GL producer build and GSS4 setup](#public-gles-vertex-attributes).
 
