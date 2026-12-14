@@ -2905,7 +2905,8 @@ static int submit_public_es31_uniform_block(unsigned long ioctl, void *argument)
     const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
     const struct drm_opengpu_native_uniform_stage *u = &plan->draw.fragment_uniforms;
     assert(u->active_mask == 1 && u->blocks[0].offset == 0 && u->blocks[0].bytes == 16 &&
-           u->blocks[0].handle && u->blocks[0].offset + u->blocks[0].bytes <= bos[u->blocks[0].handle].size &&
+           u->blocks[0].handle && u->blocks[0].handle < next_bo && bos[u->blocks[0].handle].data &&
+           u->blocks[0].offset + u->blocks[0].bytes <= bos[u->blocks[0].handle].size &&
            u->blocks[0].handle != public_texture_views[0].handle);
     static const float tint_word[] = {0.0f, 1.0f, 0.0f, 1.0f};
     assert(!memcmp(bos[u->blocks[0].handle].data + u->blocks[0].offset, tint_word, sizeof(tint_word)));
@@ -3005,7 +3006,8 @@ static int submit_public_es31_vertex_uniform_block(unsigned long ioctl, void *ar
     const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
     const struct drm_opengpu_native_uniform_stage *u = &plan->draw.vertex_uniforms;
     assert(u->active_mask == 1 && u->blocks[0].offset == 0 && u->blocks[0].bytes == 16 &&
-           u->blocks[0].handle && u->blocks[0].offset + u->blocks[0].bytes <= bos[u->blocks[0].handle].size &&
+           u->blocks[0].handle && u->blocks[0].handle < next_bo && bos[u->blocks[0].handle].data &&
+           u->blocks[0].offset + u->blocks[0].bytes <= bos[u->blocks[0].handle].size &&
            u->blocks[0].handle != public_texture_views[0].handle);
     static const float shift_word[] = {1.0f, 0.0f, 0.0f, 0.0f};
     assert(!memcmp(bos[u->blocks[0].handle].data + u->blocks[0].offset, shift_word, sizeof(shift_word)));
