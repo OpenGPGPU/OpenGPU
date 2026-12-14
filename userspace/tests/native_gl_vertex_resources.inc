@@ -908,6 +908,8 @@ int main(int argc, char **argv)
         return public_es31_s16_pure(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-u8-pure-draw"))
         return public_es31_u8_pure(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-s8-pure-draw"))
+        return public_es31_s8_pure(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-depth-greater-draw"))
         return public_es31_depth_greater(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-triangle-fan-draw"))
