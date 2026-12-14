@@ -66,6 +66,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_uint2101010_draw,
                                         verify_public_gles31_fixed16_draw,
                                         verify_public_gles31_mediump_draw,
+                                        verify_public_gles31_uniform_block_draw,
                                         verify_public_gles31_edge_tie_draw,
                                         verify_public_gles31_fragcoord_draw,
                                         verify_public_gles31_discard_draw,
@@ -942,6 +943,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-mediump-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 mediump draw',
                       help='replay a public GLES 3.1 mediump draw')
+    mode.add_argument('--public-gles31-uniform-block-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 uniform-block draw',
+                      help='replay a public GLES 3.1 uniform-block draw')
     mode.add_argument('--public-gles31-edge-tie-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 edge-tie draw',
                       help='replay a public GLES 3.1 edge-tie draw')
@@ -1250,6 +1254,8 @@ def main(argv=None):
                                  'the fixed16 framebuffer output'),
             '3.1 mediump draw': (verify_public_gles31_mediump_draw,
                                  'the mediump framebuffer output'),
+            '3.1 uniform-block draw': (verify_public_gles31_uniform_block_draw,
+                                       'the uniform-block framebuffer output'),
             '3.1 edge-tie draw': (verify_public_gles31_edge_tie_draw,
                                   'the edge-tie framebuffer output'),
             '3.1 fragcoord draw': (verify_public_gles31_fragcoord_draw,
