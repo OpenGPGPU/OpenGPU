@@ -926,6 +926,8 @@ int main(int argc, char **argv)
         return public_es31_depth_gequal(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-depth-lequal-draw"))
         return public_es31_depth_lequal(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-depth-equal-draw"))
+        return public_es31_depth_equal(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-triangle-fan-draw"))
         return public_es31_triangle_fan(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-offset-attribute-draw"))

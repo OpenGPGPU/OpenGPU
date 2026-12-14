@@ -4185,6 +4185,52 @@ def verify_public_gles31_depth_never_draw(initial, returned, description, progra
 
 
 
+def verify_public_gles31_depth_equal_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                      *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 0, 1), (0, -1, 0, 1), (-1, 3, 0, 1),
+                                 (0, -1, 0, 1), (0, 3, 0, 1), (-1, 3, 0, 1),
+                                 (0, -1, 0.25, 1), (1, -1, 0.25, 1), (0, 3, 0.25, 1),
+                                 (1, -1, 0.25, 1), (1, 3, 0.25, 1), (0, 3, 0.25, 1)))
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES depth-equal resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES depth-equal selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES depth-equal upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES depth-equal lost its original allocation or texel')
+    black = bytes(4)
+    green = bytes((0, 255, 0, 255))
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    require(tuple(field(state, sc, name) for name in
+                  ('tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite')) == (1, 4, 0),
+            'GLES depth-equal did not program the EQUAL depth function or Mesa writes-off mask')
+    rows = tuple(green * 2 + black * 2 for _ in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4, depth_format=2)
+    return command
+
+
+
+
 def verify_public_gles31_depth_notequal_draw(initial, returned, description, programs, capture_data, observed_profile,
                                       *, owner_profile):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
