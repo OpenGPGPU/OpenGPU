@@ -76,6 +76,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_s32_pure_draw,
                                         verify_public_gles31_u32_pure_draw,
                                         verify_public_gles31_u16_pure_draw,
+                                        verify_public_gles31_s16_pure_draw,
                                         verify_public_gles31_depth_greater_draw,
                                         verify_public_gles31_triangle_fan_draw,
                                         verify_public_gles31_offset_attribute_draw,
@@ -964,6 +965,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-u16-pure-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 u16-pure draw',
                       help='replay a public GLES 3.1 u16-pure draw')
+    mode.add_argument('--public-gles31-s16-pure-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 s16-pure draw',
+                      help='replay a public GLES 3.1 s16-pure draw')
     mode.add_argument('--public-gles31-depth-greater-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 depth-greater draw',
                       help='replay a public GLES 3.1 depth-greater draw')
@@ -1238,6 +1242,8 @@ def main(argv=None):
                                   'the u32-pure framebuffer output'),
             '3.1 u16-pure draw': (verify_public_gles31_u16_pure_draw,
                                   'the u16-pure framebuffer output'),
+            '3.1 s16-pure draw': (verify_public_gles31_s16_pure_draw,
+                                  'the s16-pure framebuffer output'),
             '3.1 depth-greater draw': (verify_public_gles31_depth_greater_draw,
                                        'the depth-greater framebuffer output'),
             '3.1 triangle-fan draw': (verify_public_gles31_triangle_fan_draw,
