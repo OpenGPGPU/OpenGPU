@@ -884,6 +884,8 @@ int main(int argc, char **argv)
         return public_es31_fixed16(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-mediump-draw"))
         return public_es31_mediump(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-uniform-block-draw"))
+        return public_es31_uniform_block(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-edge-tie-draw"))
         return public_es31_edge_tie(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-fragcoord-draw"))
