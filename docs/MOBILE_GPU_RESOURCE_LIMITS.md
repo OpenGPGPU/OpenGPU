@@ -521,18 +521,29 @@ buffer with 8 counters and a 32-byte buffer range, 4 shader storage
 blocks with a 128 MiB block ceiling and 256-byte binding alignment, and 4
 image uniforms. 2D and cube textures, renderbuffers and viewport
 dimensions are 2048, 3D size and array layers are 256, vertex stride is
-2048, samples are 4, and gather offsets are −8..7.
+2048, samples are 4, and gather offsets are −8..7. The OES geometry and
+tessellation extensions report 12 uniform blocks, 1024 default uniform
+components and 50176 combined uniform components per stage, 16 texture
+units and 64 input/output components per stage; geometry also reports 256
+output vertices, 1024 total output components, 32 shader invocations and
+the tessellation stages report `MAX_TESS_GEN_LEVEL` 64, patch components
+128, total control output components 4096, and the same 16-output-stage
+binding limits.
 
 A second preflight (`--public-gles31-stage-interfaces-preflight`) links
-graphics and compute programs and queries the ES 3.1 program interface
-API. It asserts active resource counts and maximum name lengths, vertex
-input and fragment output types/locations, std140 block members with
-offsets, strides, row-majority and block indices, per-stage referenced-by
-flags, default uniform locations, block data sizes and bindings (including
+vertex/fragment, compute and five-stage vertex/tess-control/tess-evaluation/
+geometry/fragment programs and queries the ES 3.1 program interface API.
+It asserts active resource counts and maximum name lengths, vertex input
+and fragment output types/locations, std140 block members with offsets,
+strides, row-majority and block indices, per-stage referenced-by flags,
+default uniform locations, block data sizes and bindings (including
 `GL_INVALID_VALUE` at binding 72), transform feedback varying metadata,
-and compute uniform, shader-storage-block and buffer-variable metadata
+compute uniform, shader-storage-block and buffer-variable metadata
 (`ComputeBlock.offset`, `ComputeData` with `ComputeData.values[0]` at
-offset 0 and 16-byte stride). Both preflights pass against the original
+offset 0 and 16-byte stride), and five-stage block/default-uniform
+references for tessellation control, tessellation evaluation and geometry
+blocks (`TessControlBlock.tc`, `TessEvalBlock.te`, `GeometryBlock.gb` and
+the four stage defaults). Both preflights pass against the original
 Mesa 22.3.6 shared producer and modeled protected sample session on the
 prepared model; they do not render or perform a live replay.
 
